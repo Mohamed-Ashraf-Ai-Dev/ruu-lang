@@ -2,6 +2,30 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## 1.0.2
+
+A release from the release line that fixes the reason Arabic text was not appearing on Android:
+`gfxtext::text` anchored a shaped right-to-left line at `(x + w) * 256`, where `w` is already in
+1/256 px, so every shaped line drew outside the canvas and painted nothing. The bitmap path was
+unaffected, which is why an app with no face loaded looked right and an app with one looked empty.
+
+- **The shaped anchor is fixed** in `engine/gpu/gfxtext.ruu`, and in the reference draw in
+  `examples/android-arabic/main.ruu` that had the same expression and was comparing two blank
+  canvases.
+- **The test that should have caught it can now see.** It drew black ink on the fill colour, which is
+  also black, so every checksum was a checksum of an untouched canvas; and it was named `gfxtext`
+  while importing `gfxtext`, so the build refused the duplicate module name and no assertion had ever
+  run. It now draws in a colour that is not the fill, on canvases of one size, and it fails in both
+  blind directions.
+- **The Arabic positioning fixtures name their glyphs** instead of counting ids that a face rebuild
+  moves. `ttf` gains `glyph_by_name` and `cmap_count`.
+- **The wide Arabic asset is audited in CI.** Its three cases needed `uharfbuzz` and `fontTools`, which
+  the suite's job did not install, so they had never measured anything; the job installs both and
+  proves they import.
+
+The measured memory figures for this line, and what remains open, are in
+`docs/RELEASE-NOTES-1.0.2.md`.
+
 ## 1.0.1
 
 A patch release that closes one crash. The language, the standard library, the backends and the

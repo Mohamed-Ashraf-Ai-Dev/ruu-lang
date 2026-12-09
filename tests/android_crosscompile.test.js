@@ -36,3 +36,31 @@ for (const [name, src] of apps) {
     assert.deepEqual(bad, [], `glibc/musl-only imports (not in bionic): ${bad.join(' ')}`);
   });
 }
+
+// The JNI entries the wrapper calls have to be dynamic symbols in the .so the phone loads, and the
+// C that defines them is only ever compiled for an Android target: a host build skips the block
+// entirely. Two defects got past every host test that way. The first was a `jlong` return type in a
+// runtime that has no jni.h (the freestanding branch declares void* itself), which failed the
+// Android compile and nothing else. The second was an entry missing from exports.map, which the
+// version script turns local, so the Java call throws UnsatisfiedLinkError on the device while the
+// build stays green. Both are invisible until something reads the linked library, which is what
+// this does.
+test('android gfx: the wrapper JNI entries are dynamic symbols', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  const out = mkdtempSync(join(tmpdir(), 'ruu-jni-'));
+  const src = new URL('../examples/splash-demo/main.ruu', import.meta.url).pathname;
+  const r = spawnSync('node', [ruu, 'build', 'android', src, `--out=${out}`], { env: { ...process.env, RUU_ZIG: ZIG }, encoding: 'utf8' });
+  const log = r.stdout + r.stderr;
+  assert.equal(r.status, 0, log.slice(-800));
+  const apk = join(out, 'dev.ruu.splashdemo-debug.apk');
+  assert.ok(existsSync(apk), 'apk written');
+  const un = spawnSync('unzip', ['-o', '-q', apk, 'lib/arm64-v8a/libprogram.so', '-d', out]);
+  assert.equal(un.status, 0, 'unzip the arm64 library');
+  const re = spawnSync('readelf', ['--dyn-syms', '-W', join(out, 'lib/arm64-v8a/libprogram.so')], { encoding: 'utf8' });
+  assert.equal(re.status, 0, 'readelf the library');
+  const syms = re.stdout.split('\n').map((l) => l.trim().split(/\s+/)).filter((c) => c.length >= 8);
+  for (const want of ['Java_dev_ruu_app0_Program_nativeSurface', 'Java_dev_ruu_app0_Program_framesPresented']) {
+    const row = syms.find((c) => c[7] === want);
+    assert.ok(row, `${want} is in the dynamic symbol table`);
+    assert.notEqual(row[6], 'UND', `${want} is defined in the library, not imported`);
+  }
+});

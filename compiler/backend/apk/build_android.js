@@ -13,6 +13,7 @@ import { writeZip } from './zip.js';
 import { signApkV2, makeSelfSignedCert, generateRsaKey } from './sign.js';
 import { writeManifest, writeArsc, CONFIG_CHANGES_ROTATION } from './axml.js';
 import { writeResourceTable } from './resources.js';
+import { splashEntries, SPLASH_STYLE, SPLASH_ICON, THEME_FULLSCREEN, THEME_WINDOWED } from './splash.js';
 import { widgetEntries, widgetFiles, widgetReceiver, WIDGET_INFO, WIDGET_LAYOUT, WIDGET_TEXT_ID } from './widget.js';
 import { softInputMode, manifestViolations, hasPermission, packageProblem, CHANNEL_INTENTS } from './manifest-attrs.js';
 import { resolve } from 'node:path';
@@ -93,6 +94,20 @@ export const CHANNEL_NEEDS = {
   wake_acquire: {
     permissions: ['android.permission.WAKE_LOCK'],
   },
+  app_apk: {
+    // Copying an installed app's APK needs the same visibility apps_list does: without it the package
+    // manager answers NameNotFoundException for an app that is installed and extractable.
+    permissions: ['android.permission.QUERY_ALL_PACKAGES'],
+  },
+  apps_list: {
+    // Every installed package, including the ones with no launcher icon. On API 30+ package
+    // visibility hides any package this app did not declare, and the narrower MAIN/LAUNCHER intent
+    // app_icon declares misses a system app with no launcher entry - so an extractor that listed 719
+    // packages through the old per-app path would see a fraction of them here. QUERY_ALL_PACKAGES is
+    // the declaration that covers the list, and Play restricts it to apps whose core purpose needs it
+    // (an extractor, a launcher), so a listing has to state that use case.
+    permissions: ['android.permission.QUERY_ALL_PACKAGES'],
+  },
   vibrate: {
     permissions: ['android.permission.VIBRATE'],
   },
@@ -129,6 +144,34 @@ export const CHANNEL_NEEDS = {
   },
   sms_inbox: {
     permissions: ['android.permission.READ_SMS'],
+  },
+  call_watch: {
+    // Two permissions for one feature, and they answer different questions. READ_PHONE_STATE is
+    // what makes PhoneStateListener fire at all: for an app targeting API 31+, listen() throws
+    // SecurityException without it. READ_CALL_LOG is what puts the calling number in the callback -
+    // the platform's own documentation for onCallStateChanged says an app without it "will be
+    // passed an empty string". So an app with only the first knows the phone is ringing and not who
+    // is calling, which is exactly the question the app that asked for this exists to answer; a
+    // build that declared only the first would look finished and never work.
+    permissions: ['android.permission.READ_PHONE_STATE', 'android.permission.READ_CALL_LOG'],
+  },
+  call_screen: {
+    // The first platform-bound service in the wrapper. The system binds it by class name, so three
+    // things have to be in the manifest or the feature is silent: the <service> itself, the
+    // BIND_SCREENING_SERVICE permission (the platform binds only a service that requires it, and
+    // that permission is what stops any other app binding us), and the
+    // android.telecom.CallScreeningService action (which is how the platform finds it). No runtime
+    // permission: screening asks for none; the user chooses the screening app in Settings instead.
+    services: [{
+      name: `${WRAPPER_PKG}.RuuCallScreen`,
+      // exported, unlike every other service here, and for a reason: the system binds this one from
+      // the telecom process, which is a different app, and a non-exported component cannot be bound
+      // from outside its own app at all. The BIND_SCREENING_SERVICE permission below is what keeps
+      // that safe - only the system holds it, so no other app can bind us.
+      exported: true,
+      permission: 'android.permission.BIND_SCREENING_SERVICE',
+      actions: ['android.telecom.CallScreeningService'],
+    }],
   },
   share_seq: {
     // No permission: the filter is the declaration. A share arrives through an intent-filter on the
@@ -302,6 +345,7 @@ export function androidBuildArgs(raw) {
     pkg: raw.pkg ?? 'dev.ruu.app0',
     label: raw.label,
     iconPath: raw.iconPath,
+    splash: raw.splash ?? null,
     permissions: raw.permissions ?? [],
     services: raw.services ?? [],
     receivers: raw.receivers ?? [],
@@ -523,7 +567,10 @@ export function manifestSpec(raw) {
     versionName: raw.versionName ?? '1.0',
     label: raw.label ?? raw.pkg,
     iconResId: raw.iconPath ? 0x7f010000 : 0,
-    themeResId: raw.fullscreen ? 0x0103012a : 0x01030129,
+    // The activity theme is also the post-splash theme (the platform has no second one), so a project
+    // with a launch screen points it at the style the resource table assigns, which carries the same
+    // colour as the window background in both configs.
+    themeResId: raw.themeStyleId ?? (raw.fullscreen ? THEME_FULLSCREEN : THEME_WINDOWED),
     permissions: raw.permissions ?? [],
     activity: `${WRAPPER_PKG}.MainActivity`,
     // Rotation must not restart the program: the activity handles the configuration changes itself
@@ -574,7 +621,7 @@ export async function buildAndroid(opts) {
     appFile, pkg, label, iconPath, permissions, versionCode = 1, versionName = '1.0',
     type = 'debug-apk', fullscreen = true, orientation = null, minSdk, targetSdk, keystorePath, keyAlias, passFile, outDir,
     compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow = [], link = [], gate = false, fullBleed = false, log,
-    links = [], queries = [], allowBackup, largeHeap, windowSoftInputMode,
+    links = [], queries = [], allowBackup, largeHeap, windowSoftInputMode, splash = null,
     services: projectServices = [], receivers: projectReceivers = [],
   } = opts;
   if (type !== 'debug-apk' && type !== 'release-apk' && type !== 'release-aab') throw new Error(`unknown --type '${type}' (known: debug-apk, release-apk, release-aab)`);
@@ -663,7 +710,13 @@ export async function buildAndroid(opts) {
   const resEntries = [];
   if (iconPath) resEntries.push({ type: 'mipmap', name: 'ic_launcher', path: 'res/mipmap-xxxhdpi/ic_launcher.png' });
   if (widgetOn) resEntries.push(...widgetEntries());
+  // The launch screen is resources too: one style, written in two configs (the API 31 splash
+  // attributes, and the same colour as the window background everywhere). It is in this list and not
+  // in a file of its own so the manifest's android:theme points at the id this table assigns.
+  if (splash) resEntries.push(...splashEntries(splash, fullscreen ? THEME_FULLSCREEN : THEME_WINDOWED));
+
   const resTable = resEntries.length ? writeResourceTable(pkg, resEntries) : null;
+  const themeStyleId = splash ? resTable.ids.get(`style/${SPLASH_STYLE}`) : undefined;
   const widgetIds = widgetOn ? {
     info: resTable.ids.get(`xml/${WIDGET_INFO}`),
     layout: resTable.ids.get(`layout/${WIDGET_LAYOUT}`),
@@ -695,7 +748,7 @@ export async function buildAndroid(opts) {
     services: mergeComponents(needs.services, projectServices, 'service'),
     // The three opt-in attributes: accepted by the CLI and by ruu.json since they were added, and
     // dropped here until the AAB audit, so neither output carried them and nothing said so.
-    allowBackup, largeHeap, windowSoftInputMode,
+    allowBackup, largeHeap, windowSoftInputMode, themeStyleId,
     links: deepLinks, queries: openQueries,
     // The two manifest facts that are not permissions: the share filter, and the launch mode that
     // keeps a share or a shortcut on the running activity (wrapperNeeds, above).
@@ -718,7 +771,7 @@ export async function buildAndroid(opts) {
   if (bad.length) throw new Error(`the generated manifest would not work on a device:\n  ${bad.join('\n  ')}`);
   const manifest = writeManifest(resolved);
 
-  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log, widget: widgetOn ? { ids: widgetIds, entries: resEntries, files: widgetFiles(widgetIds) } : null });
+  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log, splash, resources: resEntries, resourceIds: resTable?.ids ?? null, widget: widgetOn ? { ids: widgetIds, entries: resEntries, files: widgetFiles(widgetIds) } : null });
 
   const entries = [{ name: 'AndroidManifest.xml', data: manifest, align: 4 }];
   entries.push({ name: 'classes.dex', data: dex, align: 4 });
@@ -731,6 +784,7 @@ export async function buildAndroid(opts) {
   if (resTable) {
     entries.push({ name: 'resources.arsc', data: resTable.table, align: 4 });
     if (iconPath) entries.push({ name: 'res/mipmap-xxxhdpi/ic_launcher.png', data: readFileSync(iconPath) });
+    if (splash?.iconPath) entries.push({ name: `res/mipmap-xxxhdpi/${SPLASH_ICON}.png`, data: readFileSync(splash.iconPath) });
     if (widgetOn) {
       for (const f of widgetFiles(widgetIds)) entries.push({ name: f.path, data: f.data });
       // The wrapper has no R class, so the ids it references at run time travel in an asset file: the
@@ -762,7 +816,43 @@ export async function buildAndroid(opts) {
 }
 
 // release-aab: base module with proto manifest + resources.pb, JAR (v1) signed. Bundletool turns it into split/universal APKs.
-function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log, widget = null }) {
+// The bundle's table, from the APK's entry list: a file resource is a PNG (fileType 1) or compiled XML
+// (2), an entry with a value instead of a path is an id, and a style is ONE entry carrying a value per
+// config - which is what keeps the API 31 splash and the default one on the single id the manifest
+// points at. Exported so a test can hold both writers to the same ids.
+export function resourcePbEntries(resources, ids) {
+  const resolve = (ref) => {
+    const id = ids?.get(ref);
+    if (id === undefined) throw new Error(`resources.pb: '${ref}' is not an entry in the APK's table, so the bundle cannot reference it`);
+    return id;
+  };
+  const out = [];
+  const seen = new Set();
+  for (const e of resources) {
+    const key = `${e.type}/${e.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const variants = resources.filter((v) => v.type === e.type && v.name === e.name);
+    if (e.items !== undefined) {
+      out.push({
+        name: e.name, type: e.type,
+        configs: variants.map((v) => ({
+          sdkVersion: v.config?.sdkVersion ?? 0,
+          // A style item that names another entry carries a string ref here and an id in the table; the
+          // bundle needs the id, and it must be the id the APK's table assigned.
+          style: { parent: v.parent, items: v.items.map((it) => (it.ref !== undefined ? { ...it, ref: resolve(it.ref) } : it)) },
+        })),
+      });
+    } else if (e.path !== undefined) {
+      out.push({ name: e.name, type: e.type, path: e.path, density: e.type === 'mipmap' ? 640 : undefined, fileType: e.type === 'mipmap' ? 1 : 2 });
+    } else {
+      out.push({ name: e.name, type: e.type, idEntry: true });
+    }
+  }
+  return out;
+}
+
+function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log, splash = null, resources = [], resourceIds = null, widget = null }) {
   const manifestPb = writeManifestPb(spec);
   const payload = [
     { name: 'BundleConfig.pb', data: bundleConfigPb() },
@@ -776,17 +866,15 @@ function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, k
   // The bundle's resource table, from the same entries the APK's table was written from: one list, so
   // an id the manifest references is the id both outputs assign. fileType 2 marks the widget's two
   // documents as compiled XML; an id entry is an empty Id message.
-  const resPb = [];
-  if (iconPath) resPb.push({ name: 'ic_launcher', type: 'mipmap', path: 'res/mipmap-xxxhdpi/ic_launcher.png', density: 640, fileType: 1 });
-  if (widget) {
-    for (const e of widget.entries) {
-      if (e.path) resPb.push({ name: e.name, type: e.type, path: e.path, fileType: 2 });
-      else resPb.push({ name: e.name, type: e.type, idEntry: true });
-    }
-  }
+  // The bundle's table is the APK's list, entry for entry, so the two outputs cannot assign different
+  // ids to the same name. A file resource is a PNG (fileType 1) or compiled XML (2); an entry with a
+  // value instead of a path is an id; a style is ONE entry carrying a value per config, which is what
+  // keeps the API 31 splash and the default one on the single id the manifest points at.
+  const resPb = resourcePbEntries(resources, resourceIds);
   if (resPb.length) {
     payload.push({ name: 'base/resources.pb', data: writeResourcesPb(spec.pkg, resPb, 'ruu') });
     if (iconPath) payload.push({ name: 'base/res/mipmap-xxxhdpi/ic_launcher.png', data: readFileSync(iconPath) });
+    if (splash?.iconPath) payload.push({ name: `base/res/mipmap-xxxhdpi/${SPLASH_ICON}.png`, data: readFileSync(splash.iconPath) });
     if (widget) {
       for (const f of widget.files) payload.push({ name: `base/${f.path}`, data: f.data });
       payload.push({ name: 'base/assets/ruu_widget_ids', data: Buffer.from(`layout ${widget.ids.layout}\ntext ${widget.ids.text}\n`) });

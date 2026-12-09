@@ -7,6 +7,8 @@ import kitdraw;
 import gfx;
 import comp;
 
+
+
 fn main() {
   var c = gfx::new_canvas(200, 200);
   gfx::clear(&mut c, gfx::rgb(240, 240, 240));
@@ -50,7 +52,7 @@ fn main() {
   gfx::clear_clip(&mut c);
   var lbl = kit::box_col(0, kit::pad(0));
   kit::add(&mut lbl, kit::widget(kit::leaf("Hi", kit::fixed(30), kit::fixed(60)), 1, 3368703, 16777215));
-  let m = kittext::fixed_metrics();
+  let m = kittext::bitmap_metrics(20);
   kittext::layout(&mut lbl, 100, 100, &m);
   gfx::clear(&mut c, gfx::rgb(240, 240, 240));
   kitdraw::draw(&lbl, &mut c, &imgs);

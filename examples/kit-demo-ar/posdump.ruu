@@ -18,11 +18,13 @@
 // run, and differs only at a run boundary, which is what the verifier counts.
 //
 //
-// Direction comes from the caller, not from this dump. A real UI sends a right-anchored Arabic
-// paragraph to shape::layout_rtl and a pure-LTR string to shape::layout_ltr; this dump lays every
-// string through layout_rtl because it exists to test the RTL path. Comparing this dump against a
-// shaper that picked LTR for the pure-LTR strings manufactures two phantom divergences - corpus
-// index 41 "ab" and index 42 "fi ffi fl office" here. Check the direction before calling a diff a bug.
+// Direction comes from the caller, not from this dump, and this dump now follows the same rule a
+// real UI does: the two pure-LTR strings (corpus 41 "ab" and 42 "fi ffi fl office") go through
+// shape::layout_ltr, everything else through shape::layout_rtl. Their x runs the other way, so the
+// judge compares their GLYPHS and exempts their positions - but it does compare their glyphs, and
+// that matters: while this dump laid every string RTL, layout_ltr was never executed here, and a
+// subset that silently dropped Latin ligatures from the LTR path passed this tool while the repo
+// gate failed on string 42.
 // glyph ids only, one line per string:
 //   awk '{for(i=1;i<=NF;i+=5)printf "%s ",$i; print ""}'
 import ttf;
@@ -43,7 +45,7 @@ fn load(chunks: Vec<string>) -> ttf::Font {
   }
 }
 
-fn amiri(f: &ttf::Font) -> bool { return f.num_glyphs == 4168 && f.upe == 1000; }
+fn amiri(f: &ttf::Font) -> bool { return f.upe == 1000; }   // unit conversion only: the glyph count is not an identity
 
 fn main() {
   let f = load(font_data::font_b64());
@@ -51,7 +53,9 @@ fn main() {
   let c = corpus_data::corpus();
   var i: uint64 = 0;
   while i < c.len() {
-    let lay = shape::layout_rtl(&f, c[i], 0, 0, PX);
+    var lay: Vec<int64> = Vec::new();
+    if i == 41 || i == 42 { lay = shape::layout_ltr(&f, c[i], 0, 0, PX); }
+    else { lay = shape::layout_rtl(&f, c[i], 0, 0, PX); }
     let width = shape::measure_rtl(&f, c[i], PX);
     let ng = (lay.len() / 3) as int64;
     // the whole line in one GPOS pass, the way the shaper does it, so pair and chained-context

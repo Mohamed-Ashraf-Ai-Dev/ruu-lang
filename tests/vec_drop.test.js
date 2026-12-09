@@ -39,21 +39,36 @@ test('interpreter reference', () => {
 
 for (const be of ['llvm', 'wasm']) {
   const a = getBackend(be).available();
-  test(`${be}: same output, and exactly the 11 expected drops`, a.ok ? {} : { skip: a.reason }, () => {
+  test(`${be}: same output, and exactly the 13 expected drops`, a.ok ? {} : { skip: a.reason }, () => {
     const out = join(tmp('ruu-drop-o-'), 'out');
     const r = ruu('build', file, `--backend=${be}`, `--out=${out}`);
     assert.equal(r.status, 0, r.stderr);
     // early(): 2 returns, fnbody(): 1, loops(): continue + break + fall-through, copyelem(): 1, take(v): its by-value parameter (S1b),
-    // main(): 3 - two from `let f = move || c.len()` and one from `let r = make()`. A move closure
+    // main(): 5 - two from `let f = move || c.len()`, one from `let r = make()`, one from the
+    // `Vec<Vec<int32>>` local below, and the fifth from dfe30bd: a Vec field whose value is a path
+    // to a local this body bound once to Vec::new() is freed with the struct it was built into
+    // (ownedStructFieldFrees, freshFieldValue). That free is the one dfe30bd measures - the same
+    // shape went from 2.00 blocks / 536.00 B per iteration to 0.00 - and it is a free of the
+    // field's own block and buffer, once, not a second free of the local's: the other five
+    // functions' counts are unchanged, which is what a single new site looks like.
+    // A move closure
     // captures a deep copy, so there are two Vecs: the original `c`, which stays main's and is
     // dropped at the end of main (it leaked before v51), and the closure's copy, freed with the
     // closure's environment. Each is freed once, and they are different pointers (a double free
-    // would abort under MALLOC_CHECK_). The third is `r`: make() builds a Vec and returns it, so
+    // would abort under MALLOC_CHECK_). The second is `r`: make() builds a Vec and returns it, so
     // the buffer is the caller's (freshVecReturn in backend/llvm.js) and main drops it; make()
     // frees nothing, so the pair is one free of one pointer, not a double free.
+    // The fourth is `outer`, a `Vec<Vec<int32>>` local, and it arrived with e1fbb22: the scope-exit
+    // gate used to require a scalar element type before it would free a fresh Vec's own block, so a
+    // fresh non-scalar local's 24-byte header was never freed and leaked once per main. e1fbb22
+    // dropped that requirement - the header is one allocation with no elements in it, so the
+    // element type cannot decide whether it may be freed - and `outer` is now freed at the end of
+    // main. This expectation moved from 3 to 4 for that reason, deliberately, and the total from 11
+    // to 12; it is not a drifted count. The escape shapes above are unchanged, which is why the
+    // move is exactly one site, in main, and nothing else.
     const ll = readFileSync(join(out, 'program.ll'), 'utf8');
-    assert.deepEqual(freesByFn(ll), { early: 2, fnbody: 1, loops: 3, copyelem: 1, take: 1, main: 3 });
-    assert.equal(frees(ll), 11);
+    assert.deepEqual(freesByFn(ll), { early: 2, fnbody: 1, loops: 3, copyelem: 1, take: 1, main: 5 });
+    assert.equal(frees(ll), 13);
     const run = be === 'llvm' ? spawnSync(join(out, 'program'), { encoding: 'utf8' }) : spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
     assert.equal(run.stdout, want.stdout);
   });

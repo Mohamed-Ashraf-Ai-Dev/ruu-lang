@@ -1,0 +1,50 @@
+// notdefpara: the paragraph that shipped with two boxes in it, shaped and counted.
+//
+// "السلام عليكم، عدد السكان 100٬000 نسمة و 45٪ منهم تحت 20 سنة. انتهى."
+// Before the subset carried U+066C (thousands separator) and U+066A (percent sign), this paragraph
+// came out as 67 glyphs with exactly two of them glyph 0 (.notdef): the box where the separator
+// belongs and the box where the percent belongs. The count is taken from the glyphs the layout
+// returns, not from a comparison, so a font that loses either glyph fails here by name.
+import ttf;
+import shape;
+import font_data;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let f = load(font_data::font_b64());
+  var texts: Vec<string> = Vec::new();
+  texts.push("السلام عليكم، عدد السكان 100٬000 نسمة و 45٪ منهم تحت 20 سنة. انتهى.");
+  // the other two the same fix carries: the decimal separator and the Arabic full stop
+  texts.push("٣٫١٤");
+  texts.push("انتهى۔");
+  var bad: int64 = 0;
+  var t: uint64 = 0;
+  while t < texts.len() {
+    let lay = shape::layout_rtl(&f, texts[t], 0, 0, 64);
+    let ng = (lay.len() / 3) as int64;
+    var nd: int64 = 0;
+    var gids = "";
+    var k: int64 = 0;
+    while k < ng {
+      let gid = lay[(k * 3) as uint64];
+      if gid == 0 { nd = nd + 1; }
+      if k > 0 { gids = gids + " "; }
+      gids = gids + to_string(gid);
+      k += 1;
+    }
+    if nd > 0 { bad = bad + 1; }
+    print("text " + to_string(t) + ": glyphs " + to_string(ng) + " notdef " + to_string(nd) + " gids " + gids);
+    t += 1;
+  }
+  if bad > 0 { print(to_string(bad) + " FAIL"); return; }
+  print("ALL PASS");
+}

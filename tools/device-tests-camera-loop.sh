@@ -46,10 +46,29 @@ say() { echo "$*" | tee -a "$LOG"; }
 pass() { PASSES=$((PASSES + 1)); say "PASS: $*"; }
 fail() { FAILS=$((FAILS + 1)); say "FAIL: $*"; }
 
+# The closing verdict for one round, kept as a function of the counters so a host test can drive it
+# without a device (tests/device_camera_loop.test.js). It is NOT the witness check - the assertions
+# above it in the round are - and it must never print a green line in a round that already failed:
+# round 14 of run 48028821324 printed "PASS: the program reports 60 opened and 60 closed" right after
+# two FAILs about the same numbers, one of whose 60 closes had no HAL disconnect behind it.
+round_verdict() { # round opened closed h_open h_close hal_disc lost fails_before
+  local round=$1 opened=$2 closed=$3 h_open=$4 h_close=$5 hal_disc=$6 lost=$7 fails_before=$8
+  if [ "$opened" = "$ITERS" ] && [ "$closed" = "$ITERS" ]; then
+    if [ "${FAILS:-0}" -gt "${fails_before:-0}" ]; then
+      say "note: round $round: the program's own counters say $opened opened and $closed closed (harness: $h_open open and $h_close close lines, HAL disconnects $hal_disc); this line compares the program's counters only, it is not the witness check, and this round already failed above"
+    else
+      pass "round $round: the program's own counters say $opened opened and $closed closed; the harness found $h_open open and $h_close close lines, HAL disconnects $hal_disc, logd lost $lost line(s). This compares the program's counters only; the witness accounting is the assertions above"
+    fi
+  else
+    fail "round $round: the program reports opened=${opened:-?} closed=${closed:-?} of $ITERS; the harness found $h_open open and $h_close close lines, HAL disconnects $hal_disc"
+  fi
+}
+
 app_running() { "$ADB" shell pidof "$PKG" >/dev/null 2>&1; }
 
-# The same function as tools/device-tests-bridge.sh program_died(), on purpose: one mechanism. A
-# host test (tests/device_camera_loop.test.js) fails if the two bodies differ.
+# This script's own death detector, and the one mechanism it uses. tests/device_camera_loop.test.js
+# extracts this function and drives it with a stub adb, so the three cases - no marker, marker and a
+# live process, marker and a dead one - are decided host-side instead of only on a device.
 program_died() { # program_died <logcat file the program writes to> [marker the program prints per step]
   grep -aq "${2:-bridge-device: step }" "$1" 2>/dev/null || return 1
   # Three reads one second apart, and any one of them finding the process settles it as alive: one
@@ -62,11 +81,77 @@ program_died() { # program_died <logcat file the program writes to> [marker the 
   return 0
 }
 
+# The CameraService's own list of open clients. It is not a log line and cannot be lost the way one
+# is: `dumpsys media.camera` prints it from the service's live state (CameraService.cpp on
+# android14-release: CameraClientManager::toString(), one entry per open client, inside
+# "Active Camera Clients:" ... "]").
+#
+# Why this exists: round 14 of run 48028821324 lost the program's own close line AND the HAL's
+# "Disconnected client" line for iteration 33, and nothing in that logcat could say whether the
+# camera had been released or was still held. Two log lines from two processes can go missing in the
+# same instant; the service's client list cannot. A client still in this list after the program says
+# it closed everything is the leak, and an empty list is the witness the lost line was standing in
+# for.
+#
+# Prints the number of entries for that PID. Exit 2 when the section is not in the dump at all: an
+# instrument that cannot see is never a pass.
+camera_service_clients_for_pid() { # camera_service_clients_for_pid <dumpsys file> <pid>
+  local dump=$1 pid=$2 section n
+  [ -r "$dump" ] || return 2
+  tr -d '\r' < "$dump" | grep -q '^Active Camera Clients:' || return 2
+  # The list is "[", one line per client, "]" - and the single line "[]" when nothing is open. Ending
+  # the section on a line that is exactly "]" alone ran to the end of the dump on an empty list: it
+  # swallowed the event log and the per-camera sections below, and matched a stale "Client PID:" line
+  # from a cached previous open session (run 48036396873 accused a client in 20 of 20 rounds that
+  # way). No terminator, or a section longer than any real client list, is unreadable, not zero.
+  section=$(tr -d '\r' < "$dump" | awk '
+    /^Active Camera Clients:/ { seen = 1; next }
+    seen && ($0 == "]" || $0 == "[]") { done = 1; exit }
+    seen { if (++n > 200) exit 9; print }
+    END { if (!done) exit 9 }
+  ') || return 2
+  # An entry is "(Camera ID: 10, Cost: 100, PID: 11511, ...)". The "Client PID:" lines further down
+  # the dump belong to a cached previous session and never start with "(".
+  n=$(printf '%s\n' "$section" | grep -cE "^\(.*PID: ${pid}([^0-9]|$)" || true)
+  printf '%s\n' "${n:-0}"
+  return 0
+}
+
+# The service keeps its event log in a 150-entry ring and prints "  ..." when the ring was full, so
+# a count taken from it is a window, not a round: run 48036396873 kept 100 connects and 50
+# disconnects for one PID, which is exactly 150 events and nothing older. Exit 0 when the log was
+# truncated, 1 when it was not, 2 when there is no event log at all.
+camera_service_event_log_truncated() { # camera_service_event_log_truncated <dumpsys file>
+  local dump=$1
+  [ -r "$dump" ] || return 2
+  tr -d '\r' < "$dump" | grep -q 'Camera service events log' || return 2
+  tr -d '\r' < "$dump" | grep -q '^  \.\.\.$' && return 0
+  return 1
+}
+
+# One kind of event from the same dump's event log, for that PID. The kind is anchored to the start of
+# the line on purpose: "DISCONNECT device 10 client for package ... (PID 22924)" contains
+# "CONNECT device ...", so an unanchored search counts every disconnect as a connect as well (it did,
+# in the first draft of this: 60 closes read as 120 connects). Exit 2 when the event log is not there.
+camera_service_events_for_pid() { # camera_service_events_for_pid <dumpsys file> <pid> <CONNECT|DISCONNECT>
+  local dump=$1 pid=$2 kind=$3 n
+  [ -r "$dump" ] || return 2
+  tr -d '\r' < "$dump" | grep -q 'Camera service events log' || return 2
+  # The emulator stamps every event: "  12-08 10:14:40 : CONNECT device 10 client for package
+  # dev.ruu.cameraloop (PID 11511)". Anchoring at the start of the line matched nothing at all, which
+  # is how run 48036396873 reported 0 connects for a PID that ran 60 sessions. The kind still has to
+  # start a word, because "DISCONNECT" contains "CONNECT".
+  n=$(tr -d '\r' < "$dump" | grep -cE "(^|[^A-Z])${kind} device .* \(PID ${pid}\)$" || true)
+  printf '%s\n' "${n:-0}"
+  return 0
+}
+
 say "== device-tests-camera-loop: package $PKG, $ROUNDS rounds of $ITERS iterations, evidence in $SHOTS"
 say "   standing caveat: x86_64 emulator and the CI device job; a real ARM64 device was not tested"
 
 "$ADB" get-state >>"$LOG" 2>&1 || { fail "no device: adb get-state failed"; exit 1; }
-if ! "$ADB" shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$PKG"; then
+_pf=$("$ADB" shell pm list packages 2>/dev/null | tr -d '\r'  || true)
+if ! grep -qx "package:$PKG" <<<"$_pf"; then
   if [ -n "$APK_IN" ]; then
     "$ADB" install -r -t "$APK_IN" >>"$LOG" 2>&1 || { fail "could not install $APK_IN"; exit 1; }
   else
@@ -102,6 +187,9 @@ while [ "$round" -le "$ROUNDS" ]; do
   say "== round $round of $ROUNDS (budget ${BUDGET_S}s, $((SECONDS - T0))s used)"
   "$ADB" shell am start -n "$PKG/$ACTIVITY" --es ruu_mode program >>"$LOG" 2>&1
   ROUNDS_RUN=$((ROUNDS_RUN + 1))
+  # The count of failures when this round began, so the round's closing line can tell whether it is
+  # closing a clean round or one that already failed above it.
+  fails_before_round=$FAILS
   waited=0; done_line=""; died=""; crashed=0
   while [ "$waited" -lt "$ROUND_S" ]; do
     sleep 2; waited=$((waited + 2))
@@ -109,7 +197,46 @@ while [ "$round" -le "$ROUNDS" ]; do
     [ -n "$done_line" ] && break
     if died=$(program_died "$RLOG" "camera-loop: start "); then crashed=1; break; fi
   done
-  sleep 1
+  # The PID that runs the loop, not whichever I/ruu line comes first: the previous round's process
+  # is still in this logcat for its first second, and it never prints a camera-loop marker.
+  app_pid=$(grep -a -o 'I/ruu *( *[0-9][0-9]*): camera-loop: start' "$RLOG" 2>/dev/null | sed 's/[^0-9]//g' | head -1)
+
+  # The witness that is not a log line, taken while the program is still alive: the loop holds for a
+  # few seconds after its done line for exactly this (examples/camera-loop/main.ruu says why there -
+  # a client of a dead process is dropped by the service, so the leak has to be read before the
+  # process exits). Two attempts, because one empty read is the system reporting nothing, which is
+  # not the same as the instrument being blind.
+  CSVC="$SHOTS/round-$round-camera-service.txt"
+  cs_pid="$app_pid"
+  cs_active=""; cs_connects=""; cs_disconnects=""; cs_log_full=1
+  for _attempt in 1 2; do
+    "$ADB" shell dumpsys media.camera 2>&1 | tr -d '\r' > "$CSVC" || true
+    if [ -z "$cs_pid" ] && [ -s "$CSVC" ]; then
+      # The program's own start line can be lost to logd; the service names the package in its log.
+      cs_pid=$(grep -a -o "for package $PKG (PID [0-9]*)" "$CSVC" | sed 's/.*(PID //; s/)$//' | head -1)
+    fi
+    [ -n "$cs_pid" ] || continue
+    if cs_active=$(camera_service_clients_for_pid "$CSVC" "$cs_pid" 2>/dev/null); then break; fi
+    cs_active=""; sleep 1
+  done
+  if [ -n "$cs_active" ]; then
+    cs_connects=$(camera_service_events_for_pid "$CSVC" "$cs_pid" CONNECT 2>/dev/null || true)
+    cs_disconnects=$(camera_service_events_for_pid "$CSVC" "$cs_pid" DISCONNECT 2>/dev/null || true)
+    # A 150-entry ring cannot carry a round of 120 events plus whatever else the service logged, so a
+    # full log is a window: its counts are printed and never asserted on.
+    if camera_service_event_log_truncated "$CSVC"; then cs_log_full=1; else cs_log_full=0; fi
+    if [ "$cs_log_full" -eq 1 ]; then
+      say "round $round: the service's own record for PID $cs_pid: $cs_active client(s) still listed; its event log is a full 150-entry ring, so the $cs_connects connect(s) and $cs_disconnects disconnect(s) in it are a window, not this round"
+    else
+      say "round $round: the service's own record for PID $cs_pid: $cs_connects connect(s), $cs_disconnects disconnect(s), $cs_active client(s) still listed"
+    fi
+  else
+    say "round $round: the service's own record could not be read (dumpsys media.camera wrote $CSVC with no 'Active Camera Clients:' section)"
+  fi
+
+  # The program holds for a few seconds after its done line so the service state above is read while
+  # it is still alive; wait that out so its own exit lines still land in this round's logcat.
+  sleep 4
   kill "$lpid" >/dev/null 2>&1 || true
   wait "$lpid" 2>/dev/null || true
 
@@ -177,9 +304,6 @@ while [ "$round" -le "$ROUNDS" ]; do
   # The HAL writes this from a different process, so a close that happened leaves a trace even when
   # logd drops the app's own line. A lost log line needs both witnesses; a close that never happened
   # leaves neither, and that is the case this must not pass.
-  # The PID that runs the loop, not whichever I/ruu line comes first: the previous round's process
-  # is still in this logcat for its first second, and it never prints a camera-loop marker.
-  app_pid=$(grep -a -o 'I/ruu *( *[0-9][0-9]*): camera-loop: start' "$RLOG" 2>/dev/null | sed 's/[^0-9]//g' | head -1)
   hal_disc=0
   if [ -n "$app_pid" ]; then
     hal_disc=$(grep -a -c "disconnect: Disconnected client for camera .* for PID $app_pid" "$RLOG" 2>/dev/null)
@@ -260,18 +384,53 @@ while [ "$round" -le "$ROUNDS" ]; do
     if [ -n "$death_iter" ] && [ "$i" -gt "$death_iter" ]; then continue; fi
     [ "$(grep -a -c "camera-loop: close iter=$i timing=$t ok" "$RLOG")" -ge 1 ] && h_close=$((h_close + 1))
   done
+  # What this witness can see, and what it cannot. It is the service's client list read at the end of
+  # the round, while the program is still alive: it sees a client that is still open at that moment,
+  # and it cannot see a client that was opened and released again before the dump was taken. That is
+  # deliberate. A leak is what persists, and a session released before the dump has released the
+  # camera, so a round that opens an extra session and closes it again is a clean round and must not
+  # be reported as a leak. The distinction is not academic: the first proof build for this instrument
+  # skipped one close in the middle of the loop and leaked nothing at all, because CameraBridge.open()
+  # calls close() first, so the next iteration's open released the session; that build's device run
+  # came back green, and green was correct. A green here is only ever "nothing was still open when we
+  # looked", never "no session was ever left open".
+  # What a missing close line may pass on: the service state, and nothing else. A pass needs both
+  #   1. the program's own counter reached ITERS (it increments only after the close call returned), and
+  #   2. `dumpsys media.camera`, read while the program was still alive, carried the client list at all
+  #      and that list shows no client for this PID.
+  # A client list is state; a log line is a line, and round 14 of run 48028821324 lost both the
+  # program's close print and the HAL's disconnect line in the same instant while the camera was
+  # released. So the HAL's disconnect count is reported here and never carries a pass on its own: a
+  # HAL line that agrees with a dump that still lists the client is a leak, and a dump that cannot be
+  # read is a FAIL, never a skip.
   for pair in $missing_close; do
     i=${pair%%:*}; t=${pair##*:}
-    if [ -n "$prog_closed" ] && [ "$prog_closed" -eq "$ITERS" ] && [ "$hal_disc" -ge "$prog_closed" ]; then
+    if [ -n "$prog_closed" ] && [ "$prog_closed" -eq "$ITERS" ] && [ -n "$cs_active" ] && [ "$cs_active" -eq 0 ]; then
       CLEAN[$t]=$((CLEAN[$t] + 1)); LOST[$t]=$((LOST[$t] + 1))
       lost_here=$((lost_here + 1)); TOTAL_LOST=$((TOTAL_LOST + 1))
-      pass "round $round iter $i timing=$t: the close line is missing from logcat, but the program counted $prog_closed of $ITERS closes and the HAL disconnected the client for PID $app_pid $hal_disc time(s) (logd lost the line)"
+      pass "round $round iter $i timing=$t: the close line is missing from logcat, released per service state: the program counted $prog_closed of $ITERS closes and CameraService lists no client for PID $cs_pid (dumpsys in $CSVC; HAL disconnect lines for PID $app_pid: $hal_disc)"
+    elif [ -n "$prog_closed" ] && [ "$prog_closed" -eq "$ITERS" ] && [ -n "$cs_active" ] && [ "$cs_active" -gt 0 ]; then
+      fail "round $round iter $i timing=$t: the close line is missing from logcat and CameraService still lists $cs_active client(s) for PID $cs_pid: the camera was not released, which is the leak and not a lost log line (dumpsys in $CSVC)"
     else
-      fail "round $round iter $i timing=$t: the open answered and the close did not, and neither witness agrees it happened (program counted closed=${prog_closed:-?} of $ITERS, HAL disconnects=$hal_disc for PID ${app_pid:-unknown})"
+      fail "round $round iter $i timing=$t: the open answered and the close did not, and the service state does not show the client gone (program counted closed=${prog_closed:-?} of $ITERS, CameraService clients=${cs_active:-unreadable} for PID ${cs_pid:-unknown}, HAL disconnects=$hal_disc for PID ${app_pid:-unknown})"
     fi
   done
   if [ -n "$prog_closed" ] && [ $((h_close + lost_here)) -ne "$prog_closed" ]; then
     fail "round $round: the program counted $prog_closed closes and the harness found $h_close close lines plus $lost_here with a HAL witness; the difference has no explanation in the log (logcat in $RLOG)"
+  fi
+
+  # What the log cannot decide, the service's own state does: a missing close line is a lost line or
+  # a camera the service still holds, and only the client list tells them apart. This is an extra
+  # assertion on top of the two witnesses above, not a replacement for them: a round with a missing
+  # close line and no HAL disconnect still fails there, and nothing here turns that back into a pass.
+  if [ -z "$done_line" ]; then
+    : # the process died or never finished; both are already a FAIL and its client list says nothing
+  elif [ -z "$cs_active" ]; then
+    fail "round $round: the CameraService's own client list could not be read ($CSVC), so this round has no witness that the camera was released, and a missing close line here cannot be told apart from a session the service still holds"
+  elif [ "$cs_active" -gt 0 ]; then
+    fail "round $round: the program finished its loop and CameraService still lists $cs_active camera client(s) for PID $cs_pid: the camera was not released, which is the leak and not a lost log line (dumpsys in $CSVC)"
+  elif [ "${cs_log_full:-1}" -eq 0 ] && [ "${cs_connects:-0}" -ge "$ITERS" ] && [ "${cs_disconnects:-0}" -lt "${cs_connects:-0}" ]; then
+    fail "round $round: the service's own event log shows $cs_connects connect(s) and only $cs_disconnects disconnect(s) for PID $cs_pid, so $((cs_connects - cs_disconnects)) camera session(s) were never released (dumpsys in $CSVC)"
   fi
 
   if [ -z "$last_iter" ]; then
@@ -283,12 +442,8 @@ while [ "$round" -le "$ROUNDS" ]; do
   elif [ -z "$done_line" ]; then
     fail "round $round: the program did not reach its end in ${ROUND_S}s and the process is alive, last iteration $last_iter timing=$last_timing (logcat in $RLOG)"
   else
-    opened=$prog_opened; closed=$prog_closed
-    if [ "$opened" = "$ITERS" ] && [ "$closed" = "$ITERS" ]; then
-      pass "round $round: the program reports $opened opened and $closed closed; the harness found $h_open open and $h_close close lines, HAL disconnects $hal_disc, logd lost $((lost_here + lost_start_here + lost_ver_here)) line(s) ($lost_ver_here version, $lost_start_here start, $lost_here close)"
-    else
-      fail "round $round: the program reports opened=${opened:-?} closed=${closed:-?} of $ITERS; the harness found $h_open open and $h_close close lines, HAL disconnects $hal_disc"
-    fi
+    round_verdict "$round" "${prog_opened:-}" "${prog_closed:-}" "$h_open" "$h_close" "$hal_disc" \
+      "$((lost_here + lost_start_here + lost_ver_here))" "$fails_before_round"
   fi
   round=$((round + 1))
 done

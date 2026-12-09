@@ -1,0 +1,24 @@
+// The same caller-side shape with a string field: the caller builds a fresh string, hands it over
+// in a struct literal, and the callee returns the struct unchanged. If the string field is freed
+// here, this is the fixture that must show it; if it is not, this is the 32 B class at string size.
+struct Tagged {
+  n: int32,
+  s: string,
+}
+
+fn keep(t: Tagged) -> Tagged {
+  return t;
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var s: string = to_string(12);
+    s = s + "xxxxxxxxxxxxxxxx";
+    let t = keep(Tagged { n: 1, s: s });
+    acc = acc + (len(t.s) as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}

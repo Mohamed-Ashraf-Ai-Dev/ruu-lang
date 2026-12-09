@@ -9,6 +9,7 @@ fuzz_ownership
 img_native_trap
 interp-fat-frames
 js-stack-trap
+llvm_hot_math
 native_perf2
 nested_exhaustiveness
 net_tcp
@@ -63,3 +64,5 @@ runtime_includes
 std_case_shape
 stdlib_modules
 crash_handlers
+live_floor
+ifexpr_branch_frees

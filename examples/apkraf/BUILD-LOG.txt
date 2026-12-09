@@ -1,0 +1,4 @@
+using examples/apkraf/ruu.json beside main.ruu (command-line flags override it)
+apk built: /tmp/apkout/dev.raf.apkraf-debug.apk
+sha256 426b2002e4981897117ea9f1ddad0db2f250d328d7a73df86370a90ff4a3973e
+apk: native libraries for arm64-v8a, x86_64

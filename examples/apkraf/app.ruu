@@ -1,0 +1,2027 @@
+// APK Raf - app.ruu
+//
+// The whole product surface: the installed-app list, its filters, the detail sheet and the
+// extraction state machine, built from the kit widget tree and drawn with kitdraw + kitfont.
+// Nothing here imports an Android module, so the same code renders headlessly on the host
+// (host_render.ruu) and runs on the phone (main.ruu): main.ruu owns the platform, this owns the
+// app. The bridge work it asks for is a one-word action ("scan", "extract", "copy", "share",
+// "kb_show", ...) that main.ruu performs and answers with set_* calls.
+import kit;
+import kitdraw;
+import kitscroll;
+import kitbutton;
+import kittext;
+import kitfont;
+import gfx;
+import comp;
+import bidi;
+import touch;
+import shape;
+import ttfpath;
+
+// The kit has no transform, so a screen is laid out in the pixels it is drawn in. This app is
+// designed on a 360-wide grid and every metric goes through S(): on a 1080-wide phone the whole
+// screen is laid out and rasterised at 1080, instead of being drawn at 360 and stretched 3x,
+// which is what makes small text look thin and cheap.
+var SC: int64 = 1000;   // per-mille of the 360 design grid
+var SW: int64 = 360;    // the width everything is laid out in, in device pixels
+
+pub fn set_scale(width_px: int64) {
+  var w = width_px;
+  if w < 240 { w = 240; }
+  SW = w;
+  SC = w * 1000 / 360;
+}
+
+pub struct Win { pub first: int64, pub last: int64 }
+
+fn S(v: int64) -> int64 { return v * SC / 1000; }         // a length in device pixels
+fn SZ(v: int64) -> kit::Size { return kit::fixed(S(v)); }  // the same length as a box size
+
+const W: int64 = 360;
+const PAD: int64 = 16;      // page inset: 16 on every edge, so the list breathes
+const HEAD_H: int64 = 72;
+const SEARCH_H: int64 = 40;
+const CHIPS_H: int64 = 36;
+const FOOT_H: int64 = 76;
+const ROW_H: int64 = 74;
+const TILE: int64 = 44;     // the monogram tile in a row
+const CHECK: int64 = 28;    // the selection ring and its tap target
+const NAME_W: int64 = 166;  // the name on line 1, leaving room for one datum at the far end
+const PKG_W: int64 = 232;   // the package on line 2 when it has the line to itself
+const PKG_TAG_W: int64 = 190; // ...and when the system word shares it in the mixed view
+const SEP_X: int64 = 112;   // where a hairline starts: past the ring, the tile and their gaps
+
+// Widget ids. 1000+k is the k-th visible row (opens details), 2000+k is its selection box.
+fn id_theme() -> int64 { return 11; }
+fn id_lang() -> int64 { return 12; }
+fn id_search() -> int64 { return 20; }
+fn id_clear() -> int64 { return 21; }
+fn id_chip_all() -> int64 { return 31; }
+fn id_chip_user() -> int64 { return 32; }
+fn id_chip_sys() -> int64 { return 33; }
+fn id_sort() -> int64 { return 34; }
+fn id_extract() -> int64 { return 40; }
+fn id_select_all() -> int64 { return 41; }
+fn id_copy() -> int64 { return 51; }
+fn id_share() -> int64 { return 52; }
+fn id_one() -> int64 { return 53; }
+fn id_close() -> int64 { return 54; }
+fn id_status() -> int64 { return 55; }
+fn id_scan() -> int64 { return 56; }
+fn id_reset() -> int64 { return 57; }
+fn id_scan2() -> int64 { return 58; }
+fn id_gap() -> int64 { return 90; }
+fn id_row(k: int64) -> int64 { return 1000 + k; }
+fn id_tile(k: int64) -> int64 { return 3000 + k; }
+fn id_check(k: int64) -> int64 { return 2000 + k; }
+
+// ---- interface text ------------------------------------------------------------------
+// One struct holds every word the UI shows; the language switch swaps the whole struct, so a
+// screen can never end up half English and half Arabic.
+pub struct Txt {
+  pub title: string,
+  pub subtitle: string,
+  pub search: string,
+  pub all: string,
+  pub user: string,
+  pub sys: string,
+  pub by_name: string,
+  pub by_size: string,
+  pub by_date: string,
+  pub extract: string,
+  pub extract_one: string,
+  pub select_all: string,
+  pub clear_sel: string,
+  pub close: string,
+  pub copy: string,
+  pub share: string,
+  pub details: string,
+  pub scanning: string,
+  pub scan_fail: string,
+  pub scan_sub: string,
+  pub apps: string,
+  pub selected: string,
+  pub empty: string,
+  pub version: string,
+  pub size: string,
+  pub target: string,
+  pub pkg: string,
+  pub path: string,
+  pub installed: string,
+  pub saved: string,
+  pub failed: string,
+  pub copied: string,
+  pub working: string,
+  pub of: string,
+  pub scan: string,
+  pub rescan: string,
+  pub system_tag: string,
+  pub user_tag: string,
+  pub days: string,
+  pub no_bridge: string,
+  pub done_tag: string,
+  pub fail_tag: string,
+  pub wait_tag: string,
+  pub scan_now: string,
+  pub no_apps: string,
+  pub empty_hint: string,
+  pub show_all: string,
+  pub sort_lbl: string,
+  pub count_apps: string,
+  pub saved_in: string,
+}
+
+fn txt_ar() -> Txt {
+  return Txt {
+    title: "رف التطبيقات", subtitle: "استخراج ملفات APK",
+    search: "ابحث بالاسم أو الحزمة",
+    all: "الكل", user: "المستخدمة", sys: "النظام",
+    by_name: "الاسم", by_size: "الحجم", by_date: "الأحدث",
+    extract: "استخراج المحدد", extract_one: "استخراج",
+    select_all: "تحديد الكل", clear_sel: "إلغاء التحديد",
+    close: "إغلاق", copy: "نسخ الحزمة", share: "مشاركة", details: "تفاصيل",
+    scanning: "جار الفحص", scan_fail: "فشل الفحص", scan_sub: "نقرأ التطبيقات المثبتة", apps: "تطبيق", selected: "محدد", empty: "لا توجد نتائج",
+    version: "الإصدار", size: "الحجم", target: "هدف SDK", pkg: "اسم الحزمة",
+    path: "مسار الملف", installed: "تاريخ التثبيت",
+    saved: "تم الحفظ في التنزيلات", failed: "فشل", copied: "تم نسخ اسم الحزمة",
+    working: "جار الاستخراج", of: "من", scan: "فحص التطبيقات", rescan: "إعادة الفحص",
+    system_tag: "نظام", user_tag: "مستخدم", days: "يوم",
+    no_bridge: "جسر أندرويد غير متاح",
+    done_tag: "تم الحفظ", fail_tag: "فشل الحفظ", wait_tag: "قيد الحفظ", scan_now: "فحص",
+    no_apps: "لا توجد تطبيقات", empty_hint: "جرّب اسماً آخر أو غيّر التصفية",
+    show_all: "إظهار الكل", sort_lbl: "الترتيب", count_apps: "تطبيق", saved_in: "في التنزيلات",
+  };
+}
+
+fn txt_en() -> Txt {
+  return Txt {
+    title: "APK Raf", subtitle: "Pull the APK of any app",
+    search: "Search by name or package",
+    all: "All", user: "User", sys: "System",
+    by_name: "Name", by_size: "Size", by_date: "Newest",
+    extract: "Extract selected", extract_one: "Extract",
+    select_all: "Select all", clear_sel: "Clear",
+    close: "Close", copy: "Copy package", share: "Share", details: "Details",
+    scanning: "Scanning", scan_fail: "Scan failed", scan_sub: "reading your installed apps", apps: "apps", selected: "selected", empty: "Nothing matches",
+    version: "Version", size: "Size", target: "Target SDK", pkg: "Package",
+    path: "APK path", installed: "Installed",
+    saved: "Saved to Downloads", failed: "Failed", copied: "Package name copied",
+    working: "Extracting", of: "of", scan: "Scan apps", rescan: "Scan again",
+    system_tag: "System", user_tag: "User", days: "days ago",
+    no_bridge: "the Android bridge is not available",
+    done_tag: "saved", fail_tag: "failed", wait_tag: "working", scan_now: "Scan",
+    no_apps: "No apps yet", empty_hint: "Try another name or change the filter",
+    show_all: "Show all", sort_lbl: "Sort", count_apps: "apps", saved_in: "in Downloads",
+  };
+}
+
+// ---- data ----------------------------------------------------------------------------
+
+pub struct Entry {
+  pub pkg: string,
+  pub label: string,
+  pub version: string,
+  pub vcode: int64,
+  pub size: int64,
+  pub system: bool,
+  pub target: int64,
+  pub src: string,
+  pub first_ms: int64,
+  pub status: string,   // "" | "done" | "fail" | "wait"
+  pub note: string,
+}
+
+// A decoded launcher icon, in the canvas's own pixel order (0xRRGGBBAA), kept open for the entries
+// on screen. The cap keeps a long scroll from holding every icon on the phone in memory.
+pub struct IconImg {
+  pub ei: int64,
+  pub img: comp::Img,
+}
+
+pub struct App {
+  pub win_first: int64,        // index of the first view row in the built content tree
+  pub win_last: int64,         // index of the last one; -1 when the view is empty
+  pub entries: Vec<Entry>,
+  pub view: Vec<int64>,
+  pub sel: Vec<bool>,
+  pub query: string,
+  pub filter: int64,      // 0 all, 1 user, 2 system
+  pub sort: int64,        // 0 name, 1 size, 2 newest
+  pub dark: bool,
+  pub ar: bool,
+  pub detail: int64,      // -1 none, else entry index
+  pub scanned: bool,
+  pub scanning: bool,
+  pub scan_done: int64,
+  pub scan_total: int64,
+  pub scan_err: string,
+  pub toast: string,
+  pub toast_until: int64,
+  pub icons: Vec<IconImg>,
+  pub icon_bad: int64,   // icons the platform refused, so the count can say so
+  pub queue: Vec<int64>,
+  pub qpos: int64,
+  pub ok_n: int64,
+  pub fail_n: int64,
+  pub h: int64,
+  pub dirty: bool,
+  pub action: string,
+  pub arg: string,
+  pub argi: int64,
+  pub tap_id: int64,
+  pub tap_x: int64,
+  pub tap_y: int64,
+  pub chrome: kit::Box,
+  pub content: kit::Box,
+  pub sheet: kit::Box,
+  pub sc: kitscroll::Scroll,
+  pub st: kitbutton::State,
+  pub fk: kitfont::FontKit,
+  pub lh_t: int64,
+  pub lh_b: int64,
+  pub built: bool,
+  pub paint_due: bool,
+  pub list_only: bool,   // the last change moved the list and nothing else
+}
+
+// ---- small helpers -------------------------------------------------------------------
+
+fn fmt1(x: float64) -> string {
+  var v = x;
+  if v < 0.0 { v = 0.0 - v; }
+  let n = (v * 10.0 + 0.5) as int64;
+  return to_string(n / 10) + "." + to_string(n % 10);
+}
+
+fn fmt_size(b: int64) -> string {
+  if b <= 0 { return "-"; }
+  if b >= 1073741824 { return fmt1((b as float64) / 1073741824.0) + " GB"; }
+  if b >= 1048576 { return fmt1((b as float64) / 1048576.0) + " MB"; }
+  if b >= 1024 { return to_string(b / 1024) + " KB"; }
+  return to_string(b) + " B";
+}
+
+fn days_ago(ms: int64, now: int64) -> int64 {
+  if ms <= 0 { return 0 - 1; }
+  let d = (now - ms) / 86400000;
+  if d < 0 { return 0; }
+  return d;
+}
+
+// Eight fixed tile colours; the package name picks one, so a given app always looks the same.
+fn tile_color(pkg: string) -> int64 {
+  let cps = kittext::codepoints(pkg);
+  var s: int64 = 0;
+  var i: uint64 = 0;
+  while i < cps.len() { s = (s + cps[i]) % 100000; i += 1; }
+  let k = s % 8;
+  if k == 0 { return 0x4C63D2; }
+  if k == 1 { return 0x7B4BD6; }
+  if k == 2 { return 0x1E8E6E; }
+  if k == 3 { return 0xD0741E; }
+  if k == 4 { return 0xC0392B; }
+  if k == 5 { return 0x2C7BE5; }
+  if k == 6 { return 0x158F7B; }
+  return 0x6B4EF0;
+}
+
+// The letter on the tile: the first character of the label, or of the package name.
+fn monogram(label: string, pkg: string) -> string {
+  var s = label;
+  if string::char_len(s) == 0 { s = pkg; }
+  if string::char_len(s) == 0 { return "?"; }
+  match string::slice(s, 0, 1) {
+    Ok(t) => { return t; }
+    Err(e) => { return "?"; }
+  }
+}
+
+fn lower(s: string) -> string { return string::to_lower(s); }
+
+fn matches(e: &Entry, q: string) -> bool {
+  if string::char_len(q) == 0 { return true; }
+  let lq = lower(q);
+  if string::contains(lower(e.label), lq) { return true; }
+  if string::contains(lower(e.pkg), lq) { return true; }
+  return false;
+}
+
+// ---- text metrics --------------------------------------------------------------------
+
+fn in_titles(fk: &kitfont::FontKit, s: string) -> bool {
+  var i: uint64 = 0;
+  while i < fk.titles.len() {
+    if fk.titles[i] == s { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+// Cuts a string to the width it has to live in, with an ellipsis. Uses the real shaped width from
+// the same shaped width the renderer draws with, so the cut cannot disagree with the pixels.
+// A label short enough to be a word is never cut. A single surviving glyph is not a truncation,
+// it is damage, so short strings keep their text and the caller gives them room instead.
+fn label(fk: &kitfont::FontKit, s: string, max_w: int64) -> string {
+  if string::char_len(s) <= 6 { return s; }
+  return fit(fk, s, max_w);
+}
+
+fn fit(fk: &kitfont::FontKit, s: string, max_w: int64) -> string {
+  if kittext::measure(&fk.m, s) <= max_w { return s; }
+  var n = string::char_len(s);
+  while n > 2 {
+    n -= 1;
+    match string::slice(s, 0, n) {
+      Ok(t) => {
+        if kittext::measure(&fk.m, t + "...") <= max_w { return t + "..."; }
+      }
+      Err(e) => { return s; }
+    }
+  }
+  return s;
+}
+
+// ---- state ---------------------------------------------------------------------------
+
+fn empty_box() -> kit::Box { return kit::box_col(S(0), P(0)); }
+
+pub fn new(h: int64) -> App {
+  var hh = h;
+  if hh < S(640) { hh = S(640); }
+  var cat = kit::box_col(S(0), P(0));
+  kit::add(&mut cat, kit::leaf("Wg", kit::hug(), kit::hug()));
+  let no_titles: Vec<string> = Vec::new();
+  let fk0 = kitfont::build(&cat, &no_titles, S(25), S(18), S(28), S(21));
+  return App {
+    win_first: 0, win_last: 0 - 1,
+    entries: Vec::new(), view: Vec::new(), sel: Vec::new(),
+    query: "", filter: 0, sort: 0, dark: false, ar: true, detail: 0 - 1,
+    scanned: false, scanning: false, scan_done: 0, scan_total: 0, scan_err: "",
+    toast: "", toast_until: 0, icons: Vec::new(), icon_bad: 0, queue: Vec::new(), qpos: 0, ok_n: 0, fail_n: 0,
+    h: hh, dirty: true, action: "", arg: "", argi: 0, tap_id: 0, tap_x: 0, tap_y: 0,
+    chrome: empty_box(), content: empty_box(), sheet: empty_box(),
+    sc: kitscroll::new(0, 0, SW, S(100)), st: kitbutton::new_state(10),
+    fk: fk0, lh_t: S(28), lh_b: S(21), built: false, paint_due: true, list_only: false,
+  };
+}
+
+fn txt(a: &App) -> Txt {
+  if a.ar { return txt_ar(); }
+  return txt_en();
+}
+
+// Contrast is a decision, not a default. The kit ships a muted grey that is a hint on a white
+// card and nearly invisible on a dark one; these are the pairs this app ships with:
+// light #4B5058 on #FFFFFF (8.9:1) and dark #C7CBD4 on #121212 (11.4:1).
+fn theme(a: &App) -> kit::Theme {
+  var t = kit::light();
+  if a.dark { t = kit::dark(); }
+  if a.dark {
+    t.muted = 0xC7CBD4;
+    t.border = 0x3A3F49;
+    t.card_bg = 0x1C1F24;
+    t.bg = 0x121212;
+  } else {
+    t.muted = 0x4B5058;
+    t.border = 0xDDDFE4;
+    t.card_bg = 0xFFFFFF;
+    t.bg = 0xF7F8FA;
+  }
+  return t;
+}
+
+// ---- view: filter + sort -------------------------------------------------------------
+
+fn less(a: &App, i: int64, j: int64) -> bool {
+  let x = &a.entries[i as uint64];
+  let y = &a.entries[j as uint64];
+  if a.sort == 1 {
+    if x.size != y.size { return x.size > y.size; }
+  } else if a.sort == 2 {
+    if x.first_ms != y.first_ms { return x.first_ms > y.first_ms; }
+  }
+  return lower(x.label) < lower(y.label);
+}
+
+pub fn rebuild_view(a: &mut App) {
+  var v: Vec<int64> = Vec::new();
+  let n = a.entries.len() as int64;
+  var i: int64 = 0;
+  while i < n {
+    let e = &a.entries[i as uint64];
+    var keep = matches(e, a.query);
+    if a.filter == 1 && e.system { keep = false; }
+    if a.filter == 2 && !e.system { keep = false; }
+    if keep { v.push(i); }
+    i += 1;
+  }
+  // insertion sort on the view indices: a few hundred apps, and it is stable
+  var k: int64 = 1;
+  let m = v.len() as int64;
+  while k < m {
+    let cur = v[k as uint64];
+    var j = k - 1;
+    while j >= 0 {
+      if less(a, cur, v[j as uint64]) { v[(j + 1) as uint64] = v[j as uint64]; j -= 1; }
+      else { break; }
+    }
+    v[(j + 1) as uint64] = cur;
+    k += 1;
+  }
+  a.view = v;
+}
+
+fn count_sel(a: &App) -> int64 {
+  var n: int64 = 0;
+  var i: uint64 = 0;
+  while i < a.sel.len() {
+    if a.sel[i] { n += 1; }
+    i += 1;
+  }
+  return n;
+}
+
+// ---- widgets -------------------------------------------------------------------------
+
+// kitbutton leaves a stretched label at its padding edge; a button reads as a button when the
+// label sits in the middle of the pill, so every button in this app goes through here.
+fn pbtn(label: string, id: int64, w: kit::Size, h: kit::Size, st: &kitbutton::Style) -> kit::Box {
+  var b = kitbutton::button(label, id, w, h, st);
+  b.text_align = "center";
+  return b;
+}
+
+fn btn_style(a: &App) -> kitbutton::Style {
+  let th = theme(a);
+  return kitbutton::style(th.card_bg, th.card_fg, th.border, th.fg, th.border, th.muted, 12);
+}
+
+// The one filled button on a screen: the action the screen exists for.
+fn primary_style(a: &App) -> kitbutton::Style {
+  let th = theme(a);
+  return kitbutton::style(th.accent, 0xFFFFFF, th.fg, 0xFFFFFF, th.border, th.muted, 12);
+}
+
+fn chip(a: &App, label: string, id: int64, active: bool) -> kit::Box {
+  let th = theme(a);
+  var row = kit::box_row(S(0), P2(12, 0));
+  row.main_size = kit::hug();
+  row.cross_size = SZ(30);
+  row.cross = "center";
+  var l = kit::leaf(label, kit::hug(), kit::hug());
+  l.fg = th.muted;
+  if active { l.fg = 0xFFFFFF; }
+  let lfg = l.fg;
+  kit::add(&mut row, l);
+  var o = kit::card(row, 10, 0);
+  o.id = id;
+  o.bg = th.card_bg;
+  if active { o.bg = th.accent; }
+  o.fg = lfg;
+  return o;
+}
+
+fn sort_label(a: &App) -> string {
+  let t = txt(a);
+  if a.sort == 1 { return t.by_size; }
+  if a.sort == 2 { return t.by_date; }
+  return t.by_name;
+}
+
+fn theme_label(a: &App) -> string {
+  if a.ar {
+    if a.dark { return "نهار"; }
+    return "ليل";
+  }
+  if a.dark { return "Light"; }
+  return "Dark";
+}
+
+fn lang_label(a: &App) -> string {
+  if a.ar { return "EN"; }
+  return "ع";
+}
+
+fn search_box(a: &App, fk: &kitfont::FontKit) -> kit::Box {
+  let t = txt(a);
+  let th = theme(a);
+  var row = kit::box_row(S(8), P2(14, 0));
+  row.main_size = SZ(SEARCH_H);
+  row.cross_size = kit::fill(1);
+  row.cross = "center";
+  row.rtl = a.ar;
+  var label = t.search;
+  var fg = th.muted;
+  if string::char_len(a.query) > 0 { label = a.query; fg = th.fg; }
+  var l = kit::leaf(fit(fk, label, S(236)), kit::hug(), kit::hug());
+  l.fg = fg;
+  kit::add(&mut row, l);
+  var sp = kit::leaf("", kit::fill(1), SZ(1));
+  kit::add(&mut row, sp);
+  if string::char_len(a.query) > 0 {
+    var cl = kit::leaf("x", SZ(24), SZ(24));
+    cl.fg = th.muted;
+    cl.text_align = "center";
+    cl.cross = "center";
+    var cb = kit::card(cl, 12, 0);
+    cb.id = id_clear();
+    cb.bg = th.bg;
+    kit::add(&mut row, cb);
+  }
+  var o = kit::card(row, 13, 0);
+  o.id = id_search();
+  o.bg = th.card_bg;
+  o.fg = th.fg;
+  return o;
+}
+
+fn count_text(a: &App) -> string {
+  let t = txt(a);
+  if string::char_len(a.scan_err) > 0 { return t.scan_fail + ": " + a.scan_err; }
+  if a.scanning {
+    return t.scanning + " | " + to_string(a.scan_done) + " / " + to_string(a.scan_total);
+  }
+  var nuser: int64 = 0;
+  var nsys: int64 = 0;
+  var i: uint64 = 0;
+  while i < a.entries.len() {
+    if a.entries[i].system { nsys += 1; } else { nuser += 1; }
+    i += 1;
+  }
+  // With nothing on screen the line counts what is on screen: a selection that is still held but
+  // cannot be acted on is not something to advertise next to an empty list.
+  if a.view.len() == 0 { return to_string(0) + " " + t.count_apps; }
+  let total = a.entries.len() as int64;
+  var s = to_string(total) + " " + t.count_apps;
+  let nsel = count_sel(a);
+  if nsel > 0 { s = s + " | " + to_string(nsel) + " " + t.selected; }
+  return s;
+}
+
+// top-only and top/bottom insets, for centring a column of text inside a fixed row height
+fn pt(t: int64) -> kit::Insets { return kit::Insets { l: 0, t: S(t), r: 0, b: 0 }; }
+fn pxy(x: int64, y: int64) -> kit::Insets { return kit::Insets { l: S(x), t: S(y), r: S(x), b: S(y) }; }
+fn P(v: int64) -> kit::Insets { return kit::Insets { l: S(v), t: S(v), r: S(v), b: S(v) }; }
+fn P2(h: int64, v: int64) -> kit::Insets { return kit::Insets { l: S(h), t: S(v), r: S(h), b: S(v) }; }
+
+fn build_header(a: &App, fk: &kitfont::FontKit) -> kit::Box {
+  let t = txt(a);
+  let th = theme(a);
+  var head = kit::box_row(S(8), P2(PAD, 0));
+  head.main_size = SZ(HEAD_H);
+  head.cross_size = kit::fill(1);
+  head.cross = "center";
+  head.rtl = a.ar;
+  var col = kit::box_col(S(2), P(0));
+  col.main_size = kit::fill(1);
+  col.cross_size = kit::hug();
+  col.cross = "start";
+  col.rtl = a.ar;
+  var ti = kit::leaf(t.title, kit::hug(), kit::hug());
+  ti.fg = th.fg;
+  kit::add(&mut col, ti);
+  var sb = kit::leaf(fit(fk, count_text(a), S(168)), kit::hug(), kit::hug());
+  sb.fg = th.fg;
+  kit::add(&mut col, sb);
+  kit::add(&mut head, col);
+  let sl = t.scan_now;   // progress belongs to the count line, not to the button
+  kit::add(&mut head, pbtn(sl, id_scan(), SZ(56), SZ(32), &btn_style(a)));
+  kit::add(&mut head, pbtn(theme_label(a), id_theme(), SZ(40), SZ(32), &btn_style(a)));
+  kit::add(&mut head, pbtn(lang_label(a), id_lang(), SZ(36), SZ(32), &btn_style(a)));
+  var o = kit::box_col(S(0), P(0));
+  o.main_size = SZ(HEAD_H);
+  o.cross_size = kit::fill(1);
+  kit::add(&mut o, head);
+  return o;
+}
+
+fn build_chips(a: &App) -> kit::Box {
+  let t = txt(a);
+  var row = kit::box_row(S(6), P2(PAD, 0));
+  row.main_size = SZ(CHIPS_H);
+  row.cross_size = kit::fill(1);
+  row.cross = "center";
+  row.rtl = a.ar;
+  kit::add(&mut row, chip(a, t.all, id_chip_all(), a.filter == 0));
+  kit::add(&mut row, chip(a, t.user_tag, id_chip_user(), a.filter == 1));
+  kit::add(&mut row, chip(a, t.system_tag, id_chip_sys(), a.filter == 2));
+  var sp = kit::leaf("", kit::fill(1), SZ(1));
+  kit::add(&mut row, sp);
+  kit::add(&mut row, chip(a, t.sort_lbl + ": " + sort_label(a), id_sort(), false));
+  return row;
+}
+
+fn build_footer(a: &App) -> kit::Box {
+  let t = txt(a);
+  let th = theme(a);
+  var root = kit::box_col(S(0), P(0));
+  root.main_size = SZ(FOOT_H);
+  root.cross_size = kit::fill(1);
+  root.bg = th.card_bg;
+  // a 2px progress line along the top of the bar, empty when nothing is running
+  var bar = kit::box_row(S(0), P(0));
+  bar.main_size = SZ(2);
+  bar.cross_size = kit::fill(1);
+  var done: int64 = 0;
+  if a.queue.len() > 0 { done = (SW * a.qpos) / (a.queue.len() as int64); }
+  var on = kit::leaf("", kit::fixed(done), kit::fill(1));
+  on.bg = th.accent;
+  kit::add(&mut bar, on);
+  var off = kit::leaf("", kit::fill(1), kit::fill(1));
+  off.bg = th.border;
+  kit::add(&mut bar, off);
+  kit::add(&mut root, bar);
+  // the result of the last batch sits here; the strip is empty when there is nothing to say
+  var tr = kit::box_row(S(0), P2(PAD, 7));
+  tr.main_size = SZ(24);
+  tr.cross_size = kit::fill(1);
+  tr.cross = "center";
+  tr.rtl = a.ar;
+  var tl = kit::leaf(a.toast, kit::fill(1), kit::hug());
+  tl.fg = th.muted;
+  kit::add(&mut tr, tl);
+  kit::add(&mut root, tr);
+  var row = kit::box_row(S(8), P2(PAD, 0));
+  row.main_size = kit::fill(1);
+  row.cross_size = kit::fill(1);
+  row.cross = "center";
+  row.rtl = a.ar;
+  let nsel = count_sel(a);
+  var label = t.extract;
+  if nsel > 0 { label = t.extract + " (" + to_string(nsel) + ")"; }
+  kit::add(&mut row, pbtn(label, id_extract(), kit::fill(1), SZ(46), &primary_style(a)));
+  var sel_label = t.select_all;
+  if nsel > 0 { sel_label = t.clear_sel; }
+  kit::add(&mut row, pbtn(sel_label, id_select_all(), SZ(96), SZ(46), &btn_style(a)));
+  kit::add(&mut root, row);
+  return root;
+}
+
+pub fn build_chrome(a: &App, fk: &kitfont::FontKit) -> kit::Box {
+  let th = theme(a);
+  var root = kit::box_col(S(0), P(0));
+  root.cross = "stretch";
+  root.bg = -1;   // the page shows through the list gap; the header and the bar are opaque
+  var top = kit::box_col(S(0), P(0));
+  top.cross = "stretch";
+  top.bg = th.bg;
+  kit::add(&mut top, build_header(a, fk));
+  var srow = kit::box_col(S(0), pxy(PAD, 6));
+  srow.main_size = SZ(SEARCH_H + 12);
+  srow.cross_size = kit::fill(1);
+  kit::add(&mut srow, search_box(a, fk));
+  kit::add(&mut top, srow);
+  kit::add(&mut top, build_chips(a));
+  kit::add(&mut root, top);
+  // the list lives in this gap; its rect is the scroll viewport
+  var gap = kit::leaf("", kit::fill(1), kit::fill(1));
+  gap.id = id_gap();
+  kit::add(&mut root, gap);
+  // nothing visible means nothing to act on: the action bar goes with the list
+  // The action bar is part of the chrome from the first frame, disabled until there is a
+  // selection, so nothing appears under a thumb at the moment the list lands.
+  kit::add(&mut root, build_footer(a));
+  return root;
+}
+
+fn status_color(a: &App, e: &Entry) -> int64 {
+  let th = theme(a);
+  if e.status == "done" { return 0x1E8E6E; }
+  if e.status == "fail" { return th.danger; }
+  if e.status == "wait" { return th.accent; }
+  return th.muted;
+}
+
+// A row's quiet second line: only says something when there is something to say. A plain user app
+// shows nothing rather than the word "user", which the filter chips already carry.
+fn status_word(a: &App, e: &Entry) -> string {
+  let t = txt(a);
+  if e.status == "done" { return t.done_tag; }
+  if e.status == "fail" { return t.fail_tag; }
+  if e.status == "wait" { return t.wait_tag; }
+  return "";
+}
+
+fn build_row(a: &App, fk: &kitfont::FontKit, k: int64, ei: int64) -> kit::Box {
+  let th = theme(a);
+  let e = &a.entries[ei as uint64];
+  let selected = a.sel[ei as uint64];
+  var row = kit::box_row(S(12), P2(PAD, 0));
+  row.main_size = SZ(ROW_H);
+  row.cross_size = kit::fill(1);
+  row.cross = "center";
+  row.rtl = a.ar;
+  row.bg = -1;
+  if selected { row.bg = th.card_bg; }
+
+  // selection: a ring on the page colour, an accent disc with a white dot when picked
+  var ring = kit::box_col(S(0), P(1));
+  ring.main_size = SZ(22);
+  ring.cross_size = SZ(22);
+  ring.radius = S(11);
+  ring.cross = "center";
+  ring.bg = th.border;
+  if selected {
+    ring.bg = th.accent;
+    ring.pad = P(7);
+    var dot = kit::leaf("", SZ(8), SZ(8));
+    dot.bg = 0xFFFFFF;
+    dot.radius = S(4);
+    kit::add(&mut ring, dot);
+  } else {
+    var hole = kit::leaf("", SZ(20), SZ(20));
+    hole.bg = th.bg;
+    hole.radius = S(10);
+    kit::add(&mut ring, hole);
+  }
+  var bx = kit::box_col(S(0), P(3));
+  bx.main_size = SZ(CHECK);
+  bx.cross_size = SZ(CHECK);
+  bx.cross = "center";
+  bx.id = id_check(k);
+  kit::add(&mut bx, ring);
+  kit::add(&mut row, bx);
+
+  // the monogram tile: the app's own icon stands here once the wrapper service lands
+  var tile = kit::box_col(S(0), P(0));
+  tile.id = id_tile(k);
+  tile.main_size = SZ(TILE);
+  tile.cross_size = SZ(TILE);
+  tile.radius = S(14);
+  tile.bg = tile_color(e.pkg);
+  var mono = kit::leaf(monogram(e.label, e.pkg), kit::fill(1), kit::fill(1));
+  mono.fg = 0xFFFFFF;
+  mono.text_align = "center";
+  mono.cross = "center";
+  kit::add(&mut tile, mono);
+  kit::add(&mut row, tile);
+
+  // Line 1: the name, and at the far end one datum - the extraction state while a batch runs,
+  // otherwise the size. Line 2: the package with the whole width to itself. No line carries three
+  // things, so nothing is truncated to make room for something else.
+  var col = kit::box_col(S(2), pt(12));
+  col.main_size = kit::fill(1);
+  col.cross_size = kit::fill(1);
+  col.cross = "start";
+  col.rtl = a.ar;
+  var top = kit::box_row(S(8), P(0));
+  top.main_size = SZ(24);
+  top.cross_size = kit::fill(1);
+  top.cross = "center";
+  top.rtl = a.ar;
+  var lab = kit::leaf(label(fk, e.label, S(NAME_W)), kit::hug(), kit::hug());
+  lab.fg = th.fg;
+  kit::add(&mut top, lab);
+  var sp = kit::leaf("", kit::fill(1), SZ(1));
+  kit::add(&mut top, sp);
+  let word = status_word(a, e);
+  if string::char_len(word) > 0 {
+    // a fixed slot wide enough for any of the three words: a hugged box measured one of them at
+    // half its drawn width and the run came out as a single clipped glyph
+    var st = kit::leaf(word, kit::fixed(S(74)), kit::hug());
+    st.text_align = "center";
+    st.fg = status_color(a, e);
+    kit::add(&mut top, st);
+  } else {
+    var sz = kit::leaf(fmt_size(e.size), kit::hug(), kit::hug());
+    sz.fg = th.fg;
+    kit::add(&mut top, sz);
+  }
+  kit::add(&mut col, top);
+
+  // The system word only appears in the mixed "all" view, where a user app sits next to a system
+  // one; in a filtered view the chip already says it and the package keeps the full width.
+  let tag = e.system && a.filter == 0 && string::char_len(word) == 0;
+  var sub = kit::box_row(S(8), P(0));
+  sub.main_size = SZ(20);
+  sub.cross_size = kit::fill(1);
+  sub.cross = "center";
+  sub.rtl = a.ar;
+  var pkw = S(PKG_W);
+  if tag { pkw = S(PKG_TAG_W); }
+  var pk = kit::leaf(label(fk, e.pkg, pkw), kit::hug(), kit::hug());
+  pk.fg = th.muted;
+  kit::add(&mut sub, pk);
+  if tag {
+    // inline after the package, so it reads as one string and never as a second column
+    var stt = kit::leaf(txt(a).system_tag, kit::hug(), kit::hug());
+    stt.fg = th.muted;
+    kit::add(&mut sub, stt);
+  }
+  kit::add(&mut col, sub);
+  kit::add(&mut row, col);
+
+  var o = kit::box_col(S(0), P(0));
+  o.main_size = SZ(ROW_H);
+  o.cross_size = kit::fill(1);
+  o.id = id_row(k);
+  o.bg = row.bg;
+  kit::add(&mut o, row);
+  return o;
+}
+
+// The hairline between two rows: it starts where the text starts and runs to the page inset, so
+// the eye reads one column of names rather than a stack of boxes.
+fn build_sep(a: &App) -> kit::Box {
+  let th = theme(a);
+  var sep = kit::box_row(S(0), P(0));
+  sep.main_size = SZ(1);
+  sep.cross_size = kit::fill(1);
+  sep.rtl = a.ar;
+  var lead = kit::leaf("", SZ(SEP_X), SZ(1));
+  kit::add(&mut sep, lead);
+  var ln = kit::leaf("", kit::fill(1), SZ(1));
+  ln.bg = th.border;
+  kit::add(&mut sep, ln);
+  var tail = kit::leaf("", SZ(PAD), SZ(1));
+  kit::add(&mut sep, tail);
+  return sep;
+}
+
+// While the scan is running the content area says what is happening, in the same words as the
+// header line. The empty state is not shown here: its advice ("try another name") is false until
+// something has actually been scanned.
+fn build_loading(a: &App, fk: &kitfont::FontKit) -> kit::Box {
+  let t = txt(a);
+  let th = theme(a);
+  var root = kit::box_col(S(8), P2(PAD, 64));
+  root.main_size = kit::hug();
+  root.cross_size = kit::fill(1);
+  root.cross = "center";
+  var outer = kit::box_col(S(0), P(14));
+  outer.main_size = SZ(64);
+  outer.cross_size = SZ(64);
+  outer.radius = S(20);
+  outer.cross = "center";
+  outer.bg = th.border;
+  var inner = kit::leaf("", SZ(36), SZ(36));
+  inner.bg = th.bg;
+  inner.radius = S(11);
+  kit::add(&mut outer, inner);
+  kit::add(&mut root, outer);
+  var ti = kit::leaf(t.scanning, kit::hug(), kit::hug());
+  ti.fg = th.fg;
+  kit::add(&mut root, ti);
+  var hi = kit::leaf(fit(fk, t.scan_sub, S(280)), kit::hug(), kit::hug());
+  hi.fg = th.muted;
+  kit::add(&mut root, hi);
+  return root;
+}
+
+fn build_empty(a: &App, fk: &kitfont::FontKit) -> kit::Box {
+  let t = txt(a);
+  let th = theme(a);
+  var root = kit::box_col(S(8), P2(PAD, 64));
+  root.main_size = kit::hug();
+  root.cross_size = kit::fill(1);
+  root.cross = "center";
+  // a mark, not a placeholder: an app tile drawn as a card with a window in it
+  var outer = kit::box_col(S(0), P(14));
+  outer.main_size = SZ(64);
+  outer.cross_size = SZ(64);
+  outer.radius = S(20);
+  outer.cross = "center";
+  outer.bg = th.border;
+  var inner = kit::leaf("", SZ(36), SZ(36));
+  inner.bg = th.bg;
+  inner.radius = S(11);
+  kit::add(&mut outer, inner);
+  kit::add(&mut root, outer);
+  var head_word = t.no_apps;
+  if a.scanned { head_word = t.empty; }
+  var ti = kit::leaf(head_word, kit::hug(), kit::hug());
+  ti.fg = th.fg;
+  kit::add(&mut root, ti);
+  var hi = kit::leaf(fit(fk, t.empty_hint, S(280)), kit::hug(), kit::hug());
+  hi.fg = th.muted;
+  kit::add(&mut root, hi);
+  var sp = kit::leaf("", kit::fill(1), SZ(6));
+  kit::add(&mut root, sp);
+  if string::char_len(a.query) > 0 || a.filter != 0 {
+    kit::add(&mut root, pbtn(t.show_all, id_reset(), SZ(40), SZ(148), &btn_style(a)));
+  } else {
+    kit::add(&mut root, pbtn(t.scan_now, id_scan2(), SZ(40), SZ(148), &primary_style(a)));
+  }
+  return root;
+}
+
+pub fn build_content(a: &App, fk: &kitfont::FontKit, first: int64, last: int64) -> kit::Box {
+  var root = kit::box_col(S(0), pxy(0, 4));
+  root.cross = "stretch";
+  root.bg = -1;
+  let n = a.view.len() as int64;
+  if n == 0 {
+    var top = kit::leaf("", kit::fill(1), kit::fill(1));
+    kit::add(&mut root, top);
+    if a.scanning { kit::add(&mut root, build_loading(a, fk)); }
+    else { kit::add(&mut root, build_empty(a, fk)); }
+    var bottom = kit::leaf("", kit::fill(1), kit::fill(1));
+    kit::add(&mut root, bottom);
+    return root;
+  }
+  // Only the rows the viewport can show are built. The two spacers stand in for the rows above and
+  // below, at exactly the height those rows and their hairlines would have taken, so the content is
+  // the same height it would be if every row were built: the scroll extent, the scrollbar and the
+  // offset of every row are unchanged, and a row keeps the id of its own index in the view.
+  let pitch = S(ROW_H) + S(1);
+  if first > 0 {
+    kit::add(&mut root, kit::leaf("", kit::fixed(first * pitch), kit::fill(1)));
+  }
+  var k = first;
+  while k <= last {
+    kit::add(&mut root, build_row(a, fk, k, a.view[k as uint64]));
+    if k < n - 1 { kit::add(&mut root, build_sep(a)); }
+    k += 1;
+  }
+  if last < n - 1 {
+    // One hairline less than the rows it stands in for: the separator that follows the last built
+    // row is already in the tree, and counting it twice would make the content one pixel taller at
+    // the top of the list than at the bottom.
+    kit::add(&mut root, kit::leaf("", kit::fixed((n - 1 - last) * pitch - S(1)), kit::fill(1)));
+  }
+  return root;
+}
+
+// Which view rows the viewport can show, plus one screen of overscan on each side so a drag does
+// not run off the built rows before the next rebuild.
+fn window_for(a: &App, off: int64, vh: int64) -> Win {
+  let n = a.view.len() as int64;
+  let pitch = S(ROW_H) + S(1);
+  if n == 0 || pitch <= 0 { return Win { first: 0, last: 0 - 1 }; }
+  let screen = vh / pitch + 1;
+  var first = off / pitch - screen;
+  if first < 0 { first = 0; }
+  var last = (off + vh) / pitch + screen;
+  if last > n - 1 { last = n - 1; }
+  if first > last { first = last; }
+  return Win { first: first, last: last };
+}
+
+fn kv(a: &App, key: string, value: string) -> kit::Box {
+  let th = theme(a);
+  var row = kit::box_row(S(10), pxy(0, 3));
+  row.main_size = SZ(26);
+  row.cross_size = kit::fill(1);
+  row.cross = "center";
+  row.rtl = a.ar;
+  var k = kit::leaf(key, SZ(88), kit::hug());
+  k.fg = th.muted;
+  kit::add(&mut row, k);
+  var v = kit::leaf(value, kit::hug(), kit::hug());
+  v.fg = th.fg;
+  kit::add(&mut row, v);
+  return row;
+}
+
+// One figure from the detail sheet: the number reads first, its name sits under it.
+fn stat(a: &App, fk: &kitfont::FontKit, value: string, caption: string, w: kit::Size) -> kit::Box {
+  let th = theme(a);
+  var col = kit::box_col(S(2), pxy(12, 9));
+  col.main_size = w;
+  col.cross_size = kit::hug();
+  col.cross = "stretch";
+  col.bg = th.bg;
+  col.radius = S(12);
+  var v = kit::leaf(fit(fk, value, S(130)), kit::hug(), kit::hug());
+  v.fg = th.fg;
+  v.text_align = "center";
+  kit::add(&mut col, v);
+  var c = kit::leaf(caption, kit::hug(), kit::hug());
+  c.fg = th.muted;
+  c.text_align = "center";
+  kit::add(&mut col, c);
+  return col;
+}
+
+fn hline(a: &App) -> kit::Box {
+  let th = theme(a);
+  var row = kit::box_row(S(0), pxy(0, 8));
+  row.main_size = SZ(1 + 16);
+  row.cross_size = kit::fill(1);
+  var ln = kit::leaf("", kit::fill(1), SZ(1));
+  ln.bg = th.border;
+  kit::add(&mut row, ln);
+  return row;
+}
+
+pub fn build_sheet(a: &App, fk: &kitfont::FontKit) -> kit::Box {
+  let t = txt(a);
+  let th = theme(a);
+  var root = kit::box_col(S(0), P(0));
+  root.cross = "stretch";
+  root.bg = -1;
+  var spacer = kit::leaf("", kit::fill(1), kit::fill(1));
+  kit::add(&mut root, spacer);
+  if a.detail < 0 { return root; }
+  let e = &a.entries[a.detail as uint64];
+  var panel = kit::box_col(S(0), kit::Insets { l: S(18), t: S(14), r: S(18), b: S(18) });
+  panel.main_size = kit::hug();
+  panel.cross_size = kit::fill(1);
+  panel.cross = "stretch";
+  panel.bg = th.card_bg;
+  panel.radius = S(24);
+  panel.rtl = a.ar;
+
+  var grow = kit::box_row(S(0), P(0));
+  grow.main_size = SZ(8);
+  grow.cross_size = kit::fill(1);
+  grow.cross = "center";
+  var gsp1 = kit::leaf("", kit::fill(1), SZ(1));
+  kit::add(&mut grow, gsp1);
+  var grip = kit::leaf("", SZ(44), SZ(5));
+  grip.bg = th.border;
+  grip.radius = S(2);
+  kit::add(&mut grow, grip);
+  var gsp2 = kit::leaf("", kit::fill(1), SZ(1));
+  kit::add(&mut grow, gsp2);
+  kit::add(&mut panel, grow);
+
+  // who this is
+  var head = kit::box_row(S(14), pxy(0, 10));
+  head.main_size = SZ(56);
+  head.cross_size = kit::fill(1);
+  head.cross = "center";
+  head.rtl = a.ar;
+  var tile = kit::box_col(S(0), P(0));
+  tile.main_size = SZ(56);
+  tile.cross_size = SZ(56);
+  tile.radius = S(18);
+  tile.bg = tile_color(e.pkg);
+  var mono = kit::leaf(monogram(e.label, e.pkg), kit::fill(1), kit::fill(1));
+  mono.fg = 0xFFFFFF;
+  mono.text_align = "center";
+  mono.cross = "center";
+  kit::add(&mut tile, mono);
+  kit::add(&mut head, tile);
+  var col = kit::box_col(S(2), P(0));
+  col.main_size = kit::fill(1);
+  col.cross_size = kit::hug();
+  col.cross = "start";
+  col.rtl = a.ar;
+  var nm = kit::leaf(fit(fk, e.label, S(176)), kit::hug(), kit::hug());
+  nm.fg = th.fg;
+  kit::add(&mut col, nm);
+  var pkl = kit::leaf(fit(fk, e.pkg, S(176)), kit::hug(), kit::hug());
+  pkl.fg = th.muted;
+  kit::add(&mut col, pkl);
+  kit::add(&mut head, col);
+  kit::add(&mut head, pbtn("x", id_close(), SZ(32), SZ(32), &btn_style(a)));
+  kit::add(&mut panel, head);
+
+  // the numbers, two to a line so a version string is never cut
+  var r1 = kit::box_row(S(10), pxy(0, 6));
+  r1.main_size = kit::hug();
+  r1.cross_size = kit::fill(1);
+  r1.rtl = a.ar;
+  kit::add(&mut r1, stat(a, fk, fmt_size(e.size), t.size, kit::fill(1)));
+  kit::add(&mut r1, stat(a, fk, "SDK " + to_string(e.target), t.target, kit::fill(1)));
+  kit::add(&mut panel, r1);
+  var now = time::now_millis();
+  let d = days_ago(e.first_ms, now);
+  var inst = "-";
+  if d >= 0 { inst = to_string(d) + " " + t.days; }
+  var r2 = kit::box_row(S(10), pxy(0, 0));
+  r2.main_size = kit::hug();
+  r2.cross_size = kit::fill(1);
+  r2.rtl = a.ar;
+  kit::add(&mut r2, stat(a, fk, e.version, t.version, kit::fill(1)));
+  kit::add(&mut r2, stat(a, fk, inst, t.installed, kit::fill(1)));
+  kit::add(&mut panel, r2);
+
+  kit::add(&mut panel, hline(a));
+  kit::add(&mut panel, kv(a, t.pkg, fit(fk, e.pkg, S(176))));
+  kit::add(&mut panel, kv(a, t.path, fit(fk, e.src, S(176))));
+
+  var btns = kit::box_row(S(8), pxy(0, 10));
+  btns.main_size = SZ(46);
+  btns.cross_size = kit::fill(1);
+  btns.cross = "center";
+  btns.rtl = a.ar;
+  kit::add(&mut btns, pbtn(t.extract_one, id_one(), kit::fill(1), SZ(46), &primary_style(a)));
+  kit::add(&mut btns, pbtn(t.copy, id_copy(), SZ(92), SZ(46), &btn_style(a)));
+  kit::add(&mut btns, pbtn(t.share, id_share(), SZ(76), SZ(46), &btn_style(a)));
+  kit::add(&mut panel, btns);
+
+  kit::add(&mut root, panel);
+  return root;
+}
+
+// ---- rebuild, draw, input ------------------------------------------------------------
+
+fn register_buttons(a: &mut App) {
+  let bs = btn_style(a);
+  a.st = kitbutton::new_state(10);
+  kitbutton::register(&mut a.st, id_theme(), bs);
+  kitbutton::register(&mut a.st, id_lang(), bs);
+  kitbutton::register(&mut a.st, id_scan(), bs);
+  kitbutton::register(&mut a.st, id_reset(), bs);
+  let ps = primary_style(a);
+  kitbutton::register(&mut a.st, id_extract(), ps);
+  kitbutton::register(&mut a.st, id_select_all(), bs);
+  kitbutton::register(&mut a.st, id_one(), ps);
+  kitbutton::register(&mut a.st, id_scan2(), ps);
+  kitbutton::register(&mut a.st, id_copy(), bs);
+  kitbutton::register(&mut a.st, id_share(), bs);
+  if count_sel(a) == 0 || a.queue.len() > 0 {
+    kitbutton::set_disabled(&mut a.st, id_extract(), true);
+  }
+  // Nothing to select on the first frame, so the select-all button is dead until rows exist.
+  if a.view.len() == 0 {
+    kitbutton::set_disabled(&mut a.st, id_select_all(), true);
+  }
+  if a.scanning {
+    kitbutton::set_disabled(&mut a.st, id_scan(), true);
+    kitbutton::set_disabled(&mut a.st, id_scan2(), true);
+  }
+}
+
+pub fn rebuild(a: &mut App) {
+  // monogram letters draw at title size, so they are titles before anything is measured
+  var monos: Vec<string> = Vec::new();
+  var i: int64 = 0;
+  let n = a.view.len() as int64;
+  while i < n {
+    let e = &a.entries[a.view[i as uint64] as uint64];
+    monos.push(monogram(e.label, e.pkg));
+    i += 1;
+  }
+  var j: int64 = 0;
+  let m = monos.len() as int64;
+  while j < m {
+    let mc = monos[j as uint64];
+    let have = in_titles(&a.fk, mc);
+    if !have { a.fk.titles.push(mc); }
+    j += 1;
+  }
+  // The screen title and every app name are the strong line: they are registered once and stay
+  // at the title size, so a name never has to compete with its own package line.
+  let ti = txt(a).title;
+  let have_ti = in_titles(&a.fk, ti);
+  if !have_ti { a.fk.titles.push(ti); }
+  let ttl = txt(a);
+  let have_na = in_titles(&a.fk, ttl.no_apps);
+  if !have_na { a.fk.titles.push(ttl.no_apps); }
+  let have_em = in_titles(&a.fk, ttl.empty);
+  if !have_em { a.fk.titles.push(ttl.empty); }
+  var q: int64 = 0;
+  let nv = a.view.len() as int64;
+  while q < nv {
+    let lb = a.entries[a.view[q as uint64] as uint64].label;
+    let have_lb = in_titles(&a.fk, lb);
+    if !have_lb { a.fk.titles.push(lb); }
+    q += 1;
+  }
+  register_buttons(a);
+  // The metrics the kit measures with hold the title list they were built with, and most titles
+  // here arrive with the data, after the font kit was built. Refresh them when the list has grown
+  // so a label registered as a title is measured at the size it is drawn at - otherwise every app
+  // name is measured at body size and its box comes out narrower than the word inside it. The
+  // comparison keeps an unchanged rebuild free: the two lists are equal until a title is added.
+  if a.fk.m.titles.len() != a.fk.titles.len() {
+    a.fk.m.titles = Vec::new();
+    kittext::set_title_size(&mut a.fk.m, a.fk.ty_title, a.lh_t, &a.fk.titles);
+  }
+
+  var chrome = build_chrome(a, &a.fk);
+  kittext::apply(&mut chrome, &a.fk.m);
+  kit::layout(&mut chrome, SW, a.h);
+  kitbutton::apply(&mut chrome, &a.st);
+  // the gap child is the list viewport; find it by id so the chrome can change shape
+  var gap = kit::Rect { x: 0, y: 0, w: SW, h: 100 };
+  var gi: uint64 = 0;
+  while gi < chrome.children.len() {
+    if chrome.children[gi].id == id_gap() { gap = chrome.children[gi].rect; }
+    gi += 1;
+  }
+  let off = kitscroll::offset(&a.sc);
+  a.sc = kitscroll::new(gap.x, gap.y, gap.w, gap.h);
+  a.chrome = chrome;
+
+  let vp = kitscroll::viewport(&a.sc);
+  let win = window_for(a, off, vp.h);
+  a.win_first = win.first;
+  a.win_last = win.last;
+  var content = build_content(a, &a.fk, win.first, win.last);
+  kittext::apply(&mut content, &a.fk.m);
+  // A control that paints enabled while it is disabled teaches the person it does not listen.
+  // The chrome and the sheet were styled; the content tree was not, and buttons live there now.
+  kitbutton::apply(&mut content, &a.st);
+  kitscroll::layout(&mut a.sc, &mut content);
+  kitscroll::set_offset(&mut a.sc, off);
+  kitscroll::sync(&mut a.sc, &mut content);
+  a.content = content;
+
+  var sheet = build_sheet(a, &a.fk);
+  kittext::apply(&mut sheet, &a.fk.m);
+  kit::layout(&mut sheet, SW, a.h);
+  kitbutton::apply(&mut sheet, &a.st);
+  a.sheet = sheet;
+
+  a.built = true;
+  a.dirty = false;
+}
+
+fn pack(rgb: int64) -> uint32 {
+  return gfx::rgba(((rgb / 65536) % 256) as uint32, ((rgb / 256) % 256) as uint32, (rgb % 256) as uint32, 255);
+}
+
+fn paint(fk: &kitfont::FontKit, b: &mut kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>, lh_t: int64, lh_b: int64) {
+  let runs = kittext::collect_runs(b);
+  let saved = kittext::mute(b);
+  kitdraw::draw(b, c, imgs);
+  kitfont::draw_runs(fk, c, &runs, lh_t, lh_b);
+  kittext::unmute(b, &saved);
+}
+
+// The list, clipped to its viewport, with the rows outside it skipped.
+pub fn paint_list(a: &mut App, c: &mut gfx::Canvas) {
+  let imgs: Vec<comp::Img> = Vec::new();
+  let vp = kitscroll::viewport(&a.sc);
+  if vp.h <= 0 { return; }
+  gfx::set_clip(c, vp.x as int32, vp.y as int32, vp.w as int32, vp.h as int32);
+  let n = a.content.children.len() as int64;
+  var k: int64 = 0;
+  while k < n {
+    let r = a.content.children[k as uint64].rect;
+    if r.y + r.h > vp.y && r.y < vp.y + vp.h {
+      let rid = a.content.children[k as uint64].id;
+      paint(&a.fk, &mut a.content.children[k as uint64], c, &imgs, a.lh_t, a.lh_b);
+      // The list is a row and then a separator, so a row's place among the children is not its
+      // place in the view. The row id carries the view index, and the tile is found inside it.
+      if rid >= id_row(0) && rid < id_row(0) + 1000 { paint_row_icon(a, k, rid - id_row(0), c); }
+    }
+    k += 1;
+  }
+  gfx::set_clip(c, 0, 0, SW as int32, a.h as int32);
+}
+
+fn find_rect(b: &kit::Box, id: int64) -> kit::Rect {
+  if b.id == id { return b.rect; }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    let r = find_rect(&b.children[i], id);
+    if r.w > 0 { return r; }
+    i += 1;
+  }
+  return kit::Rect { x: 0, y: 0, w: 0, h: 0 };
+}
+
+fn icon_of(a: &App, ei: int64) -> int64 {
+  var i: uint64 = 0;
+  while i < a.icons.len() {
+    if a.icons[i].ei == ei { return i as int64; }
+    i += 1;
+  }
+  return 0 - 1;
+}
+
+// Rounds the four corners of a freshly blitted icon to the tile's radius by painting the pixels
+// outside the arc in the row's own background, so a real icon and a monogram tile have the same
+// silhouette in the same list. A launcher masks its icons; the list has to do it here.
+fn round_icon_corners(c: &mut gfx::Canvas, r: kit::Rect, radius: int64, bg: uint32) {
+  if radius <= 0 || r.w <= radius * 2 || r.h <= radius * 2 { return; }
+  let rr = radius * radius;
+  var cy: int64 = 0;
+  while cy < radius {
+    var cx: int64 = 0;
+    while cx < radius {
+      let dx = radius - 1 - cx;
+      let dy = radius - 1 - cy;
+      if dx * dx + dy * dy > rr {
+        let xl = (r.x + cx) as int32;
+        let xr = (r.x + r.w - 1 - cx) as int32;
+        let yt = (r.y + cy) as int32;
+        let yb = (r.y + r.h - 1 - cy) as int32;
+        gfx::px_set(c, xl, yt, bg);
+        gfx::px_set(c, xr, yt, bg);
+        gfx::px_set(c, xl, yb, bg);
+        gfx::px_set(c, xr, yb, bg);
+      }
+      cx += 1;
+    }
+    cy += 1;
+  }
+}
+
+fn paint_row_icon(a: &App, ci: int64, k: int64, c: &mut gfx::Canvas) {
+  if ci < 0 || (ci as uint64) >= a.content.children.len() { return; }
+  if k < 0 || (k as uint64) >= a.view.len() { return; }
+  let ei = a.view[k as uint64];
+  let slot = icon_of(a, ei);
+  if slot < 0 { return; }
+  let r = find_rect(&a.content.children[ci as uint64], id_tile(k));
+  if r.w <= 0 { return; }
+  comp::blit_img_scaled(c, &a.icons[slot as uint64].img, r.x as int32, r.y as int32, r.w as int32, r.h as int32);
+  let th = theme(a);
+  var bg = pack(th.bg);
+  if a.sel[ei as uint64] { bg = pack(th.card_bg); }
+  round_icon_corners(c, r, S(14), bg);
+}
+
+// The chrome over the list: its header block and its bar are opaque, so no row can show through.
+pub fn paint_chrome(a: &mut App, c: &mut gfx::Canvas) {
+  let imgs: Vec<comp::Img> = Vec::new();
+  paint(&a.fk, &mut a.chrome, c, &imgs, a.lh_t, a.lh_b);
+}
+
+pub fn draw(a: &mut App, c: &mut gfx::Canvas) {
+  // The built rows cover the viewport and a screen either side. Once the offset leaves that, the
+  // tree has to be rebuilt around the new window before anything is painted, or the list scrolls
+  // into rows that were never built.
+  if a.built {
+    let vpw = kitscroll::viewport(&a.sc);
+    let w = window_for(a, kitscroll::offset(&a.sc), vpw.h);
+    if w.first != a.win_first || w.last != a.win_last { a.dirty = true; }
+  }
+  if !a.dirty && !a.paint_due && a.built { return; }   // nothing changed, nothing to rasterise
+  if a.dirty || !a.built { rebuild(a); }
+  // A scroll moves the list and touches nothing else, so the frame only has to repaint the
+  // viewport: the header block and the bar stay exactly as they were painted.
+  if a.list_only && !a.dirty && a.built {
+    a.paint_due = false;
+    a.list_only = false;
+    let vp = kitscroll::viewport(&a.sc);
+    if vp.h > 0 {
+      gfx::fill_rect(c, vp.x as int32, vp.y as int32, vp.w as int32, vp.h as int32, pack(theme(a).bg));
+    }
+    paint_list(a, c);
+    return;
+  }
+  a.paint_due = false;
+  a.list_only = false;
+  let th = theme(a);
+  gfx::clear(c, pack(th.bg));
+  let imgs: Vec<comp::Img> = Vec::new();
+  paint_list(a, c);
+  paint(&a.fk, &mut a.chrome, c, &imgs, a.lh_t, a.lh_b);
+
+  if a.detail >= 0 {
+    gfx::fill_rect(c, 0, 0, SW as int32, a.h as int32, gfx::rgba(0, 0, 0, 130));
+    paint(&a.fk, &mut a.sheet, c, &imgs, a.lh_t, a.lh_b);
+  }
+}
+
+fn ev(kind: string, x: int64, y: int64) -> touch::Event {
+  return touch::Event { kind: kind, x: x, y: y, vx: 0, vy: 0 };
+}
+
+fn in_vp(a: &App, x: int64, y: int64) -> bool { return kitscroll::in_viewport(&a.sc, x, y); }
+
+fn select_all(a: &mut App) {
+  let n = count_sel(a);
+  var target = true;
+  if n > 0 { target = false; }
+  var i: int64 = 0;
+  let m = a.view.len() as int64;
+  while i < m {
+    let ei = a.view[i as uint64];
+    a.sel[ei as uint64] = target;
+    i += 1;
+  }
+}
+
+fn start_extract(a: &mut App) {
+  var q: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  let m = a.view.len() as int64;
+  while i < m {
+    let ei = a.view[i as uint64];
+    if a.sel[ei as uint64] { q.push(ei); }
+    i += 1;
+  }
+  if q.len() == 0 { return; }
+  a.queue = q;
+  a.qpos = 0;
+  a.ok_n = 0;
+  a.fail_n = 0;
+  a.action = "extract";
+}
+
+fn tap(a: &mut App, id: int64) {
+  if id == id_theme() { a.dark = !a.dark; a.dirty = true; return; }
+  if id == id_lang() { a.ar = !a.ar; a.dirty = true; return; }
+  if id == id_search() { a.action = "kb_show"; return; }
+  if id == id_clear() { a.query = ""; a.action = "kb_clear"; rebuild_view(a); a.dirty = true; return; }
+  if id >= id_chip_all() && id <= id_chip_sys() {
+    a.filter = id - id_chip_all();
+    rebuild_view(a);
+    a.dirty = true;
+    return;
+  }
+  if id == id_sort() {
+    a.sort = (a.sort + 1) % 3;
+    rebuild_view(a);
+    a.dirty = true;
+    return;
+  }
+  if id == id_select_all() { select_all(a); a.dirty = true; return; }
+  if id == id_extract() { start_extract(a); a.dirty = true; return; }
+  if id == id_close() { a.detail = 0 - 1; a.dirty = true; return; }
+  if id == id_status() { if !a.scanning { a.action = "scan"; } return; }
+  if id == id_scan() || id == id_scan2() { if !a.scanning { a.action = "scan"; } return; }
+  if id == id_reset() {
+    a.query = "";
+    a.filter = 0;
+    a.action = "kb_clear";
+    rebuild_view(a);
+    a.dirty = true;
+    return;
+  }
+  if id == id_copy() {
+    if a.detail >= 0 { a.arg = a.entries[a.detail as uint64].pkg; a.action = "copy"; }
+    return;
+  }
+  if id == id_share() {
+    if a.detail >= 0 { a.argi = a.detail; a.action = "share"; }
+    return;
+  }
+  if id == id_one() {
+    if a.detail >= 0 {
+      var q: Vec<int64> = Vec::new();
+      q.push(a.detail);
+      a.queue = q;
+      a.qpos = 0;
+      a.action = "extract";
+    }
+    return;
+  }
+  if id >= 2000 && id < 3000 {
+    let k = id - 2000;
+    if k < a.view.len() as int64 {
+      let ei = a.view[k as uint64];
+      let was = a.sel[ei as uint64];
+      a.sel[ei as uint64] = !was;
+      a.dirty = true;
+    }
+    return;
+  }
+  if id >= 1000 && id < 2000 {
+    let k = id - 1000;
+    if k < a.view.len() as int64 { a.detail = a.view[k as uint64]; a.dirty = true; }
+  }
+}
+
+pub fn on_event(a: &mut App, kind: string, x: int64, y: int64) {
+  if a.detail >= 0 {
+    if kind == "down" { a.tap_id = kit::hit(&a.sheet, x, y); }
+    else if kind == "up" {
+      let id = a.tap_id;
+      a.tap_id = 0;
+      if id > 0 { tap(a, id); }
+    }
+    a.dirty = true;
+    return;
+  }
+  if kind == "down" {
+    a.tap_id = 0;
+    let inv = kitscroll::in_viewport(&a.sc, x, y);
+    if inv {
+      let r = kitscroll::on_event(&mut a.sc, ev(kind, x, y));
+      if r != 2 { a.tap_id = kit::hit(&a.content, x, y); }
+    } else {
+      kitbutton::on_event(&mut a.st, &a.chrome, ev(kind, x, y));
+      a.tap_id = kit::hit(&a.chrome, x, y);
+    }
+    a.dirty = true;
+    return;
+  }
+  if kind == "move" {
+    let invm = kitscroll::in_viewport(&a.sc, x, y);
+    if invm {
+      let r = kitscroll::on_event(&mut a.sc, ev(kind, x, y));
+      if r == 2 { a.tap_id = 0; }
+    }
+    kitscroll::sync(&mut a.sc, &mut a.content);
+    // The boxes only moved. draw() rebuilds when the window itself has to move.
+    a.paint_due = true;
+    a.list_only = true;
+    return;
+  }
+  if kind == "up" || kind == "cancel" {
+    var scrolled = false;
+    let invu = kitscroll::in_viewport(&a.sc, x, y);
+    let drag = kitscroll::is_dragging(&a.sc);
+    if invu || drag {
+      let r = kitscroll::on_event(&mut a.sc, ev(kind, x, y));
+      if r == 2 { scrolled = true; }
+      kitscroll::sync(&mut a.sc, &mut a.content);
+    }
+    let id = a.tap_id;
+    a.tap_id = 0;
+    if !scrolled && id > 0 && kind == "up" {
+      var now: int64 = 0;
+      if invu { now = kit::hit(&a.content, x, y); }
+      else { now = kit::hit(&a.chrome, x, y); }
+      if now == id { tap(a, id); }
+    }
+    if !a.dirty { a.paint_due = true; a.list_only = true; }
+    return;
+  }
+}
+
+// One scroll step, the way a drag or a fling moves the list: rects shift, nothing rebuilds.
+pub fn scroll_by(a: &mut App, dy: int64) {
+  let off = kitscroll::offset(&a.sc) + dy;
+  kitscroll::set_offset(&mut a.sc, off);
+  kitscroll::sync(&mut a.sc, &mut a.content);
+  a.paint_due = true;
+  a.list_only = true;
+}
+
+// One frame of fling: returns true while the list is still moving.
+pub fn tick(a: &mut App, dt: int64) -> bool {
+  let moved = kitscroll::tick(&mut a.sc, dt);
+  if moved {
+    // positions only: a fling must not re-lay out the tree, or a 719-app list rebuilds 60 times
+    // a second. draw() repaints from the shifted rects without a rebuild.
+    kitscroll::sync(&mut a.sc, &mut a.content);
+    a.paint_due = true;
+    a.list_only = true;
+  }
+  if string::char_len(a.toast) > 0 && a.toast_until > 0 && time::now_millis() > a.toast_until {
+    a.toast = "";
+    a.toast_until = 0;
+    a.dirty = true;
+  }
+  return moved;
+}
+
+// ---- what main.ruu calls -------------------------------------------------------------
+
+pub fn set_h(a: &mut App, h: int64) {
+  var hh = h;
+  if hh < S(640) { hh = S(640); }
+  if hh != a.h { a.h = hh; a.dirty = true; }
+}
+
+pub fn scan_begin(a: &mut App) {
+  a.entries = Vec::new();
+  a.sel = Vec::new();
+  a.view = Vec::new();
+  a.scanning = true;
+  a.scan_done = 0;
+  a.scan_total = 0;
+  a.scan_err = "";
+  a.detail = 0 - 1;
+  a.queue = Vec::new();
+  a.qpos = 0;
+  a.dirty = true;
+}
+
+pub fn scan_progress(a: &mut App, total: int64) {
+  a.scan_total = total;
+  a.dirty = true;
+}
+
+// A string the app did not build at compile time can carry a code point no embedded face has, and
+// then it draws as a box on the host and as an arbitrary fallback glyph on a phone. Every run-time
+// string is filtered here, once, at the point it enters the app.
+fn text_safe(fk: &kitfont::FontKit, s: string) -> string {
+  return kitfont::covered_text(fk, s);
+}
+
+pub fn add_entry(a: &mut App, e: Entry) {
+  // The label and the package come off the phone: another app's name is free text and can hold a
+  // script the embedded faces do not cover. A label that loses every code point falls back to the
+  // package name, which is ASCII and always drawable.
+  var label = text_safe(&a.fk, e.label);
+  if string::char_len(label) == 0 { label = e.pkg; }
+  let pkg = text_safe(&a.fk, e.pkg);
+  let ver = text_safe(&a.fk, e.version);
+  a.entries.push(Entry { pkg: pkg, label: label, version: ver, vcode: e.vcode, size: e.size,
+    system: e.system, target: e.target, src: e.src, first_ms: e.first_ms, status: e.status, note: e.note });
+  a.sel.push(false);
+  a.scan_done = a.entries.len() as int64;
+  // No rebuild here. The whole list arrives inside one blocking scan, and no frame is drawn
+  // between two add_entry calls, so a filter+sort pass every few entries re-ordered a list nobody
+  // could see: 119 passes over a growing 719-entry list measured 830 ms of the 918 ms the scan
+  // spent adding entries. scan_end does the one rebuild that matters.
+  a.dirty = true;
+}
+
+pub fn scan_end(a: &mut App, err: string) {
+  a.scanning = false;
+  a.scanned = true;
+  a.scan_err = err;
+  rebuild_view(a);
+  a.dirty = true;
+}
+
+pub fn set_query(a: &mut App, q: string) {
+  if q == a.query { return; }
+  a.query = q;
+  rebuild_view(a);
+  a.dirty = true;
+}
+
+// A notice stays until something replaces it: for a state the user has to be able to read at any
+// moment, not a message that disappears after three seconds.
+pub fn set_notice(a: &mut App, s: string) {
+  a.toast = text_safe(&a.fk, s);
+  a.toast_until = time::now_millis() + 86400000;
+  a.dirty = true;
+}
+
+// ---- where the icons go ---------------------------------------------------------------------
+//
+// app.ruu owns the layout, so it is the only place that knows where a row's icon tile is. The
+// Android entry point asks for that rectangle and draws the decoded PNG into it with img::blit;
+// nothing about Android leaks in here.
+
+pub fn view_len(a: &App) -> int64 { return a.view.len() as int64; }
+
+pub fn view_entry(a: &App, k: int64) -> int64 { return a.view[k as uint64]; }
+
+
+// The icon tile of view row k in device pixels, or a zero rect when the row is not laid out.
+pub fn tile_box(a: &App, k: int64) -> kit::Rect {
+  if k < 0 { return kit::Rect { x: 0, y: 0, w: 0, h: 0 }; }
+  let n = a.content.children.len() as int64;
+  var i: int64 = 0;
+  while i < n {
+    if a.content.children[i as uint64].id == id_row(k) {
+      return find_rect(&a.content.children[i as uint64], id_tile(k));
+    }
+    i += 1;
+  }
+  return kit::Rect { x: 0, y: 0, w: 0, h: 0 };
+}
+
+// Where an entry sits in the view, or -1 when the current filter hides it.
+fn view_pos(a: &App, ei: int64) -> int64 {
+  var k: int64 = 0;
+  let n = a.view.len() as int64;
+  while k < n {
+    if a.view[k as uint64] == ei { return k; }
+    k += 1;
+  }
+  return 0 - 1;
+}
+
+// Drops the one stored icon whose row is farthest outside the built window.
+fn evict_far(a: &mut App) {
+  if a.icons.len() == 0 { return; }
+  var best: uint64 = 0;
+  var best_d: int64 = 0 - 2;
+  var i: uint64 = 0;
+  while i < a.icons.len() {
+    let p = view_pos(a, a.icons[i].ei);
+    var d: int64 = 0;
+    if p < 0 { d = 1000000; }
+    else if p < a.win_first { d = a.win_first - p; }
+    else if p > a.win_last { d = p - a.win_last; }
+    if d > best_d { best_d = d; best = i; }
+    i += 1;
+  }
+  var keep: Vec<IconImg> = Vec::new();
+  var j: uint64 = 0;
+  while j < a.icons.len() {
+    if j != best { keep.push(a.icons[j]); }
+    j += 1;
+  }
+  a.icons = keep;
+}
+
+// Decodes one app's icon PNG and keeps it. Returns true when the entry now has pixels: the Android
+// entry point calls this with the path the wrapper wrote, the host harness with a file it made.
+pub fn load_icon(a: &mut App, ei: int64, path: string) -> bool {
+  if icon_of(a, ei) >= 0 { return true; }
+  // Full is not a reason to stop drawing icons: drop the stored icon that is farthest from what is
+  // on screen and keep going. Returning false here left icon_need asking for the same row on every
+  // frame, so the same PNG was fetched and decoded again and again and never shown.
+  if a.icons.len() >= 128 { evict_far(a); }
+  let b = match fs::read_bytes(path) {
+    Ok(x) => x,
+    Err(e) => { a.icon_bad += 1; return false; }
+  };
+  let h = img::decode(b);
+  if h <= 0 { a.icon_bad += 1; return false; }
+  let w = img::width(h);
+  let hh = img::height(h);
+  if w <= 0 || hh <= 0 { img::free(h); a.icon_bad += 1; return false; }
+  var px: Vec<uint32> = Vec::new();
+  var y: int64 = 0;
+  while y < hh {
+    var x: int64 = 0;
+    while x < w {
+      px.push(img::px(h, x, y) as uint32);
+      x += 1;
+    }
+    y += 1;
+  }
+  img::free(h);
+  a.icons.push(IconImg { ei: ei, img: comp::Img { w: w as int32, h: hh as int32, px: px } });
+  a.paint_due = true;
+  // Only a list-only repaint when the frame has already been drawn once: asking for an icon before
+  // the first paint must not skip the header, which is what a list-only frame does.
+  if a.built { a.list_only = true; } else { a.dirty = true; }
+  return true;
+}
+
+// The entry index on screen that still has no icon, or -1. Only the visible rows are asked for, so
+// opening the list costs a handful of icons and not one per installed app.
+pub fn icon_need(a: &App) -> int64 {
+  let rh = S(ROW_H);
+  if rh <= 0 { return 0 - 1; }
+  let vp = kitscroll::viewport(&a.sc);
+  let off = kitscroll::offset(&a.sc);
+  var k = off / rh - 1;
+  if k < 0 { k = 0; }
+  let last = (off + vp.h) / rh + 1;
+  let n = a.view.len() as int64;
+  while k <= last && k < n {
+    let ei = a.view[k as uint64];
+    if icon_of(a, ei) < 0 { return ei; }
+    k += 1;
+  }
+  return 0 - 1;
+}
+
+pub fn entry_pkg(a: &App, ei: int64) -> string { return a.entries[ei as uint64].pkg; }
+
+pub fn entry_label(a: &App, ei: int64) -> string { return a.entries[ei as uint64].label; }
+
+pub fn notice(a: &App) -> string { return a.toast; }
+
+// Every string the app is holding in its three trees, checked against the fonts. Empty means the
+// screen can draw everything it has; the harness prints it after every render, so a run-time string
+// with a code point no face covers fails a render instead of shipping a box.
+fn walk_uncovered(fk: &kitfont::FontKit, b: &kit::Box, out: &mut Vec<string>) {
+  if string::char_len(b.text) > 0 {
+    let u = kitfont::uncovered(fk, b.text);
+    if string::char_len(u) > 0 { out.push("[" + b.text + "] lacks " + u); }
+  }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    walk_uncovered(fk, &b.children[i], out);
+    i += 1;
+  }
+}
+
+pub fn uncovered_in_tree(a: &App) -> string {
+  var v: Vec<string> = Vec::new();
+  walk_uncovered(&a.fk, &a.chrome, &mut v);
+  walk_uncovered(&a.fk, &a.content, &mut v);
+  walk_uncovered(&a.fk, &a.sheet, &mut v);
+  var s = "";
+  var i: uint64 = 0;
+  while i < v.len() { s = s + v[i] + " "; i += 1; }
+  return s;
+}
+
+
+
+pub fn icon_loaded(a: &App) -> int64 { return a.icons.len() as int64; }
+
+pub fn icon_summary(a: &App) -> string {
+  return to_string(a.icons.len()) + "/" + to_string(a.icon_bad);
+}
+
+pub fn set_toast(a: &mut App, s: string) {
+  a.toast = text_safe(&a.fk, s);
+  a.toast_until = time::now_millis() + 3200;
+  a.dirty = true;
+}
+
+pub fn take_action(a: &mut App) -> string {
+  let v = a.action;
+  a.action = "";
+  return v;
+}
+
+pub fn action_arg(a: &App) -> string { return a.arg; }
+pub fn action_idx(a: &App) -> int64 { return a.argi; }
+
+pub fn busy(a: &App) -> bool { return a.queue.len() > 0; }
+
+pub fn current(a: &App) -> Entry {
+  if (a.qpos as uint64) < a.queue.len() {
+    let ei = a.queue[a.qpos as uint64];
+    return a.entries[ei as uint64];
+  }
+  return Entry { pkg: "", label: "", version: "", vcode: 0, size: 0, system: false,
+    target: 0, src: "", first_ms: 0, status: "", note: "" };
+}
+
+// The result of one extraction. ok=false carries the reason in note, and the row says it: a
+// batch that reports "12 saved" while three rows silently stayed empty is the bug this avoids.
+pub fn finish_item(a: &mut App, ok: bool, note: string) {
+  if (a.qpos as uint64) >= a.queue.len() {
+    a.queue = Vec::new();
+    a.qpos = 0;
+    return;
+  }
+  let ei = a.queue[a.qpos as uint64];
+  if ok {
+    a.entries[ei as uint64].status = "done";
+    a.entries[ei as uint64].note = "";
+    a.ok_n += 1;
+  } else {
+    a.entries[ei as uint64].status = "fail";
+    a.entries[ei as uint64].note = note;
+    a.fail_n += 1;
+  }
+  a.qpos += 1;
+  a.dirty = true;
+  if (a.qpos as uint64) < a.queue.len() {
+    a.action = "extract";
+  } else {
+    let t = txt(a);
+    var msg = to_string(a.ok_n) + " " + t.saved;
+    if a.fail_n > 0 { msg = msg + " · " + to_string(a.fail_n) + " " + t.failed; }
+    a.toast = msg;
+    a.toast_until = time::now_millis() + 4000;
+    a.queue = Vec::new();
+    a.qpos = 0;
+    a.detail = 0 - 1;
+  }
+}
+
+// Called when a scan or an extraction wants the list to look fresh again.
+pub fn refresh(a: &mut App) {
+  rebuild_view(a);
+  a.dirty = true;
+}
+
+// Small setters the host harness uses to put the app in a state worth photographing. They are the
+// same state changes a tap makes, so a screenshot cannot show a screen a finger cannot reach.
+pub fn set_dark(a: &mut App, on: bool) { a.dark = on; a.dirty = true; }
+pub fn set_lang_ar(a: &mut App, ar: bool) { a.ar = ar; a.dirty = true; }
+pub fn set_detail(a: &mut App, ei: int64) { a.detail = ei; a.dirty = true; }
+pub fn select_one(a: &mut App, ei: int64) {
+  if (ei as uint64) < a.sel.len() { a.sel[ei as uint64] = true; a.dirty = true; }
+}
+pub fn mark_done(a: &mut App, ei: int64) {
+  if (ei as uint64) < a.entries.len() { a.entries[ei as uint64].status = "done"; a.dirty = true; }
+}
+pub fn mark_failed(a: &mut App, ei: int64, why: string) {
+  if (ei as uint64) < a.entries.len() {
+    a.entries[ei as uint64].status = "fail";
+    a.entries[ei as uint64].note = why;
+    a.dirty = true;
+  }
+}
+pub fn set_filter(a: &mut App, f: int64) { a.filter = f; rebuild_view(a); a.dirty = true; }
+pub fn set_sort(a: &mut App, s: int64) { a.sort = s; rebuild_view(a); a.dirty = true; }
+pub fn view_count(a: &App) -> int64 { return a.view.len() as int64; }
+
+// Every word the UI can show, in both languages, so a host check can prove the embedded fonts
+// cover all of it (a missing glyph draws as nothing or as a box on the phone).
+pub fn all_text() -> string {
+  let x = txt_ar();
+  let y = txt_en();
+  return x.title + x.subtitle + x.search + x.all + x.user + x.sys + x.by_name + x.by_size
+    + x.by_date + x.extract + x.extract_one + x.select_all + x.clear_sel + x.close + x.copy
+    + x.share + x.details + x.scanning + x.apps + x.selected + x.empty + x.version + x.size
+    + x.target + x.pkg + x.path + x.installed + x.saved + x.failed + x.copied + x.working
+    + x.of + x.scan + x.rescan + x.system_tag + x.user_tag + x.days + x.done_tag + x.fail_tag
+    + x.wait_tag + x.scan_now + x.scan_fail + x.scan_sub + x.no_apps + x.empty_hint + x.show_all + x.sort_lbl
+    + x.count_apps + x.saved_in
+    + y.title + y.subtitle + y.search + y.all + y.user + y.sys + y.by_name + y.by_size
+    + y.by_date + y.extract + y.extract_one + y.select_all + y.clear_sel + y.close + y.copy
+    + y.share + y.details + y.scanning + y.apps + y.selected + y.empty + y.version + y.size
+    + y.target + y.pkg + y.path + y.installed + y.saved + y.failed + y.copied + y.working
+    + y.of + y.scan + y.rescan + y.system_tag + y.user_tag + y.days + y.done_tag + y.fail_tag
+    + y.wait_tag + y.scan_now + y.scan_fail + y.scan_sub + y.no_apps + y.empty_hint + y.show_all + y.sort_lbl
+    + y.count_apps + y.saved_in;
+}
+
+// Debug: one line per label, with the numbers that decide whether a box is too small for its
+// text. The same code runs in the host harness and on the phone, so the two tables compare.
+// w is the rect the layout gave; kit is what the kit thinks the text needs; font is what the
+// shaper says at the size this run draws at; ink is the x extent of the drawn outlines.
+pub fn print_label_table(a: &App, frame: string) {
+  print("LABELS frame=" + frame + " scale=" + to_string(SW) + " ty_body=" + to_string(a.fk.ty_body) + " ty_title=" + to_string(a.fk.ty_title));
+  print_label_lines(a, &a.chrome, "chrome");
+  print_label_lines(a, &a.content, "content");
+}
+
+fn label_px(a: &App, t: string) -> int64 {
+  var i: uint64 = 0;
+  while i < a.fk.titles.len() {
+    if a.fk.titles[i] == t { return a.fk.ty_title; }
+    i += 1;
+  }
+  return a.fk.ty_body;
+}
+
+fn print_label_lines(a: &App, root: &kit::Box, tag: string) {
+  let runs = kittext::collect_runs(root);
+  print("LABEL " + tag + " runs=" + to_string(runs.len() as int64));
+  var i: uint64 = 0;
+  while i < runs.len() {
+    let t = runs[i].text;
+    let px = label_px(a, t);
+    let km = kittext::measure(&a.fk.m, t);
+    var fm: int64 = 0;
+    if runs[i].rtl { fm = (shape::measure_rtl(&a.fk.fr, t, px) + 255) / 256; }
+    else { fm = (shape::measure_ltr(&a.fk.f, t, px) + 255) / 256; }
+    let ink = ink_extent(a, t, runs[i].x, runs[i].w, runs[i].align, runs[i].y, px, runs[i].rtl);
+    print("LABEL " + tag + " y=" + to_string(runs[i].y) + " x=" + to_string(runs[i].x) + " w=" + to_string(runs[i].w) + " px=" + to_string(px) + " align=[" + runs[i].align + "] rtl=" + to_string(runs[i].rtl) + " kit=" + to_string(km) + " font=" + to_string(fm) + " ink=" + ink + " [" + t + "]");
+    i += 1;
+  }
+}
+
+// Where the renderer puts this run and how far its outlines reach, in whole pixels. Same anchor
+// arithmetic as kitfont::draw_one, so ink and rect are directly comparable.
+fn ink_extent(a: &App, s: string, x: int64, w: int64, align: string, y: int64, px: int64, rtl: bool) -> string {
+  var adv: int64 = 0;
+  if rtl { adv = (shape::measure_rtl(&a.fk.fr, s, px) + 255) / 256; }
+  else { adv = (shape::measure_ltr(&a.fk.f, s, px) + 255) / 256; }
+  var x0 = x;
+  if align == "center" {
+    let slack = w - adv;
+    if slack > 0 { x0 = x + slack / 2; }
+  }
+  var xr = x0 + w;
+  if align == "center" { xr = x0 + adv; }
+  var lo: int64 = 0;
+  var hi: int64 = 0;
+  var any = false;
+  if rtl {
+    let lay = shape::layout_rtl(&a.fk.fr, s, xr * 256, y * 256, px);
+    var i: uint64 = 0;
+    while i < lay.len() {
+      let p = ttfpath::glyph_path(&a.fk.fr, lay[i], px);
+      var j: uint64 = 0;
+      while j < p.xs.len() {
+        let ax = lay[i + 1] + p.xs[j];
+        if !any { lo = ax; hi = ax; any = true; }
+        if ax < lo { lo = ax; }
+        if ax > hi { hi = ax; }
+        j += 1;
+      }
+      i += 3;
+    }
+  } else {
+    let lay = shape::layout_ltr(&a.fk.f, s, x0 * 256, y * 256, px);
+    var i: uint64 = 0;
+    while i < lay.len() {
+      let p = ttfpath::glyph_path(&a.fk.f, lay[i], px);
+      var j: uint64 = 0;
+      while j < p.xs.len() {
+        let ax = lay[i + 1] + p.xs[j];
+        if !any { lo = ax; hi = ax; any = true; }
+        if ax < lo { lo = ax; }
+        if ax > hi { hi = ax; }
+        j += 1;
+      }
+      i += 3;
+    }
+  }
+  if !any { return "none"; }
+  return to_string(lo / 256) + ".." + to_string(hi / 256) + " w=" + to_string((hi - lo) / 256);
+}
+
+// Every registered control, in every tree that gets painted, must paint the state it is in.
+pub fn button_state_report(a: &App) -> string {
+  var bad = check_buttons(a, &a.chrome);
+  bad = bad + check_buttons(a, &a.content);
+  bad = bad + check_buttons(a, &a.sheet);
+  let n = count_buttons(a, &a.chrome) + count_buttons(a, &a.content) + count_buttons(a, &a.sheet);
+  if string::char_len(bad) == 0 { return "buttons: " + to_string(n) + " registered controls all paint their state"; }
+  return "BUTTONS WRONG: " + bad;
+}
+
+fn style_index(a: &App, id: int64) -> int64 {
+  var k: int64 = 0;
+  while k < a.st.ids.len() as int64 {
+    if a.st.ids[k as uint64] == id { return k; }
+    k += 1;
+  }
+  return 0 - 1;
+}
+
+fn count_buttons(a: &App, b: &kit::Box) -> int64 {
+  var n: int64 = 0;
+  if b.id != 0 && style_index(a, b.id) >= 0 { n = 1; }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    n = n + count_buttons(a, &b.children[i]);
+    i += 1;
+  }
+  return n;
+}
+
+fn check_buttons(a: &App, b: &kit::Box) -> string {
+  var s = "";
+  if b.id != 0 {
+    let k = style_index(a, b.id);
+    if k >= 0 {
+      let st = a.st.styles[k as uint64];
+      var want = st.bg;
+      if a.st.off[k as uint64] { want = st.bg_disabled; }
+      else if a.st.pressed == b.id { want = st.bg_pressed; }
+      if b.bg != want {
+        s = s + "id=" + to_string(b.id) + " painted=" + to_string(b.bg) + " want=" + to_string(want) + "; ";
+      }
+    }
+  }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    s = s + check_buttons(a, &b.children[i]);
+    i += 1;
+  }
+  return s;
+}
