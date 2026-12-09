@@ -55,4 +55,14 @@ test('a module var is read through an address resolved once per function', { tim
     'read_only.ruu: one resolution for the one function that touches the module var');
   assert.equal(b.out, runJs('read_only'), 'read_only.ruu: llvm and js disagree on the same source');
   assert.equal(b.out.trim(), '5', 'read_only.ruu: the module var keeps its initializer');
+
+  // closure.ruu: the module var is touched only from inside a closure body, called in a loop 2,000
+  // times. The closure body is its own function, so the resolution count is one per function that
+  // touches the var and not one per access: two in the module, not two thousand.
+  const c = buildLlvm('closure');
+  assert.equal(count(c.ir, 'call ptr @llvm.threadlocal.address.p0(ptr @ruug_gcount)'), 2,
+    'closure.ruu: two resolutions in the module for a closure called 2,000 times');
+  assert.equal(c.out, runJs('closure'), 'closure.ruu: llvm and js disagree on the same source');
+  assert.equal(c.out.trim(), '2001000\n2000', 'closure.ruu: 2,000 increments of a module var from a closure');
+
 });
