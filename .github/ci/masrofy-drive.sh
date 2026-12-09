@@ -211,6 +211,23 @@ shot 10_detail_confirm
 tap 180 "$DELETE_Y" 12    # the second press deletes it
 shot 11_home_after_delete
 
+# Background and resume. A phone user leaves an app and comes back to it constantly, and this is
+# the one path here where the surface is destroyed and rebuilt at the same size, which is what the
+# framebuffer reuse exists for. The app logs surface_regen with the cost of the canvas call, so the
+# difference between keeping the buffer and reallocating it is measured rather than assumed.
+adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+sleep 4
+adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/resume.txt" 2>&1 \
+  || { cat "$SHOTS/resume.txt"; fail "monkey could not bring $PKG back"; }
+i=0
+until adb logcat -d | grep -q 'masrofy surface_regen'; do
+  i=$(( i + 1 ))
+  [ "$i" -ge 20 ] && break
+  sleep 1
+done
+echo "back in the foreground after ~${i}s"
+shot 13_resume
+
 # Launch two of two: the same install, launched again in the same run. Nothing dexopts this time,
 # so the gap between the two launches is the install-time compilation window measured rather than
 # argued, and it is also a second launch of the same APK, which is the closest this rig gets to the
