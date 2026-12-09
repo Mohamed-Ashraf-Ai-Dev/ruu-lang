@@ -1,0 +1,86 @@
+// The push: a character that walks into a crate moves it.
+//
+// The controller is a disc moved by queries, so it has no mass and the solver never sees it. A push is
+// therefore a force the controller puts on the body it walked into, applied in step_character, and the move
+// that found the body stays blocked in the same frame: a crate too heavy to move stops the character exactly
+// as it did before the push existed. Two rules decide when it fires - the walk must be blocked, and the face
+// it hit must be a wall and not the corner of a low crate the step assist rides over.
+//
+// Call step() before step_character() in a frame, the order every fixture here uses: the impulse lands on the
+// body's velocity and the next step resolves it, so a push is felt one step (1/60 s) after it is applied.
+import fmath;
+import physics;
+
+// Walk a character right at 3 units/s into a crate of the given mass and height, for 2 seconds, and report
+// how far the crate moved and where the character ended. step is the character's step assist, push its
+// push_force, so one helper carries all four cases and the control.
+fn walk_into(mass: float64, push: float64, height: float64, step: float64) -> (float64, float64) {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let floor = physics::add_static_box(&mut w, 0.0, 0.5, 40.0, 1.0);
+  let crate = physics::add_box(&mut w, 2.0, 0.0 - height / 2.0, 1.0, height, mass);
+  physics::set_friction(&mut w, floor, 0.4);
+  physics::set_friction(&mut w, crate, 0.4);
+  var c = physics::character(0.0, -0.6, 0.4);
+  c.push_force = push;
+  c.step_up = step;
+  var i: int64 = 0;
+  while i < 30 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let x0 = physics::x(&w, crate);
+  i = 0;
+  while i < 120 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 3.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  return (physics::x(&w, crate) - x0, c.x);
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (pa) A light crate is pushed and keeps being pushed: 1 unit of mass, 10 units of push force, against a
+  // 1 unit wall so the step assist cannot climb it. The crate ends up most of the way down the floor and the
+  // character follows it, which is the claim that a push is continuous and not one shove.
+  let pa = walk_into(1.0, 10.0, 1.0, 0.0);
+  let pa_ok = pa.0 > 4.0 && pa.1 > 5.0;
+  print((if pa_ok { "PASS " } else { "FAIL " }) +
+    "a character walking at 3 units/s pushes a 1 unit crate " + to_string(pa.0) +
+    " units in 2 s and follows it to x " + to_string(pa.1));
+  if !pa_ok { fails += 1; }
+
+  // (pb) A crate too heavy to move is a wall: 100 units of mass against the same 10 units of force. The crate
+  // does not move and the character stops at the crate's face, 1.5 - 0.4 = 1.1, which is the claim that the
+  // push is a force the solver can refuse and not a teleport.
+  let pb = walk_into(100.0, 10.0, 1.0, 0.0);
+  let pb_ok = fmath::abs(pb.0) < 1.0e-6 && fmath::abs(pb.1 - 1.1) < 0.01;
+  print((if pb_ok { "PASS " } else { "FAIL " }) +
+    "a 100 unit crate moves " + to_string(pb.0) + " and the character stops at x " + to_string(pb.1) +
+    " (its face is at 1.1)");
+  if !pb_ok { fails += 1; }
+
+  // (pc) The control: the same light crate with the push switched off. It does not move and the character
+  // stops at its face, which is what every earlier case in this suite was measuring.
+  let pc = walk_into(1.0, 0.0, 1.0, 0.0);
+  let pc_ok = fmath::abs(pc.0) < 1.0e-9 && fmath::abs(pc.1 - 1.1) < 0.01;
+  print((if pc_ok { "PASS " } else { "FAIL " }) +
+    "with the push off the same crate moves " + to_string(pc.0) + " and the character stops at x " +
+    to_string(pc.1));
+  if !pc_ok { fails += 1; }
+
+  // (pd) A crate low enough to be a step is still a step and is not pushed: 0.3 units tall under the default
+  // step assist of 10. The character rides over it and the crate moves exactly nothing, because the face the
+  // disc finds is a corner it climbs rather than a wall it walks into.
+  let pd = walk_into(1.0, 10.0, 0.3, 10.0);
+  let pd_ok = fmath::abs(pd.0) < 1.0e-9 && pd.1 > 5.5;
+  print((if pd_ok { "PASS " } else { "FAIL " }) +
+    "a 0.3 unit crate under the step assist moves " + to_string(pd.0) + " and the character climbs it to x " +
+    to_string(pd.1));
+  if !pd_ok { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}

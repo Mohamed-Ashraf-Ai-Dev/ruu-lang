@@ -316,6 +316,38 @@ crossing a kerb 8 units tall than it does on the floor. The fixture's case (s) i
 exact numbers: a disc R 3 with a step up of 6 climbs a kerb whose top is 4 above the floor (x 36.62,
 y 2.94), and with a step up of 0 it stops at the face (x 6.9999, y 7.0).
 
+### Pushing a body
+
+A character is a disc moved by queries, so the solver never sees it and it cannot shove anything by existing.
+Set `c.push_force` and the controller puts a force on the body it walks into: the impulse per step is
+`push_force * dt` along the walk, applied in `step_character` to the body the cast finds, and the move that
+found it stays blocked in the same frame. A crate too heavy to move is therefore a wall that stops the
+character exactly as it did before the push existed.
+
+Two rules decide when the push fires. The walk must be blocked, and the face it hit must be a wall and not the
+corner of a low crate the step assist rides over: `|nx| >= 0.9`, a face within 26 degrees of vertical. A crate
+low enough to be a step is still a step and is not pushed at all.
+
+Call `step` before `step_character` in a frame, the order every fixture here uses. The impulse lands on the
+body's velocity and the next step resolves it, so a push is felt one step (1/60 s) after it is applied, and a
+`push_force` of zero (the default) changes nothing about a character that never had one.
+
+The numbers, each from `tests/game/physics_push.ruu`:
+
+- A character walking at 3 units/s with `push_force` 10 pushes a 1 unit crate 4.1652 units in 2 s and follows
+  it to x 5.2636 (case (pa)). The push is continuous, not one shove.
+- The same force against a 100 unit crate moves it 8.4e-8, which is zero to the last float, and the character
+  stops at x 1.0999, the crate's face at 1.5 less its radius (case (pb)).
+- With `push_force` at zero the same crate moves 0.0 and the character stops at x 1.0999 (case (pc)), which is
+  the control that makes the first number the push's and not the walk's.
+- A 0.3 unit crate under the default step assist moves 0.0 while the character climbs over it to x 5.9370
+  (case (pd)): a step is not a wall, and a wall is what a push needs.
+
+The push is a force on the body and nothing on the character. The controller has no mass for a body to push
+back with, so walking into a crate never slows the character down; the crate is what feels it. Every
+platformer's push makes the same trade, and the alternative - the character as a body in the solver - gives up
+the step assist, the one-way face and the exact surface carry, which is the whole controller.
+
 ### The character
 
 A character is a disc moved by queries, not a rigid body: a step assist, a one-way face and a
@@ -615,6 +647,9 @@ Named here so nobody has to find them by surprise:
   what a moving wall should not.
 - **A character has no velocity state.** It is moved by the surface it stands on and by the velocity the game
   passes in, so nothing integrates an impulse into it.
+- **A push is one-way.** `push_force` moves the body the character walks into and never moves the character
+  back, because a disc moved by queries has no mass for the solver to react against. A game that wants the
+  character recoiled off a heavy crate has to read the blocked move (`hits`) and stop or bounce it itself.
 
 ## Tests
 
