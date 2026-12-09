@@ -3,10 +3,19 @@
 //     --module-root=engine/gpu --link=<the host shim .o from tests/_shim.js> --fs-root=. --out=/tmp/fb
 //   cc -shared -fPIC -O2 -o /tmp/mtrack_live.so tools/leak/mtrack_live.c -ldl
 //   LD_PRELOAD=/tmp/mtrack_live.so /tmp/fb/program        -> LIVE total=... bytes=... on stderr
-// Build two variants by replacing the FRAMES literal and take the difference over the frame
-// difference: that removes the font, the state and the caches, which are all allocated before the
-// loop, and leaves blocks per frame. One warm frame first, so the first-paint allocations are not
-// in the count either: this measures the steady-state frame.
+// ONE N IS NOT A FRAME NUMBER. The LIVE totals include the font, the state and every cache,
+// which are all allocated before the loop, and they are large next to the per-frame work: at
+// N=200 the total is about 81,900 blocks and the frame is 382 of them. Quoting a total as a frame
+// is how the font gets counted as per-frame work.
+//
+// The method is the subtraction, and it is the only method here:
+//   1. build with FRAMES = 200, run it, note LIVE total and the LIVE size= rows;
+//   2. build with FRAMES = 400, run it, note the same;
+//   3. (total at 400 - total at 200) / 200 is blocks per frame, and the same subtraction on each
+//      size= row gives that size's share.
+// One warm frame runs before the loop, so first-paint allocations are not in the count either:
+// this measures the steady-state frame. On a0f12cf the answer is 382 blocks and 13,527 B a frame,
+// 183 of 16 B, 121 of 64 B, 29 of 32 B.
 import gfx;
 import state;
 import app;
