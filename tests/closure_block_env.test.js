@@ -48,7 +48,7 @@ function build(src, iterations, so) {
   assert.equal(r.status, 0, `crashed: ${r.stdout}${r.stderr}`);
   const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
   assert.ok(m, `no counter line: ${r.stderr}`);
-  return { blocks: Number(m[1]), bytes: Number(m[2]) };
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout };
 }
 function perIteration(src, so) {
   const a = build(src, 2000, so), b = build(src, 4000, so);
@@ -124,3 +124,46 @@ test('a closure outlives the block that built it and reads its capture correctly
     assert.equal(r.stdout, 'after 12x\ng 7y\nh 1\n', `${backend}: wrong output`);
   }
 });
+
+// The positive half of the copy rule, and the one that would catch a move-semantics shortcut later:
+// a closure that returns a captured local hands out a COPY, so two calls see the value and the
+// captured local is still readable afterwards. A fix that let the cell give its buffer away would
+// make the leak numbers look right and this shape print garbage on the second call.
+//
+// It is flat at the same 2.00 / 38.00 the single-call row pins, because the copy each call makes is
+// now freed by the caller: the residue is the cell's own buffer and its append buffer, not the copy.
+const doubleCall = (kw) => `fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let f = {
+      var s: string = to_string(12);
+      s = s + "x";
+      ${kw}||->string{ return s; }
+    };
+    let u = f();
+    let v = f();
+    print(u);
+    print(v);
+    acc = acc + (len(u) as int64) + (len(v) as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}
+`;
+
+for (const [label, kw] of [['move', 'move '], ['non-move', '']]) {
+  test(`two calls through a closure that returns a capture both read the value, ${label}`, { timeout: 900000 }, () => {
+    assert.ok(zigOk, 'zig is missing: this test must not be skipped silently');
+    const so = shim();
+    const a = build(doubleCall(kw), 2000, so), b = build(doubleCall(kw), 4000, so);
+    const lines = a.out.trim().split('\n');
+    // Two calls per iteration, so 4,000 value lines and the accumulator line after them.
+    assert.equal(lines.length, 4001, `want 4000 value lines plus the acc line, got ${lines.length}`);
+    assert.ok(lines.slice(0, 4000).every((l) => l === '12x'), `a call did not read the captured value: ${lines.slice(0, 4).join(' / ')}`);
+    assert.equal(lines[4000], 'acc ' + (2000 * 6), `acc ${lines[4000]} want ${2000 * 6}`);
+    const blocks = (b.blocks - a.blocks) / 2000, bytes = (b.bytes - a.bytes) / 2000;
+    assert.equal(blocks.toFixed(2), '2.00', `${label}: blocks per iteration ${blocks} want 2.00`);
+    assert.equal(bytes.toFixed(2), '38.00', `${label}: bytes per iteration ${bytes} want 38.00`);
+  });
+}
