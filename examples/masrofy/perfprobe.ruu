@@ -19,6 +19,10 @@ import shape;
 
 fn bench_screen(name: string, a: &state::App, fo: &app::Fonts, w: int32, h: int32, iters: int64) {
   var c = gfx::new_canvas(w, h);
+  // Five frames first, so the number is a settled frame and not the one that built this screen's
+  // shadows and shaped its labels for the first time.
+  var warm: int64 = 0;
+  while warm < 5 { app::frame(&mut c, fo, a, w, h); warm += 1; }
   let t0 = time::now_millis();
   var i: int64 = 0;
   while i < iters {
@@ -127,6 +131,7 @@ fn main() {
     k += 1;
   }
   ui::pf_set(0);
+  print("shadowstats " + gfx::shadow_stats() + " masks " + shapedraw::mask_stats() + " memo " + shape::memo_stats());
 
   bench_text("title_40px", "مصروفي", 40, &fo, 360, 687, 200);
   bench_text("label_15px", "عدد الحركات", 15, &fo, 360, 687, 200);
@@ -135,6 +140,32 @@ fn main() {
   bench_piece("ring_arc", &a, &fo, 360, 687, 200, 1);
   bench_piece("card_shadow", &a, &fo, 360, 687, 200, 2);
   bench_piece("chrome", &a, &fo, 360, 687, 100, 3);
+  // The full-canvas clear every repaint starts with.
+  var ccl = gfx::new_canvas(360, 687);
+  let tc0 = time::now_millis();
+  var ci: int64 = 0;
+  while ci < 200 { gfx::clear(&mut ccl, 0x101418FF); ci += 1; }
+  let tc1 = time::now_millis();
+  print("bench_clear iters 200 total_ms " + to_string(tc1 - tc0) + " per_call_us " + to_string((tc1 - tc0) * 1000 / 200));
+  // Switching tabs, the way a person does it: each screen drawn in turn, so a cache that cannot hold
+  // a screen's shapes shows up as a rebuild every time round.
+  var csw = gfx::new_canvas(360, 687);
+  var wsw: int64 = 0;
+  while wsw < 10 {
+    a.screen = wsw % 2;
+    app::frame(&mut csw, &fo, &a, 360, 687);
+    wsw += 1;
+  }
+  let tsw0 = time::now_millis();
+  var swi: int64 = 0;
+  while swi < 20 {
+    a.screen = swi % 2;
+    app::frame(&mut csw, &fo, &a, 360, 687);
+    swi += 1;
+  }
+  let tsw1 = time::now_millis();
+  print("bench_switch home_settings per_frame_us " + to_string((tsw1 - tsw0) * 1000 / 20) + " " + gfx::shadow_stats());
+
   bench_piece("mask_round", &a, &fo, 360, 687, 200, 4);
   bench_piece("panel_round", &a, &fo, 360, 687, 200, 5);
 }
