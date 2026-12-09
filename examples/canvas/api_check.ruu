@@ -3,9 +3,51 @@
 // final `done` on the page output. Run it in a browser (js or wasm html build);
 // tests/canvas_host.test.js and the report in docs/CANVAS.md describe how.
 import canvas;
+import web;
 
 fn check(name: string, ok: bool) {
   if ok { print("ok " + name); } else { print("FAIL " + name); }
+}
+
+// Work this program started and has not seen finish. A callback that never runs is the one failure
+// this fixture could not report: four checks lived inside image_on_load, the image was not decoded
+// when the synchronous run reached its end, and the program printed `done` over four checks it never
+// performed. A run that announces completion while work it registered is still outstanding is
+// reporting success for work it did not do, so completion is now counted rather than assumed.
+//
+// The count is of work whose result a check depends on. font_load is deliberately not counted: no
+// check waits for the font to arrive, so counting it would fire this guard on a healthy run.
+var PENDING: int32 = 0;
+var PENDING_WHAT: string = "";
+
+// The count is also published to the page as data-pending, so a harness can wait for the program's
+// own statement that nothing is outstanding instead of guessing from a quiet output box. A silent
+// wait is indistinguishable from a finished page by any window of time.
+fn publish_pending() {
+  if PENDING == 0 { web::body().set_attr("data-pending", "0"); } else { web::body().set_attr("data-pending", "1"); }
+}
+
+fn begin_async(what: string) {
+  PENDING += 1;
+  publish_pending();
+  if PENDING_WHAT == "" { PENDING_WHAT = what; } else { PENDING_WHAT = PENDING_WHAT + ", " + what; }
+}
+
+fn end_async() {
+  PENDING -= 1;
+  publish_pending();
+}
+
+// The only place that prints `done`. It refuses to when anything it started is still running, and
+// names what, so the shortfall arrives as a failure that says which work was outstanding instead of
+// as a page that quietly performed fewer checks than it claims.
+fn finish() {
+  if PENDING > 0 {
+    check("no async work outstanding at done", false);
+    print("outstanding: " + PENDING_WHAT);
+  } else {
+    print("done");
+  }
 }
 
 // The pixel at (x,y) of canvas c, as 0xRRGGBBAA.
@@ -411,6 +453,7 @@ fn images() {
   match binary::base64_decode(b64) {
     Ok(png) => {
       let img = canvas::image_from_bytes(png, "image/png");
+      begin_async("image_from_bytes decode");
       canvas::image_on_load(img, || {
         check("image_from_bytes ready", canvas::image_ready(img));
         check("image size", canvas::image_width(img) == 100.0 && canvas::image_height(img) == 100.0);
@@ -419,6 +462,7 @@ fn images() {
         check("draw_image decoded", red(px(f, 10, 10)) == 255 && blue(px(f, 90, 10)) == 255);
         let pat = canvas::pattern(f, img, "repeat");
         check("pattern from image", pat > 0);
+        end_async();
       });
     }
     Err(err) => { check("base64 decode " + err.code, false); }
@@ -445,6 +489,22 @@ fn errors_are_reported() {
   check("misc setters accepted", true);
 }
 
+// The wait half of the same guard: `done` is not printed until the work the program started has
+// finished, because the frame callback runs before an image decode does - measured, not assumed.
+// Without this the guard fires on a healthy run: the frame callback reaches `finish()` while the
+// image is still decoding, which is exactly what the old page did silently. Frames are re-requested
+// up to a bound so a callback that never fires ends in the guard's failure line rather than a hang.
+var TICKS: int32 = 0;
+
+fn tick(t: float64) {
+  TICKS += 1;
+  if PENDING > 0 && TICKS < 300 {
+    let again = canvas::request_frame(|t2: float64| { tick(t2); });
+    return;
+  }
+  finish();
+}
+
 fn frames() {
   var n: int32 = 0;
   var last = 0.0;
@@ -454,7 +514,7 @@ fn frames() {
     last = t;
     canvas::fill_all(c, "#123456");
     check("request_frame runs with a time", n == 1 && t > 0.0);
-    print("done");
+    tick(t);
   });
   check("request_frame id", id > 0);
   let id2 = canvas::request_frame(|t: float64| { check("cancelled frame must not run", false); });
@@ -462,6 +522,7 @@ fn frames() {
 }
 
 fn main() {
+  publish_pending();
   basics();
   transforms();
   clipping();
