@@ -426,13 +426,19 @@ if (invokedDirectly) {
   const classes = {};
   for (const r of seen.values()) classes[r.cls] = (classes[r.cls] ?? 0) + 1;
   console.log(`\n${opts.count} programs (seeds ${opts.seed}..${opts.seed + opts.count - 1}) x backends ${opts.backends.join(',')}`);
+  // Coverage is written before every exit path, not after the summary: the first version wrote it
+  // after a stale-known exit, so a run that exited 2 recorded none of the draws it had made, and the
+  // distribution it left behind was missing a whole budget's worth of slots. A counter that loses
+  // the thing it counted on one exit path is the same defect as a check that certifies a fallback.
+  writeFileSync(covFile, JSON.stringify(coverage, null, 2));
   console.log(`clean ${counts.clean}, with a REFUSED column ${counts.refused}, slow ${counts.slow}, invalid ${counts.invalid}, findings ${counts.findings}, known divergences ${counts.known}, units dropped while generating ${counts.dropped} (${Object.entries(classes).map(([k, v]) => `${k}:${v}`).join(', ') || 'none'})`);
   // An entry in known.mjs whose units appeared here and did not fire is a fixed defect with a stale
   // excuse attached, and the excuse has to go. Both directions, or the registry is a hiding place.
-  const stale = staleKnown([...unitsSeen], knownFired);
+  // The targets this run could observe: a js-only budget cannot witness an llvm divergence, so it
+  // must not call that entry stale. That false red happened once, here, on the first js-only run.
+  const stale = staleKnown([...unitsSeen], knownFired, opts.backends);
   for (const k of stale) console.log(`STALE-KNOWN ${k.id}: its units ran and the divergence did not reproduce, so it is fixed and the entry must be deleted.`);
   if (stale.length) process.exit(2);
-  writeFileSync(covFile, JSON.stringify(coverage, null, 2));
   const all = UNIT_NAMES.slice().sort();
   const seenTypes = all.filter((n) => (coverage[n] ?? 0) > 0).length;
   console.log(`coverage: ${seenTypes}/${all.length} unit types exercised so far (counts accumulate in ${covFile})`);
