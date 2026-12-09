@@ -3016,6 +3016,7 @@ const STD_NATIVES = {
   '$bytes_eq': { c: 'ruu_std_bytes_eq', args: ['ptr', 'ptr'], ret: 'bool' },
   'binary::len': { c: 'ruu_std_bin_len', args: ['ptr'], ret: 'i64' },
   'binary::get': { c: 'ruu_std_bin_get', args: ['ptr', 'i64'], ret: 'ptr' },
+  'binary::at': { c: 'ruu_std_bin_at', args: ['ptr', 'i64'], ret: 'i64' },
   'binary::slice': { c: 'ruu_std_bin_slice', args: ['ptr', 'i64', 'i64'], ret: 'ptr' },
   'binary::concat': { c: 'ruu_std_bin_concat', args: ['ptr', 'ptr'], ret: 'ptr' },
   'binary::repeat': { c: 'ruu_std_bin_repeat', args: ['ptr', 'i64'], ret: 'ptr', loc: true },
@@ -15346,6 +15347,15 @@ char* ruu_std_bin_get(const char* b, int64_t i) {
   int64_t n = crypto_len(b);
   if (i >= n) return std_err_fmt("std::out_of_range", "index %lld is out of range for length %lld", i, n);
   return std_ok_i64((int64_t)((const unsigned char*)b)[8 + i]);
+}
+// Unchecked byte read: 0 outside the buffer, no Result block. The font parsers walk tables
+// byte by byte (u16/tag4 in gsub.ruu and ttf.ruu), and a Result per byte was the cost of
+// shaping: one box plus a match for every byte of every table lookup.
+int64_t ruu_std_bin_at(const char* b, int64_t i) {
+  if (b == NULL || i < 0) return 0;
+  int64_t n = crypto_len(b);
+  if (i >= n) return 0;
+  return (int64_t)((const unsigned char*)b)[8 + i];
 }
 char* ruu_std_bin_slice(const char* b, int64_t lo, int64_t hi) {
   if ((uint64_t)lo > 9007199254740991ULL) return std_err("std::out_of_range", "start is too large");
