@@ -40,6 +40,13 @@ permissions:
 #   * a pull_request run is cancelled by a newer pull_request run on the same ref, and only by that.
 #     The head it measured is superseded, so finishing it is waste, and on 7 December a full test job
 #     took 46 minutes while runs queued behind runner capacity.
+# Concurrency: the group carries the event kind, and nothing cancels anything except a
+# pull_request run superseding the pull_request run it replaces. Two consequences are deliberate:
+# a workflow_dispatch never cancels the run in flight at its ref, and a push never cancels a
+# dispatch. Do not go back to a group of `ci-${{ github.ref }}` with cancel-in-progress true - on
+# that form a dispatch at a branch silently kills the device run and the seventy-minute test job
+# already measuring that head, and a killed run's artifacts are then evidence from a run somebody
+# stopped.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -175,6 +182,12 @@ jobs:
       - name: Skip gate
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/smoke.tap"
 
+      # A tracked .pyc is a cache that drifts with whoever ran the generator, and this tree carried
+      # one until it was removed with the Arabic landing. The rule lives in a required context so the
+      # next one fails here instead of arriving quietly.
+      - name: No tracked bytecode
+        run: node tools/tracked-cache-check.mjs
+
   # std_differential runs about 130 s whole, which is longer than a job should pay for one suite.
   # The suite takes RUU_STD_DIFF_SLICE=i/n and splits its names by index over one list, so the
   # slices are disjoint and their union is every generated call. The count comes from the matrix
@@ -228,12 +241,19 @@ jobs:
 
   test:
     name: test (node ${{ matrix.node }})
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    # No event gate. This job was workflow_dispatch-and-schedule only, so a pull_request run skipped
+    # it and reported green: on 47988704530 the job is completed/skipped while the PR read as
+    # successful. test:rest is the only lane that runs tests/shape_split.test.js, tests/arabic_hb.test.js
+    # and the rest of the suite at all, so a green PR said nothing about them. The emulator, fuzz,
+    # physics, site and conformance-native rows stay dispatch-only; this one does not, because it is
+    # what "the suite passed" means.
     runs-on: ubuntu-latest
-    # This job now carries only the wasm and rest lanes. On v50 the rest lane alone took 52
-    # minutes, so 100 minutes leaves room for the wasm lane and a slow suite without letting the
-    # cap decide whether the run passes.
-    timeout-minutes: 100
+    # This job carries only the wasm and rest lanes. On v50 the rest lane alone took 52 minutes,
+    # and the cap was set to 100 on that number. At e4e554af the job was still inside "Test
+    # (everything else)" when the 100 minutes ran out, so the cap cancelled the run instead of
+    # guarding it, and a cancel is neither a pass nor a failure: it is the gate deciding nothing.
+    # 180 is a hang guard with room over the slowest suite measured so far, not a budget.
+    timeout-minutes: 180
     env:
       # tests/stdruu_ext.test.js case_sweep_full skipped itself as "on demand: set RUU_STD_SLOW=1" on
       # the claim that it costs minutes of interpreter time. Measured on four backends it takes 25 s
@@ -253,6 +273,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+
+      # tests/arabic_wide_asset.test.js runs tools/arabic_wide_audit.py, which imports uharfbuzz and
+      # fontTools. This job installed neither, so the three wide-subset cases died at the import line
+      # on 48095915554 and never measured the asset: red for a missing module, not a failing audit.
+      # The arabic job installs fontTools only and does not run these files, which is why nothing
+      # caught it. Versions are the pair the audit was run against here: 3 tests, 3 pass, 0 fail.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install fontTools and uharfbuzz for the wide-subset audit
+        run: |
+          set -euo pipefail
+          pip install --quiet 'fonttools==4.65.0' 'uharfbuzz==0.56.4'
+          # A wheel that installs but does not import is a different failure from one that does not
+          # install, and pip's exit code only reports the second. Prove the modules are importable
+          # here, so a broken dependency is a setup failure and never three test failures.
+          python -c 'import uharfbuzz, fontTools; print("uharfbuzz", uharfbuzz.__version__, "fontTools", fontTools.version)'
 
       # tests/bridge_host.test.js runs the direct JNI path and the events ring buffer in a real JVM,
       # and skipped both ("set RUU_JVM_LIB to a libjvm.so") because this job had no JDK. A skip that
@@ -502,7 +540,24 @@ jobs:
                 if [ "$name" = "skips" ]; then
                   echo "::error::the skip gate did not run, so no lane's skips were audited"; bad=1
                 fi ;;
-              *) echo "::error::the $name lane did not pass (outcome: $outcome)"; bad=1 ;;
+              *)
+                echo "::error::the $name lane did not pass (outcome: $outcome)"; bad=1
+                # Name the file and the assertion. A red that says only "test (node 22)" gets
+                # re-litigated every time it happens; the TAP already carries both, so quote it.
+                case "$name" in
+                  wasm) lane_tap="$RUNNER_TEMP/wasm.tap" ;;
+                  rest) lane_tap="$RUNNER_TEMP/rest.tap" ;;
+                  *) lane_tap="" ;;
+                esac
+                if [ -n "$lane_tap" ] && [ -f "$lane_tap" ]; then
+                  while IFS= read -r f; do
+                    [ -n "$f" ] && echo "::error::$name lane: $f"
+                  done <<< "$(grep -aE '^not ok ' "$lane_tap" | sed -E 's/^not ok [0-9]+ - //' | head -20)"
+                  while IFS= read -r a; do
+                    [ -n "$a" ] && echo "::error::$name lane assertion: $a"
+                  done <<< "$(grep -aE '^ +not ok ' "$lane_tap" | sed -E 's/^ +not ok [0-9]+ - //' | head -20)"
+                fi
+                ;;
             esac
           done
           exit $bad

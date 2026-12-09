@@ -1,0 +1,202 @@
+// Two faces, one process: the glyph-mask cache must not hand one face's outline to the other.
+//
+// The bug this pins: the mask is keyed by (glyph id, pixel size, pen subpixel phase) and the cache
+// is module-level, so every face in the process shares it. A glyph id means something different in
+// every face, so the first face to bake an id owns it for all of them, and the face that draws
+// second replays the wrong ink. One face in one process cannot see this, which is why a single-face
+// render is not evidence that the cache is sound.
+//
+// Each face is first drawn with the cache off, as a reference that no earlier draw can have
+// touched. Then both faces are drawn through the cache, in both orders, on two different shared
+// ids, and each second draw is compared against its own reference. The same face is also drawn
+// twice through the cache: that must stay exact and must still bake once and hit once, which is
+// what makes a non-zero cross-face diff a cross-face diff rather than a cache that is wrong in
+// general. A run that cannot find two inked ids shared by the two faces says so and stops, so a
+// font change turns this into a failure instead of a silent pass.
+import gfx;
+import ttf;
+import ttfpath;
+import shape;
+import shapedraw;
+import font_data;
+import font_plex;
+
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+fn load_font(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn cov_of(px: int64) -> int64 { return (px / 65536) % 256; }
+
+var WIN_X: int64 = 0;
+var WIN_Y: int64 = 0;
+var WIN_W: int64 = 0;
+var WIN_H: int64 = 0;
+
+fn grab(c: &gfx::Canvas) -> Vec<int64> {
+  var v: Vec<int64> = Vec::new();
+  var y: int64 = 0;
+  while y < WIN_H {
+    var x: int64 = 0;
+    while x < WIN_W {
+      v.push(gfx::px_get(c, (WIN_X + x) as int32, (WIN_Y + y) as int32) as int64);
+      x += 1;
+    }
+    y += 1;
+  }
+  return v;
+}
+
+fn cell(v: &Vec<int64>, x: int64, y: int64) -> int64 {
+  if x < 0 || y < 0 || x >= WIN_W || y >= WIN_H { return 0; }
+  return v[(y * WIN_W + x) as uint64];
+}
+
+fn diffs(a: &Vec<int64>, b: &Vec<int64>) -> int64 {
+  var n: int64 = 0;
+  var y: int64 = 0;
+  while y < WIN_H {
+    var x: int64 = 0;
+    while x < WIN_W {
+      if cov_of(cell(a, x, y)) != cov_of(cell(b, x, y)) { n = n + 1; }
+      x += 1;
+    }
+    y += 1;
+  }
+  return n;
+}
+
+fn ink_n(v: &Vec<int64>) -> int64 {
+  var n: int64 = 0;
+  var y: int64 = 0;
+  while y < WIN_H {
+    var x: int64 = 0;
+    while x < WIN_W {
+      if cov_of(cell(v, x, y)) > 0 { n = n + 1; }
+      x += 1;
+    }
+    y += 1;
+  }
+  return n;
+}
+
+// The glyph id a character maps to in this face, or -1 when the face has no ink for it.
+fn gid_of(f: &ttf::Font, s: string, px: int64) -> int64 {
+  let lay = shape::layout_ltr(f, s, 0, 0, px);
+  if lay.len() < 1 { return 0 - 1; }
+  let gid = lay[0];
+  let p = ttfpath::glyph_path(f, gid, px);
+  if p.xs.len() == 0 { return 0 - 1; }
+  return gid;
+}
+
+fn main() {
+  var up: int64 = 0;
+  while up == 0 { up = unsafe { ruu_gfx_ready() }; }
+  let sw = unsafe { ruu_gfx_width() };
+  let sh = unsafe { ruu_gfx_height() };
+  var c = gfx::new_canvas(sw as int32, sh as int32);
+  let white = gfx::rgba(255, 255, 255, 255);
+  let black = gfx::rgba(0, 0, 0, 255);
+  let px: int64 = 54;
+  // A pen with a fractional x, so the mask carries a subpixel shift and a replay has to place it.
+  let pen_x: int64 = 120 * 256 + 77;
+  let pen_y: int64 = 200 * 256;
+  WIN_X = 80;
+  WIN_Y = 130;
+  WIN_W = 200;
+  WIN_H = 140;
+
+  let fa = load_font(font_data::font_b64());
+  let fb = load_font(font_plex::font_b64());
+
+  // Two glyph ids that carry ink in both faces, found by search rather than assumed: a font's ids
+  // are its own, and which character reaches a given id is a property of that face.
+  var cands: Vec<string> = Vec::new();
+  cands.push("!"); cands.push("("); cands.push(")"); cands.push("."); cands.push("/");
+  cands.push("0"); cands.push("1"); cands.push("2"); cands.push("7");
+  cands.push("A"); cands.push("B"); cands.push("E"); cands.push("K"); cands.push("L");
+  cands.push("M"); cands.push("N"); cands.push("S"); cands.push("T");
+  cands.push("a"); cands.push("b"); cands.push("c"); cands.push("e"); cands.push("g");
+  cands.push("م"); cands.push("س"); cands.push("ل"); cands.push("ا"); cands.push("ب");
+  var p1a = "";
+  var p1b = "";
+  var g1: int64 = 0 - 1;
+  var p2a = "";
+  var p2b = "";
+  var g2: int64 = 0 - 1;
+  var i: uint64 = 0;
+  while i < cands.len() {
+    let sa = cands[i];
+    let ga = gid_of(&fa, sa, px);
+    if ga > 0 {
+      var j: uint64 = 0;
+      while j < cands.len() {
+        let sb = cands[j];
+        if gid_of(&fb, sb, px) == ga {
+          if g1 < 0 { g1 = ga; p1a = sa; p1b = sb; }
+          else if g2 < 0 && ga != g1 { g2 = ga; p2a = sa; p2b = sb; }
+        }
+        j += 1;
+      }
+    }
+    i += 1;
+  }
+  if g2 < 0 {
+    print("MASKFACE-NO-COLLISION found=" + to_string(g1));
+    return;
+  }
+  print("MASKFACE-PAIRS gid1=" + to_string(g1) + " gid2=" + to_string(g2) + " faceA1=" + p1a + " faceB1=" + p1b);
+
+  // References: each face alone with the cache off, so no mask exists that a later draw could hit.
+  shapedraw::set_mask_cap(0);
+  gfx::clear(&mut c, black);
+  shapedraw::draw_ltr(&mut c, &fa, p1a, pen_x, pen_y, px, white);
+  let refA = grab(&c);
+  gfx::clear(&mut c, black);
+  shapedraw::draw_ltr(&mut c, &fb, p1b, pen_x, pen_y, px, white);
+  let refB = grab(&c);
+  gfx::clear(&mut c, black);
+  shapedraw::draw_ltr(&mut c, &fa, p2a, pen_x, pen_y, px, white);
+  let refA2 = grab(&c);
+  if diffs(&refA, &refB) == 0 {
+    print("MASKFACE-SAME-OUTLINE gid=" + to_string(g1) + " the two faces draw the same outline here, so a swap could not be seen");
+    return;
+  }
+  print("MASKFACE-REFS inkA1=" + to_string(ink_n(&refA)) + " inkB1=" + to_string(ink_n(&refB)) + " inkA2=" + to_string(ink_n(&refA2)));
+
+  shapedraw::set_mask_cap(2000000);
+
+  // Control: one face, twice, through the cache. Exact, one bake, one hit.
+  gfx::clear(&mut c, black);
+  shapedraw::draw_ltr(&mut c, &fa, p1a, pen_x, pen_y, px, white);
+  gfx::clear(&mut c, black);
+  shapedraw::draw_ltr(&mut c, &fa, p1a, pen_x, pen_y, px, white);
+  let same = grab(&c);
+  print("MASKFACE-CONTROL same_face_diffs=" + to_string(diffs(&refA, &same)) + " " + shapedraw::mask_stats());
+
+  // Order A then B: face A bakes the mask for this id, face B draws its own glyph of the same id.
+  gfx::clear(&mut c, black);
+  shapedraw::draw_ltr(&mut c, &fa, p1a, pen_x, pen_y, px, white);
+  gfx::clear(&mut c, black);
+  shapedraw::draw_ltr(&mut c, &fb, p1b, pen_x, pen_y, px, white);
+  let b_after_a = grab(&c);
+
+  // Order B then A, on the other shared id: the leak belongs to whichever face draws second.
+  gfx::clear(&mut c, black);
+  shapedraw::draw_ltr(&mut c, &fb, p2b, pen_x, pen_y, px, white);
+  gfx::clear(&mut c, black);
+  shapedraw::draw_ltr(&mut c, &fa, p2a, pen_x, pen_y, px, white);
+  let a_after_b = grab(&c);
+
+  print("MASKFACE-CROSS ab_diffs=" + to_string(diffs(&refB, &b_after_a)) + " ba_diffs=" + to_string(diffs(&refA2, &a_after_b)) + " ink_ab=" + to_string(ink_n(&b_after_a)) + " ink_ba=" + to_string(ink_n(&a_after_b)) + " " + shapedraw::mask_stats());
+}

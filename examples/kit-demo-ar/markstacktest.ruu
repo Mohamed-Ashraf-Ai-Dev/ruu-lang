@@ -18,6 +18,17 @@ fn load(chunks: Vec<string>) -> ttf::Font {
 
 fn main() {
   let f = load(font_data::font_b64());
+  // The two marks are whatever the shaper emits for them, learned from a minimal probe rather than
+  // written down here: a fatha stacked on a shadda is a different glyph from a plain fatha (the font
+  // substitutes it), so the cmap id is not the one that appears in the layout, and an id written into
+  // this file moves every time the font's coverage does. "بَّ" is beh + shadda + fatha, three glyphs
+  // in logical order.
+  let pr = shape::layout_rtl(&f, "بَّ", 0, 0, 64);
+  if pr.len() == 9 {
+    print("probe shadda " + to_string(pr[3]) + " fatha " + to_string(pr[6]));
+  } else {
+    print("probe shadda 0 fatha 0");
+  }
   let lay = shape::layout_rtl(&f, "مُحَمَّدٌ رَسُولُ اللَّهِ", 0, 0, 64);
   var k: uint64 = 0;
   while k < lay.len() {

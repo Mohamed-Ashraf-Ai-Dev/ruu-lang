@@ -1,0 +1,16 @@
+// The capture cell owns the string it holds, and this is the shape where nothing hands it out: the
+// closure reads the captured local through len, which is a read that keeps nothing, so the cell keeps
+// its record and frees the buffer when the closure is dropped. The init block is owned from the
+// binding (the record takes a fresh temporary), so the append reuses it and the drop frees it.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var s: string = to_string(12);
+    s = s + "x";
+    let f = ||->int64{return len(s) as int64;};
+    acc = acc + f();
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}
