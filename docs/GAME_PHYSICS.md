@@ -287,6 +287,14 @@ diagonal runs to - `SLOPE_RISES_RIGHT`, `SLOPE_RISES_LEFT`, `SLOPE_CEIL_RISES_RI
 the ceilings. `add_tile_slope` takes the grid cell, tile size and grid origin that `add_tiles` takes,
 so a level builder never has to know that the polygon constructor recentres on the centroid.
 
+A whole grid comes in through `add_tiles_with_slopes`: the same `cells` array `add_tiles` takes, where
+a non-zero cell still means solid, plus a second array of the same length where -1 means "not a slope"
+and one of the four directions marks a slope cell instead. The two arrays are separate on purpose - a
+level file that already has a 3 in it keeps meaning solid, so nothing that reads a level changes
+meaning under it. Solid cells merge into rectangles exactly as they do in `add_tiles`, slope cells do
+not merge (a triangle is not a rectangle), and the ids come back with every solid body first in the
+row-major order `add_tiles` uses and then the slope cells in row-major order.
+
 `Character.slope` is the steepest face the controller treats as ground, written as the y component of
 the surface normal with y growing upward negative, compared inclusively. The default is -0.643, which
 is cos 50 degrees. Written as angles, because a cosine hides the number that matters:
