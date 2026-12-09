@@ -704,7 +704,11 @@ fn main() {
   // (bd) Soft joints. The same 1 kg box hangs from a joint of rest length 4 under gravity 9.81 for four
   // hundred steps, rigid, then at 2 Hz with damping 0.2, then at 2 Hz with damping 1.0. A rigid joint
   // holds its length exactly; a spring sags by m*g/k = 9.81/158 = 0.0621 and overshoots it on the way,
-  // and more damping means less overshoot.
+  // and more damping means less overshoot. The two spring arms run with sleeping off: with it on the
+  // body froze mid-settle and the sag was recorded as a settled figure, 0.061101 and 0.061074, which
+  // are 1.06e-3 and 1.09e-3 short of the analytic 0.0621. Converged, the sag is 0.062122550722058634
+  // and 0.06212255072070727, 2.2e-5 and 2.3e-5 from analytic. The rigid arm keeps sleeping on, because
+  // what it asserts is that a settled pair is asleep.
   var wbd = physics::new(0.0, -9.81);
   physics::set_fixed_dt(&mut wbd, 1.0 / 60.0);
   let bda = physics::add_static_box(&mut wbd, 0.0, 0.0, 0.2, 0.2);
@@ -727,6 +731,7 @@ fn main() {
   // The same box on a spring: 2 Hz, damping 0.2, then 2 Hz, damping 1.0.
   var wbs = physics::new(0.0, -9.81);
   physics::set_fixed_dt(&mut wbs, 1.0 / 60.0);
+  physics::set_sleep(&mut wbs, false, 0.05, 0.05, 0.5);
   let bsa = physics::add_static_box(&mut wbs, 0.0, 0.0, 0.2, 0.2);
   let bsb = physics::add_box(&mut wbs, 0.0, 4.0, 0.5, 0.5, 1.0);
   let bsj = physics::add_spring_joint(&mut wbs, bsa, bsb, 0.0, 0.0, 0.0, 4.0, 4.0, 2.0, 0.2);
@@ -744,6 +749,7 @@ fn main() {
   let bs_sag_lo = 4.0 - physics::y(&wbs, bsb);
   var wbs2 = physics::new(0.0, -9.81);
   physics::set_fixed_dt(&mut wbs2, 1.0 / 60.0);
+  physics::set_sleep(&mut wbs2, false, 0.05, 0.05, 0.5);
   let bsa2 = physics::add_static_box(&mut wbs2, 0.0, 0.0, 0.2, 0.2);
   let bsb2 = physics::add_box(&mut wbs2, 0.0, 4.0, 0.5, 0.5, 1.0);
   let bsj2 = physics::add_spring_joint(&mut wbs2, bsa2, bsb2, 0.0, 0.0, 0.0, 4.0, 4.0, 2.0, 1.0);
@@ -759,8 +765,8 @@ fn main() {
   let bs_sag_hi = 4.0 - physics::y(&wbs2, bsb2);
   let bd_ok = bd_rigid_y == 4.0 && bd_rigid_stretch == 0.0 && bd_asleep && near(bd_rigid_load, 0.1635, 1.0e-9) &&
     bd_soft.0 == 2.0 && bd_soft.1 == 0.2 && bd_rev_refused &&
-    near(bs_stretch_lo, 0.08572786423041334, 1.0e-9) && near(bs_sag_lo, 0.061101, 1.0e-5) &&
-    near(bs_stretch_hi, 0.0620909944887007, 1.0e-9) && near(bs_sag_hi, 0.061074, 1.0e-5) &&
+    near(bs_stretch_lo, 0.08572786423041334, 1.0e-9) && near(bs_sag_lo, 0.062122550722058634, 1.0e-9) &&
+    near(bs_stretch_hi, 0.06212255072070727, 1.0e-9) && near(bs_sag_hi, 0.06212255072070727, 1.0e-9) &&
     bs_stretch_hi < bs_stretch_lo && near(bs_sag_lo, 0.0621, 0.002) && near(bs_sag_hi, 0.0621, 0.002);
   print((if bd_ok { "PASS " } else { "FAIL " }) +
     "a soft joint is a spring of the requested frequency: rigid holds y " + to_string(bd_rigid_y) +
