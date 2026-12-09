@@ -316,6 +316,12 @@ fn main() {
         ruu_gfx_clear(((bgc >> 24) & 255) as int64, ((bgc >> 16) & 255) as int64, ((bgc >> 8) & 255) as int64);
         ruu_gfx_blit_rect(0, 0, sw, sh);
         ok = ruu_gfx_swap();
+        if ok == 1 && state::boot_ms == 0 {
+          // Process start to the first frame being on the display, from the kernel's record of when
+          // this process started, so the pre-main second is inside the number.
+          state::set_boot_ms(gfx::proc_start_ms());
+          print("masrofy boot_proc_ms " + to_string(state::boot_ms));
+        }
         // Tap latency as the user feels it: from the touch arriving to the frame it caused being
         // on the display. Log only; nothing is drawn.
         if tap_t0 > 0 {

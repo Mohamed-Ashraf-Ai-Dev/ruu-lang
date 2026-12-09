@@ -61,7 +61,65 @@ int64_t ruu_gfx_swap(void) {
   if (fb && getenv("FB_DUMP_SWAP")) { FILE* f = fopen("/tmp/fb_dump.ppm", "wb"); fprintf(f, "P6\n%lld %lld\n255\n", (long long)fw, (long long)fh); for (int64_t i = 0; i < fw * fh; i++) fwrite(fb + i * 4, 1, 3, f); fclose(f); }
   return 1;
 }
-int64_t ruu_gfx_fb_init(int64_t w, int64_t h) { free(fb); fb = malloc(w * h * 4); if (!fb) return 0; fw = w; fh = h; s_cx0 = 0; s_cy0 = 0; s_cx1 = 1 << 30; s_cy1 = 1 << 30; return 1; }
+// The same size twice keeps the buffer it already has. A surface that comes back at the size it left
+// at (a resume, an inset change) does not need ten megabytes freed and faulted in again; a new size
+// still gets a new buffer. The buffer is NOT zeroed on reuse: new_canvas_scaled fills it immediately,
+// which is the only contract callers have ever relied on.
+int64_t ruu_gfx_fb_init(int64_t w, int64_t h) {
+  if (fb && fw == w && fh == h) { s_cx0 = 0; s_cy0 = 0; s_cx1 = 1 << 30; s_cy1 = 1 << 30; return 1; }
+  free(fb);
+  fb = malloc(w * h * 4);
+  if (!fb) return 0;
+  fw = w; fh = h; s_cx0 = 0; s_cy0 = 0; s_cx1 = 1 << 30; s_cy1 = 1 << 30;
+  return 1;
+}
+// Milliseconds from this process starting to now, from the kernel's own record rather than from
+// anything the program did: field 22 of /proc/self/stat is the start time in CLOCK_BOOTTIME ticks,
+// and CLOCK_BOOTTIME is the clock that keeps counting across a suspend. "Now" comes from the same
+// clock the kernel counted with, and the tick rate from sysconf, never from an assumed 100.
+// The four libc calls below are declared by hand because this is the host twin, same source as the phone.
+#define RUU_O_RDONLY 0
+#define RUU_CLOCK_BOOTTIME 7
+#define RUU_SC_CLK_TCK 2
+int open(const char*, int, ...);
+long read(int, void*, unsigned long);
+int close(int);
+long sysconf(int);
+int64_t ruu_gfx_proc_start_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(RUU_CLOCK_BOOTTIME, &ts) != 0) return 0;
+  int64_t now_ms = (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+  int fd = open("/proc/self/stat", RUU_O_RDONLY);
+  if (fd < 0) return 0;
+  char buf[1024];
+  long n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n <= 0) return 0;
+  buf[n] = 0;
+  long i = 0;
+  while (i < n && buf[i] != '(') i++;      // the comm field can hold spaces and parentheses
+  while (i < n && buf[i] != ')') i++;
+  if (i >= n) return 0;
+  i++;
+  int field = 2;
+  int64_t start_ticks = 0;
+  while (i < n && field < 22) {
+    while (i < n && buf[i] == ' ') i++;
+    if (i >= n) break;
+    field++;
+    if (buf[i] >= '0' && buf[i] <= '9') {
+      int64_t v = 0;
+      while (i < n && buf[i] >= '0' && buf[i] <= '9') { v = v * 10 + (buf[i] - '0'); i++; }
+      if (field == 22) { start_ticks = v; break; }
+    } else {
+      while (i < n && buf[i] != ' ') i++;
+    }
+  }
+  if (start_ticks <= 0) return 0;
+  long ticks = sysconf(RUU_SC_CLK_TCK);
+  if (ticks <= 0) ticks = 100;
+  return now_ms - start_ticks * 1000 / (int64_t)ticks;
+}
 void ruu_gfx_fb_fill(int64_t v) { unsigned char* p = fb; for (int64_t i = 0; i < fw * fh; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } }
 void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) { if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return; unsigned char* p = fb + (y * fw + x) * 4; p[0] = (v >> 24) & 255; p[1] = (v >> 16) & 255; p[2] = (v >> 8) & 255; p[3] = v & 255; }
 int64_t ruu_gfx_fb_get(int64_t x, int64_t y) { if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return 0; unsigned char* p = fb + (y * fw + x) * 4; return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3]; }
