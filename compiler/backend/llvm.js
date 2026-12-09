@@ -2301,6 +2301,35 @@ function paramOnlyRead(g, fnDecl, name) {
   return ok;
 }
 
+// Every way out of the callee hands back a tuple block it built itself, so a binding that takes the
+// result can take that block instead of cloning it. Without this the callee's block is orphaned on
+// every call, and it is the second of the two blocks a returned tuple leaked: measured at 2 blocks
+// / 32 B per iteration, one from the callee and one from the clone at the binding.
+function freshTupleReturn(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return false;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's returns are its own
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  // A function whose last statement is its value has no Return node; the block's tail is the exit.
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
+  if (!rets.length) return false;
+  return rets.every((r) => !!r && r.type === 'TupleLit');
+}
+
 function freshStructReturn(g, fnDecl, depth = 0) {
   if (!fnDecl) return null;
   const r = withCtx(g, fnDecl.name, () => freshStructReturn0(g, fnDecl, depth));
@@ -6606,6 +6635,18 @@ class FnGen {
         }
         if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, 'lit:' + (st.init.ty?.name ?? '-'), 'fields=' + JSON.stringify(st.freeStructFields));
       }
+      // A tuple is a block as well: `let p = (a, b)` clones the value into a block of its own, and
+      // when every part is a copy that block is the whole value. Nothing freed it, so a tuple
+      // binding leaked its block every pass - measured at 1 block / 16 B per iteration for a local
+      // and 2 / 32 when the tuple comes back from a call, where the callee's block is the second.
+      {
+        const tt = st.init?.ty?.k === 'tuple' ? st.init.ty : null;
+        const primPart = (e) => !!e && e.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(e) ?? ''));
+        if (tt && Array.isArray(tt.elems) && tt.elems.length && tt.elems.every(primPart)
+            && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, null, null)) {
+          st.freeTupleAtEnd = true;
+        }
+      }
       // A `var` whose value is replaced inside the block. markFreeLets refuses a local that is
       // assigned, so nothing ever frees what it held before: the value it replaced is leaked on
       // every pass, whatever the field types are. When every store into it is a value this block
@@ -7153,7 +7194,10 @@ class FnGen {
             ? s.init.callee.segments.join('::') : null;
           const freshStructCall = !!callName && (
             (s.init.callee.segments.length === 1 && !!freshStructReturn(this.g, this.g.fnByName?.get(callName)))
-            || !!ownedAggReturn(callName, v0.ty, isAggType));
+            || !!ownedAggReturn(callName, v0.ty, isAggType)
+            // A callee that hands back a tuple block it built itself: the binding takes that block,
+            // because cloning it orphans the callee's and that orphan is half of the tuple leak.
+            || (s.init.callee.segments.length === 1 && freshTupleReturn(this.g, this.g.fnByName?.get(callName))));
           // A field moved out of a local struct this block owns: the binding takes the block. The
           // checker has already decided this is a move (a read of the field afterwards is E0700), and
           // cloning here would leave the struct owning a block nobody frees while the binding owns a
@@ -7216,6 +7260,9 @@ class FnGen {
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
         if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared });
+        // A tuple whose parts are all copies owns nothing but its own block, so the block is the
+        // whole free. It is pushed before the string branch because a tuple is never a string.
+        if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
