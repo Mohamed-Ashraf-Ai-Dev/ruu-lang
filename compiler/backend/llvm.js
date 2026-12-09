@@ -17366,6 +17366,15 @@ int64_t ruu_gfx_proc_start_ms(void) {
   if (ticks <= 0) ticks = 100;
   return now_ms - start_ticks * 1000 / (int64_t)ticks;
 }
+
+// Milliseconds on CLOCK_BOOTTIME, the clock that keeps counting across a suspend. It is the same
+// clock the Android wrapper stamps a launch with (SystemClock.elapsedRealtime), so a timestamp
+// taken in Java can be subtracted from this with no unit and no epoch in between.
+int64_t ruu_gfx_boottime_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(RUU_CLOCK_BOOTTIME, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
 int64_t ruu_gfx_fb_width(void) { return g_fb_w; }
 int64_t ruu_gfx_fb_height(void) { return g_fb_h; }
 void ruu_gfx_fb_fill(int64_t v) {

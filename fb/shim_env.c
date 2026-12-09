@@ -120,6 +120,15 @@ int64_t ruu_gfx_proc_start_ms(void) {
   if (ticks <= 0) ticks = 100;
   return now_ms - start_ticks * 1000 / (int64_t)ticks;
 }
+
+// Milliseconds on CLOCK_BOOTTIME, the clock that keeps counting across a suspend. It is the same
+// clock the Android wrapper stamps a launch with (SystemClock.elapsedRealtime), so a timestamp
+// taken in Java can be subtracted from this with no unit and no epoch in between.
+int64_t ruu_gfx_boottime_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(RUU_CLOCK_BOOTTIME, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
 void ruu_gfx_fb_fill(int64_t v) { unsigned char* p = fb; for (int64_t i = 0; i < fw * fh; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } }
 void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) { if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return; unsigned char* p = fb + (y * fw + x) * 4; p[0] = (v >> 24) & 255; p[1] = (v >> 16) & 255; p[2] = (v >> 8) & 255; p[3] = v & 255; }
 int64_t ruu_gfx_fb_get(int64_t x, int64_t y) { if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return 0; unsigned char* p = fb + (y * fw + x) * 4; return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3]; }
