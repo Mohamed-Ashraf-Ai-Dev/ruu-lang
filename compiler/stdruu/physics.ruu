@@ -5438,14 +5438,23 @@ pub fn step_character(w: &mut World, c: &mut Character, vx: float64, dt: float64
   // A belt carries whatever stands on it at its own surface speed. It is applied as a move rather than as
   // a delta on the position, so a belt running into a wall stops the character at the wall instead of
   // pushing it through, and the step assist still applies to whatever the belt carries it onto.
-  if c.grounded && w.bodies[c.ground_id as uint64].conv_x != 0.0 {
-    let bv = w.bodies[c.ground_id as uint64].conv_x;
-    let belt = move_step_disc(w, c.x, c.y, c.radius, bv * dt, 0.0, 2, c.step_up, c.mask);
+  if c.grounded {
+    let gb = w.bodies[c.ground_id as uint64];
+    // The surface under the character moves for two reasons: the ground body's rotation gives a surface
+    // velocity that depends on where the character stands, and a conveyor adds its own. The body's own
+    // translation is NOT here - the carry above already applied the delta it moved by - so what is left is
+    // the surface motion relative to the body. With a body that neither spins nor has a belt this is
+    // exactly zero and no move happens, which is why nothing that existed before changes.
+    let sx = (point_velocity_x(w, c.ground_id, c.x, c.y) - gb.vx) + gb.conv_x;
+    let sy = point_velocity_y(w, c.ground_id, c.x, c.y) - gb.vy;
+    if sx != 0.0 || sy != 0.0 {
+    let belt = move_step_disc(w, c.x, c.y, c.radius, sx * dt, sy * dt, 2, c.step_up, c.mask);
     c.x = belt.x;
     c.y = belt.y;
     c.hits = belt.hits;
     c.ground_id = character_ground(w, c, drop);
     c.grounded = c.ground_id >= 0;
+    }
   }
 }
 
