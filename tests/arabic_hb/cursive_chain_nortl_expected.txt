@@ -1,0 +1,14 @@
+# Cursive chain fixture WITHOUT LookupFlag RightToLeft: HarfBuzz 15.0.0 placing a 4-glyph chain.
+# Generated the same way as cursive_chain_expected.txt (tools/arabic_cursive_chain.py builds the
+# font; --regenerate writes the flagged pair). This pair exists because the flag decides which
+# glyph of a cursive pair is the child that carries the offset: with the flag the EARLIER glyph is
+# the child and the chain is built backwards from its end (300/200/100/0); without it the LATER
+# glyph is the child, the offsets negate, and the chain is built forwards from its start
+# (0/-100/-200/-300). A single pair cannot tell the two readings apart - both give the same
+# relative geometry - which is why the corpus never caught the difference.
+# Regenerate: build_font('tests/arabic_hb/cursive_chain_nortl.ttf', False) then shape() from tools/arabic_cursive_chain.py, on a machine
+# with uharfbuzz; the table below is that function's output unchanged.
+# font-sha256 e7422858efab6a192c535ee4e528693587957e1d8112a95fdabf611437b84617
+# format: G <gid...>   |   Y <gid:y> ...   (logical order, font units, y up as HarfBuzz gives it)
+G 1 2 3 4
+Y 1:0 2:-100 3:-200 4:-300
