@@ -28,18 +28,24 @@ const stringNatives = Object.entries(STD_TYPES).filter(([, s]) => isString(s.ret
 // is the only one - is what makes a real drift between the two trees loud instead of silent.
 const INERT_HERE = ['string::new'];
 
-const peakRssKb = (bin) => new Promise((resolve, reject) => {
-  const p = spawn(bin, [], { stdio: 'ignore' });
-  let peak = 0;
-  const tick = setInterval(() => {
-    try {
-      const m = /VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${p.pid}/status`, 'utf8'));
-      if (m) peak = Math.max(peak, Number(m[1]));
-    } catch { /* gone */ }
-  }, 2);
-  p.on('error', (e) => { clearInterval(tick); reject(e); });
-  p.on('exit', (code) => { clearInterval(tick); resolve({ code, peak }); });
-});
+// The allocation counter, not peak RSS. A peak is a high-water mark: it moves by a megabyte for a
+// program whose outstanding memory is 4 KB, because the allocator keeps freed chunks in its bins.
+// That is what this test used to assert on, and it read 1668 kB on one machine and 2788 kB on
+// another for a tree that leaks nothing - measured with this counter at 1 block / 4,096 B at exit.
+const shim = () => {
+  const so = join(dir, 'mtrack_live.so');
+  const r = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(process.cwd(), 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `the allocation counter must build: ${r.stdout}${r.stderr}`);
+  return so;
+};
+// Blocks outstanding at exit, from the counter's own line.
+const liveBlocks = (out, so) => {
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so, MALLOC_CHECK_: '3', MALLOC_PERTURB_: '165' } });
+  assert.equal(r.status, 0, `crashed: ${r.stdout}${r.stderr}`);
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+  assert.ok(m, `the counter printed no exit line: ${r.stderr}`);
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout };
+};
 
 const build = (src, name) => {
   const file = join(dir, `${name}.ruu`);
@@ -102,11 +108,23 @@ test('llvm: a fresh native result is freed at the end of the expression', async 
   const ctl = build(LOOP('"a" + u', 'let u = "bcbc";'), 'ctl');
   const full = build(LOOP('"a" + string::repeat("bc", 2)'), 'full');
   assert.ok(freedAfterCall(full, 'ruu_std_str_repeat'), 'the repeat result must be freed after the concat');
-  const c = await peakRssKb(join(ctl, 'program'));
-  const f = await peakRssKb(join(full, 'program'));
-  assert.equal(c.code, 0); assert.equal(f.code, 0);
-  // 200,000 x 3 B of result blocks is about 7 MB unfreed; the bound is far under that.
-  assert.ok(f.peak - c.peak < 1024, `200,000 x a fresh native result retained ${f.peak - c.peak} kB over the control`);
+  // The IR says the block is freed; the counter says nothing is outstanding at exit. Both, because
+  // freeing a register that is not the block, or freeing it and keeping another, reads the same in
+  // the IR and differently here.
+  const so = shim();
+  const c = liveBlocks(ctl, so), f = liveBlocks(full, so);
+  // A program that never ran its loop would read 1 block on both sides and pass the equality below,
+  // so the work itself is asserted first: 200,000 iterations of a 5-byte result.
+  assert.equal(c.out, 'acc 1000000\n', 'the control loop must actually run');
+  assert.equal(f.out, 'acc 1000000\n', 'the fresh-native loop must actually run');
+  assert.equal(f.blocks, c.blocks, `the full loop leaves ${f.blocks} blocks outstanding at exit, the control ${c.blocks}`);
+  assert.equal(f.bytes, c.bytes, `the full loop leaves ${f.bytes} B outstanding at exit, the control ${c.bytes} B`);
+  // The control that matters: the counter must catch a program that leaks a block per iteration.
+  // tests/leak-struct-fields/keep_return.ruu is a named residual at one block per iteration, so if
+  // this assertion ever stops seeing it, the counter is blind and the assertion above means nothing.
+  const leaker = build(readFileSync(join(process.cwd(), 'tests/leak-struct-fields/keep_return.ruu'), 'utf8'), 'leaker');
+  const l = liveBlocks(leaker, so);
+  assert.ok(l.blocks > 1000, `the counter must catch a program that leaks one block per iteration; it read ${l.blocks} blocks`);
 });
 
 test('llvm: a native refused by the table is never freed, and its value survives', (t) => {

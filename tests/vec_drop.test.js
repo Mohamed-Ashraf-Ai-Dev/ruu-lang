@@ -39,12 +39,19 @@ test('interpreter reference', () => {
 
 for (const be of ['llvm', 'wasm']) {
   const a = getBackend(be).available();
-  test(`${be}: same output, and exactly the 12 expected drops`, a.ok ? {} : { skip: a.reason }, () => {
+  test(`${be}: same output, and exactly the 13 expected drops`, a.ok ? {} : { skip: a.reason }, () => {
     const out = join(tmp('ruu-drop-o-'), 'out');
     const r = ruu('build', file, `--backend=${be}`, `--out=${out}`);
     assert.equal(r.status, 0, r.stderr);
     // early(): 2 returns, fnbody(): 1, loops(): continue + break + fall-through, copyelem(): 1, take(v): its by-value parameter (S1b),
-    // main(): 4 - two from `let f = move || c.len()` and one from `let r = make()`. A move closure
+    // main(): 5 - two from `let f = move || c.len()`, one from `let r = make()`, one from the
+    // `Vec<Vec<int32>>` local below, and the fifth from dfe30bd: a Vec field whose value is a path
+    // to a local this body bound once to Vec::new() is freed with the struct it was built into
+    // (ownedStructFieldFrees, freshFieldValue). That free is the one dfe30bd measures - the same
+    // shape went from 2.00 blocks / 536.00 B per iteration to 0.00 - and it is a free of the
+    // field's own block and buffer, once, not a second free of the local's: the other five
+    // functions' counts are unchanged, which is what a single new site looks like.
+    // A move closure
     // captures a deep copy, so there are two Vecs: the original `c`, which stays main's and is
     // dropped at the end of main (it leaked before v51), and the closure's copy, freed with the
     // closure's environment. Each is freed once, and they are different pointers (a double free
@@ -60,8 +67,8 @@ for (const be of ['llvm', 'wasm']) {
     // to 12; it is not a drifted count. The escape shapes above are unchanged, which is why the
     // move is exactly one site, in main, and nothing else.
     const ll = readFileSync(join(out, 'program.ll'), 'utf8');
-    assert.deepEqual(freesByFn(ll), { early: 2, fnbody: 1, loops: 3, copyelem: 1, take: 1, main: 4 });
-    assert.equal(frees(ll), 12);
+    assert.deepEqual(freesByFn(ll), { early: 2, fnbody: 1, loops: 3, copyelem: 1, take: 1, main: 5 });
+    assert.equal(frees(ll), 13);
     const run = be === 'llvm' ? spawnSync(join(out, 'program'), { encoding: 'utf8' }) : spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
     assert.equal(run.stdout, want.stdout);
   });
