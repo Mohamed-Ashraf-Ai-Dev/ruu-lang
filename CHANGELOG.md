@@ -4,6 +4,15 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (branch `physics/raycast-rel`)
 
+- **Behaviour fix: removing a joint wakes the bodies it was holding.** `remove_joint` cleared the
+  joint's alive flag and nothing else, so a body asleep under that joint stayed asleep and stayed where
+  the joint left it, in mid-air. Measured on the interpreter at 1/60 s steps, a box held at y 6.0 by a
+  distance joint to a static anchor was still asleep at y 6.0 three hundred steps after the joint was
+  removed; with both ends woken it falls to 131.41666666666666, which is 125.41666666666666 of free
+  fall, and that matches the same world with the body woken by hand to the bit. A joint that breaks
+  already woke both ends; this is the same rule for the other way a joint stops existing.
+  `tests/game/physics_joint_remove.ruu` (jr-a) to (jr-d).
+
 - **Behaviour fix: a body woken mid-step no longer misses the forces the step integrated without it.**
   `integrate_forces` skipped sleeping bodies, so a body woken later in the same step (collect_pairs wakes
   it before the solve) entered the solve without that step's gravity while still warm-starting the stored
