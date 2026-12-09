@@ -29,6 +29,16 @@ var pf_txt_n: int64 = 0;
 var pf_card_n: int64 = 0;
 var pf_glow_n: int64 = 0;
 var pf_panel_n: int64 = 0;
+
+// has_rtl is asked about every run drawn and every run measured, and the answer for a string never
+// changes. The scan converts the string to a byte buffer (binary::from_utf8) and that allocated on
+// every call: 2.5 blocks a call on the home screen, six calls a frame from ui::tw alone plus one per
+// drawn run inside ui::txt. The memo keeps the answers for the strings a screen actually draws, so
+// a steady-state frame converts nothing. The cap bounds the memory; once it is full a new string is
+// still scanned correctly, it is just not remembered.
+const RTL_MEMO: int64 = 96;
+var rtl_memo_s: Vec<string> = Vec::new();
+var rtl_memo_v: Vec<int64> = Vec::new();
 pub fn pf_set(off: int64) { if PROF { pf_off = off; } }
 pub fn pf_reset() {
   if PROF { pf_txt_n = 0; pf_card_n = 0; pf_glow_n = 0; pf_panel_n = 0; }
@@ -47,7 +57,8 @@ fn byte_at(b: &bytes, i: uint64) -> int64 {
   }
 }
 
-pub fn has_rtl(s: string) -> bool {
+// The scan itself, the one that has to convert the string to bytes. Only a memo miss reaches it.
+fn scan_rtl(s: string) -> bool {
   let b = binary::from_utf8(s);
   let n = binary::len(b) as int64;
   var i: int64 = 0;
@@ -62,6 +73,21 @@ pub fn has_rtl(s: string) -> bool {
     i += 1;
   }
   return false;
+}
+
+pub fn has_rtl(s: string) -> bool {
+  let n = rtl_memo_s.len();
+  var i: uint64 = 0;
+  while i < n {
+    if string::compare(rtl_memo_s[i], s) == 0 { return rtl_memo_v[i] != 0; }
+    i += 1;
+  }
+  let v = scan_rtl(s);
+  if n < RTL_MEMO as uint64 {
+    rtl_memo_s.push(s);
+    rtl_memo_v.push(if v { 1 } else { 0 });
+  }
+  return v;
 }
 
 pub fn tw(f: &ttf::Font, s: string, px: int64) -> int32 {
