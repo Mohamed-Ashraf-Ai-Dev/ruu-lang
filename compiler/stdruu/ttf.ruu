@@ -584,6 +584,8 @@ pub struct PosAdj {
   pub cey: Vec<int64>,
   pub cenx: Vec<int64>,  // cursive: this glyph's entry anchor (x, y)
   pub ceny: Vec<int64>,
+  pub crtl: Vec<int64>,  // cursive: 1 when the lookup carried RightToLeft, 0 when it did not - this
+                         // decides which glyph of the pair is the child that carries the offset
 }
 
 // A positioned sequence. x runs left from the right edge (rtl) or right from the left edge, y is
@@ -814,12 +816,13 @@ pub fn gpos_apply(f: &Font, gids: &Vec<int64>) -> PosAdj {
   let n = gids.len() as int64;
   var r = PosAdj { ok: false, xadv: Vec::new(), xpl: Vec::new(), ypl: Vec::new(),
     att: Vec::new(), adx: Vec::new(), ady: Vec::new(),
-    cur: Vec::new(), cex: Vec::new(), cey: Vec::new(), cenx: Vec::new(), ceny: Vec::new() };
+    cur: Vec::new(), cex: Vec::new(), cey: Vec::new(), cenx: Vec::new(), ceny: Vec::new(),
+    crtl: Vec::new() };
   var i: int64 = 0;
   while i < n {
     r.xadv.push(0); r.xpl.push(0); r.ypl.push(0);
     r.att.push(0 - 1); r.adx.push(0); r.ady.push(0);
-    r.cur.push(0 - 1); r.cex.push(0); r.cey.push(0); r.cenx.push(0); r.ceny.push(0);
+    r.cur.push(0 - 1); r.cex.push(0); r.cey.push(0); r.cenx.push(0); r.ceny.push(0); r.crtl.push(0);
     i += 1;
   }
   let gpos = f.gpos;
@@ -966,6 +969,10 @@ pub fn gpos_apply(f: &Font, gids: &Vec<int64>) -> PosAdj {
                   r.cey[j as uint64] = i16(d, st + exo + 4);
                   r.cenx[j as uint64] = i16(d, st + eno + 2);
                   r.ceny[j as uint64] = i16(d, st + eno + 4);
+                  // LookupFlag bit 0 (RightToLeft) decides which glyph of the pair is the child
+                  // that carries the offset: see the cross-direction adjustment in
+                  // HarfBuzz's CursivePosFormat1::apply.
+                  if (flag & 1) != 0 { r.crtl[j as uint64] = 1; } else { r.crtl[j as uint64] = 0; }
                 }
               }
             }
@@ -1108,21 +1115,48 @@ pub fn gpos_place(f: &Font, gids: &Vec<int64>, px: int64, rtl: bool) -> PosLay {
   var ady: Vec<int64> = Vec::new();
   k = 0;
   while k < n { adx.push(scale_fp(f, a.adx[k as uint64], px)); ady.push(scale_fp(f, a.ady[k as uint64], px)); k += 1; }
-  // Cursive joins, in the direction HarfBuzz takes them: the PARENT glyph is the one that moves
-  // in y, so that its exit anchor lands on the child's entry anchor, while the child and the rest
-  // of the line keep their baseline. In x it is the parent's advance that changes, which moves the
-  // child and everything after it by (exit x - entry x). Both are applied below: x cumulatively,
-  // y per parent.
+  // Cursive joins, resolved the way HarfBuzz resolves them (CursivePosFormat1::apply and the
+  // attachment propagation that follows it): one glyph of the pair is the CHILD and carries the
+  // offset, the other is its PARENT and keeps its own position. With LookupFlag RightToLeft the
+  // earlier glyph is the child; without it the later glyph is, and the offsets negate.
+  //
+  // A child's offset is relative to its parent's FINAL offset, so a chain accumulates: the root
+  // keeps the baseline and each link above it moves by the anchor difference again. Applying the
+  // difference to each pair on its own - which is what this did while the corpus had no chain in
+  // it - is right for the first link and wrong for every one after it. tests/arabic_hb/
+  // cursive_chain.ttf is the fixture that shows the difference (HarfBuzz puts a 4-glyph chain at
+  // 300/200/100/0 units; the per-pair reading gives 100/100/100/0).
   var cy: Vec<int64> = Vec::new();
   k = 0;
   while k < n { cy.push(0); k += 1; }
+  var cch: Vec<int64> = Vec::new();   // per glyph: the parent it hangs from, -1 when it hangs from none
+  var cdy: Vec<int64> = Vec::new();   // per glyph: its offset from that parent, font units, screen down
+  k = 0;
+  while k < n { cch.push(0 - 1); cdy.push(0); k += 1; }
   k = 1;
   while k < n {
     if a.cur[k as uint64] == k - 1 {
-      cy[(k - 1) as uint64] = cy[(k - 1) as uint64]
-        + scale_fp(f, a.cey[k as uint64] - a.ceny[k as uint64], px);
+      if a.crtl[k as uint64] == 1 {
+        cch[(k - 1) as uint64] = k;
+        cdy[(k - 1) as uint64] = a.cey[k as uint64] - a.ceny[k as uint64];
+      } else {
+        cch[k as uint64] = k - 1;
+        cdy[k as uint64] = a.ceny[k as uint64] - a.cey[k as uint64];
+      }
     }
     k += 1;
+  }
+  // The links form a forest, so n passes always settle every glyph; the bound is what keeps a
+  // malformed table from spinning here.
+  var pass: int64 = 0;
+  while pass < n {
+    k = 0;
+    while k < n {
+      let par = cch[k as uint64];
+      if par >= 0 { cy[k as uint64] = cy[par as uint64] + scale_fp(f, cdy[k as uint64], px); }
+      k += 1;
+    }
+    pass += 1;
   }
   var cum: int64 = 0;
   k = 0;
