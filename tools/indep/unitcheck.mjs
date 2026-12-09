@@ -26,11 +26,15 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { genProgram, UNIT_NAMES } from './gen.mjs';
 import { runInterp, build, check, vsModel, vsRef } from './run.mjs';
+import { knownFor, staleKnown } from './known.mjs';
 
 const root0 = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const withJs = process.argv.includes('--js');
 const root = mkdtempSync(join(tmpdir(), 'unitcheck-'));
 let bad = 0;
+// Every unit is checked on every run, so an entry in known.mjs whose unit is here and does not fire
+// is a fixed defect with a stale excuse attached. That is checked at the end and it fails the run.
+const fired = new Set();
 for (const name of UNIT_NAMES) {
   const p = genProgram(900, { only: name });
   if ((p.drops ?? []).length) {
@@ -58,9 +62,19 @@ for (const name of UNIT_NAMES) {
   const b = build(f, 'js', root, 60000);
   if (!b.ok) { console.log(`${name}: JS BUILD FAILED ${b.build.stderr.split('\n')[0]}`); bad++; continue; }
   const r = vsRef(ref, b.run);
-  if (r) { console.log(`${name}: JS ${r}`); bad++; continue; }
+  if (r) {
+    const k = knownFor({ cls: 'diff', target: 'js', detail: r }, [name]);
+    if (k) { fired.add(k.id); console.log(`${name}: js KNOWN ${k.id}: ${r}`); continue; }
+    console.log(`${name}: JS ${r}`); bad++; continue;
+  }
   console.log(`${name}: ok (js too)`);
 }
 rmSync(root, { recursive: true, force: true });
-console.log(`bad: ${bad} of ${UNIT_NAMES.length} unit types`);
+// Only the js target is observable here, so only entries that name js can be called stale. The
+// llvm and wasm entries are judged by a run that actually builds those backends.
+for (const k of staleKnown(UNIT_NAMES, fired, ['js'])) {
+  console.log(`STALE-KNOWN ${k.id}: its unit ran and the divergence did not reproduce, so it is fixed and the entry must be deleted`);
+  bad++;
+}
+console.log(`bad: ${bad} of ${UNIT_NAMES.length} unit types, ${fired.size} known divergence(s) matched`);
 process.exit(bad ? 1 : 0);
