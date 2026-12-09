@@ -475,8 +475,15 @@ on. It stops a disc only on the way down, and only when the disc started above i
 - dropped through on a key: `move_circle_through` from y 32.9999 falls to y 52.9999, 0 hits
 
 `set_one_way(w, id, true)` marks a body that already exists, which is what a platform drawn from a
-grid needs: `add_tiles` returns ids and the row you drew your jump-through platforms in is the row you
-mark. `is_one_way` answers.
+grid needs: `add_tiles_with_slopes` takes a kind per cell and `TILE_ONE_WAY` is the one that marks a
+cell as a jump-through platform, so a level does not need a second pass over the ids. `is_one_way`
+answers.
+
+The rule is a rule about casts, not about the contact solver: a ray or a disc moving up through a
+one-way body passes it and one moving down onto it from above stops on it, but a dynamic body that
+collides with one is stopped from both sides. That is deliberate - a one-way platform is a character
+controller feature, and the disc moves the controller uses are where it lives - but it is the one
+thing about one-way platforms that reads as a bug if nobody says it, so it is here.
 
 The third case is the one hand-rolled versions get wrong. A drop-through key means "for these frames I
 have no floor but the real one", and the module expresses it as a different move rather than a flag on
