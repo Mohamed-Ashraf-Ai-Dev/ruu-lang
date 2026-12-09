@@ -34,14 +34,14 @@ export const KNOWN = [
     targets: ['llvm', 'wasm'],
     units: ['traitenum'],
     test: (detail) => /no struct named '/.test(detail ?? ''),
-    // Two defects wear this one diagnostic and they are held by different todos. The compile failure
-    // is todo-01M9E7WYRW6T2HQRVPH2JQYKQQ (trait object over an enum on llvm and wasm). The missing
-    // line and column is todo-01M97AJHCAX8KC5EYWT8MKB6B2 (every backend refusal names its position),
+    // Two defects wear this one diagnostic and they are held by two separate work items. The compile failure
+    // is the enum-backed trait object build failure on llvm and wasm. The missing
+    // line and column is a separate defect: every backend refusal should name its position,
     // for which this message is the sharpest counterexample: it says "no struct named 'Sh0'" when Sh0
     // is an enum, so the backend is describing the wrong object. This entry matches the compile
     // failure only. If the fix makes the refusal positioned instead of compiling the program, the
     // match text changes and the stale check says so.
-    what: 'llvm and wasm cannot compile a trait object whose impl is on an enum (todo-01M9E7WYRW6T2HQRVPH2JQYKQQ). The diagnostic is an E-BACKEND with no line and column ("llvm cannot compile this node: no struct named \'Sh0\' is known to the llvm backend", and wasm says "cannot compile null" before the same sentence), where every other backend refusal names a position (todo-01M97AJHCAX8KC5EYWT8MKB6B2). The interpreter and js run the same program and print the same three lines. Delete the entry when the backends compile it.',
+    what: 'llvm and wasm cannot compile a trait object whose impl is on an enum. The diagnostic is an E-BACKEND with no line and column ("llvm cannot compile this node: no struct named \'Sh0\' is known to the llvm backend", and wasm says "cannot compile null" before the same sentence), where every other backend refusal names a position. The interpreter and js run the same program and print the same three lines. Delete the entry when the backends compile it.',
     since: '2026-12-09',
   },
 ];
