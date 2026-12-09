@@ -507,13 +507,18 @@ pub fn layout_ltr(f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: in
 
 // Width (fp) of an RTL line: the same layout the draw uses, so the number and the ink agree.
 pub fn measure_rtl(f: &ttf::Font, s: string, px: int64) -> int64 {
-  return lay_rtl(f, s, 0, 0, px).w;
+  // Bind the layout before reading its width. Reading a field straight off the temporary drops
+  // the struct without freeing the Vec it owns, and a width is measured once per text run per
+  // frame, so that alone leaked about a kilobyte a run.
+  let lay = lay_rtl(f, s, 0, 0, px);
+  return lay.w;
 }
 
 // Width (fp) of an LTR line: the same layout draw_ltr places, so the number and the ink agree.
 pub fn measure_ltr(f: &ttf::Font, s: string, px: int64) -> int64 {
   let gl = ltr_glyphs(f, &codepoints(s));
-  return ttf::gpos_place(f, &gl, px, false).w;
+  let pl = ttf::gpos_place(f, &gl, px, false);
+  return pl.w;
 }
 
 // Greedy word wrap (split on spaces) using the same measurement as drawing.
