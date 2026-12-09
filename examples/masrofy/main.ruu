@@ -276,7 +276,7 @@ fn main() {
         print("masrofy stage paint_ms " + to_string(time::now_millis() - t0));
         // What the first paint actually spent itself on: the masks it baked and the layouts it
         // cached. Warm, the same screen paints in tens of milliseconds, so the difference is here.
-        print("masrofy stage firstpaint masks " + shapedraw::mask_stats() + " memo " + shape::memo_stats());
+        print("masrofy stage firstpaint masks " + shapedraw::mask_stats() + " memo " + shape::memo_stats() + " shadow " + gfx::shadow_stats());
       }
       var ok: int64 = 0;
       unsafe {
