@@ -1,13 +1,28 @@
-// masrofy - Android entry: create the surface, then run the frame loop.
+// masrofy - Android entry: bring the surface up, then run the frame loop.
+//
+// Two things in this file exist because of a real device, not the emulator.
+//
+// 1. The loop repaints when the wrapper hands in a new surface. A resume, an inset change or a
+//    resize destroys the EGL surface and leaves the new window empty; an app that only paints when
+//    something was tapped shows a black window and never recovers, and leaving and re-entering the
+//    app is exactly what hands in a new surface. `ruu_gfx_surface_gen()` is the only thing that
+//    reports it: `ruu_gfx_ready()` brings the surface up itself, so it always answers 1.
+//
+// 2. A surface that never comes up says so on the screen instead of blitting into nothing. There is
+//    no pixel to write before a surface exists, so the report goes out as a toast (Java side, it
+//    needs no surface) and into files/crashlog.txt, and the wait itself never ends: a program that
+//    stops waiting can never paint again.
 
 import gfx;
 import touch;
 import state;
 import app;
 import channel;
+import ui;
 
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_surface_gen() -> int64;
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
 extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
@@ -42,29 +57,99 @@ fn on_back(a: &mut state::App) {
   match channel::finish() { Ok(_) => { }, Err(e) => { } }
 }
 
+// The wrapper's own log file, so a black screen on a device leaves a reason behind even when
+// nothing can be drawn.
+fn note(line: string) {
+  match fs::append_text("crashlog.txt", "masrofy " + line + "\n") {
+    Ok(_) => { }
+    Err(e) => { }
+  }
+}
+
+// The logical canvas height for a surface: 360 wide, the height from the surface's aspect.
+fn logical_h(sw: int64, sh: int64) -> int64 {
+  if sw < 360 { return 640; }
+  if sh < 640 { return 640; }
+  var lh: int64 = sh * 360 / sw;
+  if lh < 640 { lh = 640; }
+  return lh;
+}
+
+// What the screen shows when the surface came up wrong: the numbers that say which part failed.
+// Every label is Arabic and every value is digits drawn left to right, so nothing here depends on
+// mixed-direction shaping.
+fn draw_diag(c: &mut gfx::Canvas, fo: &app::Fonts, sw: int64, sh: int64, gen: int64, tries: int64, swap_fail: int64, w: int32, h: int32) {
+  gfx::clear(c, 0x0B0F1AFF);
+  gfx::clear_clip(c);
+  let ink: uint32 = 0xEFF3FBFF;
+  let muted: uint32 = 0x8B97AEFF;
+  let warn: uint32 = 0xFF6B6BFF;
+  let cx: int32 = w / 2;
+  ui::txt(c, &fo.f, 0, "المشكلة في الشاشة", cx, 70, 22, warn, 2);
+  ui::txt(c, &fo.f, 0, "الحجم", w - 20, 130, 15, muted, 1);
+  ui::txt(c, &fo.f, 0, to_string(sw) + " x " + to_string(sh), 20, 130, 15, ink, 0);
+  ui::txt(c, &fo.f, 0, "المحاولات", w - 20, 160, 15, muted, 1);
+  ui::txt(c, &fo.f, 0, to_string(tries), 20, 160, 15, ink, 0);
+  ui::txt(c, &fo.f, 0, "العرض", w - 20, 190, 15, muted, 1);
+  ui::txt(c, &fo.f, 0, to_string(swap_fail), 20, 190, 15, ink, 0);
+  ui::txt(c, &fo.f, 0, "الإصدار", w - 20, 220, 15, muted, 1);
+  ui::txt(c, &fo.f, 0, to_string(gen), 20, 220, 15, ink, 0);
+  ui::txt(c, &fo.f, 0, "التطبيق يعمل", cx, h - 120, 17, ink, 2);
+  ui::txt(c, &fo.f, 0, "لكن السطح لم يبدأ", cx, h - 90, 17, ink, 2);
+}
+
 fn main() {
   var a = state::load_app("masrofy.txt");
   let fo = app::load_font();
   print("masrofy font_ok " + to_string(fo.ok) + " screen " + to_string(a.screen));
 
+  // Wait for the surface. The wrapper creates it after the program starts, so this is a wait, not
+  // a failure: it has no end, because a program that gives up can never paint. While it is not up
+  // the report goes to the toast (visible with no surface) and to crashlog.txt.
   var up: int64 = 0;
   var tries: int64 = 0;
-  while up == 0 && tries < 300 {
+  var toasts: int64 = 0;
+  while up == 0 {
     up = unsafe { ruu_gfx_ready() };
-    if up == 0 { unsafe { ruu_gfx_sleep(10); } }
-    tries += 1;
+    if up == 0 {
+      unsafe { ruu_gfx_sleep(10); }
+      tries += 1;
+      if tries % 250 == 0 {
+        let secs = tries / 100;
+        print("masrofy waiting_surface " + to_string(tries) + " tries " + to_string(secs) + "s");
+        note("waiting_surface tries=" + to_string(tries));
+        if toasts < 6 {
+          match channel::toast("masrofy: no surface after " + to_string(secs) + "s") {
+            Ok(b) => { toasts += 1; }
+            Err(e) => { }
+          }
+        }
+      }
+    }
   }
   print("masrofy gfx_ready " + to_string(up) + " after " + to_string(tries) + " tries");
-  var sw: int64 = unsafe { ruu_gfx_width() };
-  var sh: int64 = unsafe { ruu_gfx_height() };
+
+  let rw: int64 = unsafe { ruu_gfx_width() };
+  let rh: int64 = unsafe { ruu_gfx_height() };
+  var sw: int64 = rw;
+  var sh: int64 = rh;
   if sw < 360 { sw = 360; }
   if sh < 640 { sh = 640; }
-  var lh: int64 = sh * 360 / sw;
-  if lh < 640 { lh = 640; }
+  var lh: int64 = logical_h(sw, sh);
   let w: int32 = 360;
-  let h: int32 = lh as int32;
-  print("masrofy surface " + to_string(sw) + "x" + to_string(sh) + " logical " + to_string(lh));
-  if sw <= 0 || sh <= 0 { print("masrofy surface_unavailable"); }
+  var h: int32 = lh as int32;
+  print("masrofy surface " + to_string(rw) + "x" + to_string(rh) + " logical " + to_string(lh));
+  // A surface that reports no size, or one that took longer than three seconds to appear, is drawn
+  // as the diagnostic screen: the app is alive, and the screen says which part did not start.
+  var bad: bool = rw <= 0 || rh <= 0 || tries >= 300;
+  if bad {
+    print("masrofy surface_unavailable " + to_string(rw) + "x" + to_string(rh) + " tries " + to_string(tries));
+    note("surface_unavailable " + to_string(rw) + "x" + to_string(rh) + " tries=" + to_string(tries));
+    match channel::toast("masrofy: surface " + to_string(rw) + "x" + to_string(rh)) {
+      Ok(b) => { }
+      Err(e) => { }
+    }
+  }
 
   match channel::back_take(true) {
     Ok(_) => { print("masrofy back_handled true"); }
@@ -73,8 +158,43 @@ fn main() {
   var back_seen: int64 = back_count();
 
   var c = gfx::new_canvas(w, h);
+  var gen: int64 = unsafe { ruu_gfx_surface_gen() };
+  var swap_fail: int64 = 0;
   var frames: int64 = 0;
   while true {
+    // A new surface: resume, an inset change, a resize. The old EGL surface is gone and the window
+    // is empty, so bring EGL up on the new one, re-read the size, rebuild the canvas and repaint.
+    let g = unsafe { ruu_gfx_surface_gen() };
+    if g != gen {
+      gen = g;
+      var up2: int64 = 0;
+      var t2: int64 = 0;
+      while up2 == 0 {
+        up2 = unsafe { ruu_gfx_ready() };
+        if up2 == 0 {
+          unsafe { ruu_gfx_sleep(10); }
+          t2 += 1;
+          if t2 % 250 == 0 {
+            print("masrofy waiting_surface_again " + to_string(t2));
+            note("waiting_surface_again tries=" + to_string(t2));
+          }
+        }
+      }
+      let nw: int64 = unsafe { ruu_gfx_width() };
+      let nh: int64 = unsafe { ruu_gfx_height() };
+      var cw: int64 = nw;
+      var ch: int64 = nh;
+      if cw < 360 { cw = 360; }
+      if ch < 640 { ch = 640; }
+      sw = cw;
+      sh = ch;
+      lh = logical_h(sw, sh);
+      h = lh as int32;
+      c = gfx::new_canvas(w, h);
+      a.need_draw = true;
+      print("masrofy surface_regen " + to_string(gen) + " " + to_string(sw) + "x" + to_string(sh) + " logical " + to_string(lh));
+    }
+
     let evs = touch::poll();
     var i: uint64 = 0;
     while i < evs.len() {
@@ -85,21 +205,41 @@ fn main() {
       i += 1;
     }
     state::tick(&mut a, time::now_millis());
+    var slow: bool = false;
     if a.need_draw {
       a.need_draw = false;
-      app::frame(&mut c, &fo, &a, w, h);
+      if bad { draw_diag(&mut c, &fo, sw, sh, gen, tries, swap_fail, w, h); }
+      else { app::frame(&mut c, &fo, &a, w, h); }
       if frames == 0 { print("masrofy first_frame painted, about to blit"); }
+      var ok: int64 = 0;
       unsafe {
-        let bgc = state::pal_of(&a).bg;
+        let bgc: uint32 = if bad { 0x0B0F1AFF as uint32 } else { state::pal_of(&a).bg };
         ruu_gfx_clear(((bgc >> 24) & 255) as int64, ((bgc >> 16) & 255) as int64, ((bgc >> 8) & 255) as int64);
         ruu_gfx_blit_rect(0, 0, sw, sh);
-        ruu_gfx_swap();
+        ok = ruu_gfx_swap();
       }
-      frames += 1;
-      if frames == 1 { print("masrofy first_frame swapped"); }
-      if frames <= 3 { print("masrofy frame " + to_string(frames)); }
-      if frames == 8 {
-        print("masrofy surface_hash " + unsafe { ruu_gfx_hash_rgb(0, 0, sw, sh) } + " screen " + to_string(a.screen));
+      if ok != 1 {
+        // Up but not presenting: keep trying, and say it once rather than spinning at full speed.
+        swap_fail += 1;
+        a.need_draw = true;
+        slow = true;
+        if swap_fail == 1 || swap_fail % 100 == 0 {
+          print("masrofy swap_fail " + to_string(swap_fail));
+          note("swap_fail " + to_string(swap_fail));
+          if swap_fail == 1 {
+            match channel::toast("masrofy: the surface is up but not presenting") {
+              Ok(b) => { }
+              Err(e) => { }
+            }
+          }
+        }
+      } else {
+        frames += 1;
+        if frames == 1 { print("masrofy first_frame swapped"); }
+        if frames <= 3 { print("masrofy frame " + to_string(frames)); }
+        if frames == 8 {
+          print("masrofy surface_hash " + unsafe { ruu_gfx_hash_rgb(0, 0, sw, sh) } + " screen " + to_string(a.screen));
+        }
       }
     }
     if frames % 10 == 0 {
@@ -110,6 +250,7 @@ fn main() {
         a.need_draw = true;
       }
     }
-    unsafe { ruu_gfx_sleep(16); }
+    if slow { unsafe { ruu_gfx_sleep(100); } }
+    else { unsafe { ruu_gfx_sleep(16); } }
   }
 }
