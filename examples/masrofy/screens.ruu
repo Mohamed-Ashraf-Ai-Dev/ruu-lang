@@ -450,6 +450,8 @@ fn info_row(c: &mut gfx::Canvas, f: &ttf::Font, p: &core::Pal, w: int32, dx: int
 
 // ---- first run -----------------------------------------------------------------------
 
+var WELCOME_LOGGED: bool = false;
+
 pub fn welcome(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: int32, dx: int32) {
   let p = state::pal_of(a);
   let lx = w / 2;
@@ -460,8 +462,11 @@ pub fn welcome(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: 
   let k = h * 1000 / 780;
   let ly = 190 * k / 1000;
   gfx::set_clip(c, 0, 0, w, h);
+  let tw0 = time::now_millis();
   ui::glow(c, lx, ly, 120, p.accent, 70);
+  let tw1 = time::now_millis();
   gfx::fill_round_rect(c, lx + dx - 46, ly - 46, 92, 92, 28, p.accent);
+  let tw2 = time::now_millis();
   ui::txt_mid(c, f, dx, "م", lx, ly - 4, 54, p.on_accent, 2);
   ui::txt_mid(c, f, dx, "مصروفي", lx, 322 * k / 1000, 40, p.text, 2);
   ui::txt_mid(c, f, dx, "دفتر مصاريفك في جيبك", lx, 376 * k / 1000, 15, p.muted, 2);
@@ -482,4 +487,9 @@ pub fn welcome(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: 
   gfx::stroke_round_rect(c, state::pad() + dx, yc, w - 2 * state::pad(), 62, 20, 1, p.line);
   ui::txt_mid(c, f, dx, "ابدأ من الصفر", w / 2, yc + 31, 16, p.text, 2);
   ui::txt_mid(c, f, dx, "مبني بلغة Ruu", w / 2, h - 44, 10, p.muted, 2);
+  let tw3 = time::now_millis();
+  if !WELCOME_LOGGED {
+    WELCOME_LOGGED = true;
+    print("masrofy stage welcome glow_ms " + to_string(tw1 - tw0) + " tile_fill_ms " + to_string(tw2 - tw1) + " rest_ms " + to_string(tw3 - tw2));
+  }
 }
