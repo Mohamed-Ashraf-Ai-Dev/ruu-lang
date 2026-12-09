@@ -57,6 +57,18 @@ LH=$(adb logcat -d | tr -d '\r' | sed -n 's/.*masrofy surface [0-9]*x[0-9]* logi
 echo "logical canvas 360x${LH}"
 sleep 3
 
+# The app's surface is not the whole screen: on this AVD it sits at y=145 inside a 2340-tall
+# screen (132px of it is below the surface), and the app maps a raw touch to its own canvas by
+# subtracting that offset. Without it every tap landed 48 logical pixels high, which is why the
+# first two runs produced screenshots one screen behind the tap: the tap meant for the seed
+# button hit the feature list above it. The offset is in the app's own touch log line, so it is
+# read from there rather than assumed: tap a corner first, then ask the app what it received.
+adb shell input tap 2 2 >/dev/null || true
+sleep 3
+OFFY=$(adb logcat -d | tr -d '\r' | sed -n 's/.*rootOnScreen=0,\([0-9][0-9]*\).*/\1/p' | tail -1)
+[ -n "$OFFY" ] || fail "the app never logged where its surface sits on screen"
+echo "surface offset on screen: y=${OFFY}"
+
 # Layout, in logical pixels, from state.ruu. Every value that depends on the canvas height is
 # derived from LH here rather than assumed to be the 780 of the host renderer.
 FAB_X=44;  FAB_Y=$(( LH - 112 ))          # fab_rect: pad+28, tab_y-72+28
@@ -67,7 +79,7 @@ SAVE_Y=$(( LH - 156 ))                     # save_rect centre
 DELETE_Y=$(( LH - 72 ))                    # delete button centre
 SEED_Y=$(( 540 * (LH * 1000 / 780) / 1000 + 31 ))   # welcome(): the button scales with the canvas
 
-tap() { adb shell input tap $(( $1 * S )) $(( $2 * S )) >/dev/null || true; sleep "${3:-12}"; }
+tap() { adb shell input tap $(( $1 * S )) $(( $2 * S + OFFY )) >/dev/null || true; sleep "${3:-12}"; }
 shot() {
   adb exec-out screencap -p > "$SHOTS/$1.png" || true
   bytes=$(stat -c %s "$SHOTS/$1.png" 2>/dev/null || echo 0)
