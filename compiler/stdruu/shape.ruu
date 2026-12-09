@@ -264,8 +264,8 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
     if bidi::bidi_hidden(mc[i as uint64]) { hidg.push(ttf::glyph_id(f, mc[i as uint64])); }
     i += 1;
   }
-  let gs = gsub::find_table(f.data, 1196643650);   // 'GSUB'
-  let gd = gsub::find_table(f.data, 1195656518);   // 'GDEF'
+  let gs = gsub::find_table(f.data, f.face, 1196643650);   // 'GSUB'
+  let gd = gsub::find_table(f.data, f.face, 1195656518);   // 'GDEF'
   let lang = gsub::lang_tag("ar");
   // runs: maximal segments of one level parity (odd = RTL, even = LTR)
   var runs: Vec<int64> = Vec::new();   // triples: start, end, rtl(1/0)

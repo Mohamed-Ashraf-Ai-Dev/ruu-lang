@@ -15,11 +15,15 @@ pub fn u32(d: bytes, o: int64) -> int64 { return u16(d, o) * 65536 + u16(d, o + 
 fn tag4(d: bytes, o: int64) -> int64 { return gb(d, o) * 16777216 + gb(d, o + 1) * 65536 + gb(d, o + 2) * 256 + gb(d, o + 3); }
 
 // Table directory scan: offset of a table tag, 0 when missing.
-pub fn find_table(data: bytes, tag: int64) -> int64 {
-  let n = u16(data, 4);
+// The table with `tag`, from the directory of the face whose sfnt header starts at `base`. A plain
+// font's directory is at 0; a collection keeps one directory per face, and its table offsets are
+// absolute from the start of the file. Reading at a fixed 12 found nothing in a collection, which
+// made GDEF look absent and silently turned off ignore flags, mark filtering and the class cache.
+pub fn find_table(data: bytes, base: int64, tag: int64) -> int64 {
+  let n = u16(data, base + 4);
   var i: int64 = 0;
   while i < n {
-    let off = 12 + i * 16;
+    let off = base + 12 + i * 16;
     if tag4(data, off) == tag { return u32(data, off + 8); }
     i += 1;
   }
@@ -186,6 +190,9 @@ var CC_ID: int64 = 0;
 // call and hands it down; a counter that climbs with the glyph count means something on the glyph
 // path started asking for the identity again.
 var CC_ID_CALLS: int64 = 0;
+// How many times the class table has been parsed. A hit leaves this alone; a rebuild is what a key
+// that is too fine costs, and what a test can see when the glyphs themselves look identical.
+var CC_BUILDS: int64 = 0;
 var CC_GDEF: int64 = 0;
 var CC_GLEN: int64 = 0;
 var CC_READY: bool = false;
@@ -197,14 +204,14 @@ const CC_MAX: int64 = 65536;
 // clamped to the file. It separates two re-subset fonts whose GDEF changed length, and unlike a
 // checksum over the table it costs nothing per call and cannot walk out of bounds. 0 when the
 // offset is not a directory entry (a collection, where the directory is not at 0).
-fn table_len(data: bytes, off: int64) -> int64 {
+fn table_len(data: bytes, base: int64, off: int64) -> int64 {
   let total = binary::len(data) as int64;
   if off <= 0 || total < 12 { return 0; }
-  let n = u16(data, 4);
+  let n = u16(data, base + 4);
   if n <= 0 || n > 512 { return 0; }
   var i: int64 = 0;
   while i < n {
-    let rec = 12 + i * 16;
+    let rec = base + 12 + i * 16;
     if u32(data, rec + 8) == off {
       let len = u32(data, rec + 12);
       if len < 0 || len > 1048576 || off + len > total { return 0; }
@@ -219,8 +226,8 @@ fn table_len(data: bytes, off: int64) -> int64 {
 // so the face index cannot change the answer, and face_identity(data, 0) is the identity of the file
 // rather than of a face. Do not reach for f.face here - it would rebuild the table per face and buy
 // nothing.
-fn class_cache(data: bytes, gdef: int64, id: int64) -> bool {
-  let glen = table_len(data, gdef);
+fn class_cache(data: bytes, gdef: int64, id: int64, base: int64) -> bool {
+  let glen = table_len(data, base, gdef);
   if CC_READY && CC_ID == id && CC_GDEF == gdef && CC_GLEN == glen { return true; }
   CC_READY = false;
   CC_N = 0;
@@ -268,12 +275,15 @@ fn class_cache(data: bytes, gdef: int64, id: int64) -> bool {
   CC_GDEF = gdef;
   CC_GLEN = glen;
   CC_READY = true;
+  CC_BUILDS += 1;
   return true;
 }
 
 // How many face identities this module has computed. One per shaping call is the intent; one per
 // glyph is the defect this split removed.
 pub fn class_identity_calls() -> int64 { return CC_ID_CALLS; }
+
+pub fn class_cache_builds() -> int64 { return CC_BUILDS; }
 
 fn face_identity_of(data: bytes) -> int64 {
   CC_ID_CALLS += 1;
@@ -284,9 +294,9 @@ fn face_identity_of(data: bytes) -> int64 {
 // use this one: the identity walks the font's table directory - 236 byte reads on the app's Amiri -
 // and asking for it per glyph is the cost this entry point exists to avoid. The key is otherwise
 // exactly the same: the identity, the GDEF offset and the GDEF length.
-pub fn gdef_class_with(data: bytes, gdef: int64, fid: int64, gid: int64) -> int64 {
+pub fn gdef_class_with(data: bytes, gdef: int64, fid: int64, base: int64, gid: int64) -> int64 {
   if gdef == 0 { return 0; }
-  if class_cache(data, gdef, fid) {
+  if class_cache(data, gdef, fid, base) {
     if gid >= 0 && gid < CC_N { return CC_V[gid as uint64]; }
     return 0;
   }
@@ -298,7 +308,7 @@ pub fn gdef_class_with(data: bytes, gdef: int64, fid: int64, gid: int64) -> int6
 // For a caller with no identity in hand. Computes it here, which is correct and costs a directory
 // walk - fine once, wrong per glyph.
 pub fn gdef_class(data: bytes, gdef: int64, gid: int64) -> int64 {
-  return gdef_class_with(data, gdef, face_identity_of(data), gid);
+  return gdef_class_with(data, gdef, face_identity_of(data), 0, gid);
 }
 
 // Does mark set index si contain gid? (MarkGlyphSetsDef)
@@ -355,9 +365,13 @@ pub struct Buf {
   // The identity of the face whose data this buffer is shaped against, computed once when the
   // buffer is built. The glyph path reads it instead of asking for it per glyph.
   pub fid: int64,
+  // The face's sfnt directory offset: where this buffer's data keeps its table directory. A plain
+  // font is 0, a collection is the face's own offset, and every directory walk for this buffer has
+  // to start there.
+  pub fbase: int64,
 }
 
-pub fn buf_new(gl: Vec<int64>, masks: Vec<int64>) -> Buf { return Buf { g: gl, m: masks, fid: 0 }; }
+pub fn buf_new(gl: Vec<int64>, masks: Vec<int64>) -> Buf { return Buf { g: gl, m: masks, fid: 0, fbase: 0 }; }
 
 fn buf_del(b: &mut Buf, at: int64) {
   var i: int64 = at;
@@ -385,8 +399,8 @@ fn buf_replace_seq(b: &mut Buf, at: int64, seq: Vec<int64>) {
 
 // ---- Ignore rules (GDEF glyph class + lookup flags + mark filtering set) ----
 
-fn ignored(data: bytes, gdef: int64, fid: int64, gid: int64, flags: int64, mset: int64) -> bool {
-  let c = gdef_class_with(data, gdef, fid, gid);
+fn ignored(data: bytes, gdef: int64, fid: int64, base: int64, gid: int64, flags: int64, mset: int64) -> bool {
+  let c = gdef_class_with(data, gdef, fid, base, gid);
   if c == 1 && flags % 4 >= 2 { return true; }                    // 0x0002 ignore bases
   if c == 2 && flags % 8 >= 4 { return true; }                    // 0x0004 ignore ligatures
   if c == 3 {
@@ -399,7 +413,7 @@ fn ignored(data: bytes, gdef: int64, fid: int64, gid: int64, flags: int64, mset:
 fn skip_next(data: bytes, gdef: int64, b: &Buf, i: int64, flags: int64, mset: int64) -> int64 {
   var j = i + 1;
   while j < b.g.len() as int64 {
-    if !ignored(data, gdef, b.fid, b.g[j as uint64], flags, mset) { return j; }
+    if !ignored(data, gdef, b.fid, b.fbase, b.g[j as uint64], flags, mset) { return j; }
     j += 1;
   }
   return 0 - 1;
@@ -408,7 +422,7 @@ fn skip_next(data: bytes, gdef: int64, b: &Buf, i: int64, flags: int64, mset: in
 fn skip_prev(data: bytes, gdef: int64, b: &Buf, i: int64, flags: int64, mset: int64) -> int64 {
   var j = i - 1;
   while j >= 0 {
-    if !ignored(data, gdef, b.fid, b.g[j as uint64], flags, mset) { return j; }
+    if !ignored(data, gdef, b.fid, b.fbase, b.g[j as uint64], flags, mset) { return j; }
     j -= 1;
   }
   return 0 - 1;
@@ -750,7 +764,7 @@ pub fn apply_lookup_at(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, li: i
 // The lookup header is the same for every position, so apply_lookup parses it once and calls
 // this with it; apply_lookup_at keeps the parse-then-apply form for recursive callers.
 fn apply_lookup_at_lk(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, lk: Lookup, i: int64, mask: int64, depth: int64) -> bool {
-  if ignored(data, gdef, b.fid, b.g[i as uint64], lk.flag, lk.mark_set) {
+  if ignored(data, gdef, b.fid, b.fbase, b.g[i as uint64], lk.flag, lk.mark_set) {
     if TRACE_ON { trace_rec("ignored", TRACE_LOOKUP, i, b.g[i as uint64], lk.ltype, 0); }
     return false;
   }
@@ -930,9 +944,10 @@ pub fn run_of_mask(m: int64) -> int64 { return m / 32; }
 
 // Run the whole shaping stage list over one buffer. lang from lang_tag(). The proto's stage order:
 // ccmp+locl, then isol/fina/medi/init under their action masks, then rlig, then liga+rtlm+mark.
-pub fn shape_buffer(data: bytes, gsub: int64, gdef: int64, gl: Vec<int64>, masks: Vec<int64>, lang: int64) -> Buf {
+pub fn shape_buffer(data: bytes, gsub: int64, gdef: int64, gl: Vec<int64>, masks: Vec<int64>, lang: int64, face: int64) -> Buf {
   var b = buf_new(gl, masks);
   b.fid = face_identity_of(data);
+  b.fbase = face;
   var cc: Vec<int64> = Vec::new();
   cc.push(TAG_CCMP); cc.push(TAG_LOCL);
   stage(data, gdef, gsub, &mut b, &cc, lang, MASK_GLOBAL);
@@ -964,6 +979,6 @@ pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: 
   var masks: Vec<int64> = Vec::new();
   i = 0;
   while i < n { masks.push(MASK_GLOBAL + act[i as uint64]); i += 1; }
-  let b = shape_buffer(data, gsub, gdef, gl, masks, lang);
+  let b = shape_buffer(data, gsub, gdef, gl, masks, lang, f.face);
   return b.g;
 }
