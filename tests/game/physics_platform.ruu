@@ -2249,6 +2249,17 @@ fn main() {
   let bf_half2_alpha = physics::alpha(&wbf);
   let bf_interp_half = physics::interp_y(&wbf, bf_ball);
   let bf_interp_ok = bf_interp0 == 10.0 && bf_interp_half > bf_after_y && bf_interp_half < 10.0;
+  // A save taken while paused restores the pause, the accumulator and the previous pose, so a world
+  // reloaded mid-frame draws the same frame it would have drawn without the reload.
+  physics::set_paused(&mut wbf, true);
+  let bf_snap = physics::save(&wbf);
+  var wbf_back = physics::new(0.0, 0.0);
+  let bf_load_ok = physics::load(&mut wbf_back, &bf_snap);
+  let bf_back_interp = physics::interp_y(&wbf_back, bf_ball);
+  let bf_back_alpha = physics::alpha(&wbf_back);
+  let bf_back_paused = physics::is_paused(&wbf_back);
+  let bf_save_ok = bf_load_ok && bf_back_paused && bf_back_alpha == bf_half2_alpha && bf_back_interp == bf_interp_half;
+  physics::set_paused(&mut wbf, false);
   // Half speed in a world of its own, against a full-speed control that differs only in the scale.
   var wbf_fast = physics::new(0.0, -9.81);
   physics::set_fixed_dt(&mut wbf_fast, 0.25);
@@ -2278,7 +2289,7 @@ fn main() {
   let bf_ok = bf_clamp_ok && bf_half_steps == 0 && bf_half_alpha > 0.49 && bf_half_alpha < 0.51 &&
     bf_paused_flag && bf_paused_steps == 0 && bf_paused_alpha == bf_half_alpha && bf_paused_y == 10.0 &&
     bf_resume_steps == 1 && bf_after_y < 10.0 && bf_interp_ok && bf_half2_alpha > 0.49 && bf_half2_alpha < 0.51 &&
-    bf_fast_steps == 4 && bf_slow_steps == 2 && bf_scale_ok && bf_scale_read == 0.5 &&
+    bf_fast_steps == 4 && bf_slow_steps == 2 && bf_save_ok && bf_scale_ok && bf_scale_read == 0.5 &&
     bf_clamp_set && bf_clamp_steps == 6 && bf_clamp_read == 0.1;
   print((if bf_ok { "PASS " } else { "FAIL " }) +
     "time control: a half frame runs " + to_string(bf_half_steps) + " steps at alpha " + to_string(bf_half_alpha) +
@@ -2289,7 +2300,9 @@ fn main() {
     to_string(bf_half2_alpha) + " is " + to_string(bf_interp_half) + " between that and " + to_string(bf_after_y) +
     ", a one second frame at a quarter-second step runs " + to_string(bf_fast_steps) + " steps at scale 1 and " + to_string(bf_slow_steps) +
     " at scale " + to_string(bf_scale_read) + ", and a ten second frame under a " + to_string(bf_clamp_read) +
-    " s clamp runs " + to_string(bf_clamp_steps) + " steps");
+    " s clamp runs " + to_string(bf_clamp_steps) + " steps, and a save taken while paused restores the pause " +
+    yn(bf_back_paused) + " with alpha " + to_string(bf_back_alpha) + " and the interpolated y " +
+    to_string(bf_back_interp) + " against " + to_string(bf_interp_half) + " before it");
   if !bf_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
