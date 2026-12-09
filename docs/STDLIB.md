@@ -524,22 +524,24 @@ interpreter and `js` through Node's TLS client. On the native `llvm` targets (ho
 Android) `https` is encrypted and authenticated by BearSSL as described above; on the interpreter
 and `js` by Node, with the same anchors rule and the same `net::tls` on a refusal.
 
-Android: `net::` with TLS is refused at build time today. An APK needs `--net-allow=<host>` plus
-`--permission=android.permission.INTERNET` (the build refuses the first without the second), but a
-program that also calls `http_get`, `http_post`, `https_get` or `ws_connect` stops with
-`error[E-BACKEND]` and `net:: with TLS (--net-allow) is not available for
---target=aarch64-linux-android: no prebuilt BearSSL archive for this target exists yet (build it
-with compiler/backend/vendor/bearssl/build.sh). ...`, which names no other target because none has
-the archive; `docs/ANDROID_PLATFORM.md` has the message in full. The BearSSL archive is built from
-the vendored sources by `compiler/backend/vendor/bearssl/build.sh` and is not committed; only a
-host build builds it on demand, into `~/.cache/ruu/vendor`. Run that script to get
-`libbearssl-android.a`. `net::` is also the way to reach a cleartext `http://` host, which
+Android: `net::` with TLS links one BearSSL archive per ABI - `libbearssl-android-arm64.a` for
+arm64-v8a and `libbearssl-android-x86_64.a` for x86_64 - and both are local build artifacts, not
+committed. `sh compiler/backend/vendor/bearssl/build.sh` with no arguments builds them from the
+vendored sources. Until a tree has them, a program that calls `http_get`, `http_post`, `https_get`
+or `ws_connect` stops at build time with `error[E-BACKEND]` and `net:: with TLS (--net-allow) is not
+available for --target=aarch64-linux-android: no prebuilt BearSSL archive for this target exists
+yet (build it with compiler/backend/vendor/bearssl/build.sh). ...`, which names no other target
+because none has the archive; `docs/ANDROID_PLATFORM.md` has the message in full. An APK needs
+`--net-allow=<host>` plus `--permission=android.permission.INTERNET` (the build refuses the first
+without the second). `net::` is also the way to reach a cleartext `http://` host, which
 `android::http_get` cannot (Android policy refuses cleartext through the platform client).
-Verification level: the link and the host run were verified on a machine that had built the
-archive. Device-confirmed by the project owner on a realme RMX5070 running Android 16 (API 36),
-where an http and an https request each returned a 577-byte reply; the record of that run does not
-say which module made the request, so it is not evidence that `net::` works in an Android build.
-Not emulator-verified in this tree.
+Verification level: both archives link, and each ABI's built `libprogram.so` carries the P-256 group
+order and the ecdsa-with-SHA256 and sha256WithRSA OIDs with no BearSSL symbol left undefined, which
+`tests/android_tls.test.js` reads out of the APK; the same app without TLS carries none of it. No
+handshake has been made from a phone by these tools. Device-confirmed by the project owner on a
+realme RMX5070 running Android 16 (API 36), where an http and an https request each returned a
+577-byte reply; the record of that run does not say which module made the request, so it is not
+evidence that `net::` works in an Android build. Not emulator-verified in this tree.
 
 The native `llvm` backend also has interactive sockets, on Linux, macOS and Android (the Android
 build links; interactive sockets, `tcp_*` and `ws_*`, have no device result yet):

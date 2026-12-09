@@ -33,7 +33,11 @@ function runExample(name, backend = 'wasm', { webgl1 = false } = {}) {
   { const h = readFileSync(page, 'utf8'); const k = h.indexOf('<head>') + 6; page = join(out, 'test.html'); writeFileSync(page, h.slice(0, k) + RAF_SHIM + (webgl1 ? WEBGL1_SHIM : '') + h.slice(k)); }
   const r = spawnSync(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox', '--use-gl=angle', '--use-angle=swiftshader',
     '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--virtual-time-budget=15000', '--window-size=600,500', `--screenshot=${join(out, 'shot.png')}`, '--dump-dom', `file://${page}`], { encoding: 'utf8', timeout: 60000 });
-  const ctx = /data-ctx="([^"]*)"/.exec(r.stdout)?.[1] ?? '';
+  // The shim records every context it handed out in data-ctx. A page that never called getContext
+  // has no attribute at all, and that is a different condition from a context of the wrong kind:
+  // keep the two apart so a missing attribute cannot read as a WebGL problem.
+  const ctxMatch = /data-ctx="([^"]*)"/.exec(r.stdout);
+  const ctx = ctxMatch ? ctxMatch[1] : '';
   const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
   assert.ok(m, 'no output box in the dumped page');
   const text = m[1].replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
@@ -43,7 +47,7 @@ function runExample(name, backend = 'wasm', { webgl1 = false } = {}) {
     if (g) px[g[1]] = g.slice(2).map(Number);
   }
   const grid = [...text.matchAll(/^grid (\d+),(\d+) (\d+),(\d+),(\d+),\d+$/gm)].map((g) => g.slice(1, 6).map(Number));
-  return { text, px, grid, ctx, png: () => decodePng(readFileSync(join(out, 'shot.png'))) };
+  return { text, px, grid, ctx, hasCtx: Boolean(ctxMatch), png: () => decodePng(readFileSync(join(out, 'shot.png'))) };
 }
 
 // Minimal PNG reader (8-bit RGB/RGBA, no interlace): returns { w, h, at(x, y) -> [r,g,b] }.
@@ -181,6 +185,7 @@ test('WebGL1 fallback on wasm: triangle, cube3d, sprites2d, offscreen give the s
   const gl1Apps = ['triangle', 'cube3d', 'sprites2d', 'offscreen'].filter((_, i) => gl1N <= 1 || i % gl1N === gl1K);
   for (const name of gl1Apps) {
     const v1 = runExample(name, 'wasm', { webgl1: true }), v2 = runExample(name, 'wasm');
+    assert.ok(v1.hasCtx, `${name}: the dumped page carried no data-ctx attribute, so the getContext shim never ran (the output box said: ${JSON.stringify(v1.text.slice(0, 200))})`);
     assert.ok(/webgl2:denied,webgl:true/.test(v1.ctx), `${name}: expected a WebGL1 context, got "${v1.ctx}"`);
     assert.ok(!/error|trap|gl: /.test(v1.text), `${name} on WebGL1:\n${v1.text}`);
     if (Object.keys(v2.px).length) assert.deepEqual(v1.px, v2.px, `${name}: WebGL1 and WebGL2 differ`);
@@ -198,6 +203,7 @@ test('texture_url on wasm: a data: PNG loads async, keeps the nearest filter, ex
 
 test('texture_url on wasm over WebGL1 gives the same colours', { skip: !chrome }, () => {
   const a = runExample('texture_url', 'wasm', { webgl1: true });
+  assert.ok(a.hasCtx, 'the dumped page carried no data-ctx attribute, so the getContext shim never ran');
   assert.ok(/webgl2:denied,webgl:true/.test(a.ctx), a.ctx);
   assert.ok(/^topleft 255,0,0,255$/m.test(a.text) && /^botright 255,255,0,255$/m.test(a.text), a.text);
 });

@@ -24,19 +24,29 @@ anything is attached.
 
 1. Bump `version` in `package.json` and add the matching `## <version>` section at the top of
    `CHANGELOG.md`.
-2. Run the suite and the conformance matrix locally if you can:
+2. Write `docs/RELEASE-NOTES-<version>.md`, in the shape of the previous release's notes, and get it
+   reviewed **before the tag exists**. The `Release` workflow refuses to publish without it, at the
+   last step, after every test and both tarball smokes have passed: run `47827406514` stopped with
+   `no docs/RELEASE-NOTES-1.0.1.md in the tree at v1.0.1: the release notes are a reviewed file and
+   this step will not publish generated ones instead`. That gate is right and this step is the one
+   the process was missing: a release body assembled from commit messages is what it exists to
+   prevent.
+3. Run the suite and the conformance matrix locally if you can:
 
        npm test
        node conformance/run.js
 
    Both need `zig` on the PATH for the llvm and wasm backends. Without it part of the suite
    is skipped, which is not a release check.
-3. Commit, then tag and push the tag:
+4. Land the tree on `main` through a pull request with the full CI, and cut the tag on a commit
+   whose own full run is green - not on a commit whose green belongs to an earlier one. The tag is
+   annotated and its message records that run's URL, so the release head and the run that measured
+   it are both readable from the tag:
 
-       git tag v<version>
+       git tag -a v<version> -m "Ruu <version>; full run: <run url>"
        git push origin v<version>
 
-4. The `Release` workflow (`.github/workflows/release.yml`) then refuses to continue unless
+5. The `Release` workflow (`.github/workflows/release.yml`) then refuses to continue unless
    the tag matches `package.json`, installs zig 0.17.1, runs `npm test` and
    `node conformance/run.js`, packs the tarball and checks that it carries `crypto/` and none
    of `tests/`, `conformance/`, `.github/`, `node_modules/` or a stray `*.rej`/`*.orig`, writes

@@ -14,10 +14,36 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   the native builds and wasm, and `tests/os_platform.test.js` runs the same program on all four
   and checks each answer against the process that produced it.
 
+## 1.0.2
+
+A release from the release line that fixes the reason Arabic text was not appearing on Android:
+`gfxtext::text` anchored a shaped right-to-left line at `(x + w) * 256`, where `w` is already in
+1/256 px, so every shaped line drew outside the canvas and painted nothing. The bitmap path was
+unaffected, which is why an app with no face loaded looked right and an app with one looked empty.
+
+- **The shaped anchor is fixed** in `engine/gpu/gfxtext.ruu`, and in the reference draw in
+  `examples/android-arabic/main.ruu` that had the same expression and was comparing two blank
+  canvases.
+- **The test that should have caught it can now see.** It drew black ink on the fill colour, which is
+  also black, so every checksum was a checksum of an untouched canvas; and it was named `gfxtext`
+  while importing `gfxtext`, so the build refused the duplicate module name and no assertion had ever
+  run. It now draws in a colour that is not the fill, on canvases of one size, and it fails in both
+  blind directions.
+- **The Arabic positioning fixtures name their glyphs** instead of counting ids that a face rebuild
+  moves. `ttf` gains `glyph_by_name` and `cmap_count`.
+- **The wide Arabic asset is audited in CI.** Its three cases needed `uharfbuzz` and `fontTools`, which
+  the suite's job did not install, so they had never measured anything; the job installs both and
+  proves they import.
+
+The measured memory figures for this line, and what remains open, are in
+`docs/RELEASE-NOTES-1.0.2.md`.
+
 ## 1.0.1
 
-A patch release that closes one crash, and nothing else. The fix is `d43ebb1f`, an ancestor of the
-tree this release is cut from and not an ancestor of the `v1.0.0` tag.
+A patch release that closes one crash. The language, the standard library, the backends and the
+command line are unchanged, and `docs/RELEASE-NOTES-1.0.1.md` states the limits that come with it.
+The fix is `d43ebb1f`, an ancestor of the tree this release is cut from and not an ancestor of the
+`v1.0.0` tag.
 
 - **Fixed: closing the camera segfaulted the app.** The close path freed the frames while its capture
   thread could still be reading them. It now waits for that thread before it frees them, and the
@@ -32,9 +58,13 @@ tree this release is cut from and not an ancestor of the `v1.0.0` tag.
   harness job. The same file beside the `v1.0.0` tag records `4f61ae11ff9f1e31d3ea9f27a1424823fddc0fe8831999514292f145778d300f`,
   so the Java under the wrapper changed between the two tags.
 - **The device harness is green on this head.** The device job runs `tools/device-tests-bridge.sh`
-  and `tools/device-tests-lifecycle.sh`, the two device scripts this tree contains: 28 assertions
-  passed, one is unproven, and none failed. The unproven one is the two-finger pinch and rotate,
-  because `adb shell input` injects a single pointer and the `MotionEvent` never carries two.
+  and `tools/device-tests-lifecycle.sh`, the two device scripts this tree contains, and they report
+  separately: the bridge script 153 assertions, 0 failed, 4 skipped, 11 unproven, 10 screenshots; the
+  lifecycle script 28 passed, 0 failed, 1 unproven. The lifecycle unproven is the two-finger pinch
+  and rotate, because `adb shell input` injects a single pointer and the `MotionEvent` never carries
+  two. The eleven bridge unproven each name their own reason in the job log - a camera that is a
+  test pattern, synthetic sensors, a location fix this image never produced, a stage whose premise
+  does not hold for this example - and none of them is counted as a pass.
 - **What that green does not cover.** The extended harness on the fix branch (`f013dd2f3`) fails five
   screenshot-evidence assertions, where a picture is byte-identical to an earlier one or the screen
   never changed, and one where a system overlay (`ImmersiveModeConfirmation`) holds input focus. Those
@@ -78,6 +108,27 @@ the two Unreleased sections below, plus the Android platform surface and the ref
   wrapper dex is rebuilt from the Java in `wrapper/dev/` and a test fails when the two drift apart;
   `Vec<Vec>` and a `Vec` passed to a closure are freed; two externs for one C symbol with different
   signatures are refused instead of compiling a wrong-ABI call.
+
+## Unreleased (build 53)
+
+- **`net::` TLS builds for Android, one BearSSL archive per ABI.**
+  `compiler/backend/vendor/bearssl/build.sh` with no arguments builds the archives a checkout can
+  use - `libbearssl-host.a`, `libbearssl-android-arm64.a` (aarch64-linux-android) and
+  `libbearssl-android-x86_64.a` (x86_64-linux-android) - and the two Android ones are named for
+  their ABI, so an arm64 object cannot be handed to an x86_64 library. The three-argument form is
+  unchanged. `ruu build android` links the archive for the ABI it is building, so an app that calls
+  `net::https_get` builds for both arm64-v8a and x86_64. `tests/android_tls.test.js` is the
+  measurement: it builds the archives from the vendored sources when they are absent, reads both
+  ABIs' `lib/<abi>/libprogram.so` out of the APK, and holds the P-256 group order and base point and
+  the ecdsa-with-SHA256 and sha256WithRSA OIDs against the vendored sources rather than against
+  copies of them. Controls in the same file: every object in each archive is that ABI's machine; the
+  same app without TLS carries none of that crypto and is 144,000 bytes (arm64) and 178,272
+  (x86_64) smaller; and a git worktree, which has no archives because they are gitignored, refuses
+  a TLS build by name before the linker while a program without TLS builds there and writes no
+  archive. Measured 2026-12-07: 4,578,620 bytes for the arm64 archive and 4,490,756 for x86_64, 275
+  objects each; 750,920 and 806,336 bytes of `.so` for the https app against 606,920 and 628,064
+  without TLS. Proven in the `.so`, not on a device: no TLS handshake has been made from a phone by
+  these tools, and `docs/ANDROID_PLATFORM.md` says so. v53 only.
 
 ## Unreleased (build 52)
 

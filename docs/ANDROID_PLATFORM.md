@@ -20,22 +20,45 @@ A build that enables `net::` with `--net-allow` and does not also pass
 socket call fails on the phone with EACCES, after a build that otherwise looked fine. The same
 rule applies to a project file, through its `permissions` list.
 
-`net::` with TLS is refused for Android targets today. `compiler/backend/vendor/bearssl/` holds
-the sources and `build.sh`, not an archive, and a cross target never builds one on demand (only a
-host build does, into `~/.cache/ruu/vendor`). A program that passes `--net-allow` and calls
-`http_get`, `http_post`, `https_get` or `ws_connect` stops at build time with `error[E-BACKEND]`
-and this message:
-`net:: with TLS (--net-allow) is not available for --target=aarch64-linux-android: no prebuilt
-BearSSL archive for this target exists yet (build it with
-compiler/backend/vendor/bearssl/build.sh). The archives are local build artifacts, not part of the
-checkout, so a fresh copy has none for any target. Or leave net:: out.` It names no other target,
-because none has the archive. Run `compiler/backend/vendor/bearssl/build.sh` to produce
-`libbearssl-android.a` before an Android app can ship `net::` TLS. The link and the host run were
-verified on a machine that had built the archive, not on a fresh checkout. On a device, the project
-owner confirmed http and https each returning a 577-byte reply on a realme RMX5070, Android 16 (API
-36); that record does not say whether the request went through `net::` or `android::http_get`, so
-it is not evidence that `net::` works in an Android build. wss and the `tcp_*`/`ws_*` sockets have
-no device result yet.
+`net::` with TLS on an Android target links `compiler/backend/vendor/bearssl/libbearssl-android-arm64.a`
+for arm64-v8a and `libbearssl-android-x86_64.a` for x86_64: one archive per ABI, named for the ABI,
+because an arm64 object linked into an x86_64 library is a library that is wrong in ways only the
+device shows. They are local build artifacts, not part of the checkout, so a fresh copy has none. The compiler
+builds them itself, on demand, the first time an Android build needs one: a program that passes
+`--net-allow` and calls `http_get`, `http_post`, `https_get` or `ws_connect` makes `ruu build android`
+build the archive for the ABI it is linking, once, into the per-user vendor cache
+(`RUU_CACHE_DIR`, then `$XDG_CACHE_HOME/ruu`, then `~/.cache/ruu`), and says so on stderr:
+`ruu: building the TLS archive for android-arm64 once, cached at ...`. That is automatic and needs no
+setup beyond a `zig` on PATH or `RUU_ZIG`; a machine without zig gets the named `error[E-BACKEND]`
+refusal instead of a linker error, and the cache is an optimisation, not a requirement - a cold
+build costs about 56 seconds for both ABIs including the runtime compiles.
+
+`sh compiler/backend/vendor/bearssl/build.sh` with no arguments is the manual route: it builds all
+three archives a checkout can use into the vendor directory (about 25 seconds cold, about 4 once zig
+has cached the objects), which is what CI does so that the suite reuses them. A tree that ran it
+never reaches the on-demand path, because the vendor directory is read first.
+
+What is proven is proven inside the built `.so`, not on a phone. `tests/android_tls.test.js` builds
+an app that calls `net::https_get` and reads `lib/<abi>/libprogram.so` for both ABIs out of the APK:
+the P-256 group order and base point, and the ecdsa-with-SHA256 and sha256WithRSA OIDs, all read out
+of the vendored sources rather than copied into the test; no BearSSL symbol left undefined in either
+`.so`; and the same app without TLS carrying none of it. Measured 2026-12-07: 4,578,620 bytes for the
+arm64 archive and 4,490,756 for x86_64, 275 objects each, every object of the ABI its archive is
+named for; 750,920 bytes of arm64 `.so` and 806,336 of x86_64 for the https app, against 606,920 and
+628,064 for the same app without TLS. An archive size is not a constant: the objects carry
+`.debug_line` and `.debug_str` with the absolute source path in them, so the same sources built in
+another directory give another size (a fresh clone built 4,563,420 and 4,475,588), which is why the
+test holds a floor and the object count and never a number. That is a reproducibility wart, not only
+a doc note: the same sources give different archive bytes depending on the build directory, so no two
+checkouts can compare hashes of these archives. `-fdebug-prefix-map` (or building from a fixed path)
+is the route to byte-identical archives if that is ever wanted; nothing depends on it today. The machine check is there because a
+wrong-ABI archive is the one mistake the per-ABI names exist to prevent, and it is caught twice: the
+test reads every object's `e_machine`, and the link refuses the archive by name - `ld.lld: error:
+...libbearssl-android-x86_64.a(aes_big_cbcdec.o) is incompatible with elf_x86_64` - leaving an APK
+with the one ABI it could build rather than a library that is wrong in ways only the device shows.
+What is not proven: a handshake. No TLS request has been made from a phone by these tools, and the
+device record above does not say whether its https request went through `net::` or
+`android::http_get`. wss and the `tcp_*`/`ws_*` sockets have no device result yet.
 
 Device-confirmed so far (same phone, same API level, reported by the project owner, not run by the
 build tools): networking as above, the text-input widget, the three-button menu and SQLite.
@@ -136,6 +159,9 @@ A deep link is written in `onCreate` before the program starts, so a program tha
 | `save_file(path, name, mime)` | copies a file into the gallery (`image/*`) or Downloads and returns its `content://` uri | `channel::save no_file`, `needs_api29` |
 | `share_file(path, name, mime)` | saves it, then shares that uri (the app's own file never leaves its directory) | same as `save_file` |
 | `record_start(path, max_ms)` / `record_stop()` | AAC `.m4a` recording; stop returns the byte count. A relative path is in the app's own files directory, so `rec.m4a` and `files/rec.m4a` both mean that directory, and an absolute path is used as given | `channel::rec perm_denied`, `busy`, `not_recording`, `bad_path` |
+| `app_icon(pkg, dest) -> Result<Icon>` | writes that app's launcher icon as a 128x128 PNG into the app's own files directory and returns `path`, `w`, `h`, `bytes`. One PNG per package is cached under `files/icons/`, bounded to 96 files and 4 MB; `dest` `""` takes the cached path itself. The reply is `ok <path> <w> <h> <bytes>`, read from the right because a path may contain spaces | `channel::app_icon no_package`, `no_icon`, `bad_payload` |
+| `apps_list() -> Result<Apps>` | every installed package in one call: `pkg`, `label`, `source_dir` (the APK path), `bytes`, `version_name`, `version_code`, `target_sdk`, `first_install_ms`, `system`. Rows land in `files/apps.txt` (one line each, escaped), the reply carries `n=<rows> total=<total> start=<from> next=<from+rows>`, so a list cut at 4096 rows or 4 MB continues with `apps_list_from(next)` while `next < total` | `channel::apps_list`, `channel::apps_list_from`, plus `QUERY_ALL_PACKAGES` for a program that calls them |
+| `app_apk(pkg, dest) -> Result<string>` | copies the installed app's own APK into the app's files directory (`apks/<pkg>.apk` when `dest` is `""`) and answers `ok <path> <bytes>`. The base APK only, no splits; past 512 MB it answers `too_big <bytes>` instead of filling the phone. This is what makes an extractor possible: a program cannot hand another app a path inside `/data/app` | `channel::app_apk no_package`, `no_file`, `too_big`, `bad_payload`, plus `QUERY_ALL_PACKAGES` |
 
 Cost of one call, measured. The client writes `chan_req.txt`, then polls `chan_resp.txt` every
 3 ms, looking once before its first sleep, and gives up when the caller's wait runs out (a wedged
@@ -176,7 +202,9 @@ declares only what they need, so an app that never sets an alarm ships without a
 | `fsvc_start` | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, and the `WorkService` component |
 | `net` | `ACCESS_NETWORK_STATE` |
 | `record_start` | `RECORD_AUDIO` |
-| `toast`, `battery`, `open_url`, `open_app`, `save_file`, `share_file`, `camera_capture` | nothing |
+| `apps_list` | `QUERY_ALL_PACKAGES` (Play restricts it to apps whose core purpose needs the whole list; a program that only draws launcher icons uses `app_icon` and gets the narrower `<queries>` intent instead) |
+| `app_apk` | `QUERY_ALL_PACKAGES`, for the same reason: without it the package manager answers `no_package` for an app that is installed and extractable |
+| `toast`, `battery`, `open_url`, `open_app`, `save_file`, `share_file`, `camera_capture`, `app_icon` | nothing (`app_icon` adds a `<queries>` intent, not a permission: the section below says why) |
 
 The scan is lexical and cannot see a raw `channel::call("alarm", ...)`; an app that does that must
 pass `--permission=` itself. A release APK is never debuggable and a debug APK always is, decided
@@ -296,6 +324,64 @@ Nothing in this table is a claim about a particular phone. A device row means th
 runs on a booted device; whether it has passed on his phone is in the run's own evidence, one PASS
 or FAIL line per assertion, and the script's header says what an emulator cannot prove (synthetic
 sensors, a test-pattern camera, a fixed mock location).
+
+### App icons: a PNG per package, and what is not proven
+
+`app_icon(pkg, dest)` answers a question the `androidapi` bridge cannot: the bridge carries numbers and
+strings, so an app that lists the installed packages can show their names and versions but not their
+icons. This writes the icon as a PNG file instead, which a program then points an image view at.
+
+Three decisions are worth knowing before relying on it:
+
+* **The size is 128x128.** An adaptive icon's artwork is 108dp with a 72dp visible safe zone, so 128 px
+  is at or above the safe zone at every density. `AppIcon.SIZE` is the one place it is set.
+* **The launcher's mask is not applied.** On API 26+ `PackageManager` returns an `AdaptiveIconDrawable`
+  for an app with an adaptive icon, and drawing that composites its background and foreground layers
+  with the platform's own inset - the same picture a launcher shows inside its mask. Which shape the
+  mask is (circle, squircle, teardrop) is the launcher's decision, not the icon's, so the PNG is a
+  square. `AppIcons.java` names no API-26-only class: a device below 26 loads the same file and draws
+  the plain bitmap icon the same way.
+* **The cache is the wrapper's, not the program's.** One PNG per package at `files/icons/<pkg>.png`,
+  reused until `PackageInfo.lastUpdateTime` moves (an app update replaces its icon), and pruned after
+  every write to 96 files and 4 MB, oldest first, never dropping the file just written. `dest` `""`
+  returns that path, so a list of sixty apps costs sixty rasterises once and sixty copies never.
+
+Package visibility is the part that looks like a bug when it is missing: on API 30+ an app sees only
+the packages it declares, and `PackageManager` answers the platform's default icon for one it cannot
+see - every app in the list then has the same icon. The build therefore declares
+`<queries><intent>` with `MAIN`/`LAUNCHER` for a program that calls `app_icon`
+(`CHANNEL_INTENTS` in `manifest-attrs.js`), which covers exactly the apps that have a launcher icon.
+`QUERY_ALL_PACKAGES` would be wider, and is a Play-policy restricted permission. A package with no
+launcher activity is therefore not visible, and `app_icon` answers `no_package` for it.
+
+### Listing what is installed: one call, not three per package
+
+`apps_list()` answers a whole-device question in one exchange. The path it replaces was the
+`androidapi` bridge, which is one round trip per value: a program that wants a package's name, its
+APK path and its size paid three exchanges per package, and a phone with 719 packages paid 2,157 of
+them before a list could be drawn - which is what "very slow even after the list loads" measured on a
+real phone. `svcAppsList` calls `PackageManager.getInstalledPackages(0)` once, takes the label from
+the application info already in hand, and the size from the APK file's own length.
+
+The rows go to `files/apps.txt` rather than the reply line, which is the shape contacts and the SMS
+inbox already use: a list does not belong in a one-line reply, and the reply stays small no matter how
+many packages the device has. The limits, stated plainly: 4096 rows and 4 MB per file, whichever comes
+first, and a page that hits either one is continued rather than abandoned. The reply carries
+`start` and `next`, so `apps_list_from(next)` fetches the following page while `next < total`, and the
+last page answers `next == total`. Each page is one scan of the package list, so a phone under the cap
+(the highest real count reported is 719 packages) pays exactly one scan, and a device past it pays one
+per page instead of being told to give up.
+
+`app_apk(pkg, dest)` is the other half of that chain: it copies the APK into the app's own directory
+so the program can share or save it. 512 MB is the cap, the base APK only, and the copy goes to a
+temporary name and is renamed, so a program polling the destination never reads half a file.
+
+Level of proof: the rules are driven on a JVM from the shipped source (`tests/app_icon_host.test.js`:
+package names, dest paths, cache freshness, PNG header, reply line, eviction order), a real Ruu program
+is built and reads the wrapper's reply against a stand-in (`tests/app_icon_channel.test.js`), and both
+manifest writers are read back to check the `<queries>` element. **Nothing here has run on a device**:
+whether a real icon rasterises, whether the cache serves it on the second call, and whether the
+platform honours the `<queries>` declaration are unproven until an APK is run on a phone.
 
 ### Permissions: four states, and why not three
 
@@ -788,6 +874,112 @@ for the strings the wrapper needs, and when a Java compiler and d8 are present i
 compares the bytes, failing with "the wrapper source and the shipped dex disagree" when they do
 not match. Run it after every Java edit.
 
+## The launch screen: one declaration, two configs
+
+Android has one launch screen and it is the system's. On API 31+ the platform paints
+`windowSplashScreenBackground` behind the app icon and hands the window over once the app has drawn;
+below 31 it paints the activity theme's `windowBackground`. Nothing holds either one up for longer,
+and `windowSplashScreenAnimationDuration` times an animated icon rather than delaying the handover, so
+Ruu does not expose a duration: a knob that looked like "splash for two seconds" and did nothing would
+be a lie in a config file.
+
+A project declares the colour, and optionally an image, once:
+
+```json
+"splash": { "color": "#101418", "icon": "art/launch.png" }
+```
+
+The build turns that into one style, `RuuSplash`, written in two configs: the default config carries
+the colour as `windowBackground`, and the API 31 config carries the same colour as both
+`windowBackground` and `windowSplashScreenBackground`, plus the image as
+`windowSplashScreenAnimatedIcon` when the project supplied one. With no image the platform draws the
+launcher icon itself, which is what "the system icon" means and needs no resource at all.
+
+The activity theme is the post-splash theme - the platform has no second one - so `android:theme`
+points at `@style/RuuSplash`, and the window background is the same colour on both sides of the
+handover. A splash that hands over to a different background is a flash, and a flash is worse than no
+splash.
+
+What it does not do: a designed first screen. A logo, a wordmark or any text is the program's own
+first screen, drawn by the program. A splash that draws something the app then has to draw again is
+two screens pretending to be one.
+
+What is verified, and where: a build of `examples/splash-demo`, read back with `aapt2 dump resources`
+(the platform's own resource reader, build-tools 35.0.0), prints the type, the entry, both configs and
+every item:
+
+```text
+type style id=02 entryCount=1
+  resource 0x7f020000 style/RuuSplash
+    () (style) size=1 parent=0x0103012a
+      0x01010054=#ff101418
+    (v31) (style) size=3 parent=0x0103012a
+      0x01010054=#ff101418
+      0x0101062c=#ff101418
+      0x0101062d=@mipmap/ruu_splash_icon
+```
+
+and `aapt2 dump xmltree --file AndroidManifest.xml` shows `android:theme=@0x7f020000` on
+`<application>`. The bundle carries the same entry list through `resources.pb`
+(`resourcePbEntries` maps it, `tests/splash_resources.test.js` holds both writers to the same ids and
+reads the style's two config values back out of the protobuf). What none of that proves is what a
+phone paints: the first frame and the handover need a device, and the device run is the repo lane's.
+
+## App startup: what was measured, and what the number is worth
+
+The measurement below was made by the emulator stage in `tools/emu.sh` together with
+`examples/android-min/main.ruu`, both of which live on the branch `perf/startup-floor` and are not in
+this tree, so nothing in this tree can reproduce it today. The numbers are that run's, cited with its
+run id and its APK shas. The branch is kept rather than merged because the harness changes no build
+input and its effect is smaller than its own noise: landing it would add a stage to the emulator job
+that cannot resolve the thing it measures.
+
+How it was measured: `adb shell am start -W` reports the activity manager's own `TotalTime`, which is
+process start to the first frame the system waits for; a stopwatch around adb would measure the harness
+instead. Cold is a fresh process after `am force-stop` with no reinstall; warm is `HOME` then a relaunch
+with the process still alive. Three runs each. The harness performs one throwaway launch of each app
+after the install and before the cold rounds, so the first reading is not the install; the log of the
+run cited below does not print that step, because printing it was added to the harness afterwards,
+while the step itself was in the code that run built.
+
+| app | what it is | cold runs (ms) | cold min / median | cold spread | warm min |
+| --- | --- | --- | ---: | ---: | ---: |
+| `dev.ruu.nogate` | draws a GPU frame | 981 / 897 / 870 | 870 / 897 | 12.8% | 71 ms |
+| `dev.ruu.min1` | one line: `print` | 899 / 974 / 747 | 747 / 899 | 30.4% | 73 ms |
+
+Run 47827866087, job 146658739446, on the branch head `af6145d1a`. Device:
+`sdk_gphone_x86_64-userdebug`, API 30, abilist `x86_64,x86,arm64-v8a,armeabi-v7a,armeabi`, under KVM
+with SwiftShader. This is an **x86_64 emulator, not an ARM64 phone**, and none of these numbers may be
+quoted as a device number. APKs: `6c81ca1a` (3,846,756 B) and `2b3cd37d` (1,449,492 B).
+
+**The finding: startup here is a fixed cost.** The two apps are indistinguishable. Their cold ranges
+overlap from 870 to 974 ms, their medians are 2 ms apart, and the 123 ms gap between the minima is one
+fast run of the smaller app. A program that prints one line and a program that draws a frame cost the
+same to start within the noise, so an app's own code is not where a startup fix would come from.
+Whatever the floor is made of, the process, the native library load and the wrapper's activity are the
+candidates, and splitting them apart is where a measurement on a real ARM64 phone would start.
+
+**The instrument is coarser than the effect anyone would want to claim.** Within one run, cold spread is
+12.8% for the app that draws and 30.4% for the one-line app, and warm spread is 70.4% to 124.7%. Between
+runs the same app on the same profile has given 771 ms cold and 54 ms warm (run 47682357816, APK
+`95a9b27b`, a run whose job concluded failure and which is cited here as superseded, not as evidence)
+and 870 ms cold and 71 ms warm (run 47827866087, APK `6c81ca1a`): 13% and 31% apart, which is the same
+size as the spread inside a single run. So the honest statement is a range, not a point: cold roughly
+750 to 980 ms, with the extremes the runs actually printed, 747 and 981 ms, both in the table above.
+Warm minima in this run are 71 and 73 ms, and 54 and 71 ms across the two runs of the app that draws,
+with individual warm runs printed as high as 121 and 164 ms. Expect about 110 ms of uncertainty cold
+for the app that draws and about 230 ms for the one-line app, and about 50 ms warm for the app that
+draws against 90 ms for the one-line app.
+
+**What it would take to see a 100 ms effect.** Three runs cannot: the spread of three is already larger
+than the effect. Either many more runs with a median and an interval (ten or more per app, and the two
+apps alternated inside one boot so that drift hits both), or a different instrument: `atrace`/Perfetto
+app-start tracing, which reports the same interval without adb in the loop, or a release build on a
+physical ARM64 device, where the fixed cost that dominates here is not the same cost. The harness on
+`perf/startup-floor` now alternates the two apps inside one boot, which is the first of those; the run
+count is still three, so the resolution has not changed yet. Until one of them exists, treat a startup
+change as unmeasured rather than improved.
+
 ## Lifecycle: rotation, multi-touch, queries, the router and deep links
 
 Five things an app used to lose on Android, and what the build now emits for each. The generated
@@ -1027,9 +1219,44 @@ simply not in the platform list. The list is `compiler/backend/apk/platform-perm
 constants in platform-35's `android.jar`, and a test keeps it identical to
 `tests/fixtures/android-permissions-35.txt`.
 
-## The capabilities added in December: nine in, one out
+## Which harness defects a run has shown, and which this tree only guards
 
-Eight of the ten capabilities this section used to leave out are now reachable from Ruu. Each one is
+Every row names the file and lines it was read from, in a3e278b, so the next person can check a row
+instead of re-deriving it - this table exists to save exactly that work, and a row written from a
+description rather than from the code is how it stops being trustworthy. Line numbers move when patches
+land, so read them from the base: `git show a3e278b:tools/device-tests-bridge.sh`. The unpatched
+baseline for every "shown by the run" cell is run 47780404450, head 8af912c6, on branch
+before-main-8af912c6: 153 assertions, 0 failed, 4 skipped, 11 unproven, 10 screenshots. Run 47779692871
+is sometimes named as that baseline; it was cancelled and has no evidence, so it proves nothing.
+"Site in this tree" says whether the code a row is about exists here at all, because a verdict read from
+a branch this tree does not have is not a verdict about this tree.
+
+| defect | read from, in a3e278b | site in this tree | shown by 47780404450 | what would prove the ones it does not show |
+| --- | --- | --- | --- | --- |
+| a logcat stream that never showed the harness marker | `tools/device-tests-bridge.sh:1156-1161` (the marker loop, and the `say` at 1161) | yes - it was a `say`, and it is UNPROVEN now | No. Its `ruu-side-logcat.txt` opens with `harness-logcat-ready` and its "the logcat window starts at step 01" check passes, so the stream saw the marker and the branch was never entered. | A stream that is not attached, or one filtering a tag the harness never writes. The harness writes its own marker, so a one-line change to that filter takes the branch on purpose; no environment knob reaches it today. |
+| a refused `pm grant` | `tools/device-tests-bridge.sh:578-583` (both grants and the two `say` lines) | yes - it was a skip, and it is a red now | No. Both grants succeeded: `POST_NOTIFICATIONS granted=1 RECORD_AUDIO granted=1`. | A `pm grant` refused for a permission the APK does not declare, which needs a build without the declaration. Not stageable on this emulator with the APK the device job builds. |
+| a "no line at all" verdict over a line that exists | `tools/device-tests-bridge.sh:1238-1250` (`near`, the paired `record_start` line, and the two verdicts at 1249-1250) | yes, and already in the fixed form: the nearest lines are printed, and `record` reports `record_start`'s own verdict | No. The string appears nowhere in its log. | A call that fails before writing its own line. Stageable: revoke RECORD_AUDIO, run `ONLY="ruu_side"`, and the record line does not exist, so the paired verdict is what gets reported. |
+| a gps miss after a fix was sent | `tools/device-tests-bridge.sh:1223-1226` (the `case` on the bridge's own gps answer) | yes, and the discrimination is already here: the bridge's own Java gps answering `ok` to the same fix makes it a red, anything else leaves it unproven | Yes, in the unproven half: `chan 156 gps -> timeout`, with the assertion unproven and the bridge's own timeout offered as the explanation. | The red half has not been shown by any run. It needs a run where `adb emu geo fix` is accepted, the bridge's own Java gps answers `ok` to that same fix, and the runtime's call still fails - then the platform had a fix to give and the runtime did not get it. |
+| screenshots that are the same picture | `tools/device-tests-bridge.sh:210` (the byte-identical check in `shot_when`) | yes | Yes, and this is the clearest: 10 screenshots, 4 of them the same bytes (`01-save-dialog`, `03-files-settings`, `06-back-counted`, `10-ptouch` all md5 `95b629a029b27171995d12afbf35ff7e`) in a run reporting 0 failed. | The run that showed it. |
+| a dump with zero bytes | `tools/device-tests-bridge.sh:1446-1479` (the `getevent` capture, the kernel line count, and the verdict at 1486) | yes, `ptouch-getevent.txt` | Yes: 0 bytes with a live pid, and the line says so. | The run that showed it. |
+| a stage's own foreign evidence window being dismissed | not in a3e278b: `grep -c ensure_focus` over the file is 0 | not in this tree | No claim: the guard is not here. | Nothing can be shown here until the guard lands. |
+| the window that holds input focus, read by name from `dumpsys activity activities` | `tools/device-tests-bridge.sh:361-368` (`focused_window`, the first `mCurrentFocus` line of `dumpsys window`) | no. This tree reads the first `mCurrentFocus` line of `dumpsys window`, a document with several sections that can carry the line. | No claim about the by-name read. The 32 "input focus is elsewhere" lines of run 47792304857 remain unexplained, because that run kept no `dumpsys window` capture. | A capture showing a stale `WINDOW MANAGER LAST ANR` section ahead of the live one, or a single live line naming the launcher. Until one exists, the by-name reader is a correctness improvement that is UNPROVEN against its motivating run. |
+
+Three rows say the run showed the defect, and those are the only rows where a run demonstrated what the
+code guards. The rest are hardening of branches no run has taken, and they are written here as such
+rather than as fixes.
+
+The comparison that does not work: the unpatched run against a patched one differs in the bridge build as
+well as in the harness, so a count that moves between them mixes a harness change with a product change.
+The camera-close claim rests on the patched harness held constant on both sides - run 47779697399 (no
+fix) against run 47780058849 (fix in) - where after-frame closes went from 3 deaths in 3 to 0 in 45 and
+the two timings that never ran now run. 0 deaths in 180 closes there, and 0 in 1200 in the larger
+five-stage run 47800371376, which by the rule of three bounds the per-close death rate under about
+0.25%. That is a count and a bound, not a fix.
+
+## The capabilities added in December: ten in, one out
+
+Ten of the capabilities this section used to leave out are now reachable from Ruu. Each one is
 four things: a function in `compiler/stdruu/channel.ruu`, a branch of `handleChan` in the wrapper, a
 manifest consequence the build derives from the program's own sources, and a test. A program that
 calls none of them declares none of it: a calculator does not ask for the contact list, and a drawing
@@ -1043,6 +1270,7 @@ app does not advertise that it accepts a share.
 | text to speech | `speak(text)`, `speak_state()`, `speak_stop()` | `svcTts` over `TextToSpeech`, queue depth reported, engine shut down in `onDestroy` | nothing | `tests/capabilities_host.test.js` |
 | contacts | `contacts_find(query, limit)` | `svcContacts` over `ContactsContract` | `READ_CONTACTS` | `tests/capabilities_host.test.js` |
 | SMS | `sms_send(number, text)`, `sms_inbox(limit)` | `svcSms`: `SmsManager` with the part count, and `content://sms/inbox` | `SEND_SMS` and `READ_SMS`, plus `android.hardware.telephony` as a `required="false"` feature | `tests/capabilities_host.test.js` |
+| call state, and who is calling | `call_watch(id)`, `call_read()`, `call_stop()` | `svcCall` over a `CallStateWatch` that subclasses `PhoneStateListener` (a class, so no proxy can be one) and posts into the bridge's own event buffer | `READ_PHONE_STATE` and `READ_CALL_LOG`, plus `android.hardware.telephony` as a `required="false"` feature | `tests/call_watch_host.test.js`, `tests/call_channel_host.test.js`, `tests/call_manifest.test.js` |
 | biometric-gated keys | `biokey_create`, `biokey_state`, `biokey_seal`, `biokey_open` | `svcBiokey`: a `KeyGenParameterSpec` with `setUserAuthenticationRequired(true)`, and the cipher handed to `BiometricPrompt` as a `CryptoObject`, so the key is usable only inside an authenticated session | nothing | `tests/capabilities_host.test.js` |
 | app shortcuts | `shortcut_set`, `shortcut_list`, `shortcut_remove`, `shortcut_clear`, `shortcut_taken`, `shortcut_seq` | `svcShortcut` over `ShortcutManager`; a shortcut's action comes back as an inbound intent | `launchMode="singleTop"`, for the same reason a share needs it | `tests/capabilities_host.test.js` |
 | home-screen widget | `widget_set`, `widget_state` | `svcWidget` stores the text; `RuuWidgetProvider` (an `AppWidgetProvider`) pushes it into the inflated `RemoteViews` | the receiver `dev.ruu.app0.RuuWidgetProvider` for `APPWIDGET_UPDATE` with `android:resource` meta-data, plus `res/xml`, `res/layout` and an `id` entry | `tests/widget_resources.test.js` (APK: `res/` entries, `resources.arsc` types, manifest meta-data) |
@@ -1058,6 +1286,122 @@ A share is read, not remembered as an event: `share_seq` is a counter that only 
 that reads at its own pace sees each share once. The body is escaped with `%` (newline, pipe and `%`
 itself), and `channel::unesc` undoes it, which is the same escaping the rest of the channel protocol
 uses.
+
+### A callback whose type is a class: call state, and who is calling
+
+    channel::call_watch(id) -> Result<string>   start the watch; "watching <state> numbers=<0|1>"
+    channel::call_read()    -> Result<Call>     state, number, seq, age_ms
+    channel::call_stop()    -> Result<int64>    how many callbacks the watch delivered
+
+**Why this one needed a Java class and not the bridge.** Every listener the bridge attaches is a
+`java.lang.reflect.Proxy` (`Bridge.makeProxy`), and a proxy can only stand in for an interface.
+`PhoneStateListener` is a class; `CallScreeningService` and `NotificationListenerService` are bound
+Services the platform binds by class name. A callback of that shape cannot be reached by reflection
+at all, so the wrapper subclasses it: `CallStateWatch extends PhoneStateListener` and overrides the
+one callback method platform-35 declares, `onCallStateChanged(int, String)`. Nothing about how a
+callback reaches a program changed. The subclass writes one line into the same 4096-event ring buffer
+a proxied listener writes to (`Bridge.postEvent`: same cap, same `D <n>` dropped count) and Ruu
+drains it on its own loop, so no Ruu code runs on a Java thread and there is no second queue. The
+line is `<id> L onCallStateChanged s<state> s<number>`, the shape `androidapi::next_event` already
+parses, so the language needed no new event path: `event_method(e)` is `onCallStateChanged` and
+`event_args(e)` is `[state, number]`, with the number null when the platform gave none.
+
+**What the two permissions do**, in the platform's own words (`developer.android.com`,
+`PhoneStateListener.onCallStateChanged(int, String)`):
+
+| permission | refused | granted |
+| --- | --- | --- |
+| `READ_PHONE_STATE` | `listen()` throws `SecurityException` for an app targeting API 31+, so nothing arrives at all: `call_watch` answers `error perm_denied` and no event is ever posted | the callback fires on every call-state change: `idle`, `ringing`, `offhook` |
+| `READ_CALL_LOG` | the state still arrives and the number does not. The documentation: "If application does not have READ_CALL_LOG permission or carrier privileges (see TelephonyManager.hasCarrierPrivileges), an empty string will be passed as an argument" - which reaches a program as null in an event and `""` in `call_read` | the incoming number arrives with the state, which is what a program needs to decide whether this is the contact it cares about |
+
+So an app with only `READ_PHONE_STATE` knows the phone is ringing and not who is calling. That is why
+`call_watch` answers `numbers=0|1` when the watch starts: the program learns which of the two it has
+before a call, instead of during one it cannot inspect. Both are runtime grants, asked with
+`channel::perm_request("android.permission.READ_CALL_LOG")`; `READ_CALL_LOG` is also a
+hard-restricted permission for Play, which is a fact about a listing, not about a build.
+
+The watch is not stopped in `onPause`, unlike the location watch. An incoming call puts the dialer in
+front of this app, so a watch that stopped with the foreground would never see the one event it
+exists for. A call-state registration is a callback rather than a polling loop, so what it costs
+while the app is away is one binder callback per state change.
+
+**What proves it, and what does not.** `tests/call_watch_host.test.js` compiles `CallWatch.java`,
+`CallStateWatch.java` and `Bridge.java` - the sources the dex is built from - against a stand-in for
+`android.telephony` shaped like platform-35's class, and runs `tests/bridge/CallWatchHarness.java`:
+both documented answers produce the documented line, one change is one event (a second start replaces
+the listener instead of stacking a second registration), the replies are the exact strings the
+channel parses, and a stopped watch posts nothing. `tests/call_channel_host.test.js` runs a real Ruu
+program against a stand-in wrapper and pins the request text and the reply parsing, including an
+escaped number and the three error words. The manifest side is measured on a real APK: a program that
+calls `channel::call_watch` builds an APK whose manifest carries both permissions and
+`android.hardware.telephony` as a `required="false"` feature (`tests/call_manifest.test.js` holds the
+table row; `aapt2 dump badging` on a build of such a program shows the two `<uses-permission>` lines
+and `uses-feature-not-required`).
+
+**Proven on a device: run 47990188492, at 7427f00, on the `x86_64` emulator, 16 passed 0 failed 0
+skipped 0 unproven, with the emulator console simulating the call (`adb emu gsm call <number>`).** The
+assertions the run made, in its own words:
+
+- `onCallStateChanged fired: event id=7 kind=listener text=onCallStateChanged sidle n`
+- `states that arrived: sringing soffhook sidle`
+- `number granted='15551234567' refused=''`
+- the refusal pair: with `READ_CALL_LOG` refused the listener still fired and was given an empty
+  string - `seq=2 state=ringing number= age_ms=103` - and the watch answered `numbers=0` rather than
+  failing to start
+
+So the two permissions do what the table above says on a real platform, and the number really does
+arrive only with `READ_CALL_LOG`. The standing caveat is the ABI: that run was `x86_64`, not an
+ARM64 device, so the same program has not been through an arm64-v8a install.
+
+The manifest row for this capability is derived from the program's own `channel::call_watch` call -
+no project declares these permissions by hand - which is why a build that calls it carries both
+`<uses-permission>` lines and `android.hardware.telephony` as a `required="false"` feature.
+
+### A callback the platform binds: call screening
+
+    channel::call_screen(policy) -> Result<string>   "screening default=<w> blocked=<n>"
+
+`CallScreeningService` is the second callback in Ruu whose type is a class, and the first the platform
+reaches by binding a Service it names by class name rather than by calling a listener it was handed.
+The system finds it through the `android.telecom.CallScreeningService` action, binds it from the
+telecom process, and calls `onScreenCall(Call.Details)` on a binder thread. The user also has to pick
+the app as the call screening app in Settings; that is a device grant, not a build fact.
+
+**The shape a program works with.** `onScreenCall` must call `respondToCall` before it returns, so the
+decision cannot be a round trip to a program whose loop runs on the UI thread. A program sets a policy
+before any call, and the service applies it on the binder thread: `"allow"` or `"block"`, then numbers
+to block whatever the default says. Every screened call arrives afterwards as one event in the same
+ring buffer the call watch uses - `<id> L onScreenCall s<number|n> s<allow|block>` - so a program that
+already drains `androidapi::next_event` reads it with no change, and a call the platform gave no number
+for is `n` rather than an empty token. The reply says what the service will do, so a program learns the
+wrapper took its policy instead of watching a call go the wrong way; a refused policy
+(`error bad_policy`, `error bad_number`) leaves the previous one in force, because a mistyped line must
+not quietly widen what gets through. A number is compared after the punctuation a person types is
+removed, and a token that is not a number is refused rather than repaired: `+1555010a` is an error, not
+`+1555010`.
+
+**What ruu.json and the writer do.** The wrapper's screening service is not something a project
+declares - it is declared by the build when a program uses `channel::call_screen`, from the same
+`CHANNEL_NEEDS` row that carries every other capability's manifest needs. A project's own `"services"`
+in ruu.json still works and takes the same fields: `name`, `exported`, `permission`,
+`foregroundServiceType`, and `actions`. Three things have to be in the manifest or the feature is
+silent, and the writer now emits all three for a service: the `<service>` element, the
+`android:permission="android.permission.BIND_SCREENING_SERVICE"` that only the system holds, and an
+`<intent-filter>` with the `android.telecom.CallScreeningService` action. It is `exported="true"`
+unlike every other service the wrapper declares, because the system binds it from another app and a
+non-exported component cannot be bound from outside its own app at all; the permission is what keeps
+that safe. Before this was read back from a built APK, the writer emitted no intent-filter for any
+service and this one was exported=false - two defects that look like nothing in the source and would
+have shipped a service the platform could never bind.
+
+**What proves it, and what does not.** `tests/call_screen.test.js` runs 30 cases on a plain JVM
+against `CallScreen.java` (no `android.*` import): the policy and its refusals, the decision a call
+gets, the event line, the bind's Intent check, and the lifecycle numbers where a second bind replaces
+rather than stacks. `tests/call_screen_manifest.test.js` builds a real APK from a program that calls
+`channel::call_screen` and asserts the three manifest facts out of `aapt2 dump xmltree`. The wrapper's
+dex builds with `RuuCallScreen` in it, which is that subclass against the real platform-35
+`android.jar` rather than a stand-in. **Not proven: that a phone binds this service and screens a
+call.** That needs the app chosen as the screening app on a device and a call put through it.
 
 ### What is not there: push
 

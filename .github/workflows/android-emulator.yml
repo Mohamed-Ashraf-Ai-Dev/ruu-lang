@@ -57,9 +57,13 @@ on:
 permissions:
   contents: read
 
+# Same rule as ci.yml, and it matters more here: this file has a nightly schedule and a dispatch that
+# records a startup number nobody can reproduce afterwards, so a schedule that fires late must not
+# cancel the dispatch that was taking the measurement. The event kind is in the group, and nothing
+# cancels.
 concurrency:
-  group: emu-x86_64-${{ github.ref }}
-  cancel-in-progress: true
+  group: emu-x86_64-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   ZIG_VERSION: 0.17.1
@@ -128,6 +132,12 @@ jobs:
             --package=dev.ruu.image --name="RuuImage" --type=debug-apk --out=out
           node bin/ruu.js build android examples/android-sound/main.ruu \
             --package=dev.ruu.snd0 --name="RuuSound" --type=debug-apk --out=out
+          # The Arabic example the shaping stage measures. Its ruu.json sits beside main.ruu
+          # (package dev.ruu.arabic, modules ../../engine/gpu), so the build takes no package
+          # flags: the manifest is the file next to the program. Without this build the arabic
+          # stage fails in apk_or_fail with "no APK for the arabic stage" before a single shaping
+          # assertion runs, which would be a red that says nothing about Arabic.
+          node bin/ruu.js build android examples/android-arabic/main.ruu --out=out
           ls -l out out/nogate
           sha256sum out/*.apk out/nogate/*.apk
 
@@ -139,7 +149,8 @@ jobs:
         run: |
           set -euo pipefail
           for apk in out/dev.ruu.kitdemo-debug.apk out/dev.ruu.gpu2-debug.apk; do
-            if ! unzip -l "$apk" | grep -q 'assets/ruu_gate'; then
+            _pf=$(unzip -l "$apk"  || true)
+            if ! grep -q 'assets/ruu_gate' <<<"$_pf"; then
               echo "::error::$apk has no assets/ruu_gate: it was built without --report-gate, so the report gate cannot appear and the menu pass cannot pass" >&2
               exit 1
             fi
@@ -147,11 +158,13 @@ jobs:
           done
           nogate=$(ls out/nogate/*.apk)
           echo "plain build: $nogate"
-          if unzip -l "$nogate" | grep -q 'assets/ruu_gate'; then
+          _pf=$(unzip -l "$nogate"  || true)
+          if grep -q 'assets/ruu_gate' <<<"$_pf"; then
             echo "::error::$nogate carries assets/ruu_gate although it was built without --report-gate: the gate is not opt-in" >&2
             exit 1
           fi
-          if unzip -p "$nogate" AndroidManifest.xml | strings | grep -qi 'ruu_gate'; then
+          _pf=$(unzip -p "$nogate" AndroidManifest.xml | strings  || true)
+          if grep -qi 'ruu_gate' <<<"$_pf"; then
             echo "::error::$nogate references ruu_gate in its manifest: a plain build must have no gate launch path" >&2
             exit 1
           fi
@@ -243,7 +256,8 @@ jobs:
           # twenty minutes polling a device that could not exist because its AVD had not been created.
           EMULATOR="$ANDROID_HOME/emulator/emulator"
           [ -x "$EMULATOR" ] || EMULATOR="$(command -v emulator || true)"
-          if ! "$EMULATOR" -list-avds 2>/dev/null | grep -qx test; then
+          _pf=$("$EMULATOR" -list-avds 2>/dev/null  || true)
+          if ! grep -qx test <<<"$_pf"; then
             echo "::error::avdmanager did not create the AVD test, so the emulator has nothing to boot"
             "$AVDMANAGER" list avd || true
             ls -la "$ANDROID_AVD_HOME" || true
