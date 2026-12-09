@@ -169,7 +169,14 @@ as usable with a fallback, not as load-bearing.
   everything. One limit on the method: a per-iteration allocation count cannot see a missing free
   in a function's base scope, because a helper inlines into the caller's loop where the free does
   run, and it reports a clean 0.00 on a real leak. The rate rule measures a per-call allocation
-  rate; it is not a substitute for checking a specific site. `tests/wasm_leak.test.js` still holds every wasm
+  rate; it is not a substitute for checking a specific site.
+
+  **Why the tiers state a resolution, with the worked example.** The string-reassignment shape
+  reads 1.6 B per iteration on a 100,000-against-200,000 pair and 31.3 B per iteration on a
+  200,000-against-1,000,000 pair. The fast tier therefore prints no number at all for a shape it
+  cannot resolve, because a number with a caveat attached gets quoted without the caveat: 1.6 in
+  a log becomes "the shape costs 1.6 bytes", and the real rate is twenty times that. The slow
+  tier prints the number, because its pair can resolve it. `tests/wasm_leak.test.js` still holds every wasm
   boundary crossing under 4 KB per 100,000 crossings. Measured by the core and verifier agents (not by the release run): 1,000,000 early-return
   calls, 108 MB before and 9 MB after (native); 1,000,000 calls with 100 pushes each, 978 MB before
   and 9 MB after (native); 100,000 calls on wasm, 166 MB before and 67 MB after (node alone is about

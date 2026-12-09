@@ -4,6 +4,16 @@
 // Validate every generator unit type on its own: the checker must accept it, the interpreter must
 // match the model, and js must match the interpreter.
 //
+// A CHECK MUST BE ABLE TO NAME THE THING IT CHECKED. Output equality is not identity: the old
+// validator asked "did the program behave as the model says" and never asked "was this the
+// program I asked for", so it certified a fallback program as the unit that had been dropped.
+// Two checks close two different holes here, and neither alone means the program was what it
+// should be. The marker proves the program came from the named unit's generation path - it
+// catches a fallback and an index substitution, but a unit could still emit an empty body under
+// its own name and carry the marker. The model comparison catches that, but it cannot tell whose
+// program it compared. The marker and the value check together are the claim; either alone is a
+// number about something else.
+//
 // A DROPPED unit must fail here. genProgram drops a unit whose generator throws and falls back to
 // a default unit, so a validator that only compares output validates the fallback and reports the
 // dropped unit as fine - which is exactly what happened once: leakstr was reported "ok" while
