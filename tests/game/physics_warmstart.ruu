@@ -1,0 +1,74 @@
+// Warm starting: the impulse a contact carries from the previous step.
+//
+// The solver keeps a normal and a tangent impulse per contact point between steps and applies them at the
+// start of the next solve. It is easy to assume that is an optimisation nobody would miss - two small cases
+// (a ball on a box, a four box stack) do not notice when it is removed. A twelve box stack at one velocity
+// iteration does: with the carried impulses the stack stands and sleeps, and with them read as zero it
+// collapses and never settles. That is the case this fixture exists for, and it is the recorded control in
+// the commit message: the same file with `pn` and `pt` read as 0.0 in warm_start.
+import fmath;
+import physics;
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (wa) Twelve 1 unit boxes, friction 0.6 throughout, one velocity iteration and one position iteration,
+  // 600 steps. The stack stands within 0.02 of its ideal height, does not slide, and is asleep at the end.
+  // With the carried impulses zeroed the same scene ends with the top box on the floor at y -0.4958, flung
+  // to x 9.3443, and all twelve bodies awake.
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let iters = physics::set_iterations(&mut w, 1, 1);
+  let floor = physics::add_static_box(&mut w, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut w, floor, 0.6);
+  var ids: Vec<int64> = Vec::new();
+  var k: int64 = 0;
+  while k < 12 {
+    let b = physics::add_box(&mut w, 0.0, -0.5 - (k as float64) * 1.0, 1.0, 1.0, 1.0);
+    physics::set_friction(&mut w, b, 0.6);
+    ids.push(b);
+    k += 1;
+  }
+  var i: int64 = 0;
+  while i < 600 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let top = ids[11 as uint64];
+  let bot = ids[0 as uint64];
+  let top_y = physics::y(&w, top);
+  let top_x = physics::x(&w, top);
+  let bot_y = physics::y(&w, bot);
+  let awake = physics::awake_bodies(&w);
+  let wa_ok = iters && fmath::abs(top_y - (-11.5)) < 0.02 && fmath::abs(top_x) < 0.05 &&
+    fmath::abs(bot_y - (-0.5)) < 0.01 && awake == 0;
+  print((if wa_ok { "PASS " } else { "FAIL " }) +
+    "a twelve box stack at one iteration stands and sleeps: top y " + to_string(top_y) + " against the ideal -11.5, top x " +
+    to_string(top_x) + ", bottom y " + to_string(bot_y) + ", awake " + to_string(awake) + " of 12");
+  if !wa_ok { fails += 1; }
+
+  // (wb) The negative result, so nobody reads warm starting into it: a box resting on a 20 degree ramp does
+  // not creep, and removing the carried impulses does not make it creep either (dx -7.2e-6 with them, 1.8e-5
+  // without, over 600 steps). Friction holds a body on a slope; warm starting has nothing to do with it.
+  var s = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut s, 1.0 / 60.0);
+  let siters = physics::set_iterations(&mut s, 1, 1);
+  let th = 20.0 * 3.141592653589793 / 180.0;
+  let ramp = physics::add_static_box_rot(&mut s, 0.0, 0.5, 60.0, 1.0, th);
+  physics::set_friction(&mut s, ramp, 0.6);
+  let box = physics::add_box(&mut s, 0.0, -0.5, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut s, box, 0.6);
+  var j: int64 = 0;
+  while j < 30 { physics::step(&mut s, 1.0 / 60.0); j += 1; }
+  let x0 = physics::x(&s, box);
+  let y0 = physics::y(&s, box);
+  j = 0;
+  while j < 600 { physics::step(&mut s, 1.0 / 60.0); j += 1; }
+  let dx = physics::x(&s, box) - x0;
+  let dy = physics::y(&s, box) - y0;
+  let s_awake = physics::awake_bodies(&s);
+  let wb_ok = siters && fmath::abs(dx) < 0.001 && fmath::abs(dy) < 0.001 && s_awake == 0;
+  print((if wb_ok { "PASS " } else { "FAIL " }) +
+    "a box resting on a 20 degree ramp does not creep: dx " + to_string(dx) + ", dy " + to_string(dy) +
+    " over 600 steps, awake " + to_string(s_awake));
+  if !wb_ok { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}
