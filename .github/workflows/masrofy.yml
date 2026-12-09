@@ -108,6 +108,7 @@ jobs:
           name: masrofy-shots
           path: |
             shots
+            out/*.apk
             out/build.log
             out/keygen.log
             /tmp/emulator.log
