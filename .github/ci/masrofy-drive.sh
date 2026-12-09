@@ -55,6 +55,11 @@ echo "first frame after ~${i}s"
 LH=$(adb logcat -d | tr -d '\r' | sed -n 's/.*masrofy surface [0-9]*x[0-9]* logical \([0-9][0-9]*\).*/\1/p' | tail -1)
 [ -n "$LH" ] || fail "the app did not print its logical canvas size"
 echo "logical canvas 360x${LH}"
+
+# Launch one of two. This is the install's first launch, so Android's dexopt for this APK runs
+# underneath it and its boot_proc_ms carries that window. The log is set aside here, before
+# anything else touches it, so the second launch is compared against its own record.
+adb logcat -d > "$SHOTS/logcat-launch1.txt" 2>&1 || true
 sleep 3
 
 # The app's surface is not the whole screen: on this AVD it sits at y=145 inside a 2340-tall
@@ -206,16 +211,36 @@ shot 10_detail_confirm
 tap 180 "$DELETE_Y" 12    # the second press deletes it
 shot 11_home_after_delete
 
+# Launch two of two: the same install, launched again in the same run. Nothing dexopts this time,
+# so the gap between the two launches is the install-time compilation window measured rather than
+# argued, and it is also a second launch of the same APK, which is the closest this rig gets to the
+# background-and-resume path a canvas reuse would pay off on.
+adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+sleep 2
+adb logcat -c >/dev/null 2>&1 || true
+adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/launch2.txt" 2>&1 \
+  || { cat "$SHOTS/launch2.txt"; fail "monkey could not launch $PKG a second time"; }
+i=0
+until adb logcat -d | grep -q 'masrofy frame 1'; do
+  i=$(( i + 1 ))
+  [ "$i" -ge 45 ] && fail "the app never logged a frame on its second launch"
+  sleep 1
+done
+echo "second launch drew after ~${i}s"
+shot 12_relaunch
+adb logcat -d > "$SHOTS/logcat-launch2.txt" 2>&1 || true
+
 adb shell dumpsys package "$PKG" | tr -d '\r' | grep -E 'versionName|primaryCpuAbi|firstInstallTime' > "$SHOTS/package.txt" 2>&1 || true
 echo "abilist: $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')" >> "$SHOTS/package.txt"
-adb logcat -d > "$SHOTS/logcat.txt" 2>&1 || true
+cat "$SHOTS/logcat-launch1.txt" "$SHOTS/logcat-launch2.txt" > "$SHOTS/logcat.txt" 2>/dev/null || true
 grep -i masrofy "$SHOTS/logcat.txt" > "$SHOTS/app-log.txt" || true
 cat "$SHOTS/app-log.txt"
 
 # The cold-start number that counts: from the launcher intent to the app's first swapped frame.
 # "Displayed" is the window appearing, which ends before the app has drawn anything (it logged
 # 1.5 s where the first frame came at 3.2 s), so it is printed as "window appears", not as start-up.
-python3 - "$SHOTS/logcat.txt" <<'PYEOF' | tee "$SHOTS/startup.txt"
+for n in 1 2; do
+python3 - "$SHOTS/logcat-launch$n.txt" <<'PYEOF' | tee "$SHOTS/startup$n.txt"
 import re, sys
 t = open(sys.argv[1], errors="replace").read()
 def ts(s):
@@ -228,10 +253,12 @@ m0 = at(r"stage t0")
 sw = at(r"first_frame swapped")
 d = re.search(r"Displayed com\.moashraf\S+: \+(?:(\d+)s)?(\d+)ms", t)
 if st and m0 and sw:
-    print("masrofy startup: start_to_main_ms %d start_to_first_swap_ms %d window_appears_ms %s" % ((m0 - st) * 1000, (sw - st) * 1000, (int(d.group(1) or 0) * 1000 + int(d.group(2))) if d else "n/a"))
+    bp = re.search(r"boot_proc_ms (\d+)", t)
+    print("masrofy startup: start_to_main_ms %d start_to_first_swap_ms %d window_appears_ms %s boot_proc_ms %s" % ((m0 - st) * 1000, (sw - st) * 1000, (int(d.group(1) or 0) * 1000 + int(d.group(2))) if d else "n/a", bp.group(1) if bp else "n/a"))
 else:
     print("masrofy startup: could not find the START / t0 / first_frame swapped lines")
 PYEOF
+done
 
 grep -q 'masrofy font_ok true' "$SHOTS/app-log.txt" || fail "the Amiri font did not load in the app"
 grep -q 'masrofy surface_hash' "$SHOTS/app-log.txt" || fail "the app never read back its own surface"
