@@ -147,3 +147,122 @@ test('js never prints a different answer for a primitive trait object', () => {
   }
   assert.equal(vsRef(ref, b.run), null, 'js produced output that differs from the interpreter for a primitive trait object');
 });
+
+// The shapes a primitive-backed trait object can be built in, measured on this tree rather than
+// assumed. The first two are the shapes a fixture already covered; the rest were measured
+// because nobody had: a trait object built inside a match arm, inside an if branch, from a Vec
+// element, and from an optional's payload. All six behave identically on every backend, and the
+// construction site is not where the disagreement starts: llvm and wasm refuse at build at the
+// construction site with E-BACKEND, while js accepts the program and stops at run time inside
+// dynCall with an empty stdout, because tagOf gives a primitive no tag. So the property below is
+// the same for every shape, and llvm/wasm refusal stays pinned once on the representative shape
+// above rather than once per shape, since it is shape-independent too.
+const DYN_SHAPES = {
+  "let annotation": [
+    'trait Show { fn show(&self) -> string; }\n',
+    'impl Show for int32 { fn show(&self) -> string { return \"int \" + to_string(*self); } }\n',
+    'fn out(v: &Show) -> string { return v.show(); }\n',
+    'fn main() -> Result<()> {\n',
+    '  let n: int32 = 7;\n',
+    '  let picked: &Show = &n;\n',
+    '  print(out(picked));\n',
+    '  return core::ok(());\n',
+    '}\n',
+  ].join(''),
+  "struct field": [
+    'trait Show { fn show(&self) -> string; }\n',
+    'impl Show for int32 { fn show(&self) -> string { return \"int \" + to_string(*self); } }\n',
+    'struct Box2 { w: &Show }\n',
+    'fn main() -> Result<()> {\n',
+    '  let n: int32 = 7;\n',
+    '  let b: Box2 = Box2 { w: &n };\n',
+    '  print(b.w.show());\n',
+    '  return core::ok(());\n',
+    '}\n',
+  ].join(''),
+  "match arm": [
+    'trait Show { fn show(&self) -> string; }\n',
+    'impl Show for int32 { fn show(&self) -> string { return \"int \" + to_string(*self); } }\n',
+    'fn out(v: &Show) -> string { return v.show(); }\n',
+    'fn main() -> Result<()> {\n',
+    '  let n: int32 = 7;\n',
+    '  let m: int32 = 9;\n',
+    '  let k: int32 = 0;\n',
+    '  let picked: &Show = match k { 0 => &n, _ => &m };\n',
+    '  print(out(picked));\n',
+    '  return core::ok(());\n',
+    '}\n',
+  ].join(''),
+  "if branch": [
+    'trait Show { fn show(&self) -> string; }\n',
+    'impl Show for int32 { fn show(&self) -> string { return \"int \" + to_string(*self); } }\n',
+    'fn out(v: &Show) -> string { return v.show(); }\n',
+    'fn main() -> Result<()> {\n',
+    '  let n: int32 = 7;\n',
+    '  let m: int32 = 9;\n',
+    '  let k: int32 = 0;\n',
+    '  let picked: &Show = if k == 0 { &n } else { &m };\n',
+    '  print(out(picked));\n',
+    '  return core::ok(());\n',
+    '}\n',
+  ].join(''),
+  "vec element": [
+    'trait Show { fn show(&self) -> string; }\n',
+    'impl Show for int32 { fn show(&self) -> string { return \"int \" + to_string(*self); } }\n',
+    'fn out(v: &Show) -> string { return v.show(); }\n',
+    'fn main() -> Result<()> {\n',
+    '  var v: Vec<int32> = Vec::new();\n',
+    '  v.push(7);\n',
+    '  let picked: &Show = &v[0];\n',
+    '  print(out(picked));\n',
+    '  return core::ok(());\n',
+    '}\n',
+  ].join(''),
+  "optional payload": [
+    'trait Show { fn show(&self) -> string; }\n',
+    'impl Show for int32 { fn show(&self) -> string { return \"int \" + to_string(*self); } }\n',
+    'fn out(v: &Show) -> string { return v.show(); }\n',
+    'fn main() -> Result<()> {\n',
+    '  let o: ?int32 = 7;\n',
+    '  let picked: &Show = &(o ?? 0);\n',
+    '  print(out(picked));\n',
+    '  return core::ok(());\n',
+    '}\n',
+  ].join(''),
+};
+
+for (const [shape, source] of Object.entries(DYN_SHAPES)) {
+  test(`js refuses or matches the interpreter for a primitive trait object built in a ${shape}`, () => {
+    const f = join(dir, `primdyn-${shape.replace(/\s+/g, '-')}.ruu`);
+    writeFileSync(f, source);
+    const ref = runInterp(f, dir, 60000);
+    assert.equal(ref.status, 0, `the interpreter runs a primitive trait object built in a ${shape}: ${ref.stderr}`);
+    assert.equal(ref.stdout.toString('utf8'), 'int 7\n', `the interpreter prints the primitive's own value for a ${shape}`);
+    const b = build(f, 'js', dir, 60000);
+    if (!b.ok) {
+      assert.match(b.build.stderr, /E-BACKEND/, `js refused a ${shape} for a reason other than the trait-object gap`);
+      return;
+    }
+    const out = b.run.stdout.toString('utf8');
+    if (b.run.status !== 0) {
+      assert.equal(out, '', `js failed at run time for a ${shape} but printed output first: ${JSON.stringify(out)}`);
+      assert.notEqual(b.run.stderr.toString('utf8').trim(), '', `js failed at run time for a ${shape} without a message`);
+      return;
+    }
+    assert.equal(vsRef(ref, b.run), null, `js produced output that differs from the interpreter for a ${shape}`);
+  });
+}
+
+// On this tree the pin above cannot go red for a shape js refuses at build or traps on, so its
+// comparison is proved separately: for every shape, the interpreter's own output with one byte
+// changed is refused by the same vsRef call the pin uses when js does produce output.
+test('the primitive-dyn pin refuses a js run whose output differs from the interpreter', () => {
+  for (const [shape, source] of Object.entries(DYN_SHAPES)) {
+    const f = join(dir, `primdyn-ref-${shape.replace(/\s+/g, '-')}.ruu`);
+    writeFileSync(f, source);
+    const ref = runInterp(f, dir, 60000);
+    assert.equal(ref.status, 0, `the interpreter runs a ${shape}`);
+    const doctored = { status: 0, stdout: Buffer.from(ref.stdout.toString('utf8').replace('7', '8')), stderr: Buffer.from('') };
+    assert.match(vsRef(ref, doctored) ?? '', /stdout line 1/, `the pin would accept a doctored answer for a ${shape}`);
+  }
+});
