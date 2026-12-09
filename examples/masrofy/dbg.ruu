@@ -1,0 +1,14 @@
+import core;
+fn main() {
+  print(core::fmt_int(0, true));
+  print(core::fmt_int(1250, true));
+  print(core::fmt_int(100000, true));
+  print(core::fmt_pct(34, true));
+  var s = core::new_store();
+  core::seed(&mut s, 20261209);
+  print("dec " + to_string(core::count_month(&s.txns, 202612)));
+  print("nov " + to_string(core::count_month(&s.txns, 202611)));
+  print("oct " + to_string(core::count_month(&s.txns, 202610)));
+  print("sum " + to_string(core::sum_month(&s.txns, 202612)));
+  print(core::encode(&s));
+}

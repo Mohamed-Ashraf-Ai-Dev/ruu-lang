@@ -1,0 +1,58 @@
+// masrofy - app: the font, and the frame the runtime presents. Pure drawing: the same function
+// paints the phone surface and the host renderer's PPM frames.
+
+import gfx;
+import ttf;
+import font_data;
+import core;
+import ui;
+import state;
+import screens;
+
+pub struct Fonts {
+  pub f: ttf::Font,
+  pub ok: bool,
+}
+
+pub fn load_font() -> Fonts {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  var b: bytes = binary::zero(0);
+  var ok = false;
+  match binary::base64_decode(s) {
+    Ok(d) => { b = d; ok = true; }
+    Err(e) => { b = binary::zero(0); }
+  }
+  let f = ttf::parse(b);
+  if f.num_glyphs <= 0 { ok = false; }
+  return Fonts { f: f, ok: ok };
+}
+
+fn draw_one(c: &mut gfx::Canvas, fo: &Fonts, a: &state::App, which: int64, w: int32, h: int32, dx: int32) {
+  if which == 0 { screens::home(c, &fo.f, a, w, h, dx); }
+  else if which == 1 { screens::stats(c, &fo.f, a, w, h, dx); }
+  else if which == 2 { screens::settings(c, &fo.f, a, w, h, dx); }
+  else if which == 3 { screens::add_screen(c, &fo.f, a, w, h, dx); }
+  else if which == 4 { screens::detail(c, &fo.f, a, w, h, dx); }
+  else if which == 5 { screens::welcome(c, &fo.f, a, w, h, dx); }
+  else if which == 6 { screens::add_screen(c, &fo.f, a, w, h, dx); }
+}
+
+// Paint one frame. `w` and `h` are the logical canvas size, not the surface.
+pub fn frame(c: &mut gfx::Canvas, fo: &Fonts, a: &state::App, w: int32, h: int32) {
+  let p = state::pal_of(a);
+  gfx::clear(c, p.bg);
+  gfx::clear_clip(c);
+  if a.trans < 1000 && a.from != a.screen {
+    let e = ui::ease_out(a.trans);
+    let dir: int64 = if a.trans_kind == 2 { 1 } else { -1 };
+    let shift_new = (w as int64) * (1000 - e) / 1000;
+    let shift_old = (w as int64) * e / 4000;
+    draw_one(c, fo, a, a.from, w, h, (0 - shift_old * dir) as int32);
+    draw_one(c, fo, a, a.screen, w, h, (shift_new * dir) as int32);
+  } else {
+    draw_one(c, fo, a, a.screen, w, h, 0);
+  }
+}

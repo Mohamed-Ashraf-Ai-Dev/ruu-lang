@@ -1,0 +1,289 @@
+// masrofy - ui: the drawing primitives the screens are built from. Every helper takes a
+// horizontal offset `dx` so a screen can slide in and out during a transition.
+
+import gfx;
+import ttf;
+import shape;
+import shapedraw;
+import fmath;
+
+// True when the string has a strong right-to-left letter. Digits, Arabic-Indic digits and
+// punctuation are not letters: a number stays a left-to-right run even in an Arabic app, and
+// mixing the two directions in one run is what produces reversed numbers.
+fn byte_at(b: &bytes, i: uint64) -> int64 {
+  match binary::get(*b, i) {
+    Ok(v) => { return v as int64; }
+    Err(e) => { return -1; }
+  }
+}
+
+pub fn has_rtl(s: string) -> bool {
+  let b = binary::from_utf8(s);
+  let n = binary::len(b) as int64;
+  var i: int64 = 0;
+  while i + 1 < n {
+    let c0 = byte_at(&b, i as uint64);
+    let c1 = byte_at(&b, (i + 1) as uint64);
+    if c0 == 0xD8 && c1 >= 0xA1 && c1 <= 0xBA { return true; }   // U+0621..U+063A
+    if c0 == 0xD9 && c1 >= 0x81 && c1 <= 0x8A { return true; }   // U+0641..U+064A
+    if c0 == 0xD9 && c1 >= 0x8B && c1 <= 0x8F { return true; }   // U+064B..U+064F marks
+    if c0 == 0xD8 && c1 == 0x8C { return true; }                 // U+060C arabic comma
+    if c0 == 0xD8 && c1 == 0x9F { return true; }                 // U+061F arabic question mark
+    i += 1;
+  }
+  return false;
+}
+
+pub fn tw(f: &ttf::Font, s: string, px: int64) -> int32 {
+  if has_rtl(s) { return (shape::measure_rtl(f, s, px) / 256) as int32; }
+  return (shape::measure_ltr(f, s, px) / 256) as int32;
+}
+
+pub fn ascent(f: &ttf::Font, px: int64) -> int32 { return ttf::ascent_px(f, px) as int32; }
+pub fn line_h(f: &ttf::Font, px: int64) -> int32 { return ttf::line_px(f, px) as int32; }
+
+// Draw one run with its top edge at y. align: 0 = x is the left edge, 1 = the right edge,
+// 2 = x is the centre.
+pub fn txt(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, x: int32, y: int32, px: int64, col: uint32, align: int64) {
+  if string::byte_len(s) == 0 { return; }
+  let base = ((y + ascent(f, px)) as int64) * 256;
+  let w = tw(f, s, px);
+  if has_rtl(s) {
+    var xr = x;
+    if align == 0 { xr = x + w; }
+    if align == 2 { xr = x + w / 2; }
+    shapedraw::draw_rtl(c, f, s, ((xr + dx) as int64) * 256, base, px, col);
+  } else {
+    var xl = x;
+    if align == 1 { xl = x - w; }
+    if align == 2 { xl = x - w / 2; }
+    shapedraw::draw_ltr(c, f, s, ((xl + dx) as int64) * 256, base, px, col);
+  }
+}
+
+// A figure with its currency word on the same baseline, the pair's right edge at x_right.
+pub fn money_end(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, cur: string, x_right: int32, y_mid: int32, px: int64, col: uint32, cur_col: uint32, cur_px: int64) {
+  let lh = line_h(f, px);
+  let top = y_mid - lh / 2;
+  let base = top + ascent(f, px);
+  let w = tw(f, s, px);
+  txt(c, f, dx, s, x_right, top, px, col, 1);
+  txt(c, f, dx, cur, x_right - w - 6, base - ascent(f, cur_px), cur_px, cur_col, 1);
+}
+
+// The same pair centred on cx.
+pub fn money_center(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, cur: string, cx: int32, y_mid: int32, px: int64, col: uint32, cur_col: uint32, cur_px: int64) {
+  let lh = line_h(f, px);
+  let top = y_mid - lh / 2;
+  let base = top + ascent(f, px);
+  let w = tw(f, s, px);
+  let cw = tw(f, cur, cur_px);
+  let left = cx - (w + 6 + cw) / 2;
+  // the currency sits to the left of the figure with a 6px gap, so the figure's right edge starts
+  // after the currency: placing it at left+w drew the two runs on top of each other
+  txt(c, f, dx, s, left + cw + 6 + w, top, px, col, 1);
+  txt(c, f, dx, cur, left, base - ascent(f, cur_px), cur_px, cur_col, 0);
+}
+
+// One run centred vertically on y_mid.
+pub fn txt_mid(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, x: int32, y_mid: int32, px: int64, col: uint32, align: int64) {
+  let lh = line_h(f, px);
+  txt(c, f, dx, s, x, y_mid - lh / 2, px, col, align);
+}
+
+pub fn panel(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int32, r: int32, col: uint32) {
+  gfx::fill_round_rect(c, x + dx, y, w, h, r, col);
+}
+
+pub fn panel_stroke(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int32, r: int32, t: int32, col: uint32) {
+  gfx::stroke_round_rect(c, x + dx, y, w, h, r, t, col);
+}
+
+// A card with a soft drop shadow under it.
+pub fn card(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int32, r: int32, col: uint32, shadow: uint32) {
+  gfx::shadow_round_rect(c, x + dx, y + 2, w, h, r, 10, shadow);
+  gfx::fill_round_rect(c, x + dx, y, w, h, r, col);
+}
+
+// A soft radial glow, used behind the hero number. Concentric low-alpha circles: cheap, smooth,
+// and it stays inside the card because the clip is set by the caller.
+pub fn glow(c: &mut gfx::Canvas, cx: int32, cy: int32, radius: int32, col: uint32, peak: int32) {
+  if radius <= 0 || peak <= 0 { return; }
+  // One alpha unit per ring, `peak` rings: a pixel's alpha is the number of rings covering it, so
+  // the ramp steps by 1/255 instead of by the 6..32 the old per-ring alpha did, which drew the
+  // glow as visible concentric bands.
+  let lit = gfx::with_alpha(col, 1);
+  var i: int32 = 0;
+  while i < peak {
+    let r = radius - (radius * i / peak);
+    if r > 0 { gfx::fill_circle(c, cx, cy, r, lit); }
+    i += 1;
+  }
+}
+
+// A progress arc, clockwise from the top. `pct` is 0..1000 (per mille).
+pub fn arc(c: &mut gfx::Canvas, cx: int32, cy: int32, r: int32, thick: int32, pct: int64, col: uint32) {
+  var p = pct;
+  if p < 0 { p = 0; }
+  if p > 1000 { p = 1000; }
+  let total = 1000;
+  var i: int64 = 0;
+  while i < p {
+    let deg = -90.0 + 360.0 * ((i as float64) / (total as float64));
+    let rad = deg * 3.14159265358979 / 180.0;
+    let x = (cx as float64) + (r as float64) * fmath::cos(rad);
+    let y = (cy as float64) + (r as float64) * fmath::sin(rad);
+    gfx::fill_circle(c, x as int32, y as int32, thick / 2, col);
+    i += 3;
+  }
+}
+
+pub fn track_ring(c: &mut gfx::Canvas, cx: int32, cy: int32, r: int32, thick: int32, col: uint32) {
+  gfx::ring(c, cx, cy, r, thick, col);
+}
+
+// A line of round dots, so a diagonal is solid instead of a staircase of single pixels.
+pub fn stroke(c: &mut gfx::Canvas, x0: int32, y0: int32, x1: int32, y1: int32, r: int32, col: uint32) {
+  let fx = (x1 - x0) as float64;
+  let fy = (y1 - y0) as float64;
+  let len = fmath::sqrt(fx * fx + fy * fy);
+  let n = (len * 2.0) as int64;
+  var i: int64 = 0;
+  while i <= n {
+    var t = 0.0;
+    if n > 0 { t = (i as float64) / (n as float64); }
+    gfx::fill_circle(c, (x0 as float64 + fx * t) as int32, (y0 as float64 + fy * t) as int32, r, col);
+    i += 1;
+  }
+}
+
+// A chevron pointing left (-1) or right (+1), drawn as two strokes.
+pub fn chevron(c: &mut gfx::Canvas, dx: int32, cx: int32, cy: int32, size: int32, dir: int32, col: uint32) {
+  let x = cx + dx;
+  if dir < 0 {
+    stroke(c, x + size / 2, cy - size, x - size / 2, cy, 1, col);
+    stroke(c, x - size / 2, cy, x + size / 2, cy + size, 1, col);
+  } else {
+    stroke(c, x - size / 2, cy - size, x + size / 2, cy, 1, col);
+    stroke(c, x + size / 2, cy, x - size / 2, cy + size, 1, col);
+  }
+}
+
+// A backspace mark: an arrow head at the left end of a tail, the delete key's own glyph.
+pub fn backspace(c: &mut gfx::Canvas, dx: int32, cx: int32, cy: int32, size: int32, thick: int32, col: uint32) {
+  let x = cx + dx;
+  stroke(c, x - size, cy, x + size, cy, thick, col);
+  stroke(c, x - size, cy, x - size / 2, cy - size / 2, thick, col);
+  stroke(c, x - size, cy, x - size / 2, cy + size / 2, thick, col);
+}
+
+pub fn plus(c: &mut gfx::Canvas, dx: int32, cx: int32, cy: int32, size: int32, thick: int32, col: uint32) {
+  gfx::fill_rect(c, cx + dx - size / 2, cy - thick / 2, size, thick, col);
+  gfx::fill_rect(c, cx + dx - thick / 2, cy - size / 2, thick, size, col);
+}
+
+pub fn cross(c: &mut gfx::Canvas, dx: int32, cx: int32, cy: int32, size: int32, thick: int32, col: uint32) {
+  var i: int32 = 0;
+  while i < size {
+    let a = i - size / 2;
+    gfx::fill_rect(c, cx + dx + a, cy + a, thick, thick, col);
+    gfx::fill_rect(c, cx + dx + a, cy - a, thick, thick, col);
+    i += 1;
+  }
+}
+
+// A hamburger-free settings mark: three dots stacked, the app's own "more" affordance.
+pub fn dots3(c: &mut gfx::Canvas, dx: int32, cx: int32, cy: int32, col: uint32) {
+  gfx::fill_circle(c, cx + dx, cy - 6, 2, col);
+  gfx::fill_circle(c, cx + dx, cy, 2, col);
+  gfx::fill_circle(c, cx + dx, cy + 6, 2, col);
+}
+
+// A small pill of text, e.g. the month selector or a category chip.
+pub fn pill(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, x: int32, y: int32, w: int32, h: int32, label: string, px: int64, bg: uint32, fg: uint32) {
+  gfx::fill_round_rect(c, x + dx, y, w, h, h / 2, bg);
+  txt_mid(c, f, dx, label, x + w / 2, y + h / 2, px, fg, 2);
+}
+
+// A switch. `on` is 0..1000 so the knob can animate between the two ends.
+pub fn toggle(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, on: int64, track_off: uint32, track_on: uint32, knob: uint32) {
+  let w: int32 = 48;
+  let h: int32 = 28;
+  var o = on;
+  if o < 0 { o = 0; }
+  if o > 1000 { o = 1000; }
+  let track = lerp(track_off, track_on, o);
+  gfx::fill_round_rect(c, x + dx, y, w, h, h / 2, track);
+  let travel = (w - h) as int64 * o / 1000;
+  let kx = x + (travel as int32);
+  gfx::fill_round_rect(c, kx + dx, y, h, h, h / 2, knob);
+}
+
+// A horizontal track with a filled portion, 0..1000.
+pub fn bar(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int32, pct: int64, track: uint32, fill: uint32) {
+  gfx::fill_round_rect(c, x + dx, y, w, h, h / 2, track);
+  var p = pct;
+  if p < 0 { p = 0; }
+  if p > 1000 { p = 1000; }
+  let fw = (w as int64 * p / 1000) as int32;
+  // right to left: in this app a bar grows from its right end, the way the text reads
+  if fw > h / 2 { gfx::fill_round_rect(c, x + dx + (w - fw), y, fw, h, h / 2, fill); }
+}
+
+// A round monogram chip for a category.
+pub fn monogram(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, cx: int32, cy: int32, r: int32, letter: string, px: int64, col: uint32, ink: uint32) {
+  gfx::fill_circle(c, cx + dx, cy, r, gfx::with_alpha(col, 46));
+  txt_mid(c, f, dx, letter, cx, cy + 1, px, col, 2);
+}
+
+// Repaint the four corners of a rounded rect with the colour behind it. A glow drawn inside a
+// rectangular clip spills into the corners, and this puts the page back so the card stays round.
+pub fn mask_round(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, bg: uint32) {
+  if r <= 0 { return; }
+  var i: int32 = 0;
+  while i < r {
+    var j: int32 = 0;
+    while j < r {
+      let fx = (r - i) as float64 - 0.5;
+      let fy = (r - j) as float64 - 0.5;
+      let d = fmath::sqrt(fx * fx + fy * fy);
+      let cov = d - (r as float64) + 0.5;
+      if cov > 0.0 {
+        var cv = (cov * 255.0) as int64;
+        if cv > 255 { cv = 255; }
+        let cover = cv as uint32;
+        gfx::plot(c, x + i, y + j, bg, cover);
+        gfx::plot(c, x + w - 1 - i, y + j, bg, cover);
+        gfx::plot(c, x + i, y + h - 1 - j, bg, cover);
+        gfx::plot(c, x + w - 1 - i, y + h - 1 - j, bg, cover);
+      }
+      j += 1;
+    }
+    i += 1;
+  }
+}
+
+pub fn lerp(a: uint32, b: uint32, t: int64) -> uint32 {
+  var tt = t;
+  if tt < 0 { tt = 0; }
+  if tt > 1000 { tt = 1000; }
+  let ar = ((a >> 24) & 255) as int64;
+  let ag = ((a >> 16) & 255) as int64;
+  let ab = ((a >> 8) & 255) as int64;
+  let br = ((b >> 24) & 255) as int64;
+  let bg2 = ((b >> 16) & 255) as int64;
+  let bb = ((b >> 8) & 255) as int64;
+  let r = (ar + ((br - ar) * tt) / 1000) as uint32;
+  let g = (ag + ((bg2 - ag) * tt) / 1000) as uint32;
+  let bl = (ab + ((bb - ab) * tt) / 1000) as uint32;
+  return gfx::rgba(r, g, bl, 255);
+}
+
+// Ease-out cubic on 0..1000.
+pub fn ease_out(t: int64) -> int64 {
+  var x = t;
+  if x < 0 { x = 0; }
+  if x > 1000 { x = 1000; }
+  let inv = 1000 - x;
+  return 1000 - (inv * inv * inv) / 1000000;
+}
