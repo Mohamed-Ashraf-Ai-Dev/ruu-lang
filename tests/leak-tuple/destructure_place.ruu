@@ -1,0 +1,9 @@
+// Control: the source is a live place, not a block this statement built. The tuple local owns its
+// block and frees it at the end of the block, so the destructuring let must not free it again - a
+// second free here would be a double free, which the harness runs under tools/leak/dfree.so to see.
+fn main() {
+  var acc: float64 = 0.0;
+  var i: int64 = 0;
+  while i < 2000 { let p = (acc, 1.0); let (x, y) = p; acc = x + y; i += 1; }
+  print(to_string(acc as int64));
+}
