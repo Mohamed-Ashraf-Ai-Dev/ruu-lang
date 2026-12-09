@@ -28,7 +28,13 @@ export function mulberry32(a) {
 const ri = (rng, n) => Math.floor(rng() * n);
 const pick = (rng, xs) => xs[ri(rng, xs.length)];
 const chance = (rng, p) => rng() < p;
-const int = (rng, lo, hi) => BigInt(lo + ri(rng, hi - lo + 1));
+// Bounds may be BigInt or Number, and mixing the two here threw inside four units, which the
+// drop reporter turned from a silent 9% of draws into a named bug.
+const int = (rng, lo, hi) => {
+  const L = BigInt(lo), H = BigInt(hi);
+  const n = BigInt(Math.floor(rng() * (Number(H - L) + 1)));
+  return L + n;
+};
 
 const printInt = (e) => `print(to_string(${e}));`;
 const printBool = (e) => `print(to_string(${e}));`;
@@ -41,7 +47,9 @@ function intExpr(rng, depth, leaves) {
   if (depth <= 0 || chance(rng, 0.3)) {
     if (leaves.length && chance(rng, 0.6)) return pick(rng, leaves);
     const v = int(rng, -30, 30);
-    return { src: v.toString(), val: v };
+    // A bare literal is an int32, and mixing it with an int64 leaf is E0201: "operator '-'
+    // cannot be applied to int32 and int64". Emitting the cast keeps every leaf int64.
+    return { src: `(${v} as int64)`, val: v };
   }
   const op = pick(rng, ['+', '-', '*', '+', '-']);
   const l = intExpr(rng, depth - 1, leaves);
@@ -381,7 +389,7 @@ function unitClosure(rng, uid) {
   body.push(printInt('total'));
   lines.push('5');
   body.push(`let moved = move |x: int64| x + n;`);
-  body.push(`n = ${base + delta + 100};`);
+  body.push(`n = ${base + delta + 100n};`);
   body.push(printInt('moved(1)'));
   lines.push((base + delta + 1n).toString());
   return { decls: [], body, lines };
@@ -701,7 +709,7 @@ function unitContractFail(rng, uid) {
   ];
   const body = [
     printInt(`${f}(${bal}, ${bal})`),
-    printInt(`${f}(${bal}, ${bal + 1})`),
+    printInt(`${f}(${bal}, ${bal + 1n})`),
   ];
   return { decls, body, lines: ['0'], trap: { code: 'contract', message: `precondition failed in '${f}'` } };
 }
@@ -1183,7 +1191,7 @@ function unitClosureCap(rng, uid) {
     `let scale${uid} = |x: int64| x * p${uid}.n;`,
     printInt(`scale${uid}(3)`),
     `let moved${uid} = move |x: int64| x + n${uid};`,
-    `n${uid} = ${base + d + 50};`,
+    `n${uid} = ${base + d + 50n};`,
     printInt(`moved${uid}(2)`),
     printInt(`n${uid}`),
   ];
@@ -1191,7 +1199,7 @@ function unitClosureCap(rng, uid) {
     M.add(base + d, 1n).toString(),
     M.mul(3n, base).toString(),
     M.add(base + d, 2n).toString(),
-    (base + d + 50).toString(),
+    (base + d + 50n).toString(),
   ];
   return { decls, body, lines };
 }
@@ -1272,6 +1280,7 @@ export function genProgram(seed, opts = {}) {
   const bodies = [];
   const lines = [];
   const units = [];
+  const drops = [];
   let trap = null;
   for (let i = 0; i < chosen.length; i++) {
     const [name, fn] = chosen[i];
@@ -1281,7 +1290,10 @@ export function genProgram(seed, opts = {}) {
       u = fn(rng, uid);
     } catch (e) {
       // A model-side trap while generating (an overflow the model refuses to hide) means this
-      // unit cannot be generated with a known answer. Drop it rather than guess.
+      // unit cannot be generated with a known answer. Drop it rather than guess - but say so:
+      // a dropped unit is a construct that was never tested, and a run that silently drops 10%
+      // of its draws reports "clean" about programs it never built.
+      drops.push({ name, error: String(e && e.message ? e.message : e), stack: String(e && e.stack ? e.stack.split('\n').slice(1,3).join(' | ') : '') });
       continue;
     }
     if (trap) continue; // nothing after a trap runs
@@ -1298,7 +1310,7 @@ export function genProgram(seed, opts = {}) {
     lines.push(...u.lines);
   }
   const source = assemble(units);
-  return { seed, source, units, expected: { lines, exit: trap ? 1 : 0, trap } };
+  return { seed, source, units, drops, expected: { lines, exit: trap ? 1 : 0, trap } };
 }
 
 // Rebuild a program from a subset of its units. Units share no names, so dropping one cannot

@@ -25,11 +25,11 @@
 // Exit status: 0 when every seed came back clean or REFUSED, 1 when any finding was recorded.
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { genProgram, assemble } from './gen.mjs';
+import { genProgram, assemble, UNIT_NAMES } from './gen.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(HERE, '..', '..');
@@ -288,7 +288,7 @@ export function shrink(res, finding, opts) {
 
 // ---- main ----
 function parseArgs(argv) {
-  const a = { seed: 1, count: 10, backends: ['js', 'llvm', 'wasm'], timeout: 20000, slow: 90000, out: join(ROOT, 'indep-findings'), shrink: true, only: null, units: undefined, quiet: false };
+  const a = { seed: 1, count: 10, backends: ['js', 'llvm', 'wasm'], timeout: 20000, slow: 90000, out: join(ROOT, 'indep-findings'), shrink: true, only: null, units: undefined, quiet: false, minPerUnit: 0 };
   for (let i = 0; i < argv.length; i++) {
     const v = argv[i];
     const next = () => argv[++i];
@@ -300,6 +300,7 @@ function parseArgs(argv) {
     else if (v === '--out') a.out = resolve(next());
     else if (v === '--only') a.only = next();
     else if (v === '--units') a.units = Number(next());
+    else if (v === '--min-per-unit') a.minPerUnit = Number(next());
     else if (v === '--no-shrink') a.shrink = false;
     else if (v === '--quiet') a.quiet = true;
     else if (v === '--help' || v === '-h') { console.log('see the header of tools/indep/run.mjs'); process.exit(0); }
@@ -316,9 +317,19 @@ if (invokedDirectly) {
   process.on('exit', () => rmSync(root, { recursive: true, force: true }));
   mkdirSync(opts.out, { recursive: true });
   const seen = new Map();
-  const counts = { clean: 0, refused: 0, slow: 0, findings: 0, invalid: 0 };
+  // Coverage is a property of the budget, not a hope of the weights: a construct that never
+  // appears was never tested, and a run that reports "no findings" about it is reporting nothing.
+  // Counts accumulate in <out>/coverage.json so a budget split across several invocations is
+  // judged as one budget.
+  const covFile = join(opts.out, 'coverage.json');
+  let coverage = {};
+  try { coverage = JSON.parse(readFileSync(covFile, 'utf8')); } catch { coverage = {}; }
+  const bump = (units) => { for (const u of units) { const k = String(u).split('#')[0]; coverage[k] = (coverage[k] ?? 0) + 1; } };
+  const counts = { clean: 0, refused: 0, slow: 0, findings: 0, invalid: 0, dropped: 0 };
   for (let s = opts.seed; s < opts.seed + opts.count; s++) {
     const res = runSeed(s, opts);
+    bump(res.units ?? []);
+    counts.dropped += (res.program?.drops ?? []).length;
     const real = res.findings.filter((f) => f.cls !== 'invalid');
     if (res.findings.some((f) => f.cls === 'invalid')) counts.invalid++;
     if (Object.keys(res.refused).length) counts.refused++;
@@ -347,6 +358,21 @@ if (invokedDirectly) {
   const classes = {};
   for (const r of seen.values()) classes[r.cls] = (classes[r.cls] ?? 0) + 1;
   console.log(`\n${opts.count} programs (seeds ${opts.seed}..${opts.seed + opts.count - 1}) x backends ${opts.backends.join(',')}`);
-  console.log(`clean ${counts.clean}, with a REFUSED column ${counts.refused}, slow ${counts.slow}, invalid ${counts.invalid}, findings ${counts.findings} (${Object.entries(classes).map(([k, v]) => `${k}:${v}`).join(', ') || 'none'})`);
+  console.log(`clean ${counts.clean}, with a REFUSED column ${counts.refused}, slow ${counts.slow}, invalid ${counts.invalid}, findings ${counts.findings}, units dropped while generating ${counts.dropped} (${Object.entries(classes).map(([k, v]) => `${k}:${v}`).join(', ') || 'none'})`);
+  writeFileSync(covFile, JSON.stringify(coverage, null, 2));
+  const all = UNIT_NAMES.slice().sort();
+  const seenTypes = all.filter((n) => (coverage[n] ?? 0) > 0).length;
+  console.log(`coverage: ${seenTypes}/${all.length} unit types exercised so far (counts accumulate in ${covFile})`);
+  if (opts.minPerUnit > 0) {
+    const short = all.filter((n) => (coverage[n] ?? 0) < opts.minPerUnit);
+    const lowest = all.slice().sort((a, b) => (coverage[a] ?? 0) - (coverage[b] ?? 0) || a.localeCompare(b)).slice(0, 8);
+    console.log(`lowest coverage: ${lowest.map((n) => `${n}=${coverage[n] ?? 0}`).join(', ')}`);
+    if (short.length) {
+      console.log(`SHORTFALL: ${short.length} of ${all.length} unit types are below the declared minimum of ${opts.minPerUnit}: ${short.map((n) => `${n}=${coverage[n] ?? 0}`).join(', ')}`);
+      console.log('A run that never exercised a construct has not tested it; this budget is not evidence about the units named above.');
+      process.exit(2);
+    }
+    console.log(`coverage minimum met: every one of ${all.length} unit types appeared at least ${opts.minPerUnit} times`);
+  }
   process.exit(counts.findings ? 1 : 0);
 }
