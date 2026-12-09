@@ -1,0 +1,41 @@
+import gfx;
+import ttf;
+import shape;
+import font_data;
+
+fn load_bytes() -> bytes {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  var out: bytes = binary::zero(0);
+  match binary::base64_decode(s) {
+    Ok(d) => { out = d; }
+    Err(e) => { out = binary::zero(0); }
+  }
+  return out;
+}
+
+fn main() {
+  let b = load_bytes();
+  print("bytes " + to_string(binary::len(b)));
+  let f = ttf::parse(b);
+  let cps: Vec<int64> = Vec::from([0x660,0x661,0x662,0x663,0x664,0x665,0x666,0x667,0x668,0x669,0x66C,0x66B,0x66A,0x60C,0x61F,0xAB,0xBB,0x2013,0x2022,0x25CF,0x2605,0x2190,0x2192,0x2B,0x2D,0x25,0xE0,0x62D,0x645,0x62F,0x634,0x631,0x641]);
+  var i: uint64 = 0;
+  var missing = "";
+  while i < cps.len() {
+    let g = ttf::glyph_id(&f, cps[i]);
+    if g == 0 { missing = missing + " U+" + to_string(cps[i]); }
+    i += 1;
+  }
+  print("missing:" + missing);
+  print("upe " + to_string(f.upe) + " ascent " + to_string(f.ascent) + " descent " + to_string(f.descent));
+  let words: Vec<string> = Vec::from(["مصروفي", "١٥٠٠٠٠", "٣٤٪", "الإحصائيات", "المتبقي من الميزانية", "طعام وشراب"]);
+  var j: uint64 = 0;
+  while j < words.len() {
+    let w = shape::measure_rtl(&f, words[j], 16);
+    print("w16 " + to_string(w / 256) + " " + words[j]);
+    j += 1;
+  }
+  print("ascent16 " + to_string(ttf::ascent_px(&f, 16)) + " line16 " + to_string(ttf::line_px(&f, 16)) + " cap16 " + to_string(ttf::cap_px(&f, 16)));
+}

@@ -1,0 +1,111 @@
+// masrofy - Android entry: create the surface, then run the frame loop.
+
+import gfx;
+import touch;
+import state;
+import app;
+import channel;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string;
+
+// The back count the wrapper keeps in files/back.txt: one more per press.
+fn back_count() -> int64 {
+  if !fs::exists("back.txt") { return 0; }
+  match fs::read_text("back.txt") {
+    Ok(t) => {
+      match string::parse_int(string::trim(t)) {
+        Ok(v) => { return v; }
+        Err(e) => { return 0; }
+      }
+    }
+    Err(e) => { return 0; }
+  }
+}
+
+fn on_back(a: &mut state::App) {
+  if a.screen == 5 { match channel::finish() { Ok(_) => { }, Err(e) => { } } return; }
+  if a.screen == 3 || a.screen == 4 || a.screen == 6 {
+    state::go(a, a.from, 2);
+    return;
+  }
+  if a.screen == 1 || a.screen == 2 {
+    state::tab_to(a, 0);
+    return;
+  }
+  match channel::finish() { Ok(_) => { }, Err(e) => { } }
+}
+
+fn main() {
+  var a = state::load_app("masrofy.txt");
+  let fo = app::load_font();
+  print("masrofy font_ok " + to_string(fo.ok) + " screen " + to_string(a.screen));
+
+  var up: int64 = 0;
+  var tries: int64 = 0;
+  while up == 0 && tries < 300 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(10); } }
+    tries += 1;
+  }
+  var sw: int64 = unsafe { ruu_gfx_width() };
+  var sh: int64 = unsafe { ruu_gfx_height() };
+  if sw < 360 { sw = 360; }
+  if sh < 640 { sh = 640; }
+  var lh: int64 = sh * 360 / sw;
+  if lh < 640 { lh = 640; }
+  let w: int32 = 360;
+  let h: int32 = lh as int32;
+  print("masrofy surface " + to_string(sw) + "x" + to_string(sh) + " logical " + to_string(lh));
+
+  match channel::back_take(true) {
+    Ok(_) => { print("masrofy back_handled true"); }
+    Err(e) => { print("masrofy back_handled false " + e.code); }
+  }
+  var back_seen: int64 = back_count();
+
+  var c = gfx::new_canvas(w, h);
+  var frames: int64 = 0;
+  while true {
+    let evs = touch::poll();
+    var i: uint64 = 0;
+    while i < evs.len() {
+      let e = evs[i];
+      let lx = e.x * 360 / sw;
+      let ly = e.y * lh / sh;
+      state::on_event(&mut a, e.kind, lx, ly, h);
+      i += 1;
+    }
+    state::tick(&mut a, time::now_millis());
+    if a.need_draw {
+      a.need_draw = false;
+      app::frame(&mut c, &fo, &a, w, h);
+      unsafe {
+        let bgc = state::pal_of(&a).bg;
+        ruu_gfx_clear(((bgc >> 24) & 255) as int64, ((bgc >> 16) & 255) as int64, ((bgc >> 8) & 255) as int64);
+        ruu_gfx_blit_rect(0, 0, sw, sh);
+        ruu_gfx_swap();
+      }
+      frames += 1;
+      if frames <= 3 { print("masrofy frame " + to_string(frames)); }
+      if frames == 8 {
+        print("masrofy surface_hash " + unsafe { ruu_gfx_hash_rgb(0, 0, sw, sh) } + " screen " + to_string(a.screen));
+      }
+    }
+    if frames % 10 == 0 {
+      let bc = back_count();
+      if bc > back_seen {
+        back_seen = bc;
+        on_back(&mut a);
+        a.need_draw = true;
+      }
+    }
+    unsafe { ruu_gfx_sleep(16); }
+  }
+}

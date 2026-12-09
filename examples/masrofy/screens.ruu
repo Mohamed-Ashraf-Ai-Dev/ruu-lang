@@ -1,0 +1,469 @@
+// masrofy - screens: what the app looks like. Every function takes the horizontal offset `dx`
+// the transition animates, and draws only; nothing here changes state.
+
+import gfx;
+import ttf;
+import core;
+import ui;
+import state;
+
+fn money(a: &state::App, n: int64) -> string { return core::fmt_int(n, a.st.arabic); }
+
+fn pct_text(a: &state::App, p: int64) -> string { return core::fmt_pct(p, a.st.arabic); }
+
+// The small tab bar icon: 0 = home, 1 = chart, 2 = settings.
+fn tab_icon(c: &mut gfx::Canvas, dx: int32, which: int64, cx: int32, cy: int32, col: uint32) {
+  if which == 0 {
+    gfx::line(c, cx + dx - 9, cy - 1, cx + dx, cy - 9, col);
+    gfx::line(c, cx + dx, cy - 9, cx + dx + 9, cy - 1, col);
+    gfx::fill_round_rect(c, cx + dx - 7, cy - 1, 14, 10, 2, col);
+  } else if which == 1 {
+    gfx::fill_round_rect(c, cx + dx - 9, cy + 1, 5, 8, 2, col);
+    gfx::fill_round_rect(c, cx + dx - 2, cy - 4, 5, 13, 2, col);
+    gfx::fill_round_rect(c, cx + dx + 5, cy - 9, 5, 18, 2, col);
+  } else {
+    gfx::ring(c, cx + dx, cy, 6, 2, col);
+    gfx::fill_circle(c, cx + dx, cy, 2, col);
+    gfx::fill_rect(c, cx + dx - 1, cy - 11, 2, 3, col);
+    gfx::fill_rect(c, cx + dx - 1, cy + 8, 2, 3, col);
+    gfx::fill_rect(c, cx + dx - 11, cy - 1, 3, 2, col);
+    gfx::fill_rect(c, cx + dx + 8, cy - 1, 3, 2, col);
+  }
+}
+
+pub fn fab(c: &mut gfx::Canvas, a: &state::App, p: &core::Pal, w: int32, h: int32, dx: int32) {
+  let fr = state::fab_rect(h);
+  let cx = fr.0 + fr.2 / 2;
+  let cy = fr.1 + fr.3 / 2;
+  let down = a.press_id == state::id_fab();
+  let r = if down { 26 } else { 28 };
+  gfx::shadow_round_rect(c, cx + dx - r, cy - r + 4, 2 * r, 2 * r, r, 14, 100);
+  gfx::fill_circle(c, cx + dx, cy, r, p.accent);
+  ui::plus(c, dx, cx, cy, 20, 3, p.on_accent);
+}
+
+pub fn chrome(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w: int32, h: int32, dx: int32, title: string, active: int64, show_fab: bool) {
+  // app bar
+  ui::txt_mid(c, f, dx, title, w - state::pad(), 32, 24, p.text, 1);
+  let d = core::date_of_key(a.today);
+  ui::txt_mid(c, f, dx, core::month_name(d.month) + " " + money(a, d.year), w - state::pad(), 52, 11, p.muted, 1);
+  ui::dots3(c, dx, state::pad() + 20, 32, p.muted);
+
+  // tab bar
+  let ty = state::tab_y(h);
+  gfx::fill_rect(c, dx, ty, w, state::tab_h(), p.card);
+  gfx::hline(c, ty + dx, ty, w, p.line);
+  var i: int64 = 0;
+  while i < 3 {
+    let tr = state::tab_rect(i, h);
+    let cx = tr.0 + tr.2 / 2;
+    let col = if i == active { p.accent } else { p.muted };
+    tab_icon(c, dx, i, cx, ty + 24, col);
+    let label = if i == 0 { "الرئيسية" } else if i == 1 { "إحصائيات" } else { "إعدادات" };
+    ui::txt_mid(c, f, dx, label, cx, ty + 50, 11, col, 2);
+    i += 1;
+  }
+
+  if show_fab { fab(c, a, p, w, h, dx); }
+
+}
+
+fn hero(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w: int32, dx: int32) {
+  let x = state::pad();
+  let y = state::hero_y();
+  let hh = state::hero_h();
+  let cw = w - 2 * state::pad();
+  ui::card(c, dx, x, y, cw, hh, 22, p.hero_a, 70);
+  // a soft light inside the card, clipped to it
+  let cx0 = c.cx0; let cy0 = c.cy0; let cx1 = c.cx1; let cy1 = c.cy1;
+  gfx::set_clip(c, x + dx + 2, y + 2, cw - 4, hh - 4);
+  ui::glow(c, x + cw - 54 + dx, y + 40, 96, p.accent2, 80);
+  ui::glow(c, x + 52 + dx, y + 84, 56, p.accent, 40);
+  c.cx0 = cx0; c.cy0 = cy0; c.cx1 = cx1; c.cy1 = cy1;
+  ui::mask_round(c, x + dx, y, cw, hh, 22, p.bg);
+
+  let spent = core::sum_month(&a.st.txns, a.mk);
+  ui::txt(c, f, dx, "إجمالي الشهر", x + cw - 20, y + 14, 13, 0xC9D4F0FF, 1);
+  ui::money_end(c, f, dx, money(a, spent), "ج.م", x + cw - 20, y + 56, 42, 0xFFFFFFFF, 0xB9C6E6FF, 13);
+
+  // the budget ring on the leading (left) side
+  let rx = x + 52;
+  let ry = y + 84;
+  let pct = a.ring_t * state::budget_used_pct(a) / 1000;
+  ui::track_ring(c, rx + dx, ry, 28, 7, 0x2C3C6EFF);
+  ui::arc(c, rx + dx, ry, 28, 7, pct, p.accent);
+  ui::txt_mid(c, f, dx, pct_text(a, pct / 10), rx, ry, 12, 0xFFFFFFFF, 2);
+
+  let left = a.st.budget - spent;
+  ui::txt(c, f, dx, "المتبقي", x + cw - 20, y + 112, 11, 0xA8B6D6FF, 1);
+  ui::txt(c, f, dx, money(a, left), x + cw - 20, y + 128, 20, 0xFFFFFFFF, 1);
+  ui::txt(c, f, dx, "الميزانية", x + cw - 140, y + 112, 11, 0xA8B6D6FF, 1);
+  ui::txt(c, f, dx, money(a, a.st.budget), x + cw - 140, y + 130, 15, 0xD8E2F8FF, 1);
+}
+
+fn stat_cards(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w: int32, dx: int32) {
+  let y = state::stats_y();
+  let cw = (w - 2 * state::pad() - 12) / 2;
+  let n = core::count_month(&a.st.txns, a.mk);
+  let spent = core::sum_month(&a.st.txns, a.mk);
+  var avg: int64 = 0;
+  let dim = state::days_in_this_month(a.today);
+  if dim > 0 { avg = spent / dim; }
+  // right card first: the count of moves
+  let x1 = w - state::pad() - cw;
+  ui::card(c, dx, x1, y, cw, state::stats_h(), 18, p.card, 40);
+  gfx::fill_round_rect(c, x1 + 12 + dx, y + 22, 4, 32, 2, p.accent2);
+  ui::txt(c, f, dx, "عدد الحركات", x1 + cw - 14, y + 12, 11, p.muted, 1);
+  ui::txt(c, f, dx, money(a, n), x1 + cw - 14, y + 34, 24, p.text, 1);
+  // left card: the daily average
+  let x2 = state::pad();
+  ui::card(c, dx, x2, y, cw, state::stats_h(), 18, p.card, 40);
+  gfx::fill_round_rect(c, x2 + 12 + dx, y + 22, 4, 32, 2, p.accent);
+  ui::txt(c, f, dx, "المتوسط اليومي", x2 + cw - 14, y + 12, 11, p.muted, 1);
+  ui::txt(c, f, dx, money(a, avg), x2 + cw - 14, y + 34, 24, p.text, 1);
+}
+
+fn empty_card(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w: int32, y: int32, dx: int32) {
+  let cw = w - 2 * state::pad();
+  ui::card(c, dx, state::pad(), y, cw, 150, 18, p.card, 40);
+  ui::txt_mid(c, f, dx, "لا توجد حركات هذا الشهر", w / 2, y + 60, 15, p.text, 2);
+  ui::txt_mid(c, f, dx, "اضغط + لإضافة أول حركة", w / 2, y + 92, 12, p.muted, 2);
+}
+
+fn txn_rows(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w: int32, h: int32, dx: int32) {
+  let list = core::month_desc(&a.st, a.mk);
+  if list.len() == 0 {
+    empty_card(c, f, a, p, w, state::list_y(), dx);
+    return;
+  }
+  let vx = state::pad();
+  let vy = state::list_y();
+  let vw = w - 2 * state::pad();
+  let vh = state::list_h(h);
+  let cx0 = c.cx0; let cy0 = c.cy0; let cx1 = c.cx1; let cy1 = c.cy1;
+  gfx::set_clip(c, vx + dx, vy, vw, vh);
+  var i: int64 = 0;
+  let n = list.len() as int64;
+  while i < n {
+    let ry = vy + (i as int32) * state::row_h() - (a.scroll as int32);
+    if ry > vy - state::row_h() && ry < vy + vh {
+      let t = list[i as uint64];
+      let rh = state::row_h() - 8;
+      ui::card(c, dx, vx, ry, vw, rh, 16, p.card, 36);
+      ui::monogram(c, f, dx, vx + vw - 34, ry + rh / 2, 18, core::cat_letter(t.cat), 17, core::cat_color(t.cat), p.text);
+      ui::txt_mid(c, f, dx, core::cat_name(t.cat), vx + vw - 62, ry + 20, 15, p.text, 1);
+      ui::txt_mid(c, f, dx, core::day_label(t.day, a.st.arabic), vx + vw - 62, ry + 40, 11, p.muted, 1);
+      ui::txt_mid(c, f, dx, money(a, t.amt), vx + 16, ry + rh / 2, 17, p.text, 0);
+    }
+    i += 1;
+  }
+  c.cx0 = cx0; c.cy0 = cy0; c.cx1 = cx1; c.cy1 = cy1;
+  // fade the cut-off edge so a clipped row reads as scrollable
+  if a.scroll < 0 + 1 && n * state::row_h() as int64 > vh as int64 {
+    gfx::fill_rect(c, vx + dx, vy + vh - 18, vw, 18, gfx::with_alpha(p.bg, 150));
+  }
+}
+
+pub fn home(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: int32, dx: int32) {
+  let p = state::pal_of(a);
+  chrome(c, f, a, &p, w, h, dx, "مصروفي", 0, true);
+  hero(c, f, a, &p, w, dx);
+  stat_cards(c, f, a, &p, w, dx);
+  ui::txt(c, f, dx, "آخر الحركات", w - state::pad(), state::sect_y(), 16, p.text, 1);
+  let n = core::count_month(&a.st.txns, a.mk);
+  ui::txt(c, f, dx, money(a, n) + " حركة", state::pad(), state::sect_y() + 4, 11, p.muted, 0);
+  txn_rows(c, f, a, &p, w, h, dx);
+  fab(c, a, &p, w, h, dx);
+  toast(c, f, a, &p, w, h, dx);
+}
+
+// The confirmation pill, painted after everything else so no list row covers it.
+pub fn toast(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w: int32, h: int32, dx: int32) {
+  if a.toast_ms <= 0 { return; }
+  let tw = ui::tw(f, a.toast, 13) + 44;
+  let tx = (w - tw) / 2;
+  let tyy = state::tab_y(h) - 132;
+  gfx::fill_round_rect(c, tx + dx, tyy, tw, 38, 19, p.card2);
+  ui::txt_mid(c, f, dx, a.toast, w / 2, tyy + 19, 13, p.text, 2);
+}
+
+// ---- statistics ----------------------------------------------------------------------
+
+pub fn stats(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: int32, dx: int32) {
+  let p = state::pal_of(a);
+  chrome(c, f, a, &p, w, h, dx, "الإحصائيات", 1, false);
+
+  // month selector
+  let y0 = 72;
+  ui::card(c, dx, state::pad(), y0, w - 2 * state::pad(), 52, 18, p.card, 36);
+  let my = y0 + 26;
+  let mm = a.mk % 100;
+  let yy = a.mk / 100;
+  ui::txt_mid(c, f, dx, core::month_name(mm) + " " + money(a, yy), w / 2, my, 17, p.text, 2);
+  ui::chevron(c, dx, w - state::pad() - 30, my, 6, 1, p.muted);
+  ui::chevron(c, dx, state::pad() + 30, my, 6, -1, p.muted);
+
+  // bar chart of the six months ending at the selected one
+  let cy = y0 + 64;
+  let ch: int32 = 196;
+  ui::card(c, dx, state::pad(), cy, w - 2 * state::pad(), ch, 20, p.card, 40);
+  ui::txt(c, f, dx, "آخر ستة أشهر", w - state::pad() - 16, cy + 12, 12, p.muted, 1);
+
+  var vals: Vec<int64> = Vec::new();
+  var labels: Vec<string> = Vec::new();
+  var k: int64 = 5;
+  while k >= 0 {
+    let mk = core::prev_month(yy, mm, k);
+    vals.push(core::sum_month(&a.st.txns, mk));
+    labels.push(core::month_short(mk % 100));
+    k -= 1;
+  }
+  var maxv: int64 = 1;
+  var i: uint64 = 0;
+  while i < vals.len() { if vals[i] > maxv { maxv = vals[i]; } i += 1; }
+  let base = cy + ch - 34;
+  let area = w - 2 * state::pad() - 40;
+  let bw = area / 7;
+  i = 0;
+  while i < vals.len() {
+    let bh = (vals[i] * 100 / maxv) as int32 * (a.bars_t as int32) / 1000;
+    let bx = state::pad() + 24 + (5 - (i as int32)) * bw + (bw - 22) / 2;
+    let col = if i == 5 { p.accent } else { p.accent2 };
+    gfx::fill_round_rect(c, bx + dx, base - bh, 22, bh, 8, gfx::with_alpha(col, if i == 5 { 255 } else { 120 }));
+    // a month with nothing in it still gets a stub on the axis, so the six months read as a row
+    // instead of a chart with holes in it
+    if bh < 4 { gfx::fill_round_rect(c, bx + dx + 2, base - 4, 18, 4, 2, gfx::with_alpha(col, 70)); }
+    ui::txt_mid(c, f, dx, labels[i], bx + 11, base + 16, 10, p.muted, 2);
+    if vals[i] > 0 {
+      ui::txt_mid(c, f, dx, money(a, vals[i]), bx + 11, base - bh - 10, 10, p.text, 2);
+    }
+    i += 1;
+  }
+  gfx::hline(c, state::pad() + 12 + dx, base, w - 2 * state::pad() - 24, p.line);
+
+  // category breakdown
+  let by = cy + ch + 16;
+  ui::card(c, dx, state::pad(), by, w - 2 * state::pad(), 6 * 44 + 44, 20, p.card, 40);
+  ui::txt(c, f, dx, "حسب الفئة", w - state::pad() - 16, by + 12, 12, p.muted, 1);
+  let total = core::sum_month(&a.st.txns, a.mk);
+  var c2: int64 = 0;
+  while c2 < 6 {
+    let amt = core::sum_month_cat(&a.st.txns, a.mk, c2);
+    let ry = by + 40 + (c2 as int32) * 44;
+    ui::monogram(c, f, dx, w - state::pad() - 30, ry + 12, 14, core::cat_letter(c2), 13, core::cat_color(c2), p.text);
+    ui::txt_mid(c, f, dx, core::cat_name(c2), w - state::pad() - 52, ry + 12, 14, p.text, 1);
+    ui::txt_mid(c, f, dx, money(a, amt), state::pad() + 16, ry + 12, 13, p.text, 0);
+    var pc: int64 = 0;
+    if total > 0 { pc = amt * 1000 / total; }
+    ui::bar(c, dx, state::pad() + 16, ry + 26, w - 2 * state::pad() - 32, 6, pc, p.track, core::cat_color(c2));
+    c2 += 1;
+  }
+}
+
+// ---- settings ------------------------------------------------------------------------
+
+fn settings_row(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w: int32, dx: int32, y: int32, label: string, trailing: string) {
+  ui::txt_mid(c, f, dx, label, w - state::pad() - 18, y + 32, 15, p.text, 1);
+  if string::byte_len(trailing) > 0 {
+    ui::txt_mid(c, f, dx, trailing, state::pad() + 38, y + 32, 13, p.muted, 0);
+  }
+}
+
+pub fn settings(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: int32, dx: int32) {
+  let p = state::pal_of(a);
+  chrome(c, f, a, &p, w, h, dx, "الإعدادات", 2, false);
+  let x = state::pad();
+  let cw = w - 2 * state::pad();
+  let y0 = 96;
+  ui::card(c, dx, x, y0, cw, 256, 20, p.card, 40);
+  var i: int64 = 0;
+  while i < 4 {
+    if i > 0 { gfx::hline(c, x + 18 + dx, y0 + (i as int32) * 64, cw - 36, p.line); }
+    i += 1;
+  }
+  settings_row(c, f, a, &p, w, dx, y0, "المظهر الداكن", "");
+  ui::toggle(c, dx, x + 20, y0 + 18, a.theme_t, p.card2, p.accent, p.text);
+  settings_row(c, f, a, &p, w, dx, y0 + 64, "أرقام عربية", "");
+  ui::toggle(c, dx, x + 20, y0 + 82, a.digits_t, p.card2, p.accent, p.text);
+  settings_row(c, f, a, &p, w, dx, y0 + 128, "الميزانية الشهرية", money(a, a.st.budget));
+  ui::chevron(c, dx, x + 26, y0 + 160, 5, -1, p.muted);
+  if a.confirm_del == 1 {
+    settings_row(c, f, a, &p, w, dx, y0 + 192, "تأكيد مسح البيانات؟", "اضغط مرة أخرى");
+    ui::chevron(c, dx, x + 26, y0 + 224, 5, -1, p.danger);
+  } else {
+    settings_row(c, f, a, &p, w, dx, y0 + 192, "مسح كل البيانات", "");
+    ui::chevron(c, dx, x + 26, y0 + 224, 5, -1, p.muted);
+  }
+
+  // a summary of everything on the device, so the page carries real numbers
+  let sy = y0 + 268;
+  ui::card(c, dx, x, sy, cw, 128, 20, p.card, 40);
+  ui::txt(c, f, dx, "ملخص عام", x + cw - 18, sy + 12, 12, p.muted, 1);
+  info_row(c, f, &p, w, dx, sy + 30, "إجمالي الحركات", money(a, a.st.txns.len() as int64));
+  info_row(c, f, &p, w, dx, sy + 62, "إجمالي المصاريف", money(a, core::sum_all(&a.st.txns)));
+  info_row(c, f, &p, w, dx, sy + 94, "مصروف هذا الشهر", money(a, core::sum_month(&a.st.txns, a.mk)));
+
+  let ay = y0 + 408;
+  ui::card(c, dx, x, ay, cw, 168, 20, p.card, 40);
+  ui::txt(c, f, dx, "عن التطبيق", x + cw - 18, ay + 14, 12, p.muted, 1);
+  ui::txt(c, f, dx, "مصروفي", x + cw - 18, ay + 42, 14, p.text, 1);
+  ui::txt(c, f, dx, "1.0.0", x + 18, ay + 42, 12, p.muted, 0);
+  ui::txt(c, f, dx, "دفتر مصاريف شخصي، عربي بالكامل", x + cw - 18, ay + 70, 12, p.muted, 1);
+  ui::txt(c, f, dx, "مكتوب بلغة Ruu", x + cw - 18, ay + 96, 12, p.accent, 1);
+  ui::txt(c, f, dx, "الخط: Amiri", x + cw - 18, ay + 120, 11, p.muted, 1);
+  ui::txt(c, f, dx, "بياناتك على جهازك فقط", x + cw - 18, ay + 142, 11, p.muted, 1);
+}
+
+// ---- add a transaction ---------------------------------------------------------------
+
+pub fn add_screen(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: int32, dx: int32) {
+  let p = state::pal_of(a);
+  let br = state::back_rect();
+  let budget_mode = a.screen == 6;
+  ui::chevron(c, dx, br.0 + 20, br.1 + 20, 7, 1, p.text);
+  ui::txt_mid(c, f, dx, if budget_mode { "الميزانية الشهرية" } else { "حركة جديدة" }, w - state::pad(), 32, 22, p.text, 1);
+
+  ui::txt_mid(c, f, dx, if budget_mode { "حد الإنفاق في الشهر" } else { "المبلغ" }, w / 2, 84, 12, p.muted, 2);
+  ui::money_center(c, f, dx, money(a, a.amount), "ج.م", w / 2, 126, 46, if a.amount > 0 { p.text } else { p.muted }, p.muted, 13);
+
+  if !budget_mode {
+    var i: int64 = 0;
+    while i < 6 {
+      let r = state::chip_rect(i);
+      let sel = a.cat_sel == i;
+      let col = core::cat_color(i);
+      if sel {
+        gfx::fill_round_rect(c, r.0 + dx, r.1, r.2, r.3, r.3 / 2, col);
+        ui::txt_mid(c, f, dx, core::cat_name(i), r.0 + r.2 / 2, r.1 + r.3 / 2, 13, 0x101418FF, 2);
+      } else {
+        gfx::fill_round_rect(c, r.0 + dx, r.1, r.2, r.3, r.3 / 2, p.card);
+        ui::txt_mid(c, f, dx, core::cat_name(i), r.0 + r.2 / 2 - 6, r.1 + r.3 / 2, 13, p.text, 2);
+        gfx::fill_circle(c, r.0 + r.2 - 16 + dx, r.1 + r.3 / 2, 3, col);
+      }
+      i += 1;
+    }
+  } else {
+    let cur = core::sum_month(&a.st.txns, a.mk);
+    let cw = w - 2 * state::pad();
+    ui::card(c, dx, state::pad(), 178, cw, 104, 18, p.card, 40);
+    ui::txt(c, f, dx, "صرفت هذا الشهر", state::pad() + cw - 16, 190, 12, p.muted, 1);
+    ui::txt(c, f, dx, money(a, cur), state::pad() + cw - 16, 210, 24, p.text, 1);
+    let pct: int64 = if a.amount > 0 { cur * 1000 / a.amount } else { 0 };
+    ui::bar(c, dx, state::pad() + 16, 252, cw - 32, 8, pct, p.track, p.accent);
+  }
+
+  var k: int64 = 0;
+  while k < 12 {
+    let r = state::keypad_rect(k, h);
+    let down = a.press_id == state::id_key0() + k;
+    let bg = if down { p.card2 } else { p.card };
+    gfx::fill_round_rect(c, r.0 + dx, r.1, r.2, r.3, 16, bg);
+    let ink = if down { p.accent } else { p.text };
+    if k == 9 {
+      // the delete key is a drawn mark: two Arabic words for delete in one row read as a mistake
+      ui::backspace(c, dx, r.0 + r.2 / 2, r.1 + r.3 / 2, 9, 1, ink);
+    } else {
+      let label = if k == 11 { "مسح" } else if k == 10 { core::dg(0, a.st.arabic) } else { core::dg(k + 1, a.st.arabic) };
+      let px: int64 = if k == 11 { 13 } else { 24 };
+      ui::txt_mid(c, f, dx, label, r.0 + r.2 / 2, r.1 + r.3 / 2, px, ink, 2);
+    }
+    k += 1;
+  }
+
+  let sr = state::save_rect(h);
+  let on = a.amount > 0;
+  gfx::fill_round_rect(c, sr.0 + dx, sr.1, sr.2, sr.3, 18, if on { p.accent } else { p.card });
+  let save_label = if budget_mode { "حفظ الميزانية" } else { "حفظ" };
+  ui::txt_mid(c, f, dx, if on { save_label } else { "أدخل المبلغ" }, sr.0 + sr.2 / 2, sr.1 + sr.3 / 2, 17, if on { p.on_accent } else { p.muted }, 2);
+  let d = core::date_of_key(a.today);
+  let hint = if budget_mode { "احسب ميزانيتك من مصروفك اليومي" } else { "تُسجَّل الحركة اليوم " + money(a, d.day) + " " + core::month_name(d.month) };
+  ui::txt_mid(c, f, dx, hint, w / 2, h - 60, 11, p.muted, 2);
+}
+
+// ---- one transaction -----------------------------------------------------------------
+
+pub fn detail(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: int32, dx: int32) {
+  let p = state::pal_of(a);
+  let br = state::back_rect();
+  ui::chevron(c, dx, br.0 + 20, br.1 + 20, 7, 1, p.text);
+  ui::txt_mid(c, f, dx, "تفاصيل الحركة", w - state::pad(), 32, 22, p.text, 1);
+
+  let list = core::month_desc(&a.st, a.mk);
+  if list.len() == 0 {
+    ui::txt_mid(c, f, dx, "لا توجد حركة", w / 2, 300, 16, p.muted, 2);
+    return;
+  }
+  var idx = a.sel_idx;
+  if idx < 0 { idx = 0; }
+  if idx >= list.len() as int64 { idx = list.len() as int64 - 1; }
+  let t = list[idx as uint64];
+
+  let x = state::pad();
+  let cw = w - 2 * state::pad();
+  let y = 88;
+  ui::card(c, dx, x, y, cw, 200, 24, p.card, 40);
+  let col = core::cat_color(t.cat);
+  gfx::fill_circle(c, x + cw / 2 + dx, y + 56, 32, gfx::with_alpha(col, 46));
+  ui::txt_mid(c, f, dx, core::cat_letter(t.cat), x + cw / 2, y + 57, 32, col, 2);
+  ui::txt_mid(c, f, dx, core::cat_name(t.cat), x + cw / 2, y + 108, 17, p.muted, 2);
+  ui::money_center(c, f, dx, money(a, t.amt), "ج.م", x + cw / 2, y + 158, 38, p.text, p.muted, 12);
+
+  let iy = y + 216;
+  ui::card(c, dx, x, iy, cw, 128, 20, p.card, 40);
+  info_row(c, f, &p, w, dx, iy + 8, "التاريخ", core::day_label(t.day, a.st.arabic));
+  gfx::hline(c, x + 18 + dx, iy + 64, cw - 36, p.line);
+  info_row(c, f, &p, w, dx, iy + 72, "الفئة", core::cat_name(t.cat));
+
+  let cy = iy + 144;
+  let cat_total = core::sum_month_cat(&a.st.txns, a.mk, t.cat);
+  let month_total = core::sum_month(&a.st.txns, a.mk);
+  ui::card(c, dx, x, cy, cw, 120, 20, p.card, 40);
+  ui::txt(c, f, dx, "هذه الفئة هذا الشهر", x + cw - 18, cy + 12, 12, p.muted, 1);
+  ui::money_end(c, f, dx, money(a, cat_total), "ج.م", x + cw - 18, cy + 56, 22, p.text, p.muted, 11);
+  var share: int64 = 0;
+  if month_total > 0 { share = cat_total * 1000 / month_total; }
+  ui::bar(c, dx, x + 18, cy + 84, cw - 36, 8, share, p.track, col);
+
+  let dr = (state::pad(), h - 100, w - 2 * state::pad(), 56);
+  if a.confirm_del == 1 {
+    gfx::fill_round_rect(c, dr.0 + dx, dr.1, dr.2, dr.3, 18, p.danger);
+    ui::txt_mid(c, f, dx, "اضغط مرة أخرى للتأكيد", dr.0 + dr.2 / 2, dr.1 + dr.3 / 2, 15, 0xFFFFFFFF, 2);
+  } else {
+    gfx::stroke_round_rect(c, dr.0 + dx, dr.1, dr.2, dr.3, 18, 1, p.danger);
+    ui::txt_mid(c, f, dx, "حذف الحركة", dr.0 + dr.2 / 2, dr.1 + dr.3 / 2, 15, p.danger, 2);
+  }
+}
+
+fn info_row(c: &mut gfx::Canvas, f: &ttf::Font, p: &core::Pal, w: int32, dx: int32, y: int32, label: string, value: string) {
+  ui::txt_mid(c, f, dx, label, w - state::pad() - 18, y + 28, 13, p.muted, 1);
+  ui::txt_mid(c, f, dx, value, state::pad() + 18, y + 28, 14, p.text, 0);
+}
+
+// ---- first run -----------------------------------------------------------------------
+
+pub fn welcome(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: int32, dx: int32) {
+  let p = state::pal_of(a);
+  let lx = w / 2;
+  let ly = 190;
+  gfx::set_clip(c, 0, 0, w, h);
+  ui::glow(c, lx, ly, 120, p.accent, 70);
+  gfx::fill_round_rect(c, lx + dx - 46, ly - 46, 92, 92, 28, p.accent);
+  ui::txt_mid(c, f, dx, "م", lx, ly - 4, 54, p.on_accent, 2);
+  ui::txt_mid(c, f, dx, "مصروفي", lx, 322, 40, p.text, 2);
+  ui::txt_mid(c, f, dx, "دفتر مصاريفك في جيبك", lx, 376, 15, p.muted, 2);
+
+  let feats: Vec<string> = Vec::from(["سجّل مصاريفك في ثوانٍ", "اعرف أين تذهب فلوسك كل شهر", "بياناتك على جهازك، بدون حساب"]);
+  var i: uint64 = 0;
+  while i < feats.len() {
+    let fy = 434 + (i as int32) * 36;
+    gfx::fill_circle(c, w - state::pad() - 26 + dx, fy + 12, 3, p.accent);
+    ui::txt(c, f, dx, feats[i], w - state::pad() - 44, fy, 14, p.text, 1);
+    i += 1;
+  }
+
+  gfx::fill_round_rect(c, state::pad() + dx, 540, w - 2 * state::pad(), 62, 20, p.accent);
+  ui::txt_mid(c, f, dx, "ابدأ ببيانات تجريبية", w / 2, 571, 16, p.on_accent, 2);
+  gfx::stroke_round_rect(c, state::pad() + dx, 618, w - 2 * state::pad(), 62, 20, 1, p.line);
+  ui::txt_mid(c, f, dx, "ابدأ من الصفر", w / 2, 649, 16, p.text, 2);
+  ui::txt_mid(c, f, dx, "مبني بلغة Ruu", w / 2, h - 44, 10, p.muted, 2);
+}
