@@ -1,0 +1,11 @@
+// charprobe - string::chars allocates one string per character. Do they come back?
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 200000 {
+    let cs = string::chars("مصروفي ج.م 12345");
+    acc = acc + (cs.len() as int64);
+    i += 1;
+  }
+  print("charprobe done acc " + to_string(acc));
+}

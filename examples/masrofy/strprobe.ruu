@@ -1,0 +1,16 @@
+// strprobe - does a string built and dropped each iteration come back?
+fn work(i: int64) -> int64 {
+  var s: string = "مصروفي ";
+  s = s + to_string(i);
+  s = s + " ج.م";
+  return string::byte_len(s) as int64;
+}
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 300000 {
+    acc = acc + work(i);
+    i += 1;
+  }
+  print("strprobe done acc " + to_string(acc));
+}

@@ -1,0 +1,19 @@
+// vecprobe - does a local Vec come back when the iteration ends?
+fn work() -> int64 {
+  var v: Vec<int64> = Vec::new();
+  var k: int64 = 0;
+  while k < 100 {
+    v.push(k * 3);
+    k += 1;
+  }
+  return v[99];
+}
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 400000 {
+    acc = acc + work();
+    i += 1;
+  }
+  print("vecprobe done acc " + to_string(acc));
+}
