@@ -15,6 +15,8 @@
 
 import gfx;
 import touch;
+import shapedraw;
+import shape;
 import state;
 import app;
 import channel;
@@ -272,6 +274,9 @@ fn main() {
       if frames == 0 {
         print("masrofy first_frame painted, about to blit");
         print("masrofy stage paint_ms " + to_string(time::now_millis() - t0));
+        // What the first paint actually spent itself on: the masks it baked and the layouts it
+        // cached. Warm, the same screen paints in tens of milliseconds, so the difference is here.
+        print("masrofy stage firstpaint masks " + shapedraw::mask_stats() + " memo " + shape::memo_stats());
       }
       var ok: int64 = 0;
       unsafe {
