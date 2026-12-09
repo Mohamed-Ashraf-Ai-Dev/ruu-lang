@@ -273,7 +273,7 @@ test('the primitive-dyn pin refuses a js run whose output differs from the inter
 // unit has to generate a program the interpreter runs with the model's answer, the family has to
 // cover all three impl targets and every dispatch form, and the registry that excuses this tree's
 // two tracked divergences has to fire for them and go stale when they stop reproducing.
-const TRAIT_UNITS = ['dynval', 'dynfield', 'dynret', 'dynvec', 'dynopt', 'dynbranch', 'traitenum', 'traitprim'];
+const TRAIT_UNITS = ['dynval', 'dynfield', 'dynret', 'dynvec', 'dynopt', 'dynbranch', 'traitenum', 'traitprim', 'dynvecelem'];
 
 test('every trait-object unit generates a program the interpreter runs with the model answer', () => {
   for (const name of TRAIT_UNITS) {
@@ -297,6 +297,7 @@ test('the trait family covers all three impl targets and every dispatch form', (
   assert.match(src('dynret'), /-> &Show0 \{ return v; \}/, 'no trait object returned from a function');
   assert.match(src('dynvec'), /Vec<&Show0>/, 'no trait object stored in a Vec');
   assert.match(src('dynopt'), /\?&Show0/, 'no optional trait object');
+  assert.match(src('dynvecelem'), /Vec<int32>/, 'no trait object made from a Vec element');
   assert.match(src('dynbranch'), /match k0/, 'no trait object built in a match arm');
 });
 

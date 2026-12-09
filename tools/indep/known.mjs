@@ -22,7 +22,9 @@ export const KNOWN = [
   {
     id: 'js-primitive-trait-object',
     targets: ['js'],
-    units: ['traitprim'],
+    // Every unit that builds a trait object from a primitive belongs in this list. Forgetting one
+    // gives a red, never a false pass, so the list can only fail safe.
+    units: ['traitprim', 'dynvecelem'],
     test: (detail) => /no implementation of '/.test(detail ?? ''),
     what: 'js accepts a trait object made from a primitive impl at build and traps [internal] in dynCall at run, because tagOf gives a primitive no tag; llvm and wasm refuse the same program at build with E-BACKEND. Fix is PR #80 (c098f7b5). Delete this entry when it merges.',
     since: '2026-12-09',

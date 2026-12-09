@@ -1370,6 +1370,30 @@ function unitDynBranch(rng, uid) {
   return { decls, body, lines: [`sq ${a}`, `sq ${b}`] };
 }
 
+// The shape nobody has claimed either way: a reference to an element of a Vec of primitives, used as
+// a trait object. It is not the same program as dynvec, which stores trait objects in a Vec; here the
+// Vec holds plain int32 values and the trait object is made from a reference to one of them, so a
+// backend can only compile it if the Borrow site and the element access both survive.
+function unitDynVecElem(rng, uid) {
+  const a = int(rng, 0, 30);
+  const b = int(rng, 31, 60);
+  const tr = `Show${uid}`;
+  const decls = [
+    `trait ${tr} { fn show(&self) -> string; }`,
+    `impl ${tr} for int32 { fn show(&self) -> string { return "i32 " + to_string(*self); } }`,
+    `fn describe${uid}(v: &${tr}) -> string { return v.show(); }`,
+  ];
+  const body = [
+    `var v${uid}: Vec<int32> = Vec::new();`,
+    `v${uid}.push(${a});`,
+    `v${uid}.push(${b});`,
+    `let p${uid}: &${tr} = &v${uid}[0];`,
+    printStr(`p${uid}.show()`),
+    printStr(`describe${uid}(&v${uid}[1])`),
+  ];
+  return { decls, body, lines: [`i32 ${a}`, `i32 ${b}`] };
+}
+
 function unitTraitEnum(rng, uid) {
   const r = int(rng, 1, 9);
   const tr = `Show${uid}`;
@@ -1471,6 +1495,7 @@ const UNITS = [
   ['dynbranch', unitDynBranch, 2],
   ['traitenum', unitTraitEnum, 3],
   ['traitprim', unitTraitPrim, 3],
+  ['dynvecelem', unitDynVecElem, 3],
 ];
 
 // ---------------------------------------------------------------------------------------------
