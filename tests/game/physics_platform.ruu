@@ -2321,5 +2321,61 @@ fn main() {
     to_string(bf_back_interp) + " against " + to_string(bf_interp_half) + " before it");
   if !bf_ok { fails += 1; }
 
+  // (bg) Ground is a question about gravity, not about a fixed up, and the velocity at a point is the
+  // body's speed plus its rotation. A box on the floor is grounded and names the floor; a box against a
+  // wall is touching and not grounded; a box in the air is neither; and with no gravity nothing is ground.
+  var wbg = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbg, 1.0 / 60.0);
+  let bg_floor = physics::add_static_box(&mut wbg, 0.0, 0.0, 20.0, 0.2);
+  let bg_wall = physics::add_static_box(&mut wbg, 5.0, 2.0, 0.2, 4.0);
+  let bg_box = physics::add_box(&mut wbg, 0.0, 4.0, 1.0, 1.0, 1.0);
+  let bg_air = physics::add_box(&mut wbg, -3.0, 8.0, 0.5, 0.5, 1.0);
+  let bg_air_ground = physics::ground_id(&wbg, bg_air, 0.7);
+  let bg_air_flag = physics::is_grounded(&wbg, bg_air, 0.7);
+  var bgk: int64 = 0;
+  while bgk < 180 {
+    physics::step(&mut wbg, 1.0 / 60.0);
+    bgk += 1;
+  }
+  let bg_floor_of_box = physics::ground_id(&wbg, bg_box, 0.7);
+  let bg_box_flag = physics::is_grounded(&wbg, bg_box, 0.7);
+  let bg_box_y = physics::y(&wbg, bg_box);
+  // The box leaning on the wall is touching it and is not standing on it. Added after the settling loop,
+  // because a box with gravity falls: two steps in it is still against the wall and has not reached a floor.
+  let bg_side = physics::add_box(&mut wbg, 4.6, 3.0, 0.6, 0.6, 1.0);
+  physics::step(&mut wbg, 1.0 / 60.0);
+  physics::step(&mut wbg, 1.0 / 60.0);
+  let bg_side_contacts = physics::contacts_of(&wbg, bg_side);
+  let bg_side_ground = physics::ground_id(&wbg, bg_side, 0.7);
+  let bg_side_flag = physics::is_grounded(&wbg, bg_side, 0.7);
+  // With no gravity there is no up, so there is no ground, even with the floor still under the box.
+  var wbg_float = physics::new(0.0, 0.0);
+  let bg_ffloor = physics::add_static_box(&mut wbg_float, 0.0, 0.0, 20.0, 0.2);
+  let bg_fbox = physics::add_box(&mut wbg_float, 0.0, 0.6, 1.0, 1.0, 1.0);
+  physics::step(&mut wbg_float, 1.0 / 60.0);
+  let bg_float_flag = physics::is_grounded(&wbg_float, bg_fbox, 0.7);
+  // A kinematic body spinning at 2 rad/s and moving at 3 m/s along x: the point one unit ahead of it
+  // along y is moving at 1 along x, and the point one unit along x is moving at 2 along y.
+  let bg_spin = physics::add_box(&mut wbg, 0.0, 12.0, 1.0, 1.0, 1.0);
+  physics::set_gravity_scale(&mut wbg, bg_spin, 0.0);
+  physics::set_velocity(&mut wbg, bg_spin, 3.0, 0.0);
+  physics::set_angular_velocity(&mut wbg, bg_spin, 2.0);
+  let bg_vpx = physics::point_velocity_x(&wbg, bg_spin, 1.0, 12.0);
+  let bg_vpy = physics::point_velocity_y(&wbg, bg_spin, 1.0, 12.0);
+  let bg_vqx = physics::point_velocity_x(&wbg, bg_spin, 0.0, 13.0);
+  let bg_vqy = physics::point_velocity_y(&wbg, bg_spin, 0.0, 13.0);
+  let bg_ok = bg_air_ground == -1 && !bg_air_flag && bg_box_flag && bg_floor_of_box == bg_floor &&
+    !bg_side_flag && bg_side_ground == -1 && bg_side_contacts.len() > 0 && !bg_float_flag &&
+    bg_vpx == 3.0 && bg_vpy == 2.0 && bg_vqx == 1.0 && bg_vqy == 0.0;
+  print((if bg_ok { "PASS " } else { "FAIL " }) +
+    "ground and point velocity: a box at y " + to_string(bg_box_y) + " stands on the floor " + yn(bg_box_flag) +
+    " naming body " + to_string(bg_floor_of_box) + ", a box leaning on the wall is touching " +
+    to_string(bg_side_contacts.len()) + " body and grounded " + yn(bg_side_flag) + ", a box in the air is grounded " +
+    yn(bg_air_flag) + " and names " + to_string(bg_air_ground) + ", the same box on the same floor is grounded " +
+    yn(bg_float_flag) + " with no gravity, and a body at 3 m/s spinning 2 rad/s moves the point one unit along x at (" +
+    to_string(bg_vpx) + ", " + to_string(bg_vpy) + ") and the point one unit along y at (" + to_string(bg_vqx) +
+    ", " + to_string(bg_vqy) + ")");
+  if !bg_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
