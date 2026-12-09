@@ -132,6 +132,11 @@ pub struct World {
   // the first body of that island and `isl_next[body]` the next, or -1. The adaptive loop walks one
   // island's own members through these instead of every body in the world.
   pub isl_head: Vec<int64>, pub isl_next: Vec<int64>, pub isl_roots: Vec<int64>,
+  // The same islands as pair ranges: `pair_order` holds every pair index grouped by island root, and
+  // `isl_pstart[root]..isl_pend[root]` is that island's slice of it. Built once a step, so an
+  // island's iteration block walks its own pairs instead of scanning every pair in the world and
+  // walking the union-find once per pair to decide whether it belongs.
+  pub isl_pstart: Vec<int64>, pub isl_pend: Vec<int64>, pub isl_pfill: Vec<int64>, pub pair_order: Vec<int64>,
   // The tolerance the adaptive loop iterates to, in its own units: `adapt_lin` is a speed in units
   // per second and `adapt_ang` a spin in radians per second, tested as two separate maxima so no
   // conversion between them is implied and neither can hide the other. Both default to the values
@@ -349,7 +354,9 @@ pub fn new(gx: float64, gy: float64) -> World {
   return World {
     bodies: Vec::new(), shapes: Vec::new(), pairs: Vec::new(), joints: Vec::new(),
     gx: g1, gy: g2, vel_iters: 10, pos_iters: 4, vel_cap: 50, cap_hits: 0, isl_root: -1, isl: Vec::new(),
-    isl_head: Vec::new(), isl_next: Vec::new(), isl_roots: Vec::new(), adapt_lin: 0.05, adapt_ang: 0.05,
+    isl_head: Vec::new(), isl_next: Vec::new(), isl_roots: Vec::new(),
+    isl_pstart: Vec::new(), isl_pend: Vec::new(), isl_pfill: Vec::new(), pair_order: Vec::new(),
+    adapt_lin: 0.05, adapt_ang: 0.05,
     fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8, capped: 0, sub: 1,
     sleep_enabled: true, sleep_lin: 0.05, sleep_ang: 0.05, sleep_after: 0.5,
     steps: 0, bp_pairs: 0, n_contacts: 0, n_spec: 0,
@@ -1562,8 +1569,16 @@ fn apply_pair_impulse(w: &mut World, pi: uint64, k: int64, ix: float64, iy: floa
 // per iteration instead of four function calls and eight reads - and written back once.
 fn solve_contacts_velocity(w: &mut World) {
   var i: uint64 = 0;
-  while i < w.pairs.len() {
-    if w.isl_root >= 0 && pair_island(w, i) != w.isl_root { i += 1; continue; }
+  var k0: uint64 = 0;
+  var k1: uint64 = w.pairs.len();
+  if w.isl_root >= 0 {
+    k0 = w.isl_pstart[w.isl_root as uint64] as uint64;
+    k1 = w.isl_pend[w.isl_root as uint64] as uint64;
+  }
+  var kk: uint64 = k0;
+  while kk < k1 {
+    if w.isl_root >= 0 { i = w.pair_order[kk] as uint64; } else { i = kk; }
+    kk += 1;
     let a = w.pairs[i].a;
     let b = w.pairs[i].b;
     let nx = w.pairs[i].nx;
@@ -1893,6 +1908,51 @@ fn build_island_lists(w: &mut World) {
   while i < nb {
     if w.isl_head[i as uint64] >= 0 { w.isl_roots.push(i); }
     i += 1;
+  }
+  // Group the pairs by island root with a counting sort. One union-find walk per pair per step
+  // instead of one per pair per iteration, and because the pairs are visited in their original
+  // order, each island's slice keeps its internal order: the solve visits that island's pairs in
+  // exactly the order it did when it scanned the whole world and skipped the rest.
+  w.isl_pstart = Vec::new();
+  w.isl_pend = Vec::new();
+  w.isl_pfill = Vec::new();
+  w.pair_order = Vec::new();
+  var b: int64 = 0;
+  while b < nb {
+    w.isl_pstart.push(0);
+    w.isl_pend.push(0);
+    w.isl_pfill.push(0);
+    b += 1;
+  }
+  let npairs = w.pairs.len();
+  var p: uint64 = 0;
+  while p < npairs {
+    let r = pair_island(w, p);
+    w.isl_pstart[r as uint64] = w.isl_pstart[r as uint64] + 1;
+    p += 1;
+  }
+  var run: int64 = 0;
+  b = 0;
+  while b < nb {
+    let c = w.isl_pstart[b as uint64];
+    w.isl_pstart[b as uint64] = run;
+    run = run + c;
+    w.isl_pend[b as uint64] = run;
+    w.isl_pfill[b as uint64] = run - c;
+    b += 1;
+  }
+  var slot: uint64 = 0;
+  while slot < npairs {
+    w.pair_order.push(0);
+    slot += 1;
+  }
+  p = 0;
+  while p < npairs {
+    let r = pair_island(w, p);
+    let at = w.isl_pfill[r as uint64];
+    w.isl_pfill[r as uint64] = at + 1;
+    w.pair_order[at as uint64] = p as int64;
+    p += 1;
   }
 }
 
