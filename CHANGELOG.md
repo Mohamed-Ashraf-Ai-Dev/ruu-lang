@@ -2,6 +2,17 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## Unreleased (branch `physics/raycast-rel`)
+
+- **Behaviour change: the character controller's default slope threshold moved from -0.75 to -0.643.**
+  The field is the y component of the surface normal at the steepest face the controller treats as
+  ground, compared inclusively, so -0.75 admitted faces up to 41.4 degrees and -0.643 admits up to 50.
+  A 45 degree slope, which a level has, used to read as not grounded on every frame: the character
+  reached the face, sat at the right distance from it, and slid back down it. It now climbs it and
+  keeps contact while climbing (123 grounded frames of 240 on the interpreter at 3 units a second),
+  and a 50 degree face still stops it. A program that relied on the old value stops at 41.4 degrees
+  only if it passes `slope` explicitly; one that used the default now climbs a 45 degree slope.
+
 ## 1.0.1
 
 A patch release that closes one crash. The language, the standard library, the backends and the

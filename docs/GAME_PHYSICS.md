@@ -277,6 +277,48 @@ entered on frame 14 (x 7.0) and left on frame 19 (x 9.5). Touching counts as ove
 boundaries above are where the centres are exactly 1.0 apart. `entered(now, now)` is empty, so a
 frame that runs twice does not fire a trigger twice.
 
+## Slopes and the ground threshold
+
+A slope is a triangle, not a rotated box: a rotated box has a slope on both faces and its ends stick
+out of the cell, so a level made of them has a lip at every join. `add_slope` and `add_static_slope`
+take a rectangle centre with full extents and one of four directions that name the corners the
+diagonal runs to - `SLOPE_RISES_RIGHT`, `SLOPE_RISES_LEFT`, `SLOPE_CEIL_RISES_RIGHT`,
+`SLOPE_CEIL_RISES_LEFT` - with the solid part below the diagonal for the first two and above it for
+the ceilings. `add_tile_slope` takes the grid cell, tile size and grid origin that `add_tiles` takes,
+so a level builder never has to know that the polygon constructor recentres on the centroid.
+
+`Character.slope` is the steepest face the controller treats as ground, written as the y component of
+the surface normal with y growing upward negative, compared inclusively. The default is -0.643, which
+is cos 50 degrees. Written as angles, because a cosine hides the number that matters:
+
+| `slope` | admits faces up to |
+| --- | --- |
+| -0.643 (default) | 50 degrees |
+| -0.7071 | 45 degrees exactly |
+| -0.75 | 41.4 degrees |
+
+Measured on the interpreter, a character at 3 units a second for 240 frames, grounded frames out of
+240 on a face of each angle:
+
+| face | grounded frames | what it does |
+| --- | --- | --- |
+| 35 degrees | 129 | climbs, walks off the top and falls |
+| 40 degrees | 125 | climbs, walks off the top and falls |
+| 45 degrees | 123 | climbs, walks off the top and falls |
+| 50 degrees | 37 | the 37 are the flat floor before the face; the face stops it at x 0.4957 |
+
+The default was -0.75 until it was measured: a 45 degree slope is a face a level has, and -0.75 puts
+it 0.007 outside the threshold, where float noise and a different face length decide the answer. That
+is a coin flip dressed as a policy, and the character read as not grounded on every frame of a 45
+degree face while sitting at exactly the right distance from it.
+
+**Friction, and the angle of no return.** Friction mixes as `sqrt(fa * fb)` and tan 45 degrees is
+exactly 1, so a body with friction 1.0 on a 45 degree face slides off: it presses on the face at
+exactly the tangent distance `r * sqrt 2` from the line and then runs down it. Measured, a circle of
+radius 0.25 on a 45 degree slope ends at (-11.71, 98.00) after 300 steps. A shallower face holds. A 45
+degree slope is walkable by a character controller or not at all, and it is not a resting surface for
+a body; a level that wants one to hold wants friction above 1.0.
+
 ## Every hit along a ray
 
 `raycast` returns the nearest body a ray meets. `raycast_all` returns all of them, nearest first, as a
