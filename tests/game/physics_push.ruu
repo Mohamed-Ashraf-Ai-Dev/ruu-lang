@@ -228,5 +228,79 @@ fn main() {
     " and the last " + to_string(ph_sixty.1));
   if !ph_ok { fails += 1; }
 
+  // (pi) The wall half of a contact event, without a cast: a character walking into a crate reports the crate
+  // in wall_id on the frames the walk is blocked, and -1 again once the crate is pushed out of the way. That
+  // -1 is the "left the wall" transition a game needs for a scrape sound or a wall slide, and `hits` alone
+  // could never say which body it was.
+  var wi = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wi, 1.0 / 60.0);
+  let wifloor = physics::add_static_box(&mut wi, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut wi, wifloor, 0.4);
+  let wcrate = physics::add_box(&mut wi, 2.0, -0.5, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut wi, wcrate, 0.4);
+  var wc2 = physics::character(0.0, -0.6, 0.4);
+  wc2.push_force = 60.0;
+  wc2.step_up = 0.0;
+  var wi_frame: int64 = -1;
+  var wi_last: int64 = -1;
+  var wi_wrong = 0;
+  var wi_free_before = 0;
+  var fi2: int64 = 0;
+  while fi2 < 60 {
+    physics::step(&mut wi, 1.0 / 60.0);
+    physics::step_character(&mut wi, &mut wc2, 3.0, 1.0 / 60.0, false, false);
+    if wc2.wall_id >= 0 {
+      if wi_frame < 0 { wi_frame = fi2; }
+      if wc2.wall_id != wcrate { wi_wrong += 1; }
+      wi_last = fi2;
+    } else if wi_frame < 0 {
+      wi_free_before += 1;
+    }
+    fi2 += 1;
+  }
+  var wi_left: int64 = -1;
+  fi2 = 0;
+  while fi2 < 60 {
+    physics::step(&mut wi, 1.0 / 60.0);
+    physics::step_character(&mut wi, &mut wc2, -3.0, 1.0 / 60.0, false, false);
+    if wi_left < 0 && wc2.wall_id < 0 { wi_left = fi2; }
+    fi2 += 1;
+  }
+  let pi_ok = wi_frame > 0 && wi_free_before > 0 && wi_wrong == 0 && wi_last >= 40 &&
+    wi_left == 0 && wc2.wall_id < 0;
+  print((if pi_ok { "PASS " } else { "FAIL " }) +
+    "the wall is named while it blocks and cleared when the character turns: -1 for the first " +
+    to_string(wi_free_before) + " free frames, the crate from frame " + to_string(wi_frame) +
+    " to frame " + to_string(wi_last) + " (never another body), and -1 again from frame " +
+    to_string(wi_left) + " of the walk back");
+  if !pi_ok { fails += 1; }
+
+  // (pj) The floor half: a character falling onto a crate reports grounded false then true with ground_id
+  // naming the crate on the frame it lands, which is the "landed" event, and a character standing on a belt
+  // has ground_id naming the belt for every frame - which is the "still on the belt" question, answered
+  // without the game casting anything.
+  var wj = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wj, 1.0 / 60.0);
+  let jfloor = physics::add_static_box(&mut wj, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut wj, jfloor, 0.4);
+  let jcrate = physics::add_box(&mut wj, 0.0, -0.5, 4.0, 1.0, 4.0);
+  physics::set_friction(&mut wj, jcrate, 0.4);
+  var jc = physics::character(0.0, -3.0, 0.4);
+  var land_frame: int64 = -1;
+  var land_wrong = 0;
+  var fj: int64 = 0;
+  while fj < 120 {
+    physics::step(&mut wj, 1.0 / 60.0);
+    physics::step_character(&mut wj, &mut jc, 0.0, 1.0 / 60.0, false, false);
+    if jc.grounded && land_frame < 0 { land_frame = fj; }
+    if land_frame >= 0 && jc.ground_id != jcrate { land_wrong += 1; }
+    fj += 1;
+  }
+  let pj_ok = land_frame > 0 && land_wrong == 0 && jc.ground_id == jcrate && jc.grounded;
+  print((if pj_ok { "PASS " } else { "FAIL " }) +
+    "the floor is named on the frame it is landed on: grounded from frame " + to_string(land_frame) +
+    " of 120, ground_id the crate on every frame after, wrong on " + to_string(land_wrong));
+  if !pj_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }

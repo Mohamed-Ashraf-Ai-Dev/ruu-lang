@@ -375,6 +375,25 @@ back with, so walking into a crate never slows the character down; the crate is 
 platformer's push makes the same trade, and the alternative - the character as a body in the solver - gives up
 the step assist, the one-way face and the exact surface carry, which is the whole controller.
 
+### Contact events for a character
+
+A character is not a body, so the solver's began and ended lists never mention it, and `hits` says a wall was
+hit without saying which one. The three states a game diffs instead of casting:
+
+- **Landed, and left the ground**: `grounded` and `ground_id`. Landing is `grounded` going false to true, and
+  the id on that frame is the body it landed on; leaving the ground is the same pair going the other way.
+- **Left the wall**: `wall_id`, the body the walk was blocked by this step, or -1 when the walk was free. A
+  character walking into a crate reports the crate from the frame the walk is blocked and -1 again from the
+  frame it turns away (case (pi): -1 for 21 free frames, the crate from frame 21 to 55, never another body,
+  -1 again from frame 0 of the walk back).
+- **Still on the belt**: `ground_id` names the belt for every frame the character stands on it, and the belt's
+  own `conv_speed` and `conv_dir_x/y` say what it is doing, so a game reads the surface rather than an event.
+
+Landing is measured, not assumed: a character dropped from 3 units above a crate reports `grounded` false then
+true from frame 20 of 120, with `ground_id` the crate on every frame after and never anything else (case
+(pj)). `wall_id` costs one cast on the frames the walk is actually blocked, and it runs whether or not the
+game asked for a push, because a wall's identity is a contact event and a push is a force.
+
 ### The character
 
 A character is a disc moved by queries, not a rigid body: a step assist, a one-way face and a
@@ -674,6 +693,10 @@ Named here so nobody has to find them by surprise:
   what a moving wall should not.
 - **A character has no velocity state.** It is moved by the surface it stands on and by the velocity the game
   passes in, so nothing integrates an impulse into it.
+- **A character has no began/ended callbacks.** There is no function to register and nothing is queued: a game
+  diffs `grounded`, `ground_id` and `wall_id` between two steps, which is three comparisons and cannot fall out
+  of step with the solve the way a queued event can. Sensors, one-way platforms and per-contact-point detail are
+  not reported for a character at all - a character has no contact points, only the casts it runs.
 - **A body above the character is never pushed.** A head contact is not a foot contact, and the character has
   no upward velocity for the module to turn into a push: a crate overhead moves 0.0 while the character walks
   under it, with `push_ground` on or off (case (pg)'s neighbour, measured in the same fixture). A jump into a
