@@ -30,6 +30,119 @@ test('wasm host imports: every extern type crosses both ways', { skip: !zig }, (
   assert.equal((r.stdout.match(/^ok /gm) ?? []).length, 16);
 });
 
+// The 93 checks examples/canvas/api_check.ruu performs, in the order it performs them, as the page
+// prints them. Recorded from a healthy run of the wasm build in headless Chrome: 93 `ok` lines, 2,003
+// bytes of output, a 209,714-byte dump.
+//
+// Why a list and not a count: the gate used to assert a floor of 90 against a healthy 93, so a run
+// that performed 89 checks was the first thing it could see, and it reported "89 against the floor of
+// 90" - a number, not a defect. A floor cannot name what is missing, and an equality against the
+// page's own total cannot either, because a page that counts its own checks agrees with itself while
+// checks are silently absent. Set equality against a recorded list is the only one of the three that
+// says "these four checks did not run".
+//
+// Observed 1 failure in 22 runs before this list existed, on a page that dumped 209,630 bytes instead
+// of 209,714 and performed 89 of the 93 checks - so the shortfall is real and intermittent, and this
+// constant is what will name it next time.
+//
+// A check added to the fixture must be added here in the same commit. That is deliberate: the list is
+// the statement of what the program is supposed to do, and it should not grow by accident.
+const EXPECTED_CHECKS = [
+  'create size',
+  'blank is transparent',
+  'fill_rect red',
+  'outside rect untouched',
+  'clear_rect',
+  'fill_all',
+  'clear',
+  'resize',
+  'translate+scale blue',
+  'translate+scale outside',
+  'get_transform a,d,e,f',
+  'reset_transform',
+  'set_transform',
+  'transform multiplies',
+  'rotate 90 -&gt; b=1',
+  'restore',
+  'clip inside',
+  'clip outside',
+  'clip removed by restore',
+  'evenodd clip ring',
+  'clip_path circle',
+  'linear gradient left dark',
+  'linear gradient mid',
+  'linear gradient right light',
+  'radial center red',
+  'radial edge blue',
+  'conic opposite sides differ',
+  'stroke gradient',
+  'pattern tile 1',
+  'pattern repeats',
+  'pattern no-repeat',
+  'pattern_transform scales tiles',
+  'triangle fill',
+  'in_path',
+  'bezier fill',
+  'quad fill',
+  'arc disc',
+  'half arc (clockwise = lower half)',
+  'arc_ccw = upper half',
+  'ellipse wide not tall',
+  'round_rect corner cut',
+  'arc_to strokes',
+  'fill_evenodd hole',
+  'fill nonzero same winding no hole',
+  'in_stroke on line',
+  'line_dash round trip',
+  'dashed line has gaps',
+  'fill_path',
+  'path_contains',
+  'path_from_svg square',
+  'path_add + transformed',
+  'fill_path_evenodd',
+  'stroke_path',
+  'path_in_stroke',
+  'measure positive',
+  'measure scales with size',
+  'font round trip',
+  'metric width = measure',
+  'metric ascent positive',
+  'fill_text draws',
+  'fill_text_max squeezes',
+  'stroke_text draws',
+  'letter spacing widens',
+  'shadow drawn offset',
+  'clear_shadow',
+  'destination-out erases',
+  'composite getter',
+  'global alpha blends',
+  'alpha getter',
+  'multiply',
+  'filter invert',
+  'line_width round trip',
+  'image_data size',
+  'set_pixel/pixel',
+  'put_image_data',
+  'image_data_bytes length',
+  'image_data_set_bytes',
+  'put_image_data_part',
+  'to_data_url png',
+  'to_data_url jpeg',
+  'draw_image canvas',
+  'draw_image_scaled',
+  'draw_image_sub',
+  'image_ready false while loading or failed',
+  'font_load starts loading',
+  'fonts_ready is a bool',
+  'misc setters accepted',
+  'request_frame id',
+  'request_frame runs with a time',
+  'image_from_bytes ready',
+  'image size',
+  'draw_image decoded',
+  'pattern from image',
+];
+
 for (const backend of ['js', 'wasm']) {
   test(`canvas api_check in headless Chrome (${backend})`, { skip: backend === 'wasm' ? !(zig && chrome) : !chrome, timeout: 120000 }, () => {
     const out = build('examples/canvas/api_check.ruu', backend, 'html');
@@ -42,9 +155,8 @@ for (const backend of ['js', 'wasm']) {
     // "89 of 90" and "0 of 90" are different defects with different owners: 89 means api_check ran
     // and one check inside it did not, 0 means the page never produced output and the harness has
     // been reporting on nothing. The count is printed either way now.
-    // The floor is a named constant used by both the message and the assertion, so the message
-    // cannot describe a different check from the one that ran.
-    const floor = 90;
+    // The count alone cannot say which check went missing, so the assertion below compares the
+    // observed names against EXPECTED_CHECKS and the message carries the difference.
     const okLines = (text.match(/^ok /gm) ?? []).length;
     const notOk = text.split('\n').filter((l) => l.trim() && !/^ok /.test(l)).slice(0, 6);
     // Say which of the two defects this is in words, and give the number that separates them.
@@ -60,13 +172,24 @@ for (const backend of ['js', 'wasm']) {
           ? `the page produced no output (dump ${r.stdout.length} bytes, pre#out 0 bytes)`
           : `the page produced ${pre.length} bytes of output in a dump of ${r.stdout.length} bytes`;
     const why =
-      `${shape}; ok lines ${okLines} against the floor of ${floor}; ` +
+      `${shape}; ok lines ${okLines} of ${EXPECTED_CHECKS.length} expected; ` +
       `chrome exit ${r.status}` +
       (r.stderr ? `; stderr ${JSON.stringify(r.stderr.trim().slice(0, 200))}` : '') +
       `; first lines that are not "ok ...": ${JSON.stringify(notOk)}` +
       `; first 200 chars: ${JSON.stringify(text.slice(0, 200))}`;
-    assert.ok(/^done$/m.test(text), why);
-    assert.ok(!/FAIL/.test(text), why);
-    assert.ok(okLines >= floor, why);
+    const observed = text.split('\n').filter((l) => l.startsWith('ok ')).map((l) => l.slice(3));
+    const missing = EXPECTED_CHECKS.filter((c) => !observed.includes(c));
+    const unexpected = observed.filter((c) => !EXPECTED_CHECKS.includes(c));
+    const orderOnly =
+      missing.length === 0 && unexpected.length === 0 && observed.some((c, i) => c !== EXPECTED_CHECKS[i]);
+    const setWhy =
+      why +
+      `; checks ${observed.length} of ${EXPECTED_CHECKS.length} expected` +
+      (missing.length ? `; MISSING: ${JSON.stringify(missing)}` : '') +
+      (unexpected.length ? `; UNEXPECTED: ${JSON.stringify(unexpected)}` : '') +
+      (orderOnly ? '; same checks, different order' : '');
+    assert.ok(/^done$/m.test(text), setWhy);
+    assert.ok(!/FAIL/.test(text), setWhy);
+    assert.deepEqual(observed, EXPECTED_CHECKS, setWhy);
   });
 }
