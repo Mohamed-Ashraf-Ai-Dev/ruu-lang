@@ -177,6 +177,18 @@ const stbLib = newestFile(stbDirs, 'libstb-host.a');
 //   3. THE CONTROL MUST BE IN THE SAME FIXTURE AND THE SAME RUN. A rate with nothing to compare it
 //      to is a number about an unknown baseline.
 //
+// TWO WAYS SILENCE LOOKS LIKE A CLEAN RESULT, both found the hard way and both one layer under the
+// conditions above. A program built without --cap=args dies on os::args, exits 0 and leaks nothing,
+// which reads as a clean zero. And LeakSanitizer exits without flushing the program's buffered
+// stdout, so the instrumented run can lose every line the program printed, which reads as a program
+// that did not run. The first is why the "did it run" check exists; the second is why that check
+// reads the PLAIN build and never the ASan one.
+//
+// WHEN THIS GOES INTO A GATE: exit 2 must fail the job, not skip it. A refusing tool that a
+// pipeline treats as a skip becomes a green, and then a mode that could not answer is a gate that
+// passed. If the job cannot tell "could not check" from "checked and clean", the check is
+// decoration.
+//
 // WHAT THIS MODE CANNOT SEE, and therefore the zeros it must not be trusted for: memory the
 // runtime takes from anywhere other than malloc/free; anything still reachable from a root at
 // exit, which LSan reports as indirect and stays quiet about; and a leak whose block is still
@@ -207,19 +219,27 @@ if (process.argv.includes('--leaks')) {
   // something DIFFERENT at the two counts, and reported no runtime error. Without this the
   // --cap=args denial reads as a clean zero.
   const measure = (label, args) => {
-    const at = (n) => run(exe, args.map((a) => a.replace('{n}', String(n))), { env: envLeak });
-    const a = at(n1);
-    const b = at(n2);
-    const err = (a.out.match(/runtime error[^\n]*|error\[[^\n]*/) || [''])[0].trim();
-    if (err) cannotAnswer(`${label}: the program reported ${err} at n=${n1}, so it did not run the shape and this mode cannot measure it`);
-    // Exit 1 is expected and correct here: LeakSanitizer exits nonzero when it finds the leak this
-    // mode is measuring. A signal, or an AddressSanitizer error that is not a leak report, means the
-    // run died of something else and its byte count is not a leak measurement.
-    const hard = (r) => r.signal || !(r.status === 0 || r.status === 1) || /ERROR: AddressSanitizer: (?!.*leaked)/.test(r.out) && !/LeakSanitizer/.test(r.out);
-    if (hard(a) || hard(b)) cannotAnswer(`${label}: the program died of something other than the leak at n=${n1} (status ${a.status ?? a.signal}) or n=${n2} (status ${b.status ?? b.signal}), so its byte count is not a leak measurement: ${(a.out.match(/ERROR: AddressSanitizer[^\n]*/) || [''])[0].trim()}`);
-    if (!a.stdout.trim()) cannotAnswer(`${label}: the program printed nothing, so there is no evidence it ran the shape`);
-    if (a.stdout === b.stdout) cannotAnswer(`${label}: the program printed the same thing at n=${n1} and n=${n2} (${JSON.stringify(a.stdout.trim())}), so the count never reached its body and a zero from it would mean nothing`);
-    return { label, bytes: [leakedBytes(a), leakedBytes(b)], perCall: (leakedBytes(b) - leakedBytes(a)) / (n2 - n1), said: a.stdout.trim() };
+    const withN = (n) => args.map((a) => a.replace('{n}', String(n)));
+    // Does the body run at all? Answered on the PLAIN build: LeakSanitizer exits without flushing
+    // the program's buffered stdout, so the instrumented run can lose every line the program
+    // printed, and its silence is not evidence that nothing ran. The plain run must print, exit 0,
+    // and print something DIFFERENT at the two counts - the last one is what catches a program
+    // whose argument never reached the shape, which is how the --cap=args denial looked.
+    const pa = run(join(outDir, 'program'), withN(n1), { env: process.env });
+    const pb = run(join(outDir, 'program'), withN(n2), { env: process.env });
+    const perr = (pa.out.match(/runtime error[^\n]*|error\[[^\n]*/) || [''])[0].trim();
+    if (perr) cannotAnswer(`${label}: the program reported ${perr} at n=${n1}, so it did not run the shape and this mode cannot measure it`);
+    if (pa.status !== 0 || pb.status !== 0) cannotAnswer(`${label}: the program exited ${pa.status} at n=${n1} and ${pb.status} at n=${n2}, so there is no clean run to measure`);
+    if (!pa.stdout.trim()) cannotAnswer(`${label}: the program printed nothing at n=${n1}, so there is no evidence it ran the shape`);
+    if (pa.stdout === pb.stdout) cannotAnswer(`${label}: the program printed the same thing at n=${n1} and n=${n2} (${JSON.stringify(pa.stdout.trim())}), so the count never reached its body and a zero from it would mean nothing`);
+    const a = run(exe, withN(n1), { env: envLeak });
+    const b = run(exe, withN(n2), { env: envLeak });
+    // Exit 1 is expected and correct: LeakSanitizer exits nonzero when it finds the leak this mode
+    // is measuring. A signal, or an AddressSanitizer error that is not a leak report, means the run
+    // died of something else and its byte count is not a leak measurement.
+    const hard = (r) => r.signal || !(r.status === 0 || r.status === 1) || (/ERROR: AddressSanitizer/.test(r.out) && !/LeakSanitizer/.test(r.out));
+    if (hard(a) || hard(b)) cannotAnswer(`${label}: the instrumented run died of something other than the leak at n=${n1} (status ${a.status ?? a.signal}) or n=${n2} (status ${b.status ?? b.signal}): ${(a.out.match(/ERROR: AddressSanitizer[^\n]*/) || [''])[0].trim()}`);
+    return { label, bytes: [leakedBytes(a), leakedBytes(b)], perCall: (leakedBytes(b) - leakedBytes(a)) / (n2 - n1), said: pa.stdout.trim() };
   };
   const leak = measure('leak', leakArgs);
   const control = measure('control', controlArgs);
