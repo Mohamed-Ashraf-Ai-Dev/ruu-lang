@@ -8,6 +8,7 @@ import { mkdtempSync, copyFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { outText } from './helpers/dump-dom.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(root, 'bin', 'ruu.js');
@@ -34,14 +35,7 @@ for (const backend of ['js', 'wasm']) {
   test(`canvas api_check in headless Chrome (${backend})`, { skip: backend === 'wasm' ? !(zig && chrome) : !chrome, timeout: 120000 }, () => {
     const out = build('examples/canvas/api_check.ruu', backend, 'html');
     const r = spawnSync('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--virtual-time-budget=8000', '--dump-dom', 'file://' + join(out, 'program.html')], { encoding: 'utf8' });
-    const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
-    // --dump-dom escapes the text: a check named "rotate 90 -> b=1" arrives as "rotate 90 -&gt; b=1",
-    // so the names have to be unescaped before they are compared or the comparison is on a string
-    // the program never printed.
-    const text = (m ? m[1] : '')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+    const text = outText(r.stdout);
     assert.ok(/^done$/m.test(text), text.slice(0, 400));
     assert.ok(!/FAIL/.test(text), text);
     // The expected names are read out of the program, so the list cannot drift from the file and a
