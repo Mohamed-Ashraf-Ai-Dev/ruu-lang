@@ -1,0 +1,237 @@
+// Impact on a character from a body that moves into it: which body, and how hard.
+//
+// A character is not a solver body, so the solver's contact list never mentions it: a crate that slides into a
+// character passes through it, and before this there was no number a game could use for damage. step_character
+// now reports the fastest body closing on the disc, the relative normal speed at contact, and that speed times
+// the body's mass. Every case below has a known answer from the geometry.
+import fmath;
+import physics;
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (ia) A crate of mass 1 dropped onto a stationary character from 2.0 units above the disc's top. The answer is
+  // the crate's own closing speed: hit_speed must equal the body's vy on the contact frame to the bit, and it
+  // must be within 3% of sqrt(2*g*d) for the distance the crate actually fell, which is read off the run. The
+  // distance is read rather than assumed because the overlap query finds the crate a little before the faces
+  // touch, so the nominal 2.0 gap is not the distance at detection; what is being checked is that the speed is
+  // the speed gravity gave the body over the fall it covered. The character is standing still and grounded, so
+  // every unit of that speed is the body's.
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let fl = physics::add_static_box(&mut w, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut w, fl, 0.4);
+  var c = physics::character(0.0, -0.6, 0.4);
+  var i: int64 = 0;
+  while i < 30 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let crate = physics::add_box(&mut w, 0.0, -3.3, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w, crate, 0.4);
+  var a_frame: int64 = -1;
+  var a_body: int64 = -1;
+  var a_speed = 0.0;
+  var a_imp = 0.0;
+  var a_own = 0.0;
+  var a_fall = 0.0;
+  let a_y0 = physics::y(&w, crate);
+  i = 0;
+  while i < 120 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 0.0, 1.0 / 60.0, false, false);
+    if a_frame < 0 && c.hit_body >= 0 {
+      a_frame = i;
+      a_body = c.hit_body;
+      a_speed = c.hit_speed;
+      a_imp = c.hit_impulse;
+      a_own = physics::velocity_y(&w, crate);
+      a_fall = physics::y(&w, crate) - a_y0;
+    }
+    i += 1;
+  }
+  let closed = fmath::sqrt(2.0 * 9.81 * a_fall);
+  let ia_ok = a_frame >= 0 && a_body == crate && fmath::abs(a_speed - a_own) < 1.0e-12 &&
+    fmath::abs(a_speed - closed) / closed < 0.03 && fmath::abs(a_imp - a_speed) < 1.0e-12;
+  print((if ia_ok { "PASS " } else { "FAIL " }) + "(ia) crate dropped 2.0 onto a still character: hit at frame " +
+    to_string(a_frame) + ", body " + to_string(a_body) + " (crate " + to_string(crate) + "), hit_speed " +
+    to_string(a_speed) + " = crate vy " + to_string(a_own) + ", fell " + to_string(a_fall) +
+    " units, sqrt(2*g*d) " + to_string(closed) + " (nominal gap 2.0, closed form 6.2642)" +
+    ", hit_impulse " + to_string(a_imp) + " for mass 1");
+  if !ia_ok { fails += 1; }
+
+  // (ib) A crate sliding along a floor into the character: the runway case, with the answer from the geometry.
+  // v0 4 units/s, friction 0.4 on both faces so mu is 0.4, and the crate's face meets the disc's edge after
+  // `travel` units, so the contact speed must be sqrt(v0^2 - 2*mu*g*travel) = sqrt(16 - 7.848*travel). The
+  // travel is read off the run rather than assumed, so the closed form is checked against the distance the
+  // crate actually covered and not against the distance it was meant to.
+  var b = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut b, 1.0 / 60.0);
+  let bfl = physics::add_static_box(&mut b, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut b, bfl, 0.4);
+  var bc = physics::character(1.6, -0.6, 0.4);
+  i = 0;
+  while i < 30 {
+    physics::step(&mut b, 1.0 / 60.0);
+    physics::step_character(&mut b, &mut bc, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let slider = physics::add_box(&mut b, -1.0, -0.5, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut b, slider, 0.4);
+  let sv = physics::set_velocity(&mut b, slider, 4.0, 0.0);
+  let sx0 = physics::x(&b, slider);
+  var b_frame: int64 = -1;
+  var b_body: int64 = -1;
+  var b_speed = 0.0;
+  var b_travel = 0.0;
+  var b_own = 0.0;
+  i = 0;
+  while i < 180 {
+    physics::step(&mut b, 1.0 / 60.0);
+    physics::step_character(&mut b, &mut bc, 0.0, 1.0 / 60.0, false, false);
+    if b_frame < 0 && bc.hit_body >= 0 {
+      b_frame = i;
+      b_body = bc.hit_body;
+      b_speed = bc.hit_speed;
+      b_travel = physics::x(&b, slider) - sx0;
+      b_own = physics::velocity_x(&b, slider);
+    }
+    i += 1;
+  }
+  let b_exp = fmath::sqrt(16.0 - 2.0 * 0.4 * 9.81 * b_travel);
+  let ib_ok = sv && b_frame >= 0 && b_body == slider && fmath::abs(b_speed - b_own) < 1.0e-12 &&
+    fmath::abs(b_speed - b_exp) / b_exp < 0.05;
+  print((if ib_ok { "PASS " } else { "FAIL " }) + "(ib) crate at 4.0 into a character 1.7 away: hit at frame " +
+    to_string(b_frame) + ", travel " + to_string(b_travel) + " units, hit_speed " + to_string(b_speed) +
+    " = crate vx " + to_string(b_own) + ", sqrt(v0^2 - 2*mu*g*d) " + to_string(b_exp));
+  if !ib_ok { fails += 1; }
+
+  // (ic) The same crate with the character one unit further out, past where friction stops it: 4^2/(2*0.4*9.81)
+  // is 2.0388 units, and the crate covers 2.0055 of them before it stops. Nothing touches the character, so
+  // hit_body stays -1 on every frame. This is the case that pins the skin: a query that reached any further
+  // than the disc plus a hair would report the crate that stopped short.
+  var d = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut d, 1.0 / 60.0);
+  let dfl = physics::add_static_box(&mut d, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut d, dfl, 0.4);
+  var dc = physics::character(2.6, -0.6, 0.4);
+  i = 0;
+  while i < 30 {
+    physics::step(&mut d, 1.0 / 60.0);
+    physics::step_character(&mut d, &mut dc, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let short = physics::add_box(&mut d, -1.0, -0.5, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut d, short, 0.4);
+  let sv2 = physics::set_velocity(&mut d, short, 4.0, 0.0);
+  let shx0 = physics::x(&d, short);
+  var any_hit: int64 = 0;
+  var max_speed = 0.0;
+  i = 0;
+  while i < 180 {
+    physics::step(&mut d, 1.0 / 60.0);
+    physics::step_character(&mut d, &mut dc, 0.0, 1.0 / 60.0, false, false);
+    if dc.hit_body >= 0 {
+      any_hit += 1;
+      if dc.hit_speed > max_speed { max_speed = dc.hit_speed; }
+    }
+    i += 1;
+  }
+  let sh_travel = physics::x(&d, short) - shx0;
+  let sh_vx = physics::velocity_x(&d, short);
+  let ic_ok = sv2 && any_hit == 0 && max_speed == 0.0 && fmath::abs(sh_travel - 2.0054733729583356) < 0.001 &&
+    fmath::abs(sh_vx) < 0.001;
+  print((if ic_ok { "PASS " } else { "FAIL " }) + "(ic) crate at 4.0 stopped by friction before it reaches the " +
+    "character: " + to_string(any_hit) + " frames with a hit, travel " + to_string(sh_travel) +
+    " units, final vx " + to_string(sh_vx) + " (friction stop 4^2/(2*0.4*9.81) = 2.0388)");
+  if !ic_ok { fails += 1; }
+
+  // (id) The character walking into a 12 unit wall at 3 units/s: the number is the RELATIVE normal speed, so it
+  // includes the character's own motion and reports 3.0 exactly, not 0. Twelve tall because anything under
+  // step_up 10 is a step and the character would climb it instead of meeting it.
+  var e = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut e, 1.0 / 60.0);
+  let efl = physics::add_static_box(&mut e, 0.0, 0.5, 60.0, 1.0);
+  let wall = physics::add_static_box(&mut e, 3.0, -6.0, 1.0, 12.0);
+  var ec = physics::character(0.0, -0.6, 0.4);
+  i = 0;
+  while i < 30 {
+    physics::step(&mut e, 1.0 / 60.0);
+    physics::step_character(&mut e, &mut ec, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  var e_frame: int64 = -1;
+  var e_body: int64 = -1;
+  var e_speed = 0.0;
+  i = 0;
+  while i < 60 {
+    physics::step(&mut e, 1.0 / 60.0);
+    physics::step_character(&mut e, &mut ec, 3.0, 1.0 / 60.0, false, false);
+    if e_frame < 0 && ec.hit_body >= 0 {
+      e_frame = i;
+      e_body = ec.hit_body;
+      e_speed = ec.hit_speed;
+    }
+    i += 1;
+  }
+  let id_ok = e_frame >= 0 && e_body == wall && fmath::abs(e_speed - 3.0) < 1.0e-12;
+  print((if id_ok { "PASS " } else { "FAIL " }) + "(id) character walks at 3.0 into a 12 tall wall: hit at " +
+    "frame " + to_string(e_frame) + ", body " + to_string(e_body) + " (wall " + to_string(wall) +
+    "), hit_speed " + to_string(e_speed) + " - the relative speed, the character's own motion included");
+  if !id_ok { fails += 1; }
+
+  // (ie) Two crates arriving on the same frame, one at 6 and one at 2: the fastest wins, and the number is that
+  // crate's own surface speed. Both are placed a hundredth of a unit off the disc, so both are inside the skin
+  // on the first step and the choice is the only thing being measured.
+  var f = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut f, 1.0 / 60.0);
+  let ffl = physics::add_static_box(&mut f, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut f, ffl, 0.4);
+  var fc = physics::character(0.0, -0.6, 0.4);
+  i = 0;
+  while i < 30 {
+    physics::step(&mut f, 1.0 / 60.0);
+    physics::step_character(&mut f, &mut fc, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let fast = physics::add_box(&mut f, -0.91, -0.5, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut f, fast, 0.4);
+  let fv = physics::set_velocity(&mut f, fast, 6.0, 0.0);
+  let slow = physics::add_box(&mut f, 0.91, -0.5, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut f, slow, 0.4);
+  let sv3 = physics::set_velocity(&mut f, slow, -2.0, 0.0);
+  physics::step(&mut f, 1.0 / 60.0);
+  physics::step_character(&mut f, &mut fc, 0.0, 1.0 / 60.0, false, false);
+  let f_own = physics::velocity_x(&f, fast);
+  let ie_ok = fv && sv3 && fc.hit_body == fast && fmath::abs(fc.hit_speed - f_own) < 1.0e-12 &&
+    fc.hit_speed > 2.0 && fmath::abs(fc.hit_impulse - fc.hit_speed) < 1.0e-12;
+  print((if ie_ok { "PASS " } else { "FAIL " }) + "(ie) two crates, 6.0 and 2.0, arriving on one frame: " +
+    "hit_body " + to_string(fc.hit_body) + " (fast " + to_string(fast) + ", slow " + to_string(slow) +
+    "), hit_speed " + to_string(fc.hit_speed) + " = fast crate vx " + to_string(f_own));
+  if !ie_ok { fails += 1; }
+
+  // (if) The same crate as a sensor: a zone is not a thing that hits, so a sensor at 6 units/s reports nothing.
+  var g = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut g, 1.0 / 60.0);
+  let gfl = physics::add_static_box(&mut g, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut g, gfl, 0.4);
+  var gc = physics::character(0.0, -0.6, 0.4);
+  i = 0;
+  while i < 30 {
+    physics::step(&mut g, 1.0 / 60.0);
+    physics::step_character(&mut g, &mut gc, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let zone = physics::add_box(&mut g, -0.91, -0.5, 1.0, 1.0, 1.0);
+  let gv = physics::set_velocity(&mut g, zone, 6.0, 0.0);
+  let gs = physics::set_sensor(&mut g, zone, true);
+  physics::step(&mut g, 1.0 / 60.0);
+  physics::step_character(&mut g, &mut gc, 0.0, 1.0 / 60.0, false, false);
+  let if_ok = gv && gs && gc.hit_body == -1 && gc.hit_speed == 0.0 && gc.hit_impulse == 0.0;
+  print((if if_ok { "PASS " } else { "FAIL " }) + "(if) a sensor at 6.0 touching the character: hit_body " +
+    to_string(gc.hit_body) + ", hit_speed " + to_string(gc.hit_speed));
+  if !if_ok { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}
