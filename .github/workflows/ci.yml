@@ -25,6 +25,12 @@ on:
         # which silently shadowed the `|| 'examples/bridge-device'` fallback below it: a dispatch that
         # named no example tested examples/androidapi, so the fallback never ran.
         default: examples/bridge-device
+  # A merge queue dispatches `merge_group` on a temporary gh-readonly-queue branch and then waits for
+  # the branch's required checks to be reported on that event. A workflow that listens only to
+  # pull_request never reports them, so every queued merge would fail on a check that cannot appear.
+  # No merge queue is configured on main today, so nothing fires this yet, and a trigger that never
+  # fires changes nothing: it is here so the day the setting is turned on there is no work left to do.
+  merge_group:
   # The full suite, once a night, so a slow or flaky test cannot hide behind a green push.
   schedule:
     - cron: '0 3 * * *'
