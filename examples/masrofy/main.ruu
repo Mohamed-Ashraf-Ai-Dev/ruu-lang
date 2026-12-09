@@ -129,9 +129,15 @@ fn bench_paint(a: &mut state::App, c: &mut gfx::Canvas, fo: &app::Fonts, w: int3
 }
 
 fn main() {
+  // Stage timings on every start, printed whether or not anyone is watching: a cold start that
+  // regresses shows up in the run's own log instead of in a user's hand. Each line is milliseconds
+  // since the first statement of main; the driver subtracts the process start from logcat, so the
+  // .so load and the wrapper's own init are in the same account.
+  let t0 = time::now_millis();
   var a = state::load_app("masrofy.txt");
   let fo = app::load_font();
   print("masrofy font_ok " + to_string(fo.ok) + " screen " + to_string(a.screen));
+  print("masrofy stage t0 " + to_string(t0) + " font_ms " + to_string(time::now_millis() - t0));
 
   // Wait for the surface. The wrapper creates it after the program starts, so this is a wait, not
   // a failure: it has no end, because a program that gives up can never paint. While it is not up
@@ -158,6 +164,7 @@ fn main() {
     }
   }
   print("masrofy gfx_ready " + to_string(up) + " after " + to_string(tries) + " tries");
+  print("masrofy stage egl_ms " + to_string(time::now_millis() - t0));
 
   let rw: int64 = unsafe { ruu_gfx_width() };
   let rh: int64 = unsafe { ruu_gfx_height() };
@@ -191,6 +198,7 @@ fn main() {
   // draws at the screen's real width and the frame reaches the display 1:1.
   var c = gfx::new_canvas(w, h);
   print("masrofy density " + to_string(c.s) + " canvas " + to_string(c.w) + "x" + to_string(c.h) + " logical " + to_string(w) + "x" + to_string(h));
+  print("masrofy stage canvas_ms " + to_string(time::now_millis() - t0));
   // TEMPORARY bench, switched off after the measurement run.
   let bench: bool = false;
   if bench {
@@ -261,7 +269,10 @@ fn main() {
       let t_paint = time::now_millis();
       if bad { draw_diag(&mut c, &fo, sw, sh, gen, tries, swap_fail, w, h); }
       else { app::frame(&mut c, &fo, &a, w, h); }
-      if frames == 0 { print("masrofy first_frame painted, about to blit"); }
+      if frames == 0 {
+        print("masrofy first_frame painted, about to blit");
+        print("masrofy stage paint_ms " + to_string(time::now_millis() - t0));
+      }
       var ok: int64 = 0;
       unsafe {
         let bgc: uint32 = if bad { 0x0B0F1AFF as uint32 } else { state::pal_of(&a).bg };
@@ -291,7 +302,10 @@ fn main() {
         // event handling and tick(), paint is the app drawing into the canvas, blit is the engine's
         // upscale of that canvas to the surface plus the swap.
         print("masrofy perf input " + to_string(t_paint - t_in) + " paint " + to_string(t_blit - t_paint) + " blit " + to_string(time::now_millis() - t_blit) + " frame " + to_string(frames) + " screen " + to_string(a.screen));
-        if frames == 1 { print("masrofy first_frame swapped"); }
+        if frames == 1 {
+          print("masrofy first_frame swapped");
+          print("masrofy stage present_ms " + to_string(time::now_millis() - t0));
+        }
         if frames <= 3 { print("masrofy frame " + to_string(frames)); }
         if frames == 8 {
           print("masrofy surface_hash " + unsafe { ruu_gfx_hash_rgb(0, 0, sw, sh) } + " screen " + to_string(a.screen));
