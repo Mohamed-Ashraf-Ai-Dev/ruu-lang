@@ -260,6 +260,25 @@ Two different things carry, and they have different limits:
 A character rides exactly: 60 frames of a platform at 3 units/s moved it 2.9999999999999973 in x and 0.0 in y,
 grounded on every frame.
 
+### Conveyors
+
+`set_conveyor(w, id, vx)` gives a body a surface speed along x, and `conveyor(w, id)` reads it back. The body
+itself does not move and takes no force, so a belt is usually a static box - and because the rule lives in the
+friction solve, a belt on a kinematic platform is the same rule and not a second feature.
+
+- Friction drives the relative *surface* velocity to zero, so a crate on a belt is dragged toward the belt's
+  speed and stops following when it has caught up. The slip while it catches up is `v^2/(2*mu*g)`: at 6
+  units/s with mu 0.4 and g 9.81 the crate slipped 4.537260000000021 against a predicted 4.587155963302751.
+- A character standing on a belt is carried at the belt's speed through the same step move its own walking
+  uses: one second of a belt at 3 units/s moved it 2.999999999999991 in x and 0.0 in y, still grounded.
+- A belt running into a wall stops the character at the wall rather than pushing it through: it ended at x
+  1.9449391932565956 against a wall face that puts a 0.4 disc at 2.1, after a second and a half of a 5
+  units/s belt that would have carried it 7.5 units.
+- A belt at zero is the control, and it is exactly the old behaviour: a crate on one reaches 0.0 units/s and
+  does not move.
+
+`conv_x` is part of the save record, so a save written before this field existed does not load.
+
 Use a character for steps, not a dynamic body. A body cannot climb a step at all: the solver stops it
 at the face and no amount of pushing gets it over. A one-way platform, by contrast, works for both now
 - the solver applies the same "from above or from below" rule the casts do (see One-way platforms) -
