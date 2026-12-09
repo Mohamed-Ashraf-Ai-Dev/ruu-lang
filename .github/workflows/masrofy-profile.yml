@@ -12,6 +12,12 @@ name: masrofy-profile
 # computes its tap scale from `wm size` instead of hardcoding pixels for one device.
 
 on:
+  # A push that touches this file runs it, which is also what makes it dispatchable from the branch.
+  push:
+    branches:
+      - masrofy-app
+    paths:
+      - .github/workflows/masrofy-profile.yml
   workflow_dispatch:
 
 permissions:
