@@ -99,5 +99,8 @@ jobs:
           SDKMANAGER="$(ls -d /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
           echo "sdkmanager: ${SDKMANAGER:-absent}"
           if [ -n "${SDKMANAGER:-}" ]; then
-            "$SDKMANAGER" --list 2>/dev/null | grep -E '^\s+emulator|system-images;android-30;google_apis;arm64-v8a' | head -10 || true
+            "$SDKMANAGER" --list 2>/dev/null | grep -E 'emulator|arm64-v8a' | head -10 || echo "sdkmanager listed nothing usable"
+          else
+            echo "sdkmanager: absent"
           fi
+          true
