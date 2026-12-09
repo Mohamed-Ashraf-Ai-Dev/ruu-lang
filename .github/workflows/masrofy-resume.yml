@@ -1,0 +1,101 @@
+name: masrofy-resume
+
+# The phone reported a black screen that stays black when the app is left and re-entered. This
+# workflow puts that exact sequence on an emulator and measures the screen, twice:
+#
+#   old  the release APK built from e561ae1 - the commit the APK that was sent came from
+#   new  the same build from this branch head, which repaints when the wrapper hands in a new
+#        surface (ruu_gfx_surface_gen) instead of painting only when something was tapped
+#
+# Both APKs come from `ruu build android --type=release-apk`, both are installed on the same
+# emulator, and the resumed screenshot's mean brightness is the verdict: a black screen is ~0.0.
+# old black + new painted is what names the bug, and it needs no phone to see it.
+
+on:
+  push:
+    branches:
+      - masrofy-app
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: masrofy-resume-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # the old APK is built from a commit that is not the head, so the clone needs history
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Cache the release keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-masrofy-keystore-v1
+
+      - name: Build the fixed APK
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          node bin/ruu.js keygen --alias=release --cn="Mohamed Ashraf" 2>&1 | tee out/keygen.log \
+            || echo "keystore already holds the release key; keeping it"
+          node bin/ruu.js build android examples/masrofy/main.ruu --type=release-apk --out=out 2>&1 | tee out/build.log
+          apk=$(ls out/*.apk)
+          { echo "NEW APK: $apk"; stat -c 'size: %s bytes' "$apk"; sha256sum "$apk"; } | tee -a out/build.log
+          echo "APK=$PWD/$apk" >> "$GITHUB_ENV"
+
+      - name: Build the APK that was sent (the commit it came from)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/out-old
+          git worktree add /tmp/old e561ae135ea6e897cfdf5d0223edba19cdb2a811
+          ( cd /tmp/old && node bin/ruu.js build android examples/masrofy/main.ruu --type=release-apk --out=/tmp/out-old 2>&1 | tee /tmp/old-build.log )
+          apk=$(ls /tmp/out-old/*.apk)
+          { echo "OLD APK: $apk"; stat -c 'size: %s bytes' "$apk"; sha256sum "$apk"; } | tee -a /tmp/old-build.log
+          echo "APK_OLD=$apk" >> "$GITHUB_ENV"
+
+      - name: Boot the emulator
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+        run: bash .github/ci/emu-boot.sh
+
+      - name: Leave the app and come back - the APK that was sent
+        run: APK="$APK_OLD" LABEL=old SHOTS=shots bash .github/ci/masrofy-resume.sh
+
+      - name: Leave the app and come back - the fixed APK
+        run: APK="$APK" LABEL=new SHOTS=shots bash .github/ci/masrofy-resume.sh
+
+      - name: Every screen of the fixed APK
+        run: bash .github/ci/masrofy-drive.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: masrofy-resume
+          path: |
+            shots
+            out/*.apk
+            out/build.log
+            /tmp/old-build.log
+            /tmp/emulator.log
+          if-no-files-found: warn
