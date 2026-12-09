@@ -1,0 +1,572 @@
+// masrofy - state: the app's data, its navigation, and the input it understands.
+// No drawing here: the layout numbers live in one place so the painter and the hit test agree.
+
+import core;
+import calendar;
+
+pub fn hdr_h() -> int32 { return 64; }
+pub fn tab_h() -> int32 { return 68; }
+pub fn pad() -> int32 { return 16; }
+pub fn hero_y() -> int32 { return 72; }
+pub fn hero_h() -> int32 { return 172; }
+pub fn stats_y() -> int32 { return 256; }
+pub fn stats_h() -> int32 { return 76; }
+pub fn sect_y() -> int32 { return 352; }
+pub fn list_y() -> int32 { return 384; }
+pub fn row_h() -> int32 { return 64; }
+
+pub fn list_h(h: int32) -> int32 { return h - tab_h() - 28 - list_y(); }
+pub fn tab_y(h: int32) -> int32 { return h - tab_h(); }
+
+// Widget ids. Ranges keep the handlers readable.
+pub fn id_tab0() -> int64 { return 10; }
+pub fn id_tab1() -> int64 { return 11; }
+pub fn id_tab2() -> int64 { return 12; }
+pub fn id_fab() -> int64 { return 20; }
+pub fn id_settings_dots() -> int64 { return 21; }
+pub fn id_cat0() -> int64 { return 30; }      // 30..35
+pub fn id_key0() -> int64 { return 40; }      // 40..49 digits, 50 backspace, 51 clear
+pub fn id_save() -> int64 { return 60; }
+pub fn id_back() -> int64 { return 61; }
+pub fn id_delete() -> int64 { return 62; }
+pub fn id_prev_month() -> int64 { return 63; }
+pub fn id_next_month() -> int64 { return 64; }
+pub fn id_theme() -> int64 { return 65; }
+pub fn id_digits() -> int64 { return 66; }
+pub fn id_budget() -> int64 { return 67; }
+pub fn id_reset() -> int64 { return 68; }
+pub fn id_demo() -> int64 { return 69; }
+pub fn id_fresh() -> int64 { return 70; }
+pub fn id_row0() -> int64 { return 80; }      // 80..(80+n) list rows
+pub fn id_budget_done() -> int64 { return 90; }
+
+pub struct App {
+  pub st: core::Store,
+  pub screen: int64,      // 0 home, 1 stats, 2 settings, 3 add, 4 detail, 5 welcome, 6 budget
+  pub from: int64,
+  pub trans: int64,       // 0..1000, 1000 = no transition running
+  pub trans_kind: int64,  // 1 = push, 2 = pop
+  pub mk: int64,          // the month on screen (y*100+m)
+  pub today: int64,       // yyyymmdd
+  pub amount: int64,
+  pub cat_sel: int64,
+  pub sel_idx: int64,
+  pub confirm_del: int64,
+  pub scroll: int64,
+  pub scroll_v: int64,
+  pub dragging: int64,
+  pub drag_y: int64,
+  pub press_id: int64,
+  pub toast: string,
+  pub toast_ms: int64,
+  pub ring_t: int64,
+  pub bars_t: int64,
+  pub theme_t: int64,
+  pub digits_t: int64,
+  pub last_ms: int64,
+  pub need_draw: bool,
+}
+
+pub fn new_app() -> App {
+  var s = core::new_store();
+  let today = core::day_key(&core::now_date());
+  return App {
+    st: s,
+    screen: 5,
+    from: 5,
+    trans: 1000,
+    trans_kind: 0,
+    mk: (core::year_of_day(today) * 100) + core::month_of_day(today),
+    today: today,
+    amount: 0,
+    cat_sel: 0,
+    sel_idx: 0,
+    confirm_del: 0,
+    scroll: 0,
+    scroll_v: 0,
+    dragging: 0,
+    drag_y: 0,
+    press_id: 0,
+    toast: "",
+    toast_ms: 0,
+    ring_t: 0,
+    bars_t: 0,
+    theme_t: 0,
+    digits_t: 0,
+    last_ms: 0,
+    need_draw: true,
+  };
+}
+
+pub fn load_app(path: string) -> App {
+  var a = new_app();
+  let s = core::load(path);
+  a.st = s;
+  a.today = core::day_key(&core::now_date());
+  a.mk = (core::year_of_day(a.today) * 100) + core::month_of_day(a.today);
+  if a.st.seen { a.screen = 0; a.from = 0; }
+  if a.st.dark { a.theme_t = 1000; }
+  a.digits_t = if a.st.arabic { 1000 } else { 0 };
+  a.need_draw = true;
+  return a;
+}
+
+pub fn persist(a: &App) {
+  core::save(&a.st, "masrofy.txt");
+}
+
+pub fn pal_of(a: &App) -> core::Pal {
+  if a.st.dark { return core::pal_dark(); }
+  return core::pal_light();
+}
+
+// ---- navigation ----------------------------------------------------------------------
+
+pub fn go(a: &mut App, to: int64, kind: int64) {
+  if to == a.screen { return; }
+  a.from = a.screen;
+  a.screen = to;
+  a.trans = 0;
+  a.trans_kind = kind;
+  a.press_id = 0;
+  a.confirm_del = 0;
+  a.need_draw = true;
+}
+
+pub fn tab_to(a: &mut App, to: int64) {
+  if to == 0 { a.ring_t = 0; }
+  if to == 1 { a.bars_t = 0; }
+  a.scroll = 0;
+  a.scroll_v = 0;
+  a.from = a.screen;
+  a.screen = to;
+  a.trans = 1000;
+  a.trans_kind = 0;
+  a.press_id = 0;
+  a.need_draw = true;
+}
+
+// ---- money entry ---------------------------------------------------------------------
+
+pub fn press_digit(a: &mut App, d: int64) {
+  if a.amount > 9999999 { return; }
+  a.amount = a.amount * 10 + d;
+  a.need_draw = true;
+}
+
+pub fn press_back(a: &mut App) {
+  a.amount = a.amount / 10;
+  a.need_draw = true;
+}
+
+pub fn month_list(a: &App) -> Vec<core::Txn> { return core::month_desc(&a.st, a.mk); }
+
+pub fn budget_used_pct(a: &App) -> int64 {
+  let spent = core::sum_month(&a.st.txns, a.mk);
+  if a.st.budget <= 0 { return 0; }
+  var p = spent * 1000 / a.st.budget;
+  if p > 1000 { p = 1000; }
+  return p;
+}
+
+pub fn day_of_month(today: int64) -> int64 { return core::key_day(today); }
+
+pub fn days_in_this_month(today: int64) -> int64 {
+  let d = core::date_of_key(today);
+  return calendar::days_in_month(d.year, d.month);
+}
+
+// ---- hit testing ---------------------------------------------------------------------
+
+fn inside(x: int64, y: int64, rx: int32, ry: int32, rw: int32, rh: int32) -> bool {
+  return x >= rx as int64 && x < (rx + rw) as int64 && y >= ry as int64 && y < (ry + rh) as int64;
+}
+
+pub fn keypad_rect(i: int64, h: int32) -> (int32, int32, int32, int32) {
+  // 3 columns, 4 rows, at the bottom of the add screen
+  let kw: int32 = 100;
+  let kh: int32 = 56;
+  let gap: int32 = 14;
+  let top = h - 484;
+  let col = i % 3;
+  let row = i / 3;
+  let x = pad() + (col as int32) * (kw + gap);
+  let y = top + (row as int32) * (kh + gap);
+  return (x, y, kw, kh);
+}
+
+pub fn chip_rect(i: int64) -> (int32, int32, int32, int32) {
+  let cw: int32 = 100;
+  let ch: int32 = 46;
+  let gap: int32 = 14;
+  let col = 2 - (i % 3);
+  let row = i / 3;
+  let x = pad() + (col as int32) * (cw + gap);
+  let y = 178 + (row as int32) * (ch + 12);
+  return (x, y, cw, ch);
+}
+
+pub fn save_rect(h: int32) -> (int32, int32, int32, int32) {
+  return (pad(), h - 188, 360 - 2 * pad(), 64);
+}
+
+pub fn back_rect() -> (int32, int32, int32, int32) { return (pad(), 12, 40, 40); }
+
+pub fn fab_rect(h: int32) -> (int32, int32, int32, int32) { return (pad(), tab_y(h) - 72, 56, 56); }
+
+pub fn tab_rect(i: int64, h: int32) -> (int32, int32, int32, int32) {
+  let w: int32 = 360 / 3;
+  // right to left: the first tab is the rightmost, the way an Arabic app reads
+  return ((2 - (i as int32)) * w, tab_y(h), w, tab_h());
+}
+
+// ---- events --------------------------------------------------------------------------
+
+pub fn on_event(a: &mut App, kind: string, x: int64, y: int64, h: int32) {
+  a.need_draw = true;
+  if a.screen == 5 {
+    if kind == "up" {
+      if inside(x, y, pad(), 540, 328, 62) {
+        core::seed(&mut a.st, a.today);
+        a.st.seen = true;
+        persist(a);
+        go(a, 0, 1);
+      } else if inside(x, y, pad(), 618, 328, 62) {
+        a.st.seen = true;
+        persist(a);
+        go(a, 0, 1);
+      }
+    }
+    return;
+  }
+  if a.screen == 3 || a.screen == 6 || a.screen == 4 {
+    on_event_sub(a, kind, x, y, h);
+    return;
+  }
+  // tabs
+  var t: int64 = 0;
+  while t < 3 {
+    let r = tab_rect(t, h);
+    if inside(x, y, r.0, r.1, r.2, r.3) {
+      if kind == "down" { a.press_id = id_tab0() + t; a.need_draw = true; }
+      if kind == "up" {
+        if a.press_id == id_tab0() + t { tab_to(a, t); }
+        a.press_id = 0;
+      }
+      return;
+    }
+    t += 1;
+  }
+  if a.screen == 1 {
+    if kind == "up" {
+      let cw = 40;
+      // the right chevron walks back in time, the left one forward, and never past this month
+      if inside(x, y, 360 - pad() - 50, 80, cw, cw) {
+        let mm = a.mk % 100;
+        let yy = a.mk / 100;
+        a.mk = prev_mk(yy, mm);
+        a.bars_t = 0;
+        a.need_draw = true;
+      } else if inside(x, y, pad() + 10, 80, cw, cw) {
+        let nowm = (core::year_of_day(a.today) * 100) + core::month_of_day(a.today);
+        if a.mk < nowm {
+          let mm = a.mk % 100;
+          let yy = a.mk / 100;
+          a.mk = next_mk(yy, mm);
+          a.bars_t = 0;
+          a.need_draw = true;
+        }
+      }
+    }
+    return;
+  }
+  if a.screen == 2 {
+    if kind == "up" { settings_tap(a, x, y); }
+    return;
+  }
+  if a.screen == 0 {
+    let dots = (pad() + 4, 14, 32, 36);
+    if inside(x, y, dots.0, dots.1, dots.2, dots.3) {
+      if kind == "up" { go(a, 2, 1); }
+      return;
+    }
+    let fr = fab_rect(h);
+    if inside(x, y, fr.0, fr.1, fr.2, fr.3) {
+      if kind == "down" { a.press_id = id_fab(); }
+      if kind == "up" && a.press_id == id_fab() {
+        a.amount = 0;
+        a.cat_sel = 0;
+        a.press_id = 0;
+        go(a, 3, 1);
+      }
+      return;
+    }
+    // list scrolling and row taps
+    if kind == "down" && inside(x, y, pad(), list_y(), 360 - 2 * pad(), list_h(h)) {
+      a.dragging = 1;
+      a.drag_y = y;
+      a.scroll_v = 0;
+      a.press_id = 0;
+      return;
+    }
+    if a.dragging == 1 {
+      if kind == "move" {
+        let dy = a.drag_y - y;
+        a.drag_y = y;
+        scroll_by(a, dy, h);
+        a.scroll_v = dy * 16;
+        return;
+      }
+      if kind == "up" || kind == "cancel" {
+        a.dragging = 0;
+        if a.scroll_v > 2400 { a.scroll_v = 2400; }
+        if a.scroll_v < -2400 { a.scroll_v = -2400; }
+        return;
+      }
+    }
+    if kind == "up" && a.press_id == 0 {
+      let n = month_list(a).len() as int64;
+      var i: int64 = 0;
+      while i < n {
+        let ry = list_y() + (i as int32) * row_h() - (a.scroll as int32);
+        if inside(x, y, pad(), ry, 360 - 2 * pad(), row_h() - 8) {
+          a.sel_idx = i;
+          go(a, 4, 1);
+          return;
+        }
+        i += 1;
+      }
+    }
+  }
+}
+
+pub fn on_event_sub(a: &mut App, kind: string, x: int64, y: int64, h: int32) {
+  // back arrow on every sub screen
+  let br = back_rect();
+  if inside(x, y, br.0, br.1, br.2, br.3) {
+    if kind == "down" { a.press_id = id_back(); }
+    if kind == "up" && a.press_id == id_back() { a.press_id = 0; go(a, a.from, 2); }
+    return;
+  }
+  if a.screen == 3 {
+    var i: int64 = 0;
+    while i < 6 {
+      let r = chip_rect(i);
+      if inside(x, y, r.0, r.1, r.2, r.3) {
+        if kind == "up" { a.cat_sel = i; a.need_draw = true; }
+        return;
+      }
+      i += 1;
+    }
+    var k: int64 = 0;
+    while k < 12 {
+      let r = keypad_rect(k, h);
+      if inside(x, y, r.0, r.1, r.2, r.3) {
+        if kind == "down" { a.press_id = id_key0() + k; a.need_draw = true; }
+        if kind == "up" && a.press_id == id_key0() + k {
+          a.press_id = 0;
+          if k == 9 { press_back(a); }
+          else if k == 11 { a.amount = 0; a.need_draw = true; }
+          else if k == 10 { press_digit(a, 0); }
+          else { press_digit(a, k + 1); }
+        }
+        return;
+      }
+      k += 1;
+    }
+    let sr = save_rect(h);
+    if inside(x, y, sr.0, sr.1, sr.2, sr.3) {
+      if kind == "down" { a.press_id = id_save(); }
+      if kind == "up" && a.press_id == id_save() {
+        a.press_id = 0;
+        if a.amount > 0 {
+          core::add_txn(&mut a.st, a.amount, a.cat_sel, a.today);
+          a.mk = (core::year_of_day(a.today) * 100) + core::month_of_day(a.today);
+          persist(a);
+          a.amount = 0;
+          a.toast = "تمت الإضافة";
+          a.toast_ms = 1800;
+          a.scroll = 0;
+          go(a, 0, 2);
+        }
+      }
+      return;
+    }
+  }
+  if a.screen == 4 {
+    let dr = (pad(), h - 100, 360 - 2 * pad(), 56);
+    if inside(x, y, dr.0, dr.1, dr.2, dr.3) {
+      if kind == "up" {
+        if a.confirm_del == 0 {
+          a.confirm_del = 1;
+          a.need_draw = true;
+        } else {
+          let idx = idx_of_selected(a);
+          core::remove_at(&mut a.st, idx);
+          persist(a);
+          a.confirm_del = 0;
+          a.toast = "تم الحذف";
+          a.toast_ms = 1800;
+          go(a, 0, 2);
+        }
+      }
+      return;
+    }
+  }
+  if a.screen == 6 {
+    var k: int64 = 0;
+    while k < 12 {
+      let r = keypad_rect(k, h);
+      if inside(x, y, r.0, r.1, r.2, r.3) {
+        if kind == "down" { a.press_id = id_key0() + k; }
+        if kind == "up" && a.press_id == id_key0() + k {
+          a.press_id = 0;
+          if k == 9 { press_back(a); }
+          else if k == 11 { a.amount = 0; a.need_draw = true; }
+          else if k == 10 { press_digit(a, 0); }
+          else { press_digit(a, k + 1); }
+        }
+        return;
+      }
+      k += 1;
+    }
+    let sr = save_rect(h);
+    if inside(x, y, sr.0, sr.1, sr.2, sr.3) {
+      if kind == "up" && a.amount > 0 {
+        a.st.budget = a.amount;
+        persist(a);
+        a.toast = "تم حفظ الميزانية";
+        a.toast_ms = 1800;
+        go(a, 2, 2);
+      }
+      return;
+    }
+  }
+}
+
+// The index in st.txns of the transaction the detail screen is showing.
+pub fn idx_of_selected(a: &App) -> uint64 {
+  let list = month_list(a);
+  var i = a.sel_idx;
+  if i < 0 { i = 0; }
+  if list.len() > 0 && i >= list.len() as int64 { i = list.len() as int64 - 1; }
+  if list.len() == 0 { return 0; }
+  let t = list[i as uint64];
+  var j: uint64 = 0;
+  while j < a.st.txns.len() {
+    let c = a.st.txns[j];
+    if c.amt == t.amt && c.cat == t.cat && c.day == t.day { return j; }
+    j += 1;
+  }
+  return 0;
+}
+
+// ---- settings events (drawn from the settings screen) --------------------------------
+
+pub fn prev_mk(yy: int64, mm: int64) -> int64 {
+  return core::prev_month(yy, mm, 1);
+}
+
+pub fn next_mk(yy: int64, mm: int64) -> int64 {
+  var m = mm + 1;
+  var y = yy;
+  if m > 12 { m = 1; y += 1; }
+  return y * 100 + m;
+}
+
+pub fn settings_tap(a: &mut App, x: int64, y: int64) {
+  a.need_draw = true;
+  if y >= 96 && y < 160 {
+    a.st.dark = !a.st.dark;
+    a.theme_t = if a.st.dark { 0 } else { 1000 };
+    persist(a);
+    return;
+  }
+  if y >= 160 && y < 224 {
+    a.st.arabic = !a.st.arabic;
+    a.digits_t = if a.st.arabic { 0 } else { 1000 };
+    persist(a);
+    return;
+  }
+  if y >= 224 && y < 288 {
+    a.amount = a.st.budget;
+    go(a, 6, 1);
+    return;
+  }
+  if y >= 288 && y < 352 {
+    if a.confirm_del == 0 {
+      a.confirm_del = 1;
+      a.need_draw = true;
+    } else {
+      a.st.txns.clear();
+      a.confirm_del = 0;
+      persist(a);
+      a.toast = "تم مسح البيانات";
+      a.toast_ms = 1800;
+      a.need_draw = true;
+    }
+    return;
+  }
+}
+
+// ---- animation -----------------------------------------------------------------------
+
+pub fn tick(a: &mut App, now: int64) {
+  var dt: int64 = 16;
+  if a.last_ms > 0 { dt = now - a.last_ms; }
+  if dt < 0 { dt = 0; }
+  if dt > 100 { dt = 100; }
+  a.last_ms = now;
+
+  if a.trans < 1000 {
+    a.trans += dt * 1000 / 240;
+    if a.trans >= 1000 { a.trans = 1000; }
+    a.need_draw = true;
+  }
+  if a.toast_ms > 0 {
+    a.toast_ms -= dt;
+    if a.toast_ms < 0 { a.toast_ms = 0; }
+    a.need_draw = true;
+  }
+  // ring and bars animate in when their screen opens
+  if a.screen == 0 && a.ring_t < 1000 {
+    a.ring_t += dt * 1000 / 700;
+    if a.ring_t > 1000 { a.ring_t = 1000; }
+    a.need_draw = true;
+  }
+  if a.screen == 1 && a.bars_t < 1000 {
+    a.bars_t += dt * 1000 / 600;
+    if a.bars_t > 1000 { a.bars_t = 1000; }
+    a.need_draw = true;
+  }
+  let want: int64 = if a.st.dark { 1000 } else { 0 };
+  if a.theme_t != want {
+    if a.theme_t < want { a.theme_t += dt * 1000 / 180; if a.theme_t > want { a.theme_t = want; } }
+    else { a.theme_t -= dt * 1000 / 180; if a.theme_t < want { a.theme_t = want; } }
+    a.need_draw = true;
+  }
+  let wd: int64 = if a.st.arabic { 1000 } else { 0 };
+  if a.digits_t != wd {
+    if a.digits_t < wd { a.digits_t += dt * 1000 / 180; if a.digits_t > wd { a.digits_t = wd; } }
+    else { a.digits_t -= dt * 1000 / 180; if a.digits_t < wd { a.digits_t = wd; } }
+    a.need_draw = true;
+  }
+  if a.dragging == 0 && a.scroll_v != 0 {
+    a.scroll += a.scroll_v * dt / 16;
+    a.scroll_v = a.scroll_v * 92 / 100;
+    if a.scroll_v > -30 && a.scroll_v < 30 { a.scroll_v = 0; }
+    if a.scroll < 0 { a.scroll = 0; a.scroll_v = 0; }
+    a.need_draw = true;
+  }
+}
+
+pub fn scroll_by(a: &mut App, dy: int64, h: int32) {
+  a.scroll += dy;
+  let n = month_list(a).len() as int64;
+  let content = n * row_h() as int64;
+  var maxv = content - list_h(h) as int64;
+  if maxv < 0 { maxv = 0; }
+  if a.scroll < 0 { a.scroll = 0; }
+  if a.scroll > maxv { a.scroll = maxv; }
+  a.need_draw = true;
+}
