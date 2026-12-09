@@ -387,6 +387,17 @@ fn skip_prev(data: bytes, gdef: int64, b: &Buf, i: int64, flags: int64, mset: in
 
 // ---- Substitution records (shared by context formats) ----
 
+// A substitution record names a lookup and a position inside the context that matched. HarfBuzz lets
+// that nested lookup match within the PARENT'S matched range, including positions before the one the
+// record names: Scheherazade New's allah chain needs it. Lookup 21 (rlig, type 5 fmt 3) matches
+// [uni0627, uni0644.init, uni0644.medi, uni0647.fina], record (2,17) inserts the shadda-sukun glyph
+// uni06510670 before the heh, and record (3,19) then invokes lookup 19, whose own context is
+// [uni06510670, uni0647.fina] - a sequence that STARTS one glyph before the position named. Matching
+// forward only from the named position misses it and the final heh keeps its plain form.
+//
+// The property, stated so a later change can be checked against it: a nested lookup may match anywhere
+// inside the parent's matched range, and nowhere else. It is tried at the named position first, then at
+// each earlier matched position, and never at a position the parent did not match.
 fn run_records(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, idx0: Vec<int64>, recs: int64, nrec: int64, depth: int64) {
   var idx = idx0;
   var r: int64 = 0;
@@ -396,7 +407,23 @@ fn run_records(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, idx0: Vec<int
     if si < idx.len() as int64 && depth <= 6 {
       let pos = idx[si as uint64];
       let before = b.g.len() as int64;
-      apply_lookup_at(data, gdef, gsub, b, li, pos, 0, depth + 1);
+      if !apply_lookup_at(data, gdef, gsub, b, li, pos, 0, depth + 1) && b.g.len() as int64 == before {
+        // Not at the named position: try the earlier positions of the parent's matched SPAN, nearest
+        // first. The span, not the matched set: an earlier record can insert glyphs inside the range
+        // (Scheherazade's allah chain inserts uni06510670), and the glyph lookup 19 needs first is one
+        // of those inserted ones, which belongs to no member of the original set.
+        var lo = idx[0];
+        var q: int64 = 0;
+        while q < idx.len() as int64 {
+          if idx[q as uint64] < lo { lo = idx[q as uint64]; }
+          q += 1;
+        }
+        var back = pos - 1;
+        while back >= lo {
+          if apply_lookup_at(data, gdef, gsub, b, li, back, 0, depth + 1) { back = lo - 1; }
+          else { back -= 1; }
+        }
+      }
       let d = b.g.len() as int64 - before;
       if d != 0 {
         var k = si + 1;
@@ -497,8 +524,21 @@ fn apply_sub(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, t: int64, st: i
       idx.push(j);
       k += 1;
     }
+    // A context that matched but whose records changed nothing must not report itself as applied:
+    // the caller uses that answer to decide whether to try the same lookup at an earlier position of
+    // the parent's matched range (see run_records), and "matched, changed nothing" was being read as
+    // success.
+    var snap: Vec<int64> = Vec::new();
+    var si2: uint64 = 0;
+    while si2 < b.g.len() { snap.push(b.g[si2]); si2 += 1; }
     run_records(data, gdef, gsub, b, idx, st + 6 + 2 * ncov, nrec, depth);
-    return true;
+    if b.g.len() != snap.len() { return true; }
+    si2 = 0;
+    while si2 < b.g.len() {
+      if b.g[si2] != snap[si2] { return true; }
+      si2 += 1;
+    }
+    return false;
   }
   if t == 6 {
     let fmt = u16(data, st);
