@@ -1488,7 +1488,7 @@ function fieldElementsBuiltHere(name, field, nodes) {
   return ok;
 }
 
-function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared, proofBacked = false) {
+function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared, proofBacked = false, provenStrings = null) {
   let info;
   try { info = g.structInfo(tyName); } catch { return []; }
   const byName = new Map((litFields ?? []).map((f) => [f.name, f.value]));
@@ -1596,8 +1596,14 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
     }
     // A string field the block itself filled: one predicate decides both the veto above and this
     // free, so a field can never be freed by a rule that would not have allowed the write.
+    // A field the callee's return proof named as a runtime string it built: the proof ran
+    // freshStringMovedValue over the callee's own return literal, so the block holds a buffer the
+    // callee allocated and handed over. assignedOwnedStringField answers a different question - is
+    // there exactly one field write in THIS block - and it is false for a struct that arrived from a
+    // call, which is why a returned struct freed its block and neither of its strings.
     if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string'
-      && assignedOwnedStringField(g, tyName, name, field.name, nodes)) out.push({ index, kind: 'string' });
+      && ((provenStrings && provenStrings.includes(field.name))
+        || assignedOwnedStringField(g, tyName, name, field.name, nodes))) out.push({ index, kind: 'string' });
   });
   return out;
 }
@@ -2362,18 +2368,80 @@ function tupleOwnedElems(g, fnDecl, tupleLit, parts, retTuples, depth) {
     if (!ownedTy(parts[index])) return;
     const key = e && e.type === 'Path' && e.segments?.length === 1 ? 'p:' + e.segments[0] : null;
     if (key) { if (seen.has(key)) return; seen.add(key); }
-    if (!tupleElemFresh(g, fnDecl, e, retTuples, depth + 1)) return;
+    if (!freshStringMovedValue(g, fnDecl, e, retTuples, depth + 1)) return;
     out.push(index);
   });
   return out;
 }
 
-// A string the callee built and moves into the returned block: a call, a concat, an interpolation,
-// or a local declared here with a fresh value whose only other mentions are the returned tuple, an
+// The literal nodes a function's body returns, of one kind ('StructLit' or 'TupleLit'). A value moved
+// into one of these leaves the callee inside the block it returns, which is what makes it the
+// caller's to free; a value moved into any other literal stays here.
+function returnedLiterals(fd, kind) {
+  const out = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Return') { if (n.value?.type === kind) out.push(n.value); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fd?.body);
+  if (fd?.body?.tail?.type === kind) out.push(fd.body.tail);
+  return out;
+}
+
+// A string the callee built and moves into a literal it returns: a call, a concat, an interpolation,
+// or a local declared here with a fresh value whose only other mentions are a returned literal, an
 // append to itself, or a concat operand (a concat copies every operand, so it hands nothing out).
-// A parameter, a field read, or a mention anywhere else stays unproven, and an unproven element is
+// A parameter, a field read, or a mention anywhere else stays unproven, and an unproven value is
 // left unfreed rather than guessed at.
-function tupleElemFresh(g, fnDecl, e, retTuples, depth) {
+function freshLocalMovedInto(g, fnDecl, name, containers, depth) {
+  if (!fnDecl || !fnDecl.body || depth > 6) return false;
+  if ((fnDecl.params ?? []).some((p) => p.name === name)) return false;
+  const decls = [];
+  const mentions = [];
+  const seen = new Set();
+  // `owner` is the nearest enclosing tuple or struct literal, which is the thing that decides where a
+  // value goes. It cannot be read off the mention's direct parent: a tuple's elems are nodes, but a
+  // struct literal's fields are {name, value} wrappers, so a field's value sits under a wrapper and
+  // its literal is one level further out. Reading the parent alone refused every string field.
+  const walk = (x, parent, key, owner) => {
+    if (!x || typeof x !== 'object' || seen.has(x)) return;
+    seen.add(x);
+    // An array is a container, not a node: keep the owner and the key across it.
+    if (Array.isArray(x)) { for (const y of x) walk(y, parent, key, owner); return; }
+    if (x.type === 'Closure' || x.type === 'Fn') return;
+    if (x.type === 'Let' && x.name === name && !x.pattern) decls.push(x);
+    if (x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === name) mentions.push({ parent, key, owner, node: x });
+    const nextOwner = (x.type === 'TupleLit' || x.type === 'StructLit') ? x : owner;
+    for (const [k, v] of Object.entries(x)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v, x, k, nextOwner);
+    }
+  };
+  walk(fnDecl.body, null, null, null);
+  if (decls.length !== 1 || !decls[0].init) return false;
+  for (const m of mentions) {
+    const p = m.parent;
+    if (!p) return false;
+    if (p.type === 'Return' && m.key === 'value') continue;
+    if (m.owner && containers.includes(m.owner)) continue; // moved out inside the returned block
+    if (p.type === 'Binary' && p.op === '+') continue;
+    if (p.type === 'Assign' && m.key === 'target' && (p.op === '+=' || (p.op === '=' 
+      && p.value?.type === 'Binary' && p.value.op === '+' && p.value.left?.type === 'Path'
+      && p.value.left.segments?.length === 1 && p.value.left.segments[0] === name))) continue;
+    return false;
+  }
+  return freshStringMovedValue(g, fnDecl, decls[0].init, containers, depth);
+}
+
+function freshStringMovedValue(g, fnDecl, e, containers, depth) {
   if (!e || depth > 6) return false;
   if (e.type === 'Interp') return true;
   if (e.type === 'Binary' && e.op === '+' && typeName(e.ty) === 'string') return true;
@@ -2384,39 +2452,7 @@ function tupleElemFresh(g, fnDecl, e, retTuples, depth) {
     return !!sub && freshStringReturn(g, sub, depth + 1);
   }
   if (e.type !== 'Path' || e.segments?.length !== 1) return false;
-  const name = e.segments[0];
-  if ((fnDecl?.params ?? []).some((p) => p.name === name)) return false;
-  const decls = [];
-  const mentions = [];
-  const seen = new Set();
-  const walk = (x, parent, key) => {
-    if (!x || typeof x !== 'object' || seen.has(x)) return;
-    seen.add(x);
-    // An array is a container, not a node: keep the owner and the key, so a mention inside a tuple
-    // literal reports the literal itself. That is what the returned-tuple rule below tests.
-    if (Array.isArray(x)) { for (const y of x) walk(y, parent, key); return; }
-    if (x.type === 'Closure' || x.type === 'Fn') return;
-    if (x.type === 'Let' && x.name === name && !x.pattern) decls.push(x);
-    if (x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === name) mentions.push({ parent, key, node: x });
-    for (const [k, v] of Object.entries(x)) {
-      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (v && typeof v === 'object') walk(v, x, k);
-    }
-  };
-  walk(fnDecl.body, null, null);
-  if (decls.length !== 1 || !decls[0].init) return false;
-  for (const m of mentions) {
-    const p = m.parent;
-    if (!p) return false;
-    if (p.type === 'Return' && m.key === 'value') continue;
-    if (p.type === 'TupleLit' && retTuples.includes(p)) continue; // moved into the returned block
-    if (p.type === 'Binary' && p.op === '+') continue;
-    if (p.type === 'Assign' && m.key === 'target' && (p.op === '+=' || (p.op === '='
-      && p.value?.type === 'Binary' && p.value.op === '+' && p.value.left?.type === 'Path'
-      && p.value.left.segments?.length === 1 && p.value.left.segments[0] === name))) continue;
-    return false;
-  }
-  return tupleElemFresh(g, fnDecl, decls[0].init, retTuples, depth);
+  return freshLocalMovedInto(g, fnDecl, e.segments[0], containers, depth);
 }
 
 function freshStructReturn(g, fnDecl, depth = 0) {
@@ -2448,7 +2484,7 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
   // `return q;` was accepted, so one form cost the caller a whole cloned copy and the other none.
   if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
   if (!rets.length) return null;
-  let ty = null, litFields = null, names = null, sawNonLiteral = false;
+  let ty = null, litFields = null, names = null, sawNonLiteral = false, ownedStrings = null;
   for (const r of rets) {
     // Three fresh shapes: a literal (the block is built here), a local this body built fresh and
     // never handed out (proveReturnedLocal), and a call to a callee this same proof clears.
@@ -2490,6 +2526,9 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
     // were computed values, which is most of them.
     let info = null;
     try { info = g.structInfo(r.ty.name); } catch { info = null; }
+    // The literals this body returns: a value moved into one of them leaves with the block.
+    const retStructs = returnedLiterals(fnDecl, 'StructLit');
+    const hereStrings = [];
     for (const f of fs) {
       // The struct definition's field type can be unresolved in this pass, so fall back to the
       // literal value's own resolved type: a field with no type at all then stays non-scalar.
@@ -2497,10 +2536,24 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
       const rendered = String(typeName(ft) ?? ft?.name ?? '');
       const scalar = !!ft && ((ft.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || ft.k === 'enum');
       if (scalar) continue;
+      // A string field the callee's own local built and moved into this literal is the same fact the
+      // tuple elements ask about, and freshFieldValue cannot see it: its Path case knows a local bound
+      // to a struct literal or to a Vec, not a local bound to to_string(n). Ask the callee-context
+      // proof, and record the field so the caller's free list can carry it: the proof that the block
+      // is fresh is not by itself a statement that the field holds a runtime string - a string
+      // LITERAL field is fresh too, and freeing one would free the program's own data.
+      if (rendered === 'string') {
+        const builtHere = freshStringMovedValue(g, fnDecl, f.value, retStructs, depth);
+        if (!builtHere && !freshFieldValue(g, f.value, depth)) return null;
+        if (builtHere) hereStrings.push(f.name);
+        continue;
+      }
       if (!freshFieldValue(g, f.value, depth)) return null;
     }
+    // A field is the caller's to free only when EVERY return built it.
+    ownedStrings = ownedStrings === null ? hereStrings : ownedStrings.filter((n2) => hereStrings.includes(n2));
   }
-  return { tyName: ty, litFields };
+  return { tyName: ty, litFields, ownedStringFields: litFields ? (ownedStrings ?? []) : [] };
 }
 
 // A call that hands back a Vec the caller owns. Every return is either a local this body built
@@ -6843,7 +6896,7 @@ class FnGen {
             // The proof's literal fields when every return was a literal; otherwise the struct
             // definition's, which the returned-local proof has already shown are all owned.
             st.freeStructFields = proof && proof.litFields
-              ? ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true)
+              ? ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true, proof.ownedStringFields)
               : ownedStructFieldFreesFromType(this.g, proofTy ?? st.init.ty.name, st.name, scope2, bc2);
             // Every borrow of this local was just proven non-retaining, so the exit-free emitters'
             // borrowedLocals skip no longer applies to it.
