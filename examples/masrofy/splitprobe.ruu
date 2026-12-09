@@ -1,0 +1,31 @@
+// splitprobe - how much of a first paint is shaping and how much is baking glyph masks.
+import gfx;
+import app;
+import shape;
+import shapedraw;
+import core;
+
+fn main() {
+  let fo = app::load_font();
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  // (a) distinct strings at one size: every one of them is a memo miss, as on a first frame.
+  let t0 = time::now_millis();
+  var i: int64 = 0;
+  while i < 40 {
+    let s = "مصروفي " + to_string(i);
+    let lay = shape::layout_rtl(&fo.f, s, 1000 * 256, 100 * 256, 45);
+    i += 1;
+  }
+  let t1 = time::now_millis();
+  print("layout 40 distinct strings at 45px ms " + to_string(t1 - t0) + " " + shape::memo_stats());
+  // (b) one string at 40 distinct sizes: every size is a mask miss, so this is bake time.
+  let t2 = time::now_millis();
+  var k: int64 = 0;
+  while k < 40 {
+    let px = 20 + k;
+    shapedraw::draw_rtl(&mut c, &fo.f, "المصاريف اليومية", 300 * 256, 200 * 256, px, 0x000000FF);
+    k += 1;
+  }
+  let t3 = time::now_millis();
+  print("draw 40 sizes ms " + to_string(t3 - t2) + " " + shapedraw::mask_stats());
+}
