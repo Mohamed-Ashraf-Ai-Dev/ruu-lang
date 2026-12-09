@@ -16,6 +16,17 @@ pub fn list_y() -> int32 { return 384; }
 pub fn row_h() -> int32 { return 64; }
 
 pub fn list_h(h: int32) -> int32 { return h - tab_h() - 28 - list_y(); }
+
+// The floating + button sits over the bottom of the list: its top edge is above the list's bottom
+// edge, so without room below the last row that row can never scroll clear of the button and its
+// amount stays half covered. This is that room, plus a gap.
+pub fn list_pad_bottom(h: int32) -> int64 {
+  let fab_top = tab_y(h) - 72;
+  let list_bottom = list_y() + list_h(h);
+  var room = (list_bottom - fab_top) as int64 + 12;
+  if room < 0 { room = 0; }
+  return room;
+}
 pub fn tab_y(h: int32) -> int32 { return h - tab_h(); }
 
 // Widget ids. Ranges keep the handlers readable.
@@ -519,7 +530,7 @@ pub fn settings_tap(a: &mut App, x: int64, y: int64) {
 
 // ---- animation -----------------------------------------------------------------------
 
-pub fn tick(a: &mut App, now: int64) {
+pub fn tick(a: &mut App, now: int64, h: int32) {
   var dt: int64 = 16;
   if a.last_ms > 0 { dt = now - a.last_ms; }
   if dt < 0 { dt = 0; }
@@ -564,6 +575,10 @@ pub fn tick(a: &mut App, now: int64) {
     a.scroll_v = a.scroll_v * 92 / 100;
     if a.scroll_v > -30 && a.scroll_v < 30 { a.scroll_v = 0; }
     if a.scroll < 0 { a.scroll = 0; a.scroll_v = 0; }
+    let n = month_list(a).len() as int64;
+    var maxv = n * row_h() as int64 + list_pad_bottom(h) - list_h(h) as int64;
+    if maxv < 0 { maxv = 0; }
+    if a.scroll > maxv { a.scroll = maxv; a.scroll_v = 0; }
     a.need_draw = true;
   }
 }
@@ -571,7 +586,7 @@ pub fn tick(a: &mut App, now: int64) {
 pub fn scroll_by(a: &mut App, dy: int64, h: int32) {
   a.scroll += dy;
   let n = month_list(a).len() as int64;
-  let content = n * row_h() as int64;
+  let content = n * row_h() as int64 + list_pad_bottom(h);
   var maxv = content - list_h(h) as int64;
   if maxv < 0 { maxv = 0; }
   if a.scroll < 0 { a.scroll = 0; }

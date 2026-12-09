@@ -116,6 +116,31 @@ shot() {
 shot 01_welcome
 tap 180 "$SEED_Y" 12      # ابدأ ببيانات تجريبية: seed data and open the home screen
 shot 02_home
+
+# The floating + button covers the bottom-right of the list, so the list has to be able to scroll
+# its last row clear of it (state::list_pad_bottom). Swipe to the end of the list and screenshot it:
+# the last row must be fully visible with no text under the button.
+SWIPE_UP_FROM=$(( (LH - 200) * S + OFFY ))
+SWIPE_UP_TO=$(( 420 * S + OFFY ))
+k=0
+while [ "$k" -lt 5 ]; do
+  adb shell input swipe 540 "$SWIPE_UP_FROM" 540 "$SWIPE_UP_TO" 300 >/dev/null 2>&1 || true
+  sleep 2
+  k=$(( k + 1 ))
+done
+shot 02b_home_scroll_end
+if [ "$(shasum "$SHOTS/02_home.png" | cut -d' ' -f1)" = "$(shasum "$SHOTS/02b_home_scroll_end.png" | cut -d' ' -f1)" ]; then
+  fail "the list did not scroll: 02b is identical to 02_home"
+fi
+# back to the top, so the taps below land on the widgets they name
+k=0
+while [ "$k" -lt 6 ]; do
+  adb shell input swipe 540 "$SWIPE_UP_TO" 540 "$SWIPE_UP_FROM" 300 >/dev/null 2>&1 || true
+  sleep 2
+  k=$(( k + 1 ))
+done
+settle
+
 tap "$FAB_X" "$FAB_Y" 12  # the + button
 tap 66 "$KEY_Y0" 1       # 1
 tap 66 $(( KEY_Y0 + 2 * KEY_ROW )) 1   # 7
