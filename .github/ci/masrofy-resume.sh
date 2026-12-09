@@ -10,6 +10,12 @@
 # It runs on any APK so the same test can be run against the build that was sent (old) and the
 # build that carries the fix (new): old black + new painted is the difference that names the bug.
 #
+# The emulator is not the phone here: it keeps the last presented buffer in the window, so a build
+# that never repaints after a resume still shows the old frame instead of going black. That is why
+# the second half of the check is the frame count. A build that logs no new frame after the resume
+# is a build that goes black on a device that empties the window, whether or not this emulator can
+# show it.
+#
 # Usage: APK=<path> LABEL=old|new SHOTS=<dir> bash masrofy-resume.sh
 set -uo pipefail
 
@@ -30,15 +36,15 @@ fail() { echo "::error::$1"; exit 1; }
 command -v adb >/dev/null || fail "adb is not on PATH (ANDROID_HOME=$ANDROID_HOME)"
 [ -n "$APK" ] && [ -f "$APK" ] || fail "APK is not set or does not exist: '$APK'"
 
-# Mean brightness of a screenshot, 0 (black) to 1 (white).
+# Mean brightness of a screenshot, 0 (black) to 1 (white). Pillow, not ImageMagick: the runner has
+# no ImageMagick, and the first version of this script printed "n/a" for every measurement and then
+# passed on it, which is worse than no test at all.
 mean() {
-  if command -v magick >/dev/null 2>&1; then
-    magick identify -format "%[fx:mean]" "$1" 2>/dev/null
-  elif command -v convert >/dev/null 2>&1; then
-    convert "$1" -colorspace Gray -format "%[fx:mean]" info: 2>/dev/null
-  else
-    echo "n/a"
-  fi
+  python3 -c 'import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("L")
+px = list(im.getdata())
+print("%.4f" % (sum(px) / len(px) / 255.0))' "$1" 2>/dev/null || echo "n/a"
 }
 
 # Two identical screencaps 2s apart: the emulator repaints the app slowly, so a fixed sleep catches
@@ -99,10 +105,23 @@ grep -E 'surface_regen|waiting_surface|swap_fail|surface |gfx_ready|first_frame'
 
 echo "RESUME_RESULT label=$LABEL launch_mean=$M1 resumed_mean=$M2 frames_before=$F1 frames_after=$F2"
 
-# The pass condition, stated as the phone reported it: the resumed screen is not black.
-bad=$(awk -v m="$M2" 'BEGIN { print (m == "n/a" || m + 0 > 0.02) ? 0 : 1 }')
-if [ "$bad" = "1" ]; then
-  echo "::warning::$LABEL is black after leaving and re-entering the app (mean $M2)"
-  exit 0
+# The pass condition, stated as the phone reported it: the resumed screen is not black. A failed
+# measurement is inconclusive and says so, instead of passing on a number it never took.
+if [ "$M2" = "n/a" ]; then
+  echo "::warning::$LABEL: the resumed screenshot could not be measured, so this run says nothing"
+else
+  bad=$(awk -v m="$M2" 'BEGIN { print (m + 0 > 0.02) ? 0 : 1 }')
+  if [ "$bad" = "1" ]; then
+    echo "::error::$LABEL is black after leaving and re-entering the app (mean $M2)"
+    exit 1
+  fi
+  echo "$LABEL: the resumed screen is not black (mean $M2)"
 fi
-echo "$LABEL: the resumed screen is not black"
+
+# The other half of the contract, and the one the emulator can show even when it keeps the old
+# buffer: the program has to notice the surface was replaced and repaint.
+if [ "$F2" -le "$F1" ]; then
+  echo "::error::$LABEL logged no new frame after the resume (frames $F1 -> $F2): it never repainted"
+  exit 1
+fi
+echo "$LABEL: repainted after the resume (frames $F1 -> $F2)"
