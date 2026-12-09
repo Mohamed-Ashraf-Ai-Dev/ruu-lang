@@ -151,7 +151,7 @@ pub fn glow(c: &mut gfx::Canvas, cx: int32, cy: int32, radius: int32, col: uint3
       if d2 <= r2 {
         let f = 1000 - (d2 * 1000 / r2);
         let a = (f * f / 1000) * (peak as int64) / 1000;
-        if a > 0 { gfx::plot(c, x, y, col, a as uint32); }
+        if a > 0 { gfx::plot_at(c, x, y, col, a as uint32); }
       }
       x += 1;
     }
@@ -290,10 +290,10 @@ pub fn mask_round(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r
         var cv = (cov * 255.0) as int64;
         if cv > 255 { cv = 255; }
         let cover = cv as uint32;
-        gfx::plot(c, x + i, y + j, bg, cover);
-        gfx::plot(c, x + w - 1 - i, y + j, bg, cover);
-        gfx::plot(c, x + i, y + h - 1 - j, bg, cover);
-        gfx::plot(c, x + w - 1 - i, y + h - 1 - j, bg, cover);
+        gfx::plot_at(c, x + i, y + j, bg, cover);
+        gfx::plot_at(c, x + w - 1 - i, y + j, bg, cover);
+        gfx::plot_at(c, x + i, y + h - 1 - j, bg, cover);
+        gfx::plot_at(c, x + w - 1 - i, y + h - 1 - j, bg, cover);
       }
       j += 1;
     }

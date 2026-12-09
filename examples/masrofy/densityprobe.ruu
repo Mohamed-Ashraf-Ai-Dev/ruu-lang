@@ -1,0 +1,95 @@
+// densityprobe - the same screens drawn at 1x, 2x and 3x the logical grid, and what each costs.
+//
+// The phone is 1080 wide and the app lays out on a 360 wide canvas, so the build he has draws every
+// screen at a third of the resolution it is shown at and the engine stretches it. This renders the
+// same drawing code at the density the screen actually has (gfx::new_canvas_scaled), writes each one
+// out as a PPM, and times a repaint at each density so the cost of the fill rate is a number rather
+// than a worry.
+
+import gfx;
+import state;
+import app;
+import core;
+import screens;
+import ui;
+
+fn paint_ms(a: &state::App, fo: &app::Fonts, w: int32, h: int32, s: int32, iters: int64) -> int64 {
+  var c = gfx::new_canvas_scaled(w, h, s);
+  var warm: int64 = 0;
+  while warm < 3 { app::frame(&mut c, fo, a, w, h); warm += 1; }
+  let t0 = time::now_millis();
+  var i: int64 = 0;
+  while i < iters { app::frame(&mut c, fo, a, w, h); i += 1; }
+  let t1 = time::now_millis();
+  return (t1 - t0) * 1000 / iters;
+}
+
+fn shot(a: &state::App, fo: &app::Fonts, w: int32, h: int32, s: int32, name: string) {
+  var c = gfx::new_canvas_scaled(w, h, s);
+  app::frame(&mut c, fo, a, w, h);
+  match fs::write_text(name + ".ppm", gfx::ppm(&c)) {
+    Ok(_) => { print("wrote " + name + " " + to_string(c.w) + "x" + to_string(c.h) + " s " + to_string(c.s)); }
+    Err(e) => { print("write failed " + e.code); }
+  }
+}
+
+fn main() {
+  let fo = app::load_font();
+  var a = state::new_app();
+  a.today = 20261209;
+  a.mk = 202612;
+  core::seed(&mut a.st, a.today);
+  a.st.seen = true;
+  a.ring_t = 1000;
+  a.bars_t = 1000;
+  a.theme_t = 1000;
+  a.digits_t = 1000;
+  a.screen = 0;
+  a.from = 0;
+  a.trans = 1000;
+
+  print("home paint_us s1 " + to_string(paint_ms(&a, &fo, 360, 687, 1, 10)));
+  print("home paint_us s2 " + to_string(paint_ms(&a, &fo, 360, 687, 2, 10)));
+  print("home paint_us s3 " + to_string(paint_ms(&a, &fo, 360, 687, 3, 10)));
+  a.screen = 2;
+  a.from = 2;
+  print("settings paint_us s1 " + to_string(paint_ms(&a, &fo, 360, 687, 1, 10)));
+  print("settings paint_us s2 " + to_string(paint_ms(&a, &fo, 360, 687, 2, 10)));
+  print("settings paint_us s3 " + to_string(paint_ms(&a, &fo, 360, 687, 3, 10)));
+
+  // Where the device-resolution frame goes: one class of drawing off at a time, at 3x.
+  a.screen = 2;
+  a.from = 2;
+  var k: int64 = 0;
+  while k < 5 {
+    var off: int64 = 0;
+    if k == 1 { off = 1; }
+    else if k == 2 { off = 2; }
+    else if k == 3 { off = 4; }
+    else if k == 4 { off = 8; }
+    ui::pf_set(off);
+    ui::pf_reset();
+    var cs = gfx::new_canvas_scaled(360, 687, 3);
+    var wm: int64 = 0;
+    while wm < 3 { app::frame(&mut cs, &fo, &a, 360, 687); wm += 1; }
+    let t0 = time::now_millis();
+    var i2: int64 = 0;
+    while i2 < 6 { app::frame(&mut cs, &fo, &a, 360, 687); i2 += 1; }
+    let t1 = time::now_millis();
+    print("settings_s3_off" + to_string(off) + " paint_us " + to_string((t1 - t0) * 1000 / 6) + " " + ui::pf_counts());
+    k += 1;
+  }
+  ui::pf_set(0);
+
+  a.screen = 0;
+  a.from = 0;
+  shot(&a, &fo, 360, 687, 1, "home_s1");
+  shot(&a, &fo, 360, 687, 3, "home_s3");
+  a.screen = 1;
+  a.from = 1;
+  shot(&a, &fo, 360, 687, 3, "stats_s3");
+  a.screen = 2;
+  a.from = 2;
+  shot(&a, &fo, 360, 687, 1, "settings_s1");
+  shot(&a, &fo, 360, 687, 3, "settings_s3");
+}
