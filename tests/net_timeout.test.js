@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,14 +16,30 @@ import { spawn, spawnSync } from 'node:child_process';
 // The messages are pinned literally: a timeout names how long it waited, so a call that quietly
 // used the 10 second default where the program asked for 200 ms fails here.
 const dir = mkdtempSync(join(tmpdir(), 'ruu-nettimeout-'));
-const PORT = 20300 + (process.pid % 500);
-const REFUSED = PORT + 900;
+// The port is the kernel's: the server below binds 0 and reports what it was given, and the refused
+// port is one this process bound and closed. A port derived from the pid is not private to this
+// file - 20300 + pid%500 is the same number as net_tcp's 19400 + pid%500 + 1000 whenever the two
+// residues differ by 100 - and a collision takes this whole file down with EADDRINUSE before a
+// single test runs. tests/ports.test.js is the check that keeps it that way.
+let PORT;
+let REFUSED;
 let server;
+
+// A port nothing is listening on: bind 0, take the number, close it. The window between the close
+// and the client's connect is the whole machine's, so it is as safe as the number it replaces and
+// it cannot collide with another file's server.
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.on('error', reject);
+    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+  });
+}
 
 test.before(async () => {
   const src = `
     const net = require('net');
-    net.createServer((s) => {
+    const srv = net.createServer((s) => {
       s.on('error', () => {});
       let buf = '';
       s.on('data', (d) => {
@@ -33,15 +50,18 @@ test.before(async () => {
         else if (path === '/gap') { s.write('HTTP/1.0 200 OK\\r\\n\\r\\n'); s.write('a'); setTimeout(() => s.end('b'), 1500); }
         // anything else: the connection is accepted and never answered
       });
-    }).listen(${PORT}, '127.0.0.1', () => console.log('up'));
+    });
+    srv.listen(0, '127.0.0.1', () => console.log(JSON.stringify({ port: srv.address().port })));
   `;
   server = spawn(process.execPath, ['-e', src], { stdio: ['ignore', 'pipe', 'inherit'] });
-  await new Promise((res) => server.stdout.once('data', res));
+  const first = await new Promise((res) => server.stdout.once('data', res));
+  ({ port: PORT } = JSON.parse(String(first)));
+  REFUSED = await freePort();
 });
 test.after(() => { server?.kill(); rmSync(dir, { recursive: true, force: true }); });
 
 const BAD_WAIT = 'err std::bad_arg: the timeout must be a whole number of milliseconds from 1 to 600000';
-const PROGRAM = `
+const program = () => `
 fn show(r: Result<string>) {
   match r {
     Ok(s) => print("ok " + s),
@@ -58,7 +78,7 @@ fn main() {
   show(net::http_get_ms("http://127.0.0.1:${PORT}/fast", 700000));
 }
 `;
-const EXPECT = [
+const expected = () => [
   'ok fast',
   'ok fast',
   'err std::timeout: no complete response within 200 ms',
@@ -71,25 +91,25 @@ const file = join(dir, 'p.ruu');
 const ruu = (args) => spawnSync(process.execPath, ['bin/ruu.js', ...args], { encoding: 'utf8', env: { ...process.env, RUU_ZIG: process.env.RUU_ZIG ?? '' }, maxBuffer: 1 << 26 });
 
 test('interpreter: the wait covers connect, send and reply, and a bad wait never opens a socket', () => {
-  writeFileSync(file, PROGRAM);
+  writeFileSync(file, program());
   const r = ruu(['run', '--net-allow=127.0.0.1', file]);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, EXPECT);
+  assert.equal(r.stdout, expected());
 });
 test('js: same', () => {
-  writeFileSync(file, PROGRAM);
+  writeFileSync(file, program());
   const out = join(dir, 'js');
   assert.equal(ruu(['build', '--backend=js', '--net-allow=127.0.0.1', `--out=${out}`, file]).status, 0);
   const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
-  assert.equal(r.stdout, EXPECT);
+  assert.equal(r.stdout, expected());
 });
 test('llvm: same', { skip: !process.env.RUU_ZIG && 'RUU_ZIG is not set' }, () => {
-  writeFileSync(file, PROGRAM);
+  writeFileSync(file, program());
   const out = join(dir, 'll');
   const b = ruu(['build', '--backend=llvm', '--net-allow=127.0.0.1', `--out=${out}`, file]);
   assert.equal(b.status, 0, b.stderr);
   const r = spawnSync(join(out, 'program'), { encoding: 'utf8' });
-  assert.equal(r.stdout, EXPECT);
+  assert.equal(r.stdout, expected());
 });
 
 // The error codes the docs list for net:: are checked against the code that raises them, so a code

@@ -1,0 +1,27 @@
+// The sixth fixture, and the one that is about ownership rather than freshness: the field aliases a
+// buffer the caller still owns and frees. A fix that frees a string field because it is "fresh"
+// rather than because the field is its only owner turns this into a double free.
+// Expected: flat (no growth with iterations) and alive (no crash), whatever the fix decides.
+struct S {
+  n: int32,
+  s: string,
+  m: int32,
+}
+
+fn make(t: string) -> S {
+  return S { n: 1, s: t, m: 0 };
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var base = "ab" + "c";
+    var b = make(base);
+    acc = acc + (b.n as int64);
+    acc = acc + (len(b.s) as int64);
+    acc = acc + (len(base) as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}

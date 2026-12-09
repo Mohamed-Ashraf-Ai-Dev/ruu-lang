@@ -1,0 +1,23 @@
+// The same shape with a string field whose value is built at runtime. What is left is 1.00 block /
+// 32.00 B per iteration: the element's string buffer, because the element walk frees the header and
+// not the buffer. The string is read back through the element before the element is dropped, so this
+// row is a pin and not a target - whether the element or the local owns that buffer is the ownership
+// question share.ruu exists to keep open, and a free taken on a guess would be worse than the leak.
+struct Tag {
+  n: int32,
+  s: string,
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var xs: Vec<Tag> = Vec::new();
+    var s: string = to_string(12);
+    s = s + "xxxxxxxxxxxxxxxx";
+    xs.push(Tag { n: 1, s: s });
+    acc = acc + (len(xs[0].s) as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}

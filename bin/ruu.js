@@ -673,6 +673,9 @@ try {
         windowSoftInputMode: flagValue('--soft-input') ?? bm?.windowSoftInputMode,
         // Components the project declares for itself; the wrapper's come from the channel scan.
         services: bm?.services, receivers: bm?.receivers,
+        // The launch screen comes from ruu.json only: it is a declaration about the app, not a build
+        // flag, and the image path is relative to the file that declares it.
+        splash: bm?.splash ? { color: bm.splash.color, iconPath: bm.splash.icon ? join(bdir, bm.splash.icon) : null } : null,
         compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
       }));
       // See the note above: a synchronous write before exit, or the lines are lost to the pipe.

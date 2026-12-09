@@ -1481,8 +1481,13 @@ What E0707 does not refuse, and what that costs. A live reference passed to a fu
 nothing a callee can do extends a borrow's life except return it or store it through a reference,
 and the second is refused (`fn stash(h: &mut Holder, r: &Vec<int32>) { h.r = r; }` is E0707).
 Refusing every reference argument would reject ordinary code such as `f(&v)`, which is most
-programs, for no gain the two rules above do not already give. A capture is a borrow that lives as long as the closure does, not as long as the statement that
-made the closure. Handing a closure out of the block that declared what it captured is E0707:
+programs, for no gain the two rules above do not already give. E0707 refuses the borrow that would
+outlive its value because the compiler releases a value at the end of the block that declared it,
+and the rule is what keeps that release sound: a reference or capture that crossed the block
+boundary would name memory that has already been handed back, so it is refused where it would be
+read rather than left to fail later. A capture is a borrow that lives as long as the closure does,
+not as long as the statement that made the closure. Handing a closure out of the block that declared
+what it captured is E0707:
 
 ```ruu-fail
 fn main() {
@@ -1628,6 +1633,13 @@ fn main() {
  4 |   let taken = *b;
    |               ^
 ```
+
+Reading an owning field of a borrowed struct gives you a copy, and the struct keeps its own value:
+`let v = w.pairs;` inside `fn f(w: &mut W)` copies the `Vec` and leaves `w.pairs` in place, so the
+caller still reads its own pairs when the call returns. Reading an owning field of a struct you own
+moves the value out, and the field cannot be read afterwards - `let v = s.pairs;` leaves `s.pairs`
+refused with E0700. The copy is a real copy: it duplicates every block the elements own, so copying a
+large Vec of structs costs one allocation per element. Take it out of a loop when the field is large.
 
 ```ruu-fail
 struct Counter { n: int32 }

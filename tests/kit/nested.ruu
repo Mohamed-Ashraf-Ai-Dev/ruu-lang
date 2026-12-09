@@ -5,6 +5,8 @@
 import kit;
 import kittext;
 
+
+
 fn main() {
   var row = kit::box_row(6, kit::pad(4));
   kit::add(&mut row, kit::leaf("one", kit::hug(), kit::hug()));
@@ -13,9 +15,7 @@ fn main() {
   kit::add(&mut cardb, row);
   var outer = kit::box_col(0, kit::pad(0));
   kit::add(&mut outer, cardb);
-  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
-  // without metrics traps, so a test that wants the old numbers says so here.
-  kittext::apply(&mut outer, &kittext::fixed_metrics());
+  kittext::apply(&mut outer, &kittext::bitmap_metrics(20));
   kit::layout(&mut outer, 400, 300);
   let c = &outer.children[0];
   let r = &c.children[0];
@@ -28,9 +28,7 @@ fn main() {
   kit::add(&mut inner, kit::leaf("de", kit::hug(), kit::hug()));
   var row2 = kit::box_row(0, kit::pad(0));
   kit::add(&mut row2, inner);
-  // Pinned to the default 8px/char table: a hug text leaf that reaches kit::layout
-  // without metrics traps, so a test that wants the old numbers says so here.
-  kittext::apply(&mut row2, &kittext::fixed_metrics());
+  kittext::apply(&mut row2, &kittext::bitmap_metrics(20));
   kit::layout(&mut row2, 400, 300);
   print("inner " + to_string(row2.children[0].rect.w) + "x" + to_string(row2.children[0].rect.h));
 }

@@ -40,6 +40,13 @@ permissions:
 #   * a pull_request run is cancelled by a newer pull_request run on the same ref, and only by that.
 #     The head it measured is superseded, so finishing it is waste, and on 7 December a full test job
 #     took 46 minutes while runs queued behind runner capacity.
+# Concurrency: the group carries the event kind, and nothing cancels anything except a
+# pull_request run superseding the pull_request run it replaces. Two consequences are deliberate:
+# a workflow_dispatch never cancels the run in flight at its ref, and a push never cancels a
+# dispatch. Do not go back to a group of `ci-${{ github.ref }}` with cancel-in-progress true - on
+# that form a dispatch at a branch silently kills the device run and the seventy-minute test job
+# already measuring that head, and a killed run's artifacts are then evidence from a run somebody
+# stopped.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -175,6 +182,12 @@ jobs:
       - name: Skip gate
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/smoke.tap"
 
+      # A tracked .pyc is a cache that drifts with whoever ran the generator, and this tree carried
+      # one until it was removed with the Arabic landing. The rule lives in a required context so the
+      # next one fails here instead of arriving quietly.
+      - name: No tracked bytecode
+        run: node tools/tracked-cache-check.mjs
+
   # std_differential runs about 130 s whole, which is longer than a job should pay for one suite.
   # The suite takes RUU_STD_DIFF_SLICE=i/n and splits its names by index over one list, so the
   # slices are disjoint and their union is every generated call. The count comes from the matrix
@@ -226,14 +239,21 @@ jobs:
         if: always()
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/stddiff.tap"
 
-  test:
-    name: test (node ${{ matrix.node }})
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+  test-lanes:
+    name: test lane ${{ matrix.lane }} of 2 (node ${{ matrix.node }})
+    # No event gate. This job was workflow_dispatch-and-schedule only, so a pull_request run skipped
+    # it and reported green: on 47988704530 the job is completed/skipped while the PR read as
+    # successful. test:rest is the only lane that runs tests/shape_split.test.js, tests/arabic_hb.test.js
+    # and the rest of the suite at all, so a green PR said nothing about them. The emulator, fuzz,
+    # physics, site and conformance-native rows stay dispatch-only; this one does not, because it is
+    # what "the suite passed" means.
     runs-on: ubuntu-latest
-    # This job now carries only the wasm and rest lanes. On v50 the rest lane alone took 52
-    # minutes, so 100 minutes leaves room for the wasm lane and a slow suite without letting the
-    # cap decide whether the run passes.
-    timeout-minutes: 100
+    # This job carries one lane of the suite. On v50 the rest lane alone took 52 minutes,
+    # and the cap was set to 100 on that number. At e4e554af the job was still inside "Test
+    # (everything else)" when the 100 minutes ran out, so the cap cancelled the run instead of
+    # guarding it, and a cancel is neither a pass nor a failure: it is the gate deciding nothing.
+    # 180 is a hang guard with room over the slowest suite measured so far, not a budget.
+    timeout-minutes: 180
     env:
       # tests/stdruu_ext.test.js case_sweep_full skipped itself as "on demand: set RUU_STD_SLOW=1" on
       # the claim that it costs minutes of interpreter time. Measured on four backends it takes 25 s
@@ -247,12 +267,34 @@ jobs:
         # node 20 does not; node 20 is end-of-life, and six tests that cannot run there are
         # worse than an honest single-version matrix. The local battery runs node 22 too.
         node: [22]
+        # Two lanes, one per runner. The split is computed from measured per-file cost, never written
+        # here: tools/test-lanes.mjs partitions the pool and `test` below checks the union. Sharding
+        # wider is this list plus the same number in the two --lanes calls in the steps below.
+        lane: [0, 1]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+
+      # tests/arabic_wide_asset.test.js runs tools/arabic_wide_audit.py, which imports uharfbuzz and
+      # fontTools. This job installed neither, so the three wide-subset cases died at the import line
+      # on 48095915554 and never measured the asset: red for a missing module, not a failing audit.
+      # The arabic job installs fontTools only and does not run these files, which is why nothing
+      # caught it. Versions are the pair the audit was run against here: 3 tests, 3 pass, 0 fail.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install fontTools and uharfbuzz for the wide-subset audit
+        run: |
+          set -euo pipefail
+          pip install --quiet 'fonttools==4.65.0' 'uharfbuzz==0.56.4'
+          # A wheel that installs but does not import is a different failure from one that does not
+          # install, and pip's exit code only reports the second. Prove the modules are importable
+          # here, so a broken dependency is a setup failure and never three test failures.
+          python -c 'import uharfbuzz, fontTools; print("uharfbuzz", uharfbuzz.__version__, "fontTools", fontTools.version)'
 
       # tests/bridge_host.test.js runs the direct JNI path and the events ring buffer in a real JVM,
       # and skipped both ("set RUU_JVM_LIB to a libjvm.so") because this job had no JDK. A skip that
@@ -434,93 +476,177 @@ jobs:
           ls -l "$RUNNER_TEMP/shim/libshimenv.a"
           echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
 
-      # The wasm suites spawn zig cc and a node worker per case, so a few of them at once can
-      # starve a 4-core runner: children then die with no output and a null status, which reads
-      # as a wrong answer instead of a load problem. They run in their own serial lane; the rest
-      # of the battery keeps the default concurrency.
+      # The wasm suites spawn zig cc and a node worker per case, so a few of them at once can starve
+      # a 4-core runner: children then die with no output and a null status, which reads as a wrong
+      # answer instead of a load problem. That is why every lane runs at --test-concurrency=1 (set in
+      # tests/run-tests.mjs) and why each lane gets a runner of its own instead of sharing one with the
+      # other lane: two lanes on one box would put two of these test processes on four cores, which is
+      # the shape that produced the null statuses.
       #
-      # Every lane records its own outcome and the gate below turns the run red if any of them
-      # failed. One red lane must never cost us the rest of the picture: before this, the first
-      # failing test step stopped the job, so a single wasm test meant no full battery and no
-      # conformance run at all. A continue-on-error step alone is not enough - it reports failed
-      # but leaves the job green - so the gate is what fails the run.
-      - name: Test (wasm suites, serial lane)
-        id: wasm
+      # What this lane runs is computed, not written here: every tests/*.test.js with no job of its own,
+      # partitioned by measured cost. A lane that quietly ran a different set is caught by `test`, which
+      # compares the union of these lists against the tree it checks out.
+      - name: What this lane runs
+        id: lane
+        run: |
+          set -euo pipefail
+          node tools/test-lanes.mjs --lanes 2 --lane ${{ matrix.lane }} --list > "$RUNNER_TEMP/lane.files"
+          node tools/test-lanes.mjs --lanes 2 --summary
+          echo "lane ${{ matrix.lane }}: $(wc -l < "$RUNNER_TEMP/lane.files") files"
+
+      # The lanes run at the same time on separate runners, and this is the step whose wall clock the
+      # run costs. The wasm files are in the pool, not in a lane of their own, so the partition can put
+      # a wasm file beside a cheap one instead of leaving one lane with four times the work.
+      - name: Test (lane ${{ matrix.lane }} of 2)
+        id: tests
         continue-on-error: true
         env:
           # Exported here as well as on the PATH: 52 top-level test files read process.env.RUU_ZIG
           # directly and tests/_fourway.js gates twelve more on it, so a PATH-only zig made those
-          # tests skip their llvm and wasm cases while the job stayed green. The parity tests for
-          # the Vec and enum fixes were among them, which is the one lane those fixes were for.
+          # tests skip their llvm and wasm cases while the job stayed green.
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: |
           set -o pipefail
-          npm run test:wasm:tap 2>&1 | tee "$RUNNER_TEMP/wasm.tap"
+          node tests/run-tests.mjs $(cat "$RUNNER_TEMP/lane.files") -- --test-reporter=tap 2>&1 | tee "$RUNNER_TEMP/lane.tap"
 
-      - name: Test (everything else)
-        id: rest
-        continue-on-error: true
-        env:
-          RUU_ZIG: ${{ runner.temp }}/zig/zig
+      # This lane's own pass and fail counts, read from its own TAP. A lane is never described by a
+      # number another lane produced, and the record carries the file list it actually ran.
+      - name: This lane's counts
+        if: always()
         run: |
-          set -o pipefail
-          npm run test:rest:tap 2>&1 | tee "$RUNNER_TEMP/rest.tap"
+          node tools/test-lanes.mjs --lanes 2 --lane ${{ matrix.lane }} \
+            --counts "$RUNNER_TEMP/lane.tap" --files "$RUNNER_TEMP/lane.files" \
+            --out "$RUNNER_TEMP/lane.json"
 
-      # A skip is not a pass. Every lane's TAP is read by tools/skip-gate.mjs, which fails the job
-      # for any skip whose reason tests/skip-allowlist.txt does not carry. Without this, forgetting
-      # a toolchain turns a whole lane into a no-op that still reports green.
-      - name: Skip gate
+      # A skip is not a pass. tools/skip-gate.mjs fails the lane for any skip whose reason
+      # tests/skip-allowlist.txt does not carry, and it runs per lane so the reason is read where the
+      # TAP was written.
+      - name: Skip gate (this lane)
         id: skips
         continue-on-error: true
         if: always()
-        run: node tools/skip-gate.mjs "$RUNNER_TEMP/wasm.tap" "$RUNNER_TEMP/rest.tap"
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/lane.tap"
 
-      # The one place the job's status comes from: red when any lane failed, green only when all
-      # of them passed, and the summary table says which lane was which.
+      # The release's leak floor stays on one lane: it takes 0.1 minutes, and moving it into `test`
+      # would give the gate job a toolchain it otherwise does not need. n stays pinned at 1,000,000 for
+      # the reason the old single-job step gave: at 20,000 the same tool exits 1 on page noise alone.
+      - name: Leak shapes (native, exact, n pinned)
+        if: matrix.lane == 0
+        run: node tools/leak-check.mjs --backend=llvm --n=1000000
+
+      - name: Upload this lane's record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lane-${{ matrix.lane }}
+          path: |
+            ${{ runner.temp }}/lane.json
+            ${{ runner.temp }}/lane.files
+          if-no-files-found: warn
+
+      # One red lane must never cost us the rest of the picture, and a continue-on-error step alone
+      # reports failed while leaving the job green, so this is what fails the lane.
       - name: Lane gate
         if: always()
         run: |
           set -uo pipefail
-          wasm='${{ steps.wasm.outcome }}'
-          rest='${{ steps.rest.outcome }}'
+          tests='${{ steps.tests.outcome }}'
           skips='${{ steps.skips.outcome }}'
           {
-            echo "| lane | outcome |"
+            echo "| lane ${{ matrix.lane }} | outcome |"
             echo "| --- | --- |"
-            echo "| wasm (serial) | $wasm |"
-            echo "| everything else | $rest |"
+            echo "| tests | $tests |"
             echo "| skip gate | $skips |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "wasm=$wasm rest=$rest skips=$skips"
+          echo "lane=${{ matrix.lane }} tests=$tests skips=$skips"
           bad=0
-          for lane in "wasm:$wasm" "rest:$rest" "skips:$skips"; do
+          for lane in "tests:$tests" "skips:$skips"; do
             name="${lane%%:*}"
             outcome="${lane#*:}"
             case "$outcome" in
               success) ;;
               skipped)
                 if [ "$name" = "skips" ]; then
-                  echo "::error::the skip gate did not run, so no lane's skips were audited"; bad=1
+                  echo "::error::the skip gate did not run, so this lane's skips were not audited"; bad=1
                 fi ;;
-              *) echo "::error::the $name lane did not pass (outcome: $outcome)"; bad=1 ;;
+              *)
+                echo "::error::lane ${{ matrix.lane }} $name did not pass (outcome: $outcome)"; bad=1
+                # Name the file and the assertion. A red that says only "lane 1" gets re-litigated
+                # every time it happens; the TAP already carries both, so quote it.
+                if [ "$name" = "tests" ] && [ -f "$RUNNER_TEMP/lane.tap" ]; then
+                  while IFS= read -r f; do
+                    [ -n "$f" ] && echo "::error::lane ${{ matrix.lane }}: $f"
+                  done <<< "$(grep -aE '^not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^not ok [0-9]+ - //' | head -20)"
+                  while IFS= read -r a; do
+                    [ -n "$a" ] && echo "::error::lane ${{ matrix.lane }} assertion: $a"
+                  done <<< "$(grep -aE '^ +not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^ +not ok [0-9]+ - //' | head -20)"
+                fi ;;
             esac
           done
           exit $bad
 
-      # The release's leak floor, run here so a candidate gets its number before anything is tagged.
-      # tools/leak-check.mjs measures the ten shapes docs/STABILITY.md promises are freed, by peak
-      # RSS at n and at 2n, and it is the only leak figure a tag may cite that anyone can repeat:
-      # it is in the tree, and this job runs it on the candidate.
-      #
-      # n is pinned at 1,000,000 on purpose. At n=20,000 the same tool reports vecvec at 8.4 B per
-      # iteration and exits 1 on page noise alone; at 100,000 it reads 0.3 and at 1,000,000 it reads
-      # 0.0. A shorter loop turns the bar into a coin flip, and the next person to lower n for speed
-      # would make the gate green by measuring less.
-      #
-      # This is not the page's per-redraw leak. That is a different instrument and a different
-      # question, and no number here answers it.
-      - name: Leak shapes (native, exact, n pinned)
-        run: node tools/leak-check.mjs --backend=llvm --n=1000000
+  # The job that decides, and it keeps the name the gate is read by: `test (node 22)`. It runs no
+  # tests. It recomputes the partition from the tree, checks that the union of the lanes' own file
+  # lists is that set exactly once, and is red unless every lane job succeeded. A cancelled, skipped
+  # or failed lane is red here and never green: a run that measured nothing must not read as a pass,
+  # and a lane that silently skipped a file is named by file.
+  test:
+    name: test (node ${{ matrix.node }})
+    needs: test-lanes
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lane-*
+          path: ${{ runner.temp }}/lanes
+
+      # Fatal: a lane with no record, a lane whose set is not what this tree computes for it, a file no
+      # lane ran, a file two lanes ran, a lane whose TAP has no summary, a lane with a failing test, and
+      # a summed test count at or below 99.5% of the baseline recorded with the measurement. A count
+      # between the floor and the baseline warns instead of failing, so churn does not flake the gate.
+      - name: Lane union check
+        id: union
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          ls -lR "$RUNNER_TEMP/lanes" || true
+          node tools/test-lanes.mjs --lanes 2 --check --records "$RUNNER_TEMP/lanes"
+
+      - name: Gate
+        if: always()
+        run: |
+          set -uo pipefail
+          lanes='${{ needs['test-lanes'].result }}'
+          union='${{ steps.union.outcome }}'
+          {
+            echo "| what | outcome |"
+            echo "| --- | --- |"
+            echo "| lane jobs | $lanes |"
+            echo "| lane union check | $union |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "lanes=$lanes union=$union"
+          bad=0
+          if [ "$lanes" != success ]; then
+            echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
+            bad=1
+          fi
+          if [ "$union" != success ]; then
+            echo "::error::the lane union check did not pass; the step above names what it found"
+            bad=1
+          fi
+          exit $bad
 
   # The conformance suite is its own job on purpose. It runs 231 programs through three backends
   # and takes roughly 10 s per program, so about 39 minutes on its own. While it shared the test
@@ -1187,6 +1313,13 @@ jobs:
             exit 1
           fi
           echo "kvm is present and writable"
+
+      # The launch readiness check is decided by a parse of /proc/<pid>/stat, where the command name
+      # sits in parentheses and can hold spaces and parentheses of its own. That parse is checked
+      # here, against a name with both, before the emulator is asked to prove anything: a parse that
+      # reads the wrong field would make every launch look new, or none of them.
+      - name: The launch epoch parse reads starttime through a command name with a space
+        run: bash tools/device-epoch-selftest.sh
 
       # The device script builds one example on the runner and runs it, so the Ruu side of the
       # bridge is exercised by a real program and not only by the Java. That build needs the

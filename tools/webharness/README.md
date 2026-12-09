@@ -50,7 +50,7 @@ Flags on a test:
 
 - `xfail: 'ID: what is wrong'` marks a known defect. The runner prints XFAIL when it fails
   as expected, and XPASS when it starts passing, which means the defect is fixed and the flag
-  should come off. This is how `tests/defects.mjs` tracks the open bugs.
+  should come off. This is how `tools/webharness/tests/defects.mjs` tracks the open bugs.
 - `skip: 'reason'` skips it.
 
 ## Page API (`tools/webharness/driver.mjs`)

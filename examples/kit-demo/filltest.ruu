@@ -1,0 +1,93 @@
+// A fill must paint the same pixels wherever the shape sits.
+//
+// The bug this pins: a refactor gave the span emitter the parameter order (x0, x1, y) while every
+// call site passed (x0, y, x1), so a span that belonged on one row was painted on the row named by
+// its own x coordinate. The triangle below is filled at its own position, then again a whole number
+// of pixels to the right, down, and both ways. Every rendering must be identical pixel for pixel,
+// so any transposition of a span's row with a span's end shows up as a non-zero count here.
+import gfx;
+import paths;
+
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+// Count pixels that differ from the saved rendering, reading the canvas at (dx, dy) from the window.
+fn diffs(c: &gfx::Canvas, saved: &Vec<int64>, dx: int64, dy: int64) -> int64 {
+  var bad: int64 = 0;
+  var y: int64 = 8;
+  while y < 42 {
+    var x: int64 = 8;
+    while x < 64 {
+      let v = ((gfx::px_get(c, (x + dx) as int32, (y + dy) as int32) as int64 / 65536) % 256);
+      if v != saved[((y - 8) * 56 + (x - 8)) as uint64] { bad += 1; }
+      x += 1;
+    }
+    y += 1;
+  }
+  return bad;
+}
+
+fn main() {
+  var up: int64 = 0;
+  while up == 0 { up = unsafe { ruu_gfx_ready() }; }
+  let sw = unsafe { ruu_gfx_width() };
+  let sh = unsafe { ruu_gfx_height() };
+  var c = gfx::new_canvas(sw as int32, sh as int32);
+
+  // The reference rendering, at the shape's own position.
+  var p = paths::new();
+  paths::move_to(&mut p, 10.0, 10.0);
+  paths::line_to(&mut p, 60.0, 12.5);
+  paths::line_to(&mut p, 30.0, 40.0);
+  paths::close(&mut p);
+  gfx::clear(&mut c, gfx::rgba(0, 0, 0, 255));
+  paths::fill_nonzero(&mut c, &p, gfx::rgba(255, 255, 255, 255));
+
+  var saved: Vec<int64> = Vec::new();
+  var y: int64 = 8;
+  while y < 42 {
+    var x: int64 = 8;
+    while x < 64 {
+      saved.push(((gfx::px_get(&c, x as int32, y as int32) as int64 / 65536) % 256));
+      x += 1;
+    }
+    y += 1;
+  }
+
+  // The same triangle, 23 px right and 25 px down.
+  var p2 = paths::new();
+  paths::move_to(&mut p2, 33.0, 35.0);
+  paths::line_to(&mut p2, 83.0, 37.5);
+  paths::line_to(&mut p2, 53.0, 65.0);
+  paths::close(&mut p2);
+  gfx::clear(&mut c, gfx::rgba(0, 0, 0, 255));
+  paths::fill_nonzero(&mut c, &p2, gfx::rgba(255, 255, 255, 255));
+  let d: int64 = diffs(&c, &saved, 23, 25);
+
+  // 25 px down only.
+  var p3 = paths::new();
+  paths::move_to(&mut p3, 10.0, 35.0);
+  paths::line_to(&mut p3, 60.0, 37.5);
+  paths::line_to(&mut p3, 30.0, 65.0);
+  paths::close(&mut p3);
+  gfx::clear(&mut c, gfx::rgba(0, 0, 0, 255));
+  paths::fill_nonzero(&mut c, &p3, gfx::rgba(255, 255, 255, 255));
+  let dy: int64 = diffs(&c, &saved, 0, 25);
+
+  // 23 px right only.
+  var p4 = paths::new();
+  paths::move_to(&mut p4, 33.0, 10.0);
+  paths::line_to(&mut p4, 83.0, 12.5);
+  paths::line_to(&mut p4, 53.0, 40.0);
+  paths::close(&mut p4);
+  gfx::clear(&mut c, gfx::rgba(0, 0, 0, 255));
+  paths::fill_nonzero(&mut c, &p4, gfx::rgba(255, 255, 255, 255));
+  let dx: int64 = diffs(&c, &saved, 23, 0);
+
+  if d == 0 && dy == 0 && dx == 0 {
+    print("FILL-INVARIANT-OK diffs=0 y=0 x=0");
+  } else {
+    print("FILL-INVARIANT-FAIL diffs=" + to_string(d) + " y=" + to_string(dy) + " x=" + to_string(dx));
+  }
+}

@@ -12,14 +12,19 @@ const { findZig } = llvmInternals;
 // stdout, exit status and trap position must match the interpreter byte for byte.
 // Skipped, not passed, when zig is missing.
 //
-// Parity is byte for byte except for one class of difference, written down here because it has now
-// come up twice (BUILT_CAP_HINT below and BUILT_ROOT_HINT): a built binary may end a message with a
-// parenthetical hint that is only true of something fixed at build time (the capabilities it was
-// built with, the filesystem root it was built with), and the interpreter must not say it, because
-// there the same sentence is false. Parity compares the message without that parenthetical, one
-// named string per fixture and per backend, and a check fails if the built binary stops carrying
-// it so the allowance goes with its cause. A third difference of this kind gets its own named
-// string next to these two; it never widens either of them.
+// Parity is byte for byte except for one class of difference, written down here because it keeps
+// coming up: a built binary may say something the interpreter must not, because it is only true of
+// something fixed at build time. One case is live (BUILT_CAP_HINT below, the capabilities the binary
+// was built with). It is one named string per fixture and per backend, and a check fails if the
+// built binary stops saying it, so the allowance goes red with its cause rather than outliving it.
+//
+// A second case is gone, and its allowance with it. Until a8b17119 the built binary's outside-root
+// refusal ended with a parenthetical naming the root baked in at build time; the interpreter could
+// not say that, so this test masked the parenthetical out. a8b17119 took it out of the built
+// message on purpose so every backend says one sentence, and tests/fs_root_message.test.js now pins
+// that on all four backends. The mask had nothing left to hide, the guard on it reported exactly
+// that, and the allowance is removed rather than widened to cover the new message. A new difference
+// of this kind gets its own named string; it never widens an existing one.
 const zig = (() => { try { return findZig(); } catch { return null; } })();
 const root = new URL('./fixtures/std_llvm/', import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), 'std-llvm-'));
@@ -52,15 +57,10 @@ for (const f of readdirSync(root).filter((x) => x.endsWith('.ruu'))) {
       const c = spawnSync(run[0], run.slice(1), { encoding: 'utf8', input, ...(isFs ? {cwd:work} : {}) });
       const plain = (t) => t.split('\n').filter((l) => !/Warning|trace-warnings|runtime error|^\s+(at |\^)|^\s*$/.test(l)).join('\n');
       assert.equal(plain(c.stderr), plain(a.stderr));
-      // A built binary has its filesystem root baked in at build time, and its escape error says so
-      // and says how to change it; the interpreter's root is the directory it was started in, so
-      // that sentence would be wrong there. That one parenthesis is the only allowance, only for the
-      // fixture that prints the message and only on the two built backends: the native name and the
-      // path are still compared byte for byte.
-      const BUILT_ROOT_HINT = " (this binary's root, baked in at build time; rebuild with --fs-root=<dir> or --fs-open)";
-      const rootAllowance = f === 'fs_natives.ruu' && backend !== 'js';
-      const builtOut = rootAllowance ? mask(c.stdout).split(BUILT_ROOT_HINT).join('') : mask(c.stdout);
-      assert.equal(builtOut, a.stdout);
+      // An outside-root refusal reads the same on every backend: a8b17119 took the build-time
+      // parenthetical out of the built message so all four say one sentence, and
+      // tests/fs_root_message.test.js pins that. There is no allowance here to hide a difference.
+      assert.equal(mask(c.stdout), a.stdout);
       assert.equal(c.status, a.status);
       // The js backend gives the crypto trap no line and column: known gap, see the fixture.
       // A built binary cannot be handed a capability at run time the way `ruu run --cap=` can, so
@@ -76,9 +76,6 @@ for (const f of readdirSync(root).filter((x) => x.endsWith('.ruu'))) {
       else assert.match(c.stderr, /runtime error \[crypto\] /);
       // Prove the allowance is in use rather than incidental: if the built trap ever stops saying
       // it was built without the capability, this goes red so the allowance gets removed with it.
-      // The allowance is in use, not incidental: if the built message stops carrying the hint, this
-      // goes red so the allowance is removed with it.
-      if (rootAllowance) assert.ok(c.stdout.includes(BUILT_ROOT_HINT), 'the built binary no longer carries the root hint, remove the allowance');
       if (capAllowance) assert.ok(trap(c.stderr).includes(BUILT_CAP_HINT), `the built trap no longer carries the built-binary hint, remove the allowance: ${trap(c.stderr)}`);
     });
   }
