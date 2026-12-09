@@ -84,6 +84,14 @@ const beValue = (b) => b.reduce((acc, x) => (acc << 8n) | BigInt(x), 0n);
 
 export function register(reg) {
   reg.define('binary::len', 1, safe((b) => BigInt(bytesOf(b).length)));
+  // Unchecked byte read: 0 outside the buffer, no Result. The font parsers walk tables byte
+  // by byte, and a Result per byte was the cost of shaping.
+  reg.define('binary::at', 2, safe((b, i) => {
+    const buf = bytesOf(b);
+    const at = Number(i);
+    if (!(at >= 0) || at >= buf.length) return 0n;
+    return BigInt(buf[at]);
+  }));
   reg.define('binary::get', 2, safe((b, i) => {
     const buf = bytesOf(b);
     const at = index(i);

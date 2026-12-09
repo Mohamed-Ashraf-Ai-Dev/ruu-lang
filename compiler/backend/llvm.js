@@ -3073,6 +3073,7 @@ const STD_NATIVES = {
   '$bytes_eq': { c: 'ruu_std_bytes_eq', args: ['ptr', 'ptr'], ret: 'bool' },
   'binary::len': { c: 'ruu_std_bin_len', args: ['ptr'], ret: 'i64' },
   'binary::get': { c: 'ruu_std_bin_get', args: ['ptr', 'i64'], ret: 'ptr' },
+  'binary::at': { c: 'ruu_std_bin_at', args: ['ptr', 'i64'], ret: 'i64' },
   'binary::slice': { c: 'ruu_std_bin_slice', args: ['ptr', 'i64', 'i64'], ret: 'ptr' },
   'binary::concat': { c: 'ruu_std_bin_concat', args: ['ptr', 'ptr'], ret: 'ptr' },
   'binary::repeat': { c: 'ruu_std_bin_repeat', args: ['ptr', 'i64'], ret: 'ptr', loc: true },
@@ -15473,6 +15474,19 @@ char* ruu_std_bin_get(const char* b, int64_t i) {
   if (i >= n) return std_err_fmt("std::out_of_range", "index %lld is out of range for length %lld", i, n);
   return std_ok_i64((int64_t)((const unsigned char*)b)[8 + i]);
 }
+// Main carries this ahead of the stdlib that calls it: the app branch's stdlib reads bytes
+// with binary::at in gsub.ruu, ttf.ruu and shape.ruu, where a Result per byte was the cost of
+// shaping. Copied verbatim from 4b30d22, which added it in 270a42f "binary: add binary::at, a
+// byte read with no Result block". Nothing on main calls it yet.
+// Unchecked byte read: 0 outside the buffer, no Result block. The font parsers walk tables
+// byte by byte (u16/tag4 in gsub.ruu and ttf.ruu), and a Result per byte was the cost of
+// shaping: one box plus a match for every byte of every table lookup.
+int64_t ruu_std_bin_at(const char* b, int64_t i) {
+  if (b == NULL || i < 0) return 0;
+  int64_t n = crypto_len(b);
+  if (i >= n) return 0;
+  return (int64_t)((const unsigned char*)b)[8 + i];
+}
 char* ruu_std_bin_slice(const char* b, int64_t lo, int64_t hi) {
   if ((uint64_t)lo > 9007199254740991ULL) return std_err("std::out_of_range", "start is too large");
   if ((uint64_t)hi > 9007199254740991ULL) return std_err("std::out_of_range", "end is too large");
@@ -17431,6 +17445,68 @@ int64_t ruu_gfx_fb_init(int64_t w, int64_t h) {
   g_fb_w = w; g_fb_h = h;
   return 1;
 }
+// Main carries these two ahead of the kit that calls them: engine/gpu/gfx.llvm.ruu on the app
+// branch exposes gfx::boottime_ms() and gfx::proc_start_ms(), and an Android build links the
+// freestanding runtime emitted here with no shim to supply them. Copied verbatim from 4b30d22,
+// which added them in b9362a4 "gfx: expose CLOCK_BOOTTIME, and say what /proc start really
+// measures". Nothing on main calls them yet.
+// Milliseconds from this process starting to now, from the kernel's own record rather than from
+// anything the program did: field 22 of /proc/self/stat is the start time in CLOCK_BOOTTIME ticks,
+// and CLOCK_BOOTTIME is the clock that keeps counting across a suspend. "Now" comes from the same
+// clock the kernel counted with, and the tick rate from sysconf, never from an assumed 100.
+// The four libc calls below are declared by hand because this translation unit has no headers.
+#define RUU_O_RDONLY 0
+#define RUU_CLOCK_BOOTTIME 7
+#define RUU_SC_CLK_TCK 2
+int open(const char*, int, ...);
+long read(int, void*, unsigned long);
+int close(int);
+long sysconf(int);
+int64_t ruu_gfx_proc_start_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(RUU_CLOCK_BOOTTIME, &ts) != 0) return 0;
+  int64_t now_ms = (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+  int fd = open("/proc/self/stat", RUU_O_RDONLY);
+  if (fd < 0) return 0;
+  char buf[1024];
+  long n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n <= 0) return 0;
+  buf[n] = 0;
+  long i = 0;
+  while (i < n && buf[i] != '(') i++;      // the comm field can hold spaces and parentheses
+  while (i < n && buf[i] != ')') i++;
+  if (i >= n) return 0;
+  i++;
+  int field = 2;
+  int64_t start_ticks = 0;
+  while (i < n && field < 22) {
+    while (i < n && buf[i] == ' ') i++;
+    if (i >= n) break;
+    field++;
+    if (buf[i] >= '0' && buf[i] <= '9') {
+      int64_t v = 0;
+      while (i < n && buf[i] >= '0' && buf[i] <= '9') { v = v * 10 + (buf[i] - '0'); i++; }
+      if (field == 22) { start_ticks = v; break; }
+    } else {
+      while (i < n && buf[i] != ' ') i++;
+    }
+  }
+  if (start_ticks <= 0) return 0;
+  long ticks = sysconf(RUU_SC_CLK_TCK);
+  if (ticks <= 0) ticks = 100;
+  return now_ms - start_ticks * 1000 / (int64_t)ticks;
+}
+
+// Milliseconds on CLOCK_BOOTTIME, the clock that keeps counting across a suspend. It is the same
+// clock the Android wrapper stamps a launch with (SystemClock.elapsedRealtime), so a timestamp
+// taken in Java can be subtracted from this with no unit and no epoch in between.
+int64_t ruu_gfx_boottime_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(RUU_CLOCK_BOOTTIME, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
 int64_t ruu_gfx_fb_width(void) { return g_fb_w; }
 int64_t ruu_gfx_fb_height(void) { return g_fb_h; }
 void ruu_gfx_fb_fill(int64_t v) {
