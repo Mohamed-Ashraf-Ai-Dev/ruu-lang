@@ -132,5 +132,39 @@ fn main() {
     " against a predicted " + to_string(e_pred));
   if !e_ok { fails += 1; }
 
+  // (e) A belt on a ramp runs along the face, not along x. One direction and one speed is the model: the
+  // direction is the ramp's own tangent, so a crate on it is carried along the slope instead of being pushed
+  // horizontally into the face. At 15 degrees with the belt at 3 units/s the surface velocity is
+  // (3 cos 15, 3 sin 15) = (2.897777478867205, 0.7764571353075622), and the crate has to end up moving at
+  // exactly that, because it has caught up with the belt.
+  let rth = 0.2617993877991494;
+  var wf = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wf, 1.0 / 60.0);
+  let ramp = physics::add_static_box_rot(&mut wf, 0.0, 0.0, 40.0, 1.0, rth);
+  let rcrate = physics::add_box(&mut wf, 0.0, -1.2, 0.5, 0.5, 1.0);
+  physics::set_friction(&mut wf, ramp, 0.4);
+  physics::set_friction(&mut wf, rcrate, 0.4);
+  let f_dir = physics::set_conveyor_dir(&mut wf, ramp, fmath::cos(rth), fmath::sin(rth));
+  let f_sp = physics::set_conveyor(&mut wf, ramp, 3.0);
+  var fi: int64 = 0;
+  while fi < 20 { physics::step(&mut wf, 1.0 / 60.0); fi += 1; }
+  let f_y0 = physics::y(&wf, rcrate);
+  fi = 0;
+  while fi < 150 { physics::step(&mut wf, 1.0 / 60.0); fi += 1; }
+  let f_vx = physics::velocity_x(&wf, rcrate);
+  let f_vy = physics::velocity_y(&wf, rcrate);
+  let f_px = 3.0 * fmath::cos(rth);
+  let f_py = 3.0 * fmath::sin(rth);
+  let f_dirx = physics::conveyor_dir_x(&wf, ramp);
+  let f_diry = physics::conveyor_dir_y(&wf, ramp);
+  let f_ok = f_dir && f_sp && fmath::abs(f_vx - f_px) < 0.01 && fmath::abs(f_vy - f_py) < 0.01 &&
+    fmath::abs(f_dirx - fmath::cos(rth)) < 1.0e-12 && fmath::abs(f_diry - fmath::sin(rth)) < 1.0e-12;
+  print((if f_ok { "PASS " } else { "FAIL " }) +
+    "a belt on a ramp runs along the face: the direction reads (" + to_string(f_dirx) + ", " + to_string(f_diry) +
+    "), the crate's velocity is (" + to_string(f_vx) + ", " + to_string(f_vy) + ") against the belt surface (" +
+    to_string(f_px) + ", " + to_string(f_py) + "), and it has climbed from y " + to_string(f_y0) + " to y " +
+    to_string(physics::y(&wf, rcrate)));
+  if !f_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
