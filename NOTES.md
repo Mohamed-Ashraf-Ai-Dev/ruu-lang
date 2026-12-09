@@ -16,3 +16,8 @@ What it holds, from c8d608d4 to 61d1a361:
   three commits that went to main by way of #49.
 
 Read the pull requests, not this branch. It is here so the work is not lost.
+
+The committer on six of the eleven commits (873be76, 4265e51, 9bee0ea, 716b1a5, 5c8a369, b743cdb) is
+the build identity of the sandbox that cut them, not a person's address and not the account's. The author
+column is the account's noreply identity on all eleven. Left as cut: nothing depends on this branch and
+rewriting pushed history for a cosmetic field is not worth the risk.
