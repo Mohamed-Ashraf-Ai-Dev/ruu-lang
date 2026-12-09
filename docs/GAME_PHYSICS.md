@@ -691,6 +691,48 @@ gone through the platform's underside at y 0.5, and the pair list ends holding o
 resting on top. Take the filter out and the thrown crate stops dead at y 0.7016723684210532 and falls
 back to y 5.03494502756878, which is what a game would report as "one-way platforms do not work".
 
+## Impact: what ran into the character, and how hard
+
+A character is not a solver body, so nothing in the contact path ever mentions it: a crate that slides
+into a character passes straight through it, and before this the only way a game learned about the hit
+was to hand-roll its own overlap query against `overlaps_circle` and its own dot product. That is the
+one number a 2D game most needs from a physics module, so `step_character` reports it on every step,
+on three fields:
+
+- `hit_body` - the id of the body that closed on the disc on that step, or -1.
+- `hit_speed` - the **relative normal speed at contact**, in units per second, positive into the
+  character: `dot(v_body - v_char, n)` with `n` the unit vector from the body's nearest surface point
+  to the disc centre.
+- `hit_impulse` - `hit_speed` times the body's mass, so a game that damages by speed reads
+  `hit_speed` and one that damages by momentum reads `hit_impulse`.
+
+The query is one `overlaps_circle_mask` with a 0.05 unit skin, run at the end of the step, and the
+fastest closing body wins: two crates that arrive on the same frame are one impact to react to, and
+the one that hurts more is the one a game wants. Sensors are skipped (a zone is not a thing that
+hits), the body the character stands on is skipped (`ground_id` already reports the ground, and a
+landing is a ground contact rather than an impact), and only closing bodies are reported, so a crate
+that rests beside the character is silent. The fields are cleared at the start of every step, the same
+way `push_body` is, so a game reads them on the frame the hit happened.
+
+The number a game uses is the speed the body actually had, not a closed form, and the fixture checks
+both. Case (ia): a crate of mass 1 dropped onto a still character is reported at frame 35 with
+`hit_speed` 5.886, equal to the crate's own `velocity_y` 5.886 to the bit, having fallen 1.81485
+units, against `sqrt(2*g*d)` = 5.9672 (1.3% high, the discrete integrator's lag over the fall).
+Case (ib), the runway case: a crate at 4 units/s on friction 0.4 meets a character after 1.67406
+units of travel with `hit_speed` 1.6456, against `sqrt(v0^2 - 2*mu*g*d)` = 1.6917 (2.7% high, the
+same lag). Case (ic) is the same crate with the character far enough out that friction stops it
+first: 180 frames, 0 with a hit, travel 2.0054733729583356 units, final vx 0.0. Case (ie): a crate at
+6.0 and one at 2.0 arriving on one frame report the fast one, `hit_speed` 5.9346 = its own vx after
+that step's friction. Case (if): the same crate as a sensor reports nothing.
+
+The relative speed includes the character's own motion, which is the honest definition and the one
+case (id) pins: a character that walks at 3.0 into a 12 unit wall is reported against that wall with
+`hit_speed` 3.0 exactly. A game that wants only what moved into it reads the body's own velocity at
+`hit_body` (or compares `hit_speed` against its own walk speed); a game that wants "the player ran
+into a spike wall at speed" reads `hit_speed` as it stands. Twelve units tall in that case and not
+three, because anything under `step_up` 10 is a step: a case built on a short box measures the step
+assist, not the wall.
+
 ## What this does not do
 
 Named here so nobody has to find them by surprise:
@@ -724,6 +766,18 @@ Named here so nobody has to find them by surprise:
   no upward velocity for the module to turn into a push: a crate overhead moves 0.0 while the character walks
   under it, with `push_ground` on or off (case (pg)'s neighbour, measured in the same fixture). A jump into a
   crate is the game's jump code, not the controller's.
+- **An impact does not stop the body.** A character is a disc moved by queries with no mass in the solver, so
+  a crate reported in `hit_body` keeps going straight through it: the module says what arrived and how fast, and
+  the body's own motion is the game's to resolve (the same one-way lie as `push_force`, in the other direction).
+  A game that needs the crate to bounce needs the crate to be stopped by something the solver can see.
+- **The impact normal is the box's nearest surface point, not a true face normal for a rotated box.** For an
+  axis-aligned box it is the face normal exactly, which is every case in the fixture; for a rotated box the
+  nearest point is taken from the world AABB, so a corner contact can report a normal up to 45 degrees off the
+  face and `hit_speed` is that dot product rather than the closing speed along the real face.
+- **One impact per step, and no history.** `hit_body`/`hit_speed` describe the fastest closing body on that
+  frame only: there is no damage model, no cooldown, no accumulated contact and no began/ended list, so a
+  character resting against a moving belt or a conveyor reports it every frame it closes, and a game that wants
+  one hit per collision diffs the fields itself.
 - **A push is one-way.** `push_force` moves the body the character walks into and never moves the character
   back, because a disc moved by queries has no mass for the solver to react against. A game that wants the
   character recoiled off a heavy crate has to read the blocked move (`hits`) and stop or bounce it itself.
@@ -741,6 +795,10 @@ Named here so nobody has to find them by surprise:
   between two floor pieces, a frame longer than a wall is thick, a corner, a gentle ramp walked up
   and a steep one slid down, the four swept-contact shapes, sleep and wake in three regimes, and the
   collision filter in both directions plus its query and trigger forms.
+- `tests/game/physics_impact.ruu` - a body that moves into a character: a crate dropped from a known
+  height, a runway short enough that the crate arrives with a known speed checked against `v^2 - 2*a*d`, a
+  crate that friction stops short, a character walking into a wall, two crates arriving on one frame, and a
+  sensor that must stay silent.
 - `tests/game/physics_filter_cost.ruu` - the filter's cost and what it saves, three arms of the same
   sixty-box heap: every pair admitted with one layer, every pair admitted with four, and only
   same-layer pairs with eight.

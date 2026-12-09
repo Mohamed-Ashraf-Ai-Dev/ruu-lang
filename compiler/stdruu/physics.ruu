@@ -5457,6 +5457,20 @@ pub struct Character {
   // reads instead are `grounded` and `ground_id` for the floor (landed is false to true, left the ground is
   // true to false), `wall_id` for the wall, and `ground_id` plus the body's conveyor for a belt.
   pub wall_id: int64,
+  // The body that ran into the character on the last step, or -1. A character is not a solver body, so a crate
+  // that moves into it is not a contact the solver can report - the began/ended lists never mention a
+  // character. This is the one place the module asks the other direction: what is touching me, and how fast is
+  // it closing. Cleared at the start of every step like push_body, so a game reads it on the frame it happened.
+  pub hit_body: int64,
+  // How hard that body was closing, in units per second along the contact normal, positive into the character:
+  // dot(v_body - v_char, n) with n from the nearest surface point of the body to the disc centre. It is the
+  // RELATIVE normal speed, so it includes the character's own motion - a character that walks into a wall at 3
+  // reports 3 - and a game that wants only what moved into it reads the body's own velocity at hit_body.
+  pub hit_speed: float64,
+  // hit_speed times the body's mass: the momentum carried along the normal, in mass*units/s. A crate of mass 1
+  // at 6 units/s reports 6 and a crate of mass 10 at the same speed reports 60, so a game that damages by speed
+  // reads hit_speed and one that damages by momentum reads this.
+  pub hit_impulse: float64,
 }
 
 // A character standing at (x, y) with radius r. y is the centre of the disc, the same convention as
@@ -5464,7 +5478,7 @@ pub struct Character {
 pub fn character(x: float64, y: float64, r: float64) -> Character {
   // slope -0.643 is cos 50 degrees: a 45 degree face is inside it with 0.06 to spare, and a face past
   // 50 degrees is a wall rather than a slope.
-  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.643, ground_reach: 1.0, mask: -1, push_force: 0.0, push_body: -1, push_ground: false, wall_id: -1 };
+  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.643, ground_reach: 1.0, mask: -1, push_force: 0.0, push_body: -1, push_ground: false, wall_id: -1, hit_body: -1, hit_speed: 0.0, hit_impulse: 0.0 };
 }
 
 // The body the character is standing on, or -1. The probe reach is the radius plus the slop a resting
@@ -5612,6 +5626,60 @@ pub fn step_character(w: &mut World, c: &mut Character, vx: float64, dt: float64
     c.hits = belt.hits;
     c.ground_id = character_ground(w, c, drop);
     c.grounded = c.ground_id >= 0;
+    }
+  }
+  // Impact: which body ran into the character on this step and how hard. One overlap query with a skin, because
+  // a body that has just arrived is touching rather than overlapping and touching is the case that matters. The
+  // skin is 0.05 units, not the radius: a body that stopped half a unit short must stay out of the answer, and
+  // the fixture pins both ends of that with a crate that stops short and one that arrives.
+  c.hit_body = -1;
+  c.hit_speed = 0.0;
+  c.hit_impulse = 0.0;
+  var best = 0.0;
+  let near = overlaps_circle_mask(w, c.x, c.y, c.radius + 0.05, c.mask);
+  var hi: uint64 = 0;
+  while hi < near.len() {
+    let hid = near[hi];
+    hi += 1;
+    // A sensor is a zone and not a thing that hits; the surface the character stands on is the ground, which
+    // ground_id already reports, and a landing is a ground contact rather than an impact.
+    if !valid(w, hid) || hid == c.ground_id || w.bodies[hid as uint64].sensor { continue; }
+    let bb = bounds(w, hid);
+    if bb.len() < 4 { continue; }
+    // The nearest surface point of the body's box to the disc centre. The normal is the direction from that
+    // point to the centre, which for a box face is the face normal exactly; for a rotated box it is the AABB's
+    // nearest point, so the normal can be up to 45 degrees off the true face at a corner.
+    var px = c.x;
+    var py = c.y;
+    if px < bb[0] { px = bb[0]; }
+    if px > bb[2] { px = bb[2]; }
+    if py < bb[1] { py = bb[1]; }
+    if py > bb[3] { py = bb[3]; }
+    var dx = c.x - px;
+    var dy = c.y - py;
+    var len = fmath::sqrt(dx * dx + dy * dy);
+    if len < 1.0e-6 {
+      // The centre is inside the body's box: there is no nearest face left, so the normal falls back to the line
+      // between the two centres, which is the only direction the geometry still offers.
+      dx = c.x - w.bodies[hid as uint64].x;
+      dy = c.y - w.bodies[hid as uint64].y;
+      len = fmath::sqrt(dx * dx + dy * dy);
+      if len < 1.0e-6 { continue; }
+    }
+    let nx = dx / len;
+    let ny = dy / len;
+    // The body's surface velocity at the contact point, not its centre's: a spinning platform or a belt hits
+    // with the speed of the part that touched.
+    let rx = point_velocity_x(w, hid, px, py) - vx;
+    let ry = point_velocity_y(w, hid, px, py) - c.vy;
+    let s = rx * nx + ry * ny;
+    // Only closing bodies, and the fastest one wins: two crates that arrive on the same frame are one impact to
+    // react to, and the one that hurts more is the one a game wants. Ties go to the lower id.
+    if s > best {
+      best = s;
+      c.hit_body = hid;
+      c.hit_speed = s;
+      c.hit_impulse = s * w.bodies[hid as uint64].mass;
     }
   }
 }

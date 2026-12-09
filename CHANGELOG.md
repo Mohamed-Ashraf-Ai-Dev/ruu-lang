@@ -4,6 +4,17 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (branch `physics/raycast-rel`)
 
+- **A character is told which body ran into it and how hard.** `Character` gains `hit_body`,
+  `hit_speed` and `hit_impulse`, set by `step_character` on every step: the fastest body closing on
+  the disc, the relative normal speed at contact, and that speed times the body's mass. A character is
+  not a solver body, so a crate that slides into one passes through it and no contact list mentions
+  it; the number a game needs for damage did not exist. Measured: a crate of mass 1 dropped onto a
+  still character reports 5.886 units/s, equal to its own velocity to the bit and 1.3% under
+  `sqrt(2*g*d)` for the 1.81485 units it fell; a crate at 4 units/s on friction 0.4 reports 1.6456
+  after 1.67406 units of runway against `sqrt(v0^2 - 2*mu*g*d)` = 1.6917; a crate that friction stops
+  short of the character reports nothing on all 180 frames; a character walking at 3.0 into a wall
+  reports 3.0, because the number is relative. `tests/game/physics_impact.ruu`, six cases.
+
 - **Behaviour change: the character controller's default slope threshold moved from -0.75 to -0.643.**
   The field is the y component of the surface normal at the steepest face the controller treats as
   ground, compared inclusively, so -0.75 admitted faces up to 41.4 degrees and -0.643 admits up to 50.
