@@ -262,7 +262,27 @@ function elemStructWithArrayFields(g, ty) {
 // part of the proof fails. Same question as the push rule asks about an element, asked about a field:
 // who owns the block the slot is holding.
 function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
-  const wDecl = stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === wName && x.init);
+  let wDecl = stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === wName && x.init);
+  // The binding may live in an ENCLOSING block: `var w = W { ... }` before a loop, with the store
+  // inside the loop body. That is the commonest shape there is, and looking only at the store's own
+  // block refused it, so the whole old list leaked every pass. The declaration is taken only when
+  // the name is bound exactly once in the function, so there is no shadowing to reason about, and
+  // the escape walk below then covers the whole function body rather than one block.
+  let outerDecl = false;
+  if (!wDecl && curFn && curFn.body) {
+    const found = [];
+    const scan = (n) => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+      if (n.type === 'Let' && !n.pattern && n.name === wName && n.init) found.push(n);
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object') scan(v);
+      }
+    };
+    scan(curFn.body);
+    if (found.length === 1) { wDecl = found[0]; outerDecl = true; }
+  }
   // Who the store is writing through. A struct literal in this block was the only shape the first
   // version could see, which left `w.pairs = np` - the commonest shape there is, a field of a `&mut`
   // parameter - with no free at all. A `&mut` parameter is exclusive for the length of the call
@@ -342,7 +362,8 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
       walk(v, n.type === 'Field' && k === 'object');
     }
   };
-  for (const st2 of stmts) if (st2 !== stmts[idx]) walk(st2, false);
+  const walkOver = outerDecl ? [curFn.body] : stmts;
+  for (const st2 of walkOver) if (st2 !== stmts[idx]) walk(st2, false);
   if (escapes) { return null; }
   // The field may already have been moved out earlier in this block (`let v = s.pairs;`). The value
   // it held belongs to the binding that took it, so freeing it here would free a live block.
@@ -355,6 +376,29 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
   for (let k = 0; k < idx; k++) {
     const st3 = stmts[k];
     if (st3.type === 'Let' && st3.init && movedOut(st3.init)) { return null; }
+  }
+  // An alias taken in an enclosing block before the store (`let keep = w.pairs;`) is live across the
+  // store, so the field it names is not this store's to free. The walk above cannot see that as an
+  // escape - it is a field read - so it is checked here by name.
+  if (outerDecl) {
+    const aliased = (n) => {
+      let x = n;
+      while (x && (x.type === 'Paren' || x.type === 'Cast')) x = x.expr;
+      return !!x && x.type === 'Field' && x.object?.type === 'Path' && x.object.segments?.length === 1
+        && x.object.segments[0] === wName && x.name === asg.target.name;
+    };
+    let hit = false;
+    const scan2 = (n) => {
+      if (hit || !n || typeof n !== 'object') return;
+      if (Array.isArray(n)) { for (const x of n) scan2(x); return; }
+      if (n.type === 'Let' && !n.pattern && n.init && aliased(n.init)) { hit = true; return; }
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object') scan2(v);
+      }
+    };
+    scan2(curFn.body);
+    if (hit) { return null; }
   }
   const rhs = asg.value;
   if (isFreshVecNewInit(rhs)) { return plan; }
