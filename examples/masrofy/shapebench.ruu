@@ -3,6 +3,7 @@
 // one, timed as a single pass. Same source as the app's path (shape::layout_rtl), so the device
 // number can be read against a native one instead of against a guess at the emulator's factor.
 import ttf;
+import gfx;
 import shape;
 import app;
 
@@ -22,6 +23,7 @@ fn main() {
     i += 1;
   }
   let t1 = time::now_millis();
+  print("shapebench proc_start_ms " + to_string(gfx::proc_start_ms()));
   print("shapebench runs " + to_string(words.len()) + " ms " + to_string(t1 - t0) + " glyphs " + to_string(acc));
   // A second batch, different strings, so the memo misses again: if this pass is much cheaper than
   // the first, the cost was cold font bytes and cold cache rather than compute. Same shape of work.
