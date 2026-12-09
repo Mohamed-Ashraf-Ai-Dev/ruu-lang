@@ -523,6 +523,40 @@ fn lift_limit(gy: float64, h: float64, rounds: int64) -> float64 {
 // onward, which are the grid, the slopes, the one-way rules, the kinematic platforms and the belt limits.
 // The case letters are the ones this file always used, so a letter still names the same case.
 
+// How tall a kerb a 1 unit box climbs when it is driven at it at speed v. The box is pushed every frame, which
+// is what a game does when something else is driving it, and "climbed" means it ended up past the kerb's far
+// edge rather than stopped at its face. This is the measurement behind the docs' claim about steps: a body
+// does climb small ones, and the number is not zero.
+fn kerb_climbs(h: float64, v: float64) -> bool {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let fl = physics::add_static_box(&mut w, 0.0, 0.5, 40.0, 1.0);
+  let kerb = physics::add_static_box(&mut w, 3.0, -h / 2.0, 2.0, h);
+  let bx = physics::add_box(&mut w, 0.0, -0.51, 1.0, 1.0, 1.0);
+  var i: int64 = 0;
+  while i < 20 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  i = 0;
+  while i < 150 {
+    let vy = physics::velocity_y(&w, bx);
+    physics::set_velocity(&mut w, bx, v, vy);
+    physics::step(&mut w, 1.0 / 60.0);
+    i += 1;
+  }
+  return physics::x(&w, bx) > 4.0;
+}
+
+fn kerb_limit(v: float64, rounds: int64) -> float64 {
+  var lo = 0.0;
+  var hi = 2.0;
+  var i: int64 = 0;
+  while i < rounds {
+    let mid = 0.5 * (lo + hi);
+    if kerb_climbs(mid, v) { lo = mid; } else { hi = mid; }
+    i += 1;
+  }
+  return lo;
+}
+
 fn main() {
   var fails: int64 = 0;
 
@@ -1431,6 +1465,19 @@ fn main() {
     ", 30 frames later it was at y " + to_string(bu_mid) + " and it landed on the floor at y " + to_string(bu_landed) +
     " against 4.25; the same crate never told to drop stayed at y " + to_string(bx_rest) + ", and a static body was refused");
   if !bu_ok { fails += 1; }
+
+  // (bv) What a body actually does against a step, measured rather than assumed. The docs used to say a body
+  // cannot climb a step at all and only a character has a step assist; a 1 unit box driven at a kerb at 3
+  // units/s climbs one up to about half its own height, so the claim was wrong and this case is the number.
+  // Bisected: the tallest kerb the box still gets over, at two speeds.
+  let bv_three = kerb_limit(3.0, 7);
+  let bv_one = kerb_limit(1.0, 7);
+  let bv_ok = bv_three > 0.4 && bv_three < 0.6 && bv_one < 0.02;
+  print((if bv_ok { "PASS " } else { "FAIL " }) +
+    "a body climbs small steps and not big ones: a 1 unit box driven at 3 units/s gets over a kerb up to " +
+    to_string(bv_three) + " tall, which is about half its own height, and at 1 unit/s the tallest kerb it gets over is " +
+    to_string(bv_one) + ", so the limit moves with speed and then stops moving");
+  if !bv_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
