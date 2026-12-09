@@ -92,10 +92,10 @@ jobs:
         env:
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           bash .github/ci/emu-boot.sh
           mkdir -p shots
-          adb install -r "$APK" > shots/install.txt 2>&1
+          adb install -r "$APK" 2>&1 | tee shots/install.txt
           adb root; sleep 3; adb wait-for-device
           SP="$RUU_NDK/simpleperf"
           ls "$SP/bin/android/x86_64/simpleperf"
