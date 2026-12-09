@@ -1,20 +1,30 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// A grid of boxes at rest must fall asleep, and two of these grids do not. This file states the
-// requirement for every grid rather than the current behaviour, so the two that fail print FAIL and
-// the run ends FAILS 2. tests/game_physics.test.js pins that count: when the defect is fixed the
-// count becomes 0 and the test goes red until the record is updated, which is deliberate.
+// A grid of boxes at rest must fall asleep. This file states the requirement for every grid, and every
+// grid now meets it: the run ends FAILS 0 and tests/game_physics.test.js pins that count at 5 PASS.
 //
-// What was measured before this was written (js backend, 1.02 spacing so neighbours do not touch,
-// 300 steps of 1/60 s, floor at y=10):
+// What was measured before the adaptive velocity iterations (js backend, 1.02 spacing so neighbours do
+// not touch, 300 steps of 1/60 s, floor at y=10):
 //   2x2   4 bodies,  2 tall: asleep 4,   awake 0
 //   4x4   16 bodies, 4 tall: asleep 16,  awake 0
 //   6x6   36 bodies, 6 tall: asleep 36,  awake 0
 //   10x6  60 bodies, 6 tall: asleep 60,  awake 0
 //   4x10  40 bodies, 10 tall: asleep 0,  awake 40
 //   10x10 100 bodies, 10 tall: asleep 0, awake 100
-// Spacing is not the cause: the 10x10 grid is awake at 1.00, 1.02 and 1.05 spacing alike. Body
-// count is not the cause: 60 bodies sleep and 40 do not. Every grid 6 tall sleeps and every grid 10
-// tall does not, which is why the height is in the check name.
+// Spacing is not the cause: the 10x10 grid is awake at 1.00, 1.02 and 1.05 spacing alike. Body count
+// is not the cause: 60 bodies slept and 40 did not. Every grid 6 tall slept and every grid 10 tall did
+// not, because the residual velocity that grows up a stack stayed above the 0.05 units/s threshold and
+// sleeping is island-wide, so the worst body decided for all of them.
+//
+// THE RECORD MOVED at d6057ec, adaptive velocity iterations per island. 4x10 now reads awake 0,
+// asleep 40 and 10x6 reads awake 0, asleep 60, measured on js at 78c0544. The numbers above are kept
+// as history. What justified moving them is the comparison against 6x6, the grid that always slept,
+// and not the count: 4x10 settles with its bottom row sunk 0.0005740538006833162 into the floor and its
+// top row sunk 0.004962919699211906, against 6x6's 0.0004626548779587125 and 0.0015030689794146568 -
+// same sign, same growth up the stack - with all three velocity components exactly 0.0 on all forty
+// bodies. A grid asleep in the air would read its initial height exactly, and none of the forty does.
+// 4x10 also drifts 0.007144699056158776 sideways where 6x6 drifts 0.0; that is unexplained and filed
+// as its own item rather than folded in here.
+//
 // The 10x10 grid (100 bodies, 10 tall, 50.8 s of the 121 s whole on js) lives in
 // physics_sleep_10x10.ruu so that neither file sits near the 180 s a child process is allowed.
 import physics;
