@@ -20,3 +20,16 @@ export class UnsupportedByBackend extends BackendError {
     this.col = node ? node.col : null;
   }
 }
+
+// A refusal raised by the generated-helper layer (clone, equality, to_string, ...). Those helpers
+// are keyed by type and carry no source node, so they say only what is refused; the frame that
+// holds the expression which needed the helper converts it to UnsupportedByBackend with that
+// expression's position. It stays a BackendError so a refusal nobody converted is still reported
+// as a backend refusal rather than as a compiler crash.
+export class BackendRefusal extends BackendError {
+  constructor(why) {
+    super(why);
+    this.name = 'BackendRefusal';
+    this.why = why;
+  }
+}

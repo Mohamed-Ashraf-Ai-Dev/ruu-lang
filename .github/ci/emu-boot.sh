@@ -118,7 +118,7 @@ boot_once() {
 
   # The input service lags boot_completed; this is the wait the action never gave us.
   i=0
-  until TO 10 "$ADB" shell service check input 2>/dev/null | grep -q found; do
+  until _pf=$(TO 10 "$ADB" shell service check input 2>/dev/null  || true); grep -q found <<<"$_pf"; do
     i=$((i + 1))
     if ! kill -0 "$EMU_PID" 2>/dev/null; then
       echo "::warning::emulator process exited while waiting for the input service"
@@ -138,7 +138,7 @@ boot_once() {
   # before either APK was installed. So the last two waits ask the package manager to do real
   # work: the service is registered AND system_server answers through it.
   i=0
-  until TO 10 "$ADB" shell service check package 2>/dev/null | grep -q found; do
+  until _pf=$(TO 10 "$ADB" shell service check package 2>/dev/null  || true); grep -q found <<<"$_pf"; do
     i=$((i + 1))
     if ! kill -0 "$EMU_PID" 2>/dev/null; then
       echo "::warning::emulator process exited while waiting for the package service"
@@ -153,7 +153,7 @@ boot_once() {
   echo "package service up after ${i}s"
 
   i=0
-  until TO 15 "$ADB" shell pm path android 2>/dev/null | grep -q '^package:'; do
+  until _pf=$(TO 15 "$ADB" shell pm path android 2>/dev/null  || true); grep -q '^package:' <<<"$_pf"; do
     i=$((i + 1))
     if ! kill -0 "$EMU_PID" 2>/dev/null; then
       echo "::warning::emulator process exited while waiting for the package manager to answer"

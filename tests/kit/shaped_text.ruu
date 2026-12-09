@@ -1,0 +1,38 @@
+// The shaped path end to end: metrics from a real face, through kittext::apply and kit::layout, and
+// the same strings measured by the font-free bitmap metrics for comparison.
+//
+// tests/fonts is a deliberate copy of the two generated face modules (font_plex, font_data) so this
+// fixture does not break when someone edits an example. The test harness passes it as a module root
+// along with engine/gpu, because kitfont loads the faces itself.
+import kit;
+import kittext;
+import kitfont;
+
+fn metrics() -> kittext::Metrics {
+  var empty = kit::box_col(0, kit::pad(0));
+  let no_titles: Vec<string> = Vec::new();
+  let fk = kitfont::build(&empty, &no_titles, 16, 16, 20, 20);
+  return fk.m;
+}
+
+fn main() {
+  let m = metrics();
+  let bm = kittext::bitmap_metrics(20);
+  let latin = "hello";
+  let arabic = "استخراج المحدد";
+  // the two paths disagree, which is the point: one is the font's advance, the other is 8 px a letter
+  print("shaped_latin=" + to_string(kittext::measure(&m, latin)) + " bitmap_latin=" + to_string(kittext::measure(&bm, latin)));
+  print("shaped_arabic=" + to_string(kittext::measure(&m, arabic)) + " bitmap_arabic=" + to_string(kittext::measure(&bm, arabic)));
+  print("bitmap_is_8_per_char=" + to_string(kittext::measure(&bm, latin) == (string::char_len(latin) as int64) * 8) + " shaped_is_not=" + to_string(kittext::measure(&m, latin) != (string::char_len(latin) as int64) * 8));
+  // a hug leaf laid out through the kit is exactly the shaped width, and the line is the line height
+  var row = kit::box_row(0, kit::pad(0));
+  kit::add(&mut row, kit::leaf(arabic, kit::hug(), kit::hug()));
+  kittext::layout(&mut row, 600, 100, &m);
+  let r = row.children[0].rect;
+  print("hug_w=" + to_string(r.w) + " hug_h=" + to_string(r.h) + " matches_measure=" + to_string(r.w == kittext::measure(&m, arabic)));
+  // and the same leaf through the bitmap metrics is the 8 px width instead
+  var row2 = kit::box_row(0, kit::pad(0));
+  kit::add(&mut row2, kit::leaf(arabic, kit::hug(), kit::hug()));
+  kittext::layout(&mut row2, 600, 100, &bm);
+  print("bitmap_hug_w=" + to_string(row2.children[0].rect.w));
+}

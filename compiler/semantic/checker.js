@@ -93,6 +93,40 @@ function pureRead(e) {
   }
 }
 
+// The statement kinds the type checker dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_STMT_KINDS = new Set(['Assert', 'Break', 'Continue', 'ExprStmt', 'For', 'Let', 'Loop', 'Return', 'Splice', 'Verify', 'While']);
+
+// The expression kinds the type checker dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_EXPR_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Await', 'Binary', 'Block', 'BoolLit', 'Borrow', 'Call', 'Cast', 'Closure', 'DecimalLit', 'Field', 'FloatLit', 'If', 'Index', 'IntLit', 'Interp', 'Match', 'NoneLit', 'Old', 'OptRecv', 'OptionalField', 'Paren', 'Path', 'Range', 'StringLit', 'StructLit', 'Try', 'TupleLit', 'Unary', 'UnsafeBlock']);
+
+// The type kinds this switch dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_TYPEWALK_KINDS = new Set(['ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+
+// The item kinds this switch dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_ITEM_KINDS = new Set(['Const', 'Enum', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
+
+// The type kinds this switch dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_RESOLVE_KINDS = new Set(['ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+
+// The type kinds this switch dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_INFER_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+
+// The type kinds this switch dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+const CHECKER_MENTIONS_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+
+// The item kinds resolveSignature dispatches. A kind in neither this set nor the cases below
+// stops the compiler instead of being skipped.
+// Import and Module carry no signature to resolve: they are listed so they are skipped on
+// purpose rather than by falling out of the switch.
+const CHECKER_SIGNATURE_KINDS = new Set(['Const', 'Enum', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
+
 class Checker {
   constructor(opts = {}) {
     this.file = opts.file ?? null;
@@ -411,11 +445,22 @@ class Checker {
             (t.args ?? []).forEach(go);
             return;
           }
+          case 'OptionalType': go(t.inner); return;
+          // A dynamic type carries a trait name and nothing nested - `dyn Show` is one identifier -
+          // so there is nothing inside it for this walk to reach, and returning here is complete
+          // rather than a skip. If dyn types ever grow nested contents, this case has to walk them.
+          case 'DynType': return;
           case 'RefType': go(t.inner); return;
           case 'ArrayType': go(t.elem); return;
           case 'TupleType': (t.elems ?? []).forEach(go); return;
           case 'FnType': (t.params ?? []).forEach(go); go(t.ret); return;
         }
+    // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
+    if (!CHECKER_TYPEWALK_KINDS.has(t.type)) {
+      const at = t.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${t.type}' type at ${name}:${t.line ?? 0}:${t.col ?? 0}; add a case for it, because anything inside it is skipped`);
+    }
       };
       return go;
     };
@@ -489,6 +534,12 @@ class Checker {
         this.traits.set(it.name, it);
         break;
     }
+    // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
+    if (!CHECKER_ITEM_KINDS.has(it.type)) {
+      const at = it.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${it.type}' item at ${name}:${it.line ?? 0}:${it.col ?? 0}; add a case for it, because anything inside it is skipped`);
+    }
   }
 
   resolveType(t) {
@@ -526,6 +577,12 @@ class Checker {
         }
         return this.err('E0101', `unknown type '${t.name}'${this.didYouMeanType(t.name)}`, t);
       }
+    }
+    // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
+    if (!CHECKER_RESOLVE_KINDS.has(t.type)) {
+      const at = t.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${t.type}' type at ${name}:${t.line ?? 0}:${t.col ?? 0}; add a case for it, because anything inside it is skipped`);
     }
     return ERR;
   }
@@ -1001,6 +1058,12 @@ class Checker {
           tn.params.every((x, i) => this.infer(x, actual.params[i], params, binds, selfNode)) &&
           (!tn.ret || this.infer(tn.ret, actual.ret, params, binds, selfNode));
     }
+    // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
+    if (!CHECKER_INFER_KINDS.has(tn.type)) {
+      const at = tn.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${tn.type}' type at ${name}:${tn.line ?? 0}:${tn.col ?? 0}; add a case for it, because anything inside it is skipped`);
+    }
     return true;
   }
 
@@ -1015,6 +1078,12 @@ class Checker {
       case 'ArrayType': this.mentions(tn.elem, params, out); break;
       case 'TupleType': tn.elems.forEach((x) => this.mentions(x, params, out)); break;
       case 'FnType': tn.params.forEach((x) => this.mentions(x, params, out)); this.mentions(tn.ret, params, out); break;
+    }
+    // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
+    if (!CHECKER_MENTIONS_KINDS.has(tn.type)) {
+      const at = tn.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${tn.type}' type at ${name}:${tn.line ?? 0}:${tn.col ?? 0}; add a case for it, because anything inside it is skipped`);
     }
     return out;
   }
@@ -1333,6 +1402,12 @@ class Checker {
         break;
       case 'TypeAlias': this.resolveType({ type: 'NamedType', name: it.name, args: [], line: it.line, col: it.col }); break;
     }
+    // A kind with no case here is not a no-op: its signature is never resolved. Fail loudly.
+    if (!CHECKER_SIGNATURE_KINDS.has(it.type)) {
+      const at = it.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${it.type}' item at ${name}:${it.line ?? 0}:${it.col ?? 0}; add a case for it, because anything inside it is skipped`);
+    }
   }
 
   checkItem(it) {
@@ -1536,6 +1611,11 @@ class Checker {
         this.loopBody(s.body);
         break;
       case 'Loop': this.loopBody(s.body); break;
+      // A `for` over an iter::Iter is rewritten in place into the two statements that describe the
+      // loop (desugarIterFor), and block() flattens them into the enclosing block afterwards. A block
+      // that is walked a second time can still hold the splice, so it is walked here too: the case
+      // checks the statements it carries, it does not skip them.
+      case 'Splice': for (const part of s.stmts) this.stmt(part); break;
       case 'For': {
         let it = this.expr(s.iter, null);
         if (it.k === 'ref') it = it.inner;
@@ -1569,6 +1649,13 @@ class Checker {
         if (this.warnings) this.noEffect(s.expr);
         break;
       }
+    }
+    // A kind with no case here is not a no-op: everything inside it goes unchecked, and
+    // the next node kind added to the parser would join it in silence. Fail loudly instead.
+    if (!CHECKER_STMT_KINDS.has(s.type)) {
+      const at = s.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${s.type}' statement at ${name}:${s.line ?? 0}:${s.col ?? 0}; add a case for it, because anything inside it is skipped`);
     }
   }
 
@@ -1687,6 +1774,13 @@ class Checker {
       case 'Try': return this.tryExpr(e);
       case 'OptionalField': return this.optionalField(e);
       case 'OptRecv': return e.inner;
+    }
+    // A kind with no case here is not a no-op: everything inside it goes unchecked, and
+    // the next node kind added to the parser would join it in silence. Fail loudly instead.
+    if (!CHECKER_EXPR_KINDS.has(e.type)) {
+      const at = e.file ?? this.file;
+      const name = typeof at === 'string' ? at : at?.path ?? at?.name ?? '<unknown file>';
+      throw new Error(`the type checker does not handle a '${e.type}' expression at ${name}:${e.line ?? 0}:${e.col ?? 0}; add a case for it, because anything inside it is skipped`);
     }
     return this.unsupported(e.type, e);
   }
@@ -2582,6 +2676,33 @@ class Checker {
     return ty.isPrim(a, 'money') && ty.isPrim(b, 'decimal') ? a : prim('decimal');
   }
 
+  // The first statement in this body that writes the module var `gname`, or null. A write is an
+  // assignment whose target roots at the name, which covers `g = x`, `g.f = x` and `g.v[i] = x`.
+  // Nested functions are skipped: a nested one cannot be called before it is bound, and a closure
+  // already makes globalBorrowSafe refuse the call outright.
+  globalWriteIn(body, gname) {
+    let hit = null;
+    const seen = new Set();
+    const rootsAt = (t) => {
+      let x = t;
+      while (x && ['Index', 'Field', 'Paren'].includes(x.type)) x = x.object ?? x.expr;
+      return x && x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === gname;
+    };
+    const walk = (n) => {
+      if (hit || !n || typeof n !== 'object' || seen.has(n)) return;
+      seen.add(n);
+      if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+      if (n.type === 'Fn') return;
+      if (n.type === 'Assign' && rootsAt(n.target)) { hit = { line: n.line ?? 0, col: n.col ?? 0 }; return; }
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
+        if (v && typeof v === 'object') walk(v);
+      }
+    };
+    walk(body);
+    return hit;
+  }
+
   globalBorrowSafe(e){
     const c=e.callee;
     if(c.type==='Field')return !!e.method&&!!this.methods.get(e.method.owner)?.get(e.method.name)?.native;
@@ -2610,6 +2731,23 @@ class Checker {
       if (!this.fits(t, params[i])) this.mismatch(params[i], t, a);
     });
     if(this.hasReference(ret)||!this.globalBorrowSafe(e)){for(const arg of e.args){if(arg.type!=='Borrow'&&arg.ty?.k!=='ref')continue;const place=arg.type==='Borrow'?arg.operand:arg,root=this.placeRoot(place);if(root?.kind==='var'&&this.lookup(root.name)?.global)this.err('E0703','a global borrow requires a non-escaping leaf function with no closures or indirect calls',e);}}
+    // A global place passed mutably is the object the callee's &mut parameter aliases, and E0703 has
+    // already made that the only way to borrow a module var at all. So a callee that writes that same
+    // module var writes through the exclusive borrow: the two paths are one object and the checker
+    // cannot see it from either side alone. The write is named with its own position, because the line
+    // that is refused is the call, and nothing on it explains why.
+    if (e.callee?.type === 'Path' && Array.isArray(e.callee.segments)) {
+      const sig = this.fns.get(e.callee.segments[0]);
+      if (sig?.node?.body) {
+        for (const arg of e.args) {
+          const place = arg.type === 'Borrow' ? arg.operand : arg;
+          const root = this.placeRoot(place);
+          if (root?.kind !== 'var' || !this.lookup(root.name)?.global) continue;
+          const w = this.globalWriteIn(sig.node.body, root.name);
+          if (w) this.err('E0702', `cannot pass module var '${root.name}' mutably to '${e.callee.segments.join('::')}', which writes '${root.name}' at ${w.line}:${w.col}; the parameter and the module var are the same object`, e);
+        }
+      }
+    }
     return ret;
   }
 

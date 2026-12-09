@@ -100,6 +100,9 @@ let running = false;
 async function run() {
   if (running) return;
   running = true;
+  // The same readiness contract as the wasm page: cleared while the app is starting, set once the
+  // program has run and the page it built is in the document.
+  delete document.body.dataset.ready;
   $('run').disabled = true;
   out.textContent = '';
   $('status').textContent = '';
@@ -147,6 +150,7 @@ async function run() {
     out.dataset.done = '1';
     $('run').disabled = false;
     running = false;
+    document.body.dataset.ready = '1';
   }
 }
 $('run').addEventListener('click', run);

@@ -1,0 +1,39 @@
+// keyprobe: the property the glyph mask cache depends on, without a framebuffer.
+// A gid is only a number inside one face. Two faces that both carry ink at the same gid must not
+// share a cache key, and the same face must keep its key so a hit stays a hit.
+import gfx;
+import kit;
+import kittext;
+import kitfont;
+import shapedraw;
+import ttfpath;
+
+fn main() {
+  var root = kit::box_col(6, kit::pad(10));
+  root.cross_size = kit::fill(1);
+  var ar = kit::leaf("استخراج المحدد", kit::hug(), kit::hug());
+  kit::add(&mut root, ar);
+  var la = kit::leaf("Extract All", kit::hug(), kit::hug());
+  kit::add(&mut root, la);
+  let no_titles: Vec<string> = Vec::new();
+  var fk = kitfont::build(&root, &no_titles, 75, 54, 84, 63);
+  print("faces ok=" + to_string(fk.ok) + " rtl=" + to_string(fk.ok_rtl));
+  var shared: int64 = 0;
+  var clash: int64 = 0;
+  var gid: int64 = 0;
+  while gid < 200 {
+    let pa = ttfpath::glyph_path(&fk.fr, gid, 54);
+    let pl = ttfpath::glyph_path(&fk.f, gid, 54);
+    if pa.xs.len() > 0 && pl.xs.len() > 0 {
+      shared = shared + 1;
+      if shapedraw::mask_key_of(&fk.fr, gid, 54, 0, 0) == shapedraw::mask_key_of(&fk.f, gid, 54, 0, 0) { clash = clash + 1; }
+    }
+    gid = gid + 1;
+  }
+  print("gids_with_ink_in_both=" + to_string(shared));
+  print("shared_keys=" + to_string(clash));
+  print("same_face_same_key=" + to_string(shapedraw::mask_key_of(&fk.fr, 37, 54, 0, 0) == shapedraw::mask_key_of(&fk.fr, 37, 54, 0, 0)));
+  print("phase_splits_key=" + to_string(shapedraw::mask_key_of(&fk.fr, 37, 54, 0, 0) != shapedraw::mask_key_of(&fk.fr, 37, 54, 128, 0)));
+  print("size_splits_key=" + to_string(shapedraw::mask_key_of(&fk.fr, 37, 54, 0, 0) != shapedraw::mask_key_of(&fk.fr, 37, 24, 0, 0)));
+  print("VERDICT " + to_string(clash == 0 && shared > 20));
+}

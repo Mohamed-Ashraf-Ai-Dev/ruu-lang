@@ -181,3 +181,45 @@ The compiler lane's own reading of the 2 MiB is narrower than either probe: two 
 struct local bound to a call whose callee builds a Vec by pushing in a loop, so the ownership proof
 never produces an entry for that field). This document records what the instrument measured; which
 rule fixes it is the compiler lane's record, not this one.
+
+## The closure drop, read at three points
+
+Branch `ws/ebackend-loc2`, base `129adff`, host llvm, `--backend=llvm --cap=args`. The two fixtures
+are in `tools/leak/fixtures/` and both print `t=106` and `w=30`.
+
+    node bin/ruu.js build --backend=llvm --cap=args --out=/tmp/tp tools/leak/fixtures/three_point_nonescaping.ruu
+    LD_PRELOAD=$PWD/tools/leak/livelog.so /tmp/tp/program 2>events.log
+    node tools/leak/points.mjs events.log --env 56 --buffer 1032
+
+Each fixture captures a `Vec<int64>` of 100 elements and three scalars: four cells, so the
+environment is a 56-byte block, and the captured Vec grows to a 1024-byte buffer (1032 usable). Both
+sizes are unique in these programs, which is how the reader names the closure among the runtime's own
+allocations. It was five captures until the environment gained its third header word and the block
+became 64 bytes - the same usable size as a 64-byte Vec growth buffer - so one capture was dropped to
+keep the marker unambiguous.
+
+`three_point_nonescaping.ruu`, the closure built, called and dropped inside one function:
+
+    environment 56 B: 1 allocated, 1 freed
+      create point  8 blocks / 1504 B
+      call point    8 blocks / 1504 B
+      env freed     7 blocks / 1448 B
+      drop point    3 blocks / 344 B
+    captured buffer 1032 B: 1 allocated, 1 freed
+      end           1 block / 4104 B
+
+`three_point_escaping.ruu`, `make()` returns the closure and `use()` binds and calls it:
+
+    environment 56 B: 1 allocated, 1 freed
+    captured buffer 1032 B: 1 allocated, 1 freed
+      end           1 block / 4104 B
+
+Both are now `LIVE total=1 bytes=4096` from `mtrack_live.so` with `dfree.so` at `fires=0`, and both
+print the right answers. Before the closure half landed, the escaping one was 9 blocks / 5,240 B
+(five captures then) with its environment and its captured buffer never freed anywhere in the run.
+
+One limitation of the three points, stated because the escaping fixture shows it: the captured Vec
+grows inside `make()`, and each growth frees the buffer it replaces, so the live count is already
+falling before the drop. The create and call points are therefore only meaningful on a fixture whose
+captured value does not allocate during the call; the drop point and the exit total are the numbers
+that answer the question, and the reader's `never freed` is what it printed before the fix.
