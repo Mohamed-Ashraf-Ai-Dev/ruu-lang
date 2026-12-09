@@ -200,14 +200,24 @@ fn mask_bake(f: &ttf::Font, gid: int64, px: int64, phx: int64, phy: int64, key: 
 
 // Replays mask idx through gfx::plot. Indexed, not borrowed: a borrow of a module-level Vec is only
 // allowed in a leaf function, and this one draws.
-fn mask_replay(c: &mut gfx::Canvas, idx: int64, x_fp: int64, y_base_fp: int64, color: uint32) {
-  let mw = masks[idx as uint64].w;
-  let mh = masks[idx as uint64].h;
-  // The mask was baked at the pen's fractional phase, so the whole-pixel offset is what is left
-  // after the phase and the bake shift are taken out: real = canonical + (bx - sx), an exact
-  // multiple of 256 because the phase is on both sides.
+// The whole-pixel offset a mask is replayed at: the mask was baked at the pen's fractional phase,
+// so what is left after the phase and the bake shift are taken out is the integer origin.
+// real = canonical + (bx - sx), an exact multiple of 256 because the phase is on both sides.
+fn mask_origin(idx: int64, x_fp: int64, y_base_fp: int64) -> int64 {
   let ox = floor256_div(x_fp - pmod(x_fp, 256) - masks[idx as uint64].sx);
   let oy = floor256_div(y_base_fp - pmod(y_base_fp, 256) - masks[idx as uint64].sy);
+  return ox * 65536 + oy;
+}
+
+// The per-pixel replay this used to be, kept as the oracle the span replay is checked against
+// (tests/fixtures/maskreplay.ruu replays every baked mask both ways and counts differing pixels).
+// One `plot` per ink pixel: a clip test, a framebuffer read, a blend and a write, each a call.
+fn mask_replay_ref(c: &mut gfx::Canvas, idx: int64, x_fp: int64, y_base_fp: int64, color: uint32) {
+  let mw = masks[idx as uint64].w;
+  let mh = masks[idx as uint64].h;
+  let o = mask_origin(idx, x_fp, y_base_fp);
+  let ox = o / 65536;
+  let oy = o - ox * 65536;
   var j: int64 = 0;
   while j < mh {
     var i: int64 = 0;
@@ -218,6 +228,65 @@ fn mask_replay(c: &mut gfx::Canvas, idx: int64, x_fp: int64, y_base_fp: int64, c
     }
     j += 1;
   }
+}
+
+// The replay, one seam call per run of equal coverage instead of one per pixel. `blend_span` per
+// pixel computes exactly `blend(dst, color, 255)`, so a run of coverage v is the same pixels as v
+// plots of (color, v) once the colour carries alpha a = (alpha(color) * v + 127) / 255, which is
+// the same a `blend` computes for that coverage. A run of one pixel stays a plot, so the two paths
+// cannot drift apart at the edges where the coverage changes every pixel.
+fn mask_replay(c: &mut gfx::Canvas, idx: int64, x_fp: int64, y_base_fp: int64, color: uint32) {
+  let mw = masks[idx as uint64].w;
+  let mh = masks[idx as uint64].h;
+  let o = mask_origin(idx, x_fp, y_base_fp);
+  let ox = o / 65536;
+  let oy = o - ox * 65536;
+  let sa = gfx::alpha(color);
+  var j: int64 = 0;
+  while j < mh {
+    let y = (oy + j) as int32;
+    // A row outside the clip is not read at all: the clip is a rectangle, so the whole row is out.
+    if y >= c.cy0 && y < c.cy1 {
+      let base = j * mw;
+      var i: int64 = 0;
+      while i < mw {
+        let cov = masks[idx as uint64].cov[(base + i) as uint64];
+        if cov == 0 {
+          i += 1;
+        } else {
+          var k = i + 1;
+          while k < mw {
+            if masks[idx as uint64].cov[(base + k) as uint64] != cov { break; }
+            k += 1;
+          }
+          let x = (ox + i) as int32;
+          if k - i == 1 {
+            gfx::plot(c, x, y, color, cov as uint32);
+          } else {
+            gfx::blend_span(c, x, y, (k - i) as int32, gfx::with_alpha(color, (sa * (cov as uint32) + 127) / 255));
+          }
+          i = k;
+        }
+      }
+    }
+    j += 1;
+  }
+}
+
+// For tests only: replay one baked mask through either path. Both draw into the canvas they are
+// given, so a fixture can snapshot one and compare the other against it.
+pub fn mask_count() -> int64 { return masks.len() as int64; }
+
+pub fn replay_ref(c: &mut gfx::Canvas, idx: int64, x_fp: int64, y_base_fp: int64, color: uint32) {
+  mask_replay_ref(c, idx, x_fp, y_base_fp, color);
+}
+
+pub fn replay_new(c: &mut gfx::Canvas, idx: int64, x_fp: int64, y_base_fp: int64, color: uint32) {
+  mask_replay(c, idx, x_fp, y_base_fp, color);
+}
+
+pub fn mask_dims(idx: int64) -> int64 {
+  return masks[idx as uint64].w * 65536 + masks[idx as uint64].h;
 }
 
 pub fn mask_dump(i: int64) -> string {
