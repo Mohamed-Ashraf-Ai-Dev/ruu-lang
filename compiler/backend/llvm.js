@@ -6646,9 +6646,32 @@ class FnGen {
       {
         const tt = st.init?.ty?.k === 'tuple' ? st.init.ty : null;
         const primPart = (e) => !!e && e.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(e) ?? ''));
-        if (tt && Array.isArray(tt.elems) && tt.elems.length && tt.elems.every(primPart)
+        // An element that owns a block of its own: a string or bytes element is a pointer this
+        // block holds, so the block is not the whole value and the element is released beside it.
+        // The field record is the same shape the struct path pushes, and emitStructFieldFrees reads
+        // it off the numbers alone (index * 8, then the kind), so a tuple needs no consumer of its
+        // own. Elements that own something the walk does not describe yet - a Vec, a named struct, a
+        // nested tuple - keep the whole tuple on the leak side, exactly as before: the deep case is
+        // whatever the Vec machinery does today and this change does not reach it.
+        const ownedPart = (e) => !!e && e.k === 'prim' && /^(string|bytes)$/.test(String(typeName(e) ?? ''));
+        const parts = (tt?.elems ?? []);
+        if (tt && parts.length && parts.every((e) => primPart(e) || ownedPart(e))
             && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, null, null)) {
           st.freeTupleAtEnd = true;
+          const fields = [];
+          // Only an element this literal BUILT is the tuple's to free. The same rule the struct path
+          // uses for a string field (assignedOwnedStringField): a Path is somebody else's block, and
+          // two tuples holding the same binding must not both free it - that was a real double free
+          // on the shared-string fixture. A fresh expression (a call, a concat) is this block's own.
+          const elems = (st.init?.elems ?? []);
+          parts.forEach((e, index) => {
+            if (!ownedPart(e)) return;
+            const src = elems[index];
+            if (!src || src.type === 'Path') return;
+            if (!freshStringValue(this.g, null, src, 0)) return;
+            fields.push({ index, kind: 'string' });
+          });
+          st.freeTupleFields = fields;
         }
       }
       // A `var` whose value is replaced inside the block. markFreeLets refuses a local that is
@@ -7272,7 +7295,7 @@ class FnGen {
         if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared });
         // A tuple whose parts are all copies owns nothing but its own block, so the block is the
         // whole free. It is pushed before the string branch because a tuple is never a string.
-        if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name });
+        if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleFields ?? [] });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
