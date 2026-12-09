@@ -469,10 +469,12 @@ fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -
   return r;
 }
 pub fn layout_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Vec<int64> {
-  // Copy the field out instead of moving it. A Vec moved out of a struct field is never freed by
-  // the current ownership rules, and this runs once per text run per frame: the app leaked about
-  // 800 bytes per run, which at 1080 on a phone is a gigabyte in a couple of minutes. The copy is
-  // a hundred int64 and the run is cached above, so it costs nothing worth measuring.
+  // Copy the field out instead of moving it. Returning a Vec out of a struct field still leaks the
+  // block on both compilers as of 9 Dec 2026: examples/masrofy/structprobe3.ruu, 300,000 calls,
+  // LIVE 900,001 blocks / 319,204,096 B on main@96c75e73 and the same figure on the tuple-free
+  // compiler, so main's 5e10823 does not cover this shape. This runs once per text run per frame,
+  // where the app leaked about 800 bytes per run. The copy is a hundred int64 and the run is
+  // cached above, so it costs nothing worth measuring. Delete it when structprobe3 reports zero.
   let lay = lay_rtl(f, s, x_right, y_base, px);
   var out: Vec<int64> = Vec::new();
   var i: uint64 = 0;
