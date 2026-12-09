@@ -96,15 +96,24 @@ program_died() { # program_died <logcat file the program writes to> [marker the 
 # Prints the number of entries for that PID. Exit 2 when the section is not in the dump at all: an
 # instrument that cannot see is never a pass.
 camera_service_clients_for_pid() { # camera_service_clients_for_pid <dumpsys file> <pid>
-  local dump=$1 pid=$2 section n
+  local dump=$1 pid=$2 section n text
   [ -r "$dump" ] || return 2
-  tr -d '\r' < "$dump" | grep -q '^Active Camera Clients:' || return 2
+  # Read the dump once, then test the marker on the string. This used to be
+  # `tr -d '\r' < "$dump" | grep -q '^Active Camera Clients:'`, which is nondeterministic under
+  # `set -o pipefail`: grep -q exits at the first match, tr takes SIGPIPE, and pipefail reports the
+  # pipeline as failed, so a dump that plainly has the section was read as unreadable. Measured on the
+  # event-log guard below, which had the same shape: 7 of 200 reads of an 8.7 KB dump failed and 0 of
+  # 200 reads of a 40-byte one, so it only ever bit on a dump big enough that tr was still writing when
+  # grep left. That is why tests/device_camera_loop.test.js went red on the runner for one dump and on
+  # a developer box for another, and green on a retry.
+  text=$(tr -d '\r' < "$dump" 2>/dev/null || true)
+  grep -q '^Active Camera Clients:' <<<"$text" || return 2
   # The list is "[", one line per client, "]" - and the single line "[]" when nothing is open. Ending
   # the section on a line that is exactly "]" alone ran to the end of the dump on an empty list: it
   # swallowed the event log and the per-camera sections below, and matched a stale "Client PID:" line
   # from a cached previous open session (run 48036396873 accused a client in 20 of 20 rounds that
   # way). No terminator, or a section longer than any real client list, is unreadable, not zero.
-  section=$(tr -d '\r' < "$dump" | awk '
+  section=$(printf '%s\n' "$text" | awk '
     /^Active Camera Clients:/ { seen = 1; next }
     seen && ($0 == "]" || $0 == "[]") { done = 1; exit }
     seen { if (++n > 200) exit 9; print }
@@ -122,10 +131,11 @@ camera_service_clients_for_pid() { # camera_service_clients_for_pid <dumpsys fil
 # disconnects for one PID, which is exactly 150 events and nothing older. Exit 0 when the log was
 # truncated, 1 when it was not, 2 when there is no event log at all.
 camera_service_event_log_truncated() { # camera_service_event_log_truncated <dumpsys file>
-  local dump=$1
+  local dump=$1 text
   [ -r "$dump" ] || return 2
-  tr -d '\r' < "$dump" | grep -q 'Camera service events log' || return 2
-  tr -d '\r' < "$dump" | grep -q '^  \.\.\.$' && return 0
+  text=$(tr -d '\r' < "$dump" 2>/dev/null || true)
+  grep -q 'Camera service events log' <<<"$text" || return 2
+  grep -q '^  \.\.\.$' <<<"$text" && return 0
   return 1
 }
 
@@ -134,14 +144,15 @@ camera_service_event_log_truncated() { # camera_service_event_log_truncated <dum
 # "CONNECT device ...", so an unanchored search counts every disconnect as a connect as well (it did,
 # in the first draft of this: 60 closes read as 120 connects). Exit 2 when the event log is not there.
 camera_service_events_for_pid() { # camera_service_events_for_pid <dumpsys file> <pid> <CONNECT|DISCONNECT>
-  local dump=$1 pid=$2 kind=$3 n
+  local dump=$1 pid=$2 kind=$3 n text
   [ -r "$dump" ] || return 2
-  tr -d '\r' < "$dump" | grep -q 'Camera service events log' || return 2
+  text=$(tr -d '\r' < "$dump" 2>/dev/null || true)
+  grep -q 'Camera service events log' <<<"$text" || return 2
   # The emulator stamps every event: "  12-08 10:14:40 : CONNECT device 10 client for package
   # dev.ruu.cameraloop (PID 11511)". Anchoring at the start of the line matched nothing at all, which
   # is how run 48036396873 reported 0 connects for a PID that ran 60 sessions. The kind still has to
   # start a word, because "DISCONNECT" contains "CONNECT".
-  n=$(tr -d '\r' < "$dump" | grep -cE "(^|[^A-Z])${kind} device .* \(PID ${pid}\)$" || true)
+  n=$(printf '%s\n' "$text" | grep -cE "(^|[^A-Z])${kind} device .* \(PID ${pid}\)$" || true)
   printf '%s\n' "${n:-0}"
   return 0
 }
