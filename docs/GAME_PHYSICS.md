@@ -235,9 +235,11 @@ the sweep in `move_platform` that makes the motion the thing that wakes and disp
 asleep on a lift is carried with a gap of 0.0 at 30, 60 and 180 units/s; the same crate 50 units away
 stays asleep and does not move, which is the control.
 
-Use a character for one-way platforms and steps, not a dynamic body. A body cannot climb a step at
-all, and a one-way platform's whole point is a body-shaped question ("from above or from below") that
-a query answers and a rigid body does not. The character in `examples/game/physics_play.ruu` is a
+Use a character for steps, not a dynamic body. A body cannot climb a step at all: the solver stops it
+at the face and no amount of pushing gets it over. A one-way platform, by contrast, works for both now
+- the solver applies the same "from above or from below" rule the casts do (see One-way platforms) -
+but a body still cannot take a step up, and a character is the only thing that can. The character in
+`examples/game/physics_play.ruu` is a
 circle moved by `move_circle_step` with a step up of 10, and on the canvas it sits 4.1 px higher
 crossing a kerb 8 units tall than it does on the floor. The fixture's case (s) is the same claim with
 exact numbers: a disc R 3 with a step up of 6 climbs a kerb whose top is 4 above the floor (x 36.62,
@@ -479,11 +481,18 @@ grid needs: `add_tiles_with_slopes` takes a kind per cell and `TILE_ONE_WAY` is 
 cell as a jump-through platform, so a level does not need a second pass over the ids. `is_one_way`
 answers.
 
-The rule is a rule about casts, not about the contact solver: a ray or a disc moving up through a
-one-way body passes it and one moving down onto it from above stops on it, but a dynamic body that
-collides with one is stopped from both sides. That is deliberate - a one-way platform is a character
-controller feature, and the disc moves the controller uses are where it lives - but it is the one
-thing about one-way platforms that reads as a bug if nobody says it, so it is here.
+Both paths apply the same rule, and it is the solver that owns it for bodies. A manifold's normal
+points from the pair's first body to its second and y grows downward, so a body resting above the
+platform sees the platform's push with a negative y. `rebuild_pairs` drops the manifold when the
+one-way body's normal-y sign says the other body is below it: the pair produces no contact at all, no
+impulse, no friction and no separation, and it is still tested again next step, so a body passing
+through is caught on the far side. A crate dropped from above rests on the platform; a crate thrown up
+through it keeps going. The cast path drops the hit on the same question, and the two agree by
+construction because it is one rule read from one normal.
+
+The grid path is a separate thing on purpose. The grid's kinds array says what a cell is; the solver
+decides whether two bodies touch. `add_tiles_with_slopes` marking a cell `TILE_ONE_WAY` and the
+solver's filter both go through `Body.one_way`, so nothing has to be kept in sync by hand.
 
 The third case is the one hand-rolled versions get wrong. A drop-through key means "for these frames I
 have no floor but the real one", and the module expresses it as a different move rather than a flag on
@@ -495,10 +504,17 @@ through. The demo does exactly this: S switches both calls for as long as it is 
 floor after 60 frames of drop, and the unchanged 240-frame scripted run).
 
 One-way applies to the query path a character uses - `cast_circle`, `cast_circle_solid`,
-`move_circle`, `move_circle_solid` and `raycast` - and not to the rigid-body solver: a dynamic body
-falls through a one-way platform, because a solver contact has no "which way was it going" to test.
-That is a deliberate limit, not an oversight, and it is why the API is a static platform rather than a
-body flag the solver also honours.
+`move_circle`, `move_circle_solid` and `raycast` - and to the rigid-body solver, which drops the pair
+on the manifold normal as described above. A cast starting inside a shape still returns no hit, so a
+character standing in a platform it has just landed on is not stuck; the solver has no such question
+to answer because it starts from the shapes' overlap, not from a swept motion.
+
+The fixture measures it: a 4x1 one-way platform at y 0, a 0.5 crate dropped from y -3, and a 0.5 crate
+thrown up from y 3 at 12 m/s, 70 steps at 1/60. The dropped crate rests at y -0.7470024350994157
+against the predicted -0.75. The thrown crate reaches y -2.6885895164451696 at its highest, having
+gone through the platform's underside at y 0.5, and the pair list ends holding one pair: the crate
+resting on top. Take the filter out and the thrown crate stops dead at y 0.7016723684210532 and falls
+back to y 5.03494502756878, which is what a game would report as "one-way platforms do not work".
 
 ## Tests
 
