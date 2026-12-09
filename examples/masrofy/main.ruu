@@ -98,6 +98,36 @@ fn draw_diag(c: &mut gfx::Canvas, fo: &app::Fonts, sw: int64, sh: int64, gen: in
   ui::txt(c, &fo.f, 0, "لكن السطح لم يبدأ", cx, h - 90, 17, ink, 2);
 }
 
+// Temporary: the cost of one repaint on this device, split by what the paint spends it on. Each
+// variant paints the same screen with one class of drawing off, so the difference is that class.
+// A transition paints two screens, so it is measured separately: that is the frame a tap during a
+// slide pays for.
+fn bench_paint(a: &mut state::App, c: &mut gfx::Canvas, fo: &app::Fonts, w: int32, h: int32, s: int64, trans: int64) {
+  a.screen = s;
+  a.from = if trans < 1000 { 0 } else { s };
+  a.trans = trans;
+  a.trans_kind = 1;
+  var k: int64 = 0;
+  while k < 5 {
+    var off: int64 = 0;
+    if k == 1 { off = 1; }
+    else if k == 2 { off = 2; }
+    else if k == 3 { off = 4; }
+    else if k == 4 { off = 8; }
+    ui::pf_set(off);
+    ui::pf_reset();
+    let t0 = time::now_millis();
+    var i: int64 = 0;
+    while i < 3 { app::frame(c, fo, a, w, h); i += 1; }
+    let t1 = time::now_millis();
+    print("masrofy bench screen " + to_string(s) + " trans " + to_string(trans) + " off " + to_string(off) + " paint_us " + to_string((t1 - t0) * 1000 / 3) + " per_frame " + ui::pf_counts());
+    k += 1;
+  }
+  ui::pf_set(0);
+  a.trans = 1000;
+  a.from = a.screen;
+}
+
 fn main() {
   var a = state::load_app("masrofy.txt");
   let fo = app::load_font();
@@ -158,6 +188,22 @@ fn main() {
   var back_seen: int64 = back_count();
 
   var c = gfx::new_canvas(w, h);
+  // TEMPORARY bench, switched off after the measurement run.
+  let bench: bool = true;
+  if bench {
+    a.ring_t = 1000; a.bars_t = 1000; a.theme_t = 1000; a.digits_t = 1000;
+    let save = a.screen;
+    let t_all0 = time::now_millis();
+    bench_paint(&mut a, &mut c, &fo, w, h, 0, 1000);
+    bench_paint(&mut a, &mut c, &fo, w, h, 1, 1000);
+    bench_paint(&mut a, &mut c, &fo, w, h, 2, 1000);
+    bench_paint(&mut a, &mut c, &fo, w, h, 3, 1000);
+    bench_paint(&mut a, &mut c, &fo, w, h, 0, 500);
+    print("masrofy bench total_ms " + to_string(time::now_millis() - t_all0));
+    a.screen = save;
+    a.from = save;
+    a.trans = 1000;
+  }
   var gen: int64 = unsafe { ruu_gfx_surface_gen() };
   var swap_fail: int64 = 0;
   var frames: int64 = 0;
@@ -195,6 +241,7 @@ fn main() {
       print("masrofy surface_regen " + to_string(gen) + " " + to_string(sw) + "x" + to_string(sh) + " logical " + to_string(lh));
     }
 
+    let t_in = time::now_millis();
     let evs = touch::poll();
     var i: uint64 = 0;
     while i < evs.len() {
@@ -208,6 +255,7 @@ fn main() {
     var slow: bool = false;
     if a.need_draw {
       a.need_draw = false;
+      let t_paint = time::now_millis();
       if bad { draw_diag(&mut c, &fo, sw, sh, gen, tries, swap_fail, w, h); }
       else { app::frame(&mut c, &fo, &a, w, h); }
       if frames == 0 { print("masrofy first_frame painted, about to blit"); }
@@ -218,6 +266,7 @@ fn main() {
         ruu_gfx_blit_rect(0, 0, sw, sh);
         ok = ruu_gfx_swap();
       }
+      let t_blit = time::now_millis();
       if ok != 1 {
         // Up but not presenting: keep trying, and say it once rather than spinning at full speed.
         swap_fail += 1;
@@ -235,6 +284,10 @@ fn main() {
         }
       } else {
         frames += 1;
+        // Where a repaint's time goes, so a slow frame is measured rather than guessed: input is
+        // event handling and tick(), paint is the app drawing into the canvas, blit is the engine's
+        // upscale of that canvas to the surface plus the swap.
+        print("masrofy perf input " + to_string(t_paint - t_in) + " paint " + to_string(t_blit - t_paint) + " blit " + to_string(time::now_millis() - t_blit) + " frame " + to_string(frames) + " screen " + to_string(a.screen));
         if frames == 1 { print("masrofy first_frame swapped"); }
         if frames <= 3 { print("masrofy frame " + to_string(frames)); }
         if frames == 8 {
