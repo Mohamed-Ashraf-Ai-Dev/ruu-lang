@@ -67,7 +67,7 @@ SAVE_Y=$(( LH - 156 ))                     # save_rect centre
 DELETE_Y=$(( LH - 72 ))                    # delete button centre
 SEED_Y=$(( 540 * (LH * 1000 / 780) / 1000 + 31 ))   # welcome(): the button scales with the canvas
 
-tap() { adb shell input tap $(( $1 * S )) $(( $2 * S )) >/dev/null || true; sleep "${3:-5}"; }
+tap() { adb shell input tap $(( $1 * S )) $(( $2 * S )) >/dev/null || true; sleep "${3:-12}"; }
 shot() {
   adb exec-out screencap -p > "$SHOTS/$1.png" || true
   bytes=$(stat -c %s "$SHOTS/$1.png" 2>/dev/null || echo 0)
@@ -76,29 +76,29 @@ shot() {
 }
 
 shot 01_welcome
-tap 180 "$SEED_Y" 6      # ابدأ ببيانات تجريبية: seed data and open the home screen
+tap 180 "$SEED_Y" 12      # ابدأ ببيانات تجريبية: seed data and open the home screen
 shot 02_home
-tap "$FAB_X" "$FAB_Y" 5  # the + button
+tap "$FAB_X" "$FAB_Y" 12  # the + button
 tap 66 "$KEY_Y0" 1       # 1
 tap 66 $(( KEY_Y0 + 2 * KEY_ROW )) 1   # 7
 tap 180 $(( KEY_Y0 + KEY_ROW )) 1      # 5
 tap 180 201 1.5          # مواصلات chip
 shot 03_add
-tap 180 "$SAVE_Y" 6      # حفظ
+tap 180 "$SAVE_Y" 12      # حفظ
 shot 04_home_added
-tap 180 "$TAB_Y" 6       # tab: الإحصائيات
+tap 180 "$TAB_Y" 12       # tab: الإحصائيات
 shot 05_stats
-tap 60 "$TAB_Y" 6        # tab: الإعدادات
+tap 60 "$TAB_Y" 12        # tab: الإعدادات
 shot 06_settings
-tap 180 128 6            # المظهر الداكن
+tap 180 128 12            # المظهر الداكن
 shot 07_settings_light
-tap 300 "$TAB_Y" 6       # tab: الرئيسية
+tap 300 "$TAB_Y" 12       # tab: الرئيسية
 shot 08_home_light
-tap 180 412 6            # the first row in the list
+tap 180 412 12            # the first row in the list
 shot 09_detail
-tap 180 "$DELETE_Y" 5    # حذف الحركة, the first press asks to confirm
+tap 180 "$DELETE_Y" 12    # حذف الحركة, the first press asks to confirm
 shot 10_detail_confirm
-tap 180 "$DELETE_Y" 6    # the second press deletes it
+tap 180 "$DELETE_Y" 12    # the second press deletes it
 shot 11_home_after_delete
 
 adb shell dumpsys package "$PKG" | tr -d '\r' | grep -E 'versionName|primaryCpuAbi|firstInstallTime' > "$SHOTS/package.txt" 2>&1 || true
