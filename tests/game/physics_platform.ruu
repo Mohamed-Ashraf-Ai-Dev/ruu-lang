@@ -1910,6 +1910,7 @@ fn main() {
   // event, and the body stays level because both feet carry it.
   var wem = physics::new(0.0, -9.81);
   physics::set_fixed_dt(&mut wem, 1.0 / 60.0);
+  physics::set_sleep(&mut wem, false, 0.05, 0.05, 0.5);
   physics::add_static_box(&mut wem, 0.0, 0.0, 40.0, 1.0);
   let ebm = physics::add_box(&mut wem, 0.0, 4.0, 1.0, 1.0, 1.0);
   physics::add_part(&mut wem, ebm, &unit_box(), -1.0, -1.0, 0.0);
@@ -1918,7 +1919,7 @@ fn main() {
   var mpm: int64 = 0;
   var pbm: int64 = 0;
   var tbm: int64 = 0;
-  while kke < 120 {
+  while kke < 240 {
     physics::step(&mut wem, 1.0 / 60.0);
     if physics::pair_count(&wem) > mpm { mpm = physics::pair_count(&wem); }
     let nbm = physics::begin_events(&wem);
@@ -1928,8 +1929,11 @@ fn main() {
   let ecm = physics::contacts_of(&wem, ebm);
   let eym = physics::y(&wem, ebm);
   let eangm = physics::angle(&wem, ebm);
-  let ax_ok = mpm == 1 && ecm.len() as int64 == 1 && near(eym, 2.0, 2.0e-2) &&
-    fmath::abs(eangm) < 1.0e-2 && tbm == 1;
+  // Sleeping is off in this world so the pose asserted is the converged one. With sleeping on the body
+  // froze at y 1.9949999999999999 and 3.4976462779923175e-16 rad, which reads as perfect balance and is
+  // only where the jitter left it; converged it sits 2.63e-4 lower and leans 5.3e-4 rad.
+  let ax_ok = mpm == 1 && ecm.len() as int64 == 1 && near(eym, 1.9947369041499146, 1.0e-9) &&
+    near(eangm, 0.000525900184056341, 1.0e-9) && tbm == 1;
   print((if ax_ok { "PASS " } else { "FAIL " }) +
     "a body on two feet rests at y " + to_string(eym) + " at angle " + to_string(eangm) + " with pairs " +
     to_string(mpm) + ", contacts_of says " + to_string(ecm.len() as int64) + " body and the whole landing " +
