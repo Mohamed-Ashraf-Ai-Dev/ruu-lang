@@ -254,6 +254,23 @@ backends in the recorded matrix. Two more are refused before the backend sees th
 checker, so they are not `E-BACKEND` diagnostics: an operator that mixes a 128-bit and a
 64-bit operand without a cast (`E0201`), and a generic function used as a value (`E0100`).
 
+Three trait-object shapes are not supported by llvm and wasm yet. Measured on 2026-12-09 with
+`tools/indep/gen.mjs` units, one program per shape, interpreter first so the program is legal:
+
+- `?&T`, an optional holding a trait object, builds and runs on the interpreter and js, and
+  llvm and wasm refuse it at build with a positioned `E-BACKEND`.
+- A trait object whose impl is on an enum builds and runs on the interpreter and js (the same
+  three lines on both). llvm and wasm fail to compile it with
+  `error[E-BACKEND]: llvm cannot compile this node: no struct named '<name>' is known to the
+  llvm backend`, and wasm says `wasm cannot compile null` before the same sentence. Neither
+  names a line and column, and both describe an enum as a struct.
+- A trait object made from a primitive impl is refused at build by llvm and wasm at the
+  construction site (`Borrow`, `Match` or `Block`). js accepts it at build and stops at the
+  dispatch site instead of the construction site; that is tracked and a fix is in flight.
+
+A trait object stored in a `Vec`, returned from a function, held in a struct field, or built in a
+match arm or an if branch is supported by all four backends.
+
 `string::to_upper`, `string::to_lower` and `string::compare` are lowered: the case tables are
 generated from the JavaScript engine by `compiler/backend/gen_unicode_case.mjs` and checked
 by `tests/std_unicode_case.test.js`, and `string::compare` orders by UTF-16 code unit, as the
