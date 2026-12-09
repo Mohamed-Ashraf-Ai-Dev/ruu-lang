@@ -306,6 +306,16 @@ fn main() {
         }
         let tk2 = time::now_millis();
         print("masrofy stage seam fb_get_100k_ms " + to_string(tk1 - tk0) + " fb_set_100k_ms " + to_string(tk2 - tk1) + " sink " + to_string(sink));
+        // Calibration: the same loop, same source, on the host and on the device, so a device
+        // number can be read against a native baseline instead of against a guess. Costs nothing
+        // that is measured: it runs after the first paint, and the sink keeps it from being folded
+        // away.
+        let tc0 = time::now_millis();
+        var acc: int64 = 0;
+        var ci: int64 = 0;
+        while ci < 2000000 { acc = acc + ci * 3; ci += 1; }
+        let tc1 = time::now_millis();
+        print("masrofy calib intloop_2m_ms " + to_string(tc1 - tc0) + " acc7 " + to_string(acc % 7));
       }
       var ok: int64 = 0;
       unsafe {
@@ -313,6 +323,10 @@ fn main() {
         ruu_gfx_clear(((bgc >> 24) & 255) as int64, ((bgc >> 16) & 255) as int64, ((bgc >> 8) & 255) as int64);
         ruu_gfx_blit_rect(0, 0, sw, sh);
         ok = ruu_gfx_swap();
+        if ok == 1 && state::boot_ms == 0 {
+          state::set_boot_ms(time::now_millis() - t0);
+          print("masrofy boot_to_first_swap ms " + to_string(state::boot_ms));
+        }
       }
       let t_blit = time::now_millis();
       if ok != 1 {
