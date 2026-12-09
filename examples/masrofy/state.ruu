@@ -226,12 +226,14 @@ pub fn on_event(a: &mut App, kind: string, x: int64, y: int64, h: int32) {
   a.need_draw = true;
   if a.screen == 5 {
     if kind == "up" {
-      if inside(x, y, pad(), 540, 328, 62) {
+      // the same scale welcome() paints with, so the hit boxes follow the buttons on a short canvas
+      let k = h * 1000 / 780;
+      if inside(x, y, pad(), 540 * k / 1000, 328, 62) {
         core::seed(&mut a.st, a.today);
         a.st.seen = true;
         persist(a);
         go(a, 0, 1);
-      } else if inside(x, y, pad(), 618, 328, 62) {
+      } else if inside(x, y, pad(), 618 * k / 1000, 328, 62) {
         a.st.seen = true;
         persist(a);
         go(a, 0, 1);
