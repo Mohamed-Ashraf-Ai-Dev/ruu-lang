@@ -109,10 +109,10 @@ fn structcopy(n: int32) {
 
 // Leaks today (about 32 B per call on native): a bare string created per call and reassigned in
 // the function's base scope, which is the case a per-iteration allocation count cannot see.
-fn stringloop(n: int32) {
+fn stringloop(n: int32) -> int32 {
   var s: string = "x";
   s = to_string(n);
-  if string::byte_len(s) == 0 { print("never"); }
+  return string::byte_len(s) as int32;
 }
 
 fn main() -> Result<()> {
@@ -147,7 +147,11 @@ fn main() -> Result<()> {
   } else if shape == "structcopy" {
     while i < n { structcopy(i); i += 1; }
   } else if shape == "stringloop" {
-    while i < n { stringloop(i); i += 1; }
+    // The length is accumulated and printed so the assignment cannot be eliminated as a dead
+    // store: a 0.00 from a fixture whose body the compiler can remove is not a measurement.
+    var acc: int32 = 0;
+    while i < n { acc += stringloop(i); i += 1; }
+    print("acc {acc}");
   } else {
     print("unknown shape {shape}");
     return core::err("shape", "unknown shape");
