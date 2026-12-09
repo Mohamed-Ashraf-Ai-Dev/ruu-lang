@@ -342,21 +342,27 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
 }
 
 // Draw a right-anchored RTL line: layout_rtl + the CPU glyph draw.
+// The canvas may be drawn at a finer grid than the program lays out on: `c.s` device pixels per
+// logical unit. The anchor and the pixel size are scaled here, before the layout, so the glyphs are
+// shaped and rasterised at the size they are actually shown at: a 15px label on a 3x screen is
+// outlined and anti-aliased at 45 device pixels, not drawn at 15 and stretched.
 pub fn draw_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
-  let lay = shape::layout_rtl(f, s, x_right, y_base, px);
+  let k: int64 = c.s as int64;
+  let lay = shape::layout_rtl(f, s, x_right * k, y_base * k, px * k);
   var i: uint64 = 0;
   while i < lay.len() {
-    draw_gid_at(c, f, lay[i], lay[i + 1], lay[i + 2], px, color);
+    draw_gid_at(c, f, lay[i], lay[i + 1], lay[i + 2], px * k, color);
     i += 3;
   }
 }
 
 // Draw a left-anchored LTR line: layout_ltr + the CPU glyph draw.
 pub fn draw_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
-  let lay = shape::layout_ltr(f, s, x_left, y_base, px);
+  let k: int64 = c.s as int64;
+  let lay = shape::layout_ltr(f, s, x_left * k, y_base * k, px * k);
   var i: uint64 = 0;
   while i < lay.len() {
-    draw_gid_at(c, f, lay[i], lay[i + 1], lay[i + 2], px, color);
+    draw_gid_at(c, f, lay[i], lay[i + 1], lay[i + 2], px * k, color);
     i += 3;
   }
 }
