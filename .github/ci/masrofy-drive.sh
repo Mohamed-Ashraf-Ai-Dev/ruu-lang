@@ -93,11 +93,11 @@ tap() { adb shell input tap $(( $1 * S )) $(( $2 * S + OFFY )) >/dev/null || tru
 settle() {
   local i=0 prev cur
   adb exec-out screencap -p > /tmp/settle_a.png 2>/dev/null || true
-  prev=$(md5sum /tmp/settle_a.png | cut -d" " -f1)
+  prev=$(shasum /tmp/settle_a.png | cut -d" " -f1)
   while [ "$i" -lt 20 ]; do
     sleep 2
     adb exec-out screencap -p > /tmp/settle_b.png 2>/dev/null || true
-    cur=$(md5sum /tmp/settle_b.png | cut -d" " -f1)
+    cur=$(shasum /tmp/settle_b.png | cut -d" " -f1)
     [ "$cur" = "$prev" ] && { echo "settled after ~$(( (i + 1) * 2 ))s"; return 0; }
     prev=$cur
     i=$(( i + 1 ))
@@ -108,7 +108,7 @@ settle() {
 shot() {
   settle
   adb exec-out screencap -p > "$SHOTS/$1.png" || true
-  bytes=$(stat -c %s "$SHOTS/$1.png" 2>/dev/null || echo 0)
+  bytes=$(wc -c < "$SHOTS/$1.png" 2>/dev/null || echo 0)
   [ "$bytes" -gt 20000 ] || fail "screenshot $1 is $bytes bytes: nothing was drawn"
   echo "shot $1: $bytes bytes"
 }
