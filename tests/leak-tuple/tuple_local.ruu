@@ -1,0 +1,8 @@
+// A tuple bound with `let`: the value is cloned into a block of its own, and the block is the whole
+// value when every part is a copy. Nothing freed it, so every pass leaked one block.
+fn main() {
+  var acc: float64 = 0.0;
+  var i: int64 = 0;
+  while i < 2000 { let p = (acc, acc); acc = p.0 + 1.0; i += 1; }
+  print(to_string(acc as int64));
+}
