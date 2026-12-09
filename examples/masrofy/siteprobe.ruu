@@ -1,0 +1,64 @@
+// siteprobe - render N frames of a screen, so a run with RUU_SITE_INSTR=1 can be diffed
+// against a shorter run and the sites that grow per frame fall out of the SITELIVE dump.
+// dens.txt holds "<mode> <frames>", e.g. "0 4".
+import gfx;
+import state;
+import app;
+import ui;
+import shapedraw;
+import shape;
+import core;
+
+fn rss_raw() -> string {
+  match fs::read_text("/proc/self/statm") {
+    Ok(t) => { return t; }
+    Err(e) => { return "unreadable"; }
+  }
+}
+
+fn main() {
+  let fo = app::load_font();
+  var a = state::new_app();
+  a.today = 20261209;
+  a.mk = 202612;
+  core::seed(&mut a.st, a.today);
+  a.st.seen = true;
+  a.ring_t = 1000;
+  a.bars_t = 1000;
+  a.theme_t = 1000;
+  a.digits_t = 1000;
+  var spec: string = "0 4";
+  match fs::read_text("dens.txt") {
+    Ok(t) => { spec = t; }
+    Err(e) => { }
+  }
+  let parts = string::split(spec, " ");
+  var mode: string = "0";
+  var frames: int64 = 4;
+  if parts.len() > 0 { mode = parts[0]; }
+  if parts.len() > 1 {
+    match string::parse_int(parts[1]) {
+      Ok(n) => { frames = n; }
+      Err(e) => { }
+    }
+  }
+  var scr: int64 = 0;
+  if mode == "0t" { ui::pf_set(1); }
+  if mode == "0c" { ui::pf_set(2); }
+  if mode == "0g" { ui::pf_set(4); }
+  if mode == "5" { scr = 5; }
+  if mode == "1" { scr = 1; }
+  if mode == "2" { scr = 2; }
+  a.screen = scr;
+  a.from = scr;
+  a.trans = 1000;
+  print("mem start " + rss_raw());
+  var c = gfx::new_canvas_scaled(360, 687, 1);
+  print("mem canvas " + rss_raw());
+  var i: int64 = 0;
+  while i < frames {
+    app::frame(&mut c, &fo, &a, 360, 687);
+    i += 1;
+  }
+  print("mem done " + rss_raw());
+}
