@@ -1399,10 +1399,21 @@ function onlyFieldReads(name, nodes) {
 // another aggregate, a push, a return, a borrow, a capture - vetoes, and the field is left unfreed.
 // A leak wastes memory; a double free corrupts it, so every uncertain case keeps the leak.
 function onlyFieldInnerReads(name, field, nodes, methods = VEC_METHODS, borrowCleared) {
+  // `field` is a path: ['inner'] for a field of the struct itself, ['inner', 'xs'] for a field of a
+  // nested struct field. A nested struct's own fields are freed by the same walk, so the reads that
+  // reach them go through the outer field and have to be recognised here.
+  const path = Array.isArray(field) ? field : [field];
   let ok = true, mentions = 0, allowed = 0;
   const seen = new Set();
   const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
-  const isF = (n) => n && n.type === 'Field' && isP(n.object) && n.name === field;
+  const isF = (n) => {
+    let x = n;
+    for (let i = path.length - 1; i >= 0; i--) {
+      if (!x || x.type !== 'Field' || x.name !== path[i]) return false;
+      x = x.object;
+    }
+    return isP(x);
+  };
   const walk = (n, parent) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
@@ -1418,7 +1429,10 @@ function onlyFieldInnerReads(name, field, nodes, methods = VEC_METHODS, borrowCl
       // parent is a Field naming a Vec method; `s.v.len()` arrives the same way.
       const pIsMethod = (p && (p.type === 'MethodCall' || p.type === 'Call') && p.object === n && methods.has(p.name))
         || (p && p.type === 'Field' && methods.has(p.name));
-      if (pIsIndex || pIsMethod) allowed++; else ok = false;
+      // A read one field deeper (`c.inner.xs`) is a mention of the outer field that keeps nothing:
+      // the deeper level has its own entry in the same free list and is judged there.
+      const pIsDeeper = p && p.type === 'Field' && p.object === n;
+      if (pIsIndex || pIsMethod || pIsDeeper) allowed++; else ok = false;
       return;
     }
     if (n.type === 'Closure') { ok = false; return; }
@@ -1688,26 +1702,29 @@ function onlyOwnedStoresAndFieldReads(g, name, tyName, nodes) {
   return ok;
 }
 
-function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared) {
+function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared, prefix = []) {
   let info;
   try { info = g.structInfo(tyName); } catch { return []; }
   const out = [];
   info.fields.forEach((field, index) => {
     const t = field.ty;
     const rendered = String(typeName(t) ?? t?.name ?? '');
+    const here = [...prefix, field.name];
     const vm = /^Vec<(.+)>$/.exec(rendered);
     if (vm) {
       const inner = vm[1].trim();
       const innerIsVec = /^Vec</.test(inner);
       if (innerIsVec ? !/^Vec<[^<>]+>$/.test(inner) : !VEC_ELEM_SCALARS.has(inner)) return;
       const methods = innerIsVec ? new Set(['len', 'is_empty']) : VEC_METHODS;
-      if (!onlyFieldInnerReads(name, field.name, nodes, methods, borrowCleared)) return;
+      if (!onlyFieldInnerReads(name, here, nodes, methods, borrowCleared)) return;
       out.push({ index, kind: innerIsVec ? 'deep' : 'vec' });
       return;
     }
     if (t && t.k === 'named' && t.kind === 'struct') {
-      if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
-      out.push({ index, kind: 'struct', sub: ownedStructFieldFreesFromType(g, t.name, name, nodes, borrowCleared) });
+      if (!onlyFieldInnerReads(name, here, nodes, VEC_METHODS, borrowCleared)) return;
+      // The nested struct's own owned fields are read through this field (`c.inner.xs`), so the
+      // recursion carries the path rather than looking for `c.xs`, which nothing mentions.
+      out.push({ index, kind: 'struct', sub: ownedStructFieldFreesFromType(g, t.name, name, nodes, borrowCleared, here) });
       return;
     }
     // An array field is one block of its own, and every copy of the struct owns its own: the
@@ -1716,7 +1733,7 @@ function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared) {
     // the block it sits in. The read guard is the Vec one: the field may be indexed or passed to a
     // Vec method, and handing the whole array out vetoes, because then the block is somebody else's.
     if (t && t.k === 'array' && t.elem && (t.elem.k === 'prim' || t.elem.k === 'enum')) {
-      if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
+      if (!onlyFieldInnerReads(name, here, nodes, VEC_METHODS, borrowCleared)) return;
       out.push({ index, kind: 'struct' });
       return;
     }
@@ -2217,6 +2234,46 @@ function freshClosureReturn(g, node, depth = 0) {
   const decl = { params: node.params ?? [], body: node.body, name: null };
   for (const r of rets) if (!freshStringValue(g, decl, r, depth)) return false;
   return true;
+}
+
+// A callee that returns a read out of one of its own parameters hands the caller a copy: the read
+// is from a place that outlives the call, so the return path deep-clones it (retValue's maybeClone
+// on an aliased aggregate). That copy belongs to the caller, so a binding that takes it releases it
+// at the end of its block. Every return must be such a read, and no return may hand back a parameter
+// itself - that is passthroughParamReturn, the caller's own block, which must not be freed twice.
+function clonedAggReturn(g, fnDecl) {
+  if (!fnDecl || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return null;
+  const sig = g.fnTypes?.get(fnDecl.name);
+  const retTy = sig?.ret?.ty;
+  if (!retTy || retTy.k !== 'named' || retTy.kind !== 'struct' || isVecTy(retTy)) return null;
+  const params = new Set((fnDecl.params ?? []).map((p) => p && p.name).filter(Boolean));
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Return') { rets.push(n); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (!rets.length) return null;
+  for (const r of rets) {
+    let v = r.value;
+    while (v && (v.type === 'Paren')) v = v.expr;
+    if (!v) return null;
+    if (!['Index', 'Field'].includes(v.type) && !(v.type === 'Unary' && v.op === '*')) return null;
+    let root = v.type === 'Unary' ? v.operand : v.object;
+    while (root && ['Index', 'Field', 'Paren'].includes(root.type)) root = root.object ?? root.expr;
+    if (!root || root.type !== 'Path' || root.segments?.length !== 1 || !params.has(root.segments[0])) return null;
+  }
+  return { tyName: retTy.name };
 }
 
 // A callee that hands back a by-value struct parameter unchanged returns the block the CALLER
@@ -6847,6 +6904,19 @@ class FnGen {
         st.freeStructBorrowCleared = true;
         st.freeStructFields = ownedStructFieldFreesFromType(this.g, st.init.ty.name, st.name, tail ? [rest, tail] : rest);
       }
+      // The same rule one expression shape further out: a block whose tail is a local the block
+      // owns, an if whose branches each yield such a copy, or a call whose callee returns a copy of
+      // a place that outlives the call. The veto is the same reads-only proof; the emitter confirms
+      // with the value's own mark before registering anything, so a shape accepted here that did not
+      // really clone keeps the leak rather than freeing a block somebody else still holds.
+      if (!st.freeStructAtEnd && !this.elemBorrowLets?.has(st) && !movedFieldLocal(this.g, this.curFn, st.name)) {
+        const ownTy = this.ownedCopyTyName(st);
+        const ownScope = tail ? [rest, tail] : rest;
+        if (ownTy && onlyFieldReadsOrDroppedArg(this.g, st.name, ownScope, bcLet, ownTy)) {
+          st.freeOwnedCopy = ownTy;
+          (this.letScopes ??= new Map()).set(st, ownScope);
+        }
+      }
       // The narrow Result rule: a local bound directly to Result::Ok(...) or Result::Err(...) owns
       // the 16-byte block the constructor allocated, and frees it at the end of the block when
       // nothing can carry it out. No fields: the block is the whole value.
@@ -6997,6 +7067,22 @@ class FnGen {
     if (!init || (!['Index', 'Field'].includes(init.type) && !(init.type === 'Unary' && init.op === '*'))) return false;
     const t = init.ty;
     return !!t && t.k === 'named' && t.kind === 'struct' && !isVecTy(t);
+  }
+
+  // The struct type a binding's initializer hands it as a copy it owns, when the initializer is a
+  // block, an if, or a call to a callee that returns a copy of a place that outlives the call. Null
+  // when the shape is not one of those; the emitter's own mark decides whether a copy was really
+  // made, so this is only the candidate set.
+  ownedCopyTyName(st) {
+    const init = st.init;
+    if (!init) return null;
+    const t = init.ty;
+    if (t && t.k === 'named' && t.kind === 'struct' && !isVecTy(t)) return t.name;
+    if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
+      const proof = clonedAggReturn(this.g, this.g.fnByName?.get(init.callee.segments.join('::')));
+      return proof ? proof.tyName : null;
+    }
+    return null;
   }
 
   // The cells (and, for a Vec capture, the copied Vec) a `move` closure's environment owns.
@@ -7385,7 +7471,17 @@ class FnGen {
           // checker has already decided this is a move (a read of the field afterwards is E0700), and
           // cloning here would leave the struct owning a block nobody frees while the binding owns a
           // copy of it - which is what this line did until the move was implemented.
-          v = (this.movedFieldLets?.has(s) || this.elemBorrowLets?.has(s)) ? v0 : (freshStructCall ? v0 : this.maybeClone(v0));
+          // A callee that returns a read out of a place that outlives the call has already deep-
+          // copied it (clonedAggReturn), so the caller owns that block: taking it costs nothing and
+          // copying it again would leave the callee's block with nobody to free it.
+          const clonedCall = !!callName && !freshStructCall && !!clonedAggReturn(this.g, this.g.fnByName?.get(callName));
+          if (clonedCall) v0.ownsClone = true;
+          // A value a block, a branch or a cloned callee handed over is already this binding's. The
+          // mark is only ever set where the value really owns its blocks (a deep clone, a last-use
+          // read of a local that owns one, an if whose branches both do), so taking it is a move.
+          const takesOwned = !!v0.ownsClone;
+          v = (this.movedFieldLets?.has(s) || this.elemBorrowLets?.has(s)) ? v0
+            : (freshStructCall || clonedCall || takesOwned ? v0 : this.maybeClone(v0));
           if (s.varOwnFields) v.varOwnFields = s.varOwnFields;
           // A plain value stored into an optional binding wraps as some, like a return.
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
@@ -7399,6 +7495,9 @@ class FnGen {
           v = new V(lty, lty === 'i1' ? '0' : lty === 'ptr' ? 'null' : '0', typeName(ty), ty);
         }
         this.bindLocal(s.name, v);
+        // Whether the slot holds a copy the binding owns, for a block or branch that hands it out.
+        const ownSlot = this.scope.get(s.name);
+        if (ownSlot) ownSlot.ownsClone = !!v.ownsClone;
         if (s.init && s.init.type === 'Closure') {
           const cent = this.scope.get(s.name);
           if (cent && this.lastClosureDrop) cent.closureDrop = this.lastClosureDrop;
@@ -7446,6 +7545,14 @@ class FnGen {
         // A tuple whose parts are all copies owns nothing but its own block, so the block is the
         // whole free. It is pushed before the string branch because a tuple is never a string.
         if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleFields ?? [] });
+        // The copy the initializer handed over is this binding's, so it is released where the
+        // binding dies, under the reads-only proof markFreeLets already ran (s.freeOwnedCopy is that
+        // proof's answer). The emitter's own mark is the second gate: no clone, no free.
+        if (s.freeOwnedCopy && v.ownsClone && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) {
+          const ownScope = this.letScopes?.get(s) ?? [];
+          const bco = (cn, i) => borrowClearedAt(this.g, cn, i);
+          this.frees().push({ name: s.name, structFields: ownedStructFieldFreesFromType(this.g, s.freeOwnedCopy, s.name, ownScope, bco), borrowCleared: true });
+        }
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
@@ -8201,7 +8308,11 @@ class FnGen {
     if (eFell) incoming.push(`[ ${ev.text}, %${fromE} ]`);
     const r = this.reg();
     this.ins(`  ${r} = phi ${lty} ${incoming.join(', ')}`);
-    return new V(lty, r, typeName(e.ty), e.ty);
+    const res = new V(lty, r, typeName(e.ty), e.ty);
+    // Whichever branch ran, its value is the one the join carries: the result owns its blocks only
+    // when both branches yield a value that owns them.
+    if (lty === 'ptr' && tv.ownsClone && ev.ownsClone) res.ownsClone = true;
+    return res;
   }
 
   branchValue(b) {
@@ -8227,7 +8338,12 @@ class FnGen {
       }
       if (!b.tail) { this.flushFrees(mark); this.frees().length = mark; return new V('void', 'void', null, null); } // a block of statements only: a unit arm
       this.curStmt = b.tail;
-      const out = this.expr(b.tail);
+      let out = this.expr(b.tail);
+      // A tail read from a live place is an alias: the block does not own it and its fields belong
+      // to the place. Copying it here is what makes the branch's value own its blocks, so the
+      // binding on the other side can release them; without the copy the branch's result was a
+      // shallow copy sharing the element's Vec, and freeing it would have corrupted the element.
+      if (out && out.aliased && out.ty && isAggType(out.ty)) out = this.maybeClone(out);
       // A scalar result cannot carry a block out of the branch, so the frees run here, before the
       // jump to the join. A pointer result can: `if c { let v = ...; v[0] }` hands out a pointer
       // into the very block the free would release, so that form keeps its leak until the tail can
@@ -8239,7 +8355,8 @@ class FnGen {
     }
     if (b.type === 'If') return this.ifExpr(b);
     if (b.type === 'Match') return this.matchGen(b, true);
-    return this.expr(b);
+    const bv = this.expr(b);
+    return (bv && bv.aliased && bv.ty && isAggType(bv.ty)) ? this.maybeClone(bv) : bv;
   }
 
   // Match, as a statement (asValue null) or as a value (asValue true: an alloca of the
@@ -8441,7 +8558,13 @@ FnGen.prototype.maybeClone = function (v) {
     // Read from a live place: copy all the way down, Vec fields included, as the interpreter does.
     const r = this.reg();
     this.ins(`  ${r} = call ptr @${this.g.at(this.curStmt, () => this.g.cloneName(v.ty, !!v.aliased))}(ptr ${v.text})`);
-    return new V('ptr', r, v.ruuTy, v.ty);
+    const out = new V('ptr', r, v.ruuTy, v.ty);
+    // A deep clone (the source is a place that stays alive) duplicated every block under the value,
+    // so the consumer owns all of them. A shallow clone shares the source's field blocks and owns
+    // nothing to release. The mark travels with the value: the binding that receives it is what
+    // registers the free.
+    if (v.aliased) out.ownsClone = true;
+    return out;
   }
   return v;
 };
@@ -8567,6 +8690,9 @@ FnGen.prototype.exprInner = function (e) {
         const r = this.reg();
         this.ins(`  ${r} = load ${slot.lty}, ptr ${slot.ptr}`);
         const pv = new V(slot.lty, r, slot.ruuTy, slot.ty);
+        // A last-use read of a local that owns a deep copy hands that ownership to the consumer (a
+        // block's tail, a branch); every other read leaves the local owning it.
+        if (!liveName && slot.ownsClone && e.$owned) pv.ownsClone = true;
         return liveName ? placeRead(pv) : pv;
       }
       if (this.g.consts.has(name)) return this.g.consts.get(name);
