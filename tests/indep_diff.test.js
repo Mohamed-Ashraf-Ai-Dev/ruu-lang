@@ -11,7 +11,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { genProgram } from '../tools/indep/gen.mjs';
-import { runSeed, runInterp, build, vsRef, ROOT } from '../tools/indep/run.mjs';
+import { runSeed, runInterp, build, vsRef, compareFile, ROOT } from '../tools/indep/run.mjs';
+import { knownByText, knownFor, staleKnown } from '../tools/indep/known.mjs';
 
 const HAVE_ZIG = (() => {
   if (process.env.RUU_ZIG) return true;
@@ -265,4 +266,61 @@ test('the primitive-dyn pin refuses a js run whose output differs from the inter
     const doctored = { status: 0, stdout: Buffer.from(ref.stdout.toString('utf8').replace('7', '8')), stderr: Buffer.from('') };
     assert.match(vsRef(ref, doctored) ?? '', /stdout line 1/, `the pin would accept a doctored answer for a ${shape}`);
   }
+});
+
+// The generator had no trait objects at all, so no generated program could reach the family and every
+// shape in it had to be found by a person thinking of it. These pin the class: every trait-object
+// unit has to generate a program the interpreter runs with the model's answer, the family has to
+// cover all three impl targets and every dispatch form, and the registry that excuses this tree's
+// two tracked divergences has to fire for them and go stale when they stop reproducing.
+const TRAIT_UNITS = ['dynval', 'dynfield', 'dynret', 'dynvec', 'dynopt', 'dynbranch', 'traitenum', 'traitprim'];
+
+test('every trait-object unit generates a program the interpreter runs with the model answer', () => {
+  for (const name of TRAIT_UNITS) {
+    const p = genProgram(900, { only: name });
+    assert.deepEqual(p.drops, [], `${name} dropped while generating, so it was never tested`);
+    assert.match(p.source, /trait Show\d+ \{/, `${name} emits no trait`);
+    const f = join(dir, `${name}.ruu`);
+    writeFileSync(f, p.source);
+    const ref = runInterp(f, dir, 60000);
+    assert.equal(ref.status, 0, `${name}: the interpreter refuses a program the generator calls legal: ${ref.stderr}`);
+    assert.deepEqual(ref.stdout.toString('utf8').split('\n').slice(0, -1), p.expected.lines, `${name} prints something other than the model's answer`);
+  }
+});
+
+test('the trait family covers all three impl targets and every dispatch form', () => {
+  const src = (n) => genProgram(900, { only: n }).source;
+  assert.match(src('dynval'), /struct Sq0 \{/);
+  assert.match(src('traitenum'), /enum Sh0 \{/);
+  assert.match(src('traitprim'), /impl Show0 for int32/);
+  assert.match(src('dynfield'), /struct Hold0 \{ w: &Show0 \}/, 'no trait object held in a struct field');
+  assert.match(src('dynret'), /-> &Show0 \{ return v; \}/, 'no trait object returned from a function');
+  assert.match(src('dynvec'), /Vec<&Show0>/, 'no trait object stored in a Vec');
+  assert.match(src('dynopt'), /\?&Show0/, 'no optional trait object');
+  assert.match(src('dynbranch'), /match k0/, 'no trait object built in a match arm');
+});
+
+test('--program mode calls a struct-backed trait object clean and a primitive-backed one KNOWN', () => {
+  const o = { root: dir, backends: ['js'], timeout: 60000, slow: 120000 };
+  const structProg = join(dir, 'prog-struct.ruu');
+  writeFileSync(structProg, genProgram(900, { only: 'dynval' }).source);
+  assert.deepEqual(compareFile(structProg, o, null, []).findings, [], 'js disagrees with the interpreter about a struct-backed trait object');
+  const primProg = join(dir, 'prog-prim.ruu');
+  writeFileSync(primProg, genProgram(900, { only: 'traitprim' }).source);
+  const findings = compareFile(primProg, o, null, []).findings;
+  assert.notDeepEqual(findings, [], 'the primitive trait object no longer diverges on js: delete its entry from tools/indep/known.mjs and update this test');
+  for (const f of findings) {
+    const k = knownByText(f);
+    assert.notEqual(k, null, `a finding the registry does not know: ${f.cls} ${f.target} ${f.detail}`);
+    assert.equal(k.id, 'js-primitive-trait-object', `the wrong entry excused ${f.cls}: ${f.detail}`);
+  }
+});
+
+test('the known-divergence registry goes stale when its unit runs and the divergence does not', () => {
+  assert.deepEqual(staleKnown(['traitprim'], new Set(['js-primitive-trait-object']), ['js']), [], 'an entry that fired was called stale');
+  assert.deepEqual(staleKnown(['traitprim'], new Set(), ['js']).map((k) => k.id), ['js-primitive-trait-object'], 'a fixed defect left its excuse in place');
+  assert.deepEqual(staleKnown(['arith'], new Set(), ['js']).map((k) => k.id), [], 'an entry went stale for a unit the run never drew');
+  assert.deepEqual(staleKnown(['traitenum'], new Set(), ['js']).map((k) => k.id), [], 'an llvm entry went stale in a run that never built llvm');
+  assert.equal(knownFor({ cls: 'diff', target: 'js', detail: "trap: 3:43 [internal] no implementation of 'show' for 'this value'" }, ['arith']), null, 'an excuse fired for a program that did not draw its unit');
+  assert.equal(knownFor({ cls: 'diff', target: 'js', detail: "trap: 3:43 [internal] no implementation of 'show' for 'this value'" }, ['traitprim']).id, 'js-primitive-trait-object');
 });
