@@ -11,6 +11,7 @@ import gfx;
 import state;
 import app;
 import core;
+import shapedraw;
 
 fn main() {
   let frames: int64 = 200;
@@ -34,5 +35,5 @@ fn main() {
     app::frame(&mut c, &fo, &a, 360, 780);
     i += 1;
   }
-  print("masrofy framebench frames=" + to_string(frames));
+  print("masrofy framebench frames=" + to_string(frames) + " " + shapedraw::lay_stats() + " " + shapedraw::mask_stats());
 }
