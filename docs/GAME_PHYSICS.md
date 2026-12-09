@@ -343,6 +343,12 @@ The numbers, each from `tests/game/physics_push.ruu`:
 - A 0.3 unit crate under the default step assist moves 0.0 while the character climbs over it to x 5.9370
   (case (pd)): a step is not a wall, and a wall is what a push needs.
 
+A crate pushed into a second crate pushes the second one through the solver, not through a second push: the
+controller only ever touches the crate it walked into, and the contact between the two carries the force on. In
+a row of two 1 unit crates, the first moves 1.6699 and the second 1.6513 in 2 s while their gap closes from 1.02
+to 1.0014, which is the crates pressing together rather than a second impulse (case (pf)). A row of crates is
+therefore a solver question and not a controller one, and `push_body` still names only the first.
+
 `c.push_body` says which body the push went into: the crate's id on the frames a push fired, and -1 on every
 frame where the walk was not blocked. It is cleared at the start of each step, so a game reads it on the frame
 the push happened - a sound, a push animation, a slower walk or a switch all need the id, and casting again to
