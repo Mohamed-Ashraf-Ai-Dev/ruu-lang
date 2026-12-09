@@ -139,6 +139,11 @@ jobs:
             "$HOSTSP" report -i shots/perf.data --symfs symfs --pids "$PID" --sort $how -n --percent-limit 0.3 --print-event-count > "shots/report-$(echo $how | tr , _).txt" 2>&1 || true
           done
           "$HOSTSP" report -i shots/perf.data --symfs symfs --pids "$PID" --sort symbol -n --children --percent-limit 0.5 -g caller > shots/report-children.txt 2>&1 || true
+          # One line per sample with its timestamp, so the pre-main second can be cut out of the
+          # record instead of being inferred from the whole 16 s.
+          "$HOSTSP" report-sample -i shots/perf.data --pids "$PID" > shots/report-sample.txt 2>&1 || true
+          wc -l shots/report-sample.txt
+          head -3 shots/report-sample.txt
           head -40 shots/report-dso_symbol.txt
           head -20 shots/report-comm_dso_symbol.txt
           if grep -q "unknown" shots/report-dso_symbol.txt; then
