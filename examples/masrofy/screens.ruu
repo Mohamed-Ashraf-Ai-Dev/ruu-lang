@@ -302,9 +302,9 @@ pub fn settings(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h:
   // a summary of everything on the device, so the page carries real numbers
   // Height from the rows it holds: a title, then three rows of `row_h`, then a bottom pad. A
   // constant height here is how the last row's amount ended up cut in half by the card edge.
-  let row_h: int32 = 30;
+  let row_h: int32 = 28;
   let n_rows: int32 = 3;
-  let sy = y0 + 4 * rh + 12;
+  let sy = y0 + 4 * rh + 10;
   let sh = 24 + n_rows * row_h + 14;
   ui::card(c, dx, x, sy, cw, sh, 20, p.card, 40);
   ui::txt(c, f, dx, "ملخص عام", x + cw - 18, sy + 12, 12, p.muted, 1);
@@ -312,8 +312,8 @@ pub fn settings(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h:
   info_row(c, f, &p, w, dx, sy + 24 + row_h, "إجمالي المصاريف", money(a, core::sum_all(&a.st.txns)));
   info_row(c, f, &p, w, dx, sy + 24 + 2 * row_h, "مصروف هذا الشهر", money(a, core::sum_month(&a.st.txns, a.mk)));
 
-  let ay = sy + sh + 12;
-  ui::card(c, dx, x, ay, cw, 144, 20, p.card, 40);
+  let ay = sy + sh + 10;
+  ui::card(c, dx, x, ay, cw, 162, 20, p.card, 40);
   ui::txt(c, f, dx, "عن التطبيق", x + cw - 18, ay + 12, 12, p.muted, 1);
   ui::txt(c, f, dx, "مصروفي", x + cw - 18, ay + 36, 14, p.text, 1);
   ui::txt(c, f, dx, "1.0.0", x + 18, ay + 36, 12, p.muted, 0);
@@ -321,6 +321,13 @@ pub fn settings(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h:
   ui::txt(c, f, dx, "مكتوب بلغة Ruu", x + cw - 18, ay + 86, 12, p.accent, 1);
   ui::txt(c, f, dx, "الخط: Amiri", x + cw - 18, ay + 108, 11, p.muted, 1);
   ui::txt(c, f, dx, "بياناتك على جهازك فقط", x + cw - 18, ay + 128, 11, p.muted, 1);
+  // The app's own cold start, on this device, from the kernel's record of when the process
+  // started. It lives here rather than on the welcome screen so it is a fact you go and read,
+  // not a caption on the first thing you see. Nothing is shown until the first frame has
+  // actually swapped, because before that there is no number to show.
+  if state::boot_ms > 0 {
+    ui::txt(c, f, dx, "فتح في " + money(a, state::boot_ms / 1000) + "٫" + money(a, (state::boot_ms % 1000) / 100) + " ث", x + cw - 18, ay + 150, 11, p.muted, 1);
+  }
 }
 
 // ---- add a transaction ---------------------------------------------------------------
@@ -486,9 +493,6 @@ pub fn welcome(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: 
   ui::txt_mid(c, f, dx, "ابدأ ببيانات تجريبية", w / 2, yb + 31, 16, p.on_accent, 2);
   gfx::stroke_round_rect(c, state::pad() + dx, yc, w - 2 * state::pad(), 62, 20, 1, p.line);
   ui::txt_mid(c, f, dx, "ابدأ من الصفر", w / 2, yc + 31, 16, p.text, 2);
-  if state::boot_ms > 0 {
-    ui::txt_mid(c, f, dx, "فتح في " + money(a, state::boot_ms / 1000) + "٫" + money(a, (state::boot_ms % 1000) / 100) + " ث", w / 2, h - 62, 9, p.muted, 2);
-  }
   ui::txt_mid(c, f, dx, "مبني بلغة Ruu", w / 2, h - 44, 10, p.muted, 2);
   let tw3 = time::now_millis();
   if !WELCOME_LOGGED {
