@@ -133,25 +133,44 @@ pub fn glow(c: &mut gfx::Canvas, cx: int32, cy: int32, radius: int32, col: uint3
   pf_glow_n += 1;
   if pf_off & 4 != 0 { return; }
   if radius <= 0 || peak <= 0 { return; }
-  // One pass over the disc, not one filled circle per ring: the ring version rewrote most of the
-  // disc `peak` times (about 580k pixel writes at radius 96, on every frame), and this is the
-  // disc's own area (about 37k) with a smooth quadratic falloff instead of stepped bands.
+  // One pass over the disc with a smooth quadratic falloff. The alpha is an integer, so along a
+  // row it changes slowly and long stretches share one value: each stretch is ONE blend_span call
+  // per device row instead of one plot_at per logical pixel (which was s*s plot calls, each a
+  // framebuffer read, a blend and a write across the seam). The colour carries the alpha in its
+  // low byte, and blend_span blends with cover 255, which is exactly what plot_at did with
+  // cover = a over an opaque colour, so the pixels are the same.
   let r2 = (radius * radius) as int64;
   let ytop = cy + radius;
+  let s = c.s;
+  let base = (col & 0xFFFFFF00 as uint32);
   var y = cy - radius;
-  if y < c.cy0 { y = c.cy0; }
-  while y <= ytop && y <= c.cy1 {
+  if y < c.cy0 / s { y = c.cy0 / s; }
+  while y <= ytop && y < (c.cy1 + s - 1) / s {
+    let ddy = (y - cy) as int64;
     var x = cx - radius;
-    if x < c.cx0 { x = c.cx0; }
     let xright = cx + radius;
-    while x <= xright && x <= c.cx1 {
-      let ddx = (x - cx) as int64;
-      let ddy = (y - cy) as int64;
-      let d2 = ddx * ddx + ddy * ddy;
-      if d2 <= r2 {
-        let f = 1000 - (d2 * 1000 / r2);
-        let a = (f * f / 1000) * (peak as int64) / 1000;
-        if a > 0 { gfx::plot_at(c, x, y, col, a as uint32); }
+    var run_x = x;
+    var run_a: int64 = 0;
+    while x <= xright + 1 {
+      var a: int64 = 0;
+      if x <= xright {
+        let ddx = (x - cx) as int64;
+        let d2 = ddx * ddx + ddy * ddy;
+        if d2 <= r2 {
+          let f = 1000 - (d2 * 1000 / r2);
+          a = (f * f / 1000) * (peak as int64) / 1000;
+        }
+      }
+      if a != run_a {
+        if run_a > 0 {
+          var j: int32 = 0;
+          while j < s {
+            gfx::blend_span(c, run_x * s, y * s + j, (x - run_x) * s, base | (run_a as uint32));
+            j += 1;
+          }
+        }
+        run_x = x;
+        run_a = a;
       }
       x += 1;
     }
