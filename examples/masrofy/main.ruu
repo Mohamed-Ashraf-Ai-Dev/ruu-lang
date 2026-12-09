@@ -266,9 +266,13 @@ fn main() {
       sh = ch;
       lh = logical_h(sw, sh);
       h = lh as int32;
+      let t_regen = time::now_millis();
       c = gfx::new_canvas(w, h);
       a.need_draw = true;
-      print("masrofy surface_regen " + to_string(gen) + " " + to_string(sw) + "x" + to_string(sh) + " logical " + to_string(lh));
+      // What rebuilding the canvas costs after a surface comes back. With the framebuffer kept at an
+      // unchanged size this is the call and nothing else; before that it was a fresh 8.9 MB
+      // allocation and fill, and the difference between the two is the whole point of the reuse.
+      print("masrofy surface_regen " + to_string(gen) + " " + to_string(sw) + "x" + to_string(sh) + " logical " + to_string(lh) + " canvas_call_ms " + to_string(time::now_millis() - t_regen));
     }
 
     let t_in = time::now_millis();
@@ -326,9 +330,16 @@ fn main() {
         print("masrofy calib intloop_2m_ms " + to_string(tc1 - tc0) + " acc7 " + to_string(acc % 7));
       }
       var ok: int64 = 0;
+      let t_pre_blit = time::now_millis();
       unsafe {
         let bgc: uint32 = if bad { 0x0B0F1AFF as uint32 } else { state::pal_of(&a).bg };
-        ruu_gfx_clear(((bgc >> 24) & 255) as int64, ((bgc >> 16) & 255) as int64, ((bgc >> 8) & 255) as int64);
+        // No clear here in the normal path: app::frame starts by painting the whole canvas with the
+        // background, and this framebuffer IS that canvas, so a clear before the blit was a second
+        // full-surface fill of 8.9 MB that the very next blit overwrote. The diagnostic path draws
+        // over whatever was there, so it still needs one.
+        if bad {
+          ruu_gfx_clear(((bgc >> 24) & 255) as int64, ((bgc >> 16) & 255) as int64, ((bgc >> 8) & 255) as int64);
+        }
         ruu_gfx_blit_rect(0, 0, sw, sh);
         ok = ruu_gfx_swap();
         if ok == 1 && state::open_ms == 0 {
@@ -369,7 +380,7 @@ fn main() {
         // Where a repaint's time goes, so a slow frame is measured rather than guessed: input is
         // event handling and tick(), paint is the app drawing into the canvas, blit is the engine's
         // upscale of that canvas to the surface plus the swap.
-        print("masrofy perf input " + to_string(t_paint - t_in) + " paint " + to_string(t_blit - t_paint) + " blit " + to_string(time::now_millis() - t_blit) + " frame " + to_string(frames) + " screen " + to_string(a.screen));
+        print("masrofy perf input " + to_string(t_paint - t_in) + " paint " + to_string(t_pre_blit - t_paint) + " blit " + to_string(t_blit - t_pre_blit) + " frame " + to_string(frames) + " screen " + to_string(a.screen));
         if frames == 1 {
           print("masrofy first_frame swapped");
           print("masrofy stage present_ms " + to_string(time::now_millis() - t0));
