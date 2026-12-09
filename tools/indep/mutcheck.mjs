@@ -43,6 +43,18 @@ const MUTATIONS = {
     { label: 'precondition narrowed', from: 'require amount <= balance', to: 'require amount < balance', expect: /precondition failed/ },
     { label: 'postcondition broken', from: 'ensure result == balance - amount', to: 'ensure result == balance + amount', expect: /postcondition failed/ },
   ],
+  arith: [{ label: 'doubling becomes tripling', from: 'print(to_string((w as int64) * 2));', to: 'print(to_string((w as int64) * 3));' }],
+  bool: [{ label: 'and becomes or', from: 'print(to_string((a >= b) && true));', to: 'print(to_string((a >= b) || true));' }],
+  // The first mutation tried here was `count("beta", "be")` -> `count("beta", "b")`, which is not a
+  // behaviour change at all: "beta" holds one "b" as well as one "be". It came back GREEN and this
+  // tool refused the unit, which is the tool working. The entry below actually changes the answer.
+  str: [{ label: 'a suffix test asks for the wrong suffix', from: 'string::ends_with("beta", "a")', to: 'string::ends_with("beta", "b")' }],
+  float: [{ label: 'a multiply becomes an add', from: 'print(to_string(a * b));', to: 'print(to_string(a + b));' }],
+  dec: [{ label: 'a subtract becomes an add', from: 'print(to_string(a - b));', to: 'print(to_string(a + b));' }],
+  u64: [{ label: 'a remainder becomes a division', from: 'print(to_string(a % b));', to: 'print(to_string(a / b));' }],
+  i128: [{ label: 'a division becomes a multiply', from: 'print(to_string(a / b));', to: 'print(to_string(a * b));' }],
+  widths: [{ label: 'doubling becomes tripling', from: 'print(to_string((e as int64) * 2));', to: 'print(to_string((e as int64) * 3));' }],
+  loop: [{ label: 'a bounded loop runs one more time', from: 'for k in 0..5', to: 'for k in 0..6' }],
 };
 
 const root = mkdtempSync(join(tmpdir(), 'mutcheck-'));
