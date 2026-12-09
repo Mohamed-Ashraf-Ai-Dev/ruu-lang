@@ -399,9 +399,13 @@ var mo_flat: Vec<int64> = Vec::new();
 var mo_w: Vec<int64> = Vec::new();
 var mo_hit: int64 = 0;
 var mo_miss: int64 = 0;
+// Milliseconds spent in the miss path, which is the shaping itself. The first frame of a screen misses
+// on every string it draws, so this is where a first paint's text cost actually goes, if it goes
+// anywhere.
+var mo_ms: int64 = 0;
 
 pub fn memo_stats() -> string {
-  return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_t.len() as int64);
+  return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_t.len() as int64) + " ms=" + to_string(mo_ms);
 }
 
 // Cheap and only an index: a collision costs one string comparison, never a wrong layout, because
@@ -436,8 +440,10 @@ fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -
     }
     i += 1;
   }
+  let t_mo = time::now_millis();
   let r = lay_rtl_raw(f, s, x_right, y_base, px);
   mo_miss += 1;
+  mo_ms = mo_ms + (time::now_millis() - t_mo);
   if mo_t.len() < MEMO_MAX as uint64 && string::char_len(s) as int64 <= MEMO_MAX_CHARS {
     mo_t.push(s); mo_h.push(hsh); mo_fp.push(fp); mo_px.push(px);
     mo_off.push(mo_flat.len() as int64);
