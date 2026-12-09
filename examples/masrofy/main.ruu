@@ -54,6 +54,7 @@ fn main() {
     if up == 0 { unsafe { ruu_gfx_sleep(10); } }
     tries += 1;
   }
+  print("masrofy gfx_ready " + to_string(up) + " after " + to_string(tries) + " tries");
   var sw: int64 = unsafe { ruu_gfx_width() };
   var sh: int64 = unsafe { ruu_gfx_height() };
   if sw < 360 { sw = 360; }
@@ -63,6 +64,7 @@ fn main() {
   let w: int32 = 360;
   let h: int32 = lh as int32;
   print("masrofy surface " + to_string(sw) + "x" + to_string(sh) + " logical " + to_string(lh));
+  if sw <= 0 || sh <= 0 { print("masrofy surface_unavailable"); }
 
   match channel::back_take(true) {
     Ok(_) => { print("masrofy back_handled true"); }
@@ -86,6 +88,7 @@ fn main() {
     if a.need_draw {
       a.need_draw = false;
       app::frame(&mut c, &fo, &a, w, h);
+      if frames == 0 { print("masrofy first_frame painted, about to blit"); }
       unsafe {
         let bgc = state::pal_of(&a).bg;
         ruu_gfx_clear(((bgc >> 24) & 255) as int64, ((bgc >> 16) & 255) as int64, ((bgc >> 8) & 255) as int64);
@@ -93,6 +96,7 @@ fn main() {
         ruu_gfx_swap();
       }
       frames += 1;
+      if frames == 1 { print("masrofy first_frame swapped"); }
       if frames <= 3 { print("masrofy frame " + to_string(frames)); }
       if frames == 8 {
         print("masrofy surface_hash " + unsafe { ruu_gfx_hash_rgb(0, 0, sw, sh) } + " screen " + to_string(a.screen));
