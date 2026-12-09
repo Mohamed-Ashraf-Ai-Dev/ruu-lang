@@ -16,9 +16,9 @@ name: masrofy-arm64
 # is not supported" and the job is cancelled one second after it starts.
 
 on:
-  push:
-    branches:
-      - masrofy-app
+  # Deliberately no push trigger: a commit to this branch does not start a run. The app proves
+  # itself by building and by the frame bench on the host; the emulator run happens when someone
+  # asks for one, so app commits do not compete with the language's gate queue for runners.
   workflow_dispatch:
 
 permissions:
