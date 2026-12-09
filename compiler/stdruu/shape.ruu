@@ -294,7 +294,10 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
       var sub: Vec<int64> = Vec::new();
       var k = a;
       while k < b { sub.push(mc[k as uint64]); k += 1; }
+      let tg0 = time::now_millis();
       let shaped = gsub::shape_arabic(f.data, gs, gd, f, sub, lang);
+      sg_ms += time::now_millis() - tg0;
+      sg_n += 1;
       k = 0;
       while k < shaped.len() as int64 {
         let gid = shaped[k as uint64];
@@ -405,9 +408,13 @@ var mo_miss: int64 = 0;
 // on every string it draws, so this is where a first paint's text cost actually goes, if it goes
 // anywhere.
 var mo_ms: int64 = 0;
+// Milliseconds and calls spent inside gsub::shape_arabic alone, so the rest of a layout (cmap,
+// bidi, positioning) can be read off as memo ms minus this.
+var sg_ms: int64 = 0;
+var sg_n: int64 = 0;
 
 pub fn memo_stats() -> string {
-  return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_t.len() as int64) + " ms=" + to_string(mo_ms);
+  return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_t.len() as int64) + " ms=" + to_string(mo_ms) + " gsub_ms=" + to_string(sg_ms) + " gsub_calls=" + to_string(sg_n);
 }
 
 // Cheap and only an index: a collision costs one string comparison, never a wrong layout, because
