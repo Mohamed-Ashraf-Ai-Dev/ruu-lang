@@ -720,6 +720,13 @@ pub fn add_static_box(w: &mut World, x: float64, y: float64, width: float64, hei
 //
 // The rectangle is (x, y) with full extents, the same convention as add_box, so a 1 x 1 slope at (0, 0)
 // covers x -0.5..0.5 and y -0.5..0.5 and its surface runs through the two opposite corners.
+//
+// Two numbers worth having before a level is built on one. Friction mixes as sqrt(fa*fb), and a 45 degree
+// face needs friction above 1.0 to hold a resting body: tan 45 is exactly 1, so a circle with friction 1.0
+// on a 45 degree slope slides off. Measured on the interpreter: the circle presses on the face at exactly
+// the tangent distance -r*sqrt 2 from the line and then runs down it and off the end, ending at
+// (-11.71, 98.00) after 300 steps. A shallower face holds. So a 45 degree slope is walkable by a character
+// controller or not at all, and it is not a resting surface for a body.
 pub const SLOPE_RISES_RIGHT: int64 = 0;
 pub const SLOPE_RISES_LEFT: int64 = 1;
 pub const SLOPE_CEIL_RISES_RIGHT: int64 = 2;
