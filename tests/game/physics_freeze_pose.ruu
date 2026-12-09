@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The solver's stop test is a POSE test, and this is the scene it is judged on. An island stops when
+// its residual velocity could not move a body further than the world's pose tolerance over the quiet
+// window, so the pose a stack freezes at is the quantity the test is about, not the rate it moves at.
+//
+// The scene: a 6x7 stack of 42 unit boxes at 1.02 spacing on a static floor, sleeping on (the module
+// default), 60 steps of 1/60. The converged reference is the same scene with the stop rule disabled
+// (pose tolerance set to 1e-9) and sleeping off for 300 steps, which lands the top body at
+// y 3.0025099268118676.
+//
+// Asserted, with the numbers measured on the physics lane:
+//   * the stack is fully asleep at step 31 and stays asleep, so the freeze happens inside the window
+//     a game would call settled
+//   * the pose it freezes at is y 3.0003162655679514, which is 2.19366e-3 units from the converged
+//     reference, 0.132 pixels at 60 pixels per world unit and 3.8x inside the half-pixel bar
+//   * cap_hits is 0 over the run, so the criterion and not the iteration cap ended every solve
+//
+// The control is the same code on the same scene with the tolerance loosened to 0.05: it freezes at
+// y 3.0155517126580875, 1.30418e-2 units out, 0.78 pixels, OUTSIDE the bar, and never gets the whole
+// stack to sleep in 60 steps (cap_hits 6). That is what keeps the first assertion from being a case
+// that cannot fail: the bar is missed by the same scene when the tolerance stops being a pose bar.
+import physics;
+import fmath;
+
+struct Freeze {
+  y: float64,
+  asleep_at: int64,
+  asleep: int64,
+  cap: int64,
+}
+
+fn freeze(tol: float64, use_tol: bool, steps: int64) -> Freeze {
+  var w = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
+  if use_tol { let ok = physics::set_pose_tolerance(&mut w, tol); }
+  var i: int64 = 0;
+  while i < 42 {
+    let col = i % 6;
+    let row = i / 6;
+    physics::add_box(&mut w, -4.5 + (col as float64) * 1.02, 9.0 - (row as float64), 1.0, 1.0, 1.0);
+    i += 1;
+  }
+  var step: int64 = 0;
+  var firstfull: int64 = -1;
+  while step < steps {
+    physics::step(&mut w, 1.0 / 60.0);
+    step += 1;
+    var sl: int64 = physics::sleeping_bodies(&w);
+    if firstfull < 0 && sl == 42 { firstfull = step; }
+  }
+  return Freeze {
+    y: physics::y(&w, 42),
+    asleep_at: firstfull,
+    asleep: physics::sleeping_bodies(&w),
+    cap: physics::cap_hits(&w),
+  };
+}
+
+fn main() {
+  var fails: int64 = 0;
+  // Half a pixel at the assumed 60 pixels per world unit, which is the module's default pose tolerance.
+  let POSE_BAR: float64 = 8.33e-3;
+  // The top body's y with the stop rule disabled and sleeping off, 300 steps, js.
+  let CONVERGED: float64 = 3.0025099268118676;
+  let a = freeze(0.0, false, 60);
+  let err = fmath::abs(a.y - CONVERGED);
+  let ok_sleep = a.asleep_at > 0 && a.asleep == 42;
+  print((if ok_sleep { "PASS " } else { "FAIL " }) +
+    "the 6x7 stack is fully asleep inside the window: 42 of 42 asleep at step " +
+    to_string(a.asleep_at) + ", and " + to_string(a.asleep) + " still asleep at step 60");
+  if !ok_sleep { fails += 1; }
+
+  let ok_pose = err <= POSE_BAR;
+  print((if ok_pose { "PASS " } else { "FAIL " }) +
+    "it freezes within the pose bar: top body y " + to_string(a.y) + " against the converged " +
+    to_string(CONVERGED) + ", which is " + to_string(err) + " units or " +
+    to_string(err * 60.0) + " pixels at 60 per unit, and the bar is " + to_string(POSE_BAR) +
+    " units or half a pixel");
+  if !ok_pose { fails += 1; }
+
+  let ok_cap = a.cap == 0;
+  print((if ok_cap { "PASS " } else { "FAIL " }) +
+    "the criterion ends every solve: cap_hits " + to_string(a.cap) +
+    " over 60 steps, so no island reached the iteration cap with the rule unsatisfied");
+  if !ok_cap { fails += 1; }
+
+  let loose = freeze(0.05, true, 60);
+  let loose_err = fmath::abs(loose.y - CONVERGED);
+  let ok_control = loose_err > POSE_BAR;
+  print((if ok_control { "PASS " } else { "FAIL " }) +
+    "the control leaves the bar, so the assertion above can fail: the same scene with the tolerance " +
+    "loosened to 0.05 freezes at y " + to_string(loose.y) + ", " + to_string(loose_err) + " units or " +
+    to_string(loose_err * 60.0) + " pixels out, with " + to_string(loose.asleep) +
+    " of 42 asleep and cap_hits " + to_string(loose.cap));
+  if !ok_control { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}
