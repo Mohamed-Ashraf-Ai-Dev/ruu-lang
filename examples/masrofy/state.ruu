@@ -6,6 +6,10 @@ import calendar;
 
 pub fn hdr_h() -> int32 { return 64; }
 pub fn tab_h() -> int32 { return 68; }
+// Settings rows: the first card starts here and every row is this tall. The screen and the hit
+// test both read these, so moving a row cannot leave a tap zone behind.
+pub fn set_y0() -> int32 { return 88; }
+pub fn set_rh() -> int32 { return 58; }
 pub fn pad() -> int32 { return 16; }
 pub fn hero_y() -> int32 { return 72; }
 pub fn hero_h() -> int32 { return 172; }
@@ -495,24 +499,26 @@ pub fn next_mk(yy: int64, mm: int64) -> int64 {
 
 pub fn settings_tap(a: &mut App, x: int64, y: int64) {
   a.need_draw = true;
-  if y >= 96 && y < 160 {
+  let ry0: int64 = set_y0() as int64;
+  let rh: int64 = set_rh() as int64;
+  if y >= ry0 && y < ry0 + rh {
     a.st.dark = !a.st.dark;
     a.theme_t = if a.st.dark { 0 } else { 1000 };
     persist(a);
     return;
   }
-  if y >= 160 && y < 224 {
+  if y >= ry0 + rh && y < ry0 + 2 * rh {
     a.st.arabic = !a.st.arabic;
     a.digits_t = if a.st.arabic { 0 } else { 1000 };
     persist(a);
     return;
   }
-  if y >= 224 && y < 288 {
+  if y >= ry0 + 2 * rh && y < ry0 + 3 * rh {
     a.amount = a.st.budget;
     go(a, 6, 1);
     return;
   }
-  if y >= 288 && y < 352 {
+  if y >= ry0 + 3 * rh && y < ry0 + 4 * rh {
     if a.confirm_del == 0 {
       a.confirm_del = 1;
       a.need_draw = true;
