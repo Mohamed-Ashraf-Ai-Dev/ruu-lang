@@ -810,6 +810,98 @@ fn single_rec(d: bytes, st: int64, a: int64) -> Vec<int64> {
   return vrec(d, st + 8 + ai * 2 * vbits(vf), vf);
 }
 
+// Apply positioning lookup li at position tgt of the sequence, accumulating its SinglePos
+// adjustment into r. A contextual rule states its adjustment this way: the rule names the lookups
+// and each one is a single-adjustment lookup in this face. Only type 1 is applied here; a
+// contextual rule in Amiri never points at anything else, and a caller that met one would see the
+// position unchanged rather than wrongly moved.
+fn pos_apply_at(d: bytes, gids: &Vec<int64>, ll: int64, nlk: int64, li: int64, tgt: int64, r: &mut PosAdj) {
+  let n = gids.len() as int64;
+  if tgt < 0 || tgt >= n || li < 0 || li >= nlk { return; }
+  let lb = ll + u16(d, ll + 2 + 2 * li);
+  let lty = u16(d, lb);
+  let nsub = u16(d, lb + 4);
+  var s: int64 = 0;
+  while s < nsub {
+    var st = lb + u16(d, lb + 6 + 2 * s);
+    s += 1;
+    var ty = lty;
+    var g: int64 = 0;
+    while ty == 9 && g < 8 { ty = u16(d, st + 2); st = st + u32(d, st + 4); g += 1; }
+    if ty == 1 {
+      let v = single_rec(d, st, gids[tgt as uint64]);
+      if v.len() == 4 {
+        r.xpl[tgt as uint64] = r.xpl[tgt as uint64] + v[0];
+        r.ypl[tgt as uint64] = r.ypl[tgt as uint64] + v[1];
+        r.xadv[tgt as uint64] = r.xadv[tgt as uint64] + v[2];
+      }
+    }
+  }
+}
+
+// The positioning records of one chain rule, applied at the rule's input positions.
+fn pos_run_records(d: bytes, gids: &Vec<int64>, ll: int64, nlk: int64, k: int64, rbase: int64, r: &mut PosAdj) {
+  let nback = u16(d, rbase);
+  let nin = u16(d, rbase + 2 + 2 * nback);
+  let nlookoff = rbase + 4 + 2 * nback + 2 * (nin - 1);
+  let nlook = u16(d, nlookoff);
+  let nrecoff = nlookoff + 2 + 2 * nlook;
+  let nrec = u16(d, nrecoff);
+  var t: int64 = 0;
+  while t < nrec {
+    let si = u16(d, nrecoff + 2 + 4 * t);
+    let li = u16(d, nrecoff + 4 + 4 * t);
+    pos_apply_at(d, gids, ll, nlk, li, k + si, r);
+    t += 1;
+  }
+}
+
+// ChainPosRule / ChainPosClassRule match: the input sequence from k, then backtrack (nearest
+// first) and lookahead, compared by glyph id or by class when cls is true. The layout mirrors the
+// GSUB chain rule: backtrackGlyphCount, backtrackSequence, inputGlyphCount, inputSequence (nin-1,
+// the first glyph is the one covered), lookaheadGlyphCount, lookaheadSequence, posCount, records.
+fn chain_pos_match(d: bytes, gdef: int64, gids: &Vec<int64>, gcls: &Vec<int64>, k: int64, rbase: int64,
+                   flags: int64, mset: int64, cls: bool, bcd: int64, icd: int64, lcd: int64) -> bool {
+  let nback = u16(d, rbase);
+  let back = rbase + 2;
+  let nin = u16(d, back + 2 * nback);
+  if nin < 1 { return false; }
+  let inp = back + 2 * nback + 2;
+  let nlookoff = inp + 2 * (nin - 1);
+  let nlook = u16(d, nlookoff);
+  let look = nlookoff + 2;
+  var j = k;
+  var t: int64 = 0;
+  while t < nin - 1 {
+    j = next_from(d, gdef, gids, gcls, j + 1, flags, mset);
+    if j < 0 { return false; }
+    let want = u16(d, inp + 2 * t);
+    let got = gids[j as uint64];
+    if cls { if class_of(d, icd, got) != want { return false; } } else { if got != want { return false; } }
+    t += 1;
+  }
+  j = k;
+  t = 0;
+  while t < nback {
+    j = prev_from(d, gdef, gids, gcls, j - 1, flags, mset);
+    if j < 0 { return false; }
+    let want = u16(d, back + 2 * t);
+    let got = gids[j as uint64];
+    if cls { if class_of(d, bcd, got) != want { return false; } } else { if got != want { return false; } }
+    t += 1;
+  }
+  t = 0;
+  while t < nlook {
+    j = next_from(d, gdef, gids, gcls, j + 1, flags, mset);
+    if j < 0 { return false; }
+    let want = u16(d, look + 2 * t);
+    let got = gids[j as uint64];
+    if cls { if class_of(d, lcd, got) != want { return false; } } else { if got != want { return false; } }
+    t += 1;
+  }
+  return true;
+}
+
 // Walk every lookup the face's chosen script names, over one glyph sequence.
 pub fn gpos_apply(f: &Font, gids: &Vec<int64>) -> PosAdj {
   let d = f.data;
@@ -1088,6 +1180,69 @@ pub fn gpos_apply(f: &Font, gids: &Vec<int64>) -> PosAdj {
                 }
               }
               t2 += 1;
+            }
+          }
+          k += 1;
+        }
+      }
+      if (ty == 7 || ty == 8) && u16(d, st) == 2 {
+        // ChainContextPos format 2: class-based rules. This is the format Amiri's ayah-number
+        // placement uses - a backtrack class holding U+06DD, an input class holding the
+        // zero-advance ayah forms, and single-adjustment lookups that zero the digit's advance and
+        // set the offset that pulls it inside the ring. Without it the number kept its own advance
+        // and was drawn beside the marker.
+        let cov = st + u16(d, st + 2);
+        let bcd = st + u16(d, st + 4);
+        let icd = st + u16(d, st + 6);
+        let lcd = st + u16(d, st + 8);
+        let nsets = u16(d, st + 10);
+        var k: int64 = 0;
+        while k < n {
+          if !pos_skip(d, gdef, gids, &gcls, k, flag, mset) && cov_index(d, cov, gids[k as uint64]) >= 0 {
+            let icl = class_of(d, icd, gids[k as uint64]);
+            if icl < nsets {
+              let setoff = u16(d, st + 12 + 2 * icl);
+              if setoff != 0 {
+                let set = st + setoff;
+                let nr = u16(d, set);
+                var hit = false;
+                var ri: int64 = 0;
+                while ri < nr && !hit {
+                  let rbase = set + u16(d, set + 2 + 2 * ri);
+                  if chain_pos_match(d, gdef, gids, &gcls, k, rbase, flag, mset, true, bcd, icd, lcd) {
+                    pos_run_records(d, gids, ll, nlk, k, rbase, r);
+                    hit = true;
+                  }
+                  ri += 1;
+                }
+              }
+            }
+          }
+          k += 1;
+        }
+      }
+      if (ty == 7 || ty == 8) && u16(d, st) == 1 {
+        // ChainContextPos format 1: the same rules with glyph ids instead of classes.
+        let cov = st + u16(d, st + 2);
+        let nsets = u16(d, st + 4);
+        var k: int64 = 0;
+        while k < n {
+          let ci = cov_index(d, cov, gids[k as uint64]);
+          if ci >= 0 && ci < nsets && !pos_skip(d, gdef, gids, &gcls, k, flag, mset) {
+            let setoff = u16(d, st + 6 + 2 * ci);
+            if setoff != 0 {
+              let set = st + setoff;
+              let nr = u16(d, set);
+              var hit = false;
+              var ri: int64 = 0;
+              while ri < nr && !hit {
+                let rbase = set + u16(d, set + 2 + 2 * ri);
+                if chain_pos_match(d, gdef, gids, &gcls, k, rbase, flag, mset, false, 0, 0, 0) {
+                  pos_run_records(d, gids, ll, nlk, k, rbase, r);
+                  hit = true;
+                }
+                ri += 1;
+              }
             }
           }
           k += 1;
