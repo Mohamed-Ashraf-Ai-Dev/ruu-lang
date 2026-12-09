@@ -114,11 +114,6 @@ pub fn subtable(data: bytes, lk: Lookup, i: int64) -> int64 { return lk.base + u
 // ---- Coverage: does it contain gid? ----
 
 pub fn cov_has(data: bytes, cov: int64, gid: int64) -> bool {
-  if CV_ON { return cov_index(data, cov, gid) >= 0; }
-  return cov_has_raw(data, cov, gid);
-}
-
-fn cov_has_raw(data: bytes, cov: int64, gid: int64) -> bool {
   let fmt = u16(data, cov);
   if fmt == 1 {
     let n = u16(data, cov + 2);
@@ -293,36 +288,7 @@ pub fn gdef_mark_set_has(data: bytes, gdef: int64, si: int64, gid: int64) -> boo
 
 // ---- Coverage index (position of gid in the coverage, -1 when absent) ----
 
-// Coverage answers kept for the length of ONE shape_arabic call. A string asks the same
-// (coverage, glyph) question at every position of every lookup, and each answer is a binary
-// search through the font bytes. The table is direct-mapped, so a collision only overwrites;
-// an entry counts only when its generation is the current one, and shape_arabic starts a new
-// generation (and switches the cache on) per call, so two fonts, or one font after another,
-// can never read each other's answers. Outside a shape_arabic call the cache is off.
-var CV_ON: bool = false;
-var CV_GEN: int64 = 0;
-var CV_INIT: bool = false;
-var CV_K: Vec<int64> = Vec::new();
-var CV_V: Vec<int64> = Vec::new();
-var CV_G: Vec<int64> = Vec::new();
-pub var CV_HITS: int64 = 0;
-pub var CV_MISSES: int64 = 0;
-const CV_SIZE: int64 = 4096;
-
 fn cov_index(data: bytes, cov: int64, gid: int64) -> int64 {
-  if !CV_ON || gid < 0 || gid > 65535 { return cov_index_raw(data, cov, gid); }
-  let key = cov * 65536 + gid;
-  let slot = ((cov * 7919 + gid * 31) % 4093) as uint64;
-  if CV_G[slot] == CV_GEN && CV_K[slot] == key { CV_HITS += 1; return CV_V[slot]; }
-  let v = cov_index_raw(data, cov, gid);
-  CV_G[slot] = CV_GEN;
-  CV_K[slot] = key;
-  CV_V[slot] = v;
-  CV_MISSES += 1;
-  return v;
-}
-
-fn cov_index_raw(data: bytes, cov: int64, gid: int64) -> int64 {
   let fmt = u16(data, cov);
   if fmt == 1 {
     let n = u16(data, cov + 2);
@@ -447,7 +413,7 @@ fn apply_sub(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, t: int64, st: i
     let fmt = u16(data, st);
     let cov = st + u16(data, st + 2);
     if fmt == 1 {
-      if cov_index(data, cov, gid) < 0 { return false; }
+      if !cov_has(data, cov, gid) { return false; }
       let delta = i16(data, st + 4);
       b.g[i as uint64] = gid + delta;
       return true;
@@ -930,13 +896,6 @@ pub fn stage(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, tags: &Vec<int6
 // Shape Arabic codepoints to glyph ids. lang from lang_tag(). The proto's stage order:
 // ccmp+locl, then isol/fina/medi/init under their action masks, then rlig, then liga+rtlm+mark.
 pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: Vec<int64>, lang: int64) -> Vec<int64> {
-  if !CV_INIT {
-    var z: int64 = 0;
-    while z < CV_SIZE { CV_K.push(0 - 1); CV_V.push(0); CV_G.push(0 - 1); z += 1; }
-    CV_INIT = true;
-  }
-  CV_GEN += 1;
-  CV_ON = true;
   let cps = reorder_marks(cps0);
   let n = cps.len() as int64;
   var gl: Vec<int64> = Vec::new();
@@ -964,10 +923,9 @@ pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: 
   var three: Vec<int64> = Vec::new();
   three.push(TAG_LIGA); three.push(TAG_RTLM); three.push(TAG_MARK);
   stage(data, gdef, gsub, &mut b, &three, lang, MASK_GLOBAL);
-  CV_ON = false;
   return b.g;
 }
 
 pub fn stats() -> string {
-  return "feat_ms=" + to_string(ST_FEAT_MS) + " apply_ms=" + to_string(ST_APPLY_MS) + " lookups=" + to_string(ST_LOOKUPS) + " positions=" + to_string(ST_POS) + " subprobes=" + to_string(ST_SUBS) + " cov_hits=" + to_string(CV_HITS) + " cov_misses=" + to_string(CV_MISSES);
+  return "feat_ms=" + to_string(ST_FEAT_MS) + " apply_ms=" + to_string(ST_APPLY_MS) + " lookups=" + to_string(ST_LOOKUPS) + " positions=" + to_string(ST_POS) + " subprobes=" + to_string(ST_SUBS);
 }
