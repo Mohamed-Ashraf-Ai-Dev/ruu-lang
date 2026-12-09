@@ -8,7 +8,7 @@
 //
 //   started
 //   hold running            the foreground service answered that it is running
-//   hold_err <code>         ...or it did not start
+//   hold_err <code> <message>   ...or it did not start, with the wrapper's own answer in the message
 //   https status=<n> bytes=<n> headers=<n>   the request came back through the platform's TLS
 //   https_err <code> <msg>  ...or it did not
 //   release stopped         the hold was released again
@@ -34,7 +34,10 @@ fn main() {
     Ok(on) => {
       if on { say(out, "hold running"); } else { say(out, "hold stopped"); }
     }
-    Err(e) => { say(out, "hold_err " + core::error_code(e)); }
+    // The message is the wrapper's own answer, and it is the only string that separates a refused
+    // lock from a start that threw from a service that never reported running. Dropping it leaves
+    // a reader with the code, which is the same code for all three.
+    Err(e) => { say(out, "hold_err " + core::error_code(e) + " " + core::error_message(e)); }
   }
 
   match android::https("GET", "https://example.com/", "", "") {

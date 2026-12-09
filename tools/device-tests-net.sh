@@ -13,7 +13,11 @@
 #     dev.ruu.net. A run pointed at another example SKIPs here instead of failing.
 #   - RUU_DEVICE_OUT, when set, is the evidence directory the job uploads; evidence lands in net/.
 #     That includes the app's own wrapper log, files/alarm_log.txt, which is the only place a failed
-#     service start or a refused wake lock says why: Android itself logs neither.
+#     service start or a refused wake lock says why: Android itself logs neither. It also includes
+#     net/logcat.txt, the app's own logcat for the run: the wrapper log says what WorkService did,
+#     and logcat is where the system says what it did to the service (a foreground start it refused,
+#     a stop the app never asked for). A service the system destroyed and one the app stopped read
+#     the same in the wrapper log alone.
 #   - the device needs a network and a DNS resolver, and example.com must be reachable.
 #
 # What this proves, and how it cannot pass for the wrong reason:
@@ -63,6 +67,9 @@ fi
 say "== launching $PKG"
 "$ADB" shell am force-stop "$PKG" >>"$LOG" 2>&1 || true
 "$ADB" logcat -c >>"$LOG" 2>&1 || true
+# The app's own logcat, streamed for exactly this run and stopped once the app has answered.
+"$ADB" logcat -v brief > "$SHOTS/logcat.txt" 2>/dev/null &
+LC_PID=$!
 "$ADB" shell am start -n "$PKG/$ACTIVITY" >>"$LOG" 2>&1 || true
 
 # The app writes "done" as its last line, so waiting for that line is waiting for the answer, not for
@@ -81,6 +88,9 @@ printf '%s\n' "$report" > "$SHOTS/net.txt"
 # where WorkService writes "fsvc start", "hold lock-failed <exception>" and "fsvc stop". Without it a
 # refused wake lock and a service that never started are the same sentence in the report.
 "$ADB" shell run-as "$PKG" cat files/alarm_log.txt > "$SHOTS/alarm_log.txt" 2>>"$LOG" || true
+# Stop the logcat stream now that the run is over, so the file holds this launch and nothing after it.
+if [ -n "${LC_PID:-}" ]; then kill "$LC_PID" 2>/dev/null || true; wait "$LC_PID" 2>/dev/null || true; fi
+if [ -s "$SHOTS/logcat.txt" ]; then say "== logcat for $PKG: $(wc -l < "$SHOTS/logcat.txt") lines in net/logcat.txt"; fi
 
 has() { printf '%s\n' "$report" | grep -qF -- "$1"; }
 # The last few wrapper log lines about the hold, for the failure message. Empty when the log is
