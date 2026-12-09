@@ -1,0 +1,98 @@
+// fontprobe - what it would cost to draw with the device's own Arabic face instead of the bundled
+// Amiri subset, measured rather than guessed: how long the face takes to parse, how big it is, and
+// whether Ruu's own shaping and ink still agree with the face when it is not the one the app ships.
+//
+// The device path already exists in the language (sysfont::candidates/open), so the question is not
+// "can an app read a system font" but "what does it cost and does the text still come out right".
+
+import gfx;
+import ttf;
+import font_data;
+import shape;
+import ui;
+import app;
+
+fn shape_one(name: string, f: &ttf::Font) {
+  let words: Vec<string> = Vec::from(["مصروفي", "عدد الحركات", "الميزانية الشهرية"]);
+  var i: uint64 = 0;
+  while i < words.len() {
+    let wd = words[i];
+    let w15 = shape::measure_rtl(f, wd, 15) / 256;
+    let w40 = shape::measure_rtl(f, wd, 40) / 256;
+    let n = shape::layout_rtl(f, wd, 0, 0, 40).len() as int64 / 3;
+    print("shape " + name + " word " + to_string(i) + " glyphs " + to_string(n) + " w15 " + to_string(w15) + " w40 " + to_string(w40));
+    i += 1;
+  }
+}
+
+// Which glyph a codepoint maps to in this face: a missing Arabic-Indic digit is a cmap case, not a
+// shaping case, and the two faces answer differently.
+fn cmap_one(name: string, f: &ttf::Font) {
+  let cps: Vec<int64> = Vec::from([0x660, 0x661, 0x662, 0x627, 0x645, 0x20]);
+  var i: uint64 = 0;
+  var line = "cmap " + name;
+  while i < cps.len() {
+    line = line + " " + to_string(cps[i]) + ":" + to_string(ttf::glyph_id(f, cps[i]));
+    i += 1;
+  }
+  print(line + " cmap4 " + to_string(f.cmap4) + " cmap12 " + to_string(f.cmap12) + " subtables " + to_string(ttf::cmap_count(f)));
+}
+
+// The layout of one mixed line, glyph by glyph, and how many outline points each glyph has: that
+// separates "the cmap found no glyph" from "the glyph has no ink".
+fn layout_dump(name: string, f: &ttf::Font) {
+  let lay = shape::layout_rtl(f, "مصروفي ٤٣٠", 300 * 256, 60 * 256, 40);
+  var line = "layout " + name;
+  var i: uint64 = 0;
+  while i < lay.len() {
+    let gid = lay[i];
+    let pts = ttf::glyph_points(f, gid, 0);
+    line = line + " g" + to_string(gid) + "@" + to_string(lay[(i + 1) as uint64] / 256) + "p" + to_string(pts.xs.len() as int64);
+    i += 3;
+  }
+  print(line);
+}
+
+fn draw_word(name: string, f: &ttf::Font, out: string) {
+  var c = gfx::new_canvas(360, 120);
+  gfx::clear(&mut c, 0x101418FF);
+  ui::txt(&mut c, f, 0, "مصروفي ٤٣٠", 24, 30, 40, 0xFFFFFFFF, 0);
+  match fs::write_text(out, gfx::ppm(&c)) {
+    Ok(_) => { print("wrote " + out); }
+    Err(e) => { print("write failed " + e.code); }
+  }
+}
+
+fn main() {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  var b: bytes = binary::zero(0);
+  match binary::base64_decode(s) {
+    Ok(d) => { b = d; }
+    Err(e) => { }
+  }
+  let t0 = time::now_millis();
+  let fa = ttf::parse(b);
+  let ta = time::now_millis() - t0;
+  print("amiri bytes " + to_string(binary::len(b) as int64) + " parse_ms " + to_string(ta) + " glyphs " + to_string(fa.num_glyphs) + " upe " + to_string(fa.upe) + " ascent " + to_string(fa.ascent) + " descent " + to_string(fa.descent));
+  shape_one("amiri", &fa);
+  cmap_one("amiri", &fa);
+  layout_dump("amiri", &fa);
+  draw_word("amiri", &fa, "word_amiri.ppm");
+
+  match fs::read_bytes("fonts/NotoNaskhArabic.ttf") {
+    Ok(nb) => {
+      let t1 = time::now_millis();
+      let fn2 = ttf::parse(nb);
+      let tn = time::now_millis() - t1;
+      print("noto bytes " + to_string(binary::len(nb) as int64) + " parse_ms " + to_string(tn) + " glyphs " + to_string(fn2.num_glyphs) + " upe " + to_string(fn2.upe) + " ascent " + to_string(fn2.ascent) + " descent " + to_string(fn2.descent));
+      shape_one("noto", &fn2);
+      cmap_one("noto", &fn2);
+      layout_dump("noto", &fn2);
+      draw_word("noto", &fn2, "word_noto.ppm");
+    }
+    Err(e) => { print("noto read failed " + e.code); }
+  }
+}
