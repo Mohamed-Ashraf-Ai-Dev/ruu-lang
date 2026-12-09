@@ -1,0 +1,33 @@
+// textprobe - which part of a text run grows? codepoints, layout, or the draw.
+import gfx;
+import ttf;
+import shape;
+import shapedraw;
+import app;
+
+fn main() {
+  var mode: string = "cp";
+  match fs::read_text("dens.txt") {
+    Ok(t) => { mode = t; }
+    Err(e) => { }
+  }
+  let fo = app::load_font();
+  var acc: int64 = 0;
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  var n: int64 = 1000000;
+  if mode == "dr" { n = 20000; }
+  var i: int64 = 0;
+  while i < n {
+    if mode == "cp" {
+      let v = shape::codepoints("مصروفي ج.م 12345");
+      acc = acc + (v.len() as int64);
+    } else if mode == "lay" {
+      let g = shape::layout_rtl(&fo.f, "مصروفي ج.م 12345", 340 * 3, 200 * 3, 15 * 3);
+      acc = acc + (g.len() as int64);
+    } else {
+      shapedraw::draw_rtl(&mut c, &fo.f, "مصروفي ج.م 12345", 340, 200, 15, 0xFFFFFFFF);
+    }
+    i += 1;
+  }
+  print("textprobe " + mode + " acc " + to_string(acc));
+}

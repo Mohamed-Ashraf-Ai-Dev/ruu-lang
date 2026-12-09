@@ -1,0 +1,26 @@
+// structprobe - a Vec that comes back inside a struct, then is taken out of it.
+struct Boxed {
+  pub g: Vec<int64>,
+  pub w: int64,
+}
+
+fn make(n: int64) -> Boxed {
+  var v: Vec<int64> = Vec::new();
+  var k: int64 = 0;
+  while k < n {
+    v.push(k);
+    k += 1;
+  }
+  return Boxed { g: v, w: n };
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 300000 {
+    let g = make(100).g;
+    acc = acc + g[0];
+    i += 1;
+  }
+  print("structprobe2 done acc " + to_string(acc));
+}

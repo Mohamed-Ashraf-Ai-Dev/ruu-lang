@@ -454,7 +454,18 @@ fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -
   return r;
 }
 pub fn layout_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Vec<int64> {
-  return lay_rtl(f, s, x_right, y_base, px).g;
+  // Copy the field out instead of moving it. A Vec moved out of a struct field is never freed by
+  // the current ownership rules, and this runs once per text run per frame: the app leaked about
+  // 800 bytes per run, which at 1080 on a phone is a gigabyte in a couple of minutes. The copy is
+  // a hundred int64 and the run is cached above, so it costs nothing worth measuring.
+  let lay = lay_rtl(f, s, x_right, y_base, px);
+  var out: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < lay.g.len() {
+    out.push(lay.g[i]);
+    i += 1;
+  }
+  return out;
 }
 
 // The glyphs of an LTR line: Latin ligatures resolved through the font's own cmap, then the

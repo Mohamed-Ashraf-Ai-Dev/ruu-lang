@@ -105,12 +105,35 @@ settle() {
   echo "::warning::the screen was still changing after 40s"
 }
 
+# The package holding the foreground window, or empty when the system will not say.
+foreground_pkg() {
+  adb shell dumpsys window 2>/dev/null | tr -d '\r' \
+    | sed -n 's/.*mCurrentFocus=Window{[^}]* \([A-Za-z0-9._]*\)\/[^}]*}.*/\1/p' | head -1
+}
+
+# Resident memory of the app in kB, or empty.
+app_rss_kb() {
+  adb shell dumpsys meminfo "$PKG" 2>/dev/null | tr -d '\r' | awk '/TOTAL/ {print $2; exit}'
+}
+
 shot() {
   settle
+  # Prove the app is what is on screen before capturing it. A run that screenshots the launcher
+  # (because the app was killed, or a tap left it) otherwise looks like a passing run whose
+  # pictures are wrong, and the pictures are the evidence the whole run exists to produce.
+  fg=$(foreground_pkg)
+  [ "$fg" = "$PKG" ] || fail "screenshot $1 would capture '$fg', not $PKG: the app is not in the foreground"
   adb exec-out screencap -p > "$SHOTS/$1.png" || true
   bytes=$(wc -c < "$SHOTS/$1.png" 2>/dev/null || echo 0)
   [ "$bytes" -gt 20000 ] || fail "screenshot $1 is $bytes bytes: nothing was drawn"
-  echo "shot $1: $bytes bytes"
+  rss=$(app_rss_kb)
+  echo "shot $1: $bytes bytes, rss ${rss:-?} kB"
+  # A drawing app that grows frame after frame ends up killed by the kernel, which on a phone is a
+  # crash the user sees. Record the number every screenshot and refuse a run that grew past a
+  # budget a drawing app has no business crossing.
+  if [ -n "$rss" ] && [ "$rss" -gt 400000 ]; then
+    fail "the app is at ${rss} kB resident by screenshot $1: it is leaking, not just drawing"
+  fi
 }
 
 shot 01_welcome
