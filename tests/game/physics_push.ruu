@@ -99,5 +99,44 @@ fn main() {
     to_string(pe_off.3) + " frames of the same walk with the push off");
   if !pe_ok { fails += 1; }
 
+  // (pf) A crate pushed into a second crate pushes the second one too, through the solver and not through a
+  // second push: the controller only ever touches the crate it walked into, and the contact between the two
+  // crates carries the force on. The gap between them closes slightly, which is the crates pressing together
+  // rather than a second impulse.
+  var wf = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wf, 1.0 / 60.0);
+  let floor_f = physics::add_static_box(&mut wf, 0.0, 0.5, 40.0, 1.0);
+  let crate_a = physics::add_box(&mut wf, 2.0, -0.5, 1.0, 1.0, 1.0);
+  let crate_b = physics::add_box(&mut wf, 3.02, -0.5, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut wf, floor_f, 0.4);
+  physics::set_friction(&mut wf, crate_a, 0.4);
+  physics::set_friction(&mut wf, crate_b, 0.4);
+  var cf = physics::character(0.0, -0.6, 0.4);
+  cf.push_force = 10.0;
+  cf.step_up = 0.0;
+  var fi: int64 = 0;
+  while fi < 30 {
+    physics::step(&mut wf, 1.0 / 60.0);
+    physics::step_character(&mut wf, &mut cf, 0.0, 1.0 / 60.0, false, false);
+    fi += 1;
+  }
+  let fa0 = physics::x(&wf, crate_a);
+  let fb0 = physics::x(&wf, crate_b);
+  let fgap0 = fb0 - fa0;
+  fi = 0;
+  while fi < 120 {
+    physics::step(&mut wf, 1.0 / 60.0);
+    physics::step_character(&mut wf, &mut cf, 3.0, 1.0 / 60.0, false, false);
+    fi += 1;
+  }
+  let fa_moved = physics::x(&wf, crate_a) - fa0;
+  let fb_moved = physics::x(&wf, crate_b) - fb0;
+  let fgap1 = physics::x(&wf, crate_b) - physics::x(&wf, crate_a);
+  let f_ok = fa_moved > 1.5 && fb_moved > 1.5 && fmath::abs(fb_moved - fa_moved) < 0.1 && fgap1 < fgap0;
+  print((if f_ok { "PASS " } else { "FAIL " }) +
+    "a pushed crate pushes the next one: A moves " + to_string(fa_moved) + ", B moves " + to_string(fb_moved) +
+    ", their gap closes from " + to_string(fgap0) + " to " + to_string(fgap1));
+  if !f_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
