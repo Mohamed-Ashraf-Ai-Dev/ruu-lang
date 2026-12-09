@@ -5154,7 +5154,7 @@ class Generator {
   globalConst(it) {
     const v = literalOf(it.value);
     if (!v) throw new UnsupportedByBackend('llvm', it, `const '${it.name}' is not a literal; only literal const values are in the llvm backend yet`);
-    if (v.lty === 'ptr') this.consts.set(it.name, new V('ptr', this.stringGlobal(v.text), 'string', it.value.ty));
+    if (v.lty === 'ptr') this.consts.set(it.name, new V('ptr', this.stringGlobal(v.text, it), 'string', it.value.ty));
     else this.consts.set(it.name, v);
   }
 
@@ -5166,11 +5166,11 @@ class Generator {
   block(p) { return `${p}${++this.labelN}`; }
 
   // A UTF-8 string literal as a private global, escaped the way LLVM's c"..." form wants.
-  stringGlobal(s) {
+  stringGlobal(s, node) {
     // Strings are NUL-terminated C strings here, so a literal with an embedded NUL would be silently
     // cut short (and an fs path built from it would name a different file). Refuse it, as
     // io::read_line and fs::read_text already refuse NUL input.
-    if (s.includes('\0')) throw new UnsupportedByBackend('llvm', null, 'a string literal holds a NUL byte (\\u{0}), which a string cannot hold in the llvm and wasm backends');
+    if (s.includes('\0')) throw new UnsupportedByBackend('llvm', node ?? null, 'a string literal holds a NUL byte (\\u{0}), which a string cannot hold in the llvm and wasm backends');
     const hit = this.strings.get(s);
     if (hit) return hit;
     const bytes = Buffer.from(s, 'utf8');
@@ -5257,6 +5257,9 @@ class Generator {
       const subst = this.substFor(item, name);
       fields = item.fields.map((f) => ({ name: f.name, ty: this.resolveSyntax(f.ty, subst) }));
     } else {
+      // No position on purpose: a backend-internal type lookup. The checker resolves every type name
+      // before lowering, so no program reaches this; if one ever does, that is a compiler bug and the
+      // name in the message is the lead, not a source line.
       throw new UnsupportedByBackend('llvm', null, `no struct named '${name}' is known to the llvm backend`);
     }
     for (const f of fields) {
@@ -5283,6 +5286,7 @@ class Generator {
       const subst = this.substFor(item, name);
       variants = item.variants.map((v) => ({ name: v.name, types: v.fields.map((f) => this.resolveSyntax(f, subst)) }));
     } else {
+      // No position on purpose, for the same reason as the struct lookup above.
       throw new UnsupportedByBackend('llvm', null, `no enum named '${name}' is known to the llvm backend`);
     }
     for (const v of variants) {
@@ -5421,6 +5425,10 @@ class Generator {
   dynCloneName(traitName) {
     return this.helper(`dynclone_${traitName}`, (fname) => {
       const methods = this.env?.traitSigs?.get?.(traitName);
+      // No position on purpose: this runs while a helper is being generated, where no source node
+      // is in scope. Carrying one means threading it through cloneName and the four call sites that
+      // ask for a dyn clone (8197, 8204, 9456, 5476 in the tree at this commit), each of which is
+      // already wrapped in at() and would attach it for free if this threw BackendRefusal instead.
       if (!methods) throw new UnsupportedByBackend('llvm', null, `copying a '${traitName}' trait object is not in the llvm backend yet`);
       const f = new LLFn(this);
       const vt = f.reg();
@@ -7052,6 +7060,8 @@ class FnGen {
 
   wipeShield(name, keepText) {
     const b = this.scope.get(name);
+    // No position on purpose: a shield is wiped from scope cleanup, which runs after the scope's
+    // last statement and has no node; the binding's declaration site is not kept on the entry.
     if (!b || b.lty !== 'ptr') throw new UnsupportedByBackend('llvm', null, `shield binding '${name}' is not a secret this backend can wipe`);
     const cur = this.reg();
     this.ins(`  ${cur} = load ptr, ptr ${b.ptr}`);
