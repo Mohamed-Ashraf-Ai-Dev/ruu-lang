@@ -1947,6 +1947,12 @@ fn world_of(b: &Body, lx: float64, ly: float64) -> (float64, float64) {
   return (b.x + c * lx - sn * ly, b.y + sn * lx + c * ly);
 }
 
+fn oneway_man_ok(w: &World, a: int64, b: int64, m: Man) -> bool {
+  if w.bodies[a as uint64].one_way && !(m.ny < 0.0) { return false; }
+  if w.bodies[b as uint64].one_way && !(m.ny > 0.0) { return false; }
+  return true;
+}
+
 // Rebuilds the pair list from the broadphase keys, keeping warm-start impulses whose feature ids
 // still match, and counting begin/end touch events.
 fn rebuild_pairs(w: &mut World, keys: Vec<int64>, dt: float64) {
@@ -1965,6 +1971,13 @@ fn rebuild_pairs(w: &mut World, keys: Vec<int64>, dt: float64) {
       // geometry anyway) and then thrown away, so a sensor can never push anything.
       var man = collide_pair(w, a, b);
       if w.bodies[a as uint64].sensor || w.bodies[b as uint64].sensor { man.n = 0; }
+      // The one-way filter, on the manifold rather than on the broadphase: the normal points from a to b,
+      // and a one-way body is solid only to a body above it, which is the side the normal's y is negative
+      // on with y growing downward - the same rule the casts use, applied to the geometry instead of to a
+      // cast direction. A pair the filter drops has no manifold, so it carries no impulse and cannot push.
+      if w.bodies[a as uint64].one_way || w.bodies[b as uint64].one_way {
+        if !oneway_man_ok(w, a, b, man) { man.n = 0; }
+      }
       if man.n > 0 {
         let ba = w.bodies[a as uint64];
         let bb = w.bodies[b as uint64];

@@ -2715,5 +2715,34 @@ fn main() {
     ", and a disc cast down from above hits it " + yn(bo_down_hits));
   if !bo_ok { fails += 1; }
 
+  // (bp) A one-way platform is one-way for bodies too, not only for the controller's casts. A crate dropped
+  // from above lands on it; a crate thrown up from below passes through it. The rule is in the solver, on the
+  // manifold normal, so the pair is not built at all from below - no contact, no impulse, no push.
+  var wbp = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wbp, 1.0 / 60.0);
+  let bp_platform = physics::add_oneway_box(&mut wbp, 0.0, 0.0, 4.0, 1.0);
+  let bp_drop = physics::add_box(&mut wbp, 0.0, -3.0, 0.5, 0.5, 1.0);
+  let bp_rise = physics::add_box(&mut wbp, 0.5, 3.0, 0.5, 0.5, 1.0);
+  physics::set_velocity(&mut wbp, bp_rise, 0.0, -12.0);
+  var bp_min_y: float64 = 1000.0;
+  var bpk: int64 = 0;
+  while bpk < 70 {
+    physics::step(&mut wbp, 1.0 / 60.0);
+    let ry = physics::y(&mut wbp, bp_rise);
+    if ry < bp_min_y { bp_min_y = ry; }
+    bpk += 1;
+  }
+  let bp_drop_y = physics::y(&wbp, bp_drop);
+  let bp_rise_y = physics::y(&wbp, bp_rise);
+  let bp_pairs = physics::pair_count(&wbp);
+  // The platform's top face is y -0.5, so a 0.5 crate rests at -0.75; the rising crate has to get above
+  // y -1.5 to have gone through rather than stopped at the platform's underside, which is y 0.5.
+  let bp_ok = fmath::abs(bp_drop_y + 0.75) < 0.02 && bp_min_y < -1.5;
+  print((if bp_ok { "PASS " } else { "FAIL " }) +
+    "a one-way platform is one-way for bodies: a crate dropped from above rests at y " + to_string(bp_drop_y) +
+    " against -0.75, a crate thrown up from below reaches y " + to_string(bp_min_y) + " at its highest and is at y " +
+    to_string(bp_rise_y) + " at the end, and the pair list holds " + to_string(bp_pairs) + " pairs");
+  if !bp_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
