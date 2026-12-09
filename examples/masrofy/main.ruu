@@ -34,6 +34,21 @@ extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string
 extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 
+// When the wrapper started this activity, on the clock gfx::boottime_ms reads. Zero when the file
+// is not there, which is the host renderer and any build that has no wrapper.
+fn launch_at() -> int64 {
+  if !fs::exists("launch_at.txt") { return 0; }
+  match fs::read_text("launch_at.txt") {
+    Ok(t) => {
+      match string::parse_int(string::trim(t)) {
+        Ok(v) => { return v; }
+        Err(e) => { return 0; }
+      }
+    }
+    Err(e) => { return 0; }
+  }
+}
+
 // The back count the wrapper keeps in files/back.txt: one more per press.
 fn back_count() -> int64 {
   if !fs::exists("back.txt") { return 0; }
@@ -316,11 +331,15 @@ fn main() {
         ruu_gfx_clear(((bgc >> 24) & 255) as int64, ((bgc >> 16) & 255) as int64, ((bgc >> 8) & 255) as int64);
         ruu_gfx_blit_rect(0, 0, sw, sh);
         ok = ruu_gfx_swap();
-        if ok == 1 && state::boot_ms == 0 {
-          // Process start to the first frame being on the display, from the kernel's record of when
-          // this process started, so the pre-main second is inside the number.
-          state::set_boot_ms(gfx::proc_start_ms());
-          print("masrofy boot_proc_ms " + to_string(state::boot_ms));
+        if ok == 1 && state::open_ms == 0 {
+          // Activity start to the first frame on the display. The wrapper stamps the clock before it
+          // loads the library, so the native load and everything before this swap is inside the
+          // number, and a process the system pre-forked minutes earlier is not.
+          let at = launch_at();
+          if at > 0 {
+            state::set_open_ms(gfx::boottime_ms() - at);
+            print("masrofy open_ms " + to_string(state::open_ms));
+          }
         }
         // Tap latency as the user feels it: from the touch arriving to the frame it caused being
         // on the display. Log only; nothing is drawn.
