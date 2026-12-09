@@ -1505,8 +1505,20 @@ struct *local* is not tracked, because only bindings whose type is a reference a
 `tools/fuzz_ownership.mjs` generates those shapes and the rest of this page as 29 programs across
 three element kinds, runs every one the checker accepts, and records what it does;
 `tests/fuzz_ownership.test.js` fails if any shape becomes a hole or stops being refused. Those are the pass's stated limits, not silent holes: a
-program that does either can still hold a reference to a dead value, and nothing in the compiled
-output frees the value today, so it reads and leaks instead of crashing.
+program that does either can still hold a reference to a dead value, and the compiler frees
+nothing for a value it reaches only through a reference the pass could not follow, so it reads
+and leaks instead of crashing.
+
+A string that escapes the block it was built in is the other half of the question: whether the
+compiler may free it. Five escape routes are proved to be recognised: passing the string to a call,
+pushing it into a container, storing it in a struct field, capturing it in a closure, and returning
+the struct that holds it. Each was checked with a program that keeps reading the value after 400
+allocations of the same size, on a native `llvm` build with `MALLOC_PERTURB_=170` and
+`MALLOC_CHECK_=3`, which aborts if the storage had been freed; a sixth program that only prints the
+value in its own block does free it, so the check can see a free when one is there. Two shapes are
+unproved rather than covered: a store through a `&mut` field, and a block whose tail expression is
+the string. This page does not say what the compiler does with either; measure a program that uses
+them before relying on it.
 
 ```ruu
 struct Doc { title: string }
