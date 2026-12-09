@@ -482,10 +482,26 @@ drop-through key all need "which way was it going", which a solver contact canno
 owns that character now, so a game does not write the probe reach, the slop, gravity inside the step,
 the step assist, the drop routing or the carry.
 
-```
-var hero = physics::character(120.0, 400.0, 17.0);   // x, y, radius; y is the centre of the disc
-// each frame, with what the frame actually has
-physics::step_character(&mut w, &mut hero, vx, dt, drop_held, jump_pressed);
+```ruu
+import physics;
+
+fn main() {
+  var w = physics::new(0.0, 900.0);                          // gravity: +y points down the screen
+  physics::add_static_box(&mut w, 0.0, 450.0, 480.0, 20.0);   // the floor the character stands on
+  var hero = physics::character(120.0, 400.0, 17.0);          // x, y, radius; y is the centre of the disc
+
+  let dt = 1.0 / 60.0;
+  var frame: int64 = 0;
+  while frame < 120 {
+    let vx = 3.0;                                             // what the input says this frame
+    let drop_held = false;
+    let jump_pressed = false;
+    physics::step_character(&mut w, &mut hero, vx, dt, drop_held, jump_pressed);
+    physics::step_frame(&mut w, dt);
+    frame += 1;
+  }
+  print(to_string(hero.x) + " " + to_string(hero.grounded));
+}
 ```
 
 `physics::Character` holds the state and the tuning a game always sets (radius, step_up, jump_speed,
@@ -512,13 +528,37 @@ a pickup, a checkpoint or a door needs. What a game then asks is "which of these
 and until now it wrote that by keeping last frame's overlap list and diffing it by hand - the same
 code in every game, so the module owns it now:
 
+```ruu
+import physics;
+
+fn main() {
+  var w = physics::new(0.0, 0.0);                              // no gravity: the walk is the only motion
+  let zone1 = physics::add_circle(&mut w, 5.0, 0.0, 0.5, 0.0);
+  physics::set_sensor(&mut w, zone1, true);
+  let zone2 = physics::add_circle(&mut w, 8.0, 0.0, 0.5, 0.0);
+  physics::set_sensor(&mut w, zone2, true);
+
+  var prev: Vec<int64> = Vec::new();
+  var x = 0.0;
+  var frame: int64 = 0;
+  while frame < 24 {
+    let now = physics::overlaps_circle(&w, x, 0.0, 0.5);
+    let enter = physics::entered(&prev, &now);   // ids in now that were not in prev
+    let leave = physics::exited(&prev, &now);    // ids in prev that are not in now
+    if enter.len() > 0 { print("enter " + to_string(frame) + " at x " + to_string(x)); }
+    if leave.len() > 0 { print("leave " + to_string(frame) + " at x " + to_string(x)); }
+    prev = now;
+    x = x + 0.5;
+    frame += 1;
+  }
+}
 ```
-var prev: Vec<int64> = Vec::new();
-// each frame
-let now = physics::overlaps_circle(&w, physics::x(&w, player), physics::y(&w, player), 0.5);
-let enter = physics::entered(&prev, &now);   // ids in now that were not in prev
-let leave = physics::exited(&prev, &now);    // ids in prev that are not in now
-prev = now;
+
+```text
+enter 8 at x 4.0
+leave 13 at x 6.5
+enter 14 at x 7.0
+leave 19 at x 9.5
 ```
 
 Two sensor circles at (5,0) and (8,0) of radius 0.5, a radius-0.5 disc walking right at 0.5 units per
@@ -600,16 +640,27 @@ rule written on one body is a rule the other can refuse. The defaults are layer 
 mask, so a scene that never calls `set_collision` behaves exactly as it did before the filter existed.
 
 ```ruu
+import physics;
+
 const WALL: int64 = 1;
 const PLAYER: int64 = 2;
 const BULLET: int64 = 4;
 
-let p = physics::add_box(&mut w, 0.0, 0.0, 2.0, 2.0, 1.0);
-physics::set_collision(&mut w, p, PLAYER, WALL | BULLET);   // the player touches walls and bullets
-let b = physics::add_circle(&mut w, 0.0, -3.0, 0.2, 0.1);
-physics::set_collision(&mut w, b, BULLET, WALL);            // a bullet touches walls only
-// The player's mask has the bullet bit, but the bullet's mask has no player bit: no pair, so the
-// bullet never pushes the player and the player never pushes the bullet.
+fn main() {
+  var w = physics::new(0.0, 0.0);
+  let p = physics::add_box(&mut w, 0.0, 0.0, 2.0, 2.0, 1.0);
+  physics::set_collision(&mut w, p, PLAYER, WALL | BULLET);   // the player touches walls and bullets
+  let b = physics::add_circle(&mut w, 0.0, -1.1, 0.2, 0.1);   // touching the player's face, so they overlap
+  physics::set_collision(&mut w, b, BULLET, WALL);            // a bullet touches walls only
+  // The player's mask has the bullet bit, but the bullet's mask has no player bit: no pair, so the
+  // bullet never pushes the player and the player never pushes the bullet.
+  physics::step(&mut w, 1.0 / 60.0);
+  print("pairs " + to_string(physics::pair_count(&w)));
+}
+```
+
+```text
+pairs 0
 ```
 
 The filter is in every path the module exposes, not only the contact list:
