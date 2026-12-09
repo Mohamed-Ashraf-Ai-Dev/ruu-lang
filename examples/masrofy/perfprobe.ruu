@@ -1,0 +1,140 @@
+// perfprobe - where the paint time goes, measured on the host with the app's own drawing code.
+//
+// The report from the phone was that the app hangs. A repaint happens only when something changed,
+// so what the user feels is the cost of one full repaint, and this measures that cost per stage:
+// each screen, then the individual pieces (text shaping and rasterising, the glow, the ring, the
+// list rows) so the biggest item is named rather than guessed.
+//
+// time::now_millis has 1 ms resolution, so every bench runs enough iterations to make the total
+// worth dividing: per_frame_us is the number to read.
+
+import gfx;
+import state;
+import app;
+import core;
+import ui;
+import screens;
+import shapedraw;
+import shape;
+
+fn bench_screen(name: string, a: &state::App, fo: &app::Fonts, w: int32, h: int32, iters: int64) {
+  var c = gfx::new_canvas(w, h);
+  let t0 = time::now_millis();
+  var i: int64 = 0;
+  while i < iters {
+    app::frame(&mut c, fo, a, w, h);
+    i += 1;
+  }
+  let t1 = time::now_millis();
+  print("bench " + name + " iters " + to_string(iters) + " total_ms " + to_string(t1 - t0) + " per_frame_us " + to_string((t1 - t0) * 1000 / iters));
+}
+
+fn bench_text(name: string, s: string, px: int64, fo: &app::Fonts, w: int32, h: int32, iters: int64) {
+  var c = gfx::new_canvas(w, h);
+  let t0 = time::now_millis();
+  var i: int64 = 0;
+  while i < iters {
+    ui::txt(&mut c, &fo.f, 0, s, 20, 100, px, 0xFFFFFFFF, 0);
+    i += 1;
+  }
+  let t1 = time::now_millis();
+  print("bench " + name + " iters " + to_string(iters) + " total_ms " + to_string(t1 - t0) + " per_call_us " + to_string((t1 - t0) * 1000 / iters));
+}
+
+fn bench_piece(name: string, a: &state::App, fo: &app::Fonts, w: int32, h: int32, iters: int64, which: int64) {
+  var c = gfx::new_canvas(w, h);
+  let p = state::pal_of(a);
+  let t0 = time::now_millis();
+  var i: int64 = 0;
+  while i < iters {
+    if which == 0 { ui::glow(&mut c, 180, 120, 120, p.accent, 70); }
+    else if which == 1 { ui::track_ring(&mut c, 90, 120, 44, 8, p.track); ui::arc(&mut c, 90, 120, 44, 8, 100, p.accent); }
+    else if which == 2 { ui::card(&mut c, 0, 16, 200, 328, 56, 16, p.card, 36); }
+    else if which == 3 { screens::chrome(&mut c, &fo.f, a, &p, w, h, 0, "المصروفات", 0, true); }
+    else if which == 4 { ui::mask_round(&mut c, 16, 200, 328, 56, 16, p.bg); }
+    else if which == 5 { ui::panel(&mut c, 0, 16, 200, 328, 56, 16, p.card); }
+    i += 1;
+  }
+  let t1 = time::now_millis();
+  print("bench " + name + " iters " + to_string(iters) + " total_ms " + to_string(t1 - t0) + " per_call_us " + to_string((t1 - t0) * 1000 / iters));
+}
+
+fn main() {
+  let fo = app::load_font();
+  print("font_ok " + to_string(fo.ok));
+  var a = state::new_app();
+  a.today = 20261209;
+  a.mk = 202612;
+  core::seed(&mut a.st, a.today);
+  a.st.seen = true;
+  a.ring_t = 1000;
+  a.bars_t = 1000;
+  a.theme_t = 1000;
+  a.digits_t = 1000;
+
+  a.screen = 5;
+  bench_screen("welcome", &a, &fo, 360, 687, 20);
+  a.screen = 0;
+  bench_screen("home", &a, &fo, 360, 687, 20);
+  a.screen = 1;
+  bench_screen("stats", &a, &fo, 360, 687, 20);
+  a.screen = 2;
+  bench_screen("settings", &a, &fo, 360, 687, 20);
+  a.screen = 3;
+  bench_screen("add", &a, &fo, 360, 687, 20);
+  a.screen = 4;
+  bench_screen("detail", &a, &fo, 360, 687, 20);
+
+  // Where a text run's time goes: the layout (shaping) alone, then the whole draw, then the same
+  // draw through the non-opaque path (which skips the glyph mask cache and fills the path directly).
+  var c0 = gfx::new_canvas(360, 687);
+  let lbl = "عدد الحركات";
+  print("maskstats_before " + shapedraw::mask_stats() + " memo " + shape::memo_stats());
+  let tl0 = time::now_millis();
+  var li: int64 = 0;
+  while li < 200 { let gg = shape::layout_rtl(&fo.f, lbl, 200 * 256, 100 * 256, 15); if gg.len() == 0 { print("x"); } li += 1; }
+  let tl1 = time::now_millis();
+  print("bench layout_rtl_15px iters 200 total_ms " + to_string(tl1 - tl0) + " per_call_us " + to_string((tl1 - tl0) * 1000 / 200));
+  let td0 = time::now_millis();
+  var di: int64 = 0;
+  while di < 200 { shapedraw::draw_rtl(&mut c0, &fo.f, lbl, 200 * 256, 100 * 256, 15, 0xFFFFFFFF); di += 1; }
+  let td1 = time::now_millis();
+  print("bench draw_rtl_15px iters 200 total_ms " + to_string(td1 - td0) + " per_call_us " + to_string((td1 - td0) * 1000 / 200));
+  let ta0 = time::now_millis();
+  var ai: int64 = 0;
+  while ai < 200 { shapedraw::draw_rtl(&mut c0, &fo.f, lbl, 200 * 256, 100 * 256, 15, 0xFFFFFF80); ai += 1; }
+  let ta1 = time::now_millis();
+  print("bench draw_rtl_alpha15px iters 200 total_ms " + to_string(ta1 - ta0) + " per_call_us " + to_string((ta1 - ta0) * 1000 / 200));
+  print("maskstats_after " + shapedraw::mask_stats() + " memo " + shape::memo_stats());
+
+  // The same screen with one class of drawing off: the difference is that class's cost.
+  var k: int64 = 0;
+  while k < 5 {
+    var off: int64 = 0;
+    if k == 1 { off = 1; }
+    else if k == 2 { off = 2; }
+    else if k == 3 { off = 4; }
+    else if k == 4 { off = 8; }
+    a.screen = 2;
+    ui::pf_set(off);
+    ui::pf_reset();
+    var cc = gfx::new_canvas(360, 687);
+    let s0 = time::now_millis();
+    var ii: int64 = 0;
+    while ii < 10 { app::frame(&mut cc, &fo, &a, 360, 687); ii += 1; }
+    let s1 = time::now_millis();
+    print("bench settings_off" + to_string(off) + " per_frame_us " + to_string((s1 - s0) * 1000 / 10) + " " + ui::pf_counts());
+    k += 1;
+  }
+  ui::pf_set(0);
+
+  bench_text("title_40px", "مصروفي", 40, &fo, 360, 687, 200);
+  bench_text("label_15px", "عدد الحركات", 15, &fo, 360, 687, 200);
+  bench_text("digits_17px", "٤٣٠", 17, &fo, 360, 687, 200);
+  bench_piece("glow_r120", &a, &fo, 360, 687, 200, 0);
+  bench_piece("ring_arc", &a, &fo, 360, 687, 200, 1);
+  bench_piece("card_shadow", &a, &fo, 360, 687, 200, 2);
+  bench_piece("chrome", &a, &fo, 360, 687, 100, 3);
+  bench_piece("mask_round", &a, &fo, 360, 687, 200, 4);
+  bench_piece("panel_round", &a, &fo, 360, 687, 200, 5);
+}

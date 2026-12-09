@@ -7,6 +7,22 @@ import shape;
 import shapedraw;
 import fmath;
 
+// ---- paint profiling (temporary; removed once the numbers are in) ----
+// A repaint is what the user feels, so the cost is measured by painting the same screen with one
+// class of drawing switched off and taking the difference. Counters say how many runs a screen
+// draws, which is what makes the milliseconds per call mean something.
+//   bit 1 text, bit 2 cards and their shadows, bit 4 the glow, bit 8 panels
+var pf_off: int64 = 0;
+var pf_txt_n: int64 = 0;
+var pf_card_n: int64 = 0;
+var pf_glow_n: int64 = 0;
+var pf_panel_n: int64 = 0;
+pub fn pf_set(off: int64) { pf_off = off; }
+pub fn pf_reset() { pf_txt_n = 0; pf_card_n = 0; pf_glow_n = 0; pf_panel_n = 0; }
+pub fn pf_counts() -> string {
+  return "txt " + to_string(pf_txt_n) + " card " + to_string(pf_card_n) + " glow " + to_string(pf_glow_n) + " panel " + to_string(pf_panel_n);
+}
+
 // True when the string has a strong right-to-left letter. Digits, Arabic-Indic digits and
 // punctuation are not letters: a number stays a left-to-right run even in an Arabic app, and
 // mixing the two directions in one run is what produces reversed numbers.
@@ -46,6 +62,8 @@ pub fn line_h(f: &ttf::Font, px: int64) -> int32 { return ttf::line_px(f, px) as
 // 2 = x is the centre.
 pub fn txt(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, x: int32, y: int32, px: int64, col: uint32, align: int64) {
   if string::byte_len(s) == 0 { return; }
+  pf_txt_n += 1;
+  if pf_off & 1 != 0 { return; }
   let base = ((y + ascent(f, px)) as int64) * 256;
   let w = tw(f, s, px);
   if has_rtl(s) {
@@ -92,6 +110,8 @@ pub fn txt_mid(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, x: int3
 }
 
 pub fn panel(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int32, r: int32, col: uint32) {
+  pf_panel_n += 1;
+  if pf_off & 8 != 0 { return; }
   gfx::fill_round_rect(c, x + dx, y, w, h, r, col);
 }
 
@@ -101,6 +121,8 @@ pub fn panel_stroke(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32
 
 // A card with a soft drop shadow under it.
 pub fn card(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int32, r: int32, col: uint32, shadow: uint32) {
+  pf_card_n += 1;
+  if pf_off & 2 != 0 { return; }
   gfx::shadow_round_rect(c, x + dx, y + 2, w, h, r, 10, shadow);
   gfx::fill_round_rect(c, x + dx, y, w, h, r, col);
 }
@@ -108,6 +130,8 @@ pub fn card(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int
 // A soft radial glow, used behind the hero number. Concentric low-alpha circles: cheap, smooth,
 // and it stays inside the card because the clip is set by the caller.
 pub fn glow(c: &mut gfx::Canvas, cx: int32, cy: int32, radius: int32, col: uint32, peak: int32) {
+  pf_glow_n += 1;
+  if pf_off & 4 != 0 { return; }
   if radius <= 0 || peak <= 0 { return; }
   // One pass over the disc, not one filled circle per ring: the ring version rewrote most of the
   // disc `peak` times (about 580k pixel writes at radius 96, on every frame), and this is the
