@@ -46,6 +46,69 @@ fn walk_into(mass: float64, push: float64, height: float64, step: float64) -> (f
   return (physics::x(&w, crate) - x0, c.x, named_crate && push_frames > 0, push_frames);
 }
 
+// A character walking along the top of a crate of the given mass, with push_ground on or off, for 1.5 s.
+// Returns how far the crate moved (backwards is negative).
+fn walk_on(mass: float64, push: float64, ground: bool) -> float64 {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let fl = physics::add_static_box(&mut w, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut w, fl, 0.4);
+  let crate = physics::add_box(&mut w, 6.0, -0.5, 8.0, 1.0, mass);
+  physics::set_friction(&mut w, crate, 0.4);
+  var c = physics::character(2.0, -1.6, 0.4);
+  c.push_force = push;
+  c.push_ground = ground;
+  var i: int64 = 0;
+  while i < 40 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let x0 = physics::x(&w, crate);
+  i = 0;
+  while i < 90 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 2.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  return physics::x(&w, crate) - x0;
+}
+
+// A row of n 1 unit crates on the floor, pushed from the left at 3 units/s for 2 s. Returns the first
+// crate's displacement and the last one's.
+fn push_row(n: int64, push: float64) -> (float64, float64) {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let fl = physics::add_static_box(&mut w, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut w, fl, 0.4);
+  var ids: Vec<int64> = Vec::new();
+  var k: int64 = 0;
+  while k < n {
+    let b = physics::add_box(&mut w, 2.0 + (k as float64) * 1.02, -0.5, 1.0, 1.0, 1.0);
+    physics::set_friction(&mut w, b, 0.4);
+    ids.push(b);
+    k += 1;
+  }
+  var c = physics::character(0.0, -0.6, 0.4);
+  c.push_force = push;
+  c.step_up = 0.0;
+  var i: int64 = 0;
+  while i < 30 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let first0 = physics::x(&w, ids[0 as uint64]);
+  let last0 = physics::x(&w, ids[(n - 1) as uint64]);
+  i = 0;
+  while i < 120 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 3.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  return (physics::x(&w, ids[0 as uint64]) - first0, physics::x(&w, ids[(n - 1) as uint64]) - last0);
+}
+
 fn main() {
   var fails: int64 = 0;
 
@@ -137,6 +200,33 @@ fn main() {
     "a pushed crate pushes the next one: A moves " + to_string(fa_moved) + ", B moves " + to_string(fb_moved) +
     ", their gap closes from " + to_string(fgap0) + " to " + to_string(fgap1));
   if !f_ok { fails += 1; }
+
+  // (pg) The foot contact: a character walking ON a crate pushes it backwards, because the friction at its
+  // feet is a real force on the surface. Three numbers in one case, because the interesting part is the
+  // boundary and not the push: the light crate slides out from under the character, the same crate with
+  // push_ground off does not move at all, and a heavy crate refuses the same force.
+  let pg_light = walk_on(4.0, 40.0, true);
+  let pg_off = walk_on(4.0, 40.0, false);
+  let pg_heavy = walk_on(40.0, 40.0, true);
+  let pg_ok = pg_light < -1.0 && fmath::abs(pg_off) < 1.0e-9 && fmath::abs(pg_heavy) < 1.0e-9;
+  print((if pg_ok { "PASS " } else { "FAIL " }) +
+    "walking on a crate pushes it backwards: mass 4 moves " + to_string(pg_light) +
+    ", the same crate with push_ground off moves " + to_string(pg_off) + ", and mass 40 moves " +
+    to_string(pg_heavy));
+  if !pg_ok { fails += 1; }
+
+  // (ph) A row of ten crates, which is a force question and not a controller one: 10 units of force cannot
+  // break ten crates away (their friction needs about 39) and the row barely compresses, while 60 units
+  // moves the whole row as one, back crate lagging the front by under 0.2.
+  let ph_ten = push_row(10, 10.0);
+  let ph_sixty = push_row(10, 60.0);
+  let ph_ok = ph_ten.0 < 0.07 && ph_ten.1 == 0.0 && ph_sixty.0 > 3.2 && ph_sixty.1 > 3.0 &&
+    fmath::abs(ph_sixty.0 - ph_sixty.1) < 0.2;
+  print((if ph_ok { "PASS " } else { "FAIL " }) +
+    "a row of ten crates at 10 units of force moves the first " + to_string(ph_ten.0) +
+    " and the last " + to_string(ph_ten.1) + "; at 60 units the first moves " + to_string(ph_sixty.0) +
+    " and the last " + to_string(ph_sixty.1));
+  if !ph_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
