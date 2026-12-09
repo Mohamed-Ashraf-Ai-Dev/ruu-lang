@@ -235,6 +235,31 @@ the sweep in `move_platform` that makes the motion the thing that wakes and disp
 asleep on a lift is carried with a gap of 0.0 at 30, 60 and 180 units/s; the same crate 50 units away
 stays asleep and does not move, which is the control.
 
+### Kinematic moving platforms
+
+`add_kinematic_box` and `add_kinematic_circle` make a body with no mass, and `set_platform_velocity(w, id, vx,
+vy)` is what moves it. `set_velocity` refuses a massless body on purpose, because a velocity handed to a static
+wall is a promise the integrator does not keep, so a platform's velocity has its own door and that door only
+opens for a kinematic body. A kinematic platform moves itself by its velocity every step, records the delta it
+actually moved by, and hands that delta to whatever stands on it: a character rides it with no code in the
+game, and a crate on it is carried by the contact.
+
+Two different things carry, and they have different limits:
+
+- A crate on a belt is carried by friction, so it slips `v^2/(2*mu*g)` while it comes up to the belt's speed,
+  and it keeps up only while that slip is shorter than the room it has left. On a 12 unit platform with mu
+  0.4 and g 9.81 the crate stops keeping up at 6.875 units/s against a predicted
+  `sqrt(2*mu*g*5.75) = 6.7176`, and the same bisection at a 1/30 step gives 6.875, so the limit is friction
+  and not the step size. Measured slip against the formula at 2, 4 and 8 units/s: 0.4931 / 0.5097, 2.0055 /
+  2.0387, 8.0884 / 8.1549 - about 3% under, which is the one-step overshoot in the discrete impulse.
+- A lift carries by the normal push, so it has no such limit: a crate rises the whole distance at 2000
+  units/s, which is 33.3 units of travel per step against a crate 0.5 units across, because the contact is
+  speculative and the position correction resolves the sweep. What stops a lift is the position cap, not the
+  contact.
+
+A character rides exactly: 60 frames of a platform at 3 units/s moved it 2.9999999999999973 in x and 0.0 in y,
+grounded on every frame.
+
 Use a character for steps, not a dynamic body. A body cannot climb a step at all: the solver stops it
 at the face and no amount of pushing gets it over. A one-way platform, by contrast, works for both now
 - the solver applies the same "from above or from below" rule the casts do (see One-way platforms) -
