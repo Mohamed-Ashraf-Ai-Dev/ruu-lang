@@ -94,3 +94,64 @@ It is not a claim that the 42 unmeasured units cannot fail, and it is not a clai
 measured are sufficient. A unit whose own program cannot be mutated narrowly enough to answer the
 question is to be recorded here with the reason, not given a blunt mutation that would make it
 look answered.
+
+## Re-run after the weights fix, and why these two tables are not comparable
+
+Measured 2026-12-09, same seed range (**5000 to 5095**, 96 programs, `--units 3`) against the
+generator as it is now: 52 unit types instead of 43, and the weights retuned. The backend set was
+**js only** for this pass, because coverage is a property of which units were drawn, not of which
+backends ran, and the four-backend gate at this corpus size does not fit in one run. The earlier
+table above describes a generator that no longer exists; the two distributions are different
+generators, not the same one measured twice, so the numbers must not be read side by side as if
+one improved on the other.
+
+96 programs, all clean: 0 findings, 24 KNOWN findings (all of them the js primitive trait object),
+0 REFUSED, 0 slow, 0 invalid, 0 units dropped while generating. 52 of 52 unit types exercised at
+least once.
+
+**Denominator: 267 unit slots**, not 288. A program carries three units, but a trap unit ends the
+program and the units chosen after it never run (`if (trap) continue` in `genProgram`), so a
+corpus of 96 programs holds fewer slots than 96 x 3. The count that matters is the one that ran.
+
+| unit | draws | unit | draws | unit | draws |
+|---|---|---|---|---|---|
+| contractfail | 15 | dynvec | 5 | dynbranch | 3 |
+| contract | 11 | blocktail | 5 | unicode | 3 |
+| widths | 10 | ownedfield | 5 | tuple | 3 |
+| money | 9 | dynopt | 5 | trap | 3 |
+| nested | 9 | recursion | 5 | generic | 3 |
+| mapset | 8 | traitenum | 5 | arith | 2 |
+| secureid | 7 | closurecap | 5 | i128 | 2 |
+| bytes | 7 | vec2 | 5 | opt | 2 |
+| refs | 7 | interp | 5 | timestamp | 2 |
+| vecofstruct | 7 | loop | 5 | secret | 1 |
+| bool | 7 | enum | 4 | vec | 3 |
+| u64 | 6 | array | 4 | fnval | 3 |
+| dynfield | 6 | dynval | 4 | str | 3 |
+| ifptr | 6 | result | 4 | | |
+| dynvecelem | 6 | float | 4 | | |
+| closure | 6 | modvar | 4 | | |
+| leakcopy | 6 | dec | 4 | | |
+| traitprim | 6 | dynret | 4 | | |
+| struct | 6 | leakstr | 4 | | |
+
+The constructs the earlier table had at one or two appearances now lead: contractfail 15,
+contract 11, widths 10, money 9. arith, which had 13, has 2. That is the whole point of the change.
+
+### One unit is below the declared minimum, and that is the budget talking
+
+`--min-per-unit 2` is short by exactly one unit: secret, at 1 draw. With the weights as they now
+stand (lowest weight 2, total weight 182) the chance a given low-weight unit is never drawn in 267
+slots is about 5%, so a corpus this size cannot promise two draws for all 52 types. The shortfall is
+reported rather than smoothed: a budget that cannot reach a construct has not tested it. Reaching a
+floor of 2 for every unit with confidence takes roughly three times the slots (about 290 programs
+at this mix), or a raised floor weight; both are a decision about budget, not a fix to be made
+quietly.
+
+### The sampler is not what shaped the distribution
+
+The shape is the weights, not a bias in `pickWeighted`. Drawing through `genProgram` for 2000
+programs (5763 slots) gives a spread of 2.93x between the rarest and the commonest unit and no unit
+at zero: arith 70 at the bottom, money 205 at the top. So a rare unit in a 267-slot corpus is small
+sample, not a broken draw, and a distribution read from a corpus this size has that much noise in
+every cell.
