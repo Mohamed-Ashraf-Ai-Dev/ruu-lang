@@ -253,8 +253,9 @@ m0 = at(r"stage t0")
 sw = at(r"first_frame swapped")
 d = re.search(r"Displayed com\.moashraf\S+: \+(?:(\d+)s)?(\d+)ms", t)
 if st and m0 and sw:
-    bp = re.search(r"boot_proc_ms (\d+)", t)
-    print("masrofy startup: start_to_main_ms %d start_to_first_swap_ms %d window_appears_ms %s boot_proc_ms %s" % ((m0 - st) * 1000, (sw - st) * 1000, (int(d.group(1) or 0) * 1000 + int(d.group(2))) if d else "n/a", bp.group(1) if bp else "n/a"))
+    bp = re.search(r"open_ms (\d+)", t)
+    pc = re.search(r"boot_proc_ms (\d+)", t)
+    print("masrofy startup: start_to_main_ms %d start_to_first_swap_ms %d window_appears_ms %s open_ms %s" % ((m0 - st) * 1000, (sw - st) * 1000, (int(d.group(1) or 0) * 1000 + int(d.group(2))) if d else "n/a", bp.group(1) if bp else "n/a"))
 else:
     print("masrofy startup: could not find the START / t0 / first_frame swapped lines")
 PYEOF
