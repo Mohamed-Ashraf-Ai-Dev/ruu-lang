@@ -1,0 +1,35 @@
+// class_identity: how many times a shaping call asks the font for its identity.
+//
+// gsub's class cache keys on the face identity, the GDEF offset and the GDEF length. The identity is
+// right, and it walks the font's table directory - 236 byte reads on the app's Amiri - so asking for
+// it once per glyph is a per-glyph directory walk. The shaper computes it once per shaping call and
+// hands it down; this fixture prints the count so a later change that starts asking again shows up
+// as a number rather than as a frame that got slower.
+//
+// Two distinct strings, because the RTL layout memo answers a repeat without shaping at all and a
+// count of zero would say nothing about the identity.
+import ttf;
+import shape;
+import gsub;
+import font_data;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let f = load(font_data::font_b64());
+  let before = gsub::class_identity_calls();
+  let g1 = shape::layout_rtl(&f, "مرحبا بالعالم", 0, 0, 45);
+  let after1 = gsub::class_identity_calls();
+  print("first|glyphs=" + to_string(g1.len() as int64 / 3) + "|calls=" + to_string(after1 - before));
+  let g2 = shape::layout_rtl(&f, "كتاب جديد", 0, 0, 45);
+  let after2 = gsub::class_identity_calls();
+  print("second|glyphs=" + to_string(g2.len() as int64 / 3) + "|calls=" + to_string(after2 - after1));
+}
