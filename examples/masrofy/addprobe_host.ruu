@@ -1,0 +1,2 @@
+import addprobe;
+fn main() { print("addprobe " + addprobe::run(5000000)); }
