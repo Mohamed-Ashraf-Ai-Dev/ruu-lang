@@ -300,14 +300,19 @@ pub fn settings(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h:
   }
 
   // a summary of everything on the device, so the page carries real numbers
-  let sy = y0 + 244;
-  ui::card(c, dx, x, sy, cw, 120, 20, p.card, 40);
+  // Height from the rows it holds: a title, then three rows of `row_h`, then a bottom pad. A
+  // constant height here is how the last row's amount ended up cut in half by the card edge.
+  let row_h: int32 = 30;
+  let n_rows: int32 = 3;
+  let sy = y0 + 4 * rh + 12;
+  let sh = 24 + n_rows * row_h + 14;
+  ui::card(c, dx, x, sy, cw, sh, 20, p.card, 40);
   ui::txt(c, f, dx, "ملخص عام", x + cw - 18, sy + 12, 12, p.muted, 1);
-  info_row(c, f, &p, w, dx, sy + 30, "إجمالي الحركات", money(a, a.st.txns.len() as int64));
-  info_row(c, f, &p, w, dx, sy + 60, "إجمالي المصاريف", money(a, core::sum_all(&a.st.txns)));
-  info_row(c, f, &p, w, dx, sy + 90, "مصروف هذا الشهر", money(a, core::sum_month(&a.st.txns, a.mk)));
+  info_row(c, f, &p, w, dx, sy + 24, "إجمالي الحركات", money(a, a.st.txns.len() as int64));
+  info_row(c, f, &p, w, dx, sy + 24 + row_h, "إجمالي المصاريف", money(a, core::sum_all(&a.st.txns)));
+  info_row(c, f, &p, w, dx, sy + 24 + 2 * row_h, "مصروف هذا الشهر", money(a, core::sum_month(&a.st.txns, a.mk)));
 
-  let ay = y0 + 376;
+  let ay = sy + sh + 12;
   ui::card(c, dx, x, ay, cw, 144, 20, p.card, 40);
   ui::txt(c, f, dx, "عن التطبيق", x + cw - 18, ay + 12, 12, p.muted, 1);
   ui::txt(c, f, dx, "مصروفي", x + cw - 18, ay + 36, 14, p.text, 1);
