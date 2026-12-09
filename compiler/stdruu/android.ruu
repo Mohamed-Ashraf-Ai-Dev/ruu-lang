@@ -436,33 +436,33 @@ pub fn net_release() -> Result<bool> {
 fn test_parse_reply() {
   match parse_reply("200\nx-ruu: 1\n\nhello") {
     Ok(r) => {
-      testing::check(r.status == 200, "status");
-      testing::check(r.headers == "x-ruu: 1", "headers");
-      testing::check(r.body == "hello", "body");
+      testing::require(testing::check(r.status == 200, "status"), "parse_reply");
+      testing::require(testing::check(r.headers == "x-ruu: 1", "headers"), "parse_reply");
+      testing::require(testing::check(r.body == "hello", "body"), "parse_reply");
     }
-    Err(e) => { testing::fail("200 reply"); }
+    Err(e) => { testing::require(testing::fail("200 reply"), "parse_reply"); }
   }
   // A body with its own blank line and newlines keeps them: the split is on the first empty line.
   match parse_reply("201\n\na\n\nb\n") {
-    Ok(r) => { testing::check(r.body == "a\n\nb\n", "a body keeps its blank lines"); }
-    Err(e) => { testing::fail("201 reply"); }
+    Ok(r) => { testing::require(testing::check(r.body == "a\n\nb\n", "a body keeps its blank lines"), "parse_reply"); }
+    Err(e) => { testing::require(testing::fail("201 reply"), "parse_reply"); }
   }
   // No headers at all.
   match parse_reply("204\n\n") {
-    Ok(r) => { testing::check(r.status == 204 && r.body == "" && r.headers == "", "no headers"); }
-    Err(e) => { testing::fail("204 reply"); }
+    Ok(r) => { testing::require(testing::check(r.status == 204 && r.body == "" && r.headers == "", "no headers"), "parse_reply"); }
+    Err(e) => { testing::require(testing::fail("204 reply"), "parse_reply"); }
   }
   match parse_reply("notastatus\n\nx") {
-    Ok(r) => { testing::fail("a reply with no status must not parse"); }
-    Err(e) => { testing::check(core::error_code(e) == "android::protocol", "protocol code"); }
+    Ok(r) => { testing::require(testing::fail("a reply with no status must not parse"), "parse_reply"); }
+    Err(e) => { testing::require(testing::check(core::error_code(e) == "android::protocol", "protocol code"), "parse_reply"); }
   }
 }
 
 fn test_net_answers() {
   // The bridge's words, mapped to this module's errors, without a bridge to ask.
   match parse_ok("ok s%20x") {
-    Ok(t) => { testing::check(t == "s%20x", "the value token keeps its escapes until net_text unescapes it"); }
-    Err(e) => { testing::fail("ok answer"); }
+    Ok(t) => { testing::require(testing::check(t == "s%20x", "the value token keeps its escapes until net_text unescapes it"), "net_answers"); }
+    Err(e) => { testing::require(testing::fail("ok answer"), "net_answers"); }
   }
   // The hold's own answer: "F on" comes back as "ok srunning", and the word the module compares is
   // "running". Comparing the raw token was a comparison that could never be true, and on a device
@@ -478,27 +478,27 @@ fn test_net_answers() {
   };
   testing::require(testing::check(held == "running", "the tag comes off the hold's answer, got '" + held + "'"), "the hold's answer");
   match parse_ok("error net_tls CertificateException: no peer") {
-    Ok(t) => { testing::fail("an error line must not parse as a value"); }
+    Ok(t) => { testing::require(testing::fail("an error line must not parse as a value"), "net_answers"); }
     Err(e) => {
-      testing::check(core::error_code(e) == "android::net_tls", "code: " + core::error_code(e));
-      testing::check(core::error_message(e) == "CertificateException: no peer", "detail: " + core::error_message(e));
+      testing::require(testing::check(core::error_code(e) == "android::net_tls", "code: " + core::error_code(e)), "net_answers");
+      testing::require(testing::check(core::error_message(e) == "CertificateException: no peer", "detail: " + core::error_message(e)), "net_answers");
     }
   }
   match parse_ok("error ws_status HTTP/1.1 400 Bad Request") {
-    Ok(t) => { testing::fail("an error line must not parse as a value"); }
+    Ok(t) => { testing::require(testing::fail("an error line must not parse as a value"), "net_answers"); }
     Err(e) => {
-      testing::check(core::error_code(e) == "android::ws_status", "code");
-      testing::check(core::error_message(e) == "HTTP/1.1 400 Bad Request", "the detail keeps its spaces");
+      testing::require(testing::check(core::error_code(e) == "android::ws_status", "code"), "net_answers");
+      testing::require(testing::check(core::error_message(e) == "HTTP/1.1 400 Bad Request", "the detail keeps its spaces"), "net_answers");
     }
   }
   match parse_ok("") {
-    Ok(t) => { testing::fail("an empty answer is an error"); }
-    Err(e) => { testing::check(core::error_code(e) == "android::protocol", "empty"); }
+    Ok(t) => { testing::require(testing::fail("an empty answer is an error"), "net_answers"); }
+    Err(e) => { testing::require(testing::check(core::error_code(e) == "android::protocol", "empty"), "net_answers"); }
   }
   match parse_ok("garbage") {
-    Ok(t) => { testing::fail("an answer that is neither ok nor error must not parse"); }
-    Err(e) => { testing::check(core::error_code(e) == "android::protocol", "garbage"); }
+    Ok(t) => { testing::require(testing::fail("an answer that is neither ok nor error must not parse"), "net_answers"); }
+    Err(e) => { testing::require(testing::check(core::error_code(e) == "android::protocol", "garbage"), "net_answers"); }
   }
-  testing::check(tok("") == "-", "an empty value crosses as a dash");
-  testing::check(tok("a b") == "a%20b", "a value crosses escaped");
+  testing::require(testing::check(tok("") == "-", "an empty value crosses as a dash"), "net_answers");
+  testing::require(testing::check(tok("a b") == "a%20b", "a value crosses escaped"), "net_answers");
 }
