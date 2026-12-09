@@ -1,0 +1,12 @@
+fn main() -> Result<()> {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 3 {
+    var s = to_string(i);
+    s = s + "!";
+    acc = acc + (len(s) as int64);
+    i += 1;
+  }
+  print("{acc}");
+  return core::ok(());
+}

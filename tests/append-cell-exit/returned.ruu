@@ -1,0 +1,13 @@
+fn tag(n: int64) -> string {
+  var s = to_string(n);
+  if n > 0 {
+    s = s + "!";
+    return s;
+  }
+  return "z";
+}
+
+fn main() -> Result<()> {
+  print("[{tag(3)}][{tag(0)}]");
+  return core::ok(());
+}
