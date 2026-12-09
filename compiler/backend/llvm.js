@@ -6482,7 +6482,15 @@ class FnGen {
     // Module vars read or written anywhere in the body: resolve their thread-local addresses once,
     // here in the entry block, so a loop body does not pay a TLS lookup per iteration.
     this.tlsCache = new Map();
-    for (const name of tlsNames) this.tlsAddr(this.g.globalVars.get(name).ptr);
+    for (const name of tlsNames) {
+      const v = this.g.globalVars.get(name);
+      this.tlsAddr(v.ptr);
+      // The initialization flag is read at every access, and its own address has to be resolved in
+      // the entry block too. Resolving it lazily put the call in whichever block saw the first
+      // access, so a loop body's store resolved it there and a read in a sibling block used it
+      // without being dominated by it ("Instruction does not dominate all uses!").
+      this.tlsAddr(v.ready);
+    }
     const params = f.params.map((p, i) => `${this.sig.params[i].lty} %p_${p.name}`).join(', ');
     f.params.forEach((p, i) => {
       const { lty, ty } = this.sig.params[i];
