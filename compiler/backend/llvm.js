@@ -1357,6 +1357,20 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // list decides it here, so the veto and the free can never disagree about one field.
         if (assignedOwnedStringField(g, tyName, name, ft.name, nodes)) { mentions++; allowed++; walk(n.value); return; }
         FIELD_VETO = 'assign-to-field ' + ft.name + ' (' + rendered + ')';
+      } else if (ft && ft.type === 'Index') {
+        // `p.arr[k] = v` on an owned copy: an element store into an ARRAY field of the block. The
+        // array's own block belongs to the copy and the store cannot orphan it, so a scalar (or
+        // enum) element is the same kind of mention as a scalar field write above. An element type
+        // that owns memory replaces a value the block held, so it keeps the veto, and so does an
+        // unresolved field type: a veto is a leak, and a leak is the safe direction.
+        let base = ft.object;
+        while (base && base.type === 'Paren') base = base.expr;
+        const bf = base && base.type === 'Field' && isP(base.object) ? info?.fields?.find((f) => f.name === base.name)?.ty : null;
+        const elem = bf && bf.k === 'array' ? bf.elem : (bf && bf.k === 'vec' ? bf.elem : null);
+        const erendered = String(typeName(elem) ?? elem?.name ?? '');
+        const escalar = !!elem && (elem.k === 'enum' || (elem.k === 'prim' && !/^(string|bytes)$/.test(erendered)));
+        if (escalar) { mentions++; allowed++; walk(n.value); walk(ft.index ?? ft.idx ?? null); return; }
+        FIELD_VETO = 'assign-to-elem ' + (base?.name ?? '?') + ' (' + erendered + ')';
       } else {
         FIELD_VETO = 'assign-to-local';
       }
