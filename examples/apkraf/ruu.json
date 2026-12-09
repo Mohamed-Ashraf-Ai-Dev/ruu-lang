@@ -1,0 +1,23 @@
+{
+  "name": "apk_raf",
+  "package": "dev.raf.apkraf",
+  "version": "1.1.0",
+  "versionCode": 2,
+  "entry": "main.ruu",
+  "icon": "icon.png",
+  "permissions": [
+    "android.permission.QUERY_ALL_PACKAGES"
+  ],
+  "fullscreen": false,
+  "orientation": "portrait",
+  "minSdk": 26,
+  "targetSdk": 35,
+  "sign": "debug",
+  "modules": [
+    "../../engine/gpu"
+  ],
+  "splash": {
+    "color": "#101418",
+    "icon": "icon.png"
+  }
+}

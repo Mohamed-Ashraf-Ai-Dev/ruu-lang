@@ -8,17 +8,32 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # A dispatch is how the gate gets a runner verdict without creating anything. At ref main it runs
+  # every test, conformance, leak and packaging step below and every step that writes to a release
+  # or a tag is skipped, so a tag is never the first time this file is exercised on a runner.
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 env:
+  # The version, not only the URL: the vendored archive cache is keyed on it, and an archive built
+  # by a different zig is stale in the way that links wrongly later instead of failing here.
+  ZIG_VERSION: 0.17.1
   ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
 
 jobs:
   release:
     name: test, pack and attach the release assets
     runs-on: ubuntu-latest
+    # The same suite as ci.yml's test job plus std_differential, conformance and the packaging
+    # steps. ci.yml gives its test job 100 minutes and conformance its own 39, so 300 leaves room
+    # for all of them in one job without letting the default six hours decide when it stops.
+    timeout-minutes: 300
+    env:
+      # ci.yml's test job sets this so tests/stdruu_ext.test.js case_sweep_full runs instead of
+      # skipping. The same suite runs here, so the same switch does.
+      RUU_STD_SLOW: '1'
     steps:
       - uses: actions/checkout@v4
 
@@ -28,7 +43,7 @@ jobs:
 
       # The llvm backend drives the clang inside a zig distribution; without it part of the
       # suite cannot run and a release would ship untested.
-      - name: Install zig 0.17.1
+      - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/zig"
@@ -44,8 +59,15 @@ jobs:
           fi
           echo "zig $v"
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+          # On PATH is not the same as set: the suite reads RUU_ZIG, and it fails rather than skips
+          # when the variable is absent. release.yml run 47735242149 failed 25 tests at the tag for
+          # exactly that ("RUU_ZIG is not set, so the llvm and wasm lanes cannot run") while ci.yml
+          # at the same commit was green, because ci.yml's test job sets this variable on the step
+          # and this job only put zig on PATH.
+          echo "RUU_ZIG=$RUNNER_TEMP/zig/zig" >> "$GITHUB_ENV"
 
       - name: The tag matches package.json
+        if: github.ref_type == 'tag'
         run: |
           set -euo pipefail
           version=$(node -p "require('./package.json').version")
@@ -54,17 +76,264 @@ jobs:
             exit 1
           fi
 
-      - name: Test
-        run: npm test
+      # Everything below is what ci.yml's test job sets up before it runs this same suite. This job
+      # ran it in a thinner environment and failed 25 tests at v1.0.0 for missing pieces rather than
+      # for anything wrong with the tree (release.yml run 47735242149, red on 4d199437, while ci.yml
+      # run 47726834909 was green on the same commit). A release gate that runs the suite somewhere
+      # else than the gate that passed is not the same gate, so the setup is mirrored here.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Point RUU_JVM_LIB at the JDK's libjvm.so
+        run: |
+          set -euo pipefail
+          lib="$JAVA_HOME/lib/server/libjvm.so"
+          test -s "$lib"
+          echo "RUU_JVM_LIB=$lib" >> "$GITHUB_ENV"
+          echo "RUU_JVM_LIB=$lib"
+          javac -version
+
+      # bridge_jvm.test.js reads RUU_ECJ, and ci.yml gives it its own job with this jar. The rest
+      # lane here carries that suite (the release gate must cover at least what the passing gate
+      # covered), so it gets the jar here. Without it the suite skips, and a skip at the release
+      # gate is exactly what the skip gate below is for.
+      - name: Fetch the ECJ jar the bridge harness compiles with
+        run: |
+          set -euo pipefail
+          curl -sSL -o "$RUNNER_TEMP/ecj.jar" \
+            https://repo1.maven.org/maven2/org/eclipse/jdt/ecj/3.33.0/ecj-3.33.0.jar
+          test -s "$RUNNER_TEMP/ecj.jar"
+          echo "RUU_ECJ=$RUNNER_TEMP/ecj.jar" >> "$GITHUB_ENV"
+          javac -version
+
+      # The reference faces two suites compare against are distribution files, not repo files, so a
+      # runner has to install them or those tests skip.
+      - name: Install the reference fonts
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-dejavu-core fonts-noto-cjk
+          mkdir -p /tmp/realfont
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /tmp/realfont/DejaVuSans.ttf
+          cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /tmp/realfont/NotoSansCJK-Regular.ttc
+          ls -l /tmp/realfont
+
+      - name: This job builds the vendored archives for x86_64 Linux only
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" != Linux ] || [ "$RUNNER_ARCH" != X64 ]; then
+            echo "the vendored archives are built with an x86_64-linux-gnu triple and this runner is $RUNNER_OS/$RUNNER_ARCH" >&2
+            exit 1
+          fi
+
+      - name: Cache the vendored C archives
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            compiler/backend/vendor/bearssl/*.a
+            compiler/backend/vendor/freetype/*.a
+            compiler/backend/vendor/harfbuzz/*.a
+            compiler/backend/vendor/sheenbidi/*.a
+            compiler/backend/vendor/text/*.a
+            compiler/backend/vendor/sqlite/*.a
+            compiler/backend/vendor/stb/*.a
+          key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+
+      # The llvm backend links these for net::/TLS, img::, sql::, text:: and the APK toolchain. They
+      # are not committed, so a runner has to build them; without them the TLS tests fail with
+      # "no BearSSL archive has been built for it", which is what 10 of the 25 failures at the tag
+      # said.
+      - name: Build the vendored C libraries
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        env:
+          RUU_VENDOR_HOST_ONLY: '1'
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$RUNNER_TEMP/zig/zig"
+          cd compiler/backend/vendor
+          ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libbearssl-host.a )
+          for d in freetype harfbuzz sheenbidi text sqlite; do
+            echo "== $d"
+            ( cd "$d" && sh build.sh )
+          done
+          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
+          ls -l */*.a
+
+      - name: Build the sqlite device archive
+        run: |
+          set -euo pipefail
+          cd compiler/backend/vendor/sqlite
+          if [ -f libsqlite-android.a ]; then
+            echo "libsqlite-android.a restored from cache"
+          else
+            RUU_ZIG="$RUNNER_TEMP/zig/zig" sh build.sh
+          fi
+          ls -l *.a
+          test -f libsqlite-android.a
+
+      - name: Build the device archives the cross-target tests link
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$RUNNER_TEMP/zig/zig"
+          cd compiler/backend/vendor
+          ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libbearssl-x86_64-windows.a \
+              && sh build.sh "$RUU_ZIG" aarch64-linux-android libbearssl-android.a \
+              && sh build.sh "$RUU_ZIG" x86_64-linux-android libbearssl-android-x86_64.a )
+          ( cd stb && sh build.sh "$RUU_ZIG" x86_64-windows-gnu libstb-x86_64-windows.a \
+              && sh build.sh "$RUU_ZIG" aarch64-linux-android libstb-android.a \
+              && sh build.sh "$RUU_ZIG" x86_64-linux-android libstb-android-x86_64.a \
+              && sh build.sh "$RUU_ZIG" aarch64-linux-musl libstb-aarch64-linux.a \
+              && sh build.sh "$RUU_ZIG" arm-linux-musleabihf libstb-armv7-linux.a \
+              && sh build.sh "$RUU_ZIG" x86_64-macos libstb-x86_64-macos.a \
+              && sh build.sh "$RUU_ZIG" aarch64-macos libstb-aarch64-macos.a )
+          ls -l bearssl/*.a stb/*.a
+
+      - name: Build the font shim the kit tests link
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/shim"
+          # -mcpu=baseline: a shim built for the runner's own CPU dies with SIGILL on another one.
+          "$RUNNER_TEMP/zig/zig" cc -O2 -mcpu=baseline -c fb/shim_env.c -o "$RUNNER_TEMP/shim/shim_env.o"
+          ar rcs "$RUNNER_TEMP/shim/libshimenv.a" "$RUNNER_TEMP/shim/shim_env.o"
+          ls -l "$RUNNER_TEMP/shim/libshimenv.a"
+          echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
+
+      # tests/arabic_wide_asset.test.js runs tools/arabic_wide_audit.py, which imports uharfbuzz and
+      # fontTools, and this workflow installed neither: on 48136663127 the three wide-subset cases
+      # died at the import line (tools/arabic_wide_audit.py:23, ModuleNotFoundError: No module named
+      # 'uharfbuzz') and never measured the asset, which reads as three failing tests about Arabic.
+      # ci.yml has carried this step since 5499470a. A release gate that carries fewer dependencies
+      # than the gate that went green measures the runner, not the tree.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install fontTools and uharfbuzz for the wide-subset audit
+        run: |
+          set -euo pipefail
+          pip install --quiet 'fonttools==4.65.0' 'uharfbuzz==0.56.4'
+          # A wheel that installs but does not import is a different failure from one that does not
+          # install, and pip's exit code only reports the second. Prove the modules are importable
+          # here, so a broken dependency is a setup failure and never three test failures.
+          python -c 'import uharfbuzz, fontTools; print("uharfbuzz", uharfbuzz.__version__, "fontTools", fontTools.version)'
+
+      # Three lanes, and one gate that decides the job. `npm test` was one concurrent run of every
+      # file, which is not the shape ci.yml uses and not a shape a 4-core runner survives: the wasm
+      # suites spawn zig cc and a node worker per case, and a few at once starve the box so children
+      # die with no output and a null status, which reads as a wrong answer instead of a load
+      # problem. ci.yml's note on that is on its own lane split; this mirrors it.
+      #
+      # The one place this deliberately differs from ci.yml: its test:rest excludes bridge_jvm and
+      # std_differential because they have their own jobs there. Here they stay in, because the
+      # release gate must cover at least what the gate that went green covered. A release gate
+      # narrower than the gate that passed is the same defect in a new place.
+      - name: Test (wasm suites, serial lane)
+        id: wasm
+        continue-on-error: true
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -o pipefail
+          npm run test:wasm:tap 2>&1 | tee "$RUNNER_TEMP/wasm.tap"
+
+      - name: Test (everything else)
+        id: rest
+        continue-on-error: true
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap \
+            $(ls tests/*.test.js | grep -vE 'backend-wasm|gfx_wasm_apps|std_differential') \
+            2>&1 | tee "$RUNNER_TEMP/rest.tap"
+
+      # The same three slices ci.yml runs, in one lane, with RUU_STD_DIFF_SLICE exactly as it sets
+      # it. Whole-file would be the same programs; slicing keeps each segment's TAP readable and
+      # keeps one slow slice from looking like the whole suite hanging.
+      - name: Test (std differential, three slices)
+        id: stddiff
+        continue-on-error: true
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -uo pipefail
+          : > "$RUNNER_TEMP/stddiff.tap"
+          bad=0
+          for slice in 0 1 2; do
+            echo "== slice $slice/3"
+            RUU_STD_DIFF_SLICE="$slice/3" node --test --test-reporter=tap tests/std_differential.test.js \
+              2>&1 | tee -a "$RUNNER_TEMP/stddiff.tap"
+            if [ "${PIPESTATUS[0]}" -ne 0 ]; then bad=1; fi
+          done
+          exit $bad
+
+      # A skip is not a pass. Every lane's TAP is read by tools/skip-gate.mjs, which fails for any
+      # skip whose reason tests/skip-allowlist.txt does not carry. Without this, a suite that skips
+      # on a missing toolchain reads green at the release gate - tonight's red inverted, and the one
+      # that would fool us quietly.
+      - name: Skip gate
+        id: skips
+        continue-on-error: true
+        if: always()
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/wasm.tap" "$RUNNER_TEMP/rest.tap" "$RUNNER_TEMP/stddiff.tap"
 
       - name: Conformance
+        id: conformance
+        continue-on-error: true
         run: node conformance/run.js
 
       # The same floor on the tag's own tree, so the release number is produced by CI on the exact
       # candidate instead of a one-off run on someone's box. ci.yml carries the note on why n is
       # pinned at 1,000,000, and on what this does and does not measure.
       - name: Leak shapes (native, exact, n pinned)
+        id: leak
+        continue-on-error: true
         run: node tools/leak-check.mjs --backend=llvm --n=1000000
+
+      # The one place this job's status comes from, so one red lane never costs us the rest of the
+      # picture and never lets a skipped lane pass as a green one. Same shape as ci.yml's lane gate,
+      # with the conformance and leak outcomes folded in because they are part of the same verdict.
+      - name: Lane gate
+        if: always()
+        run: |
+          set -uo pipefail
+          wasm='${{ steps.wasm.outcome }}'
+          rest='${{ steps.rest.outcome }}'
+          stddiff='${{ steps.stddiff.outcome }}'
+          skips='${{ steps.skips.outcome }}'
+          conformance='${{ steps.conformance.outcome }}'
+          leak='${{ steps.leak.outcome }}'
+          {
+            echo "| lane | outcome |"
+            echo "| --- | --- |"
+            echo "| wasm (serial) | $wasm |"
+            echo "| everything else | $rest |"
+            echo "| std differential (3 slices) | $stddiff |"
+            echo "| skip gate | $skips |"
+            echo "| conformance | $conformance |"
+            echo "| leak shapes | $leak |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "wasm=$wasm rest=$rest stddiff=$stddiff skips=$skips conformance=$conformance leak=$leak"
+          bad=0
+          for lane in "wasm:$wasm" "rest:$rest" "stddiff:$stddiff" "skips:$skips" \
+                      "conformance:$conformance" "leak:$leak"; do
+            name="${lane%%:*}"
+            outcome="${lane#*:}"
+            case "$outcome" in
+              success) ;;
+              skipped)
+                if [ "$name" = "skips" ]; then
+                  echo "::error::the skip gate did not run, so no lane's skips were audited"; bad=1
+                else
+                  echo "::error::the $name lane never ran (outcome: skipped)"; bad=1
+                fi ;;
+              *) echo "::error::the $name lane did not pass (outcome: $outcome)"; bad=1 ;;
+            esac
+          done
+          exit $bad
 
       - name: Pack
         run: |
@@ -121,14 +390,36 @@ jobs:
           env -i PATH=/nonexistent HOME="$RUNNER_TEMP" RUU_ZIG="$RUNNER_TEMP/zig/zig" ./bin/ruu build fib.ruu --backend=llvm --out=llvmb
           ./llvmb/program
 
+      # The only step here that writes to a release, and it runs only when the ref is a tag. A
+      # workflow_dispatch at main runs every step above and stops here, which is the point: a runner
+      # verdict on the gate without creating anything.
+      #
+      # The body is docs/RELEASE-NOTES-<version>.md from the tagged tree. --generate-notes used to
+      # fill it with a commit list: a body that does not say what the release says, published
+      # unread. If the file is missing this step fails rather than falling back to generated text,
+      # and an existing release is edited and uploaded to rather than making the step fail outright
+      # the way it would have on v1.0.0.
       - name: Attach the tarballs and their checksums to the release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" \
-            ./ruu-lang-*.tgz ./ruu-lang.tgz.sha256 \
-            ./dist/ruu-lang-*.tar.gz ./dist/SHA256SUMS.txt \
-            --title "Ruu $GITHUB_REF_NAME" \
-            --generate-notes \
-            --verify-tag
+          version="${GITHUB_REF_NAME#v}"
+          notes="docs/RELEASE-NOTES-$version.md"
+          if [ ! -f "$notes" ]; then
+            echo "no $notes in the tree at $GITHUB_REF_NAME: the release notes are a reviewed file and this step will not publish generated ones instead" >&2
+            exit 1
+          fi
+          assets=(./ruu-lang-*.tgz ./ruu-lang.tgz.sha256 ./dist/ruu-lang-*.tar.gz ./dist/SHA256SUMS.txt)
+          if gh release view "$GITHUB_REF_NAME" --json tagName >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME exists: editing its notes from $notes and uploading the assets"
+            gh release edit "$GITHUB_REF_NAME" --title "Ruu $GITHUB_REF_NAME" --notes-file "$notes"
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            echo "release $GITHUB_REF_NAME does not exist: creating it with the notes from $notes"
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+              --title "Ruu $GITHUB_REF_NAME" \
+              --notes-file "$notes" \
+              --verify-tag
+          fi

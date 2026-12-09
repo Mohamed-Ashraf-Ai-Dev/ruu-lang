@@ -3,6 +3,7 @@
 // The manifest drives the same buildAndroid pipeline as `ruu build android
 // <app.ruu>`; validation errors here say exactly what is wrong in the zip.
 import { readFileSync } from 'fs';
+import { parseSplash } from './splash.js';
 import { inflateRawSync } from 'zlib';
 import { basename, join } from 'path';
 import { mkdtempSync, writeFileSync, mkdirSync, statSync } from 'fs';
@@ -88,7 +89,7 @@ export function readZip(buf, limits = {}) {
   return files;
 }
 
-const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'fullBleed', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries', 'allowBackup', 'largeHeap', 'windowSoftInputMode', 'services', 'receivers']);
+const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'fullBleed', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries', 'allowBackup', 'largeHeap', 'windowSoftInputMode', 'services', 'receivers', 'splash']);
 
 // The components a project may declare for itself. The wrapper's own (the job service, the alarm and
 // boot receivers, the foreground service) are generated from what the program calls; these are the
@@ -126,6 +127,11 @@ function parseComponents(list, field) {
 }
 
 
+
+// A bad splash declaration is a build failure with the field named, not a silently ignored key.
+function splashOf(raw) {
+  try { return parseSplash(raw); } catch (e) { fail('manifest.bad_splash', e.message); }
+}
 
 export function parseManifest(text, zipName) {
   let m;
@@ -165,6 +171,9 @@ export function parseManifest(text, zipName) {
     // channel scan, these come from the project file.
     services: parseComponents(m.services, 'services'),
     receivers: parseComponents(m.receivers, 'receivers'),
+    // The launch screen: a colour, and optionally an image of the app's own. Parsed here so a bad
+    // colour fails the build with the field named, not inside the resource writer.
+    splash: splashOf(m.splash),
   };
   if (typeof out.label !== 'string' || !out.label) fail('manifest.bad_name', '"name" must be a non-empty string');
   // One rule, shared with the command-line build (manifest-attrs.js packageProblem): dot-separated
@@ -232,6 +241,7 @@ export async function buildProjectZip(opts) {
   const m = parseManifest(manifestBytes.toString('utf8'), basename(zipPath).replace(/\.zip$/, ''));
   if (!files.has(m.entry)) fail('manifest.entry_missing', `entry file '${m.entry}' is not in the zip`);
   if (m.icon && !files.has(m.icon)) fail('manifest.icon_missing', `icon '${m.icon}' is not in the zip`);
+  if (m.splash?.icon && !files.has(m.splash.icon)) fail('manifest.splash_icon_missing', `splash icon '${m.splash.icon}' is not in the zip`);
   if (m.keystore && !files.has(m.keystore)) fail('manifest.keystore_missing', `keystore '${m.keystore}' is not in the zip`);
   if (m.keystorePassFile && !files.has(m.keystorePassFile)) fail('manifest.keystore_pass_missing', `keystorePassFile '${m.keystorePassFile}' is not in the zip`);
   const type = typeFlag ?? m.type ?? (m.sign === 'release' ? 'release-apk' : 'debug-apk');
@@ -252,6 +262,7 @@ export async function buildProjectZip(opts) {
     r = await buildAndroid(androidBuildArgs({
     appFile: join(root, m.entry),
     pkg: pkgCli ?? m.pkg, label: labelCli ?? m.label, iconPath: iconCli ?? (m.icon ? join(root, m.icon) : undefined),
+    splash: m.splash ? { color: m.splash.color, iconPath: m.splash.icon ? join(root, m.splash.icon) : null } : null,
     // Permissions add up rather than replace: a permission the program needs is not withdrawn by a
     // flag that names another one, which is the rule the loose-entry route already followed.
     permissions: [...new Set([...(m.permissions ?? []), ...(permsCli ?? [])])],

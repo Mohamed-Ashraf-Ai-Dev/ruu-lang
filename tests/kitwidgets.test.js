@@ -78,19 +78,22 @@ test('kitbutton: pressed/tap/cancel/disabled states, clip + scroller', { skip: s
   assert.match(out, /scrolled_tap=11/);
 });
 
-test('kittext: default metrics bit-identical to kit, table metrics, runs', { skip: skipZig }, () => {
+test('kittext: bitmap metrics, layout through them, runs', { skip: skipZig }, () => {
   const out = run(fx('widgets_text.ruu'));
   assert.match(out, /default_measure_same=true lh=true/);
   assert.match(out, /default_layout_same=true/);
   assert.match(out, /layout_a=0,0,300x400;10,10,48x20;10,35,88x24;12,37,40x20;56,37,40x20;10,64,32x40;/);
-  assert.match(out, /table_measure=40 77 45/);
-  // A hug container is now measured from its children's own sizes (45 for "wörld" and the 24px
-  // line height from the metrics) instead of kit's 8px-per-character default, so the row is 93x28
-  // and the foot leaf starts at 72. The old numbers (88x24, foot at 68) were the approximation: a
-  // card that hugs its content came out shorter than the rows it held.
-  assert.match(out, /layout_c=0,0,300x400;10,10,77x24;10,39,93x28;12,41,40x24;56,41,45x24;10,72,40x40;/);
+  // The font-free metrics are the bitmap font's: 8 px per character, computed from the character
+  // count, with the line height the caller asked for. "hello" 40, "header" 48, "wörld" 40 - the old
+  // table test asserted 40 / 77 / 45 because it set an exact shaped width for "header" and a 5 px
+  // advance for 'l'; there is no table to override any more, so those numbers are gone with it.
+  assert.match(out, /bitmap_measure=40 48 40/);
+  assert.match(out, /bitmap_line=24/);
+  // The hug card is measured from its children's bitmap widths and the 24 px line, so the card is
+  // 88x28 and the foot leaf starts at 72.
+  assert.match(out, /layout_c=0,0,300x400;10,10,48x24;10,39,88x28;12,41,40x24;56,41,40x24;10,72,32x40;/);
   assert.match(out, /rtl=true ltr=false mixed=true/);
-  assert.match(out, /runs=4 first=header w=77/);
+  assert.match(out, /runs=4 first=header w=48/);
   assert.match(out, /mute_runs=0 restored=4 t1=hello/);
 });
 

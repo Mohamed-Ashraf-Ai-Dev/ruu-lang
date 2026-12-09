@@ -103,6 +103,11 @@ import android.location.LocationManager;
 //     Android 9+ non-SDK blocklist turns into a plain no_method rather than a crash. A request that
 //     holds more than one line is a batch and is answered with one line per op, in order, so N
 //     calls cost one round trip. No callbacks. Bridge.java owns the protocol and the value model.
+//   chan service "call": call state and the calling number. "watch <event id>" -> "ok watching
+//     <state> numbers=<0|1>" | "error perm_denied|no_telephony_service|bad_payload";  "read" ->
+//     "ok <state> <number|-> <seq> <age_ms>" | "error no_call";  "stop" -> "ok stopped <n>".
+//     This one callback's type is a class (PhoneStateListener), so no proxy can stand in for it:
+//     CallStateWatch subclasses it and posts into the same event buffer the reflect service drains.
 public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private Thread renderThread;
   // Crash reporting. The render thread and the JNI surface call can fail before
@@ -129,6 +134,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private String prevCrash = "";
   private FrameLayout root;
   private SurfaceView sv;
+  // The launch colour the theme paints the window with, and the view that holds it over the surface
+  // until the program draws. The window is this colour from the first frame it draws, so the system
+  // splash fades into the same colour instead of into black; the cover is what keeps the launch
+  // colour on screen where the SurfaceView punches through the window.
+  //
+  // The cover is a view, not a paint on the surface, and that is the whole point. Painting the
+  // surface meant SurfaceHolder.lockCanvas, which connects that Surface's buffer queue to the CPU
+  // API (Surface::lock calls connect(NATIVE_WINDOW_API_CPU) and nothing disconnects it afterwards),
+  // and eglCreateWindowSurface then refuses the same queue: native_window_api_connect returns
+  // BAD_VALUE, "already connected to another API?", and EGL reports EGL_BAD_ALLOC. Every poll after
+  // that failed the same way, so the renderer never came up at all. A view over the surface keeps
+  // the launch colour without ever touching the buffer queue.
+  private int splashColor;
+  private View splashCover;
   private boolean started = false;
   private boolean reportBad = false;
   private boolean forceStrip = false;
@@ -504,10 +523,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       "version ping gps notify share share_file pick clipget clipset permcheck permstate permreq save save_document "
     + "back_take finish ptouch alarm alarm_cancel alarm_list alarm_selftest wake vibrate sfx fsvc "
     + "toast battery net open camcap camera sensor_watch sensor sensor_stop screen_keep_on rec "
-    + "torch immersive media jobsvc biometric "
+    + "torch immersive media jobsvc biometric call_screen "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close "
-    + "loc video tts contacts sms biokey shortcut widget";
+    + "loc video tts contacts sms biokey shortcut widget app_icon app_icon_rgba apps_list app_apk call";
 
   // The sha256 of the APK this process is running from, computed once from the installed file. It is
   // the one identity a device run cannot get wrong: the script reads the same number off the
@@ -1079,6 +1098,67 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     } finally { in.close(); }
   }
 
+  // 9. Call state, and who is calling. PhoneStateListener is a class, so this callback cannot be a
+  // proxy: the wrapper subclasses it (CallStateWatch) and each change posts one line into the
+  // bridge's own event buffer, which the program drains with androidapi::next_event.
+  //
+  //   "watch <event id>" -> "ok watching <state> numbers=<0|1>" | "error perm_denied" |
+  //                        "error no_telephony_service" | "error bad_payload"
+  //   "read"             -> "ok <state> <number|-> <seq> <age_ms>" | "error no_call"
+  //   "stop"             -> "ok stopped <callbacks delivered>"
+  //
+  // READ_PHONE_STATE is what makes the callback fire at all; READ_CALL_LOG is what puts the number
+  // in it, and without that permission the platform passes an empty string. That is why the watch
+  // reply carries numbers=0|1: the program learns at watch time whether it will be told who is
+  // calling, instead of during a call it cannot inspect.
+  //
+  // The watch is NOT stopped in onPause, unlike the location watch. An incoming call puts the
+  // dialer in front of this app, so a watch that stopped with the foreground would never see the
+  // one event it exists for. A call-state registration is a callback, not a polling loop, so the
+  // cost of keeping it is one binder callback per state change.
+  // 10. Call screening. The system binds RuuCallScreen by class name - a Service, not a listener -
+  // and calls onScreenCall on a binder thread, which has to answer before it returns. So the program
+  // sets a policy here, before any call, and the service applies it: the decision is the program's
+  // policy, not a round trip that the platform's timing does not allow.
+  //
+  //   "allow [numbers...]" | "block [numbers...]" -> "ok screening default=<w> blocked=<n>"
+  //                                              | "error bad_policy" | "error bad_number"
+  //
+  // A refused policy leaves the previous one in force: a mistyped line must not quietly widen what
+  // the app lets through. The service itself is declared by the build when a program uses this call
+  // (CHANNEL_NEEDS), with BIND_SCREENING_SERVICE and the android.telecom.CallScreeningService action,
+  // which is how the platform finds it at all.
+  private void svcCall(final String id, String rest) {
+    final String op = CallWatch.op(rest);
+    if (op.equals("watch")) {
+      final long eid = CallWatch.watchId(rest);
+      if (eid < 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      runOnUiThread(() -> {
+        try {
+          if (checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            atomicWrite("chan_resp.txt", id + " error perm_denied"); return;
+          }
+          boolean numbers = checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED;
+          String body = CallStateWatch.start(this, eid, numbers);
+          if (body == null) { atomicWrite("chan_resp.txt", id + " error no_telephony_service"); return; }
+          atomicWrite("chan_resp.txt", id + " " + body);
+        } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+      });
+      return;
+    }
+    if (op.equals("read")) {
+      String body = CallStateWatch.read();
+      if (body == null) { atomicWrite("chan_resp.txt", id + " error no_call"); return; }
+      atomicWrite("chan_resp.txt", id + " " + body);
+      return;
+    }
+    if (op.equals("stop")) {
+      atomicWrite("chan_resp.txt", id + " " + CallWatch.stoppedReply(CallStateWatch.stop(this)));
+      return;
+    }
+    atomicWrite("chan_resp.txt", id + " error bad_payload");
+  }
+
   // 10. Dynamic app shortcuts. A shortcut is an id, a label and an intent, so this capability needs
   // no resource file - which is exactly why it exists in this build and a home-screen widget, which
   // needs a layout resource, does not.
@@ -1617,6 +1697,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       atomicWrite("chan_resp.txt", id + " ok " + Sensors.stop(this, rest.trim()));
       return;
     }
+    if (svc.equals("call_screen")) {
+      // "<default> [numbers...]": the policy the CallScreeningService applies to each call, answered
+      // "ok screening default=<w> blocked=<n>" or "error bad_policy|bad_number". The service decides
+      // on a binder thread from this policy and posts one event per screened call afterwards.
+      atomicWrite("chan_resp.txt", id + " " + CallScreen.setPolicy(rest));
+      return;
+    }
+    if (svc.equals("call")) { svcCall(id, rest); return; }
     if (svc.equals("camera")) {
       // "open [w h] | seq | grab [dest] | still [dest] | close". A live camera, not the one-shot
       // camcap below: the camera repeats into an ImageReader and the program pulls the newest frame
@@ -1657,7 +1745,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
           } else if (op.equals("still")) {
             out = id + " ok " + CameraBridge.still(dir, dest);
           } else if (op.equals("close")) {
-            out = id + " ok " + CameraBridge.close();
+            String r = CameraBridge.close();
+            // A close that could not stop the capture thread leaves both frame readers open rather
+            // than freeing them under a callback. That is a leak nothing else would report, so it
+            // goes to the log (crashlog.txt and logcat) as well as into the answer.
+            if (!"closed".equals(r)) appendLog("camera close: " + r);
+            out = id + " ok " + r;
           } else {
             out = id + " error bad_op";
           }
@@ -1873,6 +1966,31 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       } catch (ActivityNotFoundException e) {
         atomicWrite("chan_resp.txt", id + " error no_handler");
       } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + t.getClass().getName()); }
+      return;
+    }
+    if (svc.equals("app_icon")) {
+      // "<pkg>|<dest>": writes the app's launcher icon as a PNG and answers "ok <path> <w> <h> <bytes>".
+      // On a worker thread: PackageManager and the rasterise are disk and CPU work, and the program
+      // is polling for the reply rather than waiting on the UI thread.
+      svcAppIcon(id, rest);
+      return;
+    }
+    if (svc.equals("app_icon_rgba")) {
+      // "<pkg>|<dest>": the same icon as app_icon, written as raw RGBA8 pixels instead of a PNG, and
+      // answering "ok <path> <w> <h> <bytes>". The Android surface can plot a pixel and cannot decode
+      // a PNG, so this is the shape a program can actually draw with.
+      svcAppIconRgba(id, rest);
+      return;
+    }
+    if (svc.equals("apps_list")) {
+      // "": every installed package, one line each in files/apps.txt, and a reply carrying the counts.
+      svcAppsList(id, rest);
+      return;
+    }
+    if (svc.equals("app_apk")) {
+      // "<pkg>|<dest>": copies the installed package's own APK into the app's files directory and
+      // answers "ok <path> <bytes>".
+      svcAppApk(id, rest);
       return;
     }
     if (svc.equals("fsvc")) {
@@ -2196,6 +2314,247 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (n.startsWith("files/")) n = n.substring(6);
     if (n.length() == 0 || n.indexOf('/') >= 0 || n.indexOf('\\') >= 0 || n.indexOf("..") >= 0) return "";
     return n;
+  }
+
+  // app_icon: "<pkg>|<dest>" -> "ok <path> <w> <h> <bytes>", or "error bad_payload" / "no_package" /
+  // "no_icon" / "no_file".
+  //
+  // The icon is rasterised once per package into the wrapper's own cache (files/icons/<pkg>.png) and
+  // copied to dest when the program asked for another path, so a list of sixty apps costs one
+  // rasterise each instead of one per scroll. A package whose app was updated since its PNG was
+  // written is rasterised again, and the cache is pruned after every write (AppIcon.evict). An empty
+  // dest is the cache path itself, which is what a list should ask for: no copy, one file per app.
+  private void svcAppIcon(final String id, String rest) {
+    final String[] f = rest.split("\\|", 2);
+    final String pkg = f[0].trim();
+    final String destRaw = f.length > 1 ? f[1].trim() : "";
+    if (!AppIcon.packageOk(pkg)) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    final String destRel = destRaw.length() == 0 ? AppIcon.cachePath(pkg) : AppIcon.destPath(destRaw);
+    if (destRel == null) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    new Thread(() -> {
+      String out;
+      try { out = id + " " + iconReply(pkg, destRel); }
+      catch (Throwable t) { out = id + " error " + reason(t); }
+      atomicWrite("chan_resp.txt", out);
+    }, "ruu-icon").start();
+  }
+
+  private void svcAppIconRgba(final String id, String rest) {
+    final String[] f = rest.split("\\|", 2);
+    final String pkg = f[0].trim();
+    final String destRaw = f.length > 1 ? f[1].trim() : "";
+    if (!AppIcon.packageOk(pkg)) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    final String destRel = destRaw.length() == 0 ? AppIcon.cachePath(pkg) + ".rgba" : AppIcon.destPath(destRaw);
+    if (destRel == null) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    new Thread(() -> {
+      String out;
+      try { out = id + " " + iconRgbaReply(pkg, destRel); }
+      catch (Throwable t) { out = id + " error " + reason(t); }
+      atomicWrite("chan_resp.txt", out);
+    }, "ruu-icon-rgba").start();
+  }
+
+  // No cache for the pixels: a PNG on disk is worth keeping and a raw buffer is not, and the drawable
+  // has to be read anyway to know the size. One render, one file, the numbers back to the caller.
+  private String iconRgbaReply(String pkg, String destRel) {
+    File out = appFile(destRel);
+    int[] wh = new int[2];
+    String why = AppIcons.writeRgba(getPackageManager(), pkg, out, wh);
+    if (why != null) { evt("icon", pkg + " " + why); return "error " + why; }
+    return AppIcon.reply(destRel, wh[0], wh[1], out.length());
+  }
+
+  private String iconReply(String pkg, String destRel) {
+    PackageManager pm = getPackageManager();
+    long updated;
+    try {
+      updated = pm.getPackageInfo(pkg, 0).lastUpdateTime;
+    } catch (Throwable t) {
+      return "error no_package";
+    }
+    File cache = appFile(AppIcon.cachePath(pkg));
+    if (!(cache.isFile() && AppIcon.cacheFresh(cache.length(), cache.lastModified(), updated))) {
+      String why = AppIcons.write(pm, pkg, cache);
+      if (why != null) { evt("icon", pkg + " " + why); return "error " + why; }
+      pruneIcons(cache.getName());
+    }
+    File out = appFile(destRel);
+    if (!out.getAbsolutePath().equals(cache.getAbsolutePath())) {
+      if (!copyFile(cache, out)) { evt("icon", pkg + " copy_failed"); return "error no_file"; }
+    }
+    long bytes = out.length();
+    int[] wh = AppIcon.pngSize(headOf(out));
+    if (wh == null) { evt("icon", pkg + " bad_png"); return "error no_icon"; }
+    return AppIcon.reply(destRel, wh[0], wh[1], bytes);
+  }
+
+  // The icon cache is bounded in files and bytes (AppIcon.MAX_FILES / MAX_BYTES), oldest first. The
+  // file just written is never in the answer: the caller is about to be told its path.
+  private void pruneIcons(String keep) {
+    File[] all = appFile(AppIcon.CACHE_DIR).listFiles();
+    if (all == null || all.length == 0) return;
+    String[] names = new String[all.length];
+    long[] sizes = new long[all.length];
+    long[] mtimes = new long[all.length];
+    for (int i = 0; i < all.length; i++) {
+      names[i] = all[i].getName();
+      sizes[i] = all[i].length();
+      mtimes[i] = all[i].lastModified();
+    }
+    String[] drop = AppIcon.evict(names, sizes, mtimes, keep);
+    for (int i = 0; i < drop.length; i++) new File(appFile(AppIcon.CACHE_DIR), drop[i]).delete();
+  }
+
+  private boolean copyFile(File src, File dst) {
+    java.io.FileInputStream in = null;
+    java.io.FileOutputStream out = null;
+    try {
+      File parent = dst.getParentFile();
+      if (parent != null && !parent.isDirectory()) parent.mkdirs();
+      in = new java.io.FileInputStream(src);
+      out = new java.io.FileOutputStream(dst);
+      byte[] buf = new byte[16384];
+      int got;
+      while ((got = in.read(buf)) > 0) out.write(buf, 0, got);
+      out.flush();
+      return true;
+    } catch (Throwable t) {
+      return false;
+    } finally {
+      if (in != null) { try { in.close(); } catch (Throwable ignored) { } }
+      if (out != null) { try { out.close(); } catch (Throwable ignored) { } }
+    }
+  }
+
+  // The first bytes of a PNG: the signature and the IHDR, which carries the pixel size. Read from the
+  // file rather than remembered, so a cache hit answers with the size of the PNG really on disk.
+  private byte[] headOf(File f) {
+    if (!f.isFile()) return null;
+    java.io.FileInputStream in = null;
+    try {
+      in = new java.io.FileInputStream(f);
+      byte[] head = new byte[32];
+      int off = 0;
+      int got;
+      while (off < head.length && (got = in.read(head, off, head.length - off)) > 0) off += got;
+      return off < 24 ? null : head;
+    } catch (Throwable t) {
+      return null;
+    } finally {
+      if (in != null) { try { in.close(); } catch (Throwable ignored) { } }
+    }
+  }
+
+  // apps_list: "" -> "ok n=<rows> total=<total>", with one line per installed package in
+  // files/apps.txt (AppList.java says why a file and not the reply line).
+  //
+  // One PackageManager call for the whole list. The per-app path through the bridge cost three
+  // exchanges per package, and a phone with 719 packages paid 2157 of them before a list could be
+  // drawn. The size is the APK file's own length rather than a second query, and the label comes from
+  // the application info already in hand. The work runs on its own thread, so a slow package database
+  // delays this reply instead of the app's frame.
+  private void svcAppsList(final String id, String rest) {
+    // The payload is the index to start at: "" or "0" is the first page. A page is one scan of the
+    // package list, so a program that needs everything past the row cap pays one more scan rather than
+    // being told to give up.
+    final int from;
+    String arg = rest.trim();
+    if (arg.length() == 0) {
+      from = 0;
+    } else {
+      int parsed;
+      try { parsed = Integer.parseInt(arg); } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      if (parsed < 0) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+      from = parsed;
+    }
+    new Thread(() -> {
+      try {
+        PackageManager pm = getPackageManager();
+        java.util.List<android.content.pm.PackageInfo> all = pm.getInstalledPackages(0);
+        java.util.Collections.sort(all, new java.util.Comparator<android.content.pm.PackageInfo>() {
+          public int compare(android.content.pm.PackageInfo a, android.content.pm.PackageInfo b) {
+            String x = a == null || a.packageName == null ? "" : a.packageName;
+            String y = b == null || b.packageName == null ? "" : b.packageName;
+            return x.compareTo(y);
+          }
+        });
+        int total = all.size();
+        java.util.List<String[]> rows = new java.util.ArrayList<String[]>(total);
+        for (int i = from; i < total; i++) {
+          android.content.pm.PackageInfo pi = all.get(i);
+          if (pi == null || pi.packageName == null || pi.applicationInfo == null) continue;
+          android.content.pm.ApplicationInfo ai = pi.applicationInfo;
+          String label;
+          try {
+            CharSequence cs = ai.loadLabel(pm);
+            label = cs == null ? pi.packageName : cs.toString();
+          } catch (Throwable t) { label = pi.packageName; }
+          String src = ai.sourceDir == null ? "" : ai.sourceDir;
+          long bytes = 0;
+          try { if (src.length() > 0) bytes = new File(src).length(); } catch (Throwable t) { bytes = 0; }
+          long versionCode = 0;
+          try {
+            versionCode = android.os.Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : (long) pi.versionCode;
+          } catch (Throwable t) { versionCode = 0; }
+          rows.add(new String[] {
+            pi.packageName,
+            label,
+            src,
+            Long.toString(bytes),
+            pi.versionName == null ? "" : pi.versionName,
+            Long.toString(versionCode),
+            Integer.toString(ai.targetSdkVersion),
+            Long.toString(pi.firstInstallTime),
+            (ai.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 ? "1" : "0"
+          });
+        }
+        String text = AppList.file(rows, total);
+        int wrote = AppList.count(text);
+        atomicWrite("apps.txt", text);
+        atomicWrite("chan_resp.txt", id + " " + AppList.reply(wrote, total, from, from + wrote));
+        evt("apps", from + " " + wrote + " " + total);
+      } catch (Throwable t) { atomicWrite("chan_resp.txt", id + " error " + reason(t)); }
+    }, "ruu-apps").start();
+  }
+
+  // app_apk: "<pkg>|<dest>" -> "ok <path> <bytes>", or "error bad_payload" / "no_package" /
+  // "no_file" / "too_big <bytes>".
+  //
+  // The one link the extractor chain was missing: the package manager knows the APK path, and a
+  // program needs a copy it can share or save. An empty dest is apks/<pkg>.apk. The copy is made to a
+  // temporary name and renamed, so a program that polls the destination never sees half an APK, and it
+  // runs on its own thread because a 60 MB copy is not a frame's work. Split APKs are not copied: the
+  // base APK is what an extractor shows and shares.
+  private void svcAppApk(final String id, String rest) {
+    final String[] f = rest.split("\\|", 2);
+    final String pkg = f[0].trim();
+    final String destRaw = f.length > 1 ? f[1].trim() : "";
+    if (!AppIcon.packageOk(pkg)) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    final String destRel = destRaw.length() == 0 ? AppApk.defaultDest(pkg) : AppIcon.destPath(destRaw);
+    if (destRel == null) { atomicWrite("chan_resp.txt", id + " error bad_payload"); return; }
+    new Thread(() -> {
+      String out;
+      try { out = id + " " + apkReply(pkg, destRel); }
+      catch (Throwable t) { out = id + " error " + reason(t); }
+      atomicWrite("chan_resp.txt", out);
+    }, "ruu-apk").start();
+  }
+
+  private String apkReply(String pkg, String destRel) {
+    File src;
+    try {
+      android.content.pm.ApplicationInfo ai = getPackageManager().getApplicationInfo(pkg, 0);
+      if (ai == null || ai.sourceDir == null || ai.sourceDir.length() == 0) return "error no_package";
+      src = new File(ai.sourceDir);
+    } catch (Throwable t) { return "error no_package"; }
+    if (!src.isFile()) return "error no_file";
+    long size = src.length();
+    if (size > AppApk.MAX_BYTES) { evt("apk", pkg + " too_big"); return "error too_big " + AppApk.MAX_BYTES; }
+    File out = appFile(destRel);
+    if (!copyFile(src, out)) { evt("apk", pkg + " copy_failed"); return "error no_file"; }
+    long wrote = out.length();
+    evt("apk", pkg + " " + wrote);
+    return AppApk.reply(destRel, wrote);
   }
 
   private String reason(Throwable t) {
@@ -2587,7 +2946,40 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     try { android.system.Os.setenv("GFX_DIR", dir.getAbsolutePath(), true); } catch (Throwable ignored) { }
     final FrameLayout root = new FrameLayout(this);
     this.root = root;
-    root.setBackgroundColor(Color.BLACK);
+    // The window's own background, and the reason the splash is not followed by a black screen: the
+    // theme paints the launch screen with the splash colour (style/RuuSplash, windowBackground), and
+    // Android removes the system splash the moment this window draws. So this window's first frame
+    // has to be that same colour. It used to be black here, which is what the user saw while
+    // Program.run() was still starting up.
+    splashColor = resolveSplashColor();
+    final int splashBg = splashColor != 0 ? splashColor : Color.BLACK;
+    root.setBackgroundColor(splashBg);
+    try {
+      // Read the colour back off the drawable that was set. View.getSolidColor() cannot answer this:
+      // its body is "return 0;", so the line below used to report #0 for a window that was already
+      // the splash colour, and a test comparing the surface against that 0 failed on a value that
+      // was never a measurement.
+      android.graphics.drawable.Drawable bgDrawable = root.getBackground();
+      int applied = bgDrawable instanceof android.graphics.drawable.ColorDrawable
+          ? ((android.graphics.drawable.ColorDrawable) bgDrawable).getColor() : 0;
+      android.util.Log.i("ruu", "splash: window background #" + Integer.toHexString(applied)
+          + (splashColor != 0 ? " (the splash colour, not black)" : " (no splash declared: black)")
+          + (applied == splashBg ? "" : " MISMATCH: set #" + Integer.toHexString(splashBg)
+              + " and the view holds #" + Integer.toHexString(applied)));
+    } catch (Throwable ignored) { }
+    // Added before the surface view and the status view, so it sits above the SurfaceView (which is
+    // inserted at index 0 later) and below the status text that reports progress over it.
+    if (splashColor != 0) {
+      splashCover = new View(this);
+      splashCover.setBackgroundColor(splashColor);
+      splashCover.setClickable(false);
+      root.addView(splashCover, 0, new FrameLayout.LayoutParams(
+          FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+      try {
+        android.util.Log.i("ruu", "splash: launch cover up #" + Integer.toHexString(splashColor)
+            + " over the surface before the program started");
+      } catch (Throwable ignored) { }
+    }
     final SurfaceView sv = new SurfaceView(this);
     this.sv = sv;
     sv.getHolder().addCallback(this);
@@ -3061,6 +3453,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     try { CameraBridge.close(); } catch (Throwable ignored) { }
     // A sensor listener outliving the activity keeps the sensor powered for nobody.
     try { Sensors.stopAll(this); } catch (Throwable ignored) { }
+    // A call-state listener registered by a destroyed activity is a callback into a dead Activity,
+    // and it holds this Context alive. Unlike the location watch it survived onPause on purpose (a
+    // ringing phone is behind the dialer), so the destroy is the only place it is dropped.
+    try { CallStateWatch.stop(this); } catch (Throwable ignored) { }
     // A wake lock that outlives the activity keeps the CPU up with nothing to do.
     try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) { }
     // A video player on top of a destroyed activity is a surface nobody owns; a TTS engine left open
@@ -3182,6 +3578,72 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     });
   }
 
+  // The splash colour as the theme resolved it: windowBackground is what the splash style sets, and
+  // it is the one attribute every API this build supports has. 0 means the app declared no splash,
+  // and then black is the honest answer because there is nothing to continue.
+  private int resolveSplashColor() {
+    try {
+      android.util.TypedValue v = new android.util.TypedValue();
+      if (getTheme().resolveAttribute(android.R.attr.windowBackground, v, true)
+          && v.type >= android.util.TypedValue.TYPE_FIRST_COLOR_INT
+          && v.type <= android.util.TypedValue.TYPE_LAST_COLOR_INT) return v.data;
+    } catch (Throwable ignored) { }
+    return 0;
+  }
+
+  // The surface's own first paint. The window background covers the root view, but the SurfaceView
+  // punches through it: until the program's first GL frame arrives the surface is whatever the
+  // compositor had, which is black. Painting the splash colour into it, before the program is handed
+  // the surface, is what removes that gap - and it is logged here so a device run can show the order
+  // of events instead of a screenshot taken at the right moment by luck.
+  // The other end of the launch screen: the splash colour stops being the truth the moment the
+  // program presents a frame over it, and this is how the wrapper finds that out instead of assuming
+  // it. Two things it must never do: call a frame drawn that was not (the counter comes from the
+  // swap itself), and leave a program that draws nothing sitting on a splash colour with no word
+  // said - so the wait is bounded, and the bound is logged when it trips.
+  private static final int FIRST_FRAME_BOUND_MS = 20000;
+  private int frameWaitMs;
+
+  private void watchFirstFrame() {
+    frameWaitMs = 0;
+    handler.postDelayed(new Runnable() {
+      @Override public void run() {
+        long n;
+        try { n = Program.framesPresented(); }
+        catch (Throwable t) {
+          // An older native library with no such method: say so once and stop asking, rather than
+          // logging a failure every 100 ms for the life of the app.
+          try { android.util.Log.i("ruu", "splash: this build cannot count frames (" + t.getClass().getSimpleName() + ")"); } catch (Throwable ignored) { }
+          return;
+        }
+        if (n > 0) {
+          releaseSplashCover(n);
+          return;
+        }
+        frameWaitMs += 100;
+        if (frameWaitMs >= FIRST_FRAME_BOUND_MS) {
+          try { android.util.Log.i("ruu", "splash: no frame after " + FIRST_FRAME_BOUND_MS + " ms; the launch colour is still on the screen and the program has not drawn"); } catch (Throwable ignored) { }
+          showStatus("no frame after " + (FIRST_FRAME_BOUND_MS / 1000) + " s: the launch colour is still on the screen");
+          return;
+        }
+        handler.postDelayed(this, 100);
+      }
+    }, 100);
+  }
+
+  // The launch cover comes down on the frame the program actually presented, which is the counter
+  // ruu_gfx_swap increments only after a successful swap. A cover that comes down on a swap that
+  // displayed nothing puts a black surface where the launch colour was and calls it drawn.
+  private void releaseSplashCover(long frame) {
+    if (splashCover == null) return;
+    final View v = splashCover;
+    splashCover = null;
+    try { root.removeView(v); } catch (Throwable ignored) { }
+    try {
+      android.util.Log.i("ruu", "splash: first frame presented, launch cover released (frame " + frame + ")");
+    } catch (Throwable ignored) { }
+  }
+
   @Override public void surfaceCreated(SurfaceHolder h) {
     if (libLoadError != null) { showStatus("library load failed: " + libLoadError); return; }
     if (surfaceOnly) {
@@ -3206,12 +3668,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
       }, "ruu-render", 16L * 1024 * 1024);
       renderThread.start();
+      watchFirstFrame();
     }
   }
   @Override public void surfaceChanged(SurfaceHolder h, int fmt, int w, int ht) {
     if (libLoadError != null) { showStatus("library load failed: " + libLoadError); return; }
     showStatus("surface " + w + "x" + ht + "; calling native from " + libLoadedFrom);
     step("surface " + w + "x" + ht);
+    // Nothing here may touch the Surface with a Canvas: lockCanvas connects the buffer queue to the
+    // CPU API and eglCreateWindowSurface then fails with EGL_BAD_ALLOC for the life of that Surface.
     try {
       Program.nativeSurface(h.getSurface());
       showStatus("native returned; drawing");
