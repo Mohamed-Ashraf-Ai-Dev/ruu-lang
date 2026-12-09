@@ -31,7 +31,7 @@ test('wasm host imports: every extern type crosses both ways', { skip: !zig }, (
 });
 
 for (const backend of ['js', 'wasm']) {
-  test(`canvas api_check in headless Chrome (${backend})`, { skip: backend === 'wasm' ? !(zig && chrome) : !chrome, timeout: 120000 }, () => {
+  test(`canvas api_check in headless Chrome (${backend})`, { skip: backend === 'wasm' ? !(zig && chrome) : !chrome, timeout: 120000 }, (t) => {
     const out = build('examples/canvas/api_check.ruu', backend, 'html');
     const r = spawnSync('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--virtual-time-budget=8000', '--dump-dom', 'file://' + join(out, 'program.html')], { encoding: 'utf8' });
     const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
@@ -39,22 +39,29 @@ for (const backend of ['js', 'wasm']) {
     // Every assertion below fails with the same account of what arrived, because the old message
     // was `text.slice(0, 400)` - the content itself - so a run that produced NO content failed with
     // an empty message. Run 48313896246 went red on the count assertion with `error: ''`, and
-    // "89 of 90" and "0 of 90" are different defects with different owners: 89 means api_check ran
-    // and one check inside it did not, 0 means the page never produced output and the harness has
-    // been reporting on nothing. The count is printed either way now.
-    // The floor is a named constant used by both the message and the assertion, so the message
-    // cannot describe a different check from the one that ran.
-    const floor = 90;
+    // "a few checks short" and "no output at all" are different defects with different owners: the
+    // first means api_check ran and something inside it did not, the second means the page produced
+    // nothing and the harness has been reporting on nothing. Both are printed now.
     const okLines = (text.match(/^ok /gm) ?? []).length;
     const notOk = text.split('\n').filter((l) => l.trim() && !/^ok /.test(l)).slice(0, 6);
     const why =
-      `ok lines ${okLines} against the floor of ${floor}; ${text.length} chars of output; ` +
+      `${okLines} ok lines; ${text.length} chars of output; ` +
       `chrome exit ${r.status}` +
       (r.stderr ? `; stderr ${JSON.stringify(r.stderr.trim().slice(0, 200))}` : '') +
       `; first lines that are not "ok ...": ${JSON.stringify(notOk)}` +
       `; first 200 chars: ${JSON.stringify(text.slice(0, 200))}`;
     assert.ok(/^done$/m.test(text), why);
     assert.ok(!/FAIL/.test(text), why);
-    assert.ok(okLines >= floor, why);
+    // The page states how many checks it intends to run; every one of them must have printed ok.
+    // This is exact and cannot be flaky, and it catches a group that silently did not run, which
+    // `done` and `no FAIL` alone do not: with fonts() commented out the page still prints done and
+    // 91 ok lines. A floor of 90 against an actual 93 was three lines of headroom on a number
+    // produced by a browser, and it could not tell a skipped check from a run that lost output.
+    const intended = Number((/^intended (\d+)$/m.exec(text) ?? [])[1]);
+    assert.ok(Number.isInteger(intended), why);
+    assert.equal(okLines, intended, why);
+    // Both numbers on the passing path too: a gate whose counts are only visible when it fails
+    // cannot be audited on the runs that matter.
+    t.diagnostic(`canvas api_check (${backend}): ${okLines} ok lines against intended ${intended}`);
   });
 }
