@@ -62,8 +62,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out
-          # keygen is idempotent: on a warm cache the alias is already there and it keeps the key.
-          node bin/ruu.js keygen --alias=release --cn="Mohamed Ashraf" | tee out/keygen.log
+          # keygen refuses to replace an existing alias (which is the point: an app signed with the
+          # old key could no longer be updated), so on a warm cache it exits 1 and that is success
+          # for this step.
+          node bin/ruu.js keygen --alias=release --cn="Mohamed Ashraf" 2>&1 | tee out/keygen.log \
+            || echo "keystore already holds the release key; keeping it"
           node bin/ruu.js build android examples/masrofy/main.ruu --type=release-apk --out=out 2>&1 | tee out/build.log
           apk=$(ls out/*.apk)
           {
