@@ -234,6 +234,9 @@ shot 13_resume
 # background-and-resume path a canvas reuse would pay off on.
 adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
 sleep 2
+# Everything the run did up to here, taps included, is saved before the buffer is cleared for the
+# second launch. Without this the clear takes the whole drive's evidence with it.
+adb logcat -d > "$SHOTS/logcat-drive.txt" 2>&1 || true
 adb logcat -c >/dev/null 2>&1 || true
 adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/launch2.txt" 2>&1 \
   || { cat "$SHOTS/launch2.txt"; fail "monkey could not launch $PKG a second time"; }
@@ -249,7 +252,7 @@ adb logcat -d > "$SHOTS/logcat-launch2.txt" 2>&1 || true
 
 adb shell dumpsys package "$PKG" | tr -d '\r' | grep -E 'versionName|primaryCpuAbi|firstInstallTime' > "$SHOTS/package.txt" 2>&1 || true
 echo "abilist: $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')" >> "$SHOTS/package.txt"
-cat "$SHOTS/logcat-launch1.txt" "$SHOTS/logcat-launch2.txt" > "$SHOTS/logcat.txt" 2>/dev/null || true
+cat "$SHOTS/logcat-launch1.txt" "$SHOTS/logcat-drive.txt" "$SHOTS/logcat-launch2.txt" > "$SHOTS/logcat.txt" 2>/dev/null || true
 grep -i masrofy "$SHOTS/logcat.txt" > "$SHOTS/app-log.txt" || true
 cat "$SHOTS/app-log.txt"
 
