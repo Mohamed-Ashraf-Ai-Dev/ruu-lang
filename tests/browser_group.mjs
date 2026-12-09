@@ -35,7 +35,15 @@ export async function stopBrowser(child, { timeoutMs = 10000 } = {}) {
     try { process.kill(-child.pid, 'SIGKILL'); killedGroup = true; } catch { /* not a group leader any more */ }
   }
   if (!killedGroup) try { child.kill('SIGKILL'); } catch { /* already gone */ }
-  await Promise.race([gone, sleep(timeoutMs)]);
+  // The timeout is cleared rather than left to expire: a 10 s timer that has already been raced past
+  // still holds the process open, and measured before this change a test file that closed one browser
+  // sat 10.7 s after its last assertion. That is dead time in every file that drives a browser.
+  let timer;
+  try {
+    await Promise.race([gone, new Promise((r) => { timer = setTimeout(r, timeoutMs); })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function removeDir(dir, { timeoutMs = 10000, stepMs = 100 } = {}) {
