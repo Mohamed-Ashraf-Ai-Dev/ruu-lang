@@ -3664,7 +3664,17 @@ pub fn remove_joint(w: &mut World, j: int64) -> bool {
   let s = slot_of(w, j);
   if s < 0 { return false; }
   if !w.joints[s as uint64].alive { return false; }
+  let a = w.joints[s as uint64].a;
+  let b = w.joints[s as uint64].b;
   w.joints[s as uint64].alive = false;
+  // Removing a joint takes away the force that was holding its bodies up, and a body that was asleep
+  // under that joint would otherwise stay asleep where the joint left it: measured on the interpreter at
+  // 1/60 s steps, a box held at y 6.0 by a distance joint was still asleep at y 6.0 three hundred steps
+  // after the joint was removed, while the same world with the body woken by hand fell 125.41666666666666,
+  // which is the free-fall sum for 300 steps at g = 10. A break already wakes both ends for the same
+  // reason; a removal has to as well.
+  wake(w, a);
+  wake(w, b);
   return true;
 }
 

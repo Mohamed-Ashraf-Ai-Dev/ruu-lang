@@ -786,6 +786,24 @@ is expanded by a body's own motion, so at 600 units/s the pair is seen several s
 nothing is touching is credited a full step of gravity, which turns the one regime that was already correct
 into a 0.023 gap.
 
+## Removing a joint wakes the bodies it held
+
+A joint carries load, and a joint that has carried load for long enough is holding settled bodies, and
+settled bodies sleep. Removing it therefore has to wake both ends: a body left asleep keeps the position
+the joint gave it, in mid-air, with nothing holding it up. `remove_joint` now wakes both ends, which is
+what a joint that breaks already did.
+
+Measured on the interpreter at 1/60 s steps, with a static anchor box at (0, 4) and a 1x1 box at (0, 6)
+joined by a distance joint of length 2: after 600 steps the box is asleep at y 6.0. Removing the joint
+wakes it, and 300 steps later it reads y 131.41666666666666. The control is the same world with the body
+woken by hand instead of by the removal, and it reads the same y to the bit; the distance covered is
+125.41666666666666, which is the semi-implicit Euler free-fall sum of k * g * dt * dt for k = 1..300 at
+g = 10, not the continuous 125. `tests/game/physics_joint_remove.ruu` (jr-a) to (jr-d).
+
+What this does not do: `add_distance_joint` and its siblings do not wake their ends, so a joint attached
+to an already sleeping body is not solved until something else wakes it. Whether that matters in a game
+is unmeasured.
+
 ## What this does not do
 
 Named here so nobody has to find them by surprise:
