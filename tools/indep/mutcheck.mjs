@@ -100,6 +100,13 @@ const MUTATIONS = {
   closurecap: [{ label: 'the captured closure is called with a different argument', from: 'print(to_string(add0(1)));', to: 'print(to_string(add0(2)));' }],
   leakcopy: [{ label: 'the total is off by one', from: 'print(to_string(total0));', to: 'print(to_string(total0 + 1));' }],
   leakstr: [{ label: 'the accumulator is off by one', from: 'print(to_string(acc0));', to: 'print(to_string(acc0 + 1));' }],
+  vec: [{ label: 'a different value is stored', from: 'v.set(0, -88);', to: 'v.set(0, -87);' }],
+  result: [{ label: 'a different input is parsed', from: 'match twice0("97")', to: 'match twice0("98")' }],
+  tuple: [{ label: 'the first element changes', from: 'let t = (1, "delta", false);', to: 'let t = (2, "delta", false);' }],
+  trap: [{ label: 'the overflow does not happen', from: 'var x: int8 = 127;', to: 'var x: int8 = 126;' }],
+  secureid: [{ label: 'the id is compared with itself instead of the other id', from: 'print(to_string(a == b));', to: 'print(to_string(a == a));' }],
+  secret: [{ label: 'a secret is compared with the other secret', from: 'print(to_string(crypto::secret_eq(k, k)));', to: 'print(to_string(crypto::secret_eq(k, j)));' }],
+  refs: [{ label: 'the mutation adds a different amount', from: 'bump0(&mut s, 5);', to: 'bump0(&mut s, 6);' }],
 };
 
 const root = mkdtempSync(join(tmpdir(), 'mutcheck-'));
