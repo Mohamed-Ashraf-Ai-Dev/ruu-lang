@@ -23,6 +23,24 @@ fn main() {
   }
   let t1 = time::now_millis();
   print("shapebench runs " + to_string(words.len()) + " ms " + to_string(t1 - t0) + " glyphs " + to_string(acc));
+  // A second batch, different strings, so the memo misses again: if this pass is much cheaper than
+  // the first, the cost was cold font bytes and cold cache rather than compute. Same shape of work.
+  var words2: Vec<string> = Vec::from([
+    "مصروفي", "ديسمبر ٢٠٢٧", "إجمالي الأسبوع", "١٧٦٧٥", "ج.م", "المتبقي", "٩٦٢٢٥", "الميزانية",
+    "٦٣٠٠٠", "٧٠٪", "عدد الحركات", "٩", "المتوسط اليومي", "٤٩", "آخر الحركات", "٩ حركة",
+    "تعليم", "٩ ديسمبر", "٥٣٠", "كهرباء", "٨٠", "إيجار", "٤٩٠", "الإعدادات"
+  ]);
+  let t6 = time::now_millis();
+  var acc4: int64 = 0;
+  var m: uint64 = 0;
+  while m < words2.len() {
+    let g2 = shape::layout_rtl(&fo.f, words2[m], 340 * 3, 200 * 3, 15 * 3);
+    acc4 = acc4 + (g2.len() as int64);
+    m += 1;
+  }
+  let t7 = time::now_millis();
+  print("shapebench second_batch runs " + to_string(words2.len()) + " ms " + to_string(t7 - t6) + " glyphs " + to_string(acc4));
+
   let t2 = time::now_millis();
   var acc2: int64 = 0;
   var j: int64 = 0;
