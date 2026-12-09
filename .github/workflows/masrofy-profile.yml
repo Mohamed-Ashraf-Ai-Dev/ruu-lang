@@ -141,7 +141,9 @@ jobs:
           "$HOSTSP" report -i shots/perf.data --symfs symfs --pids "$PID" --sort symbol -n --children --percent-limit 0.5 -g caller > shots/report-children.txt 2>&1 || true
           # One line per sample with its timestamp, so the pre-main second can be cut out of the
           # record instead of being inferred from the whole 16 s.
-          "$HOSTSP" report-sample -i shots/perf.data --pids "$PID" > shots/report-sample.txt 2>&1 || true
+          # No --pids here: this build of report-sample does not take it (report does). The analysis
+          # filters by the pid column instead.
+          "$HOSTSP" report-sample -i shots/perf.data > shots/report-sample.txt 2>&1 || true
           wc -l shots/report-sample.txt
           head -3 shots/report-sample.txt
           head -40 shots/report-dso_symbol.txt
