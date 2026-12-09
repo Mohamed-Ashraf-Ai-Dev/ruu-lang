@@ -36,8 +36,37 @@ for (const backend of ['js', 'wasm']) {
     const r = spawnSync('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--virtual-time-budget=8000', '--dump-dom', 'file://' + join(out, 'program.html')], { encoding: 'utf8' });
     const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
     const text = (m ? m[1] : '').replace(/<[^>]+>/g, '');
-    assert.ok(/^done$/m.test(text), text.slice(0, 400));
-    assert.ok(!/FAIL/.test(text), text);
-    assert.ok((text.match(/^ok /gm) ?? []).length >= 90);
+    // Every assertion below fails with the same account of what arrived, because the old message
+    // was `text.slice(0, 400)` - the content itself - so a run that produced NO content failed with
+    // an empty message. Run 48313896246 went red on the count assertion with `error: ''`, and
+    // "89 of 90" and "0 of 90" are different defects with different owners: 89 means api_check ran
+    // and one check inside it did not, 0 means the page never produced output and the harness has
+    // been reporting on nothing. The count is printed either way now.
+    // The floor is a named constant used by both the message and the assertion, so the message
+    // cannot describe a different check from the one that ran.
+    const floor = 90;
+    const okLines = (text.match(/^ok /gm) ?? []).length;
+    const notOk = text.split('\n').filter((l) => l.trim() && !/^ok /.test(l)).slice(0, 6);
+    // Say which of the two defects this is in words, and give the number that separates them.
+    // Measured on this box: a page that writes nothing dumps 2,165 bytes with an empty <pre
+    // id="out">, and the api_check page dumps 210,206 bytes with 2,015 bytes of output. So the
+    // dump length alone tells "the page never produced output" from "the page ran short", and the
+    // sentence below is what a human reads instead of `error: ''`.
+    const pre = m ? m[1] : null;
+    const shape =
+      pre === null
+        ? `the page produced no output (dump ${r.stdout.length} bytes, no <pre id="out"> in it)`
+        : pre.length === 0
+          ? `the page produced no output (dump ${r.stdout.length} bytes, pre#out 0 bytes)`
+          : `the page produced ${pre.length} bytes of output in a dump of ${r.stdout.length} bytes`;
+    const why =
+      `${shape}; ok lines ${okLines} against the floor of ${floor}; ` +
+      `chrome exit ${r.status}` +
+      (r.stderr ? `; stderr ${JSON.stringify(r.stderr.trim().slice(0, 200))}` : '') +
+      `; first lines that are not "ok ...": ${JSON.stringify(notOk)}` +
+      `; first 200 chars: ${JSON.stringify(text.slice(0, 200))}`;
+    assert.ok(/^done$/m.test(text), why);
+    assert.ok(!/FAIL/.test(text), why);
+    assert.ok(okLines >= floor, why);
   });
 }
