@@ -63,7 +63,9 @@ sleep 3
 # first two runs produced screenshots one screen behind the tap: the tap meant for the seed
 # button hit the feature list above it. The offset is in the app's own touch log line, so it is
 # read from there rather than assumed: tap a corner first, then ask the app what it received.
-adb shell input tap 2 2 >/dev/null || true
+# The probe has to land inside the surface (it starts 145px down, so a tap at y=2 never reaches
+# the app), and on a spot with no handler: logical y=52 is above the app mark on the welcome screen.
+adb shell input tap 540 300 >/dev/null || true
 sleep 3
 OFFY=$(adb logcat -d | tr -d '\r' | sed -n 's/.*rootOnScreen=0,\([0-9][0-9]*\).*/\1/p' | tail -1)
 [ -n "$OFFY" ] || fail "the app never logged where its surface sits on screen"
