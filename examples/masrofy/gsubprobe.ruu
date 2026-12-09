@@ -1,0 +1,15 @@
+// gsubprobe - where shape_arabic's time goes: finding each stage's lookups vs applying them.
+import app;
+import shape;
+import gsub;
+
+fn main() {
+  let fo = app::load_font();
+  var i: int64 = 0;
+  while i < 400 {
+    let s = "مصروفي " + to_string(i);
+    let lay = shape::layout_rtl(&fo.f, s, 1000 * 256, 100 * 256, 45);
+    i += 1;
+  }
+  print("gsub 400 layouts: " + gsub::stats());
+}
