@@ -1,0 +1,79 @@
+// shortrun: a short Arabic run may never measure narrower than the glyphs it is drawn from.
+//
+// The box an app gives a label and the ink it draws must agree. This walks the short strings a UI
+// actually uses (state words, two- and three-letter words, a phrase) at body size and at the two
+// larger sizes, and for each one asserts:
+//   - the run shapes to at least as many glyphs as it has code points (no run collapses),
+//   - measure_rtl, the number the layout uses, is at least the sum of the glyphs' own advances,
+//   - every glyph is placed to the left of the one before it (RTL, no two glyphs on one spot).
+// A shaper that returns one glyph for a two-character run fails the first; a layout that reports a
+// width smaller than the ink fails the second; two glyphs drawn at the same x fail the third.
+import ttf;
+import shape;
+import gsub;
+import font_data;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+var fails: int64 = 0;
+
+fn check(f: &ttf::Font, gd: int64, w: string, px: int64) {
+  let lay = shape::layout_rtl(f, w, 0, 0, px);
+  let width = shape::measure_rtl(f, w, px);
+  let ng = (lay.len() / 3) as int64;
+  let nc = string::char_len(w) as int64;
+  var adv_sum: int64 = 0;
+  var gids = "";
+  var prev_x: int64 = 0;
+  var k: int64 = 0;
+  while k < ng {
+    let gid = lay[(k * 3) as uint64];
+    let x = lay[(k * 3 + 1) as uint64];
+    if gsub::gdef_class(f.data, gd, gid) != 3 { adv_sum = adv_sum + ttf::advance_fp(f, gid, px); }
+    if k > 0 { gids = gids + " "; }
+    gids = gids + to_string(gid);
+    if k > 0 && x >= prev_x { fails = fails + 1; print("FAIL glyph order: " + w + " px=" + to_string(px) + " gid " + to_string(gid) + " at " + to_string(x) + " not left of " + to_string(prev_x)); }
+    prev_x = x;
+    k += 1;
+  }
+  if ng < nc { fails = fails + 1; print("FAIL collapsed: " + w + " px=" + to_string(px) + " chars=" + to_string(nc) + " glyphs=" + to_string(ng) + " gids=" + gids); }
+  if width < adv_sum { fails = fails + 1; print("FAIL narrow: " + w + " px=" + to_string(px) + " width_fp=" + to_string(width) + " adv_sum_fp=" + to_string(adv_sum) + " gids=" + gids); }
+  print("ok " + w + " px=" + to_string(px) + " chars=" + to_string(nc) + " glyphs=" + to_string(ng)
+    + " width_fp=" + to_string(width) + " adv_sum_fp=" + to_string(adv_sum) + " gids=" + gids);
+}
+
+fn main() {
+  let f = load(font_data::font_b64());
+  let gd = gsub::find_table(f.data, 1195656518);   // 'GDEF'
+  var words: Vec<string> = Vec::new();
+  words.push("تم");
+  words.push("من");
+  words.push("في");
+  words.push("إلى");
+  words.push("على");
+  words.push("أنا");
+  words.push("لا");
+  words.push("باب");
+  words.push("السلام عليكم");
+  var sizes: Vec<int64> = Vec::new();
+  sizes.push(12);
+  sizes.push(16);
+  sizes.push(24);
+  sizes.push(64);
+  var si: uint64 = 0;
+  while si < sizes.len() {
+    var i: uint64 = 0;
+    while i < words.len() { check(&f, gd, words[i], sizes[si]); i += 1; }
+    si += 1;
+  }
+  if fails > 0 { print(to_string(fails) + " FAIL"); return; }
+  print("ALL PASS");
+}
