@@ -4475,31 +4475,50 @@ pub fn overlaps_point_mask(w: &World, x: float64, y: float64, mask: int64) -> ?i
   return overlaps_point_f(w, x, y, -1, mask);
 }
 
+// Whether body i covers this world point: the fat AABB first, then every part in the body's own frame.
+fn point_in_body(w: &World, i: int64, x: float64, y: float64) -> bool {
+  let b = w.bodies[i as uint64];
+  if !(x >= b.min_x && x <= b.max_x && y >= b.min_y && y <= b.max_y) { return false; }
+  let n = part_count(&b);
+  var k: int64 = 0;
+  while k < n {
+    let p = part_pose(&b, k);
+    let c = fmath::cos(p.angle);
+    let sn = fmath::sin(p.angle);
+    let wx = x - p.x;
+    let wy = y - p.y;
+    let lox = c * wx + sn * wy;
+    let loy = -sn * wx + c * wy;
+    if point_in_shape(w, p.shape, lox, loy) { return true; }
+    k += 1;
+  }
+  return false;
+}
+
 fn overlaps_point_f(w: &World, x: float64, y: float64, skip: int64, mask: int64) -> ?int64 {
   if !fin(x) || !fin(y) { return none; }
   var i: int64 = 0;
   let nb = w.bodies.len() as int64;
   while i < nb {
     if i != skip && w.bodies[i as uint64].alive && (w.bodies[i as uint64].layer & mask) != 0 {
-      if x >= w.bodies[i as uint64].min_x && x <= w.bodies[i as uint64].max_x &&
-         y >= w.bodies[i as uint64].min_y && y <= w.bodies[i as uint64].max_y {
-        let b = w.bodies[i as uint64];
-        let n = part_count(&b);
-        var k: int64 = 0;
-        while k < n {
-          let p = part_pose(&b, k);
-          let c = fmath::cos(p.angle);
-          let sn = fmath::sin(p.angle);
-          let wx = x - p.x;
-          let wy = y - p.y;
-          let lox = c * wx + sn * wy;
-          let loy = -sn * wx + c * wy;
-          if point_in_shape(w, p.shape, lox, loy) { return i; }
-          k += 1;
-        }
-      }
+      if point_in_body(w, i, x, y) { return i; }
     }
     i += 1;
+  }
+  return none;
+}
+
+// What is ON TOP of this point: the highest id wins, which is the body added last. This is not the same
+// question as `overlaps_point`, and the difference is the one a game hits first - a character standing
+// over a pickup asks the point question and gets the character back, because the character was added
+// first. Nothing here knows about z, so "on top" is "most recently added" and a game that wants a
+// different order gives its pickups a layer and asks with `overlaps_point_mask`.
+pub fn overlaps_point_top(w: &World, x: float64, y: float64) -> ?int64 {
+  if !fin(x) || !fin(y) { return none; }
+  var i: int64 = w.bodies.len() as int64 - 1;
+  while i >= 0 {
+    if w.bodies[i as uint64].alive && point_in_body(w, i, x, y) { return i; }
+    i -= 1;
   }
   return none;
 }

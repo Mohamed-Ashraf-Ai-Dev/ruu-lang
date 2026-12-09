@@ -2511,5 +2511,31 @@ fn main() {
     to_string(bi_low_ny) + ") " + yn(bi_low_ok));
   if !bi_ok { fails += 1; }
 
+  // (bk) What is on top of a point is not the lowest id at it. Two overlapping boxes: the point query
+  // answers the one added first, the topmost query answers the one added last, and each returns the other's
+  // answer - which is the assertion that fails if either one is quietly the same function.
+  var wbk = physics::new(0.0, 0.0);
+  let bk_first = physics::add_box(&mut wbk, 0.0, 0.0, 2.0, 2.0, 1.0);
+  // Offset, not concentric: a 1 x 1 box inside a 2 x 2 box covers no point of its own, so the case would
+  // have no point that only the later body covers and the topmost query would be untested where it matters.
+  let bk_last = physics::add_box(&mut wbk, 0.75, 0.0, 1.0, 1.0, 1.0);
+  let bk_low = physics::overlaps_point(&wbk, 0.6, 0.0) ?? -1;
+  let bk_top = physics::overlaps_point_top(&wbk, 0.6, 0.0) ?? -1;
+  let bk_out_low = physics::overlaps_point(&wbk, 5.0, 5.0) ?? -1;
+  let bk_out_top = physics::overlaps_point_top(&wbk, 5.0, 5.0) ?? -1;
+  // A point only the smaller box covers: both answers have to be that box, which is the case that would
+  // catch a topmost query that returned the last body in the world rather than the last body at the point.
+  let bk_only_low = physics::overlaps_point(&wbk, 1.1, 0.0) ?? -1;
+  let bk_only_top = physics::overlaps_point_top(&wbk, 1.1, 0.0) ?? -1;
+  let bk_ok = bk_first != bk_last && bk_low == bk_first && bk_top == bk_last &&
+    bk_out_low == -1 && bk_out_top == -1 && bk_only_low == bk_last && bk_only_top == bk_last;
+  print((if bk_ok { "PASS " } else { "FAIL " }) +
+    "what is on top of a point is not the lowest id at it: at a point both boxes cover the point query answers body " +
+    to_string(bk_low) + " (added first, " + to_string(bk_first) + ") and the topmost answers body " + to_string(bk_top) +
+    " (added last, " + to_string(bk_last) + "), at a point only the later box covers both answer " + to_string(bk_only_low) +
+    " and " + to_string(bk_only_top) + ", and outside both they answer " + to_string(bk_out_low) + " and " +
+    to_string(bk_out_top));
+  if !bk_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
