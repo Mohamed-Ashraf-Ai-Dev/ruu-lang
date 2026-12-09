@@ -3,6 +3,11 @@
 // tuple local leaked 1 block / 16 B per iteration and a returned tuple 2 blocks / 32 B, while a
 // scalar-only struct local and a struct return were flat. The boundary is the tuple type.
 //
+// `let (n, y) = f()` is the destructuring row: the parts are copied out of the block the callee
+// built and nothing freed that block, 1.00 block / 16.00 B per iteration. Its control takes the
+// source from a live place instead, where the tuple binding owns the block and frees it, so the
+// destructuring let must free nothing - a second free there is a double free.
+//
 // A call through a function value cannot be inlined, and that is the row that pins the callee's
 // side of a tuple return: the callee builds the block, the binding used to clone it and free the
 // clone, which orphaned the block the callee built - 1.00 block / 16.00 B per call.
@@ -61,10 +66,11 @@ test('a tuple block is freed, local and returned, and the struct path does not m
   assert.ok(zigOk, 'zig is missing: this test is the only regression guard for the tuple free and must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const so = shim();
-  const expected = { tuple_local: 0, tuple_call: 0, tuple_call_indirect: 0, struct_control: 0 };
+  const expected = { tuple_local: 0, tuple_call: 0, tuple_call_indirect: 0, destructure_call: 0, destructure_place: 0, struct_control: 0 };
   // Each fixture's own answer at 4,000 iterations, computed by hand from its source: the two tuple
-  // fixtures and the struct control add 1.0 per pass, the indirect one adds 3.0.
-  const answer = { tuple_local: '4000', tuple_call: '4000', tuple_call_indirect: '12000', struct_control: '4000' };
+  // fixtures, the destructure control and the struct control add 1.0 per pass, the indirect one
+  // adds 3.0, and destructure_call adds 2.0 (its callee returns acc + 1, which it then adds one to).
+  const answer = { tuple_local: '4000', tuple_call: '4000', tuple_call_indirect: '12000', destructure_call: '8000', destructure_place: '4000', struct_control: '4000' };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
     assert.equal(got.blocks.toFixed(2), want.toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want}`);
