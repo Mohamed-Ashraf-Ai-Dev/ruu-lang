@@ -397,7 +397,7 @@ pub fn memo_stats() -> string {
 }
 
 fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Lay {
-  let fp = ttf::face_identity(f.data, f.face);
+  let fp = f.ident;
   var i: uint64 = 0;
   while i < mo_t.len() {
     if mo_fp[i] == fp && mo_px[i] == px && mo_xr[i] == x_right && mo_yb[i] == y_base && mo_t[i] == s {
