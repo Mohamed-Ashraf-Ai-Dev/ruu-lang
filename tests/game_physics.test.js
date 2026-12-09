@@ -12,7 +12,7 @@ import { ROOT, RUU, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
 const dir = tmp();
 test.after(() => clean(dir));
 const P = (n) => join(ROOT, 'tests', 'game', n);
-const PROGS = ['physics_world.ruu', 'physics_joints.ruu', 'physics_timestep.ruu'];
+const PROGS = ['physics_world.ruu', 'physics_joints.ruu', 'physics_timestep.ruu', 'physics_raycast.ruu'];
 // The limit for the long js fixtures below, passed both to the test and to the child that runs it:
 // _fourway.js kills a child at 180 s unless told otherwise, so a test that only declared 240 s
 // would still be killed at 180 s.
@@ -151,6 +151,81 @@ function bench(backend, n, steps) {
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   return { out: r.stdout, err: r.stderr, status: r.status, ms };
 }
+
+// The demo consumes the query in two places, and the headless mode is where that is measurable: the
+// jump is gated by a downward ground probe rather than by asking whether two bodies touch, and one
+// frame pokes the stack through a pick ray. Measured on v1.0.1 + the raycast commit, 300 frames:
+//   frame 0    ground -1 fraction 2.0                     (the player is falling, nothing under it)
+//   frame 120  ground 0 fraction 0.9910977567852781       (resting on the floor)
+//   poke body 13 point 300.0,366.0108214328959 normal 0.00003674843164645633,-0.9999999993247763
+//              fraction 0.033005410716447955 vy 899.9999993922987
+//   final bodies 20 dropped 6 peak_contacts 16 sleeping 10 nonfinite 0
+// The probe's fraction is just under 1.0 because the segment is 17.15 long and the resting gap is
+// 17.005; the poke's normal is the top face of the stack's top box, which is why it is -1 in y.
+// Scope: the interpreter and js only. This file imports gl, so wasm builds but its node host has no
+// gl_canvas and the run dies before main, and llvm refuses the extern JS functions outright - both
+// measured here, and neither is caused by the query. The four-backend claim lives in
+// physics_raycast.ruu, which imports nothing.
+test('physics_play.ruu: the ground probe and the pick ray drive the headless demo (interpreter and js)', { timeout: LONG }, () => {
+  const args = ['--cap=args', '--', '--headless', '300'];
+  const want = spawnSync(process.execPath, [RUU, 'run', join(ROOT, 'examples', 'game', 'physics_play.ruu'), ...args], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(want.status, 0, want.stderr);
+  assert.match(want.stdout, /^frame 0 bodies 15 contacts 2 awake 10 player 364\.0,410\.25 ground -1 fraction 2\.0$/m, want.stdout);
+  assert.match(want.stdout, /^frame 120 bodies 17 contacts 12 awake 7 player [0-9.]+,439\.0026734711325 ground 0 fraction 0\.9910977567852781$/m, want.stdout);
+  assert.match(want.stdout, /^poke body 13 point 300\.0,366\.0108214328959 normal [0-9.e-]+,-0\.9999999993247763 fraction 0\.033005410716447955 vy 899\.9999993922987$/m, want.stdout);
+  assert.match(want.stdout, /^final bodies 20 dropped 6 peak_contacts 16 sleeping 10 nonfinite 0$/m, want.stdout);
+
+  const out = join(dir, 'play-headless');
+  const b = spawnSync(process.execPath, [RUU, 'build', '--backend=js', '--cap=args', `--out=${out}`, join(ROOT, 'examples', 'game', 'physics_play.ruu')], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(b.status, 0, b.stderr);
+  const got = spawnSync(process.execPath, [join(out, 'program.mjs'), '--headless', '300'], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(got.status, 0, got.stderr);
+  assert.equal(got.stdout, want.stdout, 'the js build and the interpreter disagree on the headless demo');
+});
+
+// The top-down room: no gravity, a motorised revolute door, three pickups collected by
+// overlaps_circle and an aim ray by raycast_except. Exact lines, because they are the whole
+// demonstration: three picks at three frames, the door driven to its limit, the aim on the divider,
+// and one contact once the player has nothing left to collect and walks into the wall.
+test('physics_topdown.ruu: pickups by overlap, a motorised door, the aim ray (interpreter and js)', { timeout: LONG }, () => {
+  const args = ['--cap=args', '--', '--headless', '300'];
+  const want = spawnSync(process.execPath, [RUU, 'run', join(ROOT, 'examples', 'game', 'physics_topdown.ruu'), ...args], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(want.status, 0, want.stderr);
+  assert.match(want.stdout, /^picked 1 at frame 12$/m, want.stdout);
+  assert.match(want.stdout, /^picked 3 at frame 75$/m, want.stdout);
+  assert.match(want.stdout, /^frame 120 bodies 8 contacts 1 player 341\.0,307\.2927033921706 collected 3 door 1\.2$/m, want.stdout);
+  assert.match(want.stdout, /^aim body 5 point 355\.0,307\.2927033921706 normal -1\.0,0\.0 fraction 0\.007$/m, want.stdout);
+  assert.match(want.stdout, /^final bodies 8 collected 3 door 1\.2 peak_contacts 1$/m, want.stdout);
+
+  const out = join(dir, 'topdown-headless');
+  const b = spawnSync(process.execPath, [RUU, 'build', '--backend=js', '--cap=args', `--out=${out}`, join(ROOT, 'examples', 'game', 'physics_topdown.ruu')], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(b.status, 0, b.stderr);
+  const got = spawnSync(process.execPath, [join(out, 'program.mjs'), '--headless', '300'], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(got.status, 0, got.stderr);
+  assert.equal(got.stdout, want.stdout, 'the js build and the interpreter disagree on the headless demo');
+});
+
+// The platformer demo draws a ramp, so its own run has to say the character walked up it. The room
+// builds the ramp as a 200 x 20 box at (230,405) rotated -0.35 rad: its surface rises
+// 200 * sin(0.35) = 68.58 units from foot to top. The headless run walks the character right from
+// x 83, and over the 71 frames its centre is inside the ramp's span it is grounded on every one of
+// them and rises 66.68 units, from y 415.82 to y 349.14 - the whole climb, and the difference from
+// 68.58 is the part of the span the centre never occupies. A ramp drawn and never measured is a
+// picture of a ramp.
+test('physics_platform.ruu: the demo walks up the ramp it draws (interpreter and js)', { timeout: LONG }, () => {
+  const args = ['--cap=args', '--', '--headless', '240'];
+  const want = spawnSync(process.execPath, [RUU, 'run', join(ROOT, 'examples', 'game', 'physics_platform.ruu'), ...args], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(want.status, 0, want.stderr);
+  assert.match(want.stdout, /^ramp frames 71 grounded 71 climbed 66\.67653062910097 from y 415\.81835461928983 to y 349\.14182399018887$/m, want.stdout);
+  assert.match(want.stdout, /^final x 487\.9999 y 417\.9999 grounded frames 178 of 240 dash wall 12$/m, want.stdout);
+
+  const out = join(dir, 'platform-headless');
+  const b = spawnSync(process.execPath, [RUU, 'build', '--backend=js', '--cap=args', `--out=${out}`, join(ROOT, 'examples', 'game', 'physics_platform.ruu')], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(b.status, 0, b.stderr);
+  const got = spawnSync(process.execPath, [join(out, 'program.mjs'), '--headless', '240'], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(got.status, 0, got.stderr);
+  assert.equal(got.stdout, want.stdout, 'the js build and the interpreter disagree on the headless demo');
+});
 
 test('bench: cost per step on the js backend', () => {
   for (const n of [50, 100]) {

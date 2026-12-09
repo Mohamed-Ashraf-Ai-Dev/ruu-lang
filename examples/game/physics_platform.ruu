@@ -1,0 +1,417 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A platformer room whose character hand-rolls nothing: it is not a body in the world at all, it is
+// a disc moved by move_circle every frame, and "am I on the ground" is a downward cast_circle with a
+// tolerance. The room is built to make three things visible that a game would otherwise write
+// itself: a seam between two floor pieces the character walks across without losing its footing, a
+// thin wall a dash cannot tunnel through, and a corridor that ends in a corner the character slides
+// into. Hold shift to dash: one frame moves 30 units, longer than that wall is thick.
+//
+//   ruu run examples/game/physics_platform.ruu                                  (a window: wasm+html)
+//   ruu build examples/game/physics_platform.ruu --backend=wasm --target=html --cap=args
+//   ruu run examples/game/physics_platform.ruu --cap=args -- --headless 240     (a terminal)
+//
+// llvm cannot build this file: it draws through gl, whose host functions are extern JS. The same
+// controller is asserted headlessly, numbers and all, in tests/game/physics_platform.ruu.
+import gl;
+import gl2d;
+import glmath;
+import physics;
+
+const W: float64 = 720.0;
+const H: float64 = 480.0;
+const SPEED: float64 = 180.0;
+const DASH: float64 = 1800.0;
+const GRAV: float64 = 1400.0;
+const JUMP: float64 = 520.0;
+const R: float64 = 12.0;
+// The slope limit: a surface whose normal is flatter than this cannot be stood on, so it is slid
+// down instead of walked up. -0.75 is about 41 degrees.
+const SLOPE: float64 = -0.75;
+
+struct Char {
+  x: float64,
+  y: float64,
+  vy: float64,
+  grounded: bool,
+  hits: int64,
+}
+
+struct Room {
+  world: physics::World,
+  dash_wall: int64,
+  oneway: int64,
+  lift: int64,
+  ramp: int64,
+  steep: int64,
+  checkpoints: Vec<int64>,
+}
+
+fn build() -> Room {
+  var w = physics::new(0.0, 0.0);
+  // The room shell is a grid: 34 columns by 23 rows of 20-unit tiles from (20, 10) - a ceiling row
+  // and a one-tile wall down each side. Merging identical runs downward makes that 3 bodies from
+  // 782 cells, the same three boxes this file used to place by hand.
+  var shell: Vec<int32> = Vec::new();
+  var sr: int64 = 0;
+  while sr < 23 {
+    var sc: int64 = 0;
+    while sc < 34 {
+      shell.push((if sr == 0 || sc == 0 || sc == 33 { 1 } else { 0 }));
+      sc += 1;
+    }
+    sr += 1;
+  }
+  physics::add_tiles(&mut w, &shell, 34, 20.0, 20.0, 10.0);
+  // Two floor pieces with a 0.02 gap at x 360: the seam the character must walk across.
+  physics::add_static_box(&mut w, 199.995, 440.0, 319.99, 20.0);
+  // The floor east of the seam has a hole at x 520..580, where the lift sits flush with the floor: the
+  // lift is the only thing under a character standing there, which is what makes "what am I standing
+  // on" answer with the lift rather than with the floor it is level with.
+  physics::add_static_box(&mut w, 440.0, 440.0, 160.0, 20.0);
+  physics::add_static_box(&mut w, 630.0, 440.0, 100.0, 20.0);
+  // a platform to jump onto, and a ledge over the corridor
+  physics::add_static_box(&mut w, 150.0, 360.0, 100.0, 16.0);
+  physics::add_static_box(&mut w, 600.0, 330.0, 160.0, 20.0);
+  // A gentle ramp on the floor path, so the walk climbs it and comes off the top; a steep one in the
+  // upper right, which is too steep to stand on and can only be reached by jumping onto the ledge.
+  let ramp = physics::add_static_box_rot(&mut w, 230.0, 405.0, 200.0, 20.0, -0.35);
+  let steep = physics::add_static_box_rot(&mut w, 600.0, 250.0, 140.0, 20.0, -1.0);
+  // Two checkpoints, which are sensors: they overlap and are found by the query, and they never push
+  // the character. `physics::entered` is what makes each of them fire once.
+  var checkpoints: Vec<int64> = Vec::new();
+  var ck: int64 = 0;
+  while ck < 2 {
+    let cp = physics::add_static_circle(&mut w, 200.0 + (ck as float64) * 220.0, 415.0, 10.0);
+    physics::set_sensor(&mut w, cp, true);
+    checkpoints.push(cp);
+    ck += 1;
+  }
+  // the dash wall: 10 units thick, and the corner the corridor ends in is the room's right wall
+  let dash_wall = physics::add_static_box(&mut w, 505.0, 385.0, 10.0, 90.0);
+  // A one-way platform over the spawn, 35 units above the floor: the character jumps up through it
+  // without moving sideways and lands on it, which is what makes the drop-through key provable from
+  // the keyboard alone - no jump timing to guess, so the browser test can drive it and the headless
+  // --oneway run starts on it. The module owns the rule; the game decides which move to ask for.
+  let oneway = physics::add_oneway_box(&mut w, 80.0, 400.0, 80.0, 10.0);
+  // A lift: a kinematic box whose top face starts flush with the floor at y 430 and rises 40 units, so
+  // a character can walk onto it at floor level and be carried up. The module moves the platform and
+  // says what the character is standing on; the game adds the same delta, which is the whole of riding.
+  let lift = physics::add_kinematic_box(&mut w, 550.0, 445.0, 60.0, 30.0);
+  return Room { world: w, dash_wall: dash_wall, oneway: oneway, lift: lift, ramp: ramp, steep: steep, checkpoints: checkpoints };
+}
+
+// The grounded check: a downward cast with a tolerance, not an exact contact test. A disc resting
+// on a surface reports a hit at fraction 0, and one resting on the two corners of the seam sits a
+// fraction lower than the flat, so an exact test is the one that flickers.
+fn grounded(w: &physics::World, x: float64, y: float64) -> bool {
+  let h = physics::cast_circle(w, x, y, R, 0.0, 0.5) ?? physics::no_ray();
+  return h.fraction <= 1.0 && h.ny <= SLOPE;
+}
+
+// The same probe with the one-way platforms left out: while the drop key is held the character has no
+// floor but the real one, so it is not grounded on the platform it is about to fall through.
+fn grounded_through(w: &physics::World, x: float64, y: float64) -> bool {
+  let h = physics::cast_circle_through(w, x, y, R, 0.0, 0.5) ?? physics::no_ray();
+  return h.fraction <= 1.0 && h.ny <= SLOPE;
+}
+
+// One frame of the character: gravity as a downward move, the walk as a horizontal move, then the
+// grounded cast. Everything the character knows about the room comes from move_circle and that cast.
+fn step_char(w: &physics::World, c: &mut Char, vx: float64, dt: float64, drop: bool) {
+  // The probe comes first: a grounded character is not moved down at all. Moving it down and then
+  // zeroing the velocity looks equivalent and is not, because the slide has already displaced it
+  // along the surface, which on a slope means downhill.
+  if drop { c.grounded = grounded_through(w, c.x, c.y); } else { c.grounded = grounded(w, c.x, c.y); }
+  // A grounded character with upward velocity has just jumped, and this frame has to move it: zeroing
+  // the velocity here, or skipping the move because the probe still sees the floor under it, is a
+  // jump that never leaves the ground. Only downward velocity is cancelled.
+  if c.grounded && c.vy >= 0.0 {
+    c.vy = 0.0;
+  } else {
+    c.vy = c.vy + GRAV * dt;
+    var fall = physics::move_circle_solid(w, c.x, c.y, R, 0.0, c.vy * dt, 2);
+    if drop { fall = physics::move_circle_through(w, c.x, c.y, R, 0.0, c.vy * dt, 2); }
+    c.x = fall.x;
+    c.y = fall.y;
+    if fall.hits > 0 && (fall.ny <= SLOPE || (c.vy < 0.0 && fall.ny > 0.0)) { c.vy = 0.0; }
+  }
+  let walk = physics::move_circle_solid(w, c.x, c.y, R, vx * dt, 0.0, 2);
+  c.x = walk.x;
+  c.y = walk.y;
+  c.hits = walk.hits;
+  if drop { c.grounded = grounded_through(w, c.x, c.y); } else { c.grounded = grounded(w, c.x, c.y); }
+}
+
+// One frame of the lift: a 4-second rise and fall of 40 units, and the delta it moved this frame so the
+// character standing on it can be moved by the same amount. `phase` is seconds since the demo started.
+fn step_lift(w: &mut physics::World, lift: int64, y0: float64, phase: float64) -> float64 {
+  let target = y0 - 20.0 + 20.0 * glmath::cos(6.283185307 * phase / 4.0);
+  let dy = target - physics::y(w, lift);
+  physics::move_platform(w, lift, 0.0, dy);
+  return dy;
+}
+
+fn is_checkpoint(room: &Room, id: int64) -> bool {
+  var k: uint64 = 0;
+  while k < room.checkpoints.len() {
+    if room.checkpoints[k] == id { return true; }
+    k += 1;
+  }
+  return false;
+}
+
+fn yn(b: bool) -> string {
+  if b { return "yes"; }
+  return "no";
+}
+
+fn draw_circle(r: &mut gl2d::Renderer, cx: float64, cy: float64, rad: float64, thick: float64, cr: float64, cg: float64, cb: float64) {
+  var k: int64 = 0;
+  while k < 16 {
+    let a0 = 6.283185307 * ((k as float64) / 16.0);
+    let a1 = 6.283185307 * (((k + 1) as float64) / 16.0);
+    gl2d::line(r, cx + rad * glmath::cos(a0), cy + rad * glmath::sin(a0), cx + rad * glmath::cos(a1), cy + rad * glmath::sin(a1), thick, cr, cg, cb, 1.0);
+    k += 1;
+  }
+}
+
+fn draw_box(r: &mut gl2d::Renderer, w: &physics::World, id: int64, cr: float64, cg: float64, cb: float64, thick: float64) {
+  let n = physics::vertex_count(w, id);
+  var k: int64 = 0;
+  while k < n {
+    var j = k + 1;
+    if j >= n { j = 0; }
+    gl2d::line(r, physics::vertex_x(w, id, k), physics::vertex_y(w, id, k), physics::vertex_x(w, id, j), physics::vertex_y(w, id, j), thick, cr, cg, cb, 1.0);
+    k += 1;
+  }
+}
+
+// The scripted run a terminal or a test drives: walk right the whole way, jump at frame 40, dash at
+// frame 150 into the thin wall. It prints what the character saw, not what it looks like.
+fn run_headless(frames: int64) {
+  let room = build();
+  var c = Char { x: 80.0, y: 418.0, vy: 0.0, grounded: false, hits: 0 };
+  var f: int64 = 0;
+  var grounded_frames: int64 = 0;
+  var peak_y = 1000.0;
+  var prev: Vec<int64> = Vec::new();
+  var seam_frames: int64 = 0;
+  var seam_grounded: int64 = 0;
+  // The ramp the room draws: a 200 x 20 box at (230,405) rotated -0.35 rad, so its surface rises
+  // 200 * sin(0.35) = 68.58 units from its foot to its top and spans x 136.06..323.94. The demo
+  // draws a ramp, so the demo's own run has to say the character walked up it - a drawn ramp that
+  // nothing measures is a picture of a ramp.
+  var ramp_frames: int64 = 0;
+  var ramp_grounded: int64 = 0;
+  var ramp_y0 = 0.0;
+  var ramp_top = 1000.0;
+  while f < frames {
+    var vx = SPEED;
+    if f == 150 { vx = DASH; }
+    // The jump is scripted at frame 10, on the flat floor. It rises 38 units and stops at y 380.0001,
+    // because the ledge at (150, 360) has its underside at y 368 and the character's head meets it -
+    // the apex is the ceiling above the jump, not the launch. The 96 units a -520 launch and 1400
+    // gravity give are only reached where nothing is overhead.
+    if f == 112 && c.grounded { c.vy = -JUMP; }
+    step_char(&room.world, &mut c, vx, 1.0 / 60.0, false);
+    if c.grounded { grounded_frames += 1; }
+    let now = physics::overlaps_circle(&room.world, c.x, c.y, R);
+    let enter = physics::entered(&prev, &now);
+    var e: uint64 = 0;
+    while e < enter.len() {
+      if is_checkpoint(&room, enter[e]) {
+        print("checkpoint " + to_string(enter[e]) + " entered at frame " + to_string(f) + " x " + to_string(c.x));
+      }
+      e += 1;
+    }
+    prev = now;
+    if c.y < peak_y { peak_y = c.y; }
+    if c.x > 136.06 && c.x < 323.94 {
+      if ramp_frames == 0 { ramp_y0 = c.y; }
+      ramp_frames += 1;
+      if c.grounded {
+        ramp_grounded += 1;
+        if c.y < ramp_top { ramp_top = c.y; }
+      }
+    }
+    if c.x > 345.0 && c.x < 375.0 && c.y > 415.0 {
+      seam_frames += 1;
+      if c.grounded { seam_grounded += 1; }
+    }
+    if f % 30 == 0 || f == 150 || f == 151 {
+      print("frame " + to_string(f) + " x " + to_string(c.x) + " y " + to_string(c.y) + " vy " + to_string(c.vy) + " grounded " + yn(c.grounded) + " hits " + to_string(c.hits));
+    }
+    f += 1;
+  }
+  print("seam frames " + to_string(seam_frames) + " grounded " + to_string(seam_grounded) + " highest point y " + to_string(peak_y));
+  print("ramp frames " + to_string(ramp_frames) + " grounded " + to_string(ramp_grounded) + " climbed " + to_string(ramp_y0 - ramp_top) + " from y " + to_string(ramp_y0) + " to y " + to_string(ramp_top));
+  print("final x " + to_string(c.x) + " y " + to_string(c.y) + " grounded frames " + to_string(grounded_frames) + " of " + to_string(frames) + " dash wall " + to_string(room.dash_wall));
+}
+
+// The one-way platform as a scripted run: the character starts standing on it, holds still for 30
+// frames, then holds the drop key for 60, then lets go and lands on the floor. Three numbers and the
+// grounded flag say whether the module's rule is wired to the key.
+fn run_oneway() {
+  let room = build();
+  var c = Char { x: 80.0, y: 382.9999, vy: 0.0, grounded: false, hits: 0 };
+  var f: int64 = 0;
+  var on_platform = false;
+  var fell_through = false;
+  var landed = false;
+  var y29 = 0.0;
+  var y89 = 0.0;
+  while f < 150 {
+    let drop = f >= 30 && f < 90;
+    step_char(&room.world, &mut c, 0.0, 1.0 / 60.0, drop);
+    if f == 29 { y29 = c.y; on_platform = c.grounded; }
+    if f == 89 { y89 = c.y; fell_through = c.y > 310.0; }
+    if f == 149 { landed = c.grounded && c.y > 400.0; }
+    f += 1;
+  }
+  print("oneway standing y " + to_string(y29) + " grounded " + yn(on_platform) +
+    " after drop y " + to_string(y89) + " fell through " + yn(fell_through) +
+    " landed y " + to_string(c.y) + " grounded " + yn(c.grounded) + " ok " + yn(landed && on_platform && fell_through));
+}
+
+// The seam on its own: the floor is two boxes with a 0.02-unit gap at x 360, and a character walking
+// across it has to stay grounded on both sides. This starts west of the gap on flat floor - the ramp
+// ends at x 327 - and walks east at SPEED for 60 frames, so the seam is crossed on foot, which the
+// 240-frame run no longer does: with gravity applied once the character leaves the ramp airborne and
+// lands past it.
+fn run_seam() {
+  let room = build();
+  var c = Char { x: 335.0, y: 418.0, vy: 0.0, grounded: false, hits: 0 };
+  var f: int64 = 0;
+  var seam: int64 = 0;
+  var seam_grounded: int64 = 0;
+  while f < 60 {
+    step_char(&room.world, &mut c, SPEED, 1.0 / 60.0, false);
+    if c.x > 345.0 && c.x < 375.0 && c.y > 415.0 {
+      seam += 1;
+      if c.grounded { seam_grounded += 1; }
+    }
+    f += 1;
+  }
+  print("seam frames " + to_string(seam) + " grounded " + to_string(seam_grounded) +
+    " final x " + to_string(c.x) + " y " + to_string(c.y) + " grounded " + yn(c.grounded));
+}
+
+// Riding the lift with no keys at all: the character starts on the lift's top face at (430, 417.9999),
+// the lift rises and falls on a 4-second cycle, and the character is carried because the game adds the
+// delta the module reports. Four samples of y and the platform it is standing on are the proof.
+fn run_ride() {
+  var room = build();
+  var c = Char { x: 550.0, y: 417.9999, vy: 0.0, grounded: false, hits: 0 };
+  var f: int64 = 0;
+  var on_lift: int64 = 0;
+  var samples = "";
+  while f < 240 {
+    // The order matters and it is the caller's: read what the character stands on while it still rests
+    // on it, then move the platform, then carry the character by the delta. Moving first leaves the
+    // character a fraction inside the platform, and a cast that starts overlapping reports nothing, so
+    // the character stops being carried on the very next frame.
+    let under = physics::ground_body(&room.world, c.x, c.y, R, 0.5, SLOPE);
+    let dy = step_lift(&mut room.world, room.lift, 445.0, (f as float64) / 60.0);
+    if under == room.lift { c.y = c.y + dy; on_lift += 1; }
+    step_char(&room.world, &mut c, 0.0, 1.0 / 60.0, false);
+    if f % 60 == 0 {
+      samples = samples + " f" + to_string(f) + " y " + to_string(c.y) + " under " + to_string(under) + " lift " + to_string(physics::y(&room.world, room.lift));
+    }
+    f += 1;
+  }
+  print("ride on-lift frames " + to_string(on_lift) + " of 240 " + samples + " lift id " + to_string(room.lift));
+}
+
+fn main() {
+  let args = os::args();
+  if args.len() > 0 {
+    if args[0] == "--ride" {
+      run_ride();
+      return;
+    }
+    if args[0] == "--seam" {
+      run_seam();
+      return;
+    }
+    if args[0] == "--oneway" {
+      run_oneway();
+      return;
+    }
+    if args[0] == "--headless" {
+      var frames: int64 = 240;
+      if args.len() > 1 {
+        match string::parse_int(args[1 as uint64]) {
+          Ok(v) => { frames = v; }
+          Err(e) => { frames = 240; }
+        }
+      }
+      run_headless(frames);
+      return;
+    }
+  }
+  let ctx = gl::start(720, 480, false);
+  if ctx == 0 { return; }
+  var r = gl2d::renderer(W, H);
+  var room = build();
+  var c = Char { x: 80.0, y: 418.0, vy: 0.0, grounded: false, hits: 0 };
+  var prev: Vec<int64> = Vec::new();
+  var lit: Vec<int64> = Vec::new();
+  var frame_no: int64 = 0;
+  gl::loop_frames(|| {
+    var vx = 0.0;
+    if gl::gl_key("ArrowLeft") || gl::gl_key("KeyA") { vx = -SPEED; }
+    if gl::gl_key("ArrowRight") || gl::gl_key("KeyD") { vx = SPEED; }
+    if gl::gl_key("ShiftLeft") || gl::gl_key("ShiftRight") { if vx < 0.0 { vx = -DASH; } else { vx = DASH; } }
+    if (gl::gl_key("Space") || gl::gl_key("KeyW") || gl::gl_key("ArrowUp")) && c.grounded { c.vy = -JUMP; }
+    let drop = gl::gl_key("KeyS") || gl::gl_key("ArrowDown");
+    // The lift moves first, then the character standing on it is carried by the same delta. This is
+    // the whole of riding a platform: the module says what is under the disc and how far the platform
+    // moved; the game adds one to the other.
+    let under = physics::ground_body(&room.world, c.x, c.y, R, 0.5, SLOPE);
+    let dy = step_lift(&mut room.world, room.lift, 445.0, (frame_no as float64) / 60.0);
+    if under == room.lift { c.y = c.y + dy; }
+    step_char(&room.world, &mut c, vx, 1.0 / 60.0, drop);
+    frame_no += 1;
+
+    let now = physics::overlaps_circle(&room.world, c.x, c.y, R);
+    let enter = physics::entered(&prev, &now);
+    var e: uint64 = 0;
+    while e < enter.len() { if is_checkpoint(&room, enter[e]) { lit.push(enter[e]); } e += 1; }
+    prev = now;
+
+    gl2d::begin(&mut r, 0.06, 0.07, 0.09);
+    var id: int64 = 0;
+    let n = physics::count(&room.world);
+    while id < n {
+      if physics::is_alive(&room.world, id) {
+        if id == room.dash_wall { draw_box(&mut r, &room.world, id, 0.9, 0.4, 0.3, 2.0); }
+        else if id == room.oneway { draw_box(&mut r, &room.world, id, 0.3, 0.8, 0.9, 2.0); }
+        else { draw_box(&mut r, &room.world, id, 0.35, 0.37, 0.42, 2.0); }
+      }
+      id += 1;
+    }
+    var k: uint64 = 0;
+    while k < room.checkpoints.len() {
+      let cp = room.checkpoints[k];
+      var on = false;
+      var j: uint64 = 0;
+      while j < lit.len() {
+        if lit[j] == cp { on = true; }
+        j += 1;
+      }
+      if on { draw_circle(&mut r, physics::x(&room.world, cp), physics::y(&room.world, cp), 10.0, 2.0, 1.0, 0.85, 0.2); }
+      else { draw_circle(&mut r, physics::x(&room.world, cp), physics::y(&room.world, cp), 10.0, 2.0, 0.3, 0.35, 0.45); }
+      k += 1;
+    }
+    // the grounded cast, drawn: what the character is standing on
+    let probe = physics::cast_circle(&room.world, c.x, c.y, R, 0.0, 0.5) ?? physics::no_ray();
+    if probe.fraction <= 1.0 {
+      gl2d::line(&mut r, c.x, c.y, probe.x, probe.y, 1.0, 1.0, 0.85, 0.2, 0.9);
+    }
+    draw_circle(&mut r, c.x, c.y, R, 3.0, 0.3, 1.0, 0.5);
+    let hud = "x " + to_string(c.x) + " y " + to_string(c.y) + " grounded " + yn(c.grounded) + " slides " + to_string(c.hits) + " - A/D walk, space/W/up jump, shift dash, S drop through";
+    gl2d::text(&mut r, hud, 12.0, 12.0, 12.0, "#dfe6ff");
+    gl2d::text(&mut r, "every move is move_circle; grounded is a downward cast; the seam, the thin wall and the one-way platform are the cases", 12.0, H - 24.0, 11.0, "#8fa0c8");
+    gl2d::end(&mut r);
+  });
+}

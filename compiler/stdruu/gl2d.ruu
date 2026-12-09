@@ -283,7 +283,11 @@ pub fn tilemap(r: &mut Renderer, tex: int32, cols: int32, rows: int32, tile: flo
   }
 }
 
-// Text at x, y (top left), px pixels tall, in any CSS colour. Returns its width in pixels.
+// Text at x, y (top left), in any CSS colour. Returns its width in pixels. `px` is the font size in
+// pixels, not the height of the ink: the wasm+html host rasterizes a texture ceil(px * 1.4) tall with
+// the baseline at the top, and uppercase ink measures about 0.84 * px there, so ask for px about 1.2
+// times the ink height you want. A px of 2 is a 1.7-pixel-tall line, which is why a HUD that asks
+// for it reads as a dotted line.
 pub fn text(r: &mut Renderer, s: string, x: float64, y: float64, px: float64, css: string) -> float64 {
   let t = gl::gl_text_texture(s, px, css);
   let w = gl::gl_tex_w(t) as float64;

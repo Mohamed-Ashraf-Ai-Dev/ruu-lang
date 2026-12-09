@@ -1,0 +1,83 @@
+// Rotation transport: a platform that turns under a character has to carry it around the pivot instead of
+// sliding out from under it. The surface velocity of a turning body at a point is what point_velocity
+// already reports, so the character's carry is the same rule as the belt's, read at the point it stands on.
+import fmath;
+import physics;
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (a) A character standing 2 units from the pivot of a platform spinning at 1 rad/s. A quarter second
+  // later the platform has turned 0.25 rad, so the point its foot started on has moved to (2, -1) rotated
+  // by 0.25 rad about the origin: (2.18506, -0.47405). The case asserts the character went there.
+  var wa = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wa, 1.0 / 60.0);
+  let pa = physics::add_kinematic_box(&mut wa, 0.0, 0.0, 8.0, 1.0);
+  var ca = physics::character(2.0, -1.0, 0.4);
+  var i: int64 = 0;
+  while i < 30 {
+    physics::step(&mut wa, 1.0 / 60.0);
+    physics::step_character(&mut wa, &mut ca, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let a_x0 = ca.x;
+  let a_y0 = ca.y;
+  let a_set = physics::set_platform_spin(&mut wa, pa, 1.0);
+  i = 0;
+  while i < 15 {
+    physics::step(&mut wa, 1.0 / 60.0);
+    physics::step_character(&mut wa, &mut ca, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let th = 0.25;
+  let a_px = a_x0 * fmath::cos(th) - a_y0 * fmath::sin(th);
+  let a_py = a_x0 * fmath::sin(th) + a_y0 * fmath::cos(th);
+  let a_ok = a_set && ca.grounded && fmath::abs(ca.x - a_px) < 0.05 && fmath::abs(ca.y - a_py) < 0.05;
+  print((if a_ok { "PASS " } else { "FAIL " }) +
+    "a character on a spinning platform is carried around the pivot: it stood at (" + to_string(a_x0) + ", " +
+    to_string(a_y0) + "), the platform turned 0.25 rad, and it is at (" + to_string(ca.x) + ", " + to_string(ca.y) +
+    ") against a rotation prediction of (" + to_string(a_px) + ", " + to_string(a_py) + "), grounded " +
+    to_string((if ca.grounded { 1 } else { 0 })));
+  if !a_ok { fails += 1; }
+
+  // (b) The control: the same platform, the same character, no spin. Nothing moves the character, so the
+  // carry above is the rotation and not some other drift.
+  var wb = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wb, 1.0 / 60.0);
+  let pb = physics::add_kinematic_box(&mut wb, 0.0, 0.0, 8.0, 1.0);
+  var cb = physics::character(2.0, -1.0, 0.4);
+  i = 0;
+  while i < 45 {
+    physics::step(&mut wb, 1.0 / 60.0);
+    physics::step_character(&mut wb, &mut cb, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let b_ok = fmath::abs(cb.x - 2.0) < 0.001;
+  print((if b_ok { "PASS " } else { "FAIL " }) +
+    "a platform that does not spin carries nothing: the same character on the same platform stayed at x " +
+    to_string(cb.x) + " for 45 frames");
+  if !b_ok { fails += 1; }
+
+  // (c) A crate on a spinning platform is dragged by friction, which the solver gets from the contact's
+  // relative velocity and needs nothing new. It is here because a rotation carry that only ever moved a
+  // character would leave the bodies behind, and the two have to agree.
+  var wc = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wc, 1.0 / 60.0);
+  let pc = physics::add_kinematic_box(&mut wc, 0.0, 0.0, 8.0, 1.0);
+  let crate = physics::add_box(&mut wc, 2.0, -0.76, 0.5, 0.5, 1.0);
+  i = 0;
+  while i < 15 { physics::step(&mut wc, 1.0 / 60.0); i += 1; }
+  physics::set_platform_spin(&mut wc, pc, 1.0);
+  i = 0;
+  while i < 15 { physics::step(&mut wc, 1.0 / 60.0); i += 1; }
+  let c_x = physics::x(&wc, crate);
+  let c_y = physics::y(&wc, crate);
+  let c_moved = fmath::abs(c_x - 2.0) + fmath::abs(c_y + 0.76);
+  let c_ok = c_moved > 0.01;
+  print((if c_ok { "PASS " } else { "FAIL " }) +
+    "a crate on a spinning platform is dragged by the contact: after 0.25 rad of turn it is at (" + to_string(c_x) +
+    ", " + to_string(c_y) + "), " + to_string(c_moved) + " from where it started");
+  if !c_ok { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}

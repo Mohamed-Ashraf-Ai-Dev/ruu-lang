@@ -6,7 +6,10 @@
 // weld with optional limits and motors; a sweep-and-prune broadphase keeps pair finding off the
 // n-squared path; fast bodies are caught by speculative contacts built from swept boxes, and a
 // step that moves a body further than half its size is split into substeps; bodies sleep in
-// islands; a fixed-timestep accumulator makes a run reproducible frame for frame.
+// islands; a fixed-timestep accumulator makes a run reproducible frame for frame; `raycast` (and `raycast_except`, which skips one body) finds
+// the first shape a segment meets; `cast_circle` (and `cast_circle_except`) finds the first shape a
+// moving disc meets, and `move_circle` moves a disc and slides it along what it hit, which is a
+// character controller without any of the arithmetic in the game.
 //
 //   import physics;
 //   var w = physics::new(0.0, 9.8);                       // gravity (gx, gy); y grows downward
@@ -16,7 +19,98 @@
 //   var n: int64 = 0;
 //   while n < 60 { physics::step(&mut w, 1.0 / 60.0); n += 1; }
 //   print(to_string(physics::y(&w, ball)));
+//   let hit = physics::raycast(&w, 0.0, -5.0, 0.0, 20.0) ?? physics::no_ray();
+//   if hit.fraction < 2.0 { print(to_string(hit.body)); }   // the ground the ray meets first
+////
+// A body can carry more than one shape. `add_part` attaches a polygon and `add_part_circle` a circle,
+// each at an offset and angle in the body's own frame, so an L, a T, a hull with a separate head and
+// foot, or a hurtbox the player never sees is ONE body: one mass, one pair, one contact event, one id
+// in every answer. The solver holds two points and one normal per pair, so the two deepest points that
+// share the deepest normal are the points kept - a body on two feet gets one point per foot, which is
+// what keeps it level: measured with sleeping off at y 1.9947369041499146 and 0.000525900184056341 rad
+// after 240 steps on a floor whose top is 0.5, and that is what (ax) asserts. The y 1.9949999999999999
+// and 3.5e-16 rad this read before were taken with sleeping on and were the pose the body froze at:
+// converged it sits 2.63e-4 lower and leans 5.3e-4 rad, so the old figure was a frozen balance rather
+// than a held one. Queries name the body and never a part: a ray that meets a part reports the
+// body's id, and the point, circle and box queries list a body once however many of its shapes
+// overlap. A part is geometry, not mass: `set_mass` and the inertia still describe the body's own
+// shape, so a game that needs the mass to follow its outline passes the outline to `add_polygon` and
+// uses parts for surfaces that are not part of the body's weight.
 //
+// A joint can be given a break threshold, and the threshold is an impulse rather than a force because
+// that is the number the solver actually accumulates. `joint_impulse` reports what the joint carried on
+// the last step so a game can measure the load before it picks a break point, which is the difference
+// between a break point and a guess. Measured in tests/game/physics_platform.ruu (bb): a 5 kg box hanging
+// from a distance joint under gravity 9.81 with a 1/60 step carries 0.8175, which is m * g * dt to the
+// last digit; a threshold of 1.0 holds it for sixty steps and a threshold of 0.4 breaks it on the next
+// step, in that step and not one later, because the joint stops being a constraint before the position
+// pass runs. `broke_count` and `broke_at` name the joints that gave way during the last step.
+// A break wakes both ends. Two mutations hold (bb) up: removing the threshold test (`if load >
+// j.max_impulse` -> `if load > 1.0e300`, sha256 69fee540... -> 11ac9edb...) leaves the case red with zero
+// breaks and the joint still alive, and waking the anchor instead of the other end (`wake(w, j.b)` ->
+// `wake(w, j.a)`, 69fee540... -> 6521ae67...) leaves it red with the break reported correctly and the box
+// still hanging at y 4.0 - the wake's own mutation, because without it the feature does nothing in the
+// only case it exists for.
+// A joint also carries its load: `joint_impulse` returns the magnitude of the accumulated impulse from
+// the last step the joint was solved, and a joint whose ends are both idle (asleep or static) keeps that
+// value instead of following the impulse to zero. Measured (bc): the 5 kg box settled for four hundred
+// steps still reads 0.8175, and a threshold set then breaks it on the next step. The guard is "neither end
+// can move", not "both ends are asleep": a static anchor is never marked sleeping, and the asleep version
+// read 0.0 at step 60 exactly as before. Mutation of the fix: making the update unconditional
+// (`if !(moving_a || moving_b)` -> `if false`, sha256 6b6818b5... -> 956c5649...) leaves (bc) red at 0.0.
+// joint_load_of reads a prismatic joint as abs(p2x), the impulse along its own axis, rather than the
+// magnitude of both components: a prismatic joint carries nothing perpendicular to the axis it slides on.
+//
+// Joint slots are reused and handles carry a generation. add_joint takes a dead slot before it grows the
+// vector, and the slot's generation goes up when it is reused, so a handle made before the reuse is
+// refused instead of acting on whatever now occupies the slot. A handle is the slot in the low 32 bits
+// and the generation in the high ones, so it is still an int64 and no caller's type changed. Before this,
+// remove_joint only cleared the alive flag: a game that added and removed a joint per frame left a dead
+// entry behind every time, every solve pass walked all of them, and the vector grew forever. Measured on
+// the interpreter, a two-body world doing add/step/remove: 10 cycles 2,169 ms, 100 cycles 2,439 ms, 1,000
+// cycles 3,810 ms, vector at one entry - against 46.8 s and a thousand entries for the same thousand
+// cycles before the fix. On the llvm backend the same unbounded vector turns into memory rather than
+// time, about 2 kB times the cycle count squared, and that measurement is with the compiler lane.
+// Case (bc) earned its keep when the slot work landed: rewriting the break check to read the raw
+// accumulated impulse instead of the carried load - the exact defect the carried load exists for - went
+// red on (bc) before the commit, which is the only evidence that the case is load-bearing.
+//
+// Two mutations hold (be) up. Not reusing a dead slot (`if !w.joints[i].alive` -> `if false`, sha256
+// 6b93262e... -> a03b82e9...) leaves the vector at 1,001 entries after a thousand cycles. Dropping the
+// alive check from set_joint_break (ea3a2286... -> a18600bc...) lets a handle whose slot was removed but
+// not yet reused write a threshold to a dead joint and report success.
+//
+// A joint can be soft instead of rigid: `add_spring_joint` and `set_joint_soft` give it a frequency in
+// hertz and a damping ratio, and the velocity pass then solves a gamma/bias soft constraint while the
+// position pass skips it. Measured in tests/game/physics_platform.ruu (bd), 1 kg box on a spring of rest
+// length 4 under gravity 9.81 at 1/60 for 400 steps, with sleeping off so the sag is a converged sag and
+// not a pose frozen mid-settle: rigid, y stays 4.0 exactly with no stretch at all; 2 Hz at damping 0.2
+// stretches to 0.08572786423041334 and settles at y 3.9378774492779414, a sag of 0.062122550722058634
+// against the analytic m*g/k of 9.81/158 = 0.0621; 2 Hz at damping 1.0 stretches only to
+// 0.06212255072070727 and settles at y 3.9378774492792927. The damping ratio moves the overshoot in the
+// direction it should, which is what the case asserts. With sleeping on the same two arms read
+// 0.06216135851030735 and 0.0620909944887007, so the frozen pose was 3.87e-5 and 3.16e-5 from the
+// converged one - small here, because one body on one joint has almost nothing to jitter against, and
+// far larger on a stack, which is why a frozen pose passed for a settled one in both places. Mutation of the spring itself: zeroing the
+// frequency at the soft branch (`* jt.freq` -> `* 0.0`, sha256 251dd06a... -> fc383054...)
+// leaves (bd) red with the spring reading a stretch of 0.0 and a sag of NaN.
+//
+// A trigger is a sensor that reports who crossed it, with identity: `set_trigger` makes a body a trigger
+// and a sensor in one call, and `trigger_entered`, `trigger_exited` and `trigger_inside` answer for it
+// each step. Inside means the two shapes actually overlap, asked of the same narrowphase the solver uses,
+// so a trigger works without any contact existing - a sensor is not a contact and its pairs are never
+// built, which is what makes a trigger zone free of any effect on the bodies it watches. The filter is
+// the ordinary layer and mask, so a body the trigger refuses is never reported. Measured in
+// tests/game/physics_platform.ruu (ba): a 2 by 4 zone at x 5 and a radius 0.4 player crossing it at 3
+// units per second enters on step 72 and leaves on step 128, which is the two faces of the zone at 3.6
+// and 6.4 divided by 0.05 units per step.
+//
+// Two questions that look like one and are not, because a contact event is the difference between
+// them: a pair is PRESENT in the list a step before it touches - that is what a speculative contact
+// is for - and only TOUCHING means the two bodies are actually in contact. An event asks the second
+// question. An implementation that asks the first suppresses every begin event it was built to
+// report, and it looks right, because the pair really is in the list.
+
 // Conventions, all checked by the tests in tests/game/physics_*.ruu:
 //  - Everything is float64 in the caller's units. Angles are radians and grow clockwise on a
 //    screen whose y grows downward (the same convention as gl2d). Gravity is a caller choice:
@@ -29,18 +123,91 @@
 //    timestep: it adds elapsed to an accumulator and runs whole `fixed_dt` steps, so a replay
 //    with the same inputs produces the same state, frame for frame. `alpha` is the fraction of
 //    a fixed step left over, for drawing interpolation.
+//  - `set_time_scale` slows the world down or hurries it up without touching `fixed_dt`, so half speed
+//    runs half as many whole steps and a replay at that scale is still reproducible. `set_paused` stops
+//    `step_frame` from running a step and leaves the accumulator exactly where it was, so unpausing
+//    resumes at the sub-step it was holding rather than at a frame boundary, and a pause of any length
+//    adds no time to the world. `set_max_frame` is the spiral-of-death clamp: a frame longer than that
+//    many seconds is cut to it before it reaches the accumulator (0.25 s by default), so one slow frame
+//    cannot ask for a thousand steps. `interp_x`, `interp_y` and `interp_angle` are the pose `alpha` of
+//    the way from the last fixed step to the current one - what a renderer draws, so motion does not
+//    stair-step when the draw rate and the step rate differ.
 //  - Bad input (a non-finite number, a non-positive size, a polygon that is not convex, a dt
 //    outside (0, 1]) is refused: `add_*` returns -1 and setters return false, changing nothing.
 //  - Ids are never reused: after `remove`, the next body gets a new id. Every getter on a dead
 //    or unknown id returns 0 and `is_alive` is false.
 //  - Pairs are processed in ascending id order and contact points in a fixed order, so two runs
 //    of the same program agree bit for bit. Nothing here reads a clock or a random number.
+//  - A step allocates on the compiled path, and these figures are provisional. On base a3e278b, one world
+//    stepped a thousand times with one box in it and nothing else peaks at 28,004 kB of resident memory,
+//    and one live distance joint takes the same program to 66,340 kB; sleeping is not the mechanism (32,156
+//    and 67,164 kB with sleeping enabled), and the interpreter runs both flat. The compiler lane measured
+//    the same bare-step source on its own tree at c56740a as 1,758,216 B and 62,580 live blocks at exit,
+//    about 1.76 kB and 62 blocks a step - twelve to fourteen times less, with this week's allocation fixes
+//    between the two bases. So this is measured on a3e278b and not yet re-measured on current main, and
+//    the difference is most likely the base rather than the language. A game author measuring their own
+//    frame on the release tree should trust their own number over this one until the re-measurement lands.
+//  - Sleeping is part of the state that makes a run reproducible: the same program run twice sleeps
+//    the same bodies on the same steps and prints the same bytes, measured on the platform fixture and
+//    the demo. The save captures sleep state - the sleeping flag and the sleep timer - because a game
+//    reloaded mid-simulation would otherwise diverge from the run that was never interrupted.
+//  - Sleep/wake is transparent when the world takes four substeps and not when it takes one, and that is
+//    a property, not a determinism failure - two configurations are allowed to differ, the same
+//    configuration is not. Measured against the same never-slept control, 60 frames, one crate and one
+//    ball: 60 units/s, 1 substep, gap -0.0113 in x and 0.0602 in y; 600 units/s, 4 substeps, gap 0.0
+//    exactly; 6,000 units/s, capped at 1 substep, gap -0.0219. Forcing the count at a single impact of
+//    60 units/s gives -0.0113, -0.0104, -0.0103 and 0.0 at one, two, three and four substeps - flat
+//    within 9 per cent and then gone, so the four-substep case is a threshold rather than a convergence.
+//    tests/game/physics_platform.ruu (ah) records all three regimes with their counts.
+// A part IS covered by the swept contact, and it was not for one commit, so the numbers are here. The
+// merge that turns a body's several shape pairs into the pair's two points filtered on a negative
+// separation, which threw away the closest speculative point - the one contact that lets a fast body
+// approach by its own separation this step instead of crossing a thin collider in one jump. The pair
+// was being built the whole time; the contact the solver needed was the one the merge dropped. Measured
+// on a body whose own shape is a 0.1 circle carrying a 0.2 by 0.2 part at x +4, at a constant speed at
+// a static wall 0.1 thick with its near face at 5.95, sixty steps
+// (tests/game/physics_part_sweep.ruu prints both tables): with the filter, the body passed through the
+// wall at 60, 120 and 240 units per second, ending at x 60.0, 120.0 and 240.0 with its own velocity
+// unchanged; without it, the body stops at x 1.8488876906586633 at 6 units per second, 1.8454497493925546
+// at 60 and 1.8542362011719489 at 240, which is the part's outer face at 5.945 to 5.954 against the
+// wall's face at 5.95. The body with no part stops at x 5.8500000000000005 at every one of those
+// speeds. tests/game/physics_platform.ruu (ay) pins the 60 units per second row with both bodies.
+//
+// What tunnelling prevention costs, because the three parts are separate mechanisms with separate
+// prices, and reading them as one number is how a wrong decision gets made. All measured on the js
+// backend, 30 steps, best of five, in scenes whose bodies miss the wall so that no contact work is
+// mixed into the figure:
+//  - The swept proxy: growing a body's broadphase box by its own motion. +5.7 per cent for one body at
+//    3,000 units/s, +27.6 per cent at ten, +387.7 per cent at a hundred (5,052 ms against 1,036 ms).
+//    Above the cap this is the whole cost of the step, because such a body does not raise the substep
+//    count.
+//  - The substep count: world-wide, chosen from the fastest awake body under 7 extents per step and
+//    paid by every body in the world. +12.2 per cent for one body in the band, +143.1 per cent at a
+//    hundred, and +152.7 per cent for a single body at 100 units/s among ninety-nine asleep (1,603 ms
+//    against 635 ms with the substep path forced to one step by hand - a mutation of the machinery, not
+//    of any flag; medians of six runs alternating the two builds, because a single pair in one order
+//    reads 1,564 against 659 and the ordering is worth controlling) - one body's substeps are
+//    everybody's. The count is recomputed from live velocities every step, so a body pays for the steps
+//    it is fast and nothing after it stops.
+//  - The swept solve that actually stops the body: +122.4 per cent on a scene where bodies hit a
+//    0.1-thick wall at 3,000 units/s (1,839 ms against 827 ms). That is an upper bound: the arm with
+//    the sweep removed stops nothing, so it also solves no resting contacts and is cheaper partly
+//    because it is wrong. It is the one arm where a single file measures cost and correctness
+//    together, tests/game/physics_ccd_cost.ruu.
+// `set_bullet` buys the second of those for one body, and only above the cap: below it the body is
+// counted anyway, and the flag measures -0.8 per cent, which is noise. Above it, one flagged body
+// among ninety-nine costs the world +113.9 per cent while it stays fast (749 ms against 1,602 ms);
+// its own comment carries the rest.
 import fmath;
 import glmath;
 
 const MAXV: float64 = 10000.0;
 const MAXP: float64 = 10000000.0;
-const SLOP: float64 = 0.005;
+// The penetration a resting contact keeps. The positional pass corrects only what is deeper than this
+// (see the `sep_now + SLOP` bias below), so a body at rest sits SLOP inside the surface on purpose:
+// driving penetration to exactly zero makes the solver jitter. Public so a test can assert against
+// the constant instead of a literal 0.005 that reads as a tolerance someone tuned until it passed.
+pub const SLOP: float64 = 0.005;
 const BETA: float64 = 0.2;
 const MAX_CORRECTION: float64 = 0.2;
 const MAX_POLY: int64 = 8;
@@ -62,8 +229,17 @@ pub struct Body {
   pub sleeping: bool,
   pub allow_sleep: bool,
   pub bullet: bool,
+  pub sensor: bool,
+  pub one_way: bool,
+  // Which bodies this one collides with: a pair is kept only when each body's mask has the other's
+  // layer bit set, so the filter needs both sides to agree. The defaults are layer 1 and every bit in
+  // the mask, which is exactly the behaviour every scene had before the filter existed.
+  pub layer: int64, pub mask: int64,
   pub shape: int64,
   pub x: float64, pub y: float64, pub angle: float64,
+  // The pose at the start of the last fixed step, kept so a renderer can draw between the last two
+  // steps with `interp_x` and friends instead of snapping to the newest one.
+  pub px: float64, pub py: float64, pub pangle: float64,
   pub vx: float64, pub vy: float64, pub w: float64,
   pub fx: float64, pub fy: float64, pub torque: float64,
   pub mass: float64, pub inv_mass: float64, pub inertia: float64, pub inv_inertia: float64,
@@ -71,6 +247,35 @@ pub struct Body {
   pub linear_damping: float64, pub angular_damping: float64,
   pub gravity_scale: float64,
   pub sleep_time: float64,
+  // The delta this body moved by in move_platform since the last step, which is what carries a
+  // character standing on it. Cleared at the start of every step so a stale delta can never be
+  // applied twice.
+  pub carry_x: float64, pub carry_y: float64,
+  // A conveyor belt: one direction and one speed. The surface moves at conv_speed * (conv_dir_x, conv_dir_y)
+  // units per second. One direction and one speed rather than a velocity pair, because a belt on a curved
+  // ramp wants the direction to follow the surface at the contact point, and a pair of numbers would have to
+  // become three. The direction defaults to +x, so a flat belt is still one number, and the speed defaults to
+  // zero, so nothing that existed before changes.
+  pub conv_speed: float64, pub conv_dir_x: float64, pub conv_dir_y: float64,
+  // How many fixed steps this body still ignores one-way platforms for: the drop-through a body needs when a
+  // game wants a crate or a body to fall through a jump-through platform the way a character's drop key does.
+  // It is a command with a lifetime, not saved state: a save taken in the middle of a drop restores the body
+  // as not dropping, which is why it does not appear in the save record.
+  pub drop_frames: int64,
+  // The shapes this body carries besides its own: `parts` holds a shape id per part and (pox, poy,
+  // pang) its offset and angle in the body's frame, so one body can be an L, a T, a hull with a
+  // separate head and foot, or a hurtbox the player never sees. They are shapes on THIS body, not
+  // bodies of their own, so the solver, the events and every query see one body with several
+  // surfaces: mass, impulse and warm starting are unchanged, and a part can rest on static geometry
+  // exactly as the body's own shape can. An empty list costs one length check.
+  pub parts: Vec<int64>,
+  pub pox: Vec<float64>, pub poy: Vec<float64>, pub pang: Vec<float64>,
+  // A trigger is a sensor that keeps its own list of who is inside it: `trig_prev` is that list after
+  // the last step, and `trig_enter`/`trig_exit` are the bodies that crossed the boundary during the
+  // step just taken. The lists are rebuilt from the pair list every step, so a trigger cannot drift
+  // out of step with the contacts the solver sees.
+  pub trigger: bool,
+  pub trig_prev: Vec<int64>, pub trig_enter: Vec<int64>, pub trig_exit: Vec<int64>,
   pub min_x: float64, pub min_y: float64, pub max_x: float64, pub max_y: float64,
 }
 
@@ -114,6 +319,23 @@ pub struct Joint {
   pub p3x: float64, pub p3y: float64, pub p3a: float64,  // weld impulse
   pub lim: float64,           // limit impulse
   pub mot: float64,           // motor impulse
+  // The impulse at which this joint gives way. 0 means it never breaks, which is what every joint
+  // did before this existed.
+  pub max_impulse: float64,
+  // The load this joint is holding: the magnitude of its accumulated impulse on the last step it was
+  // solved. A pair that has gone to sleep keeps the value from its last awake step instead of reading
+  // zero. That is not a stale number: a sleeping body has no changing forces by definition, so the load
+  // it carried when it went quiet is the load it is still carrying. The accumulated impulse itself does
+  // resolve to zero one step after sleep, because nothing feeds the pair gravity any more, and that zero
+  // is the solver answering the right question for a body that does not move.
+  pub load: float64,
+  // Softness. 0 frequency keeps the joint rigid, which is what every joint was before this existed;
+  // otherwise the joint holds its length with a spring at `freq` hertz and damping ratio `damp`.
+  pub freq: float64,
+  pub damp: float64,
+  // Which incarnation of this slot a handle refers to. It goes up when a dead slot is reused, so a
+  // handle taken before the reuse is refused instead of quietly pointing at the new joint.
+  pub gen: int64,
 }
 
 pub struct World {
@@ -139,6 +361,10 @@ pub struct World {
   // tolerance, is what bounds the cost.
   pub adapt_lin: float64, pub adapt_ang: float64,
   pub fixed_dt: float64, pub accum: float64, pub max_steps: int64, pub capped: int64,
+  // Time control: a scale applied to elapsed time before it reaches the accumulator, a pause that
+  // stops stepping without touching the accumulator, and the longest frame in seconds the accumulator
+  // will accept. See `set_time_scale`, `set_paused` and `set_max_frame`.
+  pub time_scale: float64, pub paused: bool, pub max_frame: float64,
   // The substep count this world used on its last step. It is kept across steps so the count is
   // sticky: see `step` for why a count that re-decides from scratch can flip on one ulp.
   pub sub: int64,
@@ -147,6 +373,13 @@ pub struct World {
   pub steps: int64,
   pub bp_pairs: int64, pub n_contacts: int64, pub n_spec: int64,
   pub begin_events: int64, pub end_events: int64,
+  // The pairs behind those two counts this step, as (a, b) id pairs interleaved: a game asking "which
+  // bullet hit which enemy" reads two ids instead of scanning the pair list and diffing it against
+  // last frame. Cleared at the start of every rebuild, so they always describe the last step.
+  pub began: Vec<int64>, pub ended: Vec<int64>,
+  // The joints that broke during the last step, in joint id order. Cleared at the start of every step
+  // like the touch events, so it always describes the step just taken.
+  pub broke: Vec<int64>,
   pub awake_count: int64, pub sleep_count: int64,
 }
 
@@ -302,13 +535,15 @@ fn shape_inertia(m: float64, s: &Shape) -> float64 {
 
 fn empty_body() -> Body {
   return Body {
-    alive: false, kinematic: false, sleeping: false, allow_sleep: true, bullet: false, shape: -1,
-    x: 0.0, y: 0.0, angle: 0.0, vx: 0.0, vy: 0.0, w: 0.0,
+    alive: false, kinematic: false, sleeping: false, allow_sleep: true, bullet: false, sensor: false, one_way: false, layer: 1, mask: -1, shape: -1,
+    x: 0.0, y: 0.0, angle: 0.0, px: 0.0, py: 0.0, pangle: 0.0, vx: 0.0, vy: 0.0, w: 0.0,
     fx: 0.0, fy: 0.0, torque: 0.0,
     mass: 0.0, inv_mass: 0.0, inertia: 0.0, inv_inertia: 0.0,
     restitution: 0.0, friction: 0.4,
     linear_damping: 0.0, angular_damping: 0.0,
-    gravity_scale: 1.0, sleep_time: 0.0,
+    gravity_scale: 1.0, sleep_time: 0.0, carry_x: 0.0, carry_y: 0.0, conv_speed: 0.0, conv_dir_x: 1.0, conv_dir_y: 0.0, drop_frames: 0,
+    parts: Vec::new(), pox: Vec::new(), poy: Vec::new(), pang: Vec::new(),
+    trigger: false, trig_prev: Vec::new(), trig_enter: Vec::new(), trig_exit: Vec::new(),
     min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0,
   };
 }
@@ -320,7 +555,7 @@ fn empty_joint() -> Joint {
     rest: 0.0, ref_angle: 0.0, lower: 0.0, upper: 0.0,
     use_limit: false, motor_speed: 0.0, max_motor_impulse: 0.0, use_motor: false,
     p: 0.0, p2x: 0.0, p2y: 0.0, p2a: 0.0,
-    p3x: 0.0, p3y: 0.0, p3a: 0.0, lim: 0.0, mot: 0.0,
+    p3x: 0.0, p3y: 0.0, p3a: 0.0, lim: 0.0, mot: 0.0, max_impulse: 0.0, load: 0.0, freq: 0.0, damp: 0.0, gen: 0,
   };
 }
 
@@ -346,9 +581,10 @@ pub fn new(gx: float64, gy: float64) -> World {
     bodies: Vec::new(), shapes: Vec::new(), pairs: Vec::new(), joints: Vec::new(),
     gx: g1, gy: g2, vel_iters: 10, pos_iters: 4, vel_cap: 50, cap_hits: 0, isl_root: -1, isl: Vec::new(), adapt_lin: 0.05, adapt_ang: 0.05,
     fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8, capped: 0, sub: 1,
+    time_scale: 1.0, paused: false, max_frame: 0.25,
     sleep_enabled: true, sleep_lin: 0.05, sleep_ang: 0.05, sleep_after: 0.5,
     steps: 0, bp_pairs: 0, n_contacts: 0, n_spec: 0,
-    begin_events: 0, end_events: 0, awake_count: 0, sleep_count: 0,
+    begin_events: 0, end_events: 0, began: Vec::new(), ended: Vec::new(), broke: Vec::new(), awake_count: 0, sleep_count: 0,
   };
 }
 
@@ -413,6 +649,8 @@ fn push_body(w: &mut World, s: Shape, x: float64, y: float64, angle: float64, ma
   return id;
 }
 
+// A circle at (x, y), which is its centre, with radius r - the radius, not the diameter: a circle of
+// r 0.5 reaches 0.5 from its centre in every direction.
 pub fn add_circle(w: &mut World, x: float64, y: float64, r: float64, mass: float64) -> int64 {
   if !in_range(x) || !in_range(y) { return -1; }
   if !fin(r) || !(r > 0.0) || r > MAXP { return -1; }
@@ -420,10 +658,16 @@ pub fn add_circle(w: &mut World, x: float64, y: float64, r: float64, mass: float
   return push_body(w, circle_shape(r), x, y, 0.0, mass, false);
 }
 
+// A box centred on (x, y). width and height are FULL extents, not half: a box of 2 x 10 spans 1 unit
+// either side of x and 5 units either side of y, so a 2 x 10 box at (10, 0) covers x 9..11 and
+// y -5..5. Every add_* function that takes a size takes it the same way, and a raycast at that box
+// from the left reports its face at x 9.
 pub fn add_box(w: &mut World, x: float64, y: float64, width: float64, height: float64, mass: float64) -> int64 {
   return add_box_rot(w, x, y, width, height, 0.0, mass);
 }
 
+// The same box, rotated by angle radians about its centre. width and height are full extents here
+// too, and angle grows clockwise on a screen whose y grows downward.
 pub fn add_box_rot(w: &mut World, x: float64, y: float64, width: float64, height: float64, angle: float64, mass: float64) -> int64 {
   if !in_range(x) || !in_range(y) { return -1; }
   if !fin(width) || !(width > 0.0) || width > MAXP { return -1; }
@@ -475,12 +719,288 @@ pub fn add_static_circle(w: &mut World, x: float64, y: float64, r: float64) -> i
   return add_circle(w, x, y, r, 0.0);
 }
 
+// A static box: centred on (x, y), with full extents for width and height. This is the call a level
+// is built from, so it is worth saying twice: a 2 x 10 box at (10, 0) covers x 9..11 and y -5..5.
 pub fn add_static_box(w: &mut World, x: float64, y: float64, width: float64, height: float64) -> int64 {
   return add_box(w, x, y, width, height, 0.0);
 }
 
+// ---- slopes ----
+// A slope is a triangle, not a rotated box: a rotated box has a slope on both faces and its ends stick out
+// of the cell, so a level made of them has a lip at every join. These four directions name which corner the
+// diagonal runs to, and the solid part is below it (or above it, for the two ceiling directions):
+//
+//   SLOPE_RISES_RIGHT   solid under the diagonal from the bottom-left corner to the top-right corner
+//   SLOPE_RISES_LEFT    solid under the diagonal from the top-left corner to the bottom-right corner
+//   SLOPE_CEIL_RISES_RIGHT  solid above the diagonal from the top-left corner to the bottom-right corner
+//   SLOPE_CEIL_RISES_LEFT   solid above the diagonal from the top-right corner to the bottom-left corner
+//
+// The rectangle is (x, y) with full extents, the same convention as add_box, so a 1 x 1 slope at (0, 0)
+// covers x -0.5..0.5 and y -0.5..0.5 and its surface runs through the two opposite corners.
+//
+// Two numbers worth having before a level is built on one. Friction mixes as sqrt(fa*fb), and a 45 degree
+// face needs friction above 1.0 to hold a resting body: tan 45 is exactly 1, so a circle with friction 1.0
+// on a 45 degree slope slides off. Measured on the interpreter: the circle presses on the face at exactly
+// the tangent distance -r*sqrt 2 from the line and then runs down it and off the end, ending at
+// (-11.71, 98.00) after 300 steps. A shallower face holds. So a 45 degree slope is walkable by a character
+// controller or not at all, and it is not a resting surface for a body.
+pub const SLOPE_RISES_RIGHT: int64 = 0;
+pub const SLOPE_RISES_LEFT: int64 = 1;
+pub const SLOPE_CEIL_RISES_RIGHT: int64 = 2;
+pub const SLOPE_CEIL_RISES_LEFT: int64 = 3;
+// The two grid cell kinds that are not a slope direction. -1 is an ordinary solid cell and 4 is a
+// one-way platform, which a body lands on from above and passes through from below.
+pub const TILE_SOLID: int64 = -1;
+pub const TILE_ONE_WAY: int64 = 4;
+
+fn slope_verts(x: float64, y: float64, width: float64, height: float64, dir: int64) -> Vec<float64> {
+  let l = x - width * 0.5;
+  let r = x + width * 0.5;
+  let t = y - height * 0.5;
+  let b = y + height * 0.5;
+  var v: Vec<float64> = Vec::new();
+  if dir == SLOPE_RISES_RIGHT { v.push(l); v.push(b); v.push(r); v.push(b); v.push(r); v.push(t); }
+  if dir == SLOPE_RISES_LEFT { v.push(r); v.push(b); v.push(l); v.push(b); v.push(l); v.push(t); }
+  if dir == SLOPE_CEIL_RISES_RIGHT { v.push(l); v.push(t); v.push(r); v.push(t); v.push(r); v.push(b); }
+  if dir == SLOPE_CEIL_RISES_LEFT { v.push(r); v.push(t); v.push(l); v.push(t); v.push(l); v.push(b); }
+  return v;
+}
+
+// The triangle is placed by its centroid, because add_polygon recentres vertices on their centroid: passing
+// the rectangle's centre instead would shift the slope by a sixth of the cell in both axes, which is small
+// enough to look almost right and wrong enough to make a character catch on a join.
+pub fn add_slope(w: &mut World, x: float64, y: float64, width: float64, height: float64, dir: int64, mass: float64) -> int64 {
+  if !in_range(x) || !in_range(y) { return -1; }
+  if !fin(width) || !(width > 0.0) || width > MAXP { return -1; }
+  if !fin(height) || !(height > 0.0) || height > MAXP { return -1; }
+  if dir < 0 || dir > 3 { return -1; }
+  if !mass_ok(mass) { return -1; }
+  let v = slope_verts(x, y, width, height, dir);
+  let cx = (v[0] + v[2] + v[4]) / 3.0;
+  let cy = (v[1] + v[3] + v[5]) / 3.0;
+  var rel: Vec<float64> = Vec::new();
+  var i: uint64 = 0;
+  while i + 1 < v.len() {
+    rel.push(v[i] - cx);
+    rel.push(v[i + 1] - cy);
+    i += 2;
+  }
+  return add_polygon(w, cx, cy, &rel, mass);
+}
+
+// The tilemap-facing one: give it the grid cell and the grid's origin and tile size, the same three numbers
+// add_tiles takes, and it works out where that cell's centre is. A level builder that places slopes by
+// centroid is off by a third of a cell in both axes and reads it as the engine being wrong, so the corner
+// convention lives in the function that owns the grid rather than in a comment on the one that does not.
+pub fn add_tile_slope(w: &mut World, col: int64, row: int64, tile: float64, x0: float64, y0: float64, dir: int64) -> int64 {
+  if col < 0 || row < 0 { return -1; }
+  if !fin(tile) || !(tile > 0.0) || !fin(x0) || !fin(y0) { return -1; }
+  return add_slope(w, x0 + (col as float64 + 0.5) * tile, y0 + (row as float64 + 0.5) * tile, tile, tile, dir, 0.0);
+}
+
+pub fn add_static_slope(w: &mut World, x: float64, y: float64, width: float64, height: float64, dir: int64) -> int64 {
+  return add_slope(w, x, y, width, height, dir, 0.0);
+}
+
 pub fn add_static_box_rot(w: &mut World, x: float64, y: float64, width: float64, height: float64, angle: float64) -> int64 {
   return add_box_rot(w, x, y, width, height, angle, 0.0);
+}
+
+// A one-way platform: a solid box a character can jump up through and then stand on. It stops a disc
+// only on the way down, and only when the disc started above its top face, so a jump from underneath
+// passes and a landing holds. Without this every 2D platformer hand-rolls the same rule in Ruu - cast,
+// look at the body id, compare the heights, throw the hit away - and gets the drop-through key wrong.
+//
+// It is a full-extents box like add_static_box: width and height are the whole box and (x, y) is the
+// centre. One-way applies to the query path a character uses (cast_circle, cast_circle_solid,
+// move_circle, move_circle_solid, raycast), not to the rigid-body solver: a dynamic body falls
+// through it, because a solver contact has no "which way was it going" to test.
+pub fn add_oneway_box(w: &mut World, x: float64, y: float64, width: float64, height: float64) -> int64 {
+  let id = add_static_box(w, x, y, width, height);
+  if id >= 0 { w.bodies[id as uint64].one_way = true; }
+  return id;
+}
+
+// Mark an existing body one-way, which is what a platform drawn from a grid needs: add_tiles returns
+// ids, and the row a game drew its jump-through platforms in is the row it marks.
+// The body a disc is standing on, or -1. This is the grounded cast reduced to an id, which is what a
+// game needs and cannot get from a normal: a character that is standing on a moving platform has to
+// know which platform, so it can be carried by the same delta the platform moved.
+pub fn ground_body(w: &World, cx: float64, cy: float64, r: float64, reach: float64, min_ny: float64) -> int64 {
+  if !fin(reach) || !(reach > 0.0) { return -1; }
+  let h = cast_circle_solid(w, cx, cy, r, 0.0, reach) ?? no_ray();
+  if h.fraction <= 1.0 && h.ny <= min_ny { return h.body; }
+  return -1;
+}
+
+// Shift a static or kinematic body by a delta: a moving platform. The module moves the platform and
+// keeps its cached box in step; carrying the character is the caller adding the same delta to whatever
+// ground_body named, which is the one line a game would otherwise write twice with different signs.
+fn push_along(w: &mut World, i: int64, px: float64, py: float64) {
+  if !valid(w, i) { return; }
+  let nx = w.bodies[i as uint64].x + px;
+  let ny = w.bodies[i as uint64].y + py;
+  set_position(w, i, nx, ny);
+}
+
+// Shift a static or kinematic body by a delta, and carry or push whatever was against the face it
+// moves into. A teleport plus penetration correction has no direction, and that produced two
+// failures: a body resting on the platform has gone to sleep and is not integrated, so it is left
+// behind (measured on js: a crate at y -18.49 while the lift's top face reached -65, asleep, no
+// contact pair), and at speed the penetration correction pushes the body out of whichever face is
+// nearer, so the same crate ended 113.85 units below the platform. A sweep has a direction by
+// construction: anything resting on the face the platform moves into, within half a unit of it
+// before the move, is displaced by exactly the amount it was overlapped, and woken, so the reported
+// state follows from the motion instead of from a separate call.
+//
+// The axis of motion is the larger of |dx| and |dy|; a diagonal move carries along that axis only.
+// A body squeezed between the platform and another body is displaced into it and left to the solver.
+// The velocity of a kinematic platform: a body with no mass that moves because something says so.
+// `set_velocity` refuses a massless body on purpose - a velocity handed to a static wall would be a
+// promise the integrator does not keep - so a platform's velocity has its own door, and that door only
+// opens for a kinematic body.
+pub fn set_platform_velocity(w: &mut World, id: int64, vx0: float64, vy0: float64) -> bool {
+  if !valid(w, id) || !w.bodies[id as uint64].kinematic { return false; }
+  if !fin(vx0) || !fin(vy0) { return false; }
+  w.bodies[id as uint64].vx = clampv(vx0);
+  w.bodies[id as uint64].vy = clampv(vy0);
+  return true;
+}
+
+pub fn set_platform_spin(w: &mut World, id: int64, av: float64) -> bool {
+  if !valid(w, id) || !w.bodies[id as uint64].kinematic { return false; }
+  if !fin(av) { return false; }
+  w.bodies[id as uint64].w = clampv(av);
+  return true;
+}
+
+// A conveyor belt: the speed of this body's surface along x. Whatever rests on the body is dragged toward
+// that speed by the friction it already has, and a character standing on it is carried by it. It is not a
+// motion, so the body does not move: a belt is usually a static box with a surface speed.
+pub fn set_conveyor(w: &mut World, id: int64, speed: float64) -> bool {
+  if !valid(w, id) || !fin(speed) { return false; }
+  w.bodies[id as uint64].conv_speed = clampv(speed);
+  wake(w, id);
+  return true;
+}
+
+// The direction the surface runs in, which is what a belt on a ramp needs: the tangent of the face it is on.
+// It is normalised here, so a caller can pass the face's own axis without normalising it first.
+pub fn set_conveyor_dir(w: &mut World, id: int64, dx: float64, dy: float64) -> bool {
+  if !valid(w, id) || !fin(dx) || !fin(dy) { return false; }
+  let len = glmath::sqrt(dx * dx + dy * dy);
+  if !(len > 1.0e-9) { return false; }
+  w.bodies[id as uint64].conv_dir_x = dx / len;
+  w.bodies[id as uint64].conv_dir_y = dy / len;
+  wake(w, id);
+  return true;
+}
+
+// Let a body fall through one-way platforms for `frames` fixed steps, which is the body-side version of the
+// character's drop key. Only a body with mass can drop: a static platform has nothing to drop.
+pub fn drop_through(w: &mut World, id: int64, frames: int64) -> bool {
+  if !valid(w, id) || frames < 0 { return false; }
+  if w.bodies[id as uint64].inv_mass <= 0.0 { return false; }
+  w.bodies[id as uint64].drop_frames = frames;
+  wake(w, id);
+  return true;
+}
+
+pub fn drop_frames(w: &World, id: int64) -> int64 {
+  if !valid(w, id) { return 0; }
+  return w.bodies[id as uint64].drop_frames;
+}
+
+pub fn conveyor(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  return w.bodies[id as uint64].conv_speed;
+}
+
+pub fn conveyor_dir_x(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 1.0; }
+  return w.bodies[id as uint64].conv_dir_x;
+}
+
+pub fn conveyor_dir_y(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  return w.bodies[id as uint64].conv_dir_y;
+}
+
+pub fn platform_velocity_x(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  return w.bodies[id as uint64].vx;
+}
+
+pub fn platform_velocity_y(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  return w.bodies[id as uint64].vy;
+}
+
+pub fn platform_spin(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  return w.bodies[id as uint64].w;
+}
+
+pub fn move_platform(w: &mut World, id: int64, dx: float64, dy: float64) -> bool {
+  if !valid(w, id) || !fin(dx) || !fin(dy) { return false; }
+  let ominx = w.bodies[id as uint64].min_x;
+  let ominy = w.bodies[id as uint64].min_y;
+  let omaxx = w.bodies[id as uint64].max_x;
+  let omaxy = w.bodies[id as uint64].max_y;
+  if !set_position(w, id, w.bodies[id as uint64].x + dx, w.bodies[id as uint64].y + dy) { return false; }
+  w.bodies[id as uint64].carry_x = w.bodies[id as uint64].carry_x + dx;
+  w.bodies[id as uint64].carry_y = w.bodies[id as uint64].carry_y + dy;
+  let nminx = w.bodies[id as uint64].min_x;
+  let nminy = w.bodies[id as uint64].min_y;
+  let nmaxx = w.bodies[id as uint64].max_x;
+  let nmaxy = w.bodies[id as uint64].max_y;
+  let vertical = glmath::abs(dy) >= glmath::abs(dx);
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if i != id && w.bodies[i as uint64].alive && w.bodies[i as uint64].inv_mass > 0.0 {
+      let bminx = w.bodies[i as uint64].min_x;
+      let bminy = w.bodies[i as uint64].min_y;
+      let bmaxx = w.bodies[i as uint64].max_x;
+      let bmaxy = w.bodies[i as uint64].max_y;
+      if bmaxx >= ominx && bminx <= omaxx && bmaxy >= ominy && bminy <= omaxy {
+        var px: float64 = 0.0;
+        var py: float64 = 0.0;
+        if vertical && dy < 0.0 && bmaxy >= ominy - 0.5 && bmaxy <= ominy + 0.5 {
+          let over = bmaxy - nminy;
+          if over > 0.0 { py = -over; }
+        }
+        if vertical && dy > 0.0 && bminy >= omaxy - 0.5 && bminy <= omaxy + 0.5 {
+          let over = nmaxy - bminy;
+          if over > 0.0 { py = over; }
+        }
+        if !vertical && dx < 0.0 && bmaxx >= ominx - 0.5 && bmaxx <= ominx + 0.5 {
+          let over = bmaxx - nminx;
+          if over > 0.0 { px = -over; }
+        }
+        if !vertical && dx > 0.0 && bminx >= omaxx - 0.5 && bminx <= omaxx + 0.5 {
+          let over = nmaxx - bminx;
+          if over > 0.0 { px = over; }
+        }
+        if px != 0.0 || py != 0.0 { push_along(w, i, px, py); }
+        if w.bodies[i as uint64].sleeping &&
+           bmaxx >= nminx - 0.5 && bminx <= nmaxx + 0.5 && bmaxy >= nminy - 0.5 && bminy <= nmaxy + 0.5 {
+          wake(w, i);
+        }
+      }
+    }
+    i += 1;
+  }
+  return true;
+}
+
+pub fn set_one_way(w: &mut World, id: int64, on: bool) {
+  if valid(w, id) { w.bodies[id as uint64].one_way = on; }
+}
+
+pub fn is_one_way(w: &World, id: int64) -> bool {
+  if !valid(w, id) { return false; }
+  return w.bodies[id as uint64].one_way;
 }
 
 pub fn add_static_polygon(w: &mut World, x: float64, y: float64, verts: &Vec<float64>) -> int64 {
@@ -517,33 +1037,71 @@ pub fn count(w: &World) -> int64 {
 
 // ---- body access ----
 
-fn update_aabb(w: &mut World, id: int64, margin: float64) {
-  let b = w.bodies[id as uint64];
-  let s = w.shapes[b.shape as uint64];
+// One shape of a body, placed in the world: slot 0 is the body's own shape and slot k >= 1 is the
+// k-1'th part, whose offset and angle are in the body's frame.
+struct Pose { pub x: float64, pub y: float64, pub angle: float64, pub shape: int64 }
+
+fn part_count(b: &Body) -> int64 { return 1 + b.parts.len() as int64; }
+
+fn part_pose(b: &Body, k: int64) -> Pose {
+  if k <= 0 { return Pose { x: b.x, y: b.y, angle: b.angle, shape: b.shape }; }
+  let i = k - 1;
   let c = fmath::cos(b.angle);
   let sn = fmath::sin(b.angle);
+  let ox = b.pox[i as uint64];
+  let oy = b.poy[i as uint64];
+  return Pose {
+    x: b.x + c * ox - sn * oy,
+    y: b.y + sn * ox + c * oy,
+    angle: b.angle + b.pang[i as uint64],
+    shape: b.parts[i as uint64],
+  };
+}
+
+// The body as it would be if this pose were its whole pose, which is what the manifold functions
+// take: a circle manifold reads the body's centre and a polygon manifold reads its world vertices.
+fn pose_body(b: Body, p: Pose) -> Body {
+  var o = b;
+  o.x = p.x;
+  o.y = p.y;
+  o.angle = p.angle;
+  o.shape = p.shape;
+  return o;
+}
+
+fn update_aabb(w: &mut World, id: int64, margin: float64) {
+  let b = w.bodies[id as uint64];
   var minx = MAXP;
   var miny = MAXP;
   var maxx = -MAXP;
   var maxy = -MAXP;
-  if s.kind == 0 {
-    minx = b.x - s.radius;
-    maxx = b.x + s.radius;
-    miny = b.y - s.radius;
-    maxy = b.y + s.radius;
-  } else {
-    var i: int64 = 0;
-    while i < s.count {
-      let lx = s.vx[i as uint64];
-      let ly = s.vy[i as uint64];
-      let wx = b.x + c * lx - sn * ly;
-      let wy = b.y + sn * lx + c * ly;
-      if wx < minx { minx = wx; }
-      if wx > maxx { maxx = wx; }
-      if wy < miny { miny = wy; }
-      if wy > maxy { maxy = wy; }
-      i += 1;
+  var k: int64 = 0;
+  let n = part_count(&b);
+  while k < n {
+    let p = part_pose(&b, k);
+    let sh = w.shapes[p.shape as uint64];
+    if sh.kind == 0 {
+      if p.x - sh.radius < minx { minx = p.x - sh.radius; }
+      if p.x + sh.radius > maxx { maxx = p.x + sh.radius; }
+      if p.y - sh.radius < miny { miny = p.y - sh.radius; }
+      if p.y + sh.radius > maxy { maxy = p.y + sh.radius; }
+    } else {
+      let c = fmath::cos(p.angle);
+      let sn = fmath::sin(p.angle);
+      var i: int64 = 0;
+      while i < sh.count {
+        let lx = sh.vx[i as uint64];
+        let ly = sh.vy[i as uint64];
+        let wx = p.x + c * lx - sn * ly;
+        let wy = p.y + sn * lx + c * ly;
+        if wx < minx { minx = wx; }
+        if wx > maxx { maxx = wx; }
+        if wy < miny { miny = wy; }
+        if wy > maxy { maxy = wy; }
+        i += 1;
+      }
     }
+    k += 1;
   }
   w.bodies[id as uint64].min_x = minx - margin;
   w.bodies[id as uint64].min_y = miny - margin;
@@ -551,11 +1109,73 @@ fn update_aabb(w: &mut World, id: int64, margin: float64) {
   w.bodies[id as uint64].max_y = maxy + margin;
 }
 
+// Adds a polygon shape to a body as a part, at an offset and angle in the body's own frame. The
+// body keeps its own shape and its mass; the part is another surface the body carries. Returns the
+// body's id, or -1 when the vertex list is not a polygon or the offsets are not finite numbers.
+pub fn add_part(w: &mut World, parent: int64, verts: &Vec<float64>, ox: float64, oy: float64, ang: float64) -> int64 {
+  if !valid(w, parent) { return -1; }
+  if !fin(ox) || !fin(oy) || !fin(ang) { return -1; }
+  if verts.len() % 2 != 0 { return -1; }
+  var vx: Vec<float64> = Vec::new();
+  var vy: Vec<float64> = Vec::new();
+  var i: uint64 = 0;
+  while i + 1 < verts.len() {
+    vx.push(verts[i]);
+    vy.push(verts[i + 1]);
+    i += 2;
+  }
+  let sh = poly_shape(&vx, &vy) ?? empty_shape();
+  if sh.count < 3 { return -1; }
+  return add_part_shape(w, parent, sh, ox, oy, ang);
+}
+
+// The same for a circle part: a hurtbox, a foot, a head.
+pub fn add_part_circle(w: &mut World, parent: int64, r: float64, ox: float64, oy: float64) -> int64 {
+  if !valid(w, parent) { return -1; }
+  if !fin(ox) || !fin(oy) { return -1; }
+  if !fin(r) || !(r > 0.0) || r > MAXP { return -1; }
+  return add_part_shape(w, parent, circle_shape(r), ox, oy, 0.0);
+}
+
+fn add_part_shape(w: &mut World, parent: int64, sh: Shape, ox: float64, oy: float64, ang: float64) -> int64 {
+  w.shapes.push(sh);
+  let sid = w.shapes.len() as int64 - 1;
+  w.bodies[parent as uint64].parts.push(sid);
+  w.bodies[parent as uint64].pox.push(ox);
+  w.bodies[parent as uint64].poy.push(oy);
+  w.bodies[parent as uint64].pang.push(ang);
+  update_aabb(w, parent, 2.0 * SLOP);
+  return parent;
+}
+
+// How many shapes a body carries in total: its own plus its parts.
+pub fn shape_count(w: &World, id: int64) -> int64 {
+  if !valid(w, id) { return 0; }
+  return part_count(&w.bodies[id as uint64]);
+}
+
 pub fn x(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].x; }
 pub fn y(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].y; }
+
+// The body's axis-aligned bounds as [min_x, min_y, max_x, max_y], from the box cached on the body -
+// so this works for a circle, a rotated box and a tile rectangle alike, and costs four reads. A game
+// that drew a level from a grid needs this to know how big the thing it named came out; before this
+// there was no way to ask, and the caller had to keep its own copy of the numbers it passed in.
+pub fn bounds(w: &World, id: int64) -> Vec<float64> {
+  var out: Vec<float64> = Vec::new();
+  if !valid(w, id) { return out; }
+  let b = &w.bodies[id as uint64];
+  out.push(b.min_x);
+  out.push(b.min_y);
+  out.push(b.max_x);
+  out.push(b.max_y);
+  return out;
+}
 pub fn angle(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].angle; }
 pub fn vx(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vx; }
 pub fn vy(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vy; }
+pub fn velocity_x(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vx; }
+pub fn velocity_y(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].vy; }
 pub fn angular_velocity(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].w; }
 pub fn mass(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].mass; }
 pub fn inv_mass(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].inv_mass; }
@@ -664,6 +1284,28 @@ pub fn set_gravity_scale(w: &mut World, id: int64, s: float64) -> bool {
   return true;
 }
 
+// Marks a body as one that must not tunnel. What it does is specific: it counts this body in the
+// world's substep ratio even when the body is above the 7-extent cap. Below the cap every body is
+// counted anyway, so the flag matters exactly for the extreme body - the one moving hundreds of its
+// own extents per step - which is otherwise left out of that count by design, so that one bullet
+// cannot make every other body in the world take four substeps. Setting the flag asks the world to
+// pay that cost for this body. Measured in physics_platform.ruu at 8,192,000 units/s: the world takes
+// 1 substep with the flag clear and 4 with it set, and the capped-body count goes 1 to 0.
+//
+// It does not change where the body stops. The swept contact already stops it at the wall's face at
+// every speed tested, flag or clear, so this is a cost decision and not a correctness one - which is
+// the thing a game author needs to know before reaching for it.
+//
+// What it costs, js backend, 30 steps, a hundred bodies at 3,000 units/s, flag clear against flag set:
+// while the bullets keep flying (they miss the wall) +110.2 per cent, because the world takes four
+// substeps for every body instead of one; when they hit a wall and stop within four steps, +17.7 per
+// cent, because the count is recomputed from live velocities every step and falls back to one once
+// they stop. One flagged body among ninety-nine: +113.9 per cent while it stays fast (749 ms against
+// 1,602 ms), which is the number to budget for. Below the cap the flag does nothing at all - the body
+// is counted anyway - and it measures -0.8 per cent, which is noise. Unflagged, a capped body costs
+// the world +2.9 per cent and relies on the swept contact. A body in the band (25 to 168 units/s at
+// radius 0.4) needs no flag to raise the count, and costs the world +137.5 per cent when it is one
+// body among ninety-nine asleep - which is why the cap exists and why the flag is the way to opt in.
 pub fn set_bullet(w: &mut World, id: int64, on: bool) -> bool {
   if !valid(w, id) { return false; }
   w.bodies[id as uint64].bullet = on;
@@ -812,6 +1454,28 @@ fn poly_world(b: &Body, s: &Shape) -> Poly {
     i += 1;
   }
   return p;
+}
+
+// The same placement for a pose that is not a body's own: a part's frame, and the frame a shape
+// would be in if the body's angle and offset were applied to it.
+fn poly_world_pose(p: Pose, s: &Shape) -> Poly {
+  let c = fmath::cos(p.angle);
+  let sn = fmath::sin(p.angle);
+  var q = empty_poly();
+  q.count = s.count;
+  var i: int64 = 0;
+  while i < s.count {
+    let lx = s.vx[i as uint64];
+    let ly = s.vy[i as uint64];
+    q.x[i as uint64] = p.x + c * lx - sn * ly;
+    q.y[i as uint64] = p.y + sn * lx + c * ly;
+    let lnx = s.nx[i as uint64];
+    let lny = s.ny[i as uint64];
+    q.nx[i as uint64] = c * lnx - sn * lny;
+    q.ny[i as uint64] = sn * lnx + c * lny;
+    i += 1;
+  }
+  return q;
 }
 
 fn man_point(m: &mut Man, i: int64, ax: float64, ay: float64, bx: float64, by: float64, sep: float64, cid: int64) {
@@ -1104,21 +1768,138 @@ fn man_poly_poly(pa: Poly, pb: Poly) -> Man {
   return m;
 }
 
+// One shape pair's manifold. Everything the manifold functions need is in the pose, so a body's own
+// shape and its parts go through exactly the same code.
+fn collide_pose(w: &World, ba: Body, pa: Pose, bb: Body, pb: Pose) -> Man {
+  let sa = w.shapes[pa.shape as uint64];
+  let sb = w.shapes[pb.shape as uint64];
+  if sa.kind == 0 && sb.kind == 0 {
+    return man_circle_circle(pose_body(ba, pa), sa.radius, pose_body(bb, pb), sb.radius);
+  }
+  if sa.kind == 1 && sb.kind == 0 {
+    let aaa = pose_body(ba, pa);
+    return man_poly_circle(poly_world(&aaa, &sa), pb.x, pb.y, sb.radius);
+  }
+  if sa.kind == 0 && sb.kind == 1 {
+    let bbb = pose_body(bb, pb);
+    return man_flip(man_poly_circle(poly_world(&bbb, &sb), pa.x, pa.y, sa.radius));
+  }
+  let aaa = pose_body(ba, pa);
+  let bbb = pose_body(bb, pb);
+  return man_poly_poly(poly_world(&aaa, &sa), poly_world(&bbb, &sb));
+}
+
+// The manifold between two bodies, over every shape each one carries. The solver holds two points
+// and one normal per pair, so the points kept are the two deepest that share the deepest point's
+// normal: a body with two feet on a floor gets one point per foot, which is what holds it level.
+// A surface whose normal disagrees with the deepest one is left to its own pair, which is the same
+// limit the engine has always had - one normal per pair.
 fn collide_pair(w: &World, a: int64, b: int64) -> Man {
   let ba = w.bodies[a as uint64];
   let bb = w.bodies[b as uint64];
-  let sa = w.shapes[ba.shape as uint64];
-  let sb = w.shapes[bb.shape as uint64];
-  if sa.kind == 0 && sb.kind == 0 {
-    return man_circle_circle(ba, sa.radius, bb, sb.radius);
+  let na = part_count(&ba);
+  let nb = part_count(&bb);
+  if na == 1 && nb == 1 {
+    let pa0 = part_pose(&ba, 0);
+    let pb0 = part_pose(&bb, 0);
+    return collide_pose(w, ba, pa0, bb, pb0);
   }
-  if sa.kind == 1 && sb.kind == 0 {
-    return man_poly_circle(poly_world(&ba, &sa), bb.x, bb.y, sb.radius);
+  var deepest = 1.0e300;
+  var bnx = 0.0;
+  var bny = 0.0;
+  var k: int64 = 0;
+  while k < na {
+    var l: int64 = 0;
+    while l < nb {
+      let ba1 = w.bodies[a as uint64];
+      let bb1 = w.bodies[b as uint64];
+      let pa1 = part_pose(&ba1, k);
+      let pb1 = part_pose(&bb1, l);
+      let m = collide_pose(w, ba1, pa1, bb1, pb1);
+      var q: int64 = 0;
+      while q < m.n {
+        if m.sep[q as uint64] < deepest {
+          deepest = m.sep[q as uint64];
+          bnx = m.nx;
+          bny = m.ny;
+        }
+        q += 1;
+      }
+      l += 1;
+    }
+    k += 1;
   }
-  if sa.kind == 0 && sb.kind == 1 {
-    return man_flip(man_poly_circle(poly_world(&bb, &sb), ba.x, ba.y, sa.radius));
+  // A separated pair still returns its closest speculative point, exactly as the single-shape path
+  // does: that point is what lets a fast body approach by its own separation this step instead of
+  // crossing a thin collider in one jump. Filtering on a negative separation here drops the one
+  // contact a compound body needs to be stopped at all.
+  if deepest > 1.0e299 { return empty_man(); }
+  var have: int64 = 0;
+  var s0 = 0.0;
+  var x0 = 0.0;
+  var y0 = 0.0;
+  var u0 = 0.0;
+  var v0 = 0.0;
+  var c0: int64 = 0;
+  var s1 = 0.0;
+  var x1 = 0.0;
+  var y1 = 0.0;
+  var u1 = 0.0;
+  var v1 = 0.0;
+  var c1: int64 = 0;
+  k = 0;
+  while k < na {
+    var l2: int64 = 0;
+    while l2 < nb {
+      let ba3 = w.bodies[a as uint64];
+      let bb3 = w.bodies[b as uint64];
+      let pa3 = part_pose(&ba3, k);
+      let pb3 = part_pose(&bb3, l2);
+      let m = collide_pose(w, ba3, pa3, bb3, pb3);
+      var q: int64 = 0;
+      while q < m.n {
+        // The feature id is offset by the shape pair, so warm starting still matches the same point
+        // of the same surface from one step to the next.
+        if m.nx * bnx + m.ny * bny > 0.999 {
+          let sp = m.sep[q as uint64];
+          let cd = (k * 8 + l2) * 100000 + m.cid[q as uint64];
+          if have == 0 {
+            s0 = sp; x0 = m.ax[q as uint64]; y0 = m.ay[q as uint64];
+            u0 = m.bx[q as uint64]; v0 = m.by[q as uint64]; c0 = cd;
+            have = 1;
+          } else if sp < s0 {
+            s1 = s0; x1 = x0; y1 = y0; u1 = u0; v1 = v0; c1 = c0;
+            s0 = sp; x0 = m.ax[q as uint64]; y0 = m.ay[q as uint64];
+            u0 = m.bx[q as uint64]; v0 = m.by[q as uint64]; c0 = cd;
+            have = 2;
+          } else if have == 1 {
+            s1 = sp; x1 = m.ax[q as uint64]; y1 = m.ay[q as uint64];
+            u1 = m.bx[q as uint64]; v1 = m.by[q as uint64]; c1 = cd;
+            have = 2;
+          } else if sp < s1 {
+            s1 = sp; x1 = m.ax[q as uint64]; y1 = m.ay[q as uint64];
+            u1 = m.bx[q as uint64]; v1 = m.by[q as uint64]; c1 = cd;
+          }
+        }
+        q += 1;
+      }
+      l2 += 1;
+    }
+    k += 1;
   }
-  return man_poly_poly(poly_world(&ba, &sa), poly_world(&bb, &sb));
+  var out = empty_man();
+  out.n = have;
+  out.nx = bnx;
+  out.ny = bny;
+  if have >= 1 {
+    out.sep[0 as uint64] = s0; out.ax[0 as uint64] = x0; out.ay[0 as uint64] = y0;
+    out.bx[0 as uint64] = u0; out.by[0 as uint64] = v0; out.cid[0 as uint64] = c0;
+  }
+  if have >= 2 {
+    out.sep[1 as uint64] = s1; out.ax[1 as uint64] = x1; out.ay[1 as uint64] = y1;
+    out.bx[1 as uint64] = u1; out.by[1 as uint64] = v1; out.cid[1 as uint64] = c1;
+  }
+  return out;
 }
 
 // ---- broadphase: sweep and prune over swept boxes ----
@@ -1236,7 +2017,10 @@ fn collect_pairs(w: &mut World, dt: float64) -> Vec<int64> {
         let da = ba.inv_mass > 0.0 && !ba.sleeping;
         let db = bb.inv_mass > 0.0 && !bb.sleeping;
         let dyna = ba.inv_mass > 0.0 || bb.inv_mass > 0.0;
-        if dyna {
+        // The filter: both sides must agree, so "the bullets do not hit the player" and "the player
+        // does not hit the bullets" are one statement written on each body, and a pair that either
+        // side refuses is never built - it costs no manifold and no wake.
+        if dyna && (ba.mask & bb.layer) != 0 && (bb.mask & ba.layer) != 0 {
           if da && bb.inv_mass > 0.0 && bb.sleeping { wake(w, pb.id); }
           if db && ba.inv_mass > 0.0 && ba.sleeping { wake(w, pa.id); }
           var lo = pa.id;
@@ -1268,10 +2052,21 @@ fn world_of(b: &Body, lx: float64, ly: float64) -> (float64, float64) {
   return (b.x + c * lx - sn * ly, b.y + sn * lx + c * ly);
 }
 
+fn oneway_man_ok(w: &World, a: int64, b: int64, m: Man) -> bool {
+  // A body that is dropping ignores one-way platforms entirely for as long as the drop lasts, whichever side
+  // of the pair it is on: the question "from above or below" does not apply to something on its way through.
+  if w.bodies[a as uint64].drop_frames > 0 || w.bodies[b as uint64].drop_frames > 0 { return false; }
+  if w.bodies[a as uint64].one_way && !(m.ny < 0.0) { return false; }
+  if w.bodies[b as uint64].one_way && !(m.ny > 0.0) { return false; }
+  return true;
+}
+
 // Rebuilds the pair list from the broadphase keys, keeping warm-start impulses whose feature ids
 // still match, and counting begin/end touch events.
 fn rebuild_pairs(w: &mut World, keys: Vec<int64>, dt: float64) {
   var np: Vec<Pair> = Vec::new();
+  w.began = Vec::new();
+  w.ended = Vec::new();
   var oi: uint64 = 0;
   var ki: uint64 = 0;
   while ki < keys.len() {
@@ -1279,7 +2074,18 @@ fn rebuild_pairs(w: &mut World, keys: Vec<int64>, dt: float64) {
     let a = key / KEY_MUL;
     let b = key % KEY_MUL;
     if valid(w, a) && valid(w, b) {
-      let man = collide_pair(w, a, b);
+      // A sensor is in the overlap queries but never in the contact list: it is how a pickup or a
+      // trigger zone exists without being solid. The manifold is still built (the query needs the
+      // geometry anyway) and then thrown away, so a sensor can never push anything.
+      var man = collide_pair(w, a, b);
+      if w.bodies[a as uint64].sensor || w.bodies[b as uint64].sensor { man.n = 0; }
+      // The one-way filter, on the manifold rather than on the broadphase: the normal points from a to b,
+      // and a one-way body is solid only to a body above it, which is the side the normal's y is negative
+      // on with y growing downward - the same rule the casts use, applied to the geometry instead of to a
+      // cast direction. A pair the filter drops has no manifold, so it carries no impulse and cannot push.
+      if w.bodies[a as uint64].one_way || w.bodies[b as uint64].one_way {
+        if !oneway_man_ok(w, a, b, man) { man.n = 0; }
+      }
       if man.n > 0 {
         let ba = w.bodies[a as uint64];
         let bb = w.bodies[b as uint64];
@@ -1339,14 +2145,30 @@ fn rebuild_pairs(w: &mut World, keys: Vec<int64>, dt: float64) {
   var j: uint64 = 0;
   while i < w.pairs.len() || j < np.len() {
     if i < w.pairs.len() && (j >= np.len() || w.pairs[i].key < np[j].key) {
-      if w.pairs[i].touching { w.end_events += 1; }
+      if w.pairs[i].touching {
+        w.end_events += 1;
+        w.ended.push(w.pairs[i].a);
+        w.ended.push(w.pairs[i].b);
+      }
       i += 1;
     } else if j < np.len() && (i >= w.pairs.len() || np[j].key < w.pairs[i].key) {
-      if np[j].touching { w.begin_events += 1; }
+      if np[j].touching {
+        w.begin_events += 1;
+        w.began.push(np[j].a);
+        w.began.push(np[j].b);
+      }
       j += 1;
     } else {
-      if w.pairs[i].touching && !np[j].touching { w.end_events += 1; }
-      if !w.pairs[i].touching && np[j].touching { w.begin_events += 1; }
+      if w.pairs[i].touching && !np[j].touching {
+        w.end_events += 1;
+        w.ended.push(w.pairs[i].a);
+        w.ended.push(w.pairs[i].b);
+      }
+      if !w.pairs[i].touching && np[j].touching {
+        w.begin_events += 1;
+        w.began.push(np[j].a);
+        w.began.push(np[j].b);
+      }
       i += 1;
       j += 1;
     }
@@ -1662,7 +2484,15 @@ fn solve_contacts_velocity(w: &mut World) {
       let rbx = w.pairs[i].bx[q as uint64] - bxp;
       let rby = w.pairs[i].by[q as uint64] - byp;
       let vt = (bvx - bw * rby - (avx - aw * ray)) * tx + (bvy + bw * rbx - (avy + aw * rax)) * ty;
-      let dPt = w.pairs[i].kt[q as uint64] * (-vt);
+      // A belt is a surface that moves under the contact, so the tangential velocity friction drives to
+      // zero is the relative SURFACE velocity, not the relative body velocity. With both surfaces still
+      // (conv_x zero on both) this is exactly the old expression, which is why nothing that existed before
+      // changes; with a belt it makes the crate follow the belt and stop following when it has caught up.
+      let conv_t = ((w.bodies[b as uint64].conv_speed * w.bodies[b as uint64].conv_dir_x -
+        w.bodies[a as uint64].conv_speed * w.bodies[a as uint64].conv_dir_x) * tx) +
+        ((w.bodies[b as uint64].conv_speed * w.bodies[b as uint64].conv_dir_y -
+        w.bodies[a as uint64].conv_speed * w.bodies[a as uint64].conv_dir_y) * ty);
+      let dPt = w.pairs[i].kt[q as uint64] * (-(vt + conv_t));
       let maxPt = muv * w.pairs[i].pn[q as uint64];
       var pt = w.pairs[i].pt[q as uint64] + dPt;
       if pt > maxPt { pt = maxPt; }
@@ -1763,7 +2593,7 @@ fn integrate_forces(w: &mut World, dt: float64) {
   var i: uint64 = 0;
   while i < w.bodies.len() {
     let b = w.bodies[i as uint64];
-    if b.alive && b.inv_mass > 0.0 && !b.sleeping {
+    if b.alive && b.inv_mass > 0.0 {
       let gx = w.gx * b.gravity_scale;
       let gy = w.gy * b.gravity_scale;
       var nvx = b.vx + (gx + b.fx * b.inv_mass) * dt;
@@ -1797,9 +2627,18 @@ fn integrate_positions(w: &mut World, dt: float64) {
       w.bodies[i].y = cap_pos(b.y + b.vy * dt);
       w.bodies[i].angle = norm_angle(b.angle + b.w * dt);
     } else if b.alive && !b.sleeping && b.kinematic {
-      w.bodies[i].x = cap_pos(b.x + b.vx * dt);
-      w.bodies[i].y = cap_pos(b.y + b.vy * dt);
+      let knx = cap_pos(b.x + b.vx * dt);
+      let kny = cap_pos(b.y + b.vy * dt);
+      w.bodies[i].x = knx;
+      w.bodies[i].y = kny;
       w.bodies[i].angle = norm_angle(b.angle + b.w * dt);
+      // A kinematic body moves by its own velocity, and what stands on it has to move with it. The
+      // delta goes into the same carry slot `move_platform` writes, accumulated over substeps and over
+      // every step of a frame, so a character picks the whole frame's motion up once on its next step
+      // and nothing has to be threaded through the game. The delta is measured, not assumed: it is the
+      // position actually reached, so a body at the position cap does not report motion it did not make.
+      w.bodies[i].carry_x = b.carry_x + (knx - b.x);
+      w.bodies[i].carry_y = b.carry_y + (kny - b.y);
     }
     if b.alive {
       update_aabb(w, i as int64, 0.0);
@@ -1987,7 +2826,251 @@ fn update_sleep(w: &mut World, dt: float64) {
 // g*dt^2/4 from frame 55, healing at contact). Hoisting gravity makes the substep count invisible
 // in free flight, which is the property that makes it safe to choose the count at all: substeps
 // exist to stop a fast body tunnelling, not to change how it falls.
+// ---- triggers ----
+// A trigger is a sensor that keeps its own list of who is inside it and reports what crossed the
+// boundary. It is built on the same pair list the solver uses, so it cannot disagree with the contacts:
+// the filter is the body's layer and mask, and a body the trigger's mask refuses never appears.
+
+pub fn set_trigger(w: &mut World, id: int64, on: bool) -> bool {
+  if !valid(w, id) { return false; }
+  var b = w.bodies[id as uint64];
+  b.trigger = on;
+  // A trigger that stops the player is a wall with a story attached, so the two go together.
+  b.sensor = on;
+  b.trig_prev = Vec::new();
+  b.trig_enter = Vec::new();
+  b.trig_exit = Vec::new();
+  w.bodies[id as uint64] = b;
+  return true;
+}
+
+pub fn is_trigger(w: &World, id: int64) -> bool {
+  if !valid(w, id) { return false; }
+  return w.bodies[id as uint64].trigger;
+}
+
+// The bodies inside the trigger after the last step, lowest id first.
+pub fn trigger_inside(w: &World, id: int64) -> Vec<int64> {
+  if !valid(w, id) { return Vec::new(); }
+  return w.bodies[id as uint64].trig_prev;
+}
+
+// The bodies that crossed into the trigger during the last step, in the order they were found.
+pub fn trigger_entered(w: &World, id: int64) -> Vec<int64> {
+  if !valid(w, id) { return Vec::new(); }
+  return w.bodies[id as uint64].trig_enter;
+}
+
+pub fn trigger_exited(w: &World, id: int64) -> Vec<int64> {
+  if !valid(w, id) { return Vec::new(); }
+  return w.bodies[id as uint64].trig_exit;
+}
+
+fn push_uniq(out: &mut Vec<int64>, v: int64) {
+  var i: uint64 = 0;
+  while i < out.len() {
+    if out[i] == v { return; }
+    i += 1;
+  }
+  out.push(v);
+}
+
+fn vec_has(v: &Vec<int64>, x: int64) -> bool {
+  var i: uint64 = 0;
+  while i < v.len() {
+    if v[i] == x { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+fn clear_trigger_events(w: &mut World) {
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if w.bodies[i as uint64].trigger {
+      w.bodies[i as uint64].trig_enter = Vec::new();
+      w.bodies[i as uint64].trig_exit = Vec::new();
+    }
+    i += 1;
+  }
+}
+
+// Who is inside every trigger, from the touching pairs, and what changed since the last substep. The
+// entered and exited lists accumulate over the substeps of one step, so a body that enters and leaves
+// inside a single step is reported both ways rather than silently dropped.
+fn update_triggers(w: &mut World) {
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if w.bodies[i as uint64].trigger && w.bodies[i as uint64].alive {
+      // Inside means the two shapes actually overlap, asked of the same narrowphase the solver uses.
+      // It cannot be read off the pair list: a sensor is not a contact, so a sensor's pairs are not
+      // built at all - which is exactly what makes a trigger zone free of any effect on the bodies.
+      var now: Vec<int64> = Vec::new();
+      let tb = w.bodies[i as uint64];
+      var o: int64 = 0;
+      while o < nb {
+        let ob2 = w.bodies[o as uint64];
+        if o != i && ob2.alive &&
+           (tb.mask & ob2.layer) != 0 && (ob2.mask & tb.layer) != 0 &&
+           tb.min_x <= ob2.max_x && tb.max_x >= ob2.min_x &&
+           tb.min_y <= ob2.max_y && tb.max_y >= ob2.min_y {
+          let m = collide_pair(w, i, o);
+          var hit = false;
+          var q2: int64 = 0;
+          while q2 < m.n {
+            if m.sep[q2 as uint64] < 0.0 { hit = true; }
+            q2 += 1;
+          }
+          if hit { push_uniq(&mut now, o); }
+        }
+        o += 1;
+      }
+      // Ascending id order, so the stored list and the diff have one order whatever the pair list did.
+      var a: int64 = 1;
+      while a < now.len() as int64 {
+        let v = now[a as uint64];
+        var c = a - 1;
+        while c >= 0 && now[c as uint64] > v {
+          now[(c + 1) as uint64] = now[c as uint64];
+          c -= 1;
+        }
+        now[(c + 1) as uint64] = v;
+        a += 1;
+      }
+      let prev = w.bodies[i as uint64].trig_prev;
+      var q: int64 = 0;
+      while q < now.len() as int64 {
+        let v = now[q as uint64];
+        if !vec_has(&prev, v) { w.bodies[i as uint64].trig_enter.push(v); }
+        q += 1;
+      }
+      q = 0;
+      while q < prev.len() as int64 {
+        let v = prev[q as uint64];
+        if !vec_has(&now, v) { w.bodies[i as uint64].trig_exit.push(v); }
+        q += 1;
+      }
+      w.bodies[i as uint64].trig_prev = now;
+    }
+    i += 1;
+  }
+}
+
+// ---- breakable joints ----
+// What a joint carried this step, in impulse units, and the threshold at which it gives way. A game
+// reads the number first with `joint_impulse` and then sets a threshold it has measured, which is the
+// only way a break point is not a guess.
+
+// A spring joint: a distance joint that holds its length with a spring at `freq` hertz and damping ratio
+// `damp` instead of rigidly. damp 0 never settles, 1 is critical, and a rope that should bounce picks
+// something small.
+pub fn add_spring_joint(w: &mut World, a: int64, b: int64, wax: float64, way: float64, wbx: float64, wby: float64, length: float64, freq: float64, damp: float64) -> int64 {
+  if !(freq > 0.0) { return -1; }
+  if !(damp >= 0.0) { return -1; }
+  let h = add_distance_joint(w, a, b, wax, way, wbx, wby, length);
+  let s = slot_of(w, h);
+  if s < 0 { return -1; }
+  w.joints[s as uint64].freq = freq;
+  w.joints[s as uint64].damp = damp;
+  return h;
+}
+
+// Turn an existing joint soft, or back to rigid with freq 0. Only a distance joint can be soft: the others
+// hold an orientation as well as a length, and a spring there would have to say which it is springing.
+pub fn set_joint_soft(w: &mut World, id: int64, freq: float64, damp: float64) -> bool {
+  let s = slot_of(w, id);
+  if s < 0 { return false; }
+  if !w.joints[s as uint64].alive { return false; }
+  if w.joints[s as uint64].kind != 1 { return false; }
+  if !fin(freq) || freq < 0.0 || !fin(damp) || damp < 0.0 { return false; }
+  w.joints[s as uint64].freq = freq;
+  w.joints[s as uint64].damp = damp;
+  return true;
+}
+
+pub fn joint_soft(w: &World, id: int64) -> (float64, float64) {
+  let s = slot_of(w, id);
+  if s < 0 { return (0.0, 0.0); }
+  if !w.joints[s as uint64].alive { return (0.0, 0.0); }
+  let j = w.joints[s as uint64];
+  return (j.freq, j.damp);
+}
+
+pub fn joint_impulse(w: &World, id: int64) -> float64 {
+  let s = slot_of(w, id);
+  if s < 0 { return 0.0; }
+  return w.joints[s as uint64].load;
+}
+
+// The magnitude of a joint's accumulated impulse, per joint kind. One place, so the carried load and the
+// solver cannot disagree about what "the impulse" is.
+fn joint_load_of(j: &Joint) -> float64 {
+  if j.kind == 1 { return glmath::abs(j.p); }
+  if j.kind == 4 { return fmath::sqrt(j.p3x * j.p3x + j.p3y * j.p3y); }
+  if j.kind == 3 { return glmath::abs(j.p2x); }
+  return fmath::sqrt(j.p2x * j.p2x + j.p2y * j.p2y);
+}
+pub fn set_joint_break(w: &mut World, id: int64, max_impulse: float64) -> bool {
+  let s = slot_of(w, id);
+  if s < 0 { return false; }
+  if !w.joints[s as uint64].alive { return false; }
+  if !fin(max_impulse) || max_impulse < 0.0 { return false; }
+  w.joints[s as uint64].max_impulse = max_impulse;
+  return true;
+}
+
+// How many joints broke during the last step, and which ones.
+pub fn broke_count(w: &World) -> int64 { return w.broke.len() as int64; }
+
+pub fn broke_at(w: &World, i: int64) -> int64 {
+  if i < 0 || i >= w.broke.len() as int64 { return -1; }
+  return w.broke[i as uint64];
+}
+
+// A joint over its threshold stops being a constraint before the position pass runs, so the step that
+// breaks it is the step it stops holding: the bodies move apart in that same step rather than one later.
+fn break_joints(w: &mut World) {
+  var i: int64 = 0;
+  let nj = w.joints.len() as int64;
+  while i < nj {
+    let j = w.joints[i as uint64];
+    if j.alive && j.max_impulse > 0.0 {
+      // The carried load, not the raw accumulated impulse: a joint that has gone quiet carries the load
+      // from its last solved step while its impulse has resolved to zero, and a break point has to see
+      // the load the joint is holding or it never fires on exactly the joints a game breaks.
+      let load = j.load;
+      if load > j.max_impulse {
+        w.joints[i as uint64].alive = false;
+        w.broke.push(handle_of(w, i));
+        // A joint that carries load for long enough to break is a joint whose bodies have settled, and a
+        // settled body is asleep. Breaking it without waking the bodies leaves the load hanging in the air
+        // exactly where the joint used to hold it: measured before this wake, the 5 kg box in (bb) stayed
+        // at y 4.0 for sixty steps after its joint broke. So a break wakes both ends.
+        wake(w, j.a);
+        wake(w, j.b);
+      }
+    }
+    i += 1;
+  }
+}
+
+// The pose at the start of the step, for `interp_x` and friends. Taken once per step and not once per
+// substep: alpha is a fraction of a whole fixed step, so the two poses it sits between must be a whole
+// fixed step apart or the interpolation lags by the substep count.
+fn record_prev(w: &mut World) {
+  var i: uint64 = 0;
+  while i < w.bodies.len() {
+    w.bodies[i].px = w.bodies[i].x;
+    w.bodies[i].py = w.bodies[i].y;
+    w.bodies[i].pangle = w.bodies[i].angle;
+    i += 1;
+  }
+}
+
 fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
+  if first { clear_trigger_events(w); w.broke = Vec::new(); record_prev(w); }
   if first { integrate_forces(w, full); }
   let keys = collect_pairs(w, h);
   rebuild_pairs(w, keys, h);
@@ -2042,6 +3125,7 @@ fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
     }
     w.isl_root = -1;
   }
+  break_joints(w);
   integrate_positions(w, h);
   var jt: int64 = 0;
   while jt < w.pos_iters {
@@ -2049,7 +3133,17 @@ fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
     solve_contacts_position(w);
     jt += 1;
   }
+  var zi: uint64 = 0;
+  while zi < w.bodies.len() {
+    if w.bodies[zi].alive && w.bodies[zi].sleeping {
+      w.bodies[zi].vx = 0.0;
+      w.bodies[zi].vy = 0.0;
+      w.bodies[zi].w = 0.0;
+    }
+    zi += 1;
+  }
   update_sleep(w, h);
+  update_triggers(w);
   w.steps += 1;
 }
 
@@ -2085,16 +3179,10 @@ pub fn step(w: &mut World, dt: float64) -> bool {
       // step), while the substeps exist for the ordinary fast body. Letting one bullet set the
       // count would make every other body in the world take eight substeps and change their
       // numbers, which is a cost and a determinism leak paid by everyone for one body.
-      if r <= 7.0 && r > ratio { ratio = r; }
+      if (r <= 7.0 || b.bullet) && r > ratio { ratio = r; }
     }
     i += 1;
   }
-  // Hysteresis, so the count cannot flip on one ulp of speed. A world keeps the count it used last
-  // step unless the ratio clears a band edge by a margin: it goes up to 2 above 1.05 extents per
-  // step and back to 1 below 0.95, and up to 4 above 3.15 and back to 2 below 2.85. Inside a band
-  // the count does not move at all, so two runs whose speeds differ in the last place stay on the
-  // same count. The band costs at most 5% of the speed at which substeps start, and the substeps
-  // only exist for tunnelling, which the swept contact already covers down to 0.1 thick walls.
   // Hysteresis, so the count cannot flip on one ulp of speed. A world keeps the count it used last
   // step unless the ratio clears a band edge by a margin: it goes up to 2 above 1.05 extents per
   // step and back to 1 below 0.95, and up to 4 above 3.15 and back to 2 below 2.85. Inside a band
@@ -2122,8 +3210,15 @@ pub fn step(w: &mut World, dt: float64) -> bool {
       if s2.kind == 0 { size2 = s2.radius; }
       if size2 < 0.0001 { size2 = 0.0001; }
       let d2 = (glmath::abs(b.vx) + glmath::abs(b.vy)) * w.fixed_dt + glmath::abs(b.w) * w.fixed_dt * s2.br;
-      if d2 / size2 > 7.0 { w.capped += 1; }
+      if d2 / size2 > 7.0 && !b.bullet { w.capped += 1; }
     }
+    i += 1;
+  }
+  // The drop-through countdown is in frames, not in substeps: one fixed step is one frame however many
+  // substeps it takes, so a game can say "thirty frames" and get thirty.
+  i = 0;
+  while i < nb {
+    if w.bodies[i as uint64].drop_frames > 0 { w.bodies[i as uint64].drop_frames = w.bodies[i as uint64].drop_frames - 1; }
     i += 1;
   }
   let h = dt / (sub as float64);
@@ -2139,9 +3234,13 @@ pub fn step(w: &mut World, dt: float64) -> bool {
 // Returns how many steps ran. A frame longer than max_steps * fixed_dt drops the rest rather
 // than spiralling.
 pub fn step_frame(w: &mut World, elapsed: float64) -> int64 {
+  // A paused world runs nothing and keeps the time it was already holding: the accumulator is not
+  // touched, so the sub-step a pause lands in the middle of is still owed when the world resumes.
+  if w.paused { return 0; }
   if !fin(elapsed) || elapsed < 0.0 { return 0; }
-  var e = elapsed;
-  if e > 0.25 { e = 0.25; }
+  var e = elapsed * w.time_scale;
+  if !fin(e) || e < 0.0 { return 0; }
+  if e > w.max_frame { e = w.max_frame; }
   w.accum += e;
   var n: int64 = 0;
   while w.accum >= w.fixed_dt && n < w.max_steps {
@@ -2151,6 +3250,147 @@ pub fn step_frame(w: &mut World, elapsed: float64) -> int64 {
   }
   if w.accum >= w.fixed_dt { w.accum = w.fixed_dt; }
   return n;
+}
+
+// ---- time control ----
+// Half speed is a scale on the elapsed time and not a change to `fixed_dt`, because changing the step
+// length changes the simulation rather than slowing it down: the same inputs at a different `fixed_dt`
+// is a different run, where the same inputs at a scale of 0.5 is the same run taking twice the frames.
+pub fn set_time_scale(w: &mut World, scale: float64) -> bool {
+  if !fin(scale) || scale < 0.0 || scale > 100.0 { return false; }
+  w.time_scale = scale;
+  return true;
+}
+
+pub fn time_scale(w: &World) -> float64 { return w.time_scale; }
+
+pub fn set_paused(w: &mut World, on: bool) -> bool {
+  w.paused = on;
+  return true;
+}
+
+pub fn is_paused(w: &World) -> bool { return w.paused; }
+
+// The spiral-of-death clamp. A frame that took 3 s (a breakpoint, a window drag, a texture load) must
+// not ask for 180 steps, because running them makes the next frame later still. The default 0.25 s is
+// four steps at 60 Hz; a game that wants a longer catch-up raises it and owns the cost.
+pub fn set_max_frame(w: &mut World, seconds: float64) -> bool {
+  if !fin(seconds) || !(seconds > 0.0) || seconds > 10.0 { return false; }
+  w.max_frame = seconds;
+  return true;
+}
+
+pub fn max_frame(w: &World) -> float64 { return w.max_frame; }
+
+// ---- what a game asks a body every frame ----
+// Ground is relative to the world's gravity and not to a fixed up: a contact is ground when the surface
+// pushes the body against gravity, so a game that sets gravity to (0, 9.8) for a y-down screen gets the
+// same answer as one that sets (0, -9.8). `cos_min` is how close to straight up the push must be - 1.0
+// is a flat floor only, 0.7 (about 45 degrees) is a slope a character can stand on. Returns the body the
+// feet are on, or -1, and `is_grounded` is the same question as a bool. A pair that is only speculative
+// (not yet touching) is not ground, or a body falling toward a floor would be grounded before it landed.
+fn ground_pair(w: &World, id: int64, cos_min: float64) -> int64 {
+  if !valid(w, id) { return -1; }
+  let gl = fmath::sqrt(w.gx * w.gx + w.gy * w.gy);
+  if !(gl > 0.0) { return -1; }
+  let ux = -w.gx / gl;
+  let uy = -w.gy / gl;
+  var best: int64 = -1;
+  var best_dot = cos_min;
+  var i: int64 = 0;
+  let np = w.pairs.len() as int64;
+  while i < np {
+    let p = w.pairs[i as uint64];
+    var nx = pair_normal_x(w, i);
+    var ny = pair_normal_y(w, i);
+    var other: int64 = -1;
+    if p.a == id { other = p.b; nx = -nx; ny = -ny; }
+    if p.b == id { other = p.a; }
+    // Touching, not merely speculative: a body falling toward a floor is not grounded before it lands.
+    var touching = false;
+    var kk: int64 = 0;
+    while kk < p.n {
+      if pair_sep(w, i, kk) <= SLOP { touching = true; }
+      kk += 1;
+    }
+    if other >= 0 && touching {
+      let d = nx * ux + ny * uy;
+      if d > best_dot { best_dot = d; best = i; }
+    }
+    i += 1;
+  }
+  return best;
+}
+
+pub fn ground_id(w: &World, id: int64, cos_min: float64) -> int64 {
+  let pi = ground_pair(w, id, cos_min);
+  if pi < 0 { return -1; }
+  let p = w.pairs[pi as uint64];
+  if p.a == id { return p.b; }
+  return p.a;
+}
+
+// The direction the ground pushes the body, which is the surface normal pointing away from the surface.
+// A slope walker needs it: the angle of this vector is the slope, and gravity along the slope is what
+// makes a character slide or hold. Zero when nothing is ground, so a caller can test the pair as a whole.
+pub fn ground_normal_x(w: &World, id: int64, cos_min: float64) -> float64 {
+  let pi = ground_pair(w, id, cos_min);
+  if pi < 0 { return 0.0; }
+  var nx = pair_normal_x(w, pi);
+  if w.pairs[pi as uint64].a == id { nx = -nx; }
+  return nx;
+}
+
+pub fn ground_normal_y(w: &World, id: int64, cos_min: float64) -> float64 {
+  let pi = ground_pair(w, id, cos_min);
+  if pi < 0 { return 0.0; }
+  var ny = pair_normal_y(w, pi);
+  if w.pairs[pi as uint64].a == id { ny = -ny; }
+  return ny;
+}
+
+pub fn is_grounded(w: &World, id: int64, cos_min: float64) -> bool {
+  return ground_id(w, id, cos_min) >= 0;
+}
+
+// The velocity of the material at a world point on a body: its linear velocity plus the rotation about
+// its centre. A game needs this for the sparks, dust and sounds at an impact point, and for a bat or a
+// paddle that hits a ball with the end that is moving fastest rather than the whole body's speed.
+pub fn point_velocity_x(w: &World, id: int64, x: float64, y: float64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  let b = w.bodies[id as uint64];
+  return b.vx - b.w * (y - b.y);
+}
+
+pub fn point_velocity_y(w: &World, id: int64, x: float64, y: float64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  let b = w.bodies[id as uint64];
+  return b.vy + b.w * (x - b.x);
+}
+
+// The pose a renderer should draw: `alpha` of the way from the start of the last fixed step to the end
+// of it. At alpha 0 this is exactly where the body was before that step, at alpha 1 exactly where it is
+// now, so a 144 Hz display drawing a 60 Hz world gets smooth motion and a still body gets the same
+// number twice. A body that was teleported shows the teleport for one frame, which is what a teleport is.
+pub fn interp_x(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  let b = w.bodies[id as uint64];
+  let a = alpha(w);
+  return b.px + (b.x - b.px) * a;
+}
+
+pub fn interp_y(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  let b = w.bodies[id as uint64];
+  let a = alpha(w);
+  return b.py + (b.y - b.py) * a;
+}
+
+pub fn interp_angle(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  let b = w.bodies[id as uint64];
+  let a = alpha(w);
+  return b.pangle + (b.angle - b.pangle) * a;
 }
 
 pub fn alpha(w: &World) -> float64 {
@@ -2177,6 +3417,53 @@ pub fn contact_points(w: &World) -> int64 { return w.n_contacts; }
 pub fn speculative_points(w: &World) -> int64 { return w.n_spec; }
 pub fn begin_events(w: &World) -> int64 { return w.begin_events; }
 pub fn end_events(w: &World) -> int64 { return w.end_events; }
+
+// The i-th pair that began touching on the last step, as the two body ids, in the order the pair list
+// holds them (a < b). `begin_events` is the count, so the loop is `while i < begin_events(&w)`. The
+// impulse on that pair is not in the event - the pair list is built before the solve, so the impulse
+// is only known after it - which is what pair_index is for: find the pair, then read
+// pair_normal_impulse on it.
+pub fn begin_a(w: &World, i: int64) -> int64 {
+  let k = i * 2;
+  if i < 0 || k < 0 || k + 1 >= w.began.len() as int64 { return -1; }
+  return w.began[k as uint64];
+}
+
+pub fn begin_b(w: &World, i: int64) -> int64 {
+  let k = i * 2;
+  if i < 0 || k < 0 || k + 1 >= w.began.len() as int64 { return -1; }
+  return w.began[(k + 1) as uint64];
+}
+
+pub fn end_a(w: &World, i: int64) -> int64 {
+  let k = i * 2;
+  if i < 0 || k < 0 || k + 1 >= w.ended.len() as int64 { return -1; }
+  return w.ended[k as uint64];
+}
+
+pub fn end_b(w: &World, i: int64) -> int64 {
+  let k = i * 2;
+  if i < 0 || k < 0 || k + 1 >= w.ended.len() as int64 { return -1; }
+  return w.ended[(k + 1) as uint64];
+}
+
+// Where the pair between two bodies sits in the pair list this step, or -1 if they are not a pair.
+// The list is sorted by key, so the scan stops as soon as it passes the key it wants.
+pub fn pair_index(w: &World, a: int64, b: int64) -> int64 {
+  if !valid(w, a) || !valid(w, b) { return -1; }
+  var lo = a;
+  var hi = b;
+  if lo > hi { lo = b; hi = a; }
+  let key = lo * KEY_MUL + hi;
+  var i: int64 = 0;
+  let n = w.pairs.len() as int64;
+  while i < n {
+    if w.pairs[i as uint64].key == key { return i; }
+    if w.pairs[i as uint64].key > key { return -1; }
+    i += 1;
+  }
+  return -1;
+}
 pub fn awake_bodies(w: &World) -> int64 { return w.awake_count; }
 pub fn sleeping_bodies(w: &World) -> int64 { return w.sleep_count; }
 
@@ -2219,7 +3506,28 @@ fn cross2(ax: float64, ay: float64, bx: float64, by: float64) -> float64 {
   return ax * by - ay * bx;
 }
 
+// Slots are reused: a dead one is taken before the vector grows, so a game that adds and removes a
+// joint every frame does not leave a growing tail of dead entries for every solve pass to walk. The
+// slot's generation goes up on reuse, and a handle carries the generation it was made with.
 fn add_joint(w: &mut World, kind: int64, a: int64, b: int64) -> int64 {
+  // A joint that exists can move its ends, and a body that moves is not asleep. Every add_*_joint kind
+  // comes through here, so this is the one place the attach path has to wake.
+  wake(w, a);
+  wake(w, b);
+  var i: uint64 = 0;
+  while i < w.joints.len() {
+    if !w.joints[i].alive {
+      let g = w.joints[i].gen + 1;
+      w.joints[i] = empty_joint();
+      w.joints[i].gen = g;
+      w.joints[i].alive = true;
+      w.joints[i].kind = kind;
+      w.joints[i].a = a;
+      w.joints[i].b = b;
+      return i as int64;
+    }
+    i += 1;
+  }
   var jt = empty_joint();
   jt.alive = true;
   jt.kind = kind;
@@ -2228,6 +3536,34 @@ fn add_joint(w: &mut World, kind: int64, a: int64, b: int64) -> int64 {
   w.joints.push(jt);
   return w.joints.len() as int64 - 1;
 }
+
+// A handle is the slot in the low 32 bits and the generation in the high ones, so it is still an int64
+// and no caller's type changes. A handle from before a slot was reused fails slot_of and every id-taking
+// call refuses it instead of acting on whatever now occupies the slot.
+// An out-of-range slot returns -1, and every id-taking call refuses a negative handle: a caller that
+// ignores this return value gets a handle that does nothing rather than one that indexes something else.
+fn handle_of(w: &World, slot: int64) -> int64 {
+  if slot < 0 || slot >= w.joints.len() as int64 { return -1; }
+  // 31 bits of generation above the slot. A slot would have to be reused about two billion times before a
+  // handle from its first incarnation could match again; that is not a risk a game can reach, and the
+  // field is not widened for it.
+  let sh: int64 = 32;
+  return (w.joints[slot as uint64].gen << sh) | (slot & 4294967295);
+}
+
+fn slot_of(w: &World, h: int64) -> int64 {
+  if h < 0 { return -1; }
+  let sh: int64 = 32;
+  let slot = h & 4294967295;
+  let g = h >> sh;
+  if slot >= w.joints.len() as int64 { return -1; }
+  if w.joints[slot as uint64].gen != g { return -1; }
+  return slot;
+}
+
+// How many slots the joints vector holds, live or dead. A game that adds and removes joints can watch
+// this stay flat instead of growing with every add.
+pub fn joint_slots(w: &World) -> int64 { return w.joints.len() as int64; }
 
 fn anchors_ok(w: &World, a: int64, b: int64) -> bool {
   if !valid(w, a) || !valid(w, b) { return false; }
@@ -2255,7 +3591,7 @@ pub fn add_distance_joint(w: &mut World, a: int64, b: int64, wax: float64, way: 
   w.joints[jid as uint64].bx = lb.0;
   w.joints[jid as uint64].by = lb.1;
   w.joints[jid as uint64].rest = if length > 0.0 { length } else { d };
-  return jid;
+  return handle_of(w, jid);
 }
 
 // A hinge: the two world points stay together, with an optional angle range and motor.
@@ -2272,7 +3608,7 @@ pub fn add_revolute_joint(w: &mut World, a: int64, b: int64, wax: float64, way: 
   w.joints[jid as uint64].bx = lb.0;
   w.joints[jid as uint64].by = lb.1;
   w.joints[jid as uint64].ref_angle = norm_angle(bb.angle - ba.angle);
-  return jid;
+  return handle_of(w, jid);
 }
 
 // A slider: B may move only along the axis, and may not rotate relative to A.
@@ -2296,7 +3632,7 @@ pub fn add_prismatic_joint(w: &mut World, a: int64, b: int64, wax: float64, way:
   w.joints[jid as uint64].axis_x = (c * axis_x + sn * axis_y) / al;
   w.joints[jid as uint64].axis_y = (-sn * axis_x + c * axis_y) / al;
   w.joints[jid as uint64].ref_angle = norm_angle(bb.angle - ba.angle);
-  return jid;
+  return handle_of(w, jid);
 }
 
 // A rigid weld: relative position and angle are fixed.
@@ -2313,13 +3649,24 @@ pub fn add_weld_joint(w: &mut World, a: int64, b: int64, wax: float64, way: floa
   w.joints[jid as uint64].bx = lb.0;
   w.joints[jid as uint64].by = lb.1;
   w.joints[jid as uint64].ref_angle = norm_angle(bb.angle - ba.angle);
-  return jid;
+  return handle_of(w, jid);
 }
 
 pub fn remove_joint(w: &mut World, j: int64) -> bool {
-  if j < 0 || j >= w.joints.len() as int64 { return false; }
-  if !w.joints[j as uint64].alive { return false; }
-  w.joints[j as uint64].alive = false;
+  let s = slot_of(w, j);
+  if s < 0 { return false; }
+  if !w.joints[s as uint64].alive { return false; }
+  let a = w.joints[s as uint64].a;
+  let b = w.joints[s as uint64].b;
+  w.joints[s as uint64].alive = false;
+  // Removing a joint takes away the force that was holding its bodies up, and a body that was asleep
+  // under that joint would otherwise stay asleep where the joint left it: measured on the interpreter at
+  // 1/60 s steps, a box held at y 6.0 by a distance joint was still asleep at y 6.0 three hundred steps
+  // after the joint was removed, while the same world with the body woken by hand fell 125.41666666666666,
+  // which is the free-fall sum for 300 steps at g = 10. A break already wakes both ends for the same
+  // reason; a removal has to as well.
+  wake(w, a);
+  wake(w, b);
   return true;
 }
 
@@ -2334,49 +3681,55 @@ pub fn joint_count(w: &World) -> int64 {
 }
 
 pub fn joint_kind(w: &World, j: int64) -> int64 {
-  if j < 0 || j >= w.joints.len() as int64 { return 0; }
-  if !w.joints[j as uint64].alive { return 0; }
-  return w.joints[j as uint64].kind;
+  let s = slot_of(w, j);
+  if s < 0 { return 0; }
+  if !w.joints[s as uint64].alive { return 0; }
+  return w.joints[s as uint64].kind;
 }
 
 pub fn is_joint_alive(w: &World, j: int64) -> bool {
-  if j < 0 || j >= w.joints.len() as int64 { return false; }
-  return w.joints[j as uint64].alive;
+  let s = slot_of(w, j);
+  if s < 0 { return false; }
+  return w.joints[s as uint64].alive;
 }
 
 pub fn set_joint_limits(w: &mut World, j: int64, lower: float64, upper: float64) -> bool {
-  if j < 0 || j >= w.joints.len() as int64 { return false; }
-  if !w.joints[j as uint64].alive { return false; }
+  let s = slot_of(w, j);
+  if s < 0 { return false; }
+  if !w.joints[s as uint64].alive { return false; }
   if !fin(lower) || !fin(upper) || lower > upper { return false; }
-  w.joints[j as uint64].lower = lower;
-  w.joints[j as uint64].upper = upper;
-  w.joints[j as uint64].use_limit = true;
-  w.joints[j as uint64].lim = 0.0;
+  w.joints[s as uint64].lower = lower;
+  w.joints[s as uint64].upper = upper;
+  w.joints[s as uint64].use_limit = true;
+  w.joints[s as uint64].lim = 0.0;
   return true;
 }
 
 pub fn set_joint_motor(w: &mut World, j: int64, speed: float64, max_impulse: float64) -> bool {
-  if j < 0 || j >= w.joints.len() as int64 { return false; }
-  if !w.joints[j as uint64].alive { return false; }
+  let s = slot_of(w, j);
+  if s < 0 { return false; }
+  if !w.joints[s as uint64].alive { return false; }
   if !fin(speed) || !fin(max_impulse) || max_impulse < 0.0 { return false; }
-  w.joints[j as uint64].motor_speed = speed;
-  w.joints[j as uint64].max_motor_impulse = max_impulse;
-  w.joints[j as uint64].use_motor = true;
+  w.joints[s as uint64].motor_speed = speed;
+  w.joints[s as uint64].max_motor_impulse = max_impulse;
+  w.joints[s as uint64].use_motor = true;
   return true;
 }
 
 pub fn clear_joint_motor(w: &mut World, j: int64) -> bool {
-  if j < 0 || j >= w.joints.len() as int64 { return false; }
-  if !w.joints[j as uint64].alive { return false; }
-  w.joints[j as uint64].use_motor = false;
-  w.joints[j as uint64].mot = 0.0;
+  let s = slot_of(w, j);
+  if s < 0 { return false; }
+  if !w.joints[s as uint64].alive { return false; }
+  w.joints[s as uint64].use_motor = false;
+  w.joints[s as uint64].mot = 0.0;
   return true;
 }
 
 // The current distance between the two anchors (distance joints).
 pub fn joint_length(w: &World, j: int64) -> float64 {
-  if j < 0 || j >= w.joints.len() as int64 { return 0.0; }
-  let jt = w.joints[j as uint64];
+  let s = slot_of(w, j);
+  if s < 0 { return 0.0; }
+  let jt = w.joints[s as uint64];
   if !jt.alive { return 0.0; }
   let ba = w.bodies[jt.a as uint64];
   let bb = w.bodies[jt.b as uint64];
@@ -2389,8 +3742,9 @@ pub fn joint_length(w: &World, j: int64) -> float64 {
 
 // The relative angle of a revolute or weld joint, after the reference angle.
 pub fn joint_angle(w: &World, j: int64) -> float64 {
-  if j < 0 || j >= w.joints.len() as int64 { return 0.0; }
-  let jt = w.joints[j as uint64];
+  let s = slot_of(w, j);
+  if s < 0 { return 0.0; }
+  let jt = w.joints[s as uint64];
   if !jt.alive { return 0.0; }
   let ba = w.bodies[jt.a as uint64];
   let bb = w.bodies[jt.b as uint64];
@@ -2399,8 +3753,9 @@ pub fn joint_angle(w: &World, j: int64) -> float64 {
 
 // The translation along a prismatic joint's axis.
 pub fn joint_translation(w: &World, j: int64) -> float64 {
-  if j < 0 || j >= w.joints.len() as int64 { return 0.0; }
-  let jt = w.joints[j as uint64];
+  let s = slot_of(w, j);
+  if s < 0 { return 0.0; }
+  let jt = w.joints[s as uint64];
   if !jt.alive { return 0.0; }
   let ba = w.bodies[jt.a as uint64];
   let bb = w.bodies[jt.b as uint64];
@@ -2434,6 +3789,26 @@ fn joint_apply(w: &mut World, j: int64, ix: float64, iy: float64, ax: float64, a
 }
 
 fn joint_apply_pos(w: &mut World, j: int64, ix: float64, iy: float64, ax: float64, ay: float64, bx: float64, by: float64, angular: float64) {
+  let wj = w.joints[j as uint64];
+  // A joint that is about to move a sleeping body wakes it first, so the body is moved by the solver as an
+  // awake body rather than teleported while the flag says asleep. The correction is applied as an impulse
+  // scaled by inv_mass, and the gate is that displacement and not the impulse: the impulse is mass
+  // dependent and a slop is a distance. SLOP is the contact solver's own distance, and a correction below
+  // it is below what the solver already ignores everywhere else, so deferring such a correction by a step
+  // is the file's existing standard rather than a new one. Measured, the per-step correction on a sleeping
+  // body is exactly 0 for one joint hanging at its correct length and at most 1.88475e-07 for a five-link
+  // chain at rest, which is 26,530x below SLOP, so the gate has that much room and errs loose on purpose:
+  // waking too readily would cost sleeping for every joint-held island on every frame.
+  let ma = w.bodies[wj.a as uint64].inv_mass;
+  let mb = w.bodies[wj.b as uint64].inv_mass;
+  let sa = w.bodies[wj.a as uint64].sleeping;
+  let sb = w.bodies[wj.b as uint64].sleeping;
+  let dxa = ix * ma;
+  let dya = iy * ma;
+  let dxb = ix * mb;
+  let dyb = iy * mb;
+  if sa && glmath::sqrt(dxa * dxa + dya * dya) > SLOP { wake(w, wj.a); }
+  if sb && glmath::sqrt(dxb * dxb + dyb * dyb) > SLOP { wake(w, wj.b); }
   let jt = w.joints[j as uint64];
   let ba = w.bodies[jt.a as uint64];
   let bb = w.bodies[jt.b as uint64];
@@ -2463,9 +3838,16 @@ fn prepare_joints(w: &mut World, dt: float64) {
       // limit and motor impulses are solved from scratch each step
       w.joints[j].lim = 0.0;
       w.joints[j].mot = 0.0;
-      if ba.sleeping && bb.sleeping {
-        // both asleep: nothing to solve
+      // A joint is idle when neither end can move: both ends are either asleep or static. A static
+      // anchor is never marked sleeping, so asking `ba.sleeping && bb.sleeping` would miss every joint
+      // that hangs from one, which is most of them.
+      let moving_a = ba.inv_mass > 0.0 && !ba.sleeping;
+      let moving_b = bb.inv_mass > 0.0 && !bb.sleeping;
+      if !(moving_a || moving_b) {
+        // Idle: the carried load stands. Updating it here would follow the accumulated impulse down to
+        // zero, and a break point on a settled joint would never fire.
       } else {
+        w.joints[j].load = joint_load_of(jt);
         if ba.sleeping && bb.inv_mass > 0.0 { wake(w, jt.a); }
         if bb.sleeping && ba.inv_mass > 0.0 { wake(w, jt.b); }
       }
@@ -2552,8 +3934,22 @@ fn solve_distance_velocity(w: &mut World, j: int64, dt: float64) {
   let vbx = bb.vx - bb.w * rby;
   let vby = bb.vy + bb.w * rbx;
   let cdot = (vbx - vax) * ux + (vby - vay) * uy;
-  let bias = clamp_bias(-BETA * c / dt, dt);
-  let dP = -(cdot + bias) / k;
+  var dP = 0.0;
+  if jt.freq > 0.0 {
+    // Soft constraint, the gamma/bias form: the joint holds its length with a spring of the requested
+    // frequency and damping ratio, so the impulse it carries is bounded by the spring instead of by the
+    // error, and the position pass is skipped for it (see solve_joint_position).
+    let omega = 6.283185307179586 * jt.freq;
+    let ks = omega * omega / k;
+    let ds = 2.0 * jt.damp * omega / k;
+    let gamma = 1.0 / (dt * (ds + dt * ks));
+    let bias = c * dt * ks * gamma;
+    let mass = 1.0 / (k + gamma);
+    dP = -mass * (cdot + bias + gamma * jt.p);
+  } else {
+    let bias = clamp_bias(-BETA * c / dt, dt);
+    dP = -(cdot + bias) / k;
+  }
   let np = jt.p + dP;
   let applied = np - jt.p;
   w.joints[j as uint64].p = np;
@@ -2805,6 +4201,9 @@ fn solve_joints_velocity(w: &mut World, dt: float64) {
 
 fn solve_joint_position(w: &mut World, j: int64) {
   let jt = w.joints[j as uint64];
+  // A soft joint is corrected by its own spring in the velocity pass. Correcting its length here as well
+  // would make it rigid again and the frequency would mean nothing.
+  if jt.kind == 1 && jt.freq > 0.0 { return; }
   let ba = w.bodies[jt.a as uint64];
   let bb = w.bodies[jt.b as uint64];
   let pa = world_of(&ba, jt.ax, jt.ay);
@@ -3014,4 +4413,2140 @@ pub fn pair_normal_impulse(w: &World, i: int64, k: int64) -> float64 {
   if i < 0 || i >= w.pairs.len() as int64 { return 0.0; }
   if k < 0 || k >= w.pairs[i as uint64].n { return 0.0; }
   return w.pairs[i as uint64].pn[k as uint64];
+}
+
+// ---- queries ----
+//
+// A ray here is a finite segment: from (ox, oy) to (ox + dx, oy + dy). `raycast` returns the
+// nearest shape that segment meets, or none. `fraction` is where along the segment the hit sits
+// (0 at the origin, 1 at the far end), and the point and normal are world space, the normal
+// pointing out of the surface and back toward the ray. A ray that starts inside a shape does not
+// report that shape: the query answers "the first surface this ray meets from outside". Static,
+// kinematic and sleeping bodies are all hittable, because a wall is usually static and a settled
+// stack is asleep.
+//
+// The broadphase is a slab test of the segment against each body's box, done in plain scalars: the
+// fraction at which the ray enters the box is a lower bound on the fraction at which it enters the
+// shape, so a body whose box the ray enters later than the best hit so far is skipped before any
+// per-edge work. Everything in the scan reads body fields one at a time rather than binding the
+// body, because a struct binding is a heap copy here.
+pub struct RayHit {
+  pub body: int64,                      // the body that was hit
+  pub x: float64, pub y: float64,       // the hit point, world space
+  pub nx: float64, pub ny: float64,     // the surface normal there, unit length, pointing at the ray
+  pub fraction: float64,                // 0 at the origin, 1 at the end of the segment
+}
+
+// The value `raycast` returns when nothing is hit: `?? no_ray()` then leaves `fraction` at 2.
+// The bodies touching `id` this step, lowest id first, no duplicates. A game asks this every frame:
+// what am I standing on, which wall is against me, did I touch the spikes. The pair list holds the
+// answer, but only as (a, b) pairs, so without this the caller scans every pair and compares both
+// sides - the query the module can answer and the game should not have to write. The normal for one
+// pair is contact_normal_x / contact_normal_y(w, a, b).
+pub fn contacts_of(w: &World, id: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  if !valid(w, id) { return out; }
+  var i: int64 = 0;
+  let np = w.pairs.len() as int64;
+  while i < np {
+    let p = w.pairs[i as uint64];
+    var other: int64 = -1;
+    if p.a == id { other = p.b; }
+    if p.b == id { other = p.a; }
+    if other >= 0 {
+      var j: int64 = 0;
+      var have = false;
+      while j < out.len() as int64 {
+        if out[j as uint64] == other { have = true; }
+        j += 1;
+      }
+      if !have { out.push(other); }
+    }
+    i += 1;
+  }
+  var a: int64 = 1;
+  while a < out.len() as int64 {
+    let v = out[a as uint64];
+    var b = a - 1;
+    while b >= 0 && out[b as uint64] > v {
+      out[(b + 1) as uint64] = out[b as uint64];
+      b -= 1;
+    }
+    out[(b + 1) as uint64] = v;
+    a += 1;
+  }
+  return out;
+}
+
+pub fn no_ray() -> RayHit {
+  return RayHit { body: -1, x: 0.0, y: 0.0, nx: 0.0, ny: 0.0, fraction: 2.0 };
+}
+
+fn ray_circle(cx: float64, cy: float64, r: float64, id: int64, ox: float64, oy: float64, dx: float64, dy: float64) -> ?RayHit {
+  let px = ox - cx;
+  let py = oy - cy;
+  let a = dx * dx + dy * dy;
+  if !(a > 0.0) { return none; }
+  let cc = px * px + py * py - r * r;
+  // Strictly inside is no question for a ray - the doc on the cast says the same thing - but exactly
+  // on the rim is: a ray fired from a circle's rim inward has a contact at fraction 0, and rejecting
+  // cc == 0 made a ray from a rim find nothing in either direction, so the two primitives disagreed
+  // about the same geometry. Outward from the rim falls out of the roots below: the near root is
+  // negative, so there is no hit, and the into-the-face test in the caller drops a tangent touch.
+  if cc < 0.0 { return none; }
+  let hb = px * dx + py * dy;
+  let disc = hb * hb - a * cc;
+  if disc < 0.0 { return none; }                    // the line misses the circle
+  let t = (-hb - glmath::sqrt(disc)) / a;           // the near root: the entry point
+  if t < 0.0 || t > 1.0 { return none; }
+  let hx = ox + dx * t;
+  let hy = oy + dy * t;
+  return RayHit { body: id, x: hx, y: hy, nx: (hx - cx) / r, ny: (hy - cy) / r, fraction: t };
+}
+
+fn ray_poly(w: &World, si: int64, cx: float64, cy: float64, angle: float64, id: int64, ox: float64, oy: float64, dx: float64, dy: float64) -> ?RayHit {
+  let c = fmath::cos(angle);
+  let sn = fmath::sin(angle);
+  // The ray into the body's own frame, so every edge is a fixed local plane.
+  let wx = ox - cx;
+  let wy = oy - cy;
+  let lox = c * wx + sn * wy;
+  let loy = -sn * wx + c * wy;
+  let ldx = c * dx + sn * dy;
+  let ldy = -sn * dx + c * dy;
+  var t_enter: float64 = -1.0e300;
+  var t_exit: float64 = 1.0e300;
+  var enx: float64 = 0.0;
+  var eny: float64 = 0.0;
+  let count = w.shapes[si as uint64].count;
+  var i: int64 = 0;
+  while i < count {
+    let nx = w.shapes[si as uint64].nx[i as uint64];
+    let ny = w.shapes[si as uint64].ny[i as uint64];
+    // The edge's plane: n . p = n . v. Along the ray that is t = n.(v - lo) / n.ld.
+    let num = nx * (w.shapes[si as uint64].vx[i as uint64] - lox) + ny * (w.shapes[si as uint64].vy[i as uint64] - loy);
+    let den = nx * ldx + ny * ldy;
+    if glmath::abs(den) < 1.0e-12 {
+      if num < 0.0 { return none; }                 // parallel to this edge, and outside it
+    } else {
+      let t = num / den;
+      if den < 0.0 {                                // crossing inward
+        if t > t_enter { t_enter = t; enx = nx; eny = ny; }
+      } else {
+        if t < t_exit { t_exit = t; }               // crossing outward
+      }
+    }
+    i += 1;
+  }
+  if t_enter > t_exit { return none; }              // the slab is empty
+  if t_exit < 0.0 { return none; }                  // the shape is behind the origin
+  if t_enter < 0.0 { return none; }                 // the origin is inside the polygon
+  if t_enter > 1.0 { return none; }                 // the shape is past the far end
+  return RayHit { body: id, x: ox + dx * t_enter, y: oy + dy * t_enter,
+                  nx: c * enx - sn * eny, ny: sn * enx + c * eny, fraction: t_enter };
+}
+
+// A ground probe usually starts inside the body that casts it, and a ray that hits its own caster
+// is never what the caller wanted: `raycast_except` skips one body id. `raycast` is the same
+// query with nothing skipped, so the two can never drift apart.
+pub fn raycast_except(w: &World, ox: float64, oy: float64, dx: float64, dy: float64, skip: int64) -> ?RayHit {
+  return raycast_f(w, ox, oy, dx, dy, skip, -1);
+}
+
+// The same ray with a layer mask: only bodies whose layer bit is in `mask` are seen, which is what a
+// hitscan asks for - everything solid, with the triggers on their own layer left out. This is the
+// query half of set_collision, not a separate idea: a body filtered out of the contact solve is
+// filtered out of the query that would have found it.
+pub fn raycast_mask(w: &World, ox: float64, oy: float64, dx: float64, dy: float64, mask: int64) -> ?RayHit {
+  return raycast_f(w, ox, oy, dx, dy, -1, mask);
+}
+
+// One body against one ray, with the rules the first-hit raycast has always used: the slab test on both
+// axes, the one-way rule, and the moving-into-the-face rule that stops a ray leaving a wall it touches
+// from reporting that wall at zero distance. raycast and raycast_all are this function plus a way of
+// collecting the results, so the two can never disagree about whether a body was hit.
+fn ray_body(w: &World, i: int64, ox: float64, oy: float64, dx: float64, dy: float64) -> ?RayHit {
+  if !w.bodies[i as uint64].alive { return none; }
+  let ow_ok = !w.bodies[i as uint64].one_way ||
+    (dy > 0.0 && oy <= w.bodies[i as uint64].min_y + 1.0e-6);
+  if !ow_ok { return none; }
+  let minx = w.bodies[i as uint64].min_x;
+  let miny = w.bodies[i as uint64].min_y;
+  let maxx = w.bodies[i as uint64].max_x;
+  let maxy = w.bodies[i as uint64].max_y;
+  var t0: float64 = 0.0;
+  var t1: float64 = 1.0;
+  var ok: bool = true;
+  if dx == 0.0 {
+    if ox < minx || ox > maxx { ok = false; }
+  } else {
+    let ia = (minx - ox) / dx;
+    let ib = (maxx - ox) / dx;
+    if ia < ib {
+      if ia > t0 { t0 = ia; }
+      if ib < t1 { t1 = ib; }
+    } else {
+      if ib > t0 { t0 = ib; }
+      if ia < t1 { t1 = ia; }
+    }
+  }
+  if ok {
+    if dy == 0.0 {
+      if oy < miny || oy > maxy { ok = false; }
+    } else {
+      let ia = (miny - oy) / dy;
+      let ib = (maxy - oy) / dy;
+      if ia < ib {
+        if ia > t0 { t0 = ia; }
+        if ib < t1 { t1 = ib; }
+      } else {
+        if ib > t0 { t0 = ib; }
+        if ia < t1 { t1 = ia; }
+      }
+    }
+  }
+  if !ok || t0 > t1 { return none; }
+  // Every shape the body carries: the nearest hit wins, and a ray that enters one shape through
+  // the back of it does not count - the same rejection the single-shape path has always made.
+  let b = w.bodies[i as uint64];
+  let n = part_count(&b);
+  var best = no_ray();
+  var k: int64 = 0;
+  while k < n {
+    let p = part_pose(&b, k);
+    var h = no_ray();
+    if w.shapes[p.shape as uint64].kind == 0 {
+      h = ray_circle(p.x, p.y, w.shapes[p.shape as uint64].radius, i, ox, oy, dx, dy) ?? no_ray();
+    } else {
+      h = ray_poly(w, p.shape, p.x, p.y, p.angle, i, ox, oy, dx, dy) ?? no_ray();
+    }
+    if h.fraction <= 1.0 && dx * h.nx + dy * h.ny < 0.0 && h.fraction < best.fraction { best = h; }
+    k += 1;
+  }
+  if best.fraction > 1.0 { return none; }
+  return best;
+}
+
+fn raycast_f(w: &World, ox: float64, oy: float64, dx: float64, dy: float64, skip: int64, mask: int64) -> ?RayHit {
+  if !fin(ox) || !fin(oy) || !fin(dx) || !fin(dy) { return none; }
+  var best = no_ray();
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if i != skip && (w.bodies[i as uint64].layer & mask) != 0 {
+      let h = ray_body(w, i, ox, oy, dx, dy) ?? no_ray();
+      if h.fraction < best.fraction { best = h; }
+    }
+    i += 1;
+  }
+  if best.fraction > 1.0 { return none; }
+  return best;
+}
+
+// Every body the ray hits, nearest first: a shotgun pellet, a laser that passes through two enemies, a
+// line of sight with several candidates. raycast returns the first of these, and both go through
+// ray_body, so they cannot disagree about which body is nearest.
+pub fn raycast_all(w: &World, ox: float64, oy: float64, dx: float64, dy: float64) -> Vec<RayHit> {
+  return raycast_all_f(w, ox, oy, dx, dy, -1);
+}
+
+pub fn raycast_all_mask(w: &World, ox: float64, oy: float64, dx: float64, dy: float64, mask: int64) -> Vec<RayHit> {
+  return raycast_all_f(w, ox, oy, dx, dy, mask);
+}
+
+fn raycast_all_f(w: &World, ox: float64, oy: float64, dx: float64, dy: float64, mask: int64) -> Vec<RayHit> {
+  var out: Vec<RayHit> = Vec::new();
+  if !fin(ox) || !fin(oy) || !fin(dx) || !fin(dy) { return out; }
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if (w.bodies[i as uint64].layer & mask) != 0 {
+      let h = ray_body(w, i, ox, oy, dx, dy) ?? no_ray();
+      if h.fraction <= 1.0 { out.push(h); }
+    }
+    i += 1;
+  }
+  // Insertion sort by fraction: the scan is in body id order and a caller wants them by distance.
+  var k: int64 = 1;
+  let n = out.len() as int64;
+  while k < n {
+    let h = out[k as uint64];
+    var j = k - 1;
+    while j >= 0 && out[j as uint64].fraction > h.fraction {
+      out[(j + 1) as uint64] = out[j as uint64];
+      j -= 1;
+    }
+    out[(j + 1) as uint64] = h;
+    k += 1;
+  }
+  return out;
+}
+
+pub fn raycast(w: &World, ox: float64, oy: float64, dx: float64, dy: float64) -> ?RayHit {
+  return raycast_except(w, ox, oy, dx, dy, -1);
+}
+
+// A point inside a shape, in the body's own frame: the circle test is a squared distance, the
+// polygon test is the edge planes `ray_poly` already uses, so the two agree about where a shape is.
+fn point_in_shape(w: &World, si: int64, lox: float64, loy: float64) -> bool {
+  let sh = w.shapes[si as uint64];
+  if sh.kind == 0 {
+    return lox * lox + loy * loy <= sh.radius * sh.radius;
+  }
+  var i: int64 = 0;
+  while i < sh.count {
+    let nx = sh.nx[i as uint64];
+    let ny = sh.ny[i as uint64];
+    // The normals point out of the polygon, so a point is inside when it is behind every edge.
+    let d = nx * (lox - sh.vx[i as uint64]) + ny * (loy - sh.vy[i as uint64]);
+    if d > 0.0 { return false; }
+    i += 1;
+  }
+  return true;
+}
+
+// Which body contains this world point: what a top-down game asks for a pickup, a trigger zone or
+// the thing under the cursor. The lowest id wins, so the answer does not depend on insertion order
+// once the ids are fixed. `overlaps_point_except` skips one body, for the same reason `raycast_except`
+// does: the body asking is rarely the body it wants to hear about.
+pub fn overlaps_point(w: &World, x: float64, y: float64) -> ?int64 {
+  return overlaps_point_except(w, x, y, -1);
+}
+
+pub fn overlaps_point_except(w: &World, x: float64, y: float64, skip: int64) -> ?int64 {
+  return overlaps_point_f(w, x, y, skip, -1);
+}
+
+// The same point test with a layer mask: "which of the pickups on layer 8 is under the cursor".
+pub fn overlaps_point_mask(w: &World, x: float64, y: float64, mask: int64) -> ?int64 {
+  return overlaps_point_f(w, x, y, -1, mask);
+}
+
+// Whether body i covers this world point: the fat AABB first, then every part in the body's own frame.
+fn point_in_body(w: &World, i: int64, x: float64, y: float64) -> bool {
+  let b = w.bodies[i as uint64];
+  if !(x >= b.min_x && x <= b.max_x && y >= b.min_y && y <= b.max_y) { return false; }
+  let n = part_count(&b);
+  var k: int64 = 0;
+  while k < n {
+    let p = part_pose(&b, k);
+    let c = fmath::cos(p.angle);
+    let sn = fmath::sin(p.angle);
+    let wx = x - p.x;
+    let wy = y - p.y;
+    let lox = c * wx + sn * wy;
+    let loy = -sn * wx + c * wy;
+    if point_in_shape(w, p.shape, lox, loy) { return true; }
+    k += 1;
+  }
+  return false;
+}
+
+fn overlaps_point_f(w: &World, x: float64, y: float64, skip: int64, mask: int64) -> ?int64 {
+  if !fin(x) || !fin(y) { return none; }
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if i != skip && w.bodies[i as uint64].alive && (w.bodies[i as uint64].layer & mask) != 0 {
+      if point_in_body(w, i, x, y) { return i; }
+    }
+    i += 1;
+  }
+  return none;
+}
+
+// What is ON TOP of this point: the highest id wins, which is the body added last. This is not the same
+// question as `overlaps_point`, and the difference is the one a game hits first - a character standing
+// over a pickup asks the point question and gets the character back, because the character was added
+// first. Nothing here knows about z, so "on top" is "most recently added" and a game that wants a
+// different order gives its pickups a layer and asks with `overlaps_point_mask`.
+pub fn overlaps_point_top(w: &World, x: float64, y: float64) -> ?int64 {
+  if !fin(x) || !fin(y) { return none; }
+  var i: int64 = w.bodies.len() as int64 - 1;
+  while i >= 0 {
+    if w.bodies[i as uint64].alive && point_in_body(w, i, x, y) { return i; }
+    i -= 1;
+  }
+  return none;
+}
+
+// Distance from a point to a segment, in the body frame: the polygon arm of a circle query.
+fn point_seg_dist(px: float64, py: float64, ax: float64, ay: float64, bx: float64, by: float64) -> float64 {
+  let vx = bx - ax;
+  let vy = by - ay;
+  let wx = px - ax;
+  let wy = py - ay;
+  let len2 = vx * vx + vy * vy;
+  var t = 0.0;
+  if len2 > 0.0 { t = (wx * vx + wy * vy) / len2; }
+  if t < 0.0 { t = 0.0; }
+  if t > 1.0 { t = 1.0; }
+  let dx = wx - vx * t;
+  let dy = wy - vy * t;
+  return glmath::sqrt(dx * dx + dy * dy);
+}
+
+// A circle against one shape, in the body's frame: a circle is a distance of centres, a polygon is
+// inside-or-near-an-edge. The edge arm matters: a box and a circle can overlap with neither centre
+// inside the other, which is the case a "centre inside" test gets wrong.
+fn circle_hits_shape(w: &World, si: int64, lox: float64, loy: float64, r: float64) -> bool {
+  let sh = w.shapes[si as uint64];
+  if sh.kind == 0 {
+    let rr = sh.radius + r;
+    return lox * lox + loy * loy <= rr * rr;
+  }
+  if point_in_shape(w, si, lox, loy) { return true; }
+  var best = 1.0e300;
+  var i: int64 = 0;
+  while i < sh.count {
+    var j = i + 1;
+    if j >= sh.count { j = 0; }
+    let d = point_seg_dist(lox, loy, sh.vx[i as uint64], sh.vy[i as uint64], sh.vx[j as uint64], sh.vy[j as uint64]);
+    if d < best { best = d; }
+    i += 1;
+  }
+  return best <= r;
+}
+
+// Every body whose shape overlaps a world circle, lowest id first: a blast radius, a pickup magnet
+// or a trigger area. `overlaps_circle_except` skips one body, like the other two queries.
+pub fn overlaps_circle(w: &World, cx: float64, cy: float64, r: float64) -> Vec<int64> {
+  return overlaps_circle_except(w, cx, cy, r, -1);
+}
+
+pub fn overlaps_circle_except(w: &World, cx: float64, cy: float64, r: float64, skip: int64) -> Vec<int64> {
+  return overlaps_circle_f(w, cx, cy, r, skip, -1);
+}
+
+// The same circle query with a layer mask: a blast radius that reaches the enemies on layer 4 and
+// leaves the scenery alone.
+pub fn overlaps_circle_mask(w: &World, cx: float64, cy: float64, r: float64, mask: int64) -> Vec<int64> {
+  return overlaps_circle_f(w, cx, cy, r, -1, mask);
+}
+
+fn overlaps_circle_f(w: &World, cx: float64, cy: float64, r: float64, skip: int64, mask: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  if !fin(cx) || !fin(cy) || !fin(r) || !(r >= 0.0) { return out; }
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if i != skip && w.bodies[i as uint64].alive && (w.bodies[i as uint64].layer & mask) != 0 {
+      if cx + r >= w.bodies[i as uint64].min_x && cx - r <= w.bodies[i as uint64].max_x &&
+         cy + r >= w.bodies[i as uint64].min_y && cy - r <= w.bodies[i as uint64].max_y {
+        let b = w.bodies[i as uint64];
+        let n = part_count(&b);
+        var k: int64 = 0;
+        while k < n {
+          let p = part_pose(&b, k);
+          let c = fmath::cos(p.angle);
+          let sn = fmath::sin(p.angle);
+          let wx = cx - p.x;
+          let wy = cy - p.y;
+          let lox = c * wx + sn * wy;
+          let loy = -sn * wx + c * wy;
+          if circle_hits_shape(w, p.shape, lox, loy, r) { out.push(i); k = n; } else { k += 1; }
+        }
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+// Which bodies this one collides with, as a bit each: `layer` is the one bit the body is on, and
+// `mask` is the set of layers it will touch. Two bodies collide only when both agree - each one's
+// mask has the other's layer bit - so "my bullets do not hit my own player" is the bullets' mask
+// leaving out the player's layer, and "this collides with the player and nothing else" is a mask
+// with the player's bit and nothing more.
+//
+// The same test is in every path the module exposes: the pair list, raycast_mask, cast_circle_mask,
+// the three overlaps_*_mask queries, move_circle_mask, move_circle_step_mask and the character
+// controller through its own mask field. A filter the contacts honour and a raycast ignores is worse
+// than no filter, because the game cannot tell which one it got.
+//
+// One bit per layer, so up to 63 layers, and -1 means every bit - which is why the default collides
+// with everything. A body left on layer 0 is on no layer: nothing collides with it and no query
+// finds it, which is a state a game reaches by accident rather than on purpose.
+pub fn set_collision(w: &mut World, id: int64, layer: int64, mask: int64) -> bool {
+  if !valid(w, id) { return false; }
+  w.bodies[id as uint64].layer = layer;
+  w.bodies[id as uint64].mask = mask;
+  return true;
+}
+
+pub fn layer_of(w: &World, id: int64) -> int64 {
+  if !valid(w, id) { return 0; }
+  return w.bodies[id as uint64].layer;
+}
+
+pub fn mask_of(w: &World, id: int64) -> int64 {
+  if !valid(w, id) { return 0; }
+  return w.bodies[id as uint64].mask;
+}
+
+// A sensor body overlaps and is found by every query, and never touches: the flag a pickup, a
+// trigger zone or a checkpoint needs. It is not a filter on the queries - a sensor is visible to
+// them by design - it is a filter on the contact list, so nothing can be pushed by it.
+pub fn set_sensor(w: &mut World, id: int64, on: bool) -> bool {
+  if !valid(w, id) { return false; }
+  w.bodies[id as uint64].sensor = on;
+  return true;
+}
+
+pub fn is_sensor(w: &World, id: int64) -> bool {
+  if !valid(w, id) { return false; }
+  return w.bodies[id as uint64].sensor;
+}
+
+// An axis-aligned box against one shape: a clamp for a circle, a separating-axis test for a polygon.
+// The axes are the box's own two and the polygon's edge normals, which is enough for two convex
+// shapes, and the box's projection onto a normal is centre +/- the extent along it.
+// Whether one shape, placed at this pose, overlaps an axis-aligned box. The pose carries the
+// polygon's world placement, so the body's own shape and each of its parts ask the same question.
+fn aabb_hits_pose(w: &World, p: Pose, minx: float64, miny: float64, maxx: float64, maxy: float64) -> bool {
+  let sh = w.shapes[p.shape as uint64];
+  if sh.kind == 0 {
+    let cx = p.x;
+    let cy = p.y;
+    var qx = cx;
+    var qy = cy;
+    if qx < minx { qx = minx; }
+    if qx > maxx { qx = maxx; }
+    if qy < miny { qy = miny; }
+    if qy > maxy { qy = maxy; }
+    let dx = cx - qx;
+    let dy = cy - qy;
+    return dx * dx + dy * dy <= sh.radius * sh.radius;
+  }
+  let poly = poly_world_pose(p, &sh);
+  // The box's axes first: a polygon entirely left, right, above or below cannot overlap.
+  var pmin = 1.0e300;
+  var pmax = -1.0e300;
+  var k: int64 = 0;
+  while k < sh.count {
+    let vx = poly.x[k as uint64];
+    if vx < pmin { pmin = vx; }
+    if vx > pmax { pmax = vx; }
+    k += 1;
+  }
+  if pmax < minx || pmin > maxx { return false; }
+  pmin = 1.0e300;
+  pmax = -1.0e300;
+  k = 0;
+  while k < sh.count {
+    let vy = poly.y[k as uint64];
+    if vy < pmin { pmin = vy; }
+    if vy > pmax { pmax = vy; }
+    k += 1;
+  }
+  if pmax < miny || pmin > maxy { return false; }
+  // Then the polygon's own normals, with the box's corners projected onto each.
+  let bcx = (minx + maxx) * 0.5;
+  let bcy = (miny + maxy) * 0.5;
+  let bhx = (maxx - minx) * 0.5;
+  let bhy = (maxy - miny) * 0.5;
+  k = 0;
+  while k < sh.count {
+    let nx = poly.nx[k as uint64];
+    let ny = poly.ny[k as uint64];
+    let bproj = nx * bcx + ny * bcy;
+    let bext = glmath::abs(nx) * bhx + glmath::abs(ny) * bhy;
+    var lo = 1.0e300;
+    var hi = -1.0e300;
+    var j: int64 = 0;
+    while j < sh.count {
+      let d = nx * poly.x[j as uint64] + ny * poly.y[j as uint64];
+      if d < lo { lo = d; }
+      if d > hi { hi = d; }
+      j += 1;
+    }
+    if bproj + bext < lo || bproj - bext > hi { return false; }
+    k += 1;
+  }
+  return true;
+}
+
+// Every body whose shape overlaps an axis-aligned box, lowest id first: the query a tile map or a
+// room query asks. `overlaps_aabb_except` skips one body, like the other queries.
+pub fn overlaps_aabb(w: &World, minx: float64, miny: float64, maxx: float64, maxy: float64) -> Vec<int64> {
+  return overlaps_aabb_except(w, minx, miny, maxx, maxy, -1);
+}
+
+pub fn overlaps_aabb_except(w: &World, minx: float64, miny: float64, maxx: float64, maxy: float64, skip: int64) -> Vec<int64> {
+  return overlaps_aabb_f(w, minx, miny, maxx, maxy, skip, -1);
+}
+
+// The same box query with a layer mask, for a spatial query the game builds itself: which platforms
+// on layer 1 are inside this region.
+pub fn overlaps_aabb_mask(w: &World, minx: float64, miny: float64, maxx: float64, maxy: float64, mask: int64) -> Vec<int64> {
+  return overlaps_aabb_f(w, minx, miny, maxx, maxy, -1, mask);
+}
+
+fn overlaps_aabb_f(w: &World, minx: float64, miny: float64, maxx: float64, maxy: float64, skip: int64, mask: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  if !fin(minx) || !fin(miny) || !fin(maxx) || !fin(maxy) || minx > maxx || miny > maxy { return out; }
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    if i != skip && w.bodies[i as uint64].alive && (w.bodies[i as uint64].layer & mask) != 0 {
+      if maxx >= w.bodies[i as uint64].min_x && minx <= w.bodies[i as uint64].max_x &&
+         maxy >= w.bodies[i as uint64].min_y && miny <= w.bodies[i as uint64].max_y {
+        let b = w.bodies[i as uint64];
+        let n = part_count(&b);
+        var k: int64 = 0;
+        while k < n {
+          let p = part_pose(&b, k);
+          if aabb_hits_pose(w, p, minx, miny, maxx, maxy) { out.push(i); k = n; } else { k += 1; }
+        }
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+// "If I move this disc this far, what do I hit first": the query a character controller asks before
+// it moves. The broadphase is the module's own swept box - the body AABB grown by the disc and by
+// the motion - so the narrowphase only runs on what the sweep could reach. A circle body is a ray
+// against a circle of the two radii. A polygon body is the Minkowski sum of the polygon and the
+// disc: each edge pushed out along its own normal, plus an arc of the disc at each vertex, so both
+// arms are rays and neither is an approximation.
+//
+// A cast that starts already overlapping returns none: that is a question for the overlap queries,
+// and answering it here would report a hit at fraction 0 with a normal nothing defines.
+pub fn cast_circle(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64) -> ?RayHit {
+  return cast_circle_except(w, cx, cy, r, dx, dy, -1);
+}
+
+pub fn cast_circle_except(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, skip: int64) -> ?RayHit {
+  return cast_disc(w, cx, cy, r, dx, dy, skip, true, 0, -1);
+}
+
+// The same cast with a layer mask: a character controller stopped by the walls on layer 1 and not by
+// the checkpoint, whether or not the checkpoint is a sensor.
+pub fn cast_circle_mask(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, mask: int64) -> ?RayHit {
+  return cast_disc(w, cx, cy, r, dx, dy, -1, true, 0, mask);
+}
+
+// The same cast with the sensors left out: a character controller has to be stopped by walls and not
+// by the checkpoint it is walking through, and a sensor is visible to every query by design.
+pub fn cast_circle_solid(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64) -> ?RayHit {
+  return cast_disc(w, cx, cy, r, dx, dy, -1, false, 0, -1);
+}
+
+// The same cast with the one-way platforms left out entirely, which is what a drop-through key asks
+// for: for the frames the key is held the character has no floor but the real one. Sensors stay out
+// of it, like cast_circle_solid.
+pub fn cast_circle_through(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64) -> ?RayHit {
+  return cast_disc(w, cx, cy, r, dx, dy, -1, false, 1, -1);
+}
+
+fn cast_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, skip: int64, sensors: bool, oneway: int64, mask: int64) -> ?RayHit {
+  if !fin(cx) || !fin(cy) || !fin(dx) || !fin(dy) || !fin(r) || !(r >= 0.0) { return none; }
+  if !(glmath::abs(dx) + glmath::abs(dy) > 0.0) { return none; }
+  var best = no_ray();
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  while i < nb {
+    // A one-way platform is hit only by a cast that is going down and starts above its top face.
+    let ow_ok = !w.bodies[i as uint64].one_way ||
+      (oneway == 0 && dy > 0.0 && cy + r <= w.bodies[i as uint64].min_y + 1.0e-6);
+    if i != skip && ow_ok && w.bodies[i as uint64].alive && (sensors || !w.bodies[i as uint64].sensor) && (w.bodies[i as uint64].layer & mask) != 0 {
+      // The disc's swept box, grown by the radius: the span from where it starts to where it ends, in
+      // whichever order those are. Adding dx to the start only is the version that looks right and
+      // cannot see anything above or to the left of the mover - a cast going up reported no hit at any
+      // length, so a character jumped through a ceiling.
+      let lox = (if dx < 0.0 { cx + dx } else { cx });
+      let hix = (if dx < 0.0 { cx } else { cx + dx });
+      let loy = (if dy < 0.0 { cy + dy } else { cy });
+      let hiy = (if dy < 0.0 { cy } else { cy + dy });
+      if hix + r >= w.bodies[i as uint64].min_x && lox - r <= w.bodies[i as uint64].max_x &&
+         hiy + r >= w.bodies[i as uint64].min_y && loy - r <= w.bodies[i as uint64].max_y {
+        let b = w.bodies[i as uint64];
+        let ns = part_count(&b);
+        var h = no_ray();
+        var k: int64 = 0;
+        while k < ns {
+          let p = part_pose(&b, k);
+          let sh = w.shapes[p.shape as uint64];
+          var hh = no_ray();
+          if sh.kind == 0 {
+            hh = ray_circle(p.x, p.y, sh.radius + r, i, cx, cy, dx, dy) ?? no_ray();
+          } else {
+            hh = cast_poly_at(w, p.shape, p.x, p.y, p.angle, r, cx, cy, dx, dy, i) ?? no_ray();
+          }
+          if hh.fraction < h.fraction { h = hh; }
+          k += 1;
+        }
+        // A contact only counts if the sweep is moving into the face. A disc resting exactly touching
+        // the floor reports a contact at fraction 0 with the floor's normal, and without this test that
+        // contact stops the move away from the floor: a character standing on the ground could not
+        // jump, because its own upward move was blocked by the surface it was standing on.
+        if h.fraction < best.fraction && dx * h.nx + dy * h.ny < 0.0 { best = h; }
+      }
+    }
+    i += 1;
+  }
+  if best.fraction > 1.0 { return none; }
+  return best;
+}
+
+// The polygon arm, in the body's frame. A pushed-out edge counts only where the hit lands inside
+// that edge's span, because a plane's extension is not a face: without the span check a disc
+// travelling past a box's corner is stopped by the side face's plane long before it reaches the
+// corner. The vertex arcs are the other half of the Minkowski boundary and are what a corner needs.
+fn cast_poly_at(w: &World, si: int64, cx: float64, cy: float64, angle: float64, r: float64,
+                ox: float64, oy: float64, dx: float64, dy: float64, id: int64) -> ?RayHit {
+  let c = fmath::cos(angle);
+  let sn = fmath::sin(angle);
+  let wx = ox - cx;
+  let wy = oy - cy;
+  let lox = c * wx + sn * wy;
+  let loy = -sn * wx + c * wy;
+  let ldx = c * dx + sn * dy;
+  let ldy = -sn * dx + c * dy;
+  let sh = w.shapes[si as uint64];
+  var best = no_ray();
+  var k: int64 = 0;
+  while k < sh.count {
+    var j = k + 1;
+    if j >= sh.count { j = 0; }
+    let ax = sh.vx[k as uint64];
+    let ay = sh.vy[k as uint64];
+    let bx = sh.vx[j as uint64];
+    let by = sh.vy[j as uint64];
+    let nx = sh.nx[k as uint64];
+    let ny = sh.ny[k as uint64];
+    let den = nx * ldx + ny * ldy;
+    if glmath::abs(den) > 1.0e-12 {
+      let t = (nx * (ax - lox) + ny * (ay - loy) + r) / den;
+      if t >= 0.0 && t <= 1.0 && t < best.fraction {
+        let hx = lox + ldx * t;
+        let hy = loy + ldy * t;
+        let ex = bx - ax;
+        let ey = by - ay;
+        let elen2 = ex * ex + ey * ey;
+        var u = 0.0;
+        if elen2 > 0.0 { u = ((hx - ax) * ex + (hy - ay) * ey) / elen2; }
+        if u >= -1.0e-9 && u <= 1.0 + 1.0e-9 {
+          best = RayHit { body: id, x: ox + dx * t, y: oy + dy * t,
+                          nx: c * nx - sn * ny, ny: sn * nx + c * ny, fraction: t };
+        }
+      }
+    }
+    k += 1;
+  }
+  k = 0;
+  while k < sh.count {
+    let vx = cx + c * sh.vx[k as uint64] - sn * sh.vy[k as uint64];
+    let vy = cy + sn * sh.vx[k as uint64] + c * sh.vy[k as uint64];
+    let h = ray_circle(vx, vy, r, id, ox, oy, dx, dy) ?? no_ray();
+    if h.fraction < best.fraction { best = h; }
+    k += 1;
+  }
+  if best.fraction > 1.0 { return none; }
+  return best;
+}
+
+fn cast_poly(w: &World, id: int64, r: float64, ox: float64, oy: float64, dx: float64, dy: float64) -> ?RayHit {
+  let b = w.bodies[id as uint64];
+  return cast_poly_at(w, b.shape, b.x, b.y, b.angle, r, ox, oy, dx, dy, id);
+}
+
+// "Move this disc by this much and slide along whatever it hits": the query a character controller
+// asks every frame, and the piece a platformer would otherwise hand-roll in Ruu on top of
+// cast_circle. Each slide is a cast; what is left of the move is the part of it that lies along the
+// surface it hit, with the component into that surface removed. `slides` is the budget, one per
+// surface: a disc driven into a corner uses one slide on each face and stops when the budget runs
+// out or when nothing is left of the move.
+//
+// The result sits 1e-4 short of the last contact along its normal, so the next cast does not start
+// inside the shape it just touched, and a caller that needs the exact contact point can add it
+// back.
+pub struct MoveResult {
+  pub x: float64, pub y: float64,      // where the disc ends up
+  pub nx: float64, pub ny: float64,    // the normal of the last surface it slid along, or 0,0
+  pub body: int64,                     // the last body it hit, or -1
+  pub hits: int64,                     // how many surfaces it hit
+}
+
+pub fn move_circle(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
+  return move_disc(w, cx, cy, r, dx, dy, slides, true, 0, -1);
+}
+
+// The same move with the sensors left out, which is what a character controller wants: it is stopped
+// by a wall and walks through the checkpoint, the pickup and the door trigger.
+pub fn move_circle_solid(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
+  return move_disc(w, cx, cy, r, dx, dy, slides, false, 0, -1);
+}
+
+// The same move with a layer mask, so a body the filter leaves out does not stop the disc either.
+pub fn move_circle_mask(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, mask: int64) -> MoveResult {
+  return move_disc(w, cx, cy, r, dx, dy, slides, false, 0, mask);
+}
+
+// A walk that steps up a lip. Every 2D platformer has stairs, a kerb or a one-tile step, and a
+// query-based controller walks into one and stops, because a horizontal move is blocked by a face that
+// is only a few units tall. The retry is the same three moves a game writes by hand: raise the disc by
+// `step`, move it across, lower it again - and take the result only if it lands no more than `step`
+// below where it was raised, so a cliff edge is not climbed.
+//
+// A move that is not blocked by a wall face is returned untouched, so this is safe to use everywhere a
+// character walks; a move that is blocked and has nowhere to rise to also returns the blocked result.
+pub fn move_circle_step(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, step: float64) -> MoveResult {
+  return move_step_disc(w, cx, cy, r, dx, dy, slides, step, -1);
+}
+
+// The same step-up move with a layer mask, for a controller that is stopped by the walls on its mask
+// and walks through everything else.
+pub fn move_circle_step_mask(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, step: float64, mask: int64) -> MoveResult {
+  return move_step_disc(w, cx, cy, r, dx, dy, slides, step, mask);
+}
+
+fn move_step_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, step: float64, mask: int64) -> MoveResult {
+  let m = move_disc(w, cx, cy, r, dx, dy, slides, false, 0, mask);
+  if m.hits == 0 || glmath::abs(dx) <= 0.0 || glmath::abs(m.nx) < 0.7 { return m; }
+  if !fin(step) || !(step > 0.0) { return m; }
+  let up = move_disc(w, cx, cy, r, 0.0, -step, 1, false, 0, mask);
+  if glmath::abs((up.y - cy) + step) > 1.0e-9 { return m; }
+  let across = move_disc(w, up.x, up.y, r, dx, dy, slides, false, 0, mask);
+  if across.hits > 0 { return m; }
+  let down = move_disc(w, across.x, across.y, r, 0.0, step, 2, false, 0, mask);
+  if down.y - up.y > step + 1.0e-6 { return m; }
+  return MoveResult { x: down.x, y: down.y, nx: down.nx, ny: down.ny, body: down.body, hits: m.hits + 1 };
+}
+
+// move_circle_solid with the one-way platforms ignored: the drop-through key. Hold it for a few frames
+// and the character falls through the platform it is standing on instead of through everything.
+pub fn move_circle_through(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
+  return move_disc(w, cx, cy, r, dx, dy, slides, false, 1, -1);
+}
+
+fn move_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, sensors: bool, oneway: int64, mask: int64) -> MoveResult {
+  var px = cx;
+  var py = cy;
+  var rdx = dx;
+  var rdy = dy;
+  var nx = 0.0;
+  var ny = 0.0;
+  var body: int64 = -1;
+  var hits: int64 = 0;
+  var n: int64 = 0;
+  while n < slides {
+    if !(glmath::abs(rdx) + glmath::abs(rdy) > 0.0) { break; }
+    let h = cast_disc(w, px, py, r, rdx, rdy, -1, sensors, oneway, mask) ?? no_ray();
+    if h.fraction > 1.0 {
+      px = px + rdx;
+      py = py + rdy;
+      break;
+    }
+    px = h.x + h.nx * 1.0e-4;
+    py = h.y + h.ny * 1.0e-4;
+    nx = h.nx;
+    ny = h.ny;
+    body = h.body;
+    hits += 1;
+    let rx = rdx * (1.0 - h.fraction);
+    let ry = rdy * (1.0 - h.fraction);
+    let into = rx * h.nx + ry * h.ny;
+    rdx = rx - h.nx * into;
+    rdy = ry - h.ny * into;
+    n += 1;
+  }
+  return MoveResult { x: px, y: py, nx: nx, ny: ny, body: body, hits: hits };
+}
+
+// Which ids are new in this frame's list and which are gone: what a game asks when a pickup is
+// collected, a checkpoint is reached or a door opens, and what it otherwise writes by keeping last
+// frame's overlap list and diffing it by hand. Both inputs are whatever `overlaps_*` returned; the
+// order of the result follows the order of the input it comes from, so the queries' ascending order
+// carries through. The scan is n x m comparisons, which is what makes it safe to hand it an unsorted
+// list: a sensor list is a handful of ids, not a thousand.
+pub fn entered(prev: &Vec<int64>, now: &Vec<int64>) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < now.len() {
+    if !has_id(prev, now[i]) { out.push(now[i]); }
+    i += 1;
+  }
+  return out;
+}
+
+pub fn exited(prev: &Vec<int64>, now: &Vec<int64>) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < prev.len() {
+    if !has_id(now, prev[i]) { out.push(prev[i]); }
+    i += 1;
+  }
+  return out;
+}
+
+fn has_id(v: &Vec<int64>, id: int64) -> bool {
+  var i: uint64 = 0;
+  while i < v.len() {
+    if v[i] == id { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+// A level from a grid. cells is row-major and cols wide; a non-zero cell is a solid tile and zero is
+// empty. Tiles are `tile` units square, the grid's top-left cell's top-left corner is (x0, y0), and
+// y grows downward like everything else here, so row 0 is the top.
+//
+// Solid cells are merged into rectangles, not into one box each and not into one box per row: a run
+// that is identical to the run directly above it extends that box downward, so a wall one tile thick
+// and twenty rows tall is one body and a filled 40 x 23 room is one body. Merging only along rows
+// makes a room's four walls cost one body per tile, which is the cost this is here to remove.
+//
+// Each rectangle is one full-extents box, so its centre is the middle of the rectangle and its size
+// is the rectangle's size times the tile size. Ids come back in row-major order, one per rectangle -
+// a rectangle is created at the top row it covers and within a row in column order - so a game can
+// name the ones it cares about (a door, a one-way platform) by the row it drew them in.
+// The merge, shared by add_tiles and add_tiles_with_slopes so the two cannot drift: flat quads of
+// (first column, one past the last column, top row, one past the bottom row) in creation order. A cell
+// counts as solid when it is non-zero and not marked as a slope in `slopes`, which is empty for the
+// plain path.
+fn solid_rects(cells: &Vec<int32>, cols: int64, slopes: &Vec<int32>) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  let n = cells.len() as int64;
+  let rows = n / cols;
+  var rc: Vec<int64> = Vec::new();
+  var re: Vec<int64> = Vec::new();
+  var rt: Vec<int64> = Vec::new();
+  var rb: Vec<int64> = Vec::new();
+  var r: int64 = 0;
+  while r < rows {
+    var c: int64 = 0;
+    while c < cols {
+      if tile_solid(cells, slopes, r * cols + c) {
+        var e = c + 1;
+        while e < cols && tile_solid(cells, slopes, r * cols + e) { e += 1; }
+        var hit: int64 = -1;
+        var i: uint64 = 0;
+        while i < rc.len() {
+          if rc[i] == c && re[i] == e && rb[i] == r { hit = i as int64; }
+          i += 1;
+        }
+        if hit >= 0 {
+          rb[hit as uint64] = r + 1;
+        } else {
+          rc.push(c);
+          re.push(e);
+          rt.push(r);
+          rb.push(r + 1);
+        }
+        c = e;
+      } else {
+        c += 1;
+      }
+    }
+    r += 1;
+  }
+  var k: uint64 = 0;
+  while k < rc.len() {
+    out.push(rc[k]);
+    out.push(re[k]);
+    out.push(rt[k]);
+    out.push(rb[k]);
+    k += 1;
+  }
+  return out;
+}
+
+fn tile_solid(cells: &Vec<int32>, kinds: &Vec<int32>, at: int64) -> bool {
+  if cells[at as uint64] == 0 { return false; }
+  // A cell with a kind is something other than solid: a slope, or a one-way platform. Solid is -1, and a
+  // grid read through add_tiles has no kinds array at all, which is why an empty one means all solid.
+  if at < kinds.len() as int64 && kinds[at as uint64] != TILE_SOLID as int32 { return false; }
+  return true;
+}
+
+pub fn add_tiles(w: &mut World, cells: &Vec<int32>, cols: int64, tile: float64, x0: float64, y0: float64) -> Vec<int64> {
+  var no_slopes: Vec<int32> = Vec::new();
+  return add_tiles_with_slopes(w, cells, cols, tile, x0, y0, &no_slopes);
+}
+
+// The grid with slopes and one-way platforms: the same cells array with the same meaning - a non-zero cell
+// is solid - plus a second array of the same length giving each cell's kind. The whole vocabulary:
+//
+//   TILE_SOLID (-1)        an ordinary solid cell; merges with its solid neighbours into rectangles
+//   SLOPE_RISES_RIGHT (0)  a slope, solid under the diagonal from the bottom-left corner to the top-right
+//   SLOPE_RISES_LEFT (1)   a slope, solid under the diagonal from the top-left corner to the bottom-right
+//   SLOPE_CEIL_RISES_RIGHT (2)  a slope, solid above the diagonal from the top-left corner to the bottom-right
+//   SLOPE_CEIL_RISES_LEFT (3)   a slope, solid above the diagonal from the top-right corner to the bottom-left
+//   TILE_ONE_WAY (4)       a one-way platform: landed on from above, passed through from below
+//
+// Neither a slope nor a one-way cell merges with its neighbours, because a triangle is not a rectangle and
+// a one-way platform is a statement about that cell; the solid cells merge exactly as they do in add_tiles.
+//
+// Ids come back solids first in the same row-major order add_tiles uses, then the slope cells in row-major
+// order, so a game that only wants the solid bodies can read the first `solid count` of them and a caller
+// that needs the slopes knows where they start.
+pub fn add_tiles_with_slopes(w: &mut World, cells: &Vec<int32>, cols: int64, tile: float64, x0: float64, y0: float64, slopes: &Vec<int32>) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  if cols <= 0 || !fin(tile) || !(tile > 0.0) || !fin(x0) || !fin(y0) { return out; }
+  // An empty slopes array is the plain grid: that is how add_tiles itself calls this.
+  if slopes.len() != 0 && slopes.len() as int64 != cells.len() as int64 { return out; }
+  let rects = solid_rects(cells, cols, slopes);
+  var k: uint64 = 0;
+  while k + 3 < rects.len() {
+    let bw = (rects[k + 1] - rects[k]) as float64 * tile;
+    let bh = (rects[k + 3] - rects[k + 2]) as float64 * tile;
+    let cx = x0 + (rects[k] as float64) * tile + bw * 0.5;
+    let cy = y0 + (rects[k + 2] as float64) * tile + bh * 0.5;
+    out.push(add_static_box(w, cx, cy, bw, bh));
+    k += 4;
+  }
+  let n = cells.len() as int64;
+  let rows = n / cols;
+  var r: int64 = 0;
+  while r < rows {
+    var c: int64 = 0;
+    while c < cols {
+      let at = r * cols + c;
+      if slopes.len() != 0 && cells[at as uint64] != 0 {
+        let kind = slopes[at as uint64] as int64;
+        if kind >= 0 && kind <= 3 {
+          out.push(add_tile_slope(w, c, r, tile, x0, y0, kind));
+        }
+        if kind == TILE_ONE_WAY {
+          let cx = x0 + (c as float64 + 0.5) * tile;
+          let cy = y0 + (r as float64 + 0.5) * tile;
+          out.push(add_oneway_box(w, cx, cy, tile, tile));
+        }
+      }
+      c += 1;
+    }
+    r += 1;
+  }
+  return out;
+}
+
+// ---- the character ----
+//
+// A character is not a rigid body: it is a disc moved by queries, which is what a step assist, a
+// one-way face and a drop-through key all need and what a solver contact cannot express. The state is
+// the character's own, and step_character owns every ordering rule a game otherwise writes and gets
+// wrong: gravity inside the step rather than before it, the drop key routed through the through
+// variants of the probe and the fall, the step assist on the walk, and the carry applied after the
+// platform has moved. A game passes what a frame has - horizontal input, dt, whether drop is held,
+// whether jump was pressed - and nothing else.
+pub struct Character {
+  pub x: float64,
+  pub y: float64,
+  pub vy: float64,
+  pub grounded: bool,
+  pub hits: int64,
+  // The body the character was standing on when it last stepped. It is what makes the carry
+  // possible: the platform records the delta it moves by, and the character standing on it picks
+  // that delta up at the start of its next step.
+  pub ground_id: int64,
+  // Tuning. radius and step_up are the two a game always changes; jump_speed and slope are here so a
+  // game does not keep them beside the controller, and they default to the values the platformer
+  // fixture and the demo are measured with.
+  //
+  // `slope` is the steepest face the controller treats as ground, written the way the probe reads it:
+  // the y component of the surface normal, with y growing upward negative, compared inclusively. So
+  // -0.643 is 50 degrees, -0.75 is 41.4 degrees and -0.7071 is 45 degrees exactly. The default is
+  // -0.643 and not a round 0.7, because a 45 degree face is a face a level has and a threshold that
+  // sits 0.007 inside it is a coin flip dressed as a policy.
+  pub radius: float64,
+  pub step_up: float64,
+  pub jump_speed: float64,
+  pub slope: float64,
+  // How far below the disc's edge the ground probe looks, in world units. It has to cover the slop a
+  // resting solver contact leaves (about half a unit) and nothing more: the reach is measured from the
+  // edge, so a reach of the radius would keep a character grounded eight units above a floor it had
+  // just walked off, and it would hover there instead of falling.
+  pub ground_reach: float64,
+  // Which layers the controller is stopped by, the same mask a body carries: walls on layer 1, and a
+  // checkpoint on layer 8 is walked through whether or not it is a sensor. Default -1, every bit, so
+  // a character made by `character` behaves exactly as it did before the filter existed.
+  pub mask: int64,
+  // How hard the character pushes what it walks into, in force units: the impulse per step is push_force * dt
+  // along the walk, applied to the body the walk was blocked by. Zero by default, which is a character that
+  // is stopped by a crate and moves nothing, so a character made by `character` behaves exactly as before.
+  // The push is a force on the body and nothing on the character: the controller is a disc moved by queries
+  // and has no mass to be pushed back with, which is the one lie in this and every platformer's push.
+  pub push_force: float64,
+  // The body the push went into on the last step, or -1 when the walk was not blocked and nothing was pushed.
+  // It is cleared at the start of every step, so a game reads it on the frame it happened and not one frame
+  // later: a sound, a push animation, a slower walk or a switch all need to know which crate is moving.
+  pub push_body: int64,
+  // Whether walking on a body pushes it too. Off by default and separate from push_force, because a crate
+  // low enough to be a step must stay a step: a character that climbs a 0.3 unit crate and then slides it out
+  // from under itself is not the same feature as one that shoves a wall. Turn it on and the friction at the
+  // feet becomes a real force on the surface, backwards along the walk - which is what makes a crate you can
+  // stand on slide out from under you, and what a heavy crate or a static floor simply refuses.
+  pub push_ground: bool,
+  // The body the walk was blocked by on the last step, or -1 when the walk was free. It is what a game needs
+  // for the wall half of its contact events: `hits` says a wall was hit but not which one, so a footstep, a
+  // wall slide, a scrape sound or a "leave the wall" transition would each need the game to cast again. A
+  // character is not a body, so the solver's began/ended lists never mention it; the three states a game
+  // reads instead are `grounded` and `ground_id` for the floor (landed is false to true, left the ground is
+  // true to false), `wall_id` for the wall, and `ground_id` plus the body's conveyor for a belt.
+  pub wall_id: int64,
+  // The body that ran into the character on the last step, or -1. A character is not a solver body, so a crate
+  // that moves into it is not a contact the solver can report - the began/ended lists never mention a
+  // character. This is the one place the module asks the other direction: what is touching me, and how fast is
+  // it closing. Cleared at the start of every step like push_body, so a game reads it on the frame it happened.
+  pub hit_body: int64,
+  // How hard that body was closing, in units per second along the contact normal, positive into the character:
+  // dot(v_body - v_char, n) with n from the nearest surface point of the body to the disc centre. It is the
+  // RELATIVE normal speed, so it includes the character's own motion - a character that walks into a wall at 3
+  // reports 3 - and a game that wants only what moved into it reads the body's own velocity at hit_body.
+  pub hit_speed: float64,
+  // hit_speed times the body's mass: the momentum carried along the normal, in mass*units/s. A crate of mass 1
+  // at 6 units/s reports 6 and a crate of mass 10 at the same speed reports 60, so a game that damages by speed
+  // reads hit_speed and one that damages by momentum reads this.
+  pub hit_impulse: float64,
+}
+
+// A character standing at (x, y) with radius r. y is the centre of the disc, the same convention as
+// add_circle and cast_circle_solid.
+pub fn character(x: float64, y: float64, r: float64) -> Character {
+  // slope -0.643 is cos 50 degrees: a 45 degree face is inside it with 0.06 to spare, and a face past
+  // 50 degrees is a wall rather than a slope.
+  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.643, ground_reach: 1.0, mask: -1, push_force: 0.0, push_body: -1, push_ground: false, wall_id: -1, hit_body: -1, hit_speed: 0.0, hit_impulse: 0.0 };
+}
+
+// The body the character is standing on, or -1. The probe reach is the radius plus the slop a resting
+// solver contact leaves, so a character resting on a face still reports it.
+fn character_ground(w: &World, c: &Character, drop: bool) -> int64 {
+  let reach = c.ground_reach;
+  var h = no_ray();
+  if drop { h = cast_disc(w, c.x, c.y, c.radius, 0.0, reach, -1, false, 1, c.mask) ?? no_ray(); }
+  else { h = cast_disc(w, c.x, c.y, c.radius, 0.0, reach, -1, false, 0, c.mask) ?? no_ray(); }
+  if h.fraction <= 1.0 && h.ny <= c.slope { return h.body; }
+  return -1;
+}
+
+// One frame of a character. vx is a velocity in units per second, dt the frame's time, drop whether
+// the drop key is held, jump whether it was pressed this frame. Gravity comes from the world.
+// The trigger zones a character's disc overlaps: every sensor body it is inside this frame, ascending by id.
+// A sensor never blocks or pushes a character, so this is the only way a character learns about a checkpoint,
+// a damage zone or a level exit: the solver's began/ended lists never mention a character, and ground_id and
+// wall_id name only what it stands on or what stops it. A game diffs the list between two steps for entered
+// and left - an id that appears was entered on that frame and an id that disappears was left on it.
+//
+// Two overlapping zones are both in the list, so a checkpoint inside a damage zone is two entries and not a
+// choice. A character that starts inside a zone is inside it on the first step that asks, with no entered
+// transition to observe: the query has no history, only the overlap this frame, so a game that spawns inside
+// a zone must seed its own previous frame from the first answer.
+pub fn character_sensors(w: &World, c: &Character) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  let hits = overlaps_circle(w, c.x, c.y, c.radius);
+  var i: uint64 = 0;
+  while i < hits.len() {
+    let id = hits[i];
+    if valid(w, id) && w.bodies[id as uint64].sensor { out.push(id); }
+    i += 1;
+  }
+  var a: uint64 = 1;
+  while a < out.len() {
+    let v = out[a];
+    var b = a;
+    while b > 0 && out[b - 1] > v {
+      out[b] = out[b - 1];
+      b -= 1;
+    }
+    out[b] = v;
+    a += 1;
+  }
+  return out;
+}
+
+// Whether the character is inside one particular sensor. The same overlap query as character_sensors, so a
+// game with one checkpoint asks this instead of building a list every step.
+pub fn character_in_sensor(w: &World, c: &Character, id: int64) -> bool {
+  if !valid(w, id) || !w.bodies[id as uint64].sensor { return false; }
+  let hits = overlaps_circle(w, c.x, c.y, c.radius);
+  var i: uint64 = 0;
+  while i < hits.len() {
+    if hits[i] == id { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+pub fn step_character(w: &mut World, c: &mut Character, vx: float64, dt: float64, drop: bool, jump: bool) {
+  if !fin(dt) || !(dt > 0.0) || dt > 1.0 { return; }
+  // The carry comes first, before the probe: the platform the character stood on last frame recorded
+  // the delta it moved by, and the character moves by exactly that. Doing it after the probe cannot
+  // work - a platform that has risen into the character is a cast that starts inside a shape and finds
+  // nothing, so the character would fall through the platform that was carrying it.
+  if c.ground_id >= 0 && valid(w, c.ground_id) {
+    let cdx = w.bodies[c.ground_id as uint64].carry_x;
+    let cdy = w.bodies[c.ground_id as uint64].carry_y;
+    c.x = c.x + cdx;
+    c.y = c.y + cdy;
+    // Consumed: a delta is applied once, so a platform that stops moving stops carrying.
+    w.bodies[c.ground_id as uint64].carry_x = 0.0;
+    w.bodies[c.ground_id as uint64].carry_y = 0.0;
+  }
+  let g0 = character_ground(w, c, drop);
+  c.grounded = g0 >= 0;
+  if jump && c.grounded { c.vy = -c.jump_speed; }
+  if c.grounded && c.vy >= 0.0 {
+    c.vy = 0.0;
+  } else {
+    c.vy = c.vy + w.gy * dt;
+    var fall = move_disc(w, c.x, c.y, c.radius, 0.0, c.vy * dt, 2, false, 0, c.mask);
+    if drop { fall = move_disc(w, c.x, c.y, c.radius, 0.0, c.vy * dt, 2, false, 1, c.mask); }
+    c.x = fall.x;
+    c.y = fall.y;
+    if fall.hits > 0 && (fall.ny <= c.slope || (c.vy < 0.0 && fall.ny > 0.0)) { c.vy = 0.0; }
+  }
+  let walk = move_step_disc(w, c.x, c.y, c.radius, vx * dt, 0.0, 2, c.step_up, c.mask);
+  c.x = walk.x;
+  c.y = walk.y;
+  c.hits = walk.hits;
+  // The foot contact: a character walking on a body pushes that body BACKWARDS, the same force as the walk
+  // push in the opposite direction, because the friction at its feet is a real force on the surface it stands
+  // on. It is the vertical half of the same idea: what a character touches, it pushes. A crate you can stand
+  // on and slide out from under yourself is one number away (push_force), and zero - the default - keeps the
+  // crate a floor. A body above the character is NOT pushed: a head contact is not a foot contact, and the
+  // character has no upward velocity for the module to turn into a push.
+  c.push_body = -1;
+  if c.push_ground && c.push_force > 0.0 && vx != 0.0 && c.ground_id >= 0 && valid(w, c.ground_id) &&
+     w.bodies[c.ground_id as uint64].inv_mass > 0.0 {
+    let fdir = if vx > 0.0 { -1.0 } else { 1.0 };
+    apply_impulse(w, c.ground_id, c.push_force * fdir * dt, 0.0);
+    c.push_body = c.ground_id;
+  }
+  // A character pushes what it walks into, if the game says how hard. The move stays blocked - a push is not a
+  // walk-through - and the impulse goes into the body the cast finds along the walk, so the solver sees it in
+  // the same step and a crate too heavy to move stops the character exactly as it did before.
+  c.wall_id = -1;
+  if vx != 0.0 && walk.hits > 0 {
+    let ph = cast_circle_mask(w, c.x, c.y, c.radius, vx * dt, 0.0, c.mask) ?? no_ray();
+    // A face the character walks into, not a corner it rides over: a crate low enough for the step assist is a
+    // step, and a step is not pushed. |nx| >= 0.9 is a face within 26 degrees of vertical, so a wall pushes and
+    // the 45 degree corner a disc rides up a low crate with does not. The cast runs whether or not the game
+    // asked for a push, because the wall's identity is a contact event and the push is a force.
+    let ph_wall = fmath::abs(ph.nx) >= 0.9;
+    if ph_wall && ph.fraction <= 1.0 && ph.body >= 0 {
+      c.wall_id = ph.body;
+      if c.push_force > 0.0 && w.bodies[ph.body as uint64].inv_mass > 0.0 {
+        let pdir = if vx > 0.0 { 1.0 } else { -1.0 };
+        apply_impulse(w, ph.body, c.push_force * pdir * dt, 0.0);
+        c.push_body = ph.body;
+      }
+    }
+  }
+  c.ground_id = character_ground(w, c, drop);
+  c.grounded = c.ground_id >= 0;
+  // A belt carries whatever stands on it at its own surface speed. It is applied as a move rather than as
+  // a delta on the position, so a belt running into a wall stops the character at the wall instead of
+  // pushing it through, and the step assist still applies to whatever the belt carries it onto.
+  if c.grounded {
+    let gb = w.bodies[c.ground_id as uint64];
+    // The surface under the character moves for two reasons: the ground body's rotation gives a surface
+    // velocity that depends on where the character stands, and a conveyor adds its own. The body's own
+    // translation is NOT here - the carry above already applied the delta it moved by - so what is left is
+    // the surface motion relative to the body. With a body that neither spins nor has a belt this is
+    // exactly zero and no move happens, which is why nothing that existed before changes.
+    let sx = (point_velocity_x(w, c.ground_id, c.x, c.y) - gb.vx) + gb.conv_speed * gb.conv_dir_x;
+    let sy = (point_velocity_y(w, c.ground_id, c.x, c.y) - gb.vy) + gb.conv_speed * gb.conv_dir_y;
+    if sx != 0.0 || sy != 0.0 {
+    let belt = move_step_disc(w, c.x, c.y, c.radius, sx * dt, sy * dt, 2, c.step_up, c.mask);
+    c.x = belt.x;
+    c.y = belt.y;
+    c.hits = belt.hits;
+    c.ground_id = character_ground(w, c, drop);
+    c.grounded = c.ground_id >= 0;
+    }
+  }
+  // Impact: which body ran into the character on this step and how hard. One overlap query with a skin, because
+  // a body that has just arrived is touching rather than overlapping and touching is the case that matters. The
+  // skin is 0.05 units, not the radius: a body that stopped half a unit short must stay out of the answer, and
+  // the fixture pins both ends of that with a crate that stops short and one that arrives.
+  c.hit_body = -1;
+  c.hit_speed = 0.0;
+  c.hit_impulse = 0.0;
+  var best = 0.0;
+  let near = overlaps_circle_mask(w, c.x, c.y, c.radius + 0.05, c.mask);
+  var hi: uint64 = 0;
+  while hi < near.len() {
+    let hid = near[hi];
+    hi += 1;
+    // A sensor is a zone and not a thing that hits; the surface the character stands on is the ground, which
+    // ground_id already reports, and a landing is a ground contact rather than an impact.
+    if !valid(w, hid) || hid == c.ground_id || w.bodies[hid as uint64].sensor { continue; }
+    let bb = bounds(w, hid);
+    if bb.len() < 4 { continue; }
+    // The nearest surface point of the body's box to the disc centre. The normal is the direction from that
+    // point to the centre, which for a box face is the face normal exactly; for a rotated box it is the AABB's
+    // nearest point, so the normal can be up to 45 degrees off the true face at a corner.
+    var px = c.x;
+    var py = c.y;
+    if px < bb[0] { px = bb[0]; }
+    if px > bb[2] { px = bb[2]; }
+    if py < bb[1] { py = bb[1]; }
+    if py > bb[3] { py = bb[3]; }
+    var dx = c.x - px;
+    var dy = c.y - py;
+    var len = fmath::sqrt(dx * dx + dy * dy);
+    if len < 1.0e-6 {
+      // The centre is inside the body's box: there is no nearest face left, so the normal falls back to the line
+      // between the two centres, which is the only direction the geometry still offers.
+      dx = c.x - w.bodies[hid as uint64].x;
+      dy = c.y - w.bodies[hid as uint64].y;
+      len = fmath::sqrt(dx * dx + dy * dy);
+      if len < 1.0e-6 { continue; }
+    }
+    let nx = dx / len;
+    let ny = dy / len;
+    // The body's surface velocity at the contact point, not its centre's: a spinning platform or a belt hits
+    // with the speed of the part that touched.
+    let rx = point_velocity_x(w, hid, px, py) - vx;
+    let ry = point_velocity_y(w, hid, px, py) - c.vy;
+    let s = rx * nx + ry * ny;
+    // Only closing bodies, and the fastest one wins: two crates that arrive on the same frame are one impact to
+    // react to, and the one that hurts more is the one a game wants. Ties go to the lower id.
+    if s > best {
+      best = s;
+      c.hit_body = hid;
+      c.hit_speed = s;
+      c.hit_impulse = s * w.bodies[hid as uint64].mass;
+    }
+  }
+}
+
+fn enc_shape(out: &mut Vec<float64>, v: &Shape) {
+  out.push(v.kind as float64);
+  out.push(v.radius);
+  out.push(v.count as float64);
+  var i_vx: int64 = 0;
+  while i_vx < 8 {
+    out.push(v.vx[i_vx as uint64]);
+    i_vx += 1;
+  }
+  var i_vy: int64 = 0;
+  while i_vy < 8 {
+    out.push(v.vy[i_vy as uint64]);
+    i_vy += 1;
+  }
+  var i_nx: int64 = 0;
+  while i_nx < 8 {
+    out.push(v.nx[i_nx as uint64]);
+    i_nx += 1;
+  }
+  var i_ny: int64 = 0;
+  while i_ny < 8 {
+    out.push(v.ny[i_ny as uint64]);
+    i_ny += 1;
+  }
+  out.push(v.br);
+}
+
+fn dec_shape(d: &Vec<float64>, at: int64) -> (Shape, int64) {
+  var r = empty_shape();
+  var a = at;
+  r.kind = d[a as uint64] as int64;
+  a += 1;
+  r.radius = d[a as uint64];
+  a += 1;
+  r.count = d[a as uint64] as int64;
+  a += 1;
+  var i_vx: int64 = 0;
+  while i_vx < 8 {
+    r.vx[i_vx as uint64] = d[a as uint64];
+    a += 1;
+    i_vx += 1;
+  }
+  var i_vy: int64 = 0;
+  while i_vy < 8 {
+    r.vy[i_vy as uint64] = d[a as uint64];
+    a += 1;
+    i_vy += 1;
+  }
+  var i_nx: int64 = 0;
+  while i_nx < 8 {
+    r.nx[i_nx as uint64] = d[a as uint64];
+    a += 1;
+    i_nx += 1;
+  }
+  var i_ny: int64 = 0;
+  while i_ny < 8 {
+    r.ny[i_ny as uint64] = d[a as uint64];
+    a += 1;
+    i_ny += 1;
+  }
+  r.br = d[a as uint64];
+  a += 1;
+  return (r, a);
+}
+
+fn enc_body(out: &mut Vec<float64>, v: &Body) {
+  out.push((if v.alive { 1.0 } else { 0.0 }));
+  out.push((if v.kinematic { 1.0 } else { 0.0 }));
+  out.push((if v.sleeping { 1.0 } else { 0.0 }));
+  out.push((if v.allow_sleep { 1.0 } else { 0.0 }));
+  out.push((if v.bullet { 1.0 } else { 0.0 }));
+  out.push((if v.sensor { 1.0 } else { 0.0 }));
+  out.push((if v.one_way { 1.0 } else { 0.0 }));
+  out.push(v.layer as float64);
+  out.push(v.mask as float64);
+  out.push(v.shape as float64);
+  out.push(v.x);
+  out.push(v.y);
+  out.push(v.angle);
+  out.push(v.vx);
+  out.push(v.vy);
+  out.push(v.w);
+  out.push(v.fx);
+  out.push(v.fy);
+  out.push(v.torque);
+  out.push(v.mass);
+  out.push(v.inv_mass);
+  out.push(v.inertia);
+  out.push(v.inv_inertia);
+  out.push(v.restitution);
+  out.push(v.friction);
+  out.push(v.linear_damping);
+  out.push(v.angular_damping);
+  out.push(v.gravity_scale);
+  out.push(v.sleep_time);
+  out.push(v.carry_x);
+  out.push(v.carry_y);
+  out.push(v.conv_speed);
+  out.push(v.conv_dir_x);
+  out.push(v.conv_dir_y);
+  out.push(v.parts.len() as float64);
+  var j_parts: uint64 = 0;
+  while j_parts < v.parts.len() {
+    out.push(v.parts[j_parts] as float64);
+    j_parts += 1;
+  }
+  out.push(v.pox.len() as float64);
+  var j_pox: uint64 = 0;
+  while j_pox < v.pox.len() {
+    out.push(v.pox[j_pox]);
+    j_pox += 1;
+  }
+  out.push(v.poy.len() as float64);
+  var j_poy: uint64 = 0;
+  while j_poy < v.poy.len() {
+    out.push(v.poy[j_poy]);
+    j_poy += 1;
+  }
+  out.push(v.pang.len() as float64);
+  var j_pang: uint64 = 0;
+  while j_pang < v.pang.len() {
+    out.push(v.pang[j_pang]);
+    j_pang += 1;
+  }
+  out.push(v.min_x);
+  out.push(v.min_y);
+  out.push(v.max_x);
+  out.push(v.max_y);
+  out.push((if v.trigger { 1.0 } else { 0.0 }));
+  out.push(v.trig_prev.len() as float64);
+  var j_trig_prev: uint64 = 0;
+  while j_trig_prev < v.trig_prev.len() {
+    out.push(v.trig_prev[j_trig_prev] as float64);
+    j_trig_prev += 1;
+  }
+  out.push(v.trig_enter.len() as float64);
+  var j_trig_enter: uint64 = 0;
+  while j_trig_enter < v.trig_enter.len() {
+    out.push(v.trig_enter[j_trig_enter] as float64);
+    j_trig_enter += 1;
+  }
+  out.push(v.trig_exit.len() as float64);
+  var j_trig_exit: uint64 = 0;
+  while j_trig_exit < v.trig_exit.len() {
+    out.push(v.trig_exit[j_trig_exit] as float64);
+    j_trig_exit += 1;
+  }
+  out.push(v.px);
+  out.push(v.py);
+  out.push(v.pangle);
+
+}
+
+fn dec_body(d: &Vec<float64>, at: int64, ver: float64) -> (Body, int64) {
+  var r = empty_body();
+  var a = at;
+  r.alive = d[a as uint64] != 0.0;
+  a += 1;
+  r.kinematic = d[a as uint64] != 0.0;
+  a += 1;
+  r.sleeping = d[a as uint64] != 0.0;
+  a += 1;
+  r.allow_sleep = d[a as uint64] != 0.0;
+  a += 1;
+  r.bullet = d[a as uint64] != 0.0;
+  a += 1;
+  r.sensor = d[a as uint64] != 0.0;
+  a += 1;
+  r.one_way = d[a as uint64] != 0.0;
+  a += 1;
+  r.layer = d[a as uint64] as int64;
+  a += 1;
+  r.mask = d[a as uint64] as int64;
+  a += 1;
+  r.shape = d[a as uint64] as int64;
+  a += 1;
+  r.x = d[a as uint64];
+  a += 1;
+  r.y = d[a as uint64];
+  a += 1;
+  r.angle = d[a as uint64];
+  a += 1;
+  r.vx = d[a as uint64];
+  a += 1;
+  r.vy = d[a as uint64];
+  a += 1;
+  r.w = d[a as uint64];
+  a += 1;
+  r.fx = d[a as uint64];
+  a += 1;
+  r.fy = d[a as uint64];
+  a += 1;
+  r.torque = d[a as uint64];
+  a += 1;
+  r.mass = d[a as uint64];
+  a += 1;
+  r.inv_mass = d[a as uint64];
+  a += 1;
+  r.inertia = d[a as uint64];
+  a += 1;
+  r.inv_inertia = d[a as uint64];
+  a += 1;
+  r.restitution = d[a as uint64];
+  a += 1;
+  r.friction = d[a as uint64];
+  a += 1;
+  r.linear_damping = d[a as uint64];
+  a += 1;
+  r.angular_damping = d[a as uint64];
+  a += 1;
+  r.gravity_scale = d[a as uint64];
+  a += 1;
+  r.sleep_time = d[a as uint64];
+  a += 1;
+  r.carry_x = d[a as uint64];
+  a += 1;
+  r.carry_y = d[a as uint64];
+  a += 1;
+  if ver >= 2.0 {
+    r.conv_speed = d[a as uint64];
+    a += 1;
+    r.conv_dir_x = d[a as uint64];
+    a += 1;
+    r.conv_dir_y = d[a as uint64];
+    a += 1;
+  }
+  let n_parts = d[a as uint64] as int64;
+  a += 1;
+  if n_parts < 0 || n_parts > 100000000 { return (empty_body(), -1); }
+  var j_parts: int64 = 0;
+  while j_parts < n_parts {
+    r.parts.push(d[a as uint64] as int64);
+    a += 1;
+    j_parts += 1;
+  }
+  let n_pox = d[a as uint64] as int64;
+  a += 1;
+  if n_pox < 0 || n_pox > 100000000 { return (empty_body(), -1); }
+  var j_pox: int64 = 0;
+  while j_pox < n_pox {
+    r.pox.push(d[a as uint64]);
+    a += 1;
+    j_pox += 1;
+  }
+  let n_poy = d[a as uint64] as int64;
+  a += 1;
+  if n_poy < 0 || n_poy > 100000000 { return (empty_body(), -1); }
+  var j_poy: int64 = 0;
+  while j_poy < n_poy {
+    r.poy.push(d[a as uint64]);
+    a += 1;
+    j_poy += 1;
+  }
+  let n_pang = d[a as uint64] as int64;
+  a += 1;
+  if n_pang < 0 || n_pang > 100000000 { return (empty_body(), -1); }
+  var j_pang: int64 = 0;
+  while j_pang < n_pang {
+    r.pang.push(d[a as uint64]);
+    a += 1;
+    j_pang += 1;
+  }
+  r.min_x = d[a as uint64];
+  a += 1;
+  r.min_y = d[a as uint64];
+  a += 1;
+  r.max_x = d[a as uint64];
+  a += 1;
+  r.max_y = d[a as uint64];
+  a += 1;
+  r.trigger = d[a as uint64] != 0.0;
+  a += 1;
+  let n_trig_prev = d[a as uint64] as int64;
+  a += 1;
+  if n_trig_prev < 0 || n_trig_prev > 100000000 { return (empty_body(), -1); }
+  var k_trig_prev: int64 = 0;
+  while k_trig_prev < n_trig_prev {
+    r.trig_prev.push(d[a as uint64] as int64);
+    a += 1;
+    k_trig_prev += 1;
+  }
+  let n_trig_enter = d[a as uint64] as int64;
+  a += 1;
+  if n_trig_enter < 0 || n_trig_enter > 100000000 { return (empty_body(), -1); }
+  var k_trig_enter: int64 = 0;
+  while k_trig_enter < n_trig_enter {
+    r.trig_enter.push(d[a as uint64] as int64);
+    a += 1;
+    k_trig_enter += 1;
+  }
+  let n_trig_exit = d[a as uint64] as int64;
+  a += 1;
+  if n_trig_exit < 0 || n_trig_exit > 100000000 { return (empty_body(), -1); }
+  var k_trig_exit: int64 = 0;
+  while k_trig_exit < n_trig_exit {
+    r.trig_exit.push(d[a as uint64] as int64);
+    a += 1;
+    k_trig_exit += 1;
+  }
+  r.px = d[a as uint64];
+  a += 1;
+  r.py = d[a as uint64];
+  a += 1;
+  r.pangle = d[a as uint64];
+  a += 1;
+  return (r, a);
+
+}
+
+fn enc_pair(out: &mut Vec<float64>, v: &Pair) {
+  out.push(v.key as float64);
+  out.push(v.a as float64);
+  out.push(v.b as float64);
+  out.push((if v.touching { 1.0 } else { 0.0 }));
+  out.push(v.n as float64);
+  out.push(v.nx);
+  out.push(v.ny);
+  var i_ax: int64 = 0;
+  while i_ax < 2 {
+    out.push(v.ax[i_ax as uint64]);
+    i_ax += 1;
+  }
+  var i_ay: int64 = 0;
+  while i_ay < 2 {
+    out.push(v.ay[i_ay as uint64]);
+    i_ay += 1;
+  }
+  var i_bx: int64 = 0;
+  while i_bx < 2 {
+    out.push(v.bx[i_bx as uint64]);
+    i_bx += 1;
+  }
+  var i_by: int64 = 0;
+  while i_by < 2 {
+    out.push(v.by[i_by as uint64]);
+    i_by += 1;
+  }
+  var i_la_x: int64 = 0;
+  while i_la_x < 2 {
+    out.push(v.la_x[i_la_x as uint64]);
+    i_la_x += 1;
+  }
+  var i_la_y: int64 = 0;
+  while i_la_y < 2 {
+    out.push(v.la_y[i_la_y as uint64]);
+    i_la_y += 1;
+  }
+  var i_lb_x: int64 = 0;
+  while i_lb_x < 2 {
+    out.push(v.lb_x[i_lb_x as uint64]);
+    i_lb_x += 1;
+  }
+  var i_lb_y: int64 = 0;
+  while i_lb_y < 2 {
+    out.push(v.lb_y[i_lb_y as uint64]);
+    i_lb_y += 1;
+  }
+  var i_sep: int64 = 0;
+  while i_sep < 2 {
+    out.push(v.sep[i_sep as uint64]);
+    i_sep += 1;
+  }
+  var i_cid: int64 = 0;
+  while i_cid < 2 {
+    out.push(v.cid[i_cid as uint64] as float64);
+    i_cid += 1;
+  }
+  var i_pn: int64 = 0;
+  while i_pn < 2 {
+    out.push(v.pn[i_pn as uint64]);
+    i_pn += 1;
+  }
+  var i_pt: int64 = 0;
+  while i_pt < 2 {
+    out.push(v.pt[i_pt as uint64]);
+    i_pt += 1;
+  }
+  var i_kn: int64 = 0;
+  while i_kn < 2 {
+    out.push(v.kn[i_kn as uint64]);
+    i_kn += 1;
+  }
+  var i_kt: int64 = 0;
+  while i_kt < 2 {
+    out.push(v.kt[i_kt as uint64]);
+    i_kt += 1;
+  }
+  var i_bias: int64 = 0;
+  while i_bias < 2 {
+    out.push(v.bias[i_bias as uint64]);
+    i_bias += 1;
+  }
+  out.push(v.mu);
+  out.push(v.e);
+  out.push(v.k11);
+  out.push(v.k12);
+  out.push(v.k22);
+  out.push(v.m11);
+  out.push(v.m12);
+  out.push(v.m22);
+}
+
+fn dec_pair(d: &Vec<float64>, at: int64) -> (Pair, int64) {
+  var r = empty_pair();
+  var a = at;
+  r.key = d[a as uint64] as int64;
+  a += 1;
+  r.a = d[a as uint64] as int64;
+  a += 1;
+  r.b = d[a as uint64] as int64;
+  a += 1;
+  r.touching = d[a as uint64] != 0.0;
+  a += 1;
+  r.n = d[a as uint64] as int64;
+  a += 1;
+  r.nx = d[a as uint64];
+  a += 1;
+  r.ny = d[a as uint64];
+  a += 1;
+  var i_ax: int64 = 0;
+  while i_ax < 2 {
+    r.ax[i_ax as uint64] = d[a as uint64];
+    a += 1;
+    i_ax += 1;
+  }
+  var i_ay: int64 = 0;
+  while i_ay < 2 {
+    r.ay[i_ay as uint64] = d[a as uint64];
+    a += 1;
+    i_ay += 1;
+  }
+  var i_bx: int64 = 0;
+  while i_bx < 2 {
+    r.bx[i_bx as uint64] = d[a as uint64];
+    a += 1;
+    i_bx += 1;
+  }
+  var i_by: int64 = 0;
+  while i_by < 2 {
+    r.by[i_by as uint64] = d[a as uint64];
+    a += 1;
+    i_by += 1;
+  }
+  var i_la_x: int64 = 0;
+  while i_la_x < 2 {
+    r.la_x[i_la_x as uint64] = d[a as uint64];
+    a += 1;
+    i_la_x += 1;
+  }
+  var i_la_y: int64 = 0;
+  while i_la_y < 2 {
+    r.la_y[i_la_y as uint64] = d[a as uint64];
+    a += 1;
+    i_la_y += 1;
+  }
+  var i_lb_x: int64 = 0;
+  while i_lb_x < 2 {
+    r.lb_x[i_lb_x as uint64] = d[a as uint64];
+    a += 1;
+    i_lb_x += 1;
+  }
+  var i_lb_y: int64 = 0;
+  while i_lb_y < 2 {
+    r.lb_y[i_lb_y as uint64] = d[a as uint64];
+    a += 1;
+    i_lb_y += 1;
+  }
+  var i_sep: int64 = 0;
+  while i_sep < 2 {
+    r.sep[i_sep as uint64] = d[a as uint64];
+    a += 1;
+    i_sep += 1;
+  }
+  var i_cid: int64 = 0;
+  while i_cid < 2 {
+    r.cid[i_cid as uint64] = d[a as uint64] as int64;
+    a += 1;
+    i_cid += 1;
+  }
+  var i_pn: int64 = 0;
+  while i_pn < 2 {
+    r.pn[i_pn as uint64] = d[a as uint64];
+    a += 1;
+    i_pn += 1;
+  }
+  var i_pt: int64 = 0;
+  while i_pt < 2 {
+    r.pt[i_pt as uint64] = d[a as uint64];
+    a += 1;
+    i_pt += 1;
+  }
+  var i_kn: int64 = 0;
+  while i_kn < 2 {
+    r.kn[i_kn as uint64] = d[a as uint64];
+    a += 1;
+    i_kn += 1;
+  }
+  var i_kt: int64 = 0;
+  while i_kt < 2 {
+    r.kt[i_kt as uint64] = d[a as uint64];
+    a += 1;
+    i_kt += 1;
+  }
+  var i_bias: int64 = 0;
+  while i_bias < 2 {
+    r.bias[i_bias as uint64] = d[a as uint64];
+    a += 1;
+    i_bias += 1;
+  }
+  r.mu = d[a as uint64];
+  a += 1;
+  r.e = d[a as uint64];
+  a += 1;
+  r.k11 = d[a as uint64];
+  a += 1;
+  r.k12 = d[a as uint64];
+  a += 1;
+  r.k22 = d[a as uint64];
+  a += 1;
+  r.m11 = d[a as uint64];
+  a += 1;
+  r.m12 = d[a as uint64];
+  a += 1;
+  r.m22 = d[a as uint64];
+  a += 1;
+  return (r, a);
+}
+
+fn enc_joint(out: &mut Vec<float64>, v: &Joint) {
+  out.push((if v.alive { 1.0 } else { 0.0 }));
+  out.push(v.kind as float64);
+  out.push(v.a as float64);
+  out.push(v.b as float64);
+  out.push(v.ax);
+  out.push(v.ay);
+  out.push(v.bx);
+  out.push(v.by);
+  out.push(v.axis_x);
+  out.push(v.axis_y);
+  out.push(v.rest);
+  out.push(v.ref_angle);
+  out.push(v.lower);
+  out.push(v.upper);
+  out.push((if v.use_limit { 1.0 } else { 0.0 }));
+  out.push(v.motor_speed);
+  out.push(v.max_motor_impulse);
+  out.push((if v.use_motor { 1.0 } else { 0.0 }));
+  out.push(v.p);
+  out.push(v.p2x);
+  out.push(v.p2y);
+  out.push(v.p2a);
+  out.push(v.p3x);
+  out.push(v.p3y);
+  out.push(v.p3a);
+  out.push(v.lim);
+  out.push(v.mot);
+  out.push(v.max_impulse);
+  out.push(v.freq);
+  out.push(v.damp);
+  out.push(v.gen as float64);
+}
+
+fn dec_joint(d: &Vec<float64>, at: int64) -> (Joint, int64) {
+  var r = empty_joint();
+  var a = at;
+  r.alive = d[a as uint64] != 0.0;
+  a += 1;
+  r.kind = d[a as uint64] as int64;
+  a += 1;
+  r.a = d[a as uint64] as int64;
+  a += 1;
+  r.b = d[a as uint64] as int64;
+  a += 1;
+  r.ax = d[a as uint64];
+  a += 1;
+  r.ay = d[a as uint64];
+  a += 1;
+  r.bx = d[a as uint64];
+  a += 1;
+  r.by = d[a as uint64];
+  a += 1;
+  r.axis_x = d[a as uint64];
+  a += 1;
+  r.axis_y = d[a as uint64];
+  a += 1;
+  r.rest = d[a as uint64];
+  a += 1;
+  r.ref_angle = d[a as uint64];
+  a += 1;
+  r.lower = d[a as uint64];
+  a += 1;
+  r.upper = d[a as uint64];
+  a += 1;
+  r.use_limit = d[a as uint64] != 0.0;
+  a += 1;
+  r.motor_speed = d[a as uint64];
+  a += 1;
+  r.max_motor_impulse = d[a as uint64];
+  a += 1;
+  r.use_motor = d[a as uint64] != 0.0;
+  a += 1;
+  r.p = d[a as uint64];
+  a += 1;
+  r.p2x = d[a as uint64];
+  a += 1;
+  r.p2y = d[a as uint64];
+  a += 1;
+  r.p2a = d[a as uint64];
+  a += 1;
+  r.p3x = d[a as uint64];
+  a += 1;
+  r.p3y = d[a as uint64];
+  a += 1;
+  r.p3a = d[a as uint64];
+  a += 1;
+  r.lim = d[a as uint64];
+  a += 1;
+  r.mot = d[a as uint64];
+  a += 1;
+  r.max_impulse = d[a as uint64];
+  a += 1;
+  r.freq = d[a as uint64];
+  a += 1;
+  r.damp = d[a as uint64];
+  a += 1;
+  r.gen = d[a as uint64] as int64;
+  a += 1;
+  return (r, a);
+}
+
+// ---- save and load ----
+// The whole world as a flat list of float64, and back. Everything a step reads is in it: the bodies with
+// their sleep state and sleep timers, the shapes, the joints, the pair list WITH its warm-start impulses
+// and feature ids, the accumulator and the sticky substep count. A world restored from a save and then
+// stepped takes the same path as the world that was never interrupted, bit for bit - which is the only
+// definition of a save that is worth anything, because a restored world that is merely close diverges
+// from the run it replaced and the divergence is invisible until it matters.
+//
+// Not in it, deliberately: the island union-find and the began/ended lists of the last step. Both are
+// rebuilt from scratch by the next step, so a restored world recomputes them exactly as the original did.
+//
+// The pair list IS in it, warm-start impulses and feature ids included. Whether those impulses matter
+// was measured rather than assumed, and the answer depends on the scene: zeroing them moves nothing in a
+// ball-on-box scene saved in steady contact, nothing in a four box stack at one velocity iteration (top
+// box 0.0045 above its ideal height with them, 0.0184 without), and nothing in a box resting on a 20
+// degree ramp (dx -7.2e-6 with them, 1.8e-5 without, over 600 steps). A twelve box stack at one velocity
+// iteration is the case that does: with the carried impulses it stands within 0.0136 of its ideal height,
+// does not slide and is asleep at the end of 600 steps; with them read as zero the top box ends on the
+// floor, 9.34 units sideways, and all twelve bodies are still awake. tests/game/physics_warmstart.ruu is
+// that case, (wa), and the rest of this paragraph is the reason the fields are saved.
+//
+// The version field is 1.0 and it is not frozen: the format has moved twice since it was written (the
+// joint layout gained the break threshold and then the spring), and a version that changes four times
+// before anything ships teaches every reader to ignore it. The version that matters is the first one a
+// release carries, and that one cannot move again without a bump.
+pub fn save(w: &World) -> Vec<float64> {
+  var out: Vec<float64> = Vec::new();
+  out.push(2.0);                       // format version: 1 is before a body carried a conveyor, 2 is with it
+  out.push((if w.sleep_enabled { 1.0 } else { 0.0 }));
+  out.push(w.gx as float64);
+  out.push(w.gy as float64);
+  out.push(w.vel_iters as float64);
+  out.push(w.pos_iters as float64);
+  out.push(w.vel_cap as float64);
+  out.push(w.cap_hits as float64);
+  out.push(w.isl_root as float64);
+  out.push(w.adapt_lin as float64);
+  out.push(w.adapt_ang as float64);
+  out.push(w.fixed_dt as float64);
+  out.push(w.accum as float64);
+  out.push(w.max_steps as float64);
+  out.push(w.capped as float64);
+  out.push(w.sub as float64);
+  out.push(w.sleep_lin as float64);
+  out.push(w.sleep_ang as float64);
+  out.push(w.sleep_after as float64);
+  out.push(w.steps as float64);
+  out.push(w.bp_pairs as float64);
+  out.push(w.n_contacts as float64);
+  out.push(w.n_spec as float64);
+  out.push(w.begin_events as float64);
+  out.push(w.end_events as float64);
+  out.push(w.awake_count as float64);
+  out.push(w.sleep_count as float64);
+  out.push(w.bodies.len() as float64);
+  var i: uint64 = 0;
+  while i < w.bodies.len() {
+    let b = w.bodies[i];
+    enc_body(&mut out, &b);
+    i += 1;
+  }
+  out.push(w.shapes.len() as float64);
+  i = 0;
+  while i < w.shapes.len() {
+    let s2 = w.shapes[i];
+    enc_shape(&mut out, &s2);
+    i += 1;
+  }
+  out.push(w.pairs.len() as float64);
+  i = 0;
+  while i < w.pairs.len() {
+    let p2 = w.pairs[i];
+    enc_pair(&mut out, &p2);
+    i += 1;
+  }
+  out.push(w.joints.len() as float64);
+  i = 0;
+  while i < w.joints.len() {
+    let j2 = w.joints[i];
+    enc_joint(&mut out, &j2);
+    i += 1;
+  }
+  out.push(w.time_scale);
+  out.push((if w.paused { 1.0 } else { 0.0 }));
+  out.push(w.max_frame);
+  return out;
+}
+
+pub fn load(w: &mut World, d: &Vec<float64>) -> bool {
+  if d.len() < 2 { return false; }
+  // Version 1 is the body record before a conveyor: no conv_speed, no direction. Version 2 is that record plus
+  // the three fields. Both load, because a save written by an earlier build of this branch is still someone's
+  // work and a format that grows silently is how that work is lost.
+  let ver = d[0 as uint64];
+  if ver != 1.0 && ver != 2.0 { return false; }
+  var a: int64 = 1;
+  var nw = new(w.gx, w.gy);
+  nw.sleep_enabled = d[a as uint64] != 0.0;
+  a += 1;
+  nw.gx = d[a as uint64];
+  a += 1;
+  nw.gy = d[a as uint64];
+  a += 1;
+  nw.vel_iters = d[a as uint64] as int64;
+  a += 1;
+  nw.pos_iters = d[a as uint64] as int64;
+  a += 1;
+  nw.vel_cap = d[a as uint64] as int64;
+  a += 1;
+  nw.cap_hits = d[a as uint64] as int64;
+  a += 1;
+  nw.isl_root = d[a as uint64] as int64;
+  a += 1;
+  nw.adapt_lin = d[a as uint64];
+  a += 1;
+  nw.adapt_ang = d[a as uint64];
+  a += 1;
+  nw.fixed_dt = d[a as uint64];
+  a += 1;
+  nw.accum = d[a as uint64];
+  a += 1;
+  nw.max_steps = d[a as uint64] as int64;
+  a += 1;
+  nw.capped = d[a as uint64] as int64;
+  a += 1;
+  nw.sub = d[a as uint64] as int64;
+  a += 1;
+  nw.sleep_lin = d[a as uint64];
+  a += 1;
+  nw.sleep_ang = d[a as uint64];
+  a += 1;
+  nw.sleep_after = d[a as uint64];
+  a += 1;
+  nw.steps = d[a as uint64] as int64;
+  a += 1;
+  nw.bp_pairs = d[a as uint64] as int64;
+  a += 1;
+  nw.n_contacts = d[a as uint64] as int64;
+  a += 1;
+  nw.n_spec = d[a as uint64] as int64;
+  a += 1;
+  nw.begin_events = d[a as uint64] as int64;
+  a += 1;
+  nw.end_events = d[a as uint64] as int64;
+  a += 1;
+  nw.awake_count = d[a as uint64] as int64;
+  a += 1;
+  nw.sleep_count = d[a as uint64] as int64;
+  a += 1;
+  var nb = d[a as uint64] as int64;
+  a += 1;
+  if nb < 0 || nb > 1000000 { return false; }
+  var i: int64 = 0;
+  while i < nb {
+    let (b, na) = dec_body(d, a, ver);
+    if na < 0 { return false; }
+    a = na;
+    nw.bodies.push(b);
+    i += 1;
+  }
+  var ns = d[a as uint64] as int64;
+  a += 1;
+  if ns < 0 || ns > 1000000 { return false; }
+  i = 0;
+  while i < ns {
+    let (s2, na) = dec_shape(d, a);
+    if na < 0 { return false; }
+    a = na;
+    nw.shapes.push(s2);
+    i += 1;
+  }
+  var np = d[a as uint64] as int64;
+  a += 1;
+  if np < 0 || np > 1000000 { return false; }
+  i = 0;
+  while i < np {
+    let (p2, na) = dec_pair(d, a);
+    if na < 0 { return false; }
+    a = na;
+    nw.pairs.push(p2);
+    i += 1;
+  }
+  var nj = d[a as uint64] as int64;
+  a += 1;
+  if nj < 0 || nj > 1000000 { return false; }
+  i = 0;
+  while i < nj {
+    let (j2, na) = dec_joint(d, a);
+    if na < 0 { return false; }
+    a = na;
+    nw.joints.push(j2);
+    i += 1;
+  }
+  nw.time_scale = d[a as uint64];
+  a += 1;
+  nw.paused = d[a as uint64] != 0.0;
+  a += 1;
+  nw.max_frame = d[a as uint64];
+  a += 1;
+  nw.began = Vec::new();
+  nw.ended = Vec::new();
+  nw.isl = Vec::new();
+  *w = nw;
+  return true;
 }
