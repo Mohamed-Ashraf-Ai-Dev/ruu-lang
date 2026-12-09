@@ -47,7 +47,10 @@ function runExample(name, backend = 'wasm', { webgl1 = false } = {}) {
     if (g) px[g[1]] = g.slice(2).map(Number);
   }
   const grid = [...text.matchAll(/^grid (\d+),(\d+) (\d+),(\d+),(\d+),\d+$/gm)].map((g) => g.slice(1, 6).map(Number));
-  return { text, px, grid, ctx, hasCtx: Boolean(ctxMatch), png: () => decodePng(readFileSync(join(out, 'shot.png'))) };
+  // What Chrome wrote to stderr, last 40 lines: a comparison that fails used to show only the page
+  // text, and the stderr that says why one run printed nothing was thrown away.
+  const stderr = (r.stderr ?? '').split('\n').slice(-40).join('\n');
+  return { text, px, grid, ctx, stderr, hasCtx: Boolean(ctxMatch), png: () => decodePng(readFileSync(join(out, 'shot.png'))) };
 }
 
 // Minimal PNG reader (8-bit RGB/RGBA, no interlace): returns { w, h, at(x, y) -> [r,g,b] }.
@@ -185,11 +188,11 @@ test('WebGL1 fallback on wasm: triangle, cube3d, sprites2d, offscreen give the s
   const gl1Apps = ['triangle', 'cube3d', 'sprites2d', 'offscreen'].filter((_, i) => gl1N <= 1 || i % gl1N === gl1K);
   for (const name of gl1Apps) {
     const v1 = runExample(name, 'wasm', { webgl1: true }), v2 = runExample(name, 'wasm');
-    assert.ok(v1.hasCtx, `${name}: the dumped page carried no data-ctx attribute, so the getContext shim never ran (the output box said: ${JSON.stringify(v1.text.slice(0, 200))})`);
+    assert.ok(v1.hasCtx, `${name}: the dumped page carried no data-ctx attribute, so the getContext shim never ran (the output box said: ${JSON.stringify(v1.text.slice(0, 200))})\n--- Chrome stderr, last 40 lines\n${v1.stderr}`);
     assert.ok(/webgl2:denied,webgl:true/.test(v1.ctx), `${name}: expected a WebGL1 context, got "${v1.ctx}"`);
     assert.ok(!/error|trap|gl: /.test(v1.text), `${name} on WebGL1:\n${v1.text}`);
     if (Object.keys(v2.px).length) assert.deepEqual(v1.px, v2.px, `${name}: WebGL1 and WebGL2 differ`);
-    else assert.equal(v1.text, v2.text, `${name}: output differs`);
+    else assert.equal(v1.text, v2.text, `${name}: output differs\n--- WebGL1 run: ${v1.text.length} chars of page text, Chrome stderr last 40 lines\n${v1.stderr}\n--- WebGL2 run: ${v2.text.length} chars of page text, Chrome stderr last 40 lines\n${v2.stderr}`);
   }
 });
 
