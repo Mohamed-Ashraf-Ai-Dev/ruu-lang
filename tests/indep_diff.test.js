@@ -61,12 +61,22 @@ test('a &dyn parameter compiles and runs on llvm and wasm, and matches the inter
   }
 });
 
+// The program has to run cleanly for the doctored comparison to mean anything, and which seed does
+// that is not stable: the generator's weights change, and seed 3 now includes the deliberate int64
+// overflow trap, which exits 1 by design. This test used to pin seed 3 and started failing on a
+// tree where nothing it tests had changed. It finds the first seed that runs cleanly instead, and
+// fails loudly if none does, so a generator change cannot quietly leave the comparison unproved.
 test('the comparator refuses a doctored backend output on a real program', () => {
-  const p = genProgram(3);
-  const f = join(dir, 'doctored.ruu');
-  writeFileSync(f, p.source);
-  const ref = runInterp(f, dir, 60000);
-  assert.equal(ref.status, 0);
+  let ref = null;
+  let seed = null;
+  for (let s = 1; s <= 20 && ref === null; s++) {
+    const f = join(dir, `doctored-${s}.ruu`);
+    writeFileSync(f, genProgram(s).source);
+    const r = runInterp(f, dir, 60000);
+    if (r.status === 0) { ref = r; seed = s; }
+  }
+  assert.notEqual(seed, null, 'no seed in 1..20 produced a program that runs cleanly, so the doctored comparison has no subject');
+  assert.equal(ref.status, 0, `seed ${seed} runs cleanly, which is why it was chosen`);
   const honest = { ...ref, stdout: Buffer.from(ref.stdout) };
   assert.equal(vsRef(ref, honest), null);
   const tampered = { ...ref, stdout: Buffer.concat([Buffer.from('0\n'), ref.stdout]) };
