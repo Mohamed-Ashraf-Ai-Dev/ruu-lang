@@ -2585,5 +2585,50 @@ fn main() {
     "cell (1, 2) of a grid at (0, 0) with one-unit tiles is met at y " + to_string(bl_y_tile) + " against 2.1");
   if !bl_ok { fails += 1; }
 
+  // (bm) A character climbs a slope up to the angle the controller documents, and the documented angle is
+  // 50 degrees because `slope` is -cos 50 = -0.643. Before that default the same 45 degree face read as not
+  // grounded on every frame, slid back down and oscillated between x 0.617 and x 0.417 - the trace is here
+  // because a regression should look like that again if it comes back.
+  var wbm = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wbm, 1.0 / 60.0);
+  let bm_floor = physics::add_static_box(&mut wbm, -1.5, 1.0, 4.0, 0.4);
+  let bm_slope = physics::add_static_slope(&mut wbm, 1.5, -0.2, 2.0, 2.0, physics::SLOPE_RISES_RIGHT);
+  var bm_c = physics::character(-1.5, 0.5, 0.3);
+  var bm_grounded: int64 = 0;
+  var bmk: int64 = 0;
+  while bmk < 240 {
+    physics::step_character(&mut wbm, &mut bm_c, 3.0, 1.0 / 60.0, false, false);
+    physics::step(&mut wbm, 1.0 / 60.0);
+    if bm_c.grounded { bm_grounded += 1; }
+    bmk += 1;
+  }
+  // 50 degrees, the angle the default documents: the same walk must be stopped by the face rather than
+  // climb it, which is what makes the bracket a bracket and not just a number that went up.
+  var wbm2 = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wbm2, 1.0 / 60.0);
+  let bm2_floor = physics::add_static_box(&mut wbm2, -1.5, 1.0, 4.0, 0.4);
+  let bm2_slope = physics::add_static_slope(&mut wbm2, 0.5 + 1.6783 * 0.5, 0.8 - 1.0, 1.6783, 2.0, physics::SLOPE_RISES_RIGHT);
+  var bm2_c = physics::character(-1.5, 0.5, 0.3);
+  var bm2_grounded: int64 = 0;
+  var bmk2: int64 = 0;
+  while bmk2 < 240 {
+    physics::step_character(&mut wbm2, &mut bm2_c, 3.0, 1.0 / 60.0, false, false);
+    physics::step(&mut wbm2, 1.0 / 60.0);
+    if bm2_c.grounded { bm2_grounded += 1; }
+    bmk2 += 1;
+  }
+  // A 45 degree face: it climbs, so it reaches the top and falls off the end, and it is grounded for most of
+  // the climb rather than for a handful of frames.
+  let bm45_ok = bm_c.x > 4.5 && bm_grounded > 100;
+  // A 50 degree face: it is stopped at the foot of the face and never gets past x 1.0.
+  let bm50_ok = bm2_c.x < 1.0 && bm2_grounded < 60;
+  let bm_ok = bm45_ok && bm50_ok;
+  print((if bm_ok { "PASS " } else { "FAIL " }) +
+    "a character climbs a 45 degree slope and is stopped by a 50 degree one: on 45 degrees it ends at x " +
+    to_string(bm_c.x) + " y " + to_string(bm_c.y) + " with " + to_string(bm_grounded) +
+    " grounded frames of 240, and on 50 degrees it ends at x " + to_string(bm2_c.x) + " y " + to_string(bm2_c.y) +
+    " with " + to_string(bm2_grounded) + " grounded frames");
+  if !bm_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
