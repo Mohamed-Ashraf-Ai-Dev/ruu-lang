@@ -20,22 +20,26 @@ pub struct Pal {
   pub track: uint32,
 }
 
-// Deep navy night palette with a mint accent.
+// Deep navy night palette with a mint accent. The first version read washed out on a real phone:
+// a mid-navy background, a grey-white text and a muted mint all sat close together, so nothing was
+// crisp. The background is deeper, the white is full strength, the mint is more saturated and the
+// secondary grey is lighter, while the card and the separators stay above the background so the
+// layout still reads as layers.
 pub fn pal_dark() -> Pal {
   return Pal {
-    bg: 0x0B0F1AFF,
-    card: 0x161C2CFF,
-    card2: 0x1E2639FF,
-    line: 0x263048FF,
-    text: 0xEFF3FBFF,
-    muted: 0x8B97AEFF,
-    accent: 0x3FD0A4FF,
-    accent2: 0x4C8DFFFF,
-    danger: 0xFF6B6BFF,
-    on_accent: 0x07140FFF,
-    hero_a: 0x22346BFF,
-    hero_b: 0x131B33FF,
-    track: 0x243050FF,
+    bg: 0x05070DFF,
+    card: 0x121826FF,
+    card2: 0x1A2231FF,
+    line: 0x2B3A57FF,
+    text: 0xFFFFFFFF,
+    muted: 0xA9B5CBFF,
+    accent: 0x22E39AFF,
+    accent2: 0x4E9BFFFF,
+    danger: 0xFF5C5CFF,
+    on_accent: 0x00120AFF,
+    hero_a: 0x1E3A85FF,
+    hero_b: 0x080C18FF,
+    track: 0x1B2540FF,
   };
 }
 
@@ -45,10 +49,10 @@ pub fn pal_light() -> Pal {
     bg: 0xF5F7FBFF,
     card: 0xFFFFFFFF,
     card2: 0xEEF1F7FF,
-    line: 0xE1E6F0FF,
-    text: 0x121826FF,
-    muted: 0x6C778CFF,
-    accent: 0x0F9D74FF,
+    line: 0xD3DAE6FF,
+    text: 0x0B1120FF,
+    muted: 0x5A6579FF,
+    accent: 0x0B8A66FF,
     accent2: 0x2F6FE4FF,
     danger: 0xD64545FF,
     on_accent: 0xFFFFFFFF,
