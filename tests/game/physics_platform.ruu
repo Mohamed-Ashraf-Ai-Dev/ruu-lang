@@ -2364,7 +2364,22 @@ fn main() {
   let bg_vpy = physics::point_velocity_y(&wbg, bg_spin, 1.0, 12.0);
   let bg_vqx = physics::point_velocity_x(&wbg, bg_spin, 0.0, 13.0);
   let bg_vqy = physics::point_velocity_y(&wbg, bg_spin, 0.0, 13.0);
-  let bg_ok = bg_air_ground == -1 && !bg_air_flag && bg_box_flag && bg_floor_of_box == bg_floor &&
+  // The same question with the ground at a HIGHER id than the box that stands on it. Pairs are ordered by
+  // ascending id, so this is the only arrangement in which the box is the pair's first body, and the
+  // normal has to be flipped before it can be compared against gravity. Without it the case passes on one
+  // branch of the code and never runs the other - which is what the first mutation of this function did.
+  var wbg_low = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbg_low, 1.0 / 60.0);
+  let bg_low_box = physics::add_box(&mut wbg_low, 0.0, 1.0, 1.0, 1.0, 1.0);
+  let bg_low_floor = physics::add_static_box(&mut wbg_low, 0.0, 0.0, 20.0, 0.2);
+  var bgk_low: int64 = 0;
+  while bgk_low < 120 {
+    physics::step(&mut wbg_low, 1.0 / 60.0);
+    bgk_low += 1;
+  }
+  let bg_low_ground = physics::ground_id(&wbg_low, bg_low_box, 0.7);
+  let bg_low_ok = bg_low_box < bg_low_floor && bg_low_ground == bg_low_floor;
+  let bg_ok = bg_low_ok && bg_air_ground == -1 && !bg_air_flag && bg_box_flag && bg_floor_of_box == bg_floor &&
     !bg_side_flag && bg_side_ground == -1 && bg_side_contacts.len() > 0 && !bg_float_flag &&
     bg_vpx == 3.0 && bg_vpy == 2.0 && bg_vqx == 1.0 && bg_vqy == 0.0;
   print((if bg_ok { "PASS " } else { "FAIL " }) +
@@ -2374,7 +2389,8 @@ fn main() {
     yn(bg_air_flag) + " and names " + to_string(bg_air_ground) + ", the same box on the same floor is grounded " +
     yn(bg_float_flag) + " with no gravity, and a body at 3 m/s spinning 2 rad/s moves the point one unit along x at (" +
     to_string(bg_vpx) + ", " + to_string(bg_vpy) + ") and the point one unit along y at (" + to_string(bg_vqx) +
-    ", " + to_string(bg_vqy) + ")");
+    ", " + to_string(bg_vqy) + "), and a box at a lower id than its floor names that floor " + yn(bg_low_ok) +
+    " (body " + to_string(bg_low_box) + " on body " + to_string(bg_low_ground) + ")");
   if !bg_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
