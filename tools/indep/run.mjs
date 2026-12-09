@@ -5,6 +5,16 @@
 //   node tools/indep/run.mjs --seed 1 --count 50 [--backends js,llvm,wasm] [--timeout 15000]
 //                            [--out DIR] [--only UNIT] [--units N] [--no-shrink] [--slow 90000]
 //
+//   node tools/indep/run.mjs --program FILE [--program FILE ...] [--backends js,llvm,wasm]
+//
+// --program puts a hand-written program through the same comparison a generated seed gets, with no
+// model to compare against: the interpreter is the reference, every compiled backend is compared to
+// it on stdout bytes, exit status and the trap, each backend runs twice, and a timeout is retried
+// long before it is called a hang. It exists so that "do the backends agree about this program" is
+// a command instead of a bespoke script. A divergence that tools/indep/known.mjs already tracks is
+// reported as KNOWN and does not fail the run; one of those that stops reproducing is STALE-KNOWN
+// and does.
+//
 // For every seed it generates a program whose answer the model computed (tools/indep/gen.mjs),
 // then compares three things:
 //
@@ -30,6 +40,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { genProgram, assemble, UNIT_NAMES } from './gen.mjs';
+import { KNOWN, knownByText, knownFor, staleKnown } from './known.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(HERE, '..', '..');
@@ -171,23 +182,23 @@ export function vsRef(ref, got) {
   return d.length ? d.join('; ') : null;
 }
 
-// ---- one seed ----
-export function runSeed(seed, opts) {
+// ---- one program ----
+//
+// The comparison for a single program file: the model when there is one, the interpreter, and
+// every compiled backend, on stdout bytes, exit status and the trap's message and position. Each
+// backend is run twice, so a program whose own output changes is nondet rather than a pass, and a
+// timeout is retried with the long timeout before it can be called a hang. A generated seed and a
+// hand-written program get the same treatment; the only difference is that a hand-written program
+// has no model to compare against, which is why expected is allowed to be null.
+export function compareFile(file, opts, expected, unitNames) {
   const root = opts.root;
-  const program = genProgram(seed, { only: opts.only, units: opts.units });
-  const dir = join(root, `s${seed}`);
-  mkdirSync(dir, { recursive: true });
-  const file = join(dir, 'program.ruu');
-  writeFileSync(file, program.source);
-  const res = { seed, units: program.units.map((u) => u.name), findings: [], refused: {}, slow: {} };
+  const res = { units: unitNames ?? [], findings: [], refused: {}, slow: {}, file };
 
   const ck = check(file, opts.timeout);
   if (ck.status !== 0) {
     if (ck.timedOut) res.findings.push({ cls: 'check-hang', detail: 'ruu check timed out' });
     else if (!isLocated(ck.stderr)) res.findings.push({ cls: 'check-crash', detail: ck.stderr.split('\n').slice(0, 4).join(' | ') });
     else res.findings.push({ cls: 'invalid', detail: ck.stderr.split('\n').slice(0, 2).join(' | ') });
-    res.program = program;
-    res.file = file;
     return res;
   }
 
@@ -198,8 +209,8 @@ export function runSeed(seed, opts) {
     else { res.slow.interpreter = again.ms; res.ref = again; }
   }
   if (!res.ref) res.ref = ref;
-  if (res.ref && !res.slow.interpreter) {
-    const d = vsModel(res.ref, program.expected);
+  if (res.ref && !res.slow.interpreter && expected) {
+    const d = vsModel(res.ref, expected);
     if (d) res.findings.push({ ...d, target: 'interpreter' });
   }
 
@@ -238,14 +249,25 @@ export function runSeed(seed, opts) {
     if (!ref2.timedOut && (!ref2.stdout.equals(res.ref.stdout) || ref2.status !== res.ref.status)) {
       res.findings.push({ cls: 'nondet', target: 'interpreter', detail: `two runs of the same program differ: ${JSON.stringify(linesOf(res.ref.stdout).slice(0, 3))} vs ${JSON.stringify(linesOf(ref2.stdout).slice(0, 3))}` });
     }
-    const vsm = vsModel(run, program.expected);
+    const vsm = expected ? vsModel(run, expected) : null;
     if (vsm) res.findings.push({ ...vsm, target: backend });
     const vsr = vsRef(res.ref, run);
     if (vsr) res.findings.push({ cls: 'diff', target: backend, detail: vsr });
   }
 
+  return res;
+}
+
+// ---- one seed ----
+export function runSeed(seed, opts) {
+  const program = genProgram(seed, { only: opts.only, units: opts.units });
+  const dir = join(opts.root, `s${seed}`);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'program.ruu');
+  writeFileSync(file, program.source);
+  const res = compareFile(file, opts, program.expected, program.units.map((u) => u.name));
+  res.seed = seed;
   res.program = program;
-  res.file = file;
   return res;
 }
 
@@ -288,7 +310,7 @@ export function shrink(res, finding, opts) {
 
 // ---- main ----
 function parseArgs(argv) {
-  const a = { seed: 1, count: 10, backends: ['js', 'llvm', 'wasm'], timeout: 20000, slow: 90000, out: join(ROOT, 'indep-findings'), shrink: true, only: null, units: undefined, quiet: false, minPerUnit: 0 };
+  const a = { seed: 1, count: 10, backends: ['js', 'llvm', 'wasm'], timeout: 20000, slow: 90000, out: join(ROOT, 'indep-findings'), shrink: true, only: null, units: undefined, quiet: false, minPerUnit: 0, programs: [] };
   for (let i = 0; i < argv.length; i++) {
     const v = argv[i];
     const next = () => argv[++i];
@@ -303,6 +325,7 @@ function parseArgs(argv) {
     else if (v === '--min-per-unit') a.minPerUnit = Number(next());
     else if (v === '--no-shrink') a.shrink = false;
     else if (v === '--quiet') a.quiet = true;
+    else if (v === '--program') a.programs.push(next());
     else if (v === '--help' || v === '-h') { console.log('see the header of tools/indep/run.mjs'); process.exit(0); }
     else { console.error(`unknown option ${v}`); process.exit(2); }
   }
@@ -316,6 +339,40 @@ if (invokedDirectly) {
   opts.root = root;
   process.on('exit', () => rmSync(root, { recursive: true, force: true }));
   mkdirSync(opts.out, { recursive: true });
+
+  // ---- hand-written programs ----
+  if (opts.programs.length) {
+    let bad = 0;
+    const fired = new Set();
+    const show = (r) => (r.status === 0 ? 'ok' : `exit ${r.status}${r.trap ? ` trap ${r.trap.message}` : ''}`);
+    for (const prog of opts.programs) {
+      const file = resolve(prog);
+      const res = compareFile(file, opts, null, []);
+      const cells = [];
+      if (!res.ref) cells.push('interp not run');
+      else cells.push(`interp ${show(res.ref)} ${linesOf(res.ref.stdout).length} line(s)`);
+      for (const b of opts.backends) {
+        if (res.refused[b]) cells.push(`${b} REFUSED`);
+        else if (res.backends?.[b]) cells.push(`${b} ${show(res.backends[b])} ${linesOf(res.backends[b].stdout).length} line(s)`);
+        else cells.push(`${b} not run`);
+      }
+      console.log(`${prog}: ${cells.join(' | ')}`);
+      for (const f of res.findings) {
+        const tag = f.cls === 'invalid' ? 'INVALID' : 'FINDING';
+        // A hand-written program has no unit names, so the registry is matched on the target and the
+        // trap text alone here. The entry is printed rather than used to pass silently.
+        const entry = f.cls === 'invalid' ? null : knownByText(f);
+        if (entry) { fired.add(entry.id); console.log(`  KNOWN ${entry.id} [${f.target}]: ${f.detail}`); continue; }
+        console.log(`  ${tag} ${f.cls}${f.target ? ` [${f.target}]` : ''}: ${f.detail}`);
+        if (f.cls !== 'invalid') bad++;
+      }
+      const d = join(opts.out, `program-${file.split('/').pop().replace(/\.ruu$/, '')}`);
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, 'meta.json'), JSON.stringify({ program: file, refused: res.refused, findings: res.findings, interp: res.ref ? { exit: res.ref.status, lines: linesOf(res.ref.stdout), trap: res.ref.trap } : null, backends: Object.fromEntries(Object.entries(res.backends ?? {}).map(([b, r]) => [b, { exit: r.status, lines: linesOf(r.stdout), trap: r.trap }])) }, null, 2));
+    }
+    console.log(`\n${opts.programs.length} hand-written program(s) x backends ${opts.backends.join(',')}: ${bad ? `${bad} finding(s)` : 'no findings'}`);
+    process.exit(bad ? 1 : 0);
+  }
   const seen = new Map();
   // Coverage is a property of the budget, not a hope of the weights: a construct that never
   // appears was never tested, and a run that reports "no findings" about it is reporting nothing.
@@ -325,18 +382,28 @@ if (invokedDirectly) {
   let coverage = {};
   try { coverage = JSON.parse(readFileSync(covFile, 'utf8')); } catch { coverage = {}; }
   const bump = (units) => { for (const u of units) { const k = String(u).split('#')[0]; coverage[k] = (coverage[k] ?? 0) + 1; } };
-  const counts = { clean: 0, refused: 0, slow: 0, findings: 0, invalid: 0, dropped: 0 };
+  const counts = { clean: 0, refused: 0, slow: 0, findings: 0, invalid: 0, dropped: 0, known: 0 };
+  const knownFired = new Set();
+  const unitsSeen = new Set();
   const dropList = [];
   for (let s = opts.seed; s < opts.seed + opts.count; s++) {
     const res = runSeed(s, opts);
     bump(res.units ?? []);
+    for (const u of res.units ?? []) unitsSeen.add(String(u).split('#')[0]);
     for (const d of res.program?.drops ?? []) { counts.dropped++; dropList.push({ seed: s, ...d }); }
-    const real = res.findings.filter((f) => f.cls !== 'invalid');
+    const firedKnown = new Set();
+    for (const f of res.findings) {
+      const k = knownFor(f, res.units);
+      if (k) { f.known = k.id; firedKnown.add(k.id); }
+    }
+    for (const id of firedKnown) knownFired.add(id);
+    const real = res.findings.filter((f) => f.cls !== 'invalid' && !f.known);
     if (res.findings.some((f) => f.cls === 'invalid')) counts.invalid++;
     if (Object.keys(res.refused).length) counts.refused++;
     if (Object.keys(res.slow).length) counts.slow++;
     if (!real.length) counts.clean++;
     for (const f of res.findings) {
+      if (f.known) { counts.known++; if (!opts.quiet) console.log(`KNOWN ${f.known}${f.target ? ` [${f.target}]` : ''} seed ${s}: ${f.detail}`); continue; }
       counts.findings++;
       const sig = `${f.cls}|${f.target ?? '-'}|${(f.detail ?? '').slice(0, 120)}`;
       const dup = seen.get(sig);
@@ -359,7 +426,12 @@ if (invokedDirectly) {
   const classes = {};
   for (const r of seen.values()) classes[r.cls] = (classes[r.cls] ?? 0) + 1;
   console.log(`\n${opts.count} programs (seeds ${opts.seed}..${opts.seed + opts.count - 1}) x backends ${opts.backends.join(',')}`);
-  console.log(`clean ${counts.clean}, with a REFUSED column ${counts.refused}, slow ${counts.slow}, invalid ${counts.invalid}, findings ${counts.findings}, units dropped while generating ${counts.dropped} (${Object.entries(classes).map(([k, v]) => `${k}:${v}`).join(', ') || 'none'})`);
+  console.log(`clean ${counts.clean}, with a REFUSED column ${counts.refused}, slow ${counts.slow}, invalid ${counts.invalid}, findings ${counts.findings}, known divergences ${counts.known}, units dropped while generating ${counts.dropped} (${Object.entries(classes).map(([k, v]) => `${k}:${v}`).join(', ') || 'none'})`);
+  // An entry in known.mjs whose units appeared here and did not fire is a fixed defect with a stale
+  // excuse attached, and the excuse has to go. Both directions, or the registry is a hiding place.
+  const stale = staleKnown([...unitsSeen], knownFired);
+  for (const k of stale) console.log(`STALE-KNOWN ${k.id}: its units ran and the divergence did not reproduce, so it is fixed and the entry must be deleted.`);
+  if (stale.length) process.exit(2);
   writeFileSync(covFile, JSON.stringify(coverage, null, 2));
   const all = UNIT_NAMES.slice().sort();
   const seenTypes = all.filter((n) => (coverage[n] ?? 0) > 0).length;
