@@ -126,15 +126,58 @@ pub fn set_fill_aet(on: bool) { AET_ON = on; }
 pub fn fill_aet_enabled() -> bool { return AET_ON; }
 
 pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32) {
-  fill_rule(c, p, color, true);
+  var nul: Vec<int64> = Vec::new();
+  fill_rule(c, p, color, true, &mut nul, 0, 0, 0, 0, false);
 }
 
 // Same fill with the nonzero winding rule (TrueType convention: overlapping contours add).
 pub fn fill_nonzero(c: &mut gfx::Canvas, p: &Path, color: uint32) {
-  fill_rule(c, p, color, false);
+  var nul: Vec<int64> = Vec::new();
+  fill_rule(c, p, color, false, &mut nul, 0, 0, 0, 0, false);
 }
 
-fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool) {
+// ---- coverage masks ----
+// The same scan with its plot calls redirected: mask cell (i, j) receives the cover value fill_rule
+// would have passed to gfx::plot for canvas pixel (mx + i, my + j). Nothing is drawn. A caller that
+// rasterises a glyph once and replays the mask every frame therefore draws the same pixels by
+// construction, not by a second implementation of the scan that has to be kept in step.
+
+fn mask_set(mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, x: int64, y: int64, cov: int64) {
+  let i = x - mx;
+  let j = y - my;
+  if i < 0 || j < 0 || i >= mw || j >= mh { return; }
+  let at = (j * mw + i) as uint64;
+  // A pixel the scan reaches twice in one fill keeps the strongest cover, which is what the canvas
+  // shows: a later blend of the same colour over an already covered pixel is that same pixel.
+  if cov > mask[at] { mask[at] = cov; }
+}
+
+// A run of fully covered pixels: one fill_span on a canvas, one write per pixel into a mask.
+fn emit_full(c: &mut gfx::Canvas, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool, x0: int64, y: int64, x1: int64, color: uint32) {
+  if is_mask {
+    var x = x0;
+    while x < x1 { mask_set(mask, mw, mh, mx, my, x, y, 255); x += 1; }
+    return;
+  }
+  fill_span(c, x0 as int32, y as int32, x1 as int32, color);
+}
+
+// One partially covered pixel: gfx::plot on a canvas, one write into a mask.
+fn emit_cov(c: &mut gfx::Canvas, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool, x: int64, y: int64, color: uint32, cov: int64) {
+  if is_mask { mask_set(mask, mw, mh, mx, my, x, y, cov); return; }
+  gfx::plot(c, x as int32, y as int32, color, cov as uint32);
+}
+
+// Rasterise p into a mw x mh coverage mask: cell (i, j) is the cover value for the pixel at (i, j)
+// of a surface whose origin is the path's own coordinate origin. The caller places the path where it
+// wants it and reads the mask back in the same frame of reference. Cover is what a fill plots, so a
+// mask replayed through gfx::plot with cover 255 matches fill_span for an opaque colour exactly.
+pub fn coverage_nonzero(p: &Path, out: &mut Vec<int64>, mw: int64, mh: int64) {
+  var probe = gfx::surface_probe(8192, 8192);
+  fill_rule(&mut probe, p, gfx::rgba(255, 255, 255, 255), false, out, mw, mh, 0, 0, true);
+}
+
+fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool) {
   let n = p.xs.len();
   if n == 0 { return; }
   // Bounds in pixels.
@@ -363,11 +406,11 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool) {
         let ev = touched[ti];
         let ev_px = px_lo + ev / SUB;
         if run == SUB {
-          fill_span(c, px as int32, py, ev_px as int32, color);
+          emit_full(c, mask, mw, mh, mx, my, is_mask, px, py as int64, ev_px, color);
         } else {
           if run != 0 {
-            let cov = (run * 255 / SUB) as uint32;
-            while px < ev_px { gfx::plot(c, px as int32, py, color, cov); px += 1; }
+            let cov = run * 255 / SUB;
+            while px < ev_px { emit_cov(c, mask, mw, mh, mx, my, is_mask, px, py as int64, color, cov); px += 1; }
           }
         }
         px = ev_px;
@@ -380,16 +423,16 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool) {
           tot += run;
           s2 += 1;
         }
-        if tot == SUB * SUB { fill_span(c, px as int32, py, (px + 1) as int32, color); }
-        else { if tot > 0 { gfx::plot(c, px as int32, py, color, (tot * 255 / (SUB * SUB)) as uint32); } }
+        if tot == SUB * SUB { emit_full(c, mask, mw, mh, mx, my, is_mask, px, py as int64, px + 1, color); }
+        else { if tot > 0 { emit_cov(c, mask, mw, mh, mx, my, is_mask, px, py as int64, color, tot * 255 / (SUB * SUB)); } }
         px += 1;
       }
       if run == SUB {
-        fill_span(c, px as int32, py, px_hi as int32, color);
+        emit_full(c, mask, mw, mh, mx, my, is_mask, px, py as int64, px_hi, color);
       } else {
         if run != 0 {
-          let cov = (run * 255 / SUB) as uint32;
-          while px < px_hi { gfx::plot(c, px as int32, py, color, cov); px += 1; }
+          let cov = run * 255 / SUB;
+          while px < px_hi { emit_cov(c, mask, mw, mh, mx, my, is_mask, px, py as int64, color, cov); px += 1; }
         }
       }
       var z: uint64 = 0;

@@ -1,0 +1,123 @@
+// repro-chip: the chip/label path with no app code around it.
+// One chip with a two-word Arabic label, one chip with a single word, one plain label with the
+// same two words, one centred label in a fixed box. Body size 18px, the size the app draws at.
+import gfx;
+import kit;
+import kitdraw;
+import kittext;
+import kitfont;
+import comp;
+import shape;
+
+fn chip(label: string) -> kit::Box {
+  var row = kit::box_row(0, kit::pad2(36, 0));
+  row.main_size = kit::hug();
+  row.cross_size = kit::fixed(90);
+  row.cross = "center";
+  var l = kit::leaf(label, kit::hug(), kit::hug());
+  l.fg = 0x2B2B2B;
+  kit::add(&mut row, l);
+  var o = kit::card(row, 30, 0);
+  o.bg = 0xFFFFFF;
+  o.fg = 0x2B2B2B;
+  return o;
+}
+
+fn centered(label: string, w: int64) -> kit::Box {
+  var l = kit::leaf(label, kit::hug(), kit::fixed(w * 3));
+  l.text_align = "center";
+  l.fg = 0x2B2B2B;
+  l.bg = 0xFFFFFF;
+  return l;
+}
+
+fn ink_span(c: &gfx::Canvas, y0: int64, y1: int64) -> string {
+  var lo: int64 = -1;
+  var hi: int64 = -1;
+  var y = y0;
+  while y < y1 {
+    var x: int64 = 0;
+    while x < 1080 {
+      let p = gfx::px_get(c, x as int32, y as int32);
+      let r = (p / 16777216) % 256;
+      if r < 200 {
+        if lo < 0 || x < lo { lo = x; }
+        if hi < 0 || x > hi { hi = x; }
+      }
+      x += 1;
+    }
+    y += 1;
+  }
+  return to_string(lo) + ".." + to_string(hi);
+}
+
+fn main() {
+  let two = "الترتيب بالحجم";
+  let one = "نظام";
+  var root = kit::box_col(30, kit::pad(24));
+  root.cross_size = kit::fill(1);
+  kit::add(&mut root, chip(two));
+  kit::add(&mut root, chip(one));
+  var plain = kit::leaf(two, kit::hug(), kit::hug());
+  plain.fg = 0x2B2B2B;
+  kit::add(&mut root, plain);
+  kit::add(&mut root, centered(two, 120));
+  var plain2 = kit::leaf("الوضع البسيط", kit::hug(), kit::hug());
+  plain2.fg = 0x2B2B2B;
+  kit::add(&mut root, plain2);
+  var plain3 = kit::leaf("استخدام البيانات", kit::hug(), kit::hug());
+  plain3.fg = 0x2B2B2B;
+  kit::add(&mut root, plain3);
+  var plain4 = kit::leaf("استخراج المحدد", kit::hug(), kit::hug());
+  plain4.fg = 0x2B2B2B;
+  kit::add(&mut root, plain4);
+  let sortchip = "الترتيب: الحجم";
+  kit::add(&mut root, chip(sortchip));
+  var btn = centered("استخراج المحدد", 200);
+  btn.main_size = kit::fixed(46);
+  btn.bg = 0x2C7BE5;
+  btn.fg = 0xFFFFFF;
+  kit::add(&mut root, btn);
+  // the footer notice line exactly as main.ruu builds it
+  let notice = "أيقونات " + to_string(192) + "×" + to_string(192) + " · " + "128/0";
+  var tr = kit::box_row(0, kit::pad2(16, 7));
+  tr.main_size = kit::fixed(24);
+  tr.cross_size = kit::fill(1);
+  tr.cross = "center";
+  tr.rtl = true;
+  var tl = kit::leaf(notice, kit::fill(1), kit::hug());
+  tl.fg = 0x4B5058;
+  kit::add(&mut tr, tl);
+  kit::add(&mut root, tr);
+
+  let no_titles: Vec<string> = Vec::new();
+  var fk = kitfont::build(&root, &no_titles, 75, 54, 84, 63);
+  kittext::apply(&mut root, &fk.m);
+  kit::layout(&mut root, 1080, 1200);
+
+  var c = gfx::new_canvas(1080, 1200);
+  gfx::clear(&mut c, gfx::rgba(247, 248, 250, 255));
+  let imgs: Vec<comp::Img> = Vec::new();
+  let runs = kittext::collect_runs(&root);
+  let saved = kittext::mute(&mut root);
+  kitdraw::draw(&root, &mut c, &imgs);
+  kitfont::draw_runs(&fk, &mut c, &runs, 28, 21);
+  kittext::unmute(&mut root, &saved);
+
+  print("fonts old notice: " + kitfont::itemize_fonts(&fk, "أيقونات 192×192 · 128/0"));
+  print("fonts new notice: " + kitfont::itemize_fonts(&fk, "أيقونات 128"));
+  print("fonts times/dot : " + kitfont::itemize_fonts(&fk, "× ·"));
+  print("kit measure (shaped) two = " + to_string(kittext::measure(&fk.m, two)));
+  print("kit measure (shaped) one = " + to_string(kittext::measure(&fk.m, one)));
+  print("amiri whole, 1/256 px        = " + to_string(shape::measure_rtl(&fk.fr, two, fk.ty_body)));
+  var i: uint64 = 0;
+  while i < runs.len() {
+    print("run " + to_string(i as int64) + " x=" + to_string(runs[i].x) + " y=" + to_string(runs[i].y) + " w=" + to_string(runs[i].w) + " h=" + to_string(runs[i].h) + " align=" + runs[i].align + " text=[" + runs[i].text + "]");
+    print("    ink x " + ink_span(&c, runs[i].y, runs[i].y + runs[i].h));
+    i += 1;
+  }
+  match fs::write_text("repro.ppm", gfx::ppm(&c)) {
+    Ok(_) => { print("wrote repro.ppm"); }
+    Err(e) => { print("write failed"); }
+  }
+}

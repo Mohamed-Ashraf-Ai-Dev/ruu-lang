@@ -1,0 +1,32 @@
+// The escaping half of the three-point read: make() builds a captured Vec and four scalars and
+// returns the closure, use() binds it and calls it, so the drop is use()'s return, and main's
+// 1000-element Vec is the work that must happen after it.
+//
+// Read exactly as the non-escaping fixture, same sizes:
+//   node tools/leak/points.mjs events.log --env 56 --buffer 1032
+//
+// Before the ownership bit and ruu_rt_closure_free land, this program prints the right answers and
+// the log has no free for the environment or for the captured buffer: the closure is not freed
+// late, it is not freed at all. The fixture is the record of that, not an assertion about it.
+fn make() -> fn() -> uint64 {
+  var v: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 100 { v.push(i); i = i + 1; }
+  var a: int64 = 1;
+  var b: int64 = 2;
+  var c: int64 = 3;
+  let f = || { v.len() + (a + b + c) as uint64 };
+  f
+}
+fn use() -> uint64 {
+  let g = make();
+  g()
+}
+fn main() {
+  let t = use();
+  print("t={t}");
+  var w: Vec<int64> = Vec::new();
+  var j: int64 = 0;
+  while j < 30 { w.push(j); j = j + 1; }
+  print("w={w.len()}");
+}

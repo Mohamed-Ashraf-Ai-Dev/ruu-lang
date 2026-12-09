@@ -201,6 +201,25 @@ jobs:
           ls -l "$RUNNER_TEMP/shim/libshimenv.a"
           echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
 
+      # tests/arabic_wide_asset.test.js runs tools/arabic_wide_audit.py, which imports uharfbuzz and
+      # fontTools, and this workflow installed neither: on 48136663127 the three wide-subset cases
+      # died at the import line (tools/arabic_wide_audit.py:23, ModuleNotFoundError: No module named
+      # 'uharfbuzz') and never measured the asset, which reads as three failing tests about Arabic.
+      # ci.yml has carried this step since 5499470a. A release gate that carries fewer dependencies
+      # than the gate that went green measures the runner, not the tree.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install fontTools and uharfbuzz for the wide-subset audit
+        run: |
+          set -euo pipefail
+          pip install --quiet 'fonttools==4.65.0' 'uharfbuzz==0.56.4'
+          # A wheel that installs but does not import is a different failure from one that does not
+          # install, and pip's exit code only reports the second. Prove the modules are importable
+          # here, so a broken dependency is a setup failure and never three test failures.
+          python -c 'import uharfbuzz, fontTools; print("uharfbuzz", uharfbuzz.__version__, "fontTools", fontTools.version)'
+
       # Three lanes, and one gate that decides the job. `npm test` was one concurrent run of every
       # file, which is not the shape ci.yml uses and not a shape a 4-core runner survives: the wasm
       # suites spawn zig cc and a node worker per case, and a few at once starve the box so children

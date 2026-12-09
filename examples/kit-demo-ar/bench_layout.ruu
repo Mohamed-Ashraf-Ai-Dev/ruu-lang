@@ -1,0 +1,56 @@
+// bench_layout: what kittext::apply costs as the row count grows.
+//
+// One file, one program: change ROWS below (100, 300, 1000) and time the whole run, subtracting the
+// ROWS=0 run as the fixed cost of starting the interpreter and loading the faces. The language has
+// no argv yet, so the row count is a constant here and the harness seds it; when argv lands this
+// becomes the first argument and nothing else changes.
+//
+// Two shapes are worth timing, and the second one is the measurement rather than the correlation:
+//   unique text (as written) - every leaf has its own string, so a metrics table that is searched
+//     linearly per leaf walks its whole length, and the cost grows faster than the row count.
+//   duplicate text (DUP = true) - identical tree, identical leaves, identical shaping work, but
+//     every lookup finds its entry at index 0. If the cost collapses, the search was the term.
+// Measured on the app lane's tree before the measure fix: 1000 rows, unique 14486 ms against
+// duplicate 5166 ms, and 300 rows 3253 against 1874. After it: linear, 0.9 / 2.3 / 6.9 s of apply
+// at 100 / 300 / 1000 rows on the interpreted host.
+import kit;
+import kittext;
+import kitfont;
+
+var ROWS: int64 = 1000;
+var DUP: bool = false;
+
+fn row(i: int64) -> kit::Box {
+  var r = kit::box_row(0, kit::pad2(16, 6));
+  r.main_size = kit::fixed(120);
+  r.cross_size = kit::fixed(56);
+  var name = "package " + to_string(i);
+  var ver = "1." + to_string(i) + ".0";
+  if DUP {
+    name = "package";
+    ver = "1.0.0";
+  }
+  kit::add(&mut r, kit::leaf(name, kit::hug(), kit::hug()));
+  kit::add(&mut r, kit::leaf(ver, kit::hug(), kit::hug()));
+  return r;
+}
+
+fn main() {
+  var root = kit::box_col(0, kit::pad(8));
+  root.cross_size = kit::fill(1);
+  var i: int64 = 0;
+  while i < ROWS {
+    kit::add(&mut root, row(i));
+    i = i + 1;
+  }
+  let no_titles: Vec<string> = Vec::new();
+  var fk = kitfont::build(&root, &no_titles, 75, 54, 84, 63);
+  kittext::apply(&mut root, &fk.m);
+  kit::layout(&mut root, 1080, 2400);
+  let runs = kittext::collect_runs(&root);
+  // touched so nothing above can be optimised away
+  var sum: int64 = 0;
+  var k: uint64 = 0;
+  while k < runs.len() { sum = sum + runs[k].w; k += 1; }
+  print("rows=" + to_string(ROWS) + " dup=" + to_string(DUP) + " ok=" + to_string(fk.ok) + " runs=" + to_string(runs.len() as int64) + " sum_w=" + to_string(sum));
+}

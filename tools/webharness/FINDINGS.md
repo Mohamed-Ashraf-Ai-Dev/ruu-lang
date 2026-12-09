@@ -1,7 +1,7 @@
 # Web paths: defects and gaps found by the harness
 
 Measured on 2026-11-29 against t14 + iter + forin-shadow, headless Chrome 390x844 at dpr 2.
-Every defect listed here is fixed, and each keeps its regression test in `tests/defects.mjs`
+Every defect listed here is fixed, and each keeps its regression test in `tools/webharness/tests/defects.mjs`
 (a test marked `xfail` would be a defect still open; none is). Screenshots in `artifacts/shots/`.
 
 ## Defects

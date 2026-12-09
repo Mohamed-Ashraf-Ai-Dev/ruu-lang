@@ -1,0 +1,31 @@
+// The non-escaping half of the three-point read. The closure is built in a function, called, and
+// dropped when that function returns - so the drop is a real scope end, and main's 1000-element
+// Vec is the work that must happen after it.
+//
+// Build and read it with the two instruments in this directory:
+//   node bin/ruu.js build --backend=llvm --cap=args --out=/tmp/three_point_ne tools/leak/fixtures/three_point_nonescaping.ruu
+//   LD_PRELOAD=$PWD/tools/leak/livelog.so /tmp/three_point_ne/program 2>events.log
+//   node tools/leak/points.mjs events.log --env 56 --buffer 1032
+//
+// The four captures give the environment a 56-byte block (three header words and four cells), and the captured Vec<int64> of 100
+// elements grows to a 1024-byte buffer (1032 usable) - both sizes are unique in this program, which
+// is how the reader finds the closure among the runtime's own allocations. main's later Vec is 30
+// elements, so its buffers stop at 256 bytes and cannot be mistaken for the captured one.
+fn helper() -> uint64 {
+  var v: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 100 { v.push(i); i = i + 1; }
+  var a: int64 = 1;
+  var b: int64 = 2;
+  var c: int64 = 3;
+  let f = || { v.len() + (a + b + c) as uint64 };
+  f()
+}
+fn main() {
+  let t = helper();
+  print("t={t}");
+  var w: Vec<int64> = Vec::new();
+  var j: int64 = 0;
+  while j < 30 { w.push(j); j = j + 1; }
+  print("w={w.len()}");
+}

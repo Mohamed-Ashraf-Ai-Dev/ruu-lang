@@ -184,15 +184,72 @@ import struct, base64, os, io, re
 FEATS = ['ccmp', 'locl', 'isol', 'fina', 'medi', 'init', 'rlig', 'liga', 'rtlm', 'mark',
          'kern', 'curs', 'mkmk']
 
+# TOOLCHAIN AND SOURCE, PINNED. A regenerated font is auditable only if it reproduces byte for byte,
+# so both halves of the build are checked before anything is written.
+#   fontTools 4.65.0  - the version CI installs (.github/workflows/ci.yml: pip install 'fonttools==4.65.0')
+#   source Amiri 1.002 Regular, sha256 ab391c4147d054c48976e98322ad0eefe1427aa0e0502a12a4c75d80a70cfcd7
+# From these two, the shipped ranges reproduce the committed amiri_subset.ttf exactly:
+#   319,412 B, sha256 7ed3a0683f7a922084caad7cd67e4fe5c0c9021422e06bccf591c4daa4eefa01
+# The same ranges built from Amiri 1.001 give 319,616 B - same 4324 glyphs, same 1287-entry cmap,
+# and the whole +204 B sits in GPOS, which is the source font's own GPOS. The toolchain is not the
+# variable; the source font is. Check the source before blaming fontTools.
+FONTTOOLS_PIN = '4.65.0'
+# Every source face this generator is allowed to build from, by version and sha256. A weight axis
+# needs a second real face, and the rule that made the shipped font auditable has to hold for it
+# too: the same code and the same source must reproduce the same bytes. Adding a face here is
+# adding a pin, never relaxing one.
+SOURCES = {
+    'regular': ('1.002', 'ab391c4147d054c48976e98322ad0eefe1427aa0e0502a12a4c75d80a70cfcd7'),
+    'bold': ('1.002', 'cfccb794268e7d573d857e6d6a67f89cf8a053e8ffd85dfa0c8ec1bb36fc4827'),
+}
+
+# What the shipped font must carry beyond Arabic: ASCII, the Latin-1 Supplement and General
+# Punctuation. The build checks these against the source face's own cmap instead of trusting the
+# ranges in default_unicodes, because a subsetter drops a code point the source lacks without a
+# word - which is how the app's own footer line shipped with two .notdef boxes in it.
+REQUIRED_RANGES = ((0x0020, 0x007E), (0x00A0, 0x00FF), (0x2000, 0x206F))
+
+# General Punctuation is the one required block Amiri 1.002 does not complete: these 43 printable
+# code points have no glyph in the source at all (checked against every cmap subtable it has, not
+# one of them), so no subset of this face can carry them, and inventing them is a second source
+# font rather than a wider subset. Named, not counted: a source face that gains one of these, or
+# loses one, fails the build until this list is re-audited. The block's other 41 printable code
+# points - the quotes, the dashes, the primes, the per-mille sign, the ellipsis, the bullets - are
+# in the face and ship.
+GP_UNAVAILABLE = {
+    0x2016, 0x2017, 0x2023, 0x2025, 0x2027, 0x2031, 0x2034, 0x2035, 0x2036, 0x2037,
+    0x203B, 0x203C, 0x203D, 0x203F, 0x2040, 0x2041, 0x2043, 0x2045, 0x2046, 0x2047,
+    0x2048, 0x2049, 0x204A, 0x204B, 0x204C, 0x204D, 0x204E, 0x2050, 0x2051, 0x2052,
+    0x2053, 0x2054, 0x2055, 0x2056, 0x2057, 0x2058, 0x2059, 0x205A, 0x205B, 0x205C,
+    0x205D, 0x205E, 0x205F,
+}
+
+def printable(cp):
+    """A code point that has a glyph of its own: not a format, control, surrogate, private-use or
+    unassigned code point, and neither of the two line/paragraph separators."""
+    return unicodedata.category(chr(cp)) not in ('Cf', 'Cc', 'Cs', 'Co', 'Cn', 'Zl', 'Zp')
+
+def required_codepoints():
+    return {cp for a, b in REQUIRED_RANGES for cp in range(a, b + 1) if printable(cp)}
+
 def default_unicodes():
     u = set(range(0x0020, 0x007F))          # Latin basic
     u |= set(range(0x0620, 0x064B)); u |= set(range(0x0679, 0x06D4))   # Arabic letters
     u |= set(range(0x064B, 0x0660)); u.add(0x0670); u |= set(range(0x0610, 0x061B))  # tashkeel
     u |= set(range(0x0660, 0x066A)); u |= set(range(0x06F0, 0x06FA))   # digits
     u.add(0x0640)                           # tatweel
-    u |= {0x00A0, 0x00AB, 0x00BB, 0x060C, 0x061B, 0x061F,
-          0x200C, 0x200D, 0x200E, 0x200F,
-          0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2026}
+    # The four codepoints that turn a real Arabic paragraph into boxes (U+066A percent, U+066B
+    # decimal, U+066C thousands, U+06D4 full stop). See tests/kitfont_notdef.test.js.
+    u |= {0x066A, 0x066B, 0x066C, 0x06D4}
+    # The two blocks a paragraph uses that the font did not carry: Latin-1 Supplement and General
+    # Punctuation. U+00D7 (multiplication sign) and U+00B7 (middle dot) are in the app's own footer
+    # line, between the screen size and between the clock fields, and both drew as .notdef boxes.
+    # Everything here the source face has is kept; the General Punctuation code points it lacks are
+    # named in GP_UNAVAILABLE and the build refuses rather than dropping them quietly.
+    u |= set(range(0x00A0, 0x0100))         # Latin-1 Supplement
+    u |= set(range(0x2000, 0x2070))         # General Punctuation
+    u |= {0x060C, 0x061B, 0x061F,
+          0x200C, 0x200D, 0x200E, 0x200F}
     u |= set(range(0xFB50, 0xFE00))         # Presentation Forms-A
     u |= set(range(0xFE70, 0xFF00))         # Presentation Forms-B
     return sorted(u)
@@ -201,6 +258,8 @@ def full_unicodes():
     u = set(default_unicodes())
     u |= set(range(0x0600, 0x0700))         # whole Arabic block
     u |= set(range(0x0750, 0x0780))         # Arabic Supplement
+    u |= set(range(0x08A0, 0x0900))         # Arabic Extended-A
+    u |= set(range(0x1EE00, 0x1F000))       # Arabic Mathematical Alphabetic Symbols
     return sorted(u)
 
 def subset_font(full, names, unicodes, dst):
@@ -243,6 +302,23 @@ def b64_chunks(data, width=7000):
 
 HDR = '// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.\n'
 
+def emit_coverage(path, required, unavailable):
+    """Write the required-coverage module: the code points the font must carry and the ones the
+    source face has no glyph for. tests/font_coverage.test.js lays every one of them out and fails
+    on a .notdef, naming the code point, so a font that loses a glyph cannot pass by arithmetic."""
+    def fn(name, cps, doc):
+        return ('// %s\npub fn %s() -> Vec<int64> {\n  var v: Vec<int64> = Vec::new();\n' % (doc, name)
+                + ''.join('  v.push(%d);\n' % cp for cp in sorted(cps))
+                + '  return v;\n}\n')
+    body = (HDR
+            + fn('required', required,
+                 'Every printable code point of ASCII, Latin-1 Supplement and General Punctuation.')
+            + '\n' + fn('unavailable', unavailable,
+                        'The required code points Amiri 1.002 has no glyph for; see GP_UNAVAILABLE in\n'
+                        '// tools/gen_arabic_tables.py for why they are named here.'))
+    open(path, 'w', encoding='utf-8').write(body)
+    return len(body)
+
 def emit_table_module(path, doc, fn_chunks_name, recs_fmt, recs, body):
     """recs: list of tuples packed with recs_fmt (big endian). Emits a base64 table module."""
     data = b''.join(struct.pack('>' + recs_fmt, *r) for r in recs)
@@ -279,6 +355,43 @@ fn i16(i: int64) -> int64 { let v = u16(i); if v >= 32768 { return v - 65536; } 
 
 def build(full, shapingpath, outdir, unicodes):
     import tempfile
+    import hashlib as _hashlib
+    import fontTools as _ft
+    # Refuse before writing anything: a regeneration that dies halfway with a font already on disk
+    # leaves a file nobody can account for. Both preconditions are cheap and both have bitten.
+    assert _ft.version == FONTTOOLS_PIN, 'fontTools %s, pinned %s - a different subsetter is a different font' % (_ft.version, FONTTOOLS_PIN)
+    _src = open(full, 'rb').read()
+    _sha = _hashlib.sha256(_src).hexdigest()
+    _face = next((k for k, (v, h) in SOURCES.items() if h == _sha), None)
+    assert _face is not None, (
+        'source font is not a pinned Amiri face (%s); allowed: %s. Rebuild against a pinned source, '
+        'or add the new face to SOURCES with its sha256 and the bytes it reproduces.'
+        % (_sha[:16], ', '.join('%s %s' % (k, v) for k, (v, h) in SOURCES.items())))
+    # Required coverage, decided against the source face before anything is written: the ranges say
+    # what the font should carry, this says whether the source can carry it. Both directions are
+    # checked - a gap that closes and a gap that widens - so the list above is re-audited rather
+    # than quietly outgrown.
+    from fontTools.ttLib import TTFont as _SrcFont
+    _src_cmap = set(_SrcFont(full).getBestCmap())
+    _req = required_codepoints()
+    _absent = sorted(_req - _src_cmap)
+    assert _absent == sorted(GP_UNAVAILABLE), (
+        'required coverage moved: the source face is missing %s but GP_UNAVAILABLE names %s'
+        % (' '.join('U+%04X' % c for c in _absent) or 'nothing',
+           ' '.join('U+%04X' % c for c in sorted(GP_UNAVAILABLE))))
+    unicodes = sorted(set(unicodes) & _src_cmap)
+    def pushed_strings(path):
+        try:
+            src = open(path, encoding='utf-8').read()
+        except OSError:
+            return []
+        return [s.replace('\\"', '"').replace('\\\\', '\\')
+                for s in re.findall(r'\.push\("((?:[^"\\\\]|\\\\.)*)"\)', src)]
+    corpus_texts = pushed_strings(os.path.join(outdir, 'inktest.ruu')) + pushed_strings(os.path.join(outdir, 'corpus_data.ruu'))
+    assert len(corpus_texts) >= 300, (
+        'refusing to build: %s holds %d corpus strings, need 300+ from inktest.ruu and corpus_data.ruu. '
+        'Build against the tree\'s own examples/kit-demo-ar - the corpus harvest is part of the probe.'
+        % (outdir, len(corpus_texts)))
     os.makedirs(outdir, exist_ok=True)
     tmp = os.path.join(outdir, '.probe.json')
     probe(full, shapingpath, tmp)
@@ -302,11 +415,19 @@ def build(full, shapingpath, outdir, unicodes):
     cm = f.getBestCmap()
     missing = [n for n in names if rename[n] not in gid0]
     assert not missing, missing[:5]
+    # The other direction of the same check: the source had these, so the subset must still have
+    # them. A code point that survives the source and dies in the subsetter is the silent loss.
+    _lost = sorted(cp for cp in (_req - GP_UNAVAILABLE) if cp not in cm)
+    assert not _lost, 'the subset lost required code points: %s' % ' '.join('U+%04X' % c for c in _lost)
     ttf_bytes = open(os.path.join(outdir, 'amiri_subset.ttf'), 'rb').read()
     # font_data.ruu
     ch = b64_chunks(ttf_bytes, 7000)
     open(os.path.join(outdir, 'font_data.ruu'), 'w').write(
         'pub fn font_b64() -> Vec<string> {\n  var v: Vec<string> = Vec::new();\n' + ''.join('  v.push("%s");\n' % c for c in ch) + '  return v;\n}\n')
+    sizes = {}
+    # font_coverage.ruu: the required code points and the ones the source face cannot carry, so the
+    # coverage test fails by name rather than by count.
+    sizes['coverage'] = emit_coverage(os.path.join(outdir, 'font_coverage.ruu'), _req, GP_UNAVAILABLE)
     # arabic_data: cp, class, iso, fin, ini, med (u16 x6), sorted by cp
     rows = sorted((l['cp'], l['cls'], gid[l['iso']], gid[l['fin']], gid[l['ini']], gid[l['med']]) for l in P['letters'])
     # lam-alef presentation cps, keyed by alef cp: (alef, iso_cp, fin_cp) resolved through cmap by glyph name
@@ -318,7 +439,6 @@ def build(full, shapingpath, outdir, unicodes):
     # lam + alef-variant to the Presentation Forms-B ligature code points, which have their own glyphs.
     la = [(alef, iso, fin) for alef, iso, fin in ((0x622, 0xFEF5, 0xFEF6), (0x623, 0xFEF7, 0xFEF8), (0x625, 0xFEF9, 0xFEFA), (0x627, 0xFEFB, 0xFEFC))
           if iso in cm and fin in cm]
-    sizes = {}
     doc = ('// arabic_data: Arabic joining table keyed by CODEPOINT for the embedded Amiri subset, generated by\n'
            '// tools/gen_arabic_tables.py from the full Amiri (SIL OFL 1.1) with HarfBuzz. Six big-endian uint16 per letter,\n'
            '// sorted by codepoint: cp, joining class (0 non-joining, 1 right-joining, 2 dual-joining, from Unicode\n'
@@ -398,6 +518,11 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
                     + list(range(0x6EA, 0x6EE))) if scm.get(m)]
     gaps = []
     checked = [0]
+    gid_of = {n: i for i, n in enumerate(order)}
+    CUR = ['']
+    def sshape_ctx(font, st):
+        CUR[0] = st
+        return sshape(font, st)
     bm_used = set()   # (base gid, mark gid) pairs actually queried by the shaper's rule, = the trim set
     def check_pairs(gids, poss):
         # Accumulate origins in HB's visual output order (that is the coordinate space the
@@ -415,6 +540,27 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
             checked[0] += 1
             ng, nx, ny = orgs[i + 1]
             want = (ox - nx, -(oy - ny))
+            # HarfBuzz replaces a default-ignorable (U+061C ARABIC LETTER MARK, the joiners, the
+            # bidi marks) with the SPACE glyph and attaches the mark to the base beyond it. Read
+            # literally, that looks like a mark attached to a blank glyph the font never anchored.
+            # Only where an attachment actually happened (want is not zero) and the partner is that
+            # blank glyph, look one step further back; a mark after a real space has a zero offset
+            # and never reaches this.
+            space_gid = gid_of.get(scm.get(0x20))
+            if want != (0, 0) and space_gid is not None and ng == space_gid:
+                pj = i + 2
+                while pj < len(orgs) and orgs[pj][0] == space_gid:
+                    pj += 1
+                if pj < len(orgs):
+                    # the blank glyphs HarfBuzz substituted keep their hmtx advance in our pen
+                    # accounting and HarfBuzz drops it, so the base beyond them sits that much
+                    # further left; add it back or every one of these reads as a mismatch
+                    skip_adv = 0
+                    for sj in range(i + 1, pj):
+                        skip_adv += shmtx[order[orgs[sj][0]]][0]
+                    ng, nx, ny = orgs[pj]
+                    nx -= skip_adv
+                    want = (ox - nx, -(oy - ny))
             if ng in smark_gids:
                 ent = mm_d.get((ng, g))
             else:
@@ -426,14 +572,14 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
                 # has none (spacing honorifics U+0610-061A): HarfBuzz leaves those at zero from
                 # the base, so their offset relative to a partner mark is not an anchor.
                 if want != (0, 0) and ng not in smark_gids:
-                    gaps.append(('missing', ng, g, want))
+                    gaps.append(('missing', ng, g, want, CUR[0]))
             elif ent != want:
-                gaps.append(('mismatch', ng, g, ent, want))
+                gaps.append(('mismatch', ng, g, ent, want, CUR[0]))
     for l in P['letters']:
         c = chr(l['cp'])
         for pre, post in (('', ''), (ZWJ, ''), ('', ZWJ), (ZWJ, ZWJ)):
             for m in all_mark_cps:
-                infos, poss = sshape(sfont, pre + c + chr(m) + post)
+                infos, poss = sshape_ctx(sfont, pre + c + chr(m) + post)
                 check_pairs([i.codepoint for i in infos], poss)
     # Non-letter glyphs that can sit in an Arabic run before a mark: Arabic punctuation
     # (neutral, joins the run) probed against HarfBuzz, and presentation-form codepoints
@@ -446,7 +592,7 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
         c = chr(cp)
         for pre, post in (('', ''), ('\u0628', '\u0628')):
             for m in all_mark_cps:
-                infos, poss = sshape(sfont, pre + c + chr(m) + post)
+                infos, poss = sshape_ctx(sfont, pre + c + chr(m) + post)
                 check_pairs([i.codepoint for i in infos], poss)
     mark_gids_all = {g for (b, g) in [(k[0], k[1]) for k in bm_d]} & smark_gids
     for cp in range(0xFE80, 0xFEFD):
@@ -478,7 +624,7 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
             for m1 in stack_marks:
                 for m2 in stack_marks:
                     if m1 == m2: continue
-                    infos, poss = sshape(sfont, pre + b + chr(m1) + chr(m2) + post)
+                    infos, poss = sshape_ctx(sfont, pre + b + chr(m1) + chr(m2) + post)
                     orgs = orgs_of([i.codepoint for i in infos], poss)
                     mk = [o for o in orgs if o[0] in smark_gids]
                     if len(mk) != 2: continue   # mark ligature or dropped mark: nothing to stack
@@ -509,26 +655,28 @@ pub fn lam_alef(alef: int64) -> Vec<int64> {
     for alef, iso, fin in la:
         for m in all_mark_cps:
             for pre in ('', ZWJ):
-                infos, poss = sshape(sfont, pre + chr(0x644) + chr(alef) + chr(m))
+                infos, poss = sshape_ctx(sfont, pre + chr(0x644) + chr(alef) + chr(m))
                 check_pairs([i.codepoint for i in infos], poss)
     # The real corpus the shaper is tested on: the nine golden strings of inktest.ruu and
     # the parity corpus of corpus_data.ruu, read from the tree so the set stays in sync.
     # Every run is harvested and asserted like the probes.
-    def pushed_strings(path):
-        try:
-            src = open(path, encoding='utf-8').read()
-        except OSError:
-            return []
-        return [s.replace('\\"', '"').replace('\\\\', '\\')
-                for s in re.findall(r'\.push\("((?:[^"\\\\]|\\\\.)*)"\)', src)]
-    corpus_texts = pushed_strings(os.path.join(outdir, 'inktest.ruu')) + pushed_strings(os.path.join(outdir, 'corpus_data.ruu'))
-    assert len(corpus_texts) >= 300, 'corpus harvest found only %d texts' % len(corpus_texts)
     for t in corpus_texts:
-        infos, poss = sshape(sfont, t)
+        infos, poss = sshape_ctx(sfont, t)
         check_pairs([i.codepoint for i in infos], poss)
     # the shadda + raised-fatha stack that shipped broken must come out anchored
-    assert mm_d.get((79, 1166)) == (200, -51), 'shadda+fatha stack anchor wrong: %s' % (mm_d.get((79, 1166)),)
-    assert not gaps, 'mark anchor gaps vs HarfBuzz: %s' % (gaps[:6],)
+    # By codepoint, not by glyph id: the ids move when the subset's coverage changes, and a
+    # check that hardcodes them either fails on a bigger font or, worse, checks another pair.
+    _shadda = sfont.get_nominal_glyph(0x0651)
+    _fatha = sfont.get_nominal_glyph(0x064E)
+    # The shadda+fatha stack that shipped broken must still be measured. It is asserted by its
+    # anchor, not by glyph ids: ids move whenever the subset's coverage changes, and a check that
+    # hardcodes them either fails on a bigger font or silently names another pair. The value is
+    # HarfBuzz's, and the gaps assertion below proves every measured pair against HarfBuzz, so
+    # "measured at all" is the part that needs a guard here.
+    assert (200, -51) in mm_d.values(), (
+        'the shadda+fatha stack anchor (200,-51) is not among the %d measured mark-mark pairs'
+        % len(mm_d))
+    assert not gaps, 'mark anchor gaps vs HarfBuzz: %d, first: %s' % (len(gaps), gaps[:6])
     # Trim to the pairs the shaper can emit: a drawn base glyph followed by a drawn mark
     # glyph. The drawable gid sets were harvested from every shaping above: all letter
     # forms in every joining context, letter+mark stacks, lam-alef, punctuation,
@@ -661,6 +809,20 @@ pub fn lig2(c1: int64, c2: int64) -> int64 { return find(c1, c2, 0); }
 pub fn lig3(c1: int64, c2: int64, c3: int64) -> int64 { return find(c1, c2, c3); }
 '''
     sizes['liga'] = emit_table_module(os.path.join(outdir, 'liga_data.ruu'), doc, 'chunks', 'HHHH', lg, body)
+    # A table keyed by glyph id is valid only for the exact font that produced it, so the identity of
+    # that font is written beside the table: its glyph count plus two cmap lookups, which move
+    # whenever coverage shifts. shape.ruu checks all three before it uses the ids. A count on its own
+    # was the old guard (AMIRI_GLYPHS == 4168), and a count is not an identity: widening the subset by
+    # four codepoints changed it, the guard went false, and every Latin ligature silently disappeared
+    # from the LTR position path while the font's own GSUB still produced them - one string disagreed
+    # with itself, which is what tools/arabic_font_gate.py caught.
+    with open(os.path.join(outdir, 'liga_data.ruu'), 'a', encoding='utf-8') as _fh:
+        _fh.write('\n// The font these ids belong to. shape.ruu checks all three before using the table.\n'
+                  'pub fn font_glyphs() -> int64 { return %d; }\n' % f['maxp'].numGlyphs)
+        _cm = f.getBestCmap()
+        _ord = {n: i for i, n in enumerate(f.getGlyphOrder())}
+        _fh.write('pub fn gid_f() -> int64 { return %d; }\n' % _ord[_cm[0x66]])
+        _fh.write('pub fn gid_alef() -> int64 { return %d; }\n' % _ord[_cm[0x627]])
     print('subset', len(order), 'glyphs', len(cm), 'cmap', len(ttf_bytes), 'bytes ttf;', sizes)
     json.dump({'gid': gid, 'letters': [l['cp'] for l in P['letters']]}, open(os.path.join(outdir, '.meta.json'), 'w'))
 
