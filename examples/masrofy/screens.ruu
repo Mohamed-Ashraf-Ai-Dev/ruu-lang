@@ -274,44 +274,48 @@ pub fn settings(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h:
   chrome(c, f, a, &p, w, h, dx, "الإعدادات", 2, false);
   let x = state::pad();
   let cw = w - 2 * state::pad();
-  let y0 = 96;
-  ui::card(c, dx, x, y0, cw, 256, 20, p.card, 40);
+  // Three cards between the app bar and the tab bar. tab_y(h) is h - 68, so on a 687 tall
+  // canvas the last card has to end above 619: the heights below are sized for that, not for
+  // the 780 tall grid the app started on.
+  let y0 = state::set_y0();
+  let rh: int32 = state::set_rh();
+  ui::card(c, dx, x, y0, cw, 232, 20, p.card, 40);
   var i: int64 = 0;
   while i < 4 {
-    if i > 0 { gfx::hline(c, x + 18 + dx, y0 + (i as int32) * 64, cw - 36, p.line); }
+    if i > 0 { gfx::hline(c, x + 18 + dx, y0 + (i as int32) * rh, cw - 36, p.line); }
     i += 1;
   }
   settings_row(c, f, a, &p, w, dx, y0, "المظهر الداكن", "");
-  ui::toggle(c, dx, x + 20, y0 + 18, a.theme_t, p.card2, p.accent, p.text);
-  settings_row(c, f, a, &p, w, dx, y0 + 64, "أرقام عربية", "");
-  ui::toggle(c, dx, x + 20, y0 + 82, a.digits_t, p.card2, p.accent, p.text);
-  settings_row(c, f, a, &p, w, dx, y0 + 128, "الميزانية الشهرية", money(a, a.st.budget));
-  ui::chevron(c, dx, x + 26, y0 + 160, 5, -1, p.muted);
+  ui::toggle(c, dx, x + 20, y0 + 15, a.theme_t, p.card2, p.accent, p.text);
+  settings_row(c, f, a, &p, w, dx, y0 + rh, "أرقام عربية", "");
+  ui::toggle(c, dx, x + 20, y0 + rh + 15, a.digits_t, p.card2, p.accent, p.text);
+  settings_row(c, f, a, &p, w, dx, y0 + 2 * rh, "الميزانية الشهرية", money(a, a.st.budget));
+  ui::chevron(c, dx, x + 26, y0 + 2 * rh + 30, 5, -1, p.muted);
   if a.confirm_del == 1 {
-    settings_row(c, f, a, &p, w, dx, y0 + 192, "تأكيد مسح البيانات؟", "اضغط مرة أخرى");
-    ui::chevron(c, dx, x + 26, y0 + 224, 5, -1, p.danger);
+    settings_row(c, f, a, &p, w, dx, y0 + 3 * rh, "تأكيد مسح البيانات؟", "اضغط مرة أخرى");
+    ui::chevron(c, dx, x + 26, y0 + 3 * rh + 30, 5, -1, p.danger);
   } else {
-    settings_row(c, f, a, &p, w, dx, y0 + 192, "مسح كل البيانات", "");
-    ui::chevron(c, dx, x + 26, y0 + 224, 5, -1, p.muted);
+    settings_row(c, f, a, &p, w, dx, y0 + 3 * rh, "مسح كل البيانات", "");
+    ui::chevron(c, dx, x + 26, y0 + 3 * rh + 30, 5, -1, p.muted);
   }
 
   // a summary of everything on the device, so the page carries real numbers
-  let sy = y0 + 268;
-  ui::card(c, dx, x, sy, cw, 128, 20, p.card, 40);
+  let sy = y0 + 244;
+  ui::card(c, dx, x, sy, cw, 120, 20, p.card, 40);
   ui::txt(c, f, dx, "ملخص عام", x + cw - 18, sy + 12, 12, p.muted, 1);
   info_row(c, f, &p, w, dx, sy + 30, "إجمالي الحركات", money(a, a.st.txns.len() as int64));
-  info_row(c, f, &p, w, dx, sy + 62, "إجمالي المصاريف", money(a, core::sum_all(&a.st.txns)));
-  info_row(c, f, &p, w, dx, sy + 94, "مصروف هذا الشهر", money(a, core::sum_month(&a.st.txns, a.mk)));
+  info_row(c, f, &p, w, dx, sy + 60, "إجمالي المصاريف", money(a, core::sum_all(&a.st.txns)));
+  info_row(c, f, &p, w, dx, sy + 90, "مصروف هذا الشهر", money(a, core::sum_month(&a.st.txns, a.mk)));
 
-  let ay = y0 + 408;
-  ui::card(c, dx, x, ay, cw, 168, 20, p.card, 40);
-  ui::txt(c, f, dx, "عن التطبيق", x + cw - 18, ay + 14, 12, p.muted, 1);
-  ui::txt(c, f, dx, "مصروفي", x + cw - 18, ay + 42, 14, p.text, 1);
-  ui::txt(c, f, dx, "1.0.0", x + 18, ay + 42, 12, p.muted, 0);
-  ui::txt(c, f, dx, "دفتر مصاريف شخصي، عربي بالكامل", x + cw - 18, ay + 70, 12, p.muted, 1);
-  ui::txt(c, f, dx, "مكتوب بلغة Ruu", x + cw - 18, ay + 96, 12, p.accent, 1);
-  ui::txt(c, f, dx, "الخط: Amiri", x + cw - 18, ay + 120, 11, p.muted, 1);
-  ui::txt(c, f, dx, "بياناتك على جهازك فقط", x + cw - 18, ay + 142, 11, p.muted, 1);
+  let ay = y0 + 376;
+  ui::card(c, dx, x, ay, cw, 144, 20, p.card, 40);
+  ui::txt(c, f, dx, "عن التطبيق", x + cw - 18, ay + 12, 12, p.muted, 1);
+  ui::txt(c, f, dx, "مصروفي", x + cw - 18, ay + 36, 14, p.text, 1);
+  ui::txt(c, f, dx, "1.0.0", x + 18, ay + 36, 12, p.muted, 0);
+  ui::txt(c, f, dx, "دفتر مصاريف شخصي، عربي بالكامل", x + cw - 18, ay + 62, 12, p.muted, 1);
+  ui::txt(c, f, dx, "مكتوب بلغة Ruu", x + cw - 18, ay + 86, 12, p.accent, 1);
+  ui::txt(c, f, dx, "الخط: Amiri", x + cw - 18, ay + 108, 11, p.muted, 1);
+  ui::txt(c, f, dx, "بياناتك على جهازك فقط", x + cw - 18, ay + 128, 11, p.muted, 1);
 }
 
 // ---- add a transaction ---------------------------------------------------------------
