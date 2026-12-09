@@ -1,0 +1,15 @@
+// Two string locals in the base block, one of them an intermediate that the concat reads. The
+// return names neither: it hands back a length, so both are dead at the ret.
+fn h(n: int64) -> int64 {
+  let a = to_string(n);
+  let b = to_string(n + 1);
+  let c = a + ":" + b;
+  return (len(c) as int64);
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 { acc = acc + h(i); i = i + 1; }
+  print(to_string(acc));
+}
