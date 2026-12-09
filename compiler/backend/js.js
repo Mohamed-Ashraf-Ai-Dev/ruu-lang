@@ -770,7 +770,12 @@ class Generator {
       if (!hit) throw new UnsupportedByBackend('js', e, `the closure captures '${c.name}', which this backend cannot reach here`);
       if (e.isMove) {
         const id = inner.names.get('v_', `cap_${c.name}_${inner.scope.size}`);
-        setup.push(`const ${id} = R.clone(${hit.id});`);
+        // `let`, not `const`: the copy is the closure's own variable, and a `move` closure is
+        // allowed to write what it captured (`acc += 1` in the body). A const binding compiled
+        // and then died at run with the host's "Assignment to constant variable." - a raw
+        // JavaScript error reaching a Ruu user from generated code. The other three backends
+        // run the same program, so this is the backend that was wrong, not the construct.
+        setup.push(`let ${id} = R.clone(${hit.id});`);
         inner.scope.set(c.name, { id, ref: false, type: hit.type ?? null });
       } else {
         inner.scope.set(c.name, { id: hit.id, ref: false, type: hit.type ?? null });
