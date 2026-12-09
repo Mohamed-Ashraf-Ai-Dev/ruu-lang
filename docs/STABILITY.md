@@ -155,7 +155,21 @@ as usable with a fallback, not as load-bearing.
   flat wasm memory too, so the 16 B figure this file used to quote was before the string fixes.
   `tools/leak-check.mjs` now carries all ten shapes and fails on a freed one above 8 B per
   iteration; `tests/leak_zero.test.js` runs the same shapes on both backends and fails on a single
-  byte of wasm growth. `tests/wasm_leak.test.js` still holds every wasm
+  byte of wasm growth.
+
+  **How a per-iteration rate is measured.** The rate is the difference between two large
+  iteration counts, not a reading at a small one. Measured on the struct-copy shape (a struct
+  holding an `int64` and a three-element `Vec`, copied out of a `Vec` in a loop), the same
+  program cost 21.5 B per iteration between 10,000 and 100,000 and 95.97 B per iteration
+  between 100,000 and 1,000,000: page granularity dominates the small pair and understates the
+  rate by a factor of four, so a small-N number is a lower bound only. The control that works is
+  the same binary on a shape that frees everything, which measures within 8 B per iteration; the
+  interpreter cannot be the control for memory, because it runs on a garbage-collected host and
+  its peak-RSS delta swings across hundreds of bytes per iteration on shapes that free
+  everything. One limit on the method: a per-iteration allocation count cannot see a missing free
+  in a function's base scope, because a helper inlines into the caller's loop where the free does
+  run, and it reports a clean 0.00 on a real leak. The rate rule measures a per-call allocation
+  rate; it is not a substitute for checking a specific site. `tests/wasm_leak.test.js` still holds every wasm
   boundary crossing under 4 KB per 100,000 crossings. Measured by the core and verifier agents (not by the release run): 1,000,000 early-return
   calls, 108 MB before and 9 MB after (native); 1,000,000 calls with 100 pushes each, 978 MB before
   and 9 MB after (native); 100,000 calls on wasm, 166 MB before and 67 MB after (node alone is about
