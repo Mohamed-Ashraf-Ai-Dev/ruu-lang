@@ -1,0 +1,19 @@
+// A module var is a thread-local global. This body reads and writes one inside a hot loop, so every
+// iteration used to go through the global's own address, and the TLS lookup with it.
+var gcount: int64 = 0;
+
+fn bump(n: int64) -> int64 {
+  gcount = gcount + 1;
+  return n + 1;
+}
+
+fn main() {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 3000000 {
+    acc = bump(acc);
+    i = i + 1;
+  }
+  print(to_string(acc));
+  print(to_string(gcount));
+}

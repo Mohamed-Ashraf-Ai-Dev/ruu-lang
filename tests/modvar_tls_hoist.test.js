@@ -1,0 +1,58 @@
+// A module var is a thread-local global, so a load or store written through the global's own address
+// re-runs the TLS lookup. The address is now resolved once per function and reused: this test pins
+// that every load goes through the hoisted pointer, that the number of resolutions follows the
+// functions that touch the var, and that the program prints what the js backend prints on the same
+// source. Against the parent commit the IR has no resolution at all, so the first two fail there.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const fixtures = join(root, 'tests/modvar-tls-hoist');
+const dirs = [];
+const tempDir = () => { const d = mkdtempSync(join(tmpdir(), 'ruu-modvar-tls-')); dirs.push(d); return d; };
+test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+
+function buildLlvm(name) {
+  const d = tempDir();
+  const out = join(d, 'out');
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, `${name}.ruu`), '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, `${name}: ${b.stdout}${b.stderr}`);
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `${name} exited ${r.status}: ${r.stdout}${r.stderr}`);
+  return { ir: readFileSync(join(out, 'program.ll'), 'utf8'), out: r.stdout };
+}
+
+function runJs(name) {
+  const out = join(tempDir(), 'js');
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, `${name}.ruu`), '--backend=js', `--out=${out}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, `${name} js build: ${b.stdout}${b.stderr}`);
+  const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `${name} js run: ${r.stdout}${r.stderr}`);
+  return r.stdout;
+}
+
+const count = (s, sub) => s.split(sub).length - 1;
+
+test('a module var is read through an address resolved once per function', { timeout: 900000 }, () => {
+  // gcount.ruu: bump() and main() both touch gcount, so two resolutions and no load through the global.
+  const a = buildLlvm('gcount');
+  assert.equal(count(a.ir, 'call ptr @llvm.threadlocal.address.p0(ptr @ruug_gcount)'), 2,
+    'gcount.ruu: one resolution per function that touches the module var (2: bump and main)');
+  assert.equal(count(a.ir, '= load i64, ptr @ruug_gcount'), 0,
+    'gcount.ruu: a load still reads through the global address, so the lookup is back on the hot path');
+  // The same source through the js backend: the answer must not change with the access path.
+  assert.equal(a.out, runJs('gcount'), 'gcount.ruu: llvm and js disagree on the same source');
+  assert.equal(a.out.trim(), '3000000\n3000000', 'gcount.ruu: 3,000,000 increments of a module var');
+
+  // read_only.ruu: one function, so the count follows the functions rather than the fixture above.
+  const b = buildLlvm('read_only');
+  assert.equal(count(b.ir, 'call ptr @llvm.threadlocal.address.p0(ptr @ruug_gcount)'), 1,
+    'read_only.ruu: one resolution for the one function that touches the module var');
+  assert.equal(b.out, runJs('read_only'), 'read_only.ruu: llvm and js disagree on the same source');
+  assert.equal(b.out.trim(), '5', 'read_only.ruu: the module var keeps its initializer');
+});
