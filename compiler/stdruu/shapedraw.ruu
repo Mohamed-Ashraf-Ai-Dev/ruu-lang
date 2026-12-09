@@ -206,6 +206,7 @@ fn mask_replay(c: &mut gfx::Canvas, idx: int64, x_fp: int64, y_base_fp: int64, c
   // The mask was baked at the pen's fractional phase, so the whole-pixel offset is what is left
   // after the phase and the bake shift are taken out: real = canonical + (bx - sx), an exact
   // multiple of 256 because the phase is on both sides.
+  let opaque = gfx::alpha(color) == 255;
   let ox = floor256_div(x_fp - pmod(x_fp, 256) - masks[idx as uint64].sx);
   let oy = floor256_div(y_base_fp - pmod(y_base_fp, 256) - masks[idx as uint64].sy);
   var j: int64 = 0;
@@ -213,7 +214,8 @@ fn mask_replay(c: &mut gfx::Canvas, idx: int64, x_fp: int64, y_base_fp: int64, c
     var i: int64 = 0;
     while i < mw {
       let cov = masks[idx as uint64].cov[(j * mw + i) as uint64];
-      if cov > 0 { gfx::plot(c, (ox + i) as int32, (oy + j) as int32, color, cov as uint32); }
+      if cov == 255 && opaque { gfx::px_set(c, (ox + i) as int32, (oy + j) as int32, color); }
+      else if cov > 0 { gfx::plot(c, (ox + i) as int32, (oy + j) as int32, color, cov as uint32); }
       i += 1;
     }
     j += 1;
@@ -299,6 +301,65 @@ pub fn mask_stats() -> string {
   return "glyph_masks=" + to_string(masks.len()) + " cells=" + to_string(mask_cells) + " lookups=" + to_string(mask_lookups) + " hits=" + to_string(mask_hits) + " bakes=" + to_string(mask_bakes) + " bake_ms=" + to_string(mask_bake_ms);
 }
 
+// ---- the shaped layout cache ----
+// The mask cache above made the ink cheap; the placement was still rebuilt every frame, and it is
+// the part that allocates: layout_ltr builds a code point vector, a glyph vector, the placement
+// vectors and a flat output, which is 22 blocks for a five glyph label and 212 for one row of the
+// extractor list, per frame, and none of it is freed. Placement is pure - the glyph ids and the pen
+// offsets for a string at a size in a face are the same next frame - so it is cached per
+// (face, px, text) with the pen at the origin, and the draw adds the origin. The key compares the
+// whole string, never a hash of it: a collision here would move ink rather than cost time.
+struct Lay {
+  face: int64,
+  px: int64,
+  text: string,
+  gids: Vec<int64>,
+  dxs: Vec<int64>,
+  dys: Vec<int64>,
+}
+
+var lays: Vec<Lay> = Vec::new();
+var lay_cap: int64 = 8192;
+
+fn lay_find(face: int64, px: int64, s: string) -> int64 {
+  var i: uint64 = 0;
+  while i < lays.len() {
+    if lays[i].face == face && lays[i].px == px && lays[i].text == s { return i as int64; }
+    i += 1;
+  }
+  return 0 - 1;
+}
+
+// Stores a flat (gid, x, y) triple list laid out at the origin. At the cap it stops storing rather
+// than evicting: a full cache stays correct and keeps the entries it has.
+fn lay_put(face: int64, px: int64, s: string, lay: &Vec<int64>) {
+  if lays.len() as int64 >= lay_cap { return; }
+  var g: Vec<int64> = Vec::new();
+  var dx: Vec<int64> = Vec::new();
+  var dy: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < lay.len() {
+    g.push(lay[i]); dx.push(lay[i + 1]); dy.push(lay[i + 2]);
+    i += 3;
+  }
+  lays.push(Lay { face: face, px: px, text: s, gids: g, dxs: dx, dys: dy });
+}
+
+fn draw_lay(c: &mut gfx::Canvas, f: &ttf::Font, idx: int64, x_left: int64, y_base: int64, px: int64, color: uint32) {
+  var i: uint64 = 0;
+  while i < lays[idx as uint64].gids.len() {
+    let gid = lays[idx as uint64].gids[i];
+    let dx = lays[idx as uint64].dxs[i];
+    let dy = lays[idx as uint64].dys[i];
+    draw_gid_at(c, f, gid, x_left + dx, y_base + dy, px, color);
+    i += 1;
+  }
+}
+
+pub fn lay_stats() -> string { return "lays=" + to_string(lays.len()) + " cap=" + to_string(lay_cap); }
+pub fn set_lay_cap(n: int64) { lay_cap = n; }
+pub fn lay_clear() { lays = Vec::new(); }
+
 fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
   let opaque = gfx::alpha(color) == 255;
   if opaque {
@@ -354,23 +415,45 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
 // outlined and anti-aliased at 45 device pixels, not drawn at 15 and stretched.
 pub fn draw_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
   let k: int64 = c.s as int64;
-  let lay = shape::layout_rtl(f, s, x_right * k, y_base * k, px * k);
+  // The layout is cached at the device size, because that is what the pen offsets are in: two
+  // canvases of different density laying out the same label at the same logical px are different
+  // device px, and the key has to tell them apart.
+  let dpx = px * k;
+  let fid = face_id(f);
+  let idx = lay_find(fid, dpx, s);
+  if idx >= 0 {
+    draw_lay(c, f, idx, x_right * k, y_base * k, dpx, color);
+    return;
+  }
+  let lay = shape::layout_rtl(f, s, 0, 0, dpx);
   var i: uint64 = 0;
   while i < lay.len() {
-    draw_gid_at(c, f, lay[i], lay[i + 1], lay[i + 2], px * k, color);
+    draw_gid_at(c, f, lay[i], x_right * k + lay[i + 1], y_base * k + lay[i + 2], dpx, color);
     i += 3;
   }
+  lay_put(fid, dpx, s, &lay);
 }
 
 // Draw a left-anchored LTR line: layout_ltr + the CPU glyph draw.
 pub fn draw_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
   let k: int64 = c.s as int64;
-  let lay = shape::layout_ltr(f, s, x_left * k, y_base * k, px * k);
+  // The layout is cached at the device size, because that is what the pen offsets are in: two
+  // canvases of different density laying out the same label at the same logical px are different
+  // device px, and the key has to tell them apart.
+  let dpx = px * k;
+  let fid = face_id(f);
+  let idx = lay_find(fid, dpx, s);
+  if idx >= 0 {
+    draw_lay(c, f, idx, x_left * k, y_base * k, dpx, color);
+    return;
+  }
+  let lay = shape::layout_ltr(f, s, 0, 0, dpx);
   var i: uint64 = 0;
   while i < lay.len() {
-    draw_gid_at(c, f, lay[i], lay[i + 1], lay[i + 2], px * k, color);
+    draw_gid_at(c, f, lay[i], x_left * k + lay[i + 1], y_base * k + lay[i + 2], dpx, color);
     i += 3;
   }
+  lay_put(fid, dpx, s, &lay);
 }
 
 // Draw a word-wrapped LTR paragraph, left-anchored; y_base is the first baseline.
