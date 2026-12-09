@@ -995,6 +995,11 @@ pub fn vibrate_stop() -> Result<bool> {
 var last_seq: int64 = -1;
 var evt_ready: bool = false;
 var evt_start: int64 = -1;
+// How many bytes of chan_evt.txt this process has already consumed, or -1 before the first read.
+// A poll reads only what is past this offset: the cost of a poll is the bytes that arrived, not the
+// length of the log. Reading and splitting the whole log on every poll is what grew the app by
+// about 189 KB per frame on the emulator, and it grew with the log, so a long session died.
+var evt_off: int64 = -1;
 // A poll found no chan_evt.txt at all. The file is created by the wrapper's first event, so when the
 // first read that succeeds comes after this, every line in the file was written by this process and
 // none of it can be a previous session's log.
@@ -1139,7 +1144,9 @@ fn evt_fill() -> bool {
   match dir_inner() {
     Err(e) => { return false; }
     Ok(dir) => {
-      match fs::read_text(dir + "/chan_evt.txt") {
+      let path = dir + "/chan_evt.txt";
+      var size: int64 = 0 - 1;
+      match fs::size(path) {
         Err(e) => {
           // Only "there is no file" counts as absent: a read that failed some other way proves
           // nothing about when the file was written, and treating it as absent would replay a
@@ -1147,7 +1154,27 @@ fn evt_fill() -> bool {
           if e.code == "fs::not_found" { evt_absent = true; }
           return false;
         }
-        Ok(t) => {
+        Ok(n) => { size = n as int64; }
+      }
+      // The wrapper starts the log empty when the activity starts and drops its oldest lines once it
+      // passes its cap, so a file shorter than what this process already consumed is a log that was
+      // rotated or started over. Read it again from its first byte, but keep last_seq: a line is
+      // identified by its sequence number, so a line already delivered is skipped by the
+      // n > last_seq test below rather than handed to the program twice.
+      if evt_off < 0 || size < evt_off {
+        evt_off = 0;
+      }
+      // Nothing was appended since the last poll: return without reading the file at all.
+      if size == evt_off { return true; }
+      var t: string = "";
+      match fs::read_range(path, evt_off, size - evt_off) {
+        Err(e) => { return false; }
+        Ok(b) => { match binary::to_utf8(b) { Ok(s) => { t = s; } Err(e) => { return false; } } }
+      }
+      // The wrapper writes the file whole (read, append, write), so a chunk always begins and ends
+      // on a line boundary and nothing here has to repair a half line.
+      evt_off = size;
+      {
           let st = session_start(t);
           if !evt_ready {
             evt_ready = true;
@@ -1155,7 +1182,7 @@ fn evt_fill() -> bool {
             if st >= 0 { last_seq = -1; }
             else if evt_absent { last_seq = -1; }
             else { last_seq = evt_max(t); }
-          } else if st != evt_start {
+          } else if st >= 0 && st != evt_start {
             // a new activity start: the wrapper began numbering again
             evt_start = st;
             last_seq = -1;
@@ -1190,7 +1217,6 @@ fn evt_fill() -> bool {
             evt_pending = rest;
           }
           return true;
-        }
       }
     }
   }
