@@ -7,18 +7,28 @@ import shape;
 import shapedraw;
 import fmath;
 
-// ---- paint profiling (temporary; removed once the numbers are in) ----
+// ---- paint profiling, off in a shipped build ----
 // A repaint is what the user feels, so the cost is measured by painting the same screen with one
 // class of drawing switched off and taking the difference. Counters say how many runs a screen
 // draws, which is what makes the milliseconds per call mean something.
 //   bit 1 text, bit 2 cards and their shadows, bit 4 the glow, bit 8 panels
+//
+// PROF is false, so none of this is in the draw path of a release build: the counter and the
+// switch-off test both sit behind it. That matters twice over. The counters are module-level, and
+// on Android a module-level read is an emulated-TLS access, which is the cost the compiler lane
+// just removed from the language; and `pf_off & 1` skipping the text of a screen is a blank screen
+// waiting for the day someone sets a flag. Flip PROF to true to profile, and the probe fixtures
+// (perfprobe, denshot, memprobe) work as they did.
+const PROF: bool = false;
 var pf_off: int64 = 0;
 var pf_txt_n: int64 = 0;
 var pf_card_n: int64 = 0;
 var pf_glow_n: int64 = 0;
 var pf_panel_n: int64 = 0;
-pub fn pf_set(off: int64) { pf_off = off; }
-pub fn pf_reset() { pf_txt_n = 0; pf_card_n = 0; pf_glow_n = 0; pf_panel_n = 0; }
+pub fn pf_set(off: int64) { if PROF { pf_off = off; } }
+pub fn pf_reset() {
+  if PROF { pf_txt_n = 0; pf_card_n = 0; pf_glow_n = 0; pf_panel_n = 0; }
+}
 pub fn pf_counts() -> string {
   return "txt " + to_string(pf_txt_n) + " card " + to_string(pf_card_n) + " glow " + to_string(pf_glow_n) + " panel " + to_string(pf_panel_n);
 }
@@ -62,19 +72,25 @@ pub fn line_h(f: &ttf::Font, px: int64) -> int32 { return ttf::line_px(f, px) as
 // 2 = x is the centre.
 pub fn txt(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, x: int32, y: int32, px: int64, col: uint32, align: int64) {
   if string::byte_len(s) == 0 { return; }
-  pf_txt_n += 1;
-  if pf_off & 1 != 0 { return; }
+  if PROF {
+    pf_txt_n += 1;
+    if pf_off & 1 != 0 { return; }
+  }
   let base = ((y + ascent(f, px)) as int64) * 256;
-  let w = tw(f, s, px);
+  // The width is measured only when the anchor is not already the edge the run starts from. An RTL
+  // run anchored at align 1 and an LTR run anchored at align 0 draw exactly where they would with
+  // the width, so measuring them was a shaping pass per run per frame for a number nothing read:
+  // every row amount and most labels on the home screen. One branch can match, so this is still
+  // one measure at most.
   if has_rtl(s) {
     var xr = x;
-    if align == 0 { xr = x + w; }
-    if align == 2 { xr = x + w / 2; }
+    if align == 0 { xr = x + tw(f, s, px); }
+    if align == 2 { xr = x + tw(f, s, px) / 2; }
     shapedraw::draw_rtl(c, f, s, ((xr + dx) as int64) * 256, base, px, col);
   } else {
     var xl = x;
-    if align == 1 { xl = x - w; }
-    if align == 2 { xl = x - w / 2; }
+    if align == 1 { xl = x - tw(f, s, px); }
+    if align == 2 { xl = x - tw(f, s, px) / 2; }
     shapedraw::draw_ltr(c, f, s, ((xl + dx) as int64) * 256, base, px, col);
   }
 }
@@ -84,8 +100,11 @@ pub fn money_end(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, cur: 
   let lh = line_h(f, px);
   let top = y_mid - lh / 2;
   let base = top + ascent(f, px);
+  // One measure for the figure, used twice: to place the currency, and to place the figure itself.
+  // Going back through txt would shape the same string a second time for the same number.
   let w = tw(f, s, px);
-  txt(c, f, dx, s, x_right, top, px, col, 1);
+  if has_rtl(s) { shapedraw::draw_rtl(c, f, s, ((x_right + dx) as int64) * 256, (base as int64) * 256, px, col); }
+  else { shapedraw::draw_ltr(c, f, s, ((x_right - w + dx) as int64) * 256, (base as int64) * 256, px, col); }
   txt(c, f, dx, cur, x_right - w - 6, base - ascent(f, cur_px), cur_px, cur_col, 1);
 }
 
@@ -98,9 +117,12 @@ pub fn money_center(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, cu
   let cw = tw(f, cur, cur_px);
   let left = cx - (w + 6 + cw) / 2;
   // the currency sits to the left of the figure with a 6px gap, so the figure's right edge starts
-  // after the currency: placing it at left+w drew the two runs on top of each other
-  txt(c, f, dx, s, left + cw + 6 + w, top, px, col, 1);
-  txt(c, f, dx, cur, left, base - ascent(f, cur_px), cur_px, cur_col, 0);
+  // after the currency: placing it at left+w drew the two runs on top of each other.
+  // Both widths are in hand, so both runs are drawn from them instead of being measured again.
+  if has_rtl(s) { shapedraw::draw_rtl(c, f, s, ((left + cw + 6 + w + dx) as int64) * 256, (base as int64) * 256, px, col); }
+  else { shapedraw::draw_ltr(c, f, s, ((left + cw + 6 + dx) as int64) * 256, (base as int64) * 256, px, col); }
+  if has_rtl(cur) { shapedraw::draw_rtl(c, f, cur, ((left + cw + dx) as int64) * 256, ((base - ascent(f, cur_px)) as int64) * 256, cur_px, cur_col); }
+  else { shapedraw::draw_ltr(c, f, cur, ((left + dx) as int64) * 256, ((base - ascent(f, cur_px)) as int64) * 256, cur_px, cur_col); }
 }
 
 // One run centred vertically on y_mid.
@@ -110,8 +132,10 @@ pub fn txt_mid(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, x: int3
 }
 
 pub fn panel(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int32, r: int32, col: uint32) {
-  pf_panel_n += 1;
-  if pf_off & 8 != 0 { return; }
+  if PROF {
+    pf_panel_n += 1;
+    if pf_off & 8 != 0 { return; }
+  }
   gfx::fill_round_rect(c, x + dx, y, w, h, r, col);
 }
 
@@ -121,8 +145,10 @@ pub fn panel_stroke(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32
 
 // A card with a soft drop shadow under it.
 pub fn card(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int32, r: int32, col: uint32, shadow: uint32) {
-  pf_card_n += 1;
-  if pf_off & 2 != 0 { return; }
+  if PROF {
+    pf_card_n += 1;
+    if pf_off & 2 != 0 { return; }
+  }
   gfx::shadow_round_rect(c, x + dx, y + 2, w, h, r, 10, shadow);
   gfx::fill_round_rect(c, x + dx, y, w, h, r, col);
 }
@@ -130,8 +156,10 @@ pub fn card(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int
 // A soft radial glow, used behind the hero number. Concentric low-alpha circles: cheap, smooth,
 // and it stays inside the card because the clip is set by the caller.
 pub fn glow(c: &mut gfx::Canvas, cx: int32, cy: int32, radius: int32, col: uint32, peak: int32) {
-  pf_glow_n += 1;
-  if pf_off & 4 != 0 { return; }
+  if PROF {
+    pf_glow_n += 1;
+    if pf_off & 4 != 0 { return; }
+  }
   if radius <= 0 || peak <= 0 { return; }
   // One pass over the disc with a smooth quadratic falloff. The alpha is an integer, so along a
   // row it changes slowly and long stretches share one value: each stretch is ONE blend_span call

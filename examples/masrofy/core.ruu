@@ -131,6 +131,13 @@ pub fn fmt_pct(p: int64, arabic: bool) -> string {
   return fmt_int(v, arabic) + (if arabic { "٪" } else { "%" });
 }
 
+// ---- version --------------------------------------------------------------------------
+
+// The app's version, in one place. It has to match "version" in ruu.json, which is what the APK
+// manifest carries; settings prints this rather than a literal so the screen cannot drift from the
+// number the build stamps.
+pub fn version() -> string { return "1.0.0"; }
+
 // ---- dates ---------------------------------------------------------------------------
 
 pub fn day_key(d: &calendar::Date) -> int64 { return d.year * 10000 + d.month * 100 + d.day; }
