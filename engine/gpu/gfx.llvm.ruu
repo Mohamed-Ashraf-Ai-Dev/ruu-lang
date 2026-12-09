@@ -990,9 +990,13 @@ var SH_CELLS: int64 = 1200000;
 var sh_cells: int64 = 0;
 var sh_hits: int64 = 0;
 var sh_builds: int64 = 0;
+// Milliseconds spent building silhouettes and blurring them, which the comment above says is the
+// most expensive thing a screen draws. Printed with the counters so a first frame's cost is
+// attributed by measurement rather than by which cache looks suspicious.
+var sh_ms: int64 = 0;
 
 pub fn shadow_stats() -> string {
-  return "hits=" + to_string(sh_hits) + " builds=" + to_string(sh_builds) + " entries=" + to_string(SH_BUF.len() as int64);
+  return "hits=" + to_string(sh_hits) + " builds=" + to_string(sh_builds) + " entries=" + to_string(SH_BUF.len() as int64) + " build_ms=" + to_string(sh_ms);
 }
 
 fn shadow_find(w: int32, h: int32, r: int32, blur: int32, color: uint32) -> int64 {
@@ -1024,8 +1028,10 @@ fn shadow_oldest() -> int64 {
 // written longest ago.
 fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int32, sw: int32, sh: int32) -> int64 {
   let cells = (sw as int64) * (sh as int64);
+  let t_sh0 = time::now_millis();
   let bl = shadow_make(w, h, r, blur, color, e, sw, sh);
   sh_builds += 1;
+  sh_ms = sh_ms + (time::now_millis() - t_sh0);
   // Make room first: an entry goes while the cache is full or the new buffer would pass the budget.
   while (SH_BUF.len() as int64) >= SH_MAX || (SH_BUF.len() > 0 && sh_cells + cells > SH_CELLS) {
     let victim = shadow_oldest();
