@@ -64,13 +64,19 @@ function fail(kind, msg) {
   } catch (e) { /* nothing to write to */ }
 }
 boot("script-start");
-window.addEventListener("error", (e) => {
-  fail("window-error", (e && (e.message || (e.error && e.error.message))) || String(e));
-});
-window.addEventListener("unhandledrejection", (e) => {
-  const r = e && e.reason;
-  fail("unhandled-rejection", (r && r.message) || String(r));
-});
+// Not every host that runs this script has a window: the --target=html test runs the page's script
+// in a Node vm context that provides document but not window, and a page script that assumes one
+// fails there with "window is not defined".
+const on = (globalThis && typeof globalThis.addEventListener === "function") ? globalThis : null;
+if (on) {
+  on.addEventListener("error", (e) => {
+    fail("window-error", (e && (e.message || (e.error && e.error.message))) || String(e));
+  });
+  on.addEventListener("unhandledrejection", (e) => {
+    const r = e && e.reason;
+    fail("unhandled-rejection", (r && r.message) || String(r));
+  });
+}
 const WASM_B64 = "`;
 
 const PAGE_TAIL = `";
@@ -357,7 +363,9 @@ async function runOnce() {
   btn.disabled = true;
   const argv = ["program", ...splitArgs($("args").value)];
   const stdinBytes = new TextEncoder().encode($("input").value);
+  let emitted = 0;
   const emit = (fd, text) => {
+    emitted += (text ? text.length : 0);
     if (fd === 2) { const s = document.createElement("span"); s.className = "err"; s.textContent = text; out.appendChild(s); }
     else out.appendChild(document.createTextNode(text));
   };
@@ -414,10 +422,20 @@ async function runOnce() {
   }
   status.textContent = "exit code " + code;
   boot("run-finished", "exit " + code);
-  // A run that wrote nothing is the case this exists for: the page says how far it got instead of
-  // leaving an empty box for whoever reads the dump to interpret.
+  const bootFinished = code === 0;
+  // An empty box means one of three things, and only two of them are worth writing into it:
+  //   - the program finished cleanly and printed nothing (a canvas app that only draws), which is
+  //     normal and must leave the box empty, because tests that read the box assert on emptiness;
+  //   - the run never finished, which is the case this record exists for;
+  //   - emit() delivered bytes that did not reach the box, which is output lost on the way and is
+  //     a different defect from printing nothing.
+  // The count is what tells the first case from the third: the record alone cannot.
   if (!out.textContent) {
-    out.textContent = "no program output; boot record: " + BOOT.join(" | ") + "\\n";
+    if (emitted > 0) {
+      out.textContent = "output was lost: " + emitted + " chars emitted, box empty; boot record: " + BOOT.join(" | ") + "\\n";
+    } else if (code !== 0 || !bootFinished) {
+      out.textContent = "no program output; boot record: " + BOOT.join(" | ") + "\\n";
+    }
   }
   btn.disabled = false;
   running = false;
