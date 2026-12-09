@@ -5480,6 +5480,52 @@ fn character_ground(w: &World, c: &Character, drop: bool) -> int64 {
 
 // One frame of a character. vx is a velocity in units per second, dt the frame's time, drop whether
 // the drop key is held, jump whether it was pressed this frame. Gravity comes from the world.
+// The trigger zones a character's disc overlaps: every sensor body it is inside this frame, ascending by id.
+// A sensor never blocks or pushes a character, so this is the only way a character learns about a checkpoint,
+// a damage zone or a level exit: the solver's began/ended lists never mention a character, and ground_id and
+// wall_id name only what it stands on or what stops it. A game diffs the list between two steps for entered
+// and left - an id that appears was entered on that frame and an id that disappears was left on it.
+//
+// Two overlapping zones are both in the list, so a checkpoint inside a damage zone is two entries and not a
+// choice. A character that starts inside a zone is inside it on the first step that asks, with no entered
+// transition to observe: the query has no history, only the overlap this frame, so a game that spawns inside
+// a zone must seed its own previous frame from the first answer.
+pub fn character_sensors(w: &World, c: &Character) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  let hits = overlaps_circle(w, c.x, c.y, c.radius);
+  var i: uint64 = 0;
+  while i < hits.len() {
+    let id = hits[i];
+    if valid(w, id) && w.bodies[id as uint64].sensor { out.push(id); }
+    i += 1;
+  }
+  var a: uint64 = 1;
+  while a < out.len() {
+    let v = out[a];
+    var b = a;
+    while b > 0 && out[b - 1] > v {
+      out[b] = out[b - 1];
+      b -= 1;
+    }
+    out[b] = v;
+    a += 1;
+  }
+  return out;
+}
+
+// Whether the character is inside one particular sensor. The same overlap query as character_sensors, so a
+// game with one checkpoint asks this instead of building a list every step.
+pub fn character_in_sensor(w: &World, c: &Character, id: int64) -> bool {
+  if !valid(w, id) || !w.bodies[id as uint64].sensor { return false; }
+  let hits = overlaps_circle(w, c.x, c.y, c.radius);
+  var i: uint64 = 0;
+  while i < hits.len() {
+    if hits[i] == id { return true; }
+    i += 1;
+  }
+  return false;
+}
+
 pub fn step_character(w: &mut World, c: &mut Character, vx: float64, dt: float64, drop: bool, jump: bool) {
   if !fin(dt) || !(dt > 0.0) || dt > 1.0 { return; }
   // The carry comes first, before the probe: the platform the character stood on last frame recorded
