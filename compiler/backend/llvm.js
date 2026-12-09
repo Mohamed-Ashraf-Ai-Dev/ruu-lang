@@ -7294,7 +7294,13 @@ class FnGen {
             || !!ownedAggReturn(callName, v0.ty, isAggType)
             // A callee that hands back a tuple block it built itself: the binding takes that block,
             // because cloning it orphans the callee's and that orphan is half of the tuple leak.
-            || (s.init.callee.segments.length === 1 && freshTupleReturn(this.g, this.g.fnByName?.get(callName))));
+            || (s.init.callee.segments.length === 1 && freshTupleReturn(this.g, this.g.fnByName?.get(callName)))
+            // A call whose result is a tuple hands back a block the caller owns: the return path
+            // clones any aliased aggregate, so every tuple that leaves a callee is fresh. An
+            // indirect call cannot name its callee, and without this the binding clones the block
+            // the callee just built and orphans it - measured at 1 block / 16 B per call through a
+            // function value, and 2 blocks per joint per solver iteration in the physics step.
+            || !!(v0.ty && v0.ty.k === 'tuple'));
           // A field moved out of a local struct this block owns: the binding takes the block. The
           // checker has already decided this is a move (a read of the field afterwards is E0700), and
           // cloning here would leave the struct owning a block nobody frees while the binding owns a
