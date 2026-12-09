@@ -228,6 +228,33 @@ shot() { # shot <name>
   fi
 }
 
+# Our own screen, photographed before a stage asks the system for something that puts another window in
+# front of it. The reference goes in its own directory so it never becomes the "previous shot" that
+# shot() compares against: it is evidence for one decision, not a stage's picture.
+shot_ref() { # shot_ref <name> -> the path of the reference picture
+  mkdir -p "$OUT/ref"
+  local ref="$OUT/ref/$1-before.png"
+  "$ADB" exec-out screencap -p > "$ref" 2>/dev/null || true
+  printf '%s\n' "$ref"
+}
+
+# A skip that names an obstruction has to prove it. A window dump says which window holds the focus and
+# says nothing about what was drawn: run 48313808611 skipped save_document on "the SAF dialog is in
+# front" while the picture it cited for that moment was the near-blank frame the screen shows before any
+# content is drawn - mean brightness 28 of 255, twelve distinct colours, and byte-identical to a picture
+# taken three minutes later in a different stage. So the picture of the obstruction has to show a screen
+# our own activity was not showing. If it is byte-identical to the reference taken before the request,
+# nothing new was drawn and the claim has no evidence; that is a failure rather than a skip, because a
+# skip that cannot show its own reason is the one place a real failure can hide. The limit, stated so
+# nobody reads more into it than it says: this proves the screen changed, not that the change is the
+# dialog. The dump names the window and this proves something was drawn; together they are the evidence.
+obstruction_shown() { # obstruction_shown <reference.png> <picture.png>: 0 when the picture shows something new
+  [ -s "$2" ] || return 1
+  [ -s "$1" ] || return 1
+  cmp -s "$1" "$2" && return 1
+  return 0
+}
+
 # A stage's screenshot is only evidence of that stage once the stage has said something about itself
 # and the screen has actually moved. Both halves, in that order: the line proves the stage happened,
 # the picture proves what it looked like. shot() keeps its own compare against the previous file as
@@ -683,6 +710,10 @@ if want_check save_document; then
   # A source file inside the app's own storage, exactly what a program would save.
   put save-src.txt "ruu save_document test payload"
   clear_evt
+  # Our own screen, before the request. The dialog's picture is checked against this one, so a screen
+  # that never changed cannot be reported as a dialog, and the reference is taken before anything asks
+  # the system for a window.
+  save_ref=$(shot_ref save-dialog)
   # 30 s, not the 10 s default: starting a system activity goes through the window manager on the
   # same device, and this emulator took 13-17 s to answer it. The wait has to exceed the app's own
   # bound for the call, or the check measures the harness.
@@ -706,6 +737,7 @@ if want_check save_document; then
   # photographed while it is open and before anything is asserted about it. The compare against the
   # previous file still applies, so a dialog that never appeared still shows up as a duplicate.
   shot save-dialog
+  save_shot="$OUT/$(printf '%02d' "$SHOTS")-save-dialog.png"
   # The dialog is DocumentsUI: type a name and press Save. If the button cannot be found the check
   # says what the dump contained instead of guessing a coordinate.
   tap_text "ruu-device-test.txt" >/dev/null 2>&1
@@ -718,11 +750,23 @@ if want_check save_document; then
     # system's, its layout is the API level's, and a selector we chose for one layout says nothing
     # about a phone that lays it out differently; that is a skip with the layout named. No dialog at
     # all is the emulator not presenting the surface, which is also a skip, with that said instead.
+    # Either way the skip carries its own picture and the picture has to agree with the claim. A dialog
+    # this stage cannot see in the image it cites is not a dialog it can skip on, and these two reds use
+    # fail_no_screen rather than fail: the window in front is the very thing under suspicion, so the
+    # front guard would turn the red straight back into the skip it is meant to prevent.
     _pf=$("$ADB" shell dumpsys activity activities 2>/dev/null  || true)
     if grep -qi "documentsui" <<<"$_pf"; then
-      skip "save_document: the SAF dialog is in front but carries no node labelled Save (screenshot $OUT/$(printf '%02d' "$SHOTS")-save-dialog.png): this API level lays the dialog out differently, and the save itself is untested here"
+      if obstruction_shown "$save_ref" "$save_shot"; then
+        skip "save_document: the SAF dialog is in front (the dump names documentsui and $save_shot differs from our own screen at $save_ref) but carries no node labelled Save: this API level lays the dialog out differently, and the save itself is untested here"
+      else
+        fail_no_screen "save_document: the dump names documentsui, but $save_shot is byte-identical to the app's own screen taken before the request ($save_ref), so nothing new was drawn and the dialog claim has no evidence behind it - a skip here would report an obstruction this stage cannot show"
+      fi
     else
-      skip "save_document: no SAF dialog on screen after the launch request (screenshot $OUT/$(printf '%02d' "$SHOTS")-save-dialog.png): this emulator never presented the picker window, so there was nothing to tap"
+      if obstruction_shown "$save_ref" "$save_shot"; then
+        fail_no_screen "save_document: the dump names no picker window, yet $save_shot differs from our own screen at $save_ref, so something is on screen that this stage cannot name - the launch cannot be called a timeout on a screen it did not expect"
+      else
+        skip "save_document: no SAF dialog on screen after the launch request (screenshot $save_shot, unchanged from our own screen at $save_ref): this emulator never presented the picker window, so there was nothing to tap"
+      fi
     fi
     "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
   fi

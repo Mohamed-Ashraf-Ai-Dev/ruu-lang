@@ -146,3 +146,47 @@ test('section prints its header and the window in front, and reaches the line af
   assert.match(r.out, /REACHED/);
   assert.equal(r.status, 0, r.out);
 });
+
+// A skip that names an obstruction has to prove it with the picture it cites. Run 48313808611 skipped
+// save_document on "the SAF dialog is in front" while the frame from that moment was the near-blank
+// screen the app shows before any content is drawn, and byte-identical to a frame three minutes later
+// in another stage. The predicate below is what turns that into a red instead of a skip.
+test('obstruction_shown: a picture identical to our own screen proves nothing, a different one does', () => {
+  const d = mkdtempSync(join(dir, 'obs-'));
+  const ref = join(d, 'ref-before.png');
+  const same = join(d, 'same.png');
+  const other = join(d, 'other.png');
+  const missing = join(d, 'never-taken.png');
+  writeFileSync(ref, 'the app screen before the request\n');
+  writeFileSync(same, 'the app screen before the request\n');
+  writeFileSync(other, 'a dialog over it, with pixels of its own\n');
+  const file = join(d, 't.sh');
+  writeFileSync(file, [
+    'set -uo pipefail',
+    extract('obstruction_shown'),
+    `if obstruction_shown ${ref} ${same}; then echo same=shown; else echo same=not-shown; fi`,
+    `if obstruction_shown ${ref} ${other}; then echo other=shown; else echo other=not-shown; fi`,
+    `if obstruction_shown ${missing} ${other}; then echo noref=shown; else echo noref=not-shown; fi`,
+  ].join('\n'));
+  const r = spawnSync('bash', [file], { encoding: 'utf8' });
+  const out = r.stdout || '';
+  assert.equal(r.status, 0, r.stderr);
+  // The frame that was the observed defect: unchanged screen, so the obstruction claim has no evidence.
+  assert.match(out, /^same=not-shown$/m);
+  assert.match(out, /^other=shown$/m);
+  // No reference means the claim cannot be checked, and a claim that cannot be checked is not a skip.
+  assert.match(out, /^noref=not-shown$/m);
+});
+
+// The stage itself, read out of the script: the reference is taken before the request, the skip is
+// gated on the picture, and the red for an unsupported claim goes through fail_no_screen rather than
+// fail - fail() would see a foreign window in front and turn the red straight back into a skip.
+test('save_document cannot skip on a dialog it did not photograph', () => {
+  assert.match(script, /save_ref=\$\(shot_ref save-dialog\)/, 'a reference of our own screen is taken before the request');
+  assert.match(script, /if obstruction_shown "\$save_ref" "\$save_shot"; then\n\s+skip "save_document/,
+    'the dialog skip is gated on the picture showing something new');
+  assert.match(script, /fail_no_screen "save_document: the dump names documentsui, but \$save_shot is byte-identical/,
+    'an obstruction the picture cannot show is a red, and not through the front guard');
+  assert.doesNotMatch(script, /skip "save_document: the SAF dialog is in front but carries no node labelled Save/,
+    'the ungated skip is gone');
+});
