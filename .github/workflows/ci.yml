@@ -507,16 +507,15 @@ jobs:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: |
           set -o pipefail
-          node tests/run-tests.mjs $(cat "$RUNNER_TEMP/lane.files") -- --test-reporter=tap 2>&1 | tee "$RUNNER_TEMP/lane.tap"
+          node tools/test-lanes.mjs --lanes 2 --lane ${{ matrix.lane }} --run \
+            --files "$RUNNER_TEMP/lane.files" --tap "$RUNNER_TEMP/lane.tap" \
+            --out "$RUNNER_TEMP/lane.json" 2>&1 | tee "$RUNNER_TEMP/lane.log"
 
-      # This lane's own pass and fail counts, read from its own TAP. A lane is never described by a
-      # number another lane produced, and the record carries the file list it actually ran.
-      - name: This lane's counts
-        if: always()
-        run: |
-          node tools/test-lanes.mjs --lanes 2 --lane ${{ matrix.lane }} \
-            --counts "$RUNNER_TEMP/lane.tap" --files "$RUNNER_TEMP/lane.files" \
-            --out "$RUNNER_TEMP/lane.json"
+      # The lane's own record is written by the step above: its own pass and fail counts, read from its
+      # own TAP, plus the seconds each file took. A lane is never described by a number another lane
+      # produced, and the per-file times are what the next split has to be computed from. The first
+      # two-lane run landed 3.2 minutes over its prediction on one lane and 7.2 under on the other with
+      # no way to name the file responsible, which is why the times are recorded rather than inferred.
 
       # A skip is not a pass. tools/skip-gate.mjs fails the lane for any skip whose reason
       # tests/skip-allowlist.txt does not carry, and it runs per lane so the reason is read where the
