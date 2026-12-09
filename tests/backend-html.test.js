@@ -3,14 +3,23 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
+import { spawnBrowser, stopBrowser, removeDir } from './browser_group.mjs';
 import * as nc from 'node:crypto';
 import { browserCrypto as B, crypto as C } from '../compiler/backend/runtime.js';
 
 // --target=html: one page that runs in a browser. The page is run for real in headless Chrome
 // when `google-chrome` (or chromium) is on the box, and that test is skipped otherwise.
 const dir = mkdtempSync(join(tmpdir(), 'ruu-html-'));
-test.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+// Every browser this file launches, so the hook can stop them before the directory goes. Killing
+// only the browser process leaves Chrome's children writing into the profile, and the hook would
+// then fail the whole file on a directory that is not empty yet.
+const browsers = new Set();
+test.after(async () => {
+  for (const b of browsers) await stopBrowser(b);
+  browsers.clear();
+  await removeDir(dir);
+});
 const RUU = join(process.cwd(), 'bin', 'ruu.js');
 const SRC = `fn main() -> int32 {
   print("hello from ruu");
@@ -133,7 +142,7 @@ async function drive(file, stdin, args) {
   const port = 9800 + Math.floor(Math.random() * 400);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const launch = () => {
-    const chrome = spawn(chromeBin, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(dir, 'chr-'))}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const chrome = spawnBrowser(chromeBin, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(dir, 'chr-'))}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
     chrome.err = '';
     chrome.raw = '';
     chrome.listenUrl = '';
@@ -156,6 +165,7 @@ async function drive(file, stdin, args) {
   let cdp = null;
   try {
     chrome = launch();
+    browsers.add(chrome);
     const found = await resolvePageEndpoint({
       getErr: () => chrome.err,
       getListen: () => chrome.listenUrl,
@@ -215,10 +225,8 @@ async function drive(file, stdin, args) {
     if (cdp) cdp.close();
     if (browserSession) browserSession.close();
     if (!chrome) return;
-    const gone = new Promise((r) => chrome.once('exit', r));
-    if (chrome.exitCode === null && chrome.signalCode === null) try { chrome.kill('SIGKILL'); } catch { /* already gone */ }
-    await Promise.race([gone, sleep(5000)]);
-    await sleep(200);
+    await stopBrowser(chrome);
+    browsers.delete(chrome);
   }
 }
 
