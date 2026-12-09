@@ -1,47 +1,86 @@
-// addprobe - what one integer add costs in five shapes on this device. Every loop keeps a printed
-// sum so nothing can be folded away, and every shape runs the same count n:
+// addprobe - what one integer add costs in each shape it can take on this device.
 //
-//   global_add    a module-level `var` incremented in the loop
-//   local_add     a local incremented in the loop
-//   field_add     a local struct field incremented in the loop
-//   global_read   a module-level `var` only read (a local accumulates it)
-//   global_call   a module-level `var` incremented inside a function called n times
-//   local_call    a local incremented by a function called n times
+// The first version of this fixture was wrong and the numbers showed it: a loop of `loc += 1` has a
+// closed form, so the optimizer replaced the whole loop with one add, and a local "add" came out at
+// 0.2 ns per iteration, faster than a clock cycle. The global loop was not collapsed and the local
+// one was, so the comparison measured the optimizer, not the add.
 //
-// Ruu has no unchecked integer add: every one of these traps on overflow, so the shapes differ
-// only in where the value lives, never in whether the add is checked.
-
+// So every shape here runs a loop the optimizer cannot collapse: the accumulator feeds itself
+// (`acc + k`, then a conditional subtract), and k comes from the clock so it is not a constant. Each
+// shape runs twice, at n and at 4n, and the ratio is printed: a loop that really ran costs about 4x
+// at 4n, and a loop that was collapsed costs the same at both sizes. The `naive` pair keeps the
+// collapsible form at both sizes so the difference is visible rather than hidden.
+//
+// Ruu has no unchecked integer add: every add here traps on overflow, so the shapes differ only in
+// where the value lives.
 struct Cell { pub n: int64 }
 
-var G_ADD: int64 = 0;
-var G_READ: int64 = 7;
+var G_ACC: int64 = 0;
+var G_NAIVE: int64 = 0;
 
-fn gbump() { G_ADD += 1; }
-fn lbump(v: int64) -> int64 { return v + 1; }
+fn naive_local(n: int64) -> int64 {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n { acc += 1; i += 1; }
+  return acc;
+}
+
+fn naive_global(n: int64) {
+  var i: int64 = 0;
+  while i < n { G_NAIVE += 1; i += 1; }
+}
+
+fn reduce_local(n: int64, k: int64, m: int64) -> int64 {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n { acc += k; if acc >= m { acc = acc - m; } i += 1; }
+  return acc;
+}
+
+fn reduce_global(n: int64, k: int64, m: int64) {
+  var i: int64 = 0;
+  while i < n { G_ACC += k; if G_ACC >= m { G_ACC = G_ACC - m; } i += 1; }
+}
+
+fn reduce_field(c: &mut Cell, n: int64, k: int64, m: int64) {
+  var i: int64 = 0;
+  while i < n { c.n += k; if c.n >= m { c.n = c.n - m; } i += 1; }
+}
 
 pub fn run(n: int64) -> string {
-  let t0 = time::now_millis();
-  var i: int64 = 0;
-  while i < n { G_ADD += 1; i += 1; }
-  let t1 = time::now_millis();
-  var loc: int64 = 0;
-  i = 0;
-  while i < n { loc += 1; i += 1; }
-  let t2 = time::now_millis();
+  let k = time::now_millis() % 89 + 1;
+  let m: int64 = 1000003;
+  let n4 = n * 4;
   var c = Cell { n: 0 };
-  i = 0;
-  while i < n { c.n += 1; i += 1; }
+  var sink: int64 = 0;
+
+  let t0 = time::now_millis();
+  sink += reduce_local(n, k, m);
+  let t1 = time::now_millis();
+  reduce_global(n, k, m);
+  let t2 = time::now_millis();
+  reduce_field(&mut c, n, k, m);
   let t3 = time::now_millis();
-  var acc: int64 = 0;
-  i = 0;
-  while i < n { acc += G_READ; i += 1; }
+  sink += reduce_local(n4, k, m);
   let t4 = time::now_millis();
-  i = 0;
-  while i < n { gbump(); i += 1; }
+  reduce_global(n4, k, m);
   let t5 = time::now_millis();
-  var l2: int64 = 0;
-  i = 0;
-  while i < n { l2 = lbump(l2); i += 1; }
+  reduce_field(&mut c, n4, k, m);
   let t6 = time::now_millis();
-  return "n " + to_string(n) + " global_add_ms " + to_string(t1 - t0) + " local_add_ms " + to_string(t2 - t1) + " field_add_ms " + to_string(t3 - t2) + " global_read_ms " + to_string(t4 - t3) + " global_call_ms " + to_string(t5 - t4) + " local_call_ms " + to_string(t6 - t5) + " sums " + to_string(G_ADD) + " " + to_string(loc) + " " + to_string(c.n) + " " + to_string(acc) + " " + to_string(l2);
+  sink += naive_local(n);
+  let t7 = time::now_millis();
+  naive_global(n);
+  let t8 = time::now_millis();
+  sink += naive_local(n4);
+  let t9 = time::now_millis();
+  naive_global(n4);
+  let t10 = time::now_millis();
+
+  return "n " + to_string(n) + " k " + to_string(k)
+    + " local_ms " + to_string(t1 - t0) + " local4_ms " + to_string(t4 - t3)
+    + " global_ms " + to_string(t2 - t1) + " global4_ms " + to_string(t5 - t4)
+    + " field_ms " + to_string(t3 - t2) + " field4_ms " + to_string(t6 - t5)
+    + " naive_local_ms " + to_string(t7 - t6) + " naive_local4_ms " + to_string(t9 - t8)
+    + " naive_global_ms " + to_string(t8 - t7) + " naive_global4_ms " + to_string(t10 - t9)
+    + " sink " + to_string(sink + G_ACC + c.n + G_NAIVE);
 }
