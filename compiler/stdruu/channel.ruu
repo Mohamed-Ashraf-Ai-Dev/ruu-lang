@@ -1156,12 +1156,20 @@ fn evt_fill() -> bool {
         }
         Ok(n) => { size = n as int64; }
       }
-      // The wrapper starts the log empty when the activity starts and drops its oldest lines once it
-      // passes its cap, so a file shorter than what this process already consumed is a log that was
-      // rotated or started over. Read it again from its first byte, but keep last_seq: a line is
-      // identified by its sequence number, so a line already delivered is skipped by the
-      // n > last_seq test below rather than handed to the program twice.
-      if evt_off < 0 || size < evt_off {
+      // The wrapper replaces the file (write, then rename) rather than appending to it in place, so
+      // an offset is only valid while the file still begins with the bytes this process consumed.
+      // The check costs one byte: the byte before the offset has to be the newline that ended the
+      // last line consumed. When it is not, the log was rewritten under the program and the read
+      // starts over from the top; the sequence numbers below keep a line already delivered from
+      // being handed over twice.
+      var keep_off: bool = true;
+      if evt_off > 0 {
+        match fs::read_range(path, evt_off - 1, 1) {
+          Err(e) => { keep_off = false; }
+          Ok(b) => { match binary::to_utf8(b) { Ok(s) => { keep_off = s == "\n"; } Err(e) => { keep_off = false; } } }
+        }
+      }
+      if evt_off < 0 || size < evt_off || !keep_off {
         evt_off = 0;
       }
       // Nothing was appended since the last poll: return without reading the file at all.
