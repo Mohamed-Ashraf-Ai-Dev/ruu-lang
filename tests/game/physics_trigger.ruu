@@ -11,14 +11,16 @@ import physics;
 fn main() {
   var fails: int64 = 0;
 
-  // (ta) A sensor is walked through at full speed and a solid is not: the same 1 unit box, once as a sensor
-  // and once as a solid, with the character walking at 3 units/s for 60 frames. The sensor gives 3.0 units of
+  // (ta) A sensor is walked through at full speed and a solid is not: the same 1 wide, 3 tall box, once as a
+  // sensor and once as a solid, with the character walking at 3 units/s for 60 frames. Three units tall so the
+  // step assist cannot climb it: a 1 unit box is a step whether or not it is a sensor, and the case would then
+  // be blind to the flag it exists to test. The sensor gives 3.0 units of
   // movement and no hits; the solid stops the character at 1.6, which is its face at 2.0 less the radius 0.4,
   // and names it in wall_id.
   var w = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut w, 1.0 / 60.0);
   let floor = physics::add_static_box(&mut w, 0.0, 0.5, 60.0, 1.0);
-  let zone = physics::add_static_box(&mut w, 2.5, -0.5, 1.0, 1.0);
+  let zone = physics::add_static_box(&mut w, 2.5, -1.5, 1.0, 3.0);
   let marked = physics::set_sensor(&mut w, zone, true);
   var c = physics::character(0.0, -0.6, 0.4);
   var i: int64 = 0;
@@ -40,7 +42,7 @@ fn main() {
   var s = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut s, 1.0 / 60.0);
   let sfloor = physics::add_static_box(&mut s, 0.0, 0.5, 60.0, 1.0);
-  let solid = physics::add_static_box(&mut s, 2.5, -0.5, 1.0, 1.0);
+  let solid = physics::add_static_box(&mut s, 2.5, -1.5, 1.0, 3.0);
   var d = physics::character(0.0, -0.6, 0.4);
   d.step_up = 0.0;
   i = 0;
