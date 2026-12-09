@@ -38,6 +38,14 @@ const only = argOf('only', '');
 // turn the program red. Add entries here as units are measured; an entry whose `from` no longer
 // occurs in the generated source is reported as STALE, not skipped, because a mutation that
 // silently stopped applying would otherwise read as a unit that passes.
+// THE UNMAPPED CEILING, and why it lives here rather than in the workflow. A plain count of unmapped
+// units lets the map rot back to 10 of 52 with nothing going red, and "fail while any unit is
+// unmapped" blocks on today's gap. So this is a ratchet: the number of unit types with no declared
+// mutation may not go UP. It only ever comes down, and when the last one lands the ceiling is 0 and
+// the gate is a completeness gate without anyone deciding to tighten it. The ceiling travels with
+// the map so a change to one is visible next to the other.
+const MAX_UNMAPPED = 1;
+
 const MUTATIONS = {
   contract: [
     { label: 'precondition narrowed', from: 'require amount <= balance', to: 'require amount < balance', expect: /precondition failed/ },
@@ -139,4 +147,13 @@ for (const name of UNIT_NAMES) {
 }
 rmSync(root, { recursive: true, force: true });
 console.log(`measured ${measured} unit type(s), not measured ${unmeasured}, ${failed} failed`);
+// The ratchet is judged on a full run only: --only measures one unit by design, so the other 51 would
+// read as unmapped and the ceiling would fire for the wrong reason.
+const ceiling = Number(argOf('max-unmapped', String(MAX_UNMAPPED)));
+if (!only && unmeasured > ceiling) {
+  const named = UNIT_NAMES.filter((n) => !MUTATIONS[n]);
+  console.log(`UNMAPPED ${unmeasured} unit type(s) have no declared mutation, above the ceiling of ${ceiling}: ${named.join(', ')}`);
+  console.log('The ceiling only comes down. A new unit type arrives with its mutation, or the ceiling is not raised.');
+  process.exit(1);
+}
 process.exit(failed ? 1 : 0);
