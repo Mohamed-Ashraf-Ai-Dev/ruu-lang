@@ -102,36 +102,48 @@ jobs:
           adb install -r "$APK" 2>&1 | tee shots/install.txt
           adb root; sleep 3; adb wait-for-device
           SP="$RUU_NDK/simpleperf"
-          ls -l "$SP/bin/android/x86_64/simpleperf" "$SP/bin/linux/x86_64/simpleperf"
-          # The APK is built with RUU_KEEP_SYMBOLS=1, so its .so still has its symbol table; put a
-          # copy where the host simpleperf looks (--symdir), both flat and under its dso path.
-          mkdir -p symlib/lib/x86_64
-          unzip -o -j "$APK" 'lib/x86_64/*.so' -d symlib
-          cp symlib/*.so symlib/lib/x86_64/ 2>/dev/null || true
-          ls -l symlib symlib/lib/x86_64
+          HOSTSP="$SP/bin/linux/x86_64/simpleperf"
+          ls -l "$SP/bin/android/x86_64/simpleperf" "$HOSTSP"
+          "$HOSTSP" record --help > shots/record-help.txt 2>&1 || true
+          "$HOSTSP" report --help > shots/report-help.txt 2>&1 || true
           adb push "$SP/bin/android/x86_64/simpleperf" /data/local/tmp/simpleperf
           adb shell chmod 755 /data/local/tmp/simpleperf
           adb shell 'echo -1 > /proc/sys/kernel/perf_event_paranoid; setprop security.perf_harden 0' || true
           adb logcat -c
-          # System-wide, software clock, 4000 Hz, long enough to cover launch to first frame.
-          adb shell '/data/local/tmp/simpleperf record -a -e cpu-clock -f 4000 -g --duration 14 -o /data/local/tmp/perf.data' > shots/record.txt 2>&1 &
+          # 2000 Hz instead of 4000: at 4000 the userspace buffer lost 45% of the samples.
+          BUF=""
+          if grep -q -- "--user-buffer-size" shots/record-help.txt; then BUF="--user-buffer-size 128M"; fi
+          adb shell "/data/local/tmp/simpleperf record -a -e cpu-clock -f 2000 -g $BUF --duration 16 -o /data/local/tmp/perf.data" > shots/record.txt 2>&1 &
           REC=$!
           sleep 3
           adb shell monkey -p com.moashraf.masrofy -c android.intent.category.LAUNCHER 1 > shots/launch.txt 2>&1
           wait $REC || true
-          cat shots/record.txt
+          tail -6 shots/record.txt
           adb logcat -d > shots/logcat.txt
           grep -i masrofy shots/logcat.txt > shots/app-log.txt || true
           adb pull /data/local/tmp/perf.data shots/perf.data
           PID=$(grep -o 'Start proc [0-9]*:com.moashraf.masrofy' shots/logcat.txt | head -1 | sed 's/Start proc \([0-9]*\):.*/\1/')
           echo "app pid $PID" | tee shots/pid.txt
-          HOSTSP="$SP/bin/linux/x86_64/simpleperf"
+          # Which shared objects the app's samples are in, and the device path of its own library.
+          # --symfs wants the file at that same relative path; this host simpleperf has no --symdir.
+          "$HOSTSP" report -i shots/perf.data --pids "$PID" --sort dso -n --percent-limit 0.1 > shots/report-dso.txt 2>&1 || true
+          head -30 shots/report-dso.txt
+          DSO=$(grep -o '/data/app/[^ ]*libprogram\.so' shots/report-dso.txt | head -1 || true)
+          echo "app dso: ${DSO:-none}"
+          if [ -n "${DSO:-}" ]; then
+            mkdir -p "symfs$(dirname "$DSO")"
+            cp symlib/lib/x86_64/libprogram.so "symfs$(dirname "$DSO")/"
+            ls -l "symfs$(dirname "$DSO")"
+          fi
           for how in "comm,dso,symbol" "dso,symbol"; do
-            "$HOSTSP" report -i shots/perf.data --symdir symlib --pids "$PID" --sort $how -n --percent-limit 0.3 --print-event-count > "shots/report-$(echo $how | tr , _).txt" 2>&1 || true
+            "$HOSTSP" report -i shots/perf.data --symfs symfs --pids "$PID" --sort $how -n --percent-limit 0.3 --print-event-count > "shots/report-$(echo $how | tr , _).txt" 2>&1 || true
           done
-          "$HOSTSP" report -i shots/perf.data --symdir symlib --pids "$PID" --sort symbol -n --children --percent-limit 0.5 -g caller > shots/report-children.txt 2>&1 || true
+          "$HOSTSP" report -i shots/perf.data --symfs symfs --pids "$PID" --sort symbol -n --children --percent-limit 0.5 -g caller > shots/report-children.txt 2>&1 || true
           head -40 shots/report-dso_symbol.txt
           head -20 shots/report-comm_dso_symbol.txt
+          if grep -q "unknown" shots/report-dso_symbol.txt; then
+            echo "::warning::symbols did not resolve through --symfs; see report-dso.txt and report-help.txt"
+          fi
 
       - uses: actions/upload-artifact@v4
         if: always()
