@@ -1,0 +1,1394 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A platformer character that is not allowed to hand-roll anything: every move is move_circle, and
+// the grounded check is a downward cast with a tolerance. Three things are asserted with numbers:
+// walking across a seam between two floor pieces stays grounded on every frame, a single frame whose
+// move is longer than the wall is thick stops at the wall instead of tunnelling through it, and a
+// diagonal run into a corner slides along both faces and prints where it ends up.
+// Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
+// interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast, character, filter,
+// contact-event, query, compound-body, save, trigger, joint, spring and slot work): 63 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
+// 52 at b60c523, the three compound-body cases at dc3e419, the swept-part case at 99958c4, the save
+// case at 5ed23dd, the breakable-joint case (bb) at c4b62ec and the quiet-joint case (bc) at 8c443df.
+// The header moves with the case
+// count, not with the tolerances: every number a case asserts is re-measured when a commit moves it.
+// Two rules learned the hard way, and they apply to every contact case in this file:
+//
+//   * A contact case's verdict is the body's DISTANCE FROM THE SURFACE, not its progress along the axis
+//     it was launched down. A coordinate cannot tell riding a face from passing through it: a circle
+//     driven at a tilted wall ends with an x well past the wall's centre and is still touching its face,
+//     and a case that read only x called that a penetration and was wrong.
+//   * A control that shares an unstated assumption with the case it controls is not a control. An
+//     axis-aligned wall stops a circle dead, and generalising from that to "a tilted one should too"
+//     inherits the very assumption the control was supposed to test.
+import fmath;
+import physics;
+
+struct Char {
+  x: float64,
+  y: float64,
+  r: float64,
+  vy: float64,
+  grounded: bool,
+}
+
+// The grounded check: a downward cast with a small tolerance, not an exact contact test. A disc
+// resting on a surface reports a hit at fraction 0, so the tolerance is what makes a frame where
+// the character is exactly touching count as grounded.
+fn grounded_lim(w: &physics::World, x: float64, y: float64, r: float64, min_ny: float64) -> bool {
+  let h = physics::cast_circle(w, x, y, r, 0.0, 0.05) ?? physics::no_ray();
+  return h.fraction <= 1.0 && h.ny <= min_ny;
+}
+
+fn grounded(w: &physics::World, x: float64, y: float64, r: float64) -> bool {
+  return grounded_lim(w, x, y, r, -0.9);
+}
+
+// One frame: gravity as a downward move, then the walk. Both are move_circle, so a character that
+// is pushed into a wall slides along it and a character that is dropped lands on the floor.
+//
+// min_ny is the slope limit: a surface whose normal is flatter than this cannot be stood on, so the
+// fall is not stopped by it and the move is deflected along it instead - that is the difference
+// between walking up a ramp and sliding down it. -0.9 is a floor; -0.75 is about a 41-degree slope.
+fn frame_lim(w: &physics::World, c: &mut Char, vx: float64, dt: float64, g: float64, min_ny: float64) {
+  // The probe comes first, and that is the whole trick: a grounded character is not moved down at
+  // all. Moving it down by gravity and then zeroing the velocity looks equivalent and is not, because
+  // the slide has already displaced it along the surface - which on any slope means downhill, and the
+  // character walks up the ramp and slides down it at the same time.
+  c.grounded = grounded_lim(w, c.x, c.y, c.r, min_ny);
+  // A grounded character with upward velocity has just jumped, and this frame has to move it: zeroing
+  // the velocity here, or skipping the move because the probe still sees the floor under it, is a
+  // jump that never leaves the ground. Only downward velocity is cancelled.
+  if c.grounded && c.vy >= 0.0 {
+    c.vy = 0.0;
+  } else {
+    c.vy = c.vy + g * dt;
+    let fall = physics::move_circle(w, c.x, c.y, c.r, 0.0, c.vy * dt, 2);
+    c.x = fall.x;
+    c.y = fall.y;
+    if fall.hits > 0 && (fall.ny <= min_ny || (c.vy < 0.0 && fall.ny > 0.0)) { c.vy = 0.0; }
+  }
+  let walk = physics::move_circle(w, c.x, c.y, c.r, vx * dt, 0.0, 2);
+  c.x = walk.x;
+  c.y = walk.y;
+  c.grounded = grounded_lim(w, c.x, c.y, c.r, min_ny);
+}
+
+fn frame(w: &physics::World, c: &mut Char, vx: float64, dt: float64, g: float64) {
+  frame_lim(w, c, vx, dt, g, -0.9);
+}
+
+// A 1x1 box as the vertex list add_polygon and add_part take it: full extents, centred on the point
+// they are added at.
+fn unit_box() -> Vec<float64> {
+  var v: Vec<float64> = Vec::new();
+  v.push(-0.5); v.push(-0.5); v.push(0.5); v.push(-0.5); v.push(0.5); v.push(0.5); v.push(-0.5); v.push(0.5);
+  return v;
+}
+
+fn yn(b: bool) -> string {
+  if b { return "yes"; }
+  return "no";
+}
+
+fn sqrtf(v: float64) -> float64 { return fmath::sqrt(v); }
+
+// One step of a body launched at a 0.1-thick wall at x 8.45..8.55, returning where it ends up. Used by
+// (af) to find the speed at which the swept contact fails, if it does.
+fn tunnel_x(speed: float64, bullet: bool) -> float64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 8.5, 0.0, 0.1, 20.0);
+  let b = physics::add_circle(&mut w, 4.0, 0.0, 0.4, 1.0);
+  if bullet { physics::set_bullet(&mut w, b, true); }
+  physics::set_velocity(&mut w, b, speed, 0.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  return physics::x(&w, b);
+}
+
+// (ag) One shape at a time: a body launched at a static wall, one step at 1/60 s, returning the
+// distance from the wall's face plane. Everything except the parameter under test is held still, so a
+// difference between two calls is caused by that parameter and nothing else.
+fn wall_dist(speed: float64, thick: float64, radius: float64, ang: float64, sx: float64, half_h: float64) -> float64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 8.5, 0.0, thick, half_h * 2.0);
+  let b = physics::add_circle(&mut w, sx, 0.0, radius, 1.0);
+  physics::set_velocity(&mut w, b, speed * (1.0 - ang * ang * 0.5), speed * (ang - ang * ang * ang / 6.0));
+  physics::step(&mut w, 1.0 / 60.0);
+  return (8.5 - thick * 0.5) - physics::x(&w, b);
+}
+
+// The same one-step launch, reporting the world's substep count and its capped-body count instead of
+// the body's position. These are what set_bullet actually moves.
+fn tunnel_substeps(speed: float64, bullet: bool) -> int64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 8.5, 0.0, 0.1, 20.0);
+  let b = physics::add_circle(&mut w, 4.0, 0.0, 0.4, 1.0);
+  if bullet { physics::set_bullet(&mut w, b, true); }
+  physics::set_velocity(&mut w, b, speed, 0.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  return physics::substeps(&w);
+}
+
+fn tunnel_capped(speed: float64, bullet: bool) -> int64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 8.5, 0.0, 0.1, 20.0);
+  let b = physics::add_circle(&mut w, 4.0, 0.0, 0.4, 1.0);
+  if bullet { physics::set_bullet(&mut w, b, true); }
+  physics::set_velocity(&mut w, b, speed, 0.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  return physics::capped_steps(&w);
+}
+
+// (ah) Sleep/wake is transparent when the world takes four substeps and not when it takes one, and the
+// difference is conditional rather than fixed - so the case records all three regimes with the count
+// beside each. A crate rests on a floor for 180 steps; a ball then arrives from the left at the given
+// speed. The control is the same crate with sleep disabled, so it never sleeps.
+//
+//   ball  60 units/s, 1 substep    gap -0.011341984490542245
+//   ball 600 units/s, 4 substeps   gap  0.0 exactly
+//   ball 6000 units/s, 1 substep   gap -0.02190552150318581 (capped: the sweep stops the ball, the
+//                                  substep count stays at one)
+// Forcing the count at a single impact, 60 units/s, gives -0.011341984490542245 at one substep,
+// -0.010448227743081517 at two, -0.010313193656337205 at three and 0.0 at four: flat within 9 per cent
+// and then gone, which is a threshold at four substeps rather than a convergence. A fix that makes the
+// one-substep regime transparent must move these numbers, and a fix that only moves one of them is a
+// half-fix and this record says so.
+struct Nap { pub x1: float64, pub sub: int64 }
+
+fn nap_track(allow_sleep: bool, speed: float64) -> Nap {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 0.0, 100.0, 400.0, 20.0);
+  let crate = physics::add_box(&mut w, 0.0, 89.0, 10.0, 10.0, 1.0);
+  if !allow_sleep { physics::set_allow_sleep(&mut w, crate, false); }
+  var i: int64 = 0;
+  while i < 120 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let ball = physics::add_circle(&mut w, -30.0, 89.0, 2.0, 1.0);
+  physics::set_velocity(&mut w, ball, speed, 0.0);
+  var top: int64 = 0;
+  i = 0;
+  while i < 60 {
+    physics::step(&mut w, 1.0 / 60.0);
+    if physics::substeps(&w) > top { top = physics::substeps(&w); }
+    i += 1;
+  }
+  return Nap { x1: physics::x(&w, crate), sub: top };
+}
+
+fn near(a: float64, b: float64, tol: float64) -> bool {
+  return if a > b { a - b <= tol } else { b - a <= tol };
+}
+
+// (ai) Collision filtering. One shape for every arm: a 10x10 crate dropped from y 60 onto a floor
+// whose top face is y 90, 240 steps at 1/60 s. What changes between arms is only the layer and mask
+// pair, so a difference in where the crate ends up can only be the filter.
+//
+//   mode 0  control, no filter anywhere
+//   mode 1  crate layer 2 mask 1, floor default: admitted by both sides, so it must land exactly
+//           where the control lands - a mask that admits is not a no-op
+//   mode 2  crate layer 2 mask 1, floor layer 4: refused by the CRATE's mask alone (the floor's mask
+//           is all bits, so it admits everything)
+//   mode 3  crate layer 2 mask all, floor layer 4 mask 1: refused by the FLOOR's mask alone (the
+//           crate's mask is all bits), which is the reciprocal direction of the same test
+//   mode 4  mode 3 with the floor's mask set to 2 after 20 steps: the pair appears and it lands
+struct Fall { pub y: float64, pub pairs: int64 }
+
+fn fall(mode: int64) -> Fall {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  let floor = physics::add_static_box(&mut w, 0.0, 100.0, 400.0, 20.0);
+  let crate = physics::add_box(&mut w, 0.0, 60.0, 10.0, 10.0, 1.0);
+  if mode == 1 { physics::set_collision(&mut w, crate, 2, 1); }
+  if mode == 2 { physics::set_collision(&mut w, crate, 2, 1); physics::set_collision(&mut w, floor, 4, 0 - 1); }
+  if mode >= 3 { physics::set_collision(&mut w, crate, 2, 0 - 1); physics::set_collision(&mut w, floor, 4, 1); }
+  var i: int64 = 0;
+  var pairs: int64 = 0;
+  while i < 240 {
+    if mode == 4 && i == 20 { physics::set_collision(&mut w, floor, 4, 2); }
+    physics::step(&mut w, 1.0 / 60.0);
+    if physics::pair_count(&w) > pairs { pairs = physics::pair_count(&w); }
+    i += 1;
+  }
+  return Fall { y: physics::y(&w, crate), pairs: pairs };
+}
+
+// (al) Contact events with identity: which two bodies began touching on a step and which stopped, so a
+// game asking "which bullet hit which enemy" reads two ids instead of scanning the pair list and
+// diffing it against last frame. The scene is a crate resting on a floor and a radius-2 ball arriving
+// at 40 units/s; the arms differ only in the ball's layer and mask, so the control is the same hit.
+struct Hit {
+  pub ball: int64, pub begin_step: int64, pub begin_a: int64, pub begin_b: int64, pub begins: int64,
+  pub impulse: float64, pub end_step: int64, pub end_a: int64, pub end_b: int64, pub ends: int64,
+}
+
+fn hit_report(layer: int64, mask: int64) -> Hit {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 0.0, 100.0, 400.0, 20.0);
+  let crate = physics::add_box(&mut w, 0.0, 85.0, 10.0, 10.0, 1.0);
+  let ball = physics::add_circle(&mut w, -40.0, 85.0, 2.0, 1.0);
+  physics::set_velocity(&mut w, ball, 40.0, 0.0);
+  physics::set_collision(&mut w, ball, layer, mask);
+  var h = Hit { ball: ball, begin_step: -1, begin_a: -1, begin_b: -1, begins: 0, impulse: 0.0,
+                end_step: -1, end_a: -1, end_b: -1, ends: 0 };
+  var i: int64 = 0;
+  while i < 150 {
+    physics::step(&mut w, 1.0 / 60.0);
+    let n = physics::begin_events(&w);
+    var j: int64 = 0;
+    while j < n {
+      let ba = physics::begin_a(&w, j);
+      let bb = physics::begin_b(&w, j);
+      if (ba == ball && bb == crate) || (ba == crate && bb == ball) {
+        let pi = physics::pair_index(&w, crate, ball);
+        var imp = 0.0;
+        if pi >= 0 { imp = physics::pair_normal_impulse(&w, pi, 0); }
+        h.begin_step = i;
+        h.begin_a = ba;
+        h.begin_b = bb;
+        h.begins = n;
+        h.impulse = imp;
+      }
+      j += 1;
+    }
+    i += 1;
+  }
+  // Take the ball out of the world: the pair it was in has to end, with its ids, on the next step.
+  physics::remove(&mut w, ball);
+  physics::step(&mut w, 1.0 / 60.0);
+  h.ends = physics::end_events(&w);
+  var m: int64 = 0;
+  while m < h.ends {
+    let ea = physics::end_a(&w, m);
+    let eb = physics::end_b(&w, m);
+    if ea == ball || eb == ball { h.end_step = 0; h.end_a = ea; h.end_b = eb; }
+    m += 1;
+  }
+  return h;
+}
+
+// (ap) The step-up height at both ends of its range. A disc of radius 0.5 rests on a floor whose top
+// face is y 0 and walks 3 units at a kerb of height h at x 4..6, so it ends ON the kerb, with a
+// step-up budget s. It climbs
+// when s >= h and is stopped at the kerb when s < h, and the point of the two pairs is that the budget
+// is a distance in world units rather than a number that happens to work at 10.
+struct Step { pub x: float64, pub y: float64, pub hits: int64 }
+
+fn step_case(h: float64, s: float64) -> Step {
+  var w = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w, 20.0, 0.5, 200.0, 1.0);
+  physics::add_static_box(&mut w, 5.0, 0.0 - h * 0.5, 2.0, h);
+  let m = physics::move_circle_step(&w, 2.0, -0.5, 0.5, 3.0, 0.0, 4, s);
+  return Step { x: m.x, y: m.y, hits: m.hits };
+}
+
+// (aq) The slope threshold bracketed rather than sampled. The controller counts a surface as ground
+// when its normal's y is at most c.slope, so with the default -0.75 the boundary is |angle| = 0.7227
+// rad. Four angles straddle it by 0.002 either side, and a second pair does the same at a threshold of
+// -0.95, which is the arm that says the number is a threshold and not a tuned constant that happens to
+// fit one ramp. The character is placed exactly on the surface - a box of half-height 10 rotated by t
+// puts its top face at (10 sin t, -10 cos t), so a disc of radius r sits at (15 sin t, -15 cos t) - and
+// stepped once from 0.2 above the surface - far enough out that the probe is not a cast starting inside
+// the box, which returns none - so the answer is the probe's and not the result of sliding or of where
+// the rounding put the disc.
+fn ramp_grounded(angle: float64, slope: float64) -> int64 {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box_rot(&mut w, 0.0, 0.0, 400.0, 20.0, angle);
+  let c = fmath::cos(angle);
+  let sn = fmath::sin(angle);
+  var hc = physics::character(15.2 * sn, -15.2 * c, 5.0);
+  hc.slope = slope;
+  physics::step_character(&mut w, &mut hc, 0.0, 1.0 / 60.0, false, false);
+  return if hc.grounded { 1 } else { 0 };
+}
+
+// (ar) The controller at both ends of the radius range: 0.05, the 17 the platformer uses, and 200. Each
+// starts exactly on a floor whose top face is y 0, walks right at 3 units/s for 120 frames, and has to
+// stay grounded on every frame, advance by the distance it walked and hold its height. The radius is
+// the one number in the controller that scales the ground probe, so a range that only works near 17 is
+// the same shape of gap as a step-up that only works at 10.
+struct Walk { pub grounded: int64, pub x: float64, pub y: float64, pub drift: float64 }
+
+fn radius_walk(r: float64) -> Walk {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 500.0, 0.5, 4000.0, 1.0);
+  var hc = physics::character(0.0, 0.0 - r, r);
+  var n: int64 = 0;
+  var grounded: int64 = 0;
+  var worst = 0.0;
+  while n < 120 {
+    physics::step_character(&mut w, &mut hc, 3.0, 1.0 / 60.0, false, false);
+    if hc.grounded { grounded += 1; }
+    let d = hc.y + r;
+    if d < 0.0 - worst || d > worst { worst = if d < 0.0 { 0.0 - d } else { d }; }
+    n += 1;
+  }
+  return Walk { grounded: grounded, x: hc.x, y: hc.y, drift: worst };
+}
+
+// (as) Restitution between 0 and 1, and the mixing rule that decides the pair's value. A ball of radius
+// 0.5 dropped from y -10 onto a floor whose top face is y 0, 300 steps at 1/60 s; the number is the
+// highest point it reaches after the first contact, so the bounce is measured rather than inferred.
+// The pair takes the LARGER of the two bodies' restitution (p.e = max), not their product, so a ball at
+// 0.5 on a floor at 0 and a ball at 0 on a floor at 0.5 are the same collision and must bounce to the
+// same height - that equality is the rule, and the 0.0 and 1.0 arms are the ends of the range.
+struct Bounce { pub apex: float64, pub contact: float64, pub rest: float64 }
+
+fn bounce(ball_e: float64, floor_e: float64) -> Bounce {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  let fl = physics::add_static_box(&mut w, 0.0, 0.5, 400.0, 1.0);
+  physics::set_restitution(&mut w, fl, floor_e);
+  let b = physics::add_circle(&mut w, 0.0, -10.0, 0.5, 1.0);
+  physics::set_restitution(&mut w, b, ball_e);
+  // The instrument is the sign of the vertical velocity, not the contact list and not a height
+  // threshold: a bounce can begin and end between two samples of either, and an instrument that misses
+  // the contact reports a bounce of zero. Fall until vy flips from down to up, that is the contact, then
+  // follow the ball to the top of its arc.
+  var n: int64 = 0;
+  var prev = physics::vy(&w, b);
+  var hit: int64 = 0;
+  var contact = 0.0;
+  while n < 400 && hit == 0 {
+    physics::step(&mut w, 1.0 / 60.0);
+    let vy = physics::vy(&w, b);
+    if prev > 0.0 && vy < 0.0 { hit = 1; contact = physics::y(&w, b); }
+    prev = vy;
+    n += 1;
+  }
+  var apex = contact;
+  var top: int64 = 0;
+  while n < 400 && top == 0 {
+    physics::step(&mut w, 1.0 / 60.0);
+    let vy = physics::vy(&w, b);
+    let y = physics::y(&w, b);
+    if y < apex { apex = y; }
+    if vy >= 0.0 { top = 1; }
+    n += 1;
+  }
+  return Bounce { apex: apex, contact: contact, rest: physics::y(&w, b) };
+}
+
+// (at) Friction mixing as a rule rather than a number. The pair's friction is the geometric mean of the
+// two bodies' (p.mu = sqrt(fa * fb)), so 0.9 against 0.1 and 0.3 against 0.3 are the same surface and a
+// box sliding on each must stop in the same distance - that is the claim, and 0.9 against 0.9 is the
+// control that has to stop sooner. A box at 10 units/s on a floor, gravity on, 600 steps.
+fn slide(fa: float64, fb: float64) -> float64 {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  let fl = physics::add_static_box(&mut w, 0.0, 0.5, 2000.0, 1.0);
+  physics::set_friction(&mut w, fl, fb);
+  let bx = physics::add_box(&mut w, 0.0, -0.5, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w, bx, fa);
+  physics::set_velocity(&mut w, bx, 10.0, 0.0);
+  var n: int64 = 0;
+  while n < 240 {
+    physics::step(&mut w, 1.0 / 60.0);
+    n += 1;
+  }
+  return physics::x(&w, bx);
+}
+
+// (au) A non-default sleep threshold. The world's default is 0.05 units/s; set to 0.5, a body moving at
+// 0.3 has to fall asleep where under the default it never would. No gravity and no friction, so the
+// only thing that can stop it is the threshold.
+fn nap_count(lin: float64) -> int64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::set_sleep(&mut w, true, lin, 0.05, 0.2);
+  let b = physics::add_circle(&mut w, 0.0, 0.0, 0.5, 1.0);
+  physics::set_velocity(&mut w, b, 0.3, 0.0);
+  var n: int64 = 0;
+  while n < 120 {
+    physics::step(&mut w, 1.0 / 60.0);
+    n += 1;
+  }
+  return physics::sleeping_bodies(&w);
+}
+
+// A crate on a belt that is already at speed v slips while friction brings it up to that speed. Friction
+// can change its speed by mu*g per second and no faster, so the slip is v^2/(2*mu*g): the crate keeps up
+// only while that slip is shorter than the room it has left on the platform. These helpers measure that,
+// so the boundary is a number a level designer can use rather than a claim that carrying works.
+//
+// The interpreter runs about 170 physics steps a second, so every loop here is sized to what the claim
+// needs and not a frame more: the crate starts on the face instead of falling to it, and the run stops
+// once the slip is complete.
+fn belt_slip(mu: float64, gy: float64, v: float64) -> float64 {
+  var w = physics::new(0.0, gy);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let p = physics::add_kinematic_box(&mut w, 0.0, 0.0, 60.0, 1.0);
+  let c = physics::add_box(&mut w, 0.0, -0.76, 0.5, 0.5, 1.0);
+  physics::set_friction(&mut w, p, mu);
+  physics::set_friction(&mut w, c, mu);
+  var i: int64 = 0;
+  while i < 15 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let px0 = physics::x(&w, p);
+  let cx0 = physics::x(&w, c);
+  physics::set_platform_velocity(&mut w, p, v, 0.0);
+  i = 0;
+  while i < 150 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  return (physics::x(&w, p) - px0) - (physics::x(&w, c) - cx0);
+}
+
+// Does a crate stay on a `len`-long belt at speed v? The crate starts at the platform's centre, so it has
+// len/2 - half of relative travel before its centre passes the edge and it tips off. 150 frames is past
+// the point where the slip is complete at every speed the bracket visits.
+fn belt_holds(mu: float64, gy: float64, len: float64, half: float64, v: float64, h: float64) -> bool {
+  var w = physics::new(0.0, gy);
+  physics::set_fixed_dt(&mut w, h);
+  let p = physics::add_kinematic_box(&mut w, 0.0, 0.0, len, 1.0);
+  let c = physics::add_box(&mut w, 0.0, -0.76, half * 2.0, half * 2.0, 1.0);
+  physics::set_friction(&mut w, p, mu);
+  physics::set_friction(&mut w, c, mu);
+  var i: int64 = 0;
+  while i < 15 { physics::step(&mut w, h); i += 1; }
+  physics::set_platform_velocity(&mut w, p, v, 0.0);
+  i = 0;
+  let run: int64 = (if h < 0.0125 { 300 } else if h < 0.025 { 150 } else { 75 });
+  while i < run {
+    physics::step(&mut w, h);
+    // Below the platform's top face is fallen off: the platform's top is y -0.5 and nothing standing on
+    // it can be at y 0.5.
+    if physics::y(&w, c) > 0.5 { return false; }
+    i += 1;
+  }
+  return true;
+}
+
+// The belt speed at which the crate stops keeping up, by bisection. Nine halvings of a 40 unit bracket is
+// 0.08 units/s, inside the 4% the case allows for the tipping geometry the formula does not model.
+fn belt_limit(mu: float64, gy: float64, len: float64, half: float64, h: float64, rounds: int64) -> float64 {
+  var lo = 0.0;
+  var hi = 40.0;
+  var it: int64 = 0;
+  while it < rounds {
+    let mid = 0.5 * (lo + hi);
+    if belt_holds(mu, gy, len, half, mid, h) { lo = mid; } else { hi = mid; }
+    it += 1;
+  }
+  return lo;
+}
+
+// A lift carries by the normal push, not by friction, so its limit is not mu*g: it is the speed at which
+// the platform moves so far in one step that the contact no longer exists to push with. The crate has to
+// rise by the whole distance the lift travelled to count as carried.
+fn lift_holds(gy: float64, v: float64, h: float64) -> bool {
+  var w = physics::new(0.0, gy);
+  physics::set_fixed_dt(&mut w, h);
+  let p = physics::add_kinematic_box(&mut w, 0.0, 0.0, 4.0, 1.0);
+  let c = physics::add_box(&mut w, 0.0, -0.76, 0.5, 0.5, 1.0);
+  var i: int64 = 0;
+  while i < 15 { physics::step(&mut w, h); i += 1; }
+  let y0 = physics::y(&w, c);
+  physics::set_platform_velocity(&mut w, p, 0.0, -v);
+  let frames: int64 = (if h < 0.0125 { 120 } else if h < 0.025 { 60 } else { 30 });
+  i = 0;
+  while i < frames { physics::step(&mut w, h); i += 1; }
+  // One second of travel at this step size.
+  let travelled = v * h * (frames as float64);
+  return fmath::abs((physics::y(&w, c) - y0) + travelled) < 0.2;
+}
+
+fn lift_limit(gy: float64, h: float64, rounds: int64) -> float64 {
+  var lo = 0.0;
+  var hi = 2000.0;
+  var it: int64 = 0;
+  while it < rounds {
+    let mid = 0.5 * (lo + hi);
+    if lift_holds(gy, mid, h) { lo = mid; } else { hi = mid; }
+    it += 1;
+  }
+  return lo;
+}
+
+// The second half of the platform fixture, split out so the two halves can run in parallel: cases (ba)
+// onward, which are the grid, the slopes, the one-way rules, the kinematic platforms and the belt limits.
+// The case letters are the ones this file always used, so a letter still names the same case.
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (ba) A trigger reports who crossed it, with identity, and refuses what its mask refuses. The zone is
+  // 2 wide and 4 tall at x 5, so its faces are at 3.6 and 6.4 for a radius 0.4 player; at 3 units per
+  // second that is 0.05 units per step, so entering is step 72 and leaving is step 128 to the step.
+  var wtg = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut wtg, 1.0 / 60.0);
+  let tgzone = physics::add_static_box(&mut wtg, 5.0, 0.0, 2.0, 4.0);
+  physics::set_trigger(&mut wtg, tgzone, true);
+  let tgp = physics::add_circle(&mut wtg, 0.0, 0.0, 0.4, 1.0);
+  physics::set_velocity(&mut wtg, tgp, 3.0, 0.0);
+  var tgk: int64 = 0;
+  var tg_in: int64 = -1;
+  var tg_out: int64 = -1;
+  var tg_inside_max: int64 = 0;
+  var tg_in_id: int64 = -1;
+  var tg_out_id: int64 = -1;
+  while tgk < 160 {
+    physics::step(&mut wtg, 1.0 / 60.0);
+    let en = physics::trigger_entered(&wtg, tgzone);
+    let ex = physics::trigger_exited(&wtg, tgzone);
+    let ins = physics::trigger_inside(&wtg, tgzone);
+    if en.len() as int64 > 0 { tg_in = tgk; tg_in_id = en[0 as uint64]; }
+    if ex.len() as int64 > 0 { tg_out = tgk; tg_out_id = ex[0 as uint64]; }
+    if ins.len() as int64 > tg_inside_max { tg_inside_max = ins.len() as int64; }
+    tgk += 1;
+  }
+  // Control: the same player, filtered out by the trigger's own mask.
+  var wtg2 = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut wtg2, 1.0 / 60.0);
+  let tgzone2 = physics::add_static_box(&mut wtg2, 5.0, 0.0, 2.0, 4.0);
+  physics::set_trigger(&mut wtg2, tgzone2, true);
+  physics::set_collision(&mut wtg2, tgzone2, 2, 2);
+  let tgp2 = physics::add_circle(&mut wtg2, 0.0, 0.0, 0.4, 1.0);
+  physics::set_velocity(&mut wtg2, tgp2, 3.0, 0.0);
+  var tg_n2: int64 = 0;
+  tgk = 0;
+  while tgk < 160 {
+    physics::step(&mut wtg2, 1.0 / 60.0);
+    tg_n2 += (physics::trigger_entered(&wtg2, tgzone2).len() as int64) + (physics::trigger_exited(&wtg2, tgzone2).len() as int64);
+    tgk += 1;
+  }
+  let ba_ok = tg_in == 72 && tg_out == 128 && tg_in_id == tgp && tg_out_id == tgp && tg_inside_max == 1 &&
+    tg_n2 == 0 && physics::is_trigger(&wtg, tgzone) && !physics::is_trigger(&wtg, tgp);
+  print((if ba_ok { "PASS " } else { "FAIL " }) +
+    "a trigger reports who crossed it: the player entered on step " + to_string(tg_in) + " as body " +
+    to_string(tg_in_id) + ", was inside at most " + to_string(tg_inside_max) + " at a time, and left on step " +
+    to_string(tg_out) + " as body " + to_string(tg_out_id) + "; the control, the same player refused by the " +
+    "trigger's mask, produced " + to_string(tg_n2) + " events");
+  if !ba_ok { fails += 1; }
+
+
+  // (bb) A breakable joint. A 5 kg box hangs from a distance joint under gravity 9.81 with a 1/60 step,
+  // so the impulse it must carry every step is m * g * dt = 0.8175 exactly. A threshold above it holds
+  // the box; a threshold below it breaks the joint on the next step, and the box falls.
+  var wbj = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbj, 1.0 / 60.0);
+  let bjanchor = physics::add_static_box(&mut wbj, 0.0, 0.0, 0.2, 0.2);
+  let bjload = physics::add_box(&mut wbj, 0.0, 4.0, 1.0, 1.0, 5.0);
+  let bj = physics::add_distance_joint(&mut wbj, bjanchor, bjload, 0.0, 0.0, 0.0, 4.0, 4.0);
+  var bjk: int64 = 0;
+  while bjk < 30 { physics::step(&mut wbj, 1.0 / 60.0); bjk += 1; }
+  let bj_imp = physics::joint_impulse(&wbj, bj);
+  // Above the load: the joint holds, and the box stays where the joint puts it.
+  physics::set_joint_break(&mut wbj, bj, 1.0);
+  bjk = 0;
+  var bj_broke_hi: int64 = 0;
+  while bjk < 60 {
+    physics::step(&mut wbj, 1.0 / 60.0);
+    bj_broke_hi += physics::broke_count(&wbj);
+    bjk += 1;
+  }
+  let bj_held = physics::is_joint_alive(&wbj, bj);
+  let bj_y_held = physics::y(&wbj, bjload);
+  // Below the load: the joint gives way on the very next step and the box falls.
+  var wbj2 = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbj2, 1.0 / 60.0);
+  let bja2 = physics::add_static_box(&mut wbj2, 0.0, 0.0, 0.2, 0.2);
+  // A second, lighter joint added first, so the break has to name the right joint and leave this one holding.
+  let bja3 = physics::add_static_box(&mut wbj2, 3.0, 0.0, 0.2, 0.2);
+  let bjctl = physics::add_box(&mut wbj2, 3.0, 4.0, 0.5, 0.5, 1.0);
+  let bj0 = physics::add_distance_joint(&mut wbj2, bja3, bjctl, 3.0, 0.0, 3.0, 4.0, 4.0);
+  let bjl2 = physics::add_box(&mut wbj2, 0.0, 4.0, 1.0, 1.0, 5.0);
+  let bj2 = physics::add_distance_joint(&mut wbj2, bja2, bjl2, 0.0, 0.0, 0.0, 4.0, 4.0);
+  bjk = 0;
+  while bjk < 30 { physics::step(&mut wbj2, 1.0 / 60.0); bjk += 1; }
+  physics::set_joint_break(&mut wbj2, bj2, 0.4);
+  physics::step(&mut wbj2, 1.0 / 60.0);
+  let bj_n = physics::broke_count(&wbj2);
+  let bj_id = physics::broke_at(&wbj2, 0);
+  let bj_dead = !physics::is_joint_alive(&wbj2, bj2);
+  let bj_ctl_alive = physics::is_joint_alive(&wbj2, bj0);
+  bjk = 1;
+  while bjk < 60 { physics::step(&mut wbj2, 1.0 / 60.0); bjk += 1; }
+  let bj_y_fell = physics::y(&wbj2, bjl2);
+  let bj_y_ctl = physics::y(&wbj2, bjctl);
+  let bb_ok = near(bj_imp, 0.8175, 1.0e-9) && bj_broke_hi == 0 && bj_held && near(bj_y_held, 4.0, 1.0e-2) &&
+    bj_n == 1 && bj_id == bj2 && bj2 == 1 && bj_dead && bj_ctl_alive && bj_y_fell < 1.0 &&
+    near(bj_y_ctl, 4.0, 1.0e-2);
+  print((if bb_ok { "PASS " } else { "FAIL " }) +
+    "a breakable joint carries m*g*dt: the hanging 5 kg box loads it at " + to_string(bj_imp) +
+    " (5 * 9.81 / 60 = 0.8175), a threshold of 1.0 holds it for sixty steps at y " + to_string(bj_y_held) +
+    " with " + to_string(bj_broke_hi) + " breaks, and a threshold of 0.4 breaks it on the next step: " +
+    to_string(bj_n) + " break naming joint " + to_string(bj_id) + ", alive " + yn(!bj_dead) + ", and the box " +
+    "is at y " + to_string(bj_y_fell) + " sixty steps later while the unbroken joint next to it still holds its box at y " +
+    to_string(bj_y_ctl));
+  if !bb_ok { fails += 1; }
+
+
+  // (bc) The same load on a joint that has gone quiet. The 5 kg box hangs from a distance joint and is
+  // left to settle for four hundred steps, by which time both the pair and the accumulated impulse are
+  // quiet and the impulse the solver accumulates resolves to zero. The joint still reports the load it is
+  // holding, 0.8175, and a threshold set at step 400 breaks it on the next step and the box falls.
+  var wbc = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbc, 1.0 / 60.0);
+  let bca = physics::add_static_box(&mut wbc, 0.0, 0.0, 0.2, 0.2);
+  let bcl = physics::add_box(&mut wbc, 0.0, 4.0, 1.0, 1.0, 5.0);
+  let bcj = physics::add_distance_joint(&mut wbc, bca, bcl, 0.0, 0.0, 0.0, 4.0, 4.0);
+  let bca2 = physics::add_static_box(&mut wbc, 3.0, 0.0, 0.2, 0.2);
+  let bcc = physics::add_box(&mut wbc, 3.0, 4.0, 0.5, 0.5, 1.0);
+  let bcj0 = physics::add_distance_joint(&mut wbc, bca2, bcc, 3.0, 0.0, 3.0, 4.0, 4.0);
+  var bck: int64 = 0;
+  while bck < 240 { physics::step(&mut wbc, 1.0 / 60.0); bck += 1; }
+  let bc_imp = physics::joint_impulse(&wbc, bcj);
+  physics::set_joint_break(&mut wbc, bcj, 0.4);
+  physics::step(&mut wbc, 1.0 / 60.0);
+  let bc_n = physics::broke_count(&wbc);
+  let bc_id = physics::broke_at(&wbc, 0);
+  let bc_dead = !physics::is_joint_alive(&wbc, bcj);
+  bck = 1;
+  while bck < 60 { physics::step(&mut wbc, 1.0 / 60.0); bck += 1; }
+  let bc_y = physics::y(&wbc, bcl);
+  let bc_ctl = physics::is_joint_alive(&wbc, bcj0) && near(physics::y(&wbc, bcc), 4.0, 1.0e-2);
+  let bc_ok = near(bc_imp, 0.8175, 1.0e-9) && bc_n == 1 && bc_id == bcj && bc_dead && bc_y < 1.0 && bc_ctl;
+  print((if bc_ok { "PASS " } else { "FAIL " }) +
+    "a joint that has gone quiet still reports its load: after four hundred settled steps it reads " +
+    to_string(bc_imp) + " and a threshold of 0.4 set then breaks it on the next step: " + to_string(bc_n) +
+    " break naming joint " + to_string(bc_id) + ", alive " + yn(!bc_dead) + ", the load on the ground at y " +
+    to_string(bc_y) + " sixty steps later, and the joint beside it with no threshold still holding at y 4.0: " +
+    yn(bc_ctl));
+  if !bc_ok { fails += 1; }
+
+
+  // (bd) Soft joints. The same 1 kg box hangs from a joint of rest length 4 under gravity 9.81 for four
+  // hundred steps, rigid, then at 2 Hz with damping 0.2, then at 2 Hz with damping 1.0. A rigid joint
+  // holds its length exactly; a spring sags by m*g/k = 9.81/158 = 0.0621 and overshoots it on the way,
+  // and more damping means less overshoot.
+  var wbd = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbd, 1.0 / 60.0);
+  let bda = physics::add_static_box(&mut wbd, 0.0, 0.0, 0.2, 0.2);
+  let bdb = physics::add_box(&mut wbd, 0.0, 4.0, 0.5, 0.5, 1.0);
+  let bdj = physics::add_distance_joint(&mut wbd, bda, bdb, 0.0, 0.0, 0.0, 4.0, 4.0);
+  let bdrev = physics::add_revolute_joint(&mut wbd, bda, bdb, 0.0, 4.0);
+  var bdk: int64 = 0;
+  var bd_low = 4.0;
+  while bdk < 200 {
+    physics::step(&mut wbd, 1.0 / 60.0);
+    let yy = physics::y(&wbd, bdb);
+    if yy < bd_low { bd_low = yy; }
+    bdk += 1;
+  }
+  let bd_rigid_y = physics::y(&wbd, bdb);
+  let bd_rigid_stretch = 4.0 - bd_low;
+  // A settled pair is asleep and still reports the load it carries, and its velocity is exactly zero.
+  let bd_asleep = physics::is_sleeping(&wbd, bdb) && physics::vy(&wbd, bdb) == 0.0;
+  let bd_rigid_load = physics::joint_impulse(&wbd, bdj);
+  // The same box on a spring: 2 Hz, damping 0.2, then 2 Hz, damping 1.0.
+  var wbs = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbs, 1.0 / 60.0);
+  let bsa = physics::add_static_box(&mut wbs, 0.0, 0.0, 0.2, 0.2);
+  let bsb = physics::add_box(&mut wbs, 0.0, 4.0, 0.5, 0.5, 1.0);
+  let bsj = physics::add_spring_joint(&mut wbs, bsa, bsb, 0.0, 0.0, 0.0, 4.0, 4.0, 2.0, 0.2);
+  let bd_soft = physics::joint_soft(&wbs, bsj);
+  let bd_rev_refused = !physics::set_joint_soft(&mut wbd, bdrev, 2.0, 0.2);
+  bdk = 0;
+  var bs_low = 4.0;
+  while bdk < 400 {
+    physics::step(&mut wbs, 1.0 / 60.0);
+    let yy = physics::y(&wbs, bsb);
+    if yy < bs_low { bs_low = yy; }
+    bdk += 1;
+  }
+  let bs_stretch_lo = 4.0 - bs_low;
+  let bs_sag_lo = 4.0 - physics::y(&wbs, bsb);
+  var wbs2 = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbs2, 1.0 / 60.0);
+  let bsa2 = physics::add_static_box(&mut wbs2, 0.0, 0.0, 0.2, 0.2);
+  let bsb2 = physics::add_box(&mut wbs2, 0.0, 4.0, 0.5, 0.5, 1.0);
+  let bsj2 = physics::add_spring_joint(&mut wbs2, bsa2, bsb2, 0.0, 0.0, 0.0, 4.0, 4.0, 2.0, 1.0);
+  bdk = 0;
+  var bs_low2 = 4.0;
+  while bdk < 400 {
+    physics::step(&mut wbs2, 1.0 / 60.0);
+    let yy = physics::y(&wbs2, bsb2);
+    if yy < bs_low2 { bs_low2 = yy; }
+    bdk += 1;
+  }
+  let bs_stretch_hi = 4.0 - bs_low2;
+  let bs_sag_hi = 4.0 - physics::y(&wbs2, bsb2);
+  let bd_ok = bd_rigid_y == 4.0 && bd_rigid_stretch == 0.0 && bd_asleep && near(bd_rigid_load, 0.1635, 1.0e-9) &&
+    bd_soft.0 == 2.0 && bd_soft.1 == 0.2 && bd_rev_refused &&
+    near(bs_stretch_lo, 0.08572786423041334, 1.0e-9) && near(bs_sag_lo, 0.061101, 1.0e-5) &&
+    near(bs_stretch_hi, 0.0620909944887007, 1.0e-9) && near(bs_sag_hi, 0.061074, 1.0e-5) &&
+    bs_stretch_hi < bs_stretch_lo && near(bs_sag_lo, 0.0621, 0.002) && near(bs_sag_hi, 0.0621, 0.002);
+  print((if bd_ok { "PASS " } else { "FAIL " }) +
+    "a soft joint is a spring of the requested frequency: rigid holds y " + to_string(bd_rigid_y) +
+    " with a stretch of " + to_string(bd_rigid_stretch) + " and the settled pair asleep with vy exactly zero " +
+    yn(bd_asleep) + " carrying " + to_string(bd_rigid_load) + "; 2 Hz at damping 0.2 stretches " +
+    to_string(bs_stretch_lo) + " and sags to " + to_string(bs_sag_lo) + " against the analytic 0.0621, " +
+    "2 Hz at damping 1.0 stretches only " + to_string(bs_stretch_hi) + " and sags to " + to_string(bs_sag_hi) +
+    ", a revolute joint refuses to go soft " + yn(bd_rev_refused));
+  if !bd_ok { fails += 1; }
+
+
+  // (be) A joint slot is reused, and a handle from before the reuse is refused. A thousand add/remove
+  // cycles on one slot must leave the joints vector at two entries, not a thousand and one, and the
+  // handle taken on the first cycle must be dead afterwards while a joint that was never touched still
+  // answers to its own handle.
+  var wbe = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbe, 1.0 / 60.0);
+  let bea = physics::add_static_box(&mut wbe, 0.0, 0.0, 0.2, 0.2);
+  let beb = physics::add_box(&mut wbe, 0.0, 4.0, 1.0, 1.0, 5.0);
+  let befar = physics::add_box(&mut wbe, 5.0, 4.0, 0.5, 0.5, 1.0);
+  let befar_anchor = physics::add_static_box(&mut wbe, 5.0, 0.0, 0.2, 0.2);
+  let belive = physics::add_distance_joint(&mut wbe, befar_anchor, befar, 5.0, 0.0, 5.0, 4.0, 4.0);
+  var be_first: int64 = -1;
+  var bek: int64 = 0;
+  while bek < 1000 {
+    let cj = physics::add_distance_joint(&mut wbe, bea, beb, 0.0, 0.0, 0.0, 4.0, 4.0);
+    if bek == 0 { be_first = cj; }
+    physics::step(&mut wbe, 1.0 / 60.0);
+    physics::remove_joint(&mut wbe, cj);
+    bek += 1;
+  }
+  let be_slots = physics::joint_slots(&wbe);
+  let be_alive = physics::joint_count(&wbe);
+  let be_stale_alive = physics::is_joint_alive(&wbe, be_first);
+  let be_stale_imp = physics::joint_impulse(&wbe, be_first);
+  let be_stale_break = physics::set_joint_break(&mut wbe, be_first, 1.0);
+  let be_live_alive = physics::is_joint_alive(&wbe, belive);
+  let be_live_break = physics::set_joint_break(&mut wbe, belive, 2.0);
+  let be_live_ok = be_live_alive && be_live_break;
+  let be_y = physics::y(&wbe, beb);
+  // A handle to a joint that has been removed but whose slot has not been reused yet must be refused too:
+  // the generation still matches, so only the alive check stops it.
+  let be_gone = physics::add_distance_joint(&mut wbe, bea, beb, 0.0, 0.0, 0.0, 4.0, 4.0);
+  physics::remove_joint(&mut wbe, be_gone);
+  let be_gone_break = physics::set_joint_break(&mut wbe, be_gone, 1.0);
+  let be_gone_alive = physics::is_joint_alive(&wbe, be_gone);
+  let be_ok = be_slots == 2 && be_alive == 1 && !be_stale_alive && be_stale_imp == 0.0 && !be_stale_break && be_live_ok &&
+    !be_gone_break && !be_gone_alive;
+  print((if be_ok { "PASS " } else { "FAIL " }) +
+    "a joint slot is reused and a stale handle is refused: after a thousand add/remove cycles the joints " +
+    "vector holds " + to_string(be_slots) + " entries with " + to_string(be_alive) + " alive, the handle from the " +
+    "first cycle is dead " + yn(!be_stale_alive) + " reading " + to_string(be_stale_imp) + " and refusing a break " +
+    yn(!be_stale_break) + ", and the untouched joint still answers to its own handle " + yn(be_live_ok) +
+    " with the box at y " + to_string(be_y) + ", and a removed-but-not-reused handle is refused " + yn(!be_gone_break));
+  if !be_ok { fails += 1; }
+
+  // (bf) Time control. A paused world runs no step and keeps the time it was already holding; half speed
+  // runs half the steps; the frame clamp bounds one frame; and the interpolated pose sits between the last
+  // two fixed steps rather than on the newest one.
+  var wbf = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbf, 1.0 / 60.0);
+  physics::set_max_steps(&mut wbf, 64);
+  let bf_clamp_ok = physics::set_max_frame(&mut wbf, 1.0);
+  let bf_ground = physics::add_static_box(&mut wbf, 0.0, 0.0, 20.0, 0.2);
+  let bf_ball = physics::add_box(&mut wbf, 0.0, 10.0, 0.4, 0.4, 1.0);
+  // Moving sideways as well as falling, so the interpolated x has something to be between.
+  let bf_vel_ok = physics::set_velocity(&mut wbf, bf_ball, 6.0, 0.0);
+  // Half a frame, so the world is holding half a step and has run nothing.
+  let bf_half_steps = physics::step_frame(&mut wbf, 0.5 / 60.0);
+  let bf_half_alpha = physics::alpha(&wbf);
+  // Pause on the half step. A whole second of elapsed time must run nothing and must not spend the half.
+  physics::set_paused(&mut wbf, true);
+  let bf_paused_steps = physics::step_frame(&mut wbf, 1.0);
+  let bf_paused_alpha = physics::alpha(&wbf);
+  let bf_paused_y = physics::y(&wbf, bf_ball);
+  let bf_paused_flag = physics::is_paused(&wbf);
+  physics::set_paused(&mut wbf, false);
+  // The half step survived the pause: the second half completes the step that was owed.
+  let bf_resume_steps = physics::step_frame(&mut wbf, 0.5 / 60.0);
+  let bf_after_y = physics::y(&wbf, bf_ball);
+  let bf_after_x = physics::x(&wbf, bf_ball);
+  // The interpolated pose: at alpha 0 it is exactly where the body was before that step, which is the y it
+  // was added at, and at alpha 0.5 it is halfway to where the step put it.
+  // One more whole step, so the pose the interpolation starts from is a pose the body actually had: a
+  // previous x of 0 is indistinguishable from a previous x that was never recorded, which is exactly how
+  // the first mutation of the saved px came back green.
+  let bf_second_steps = physics::step_frame(&mut wbf, 1.0 / 60.0);
+  let bf_x2 = physics::x(&wbf, bf_ball);
+  let bf_y2 = physics::y(&wbf, bf_ball);
+  let bf_interp0 = physics::interp_y(&wbf, bf_ball);
+  let bf_interp_x0 = physics::interp_x(&wbf, bf_ball);
+  physics::step_frame(&mut wbf, 0.5 / 60.0);
+  let bf_half2_alpha = physics::alpha(&wbf);
+  let bf_interp_half = physics::interp_y(&wbf, bf_ball);
+  let bf_interp_x_half = physics::interp_x(&wbf, bf_ball);
+  let bf_interp_ok = bf_second_steps == 1 && bf_interp_x0 == bf_after_x && bf_interp0 == bf_after_y &&
+    bf_interp_x_half > bf_after_x && bf_interp_x_half < bf_x2 && bf_interp_half > bf_y2 && bf_interp_half < bf_after_y;
+  // A save taken while paused restores the pause, the accumulator and the previous pose, so a world
+  // reloaded mid-frame draws the same frame it would have drawn without the reload.
+  physics::set_paused(&mut wbf, true);
+  let bf_snap = physics::save(&wbf);
+  var wbf_back = physics::new(0.0, 0.0);
+  let bf_load_ok = physics::load(&mut wbf_back, &bf_snap);
+  let bf_back_interp = physics::interp_y(&wbf_back, bf_ball);
+  let bf_back_alpha = physics::alpha(&wbf_back);
+  let bf_back_paused = physics::is_paused(&wbf_back);
+  let bf_back_interp_x = physics::interp_x(&wbf_back, bf_ball);
+  let bf_save_ok = bf_load_ok && bf_back_paused && bf_back_alpha == bf_half2_alpha && bf_back_interp == bf_interp_half &&
+    bf_back_interp_x == bf_interp_x_half;
+  physics::set_paused(&mut wbf, false);
+  // Half speed in a world of its own, against a full-speed control that differs only in the scale.
+  var wbf_fast = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbf_fast, 0.25);
+  physics::set_max_steps(&mut wbf_fast, 64);
+  physics::set_max_frame(&mut wbf_fast, 1.0);
+  let bf_fast_ground = physics::add_static_box(&mut wbf_fast, 0.0, 0.0, 20.0, 0.2);
+  let bf_fast_ball = physics::add_box(&mut wbf_fast, 0.0, 10.0, 0.4, 0.4, 1.0);
+  let bf_fast_steps = physics::step_frame(&mut wbf_fast, 1.0);
+  var wbf_slow = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbf_slow, 0.25);
+  physics::set_max_steps(&mut wbf_slow, 64);
+  physics::set_max_frame(&mut wbf_slow, 1.0);
+  let bf_scale_ok = physics::set_time_scale(&mut wbf_slow, 0.5);
+  let bf_slow_ground = physics::add_static_box(&mut wbf_slow, 0.0, 0.0, 20.0, 0.2);
+  let bf_slow_ball = physics::add_box(&mut wbf_slow, 0.0, 10.0, 0.4, 0.4, 1.0);
+  let bf_slow_steps = physics::step_frame(&mut wbf_slow, 1.0);
+  let bf_scale_read = physics::time_scale(&wbf_slow);
+  // A ten second frame under a 0.1 s clamp is six steps at 60 Hz, not six hundred.
+  var wbf_clamp = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbf_clamp, 1.0 / 60.0);
+  physics::set_max_steps(&mut wbf_clamp, 1000);
+  let bf_clamp_set = physics::set_max_frame(&mut wbf_clamp, 0.1);
+  let bf_clamp_ground = physics::add_static_box(&mut wbf_clamp, 0.0, 0.0, 20.0, 0.2);
+  let bf_clamp_ball = physics::add_box(&mut wbf_clamp, 0.0, 10.0, 0.4, 0.4, 1.0);
+  let bf_clamp_steps = physics::step_frame(&mut wbf_clamp, 10.0);
+  let bf_clamp_read = physics::max_frame(&wbf_clamp);
+  let bf_ok = bf_vel_ok && bf_clamp_ok && bf_half_steps == 0 && bf_half_alpha > 0.49 && bf_half_alpha < 0.51 &&
+    bf_paused_flag && bf_paused_steps == 0 && bf_paused_alpha == bf_half_alpha && bf_paused_y == 10.0 &&
+    bf_resume_steps == 1 && bf_after_y < 10.0 && bf_interp_ok && bf_half2_alpha > 0.49 && bf_half2_alpha < 0.51 &&
+    bf_fast_steps == 4 && bf_slow_steps == 2 && bf_save_ok && bf_scale_ok && bf_scale_read == 0.5 &&
+    bf_clamp_set && bf_clamp_steps == 6 && bf_clamp_read == 0.1;
+  print((if bf_ok { "PASS " } else { "FAIL " }) +
+    "time control: a half frame runs " + to_string(bf_half_steps) + " steps at alpha " + to_string(bf_half_alpha) +
+    ", a paused world runs " + to_string(bf_paused_steps) + " steps over a second of elapsed time and keeps its " +
+    "accumulator at alpha " + to_string(bf_paused_alpha) + " with the box still at y " + to_string(bf_paused_y) +
+    ", resuming completes the owed step (" + to_string(bf_resume_steps) + " step, box to y " + to_string(bf_after_y) +
+    "), the interpolated pose at alpha 0 is exactly the pose before that step (" + to_string(bf_interp_x0) + ", " +
+    to_string(bf_interp0) + ") against (" + to_string(bf_after_x) + ", " + to_string(bf_after_y) + ") and at alpha " +
+    to_string(bf_half2_alpha) + " is (" + to_string(bf_interp_x_half) + ", " + to_string(bf_interp_half) +
+    ") between that and (" + to_string(bf_x2) + ", " + to_string(bf_y2) + ")" +
+    ", a one second frame at a quarter-second step runs " + to_string(bf_fast_steps) + " steps at scale 1 and " + to_string(bf_slow_steps) +
+    " at scale " + to_string(bf_scale_read) + ", and a ten second frame under a " + to_string(bf_clamp_read) +
+    " s clamp runs " + to_string(bf_clamp_steps) + " steps, and a save taken while paused restores the pause " +
+    yn(bf_back_paused) + " with alpha " + to_string(bf_back_alpha) + " and the interpolated y " +
+    to_string(bf_back_interp) + " against " + to_string(bf_interp_half) + " before it");
+  if !bf_ok { fails += 1; }
+
+  // (bg) Ground is a question about gravity, not about a fixed up, and the velocity at a point is the
+  // body's speed plus its rotation. A box on the floor is grounded and names the floor; a box against a
+  // wall is touching and not grounded; a box in the air is neither; and with no gravity nothing is ground.
+  var wbg = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbg, 1.0 / 60.0);
+  let bg_floor = physics::add_static_box(&mut wbg, 0.0, 0.0, 20.0, 0.2);
+  let bg_wall = physics::add_static_box(&mut wbg, 5.0, 2.0, 0.2, 4.0);
+  let bg_box = physics::add_box(&mut wbg, 0.0, 4.0, 1.0, 1.0, 1.0);
+  let bg_air = physics::add_box(&mut wbg, -3.0, 8.0, 0.5, 0.5, 1.0);
+  let bg_air_ground = physics::ground_id(&wbg, bg_air, 0.7);
+  let bg_air_flag = physics::is_grounded(&wbg, bg_air, 0.7);
+  var bgk: int64 = 0;
+  while bgk < 120 {
+    physics::step(&mut wbg, 1.0 / 60.0);
+    bgk += 1;
+  }
+  let bg_floor_of_box = physics::ground_id(&wbg, bg_box, 0.7);
+  let bg_box_flag = physics::is_grounded(&wbg, bg_box, 0.7);
+  let bg_box_y = physics::y(&wbg, bg_box);
+  // The box leaning on the wall is touching it and is not standing on it. Added after the settling loop,
+  // because a box with gravity falls: two steps in it is still against the wall and has not reached a floor.
+  let bg_side = physics::add_box(&mut wbg, 4.6, 3.0, 0.6, 0.6, 1.0);
+  physics::step(&mut wbg, 1.0 / 60.0);
+  physics::step(&mut wbg, 1.0 / 60.0);
+  let bg_side_contacts = physics::contacts_of(&wbg, bg_side);
+  let bg_side_ground = physics::ground_id(&wbg, bg_side, 0.7);
+  let bg_side_flag = physics::is_grounded(&wbg, bg_side, 0.7);
+  // With no gravity there is no up, so there is no ground, even with the floor still under the box.
+  var wbg_float = physics::new(0.0, 0.0);
+  let bg_ffloor = physics::add_static_box(&mut wbg_float, 0.0, 0.0, 20.0, 0.2);
+  let bg_fbox = physics::add_box(&mut wbg_float, 0.0, 0.6, 1.0, 1.0, 1.0);
+  physics::step(&mut wbg_float, 1.0 / 60.0);
+  let bg_float_flag = physics::is_grounded(&wbg_float, bg_fbox, 0.7);
+  // A kinematic body spinning at 2 rad/s and moving at 3 m/s along x: the point one unit ahead of it
+  // along y is moving at 1 along x, and the point one unit along x is moving at 2 along y.
+  let bg_spin = physics::add_box(&mut wbg, 0.0, 12.0, 1.0, 1.0, 1.0);
+  physics::set_gravity_scale(&mut wbg, bg_spin, 0.0);
+  physics::set_velocity(&mut wbg, bg_spin, 3.0, 0.0);
+  physics::set_angular_velocity(&mut wbg, bg_spin, 2.0);
+  let bg_vpx = physics::point_velocity_x(&wbg, bg_spin, 1.0, 12.0);
+  let bg_vpy = physics::point_velocity_y(&wbg, bg_spin, 1.0, 12.0);
+  let bg_vqx = physics::point_velocity_x(&wbg, bg_spin, 0.0, 13.0);
+  let bg_vqy = physics::point_velocity_y(&wbg, bg_spin, 0.0, 13.0);
+  // The same question with the ground at a HIGHER id than the box that stands on it. Pairs are ordered by
+  // ascending id, so this is the only arrangement in which the box is the pair's first body, and the
+  // normal has to be flipped before it can be compared against gravity. Without it the case passes on one
+  // branch of the code and never runs the other - which is what the first mutation of this function did.
+  var wbg_low = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbg_low, 1.0 / 60.0);
+  let bg_low_box = physics::add_box(&mut wbg_low, 0.0, 1.0, 1.0, 1.0, 1.0);
+  let bg_low_floor = physics::add_static_box(&mut wbg_low, 0.0, 0.0, 20.0, 0.2);
+  var bgk_low: int64 = 0;
+  while bgk_low < 120 {
+    physics::step(&mut wbg_low, 1.0 / 60.0);
+    bgk_low += 1;
+  }
+  let bg_low_ground = physics::ground_id(&wbg_low, bg_low_box, 0.7);
+  let bg_low_ok = bg_low_box < bg_low_floor && bg_low_ground == bg_low_floor;
+  let bg_ok = bg_low_ok && bg_air_ground == -1 && !bg_air_flag && bg_box_flag && bg_floor_of_box == bg_floor &&
+    !bg_side_flag && bg_side_ground == -1 && bg_side_contacts.len() > 0 && !bg_float_flag &&
+    bg_vpx == 3.0 && bg_vpy == 2.0 && bg_vqx == 1.0 && bg_vqy == 0.0;
+  print((if bg_ok { "PASS " } else { "FAIL " }) +
+    "ground and point velocity: a box at y " + to_string(bg_box_y) + " stands on the floor " + yn(bg_box_flag) +
+    " naming body " + to_string(bg_floor_of_box) + ", a box leaning on the wall is touching " +
+    to_string(bg_side_contacts.len()) + " body and grounded " + yn(bg_side_flag) + ", a box in the air is grounded " +
+    yn(bg_air_flag) + " and names " + to_string(bg_air_ground) + ", the same box on the same floor is grounded " +
+    yn(bg_float_flag) + " with no gravity, and a body at 3 m/s spinning 2 rad/s moves the point one unit along x at (" +
+    to_string(bg_vpx) + ", " + to_string(bg_vpy) + ") and the point one unit along y at (" + to_string(bg_vqx) +
+    ", " + to_string(bg_vqy) + "), and a box at a lower id than its floor names that floor " + yn(bg_low_ok) +
+    " (body " + to_string(bg_low_box) + " on body " + to_string(bg_low_ground) + ")");
+  if !bg_ok { fails += 1; }
+
+  // (bh) A pair that exists because the body is about to arrive is not ground. The broadphase builds a
+  // pair before the shapes touch, so a body falling fast has one for several frames; reporting it as
+  // ground would let a character jump a frame before it landed. The frames that matter are the ones whose
+  // separation is POSITIVE - a pair with a negative separation is a contact and ground is the right answer.
+  var wbh = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbh, 1.0 / 60.0);
+  let bh_floor = physics::add_static_box(&mut wbh, 0.0, 0.0, 20.0, 0.2);
+  let bh_ball = physics::add_box(&mut wbh, 0.0, 6.0, 0.6, 0.6, 1.0);
+  // 8 m/s is a speed at which the broadphase does build the pair a frame before the shapes touch: a probe of
+  // 2, 4, 8, 16, 32 and 64 m/s on the interpreter found 1, 1, 1, 21, 1 and 11 frames with a positive
+  // separation, so this is a measured choice and not a guess.
+  physics::set_velocity(&mut wbh, bh_ball, 0.0, -8.0);
+  var bh_sep_frames: int64 = 0;
+  var bh_sep_grounded: int64 = 0;
+  var bh_first_sep: float64 = 0.0;
+  var bh_small_sep: float64 = 0.0;
+  var bh_sep_y: float64 = 0.0;
+  var bhk: int64 = 0;
+  while bhk < 90 {
+    physics::step(&mut wbh, 1.0 / 60.0);
+    let bh_pi = physics::pair_index(&wbh, bh_floor, bh_ball);
+    if bh_pi >= 0 {
+      let bh_sp = physics::pair_sep(&wbh, bh_pi, 0);
+      if bh_sp > physics::SLOP {
+        bh_sep_frames += 1;
+        if bh_sep_frames == 1 { bh_sep_y = physics::y(&wbh, bh_ball); bh_first_sep = bh_sp; bh_small_sep = bh_sp; }
+        if bh_sp < bh_small_sep { bh_small_sep = bh_sp; }
+        if physics::is_grounded(&wbh, bh_ball, 0.7) { bh_sep_grounded += 1; }
+      }
+    }
+    bhk += 1;
+  }
+  let bh_landed = physics::is_grounded(&wbh, bh_ball, 0.7);
+  let bh_ground = physics::ground_id(&wbh, bh_ball, 0.7);
+  let bh_y = physics::y(&wbh, bh_ball);
+  let bh_ok = bh_sep_frames > 0 && bh_sep_grounded == 0 && bh_landed && bh_ground == bh_floor;
+  print((if bh_ok { "PASS " } else { "FAIL " }) +
+    "a pair that is only speculative is not ground: the falling box had a pair with a positive separation on " +
+    to_string(bh_sep_frames) + " frames (first at y " + to_string(bh_sep_y) + " with a separation of " +
+    to_string(bh_first_sep) + ", closest " + to_string(bh_small_sep) + "), was grounded on " +
+    to_string(bh_sep_grounded) + " of them, and after landing at y " + to_string(bh_y) + " it is grounded " +
+    yn(bh_landed) + " naming body " + to_string(bh_ground));
+  if !bh_ok { fails += 1; }
+
+  // (bi) The ground reports the direction it pushes, so a slope walker does not have to find the pair and
+  // work out the orientation itself. Flat floor is (0, 1) with gravity (0, -9.81); a ramp at 0.3 rad is
+  // (sin 0.3, cos 0.3) up to sign; a body in the air is (0, 0); and a y-down world pushes the other way.
+  var wbi = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbi, 1.0 / 60.0);
+  let bi_floor = physics::add_static_box(&mut wbi, 0.0, 0.0, 20.0, 0.2);
+  let bi_box = physics::add_box(&mut wbi, 0.0, 2.0, 1.0, 1.0, 1.0);
+  // Off the end of the floor, so it is still in the air after the loop rather than landing on it.
+  let bi_air = physics::add_box(&mut wbi, -15.0, 9.0, 0.5, 0.5, 1.0);
+  var bik: int64 = 0;
+  while bik < 120 {
+    physics::step(&mut wbi, 1.0 / 60.0);
+    bik += 1;
+  }
+  let bi_nx = physics::ground_normal_x(&wbi, bi_box, 0.7);
+  let bi_ny = physics::ground_normal_y(&wbi, bi_box, 0.7);
+  let bi_air_nx = physics::ground_normal_x(&wbi, bi_air, 0.7);
+  let bi_air_ny = physics::ground_normal_y(&wbi, bi_air, 0.7);
+  // A ramp: the normal should be the ramp's own up, cos 0.3 = 0.955336 and sin 0.3 = 0.295520.
+  var wbi_s = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbi_s, 1.0 / 60.0);
+  let bi_ramp = physics::add_static_box_rot(&mut wbi_s, 0.0, 0.0, 12.0, 0.4, 0.3);
+  let bi_sbox = physics::add_box(&mut wbi_s, 0.0, 1.5, 0.8, 0.8, 1.0);
+  physics::set_friction(&mut wbi_s, bi_sbox, 0.9);
+  var bik_s: int64 = 0;
+  while bik_s < 120 {
+    physics::step(&mut wbi_s, 1.0 / 60.0);
+    bik_s += 1;
+  }
+  let bi_snx = physics::ground_normal_x(&wbi_s, bi_sbox, 0.7);
+  let bi_sny = physics::ground_normal_y(&wbi_s, bi_sbox, 0.7);
+  let bi_sy = physics::y(&wbi_s, bi_sbox);
+  // A y-down world: gravity (0, 9.8), so the floor is above the body and pushes it toward -y.
+  var wbi_d = physics::new(0.0, 9.8);
+  physics::set_fixed_dt(&mut wbi_d, 1.0 / 60.0);
+  let bi_dfloor = physics::add_static_box(&mut wbi_d, 0.0, 0.0, 20.0, 0.2);
+  let bi_dbox = physics::add_box(&mut wbi_d, 0.0, -2.0, 1.0, 1.0, 1.0);
+  var bik_d: int64 = 0;
+  while bik_d < 120 {
+    physics::step(&mut wbi_d, 1.0 / 60.0);
+    bik_d += 1;
+  }
+  let bi_dny = physics::ground_normal_y(&wbi_d, bi_dbox, 0.7);
+  let bi_dy = physics::y(&wbi_d, bi_dbox);
+  let bi_flat_ok = bi_nx == 0.0 && bi_ny == 1.0;
+  let bi_air_ok = bi_air_nx == 0.0 && bi_air_ny == 0.0;
+  let bi_ramp_ok = fmath::abs(bi_sny - 0.955336489125606) < 0.02 && fmath::abs(fmath::abs(bi_snx) - 0.2955202066613396) < 0.02;
+  let bi_down_ok = fmath::abs(bi_dny + 1.0) < 0.001;
+  // The same question with the body at a LOWER id than its floor: that is the only arrangement in which the
+  // body is the pair's first body, so it is the only one that runs the normal's flip.
+  var wbi_low = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbi_low, 1.0 / 60.0);
+  let bi_low_box = physics::add_box(&mut wbi_low, 0.0, 1.0, 1.0, 1.0, 1.0);
+  let bi_low_floor = physics::add_static_box(&mut wbi_low, 0.0, 0.0, 20.0, 0.2);
+  var bik_low: int64 = 0;
+  while bik_low < 120 {
+    physics::step(&mut wbi_low, 1.0 / 60.0);
+    bik_low += 1;
+  }
+  let bi_low_nx = physics::ground_normal_x(&wbi_low, bi_low_box, 0.7);
+  let bi_low_ny = physics::ground_normal_y(&wbi_low, bi_low_box, 0.7);
+  // A settled box is not exactly axis aligned - it reads -1.97e-12 on x - so the low-id check is a tolerance
+  // and not an equality, unlike the flat floor above where the box never rotated at all.
+  let bi_low_ok = bi_low_box < bi_low_floor && fmath::abs(bi_low_nx) < 1e-6 && fmath::abs(bi_low_ny - 1.0) < 1e-6;
+  let bi_ok = bi_flat_ok && bi_air_ok && bi_ramp_ok && bi_down_ok && bi_low_ok;
+  print((if bi_ok { "PASS " } else { "FAIL " }) +
+    "the ground reports the direction it pushes: a flat floor pushes (" + to_string(bi_nx) + ", " + to_string(bi_ny) +
+    "), a body in the air gets (" + to_string(bi_air_nx) + ", " + to_string(bi_air_ny) + "), a ramp at 0.3 rad pushes (" +
+    to_string(bi_snx) + ", " + to_string(bi_sny) + ") against sin 0.2955202066613396 and cos 0.955336489125606 with the box at y " +
+    to_string(bi_sy) + ", and a y-down world with gravity (0, 9.8) pushes " + to_string(bi_dny) + " with the box at y " +
+    to_string(bi_dy) + ", and a body at a lower id than its floor still gets (" + to_string(bi_low_nx) + ", " +
+    to_string(bi_low_ny) + ") " + yn(bi_low_ok));
+  if !bi_ok { fails += 1; }
+
+  // (bk) What is on top of a point is not the lowest id at it. Two overlapping boxes: the point query
+  // answers the one added first, the topmost query answers the one added last, and each returns the other's
+  // answer - which is the assertion that fails if either one is quietly the same function.
+  var wbk = physics::new(0.0, 0.0);
+  let bk_first = physics::add_box(&mut wbk, 0.0, 0.0, 2.0, 2.0, 1.0);
+  // Offset, not concentric: a 1 x 1 box inside a 2 x 2 box covers no point of its own, so the case would
+  // have no point that only the later body covers and the topmost query would be untested where it matters.
+  let bk_last = physics::add_box(&mut wbk, 0.75, 0.0, 1.0, 1.0, 1.0);
+  let bk_low = physics::overlaps_point(&wbk, 0.6, 0.0) ?? -1;
+  let bk_top = physics::overlaps_point_top(&wbk, 0.6, 0.0) ?? -1;
+  let bk_out_low = physics::overlaps_point(&wbk, 5.0, 5.0) ?? -1;
+  let bk_out_top = physics::overlaps_point_top(&wbk, 5.0, 5.0) ?? -1;
+  // A point only the smaller box covers: both answers have to be that box, which is the case that would
+  // catch a topmost query that returned the last body in the world rather than the last body at the point.
+  let bk_only_low = physics::overlaps_point(&wbk, 1.1, 0.0) ?? -1;
+  let bk_only_top = physics::overlaps_point_top(&wbk, 1.1, 0.0) ?? -1;
+  let bk_ok = bk_first != bk_last && bk_low == bk_first && bk_top == bk_last &&
+    bk_out_low == -1 && bk_out_top == -1 && bk_only_low == bk_last && bk_only_top == bk_last;
+  print((if bk_ok { "PASS " } else { "FAIL " }) +
+    "what is on top of a point is not the lowest id at it: at a point both boxes cover the point query answers body " +
+    to_string(bk_low) + " (added first, " + to_string(bk_first) + ") and the topmost answers body " + to_string(bk_top) +
+    " (added last, " + to_string(bk_last) + "), at a point only the later box covers both answer " + to_string(bk_only_low) +
+    " and " + to_string(bk_only_top) + ", and outside both they answer " + to_string(bk_out_low) + " and " +
+    to_string(bk_out_top));
+  if !bk_ok { fails += 1; }
+
+  // (bl) A slope is a triangle and not a box, and a tilemap places one by its cell rather than by its
+  // centroid. Gravity is (0, 9.81) here, so y grows downward and a body falls toward larger y: a ray at
+  // x 0.4 down onto a 1 x 1 SLOPE_RISES_RIGHT meets the diagonal y = -x at y -0.4 where a box of the same
+  // extents would be met at y -0.5, the mirror at x -0.4 meets it at y 0.4, a circle of radius 0.25 rests
+  // with x + y = -r * sqrt 2 = -0.35355339059327373, and a slope placed for cell (1, 2) of a grid whose
+  // origin is (0, 0) with one-unit tiles has its surface through (1.5, 2.5).
+  var wbl = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wbl, 1.0 / 60.0);
+  let bl_slope = physics::add_static_slope(&mut wbl, 0.0, 0.0, 1.0, 1.0, physics::SLOPE_RISES_RIGHT);
+  let bl_box = physics::add_static_box(&mut wbl, 4.0, 0.0, 1.0, 1.0);
+  let bl_tile = physics::add_tile_slope(&mut wbl, 1, 2, 1.0, 0.0, 0.0, physics::SLOPE_RISES_RIGHT);
+  let bl_hit_right = physics::raycast(&wbl, 0.4, -2.0, 0.0, 4.0);
+  let bl_hit_left = physics::raycast(&wbl, -0.4, -2.0, 0.0, 4.0);
+  let bl_hit_box = physics::raycast(&wbl, 4.4, -2.0, 0.0, 4.0);
+  let bl_hit_tile = physics::raycast(&wbl, 1.9, 0.0, 0.0, 4.0);
+  let bl_y_right = (bl_hit_right ?? physics::no_ray()).y;
+  let bl_y_left = (bl_hit_left ?? physics::no_ray()).y;
+  let bl_y_box = (bl_hit_box ?? physics::no_ray()).y;
+  let bl_y_tile = (bl_hit_tile ?? physics::no_ray()).y;
+  // A circle dropped onto the slope: it presses on the diagonal and slides off the end, because a 45 degree
+  // face with friction 1.0 is exactly the angle at which it will not hold. What the case asserts is the
+  // surface and not the resting place - the closest the centre ever comes to the line x + y = 0 is r * sqrt 2,
+  // so the largest x + y the circle ever reaches while it is over the slope is -0.35355339059327373.
+  let bl_ball = physics::add_circle(&mut wbl, 0.0, -1.5, 0.25, 1.0);
+  physics::set_friction(&mut wbl, bl_ball, 1.0);
+  var bl_max_sum: float64 = -1000.0;
+  var blk: int64 = 0;
+  while blk < 90 {
+    physics::step(&mut wbl, 1.0 / 60.0);
+    let bx = physics::x(&wbl, bl_ball);
+    let s = bx + physics::y(&wbl, bl_ball);
+    if fmath::abs(bx) <= 0.45 && s > bl_max_sum { bl_max_sum = s; }
+    blk += 1;
+  }
+  let bl_sum = bl_max_sum;
+  let bl_tri_ok = fmath::abs(bl_y_right + 0.4) < 0.01 && fmath::abs(bl_y_left - 0.4) < 0.01;
+  let bl_box_ok = fmath::abs(bl_y_box + 0.5) < 0.001;
+  let bl_tile_ok = fmath::abs(bl_y_tile - 2.1) < 0.01;
+  let bl_rest_ok = bl_sum <= -0.3435533905932737 && bl_sum > -0.40;
+  let bl_ok = bl_slope >= 0 && bl_box >= 0 && bl_tile >= 0 && bl_tri_ok && bl_box_ok && bl_tile_ok && bl_rest_ok;
+  print((if bl_ok { "PASS " } else { "FAIL " }) +
+    "a slope is a triangle and not a box: a downward ray at x 0.4 meets it at y " + to_string(bl_y_right) +
+    " and at x -0.4 at y " + to_string(bl_y_left) + ", the box control of the same extents is met at y " +
+    to_string(bl_y_box) + ", a circle of radius 0.25 over the slope never has x + y above " + to_string(bl_sum) +
+    " against the tangent -r * sqrt 2 = -0.35355339059327373 and it does reach it, and a slope placed for " +
+    "cell (1, 2) of a grid at (0, 0) with one-unit tiles is met at y " + to_string(bl_y_tile) + " against 2.1");
+  if !bl_ok { fails += 1; }
+
+  // (bm) A character climbs a slope up to the angle the controller documents, and the documented angle is
+  // 50 degrees because `slope` is -cos 50 = -0.643. Before that default the same 45 degree face read as not
+  // grounded on every frame, slid back down and oscillated between x 0.617 and x 0.417 - the trace is here
+  // because a regression should look like that again if it comes back.
+  var wbm = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wbm, 1.0 / 60.0);
+  let bm_floor = physics::add_static_box(&mut wbm, -1.5, 1.0, 4.0, 0.4);
+  let bm_slope = physics::add_static_slope(&mut wbm, 1.5, -0.2, 2.0, 2.0, physics::SLOPE_RISES_RIGHT);
+  var bm_c = physics::character(-1.5, 0.5, 0.3);
+  var bm_grounded: int64 = 0;
+  var bmk: int64 = 0;
+  while bmk < 240 {
+    physics::step_character(&mut wbm, &mut bm_c, 3.0, 1.0 / 60.0, false, false);
+    physics::step(&mut wbm, 1.0 / 60.0);
+    if bm_c.grounded { bm_grounded += 1; }
+    bmk += 1;
+  }
+  // 50 degrees, the angle the default documents: the same walk must be stopped by the face rather than
+  // climb it, which is what makes the bracket a bracket and not just a number that went up.
+  var wbm2 = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wbm2, 1.0 / 60.0);
+  let bm2_floor = physics::add_static_box(&mut wbm2, -1.5, 1.0, 4.0, 0.4);
+  let bm2_slope = physics::add_static_slope(&mut wbm2, 0.5 + 1.6783 * 0.5, 0.8 - 1.0, 1.6783, 2.0, physics::SLOPE_RISES_RIGHT);
+  var bm2_c = physics::character(-1.5, 0.5, 0.3);
+  var bm2_grounded: int64 = 0;
+  var bmk2: int64 = 0;
+  while bmk2 < 240 {
+    physics::step_character(&mut wbm2, &mut bm2_c, 3.0, 1.0 / 60.0, false, false);
+    physics::step(&mut wbm2, 1.0 / 60.0);
+    if bm2_c.grounded { bm2_grounded += 1; }
+    bmk2 += 1;
+  }
+  // A 45 degree face: it climbs, so it reaches the top and falls off the end, and it is grounded for most of
+  // the climb rather than for a handful of frames.
+  let bm45_ok = bm_c.x > 4.5 && bm_grounded > 100;
+  // A 50 degree face: it is stopped at the foot of the face and never gets past x 1.0.
+  let bm50_ok = bm2_c.x < 1.0 && bm2_grounded < 60;
+  let bm_ok = bm45_ok && bm50_ok;
+  print((if bm_ok { "PASS " } else { "FAIL " }) +
+    "a character climbs a 45 degree slope and is stopped by a 50 degree one: on 45 degrees it ends at x " +
+    to_string(bm_c.x) + " y " + to_string(bm_c.y) + " with " + to_string(bm_grounded) +
+    " grounded frames of 240, and on 50 degrees it ends at x " + to_string(bm2_c.x) + " y " + to_string(bm2_c.y) +
+    " with " + to_string(bm2_grounded) + " grounded frames");
+  if !bm_ok { fails += 1; }
+
+  // (bn) A grid with slopes: the cells array keeps its meaning - non-zero is solid - and a second array
+  // marks which cells are slopes instead. The solid cells still merge into rectangles, a slope cell does not
+  // merge, and the same grid read through add_tiles treats the slope cell as solid, which is the assertion
+  // that the old entry point did not change what a cell means.
+  var wbn = physics::new(0.0, 9.81);
+  var bn_cells: Vec<int32> = Vec::new();
+  bn_cells.push(0); bn_cells.push(0); bn_cells.push(0); bn_cells.push(0);
+  bn_cells.push(1); bn_cells.push(1); bn_cells.push(0); bn_cells.push(2);
+  bn_cells.push(1); bn_cells.push(1); bn_cells.push(0); bn_cells.push(0);
+  var bn_slopes: Vec<int32> = Vec::new();
+  var bn_i: int64 = 0;
+  while bn_i < 12 {
+    if bn_i == 7 { bn_slopes.push(physics::SLOPE_RISES_RIGHT as int32); } else { bn_slopes.push(-1); }
+    bn_i += 1;
+  }
+  let bn_ids = physics::add_tiles_with_slopes(&mut wbn, &bn_cells, 4, 1.0, 0.0, 0.0, &bn_slopes);
+  // The 2 x 2 solid block merges to one body and the slope cell is the second: solids first, then slopes.
+  let bn_solid_hit = physics::raycast(&wbn, 0.5, 0.0, 0.0, 4.0);
+  let bn_slope_hit = physics::raycast(&wbn, 3.9, 0.0, 0.0, 4.0);
+  let bn_solid_y = (bn_solid_hit ?? physics::no_ray()).y;
+  let bn_slope_y = (bn_slope_hit ?? physics::no_ray()).y;
+  // The same cells through add_tiles: the slope cell is a solid tile, and the ray at the same place meets a
+  // box face at y 1.0 rather than the diagonal at y 1.1.
+  var wbn2 = physics::new(0.0, 9.81);
+  let bn_plain = physics::add_tiles(&mut wbn2, &bn_cells, 4, 1.0, 0.0, 0.0);
+  let bn_plain_hit = physics::raycast(&wbn2, 3.9, 0.0, 0.0, 4.0);
+  let bn_plain_y = (bn_plain_hit ?? physics::no_ray()).y;
+  let bn_ok = bn_ids.len() == 2 && bn_plain.len() == 2 && fmath::abs(bn_solid_y - 1.0) < 0.001 &&
+    fmath::abs(bn_slope_y - 1.1) < 0.01 && fmath::abs(bn_plain_y - 1.0) < 0.001;
+  print((if bn_ok { "PASS " } else { "FAIL " }) +
+    "a grid with slopes keeps what a cell means: the grid gave " + to_string(bn_ids.len()) + " bodies, the solid " +
+    "block is met at y " + to_string(bn_solid_y) + ", the slope cell is met at y " + to_string(bn_slope_y) +
+    " against the diagonal 1.1 where a box would be 1.0, and the same cells through add_tiles gave " +
+    to_string(bn_plain.len()) + " bodies with the slope cell met at y " + to_string(bn_plain_y));
+  if !bn_ok { fails += 1; }
+
+  // (bo) One-way platforms from the grid: the kinds array carries the whole vocabulary, -1 solid, 0..3 the
+  // slope directions and 4 a one-way platform. A body lands on a one-way cell from above and passes through
+  // it from below, and the solid cells on either side of the special ones still merge and stay solid.
+  var wbo = physics::new(0.0, 9.81);
+  var bo_cells: Vec<int32> = Vec::new();
+  bo_cells.push(1); bo_cells.push(1); bo_cells.push(1); bo_cells.push(1);
+  bo_cells.push(0); bo_cells.push(0); bo_cells.push(0); bo_cells.push(0);
+  var bo_kinds: Vec<int32> = Vec::new();
+  bo_kinds.push(physics::TILE_SOLID as int32);
+  bo_kinds.push(physics::SLOPE_RISES_RIGHT as int32);
+  bo_kinds.push(physics::TILE_ONE_WAY as int32);
+  bo_kinds.push(physics::TILE_SOLID as int32);
+  var bo_j: int64 = 0;
+  while bo_j < 4 {
+    bo_kinds.push(physics::TILE_SOLID as int32);
+    bo_j += 1;
+  }
+  let bo_ids = physics::add_tiles_with_slopes(&mut wbo, &bo_cells, 4, 1.0, 0.0, 0.0, &bo_kinds);
+  let bo_solid_oneway = physics::is_one_way(&wbo, bo_ids[0]);
+  let bo_slope_oneway = physics::is_one_way(&wbo, bo_ids[2]);
+  let bo_platform_oneway = physics::is_one_way(&wbo, bo_ids[3]);
+  let bo_ray = physics::raycast(&wbo, 2.5, -2.0, 0.0, 4.0);
+  let bo_ray_y = (bo_ray ?? physics::no_ray()).y;
+  // A box dropped from above lands on the platform: the cell spans y 0..1, so its top face is y 0 and a 0.5
+  // box rests with its centre at -0.25.
+  let bo_drop = physics::add_box(&mut wbo, 2.5, -2.0, 0.5, 0.5, 1.0);
+  var bok: int64 = 0;
+  while bok < 40 {
+    physics::step(&mut wbo, 1.0 / 60.0);
+    bok += 1;
+  }
+  let bo_drop_y = physics::y(&wbo, bo_drop);
+  // The one-way rule is a rule about casts, which is where the character controller lives, and not about
+  // the contact solver: a dynamic body is stopped from both sides. That is what the module does and what the
+  // docs say, and the first version of this case asserted the other thing and was wrong, not the engine.
+  let bo_up = physics::cast_circle(&wbo, 2.5, 3.0, 0.25, 0.0, -2.0);
+  let bo_down = physics::cast_circle(&wbo, 2.5, -2.0, 0.25, 0.0, 4.0);
+  let bo_up_hits = !(bo_up == none);
+  let bo_down_hits = !(bo_down == none);
+  let bo_ok = bo_ids.len() == 4 && !bo_solid_oneway && !bo_slope_oneway && bo_platform_oneway &&
+    fmath::abs(bo_ray_y) < 0.001 && fmath::abs(bo_drop_y + 0.25) < 0.02 && !bo_up_hits && bo_down_hits;
+  print((if bo_ok { "PASS " } else { "FAIL " }) +
+    "one-way platforms come from the grid: the grid gave " + to_string(bo_ids.len()) + " bodies, the solid cell is " +
+    "one-way " + yn(bo_solid_oneway) + ", the slope cell " + yn(bo_slope_oneway) + ", the platform " +
+    yn(bo_platform_oneway) + ", a ray meets the platform at y " + to_string(bo_ray_y) + ", a box dropped from above " +
+    "rests at y " + to_string(bo_drop_y) + " against -0.25, a disc cast up from below hits it " + yn(bo_up_hits) +
+    ", and a disc cast down from above hits it " + yn(bo_down_hits));
+  if !bo_ok { fails += 1; }
+
+  // (bp) A one-way platform is one-way for bodies too, not only for the controller's casts. A crate dropped
+  // from above lands on it; a crate thrown up from below passes through it. The rule is in the solver, on the
+  // manifold normal, so the pair is not built at all from below - no contact, no impulse, no push.
+  var wbp = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wbp, 1.0 / 60.0);
+  let bp_platform = physics::add_oneway_box(&mut wbp, 0.0, 0.0, 4.0, 1.0);
+  let bp_drop = physics::add_box(&mut wbp, 0.0, -3.0, 0.5, 0.5, 1.0);
+  let bp_rise = physics::add_box(&mut wbp, 0.5, 3.0, 0.5, 0.5, 1.0);
+  physics::set_velocity(&mut wbp, bp_rise, 0.0, -12.0);
+  var bp_min_y: float64 = 1000.0;
+  var bpk: int64 = 0;
+  while bpk < 70 {
+    physics::step(&mut wbp, 1.0 / 60.0);
+    let ry = physics::y(&mut wbp, bp_rise);
+    if ry < bp_min_y { bp_min_y = ry; }
+    bpk += 1;
+  }
+  let bp_drop_y = physics::y(&wbp, bp_drop);
+  let bp_rise_y = physics::y(&wbp, bp_rise);
+  let bp_pairs = physics::pair_count(&wbp);
+  // The platform's top face is y -0.5, so a 0.5 crate rests at -0.75; the rising crate has to get above
+  // y -1.5 to have gone through rather than stopped at the platform's underside, which is y 0.5.
+  let bp_ok = fmath::abs(bp_drop_y + 0.75) < 0.02 && bp_min_y < -1.5;
+  print((if bp_ok { "PASS " } else { "FAIL " }) +
+    "a one-way platform is one-way for bodies: a crate dropped from above rests at y " + to_string(bp_drop_y) +
+    " against -0.75, a crate thrown up from below reaches y " + to_string(bp_min_y) + " at its highest and is at y " +
+    to_string(bp_rise_y) + " at the end, and the pair list holds " + to_string(bp_pairs) + " pairs");
+  if !bp_ok { fails += 1; }
+
+  // (bq) The slip is Coulomb, not a tuning constant. A crate on a belt already at speed v slips exactly
+  // v^2/(2*mu*g) while friction brings it up to speed, so the same formula that tells a level designer how
+  // fast a belt can run also predicts the number this case measures.
+  let bq_v1 = 2.0;
+  let bq_v2 = 4.0;
+  let bq_v3 = 8.0;
+  let bq_s1 = belt_slip(0.4, 9.81, bq_v1);
+  let bq_s2 = belt_slip(0.4, 9.81, bq_v2);
+  let bq_s3 = belt_slip(0.4, 9.81, bq_v3);
+  let bq_p1 = bq_v1 * bq_v1 / (2.0 * 0.4 * 9.81);
+  let bq_p2 = bq_v2 * bq_v2 / (2.0 * 0.4 * 9.81);
+  let bq_p3 = bq_v3 * bq_v3 / (2.0 * 0.4 * 9.81);
+  let bq_ok = fmath::abs(bq_s1 - bq_p1) < 0.02 + 0.05 * bq_p1 && fmath::abs(bq_s2 - bq_p2) < 0.02 + 0.05 * bq_p2 &&
+    fmath::abs(bq_s3 - bq_p3) < 0.02 + 0.05 * bq_p3;
+  print((if bq_ok { "PASS " } else { "FAIL " }) +
+    "the slip on a belt is v^2/(2*mu*g): at mu 0.4 and g 9.81 a belt at " + to_string(bq_v1) + " units/s slips a crate " +
+    to_string(bq_s1) + " against a predicted " + to_string(bq_p1) + ", at " + to_string(bq_v2) + " it slips " +
+    to_string(bq_s2) + " against " + to_string(bq_p2) + ", and at " + to_string(bq_v3) + " it slips " + to_string(bq_s3) +
+    " against " + to_string(bq_p3));
+  if !bq_ok { fails += 1; }
+
+  // (br) The boundary a level has to respect: the fastest belt a crate keeps up with on a 12 unit platform,
+  // bisected. The prediction is v^2/(2*mu*g) = len/2 - half. The same bisection at a 1/30 step says whether
+  // the limit is friction or the step size.
+  let br_len = 12.0;
+  let br_half = 0.25;
+  let br_room = br_len / 2.0 - br_half;
+  let br_a = belt_limit(0.4, 9.81, br_len, br_half, 1.0 / 60.0, 9);
+  let br_fast = belt_limit(0.4, 9.81, br_len, br_half, 1.0 / 30.0, 9);
+  let br_pa = fmath::sqrt(2.0 * 0.4 * 9.81 * br_room);
+  let br_ok = fmath::abs(br_a - br_pa) < 0.04 * br_pa && fmath::abs(br_fast - br_a) < 0.15 * br_a;
+  print((if br_ok { "PASS " } else { "FAIL " }) +
+    "the belt speed a crate keeps up with is sqrt(2*mu*g*room), room " + to_string(br_room) +
+    " on a 12 unit platform: at mu 0.4 and g 9.81 the crate stops keeping up at " + to_string(br_a) +
+    " units/s against a predicted " + to_string(br_pa) + ", and at a 1/30 step the same limit is " +
+    to_string(br_fast) + ", which is " + to_string(100.0 * (br_fast - br_a) / br_a) +
+    " percent away from the 1/60 figure: the limit is friction, and the step moves it by a few percent");
+  if !br_ok { fails += 1; }
+
+  // (bs) A character standing on a kinematic platform has to ride it exactly: the carry is the delta the
+  // platform actually moved by, applied before the ground probe, so the character keeps its footing and
+  // its height instead of the platform running out from under it.
+  var wkr = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wkr, 1.0 / 60.0);
+  let kr_p = physics::add_kinematic_box(&mut wkr, 0.0, 0.0, 6.0, 1.0);
+  var kr_c = physics::character(0.0, -2.0, 0.4);
+  var kri: int64 = 0;
+  while kri < 40 {
+    physics::step(&mut wkr, 1.0 / 60.0);
+    physics::step_character(&mut wkr, &mut kr_c, 0.0, 1.0 / 60.0, false, false);
+    kri += 1;
+  }
+  let kr_x0 = kr_c.x;
+  let kr_y0 = kr_c.y;
+  let kr_g0 = kr_c.grounded;
+  physics::set_platform_velocity(&mut wkr, kr_p, 3.0, 0.0);
+  kri = 0;
+  while kri < 60 {
+    physics::step(&mut wkr, 1.0 / 60.0);
+    physics::step_character(&mut wkr, &mut kr_c, 0.0, 1.0 / 60.0, false, false);
+    kri += 1;
+  }
+  let kr_ride = kr_c.x - kr_x0;
+  let kr_dy = kr_c.y - kr_y0;
+  let kr_ok = kr_g0 && kr_c.grounded && fmath::abs(kr_ride - 3.0) < 0.01 && fmath::abs(kr_dy) < 0.01;
+  print((if kr_ok { "PASS " } else { "FAIL " }) +
+    "a character rides a kinematic platform: it stood grounded at y " + to_string(kr_y0) + ", the platform ran 60 frames at 3 units/s, and the character moved " +
+    to_string(kr_ride) + " in x and " + to_string(kr_dy) + " in y, grounded " + to_string((if kr_c.grounded { 1 } else { 0 })));
+  if !kr_ok { fails += 1; }
+
+  // (bt) A lift carries by the normal push, so its limit is not friction. Bisecting over the belt's bracket
+  // found no contact-speed limit at all, so this case measures the two speeds that matter instead: 20 units/s,
+  // an ordinary lift, and 2000 units/s, which is 33.3 units of travel per step against a crate 0.5 units
+  // across - far past the point where the platform's own sweep covers the crate entirely. The crate has to
+  // rise by the whole distance the lift travelled, so a lift that merely nudged it would fail here.
+  let bt_slow = lift_holds(9.81, 20.0, 1.0 / 60.0);
+  let bt_fast = lift_holds(9.81, 2000.0, 1.0 / 60.0);
+  let bt_ok = bt_slow && bt_fast;
+  print((if bt_ok { "PASS " } else { "FAIL " }) +
+    "a lift carries a crate by the normal push, not by friction: the crate rises the whole 20 units at 20 units/s and the whole 2000 at 2000 units/s, which is " +
+    to_string(2000.0 / 60.0) + " units of travel per step against a crate 0.5 units across, so the limit on a lift is the position cap and not the contact");
+  if !bt_ok { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}
