@@ -21275,6 +21275,17 @@ static char* fs_final_abs(const char* raw, char** err) {
   free(a);
   return out;
 }
+// S_ISLNK is POSIX. The freestanding block above defines it, and a hosted POSIX libc has it, but
+// mingw's <sys/stat.h> does not, and a macro the compiler has never heard of is an implicit function
+// declaration, which is an error: the x86_64-windows cross-build stopped on this line. On Windows the
+// fallback is 0, so a link is never reported as "link" by this test. That is a no-op and not a hole:
+// the Windows branch of ruu_std_fs_entry_kind below calls fs_stat, which follows a link, so a link
+// there answers as its target's kind, and what keeps a link out of the sandbox on Windows is the
+// resolver in fs_abs (CreateFileW then GetFinalPathNameByHandleW), which resolves the real path
+// before the root check. Where S_ISLNK exists it is used unchanged (tests/fs_link.test.js).
+#ifndef S_ISLNK
+#define S_ISLNK(m) 0
+#endif
 // What a path is, without following a link: one string, so a listing can say "link" and leave the
 // decision to the caller. Windows has no lstat, so a link there answers as its target's kind.
 char* ruu_std_fs_entry_kind(const char* p) {
