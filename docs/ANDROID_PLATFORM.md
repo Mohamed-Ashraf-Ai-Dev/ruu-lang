@@ -483,12 +483,14 @@ archive and no change to the prebuilt dex. The dex is the same bytes in every ap
 fixed code in the wrapper, and a program that never calls it carries no extra cost and asks for no
 permission.
 
-```ruu
+```ruu check
 import android;
 
-match android::https("GET", "https://example.com/", "", "") {
-  Ok(r) => { print(to_string(r.status) + " " + to_string(string::byte_len(r.body))); }
-  Err(e) => { print(core::error_code(e)); }
+fn main() {
+  match android::https("GET", "https://example.com/", "", "") {
+    Ok(r) => { print(to_string(r.status) + " " + to_string(string::byte_len(r.body))); }
+    Err(e) => { print(core::error_code(e)); }
+  }
 }
 ```
 
