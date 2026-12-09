@@ -1250,6 +1250,168 @@ function unitLeakStr(rng, uid) {
   return { decls, body, lines };
 }
 
+// ---------------------------------------------------------------------------------------------
+// trait objects
+//
+// The generator had none: a grep for dyn|trait over this file returned zero matches, so every shape
+// in this family had to be found by a person thinking of it, and people think of three. These units
+// make the family a class the differential harness reaches on its own.
+//
+// The impl target is the axis that matters, not the construction form: a struct- or enum-backed
+// object has to agree on every backend, while a primitive-backed one is the shape this tree cannot
+// run on js at all (tools/indep/known.mjs carries that divergence, and its entry has to be deleted
+// when the fix lands, or the registry goes stale and fails the run).
+//
+// Every unit prints what the object's own method returns, so the expected answer is the method's
+// text rather than "it ran", and a backend that dispatches to the wrong impl prints the wrong line.
+// ---------------------------------------------------------------------------------------------
+
+// The pieces every one of these units needs: a trait, a type, its impl, and a function that takes
+// the object through a &dyn parameter.
+function dynPieces(uid, target, implBody) {
+  const tr = `Show${uid}`;
+  const ty = `${target}${uid}`;
+  return {
+    tr,
+    ty,
+    decls: [
+      `trait ${tr} { fn show(&self) -> string; }`,
+      `struct ${ty} { n: int64 }`,
+      `impl ${tr} for ${ty} { fn show(&self) -> string { ${implBody} } }`,
+      `fn describe${uid}(v: &${tr}) -> string { return v.show(); }`,
+    ],
+  };
+}
+
+function unitDynVal(rng, uid) {
+  const n = int(rng, 0, 40);
+  const { tr, ty, decls } = dynPieces(uid, 'Sq', 'return "sq " + to_string(self.n);');
+  const body = [
+    `let s${uid}: ${ty} = ${ty} { n: ${n} };`,
+    `let p${uid}: &${tr} = &s${uid};`,
+    printStr(`p${uid}.show()`),
+    printStr(`describe${uid}(&s${uid})`),
+  ];
+  return { decls, body, lines: [`sq ${n}`, `sq ${n}`] };
+}
+
+function unitDynField(rng, uid) {
+  const a = int(rng, 0, 30);
+  const b = int(rng, 31, 60);
+  const { tr, ty, decls } = dynPieces(uid, 'Sq', 'return "sq " + to_string(self.n);');
+  const holder = `Hold${uid}`;
+  decls.push(`struct ${holder} { w: &${tr} }`);
+  const body = [
+    `let s${uid}: ${ty} = ${ty} { n: ${a} };`,
+    `let t${uid}: ${ty} = ${ty} { n: ${b} };`,
+    `let h${uid}: ${holder} = ${holder} { w: &s${uid} };`,
+    printStr(`h${uid}.w.show()`),
+    `let g${uid}: ${holder} = ${holder} { w: &t${uid} };`,
+    printStr(`g${uid}.w.show()`),
+  ];
+  return { decls, body, lines: [`sq ${a}`, `sq ${b}`] };
+}
+
+function unitDynRet(rng, uid) {
+  const n = int(rng, 0, 40);
+  const { tr, ty, decls } = dynPieces(uid, 'Sq', 'return "sq " + to_string(self.n);');
+  decls.push(`fn pick${uid}(v: &${tr}) -> &${tr} { return v; }`);
+  const body = [
+    `let s${uid}: ${ty} = ${ty} { n: ${n} };`,
+    printStr(`pick${uid}(&s${uid}).show()`),
+    `let back${uid}: &${tr} = pick${uid}(&s${uid});`,
+    printStr(`back${uid}.show()`),
+  ];
+  return { decls, body, lines: [`sq ${n}`, `sq ${n}`] };
+}
+
+function unitDynVec(rng, uid) {
+  const a = int(rng, 0, 30);
+  const b = int(rng, 31, 60);
+  const { tr, ty, decls } = dynPieces(uid, 'Sq', 'return "sq " + to_string(self.n);');
+  const body = [
+    `let s${uid}: ${ty} = ${ty} { n: ${a} };`,
+    `let t${uid}: ${ty} = ${ty} { n: ${b} };`,
+    `var v${uid}: Vec<&${tr}> = Vec::new();`,
+    `v${uid}.push(&s${uid});`,
+    `v${uid}.push(&t${uid});`,
+    printInt(`v${uid}.len()`),
+    printStr(`v${uid}[0].show()`),
+    printStr(`v${uid}[1].show()`),
+  ];
+  return { decls, body, lines: ['2', `sq ${a}`, `sq ${b}`] };
+}
+
+function unitDynOpt(rng, uid) {
+  const a = int(rng, 0, 40);
+  const { tr, ty, decls } = dynPieces(uid, 'Sq', 'return "sq " + to_string(self.n);');
+  const body = [
+    `let s${uid}: ${ty} = ${ty} { n: ${a} };`,
+    `let o${uid}: ?&${tr} = &s${uid};`,
+    printStr(`(o${uid} ?? &s${uid}).show()`),
+  ];
+  return { decls, body, lines: [`sq ${a}`] };
+}
+
+function unitDynBranch(rng, uid) {
+  const a = int(rng, 0, 30);
+  const b = int(rng, 31, 60);
+  const { tr, ty, decls } = dynPieces(uid, 'Sq', 'return "sq " + to_string(self.n);');
+  const body = [
+    `let s${uid}: ${ty} = ${ty} { n: ${a} };`,
+    `let t${uid}: ${ty} = ${ty} { n: ${b} };`,
+    `let k${uid}: int64 = 1;`,
+    `let m${uid}: &${tr} = match k${uid} { 1 => &s${uid}, _ => &t${uid} };`,
+    printStr(`m${uid}.show()`),
+    `let f${uid}: bool = false;`,
+    `let i${uid}: &${tr} = if f${uid} { &s${uid} } else { &t${uid} };`,
+    printStr(`i${uid}.show()`),
+  ];
+  return { decls, body, lines: [`sq ${a}`, `sq ${b}`] };
+}
+
+function unitTraitEnum(rng, uid) {
+  const r = int(rng, 1, 9);
+  const tr = `Show${uid}`;
+  const en = `Sh${uid}`;
+  const decls = [
+    `trait ${tr} { fn show(&self) -> string; }`,
+    `enum ${en} { Circ(int64), Dot }`,
+    `impl ${tr} for ${en} { fn show(&self) -> string { return match *self { ${en}::Circ(r) => "circ " + to_string(r), ${en}::Dot => "dot" }; } }`,
+    `fn describe${uid}(v: &${tr}) -> string { return v.show(); }`,
+  ];
+  const body = [
+    `let c${uid}: ${en} = ${en}::Circ(${r});`,
+    `let d${uid}: ${en} = ${en}::Dot;`,
+    printStr(`describe${uid}(&c${uid})`),
+    printStr(`describe${uid}(&d${uid})`),
+    `let p${uid}: &${tr} = &c${uid};`,
+    printStr(`p${uid}.show()`),
+  ];
+  return { decls, body, lines: [`circ ${r}`, 'dot', `circ ${r}`] };
+}
+
+function unitTraitPrim(rng, uid) {
+  const n = int(rng, 0, 40);
+  const tr = `Show${uid}`;
+  const holder = `Hold${uid}`;
+  const decls = [
+    `trait ${tr} { fn show(&self) -> string; }`,
+    `impl ${tr} for int32 { fn show(&self) -> string { return "i32 " + to_string(*self); } }`,
+    `fn describe${uid}(v: &${tr}) -> string { return v.show(); }`,
+    `struct ${holder} { w: &${tr} }`,
+  ];
+  const body = [
+    `let n${uid}: int32 = ${n};`,
+    printStr(`describe${uid}(&n${uid})`),
+    `let p${uid}: &${tr} = &n${uid};`,
+    printStr(`p${uid}.show()`),
+    `let h${uid}: ${holder} = ${holder} { w: &n${uid} };`,
+    printStr(`h${uid}.w.show()`),
+  ];
+  return { decls, body, lines: [`i32 ${n}`, `i32 ${n}`, `i32 ${n}`] };
+}
+
 function pickWeighted(rng, weights) {
   const total = weights.reduce((a, w) => a + w[2], 0);
   let x = rng() * total;
@@ -1301,6 +1463,14 @@ const UNITS = [
   ['closurecap', unitClosureCap, 4],
   ['leakcopy', unitLeakCopy, 3],
   ['leakstr', unitLeakStr, 3],
+  ['dynval', unitDynVal, 2],
+  ['dynfield', unitDynField, 2],
+  ['dynret', unitDynRet, 2],
+  ['dynvec', unitDynVec, 2],
+  ['dynopt', unitDynOpt, 2],
+  ['dynbranch', unitDynBranch, 2],
+  ['traitenum', unitTraitEnum, 3],
+  ['traitprim', unitTraitPrim, 3],
 ];
 
 // ---------------------------------------------------------------------------------------------
