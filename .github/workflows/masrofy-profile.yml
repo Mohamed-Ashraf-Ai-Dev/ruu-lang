@@ -94,11 +94,21 @@ jobs:
         run: |
           set -euxo pipefail
           bash .github/ci/emu-boot.sh
+          # emu-boot.sh finds adb at $ANDROID_HOME/platform-tools/adb; this step's own commands
+          # need it on PATH.
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb version
           mkdir -p shots
           adb install -r "$APK" 2>&1 | tee shots/install.txt
           adb root; sleep 3; adb wait-for-device
           SP="$RUU_NDK/simpleperf"
-          ls "$SP/bin/android/x86_64/simpleperf"
+          ls -l "$SP/bin/android/x86_64/simpleperf" "$SP/bin/linux/x86_64/simpleperf"
+          # The APK is built with RUU_KEEP_SYMBOLS=1, so its .so still has its symbol table; put a
+          # copy where the host simpleperf looks (--symdir), both flat and under its dso path.
+          mkdir -p symlib/lib/x86_64
+          unzip -o -j "$APK" 'lib/x86_64/*.so' -d symlib
+          cp symlib/*.so symlib/lib/x86_64/ 2>/dev/null || true
+          ls -l symlib symlib/lib/x86_64
           adb push "$SP/bin/android/x86_64/simpleperf" /data/local/tmp/simpleperf
           adb shell chmod 755 /data/local/tmp/simpleperf
           adb shell 'echo -1 > /proc/sys/kernel/perf_event_paranoid; setprop security.perf_harden 0' || true
@@ -120,7 +130,8 @@ jobs:
             "$HOSTSP" report -i shots/perf.data --symdir symlib --pids "$PID" --sort $how -n --percent-limit 0.3 --print-event-count > "shots/report-$(echo $how | tr , _).txt" 2>&1 || true
           done
           "$HOSTSP" report -i shots/perf.data --symdir symlib --pids "$PID" --sort symbol -n --children --percent-limit 0.5 -g caller > shots/report-children.txt 2>&1 || true
-          head -60 shots/report-dso_symbol.txt
+          head -40 shots/report-dso_symbol.txt
+          head -20 shots/report-comm_dso_symbol.txt
 
       - uses: actions/upload-artifact@v4
         if: always()
