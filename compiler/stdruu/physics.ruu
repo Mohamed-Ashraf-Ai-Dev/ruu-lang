@@ -128,6 +128,10 @@ pub struct World {
   // union-find over the island, `isl_root` restricts the contact solve to one island (-1 = all),
   // and `cap_hits` counts islands that reached the cap without going quiet.
   pub vel_cap: int64, pub cap_hits: int64, pub isl_root: int64, pub isl: Vec<int64>,
+  // The same islands as body lists, built once per step beside the union-find: `isl_head[root]` is
+  // the first body of that island and `isl_next[body]` the next, or -1. The adaptive loop walks one
+  // island's own members through these instead of every body in the world.
+  pub isl_head: Vec<int64>, pub isl_next: Vec<int64>, pub isl_roots: Vec<int64>,
   // The tolerance the adaptive loop iterates to, in its own units: `adapt_lin` is a speed in units
   // per second and `adapt_ang` a spin in radians per second, tested as two separate maxima so no
   // conversion between them is implied and neither can hide the other. Both default to the values
@@ -344,7 +348,8 @@ pub fn new(gx: float64, gy: float64) -> World {
   g2 = clampv(g2);
   return World {
     bodies: Vec::new(), shapes: Vec::new(), pairs: Vec::new(), joints: Vec::new(),
-    gx: g1, gy: g2, vel_iters: 10, pos_iters: 4, vel_cap: 50, cap_hits: 0, isl_root: -1, isl: Vec::new(), adapt_lin: 0.05, adapt_ang: 0.05,
+    gx: g1, gy: g2, vel_iters: 10, pos_iters: 4, vel_cap: 50, cap_hits: 0, isl_root: -1, isl: Vec::new(),
+    isl_head: Vec::new(), isl_next: Vec::new(), isl_roots: Vec::new(), adapt_lin: 0.05, adapt_ang: 0.05,
     fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8, capped: 0, sub: 1,
     sleep_enabled: true, sleep_lin: 0.05, sleep_ang: 0.05, sleep_after: 0.5,
     steps: 0, bp_pairs: 0, n_contacts: 0, n_spec: 0,
@@ -1859,6 +1864,38 @@ fn build_islands(w: &World) -> Vec<int64> {
   return parent;
 }
 
+// Each island's members as a linked list, built once per step from the union-find. The adaptive loop
+// used to ask the union-find about every body in the world once per island, and then scan every body
+// again to take the residual - O(bodies) per island, so O(bodies^2) per step for a pile whose islands
+// are mostly single bodies, which is exactly what a falling stack is before anything touches. The
+// lists make one island's scan cost its own size.
+fn build_island_lists(w: &mut World) {
+  let nb = w.bodies.len() as int64;
+  w.isl_head = Vec::new();
+  w.isl_next = Vec::new();
+  w.isl_roots = Vec::new();
+  var i: int64 = 0;
+  while i < nb {
+    w.isl_head.push(0 - 1);
+    w.isl_next.push(0 - 1);
+    i += 1;
+  }
+  i = 0;
+  while i < nb {
+    if w.bodies[i as uint64].alive && w.bodies[i as uint64].inv_mass > 0.0 && !w.bodies[i as uint64].sleeping {
+      let r = uf_find(&w.isl, i);
+      w.isl_next[i as uint64] = w.isl_head[r as uint64];
+      w.isl_head[r as uint64] = i;
+    }
+    i += 1;
+  }
+  i = 0;
+  while i < nb {
+    if w.isl_head[i as uint64] >= 0 { w.isl_roots.push(i); }
+    i += 1;
+  }
+}
+
 // The worst squared speed and squared spin in one island, over awake non-static bodies. A maximum
 // is exact and order-independent in floating point - max(a, b) gives the same bits whichever way
 // the bodies are visited - so this decision has no reduction order that could differ between
@@ -1875,16 +1912,13 @@ fn build_islands(w: &World) -> Vec<int64> {
 fn island_residual(w: &World, root: int64) -> (float64, float64) {
   var ml = 0.0;
   var ma = 0.0;
-  var i: int64 = 0;
-  let nb = w.bodies.len() as int64;
-  while i < nb {
-    if w.bodies[i as uint64].alive && w.bodies[i as uint64].inv_mass > 0.0 && !w.bodies[i as uint64].sleeping && uf_find(&w.isl, i) == root {
-      let lin = w.bodies[i as uint64].vx * w.bodies[i as uint64].vx + w.bodies[i as uint64].vy * w.bodies[i as uint64].vy;
-      let ang = w.bodies[i as uint64].w * w.bodies[i as uint64].w;
-      if lin > ml { ml = lin; }
-      if ang > ma { ma = ang; }
-    }
-    i += 1;
+  var i = w.isl_head[root as uint64];
+  while i >= 0 {
+    let lin = w.bodies[i as uint64].vx * w.bodies[i as uint64].vx + w.bodies[i as uint64].vy * w.bodies[i as uint64].vy;
+    let ang = w.bodies[i as uint64].w * w.bodies[i as uint64].w;
+    if lin > ml { ml = lin; }
+    if ang > ma { ma = ang; }
+    i = w.isl_next[i as uint64];
   }
   return (ml, ma);
 }
@@ -2007,26 +2041,16 @@ fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
   // that is the case where the cap rather than the solver is doing the work.
   if w.vel_cap > w.vel_iters {
     w.isl = build_islands(w);
-    var roots: Vec<int64> = Vec::new();
-    var bi: int64 = 0;
-    let nb2 = w.bodies.len() as int64;
-    while bi < nb2 {
-      if w.bodies[bi as uint64].alive && w.bodies[bi as uint64].inv_mass > 0.0 && !w.bodies[bi as uint64].sleeping {
-        let r = uf_find(&w.isl, bi);
-        var seen = false;
-        var si: uint64 = 0;
-        while si < roots.len() { if roots[si] == r { seen = true; } si += 1; }
-        if !seen { roots.push(r); }
-      }
-      bi += 1;
-    }
+    build_island_lists(w);
+    let nroots = w.isl_roots.len() as int64;
     let lin_tol = w.adapt_lin * w.adapt_lin;
     let ang_tol = w.adapt_ang * w.adapt_ang;
-    var ri: uint64 = 0;
-    while ri < roots.len() {
-      w.isl_root = roots[ri];
+    var ri: int64 = 0;
+    while ri < nroots {
+      let root = w.isl_roots[ri as uint64];
+      w.isl_root = root;
       var used: int64 = 0;
-      var res = island_residual(w, roots[ri]);
+      var res = island_residual(w, root);
       while (res.0 > lin_tol || res.1 > ang_tol) && w.vel_iters + used < w.vel_cap {
         var k2: int64 = 0;
         while k2 < 10 {
@@ -2035,7 +2059,7 @@ fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
           k2 += 1;
         }
         used += 10;
-        res = island_residual(w, roots[ri]);
+        res = island_residual(w, root);
       }
       if res.0 > lin_tol || res.1 > ang_tol { w.cap_hits += 1; }
       ri += 1;
