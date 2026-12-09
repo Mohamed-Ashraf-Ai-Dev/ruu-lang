@@ -2,6 +2,71 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## Unreleased (branch `physics/raycast-rel`)
+
+- **Behaviour fix: a joint wakes the body it is about to move.** A body asleep on the floor at y 9.0,
+  given a distance joint to a static anchor with rest length 1.0, travelled the whole six units to y 3.0
+  at 1.6 units per step while reporting asleep true and vy 0.0 at the end of every step. The joint was
+  solved; the flag was wrong. `integrate_positions` skips sleeping bodies and the joint position solve
+  did not, so the movement was positional. `add_joint` now wakes both ends, which covers every
+  `add_*_joint` kind, and `joint_apply_pos` wakes a sleeping body before correcting it, gated on the
+  displacement exceeding `SLOP` - measured, a resting joint corrects by 0 and a five-link chain by at
+  most 1.88475e-07, so the gate errs loose to keep joint-held islands asleep.
+  `tests/game/physics_joint_attach.ruu` (ja-a) to (ja-d).
+  Negative result recorded: removing the zeroing pass that 5da9242 added does not isolate anything,
+  because forces are integrated for sleeping bodies and nothing zeroes them, so the sleep timer never
+  accumulates and the body never sleeps at all.
+
+- **Behaviour fix: removing a joint wakes the bodies it was holding.** `remove_joint` cleared the
+  joint's alive flag and nothing else, so a body asleep under that joint stayed asleep and stayed where
+  the joint left it, in mid-air. Measured on the interpreter at 1/60 s steps, a box held at y 6.0 by a
+  distance joint to a static anchor was still asleep at y 6.0 three hundred steps after the joint was
+  removed; with both ends woken it falls to 131.41666666666666, which is 125.41666666666666 of free
+  fall, and that matches the same world with the body woken by hand to the bit. A joint that breaks
+  already woke both ends; this is the same rule for the other way a joint stops existing.
+  `tests/game/physics_joint_remove.ruu` (jr-a) to (jr-d).
+
+- **Behaviour fix: a body woken mid-step no longer misses the forces the step integrated without it.**
+  `integrate_forces` skipped sleeping bodies, so a body woken later in the same step (collect_pairs wakes
+  it before the solve) entered the solve without that step's gravity while still warm-starting the stored
+  support impulse - an impulse that exists only to cancel that gravity. It entered the solve moving up
+  0.1635 units/s instead of ~0. Measured on the (ah) scene, crate final x against a never-sleeping
+  control: 60 units/s -3.552713678800501e-15 (was -0.011341984490542245), 600 units/s 0.0 (unchanged),
+  6000 units/s 0.0 (was -0.02190552150318581), frictionless arm 0.0. Forces are now integrated for
+  sleeping bodies too, and a pass before the sleep verdict zeroes their velocity again, so the only
+  window where a sleeping body carries a nonzero velocity is between integrate_forces and that pass and
+  the sleep timer needs no change. `tests/game/physics_wake.ruu` (wa), (wc), (wd).
+
+- **A character is told which body ran into it and how hard.** `Character` gains `hit_body`,
+  `hit_speed` and `hit_impulse`, set by `step_character` on every step: the fastest body closing on
+  the disc, the relative normal speed at contact, and that speed times the body's mass. A character is
+  not a solver body, so a crate that slides into one passes through it and no contact list mentions
+  it; the number a game needs for damage did not exist. Measured: a crate of mass 1 dropped onto a
+  still character reports 5.886 units/s, equal to its own velocity to the bit and 1.3% under
+  `sqrt(2*g*d)` for the 1.81485 units it fell; a crate at 4 units/s on friction 0.4 reports 1.6456
+  after 1.67406 units of runway against `sqrt(v0^2 - 2*mu*g*d)` = 1.6917; a crate that friction stops
+  short of the character reports nothing on all 180 frames; a character walking at 3.0 into a wall
+  reports 3.0, because the number is relative. `tests/game/physics_impact.ruu`, six cases.
+
+- **Behaviour change: the character controller's default slope threshold moved from -0.75 to -0.643.**
+  The field is the y component of the surface normal at the steepest face the controller treats as
+  ground, compared inclusively, so -0.75 admitted faces up to 41.4 degrees and -0.643 admits up to 50.
+  A 45 degree slope, which a level has, used to read as not grounded on every frame: the character
+  reached the face, sat at the right distance from it, and slid back down it. It now climbs it and
+  keeps contact while climbing (123 grounded frames of 240 on the interpreter at 3 units a second),
+  and a 50 degree face still stops it. A program that relied on the old value stops at 41.4 degrees
+  only if it passes `slope` explicitly; one that used the default now climbs a 45 degree slope.
+
+- **Behaviour change: a one-way platform is now one-way for dynamic bodies too.** Until now the one-way
+  rule lived only in the cast path, so a crate dropped on a one-way platform was stopped from both
+  sides by the solver. `rebuild_pairs` now drops the manifold when the one-way body's normal-y sign
+  says the other body is below it: a crate dropped from above rests on the platform, and a crate
+  thrown up from below passes through. A program that relied on a one-way body acting as a solid wall
+  for dynamic bodies will see those bodies pass through it from below.
+
+- **The save record gained three fields per body (`conv_speed`, `conv_dir_x`, `conv_dir_y`) after `carry_y`.**
+  A save written by an older build of this branch will not load into a newer one: the body record is positional
+  and the format version is still 1.0. Nothing in a program changes unless it saves and reloads across builds.
 ## 1.0.2
 
 A release from the release line that fixes the reason Arabic text was not appearing on Android:

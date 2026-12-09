@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Cost of the swept-disc query: 100 static 2x2 boxes in a row, and N casts of a radius-0.5 disc
+// from a moving origin, plus the same loop with a plain raycast and a loop of casts that hit
+// nothing, so the broadphase and the narrowphase can be told apart.
+// Prints four timings in milliseconds and a checksum, so the harness can time it and compare
+// backends. N is 20000 here: the interpreter needs 2000, where one cast is 6.06 ms.
+// Measured on a3e278b with the cast added, 20000 casts, microseconds per call:
+//   js   raycast 78.7  cast 619.0  cast with no hit 28.7
+//   llvm raycast  9.8  cast 131.9  cast with no hit  3.6
+//   wasm raycast 10.4  cast 105.5  cast with no hit  4.8
+// The cast costs 8x (js), 13x (llvm) and 10x (wasm) a raycast that hits the same face, and the
+// gap is not explained yet; the arc arm runs four ray-circle solves and the edge arm rotates
+// every vertex, which does not account for all of it. Nothing here is asserted - this file is a
+// measurement, and physics_bench.ruu is the same idea for the solver.
+//
+// The last number is a sensor frame: one overlaps_circle against 100 sensor circles plus the
+// entered/exited diff, moving one unit per frame so a sensor flips every other frame (20000 frames,
+// 10000 flips). Microseconds per frame:
+//   js 42.2, llvm 5.35, wasm 5.55; interpreter 379.5 at n=2000.
+// That is the whole cost of "did I enter this trigger", query and diff together.
+import physics;
+
+fn main() {
+  var w = physics::new(0.0, 0.0);
+  var i: int64 = 0;
+  while i < 100 {
+    physics::add_static_box(&mut w, (i as float64) * 4.0, 0.0, 2.0, 2.0);
+    i += 1;
+  }
+  let n: int64 = 20000;
+  let t0 = time::now_millis();
+  var acc = 0.0;
+  i = 0;
+  while i < n { acc = acc + (i as float64) * 1.0e-9; i += 1; }
+  let t1 = time::now_millis();
+  var rhits: int64 = 0;
+  i = 0;
+  while i < n {
+    let ox = -200.0 - (i % 50) as float64;
+    let h = physics::raycast(&w, ox, 0.0, 400.0, 0.0) ?? physics::no_ray();
+    if h.fraction <= 1.0 { rhits += 1; }
+    i += 1;
+  }
+  let t15 = time::now_millis();
+  var hits: int64 = 0;
+  var lastx = 0.0;
+  i = 0;
+  while i < n {
+    let ox = -200.0 - (i % 50) as float64;
+    let h = physics::cast_circle(&w, ox, 0.0, 0.5, 400.0, 0.0) ?? physics::no_ray();
+    if h.fraction <= 1.0 { hits += 1; lastx = h.x; }
+    i += 1;
+  }
+  let t2 = time::now_millis();
+  var misses: int64 = 0;
+  i = 0;
+  while i < n {
+    let h = physics::cast_circle(&w, 0.0, 500.0, 0.5, 0.0, 10.0) ?? physics::no_ray();
+    if h.fraction > 1.0 { misses += 1; }
+    i += 1;
+  }
+  let t3 = time::now_millis();
+  // A sensor frame: an overlap query plus the entered/exited diff, against 100 sensor circles.
+  var sw = physics::new(0.0, 0.0);
+  var sp: int64 = 0;
+  while sp < 100 {
+    let one = physics::add_static_circle(&mut sw, (sp as float64) * 4.0, 0.0, 1.0);
+    physics::set_sensor(&mut sw, one, true);
+    sp += 1;
+  }
+  var prev: Vec<int64> = Vec::new();
+  var flips: int64 = 0;
+  let t4 = time::now_millis();
+  var j: int64 = 0;
+  while j < n {
+    let now = physics::overlaps_circle(&sw, (j % 400) as float64, 0.0, 1.5);
+    let en = physics::entered(&prev, &now);
+    let ex = physics::exited(&prev, &now);
+    flips += (en.len() as int64) + (ex.len() as int64);
+    prev = now;
+    j += 1;
+  }
+  let t5 = time::now_millis();
+  print("baseline " + to_string(t1 - t0) + " ray " + to_string(t15 - t1) + " rhits " + to_string(rhits) + " ms cast " + to_string(t2 - t1) + " ms miss " + to_string(t3 - t2) + " ms hits " + to_string(hits) + " misses " + to_string(misses) + " lastx " + to_string(lastx) + " acc " + to_string(acc) + " ms sensor " + to_string(t5 - t4) + " flips " + to_string(flips));
+}

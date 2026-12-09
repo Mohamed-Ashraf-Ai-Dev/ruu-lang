@@ -1,0 +1,170 @@
+// Conveyors: a surface that moves under whatever stands on it.
+//
+// A belt is not a mover. The body does not move and takes no force; the only thing that knows about it is
+// the friction solve, which drives the relative SURFACE velocity to zero instead of the relative body
+// velocity, and the character controller, which carries whatever stands on it at the surface speed. That is
+// why a belt on a static box and a belt on a kinematic platform are the same rule and not two features.
+import fmath;
+import physics;
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (a) A crate on a static belt comes up to the belt's speed and is then carried at it, and the same box
+  // with no belt is the control that never moves. Friction is what does the work, so the crate slips while
+  // it catches up and the slip is v^2/(2*mu*g) - the same number the kinematic platform case measures,
+  // which is the claim that a belt is a surface and not a second implementation of carrying.
+  var wa = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wa, 1.0 / 60.0);
+  let belt_a = physics::add_static_box(&mut wa, 0.0, 0.0, 60.0, 1.0);
+  let crate_a = physics::add_box(&mut wa, 0.0, -0.76, 0.5, 0.5, 1.0);
+  physics::set_friction(&mut wa, belt_a, 0.4);
+  physics::set_friction(&mut wa, crate_a, 0.4);
+  var ai: int64 = 0;
+  while ai < 15 { physics::step(&mut wa, 1.0 / 60.0); ai += 1; }
+  let a_x0 = physics::x(&wa, crate_a);
+  let a_set = physics::set_conveyor(&mut wa, belt_a, 4.0);
+  ai = 0;
+  while ai < 150 { physics::step(&mut wa, 1.0 / 60.0); ai += 1; }
+  let a_vx = physics::velocity_x(&wa, crate_a);
+  let a_moved = physics::x(&wa, crate_a) - a_x0;
+  let a_belt_still = physics::x(&wa, belt_a);
+  // The control: the same world with the belt at zero.
+  var wc = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wc, 1.0 / 60.0);
+  let belt_c = physics::add_static_box(&mut wc, 0.0, 0.0, 60.0, 1.0);
+  let crate_c = physics::add_box(&mut wc, 0.0, -0.76, 0.5, 0.5, 1.0);
+  physics::set_friction(&mut wc, belt_c, 0.4);
+  physics::set_friction(&mut wc, crate_c, 0.4);
+  let c_x0 = physics::x(&wc, crate_c);
+  ai = 0;
+  while ai < 165 { physics::step(&mut wc, 1.0 / 60.0); ai += 1; }
+  let c_vx = physics::velocity_x(&wc, crate_c);
+  let c_moved = physics::x(&wc, crate_c) - c_x0;
+  let a_ok = a_set && fmath::abs(a_vx - 4.0) < 0.02 && a_moved > 7.0 && a_belt_still == 0.0 &&
+    fmath::abs(c_vx) < 1.0e-9 && fmath::abs(c_moved) < 0.01;
+  print((if a_ok { "PASS " } else { "FAIL " }) +
+    "a static belt carries a crate at its surface speed: the crate reached " + to_string(a_vx) +
+    " units/s and moved " + to_string(a_moved) + " units while the belt body itself stayed at x " +
+    to_string(a_belt_still) + ", and the same crate with the belt at zero reached " + to_string(c_vx) +
+    " units/s and moved " + to_string(c_moved));
+  if !a_ok { fails += 1; }
+
+  // (b) A character standing on a belt is carried at the belt's speed with no input and no code in the game.
+  var wb = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wb, 1.0 / 60.0);
+  let belt_b = physics::add_static_box(&mut wb, 0.0, 0.0, 20.0, 1.0);
+  let b_set = physics::set_conveyor(&mut wb, belt_b, 3.0);
+  var bc = physics::character(0.0, -1.0, 0.4);
+  var bi: int64 = 0;
+  while bi < 30 {
+    physics::step(&mut wb, 1.0 / 60.0);
+    physics::step_character(&mut wb, &mut bc, 0.0, 1.0 / 60.0, false, false);
+    bi += 1;
+  }
+  let b_x0 = bc.x;
+  let b_y0 = bc.y;
+  bi = 0;
+  while bi < 60 {
+    physics::step(&mut wb, 1.0 / 60.0);
+    physics::step_character(&mut wb, &mut bc, 0.0, 1.0 / 60.0, false, false);
+    bi += 1;
+  }
+  let b_ride = bc.x - b_x0;
+  let b_dy = bc.y - b_y0;
+  let b_ok = b_set && bc.grounded && fmath::abs(b_ride - 3.0) < 0.01 && fmath::abs(b_dy) < 0.01;
+  print((if b_ok { "PASS " } else { "FAIL " }) +
+    "a character on a belt is carried by it: one second of a belt at 3 units/s moved the character " +
+    to_string(b_ride) + " in x and " + to_string(b_dy) + " in y, grounded " +
+    to_string((if bc.grounded { 1 } else { 0 })));
+  if !b_ok { fails += 1; }
+
+  // (c) A belt running into a wall stops the character at the wall. The belt move goes through the same
+  // step move as the player's own walking, so the wall is the wall and not something the belt can push
+  // through. The belt is 5 units/s, so without that it would travel 7.5 units into a wall 2.1 units away.
+  var wd = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wd, 1.0 / 60.0);
+  let belt_d = physics::add_static_box(&mut wd, 0.0, 0.0, 20.0, 1.0);
+  physics::set_conveyor(&mut wd, belt_d, 5.0);
+  let wall = physics::add_static_box(&mut wd, 3.0, -2.0, 1.0, 4.0);
+  var dc = physics::character(-1.0, -1.0, 0.4);
+  var di: int64 = 0;
+  while di < 30 {
+    physics::step(&mut wd, 1.0 / 60.0);
+    physics::step_character(&mut wd, &mut dc, 0.0, 1.0 / 60.0, false, false);
+    di += 1;
+  }
+  di = 0;
+  while di < 90 {
+    physics::step(&mut wd, 1.0 / 60.0);
+    physics::step_character(&mut wd, &mut dc, 0.0, 1.0 / 60.0, false, false);
+    di += 1;
+  }
+  // The wall's left face is x 2.5, so a disc of radius 0.4 stops at 2.1; the cast leaves its own gap on
+  // top of that, which is what the 0.15 below is. The claim is that the belt cannot push it past.
+  let d_ok = dc.x < 2.15 && dc.x > 1.8;
+  print((if d_ok { "PASS " } else { "FAIL " }) +
+    "a belt into a wall stops the character at the wall: it ended at x " + to_string(dc.x) +
+    " against a wall face that puts a 0.4 disc at 2.1, leaving a gap of " + to_string(2.1 - dc.x) +
+    " from the cast, after 1.5 seconds of a 5 units/s belt that would have carried it 7.5 units to 6.5");
+  if !d_ok { fails += 1; }
+
+  // (d) The slip on a static belt is the same formula the kinematic platform measures, v^2/(2*mu*g): a belt
+  // is a surface speed and the carrying is friction, whichever body it is on.
+  var we = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut we, 1.0 / 60.0);
+  let belt_e = physics::add_static_box(&mut we, 0.0, 0.0, 60.0, 1.0);
+  let crate_e = physics::add_box(&mut we, 0.0, -0.76, 0.5, 0.5, 1.0);
+  physics::set_friction(&mut we, belt_e, 0.4);
+  physics::set_friction(&mut we, crate_e, 0.4);
+  var ei: int64 = 0;
+  while ei < 15 { physics::step(&mut we, 1.0 / 60.0); ei += 1; }
+  let e_x0 = physics::x(&we, crate_e);
+  physics::set_conveyor(&mut we, belt_e, 6.0);
+  ei = 0;
+  while ei < 150 { physics::step(&mut we, 1.0 / 60.0); ei += 1; }
+  // Slip = how far the belt's surface travelled minus how far the crate did.
+  let e_slip = 6.0 * (150.0 / 60.0) - (physics::x(&we, crate_e) - e_x0);
+  let e_pred = 36.0 / (2.0 * 0.4 * 9.81);
+  let e_ok = fmath::abs(e_slip - e_pred) < 0.02 + 0.05 * e_pred;
+  print((if e_ok { "PASS " } else { "FAIL " }) +
+    "a static belt slips a crate v^2/(2*mu*g): at 6 units/s the crate slipped " + to_string(e_slip) +
+    " against a predicted " + to_string(e_pred));
+  if !e_ok { fails += 1; }
+
+  // (e) A belt on a ramp runs along the face, not along x. One direction and one speed is the model: the
+  // direction is the ramp's own tangent, so a crate on it is carried along the slope instead of being pushed
+  // horizontally into the face. At 15 degrees with the belt at 3 units/s the surface velocity is
+  // (3 cos 15, 3 sin 15) = (2.897777478867205, 0.7764571353075622), and the crate has to end up moving at
+  // exactly that, because it has caught up with the belt.
+  let rth = 0.2617993877991494;
+  var wf = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wf, 1.0 / 60.0);
+  let ramp = physics::add_static_box_rot(&mut wf, 0.0, 0.0, 40.0, 1.0, rth);
+  let rcrate = physics::add_box(&mut wf, 0.0, -1.2, 0.5, 0.5, 1.0);
+  physics::set_friction(&mut wf, ramp, 0.4);
+  physics::set_friction(&mut wf, rcrate, 0.4);
+  let f_dir = physics::set_conveyor_dir(&mut wf, ramp, fmath::cos(rth), fmath::sin(rth));
+  let f_sp = physics::set_conveyor(&mut wf, ramp, 3.0);
+  var fi: int64 = 0;
+  while fi < 20 { physics::step(&mut wf, 1.0 / 60.0); fi += 1; }
+  let f_y0 = physics::y(&wf, rcrate);
+  fi = 0;
+  while fi < 150 { physics::step(&mut wf, 1.0 / 60.0); fi += 1; }
+  let f_vx = physics::velocity_x(&wf, rcrate);
+  let f_vy = physics::velocity_y(&wf, rcrate);
+  let f_px = 3.0 * fmath::cos(rth);
+  let f_py = 3.0 * fmath::sin(rth);
+  let f_dirx = physics::conveyor_dir_x(&wf, ramp);
+  let f_diry = physics::conveyor_dir_y(&wf, ramp);
+  let f_ok = f_dir && f_sp && fmath::abs(f_vx - f_px) < 0.01 && fmath::abs(f_vy - f_py) < 0.01 &&
+    fmath::abs(f_dirx - fmath::cos(rth)) < 1.0e-12 && fmath::abs(f_diry - fmath::sin(rth)) < 1.0e-12;
+  print((if f_ok { "PASS " } else { "FAIL " }) +
+    "a belt on a ramp runs along the face: the direction reads (" + to_string(f_dirx) + ", " + to_string(f_diry) +
+    "), the crate's velocity is (" + to_string(f_vx) + ", " + to_string(f_vy) + ") against the belt surface (" +
+    to_string(f_px) + ", " + to_string(f_py) + "), and it has climbed from y " + to_string(f_y0) + " to y " +
+    to_string(physics::y(&wf, rcrate)));
+  if !f_ok { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}
