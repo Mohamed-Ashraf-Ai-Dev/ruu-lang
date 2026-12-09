@@ -4,6 +4,21 @@
 // tests/canvas_host.test.js and the report in docs/CANVAS.md describe how.
 import canvas;
 
+// How many checks this program intends to run before the completeness check at the end.
+//
+// `done` is printed from inside the request_frame callback, so it means the frame fired, not that
+// every group in main() ran. Commenting out a single call in main() still prints done, with fewer
+// ok lines and no FAIL - measured: with fonts() commented out the page prints 91 ok, 0 FAIL, done.
+// So "done and no FAIL" only means "everything that ran passed". The check at the end is what makes
+// it mean "every intended check ran", and it is the page that owns the number rather than the
+// harness: tests/canvas_host.test.js asserts nothing about a count, because a floor there was three
+// lines of headroom on a browser-produced number and could not tell a skipped check from a flaky one.
+// A module-level counter incremented inside check() reported 89 on the wasm backend while all 93
+// checks printed ok, so the page does not count itself; it states what it intends to run and the
+// harness compares that against the ok lines it can see. One number, no mutable state, and it
+// cannot disagree with itself across backends.
+var INTENDED_CHECKS: int32 = 93;
+
 fn check(name: string, ok: bool) {
   if ok { print("ok " + name); } else { print("FAIL " + name); }
 }
@@ -455,6 +470,9 @@ fn frames() {
     canvas::fill_all(c, "#123456");
     check("request_frame runs with a time", n == 1 && t > 0.0);
     print("done");
+    // After done, so the harness can compare it against the ok lines it received. Printed rather
+    // than asserted here because the count has to be read by whatever received the page's output.
+    print("intended " + to_string(INTENDED_CHECKS));
   });
   check("request_frame id", id > 0);
   let id2 = canvas::request_frame(|t: float64| { check("cancelled frame must not run", false); });
