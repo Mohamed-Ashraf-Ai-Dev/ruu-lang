@@ -48,6 +48,18 @@ const SHAPES = [
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
   { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
+  // Regression shape: a string local in a function's base block, returned to the caller. It leaked
+  // 32 B a call until the return-path free landed and it must stay at the floor.
+  { shape: 'baseblock', expect: 'freed', what: 'a string local in a function base block, returned' },
+  // A shape that leaks TODAY: a fresh call result assigned into an existing local. It is declared
+  // leaking with the floor its own number must stay above, so the gate prints what is still leaking
+  // instead of hiding it, and it fails the day the fixture stops leaking - because then the shape is
+  // no longer exercising what it was written for and has to be flipped to `freed`, not quietly kept.
+  // Judged by the live-block counter, not by RSS: measured at 100k and 200k iterations this shape
+  // leaks exactly one block a call (LIVE 100,008 -> 200,008) while peak RSS moves 96 kB for 100k
+  // more blocks, so RSS cannot see it. A shape invisible to one reader and visible to the other is
+  // the reason the gate has two.
+  { shape: 'assigncall', expect: 'leak', judge: 'blocks', min: 0.5, what: 'a fresh call result assigned into an existing local' },
 ];
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-leakcheck-'));
@@ -90,6 +102,33 @@ function peak(cmd, args) {
   return Number(m[1]) * 1024;
 }
 
+// A flat line is not evidence that a program ran. A fixture that fails to build, dies on a missing
+// capability or exits before the loop reports the same flat line as a program that freed everything,
+// and the first version of another harness in this repo produced exactly that: a clean zero for every
+// shape from a program that never executed. So every shape has to say it ran, in its own output, at
+// the same n the measurement used.
+// The exact reader: tools/leak/mtrack_live.c interposes malloc and prints the blocks still live at
+// exit. It sees a leak that peak RSS cannot, and it costs a cc and an LD_PRELOAD.
+function buildShim() {
+  const so = join(work, 'mtrack_live.so');
+  const r = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(root, 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  return r.status === 0 ? so : null;
+}
+function liveRun(cmd, args, preload) {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: preload } });
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(`${r.stdout ?? ''}${r.stderr ?? ''}`);
+  return m ? { blocks: Number(m[1]), bytes: Number(m[2]) } : null;
+}
+
+function ran(cmd, args, shape, count) {
+  const r = spawnSync(cmd, [...args, shape, String(count)], { encoding: 'utf8' });
+  const marker = `done ${shape} ${count}`;
+  if (r.status !== 0) return `exit ${r.status}`;
+  if (!(r.stdout ?? '').includes(marker)) return `no "${marker}" in its output`;
+  return null;
+}
+
+const shim = buildShim();
 const rows = [];
 for (const b of BACKENDS) {
   if (only && b.name !== only) continue;
@@ -102,7 +141,13 @@ for (const b of BACKENDS) {
       continue;
     }
     const perIter = (c - a) / n;
-    rows.push({ backend: b.name, ...s, peakN: a, peak2N: c, perIter });
+    const row = { backend: b.name, ...s, peakN: a, peak2N: c, perIter, didRun: ran(b.cmd, b.pre, s.shape, n) };
+    if (s.judge === 'blocks' && b.name === 'llvm' && shim) {
+      const l1 = liveRun(b.cmd, [...b.pre, s.shape, String(n)], shim);
+      const l2 = liveRun(b.cmd, [...b.pre, s.shape, String(n * 2)], shim);
+      if (l1 && l2) { row.blocks = (l2.blocks - l1.blocks) / n; row.bytesPerCall = (l2.bytes - l1.bytes) / n; }
+    }
+    rows.push(row);
   }
 }
 
@@ -126,12 +171,57 @@ if (json) {
     // node's heap, which grows lazily and is collected later, so it is an upper bound and never a
     // pass or a failure. The exact wasm figure is tests/wasm_leak.test.js, which reads the wasm heap.
     const exact = r.backend === 'llvm';
-    const bad = exact && r.expect === 'freed' && r.perIter > threshold;
-    const result = !exact ? 'upper bound (node GC)'
+    // The unit belongs to the reader: a blocks-judged shape is compared against blocks per call, not
+    // against the byte bar, or a one-block-a-call leak would pass as "1.0 is less than 8".
+    const bar = r.judge === 'blocks' ? 0.5 : threshold;
+    const floor = r.min ?? bar;
+    const measured = r.judge === 'blocks' ? r.blocks : r.perIter;
+    // A shape whose exact reader did not report is a failure, never a zero: the reader that was
+    // asked to judge it did not answer, which is the same defect as a program that did not run.
+    const silent = r.judge === 'blocks' && typeof r.blocks !== 'number';
+    const bad = exact && (silent || (typeof measured === 'number'
+      && (r.expect === 'leak' ? measured < floor : measured > bar)));
+    const result = r.didRun ? `DID NOT RUN: ${r.didRun}`
+      : !exact ? 'upper bound (node GC)'
+      : r.expect === 'leak' && !bad ? `LEAK (known, tracked)${r.judge === 'blocks' ? ` ${r.blocks.toFixed(1)} blocks/call` : ''}`
+      : silent ? 'NO ANSWER (the exact reader did not report; not a zero)'
+      : bad && r.expect === 'leak' ? `LEAK MISSING (under its ${floor} floor: flip it to freed)`
       : bad ? 'LEAK (regression)'
-      : r.perIter > threshold ? 'over the bar' : 'zero';
+      : (r.judge === 'blocks' ? r.blocks : r.perIter) > bar ? 'over the bar' : 'zero';
     console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(11)}  ${result}`);
   }
 }
-const regressions = rows.filter((r) => !r.error && r.backend === 'llvm' && r.expect === 'freed' && r.perIter > threshold);
-process.exit(regressions.length ? 1 : 0);
+// What this gate cannot see, printed on every run so nobody has to read the source to find out:
+// - a program that allocates nothing reports zero, and that zero means nothing. `assigncall` is the
+//   shape that must stay positive, and it is why a zero from a fixture is never taken on its own.
+// - peak RSS is a high-water mark: a leak that is allocated and released inside one iteration shows
+//   a flat line. A lost block of the same size does not. Two readers, two questions.
+// - reachable-but-never-freed (a cache, a font loaded once) counts as live, so this is growth per
+//   call, not a claim that nothing is leaked.
+// - only the allocator path is seen; mmap, stack and static storage are invisible.
+if (!json) {
+  console.log('');
+  console.log('cannot see: a program that allocates nothing (the leak shape above is what keeps a zero');
+  console.log('            honest); a leak released inside the same iteration (flat RSS, real lost block);');
+  console.log('            reachable-but-never-freed; anything outside the allocator path.');
+}
+// A shape that could not be built or run is a failure on the backend the gate enforces: the row is
+// SKIPPED in the table, and a skipped row that exits zero is how a gate reports an all-clear for a
+// program that never executed.
+const failures = rows.filter((r) => r.backend === 'llvm' && (r.error || r.didRun
+  || (r.judge === 'blocks' && typeof r.blocks !== 'number')
+  || (typeof (r.judge === 'blocks' ? r.blocks : r.perIter) === 'number'
+    && (r.expect === 'leak' ? (r.judge === 'blocks' ? r.blocks : r.perIter) < (r.min ?? threshold)
+      : (r.judge === 'blocks' ? r.blocks : r.perIter) > (r.judge === 'blocks' ? 0.5 : threshold)))));
+if (!json && failures.length) {
+  console.log('');
+  for (const f of failures) {
+    const seen = f.judge === 'blocks'
+      ? (typeof f.blocks === 'number' ? `${f.blocks.toFixed(1)} blocks/call` : 'the exact reader did not report')
+      : `${f.perIter.toFixed(1)} B/iteration`;
+    const want = f.expect === 'leak'
+      ? `at least ${f.judge === 'blocks' ? (f.min ?? 0.5) : (f.min ?? threshold)}` : `at most ${f.judge === 'blocks' ? 0.5 : threshold}`;
+    console.log(`FAIL ${f.shape}: ${f.error ?? f.didRun ?? `${seen}, expected ${want}`}`);
+  }
+}
+process.exit(failures.length ? 1 : 0);
