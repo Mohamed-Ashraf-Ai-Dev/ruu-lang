@@ -1233,6 +1233,7 @@ function unitLeakCopy(rng, uid) {
 
 function unitLeakStr(rng, uid) {
   const reps = 3;
+  const decls = [];
   const body = [
     `var acc${uid}: int64 = 0;`,
     `var j${uid}: int64 = 0;`,
