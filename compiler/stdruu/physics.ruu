@@ -245,11 +245,12 @@ pub struct Body {
   // character standing on it. Cleared at the start of every step so a stale delta can never be
   // applied twice.
   pub carry_x: float64, pub carry_y: float64,
-  // The speed of this body's surface along x, in units per second: what a conveyor belt is. It is a
-  // property of the surface and not a motion - the body itself does not move, so a belt is usually static.
-  // Friction drags whatever rests on the body toward this speed, and a character standing on it is carried
-  // by it. Zero on every body that has not asked for one, so nothing that existed before changes.
-  pub conv_x: float64,
+  // A conveyor belt: one direction and one speed. The surface moves at conv_speed * (conv_dir_x, conv_dir_y)
+  // units per second. One direction and one speed rather than a velocity pair, because a belt on a curved
+  // ramp wants the direction to follow the surface at the contact point, and a pair of numbers would have to
+  // become three. The direction defaults to +x, so a flat belt is still one number, and the speed defaults to
+  // zero, so nothing that existed before changes.
+  pub conv_speed: float64, pub conv_dir_x: float64, pub conv_dir_y: float64,
   // The shapes this body carries besides its own: `parts` holds a shape id per part and (pox, poy,
   // pang) its offset and angle in the body's frame, so one body can be an L, a T, a hull with a
   // separate head and foot, or a hurtbox the player never sees. They are shapes on THIS body, not
@@ -529,7 +530,7 @@ fn empty_body() -> Body {
     mass: 0.0, inv_mass: 0.0, inertia: 0.0, inv_inertia: 0.0,
     restitution: 0.0, friction: 0.4,
     linear_damping: 0.0, angular_damping: 0.0,
-    gravity_scale: 1.0, sleep_time: 0.0, carry_x: 0.0, carry_y: 0.0, conv_x: 0.0,
+    gravity_scale: 1.0, sleep_time: 0.0, carry_x: 0.0, carry_y: 0.0, conv_speed: 0.0, conv_dir_x: 1.0, conv_dir_y: 0.0,
     parts: Vec::new(), pox: Vec::new(), poy: Vec::new(), pang: Vec::new(),
     trigger: false, trig_prev: Vec::new(), trig_enter: Vec::new(), trig_exit: Vec::new(),
     min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0,
@@ -865,16 +866,38 @@ pub fn set_platform_spin(w: &mut World, id: int64, av: float64) -> bool {
 // A conveyor belt: the speed of this body's surface along x. Whatever rests on the body is dragged toward
 // that speed by the friction it already has, and a character standing on it is carried by it. It is not a
 // motion, so the body does not move: a belt is usually a static box with a surface speed.
-pub fn set_conveyor(w: &mut World, id: int64, vx0: float64) -> bool {
-  if !valid(w, id) || !fin(vx0) { return false; }
-  w.bodies[id as uint64].conv_x = clampv(vx0);
+pub fn set_conveyor(w: &mut World, id: int64, speed: float64) -> bool {
+  if !valid(w, id) || !fin(speed) { return false; }
+  w.bodies[id as uint64].conv_speed = clampv(speed);
+  wake(w, id);
+  return true;
+}
+
+// The direction the surface runs in, which is what a belt on a ramp needs: the tangent of the face it is on.
+// It is normalised here, so a caller can pass the face's own axis without normalising it first.
+pub fn set_conveyor_dir(w: &mut World, id: int64, dx: float64, dy: float64) -> bool {
+  if !valid(w, id) || !fin(dx) || !fin(dy) { return false; }
+  let len = glmath::sqrt(dx * dx + dy * dy);
+  if !(len > 1.0e-9) { return false; }
+  w.bodies[id as uint64].conv_dir_x = dx / len;
+  w.bodies[id as uint64].conv_dir_y = dy / len;
   wake(w, id);
   return true;
 }
 
 pub fn conveyor(w: &World, id: int64) -> float64 {
   if !valid(w, id) { return 0.0; }
-  return w.bodies[id as uint64].conv_x;
+  return w.bodies[id as uint64].conv_speed;
+}
+
+pub fn conveyor_dir_x(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 1.0; }
+  return w.bodies[id as uint64].conv_dir_x;
+}
+
+pub fn conveyor_dir_y(w: &World, id: int64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  return w.bodies[id as uint64].conv_dir_y;
 }
 
 pub fn platform_velocity_x(w: &World, id: int64) -> float64 {
@@ -2454,7 +2477,10 @@ fn solve_contacts_velocity(w: &mut World) {
       // zero is the relative SURFACE velocity, not the relative body velocity. With both surfaces still
       // (conv_x zero on both) this is exactly the old expression, which is why nothing that existed before
       // changes; with a belt it makes the crate follow the belt and stop following when it has caught up.
-      let conv_t = (w.bodies[b as uint64].conv_x - w.bodies[a as uint64].conv_x) * tx;
+      let conv_t = ((w.bodies[b as uint64].conv_speed * w.bodies[b as uint64].conv_dir_x -
+        w.bodies[a as uint64].conv_speed * w.bodies[a as uint64].conv_dir_x) * tx) +
+        ((w.bodies[b as uint64].conv_speed * w.bodies[b as uint64].conv_dir_y -
+        w.bodies[a as uint64].conv_speed * w.bodies[a as uint64].conv_dir_y) * ty);
       let dPt = w.pairs[i].kt[q as uint64] * (-(vt + conv_t));
       let maxPt = muv * w.pairs[i].pn[q as uint64];
       var pt = w.pairs[i].pt[q as uint64] + dPt;
@@ -5445,8 +5471,8 @@ pub fn step_character(w: &mut World, c: &mut Character, vx: float64, dt: float64
     // translation is NOT here - the carry above already applied the delta it moved by - so what is left is
     // the surface motion relative to the body. With a body that neither spins nor has a belt this is
     // exactly zero and no move happens, which is why nothing that existed before changes.
-    let sx = (point_velocity_x(w, c.ground_id, c.x, c.y) - gb.vx) + gb.conv_x;
-    let sy = point_velocity_y(w, c.ground_id, c.x, c.y) - gb.vy;
+    let sx = (point_velocity_x(w, c.ground_id, c.x, c.y) - gb.vx) + gb.conv_speed * gb.conv_dir_x;
+    let sy = (point_velocity_y(w, c.ground_id, c.x, c.y) - gb.vy) + gb.conv_speed * gb.conv_dir_y;
     if sx != 0.0 || sy != 0.0 {
     let belt = move_step_disc(w, c.x, c.y, c.radius, sx * dt, sy * dt, 2, c.step_up, c.mask);
     c.x = belt.x;
@@ -5555,7 +5581,9 @@ fn enc_body(out: &mut Vec<float64>, v: &Body) {
   out.push(v.sleep_time);
   out.push(v.carry_x);
   out.push(v.carry_y);
-  out.push(v.conv_x);
+  out.push(v.conv_speed);
+  out.push(v.conv_dir_x);
+  out.push(v.conv_dir_y);
   out.push(v.parts.len() as float64);
   var j_parts: uint64 = 0;
   while j_parts < v.parts.len() {
@@ -5674,7 +5702,11 @@ fn dec_body(d: &Vec<float64>, at: int64) -> (Body, int64) {
   a += 1;
   r.carry_y = d[a as uint64];
   a += 1;
-  r.conv_x = d[a as uint64];
+  r.conv_speed = d[a as uint64];
+  a += 1;
+  r.conv_dir_x = d[a as uint64];
+  a += 1;
+  r.conv_dir_y = d[a as uint64];
   a += 1;
   let n_parts = d[a as uint64] as int64;
   a += 1;
