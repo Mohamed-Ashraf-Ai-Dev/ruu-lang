@@ -749,6 +749,7 @@ fn tag_name(t: int64) -> string {
   if t == TAG_LIGA { return "liga"; }
   if t == TAG_RTLM { return "rtlm"; }
   if t == TAG_MARK { return "mark"; }
+  if t == TAG_CALT { return "calt"; }
   return "????";
 }
 
@@ -816,6 +817,7 @@ const TAG_RLIG: int64 = 1919707495;   // 'rlig'
 const TAG_LIGA: int64 = 1818847073;   // 'liga'
 const TAG_RTLM: int64 = 1920232557;   // 'rtlm'
 const TAG_MARK: int64 = 1835102827;   // 'mark'
+const TAG_CALT: int64 = 1667329140;   // 'calt' contextual alternates, on by default in HarfBuzz
 
 const MASK_ISOL: int64 = 1;
 const MASK_FINA: int64 = 2;
@@ -950,6 +952,11 @@ pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: 
   one[0] = TAG_INIT;
   stage(data, gdef, gsub, &mut b, &one, lang, MASK_INIT);
   one[0] = TAG_RLIG;
+  stage(data, gdef, gsub, &mut b, &one, lang, MASK_GLOBAL);
+  // calt after rlig and before liga: HarfBuzz's default order, and the order the fonts were built
+  // for. Applied here because HarfBuzz applies it by default and our fixed set did not, which is
+  // what left Scheherazade's kashida insertion out of the shaped run.
+  one[0] = TAG_CALT;
   stage(data, gdef, gsub, &mut b, &one, lang, MASK_GLOBAL);
   var three: Vec<int64> = Vec::new();
   three.push(TAG_LIGA); three.push(TAG_RTLM); three.push(TAG_MARK);
