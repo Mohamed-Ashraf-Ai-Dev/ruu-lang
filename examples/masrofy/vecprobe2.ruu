@@ -1,0 +1,20 @@
+// vecprobe2 - a Vec RETURNED from a function, used by the caller, dropped. Does it come back?
+fn make(n: int64) -> Vec<int64> {
+  var v: Vec<int64> = Vec::new();
+  var k: int64 = 0;
+  while k < n {
+    v.push(k * 3);
+    k += 1;
+  }
+  return v;
+}
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 300000 {
+    let v = make(100);
+    acc = acc + v[99];
+    i += 1;
+  }
+  print("vecprobe2 done acc " + to_string(acc));
+}
