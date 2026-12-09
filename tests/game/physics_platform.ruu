@@ -151,15 +151,19 @@ fn tunnel_capped(speed: float64, bullet: bool) -> int64 {
 // beside each. A crate rests on a floor for 180 steps; a ball then arrives from the left at the given
 // speed. The control is the same crate with sleep disabled, so it never sleeps.
 //
-//   ball  60 units/s, 1 substep    gap -0.011341984490542245
+//   ball  60 units/s, 1 substep    gap -3.552713678800501e-15 (one ulp)
 //   ball 600 units/s, 4 substeps   gap  0.0 exactly
-//   ball 6000 units/s, 1 substep   gap -0.02190552150318581 (capped: the sweep stops the ball, the
-//                                  substep count stays at one)
-// Forcing the count at a single impact, 60 units/s, gives -0.011341984490542245 at one substep,
-// -0.010448227743081517 at two, -0.010313193656337205 at three and 0.0 at four: flat within 9 per cent
-// and then gone, which is a threshold at four substeps rather than a convergence. A fix that makes the
-// one-substep regime transparent must move these numbers, and a fix that only moves one of them is a
-// half-fix and this record says so.
+//   ball 6000 units/s, 1 substep   gap  0.0 (capped: the sweep stops the ball, the substep count stays
+//                                  at one)
+// These are the numbers after the wake fix that integrated forces for sleeping bodies (5da9242): before
+// it the record was -0.011341984490542245, 0.0 and -0.02190552150318581, and the one-substep regimes
+// were a modelling error - a woken body was short of the step's gravity. What is left at 60 units/s is
+// one ulp of floating-point associativity between two orders of the same arithmetic, not a convergence
+// and not a modelling error, and it is pinned as such so nobody later "fixes" it by loosening something
+// else. The four-substep regime was already 0.0 and had to stay 0.0.
+// Forcing the count at a single impact, 60 units/s, was -0.011341984490542245 at one substep,
+// -0.010448227743081517 at two, -0.010313193656337205 at three and 0.0 at four before the fix: flat
+// within 9 per cent and then gone, which was a threshold at four substeps rather than a convergence.
 struct Nap { pub x1: float64, pub sub: int64 }
 
 fn nap_track(allow_sleep: bool, speed: float64) -> Nap {
@@ -1515,11 +1519,12 @@ fn main() {
   let g60 = n60.x1 - c60.x1;
   let g600 = n600.x1 - c600.x1;
   let g6k = n6k.x1 - c6k.x1;
-  print((if near(g60, -0.011341984490542245, 1.0e-12) && g600 == 0.0 && near(g6k, -0.02190552150318581, 1.0e-12) && n60.sub == 1 && n600.sub == 4 && n6k.sub == 1 { "PASS " } else { "FAIL " }) +
-    "sleep/wake is transparent at four substeps and off by a fraction of a unit at one: 60 units/s gap " +
+  let ah_ok = fmath::abs(g60) <= 1.0e-14 && g600 == 0.0 && fmath::abs(g6k) <= 1.0e-14 && n60.sub == 1 && n600.sub == 4 && n6k.sub == 1;
+  print((if ah_ok { "PASS " } else { "FAIL " }) +
+    "sleep/wake is transparent at every substep count, within one ulp: 60 units/s gap " +
     to_string(g60) + " at " + to_string(n60.sub) + " substeps, 600 gap " + to_string(g600) + " at " +
     to_string(n600.sub) + ", 6000 gap " + to_string(g6k) + " at " + to_string(n6k.sub));
-  if !(near(g60, -0.011341984490542245, 1.0e-12) && g600 == 0.0 && near(g6k, -0.02190552150318581, 1.0e-12) && n60.sub == 1 && n600.sub == 4 && n6k.sub == 1) { fails += 1; }
+  if !ah_ok { fails += 1; }
 
   // (ai) The pair filter, both directions, against a control that has to land identically.
   let f0 = fall(0);
