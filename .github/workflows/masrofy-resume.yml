@@ -89,12 +89,18 @@ jobs:
           echo no | "$AVDMANAGER" create avd -n test -k "$IMAGE" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
           "$ANDROID_HOME/emulator/emulator" -list-avds
 
+      - name: Pillow for the screenshot measurement
+        run: python3 -m pip install --quiet --disable-pip-version-check pillow
+
       - name: Boot the emulator
         env:
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
         run: bash .github/ci/emu-boot.sh
 
+      # Expected to fail: this is the build that does not repaint after a resume. Its failure is the
+      # result, so it must not stop the job before the fixed build gets its turn.
       - name: Leave the app and come back - the APK that was sent
+        continue-on-error: true
         run: APK="$APK_OLD" LABEL=old SHOTS=shots bash .github/ci/masrofy-resume.sh
 
       - name: Leave the app and come back - the fixed APK
