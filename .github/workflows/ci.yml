@@ -518,6 +518,19 @@ jobs:
             --counts "$RUNNER_TEMP/lane.tap" --files "$RUNNER_TEMP/lane.files" \
             --out "$RUNNER_TEMP/lane.json"
 
+      # What each failing test asserted, written next to the TAP it came from. The counts above name
+      # the failing tests and nothing about them, which is how run 48315230747 went red with three
+      # failures in one file and no assertion text anywhere in the run: the only way to read that red
+      # was to re-run the file locally, where it failed differently. The TAP carries the file in each
+      # failure's `location:` field, and this is what reads it. Always runs, so a lane that died
+      # before its summary still reports the failures it printed.
+      - name: This lane's failures, with the assertion each one made
+        if: always()
+        run: |
+          set -o pipefail
+          node tools/tap-failures.mjs "$RUNNER_TEMP/lane.tap" --files "$RUNNER_TEMP/lane.files" \
+            | tee "$RUNNER_TEMP/lane.failures.txt"
+
       # A skip is not a pass. tools/skip-gate.mjs fails the lane for any skip whose reason
       # tests/skip-allowlist.txt does not carry, and it runs per lane so the reason is read where the
       # TAP was written.
@@ -542,6 +555,8 @@ jobs:
           path: |
             ${{ runner.temp }}/lane.json
             ${{ runner.temp }}/lane.files
+            ${{ runner.temp }}/lane.failures.txt
+            ${{ runner.temp }}/lane.tap
           if-no-files-found: warn
 
       # One red lane must never cost us the rest of the picture, and a continue-on-error step alone
@@ -641,6 +656,19 @@ jobs:
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
             bad=1
+            # The assertion, in the gate's own log. The lane kept it, but an artifact a reader has to
+            # download is a step a reader skips, and this job's log is where a red is read first.
+            found=0
+            for f in "$RUNNER_TEMP"/lanes/*/lane.failures.txt; do
+              [ -s "$f" ] || continue
+              found=1
+              echo "::group::$(basename "$(dirname "$f")") failures"
+              cat "$f"
+              echo "::endgroup::"
+            done
+            if [ "$found" -eq 0 ]; then
+              echo "::error::no lane uploaded a failures report, so this red cannot say what failed; the lane's TAP is in its artifact"
+            fi
           fi
           if [ "$union" != success ]; then
             echo "::error::the lane union check did not pass; the step above names what it found"
