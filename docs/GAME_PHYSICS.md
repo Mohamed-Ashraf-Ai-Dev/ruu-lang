@@ -112,8 +112,8 @@ ms/step, min of five runs on llvm and three on js, spread in brackets:
 
 Against a 16.67 ms frame, llvm at the default settings is 1.58 ms/step at 100 bodies and 4.05
 ms/step at 200. The middle column is the default, and in this scene it runs the cap's iteration
-count, so the gap between it and the right column is the loop's own cost: 0.21 ms/step at 100
-bodies, 1.24 at 200, and 18.71 and 113.82 on js. In a scene that pins the cap the top-up is pure
+count and then pays the loop on top of it, so the gap between it and the right column is the loop's
+own cost: 0.21 ms/step at 100 bodies, 1.24 at 200, and 18.71 and 113.82 on js. In a scene that pins the cap the top-up is pure
 cost, and the flat cap is cheaper. It is not removable on that basis alone: d6057ec added it because
 a 10-deep stack does not converge in the default ten iterations (its own measurement, 4x10 on js:
 worst top-row speed 0.18732 at ten iterations, 0.02597 at twenty, exactly 0.0 at fifty), and the
