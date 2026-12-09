@@ -302,9 +302,9 @@ pub fn settings(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h:
   // a summary of everything on the device, so the page carries real numbers
   // Height from the rows it holds: a title, then three rows of `row_h`, then a bottom pad. A
   // constant height here is how the last row's amount ended up cut in half by the card edge.
-  let row_h: int32 = 28;
+  let row_h: int32 = 26;
   let n_rows: int32 = 3;
-  let sy = y0 + 4 * rh + 10;
+  let sy = y0 + 4 * rh + 8;
   let sh = 24 + n_rows * row_h + 14;
   ui::card(c, dx, x, sy, cw, sh, 20, p.card, 40);
   ui::txt(c, f, dx, "ملخص عام", x + cw - 18, sy + 12, 12, p.muted, 1);
@@ -312,8 +312,8 @@ pub fn settings(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h:
   info_row(c, f, &p, w, dx, sy + 24 + row_h, "إجمالي المصاريف", money(a, core::sum_all(&a.st.txns)));
   info_row(c, f, &p, w, dx, sy + 24 + 2 * row_h, "مصروف هذا الشهر", money(a, core::sum_month(&a.st.txns, a.mk)));
 
-  let ay = sy + sh + 10;
-  ui::card(c, dx, x, ay, cw, 162, 20, p.card, 40);
+  let ay = sy + sh + 8;
+  ui::card(c, dx, x, ay, cw, 172, 20, p.card, 40);
   ui::txt(c, f, dx, "عن التطبيق", x + cw - 18, ay + 12, 12, p.muted, 1);
   ui::txt(c, f, dx, "مصروفي", x + cw - 18, ay + 36, 14, p.text, 1);
   ui::txt(c, f, dx, "1.0.0", x + 18, ay + 36, 12, p.muted, 0);
@@ -325,8 +325,8 @@ pub fn settings(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h:
   // started. It lives here rather than on the welcome screen so it is a fact you go and read,
   // not a caption on the first thing you see. Nothing is shown until the first frame has
   // actually swapped, because before that there is no number to show.
-  if state::boot_ms > 0 {
-    ui::txt(c, f, dx, "فتح في " + money(a, state::boot_ms / 1000) + "٫" + money(a, (state::boot_ms % 1000) / 100) + " ث", x + cw - 18, ay + 150, 11, p.muted, 1);
+  if state::open_ms > 0 {
+    ui::txt(c, f, dx, "فتح في " + money(a, state::open_ms / 1000) + "٫" + money(a, (state::open_ms % 1000) / 100) + " ث", x + cw - 18, ay + 150, 11, p.muted, 1);
   }
 }
 
