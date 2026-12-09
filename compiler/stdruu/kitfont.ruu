@@ -260,10 +260,47 @@ pub fn draw_ltr_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_fp: int64, 
   }
 }
 
-fn collect_texts(b: &kit::Box, out: &mut Vec<string>) {
-  if len(b.text) > 0 { out.push(b.text); }
+// Font coverage for strings the app builds at run time.
+//
+// The embedded faces are subsets, and a code point outside them has no glyph: it draws as an empty
+// box on the host and as whatever the device fallback face happens to have on a phone. A build-time
+// check cannot catch it, because the string did not exist at build time. These answer it at run
+// time, for any string, from the same chain the renderer draws with.
+//
+//   uncovered(k, s)    the code points in s that no face in the chain has, in order
+//   covered_text(k, s) s with those code points removed, ready to hand to a label
+pub fn uncovered(k: &FontKit, t: string) -> string {
+  let ch = chain_of(k);
+  let cps = kittext::codepoints(t);
+  let it = itemize::itemize_from(&cps, &ch, 0);
+  var s = "";
   var i: uint64 = 0;
-  while i < b.children.len() { collect_texts(&b.children[i], out); i += 1; }
+  while i < it.len() {
+    if it[i].missing { s = s + run_text(&cps, i as int64, (i as int64) + 1); }
+    i += 1;
+  }
+  return s;
+}
+
+pub fn covered_text(k: &FontKit, t: string) -> string {
+  let ch = chain_of(k);
+  let cps = kittext::codepoints(t);
+  let it = itemize::itemize_from(&cps, &ch, 0);
+  var s = "";
+  var i: uint64 = 0;
+  while i < it.len() {
+    if !it[i].missing { s = s + run_text(&cps, i as int64, (i as int64) + 1); }
+    i += 1;
+  }
+  return s;
+}
+
+// One line: how many code points, how many the chain cannot draw, and which.
+pub fn coverage(k: &FontKit, t: string) -> string {
+  let cps = kittext::codepoints(t);
+  let bad = uncovered(k, t);
+  let nb = kittext::codepoints(bad).len() as int64;
+  return to_string(cps.len() as int64) + " cps, " + to_string(nb) + " uncovered" + (if nb > 0 { ": [" + bad + "]" } else { "" });
 }
 
 fn is_title(k: &FontKit, t: string) -> bool {
@@ -282,49 +319,26 @@ fn load_font(chunks: Vec<string>) -> ttf::Font {
   }
 }
 
-fn fill(k: &mut FontKit, root: &kit::Box, lh_title: int64) {
-  var texts: Vec<string> = Vec::new();
-  collect_texts(root, &mut texts);
-  var i: uint64 = 0;
-  while i < texts.len() {
-    var px = k.ty_body;
-    var lh: int64 = 0 - 1;
-    if is_title(k, texts[i]) { px = k.ty_title; lh = lh_title; }
-    if lh <= 0 { lh = ttf::ascent_px(&k.f, px) + ttf::descent_px(&k.f, px); }
-    var w: int64 = 0;
-    if bidi::is_rtl(texts[i]) && k.ok_rtl { w = shape::measure_rtl(&k.fr, texts[i], px); }
-    else { w = shape::measure_ltr(&k.f, texts[i], px); }
-    kittext::set_text_metrics(&mut k.m, texts[i], ceil_fp(w), lh);
-    i += 1;
-  }
-}
-
-// Loads the fonts and builds metrics: per-glyph ASCII advances at the body size, plus the
-// exact shaped width and line height of every text in the tree at its own size.
+// Loads the fonts and builds the metrics: the faces, the body and title sizes, and the title
+// texts. Every width the kit needs is measured by the shaper when it is needed.
 pub fn build(root: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> FontKit {
   var k = FontKit { f: ttf::parse(binary::zero(0)), fr: ttf::parse(binary::zero(0)),
-    m: kittext::table_metrics(ty_body / 2, lh_body), ok: false, ok_rtl: false,
+    m: kittext::shaped_metrics(ttf::parse(binary::zero(0)), ttf::parse(binary::zero(0)), ty_body, lh_body),
+    ok: false, ok_rtl: false,
     ty_title: ty_title, ty_body: ty_body, titles: Vec::new() };
   var i: uint64 = 0;
   while i < title_texts.len() { k.titles.push(title_texts[i]); i += 1; }
   k.f = load_font(font_plex::font_b64());
   if !k.f.ok { return k; }
-  // A negative line height means "use the font's own": ascent + descent at that size. Without
-  // this a caller that does not carry type tokens (the gpu demo) laid text out at height -1 and
-  // stacked every line on top of the last.
-  if k.m.line_h <= 0 || lh_body <= 0 {
-    k.m.line_h = ttf::ascent_px(&k.f, ty_body) + ttf::descent_px(&k.f, ty_body);
-  }
   k.fr = load_font(font_data::font_b64());
   k.ok_rtl = k.fr.ok;
-  let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{{|}}~";
-  let cs = string::chars(ascii);
-  i = 0;
-  while i < cs.len() {
-    kittext::set_width(&mut k.m, 32 + (i as int64), ceil_fp(shape::measure_ltr(&k.f, cs[i], ty_body)));
-    i += 1;
-  }
-  fill(&mut k, root, lh_title);
+  // The metrics are the faces. measure() asks the shaper for each string at its own size, so
+  // there is no per-glyph table to fill and no per-string width to record. A line height of 0 or
+  // less means the font's own, which is what a caller without type tokens (the gpu demo) needs:
+  // without it text was laid out at height -1 and every line stacked on the last.
+  k.m = kittext::shaped_metrics(k.f, k.fr, ty_body, lh_body);
+  if k.m.line_h <= 0 { k.m.line_h = ttf::ascent_px(&k.f, ty_body) + ttf::descent_px(&k.f, ty_body); }
+  kittext::set_title_size(&mut k.m, ty_title, lh_title, &k.titles);
   k.ok = true;
   return k;
 }
@@ -332,7 +346,7 @@ pub fn build(root: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_bod
 // build() over two trees (chrome + content), so one metrics table serves both.
 pub fn build2(root1: &kit::Box, root2: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> FontKit {
   var k = build(root1, title_texts, ty_title, ty_body, lh_title, lh_body);
-  if k.ok { fill(&mut k, root2, lh_title); }
+  // Nothing to fill: the metrics are the faces.
   return k;
 }
 
@@ -360,31 +374,47 @@ fn run_base(k: &FontKit, r: &kittext::Run, px: int64, lh_title: int64, lh_body: 
 
 // Draws the runs (from kittext::collect_runs, taken before mute) onto the canvas. The runs'
 // rects must already be in canvas coordinates (kitscroll::sync offsets scrolled content).
+// A run whose rect is entirely outside the canvas clip cannot put a pixel on screen. The clip is
+// the scroll viewport for content and the whole canvas for chrome, so a list of a thousand rows
+// stops paying, every frame, for the rows nobody can see. The shaper still measures a run it
+// draws; it just never reaches the ones off screen.
+fn run_visible(c: &gfx::Canvas, r: &kittext::Run) -> bool {
+  if r.y + r.h <= (c.cy0 as int64) { return false; }
+  if r.y >= (c.cy1 as int64) { return false; }
+  if r.x + r.w <= (c.cx0 as int64) { return false; }
+  if r.x >= (c.cx1 as int64) { return false; }
+  return true;
+}
+
+fn draw_one(k: &FontKit, c: &mut gfx::Canvas, r: &kittext::Run, lh_title: int64, lh_body: int64) {
+  var px = k.ty_body;
+  if is_title(k, r.text) { px = k.ty_title; }
+  let base = run_base(k, r, px, lh_title, lh_body);
+  // A centred label sits in the middle of its rect, measured with the same shaper that draws
+  // it: a stretched button (tbutton) and a hug button both put the label in the middle of the
+  // button, never at the padding edge.
+  var x0 = r.x;
+  if r.align == "center" {
+    var adv: int64 = 0;
+    if r.rtl && k.ok_rtl { adv = ceil_fp(measure_chain_rtl(k, r.text, px)); }
+    else { adv = measure_chain_ltr(k, r.text, px); }
+    let slack = r.w - adv;
+    if slack > 0 { x0 = r.x + slack / 2; }
+  }
+  if r.rtl && k.ok_rtl {
+    var advr: int64 = 0;
+    if r.align == "center" { advr = ceil_fp(shape::measure_rtl(&k.fr, r.text, px)); }
+    else { advr = r.w; }
+    draw_rtl_chain(k, c, r.text, (x0 + advr) * 256, base, px, pack(r.fg));
+  } else {
+    draw_ltr_chain(k, c, r.text, x0 * 256, base, px, pack(r.fg));
+  }
+}
+
 pub fn draw_runs(k: &FontKit, c: &mut gfx::Canvas, runs: &Vec<kittext::Run>, lh_title: int64, lh_body: int64) {
   var i: uint64 = 0;
   while i < runs.len() {
-    var px = k.ty_body;
-    if is_title(k, runs[i].text) { px = k.ty_title; }
-    let base = run_base(k, &runs[i], px, lh_title, lh_body);
-    // A centred label sits in the middle of its rect, measured with the same shaper that draws
-    // it: a stretched button (tbutton) and a hug button both put the label in the middle of the
-    // button, never at the padding edge.
-    var x0 = runs[i].x;
-    if runs[i].align == "center" {
-      var adv: int64 = 0;
-      if runs[i].rtl && k.ok_rtl { adv = ceil_fp(measure_chain_rtl(k, runs[i].text, px)); }
-      else { adv = measure_chain_ltr(k, runs[i].text, px); }
-      let slack = runs[i].w - adv;
-      if slack > 0 { x0 = runs[i].x + slack / 2; }
-    }
-    if runs[i].rtl && k.ok_rtl {
-      var advr: int64 = 0;
-      if runs[i].align == "center" { advr = ceil_fp(shape::measure_rtl(&k.fr, runs[i].text, px)); }
-      else { advr = runs[i].w; }
-      draw_rtl_chain(k, c, runs[i].text, (x0 + advr) * 256, base, px, pack(runs[i].fg));
-    } else {
-      draw_ltr_chain(k, c, runs[i].text, x0 * 256, base, px, pack(runs[i].fg));
-    }
+    if run_visible(c, &runs[i]) { draw_one(k, c, &runs[i], lh_title, lh_body); }
     i += 1;
   }
 }

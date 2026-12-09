@@ -1,0 +1,14 @@
+// A local assigned in its own block. The replaced literal is owned by the local and nothing else
+// has seen it, so the store frees the old block and its array field before it overwrites the slot.
+struct Body { v: [float64; 8] }
+fn main() {
+  var i = 0;
+  var acc = 0.0;
+  var c = Body { v: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] };
+  while (i < 2000) {
+    c = Body { v: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] };
+    acc = acc + c.v[7];
+    i = i + 1;
+  }
+  print("{acc}");
+}

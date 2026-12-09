@@ -68,11 +68,47 @@ export const UNIT = { px: 0, dp: 1, dip: 1, sp: 2 };
 // The type order is fixed here and both writers read it, because an id is (package, type, entry) and
 // a reference written against one order and read against another is a reference to the wrong
 // resource. Adding a type appends; it never renumbers.
-export const RES_TYPES = ['mipmap', 'xml', 'layout', 'id'];
+export const RES_TYPES = ['mipmap', 'xml', 'layout', 'id', 'style'];
 
-// entries: [{ type, name, path }] for a file, or [{ type, name, value: {type, data} }] for an inline
-// value. Returns the table plus the id of every entry, so a caller that has to write a reference
-// (android:initialLayout="@layout/x") uses the same number the table carries.
+// A config is why one resource can answer differently on different devices: the launch screen's style
+// carries the splash attributes the platform only reads from API 31, and the same style in the default
+// config is what every older device gets. Only the axis this build needs is encoded (sdkVersion), and
+// it is encoded where aapt2 puts it, because a config field written at the wrong offset is a config the
+// platform reads as a different one and selects for the wrong device.
+function configBytes(cfg) {
+  const b = Buffer.alloc(64);
+  b.writeUInt32LE(64, 0); // ResTable_config.size: 64 is a full config, and the platform reads by this size
+  if (cfg && cfg.sdkVersion) b.writeUInt16LE(cfg.sdkVersion, 24); // u16 sdkVersion, after mcc/mnc/locale/orientation/density/keyboard/screen
+  return b;
+}
+const configKey = (cfg) => (cfg && cfg.sdkVersion ? `sdk${cfg.sdkVersion}` : 'default');
+
+// A style is a bag: ResTable_entry with the complex flag, then a parent reference, an item count, and
+// one ResTable_map per item. The count is not decoration - the platform reads exactly that many items
+// and ignores the rest of the entry - so it is written from the list, never left at zero.
+function bagBytes(e, keyIdx, resolveRef) {
+  // A map is { name: the attribute's resource id, value: a Res_value }. `ref` is a reference to another
+  // entry of this table and it is the VALUE, never the name: writing it as the name makes the platform
+  // read the item as an attribute nobody declared, and the value comes out null.
+  const maps = (e.items ?? []).map((it) => {
+    const type = it.type ?? (it.ref !== undefined ? T_REF : T_INT_DEC);
+    if (it.resId === undefined) throw new Error(`resources: item of style '${e.name}' has no resId (the attribute it sets)`);
+    const data = it.ref !== undefined ? resolveRef(it.ref) : (it.data ?? 0);
+    return Buffer.concat([u32(it.resId), u16(8), Buffer.from([0, type]), u32(data)]);
+  });
+  return Buffer.concat([
+    u16(16), u16(0x0001), u32(keyIdx), // ResTable_map_entry{size, flags=FLAG_COMPLEX, key}
+    u32(e.parent ?? 0), u32(maps.length), // parent id, item count
+    ...maps,
+  ]);
+}
+
+// entries: [{ type, name, path }] for a file, [{ type, name, value: {type, data} }] for an inline
+// value, or [{ type: 'style', name, parent?, items: [{ resId | ref, type, data }], config? }] for a bag.
+// An entry may carry a config ({ sdkVersion: 31 }) and then shares its name - and its id - with the
+// same-named entry in another config. Returns the table plus the id of every entry, so a caller that
+// has to write a reference (android:initialLayout="@layout/x", android:theme="@style/x") uses the
+// same number the table carries.
 export function writeResourceTable(pkgName, entries) {
   const byType = new Map();
   for (const e of entries) {
@@ -82,51 +118,79 @@ export function writeResourceTable(pkgName, entries) {
     byType.get(t).push(e);
   }
   const types = RES_TYPES.filter((t) => byType.has(t));
+  // An id is (package, type, entry) and the entry index is the name's position within its type in
+  // first-seen order across every config: a style and its API 31 variant are one entry with two
+  // configs, not two entries, or the reference written in the manifest would point at only one of them.
+  const indexByType = new Map();
   const ids = new Map();
   for (let ti = 0; ti < types.length; ti++) {
-    const list = byType.get(types[ti]);
-    list.forEach((e, i) => ids.set(`${types[ti]}/${e.name}`, 0x7f000000 | ((ti + 1) << 16) | i));
+    const m = new Map();
+    for (const e of byType.get(types[ti])) if (!m.has(e.name)) m.set(e.name, m.size);
+    indexByType.set(types[ti], m);
+    for (const [name, i] of m) ids.set(`${types[ti]}/${name}`, 0x7f000000 | ((ti + 1) << 16) | i);
   }
+  const resolveRef = (ref) => {
+    const id = ids.get(ref);
+    if (id === undefined) throw new Error(`resources: '${ref}' is not an entry in this table, so it cannot be referenced`);
+    return id;
+  };
   // Every file path is a string value in the table's global value pool.
   const valuePool = stringPool(entries.filter((e) => e.path !== undefined).map((e) => e.path));
   const keyPool = stringPool(entries.map((e) => e.name));
   const typePool = stringPool(types);
-  const NO_CONFIG = Buffer.alloc(64);
-  NO_CONFIG.writeUInt32LE(64, 0); // ResTable_config.size, which is what marks it as the default config
 
   const chunks = [];
   for (let ti = 0; ti < types.length; ti++) {
-    const list = byType.get(types[ti]);
+    const t = types[ti];
+    const index = indexByType.get(t);
     const typeId = ti + 1;
-    const typeSpec = Buffer.concat([
-      chunkHeader(0x0202, 16, 16 + list.length * 4),
-      Buffer.from([typeId, 0]), u16(0), u32(list.length), ...list.map(() => u32(0)),
-    ]);
-    const entBytes = [];
-    const entOffsets = [];
-    let off = 0;
-    for (const e of list) {
-      const v = e.path !== undefined
-        ? { type: T_STRING, data: valuePool.idx.get(e.path) }
-        : { type: e.value?.type ?? T_STRING, data: e.value?.data ?? 0 };
-      const ent = Buffer.concat([
-        u16(8), u16(0), u32(keyPool.idx.get(e.name)), // ResTable_entry{size, flags, key}
-        u16(8), Buffer.from([0, v.type]), u32(v.data), // Res_value{size, res0, dataType, data}
-      ]);
-      entOffsets.push(off);
-      entBytes.push(ent);
-      off += ent.length;
+    // One spec per type, over every entry name the type has in any config.
+    chunks.push(Buffer.concat([
+      chunkHeader(0x0202, 16, 16 + index.size * 4),
+      Buffer.from([typeId, 0]), u16(0), u32(index.size), ...Array.from({ length: index.size }, () => u32(0)),
+    ]));
+    // Then one type chunk per config, default first and the rest in ascending sdkVersion, so a reader
+    // that takes the first chunk it can use finds the default one first.
+    const groups = new Map();
+    for (const e of byType.get(t)) {
+      const k = configKey(e.config);
+      if (!groups.has(k)) groups.set(k, { cfg: e.config, list: [] });
+      groups.get(k).list.push(e);
     }
-    const headerSize = 20 + 64;
-    const entriesStart = headerSize + list.length * 4;
-    const typeChunk = Buffer.concat([
-      chunkHeader(0x0201, headerSize, entriesStart + off),
-      Buffer.from([typeId, 0]), u16(0), u32(list.length), u32(entriesStart),
-      NO_CONFIG,
-      ...entOffsets.map(u32),
-      ...entBytes,
-    ]);
-    chunks.push(typeSpec, typeChunk);
+    const ordered = [...groups.values()].sort((a, b) => (a.cfg?.sdkVersion ?? 0) - (b.cfg?.sdkVersion ?? 0));
+    for (const g of ordered) {
+      // Every entry name gets a slot in this chunk; one this config does not define is NO_ENTRY, which
+      // is how the table says "no value here" rather than pointing at another config's entry.
+      const slots = new Array(index.size).fill(null);
+      for (const e of g.list) slots[index.get(e.name)] = e;
+      const entBytes = [];
+      const entOffsets = [];
+      let off = 0;
+      for (const e of slots) {
+        if (!e) { entOffsets.push(0xffffffff); continue; }
+        const v = e.path !== undefined
+          ? { type: T_STRING, data: valuePool.idx.get(e.path) }
+          : { type: e.value?.type ?? T_STRING, data: e.value?.data ?? 0 };
+        const ent = e.items !== undefined
+          ? bagBytes(e, keyPool.idx.get(e.name), resolveRef)
+          : Buffer.concat([
+            u16(8), u16(0), u32(keyPool.idx.get(e.name)), // ResTable_entry{size, flags, key}
+            u16(8), Buffer.from([0, v.type]), u32(v.data), // Res_value{size, res0, dataType, data}
+          ]);
+        entOffsets.push(off);
+        entBytes.push(ent);
+        off += ent.length;
+      }
+      const headerSize = 20 + 64;
+      const entriesStart = headerSize + index.size * 4;
+      chunks.push(Buffer.concat([
+        chunkHeader(0x0201, headerSize, entriesStart + off),
+        Buffer.from([typeId, 0]), u16(0), u32(index.size), u32(entriesStart),
+        configBytes(g.cfg),
+        ...entOffsets.map(u32),
+        ...entBytes,
+      ]));
+    }
   }
 
   const pkgHeaderSize = 288;
@@ -136,7 +200,7 @@ export function writeResourceTable(pkgName, entries) {
   const pkg = Buffer.concat([
     chunkHeader(0x0200, pkgHeaderSize, pkgHeaderSize + pkgBody.length),
     u32(0x7f), Buffer.alloc(256), // id + name (char16[128])
-    u32(typeStringsOff), u32(types.length), u32(keyStringsOff), u32(entries.length),
+    u32(typeStringsOff), u32(types.length), u32(keyStringsOff), u32(keyPool.idx.size),
     u32(0),
   ]);
   // char16[128]: 127 characters and a NUL. A longer package name is truncated rather than refused;

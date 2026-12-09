@@ -1,0 +1,29 @@
+// A callee that returns a struct owning an array field, taken by the caller as `let t = keep(s)`.
+// The field is built in the caller and handed over; the question is who frees it when the returned
+// struct is the last holder. Same shape as vec_owned_local.ruu with one call in the middle, so the
+// two per-iteration figures are comparable.
+struct Held {
+  n: int32,
+  items: Vec<uint32>,
+}
+
+fn keep(h: Held) -> Held {
+  return h;
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var v: Vec<uint32> = Vec::new();
+    var j: int32 = 0;
+    while j < 64 {
+      v.push(j as uint32);
+      j += 1;
+    }
+    let t = keep(Held { n: 1, items: v });
+    acc = acc + (t.n as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}

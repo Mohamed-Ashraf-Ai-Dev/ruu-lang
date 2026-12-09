@@ -46,10 +46,15 @@ const pending=new Map();ws.addEventListener('message',m=>{const d=JSON.parse(m.d
 const send=(method,params={})=>new Promise(r=>{const i=++id;pending.set(i,r);ws.send(JSON.stringify({id:i,method,params}));});
 const ev=async expression=>(await send('Runtime.evaluate',{expression,returnByValue:true})).result.result.value;
  await send('Page.navigate',{url:'file://'+join(out,'program.html')});
- await sleep(400);
- await ev('document.getElementById("run").click()');
- for(let n=0;n<100;n++){if(await ev('document.querySelector("#ui p")?.textContent==="Counter: 0"'))break;
+ // The page runs the app once and says when it is ready; the test waits for that marker instead of
+ // clicking Run, because clicking Run started a second instance while the first one's nodes were
+ // still in the document. A click could then land on the previous instance's button and update a
+ // node that was no longer there - the DOM stayed at "Counter: 0" and the assertion below read it.
+ // Contract: a click handler's DOM writes are visible to the next read in the same turn, and the
+ // page runs the app once and says when it is ready.
+ for(let n=0;n<200;n++){if(await ev('document.body.dataset.ready==="1"'))break;
  await sleep(50);}
+ assert.equal(await ev('document.body.dataset.ready'),'1','the page reports when the app has run');
  assert.equal(await ev('document.querySelector("#ui p")?.textContent'),'Counter: 0');
  await ev('document.querySelector("#ui button").click()');
  assert.equal(await ev('document.querySelector("#ui p").textContent'),'Counter: 1');

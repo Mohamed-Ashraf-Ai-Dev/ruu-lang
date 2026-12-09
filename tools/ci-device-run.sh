@@ -336,7 +336,7 @@ echo "== the app's files/ right after launch"
 
 ran=0
 failed=0
-for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh; do
+for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh; do
   if [ ! -f "$s" ]; then
     echo "SKIP $s (not in this tree)"
     echo "skipped $s: not in this tree" >> "$out/scripts.txt"
@@ -354,10 +354,16 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/devi
   # net::, so it is the only one that needs --net-allow: without it the compiler links no BearSSL and
   # the app would come back with a plain refusal on the device instead of a handshake.
   script_flags=""
+  # The camera loop watches frames for a while before it reports, so it gets its own wall clock
+  # instead of the 600 s the other scripts run under.
+  script_timeout=600
   case "$(basename "$s")" in
     device-tests-bridge.sh) script_example="examples/bridge-device" ;;
     device-tests-lifecycle.sh) script_example="examples/android-lifecycle" ;;
     device-tests-tls.sh) script_example="examples/android-tls"; script_flags="--net-allow=example.com" ;;
+    device-tests-camera-loop.sh) script_example="examples/camera-loop"; script_timeout=1500 ;;
+    device-tests-splash.sh) script_example="examples/splash-demo" ;;
+    device-tests-callwatch.sh) script_example="examples/call-watch" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"
@@ -404,7 +410,7 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/devi
   # and this runner share a clock, so the two now interleave.
   PACKAGE="$script_pkg" OUT="$out" ADB="$adb" ONLY="$only" RUU_DEVICE_TRACE=1 \
     RUU_DEVICE_PACKAGE="$script_pkg" RUU_DEVICE_APK="$script_apk" RUU_DEVICE_OUT="$out" \
-    timeout 600 bash "$s" 2>&1 \
+    timeout "$script_timeout" bash "$s" 2>&1 \
     | while IFS= read -r line || [ -n "$line" ]; do printf '%(%H:%M:%S)T %s\n' -1 "$line"; done \
     > "$out/$(basename "$s" .sh).log"
   rc=${PIPESTATUS[0]}

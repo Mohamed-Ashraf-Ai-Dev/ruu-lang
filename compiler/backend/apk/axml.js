@@ -145,7 +145,7 @@ export function writeManifest(spec) {
     ...perms.map((p) => p.name),
     ...(spec.queries || []),
     ...(spec.features ?? usesFeatures(spec.permissions)),
-    ...(spec.queryIntents ?? queryIntents(spec.channels)).flatMap((q) => [q.action, q.scheme, q.mimeType].filter(Boolean)),
+    ...(spec.queryIntents ?? queryIntents(spec.channels)).flatMap((q) => [q.action, q.category, q.scheme, q.mimeType].filter(Boolean)),
     ...(spec.links || []).flatMap((l) => [l.scheme, l.host, l.pathPrefix].filter(Boolean)),
     ANDROID,
   ];
@@ -218,6 +218,13 @@ export function writeManifest(spec) {
       chunks.push(el(j('intent'), []));
       chunks.push(el(j('action'), [A('name', j(qi.action), T_STRING, j(qi.action))]));
       chunks.push(endEl(j('action')));
+      // A <category> inside <queries><intent> is how app_icon sees the launcher apps it draws: an
+      // intent in <queries> matches on action AND category, and without the category a MAIN/LAUNCHER
+      // entry would match every app with a MAIN activity instead of the ones with an icon.
+      if (qi.category) {
+        chunks.push(el(j('category'), [A('name', j(qi.category), T_STRING, j(qi.category))]));
+        chunks.push(endEl(j('category')));
+      }
       if (qi.scheme || qi.mimeType) {
         const dattrs = [];
         if (qi.scheme) dattrs.push(A('scheme', j(qi.scheme), T_STRING, j(qi.scheme)));
@@ -362,6 +369,18 @@ export function writeManifest(spec) {
     // phoneCall=8, location=16, connectedDevice=32, mediaCapture=128, microphone=256, camera=64.
     if (v.foregroundServiceType) attrs.push(A('foregroundServiceType', 0xffffffff, T_INT_DEC, v.foregroundServiceType));
     chunks.push(el(j('service'), attrs));
+    // A service can carry actions too, and for the platform-bound ones the action IS the handle: the
+    // system finds a CallScreeningService by android.telecom.CallScreeningService and by nothing else.
+    // Without the intent-filter the entry is a service nobody ever binds - silent, not broken-looking.
+    const sacts = v.actions || [];
+    if (sacts.length > 0) {
+      chunks.push(el(j('intent-filter'), []));
+      for (const a of sacts) {
+        chunks.push(el(j('action'), [A('name', j(a), T_STRING, j(a))]));
+        chunks.push(endEl(j('action')));
+      }
+      chunks.push(endEl(j('intent-filter')));
+    }
     chunks.push(endEl(j('service')));
   }
   chunks.push(endEl(j('application')));

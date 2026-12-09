@@ -485,6 +485,12 @@ final class Bridge {
     }
   }
 
+  // A callback whose type is a class posts its own line here. CallStateWatch is a wrapper-side
+  // PhoneStateListener subclass, which no proxy can be, and it writes to this same buffer: same cap,
+  // same dropped count, same drain with q. A class-typed callback is one more producer on the one
+  // mechanism, not a second queue and not a second way for Java to reach the program.
+  static void postEvent(String line) { post(line); }
+
   // A proxy for any listener interface: one handler, whatever the interface. A method that returns
   // something answers the type's default, because a listener is being faked, not implemented.
   private static Object makeProxy(String ifaceName, final long eid) throws Bad {
@@ -1056,7 +1062,9 @@ final class Bridge {
     return sb.toString();
   }
 
-  private static String esc(String s) {
+  // Package-visible so a wrapper-side callback class builds its event line with this one escape
+  // table rather than a copy of it that could drift.
+  static String esc(String s) {
     StringBuilder sb = new StringBuilder(s.length() + 8);
     for (int i = 0; i < s.length(); i++) {
       char c = s.charAt(i);
