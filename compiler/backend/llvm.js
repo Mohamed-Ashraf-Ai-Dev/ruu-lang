@@ -2092,6 +2092,10 @@ function freshStringValue(g, fnDecl, n, depth) {
       }
     };
     walk(fnDecl.body, null, null);
+    // A captured local is declared outside this body, so there is no declaration to read here: the
+    // read itself is what makes it fresh, because a retaining read of a captured string is emitted as
+    // a clone. A named function has no captures list, so this can never open the rule for one.
+    if (decls.length === 0) return Array.isArray(fnDecl.captures) && fnDecl.captures.includes(name);
     if (decls.length !== 1 || !decls[0].init) return false;
     for (const m of mentions) {
       const p = m.parent;
@@ -2214,7 +2218,7 @@ function freshClosureReturn(g, node, depth = 0) {
   };
   walk(node.body);
   if (!rets.length) return false;
-  const decl = { params: node.params ?? [], body: node.body, name: null };
+  const decl = { params: node.params ?? [], body: node.body, name: null, captures: (node.captures ?? []).map((c) => c.name) };
   for (const r of rets) if (!freshStringValue(g, decl, r, depth)) return false;
   return true;
 }
@@ -7337,7 +7341,7 @@ class FnGen {
       // The init is the local's own value when nothing else has seen it, so the record owns it from
       // here: the first append reuses or frees it, and the release at the cell's end frees it if
       // nothing read it. A read clears the record, so this never frees a value that was handed out.
-      if (v.fresh) this.ins(`  call void @ruu_rt_local_take(ptr ${append}, ptr ${v.text})`);
+      if (v.fresh || v.takeRecord) this.ins(`  call void @ruu_rt_local_take(ptr ${append}, ptr ${v.text})`);
     } else if (wantsRecord && !promoted) {
       append = this.reg();
       this.ins(`  ${append} = alloca [4 x i64], align 8`); // the state cell lives in the frame (hoisted to entry): no heap block per let
@@ -7390,6 +7394,13 @@ class FnGen {
           // A plain value stored into an optional binding wraps as some, like a return.
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
           if (declTy) v = this.coerceForTarget(v, declTy, s.init);
+          // A captured string's cell has to record what it owns WHERE THE VALUE IS MADE. The record is
+          // the only thing that can release the buffer when the closure is dropped, and `v.fresh` is
+          // false exactly when something in the body may hand the value out - which is the case that
+          // needs the record most. So prove freshness here instead of inheriting it: the same
+          // predicate the rest of this file uses, which refuses a Path, a parameter and a field.
+          if (v.lty === 'ptr' && v.ruuTy === 'string' && !v.fresh
+            && freshStringValue(this.g, null, s.init, 0)) v.takeRecord = true;
           // the very pointer the initializer allocated, untouched by clone or coercion
           v.freshLet = !!v0.fresh && v.text === v0.text && v.lty === 'ptr';
           v.freshVecLet = (v.text === v0.text || (!!v0.aliased && isVecTy(v0.ty) && v.text !== v0.text)) && v.lty === 'ptr';
@@ -7405,6 +7416,11 @@ class FnGen {
           // Keep the body so a call through this local can ask whether it built its result.
           if (cent) cent.closureNode = s.init;
           this.lastClosureDrop = null;
+        } else if (s.init && s.init.type === 'Block') {
+          // A block initializer that builds a closure: the binding owns that closure, so a call
+          // through it can still ask whether the body built the string it returns.
+          const cent = this.scope.get(s.name);
+          if (cent && this.lastClosureNode) cent.closureNode = this.lastClosureNode;
         }
         if (s.closureEscapes && v.lty === 'ptr' && !s.shield) {
           // Bit 0 is-closure, bit 1 owns-cells, the cell count above it. Nothing frees this
@@ -8559,13 +8575,28 @@ FnGen.prototype.exprInner = function (e) {
           // keeps its record and the take stays eligible. Every other read shares: the cell
           // forgets the buffer, and nothing can free what the cell no longer records.
           if (!this.nonRetainingRead) { slot.readYet = true; this.ins(`  call void @ruu_rt_share_local(ptr ${slot.append})`); }
-        } else if (slot.cellRec && !this.nonRetainingRead) {
-          // The same read in a closure body, through the env: a captured string can leave through a
-          // return, so the cell must forget the buffer here too or it would free what the caller holds.
-          this.ins(`  call void @ruu_rt_share_local(ptr ${slot.cellRec})`);
         }
         const r = this.reg();
         this.ins(`  ${r} = load ${slot.lty}, ptr ${slot.ptr}`);
+        if (slot.cellRec && !this.nonRetainingRead) {
+          // The same read in a closure body, through the env - but a captured string is COPIED, not
+          // handed out. The language means copy here: two calls through one closure and a read of the
+          // captured local afterwards all see the value, so the cell cannot give its buffer away. The
+          // cell keeps the buffer and its record, the drop frees it exactly once, and the copy belongs
+          // to whoever receives it. Clearing the record and returning the cell's own pointer instead
+          // left the buffer with no owner at all: one block a call, on every closure that returns a
+          // capture.
+          if (slot.ruuTy === 'string') {
+            // A string has no clone helper because a string value is normally shared, not copied: the
+            // copy that has to exist here is a block of its own, which is what a concatenation with
+            // the empty string allocates.
+            const cv = this.reg();
+            this.ins(`  ${cv} = call ptr @ruu_rt_concat(ptr ${this.g.stringGlobal('')}, ptr ${r})`);
+            return new V('ptr', cv, slot.ruuTy, slot.ty);
+          }
+          // Anything else keeps the old rule: the cell forgets the buffer it no longer owns.
+          this.ins(`  call void @ruu_rt_share_local(ptr ${slot.cellRec})`);
+        }
         const pv = new V(slot.lty, r, slot.ruuTy, slot.ty);
         return liveName ? placeRead(pv) : pv;
       }
@@ -10543,6 +10574,7 @@ FnGen.prototype.patMatch = function (p, v, fail, recs) {
 // interpreter's aliased bindings are. A move closure instead copies the current value
 // (cloned, like the interpreter) into a fresh cell of its own.
 FnGen.prototype.closureLit = function (e) {
+  this.lastClosureNode = e; // the binding that receives this value points at it, even through a block
   const fnty = e.ty;
   if (!fnty || fnty.k !== 'fn') throw new UnsupportedByBackend('llvm', e, 'this closure has no resolved type here');
   // The optimizer can fold a captured local away (let d = 0): the capture list still
