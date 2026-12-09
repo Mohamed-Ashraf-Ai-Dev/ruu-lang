@@ -34,9 +34,15 @@ extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
 // Checked integer arithmetic applies (an overflow traps), so the code keeps every
 // intermediate in range: a canvas is at most 8192 x 8192.
 
+// The canvas is the device's own pixel grid. `w` and `h` are device pixels and `s` is how many of
+// them one logical unit is worth, so a program that lays out in logical units (360 wide, say) draws
+// at the resolution the screen actually has instead of being stretched up to it afterwards. Every
+// function below takes LOGICAL coordinates and multiplies by `s` on the way in; plot, px_fill_rect,
+// blend_span, px_get and px_set are the device-level primitives those scale into.
 pub struct Canvas {
-  pub w: int32,
+  pub w: int32,     // device pixels
   pub h: int32,
+  pub s: int32,     // device pixels per logical unit, 1 or more
   pub cx0: int32,
   pub cy0: int32,
   pub cx1: int32,
@@ -94,16 +100,32 @@ pub fn blend(dst: uint32, src: uint32, cover: uint32) -> uint32 {
 // ---- 2. the pixel seam ----
 
 pub fn new_canvas(w: int32, h: int32) -> Canvas {
-  assert(w > 0 && h > 0 && w <= 8192 && h <= 8192);
-  assert(unsafe { ruu_gfx_fb_init(w as int64, h as int64) } == 1);
+  return new_canvas_scaled(w, h, 1);
+}
+
+// A canvas of `lw` x `lh` logical units drawn on a grid `s` times finer: the framebuffer is
+// lw*s by lh*s device pixels and every coordinate a program passes is multiplied by `s`.
+pub fn new_canvas_scaled(lw: int32, lh: int32, s: int32) -> Canvas {
+  let sc2 = if s < 1 { 1 } else { s };
+  let dw = lw * sc2;
+  let dh = lh * sc2;
+  assert(lw > 0 && lh > 0 && dw <= 8192 && dh <= 8192);
+  assert(unsafe { ruu_gfx_fb_init(dw as int64, dh as int64) } == 1);
   unsafe { ruu_gfx_fb_fill(255); }
-  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h };
+  return Canvas { w: dw, h: dh, s: sc2, cx0: 0, cy0: 0, cx1: dw, cy1: dh };
+}
+
+// One logical coordinate or length, in device pixels. Exact: a logical pixel is a whole block of
+// device pixels, never a fraction, so no edge moves by half a pixel when the density changes.
+fn sc(c: &Canvas, v: int32) -> int32 {
+  if c.s <= 1 { return v; }
+  return v * c.s;
 }
 
 // A canvas that is geometry only: a full clip and no framebuffer behind it. For code that needs the
 // canvas coordinate system without drawing anything (rasterising a path into a coverage mask).
 pub fn surface_probe(w: int32, h: int32) -> Canvas {
-  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h };
+  return Canvas { w: w, h: h, s: 1, cx0: 0, cy0: 0, cx1: w, cy1: h };
 }
 
 // The pixel at (x, y); 0 outside the canvas.
@@ -143,10 +165,10 @@ pub fn blend_span(c: &mut Canvas, x: int32, y: int32, len: int32, color: uint32)
 }
 
 pub fn set_clip(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32) {
-  c.cx0 = imax(x, 0);
-  c.cy0 = imax(y, 0);
-  c.cx1 = imin(x + w, c.w);
-  c.cy1 = imin(y + h, c.h);
+  c.cx0 = imax(sc(c, x), 0);
+  c.cy0 = imax(sc(c, y), 0);
+  c.cx1 = imin(sc(c, x) + sc(c, w), c.w);
+  c.cy1 = imin(sc(c, y) + sc(c, h), c.h);
 }
 
 pub fn clear_clip(c: &mut Canvas) {
@@ -157,6 +179,26 @@ pub fn clear_clip(c: &mut Canvas) {
 }
 
 // One pixel with coverage 0..255 over what is there.
+// One logical pixel, `s` device pixels square, with one coverage over all of them. For a caller
+// that works in logical units (a glow's falloff, a corner mask) and wants the pixel it asked for.
+pub fn plot_at(c: &mut Canvas, x: int32, y: int32, color: uint32, cover: uint32) {
+  if cover == 0 { return; }
+  if c.s <= 1 {
+    plot(c, x, y, color, cover);
+    return;
+  }
+  var j: int32 = 0;
+  while j < c.s {
+    var i: int32 = 0;
+    while i < c.s {
+      plot(c, x * c.s + i, y * c.s + j, color, cover);
+      i += 1;
+    }
+    j += 1;
+  }
+}
+
+// One device pixel. Everything that lays out in logical units scales first and lands here.
 pub fn plot(c: &mut Canvas, x: int32, y: int32, color: uint32, cover: uint32) {
   if cover == 0 { return; }
   if x < c.cx0 || y < c.cy0 || x >= c.cx1 || y >= c.cy1 { return; }
@@ -179,6 +221,10 @@ pub fn clear(c: &mut Canvas, color: uint32) {
 // ---- 3. shapes ----
 
 pub fn fill_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, color: uint32) {
+  fill_rect_dev(c, sc(c, x), sc(c, y), sc(c, w), sc(c, h), color);
+}
+
+fn fill_rect_dev(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, color: uint32) {
   if w <= 0 || h <= 0 { return; }
   if alpha(color) == 255 {
     px_fill_rect(c, x, y, x + w, y + h, color);
@@ -192,11 +238,11 @@ pub fn fill_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, color: 
 }
 
 pub fn hline(c: &mut Canvas, x: int32, y: int32, len: int32, color: uint32) {
-  fill_rect(c, x, y, len, 1, color);
+  fill_rect_dev(c, sc(c, x), sc(c, y), sc(c, len), c.s, color);
 }
 
 pub fn vline(c: &mut Canvas, x: int32, y: int32, len: int32, color: uint32) {
-  fill_rect(c, x, y, 1, len, color);
+  fill_rect_dev(c, sc(c, x), sc(c, y), c.s, sc(c, len), color);
 }
 
 // A frame of `t` pixels inside the rectangle.
@@ -205,12 +251,16 @@ pub fn stroke_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, t: in
   let tt = imin(t, imin(w, h) / 2 + 1);
   fill_rect(c, x, y, w, tt, color);
   fill_rect(c, x, y + h - tt, w, tt, color);
-  fill_rect(c, x, y + tt, tt, h - 2 * tt, color);
+  fill_rect(c, x + tt, y + tt, tt, h - 2 * tt, color);
   fill_rect(c, x + w - tt, y + tt, tt, h - 2 * tt, color);
 }
 
 // Bresenham, one pixel wide, both ends included.
 pub fn line(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, color: uint32) {
+  line_dev(c, sc(c, x0), sc(c, y0), sc(c, x1), sc(c, y1), color);
+}
+
+fn line_dev(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, color: uint32) {
   var x = x0;
   var y = y0;
   let dx = iabs(x1 - x0);
@@ -253,11 +303,15 @@ fn cover_of(v: float64) -> uint32 {
 
 // A filled disc, anti-aliased. Centre (cx, cy) is the middle of that pixel.
 pub fn fill_circle(c: &mut Canvas, cx: int32, cy: int32, r: int32, color: uint32) {
-  ring(c, cx, cy, r, r, color);
+  ring_dev(c, sc(c, cx), sc(c, cy), sc(c, r), sc(c, r), color);
 }
 
 // A ring from radius r - t to r (t >= r gives a disc), anti-aliased on both edges.
 pub fn ring(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, color: uint32) {
+  ring_dev(c, sc(c, cx), sc(c, cy), sc(c, r), sc(c, t), color);
+}
+
+fn ring_dev(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, color: uint32) {
   if r <= 0 || t <= 0 { return; }
   let outer = r as float64;
   let inner = (r - t) as float64;
@@ -311,6 +365,10 @@ fn rr_scan(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, x: int32,
 }
 
 pub fn fill_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, color: uint32) {
+  fill_round_rect_dev(c, sc(c, x), sc(c, y), sc(c, w), sc(c, h), sc(c, r), color);
+}
+
+fn fill_round_rect_dev(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, color: uint32) {
   if w <= 0 || h <= 0 { return; }
   let rr = imin(r, imin(w, h) / 2);
   if rr >= 2 && w > 2 * rr + 4 && h > 2 * rr + 4 && alpha(color) == 255 {
@@ -335,6 +393,10 @@ pub fn fill_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r
 
 // The rim of a rounded rectangle, t pixels thick, inside the outline.
 pub fn stroke_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, t: int32, color: uint32) {
+  stroke_round_rect_dev(c, sc(c, x), sc(c, y), sc(c, w), sc(c, h), sc(c, r), imax(sc(c, t), 1), color);
+}
+
+fn stroke_round_rect_dev(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, t: int32, color: uint32) {
   if w <= 0 || h <= 0 || t <= 0 { return; }
   let rr = imin(r, imin(w, h) / 2);
   let b = imax(rr + 1, t + 2);
@@ -641,6 +703,10 @@ fn blur_wt(k: int32) -> int64 {
 // the GL_LINEAR bilinear lerp), samples clamp at the region edge
 // (GL CLAMP_TO_EDGE), and each pass rounds to 8-bit like the FBO textures.
 pub fn blur_region(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, radius: int32) {
+  blur_region_dev(c, sc(c, x), sc(c, y), sc(c, w), sc(c, h), imax(sc(c, radius), 1));
+}
+
+fn blur_region_dev(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, radius: int32) {
   if w <= 0 || h <= 0 || radius <= 0 { return; }
   // Spacing in 16.16 fixed point; taps sample with the same bilinear lerp the
   // GPU's GL_LINEAR fetch performs at fractional offsets (CLAMP at the region
@@ -968,13 +1034,28 @@ fn shadow_make(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int3
 
 // Composite a cached buffer. A global cannot be borrowed here (the borrow checker refuses a borrow
 // that outlives a leaf function), so the slot index is passed and the buffer is read in place.
+//
+// The silhouette is built at LOGICAL resolution and stretched here, on purpose: a blurred box has no
+// detail finer than its blur, so building it at device resolution would multiply its build time and
+// its memory by the square of the density for pixels nobody can tell apart. What is drawn per device
+// pixel is still the device pixel: the stretch is nearest, so a logical pixel becomes a square block
+// of the same soft value, exactly what the upscale used to do to the whole screen.
 fn shadow_comp_slot(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, slot: uint64) {
+  let k = c.s;
   var yy: int32 = 0;
   while yy < sh {
-    var xx: int32 = 0;
     let row = (yy * sw) as int64;
+    var xx: int32 = 0;
     while xx < sw {
-      plot(c, ox + xx, oy + yy, SH_BUF[slot][(row + xx as int64) as uint64], 255);
+      let v = SH_BUF[slot][(row + xx as int64) as uint64];
+      // One logical pixel is a run of k device pixels with one value: one span call per row of the
+      // block instead of k per-pixel read-modify-writes. blend_span lands exactly the pixels k plots
+      // would (it is the same blend, in a loop, in C).
+      var dy: int32 = 0;
+      while dy < k {
+        blend_span(c, ox + xx * k, oy + yy * k + dy, k, v);
+        dy += 1;
+      }
       xx += 1;
     }
     yy += 1;
@@ -982,12 +1063,18 @@ fn shadow_comp_slot(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, 
 }
 
 fn shadow_comp_buf(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, buf: &Vec<uint32>) {
+  let k = c.s;
   var yy: int32 = 0;
   while yy < sh {
-    var xx: int32 = 0;
     let row = (yy * sw) as int64;
+    var xx: int32 = 0;
     while xx < sw {
-      plot(c, ox + xx, oy + yy, buf[(row + xx as int64) as uint64], 255);
+      let v = buf[(row + xx as int64) as uint64];
+      var dy: int32 = 0;
+      while dy < k {
+        blend_span(c, ox + xx * k, oy + yy * k + dy, k, v);
+        dy += 1;
+      }
       xx += 1;
     }
     yy += 1;
@@ -999,10 +1086,12 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
   let e = blur + 2;
   let sw = w + 2 * e;
   let sh = h + 2 * e;
+  let ox = sc(c, x - e);
+  let oy = sc(c, y - e);
   let slot = shadow_find(w, h, r, blur, color);
   if slot >= 0 {
     sh_hits += 1;
-    shadow_comp_slot(c, x - e, y - e, sw, sh, slot as uint64);
+    shadow_comp_slot(c, ox, oy, sw, sh, slot as uint64);
     return;
   }
   let cells = (sw as int64) * (sh as int64);
@@ -1010,9 +1099,9 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
     // A box this big would put a buffer of its own in the cache on every draw: build it, composite
     // it, keep nothing, which is what every shadow did before the cache had more than one entry.
     let bl = shadow_make(w, h, r, blur, color, e, sw, sh);
-    shadow_comp_buf(c, x - e, y - e, sw, sh, &bl);
+    shadow_comp_buf(c, ox, oy, sw, sh, &bl);
     return;
   }
   let si = shadow_build(w, h, r, blur, color, e, sw, sh) as uint64;
-  shadow_comp_slot(c, x - e, y - e, sw, sh, si);
+  shadow_comp_slot(c, ox, oy, sw, sh, si);
 }
