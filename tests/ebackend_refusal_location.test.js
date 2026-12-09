@@ -64,3 +64,16 @@ test('a build-level refusal keeps its message and has no position', () => {
   assert.match(e.message, /unknown --target/);
   assert.equal(e.line ?? null, null, 'a flag refusal has no source line to name');
 });
+
+test('a program that needs a vendored archive names the line that asked for it', () => {
+  // aarch64-linux: the SQLite archive for that target is never built by CI (host and the two
+  // Android ABIs only), so this refusal is deterministic without moving a file around.
+  const src = 'fn main() {\n  match sql::open(":memory:") {\n    Ok(h) => { print("opened"); }\n    Err(e) => { print(e.code); }\n  }\n}\n';
+  const e = refusal(src, { target: 'aarch64-linux' });
+  assert.ok(e, 'the build must be refused when the target archive is not built');
+  assert.equal(e.name, 'UnsupportedByBackend');
+  assert.match(e.message, /vendored SQLite archive is not built/);
+  assert.equal(e.line, 2, `the refusal must name the call's line, got ${e.line}`);
+  assert.ok(e.col, `the refusal must name a column, got ${e.col}`);
+  assert.match(e.message, new RegExp(` at ${e.line}:${e.col}:`), 'the message must carry the position of the first sql:: call');
+});
