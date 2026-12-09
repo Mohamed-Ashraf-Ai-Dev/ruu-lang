@@ -176,7 +176,8 @@ as usable with a fallback, not as load-bearing.
   200,000-against-1,000,000 pair. The fast tier therefore prints no number at all for a shape it
   cannot resolve, because a number with a caveat attached gets quoted without the caveat: 1.6 in
   a log becomes "the shape costs 1.6 bytes", and the real rate is twenty times that. The slow
-  tier prints the number, because its pair can resolve it. `tests/wasm_leak.test.js` still holds every wasm
+  tier prints the number, because its pair can resolve it. The rule the harness's own checks follow - a check must be able to name the
+  thing it checked - is written at the top of `tools/indep/unitcheck.mjs`. `tests/wasm_leak.test.js` still holds every wasm
   boundary crossing under 4 KB per 100,000 crossings. Measured by the core and verifier agents (not by the release run): 1,000,000 early-return
   calls, 108 MB before and 9 MB after (native); 1,000,000 calls with 100 pushes each, 978 MB before
   and 9 MB after (native); 100,000 calls on wasm, 166 MB before and 67 MB after (node alone is about
