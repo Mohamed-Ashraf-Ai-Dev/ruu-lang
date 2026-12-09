@@ -1,0 +1,101 @@
+// twofont - glyph dump of a corpus through TWO faces in one process, interleaved, for a
+// byte-for-byte comparison against a build without the coverage cache. A cache that survived from
+// one font to the next would answer one face's coverage questions with the other's glyphs.
+import app;
+import ttf;
+import shape;
+import gsub;
+
+// px differs on every call so the layout memo (keyed on face identity, size and string, and the
+// shifted face has the same identity bytes) can never answer instead of the shaper.
+fn dump(tag: string, f: &ttf::Font, words: &Vec<string>, px: int64) {
+  var i: uint64 = 0;
+  while i < words.len() {
+    let g = shape::layout_rtl(f, words[i], 0, 0, px);
+    var line = tag + " " + to_string(i as int64) + ":";
+    var k: uint64 = 0;
+    while k < g.len() { line = line + " " + to_string(g[k]); k += 1; }
+    print(line);
+    i += 1;
+  }
+}
+
+
+// A second face with the SAME offsets as the first and different coverage: every glyph id in every
+// format-1 coverage of a type 1, 2 or 4 GSUB subtable is shifted up by one. A cache that carried
+// an answer from one face into the other would be wrong here, so this is the fixture that fails
+// when the per-call clear is missing.
+fn shifted(d: bytes) -> bytes {
+  let gs = gsub::find_table(d, 1196643650);
+  var offs: Vec<int64> = Vec::new();
+  if gs > 0 {
+    let ll = gs + gsub::u16(d, gs + 8);
+    let nl = gsub::u16(d, ll);
+    var li: int64 = 0;
+    while li < nl {
+      let lk = gsub::lookup(d, gs, li);
+      var si: int64 = 0;
+      while si < lk.nsub {
+        var st = gsub::subtable(d, lk, si);
+        var t = lk.ltype;
+        if t == 7 { t = gsub::u16(d, st + 2); st = st + gsub::u32(d, st + 4); }
+        if t == 1 || t == 2 || t == 4 {
+          let cov = st + gsub::u16(d, st + 2);
+          if gsub::u16(d, cov) == 1 {
+            let n = gsub::u16(d, cov + 2);
+            var q: int64 = 0;
+            while q < n { offs.push(cov + 4 + 2 * q); q += 1; }
+          }
+        }
+        si += 1;
+      }
+      li += 1;
+    }
+  }
+  // sort ascending and drop repeats (a coverage can be shared by several subtables)
+  var a: uint64 = 1;
+  while a < offs.len() {
+    let key = offs[a];
+    var q = a;
+    while q > 0 && offs[q - 1] > key { offs[q] = offs[q - 1]; q -= 1; }
+    offs[q] = key;
+    a += 1;
+  }
+  var out: bytes = binary::zero(0);
+  var pos: int64 = 0;
+  var prev: int64 = 0 - 1;
+  var k: uint64 = 0;
+  while k < offs.len() {
+    let o = offs[k];
+    if o != prev && o >= pos {
+      match binary::slice(d, pos as uint64, o as uint64) {
+        Ok(part) => { out = binary::concat(out, part); }
+        Err(e) => { }
+      }
+      var v = gsub::u16(d, o) + 1;
+      if v > 65535 { v = 65535; }
+      out = binary::concat(out, binary::concat(binary::u8((v / 256) as uint8), binary::u8((v % 256) as uint8)));
+      pos = o + 2;
+      prev = o;
+    }
+    k += 1;
+  }
+  match binary::slice(d, pos as uint64, binary::len(d)) {
+    Ok(part) => { out = binary::concat(out, part); }
+    Err(e) => { }
+  }
+  return out;
+}
+
+fn main() {
+  let fo = app::load_font();
+  let words: Vec<string> = Vec::from(["مصروفي", "عدد الحركات", "الميزانية الشهرية", "سجّل مصاريفك في ثوانٍ", "ابدأ ببيانات تجريبية", "لا", "المصاريف ٤٣٠ جنيه", "بسم الله الرحمن الرحيم", "ﷲ", "خطأ في التحميل"]);
+  let fb = ttf::parse(shifted(fo.f.data));
+  dump("A1", &fo.f, &words, 40);
+  dump("B1", &fb, &words, 41);
+  dump("A2", &fo.f, &words, 42);
+  dump("B2", &fb, &words, 43);
+  dump("B3", &fb, &words, 44);
+  dump("A3", &fo.f, &words, 45);
+  print("STATS " + gsub::stats());
+}
