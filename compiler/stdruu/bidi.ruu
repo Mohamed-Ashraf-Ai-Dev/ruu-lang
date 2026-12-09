@@ -56,6 +56,10 @@ fn codepoints(s: string) -> Vec<int64> {
 // is odd (RTL). Hiding maps default ignorables (ZWNJ, ZWJ, 0600-0605, 2066-2069 and the
 // other format/variation chars) to the space glyph with zero advance AFTER shaping, so
 // they still guide joining inside GSUB but leave no ink and no width.
+// U+06DD ARABIC END OF AYAH is format (Cf) but not Default_Ignorable, and the font draws it:
+// Amiri's glyph is the ayah circle (8 contours, advance 1279 at 1000 upem). Hiding it made a
+// Quranic ayah marker render as nothing at all, and the shipped face had no glyph for it at all
+// until the full-Arabic build, so the two land together.
 
 // Mirror pairs, flat: [cp, mirror, cp, mirror, ...] sorted by cp (BidiMirroring v16).
 var BIDI_MIR: Vec<int64> = Vec::from([40, 41, 41, 40, 60, 62, 62, 60, 91, 93, 93, 91, 123, 125, 125, 123,
@@ -114,7 +118,7 @@ var BIDI_MIR: Vec<int64> = Vec::from([40, 41, 41, 40, 60, 62, 62, 60, 91, 93, 93
   65375, 65376, 65376, 65375, 65378, 65379, 65379, 65378]);
 
 // Default-ignorable codepoints, sorted.
-var BIDI_HID: Vec<int64> = Vec::from([173, 1536, 1537, 1538, 1539, 1540, 1541, 1564, 1757, 1807, 2192, 2193, 2274, 6158, 8203, 8204,
+var BIDI_HID: Vec<int64> = Vec::from([173, 1536, 1537, 1538, 1539, 1540, 1541, 1564, 1807, 2192, 2193, 2274, 6158, 8203, 8204,
   8205, 8206, 8207, 8234, 8235, 8236, 8237, 8238, 8287, 8288, 8289, 8290, 8291, 8292, 8294, 8295,
   8296, 8297, 8298, 8299, 8300, 8301, 8302, 8303, 65024, 65025, 65026, 65027, 65028, 65029, 65030, 65031,
   65032, 65033, 65034, 65035, 65036, 65037, 65038, 65039, 65279]);
