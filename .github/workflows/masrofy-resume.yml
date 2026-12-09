@@ -12,9 +12,9 @@ name: masrofy-resume
 # old black + new painted is what names the bug, and it needs no phone to see it.
 
 on:
-  push:
-    branches:
-      - masrofy-app
+  # Deliberately no push trigger: a commit to this branch does not start a run. The app proves
+  # itself by building and by the frame bench on the host; the emulator run happens when someone
+  # asks for one, so app commits do not compete with the language's gate queue for runners.
   workflow_dispatch:
 
 permissions:
