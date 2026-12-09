@@ -1,0 +1,11 @@
+// glowcmp - the glow alone, as a PPM on stdout, so two builds of ui::glow can be compared byte for byte.
+import gfx;
+import ui;
+import core;
+
+fn main() {
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  gfx::clear(&mut c, 0x0B0F1AFF as uint32);
+  ui::glow(&mut c, 180, 190, 120, 0x4C8DFFFF as uint32, 70);
+  print(gfx::ppm(&c));
+}
