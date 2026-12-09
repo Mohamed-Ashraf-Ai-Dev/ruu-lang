@@ -1,0 +1,158 @@
+name: masrofy-arm64
+
+# The same APK and the same tap-through on an arm64-v8a device, because everything the x86_64 job
+# proves is about the emulator's own library. A phone reported a black screen and every piece of
+# evidence up to that point came from an x86_64 image, where the app loads lib/x86_64/libprogram.so;
+# nothing had ever loaded lib/arm64-v8a/libprogram.so at all.
+#
+# macOS 14 runners are arm64, so the emulator runs an arm64-v8a system image natively with no ARM
+# translation layer. Pricier than the ubuntu job, so it is dispatch/push only, not a nightly gate.
+#
+# The app also logs each step of its first frame (gfx_ready, surface size, painted, blitted,
+# swapped), so a black screen on this job says which step never ran.
+
+on:
+  push:
+    branches:
+      - masrofy-app
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: masrofy-arm64-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  emulator:
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cache zig
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/zig
+          key: zig-0.17.1-macos-aarch64
+
+      - name: Install zig
+        if: steps.zig-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$HOME/zig" --strip-components=1
+
+      - name: Put zig on the path
+        run: |
+          set -euo pipefail
+          v="$("$HOME/zig/zig" version)"
+          [ "$v" = "0.17.1" ] || { echo "::error::zig $v, wanted 0.17.1"; exit 1; }
+          echo "$HOME/zig" >> "$GITHUB_PATH"
+          echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
+
+      - name: Cache the Android NDK
+        id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/android-ndk-r27c
+          key: ndk-r27c-darwin
+
+      - name: Install the Android NDK
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r27c-darwin.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$HOME"
+
+      - name: Point the toolchain at the NDK
+        run: echo "RUU_NDK=$HOME/android-ndk-r27c" >> "$GITHUB_ENV"
+
+      - name: Cache the vendored C archives
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            compiler/backend/vendor/freetype/*.a
+            compiler/backend/vendor/harfbuzz/*.a
+            compiler/backend/vendor/sheenbidi/*.a
+            compiler/backend/vendor/text/*.a
+          key: vendor-macos-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+
+      - name: Build the vendored C libraries
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$HOME/zig/zig"
+          cd compiler/backend/vendor
+          for d in freetype harfbuzz sheenbidi text; do
+            echo "== $d"
+            ( cd "$d" && sh build.sh )
+          done
+          ls -l */*.a
+
+      - name: Cache the release keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-masrofy-keystore-v1
+
+      - name: Build the release APK
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          node bin/ruu.js keygen --alias=release --cn="Mohamed Ashraf" 2>&1 | tee out/keygen.log \
+            || echo "keystore already holds the release key; keeping it"
+          node bin/ruu.js build android examples/masrofy/main.ruu --type=release-apk --out=out 2>&1 | tee out/build.log
+          apk=$(ls out/*.apk)
+          { echo "APK: $apk"; stat -f 'size: %z bytes' "$apk"; shasum -a 256 "$apk"; } | tee -a out/build.log
+          echo "APK=$apk" >> "$GITHUB_ENV"
+
+      - name: Create the arm64 AVD
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          IMAGE="system-images;android-30;google_apis;arm64-v8a"
+          echo "system image: $IMAGE"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n test -k "$IMAGE" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          [ -x "$EMULATOR" ] || EMULATOR="$(command -v emulator || true)"
+          _pf=$("$EMULATOR" -list-avds 2>/dev/null || true)
+          if ! grep -qx test <<<"$_pf"; then
+            echo "::error::avdmanager did not create the AVD test, so the emulator has nothing to boot"
+            exit 1
+          fi
+          echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
+
+      - name: Install the APK on arm64 and drive every screen
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          EMU_SYSIMG: system-images;android-30;google_apis;arm64-v8a
+        run: |
+          bash .github/ci/emu-boot.sh
+          bash .github/ci/masrofy-drive.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: masrofy-shots-arm64
+          path: |
+            shots
+            out/*.apk
+            out/build.log
+            out/keygen.log
+            /tmp/emulator.log
+          if-no-files-found: warn
