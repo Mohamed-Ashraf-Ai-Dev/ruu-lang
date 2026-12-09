@@ -98,13 +98,14 @@ test('a struct field built by the callee costs what the record says per iteratio
     // storage (the captured local is heap-promoted for exactly that), so dropping the closure frees
     // it even when the local is assigned after the closure was built - an assignment changes what
     // the cell holds, not who owns the cell. What the cell holds is the record's job, and the cell
-    // carries one at offset 8: the fresh init is taken at the binding and the append reuses it, so
-    // the block that is left is the append's own buffer, and it stays because this fixture's closure
-    // hands the string out - `return s` inside the body is a retaining read that clears the record,
-    // and freeing the buffer anyway would leave the caller holding freed bytes (the shape is pinned
-    // as a crash test in tests/closure_capture.test.js). 6 B and not 4: the take sets cap to len+1
-    // and the first append doubles it, so the buffer is 6 B for "12x".
-    closure_cell: { blocks: 1, bytes: 6 },
+    // carries one at offset 8: the fresh init is taken at the binding and the append reuses it.
+    // This row used to be 1.00 block / 6.00 B and is 0.00 now: the body hands the string out
+    // (`return s`), and a captured string that leaves its closure is a COPY - the cell keeps the
+    // buffer it owns and the drop releases it, while the caller owns the copy. The read cannot hand
+    // the cell's own pointer out, because the language means copy: two calls through one closure and
+    // a read of the captured local afterwards all see the value (tests/closure_capture.test.js pins
+    // that program, and it is why this row is 0 rather than a crash).
+    closure_cell: { blocks: 0, bytes: 0 },
     // The same cell with a body that does not hand the string out: `len(s)` is a read that keeps
     // nothing, so the record survives and the drop frees the buffer. This is the row that proves the
     // record is exact rather than "never frees a captured string".
