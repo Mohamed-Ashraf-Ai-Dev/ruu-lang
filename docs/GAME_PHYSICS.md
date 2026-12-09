@@ -343,6 +343,13 @@ The numbers, each from `tests/game/physics_push.ruu`:
 - A 0.3 unit crate under the default step assist moves 0.0 while the character climbs over it to x 5.9370
   (case (pd)): a step is not a wall, and a wall is what a push needs.
 
+`c.push_body` says which body the push went into: the crate's id on the frames a push fired, and -1 on every
+frame where the walk was not blocked. It is cleared at the start of each step, so a game reads it on the frame
+the push happened - a sound, a push animation, a slower walk or a switch all need the id, and casting again to
+find it would be the module's job done by every game. In the light crate case the push fired on 57 of 120
+frames and named the crate on all of them, and with `push_force` at zero the same walk reports -1 on all 120
+(case (pe)).
+
 The push is a force on the body and nothing on the character. The controller has no mass for a body to push
 back with, so walking into a crate never slows the character down; the crate is what feels it. Every
 platformer's push makes the same trade, and the alternative - the character as a body in the solver - gives up

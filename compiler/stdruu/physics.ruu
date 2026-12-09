@@ -5440,6 +5440,10 @@ pub struct Character {
   // The push is a force on the body and nothing on the character: the controller is a disc moved by queries
   // and has no mass to be pushed back with, which is the one lie in this and every platformer's push.
   pub push_force: float64,
+  // The body the push went into on the last step, or -1 when the walk was not blocked and nothing was pushed.
+  // It is cleared at the start of every step, so a game reads it on the frame it happened and not one frame
+  // later: a sound, a push animation, a slower walk or a switch all need to know which crate is moving.
+  pub push_body: int64,
 }
 
 // A character standing at (x, y) with radius r. y is the centre of the disc, the same convention as
@@ -5447,7 +5451,7 @@ pub struct Character {
 pub fn character(x: float64, y: float64, r: float64) -> Character {
   // slope -0.643 is cos 50 degrees: a 45 degree face is inside it with 0.06 to spare, and a face past
   // 50 degrees is a wall rather than a slope.
-  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.643, ground_reach: 1.0, mask: -1, push_force: 0.0 };
+  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.643, ground_reach: 1.0, mask: -1, push_force: 0.0, push_body: -1 };
 }
 
 // The body the character is standing on, or -1. The probe reach is the radius plus the slop a resting
@@ -5498,6 +5502,7 @@ pub fn step_character(w: &mut World, c: &mut Character, vx: float64, dt: float64
   // A character pushes what it walks into, if the game says how hard. The move stays blocked - a push is not a
   // walk-through - and the impulse goes into the body the cast finds along the walk, so the solver sees it in
   // the same step and a crate too heavy to move stops the character exactly as it did before.
+  c.push_body = -1;
   if c.push_force > 0.0 && vx != 0.0 && walk.hits > 0 {
     let ph = cast_circle_mask(w, c.x, c.y, c.radius, vx * dt, 0.0, c.mask) ?? no_ray();
     // A face the character walks into, not a corner it rides over: a crate low enough for the step assist is a
@@ -5507,6 +5512,7 @@ pub fn step_character(w: &mut World, c: &mut Character, vx: float64, dt: float64
     if ph_wall && ph.fraction <= 1.0 && ph.body >= 0 && w.bodies[ph.body as uint64].inv_mass > 0.0 {
       let pdir = if vx > 0.0 { 1.0 } else { -1.0 };
       apply_impulse(w, ph.body, c.push_force * pdir * dt, 0.0);
+      c.push_body = ph.body;
     }
   }
   c.ground_id = character_ground(w, c, drop);
