@@ -163,7 +163,12 @@ export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 
         if (Date.now() - changedAt < quietMs) continue;
         if (now.pend === null || now.pend === '0') break;
       }
-      result.settled = Date.now() - changedAt >= quietMs;
+      // Settled means both conditions held: the box went quiet AND, for a page that publishes one,
+      // the page said nothing was outstanding. A page that runs out the deadline with data-pending
+      // still 1 has told us it is not finished, and reporting that as settled would be the harness
+      // trusting its own window over the page's own statement.
+      const quietAtEnd = Date.now() - changedAt >= quietMs;
+      result.settled = quietAtEnd && (result.pending === null || result.pending === '0');
     }
     result.timedOut = !result.ready;
     result.html = (await evaluate('document.documentElement.outerHTML')) ?? '';
