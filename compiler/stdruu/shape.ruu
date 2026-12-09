@@ -95,10 +95,28 @@ pub struct Shaped {
 // checked here. A count on its own is not an identity: it moves whenever coverage changes, and when
 // this guard was `num_glyphs == 4168` a subset widened by four codepoints turned every Latin
 // ligature off in this path while the font's own GSUB still produced them.
+// The mismatch is said once, and it names which of the four signals disagreed with the table
+// and both numbers. A message that only says the face is not the subset sends the next person
+// to write the program that reads the four values, which is the work this line saves.
+var amiri_said: bool = false;
+
 fn amiri(f: &ttf::Font) -> bool {
-  return f.upe == 1000 && f.num_glyphs == liga_data::font_glyphs()
-      && ttf::glyph_id(f, 102) == liga_data::gid_f()
-      && ttf::glyph_id(f, 0x627) == liga_data::gid_alef();
+  let upem_ok = f.upe == 1000;
+  let count_ok = f.num_glyphs == liga_data::font_glyphs();
+  let gidf_ok = ttf::glyph_id(f, 102) == liga_data::gid_f();
+  let gida_ok = ttf::glyph_id(f, 0x627) == liga_data::gid_alef();
+  if upem_ok && count_ok && gidf_ok && gida_ok { return true; }
+  if !amiri_said {
+    amiri_said = true;
+    var why = "";
+    if !upem_ok { why = why + " upem " + to_string(f.upe) + " against table 1000;"; }
+    if !count_ok { why = why + " glyph count " + to_string(f.num_glyphs) + " against table " + to_string(liga_data::font_glyphs()) + ";"; }
+    if !gidf_ok { why = why + " cmap gid_f " + to_string(ttf::glyph_id(f, 102)) + " against table " + to_string(liga_data::gid_f()) + ";"; }
+    if !gida_ok { why = why + " cmap gid_alef " + to_string(ttf::glyph_id(f, 0x627)) + " against table " + to_string(liga_data::gid_alef()) + ";"; }
+    io::eprint_line("stdruu: the face is not the one the baked Latin ligature table was built from:" + why
+      + " table-keyed glyph ids are NOT used; Latin ligatures fall back to the font's own cmap.");
+  }
+  return false;
 }
 
 fn lig2_cp(c1: int64, c2: int64) -> int64 {
