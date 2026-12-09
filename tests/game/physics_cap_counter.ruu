@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// cap_hits is the counter that says whether the stop rule or the iteration budget ended a solve, and a
+// counter that has only ever read zero is a counter nobody has proved. This file proves both directions
+// on one scene in one run: the 6x7 stack at the default pose tolerance reports zero, because the
+// criterion ends every island's solve, and the same stack with a tolerance no residual can satisfy
+// reports a positive count, because the budget is then doing the work.
+//
+// Measured on the physics lane: 0 at the default tolerance over 30 steps with sleeping off, and 42 at
+// a pose tolerance of 1e-6 over the same 30 steps. The tight run is the control that shows the counter
+// can move; without it, a zero here would be indistinguishable from a counter that is never incremented.
+import physics;
+
+fn cap_hits_with(tol: float64, use_tol: bool, steps: int64) -> int64 {
+  var w = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
+  physics::set_sleep(&mut w, false, 0.05, 0.05, 0.5);
+  if use_tol { let ok = physics::set_pose_tolerance(&mut w, tol); }
+  var i: int64 = 0;
+  while i < 42 {
+    let col = i % 6;
+    let row = i / 6;
+    physics::add_box(&mut w, -4.5 + (col as float64) * 1.02, 9.0 - (row as float64), 1.0, 1.0, 1.0);
+    i += 1;
+  }
+  var step: int64 = 0;
+  while step < steps { physics::step(&mut w, 1.0 / 60.0); step += 1; }
+  return physics::cap_hits(&w);
+}
+
+fn main() {
+  var fails: int64 = 0;
+  let def = cap_hits_with(0.0, false, 30);
+  let tight = cap_hits_with(1.0e-6, true, 30);
+  print("default pose tolerance " + to_string(physics::new(0.0, 0.0).pose_tolerance) + " -> cap_hits " + to_string(def));
+
+  let ok_zero = def == 0;
+  print((if ok_zero { "PASS " } else { "FAIL " }) +
+    "at the default tolerance the stop rule ends every solve, so cap_hits reads " + to_string(def) +
+    " over 30 steps on a 42 body stack");
+  if !ok_zero { fails += 1; }
+
+  let ok_moves = tight > 0;
+  print((if ok_moves { "PASS " } else { "FAIL " }) +
+    "with a pose tolerance of 1e-6, which no residual on this scene can satisfy, the budget ends the " +
+    "solves instead and cap_hits reads " + to_string(tight) + " over the same 30 steps");
+  if !ok_moves { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}

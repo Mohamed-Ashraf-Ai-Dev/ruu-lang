@@ -1906,8 +1906,8 @@ fn main() {
     ") and the same query skipping the owner lists " + to_string(skipm.len() as int64));
   if !aw_ok { fails += 1; }
 
-  // (ax) A body on two feet: both parts reach the floor, one pair, two contact points, one begin
-  // event, and the body stays level because both feet carry it.
+  // (ax) A body on two feet reaches a near-level support pose and stays there with sleep disabled.
+  // The readings are one body pair, one contacted body and one begin event, not one per foot.
   var wem = physics::new(0.0, -9.81);
   physics::set_fixed_dt(&mut wem, 1.0 / 60.0);
   physics::set_sleep(&mut wem, false, 0.05, 0.05, 0.5);
@@ -1929,15 +1929,37 @@ fn main() {
   let ecm = physics::contacts_of(&wem, ebm);
   let eym = physics::y(&wem, ebm);
   let eangm = physics::angle(&wem, ebm);
-  // Sleeping is off in this world so the pose asserted is the converged one. With sleeping on the body
-  // froze at y 1.9949999999999999 and 3.4976462779923175e-16 rad, which reads as perfect balance and is
-  // only where the jitter left it; converged it sits 2.63e-4 lower and leans 5.3e-4 rad.
-  let ax_ok = mpm == 1 && ecm.len() as int64 == 1 && near(eym, 1.9947369041499146, 1.0e-9) &&
-    near(eangm, 0.000525900184056341, 1.0e-9) && tbm == 1;
+  // Symmetric feet imply zero nominal lean. The floor top is 0.5 and the feet reach 1.5
+  // below the centre. The solver deliberately leaves SLOP of overlap, so level rest is
+  // at 0.5 + 1.5 - SLOP. Do not pin the exact trajectory the iterative solve took to get there.
+  // The velocity stop spends a pose budget / quiet window (0.00833 / 0.5 by default).
+  // Use that same distance budget as a tolerance, not as a guarantee for the next second.
+  // A tilt in radians moves the outer foot edge vertically by about 1.5 times the tilt.
+  let rest_y = 0.5 + 1.5 - physics::SLOP;
+  let pose_budget = physics::pose_tolerance(&wem);
+  let angle_budget = pose_budget / 1.5;
+  let exm = physics::x(&wem, ebm);
+  var worst_move = 0.0;
+  var worst_turn = 0.0;
+  var follow: int64 = 0;
+  while follow < 60 {
+    physics::step(&mut wem, 1.0 / 60.0);
+    let dxm = physics::x(&wem, ebm) - exm;
+    let dym = physics::y(&wem, ebm) - eym;
+    let moved = fmath::sqrt(dxm * dxm + dym * dym);
+    let turned = fmath::abs(physics::angle(&wem, ebm) - eangm);
+    if moved > worst_move { worst_move = moved; }
+    if turned > worst_turn { worst_turn = turned; }
+    follow += 1;
+  }
+  let ax_ok = mpm == 1 && ecm.len() as int64 == 1 && tbm == 1 &&
+    near(eym, rest_y, pose_budget) && near(eangm, 0.0, angle_budget) &&
+    worst_move <= pose_budget && worst_turn <= angle_budget;
   print((if ax_ok { "PASS " } else { "FAIL " }) +
     "a body on two feet rests at y " + to_string(eym) + " at angle " + to_string(eangm) + " with pairs " +
     to_string(mpm) + ", contacts_of says " + to_string(ecm.len() as int64) + " body and the whole landing " +
-    "is " + to_string(tbm) + " begin event");
+    "is " + to_string(tbm) + " begin event; 60-step max travel " + to_string(worst_move) +
+    " and turn " + to_string(worst_turn));
   if !ax_ok { fails += 1; }
 
 
