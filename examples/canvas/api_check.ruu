@@ -12,6 +12,9 @@ var ran: int32 = 0;
 var frame_finished: bool = false;
 var image_finished: bool = false;
 var reported: bool = false;
+// The decoded image's handle, so a frame can ask whether the decode failed. The image's error event
+// lands after the first frame, so a later frame is the only place a failed decode can be named.
+var image_handle: int32 = 0;
 
 fn check(name: string, ok: bool) {
   ran += 1;
@@ -429,6 +432,7 @@ fn images() {
   match binary::base64_decode(b64) {
     Ok(png) => {
       let img = canvas::image_from_bytes(png, "image/png");
+      image_handle = img;
       canvas::image_on_load(img, || {
         check("image_from_bytes ready", canvas::image_ready(img));
         check("image size", canvas::image_width(img) == 100.0 && canvas::image_height(img) == 100.0);
@@ -437,11 +441,12 @@ fn images() {
         check("draw_image decoded", red(px(f, 10, 10)) == 255 && blue(px(f, 90, 10)) == 255);
         let pat = canvas::pattern(f, img, "repeat");
         check("pattern from image", pat > 0);
+        print("part image done");
         image_finished = true;
         finish_if_all_done();
       });
     }
-    Err(err) => { check("base64 decode " + err.code, false); image_finished = true; finish_if_all_done(); }
+    Err(err) => { check("base64 decode " + err.code, false); print("part image error"); image_finished = true; finish_if_all_done(); }
   }
   let bad = canvas::image_load("data:image/png;base64,AAAA");
   check("image_ready false while loading or failed", !canvas::image_ready(bad));
@@ -475,7 +480,18 @@ fn frames() {
     canvas::fill_all(c, "#123456");
     check("request_frame runs with a time", n == 1 && t > 0.0);
     frame_finished = true;
+    print("part frame done");
     finish_if_all_done();
+    // One more frame, because the image's error event lands after the first one. Without this a
+    // decode that failed would leave the page quiet, costing four checks and naming nothing.
+    canvas::request_frame(|t2: float64| {
+      if !image_finished && canvas::image_failed(image_handle) {
+        check("image decode failed", false);
+        print("part image error");
+        image_finished = true;
+        finish_if_all_done();
+      }
+    });
   });
   check("request_frame id", id > 0);
   let id2 = canvas::request_frame(|t: float64| { check("cancelled frame must not run", false); });

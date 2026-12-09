@@ -47,6 +47,10 @@ export function readPage(stdout) {
     ok: lines.filter((l) => l.startsWith('ok ')).length,
     fail: lines.filter((l) => l.startsWith('FAIL')).length,
     done: /^done$/m.test(text),
+    // Which of the two asynchronous parts the page says it finished, so a page that stops early can
+    // be told apart by its own words instead of by a count.
+    partFrame: /^part frame done$/m.test(text),
+    partImage: /^part (image done|image error)$/m.test(text),
     total: t ? Number(t[1]) : null,
   };
 }
@@ -56,9 +60,14 @@ export function readPage(stdout) {
 // lines is exactly the total the page counted itself, which is at least 90. A floor on `ok` alone let
 // a page that silently ran fewer checks pass, and gave no clue when it failed.
 export function pageProblem(page, stderr) {
-  const facts = `ok lines: ${page.ok}; FAIL lines: ${page.fail}; total the page reported: ${page.total}; done: ${page.done}; output box found: ${page.boxFound}\n`
+  const facts = `ok lines: ${page.ok}; FAIL lines: ${page.fail}; total the page reported: ${page.total}; done: ${page.done}; output box found: ${page.boxFound}; image part: ${page.partImage}; frame part: ${page.partFrame}\n`
     + `--- page output (first 400 chars)\n${page.text.slice(0, 400)}\n--- Chrome stderr, last 40 lines\n${tail(stderr)}`;
-  if (!page.done) return `the page never printed done (the frame callback or the image decode did not finish inside the virtual-time budget)\n${facts}`;
+  if (!page.done) {
+    const missing = !page.partImage && !page.partFrame ? 'neither the frame callback nor the image decode finished'
+      : !page.partImage ? 'the image decode did not finish inside the virtual-time budget'
+        : 'the frame callback did not run';
+    return `the page never printed done: ${missing}\n${facts}`;
+  }
   if (page.fail > 0) return `the page printed FAIL lines\n${facts}`;
   if (page.total === null) return `the page printed done but no total line\n${facts}`;
   if (page.ok !== page.total) return `the page counted ${page.total} checks but only ${page.ok} printed ok\n${facts}`;
@@ -79,6 +88,12 @@ test('the page invariant: a floor alone would pass these, the exact count does n
   assert.match(pageProblem(readPage(box(`${ok(88)}\ntotal 88\ndone`)), ''), /only 88 checks, fewer than the 90/);
   assert.match(pageProblem(readPage(box(`${ok(92)}\nFAIL x\ntotal 93\ndone`)), ''), /FAIL lines/);
   assert.match(pageProblem(readPage(''), ''), /output box found: false/);
+  // the page names the part it is missing, so the message does not have to guess from a count
+  assert.match(pageProblem(readPage(box(`${ok(89)}\npart frame done`)), ''), /the image decode did not finish/);
+  assert.match(pageProblem(readPage(box(`${ok(88)}\npart image done`)), ''), /the frame callback did not run/);
+  assert.match(pageProblem(readPage(box(ok(89))), ''), /neither the frame callback nor the image decode/);
+  // a decode that failed is loud: the page prints a FAIL line and the message says FAIL lines
+  assert.match(pageProblem(readPage(box(`${ok(89)}\nFAIL image decode failed\npart image error\npart frame done\ntotal 90\ndone`)), ''), /printed FAIL lines/);
   // the stderr in a message is the last 40 lines, not the first
   const many = Array.from({ length: 60 }, (_, k) => `line${k}`).join('\n');
   const msg = pageProblem(readPage(box(ok(5))), many);
