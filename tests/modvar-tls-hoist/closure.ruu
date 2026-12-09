@@ -1,0 +1,9 @@
+var gcount: int64 = 0;
+fn main() {
+  let bump = || { gcount = gcount + 1; return gcount; };
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 2000 { acc = acc + bump(); i += 1; }
+  print(to_string(acc));
+  print(to_string(gcount));
+}
