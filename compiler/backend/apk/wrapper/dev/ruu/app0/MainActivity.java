@@ -2891,6 +2891,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // so the write went to a relative path and was dropped: a cold-start link never reached the
     // program, and back.txt only appeared later, once onBackPressed had run.
     atomicWrite("back.txt", "0");
+    // When this activity started, on the clock the program reads back as CLOCK_BOOTTIME. The program
+    // subtracts it from its first frame, so its start-up number covers the library load and every
+    // millisecond before the first swap, and it does not trust /proc for a process the system may
+    // have pre-forked minutes before it handed this app to it.
+    atomicWrite("launch_at.txt", Long.toString(launchAt));
     try {
       Uri launch = getIntent() == null ? null : getIntent().getData();
       if (launch != null) { linkSeq = 1; atomicWrite("link.txt", "1 " + launch); }
