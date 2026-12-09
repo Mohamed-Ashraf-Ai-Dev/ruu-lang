@@ -759,8 +759,10 @@ function unitI128(rng, uid) {
   body.push(`let u: uint128 = ${u};`);
   body.push(printInt('u * 2'));
   lines.push((u * 2n).toString());
-  body.push(printInt('a as int64'));
-  lines.push(a.toString());
+  // `a` can be up to 10^20, which is outside int64, so casting it is a trap rather than a
+  // widening: cast the small value instead. This unit was one of the ones the drop bug hid.
+  body.push(printInt('b as int64'));
+  lines.push(b.toString());
   return { decls: [], body, lines };
 }
 
@@ -1204,6 +1206,49 @@ function unitClosureCap(rng, uid) {
   return { decls, body, lines };
 }
 
+// The two shapes the leak harness measures (examples/leak/leakcheck.ruu): a struct holding an
+// int64 and a three-element Vec copied out of a Vec, and a bare string created per iteration.
+// These units are about VALUES here - the differential gate compares what they print - but
+// having them in the generator means a budget can point at the shapes without a hand-written
+// program, which is what a leak dimension needs.
+function unitLeakCopy(rng, uid) {
+  const n = int(rng, 1, 5);
+  const name = `L${uid}`;
+  const decls = [`struct ${name} { n: int64, xs: Vec<int32> }`];
+  const body = [
+    `let items: Vec<${name}> = Vec::from([${name} { n: ${n}, xs: Vec::from([1 as int32, 2 as int32, 3 as int32]) }]);`,
+    `var total${uid}: int64 = 0;`,
+    `var i${uid}: int64 = 0;`,
+    `while i${uid} < 3 {`,
+    `  let copy${uid} = items[0];`,
+    `  let extra${uid}: int64 = copy${uid}.xs.len() as int64;`,
+    `  total${uid} += copy${uid}.n + extra${uid};`,
+    `  i${uid} += 1;`,
+    `}`,
+    printInt(`total${uid}`),
+  ];
+  const lines = [M.mul(M.add(n, 3n), 3n).toString()];
+  return { decls, body, lines };
+}
+
+function unitLeakStr(rng, uid) {
+  const reps = 3;
+  const body = [
+    `var acc${uid}: int64 = 0;`,
+    `var j${uid}: int64 = 0;`,
+    `while j${uid} < ${reps} {`,
+    `  var s${uid}: string = "x";`,
+    `  s${uid} = to_string(j${uid});`,
+    `  acc${uid} += string::byte_len(s${uid}) as int64;`,
+    `  j${uid} += 1;`,
+    `}`,
+    printInt(`acc${uid}`),
+  ];
+  // byte_len of "0", "1", "2" is one each, and the printed total keeps the store observable.
+  const lines = [String(reps)];
+  return { decls, body, lines };
+}
+
 function pickWeighted(rng, weights) {
   const total = weights.reduce((a, w) => a + w[2], 0);
   let x = rng() * total;
@@ -1253,6 +1298,8 @@ const UNITS = [
   ['ownedfield', unitOwnedField, 4],
   ['vecofstruct', unitVecOfStruct, 4],
   ['closurecap', unitClosureCap, 4],
+  ['leakcopy', unitLeakCopy, 3],
+  ['leakstr', unitLeakStr, 3],
 ];
 
 // ---------------------------------------------------------------------------------------------
