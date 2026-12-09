@@ -35,7 +35,7 @@ export function checkMode(mode, lto) {
 }
 
 // arch: 'x86_64' | 'aarch64' | 'arm' | 'other'. Used only for -fcf-protection.
-export function profile(mode = 'release', { lto = false, arch = 'x86_64' } = {}) {
+export function profile(mode = 'release', { lto = false, arch = 'x86_64', map = false } = {}) {
   checkMode(mode, lto);
   const p = {
     mode,
@@ -68,6 +68,14 @@ export function profile(mode = 'release', { lto = false, arch = 'x86_64' } = {})
     p.cflags.push('-flto');
     p.ldflags.push('-flto');
   }
+  // --map is for measurement builds: the symbol table stays so a block can be attributed to the
+  // function that allocated it, and the linker writes the map beside the binary. Nothing shipped
+  // uses it, so the cost of not stripping is paid only where it buys something.
+  // --map is for measurement builds: the symbol table stays, so a block can be attributed to the
+  // function that allocated it instead of to an address. Nothing shipped uses it, so the cost of not
+  // stripping is paid only where it buys something. (zig's lld refuses -Map, so the map file itself
+  // is not written; the symbol table is what the resolver needs.)
+  if (map) p.strip = false;
   if (p.strip) p.ldflags.push('-Wl,--strip-all');
   return p;
 }

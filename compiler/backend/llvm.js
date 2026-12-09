@@ -3477,7 +3477,7 @@ export default {
     for (const l of opts.link) if (!existsSync(l)) throw new UnsupportedByBackend('llvm', null, `--link library not found: ${l}`);
     if (opts.link.length && !gen.cExterns.length) throw new UnsupportedByBackend('llvm', null, '--link was given but the program declares no extern "C" function to use it');
     let prof;
-    try { prof = profile(opts.mode, { lto: !!opts.lto, arch: target ? ({ 'aarch64-linux': 'aarch64', 'aarch64-linux-android': 'aarch64', 'aarch64-macos': 'aarch64', 'armv7-linux': 'arm', 'x86_64-linux-android': 'x86_64' }[target.name] ?? 'x86_64') : 'x86_64' }); } catch (e) {
+    try { prof = profile(opts.mode, { map: !!opts.map, lto: !!opts.lto, arch: target ? ({ 'aarch64-linux': 'aarch64', 'aarch64-linux-android': 'aarch64', 'aarch64-macos': 'aarch64', 'armv7-linux': 'arm', 'x86_64-linux-android': 'x86_64' }[target.name] ?? 'x86_64') : 'x86_64' }); } catch (e) {
       if (e instanceof ModeError) throw new UnsupportedByBackend('llvm', null, e.message);
       throw e;
     }

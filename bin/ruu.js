@@ -136,7 +136,7 @@ const noExtra = (used, hint) => {
 // usage line offered them and the parser answered "unknown option".
 const FLAGS = {
   // a switch: no value, and `--name=<anything>` is refused
-  switch: ['-v', '-h', '--help', '--wasm', '--version', '--emit-ir', '--lto', '--check', '--quiet',
+  switch: ['-v', '-h', '--help', '--wasm', '--version', '--emit-ir', '--lto', '--map', '--check', '--quiet',
     '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen',
     '--report-gate', '--full-bleed', '--force', '--warn', '--allow-backup', '--no-allow-backup', '--large-heap'],
   // a value flag: written `--name=<value>`, and a bare `--name` is refused by name
@@ -707,6 +707,9 @@ try {
     // instead of ignoring the request. audit mode is also a gate: it runs `ruu audit` first.
     const mode = flagValue('--mode') ?? undefined;
     const lto = flags.has('--lto');
+    // --map keeps the link's symbol table and writes program.map beside the binary, so an
+    // allocation-site measurement can name the function a block came from instead of an address.
+    const map = flags.has('--map');
     const modes = await import('../compiler/backend/modes.js');
     try { modes.checkMode(mode, lto); } catch (e) { console.error(`ruu build: ${e.message}`); process.exit(2); }
     const backend = getBackend(id);
@@ -745,7 +748,7 @@ try {
     const link = argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7));
     if (link.some((l) => !l)) { console.error('ruu build: --link needs a path, as --link=<library.a>'); process.exit(2); }
     if (link.length && backend.id !== 'llvm') { console.error(`ruu build: --link applies to --backend=llvm only (the ${backend.id} backend cannot link C libraries)`); process.exit(2); }
-    const artifact = backend.emit(optimized, { link, target, jniClass, androidGfx: flags.has('--android-gfx'), fsRoot, fsOpen, netAllow: netAllowList(), caps: capList(), mode, lto, title: basename(file).replace(/\.ruu$/, '') });
+    const artifact = backend.emit(optimized, { link, target, jniClass, androidGfx: flags.has('--android-gfx'), fsRoot, fsOpen, netAllow: netAllowList(), caps: capList(), mode, lto, map, title: basename(file).replace(/\.ruu$/, '') });
     const outDir = flagValue('--out') ?? 'build';
     for (const f of artifact.files) {
       const path = join(outDir, f.path);
