@@ -4,6 +4,7 @@ import ttf;
 import shape;
 import shapedraw;
 import app;
+import ui;
 
 fn main() {
   var mode: string = "cp";
@@ -16,6 +17,7 @@ fn main() {
   var c = gfx::new_canvas_scaled(360, 687, 3);
   var n: int64 = 1000000;
   if mode == "dr" { n = 20000; }
+  if mode == "ui" { n = 20000; }
   var i: int64 = 0;
   while i < n {
     if mode == "cp" {
@@ -24,6 +26,8 @@ fn main() {
     } else if mode == "lay" {
       let g = shape::layout_rtl(&fo.f, "مصروفي ج.م 12345", 340 * 3, 200 * 3, 15 * 3);
       acc = acc + (g.len() as int64);
+    } else if mode == "ui" {
+      ui::txt_mid(&mut c, &fo.f, 0, "مصروفي ج.م 12345", 340, 200, 15, 0xFFFFFFFF, 1);
     } else {
       shapedraw::draw_rtl(&mut c, &fo.f, "مصروفي ج.م 12345", 340, 200, 15, 0xFFFFFFFF);
     }
