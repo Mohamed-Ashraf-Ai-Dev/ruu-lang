@@ -2,6 +2,7 @@
 // Android seam: gfx_fb.ruu with the pixel seam on the GLES framebuffer externs.
 extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_fb_fill(v: int64);
+extern "C" fn ruu_gfx_proc_start_ms() -> int64;
 extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
@@ -108,6 +109,12 @@ extern "C" fn ruu_gfx_width() -> int64;
 // width is 0, the scale is 1, and the canvas is exactly the logical grid it always was: a
 // program that never mentions density gets native pixels on a phone and the same pixels on the
 // host, with no call of its own either way.
+// Milliseconds from this process starting to now: the whole cold start, pre-main included, from the
+// kernel's own record of when the process started. Zero where the platform has no /proc.
+pub fn proc_start_ms() -> int64 {
+  return unsafe { ruu_gfx_proc_start_ms() };
+}
+
 pub fn new_canvas(w: int32, h: int32) -> Canvas {
   var s: int32 = 1;
   let dw = unsafe { ruu_gfx_width() } as int32;
