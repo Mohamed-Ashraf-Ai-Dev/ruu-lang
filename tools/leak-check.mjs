@@ -153,9 +153,15 @@ if (json) {
     // pass or a failure. The exact wasm figure is tests/wasm_leak.test.js, which reads the wasm heap.
     const exact = r.backend === 'llvm';
     const bad = exact && r.expect === 'freed' && r.perIter > threshold;
+    // A tier that cannot resolve a rate must say so in the number it prints, not only in a header:
+    // this pair cannot resolve below about 100 B/iteration, so a reading under that is a lower
+    // bound and is printed as one rather than as "zero".
+    const resolution = 100;
     const result = !exact ? 'upper bound (node GC)'
       : bad ? 'LEAK (regression)'
-      : r.perIter > threshold ? 'over the bar' : 'zero';
+      : r.perIter > threshold ? 'over the bar'
+      : tier === 'slow' ? 'zero'
+      : r.perIter > 0 ? `under ${resolution} (lower bound)` : `<${resolution} (lower bound, this pair)`;
     console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(11)}  ${result}`);
   }
 }
