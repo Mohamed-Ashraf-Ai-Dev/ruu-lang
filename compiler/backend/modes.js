@@ -68,6 +68,9 @@ export function profile(mode = 'release', { lto = false, arch = 'x86_64' } = {})
     p.cflags.push('-flto');
     p.ldflags.push('-flto');
   }
+  // A profiling build keeps its symbols so a sampling profiler can name the functions. Never set
+  // for a build that is delivered: the release APK is built without it.
+  if (process.env.RUU_KEEP_SYMBOLS === '1') p.strip = false;
   if (p.strip) p.ldflags.push('-Wl,--strip-all');
   return p;
 }
