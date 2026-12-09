@@ -5444,6 +5444,12 @@ pub struct Character {
   // It is cleared at the start of every step, so a game reads it on the frame it happened and not one frame
   // later: a sound, a push animation, a slower walk or a switch all need to know which crate is moving.
   pub push_body: int64,
+  // Whether walking on a body pushes it too. Off by default and separate from push_force, because a crate
+  // low enough to be a step must stay a step: a character that climbs a 0.3 unit crate and then slides it out
+  // from under itself is not the same feature as one that shoves a wall. Turn it on and the friction at the
+  // feet becomes a real force on the surface, backwards along the walk - which is what makes a crate you can
+  // stand on slide out from under you, and what a heavy crate or a static floor simply refuses.
+  pub push_ground: bool,
 }
 
 // A character standing at (x, y) with radius r. y is the centre of the disc, the same convention as
@@ -5451,7 +5457,7 @@ pub struct Character {
 pub fn character(x: float64, y: float64, r: float64) -> Character {
   // slope -0.643 is cos 50 degrees: a 45 degree face is inside it with 0.06 to spare, and a face past
   // 50 degrees is a wall rather than a slope.
-  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.643, ground_reach: 1.0, mask: -1, push_force: 0.0, push_body: -1 };
+  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.643, ground_reach: 1.0, mask: -1, push_force: 0.0, push_body: -1, push_ground: false };
 }
 
 // The body the character is standing on, or -1. The probe reach is the radius plus the slop a resting
@@ -5499,10 +5505,22 @@ pub fn step_character(w: &mut World, c: &mut Character, vx: float64, dt: float64
   c.x = walk.x;
   c.y = walk.y;
   c.hits = walk.hits;
+  // The foot contact: a character walking on a body pushes that body BACKWARDS, the same force as the walk
+  // push in the opposite direction, because the friction at its feet is a real force on the surface it stands
+  // on. It is the vertical half of the same idea: what a character touches, it pushes. A crate you can stand
+  // on and slide out from under yourself is one number away (push_force), and zero - the default - keeps the
+  // crate a floor. A body above the character is NOT pushed: a head contact is not a foot contact, and the
+  // character has no upward velocity for the module to turn into a push.
+  c.push_body = -1;
+  if c.push_ground && c.push_force > 0.0 && vx != 0.0 && c.ground_id >= 0 && valid(w, c.ground_id) &&
+     w.bodies[c.ground_id as uint64].inv_mass > 0.0 {
+    let fdir = if vx > 0.0 { -1.0 } else { 1.0 };
+    apply_impulse(w, c.ground_id, c.push_force * fdir * dt, 0.0);
+    c.push_body = c.ground_id;
+  }
   // A character pushes what it walks into, if the game says how hard. The move stays blocked - a push is not a
   // walk-through - and the impulse goes into the body the cast finds along the walk, so the solver sees it in
   // the same step and a crate too heavy to move stops the character exactly as it did before.
-  c.push_body = -1;
   if c.push_force > 0.0 && vx != 0.0 && walk.hits > 0 {
     let ph = cast_circle_mask(w, c.x, c.y, c.radius, vx * dt, 0.0, c.mask) ?? no_ray();
     // A face the character walks into, not a corner it rides over: a crate low enough for the step assist is a

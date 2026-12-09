@@ -343,6 +343,20 @@ The numbers, each from `tests/game/physics_push.ruu`:
 - A 0.3 unit crate under the default step assist moves 0.0 while the character climbs over it to x 5.9370
   (case (pd)): a step is not a wall, and a wall is what a push needs.
 
+A character walking on a body pushes that body backwards too, if the game asks for it with
+`c.push_ground = true`: the friction at its feet is a real force on the surface, applied opposite the walk.
+It is off by default and separate from `push_force`, because a crate low enough to be a step must stay a step -
+a character that climbs a 0.3 unit crate and then slides it out from under itself is not the same feature as
+one that shoves a wall, and case (pd) is what keeps it honest. With it on, a 4 unit crate under a character
+walking at 2 units/s with `push_force` 40 slides 6.6818 units backwards and the character walks off the edge
+of it; the same crate with `push_ground` off moves 0.0, and a 40 unit crate moves 0.0 under the same force,
+because the foot push is a force the solver can refuse (case (pg)).
+
+A row of ten crates is a force question and not a controller one. At `push_force` 10 the row barely compresses
+- the first crate moves 0.0604 and the last 0.0, because ten crates at friction 0.4 on 9.81 need about 39
+units of force to break away - and at 60 the whole row moves as one, the first crate 3.2986 and the last
+3.1139, a lag of 0.1847 (case (ph)).
+
 A crate pushed into a second crate pushes the second one through the solver, not through a second push: the
 controller only ever touches the crate it walked into, and the contact between the two carries the force on. In
 a row of two 1 unit crates, the first moves 1.6699 and the second 1.6513 in 2 s while their gap closes from 1.02
@@ -660,6 +674,10 @@ Named here so nobody has to find them by surprise:
   what a moving wall should not.
 - **A character has no velocity state.** It is moved by the surface it stands on and by the velocity the game
   passes in, so nothing integrates an impulse into it.
+- **A body above the character is never pushed.** A head contact is not a foot contact, and the character has
+  no upward velocity for the module to turn into a push: a crate overhead moves 0.0 while the character walks
+  under it, with `push_ground` on or off (case (pg)'s neighbour, measured in the same fixture). A jump into a
+  crate is the game's jump code, not the controller's.
 - **A push is one-way.** `push_force` moves the body the character walks into and never moves the character
   back, because a disc moved by queries has no mass for the solver to react against. A game that wants the
   character recoiled off a heavy crate has to read the blocked move (`hits`) and stop or bounce it itself.
