@@ -68,6 +68,38 @@ const MUTATIONS = {
   traitenum: [{ label: 'the enum arm returns different text', from: 'Sh0::Circ(r) => "circ " + to_string(r)', to: 'Sh0::Circ(r) => "CIRC " + to_string(r)' }],
   traitprim: [{ label: 'the primitive impl returns different text', from: 'return "i32 " + to_string(*self);', to: 'return "I32 " + to_string(*self);' }],
   dynvecelem: [{ label: 'the primitive impl returns different text', from: 'return "i32 " + to_string(*self);', to: 'return "I32 " + to_string(*self);' }],
+  money: [{ label: 'an add becomes a subtract', from: 'print(to_string(m + e));', to: 'print(to_string(m - e));' }],
+  struct: [{ label: 'the sum is doubled before it is printed', from: 'print(to_string(p.sum()));', to: 'print(to_string(p.sum() * 2));' }],
+  enum: [{ label: 'a different value is classified', from: 'print(classify0(2));', to: 'print(classify0(3));' }],
+  // The first attempt narrowed the first call, whose argument is even, so the fallback never ran and
+  // the mutation changed nothing: GREEN, and the tool refused the unit. The odd argument is the one
+  // that takes the fallback.
+  opt: [{ label: 'the fallback changes', from: 'half0(9) ?? -999', to: 'half0(9) ?? -998' }],
+  closure: [{ label: 'the closure is called with a different argument', from: 'print(to_string(add(1)));', to: 'print(to_string(add(2)));' }],
+  generic: [{ label: 'the larger argument changes', from: 'largest0(-31, 5)', to: 'largest0(-31, 6)' }],
+  array: [{ label: 'a different element is added', from: 'print(to_string(xs[0] + xs[2]));', to: 'print(to_string(xs[0] + xs[1]));' }],
+  recursion: [{ label: 'a different base case is asked for', from: 'print(to_string(fib0(0)));', to: 'print(to_string(fib0(1)));' }],
+  unicode: [{ label: 'bytes are counted as characters', from: 'print(to_string(string::byte_len(s)));', to: 'print(to_string(string::char_len(s)));' }],
+  // Same lesson as opt: find0(4) returns a value, so its fallback never runs. find0(0) returns none.
+  optchain: [{ label: 'the chain fallback changes', from: 'find0(0)?.v ?? -1', to: 'find0(0)?.v ?? -2' }],
+  vec2: [{ label: 'a different element is printed', from: 'print(to_string(v[0]));', to: 'print(to_string(v[1]));' }],
+  interp: [{ label: 'the interpolated literal changes', from: 'print("a={a} name={name}");', to: 'print("A={a} name={name}");' }],
+  contractfail: [{ label: 'the call no longer breaks the contract', from: 'print(to_string(overdraw0(177, 177)));', to: 'print(to_string(overdraw0(177, 176)));' }],
+  bytes: [{ label: 'a different byte string is compared', from: 'crypto::utf8("hi")', to: 'crypto::utf8("ho")' }],
+  timestamp: [{ label: 'the comparison is reversed', from: 'print(to_string(a < b));', to: 'print(to_string(a > b));' }],
+  fnval: [{ label: 'the function value is called with a different argument', from: 'twice0(inc0, 4)', to: 'twice0(inc0, 5)' }],
+  nested: [{ label: 'a nested field is off by one', from: 'print(to_string(o.inner.v));', to: 'print(to_string(o.inner.v + 1));' }],
+  modvar: [{ label: 'a read becomes a bump', from: 'print(to_string(peekmv0()));', to: 'print(to_string(bumpmv0()));' }],
+  // Two attempts were rejected by the checker before this one: *s0 and *b0 both dereference an int64,
+  // because s0 and b0 are values and only r0 is a reference. Swapping which branch the if takes is
+  // the mutation that stays inside the type system.
+  ifptr: [{ label: 'the if takes the other branch', from: 'let r0 = if t0 { &a0 } else { &b0 };', to: 'let r0 = if t0 { &b0 } else { &a0 };' }],
+  blocktail: [{ label: 'the block tail is computed differently', from: 'let k0: int64 = 2; k0 * 2', to: 'let k0: int64 = 2; k0 * 3' }],
+  ownedfield: [{ label: 'the owned field is printed with a suffix', from: 'print(o.label);', to: 'print(o.label + "!");' }],
+  vecofstruct: [{ label: 'the total is off by one', from: 'print(to_string(s0));', to: 'print(to_string(s0 + 1));' }],
+  closurecap: [{ label: 'the captured closure is called with a different argument', from: 'print(to_string(add0(1)));', to: 'print(to_string(add0(2)));' }],
+  leakcopy: [{ label: 'the total is off by one', from: 'print(to_string(total0));', to: 'print(to_string(total0 + 1));' }],
+  leakstr: [{ label: 'the accumulator is off by one', from: 'print(to_string(acc0));', to: 'print(to_string(acc0 + 1));' }],
 };
 
 const root = mkdtempSync(join(tmpdir(), 'mutcheck-'));
