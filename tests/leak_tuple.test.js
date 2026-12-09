@@ -19,6 +19,12 @@
 // elements. Its negative control is the same fixture at 2c584d4: 2.00 blocks / 11.00 B per
 // iteration on the counter, and 63.8 B a call by peak RSS at 200k against 1M.
 //
+// tuple_clone_read pins the other side of the same record: a tuple binding whose value is a CLONE
+// (an index read, so the binding owns a block it did not build) is freed once, by the tuple record.
+// A clone-shaped tuple binding can never also carry an owned-copy record - that record's gate needs
+// a named struct type, and a tuple type is not one - so this fixture would double free the block if
+// the two records ever overlapped. It is flat and its answer is right.
+//
 // The rows below are the measured leak and the control that says the change did not reach the
 // struct path. The negative control this file was committed with is the same three fixtures at the
 // commit before the fix, where tuple_local reads 1.00 blocks / 16.00 B and tuple_call 2.00 / 32.00
@@ -73,14 +79,14 @@ test('a tuple block is freed, local and returned, and the struct path does not m
   assert.ok(zigOk, 'zig is missing: this test is the only regression guard for the tuple free and must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const so = shim();
-  const expected = { tuple_local: 0, tuple_call: 0, tuple_call_indirect: 0, tuple_call_strings: 0, destructure_call: 0, destructure_place: 0, struct_control: 0 };
+  const expected = { tuple_local: 0, tuple_call: 0, tuple_call_indirect: 0, tuple_call_strings: 0, tuple_clone_read: 0, destructure_call: 0, destructure_place: 0, struct_control: 0 };
   // Each fixture's own answer at 4,000 iterations, computed by hand from its source: the two tuple
   // fixtures, the destructure control and the struct control add 1.0 per pass, the indirect one
   // adds 3.0, and destructure_call adds 2.0 (its callee returns acc + 1, which it then adds one to).
   // tuple_call_strings adds len(to_string(i)) + len(to_string(i)) + 1 per pass, so its answer is
   // 2 * (digits of 0..3999 = 14890) + 4000 = 33780, derived from the source and then confirmed
   // against the counter's own stdout.
-  const answer = { tuple_local: '4000', tuple_call: '4000', tuple_call_indirect: '12000', tuple_call_strings: '33780', destructure_call: '8000', destructure_place: '4000', struct_control: '4000' };
+  const answer = { tuple_local: '4000', tuple_call: '4000', tuple_call_indirect: '12000', tuple_call_strings: '33780', tuple_clone_read: '20000', destructure_call: '8000', destructure_place: '4000', struct_control: '4000' };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
     assert.equal(got.blocks.toFixed(2), want.toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want}`);

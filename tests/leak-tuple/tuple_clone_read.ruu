@@ -1,0 +1,16 @@
+// A tuple binding whose value is a clone: the index read clones the pair out of the vector, so the
+// binding owns a block it did not build. The tuple record frees that block, and nothing else may
+// free it: an owned-copy record here would be a second free of the same block.
+fn main() -> Result<()> {
+  var v: Vec<(string, string)> = Vec::new();
+  v.push(("abc", "de"));
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let t = v[0 as uint64];
+    acc = acc + (len(t.0) as int64) + (len(t.1) as int64);
+    i += 1;
+  }
+  print("{acc}");
+  return core::ok(());
+}
