@@ -287,16 +287,16 @@ fn main() {
         var kk: int64 = 0;
         var sink: int64 = 0;
         unsafe {
-          while kk < 100000 { sink += ruu_gfx_fb_get(5, 5); kk += 1; }
+          while kk < 100000 { sink += ruu_gfx_fb_get(kk % 997, (kk / 997) % 1500); kk += 1; }
         }
         let tk1 = time::now_millis();
         kk = 0;
         unsafe {
-          let v0: int64 = ruu_gfx_fb_get(5, 5);
-          while kk < 100000 { ruu_gfx_fb_set(5, 5, v0); kk += 1; }
+          let v0: int64 = ruu_gfx_fb_get(3, 3);
+          while kk < 100000 { ruu_gfx_fb_set(kk % 997, 3, v0); kk += 1; }
         }
         let tk2 = time::now_millis();
-        print("masrofy stage seam fb_get_100k_ms " + to_string(tk1 - tk0) + " fb_set_100k_ms " + to_string(tk2 - tk1) + " sink " + to_string(sink % 7));
+        print("masrofy stage seam fb_get_100k_ms " + to_string(tk1 - tk0) + " fb_set_100k_ms " + to_string(tk2 - tk1) + " sink " + to_string(sink));
       }
       var ok: int64 = 0;
       unsafe {
