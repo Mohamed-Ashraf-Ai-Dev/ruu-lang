@@ -177,7 +177,14 @@ function collectCaptured(node, out) {
 // break, continue, ?, closure or other construct that could leave early or keep s. Anything
 // else, and any other mention of the name (shadowing, assignment, borrow, call argument,
 // struct or Vec store), leaves the string to leak as before.
-const FREE_DENY = new Set(['Return', 'Break', 'Continue', 'Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
+// A return is deliberately not in this set. It can hand a local out of the frame only through the
+// value it returns, and the generic walk counts that mention and refuses when it is there: `return t`
+// is one mention with no allowance. Denying the node itself refused every local in a block that
+// ended in a return, which is the shape of every helper that builds a string out of an intermediate -
+// `let t = to_string(n); let u = t + ":"; return u;` left t unfreed, 32 B a call, because the return
+// names u and never t. The free is emitted on the return path by emitExitFrees, not at the block's
+// end, so it runs before the ret.
+const FREE_DENY = new Set(['Break', 'Continue', 'Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
 const VEC_DENY = new Set(['Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
 
 // The owned-return rule, string half. A native whose body BUILDS the block hands it to the caller,
