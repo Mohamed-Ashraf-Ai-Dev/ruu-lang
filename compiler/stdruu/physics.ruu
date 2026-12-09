@@ -5434,6 +5434,12 @@ pub struct Character {
   // checkpoint on layer 8 is walked through whether or not it is a sensor. Default -1, every bit, so
   // a character made by `character` behaves exactly as it did before the filter existed.
   pub mask: int64,
+  // How hard the character pushes what it walks into, in force units: the impulse per step is push_force * dt
+  // along the walk, applied to the body the walk was blocked by. Zero by default, which is a character that
+  // is stopped by a crate and moves nothing, so a character made by `character` behaves exactly as before.
+  // The push is a force on the body and nothing on the character: the controller is a disc moved by queries
+  // and has no mass to be pushed back with, which is the one lie in this and every platformer's push.
+  pub push_force: float64,
 }
 
 // A character standing at (x, y) with radius r. y is the centre of the disc, the same convention as
@@ -5441,7 +5447,7 @@ pub struct Character {
 pub fn character(x: float64, y: float64, r: float64) -> Character {
   // slope -0.643 is cos 50 degrees: a 45 degree face is inside it with 0.06 to spare, and a face past
   // 50 degrees is a wall rather than a slope.
-  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.643, ground_reach: 1.0, mask: -1 };
+  return Character { x: x, y: y, vy: 0.0, grounded: false, hits: 0, ground_id: -1, radius: r, step_up: 10.0, jump_speed: 420.0, slope: -0.643, ground_reach: 1.0, mask: -1, push_force: 0.0 };
 }
 
 // The body the character is standing on, or -1. The probe reach is the radius plus the slop a resting
@@ -5489,6 +5495,20 @@ pub fn step_character(w: &mut World, c: &mut Character, vx: float64, dt: float64
   c.x = walk.x;
   c.y = walk.y;
   c.hits = walk.hits;
+  // A character pushes what it walks into, if the game says how hard. The move stays blocked - a push is not a
+  // walk-through - and the impulse goes into the body the cast finds along the walk, so the solver sees it in
+  // the same step and a crate too heavy to move stops the character exactly as it did before.
+  if c.push_force > 0.0 && vx != 0.0 && walk.hits > 0 {
+    let ph = cast_circle_mask(w, c.x, c.y, c.radius, vx * dt, 0.0, c.mask) ?? no_ray();
+    // A face the character walks into, not a corner it rides over: a crate low enough for the step assist is a
+    // step, and a step is not pushed. |nx| >= 0.9 is a face within 26 degrees of vertical, so a wall pushes and
+    // the 45 degree corner a disc rides up a low crate with does not.
+    let ph_wall = fmath::abs(ph.nx) >= 0.9;
+    if ph_wall && ph.fraction <= 1.0 && ph.body >= 0 && w.bodies[ph.body as uint64].inv_mass > 0.0 {
+      let pdir = if vx > 0.0 { 1.0 } else { -1.0 };
+      apply_impulse(w, ph.body, c.push_force * pdir * dt, 0.0);
+    }
+  }
   c.ground_id = character_ground(w, c, drop);
   c.grounded = c.ground_id >= 0;
   // A belt carries whatever stands on it at its own surface speed. It is applied as a move rather than as
