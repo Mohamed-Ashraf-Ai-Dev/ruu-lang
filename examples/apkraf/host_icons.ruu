@@ -1,0 +1,52 @@
+// Host harness: does the icon cache keep admitting icons once it is full? Not shipped.
+// It walks a 130-package list from top to bottom, loading the icons the app asks for at each stop,
+// and prints what icon_need says at the end of each stop. Before the fix the answer stops changing
+// once 128 icons are stored: icon_need hands back the same row for ever and the pump fetches and
+// decodes it again on every frame.
+import gfx;
+import kitscroll;
+import app;
+
+const N: int64 = 130;
+
+fn e(i: int64) -> app::Entry {
+  let pkg = "com.example.app" + to_string(i);
+  return app::Entry { pkg: pkg, label: "App " + to_string(i), version: "1.0", vcode: i,
+    size: 1048576, system: false, target: 34, src: "/data/app/~~x/" + pkg + "-1/base.apk",
+    first_ms: 1764000000000, status: "", note: "" };
+}
+
+fn main() {
+  app::set_scale(1080);
+  var a = app::new(2400);
+  app::scan_begin(&mut a);
+  var i: int64 = 0;
+  while i < N {
+    app::add_entry(&mut a, e(i));
+    i += 1;
+  }
+  app::scan_end(&mut a, "");
+  var c = gfx::new_canvas(1080, 2400);
+  app::draw(&mut a, &mut c);
+  var step: int64 = 0;
+  var stuck: int64 = 0;
+  while step < 400 {
+    // what the app asks for at this stop, up to 40 answers before we call it a loop
+    var got: int64 = 0;
+    while got < 40 {
+      let ei = app::icon_need(&a);
+      if ei < 0 { break; }
+      if !app::load_icon(&mut a, ei, "quad.png") { break; }
+      got += 1;
+    }
+    let left = app::icon_need(&a);
+    print("step|" + to_string(step) + "|offset=" + to_string(kitscroll::offset(&a.sc)) + "|loaded=" + to_string(app::icon_loaded(&a)) + "|this-stop=" + to_string(got) + "|need=" + to_string(left));
+    if got >= 40 { stuck += 1; }
+    let maxoff = kitscroll::max_offset(&a.sc);
+    if kitscroll::offset(&a.sc) >= maxoff { break; }
+    app::scroll_by(&mut a, 300);
+    app::draw(&mut a, &mut c);
+    step += 1;
+  }
+  print("final|loaded=" + to_string(app::icon_loaded(&a)) + "|need=" + to_string(app::icon_need(&a)) + "|stops-that-hit-the-cap=" + to_string(stuck));
+}

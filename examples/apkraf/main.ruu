@@ -1,0 +1,285 @@
+// APK Raf - Android entry point.
+//
+// Owns everything that touches the phone: the reflection bridge that lists installed packages
+// (channel::apps_list, one call for the whole list), the extraction calls (channel::save_file into Downloads),
+// the system keyboard for search, and the frame loop that presents the app's 360-wide logical
+// canvas on the real surface. All product logic lives in app.ruu, which knows nothing about
+// Android and renders the same way on a desktop (host_render.ruu).
+import gfx;
+import touch;
+import channel;
+import android;
+import app;
+
+// Off in the delivery build. A diag build flips this to true and prints the label table once
+// after the list is on screen, so a phone and the host can be compared line for line.
+const DIAG_LABELS: bool = false;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+const MIME: string = "application/vnd.android.package-archive";
+
+// A launch that dies before it draws leaves a line here (and in logcat, tag "ruu"), so a phone
+// build that never shows the list says how far it got instead of just being black.
+// Milliseconds since the first mark of this process: every line below carries the elapsed time,
+// so a cold start has a shape in logcat instead of a single 20-second hole.
+var t0: int64 = 0;
+
+fn mark(s: string) {
+  if t0 == 0 { t0 = time::now_millis(); }
+  let dt = time::now_millis() - t0;
+  print("mark +" + to_string(dt) + "ms " + s);
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { return; }
+  var prev = "";
+  match fs::read_text(d + "/steps.txt") {
+    Ok(t) => { prev = t; }
+    Err(e) => { prev = ""; }
+  }
+  match fs::write_text(d + "/steps.txt", prev + "apkraf +" + to_string(dt) + "ms " + s + "\n") {
+    Ok(_) => { }
+    Err(e) => { }
+  }
+}
+
+// Cold-start experiment: cap the package list. 0 is the real app; any other value is a diagnostic
+// build that lists only that many packages, so a slow start can be split between the list and
+// everything else. It is a build-time constant, not a user setting.
+const SCAN_CAP: int64 = 0;
+
+// ---- scanning: PackageManager through the reflection bridge ------------------------------
+//
+// ---- icons ---------------------------------------------------------------------------------
+//
+// The wrapper writes an app's launcher icon as a PNG in its own cache. app.ruu decodes it and draws
+// it into the tile it laid out, so the same code runs on the host harness; this is only the part
+// that knows the icon came from Android.
+fn pump_icons(a: &mut app::App) {
+  var n: int64 = 0;
+  var last: int64 = 0 - 1;
+  while n < 4 {
+    let ei = app::icon_need(a);
+    if ei < 0 { return; }
+    // Nothing was stored for this entry last time round, so asking again in the same frame is the
+    // same call and the same decode: stop instead of spending four of them on one icon.
+    if ei == last { return; }
+    last = ei;
+    let pkg = app::entry_pkg(a, ei);
+    match channel::app_icon(pkg, "") {
+      Ok(ic) => {
+        if app::icon_loaded(a) == 0 { mark("first icon " + pkg); }
+        if app::load_icon(a, ei, ic.path) {
+          if string::char_len(a.toast) == 0 {
+            app::set_notice(a, "أيقونات " + to_string(app::icon_loaded(a)));
+          }
+        } else {
+          mark("icon load failed " + pkg);
+        }
+      }
+      Err(e) => { mark("icon failed " + e.code); }
+    }
+    n += 1;
+  }
+}
+
+// ---- scanning -------------------------------------------------------------------------------
+//
+// One call for the whole list. The wrapper reads PackageManager and writes every installed package
+// to apps.txt in a single exchange; before this it was three bridge round trips per package (the
+// PackageInfo, then its ApplicationInfo, then the label), which is 2,157 exchanges for 719 apps.
+// The reply carries the platform's own total, so a partial list is visible instead of silent.
+
+// The reply for 719 packages can take seconds on a phone, so the two halves are separate: the
+// caller marks the scan as started, paints a frame from what it already has, and only then waits
+// for the list. A window that shows the scan is a list that fills; a window that shows nothing is
+// an app that looks dead.
+fn scan_start(a: &mut app::App) {
+  app::scan_begin(a);
+  scan_fetch(a);
+}
+
+fn scan_fetch(a: &mut app::App) {
+  match channel::apps_list() {
+    Ok(list) => {
+      app::scan_progress(a, list.total);
+      mark("apps_list returned " + to_string(list.total) + " packages");
+      var i: uint64 = 0;
+      while i < list.items.len() && (SCAN_CAP == 0 || (i as int64) < SCAN_CAP) {
+        let it = list.items[i];
+        app::add_entry(a, app::Entry { pkg: it.pkg, label: it.label, version: it.version_name,
+          vcode: it.version_code, size: it.bytes, system: it.system, target: it.target_sdk,
+          src: it.source_dir, first_ms: it.first_install_ms, status: "", note: "" });
+        i += 1;
+      }
+      app::scan_end(a, "");
+      mark("scan " + to_string(list.total) + " packages in 1 exchange, " + to_string(list.rows) + " rows");
+    }
+    Err(e) => {
+      app::scan_end(a, e.code);
+      mark("scan failed " + e.code + " " + e.message);
+    }
+  }
+}
+
+// ---- extraction -------------------------------------------------------------------------
+
+fn safe_name(s: string) -> string {
+  var o = string::replace(s, " ", "_");
+  o = string::replace(o, "/", "_");
+  o = string::replace(o, "\\", "_");
+  o = string::replace(o, ":", "_");
+  o = string::replace(o, "|", "_");
+  if string::char_len(o) > 40 {
+    match string::slice(o, 0, 40) { Ok(t) => { o = t; } Err(e) => { } }
+  }
+  if string::char_len(o) == 0 { o = "app"; }
+  return o;
+}
+
+fn short_reason(s: string) -> string {
+  if string::char_len(s) > 24 {
+    match string::slice(s, 0, 24) { Ok(t) => { return t; } Err(e) => { return s; } }
+  }
+  return s;
+}
+
+// save_file copies the APK into Downloads through MediaStore and needs API 29; below that the
+// system picker (save_document) is the only route into shared storage, one dialog per file.
+fn extract_current(a: &mut app::App) {
+  let e = app::current(a);
+  if string::char_len(e.src) == 0 {
+    app::finish_item(a, false, "no path");
+    return;
+  }
+  let name = safe_name(e.label) + "-" + safe_name(e.version) + ".apk";
+  match channel::save_file(e.src, name, MIME) {
+    Ok(uri) => { app::finish_item(a, true, ""); }
+    Err(err) => {
+      let msg = core::error_message(err);
+      if string::contains(msg, "needs_api29") {
+        match channel::save_document(e.src, name, MIME) {
+          Ok(_) => { app::finish_item(a, true, "picker"); }
+          Err(e2) => { app::finish_item(a, false, short_reason(core::error_message(e2))); }
+        }
+      } else {
+        app::finish_item(a, false, short_reason(msg));
+      }
+    }
+  }
+}
+
+fn share_one(a: &mut app::App, idx: int64) {
+  if idx < 0 || (idx as uint64) >= a.entries.len() { return; }
+  let src = a.entries[idx as uint64].src;
+  let label = a.entries[idx as uint64].label;
+  let ver = a.entries[idx as uint64].version;
+  if string::char_len(src) == 0 {
+    app::set_toast(a, "no path");
+    return;
+  }
+  let name = safe_name(label) + "-" + safe_name(ver) + ".apk";
+  match channel::share_file(src, name, MIME) {
+    Ok(uri) => { app::set_toast(a, "shared"); }
+    Err(err) => { app::set_toast(a, short_reason(core::error_message(err))); }
+  }
+}
+
+fn act(a: &mut app::App, verb: string) {
+  if verb == "extract" { extract_current(a); return; }
+  if verb == "copy" {
+    let p = app::action_arg(a);
+    match channel::clipboard_set(p) {
+      Ok(_) => { app::set_toast(a, "copied"); }
+      Err(e) => { app::set_toast(a, "clipboard"); }
+    }
+    return;
+  }
+  if verb == "share" { share_one(a, app::action_idx(a)); return; }
+  if verb == "scan" { scan_start(a); return; }
+  if verb == "kb_show" { android::keyboard_show(); return; }
+  if verb == "kb_clear" { android::keyboard_clear(); return; }
+}
+
+// One frame, presented, with no loop around it: what main() puts on screen before it blocks.
+fn paint_once(a: &mut app::App, sw: int64, sh: int64) {
+  var c = gfx::new_canvas(sw as int32, sh as int32);
+  app::draw(a, &mut c);
+  unsafe {
+    ruu_gfx_clear(18, 18, 18);
+    ruu_gfx_blit_rect(0, 0, sw, sh);
+    ruu_gfx_swap();
+  }
+}
+
+// ---- the frame loop ---------------------------------------------------------------------
+
+fn run(a: &mut app::App, sw0: int64, sh0: int64) {
+  var sw = sw0;
+  var sh = sh0;
+  var frames: int64 = 0;
+  var kb: bool = false;
+  var canvas = gfx::new_canvas(sw as int32, sh as int32);
+  while true {
+    let verb = app::take_action(a);
+    if string::char_len(verb) > 0 {
+      if verb == "kb_show" { kb = true; }
+      act(a, verb);
+    }
+    if kb { app::set_query(a, android::keyboard_text()); }
+    let evs = touch::poll();
+    var i: uint64 = 0;
+    while i < evs.len() {
+      let e = evs[i];
+      let lx = e.x;   // the canvas is the surface now, so touch needs no scaling
+      let ly = e.y;
+      app::on_event(a, e.kind, lx, ly);
+      i += 1;
+    }
+    app::tick(a, 16);
+    pump_icons(a);
+    app::draw(a, &mut canvas);
+    unsafe {
+      ruu_gfx_clear(18, 18, 18);
+      ruu_gfx_blit_rect(0, 0, sw, sh);
+      ruu_gfx_swap();
+      ruu_gfx_sleep(16);
+    }
+    frames += 1;
+    if frames == 1 { mark("first frame drawn"); }
+    if frames == 3 { mark("frames running"); }
+    if DIAG_LABELS && frames == 3 { app::print_label_table(a, "frame-3-list-filled"); print(app::button_state_report(a)); }
+  }
+}
+
+fn main() {
+  mark("main enter");
+  var up: int64 = 0;
+  var tries: int64 = 0;
+  while up == 0 && tries < 300 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(10); } }
+    tries += 1;
+  }
+  var sw: int64 = unsafe { ruu_gfx_width() };
+  var sh: int64 = unsafe { ruu_gfx_height() };
+  if sw < 240 { sw = 240; }
+  if sh < 320 { sh = 320; }
+  app::set_scale(sw);
+  var a = app::new(sh);
+  mark("app::new done (fonts loaded) " + to_string(sw) + "x" + to_string(sh));
+  // First frame from what we already know: the header, the scan line, the empty state. Then the
+  // list arrives and fills it.
+  app::scan_begin(&mut a);
+  paint_once(&mut a, sw, sh);
+  mark("first frame drawn (scanning, no list yet)");
+  if DIAG_LABELS { app::print_label_table(&a, "frame-1-empty-before-scan"); print(app::button_state_report(&a)); }
+  scan_fetch(&mut a);
+  mark("apps_list done, entries in hand");
+  run(&mut a, sw, sh);
+}

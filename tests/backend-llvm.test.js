@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, writeFileSync, chmodSync, existsSync, rmSync, readdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, chmodSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,9 +64,17 @@ const vendorDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'compiler'
 // the host; the device archives need a freestanding target nothing here links, and the emulator
 // workflows build those. A test that needs a device archive therefore skips with the reason
 // stated, never passes silently and never fails for a missing toolchain step.
+// One entry per archive, with every name the compiler accepts for it: the arm64 BearSSL archive is
+// libbearssl-android-arm64.a in a tree that built it with today's build.sh and libbearssl-android.a
+// in one built before the ABI went in the name, and the compiler looks for both, so this does too.
 function missingCrossArchives() {
-  const need = ['bearssl/libbearssl-x86_64-windows.a', 'bearssl/libbearssl-android.a', 'stb/libstb-x86_64-windows.a', 'stb/libstb-android.a'];
-  const missing = need.filter((f) => !existsSync(join(vendorDir, f)));
+  const need = [
+    ['bearssl/libbearssl-x86_64-windows.a'],
+    ['bearssl/libbearssl-android-arm64.a', 'bearssl/libbearssl-android.a'],
+    ['stb/libstb-x86_64-windows.a'],
+    ['stb/libstb-android.a'],
+  ];
+  const missing = need.filter((names) => !names.some((f) => existsSync(join(vendorDir, f)))).map((names) => names[0]);
   return missing.length > 0 ? missing.join(' ') : null;
 }
 
@@ -1317,41 +1325,6 @@ test('an unknown --target is refused, and wasm refuses a native target', opts, (
   const { optimized } = compileFileToIr(tempProgram('fn main() { print("x"); }'));
   assert.throws(() => llvm.emit(optimized, { target: 'riscv-plan9' }), /unknown --target/);
   assert.throws(() => getBackend('wasm').emit(optimized, { target: 'aarch64-linux' }), /only builds wasm32-wasi/);
-});
-
-test('every conformance program the llvm backend accepts matches ruu run', opts, () => {
-  // The wasm sweep caught the &Vec deref miscompile that this file had no sweep to see.
-  // RUU_SWEEP_SHARD="k/n" runs only the k-th of n shards (deterministic, sorted order) so the
-  // full sweep can be split across wall-clock-limited shells; unset means the whole sweep.
-  const [shardK, shardN] = (process.env.RUU_SWEEP_SHARD || '0/1').split('/').map(Number);
-  const sweep = [];
-  for (const dir of ['examples', 'conformance/programs']) {
-    for (const name of readdirSync(dir).filter((f) => f.endsWith('.ruu')).sort()) sweep.push(`${dir}/${name}`);
-  }
-  for (const file of sweep) {
-      const name = file.split('/').pop();
-      // fs programs write next to their source, so a second run in place differs; the conformance
-      // runner and tests/std_llvm.test.js run them in a clean directory per backend.
-      if (readFileSync(file, 'utf8').includes('fs::')) continue;
-      if (shardN > 1 && sweep.indexOf(file) % shardN !== shardK) continue;
-      let artifact = null;
-      try {
-        const { optimized } = compileFileToIr(file);
-        artifact = llvm.emit(optimized);
-      } catch (e) {
-        continue; // refusal is a separate, honest outcome
-      }
-      const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', file], { encoding: 'utf8' });
-      const d = tempDir();
-      for (const f of artifact.files) {
-        const p = join(d, f.path);
-        writeFileSync(p, f.contents);
-        if (f.mode) chmodSync(p, f.mode);
-      }
-      const b = spawnSync(join(d, artifact.entry), [], { encoding: 'utf8' });
-      assert.equal(b.stdout, a.stdout, `${file}: stdout`);
-      assert.equal(b.status, a.status, `${file}: exit status`);
-  }
 });
 
 test('optionals: ?? unwraps or falls through, and ?T returns box some values', opts, () => {

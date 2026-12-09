@@ -2,17 +2,18 @@
 //   .so via the llvm backend (--android-gfx), the prebuilt wrapper dex exactly as built,
 //   binary AXML manifest, minimal resources.arsc when an icon is given, STORED zip,
 //   APK Signature Scheme v2 (in-house). The SDK is never used to build.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync, linkSync, renameSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { sourceDigest, recordedDigest } from '../../../tools/wrapper-src-digest.mjs';
 import { spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, scryptSync, createCipheriv, createDecipheriv } from 'node:crypto';
 import { writeZip } from './zip.js';
 import { signApkV2, makeSelfSignedCert, generateRsaKey } from './sign.js';
 import { writeManifest, writeArsc, CONFIG_CHANGES_ROTATION } from './axml.js';
 import { writeResourceTable } from './resources.js';
+import { splashEntries, SPLASH_STYLE, SPLASH_ICON, THEME_FULLSCREEN, THEME_WINDOWED } from './splash.js';
 import { widgetEntries, widgetFiles, widgetReceiver, WIDGET_INFO, WIDGET_LAYOUT, WIDGET_TEXT_ID } from './widget.js';
 import { softInputMode, manifestViolations, hasPermission, packageProblem, CHANNEL_INTENTS } from './manifest-attrs.js';
 import { resolve } from 'node:path';
@@ -93,6 +94,20 @@ export const CHANNEL_NEEDS = {
   wake_acquire: {
     permissions: ['android.permission.WAKE_LOCK'],
   },
+  app_apk: {
+    // Copying an installed app's APK needs the same visibility apps_list does: without it the package
+    // manager answers NameNotFoundException for an app that is installed and extractable.
+    permissions: ['android.permission.QUERY_ALL_PACKAGES'],
+  },
+  apps_list: {
+    // Every installed package, including the ones with no launcher icon. On API 30+ package
+    // visibility hides any package this app did not declare, and the narrower MAIN/LAUNCHER intent
+    // app_icon declares misses a system app with no launcher entry - so an extractor that listed 719
+    // packages through the old per-app path would see a fraction of them here. QUERY_ALL_PACKAGES is
+    // the declaration that covers the list, and Play restricts it to apps whose core purpose needs it
+    // (an extractor, a launcher), so a listing has to state that use case.
+    permissions: ['android.permission.QUERY_ALL_PACKAGES'],
+  },
   vibrate: {
     permissions: ['android.permission.VIBRATE'],
   },
@@ -129,6 +144,34 @@ export const CHANNEL_NEEDS = {
   },
   sms_inbox: {
     permissions: ['android.permission.READ_SMS'],
+  },
+  call_watch: {
+    // Two permissions for one feature, and they answer different questions. READ_PHONE_STATE is
+    // what makes PhoneStateListener fire at all: for an app targeting API 31+, listen() throws
+    // SecurityException without it. READ_CALL_LOG is what puts the calling number in the callback -
+    // the platform's own documentation for onCallStateChanged says an app without it "will be
+    // passed an empty string". So an app with only the first knows the phone is ringing and not who
+    // is calling, which is exactly the question the app that asked for this exists to answer; a
+    // build that declared only the first would look finished and never work.
+    permissions: ['android.permission.READ_PHONE_STATE', 'android.permission.READ_CALL_LOG'],
+  },
+  call_screen: {
+    // The first platform-bound service in the wrapper. The system binds it by class name, so three
+    // things have to be in the manifest or the feature is silent: the <service> itself, the
+    // BIND_SCREENING_SERVICE permission (the platform binds only a service that requires it, and
+    // that permission is what stops any other app binding us), and the
+    // android.telecom.CallScreeningService action (which is how the platform finds it). No runtime
+    // permission: screening asks for none; the user chooses the screening app in Settings instead.
+    services: [{
+      name: `${WRAPPER_PKG}.RuuCallScreen`,
+      // exported, unlike every other service here, and for a reason: the system binds this one from
+      // the telecom process, which is a different app, and a non-exported component cannot be bound
+      // from outside its own app at all. The BIND_SCREENING_SERVICE permission below is what keeps
+      // that safe - only the system holds it, so no other app can bind us.
+      exported: true,
+      permission: 'android.permission.BIND_SCREENING_SERVICE',
+      actions: ['android.telecom.CallScreeningService'],
+    }],
   },
   share_seq: {
     // No permission: the filter is the declaration. A share arrives through an intent-filter on the
@@ -302,6 +345,7 @@ export function androidBuildArgs(raw) {
     pkg: raw.pkg ?? 'dev.ruu.app0',
     label: raw.label,
     iconPath: raw.iconPath,
+    splash: raw.splash ?? null,
     permissions: raw.permissions ?? [],
     services: raw.services ?? [],
     receivers: raw.receivers ?? [],
@@ -347,6 +391,28 @@ export function keystoreDefaultPath() {
   return join(homedir(), '.ruu', 'keystore', 'debug.json');
 }
 
+// A keystore file only ever appears complete, and it is created rather than overwritten. Every build
+// that is not given --keystore needs the default keystore, so on a machine that has never built for
+// Android two builds running at once both find it absent and both make one. writeFileSync truncates
+// the file it is about to fill, which is how one build read the other's empty keystore and died with
+// "ruu build android: Unexpected end of JSON input" (release run 47859410787), and the other half of
+// the same race is two different keys: the second APK is then signed by a key that is no longer in
+// the file, so it can never be installed over the first.
+//
+// So the JSON is written to a unique temporary file beside it, and link(2) - which fails with EEXIST
+// rather than replacing what is there - is what puts it at the final name. Exactly one creator wins,
+// and the loser reads the winner's complete file and signs with the key in it. A rename would not
+// do: it replaces whatever is there, so two creators would both "succeed" and the second would
+// silently drop the key the first APK was already signed with.
+function writeKeystoreTemp(out, body) {
+  mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
+  const tmp = join(dirname(out), `.${basename(out)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+  writeFileSync(tmp, body, { mode: 0o600 });
+  return tmp;
+}
+
+const keystoreCertSha256 = (certB64) => createHash('sha256').update(Buffer.from(certB64, 'base64')).digest('hex');
+
 export function keygen({ out, alias = 'debug', cn = 'Ruu Debug', passFile = null, force = false }) {
   // An app's signing key cannot be regenerated: a new key means the installed app can never be
   // updated. So a second keygen for an alias that already exists in this file is refused, and
@@ -370,11 +436,43 @@ export function keygen({ out, alias = 'debug', cn = 'Ruu Debug', passFile = null
   } else {
     rec.pkcs8_b64 = pkcs8.toString('base64');
   }
-  const ks = existsSync(out) ? JSON.parse(readFileSync(out, 'utf8')) : { type: 'ruu-keystore-v1', keys: {} };
+  const before = existsSync(out) ? JSON.parse(readFileSync(out, 'utf8')) : null;
+  // A key that is already in the file is never replaced here: an APK may already be signed with it,
+  // and a replaced key is an app that can never be installed over the old one. The check at the top of
+  // this function covers the keystore that was there when keygen was called; this covers the one that
+  // appeared while the key was being generated, which is exactly the race. (The first draft of this
+  // fix missed that case and the two-build test below caught it: the loser generated a key, found the
+  // winner's file, and merged over it, leaving one APK signed by a key the file no longer held.)
+  if (before?.keys?.[alias] && !force) return { out, alias, certSha256: keystoreCertSha256(before.keys[alias].cert_b64) };
+  const ks = before ?? { type: 'ruu-keystore-v1', keys: {} };
   ks.keys[alias] = rec;
-  mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
-  writeFileSync(out, JSON.stringify(ks, null, 2), { mode: 0o600 });
-  return { out, alias, certSha256: createHash('sha256').update(cert).digest('hex') };
+  const tmp = writeKeystoreTemp(out, JSON.stringify(ks, null, 2));
+  try {
+    if (before) {
+      // Adding an alias to a keystore that is already there: the rename still keeps a reader from
+      // ever seeing a half-written file, which is the other half of the failure this is here to stop.
+      renameSync(tmp, out);
+      return { out, alias, certSha256: keystoreCertSha256(rec.cert_b64) };
+    }
+    try {
+      linkSync(tmp, out);
+      return { out, alias, certSha256: keystoreCertSha256(rec.cert_b64) };
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+    // Another build created the keystore between the read and the link. Its file is complete,
+    // because a keystore only ever appears through a link of a complete temporary, so sign with the
+    // key that is in it rather than the one just generated.
+    const won = JSON.parse(readFileSync(out, 'utf8'));
+    if (won.keys?.[alias]) return { out, alias, certSha256: keystoreCertSha256(won.keys[alias].cert_b64) };
+    // It has the file but not this alias: add ours and keep theirs.
+    won.keys = { ...(won.keys ?? {}), [alias]: rec };
+    const tmp2 = writeKeystoreTemp(out, JSON.stringify(won, null, 2));
+    try { renameSync(tmp2, out); } finally { rmSync(tmp2, { force: true }); }
+    return { out, alias, certSha256: keystoreCertSha256(rec.cert_b64) };
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 
 export function loadKey({ keystorePath, alias = 'debug', passFile = null }) {
@@ -469,7 +567,10 @@ export function manifestSpec(raw) {
     versionName: raw.versionName ?? '1.0',
     label: raw.label ?? raw.pkg,
     iconResId: raw.iconPath ? 0x7f010000 : 0,
-    themeResId: raw.fullscreen ? 0x0103012a : 0x01030129,
+    // The activity theme is also the post-splash theme (the platform has no second one), so a project
+    // with a launch screen points it at the style the resource table assigns, which carries the same
+    // colour as the window background in both configs.
+    themeResId: raw.themeStyleId ?? (raw.fullscreen ? THEME_FULLSCREEN : THEME_WINDOWED),
     permissions: raw.permissions ?? [],
     activity: `${WRAPPER_PKG}.MainActivity`,
     // Rotation must not restart the program: the activity handles the configuration changes itself
@@ -520,7 +621,7 @@ export async function buildAndroid(opts) {
     appFile, pkg, label, iconPath, permissions, versionCode = 1, versionName = '1.0',
     type = 'debug-apk', fullscreen = true, orientation = null, minSdk, targetSdk, keystorePath, keyAlias, passFile, outDir,
     compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow = [], link = [], gate = false, fullBleed = false, log,
-    links = [], queries = [], allowBackup, largeHeap, windowSoftInputMode,
+    links = [], queries = [], allowBackup, largeHeap, windowSoftInputMode, splash = null,
     services: projectServices = [], receivers: projectReceivers = [],
   } = opts;
   if (type !== 'debug-apk' && type !== 'release-apk' && type !== 'release-aab') throw new Error(`unknown --type '${type}' (known: debug-apk, release-apk, release-aab)`);
@@ -609,7 +710,13 @@ export async function buildAndroid(opts) {
   const resEntries = [];
   if (iconPath) resEntries.push({ type: 'mipmap', name: 'ic_launcher', path: 'res/mipmap-xxxhdpi/ic_launcher.png' });
   if (widgetOn) resEntries.push(...widgetEntries());
+  // The launch screen is resources too: one style, written in two configs (the API 31 splash
+  // attributes, and the same colour as the window background everywhere). It is in this list and not
+  // in a file of its own so the manifest's android:theme points at the id this table assigns.
+  if (splash) resEntries.push(...splashEntries(splash, fullscreen ? THEME_FULLSCREEN : THEME_WINDOWED));
+
   const resTable = resEntries.length ? writeResourceTable(pkg, resEntries) : null;
+  const themeStyleId = splash ? resTable.ids.get(`style/${SPLASH_STYLE}`) : undefined;
   const widgetIds = widgetOn ? {
     info: resTable.ids.get(`xml/${WIDGET_INFO}`),
     layout: resTable.ids.get(`layout/${WIDGET_LAYOUT}`),
@@ -641,7 +748,7 @@ export async function buildAndroid(opts) {
     services: mergeComponents(needs.services, projectServices, 'service'),
     // The three opt-in attributes: accepted by the CLI and by ruu.json since they were added, and
     // dropped here until the AAB audit, so neither output carried them and nothing said so.
-    allowBackup, largeHeap, windowSoftInputMode,
+    allowBackup, largeHeap, windowSoftInputMode, themeStyleId,
     links: deepLinks, queries: openQueries,
     // The two manifest facts that are not permissions: the share filter, and the launch mode that
     // keeps a share or a shortcut on the running activity (wrapperNeeds, above).
@@ -664,7 +771,7 @@ export async function buildAndroid(opts) {
   if (bad.length) throw new Error(`the generated manifest would not work on a device:\n  ${bad.join('\n  ')}`);
   const manifest = writeManifest(resolved);
 
-  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log, widget: widgetOn ? { ids: widgetIds, entries: resEntries, files: widgetFiles(widgetIds) } : null });
+  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log, splash, resources: resEntries, resourceIds: resTable?.ids ?? null, widget: widgetOn ? { ids: widgetIds, entries: resEntries, files: widgetFiles(widgetIds) } : null });
 
   const entries = [{ name: 'AndroidManifest.xml', data: manifest, align: 4 }];
   entries.push({ name: 'classes.dex', data: dex, align: 4 });
@@ -677,6 +784,7 @@ export async function buildAndroid(opts) {
   if (resTable) {
     entries.push({ name: 'resources.arsc', data: resTable.table, align: 4 });
     if (iconPath) entries.push({ name: 'res/mipmap-xxxhdpi/ic_launcher.png', data: readFileSync(iconPath) });
+    if (splash?.iconPath) entries.push({ name: `res/mipmap-xxxhdpi/${SPLASH_ICON}.png`, data: readFileSync(splash.iconPath) });
     if (widgetOn) {
       for (const f of widgetFiles(widgetIds)) entries.push({ name: f.path, data: f.data });
       // The wrapper has no R class, so the ids it references at run time travel in an asset file: the
@@ -708,7 +816,43 @@ export async function buildAndroid(opts) {
 }
 
 // release-aab: base module with proto manifest + resources.pb, JAR (v1) signed. Bundletool turns it into split/universal APKs.
-function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log, widget = null }) {
+// The bundle's table, from the APK's entry list: a file resource is a PNG (fileType 1) or compiled XML
+// (2), an entry with a value instead of a path is an id, and a style is ONE entry carrying a value per
+// config - which is what keeps the API 31 splash and the default one on the single id the manifest
+// points at. Exported so a test can hold both writers to the same ids.
+export function resourcePbEntries(resources, ids) {
+  const resolve = (ref) => {
+    const id = ids?.get(ref);
+    if (id === undefined) throw new Error(`resources.pb: '${ref}' is not an entry in the APK's table, so the bundle cannot reference it`);
+    return id;
+  };
+  const out = [];
+  const seen = new Set();
+  for (const e of resources) {
+    const key = `${e.type}/${e.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const variants = resources.filter((v) => v.type === e.type && v.name === e.name);
+    if (e.items !== undefined) {
+      out.push({
+        name: e.name, type: e.type,
+        configs: variants.map((v) => ({
+          sdkVersion: v.config?.sdkVersion ?? 0,
+          // A style item that names another entry carries a string ref here and an id in the table; the
+          // bundle needs the id, and it must be the id the APK's table assigned.
+          style: { parent: v.parent, items: v.items.map((it) => (it.ref !== undefined ? { ...it, ref: resolve(it.ref) } : it)) },
+        })),
+      });
+    } else if (e.path !== undefined) {
+      out.push({ name: e.name, type: e.type, path: e.path, density: e.type === 'mipmap' ? 640 : undefined, fileType: e.type === 'mipmap' ? 1 : 2 });
+    } else {
+      out.push({ name: e.name, type: e.type, idEntry: true });
+    }
+  }
+  return out;
+}
+
+function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log, splash = null, resources = [], resourceIds = null, widget = null }) {
   const manifestPb = writeManifestPb(spec);
   const payload = [
     { name: 'BundleConfig.pb', data: bundleConfigPb() },
@@ -722,17 +866,15 @@ function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, k
   // The bundle's resource table, from the same entries the APK's table was written from: one list, so
   // an id the manifest references is the id both outputs assign. fileType 2 marks the widget's two
   // documents as compiled XML; an id entry is an empty Id message.
-  const resPb = [];
-  if (iconPath) resPb.push({ name: 'ic_launcher', type: 'mipmap', path: 'res/mipmap-xxxhdpi/ic_launcher.png', density: 640, fileType: 1 });
-  if (widget) {
-    for (const e of widget.entries) {
-      if (e.path) resPb.push({ name: e.name, type: e.type, path: e.path, fileType: 2 });
-      else resPb.push({ name: e.name, type: e.type, idEntry: true });
-    }
-  }
+  // The bundle's table is the APK's list, entry for entry, so the two outputs cannot assign different
+  // ids to the same name. A file resource is a PNG (fileType 1) or compiled XML (2); an entry with a
+  // value instead of a path is an id; a style is ONE entry carrying a value per config, which is what
+  // keeps the API 31 splash and the default one on the single id the manifest points at.
+  const resPb = resourcePbEntries(resources, resourceIds);
   if (resPb.length) {
     payload.push({ name: 'base/resources.pb', data: writeResourcesPb(spec.pkg, resPb, 'ruu') });
     if (iconPath) payload.push({ name: 'base/res/mipmap-xxxhdpi/ic_launcher.png', data: readFileSync(iconPath) });
+    if (splash?.iconPath) payload.push({ name: `base/res/mipmap-xxxhdpi/${SPLASH_ICON}.png`, data: readFileSync(splash.iconPath) });
     if (widget) {
       for (const f of widget.files) payload.push({ name: `base/${f.path}`, data: f.data });
       payload.push({ name: 'base/assets/ruu_widget_ids', data: Buffer.from(`layout ${widget.ids.layout}\ntext ${widget.ids.text}\n`) });

@@ -1,0 +1,403 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// android-perf: the frame-budget harness. A package list (719 rows, two text leaves each)
+// laid out and rasterised at the surface's own size with a 1:1 blit, drawn by the same kit +
+// kitfont path a real app uses, and timed in phases.
+//
+// What it measures, and why each number is what it is:
+//
+//   perf cold   app_ms   main() entry to the end of the first presented frame. The app's own
+//                        share of a cold start; the driver's `am start -W` TotalTime covers the
+//                        platform's share, and the two together are the tap-to-first-frame number.
+//   perf phase  clear/collect/boxes/text/blit, each summed over the scroll frames and printed as
+//                        a mean. These are the paint path and the text path, separated.
+//   perf scroll frames, mean, max, count over budget, and the distribution of 60-frame burst
+//                        means. A single frame cannot be timed to better than 1 ms with
+//                        time::now_millis, so the per-frame distribution comes from the platform's
+//                        own frame timeline (`dumpsys gfxinfo <pkg> framestats`), which the driver
+//                        reads around this loop. The burst means are the app's own witness.
+//   perf filter reps, mean, min, max   a filter change: rebuild the list, lay it out, paint it.
+//
+// Everything printed is one line per metric, `perf <name> key=value ...`, so the driver can
+// require each line and fail when one is missing instead of reading an empty result as a pass.
+//
+//   host:     SHIM_W=1080 SHIM_H=2400 ./perf      (no channel: runs the same protocol, prints,
+//                                                  exits; host-verified, never device evidence)
+//   device:   the wrapper runs run_ui(), which is the same protocol plus the frame loop.
+
+import kit;
+import kitdraw;
+import kitscroll;
+import kitscrolldraw;
+import kittext;
+import kitfont;
+import touch;
+import channel;
+import gfx;
+import comp;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+// Counts can be overridden from the environment (PERF_FRAMES, PERF_WARMUP, PERF_FILTER_REPS) so a
+// short run can validate the instrument before a full one is spent on it.
+fn env_int(name: string, def: int64) -> int64 {
+  let raw = os::env(name) ?? "";
+  if string::char_len(raw) == 0 { return def; }
+  match string::parse_int(raw) {
+    Ok(n) => { if n > 0 { return n; } }
+    Err(e) => { }
+  }
+  return def;
+}
+
+fn frames_n() -> int64 { return env_int("PERF_FRAMES", 600); }
+fn warm_n() -> int64 { return env_int("PERF_WARMUP", 20); }
+fn reps_n() -> int64 { return env_int("PERF_FILTER_REPS", 10); }
+fn cull_n() -> int64 { return env_int("PERF_CULL", 20); }
+
+// 719 is the list the app lane measured (APK Raf, a package list), so these numbers are
+// comparable with 48 ms list paint / 45 ms chrome / 58 ms scroll frame / 107 ms rebuild.
+fn rows_n() -> int64 { return 719; }
+fn burst_frames() -> int64 { return 60; }
+fn scroll_step() -> int64 { return 40; }
+
+// One package row's two strings, generated so a filter has something to select on and the
+// same run twice draws the same list.
+fn pkg_name(i: int64) -> string {
+  return "com.ruu.app" + to_string(i) + ".package";
+}
+
+fn pkg_meta(i: int64) -> string {
+  return "v1." + to_string(i % 37) + "   " + to_string(64 + (i * 13) % 9000) + " KB";
+}
+
+fn pkg_match(i: int64, f: string) -> bool {
+  if string::char_len(f) == 0 { return true; }
+  let at = string::find(pkg_name(i), f);
+  if at == none { return false; }
+  return true;
+}
+
+fn header_h() -> int64 { return 56; }
+fn footer_h() -> int64 { return 38; }
+
+fn make_chrome(th: &kit::Theme, tk: &kit::Tokens, status: string) -> kit::Box {
+  var chrome = kit::box_col(0, kit::pad(0));
+  kit::add(&mut chrome, kit::tapp_bar(th, tk, "Packages"));
+  kit::add(&mut chrome, kit::leaf("", kit::fill(1), kit::fill(1)));
+  var foot = kit::tmuted_leaf(th, tk, status);
+  foot.pad = kit::pad2(tk.sp3, tk.sp2);
+  foot.main_size = kit::fixed(footer_h());
+  kit::add(&mut chrome, foot);
+  chrome.cross = "stretch";
+  return chrome;
+}
+
+// The list: one column of rows, each row a column of a title leaf and a muted leaf. This is the
+// shape an app's list takes, not a synthetic rect: layout has to measure both leaves, and the
+// paint path has to draw two text runs per row.
+fn make_list(th: &kit::Theme, tk: &kit::Tokens, filter: string) -> kit::Box {
+  var content = kit::box_col(0, kit::pad(0));
+  content.cross = "stretch";
+  var i: int64 = 0;
+  while i < rows_n() {
+    if pkg_match(i, filter) {
+      var row = kit::box_col(tk.sp1, kit::pad2(tk.sp3, tk.sp2));
+      row.main_size = kit::hug();
+      row.cross_size = kit::fill(1);
+      kit::add(&mut row, kit::tbody_leaf(th, tk, pkg_name(i)));
+      kit::add(&mut row, kit::tmuted_leaf(th, tk, pkg_meta(i)));
+      kit::add(&mut content, row);
+    }
+    i += 1;
+  }
+  return content;
+}
+
+fn titles() -> Vec<string> {
+  var v: Vec<string> = Vec::new();
+  v.push("Packages");
+  return v;
+}
+
+struct Phase {
+  pub clear_ms: int64,
+  pub collect_ms: int64,
+  pub boxes_chrome_ms: int64,
+  pub boxes_ms: int64,
+  pub text_ms: int64,
+  pub blit_ms: int64,
+}
+
+// One frame, exactly the order a kit app draws in: clear, collect the text runs and mute the
+// leaves (so kitdraw does not also draw the bitmap font), draw the boxes, draw the text through
+// the shaper with analytic AA, then present. Each step is timed on its own.
+fn draw_frame(c: &mut gfx::Canvas, chrome: &mut kit::Box, content: &mut kit::Box, sc: &kitscroll::Scroll, fk: &kitfont::FontKit, th: &kit::Theme, tk: &kit::Tokens, imgs: &Vec<comp::Img>, sw: int64, sh: int64) -> Phase {
+  var ph = Phase { clear_ms: 0, collect_ms: 0, boxes_chrome_ms: 0, boxes_ms: 0, text_ms: 0, blit_ms: 0 };
+
+  let t0 = time::now_millis();
+  let bg = th.bg;
+  gfx::clear(c, gfx::rgb(((bg / 65536) % 256) as uint32, ((bg / 256) % 256) as uint32, (bg % 256) as uint32));
+  let t1 = time::now_millis();
+
+  let chrome_runs = kittext::collect_runs(chrome);
+  let content_runs = kittext::collect_runs(content);
+  let s1 = kittext::mute(chrome);
+  let s2 = kittext::mute(content);
+  let t2 = time::now_millis();
+
+  kitdraw::draw(chrome, c, imgs);
+  let t2b = time::now_millis();
+  kitscrolldraw::draw(sc, content, c, imgs);
+  let t3 = time::now_millis();
+
+  kitfont::draw_runs(fk, c, &chrome_runs, tk.lh_title, tk.lh_body);
+  // content text is clipped to the scroll viewport, like kitscrolldraw's boxes
+  let sx0 = c.cx0; let sy0 = c.cy0; let sx1 = c.cx1; let sy1 = c.cy1;
+  gfx::set_clip(c, sc.vx as int32, sc.vy as int32, sc.vw as int32, sc.vh as int32);
+  if c.cx0 < sx0 { c.cx0 = sx0; }
+  if c.cy0 < sy0 { c.cy0 = sy0; }
+  if c.cx1 > sx1 { c.cx1 = sx1; }
+  if c.cy1 > sy1 { c.cy1 = sy1; }
+  kitfont::draw_runs(fk, c, &content_runs, tk.lh_title, tk.lh_body);
+  c.cx0 = sx0; c.cy0 = sy0; c.cx1 = sx1; c.cy1 = sy1;
+  kittext::unmute(chrome, &s1);
+  kittext::unmute(content, &s2);
+  let t4 = time::now_millis();
+
+  // 1:1 blit: the canvas IS the surface size, so nothing is scaled.
+  unsafe {
+    ruu_gfx_blit_rect(0, 0, sw, sh);
+    ruu_gfx_swap();
+  }
+  let t5 = time::now_millis();
+
+  ph.clear_ms = t1 - t0;
+  ph.collect_ms = t2 - t1;
+  ph.boxes_chrome_ms = t2b - t2;
+  ph.boxes_ms = t3 - t2b;
+  ph.text_ms = t4 - t3;
+  ph.blit_ms = t5 - t4;
+  return ph;
+}
+
+fn hundredths(total_ms: int64, n: int64) -> int64 {
+  if n <= 0 { return 0; }
+  return total_ms * 100 / n;
+}
+
+fn ms2(h: int64) -> string {
+  let whole = h / 100;
+  let frac = h % 100;
+  var f = to_string(frac);
+  if frac < 10 { f = "0" + f; }
+  return to_string(whole) + "." + f;
+}
+
+fn sort_ints(v: &mut Vec<int64>) {
+  var i: uint64 = 1;
+  while i < v.len() {
+    let x = v[i];
+    var j: uint64 = i;
+    var going: bool = true;
+    while j > 0 && going {
+      if v[j - 1] > x { v[j] = v[j - 1]; j -= 1; } else { going = false; }
+    }
+    v[j] = x;
+    i += 1;
+  }
+}
+
+// The whole protocol. `paced` is false on a host, where swap does not block on a vsync.
+fn measure(sw: int64, sh: int64, paced: bool) {
+  // Cold: everything from main() entry to the first presented frame, which is the app's own
+  // share of a cold start. The font build, the layout of 719 rows and the first paint are inside it.
+  let t_enter = time::now_millis();
+  let tk = kit::tokens();
+  let th = kit::light();
+  var chrome = make_chrome(&th, &tk, "719 packages");
+  var content = make_list(&th, &tk, "");
+  var fk = kitfont::build2(&chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  let t_font = time::now_millis();
+  kittext::layout(&mut chrome, sw, sh, &fk.m);
+  let chrome_h = chrome.rect.h;
+  var sc = kitscroll::new(0, header_h(), sw, sh - header_h() - footer_h());
+  kittext::apply(&mut content, &fk.m);
+  kitscroll::layout(&mut sc, &mut content);
+  kitscroll::sync(&mut sc, &mut content);
+  let t_layout = time::now_millis();
+
+  var c = gfx::new_canvas(sw as int32, sh as int32);
+  let imgs: Vec<comp::Img> = Vec::new();
+  let ph1 = draw_frame(&mut c, &mut chrome, &mut content, &sc, &fk, &th, &tk, &imgs, sw, sh);
+  let t_frame = time::now_millis();
+
+  print("perf shape rows=" + to_string(rows_n()) + " canvas=" + to_string(sw) + "x" + to_string(sh) + " surface=" + to_string(sw) + "x" + to_string(sh) + " chrome_h=" + to_string(chrome_h) + " vp_y=" + to_string(sc.vy) + " vp_h=" + to_string(sc.vh) + " font_ok=" + to_string(if fk.ok { 1 } else { 0 }) + " bars_ms=8.33,16.67");
+  print("perf build font_ms=" + to_string(t_font - t_enter) + " layout_ms=" + to_string(t_layout - t_font) + " frame1_ms=" + to_string(t_frame - t_layout) + " app_ms=" + to_string(t_frame - t_enter));
+  print("perf frame1 phase clear_ms=" + to_string(ph1.clear_ms) + " collect_ms=" + to_string(ph1.collect_ms) + " boxes_ms=" + to_string(ph1.boxes_ms) + " text_ms=" + to_string(ph1.text_ms) + " blit_ms=" + to_string(ph1.blit_ms));
+
+  // warm-up: first-touch page faults on the canvas are not charged to the scroll
+  var w: int64 = 0;
+  while w < warm_n() {
+    let phw = draw_frame(&mut c, &mut chrome, &mut content, &sc, &fk, &th, &tk, &imgs, sw, sh);
+    if phw.blit_ms < 0 { print("impossible"); }
+    w += 1;
+  }
+
+  // scroll: the same frames an app draws while a finger moves, at a fixed step per frame.
+  var acc_clear: int64 = 0;
+  var acc_collect: int64 = 0;
+  var acc_chrome: int64 = 0;
+  var acc_boxes: int64 = 0;
+  var acc_text: int64 = 0;
+  var acc_blit: int64 = 0;
+  var over8: int64 = 0;
+  var over16: int64 = 0;
+  var work_max: int64 = 0;
+  var bursts: Vec<int64> = Vec::new();
+  var burst_total: int64 = 0;
+  var burst_n: int64 = 0;
+  let maxoff = kitscroll::max_offset(&sc);
+  print("perf begin scroll frames=" + to_string(frames_n()));
+  var f: int64 = 0;
+  while f < frames_n() {
+    var off = (f * scroll_step()) % (maxoff + 1);
+    kitscroll::set_offset(&mut sc, off);
+    kitscroll::sync(&mut sc, &mut content);
+    let tw0 = time::now_millis();
+    let ph = draw_frame(&mut c, &mut chrome, &mut content, &sc, &fk, &th, &tk, &imgs, sw, sh);
+    let tw = time::now_millis() - tw0;
+    acc_clear += ph.clear_ms;
+    acc_collect += ph.collect_ms;
+    acc_chrome += ph.boxes_chrome_ms;
+    acc_boxes += ph.boxes_ms;
+    acc_text += ph.text_ms;
+    acc_blit += ph.blit_ms;
+    if tw > work_max { work_max = tw; }
+    if tw >= 8 { over8 += 1; }
+    if tw >= 16 { over16 += 1; }
+    burst_total += tw;
+    burst_n += 1;
+    if burst_n >= burst_frames() {
+      bursts.push(hundredths(burst_total, burst_n));
+      burst_total = 0;
+      burst_n = 0;
+    }
+    f += 1;
+  }
+  let n = frames_n();
+  print("perf end scroll");
+  let work_total = acc_clear + acc_collect + acc_chrome + acc_boxes + acc_text + acc_blit;
+  print("perf phase frames=" + to_string(n) + " clear_ms=" + ms2(hundredths(acc_clear, n)) + " collect_ms=" + ms2(hundredths(acc_collect, n)) + " chrome_boxes_ms=" + ms2(hundredths(acc_chrome, n)) + " boxes_ms=" + ms2(hundredths(acc_boxes, n)) + " text_ms=" + ms2(hundredths(acc_text, n)) + " blit_ms=" + ms2(hundredths(acc_blit, n)) + " work_ms=" + ms2(hundredths(work_total, n)));
+  var p50: int64 = 0;
+  var p95: int64 = 0;
+  var bmax: int64 = 0;
+  if bursts.len() > 0 {
+    sort_ints(&mut bursts);
+    bmax = bursts[bursts.len() - 1];
+    p50 = bursts[bursts.len() / 2];
+    var idx: uint64 = (bursts.len() * 95) / 100;
+    if idx >= bursts.len() { idx = bursts.len() - 1; }
+    p95 = bursts[idx];
+  }
+  print("perf scroll frames=" + to_string(n) + " work_mean_ms=" + ms2(hundredths(work_total, n)) + " work_max_ms=" + to_string(work_max) + " over8=" + to_string(over8) + " over16=" + to_string(over16) + " burst_n=" + to_string(bursts.len() as int64) + " burst_p50_ms=" + ms2(p50) + " burst_p95_ms=" + ms2(p95) + " burst_max_ms=" + ms2(bmax));
+
+  // Control: what the text draw costs when it only sees the runs inside the viewport. This is the
+  // ceiling of a viewport cull, measured before the cull exists: same frames, same shaper, same
+  // clip, only the run list is filtered. Without this number "cull the text" is an opinion.
+  let vp = kitscroll::viewport(&sc);
+  var vis_total: int64 = 0;
+  var vis_runs: int64 = 0;
+  var all_runs: int64 = 0;
+  var cf: int64 = 0;
+  while cf < cull_n() {
+    kitscroll::set_offset(&mut sc, (cf * scroll_step()) % (maxoff + 1));
+    kitscroll::sync(&mut sc, &mut content);
+    let runs_all = kittext::collect_runs(&content);
+    var vis: Vec<kittext::Run> = Vec::new();
+    var i: uint64 = 0;
+    while i < runs_all.len() {
+      let r = runs_all[i];
+      if r.y + r.h > vp.y && r.y < vp.y + vp.h {
+        vis.push(kittext::Run { text: r.text, x: r.x, y: r.y, w: r.w, h: r.h, fg: r.fg, rtl: r.rtl, align: r.align });
+      }
+      i += 1;
+    }
+    let t0 = time::now_millis();
+    let sx0 = c.cx0; let sy0 = c.cy0; let sx1 = c.cx1; let sy1 = c.cy1;
+    gfx::set_clip(&mut c, vp.x as int32, vp.y as int32, vp.w as int32, vp.h as int32);
+    kitfont::draw_runs(&fk, &mut c, &vis, tk.lh_title, tk.lh_body);
+    c.cx0 = sx0; c.cy0 = sy0; c.cx1 = sx1; c.cy1 = sy1;
+    vis_total += time::now_millis() - t0;
+    vis_runs += vis.len() as int64;
+    all_runs += runs_all.len() as int64;
+    cf += 1;
+  }
+  if cf > 0 {
+    print("perf cull frames=" + to_string(cf) + " runs_visible=" + to_string(vis_runs / cf) + " runs_all=" + to_string(all_runs / cf) + " text_ms=" + ms2(hundredths(vis_total, cf)));
+  }
+
+  // filter: rebuild the list from the package names, lay it out again, paint and present.
+  var fr: int64 = 0;
+  var f_total: int64 = 0;
+  var f_min: int64 = -1;
+  var f_max: int64 = 0;
+  while fr < reps_n() {
+    let t0 = time::now_millis();
+    var filter = to_string((fr % 5) + 1);
+    if fr % 5 == 4 { filter = ""; }
+    content = make_list(&th, &tk, filter);
+    kittext::apply(&mut content, &fk.m);
+    kitscroll::layout(&mut sc, &mut content);
+    kitscroll::clamp(&mut sc);
+    kitscroll::sync(&mut sc, &mut content);
+    let phf = draw_frame(&mut c, &mut chrome, &mut content, &sc, &fk, &th, &tk, &imgs, sw, sh);
+    let dt = time::now_millis() - t0;
+    if phf.blit_ms < 0 { print("impossible"); }
+    f_total += dt;
+    if f_min < 0 || dt < f_min { f_min = dt; }
+    if dt > f_max { f_max = dt; }
+    fr += 1;
+  }
+  print("perf filter reps=" + to_string(reps_n()) + " rebuild_ms=" + ms2(hundredths(f_total, reps_n())) + " min_ms=" + to_string(f_min) + " max_ms=" + to_string(f_max));
+  print("perf done elapsed_ms=" + to_string(time::now_millis() - t_enter) + " paced=" + to_string(if paced { 1 } else { 0 }));
+}
+
+fn surface_w() -> int64 {
+  var up: int64 = 0;
+  var tries: int64 = 0;
+  while up == 0 && tries < 200 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(10); } }
+    tries += 1;
+  }
+  var w = unsafe { ruu_gfx_width() };
+  if w <= 0 { w = 360; }
+  return w;
+}
+
+fn surface_h() -> int64 {
+  var h = unsafe { ruu_gfx_height() };
+  if h <= 0 { h = 800; }
+  return h;
+}
+
+fn main() {
+  let sw = surface_w();
+  let sh = surface_h();
+  match channel::ping("android-perf") {
+    Ok(p) => {
+      measure(sw, sh, true);
+      // keep the last frame up so a screenshot after the run shows the list, not a black screen
+      unsafe { ruu_gfx_sleep(400); }
+    }
+    Err(e) => {
+      // host: no wrapper, so swap does not pace the loop. Same protocol, same lines.
+      measure(sw, sh, false);
+    }
+  }
+}

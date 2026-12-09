@@ -1,0 +1,69 @@
+// Before/after numbers for the labels he photographed: what the kit measures, what the font
+// needs, and what rect the layout gave. Ink spans are measured off the rendered frame.
+import gfx;
+import kit;
+import kittext;
+import shape;
+import shapedraw;
+import app;
+import kitfont;
+
+fn e(pkg: string, label: string, ver: string, vcode: int64, size: int64, system: bool, target: int64) -> app::Entry {
+  return app::Entry { pkg: pkg, label: label, version: ver, vcode: vcode, size: size, system: system,
+    target: target, src: "/data/app/~~Kq3v/" + pkg + "-1/base.apk", first_ms: 1764000000000, status: "", note: "" };
+}
+
+fn sample(a: &mut app::App) {
+  app::scan_begin(a);
+  app::scan_progress(a, 14);
+  app::add_entry(a, e("com.whatsapp", "WhatsApp", "2.24.18.77", 2418077, 68902112, false, 34));
+  app::add_entry(a, e("com.google.android.youtube", "YouTube", "19.45.36", 1945360, 154140672, false, 34));
+  app::add_entry(a, e("com.instagram.android", "Instagram", "351.0.0.1", 35100001, 98304000, false, 34));
+  app::add_entry(a, e("com.android.chrome", "Chrome", "131.0.6778", 6778100, 241172480, true, 34));
+  app::add_entry(a, e("com.example.labnotes", "Lab Notes", "1.0.8", 9, 1835008, false, 35));
+  app::add_entry(a, e("com.google.android.apps.maps", "خرائط Google", "11.152.0", 11152000, 178257920, false, 34));
+  app::add_entry(a, e("com.termux", "Termux", "0.118.1", 118, 104857600, false, 28));
+  app::add_entry(a, e("com.android.settings", "الإعدادات", "14", 14, 44040192, true, 34));
+  app::add_entry(a, e("org.telegram.messenger", "Telegram", "11.4.2", 11402, 78643200, false, 34));
+  app::add_entry(a, e("com.spotify.music", "Spotify", "8.9.94", 894, 125829120, false, 34));
+  app::add_entry(a, e("com.google.android.gms", "خدمات Google Play", "24.45.32", 2445032, 296747008, true, 34));
+  app::add_entry(a, e("com.mojang.minecraftpe", "Minecraft", "1.21.44", 12144, 1132462080, false, 34));
+  app::scan_end(a, "");
+}
+
+// The same path the phone takes, with a file instead of the wrapper: a 128x128 PNG whose four
+// quadrants are four colours, so a wrong row order or a swapped channel shows up on sight.
+fn paint_icons(a: &mut app::App) {
+  var n: int64 = 0;
+  while n < 40 {
+    let ei = app::icon_need(a);
+    if ei < 0 { return; }
+    if !app::load_icon(a, ei, "quad.png") { return; }
+    n += 1;
+  }
+}
+
+
+fn main() {
+  app::set_scale(1080);
+  // The two frames the phone draws, in the same order: the empty one before the scan reply, and
+  // the filled one after it. The table says which is which.
+  var e = app::new(2400);
+  app::scan_begin(&mut e);
+  var ce = gfx::new_canvas(1080, 2400);
+  app::draw(&mut e, &mut ce);
+  app::print_label_table(&e, "host-frame-1-empty-before-scan");
+  print(app::button_state_report(&e));
+  match fs::write_text("empty.ppm", gfx::ppm(&ce)) { Ok(_) => {}, Err(x) => { print("w fail"); } }
+  var a = app::new(2400);
+  sample(&mut a);
+  app::select_one(&mut a, 0);
+  app::mark_done(&mut a, 0);
+  var c = gfx::new_canvas(1080, 2400);
+  app::draw(&mut a, &mut c);
+  var fi: int64 = 0;
+  while fi < 4 { paint_icons(&mut a); app::draw(&mut a, &mut c); fi += 1; }
+  match fs::write_text("labels.ppm", gfx::ppm(&c)) { Ok(_) => {}, Err(x) => { print("w fail"); } }
+  app::print_label_table(&a, "host-full-list");
+  print(app::button_state_report(&a));
+}

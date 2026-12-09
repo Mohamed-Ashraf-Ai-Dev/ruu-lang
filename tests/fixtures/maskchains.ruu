@@ -1,0 +1,70 @@
+// Bake a screen's worth of distinct glyphs at one pixel size and one pen phase, then report how the
+// mask cache spread them across its buckets. The bucket used to be decided by the pixel size and the
+// pen's sixteenth of a pixel alone, so every glyph at one size and one phase landed in a single
+// chain and each lookup walked it; the chain length is the thing this pins.
+import gfx;
+import ttf;
+import shapedraw;
+import font_data;
+
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+fn load_font(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i = i + 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn labels() -> Vec<string> {
+  var v: Vec<string> = Vec::new();
+  v.push("سلام عليكم ورحمة الله");
+  v.push("الترتيب حسب الاسم الأول");
+  v.push("مشروع جديد للمستخدم");
+  v.push("تعديل الملف المرفق");
+  v.push("حفظ التغييرات الآن");
+  v.push("بحث في القائمة الطويلة");
+  v.push("إعدادات الحساب الشخصي");
+  v.push("تسجيل الخروج من التطبيق");
+  v.push("الرسائل غير المقروءة");
+  v.push("لوحة التحكم الرئيسية");
+  v.push("إضافة ملاحظة سريعة");
+  v.push("حذف العنصر المحدد");
+  v.push("مشاركة الرابط مع الأصدقاء");
+  v.push("رفع صورة جديدة");
+  v.push("تحديث بيانات الدفع");
+  v.push("الأسئلة الشائعة والدعم");
+  v.push("سياسة الخصوصية والشروط");
+  v.push("الإشعارات اليومية");
+  v.push("الملفات المشتركة معي");
+  v.push("خطة الاشتراك الشهري");
+  return v;
+}
+
+fn main() {
+  var up: int64 = 0;
+  while up == 0 { up = unsafe { ruu_gfx_ready() }; }
+  let sw = unsafe { ruu_gfx_width() };
+  let sh = unsafe { ruu_gfx_height() };
+  var c = gfx::new_canvas(sw as int32, sh as int32);
+  let white = gfx::rgba(255, 255, 255, 255);
+  let f = load_font(font_data::font_b64());
+  let l = labels();
+  // Two passes: the first bakes, the second is all hits at the same pen, so the masks are stable.
+  var pass: int64 = 0;
+  while pass < 2 {
+    var i: int64 = 0;
+    while i < 40 {
+      let s = l[(i % 20) as uint64];
+      shapedraw::draw_rtl(&mut c, &f, s, 1000 * 256, (60 + i * 55) * 256, 54, white);
+      i = i + 1;
+    }
+    pass = pass + 1;
+  }
+  print("MASKCHAINS " + shapedraw::mask_chains());
+}

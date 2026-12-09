@@ -1,0 +1,22 @@
+// The control that must stay green: the Vec leaves the block, so its elements belong to the caller.
+// A free at the callee's scope end would show up here as a wrong checksum, not as a block count.
+struct P { a: [float64; 8], b: [float64; 8] }
+fn build(n: int64) -> Vec<P> {
+  var i: int64 = 0;
+  var v: Vec<P> = Vec::new();
+  while (i < n) {
+    v.push(P { a: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], b: [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0] });
+    i += 1;
+  }
+  return v;
+}
+fn main() {
+  let w = build(2000);
+  var i: uint64 = 0;
+  var acc = 0.0;
+  while i < w.len() {
+    acc = acc + w[i].a[0] + w[i].b[7];
+    i += 1;
+  }
+  print("{acc} {w.len()}");
+}
