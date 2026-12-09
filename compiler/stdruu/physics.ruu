@@ -3069,6 +3069,65 @@ pub fn set_max_frame(w: &mut World, seconds: float64) -> bool {
 
 pub fn max_frame(w: &World) -> float64 { return w.max_frame; }
 
+// ---- what a game asks a body every frame ----
+// Ground is relative to the world's gravity and not to a fixed up: a contact is ground when the surface
+// pushes the body against gravity, so a game that sets gravity to (0, 9.8) for a y-down screen gets the
+// same answer as one that sets (0, -9.8). `cos_min` is how close to straight up the push must be - 1.0
+// is a flat floor only, 0.7 (about 45 degrees) is a slope a character can stand on. Returns the body the
+// feet are on, or -1, and `is_grounded` is the same question as a bool. A pair that is only speculative
+// (not yet touching) is not ground, or a body falling toward a floor would be grounded before it landed.
+pub fn ground_id(w: &World, id: int64, cos_min: float64) -> int64 {
+  if !valid(w, id) { return -1; }
+  let gl = fmath::sqrt(w.gx * w.gx + w.gy * w.gy);
+  if !(gl > 0.0) { return -1; }
+  let ux = -w.gx / gl;
+  let uy = -w.gy / gl;
+  var best: int64 = -1;
+  var best_dot = cos_min;
+  var i: int64 = 0;
+  let np = w.pairs.len() as int64;
+  while i < np {
+    let p = w.pairs[i as uint64];
+    var nx = pair_normal_x(w, i);
+    var ny = pair_normal_y(w, i);
+    var other: int64 = -1;
+    if p.a == id { other = p.b; nx = -nx; ny = -ny; }
+    if p.b == id { other = p.a; }
+    // Touching, not merely speculative: a body falling toward a floor is not grounded before it lands.
+    var touching = false;
+    var kk: int64 = 0;
+    while kk < p.n {
+      if pair_sep(w, i, kk) <= SLOP { touching = true; }
+      kk += 1;
+    }
+    if other >= 0 && touching {
+      let d = nx * ux + ny * uy;
+      if d > best_dot { best_dot = d; best = other; }
+    }
+    i += 1;
+  }
+  return best;
+}
+
+pub fn is_grounded(w: &World, id: int64, cos_min: float64) -> bool {
+  return ground_id(w, id, cos_min) >= 0;
+}
+
+// The velocity of the material at a world point on a body: its linear velocity plus the rotation about
+// its centre. A game needs this for the sparks, dust and sounds at an impact point, and for a bat or a
+// paddle that hits a ball with the end that is moving fastest rather than the whole body's speed.
+pub fn point_velocity_x(w: &World, id: int64, x: float64, y: float64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  let b = w.bodies[id as uint64];
+  return b.vx - b.w * (y - b.y);
+}
+
+pub fn point_velocity_y(w: &World, id: int64, x: float64, y: float64) -> float64 {
+  if !valid(w, id) { return 0.0; }
+  let b = w.bodies[id as uint64];
+  return b.vy + b.w * (x - b.x);
+}
+
 // The pose a renderer should draw: `alpha` of the way from the start of the last fixed step to the end
 // of it. At alpha 0 this is exactly where the body was before that step, at alpha 1 exactly where it is
 // now, so a 144 Hz display drawing a 60 Hz world gets smooth motion and a still body gets the same
