@@ -81,11 +81,15 @@
 // A joint can be soft instead of rigid: `add_spring_joint` and `set_joint_soft` give it a frequency in
 // hertz and a damping ratio, and the velocity pass then solves a gamma/bias soft constraint while the
 // position pass skips it. Measured in tests/game/physics_platform.ruu (bd), 1 kg box on a spring of rest
-// length 4 under gravity 9.81 at 1/60 for 400 steps: rigid, y stays 4.0 exactly with no stretch at all;
-// 2 Hz at damping 0.2 stretches to 0.08572786423041334 and settles at y 3.938899092547857, a sag of
-// 0.0611 against the analytic m*g/k of 9.81/158 = 0.0621; 2 Hz at damping 1.0 stretches only to
-// 0.0620909944887007 and settles at y 3.9389263270560915. The damping ratio moves the overshoot in the
-// direction it should, which is what the case asserts. Mutation of the spring itself: zeroing the
+// length 4 under gravity 9.81 at 1/60 for 400 steps, with sleeping off so the sag is a converged sag and
+// not a pose frozen mid-settle: rigid, y stays 4.0 exactly with no stretch at all; 2 Hz at damping 0.2
+// stretches to 0.08572786423041334 and settles at y 3.9378774492779414, a sag of 0.062122550722058634
+// against the analytic m*g/k of 9.81/158 = 0.0621; 2 Hz at damping 1.0 stretches only to
+// 0.06212255072070727 and settles at y 3.9378774492792927. The damping ratio moves the overshoot in the
+// direction it should, which is what the case asserts. With sleeping on the same two arms read
+// 0.06216135851030735 and 0.0620909944887007, so the frozen pose was 3.87e-5 and 3.16e-5 from the
+// converged one - small here, because one body on one joint has almost nothing to jitter against, and
+// far larger on a stack, which is why a frozen pose passed for a settled one in both places. Mutation of the spring itself: zeroing the
 // frequency at the soft branch (`* jt.freq` -> `* 0.0`, sha256 251dd06a... -> fc383054...)
 // leaves (bd) red with the spring reading a stretch of 0.0 and a sag of NaN.
 //
