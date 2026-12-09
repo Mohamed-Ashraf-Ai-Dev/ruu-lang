@@ -133,7 +133,7 @@ writeFileSync(fixture, [
 const src = argOf('program', '') || fixture;
 const outDir = join(work, 'out');
 const buildArgs = [join(root, 'bin/ruu.js'), 'build', src, '--backend=llvm', `--out=${outDir}`];
-if (programArgs.length) buildArgs.push('--cap=args');
+if (programArgs.length || process.argv.includes('--leaks')) buildArgs.push('--cap=args');
 const built = run(process.execPath, buildArgs);
 if (built.status !== 0) cannotAnswer(`the llvm build of ${src} failed: ${built.out.trim().split('\n').slice(-3).join(' | ')}`);
 
@@ -157,6 +157,90 @@ if (!rtObj) cannotAnswer('no ruu_rt.o in the runtime cache after a successful bu
 const stbDirs = [join(homedir(), '.cache/ruu/vendor')];
 if (process.env.RUU_CACHE_DIR) stbDirs.push(join(process.env.RUU_CACHE_DIR, 'vendor'));
 const stbLib = newestFile(stbDirs, 'libstb-host.a');
+
+// ---- leak mode: can this detector see a leak, and did the program even run? -------------------
+// The compiler lane's leak gate reads peak RSS at N against 2N. This mode answers the narrower
+// question that reader cannot: a block allocated and lost inside the same iteration shows a flat
+// peak and a real leak. LeakSanitizer sees it, through the same gcc relink, with the runtime
+// object still uninstrumented.
+//
+// THREE CONDITIONS, each one a way the answer can be a lie if it is dropped:
+//   1. THE RUNTIME OBJECT MUST BE THE ONE THE BUILD USED. Capabilities change the runtime's cache
+//      key, so a build with --cap=args uses a different ruu_rt.o. Linking the other one produced a
+//      program that died with "os::args needs the capability", exited 0, and leaked 0 bytes for
+//      every shape: a clean-looking zero from a program that never ran. The object is taken as the
+//      newest in the cache after the build, which is the one the build rewrote.
+//   2. COMPARE TWO COUNTS, NEVER AN ABSOLUTE. Every Ruu program leaks a baseline at exit (the
+//      returned Result box and runtime init: 131 B for a control shape here). The per-call rate is
+//      the difference between two counts, and an absolute "0 bytes leaked" would fail every
+//      correct program.
+//   3. THE CONTROL MUST BE IN THE SAME FIXTURE AND THE SAME RUN. A rate with nothing to compare it
+//      to is a number about an unknown baseline.
+//
+// WHAT THIS MODE CANNOT SEE, and therefore the zeros it must not be trusted for: memory the
+// runtime takes from anywhere other than malloc/free; anything still reachable from a root at
+// exit, which LSan reports as indirect and stays quiet about; and a leak whose block is still
+// pointed at by a stale pointer. A direct leak is visible; a leak into a still-reachable container
+// is not.
+//
+// usage:
+//   node tools/dfree-check.mjs --leaks --program=examples/leak/leakcheck.ruu \
+//     --leak-args=structcopy,{n} --control-args=vecint,{n} --n=1 --n2=11
+if (process.argv.includes('--leaks')) {
+  const n1 = Number(argOf('n', '1'));
+  const n2 = Number(argOf('n2', '11'));
+  const leakArgs = argOf('leak-args', '').split(',').filter(Boolean);
+  const controlArgs = argOf('control-args', '').split(',').filter(Boolean);
+  const threshold = Number(argOf('leak-threshold', '8'));
+  if (!leakArgs.length) cannotAnswer('--leaks needs --leak-args naming the shape that should leak, with {n} where the iteration count goes');
+  if (!controlArgs.length) cannotAnswer('--leaks needs --control-args naming a shape in the same fixture that frees everything: a per-call rate with no control is a number about an unknown baseline');
+  if (!(n2 > n1)) cannotAnswer(`--n2 (${n2}) must be larger than --n (${n1})`);
+  const exe = join(work, 'program_leaks_asan');
+  const linked = run(cc, ['-fsanitize=address', '-g', join(outDir, 'program.o'), rtObj, ...(stbLib ? [stbLib] : []), '-lm', '-o', exe]);
+  if (linked.status !== 0) cannotAnswer(`gcc could not link the ASan build: ${linked.out.trim().split('\n').slice(-3).join(' | ')}`);
+  const envLeak = { ...process.env, ASAN_OPTIONS: 'detect_leaks=1' };
+  const leakedBytes = (r) => {
+    const m = r.out.match(/AddressSanitizer: (\d+) byte\(s\) leaked/);
+    return m ? Number(m[1]) : 0;
+  };
+  // A run counts only if the program actually executed its body: it exited 0, said something, said
+  // something DIFFERENT at the two counts, and reported no runtime error. Without this the
+  // --cap=args denial reads as a clean zero.
+  const measure = (label, args) => {
+    const at = (n) => run(exe, args.map((a) => a.replace('{n}', String(n))), { env: envLeak });
+    const a = at(n1);
+    const b = at(n2);
+    const err = (a.out.match(/runtime error[^\n]*|error\[[^\n]*/) || [''])[0].trim();
+    if (err) cannotAnswer(`${label}: the program reported ${err} at n=${n1}, so it did not run the shape and this mode cannot measure it`);
+    // Exit 1 is expected and correct here: LeakSanitizer exits nonzero when it finds the leak this
+    // mode is measuring. A signal, or an AddressSanitizer error that is not a leak report, means the
+    // run died of something else and its byte count is not a leak measurement.
+    const hard = (r) => r.signal || !(r.status === 0 || r.status === 1) || /ERROR: AddressSanitizer: (?!.*leaked)/.test(r.out) && !/LeakSanitizer/.test(r.out);
+    if (hard(a) || hard(b)) cannotAnswer(`${label}: the program died of something other than the leak at n=${n1} (status ${a.status ?? a.signal}) or n=${n2} (status ${b.status ?? b.signal}), so its byte count is not a leak measurement: ${(a.out.match(/ERROR: AddressSanitizer[^\n]*/) || [''])[0].trim()}`);
+    if (!a.stdout.trim()) cannotAnswer(`${label}: the program printed nothing, so there is no evidence it ran the shape`);
+    if (a.stdout === b.stdout) cannotAnswer(`${label}: the program printed the same thing at n=${n1} and n=${n2} (${JSON.stringify(a.stdout.trim())}), so the count never reached its body and a zero from it would mean nothing`);
+    return { label, bytes: [leakedBytes(a), leakedBytes(b)], perCall: (leakedBytes(b) - leakedBytes(a)) / (n2 - n1), said: a.stdout.trim() };
+  };
+  const leak = measure('leak', leakArgs);
+  const control = measure('control', controlArgs);
+  const fired = leak.perCall > threshold;
+  const quiet = control.perCall <= threshold;
+  if (json) console.log(JSON.stringify({ mode: 'leaks', leak, control, threshold, fired, quiet, ms: Date.now() - started }, null, 2));
+  if (!fired) {
+    console.log(`FAIL: the leaking shape measured ${leak.perCall.toFixed(1)} B a call, under the ${threshold} B bar, so this detector cannot see a leak it was told is there.`);
+    console.log(`  leaked bytes at n=${n1} and n=${n2}: ${leak.bytes.join(' and ')}`);
+    process.exit(1);
+  }
+  if (!quiet) {
+    console.log(`FAIL: the control shape measured ${control.perCall.toFixed(1)} B a call, over the ${threshold} B bar, so it is not a control and the leaking shape's rate has nothing to be measured against.`);
+    console.log(`  leaked bytes at n=${n1} and n=${n2}: ${control.bytes.join(' and ')}`);
+    process.exit(1);
+  }
+  say(`leak:    ${leak.label} ${leak.bytes.join(' -> ')} bytes at n=${n1} and n=${n2} = ${leak.perCall.toFixed(1)} B a call (${leak.said})`);
+  say(`control: ${control.label} ${control.bytes.join(' -> ')} bytes = ${control.perCall.toFixed(1)} B a call (${control.said})`);
+  say(`both directions in ${((Date.now() - started) / 1000).toFixed(1)} s: a leak this detector can see, and a control it reads as zero. It cannot see memory taken other than through malloc, anything still reachable from a root at exit, or a leak whose block a stale pointer still points at.`);
+  process.exit(0);
+}
 
 // ---- step 2: inject the double free into the compiler's own IR -------------------------------
 // Every runtime free entry point, at every site. A single site chosen by position is usually a free
