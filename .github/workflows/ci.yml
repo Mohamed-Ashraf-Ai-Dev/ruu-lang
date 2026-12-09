@@ -612,6 +612,10 @@ jobs:
           pattern: lane-*
           path: ${{ runner.temp }}/lanes
 
+      # Fatal: a lane with no record, a lane whose set is not what this tree computes for it, a file no
+      # lane ran, a file two lanes ran, a lane whose TAP has no summary, a lane with a failing test, and
+      # a summed test count at or below 99.5% of the baseline recorded with the measurement. A count
+      # between the floor and the baseline warns instead of failing, so churn does not flake the gate.
       - name: Lane union check
         id: union
         continue-on-error: true

@@ -1007,5 +1007,11 @@
   "tests/backend-wasm.test.js": 291.0,
   "tests/conformance-sweep.test.js": 623.0,
   "tests/gfx_wasm_apps.test.js": 211.0
+ },
+ "count_floor": {
+  "percent_of_baseline": 99.5,
+  "baseline": 3734,
+  "value": 3715,
+  "why": "the file-union check proves every file ran, not that its tests were counted. A sum at or below 99.5% of the 3734 tests recorded here means a lane lost cases it should have reported, while a handful of tests of ordinary churn stays above the floor and only warns. 99.5% of 3734 is 3715.33, so the floor is 3715 and a sum of 3715 or less is red."
  }
 }
