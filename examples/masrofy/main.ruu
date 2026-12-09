@@ -14,7 +14,6 @@
 //    stops waiting can never paint again.
 
 import gfx;
-import addprobe;
 import touch;
 import shapedraw;
 import shape;
@@ -335,9 +334,6 @@ fn main() {
         if frames <= 3 { print("masrofy frame " + to_string(frames)); }
         if frames == 8 {
           print("masrofy surface_hash " + unsafe { ruu_gfx_hash_rgb(0, 0, sw, sh) } + " screen " + to_string(a.screen));
-          // Once, after the first frames: what one integer add costs in each shape it can take.
-          // Measurement only; it runs after every startup number above has been printed.
-          print("masrofy addprobe " + addprobe::run(5000000));
         }
       }
     }
