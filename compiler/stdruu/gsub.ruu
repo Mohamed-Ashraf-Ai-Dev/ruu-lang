@@ -852,6 +852,20 @@ fn action_masks(cps: Vec<int64>) -> Vec<int64> {
   return act;
 }
 
+// TEMPORARY diagnostic (app lane): where one shaping run's milliseconds go. Counts the lookups
+// actually applied and times the seven stage passes, for the first DBG_LOG runs of the process,
+// then goes silent. Remove once the layout split is on the record.
+var DBG_RUNS: int64 = 0;
+var DBG_LOG: int64 = 24;
+var DBG_S0: int64 = 0;
+var DBG_S1: int64 = 0;
+var DBG_S2: int64 = 0;
+var DBG_S3: int64 = 0;
+var DBG_S4: int64 = 0;
+var DBG_S5: int64 = 0;
+var DBG_S6: int64 = 0;
+var DBG_RUN_LOOKUPS: int64 = 0;
+
 pub fn stage(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, tags: &Vec<int64>, lang: int64, mask: int64) {
   if TRACE_ON && tags.len() > 0 { TRACE_STAGE = tags[0]; }
   var lks: Vec<int64> = Vec::new();
@@ -872,7 +886,7 @@ pub fn stage(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, tags: &Vec<int6
   var prev: int64 = 0 - 1;
   a = 0;
   while a < lks.len() {
-    if lks[a] != prev { apply_lookup(data, gdef, gsub, b, lks[a], mask); prev = lks[a]; }
+    if lks[a] != prev { apply_lookup(data, gdef, gsub, b, lks[a], mask); prev = lks[a]; DBG_RUN_LOOKUPS = DBG_RUN_LOOKUPS + 1; }
     a += 1;
   }
 }
@@ -892,20 +906,39 @@ pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: 
   var b = buf_new(gl, masks);
   var cc: Vec<int64> = Vec::new();
   cc.push(TAG_CCMP); cc.push(TAG_LOCL);
+  let d0 = time::now_millis();
   stage(data, gdef, gsub, &mut b, &cc, lang, MASK_GLOBAL);
+  DBG_S0 = DBG_S0 + (time::now_millis() - d0);
   var one: Vec<int64> = Vec::new();
   one.push(TAG_ISOL);
+  let d1 = time::now_millis();
   stage(data, gdef, gsub, &mut b, &one, lang, MASK_ISOL);
+  DBG_S1 = DBG_S1 + (time::now_millis() - d1);
   one[0] = TAG_FINA;
+  let d2 = time::now_millis();
   stage(data, gdef, gsub, &mut b, &one, lang, MASK_FINA);
+  DBG_S2 = DBG_S2 + (time::now_millis() - d2);
   one[0] = TAG_MEDI;
+  let d3 = time::now_millis();
   stage(data, gdef, gsub, &mut b, &one, lang, MASK_MEDI);
+  DBG_S3 = DBG_S3 + (time::now_millis() - d3);
   one[0] = TAG_INIT;
+  let d4 = time::now_millis();
   stage(data, gdef, gsub, &mut b, &one, lang, MASK_INIT);
+  DBG_S4 = DBG_S4 + (time::now_millis() - d4);
   one[0] = TAG_RLIG;
+  let d5 = time::now_millis();
   stage(data, gdef, gsub, &mut b, &one, lang, MASK_GLOBAL);
+  DBG_S5 = DBG_S5 + (time::now_millis() - d5);
   var three: Vec<int64> = Vec::new();
   three.push(TAG_LIGA); three.push(TAG_RTLM); three.push(TAG_MARK);
+  let d6 = time::now_millis();
   stage(data, gdef, gsub, &mut b, &three, lang, MASK_GLOBAL);
+  DBG_S6 = DBG_S6 + (time::now_millis() - d6);
+  DBG_RUNS = DBG_RUNS + 1;
+  if DBG_RUNS <= DBG_LOG {
+    print("gsub_run " + to_string(DBG_RUNS) + " n " + to_string(n) + " lookups " + to_string(DBG_RUN_LOOKUPS) + " ccmp " + to_string(DBG_S0) + " isol " + to_string(DBG_S1) + " fina " + to_string(DBG_S2) + " medi " + to_string(DBG_S3) + " init " + to_string(DBG_S4) + " rlig " + to_string(DBG_S5) + " liga " + to_string(DBG_S6));
+  }
+  DBG_S0 = 0; DBG_S1 = 0; DBG_S2 = 0; DBG_S3 = 0; DBG_S4 = 0; DBG_S5 = 0; DBG_S6 = 0; DBG_RUN_LOOKUPS = 0;
   return b.g;
 }
