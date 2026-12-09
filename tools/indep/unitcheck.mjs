@@ -28,6 +28,15 @@ for (const name of UNIT_NAMES) {
     bad++;
     continue;
   }
+  // Identity, not just behaviour: the program must be the named unit's program. Output equality
+  // alone certified a fallback once. The marker is the generated function name, which carries the
+  // unit type and its index, so a program from another unit cannot pass this.
+  const marker = `fn unit_0_${name}(`;
+  if (!p.source.includes(marker)) {
+    console.log(`${name}: NO MARKER - the program is not this unit's program (looked for ${marker})`);
+    bad++;
+    continue;
+  }
   const f = join(root, `${name}.ruu`);
   writeFileSync(f, p.source);
   const ck = check(f, 30000);
