@@ -9,7 +9,7 @@ pub fn tab_h() -> int32 { return 68; }
 // Settings rows: the first card starts here and every row is this tall. The screen and the hit
 // test both read these, so moving a row cannot leave a tap zone behind.
 pub fn set_y0() -> int32 { return 88; }
-pub fn set_rh() -> int32 { return 58; }
+pub fn set_rh() -> int32 { return 54; }
 pub fn pad() -> int32 { return 16; }
 pub fn hero_y() -> int32 { return 72; }
 pub fn hero_h() -> int32 { return 172; }
