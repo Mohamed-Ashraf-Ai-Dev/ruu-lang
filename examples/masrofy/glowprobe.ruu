@@ -1,0 +1,32 @@
+// glowprobe - the welcome frame's non-text, non-mask work, class by class, at density 3.
+import gfx;
+import app;
+import ui;
+import shapedraw;
+import shape;
+import core;
+
+fn main() {
+  let fo = app::load_font();
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  let acc: uint32 = 0x4C8DFFFF as uint32;
+  var t = time::now_millis();
+  ui::glow(&mut c, 180, 190, 120, acc, 70);
+  print("glow ms " + to_string(time::now_millis() - t));
+  t = time::now_millis();
+  gfx::fill_round_rect(&mut c, 134, 144, 92, 92, 28, acc);
+  gfx::fill_round_rect(&mut c, 24, 476, 312, 62, 20, acc);
+  print("round_rect fills ms " + to_string(time::now_millis() - t));
+  t = time::now_millis();
+  gfx::stroke_round_rect(&mut c, 24, 544, 312, 62, 20, 1, acc);
+  var i: int64 = 0;
+  while i < 3 {
+    gfx::fill_circle(&mut c, 320, 400 + (i as int32) * 36, 3, acc);
+    i += 1;
+  }
+  print("stroke_round_rect + 3 dots ms " + to_string(time::now_millis() - t));
+  t = time::now_millis();
+  gfx::clear(&mut c, 0x0B0F1AFF as uint32);
+  print("full clear ms " + to_string(time::now_millis() - t));
+  print("stats masks " + shapedraw::mask_stats() + " memo " + shape::memo_stats());
+}
