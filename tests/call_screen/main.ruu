@@ -1,0 +1,7 @@
+import channel;
+fn main() {
+  match channel::call_screen("allow +15550100") {
+    Ok(t) => { print("screening: " + t); }
+    Err(e) => { print("error"); }
+  }
+}

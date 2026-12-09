@@ -1,0 +1,14 @@
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let t = {
+      var v: Vec<uint32> = Vec::new();
+      v.push(1);
+      v.len()
+    };
+    acc = acc + (t as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}

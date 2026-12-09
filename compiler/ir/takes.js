@@ -346,7 +346,11 @@ function takeInFn(f, env) {
   // A value this function has just built cannot be reached from anywhere else yet, so the
   // copy a binding, argument or field store would make of it is redundant too.
   for (const n of nodes) {
-    if (!takesValue(n.ty, env)) continue;
+    // A move-type aggregate built here is just as private as a copy-type one: a struct holding a
+    // Vec is not a copy type, so the copy-type test alone left every freshly built literal of that
+    // shape to be cloned by the consumer - the `var x = In { v: Vec::new() }; return Out { inner: x }`
+    // shape paid one block per call for a copy of a value that was already nobody else's.
+    if (!takesValue(n.ty, env) && !movesValue(n.ty, env)) continue;
     if (n.type === 'StructLit' || n.type === 'TupleLit' || n.type === 'ArrayLit') n.$owned = true;
     else if (n.type === 'Call' && n.callee?.kind === 'variant') n.$owned = true;
   }

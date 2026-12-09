@@ -67,6 +67,29 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 - **The save record gained three fields per body (`conv_speed`, `conv_dir_x`, `conv_dir_y`) after `carry_y`.**
   A save written by an older build of this branch will not load into a newer one: the body record is positional
   and the format version is still 1.0. Nothing in a program changes unless it saves and reloads across builds.
+## 1.0.2
+
+A release from the release line that fixes the reason Arabic text was not appearing on Android:
+`gfxtext::text` anchored a shaped right-to-left line at `(x + w) * 256`, where `w` is already in
+1/256 px, so every shaped line drew outside the canvas and painted nothing. The bitmap path was
+unaffected, which is why an app with no face loaded looked right and an app with one looked empty.
+
+- **The shaped anchor is fixed** in `engine/gpu/gfxtext.ruu`, and in the reference draw in
+  `examples/android-arabic/main.ruu` that had the same expression and was comparing two blank
+  canvases.
+- **The test that should have caught it can now see.** It drew black ink on the fill colour, which is
+  also black, so every checksum was a checksum of an untouched canvas; and it was named `gfxtext`
+  while importing `gfxtext`, so the build refused the duplicate module name and no assertion had ever
+  run. It now draws in a colour that is not the fill, on canvases of one size, and it fails in both
+  blind directions.
+- **The Arabic positioning fixtures name their glyphs** instead of counting ids that a face rebuild
+  moves. `ttf` gains `glyph_by_name` and `cmap_count`.
+- **The wide Arabic asset is audited in CI.** Its three cases needed `uharfbuzz` and `fontTools`, which
+  the suite's job did not install, so they had never measured anything; the job installs both and
+  proves they import.
+
+The measured memory figures for this line, and what remains open, are in
+`docs/RELEASE-NOTES-1.0.2.md`.
 
 ## 1.0.1
 
@@ -139,6 +162,27 @@ the two Unreleased sections below, plus the Android platform surface and the ref
   wrapper dex is rebuilt from the Java in `wrapper/dev/` and a test fails when the two drift apart;
   `Vec<Vec>` and a `Vec` passed to a closure are freed; two externs for one C symbol with different
   signatures are refused instead of compiling a wrong-ABI call.
+
+## Unreleased (build 53)
+
+- **`net::` TLS builds for Android, one BearSSL archive per ABI.**
+  `compiler/backend/vendor/bearssl/build.sh` with no arguments builds the archives a checkout can
+  use - `libbearssl-host.a`, `libbearssl-android-arm64.a` (aarch64-linux-android) and
+  `libbearssl-android-x86_64.a` (x86_64-linux-android) - and the two Android ones are named for
+  their ABI, so an arm64 object cannot be handed to an x86_64 library. The three-argument form is
+  unchanged. `ruu build android` links the archive for the ABI it is building, so an app that calls
+  `net::https_get` builds for both arm64-v8a and x86_64. `tests/android_tls.test.js` is the
+  measurement: it builds the archives from the vendored sources when they are absent, reads both
+  ABIs' `lib/<abi>/libprogram.so` out of the APK, and holds the P-256 group order and base point and
+  the ecdsa-with-SHA256 and sha256WithRSA OIDs against the vendored sources rather than against
+  copies of them. Controls in the same file: every object in each archive is that ABI's machine; the
+  same app without TLS carries none of that crypto and is 144,000 bytes (arm64) and 178,272
+  (x86_64) smaller; and a git worktree, which has no archives because they are gitignored, refuses
+  a TLS build by name before the linker while a program without TLS builds there and writes no
+  archive. Measured 2026-12-07: 4,578,620 bytes for the arm64 archive and 4,490,756 for x86_64, 275
+  objects each; 750,920 and 806,336 bytes of `.so` for the https app against 606,920 and 628,064
+  without TLS. Proven in the `.so`, not on a device: no TLS handshake has been made from a phone by
+  these tools, and `docs/ANDROID_PLATFORM.md` says so. v53 only.
 
 ## Unreleased (build 52)
 

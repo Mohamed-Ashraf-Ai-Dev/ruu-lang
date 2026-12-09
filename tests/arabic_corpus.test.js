@@ -16,7 +16,11 @@ import { spawnSync } from 'node:child_process';
 //   - the count against corpus_data.ruu itself, so it cannot drift with the baseline;
 //   - the shaped lines against a pinned sha, so a change to shaping shows up here instead of in
 //     a commit message. The baseline is the shaped lines with the count line stripped.
-const GOLDEN_SHA256 = '2584854e92991825fdb463ad43a76cf5aff9bee7394c75ad45e12ddd23916038';
+// Moved on Dec 8 when the font gained the Latin-1 Supplement and General Punctuation: glyph ids shift
+// with any coverage change, so the lines shift with them. The layout was re-judged against HarfBuzz
+// first, at 12, 16, 24 and 64 px, 0 of 1821 positions differ (tools/arabic_hb_px.py), and the
+// reference was regenerated from HarfBuzz for the new font before the baseline moved.
+const GOLDEN_SHA256 = '091553e6f9b6da650c0af373314c8f993eac27f84562984975e8cb9f4124c111';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');

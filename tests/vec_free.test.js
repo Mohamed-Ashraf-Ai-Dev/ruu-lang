@@ -146,7 +146,7 @@ test('each escape shape is pinned: a returned Vec transfers to the caller, a by-
   assert.equal(vecFreesIn(text, 'take'), 1);
   // early() keeps its Vec to itself and has two return paths, so each one frees it.
   assert.equal(vecFreesIn(text, 'early'), 2);
-  // main() frees exactly four: `s` (a Vec<string> at the end of its block - the rule covers string
+  // main() frees exactly five: `s` (a Vec<string> at the end of its block - the rule covers string
   // elements, which are borrowed pointers, so the buffer and the block go and no element does) and
   // `c`, whose only use after the capture is `f()`, an only-called closure: the env block, the
   // capture cell and the captured Vec are all dead when the block ends, so all three are freed.
@@ -158,7 +158,10 @@ test('each escape shape is pinned: a returned Vec transfers to the caller, a by-
   // backend/llvm.js): the caller owns that buffer, so main frees it at the end of its block
   // instead of leaking it. The callee frees nothing, so each of these is one free of one
   // pointer, and leak_zero reports 0 bytes for this program on both backends.
-  assert.equal(vecFreesIn(text, 'main'), 4);
+  // The fifth is the struct literal's Vec field, freed with the struct since dfe30bd: a field whose
+  // value is a path to a local this body bound once to Vec::new() owns that block, and the reads
+  // alone used to be the only path that freed it.
+  assert.equal(vecFreesIn(text, 'main'), 5);
 });
 
 test('the escape program prints the same thing on the interpreter, wasm and llvm', () => {

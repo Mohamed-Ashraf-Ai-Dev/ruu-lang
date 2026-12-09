@@ -5,7 +5,7 @@
 //
 // Services (wrapper-built): ping, gps, notify, share, pick, clipset, clipget, permcheck, permreq,
 // wake, vibrate, alarm, alarm_cancel, alarm_list, alarm_selftest, fsvc, toast, battery, net, open,
-// save, share_file, rec.
+// save, share_file, rec, app_icon, apps_list, app_apk.
 
 fn dir_inner() -> Result<string> {
   let d = os::env("GFX_DIR") ?? "";
@@ -620,6 +620,164 @@ pub fn share_file(path: string, name: string, mime: string) -> Result<string> {
       let p = string::split(t, " ");
       if p.len() >= 2 && p[0] == "shared" { return core::ok(p[1]); }
       return core::err("channel::protocol", "unexpected share_file reply: " + t);
+    }
+  }
+}
+
+// ---- installed apps ----
+
+pub struct AppEntry { pub pkg: string, pub label: string, pub source_dir: string, pub bytes: int64, pub version_name: string, pub version_code: int64, pub target_sdk: int64, pub first_install_ms: int64, pub system: bool }
+pub struct Apps { pub rows: int64, pub total: int64, pub start: int64, pub next: int64, pub items: Vec<AppEntry> }
+
+fn app_int(s: string) -> int64 {
+  var v: int64 = 0;
+  match string::parse_int(s) { Ok(x) => { v = x; } Err(e) => { } }
+  return v;
+}
+
+// Every installed package in one call: package name, label, the APK path, its size in bytes, version
+// name and code, target SDK, first install time, and whether it is a system app. Sorted by package
+// name.
+//
+// One exchange, not three per package: the rows land in files/apps.txt and the reply carries the
+// counts, so a phone with 719 packages is one call and one file read instead of 2,157 round trips
+// through the bridge. apps.rows is what this list holds and apps.total is what the platform reported;
+// they differ only when the list was cut at 4096 rows or 4 MB, which is how a program learns it holds
+// a partial list. A package the platform hides from this app is not in the list at all - the build
+// declares QUERY_ALL_PACKAGES for a program that calls this, which is the declaration that covers
+// apps with no launcher icon as well as the ones with one.
+pub fn apps_list() -> Result<Apps> { return apps_list_from(0); }
+
+// The page that starts at index from. A phone with more packages than one page holds - the page is
+// 4096 rows or 4 MB, and the highest real count anyone has reported is under a thousand - continues
+// with apps_list_from(a.next) while a.next < a.total. Each page is one scan of the package list.
+pub fn apps_list_from(from: int64) -> Result<Apps> {
+  if from < 0 { return core::err("channel::bad_arg", "from must not be negative"); }
+  match call("apps_list", to_string(from), 30000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      // "n=<rows> total=<total> start=<from> next=<from+rows>", then the rows are in apps.txt.
+      if !string::starts_with(t, "n=") { return core::err("channel::protocol", "unexpected apps_list reply: " + t); }
+      let total = app_int(field(t, "total"));
+      let start = app_int(field(t, "start"));
+      let next = app_int(field(t, "next"));
+      let lines = string::split(read_app("apps.txt"), "\n");
+      var out: Vec<AppEntry> = Vec::new();
+      var i: uint64 = 1;
+      while i < lines.len() {
+        let ln = lines[i];
+        if string::char_len(ln) > 0 {
+          let g = string::split(ln, "|");
+          if g.len() >= 9 {
+            var e = AppEntry { pkg: unesc(g[0]), label: unesc(g[1]), source_dir: unesc(g[2]), bytes: app_int(g[3]), version_name: unesc(g[4]), version_code: app_int(g[5]), target_sdk: app_int(g[6]), first_install_ms: app_int(g[7]), system: g[8] == "1" };
+            out.push(e);
+          }
+        }
+        i += 1;
+      }
+      let n: int64 = out.len() as int64;
+      return core::ok(Apps { rows: n, total: total, start: start, next: next, items: out });
+    }
+  }
+}
+
+// ---- extracting an installed app ----
+
+// Copies the installed app's own APK into the app's own files directory and answers with the path and
+// the byte count. dest "" means apks/<pkg>.apk. This is the other half of apps_list: the list says
+// where an app's APK is, and this hands the program a copy it can share_file or save_file, because a
+// program cannot hand another app a path inside /data/app.
+//
+// The base APK only: a split app's other parts are not copied. Err("channel::app_apk", "no_package")
+// when no app has that package name (or this app may not see it), "no_file" when the copy failed,
+// "too_big <bytes>" past 512 MB, and "bad_payload" for a package name or dest this call cannot use.
+pub fn app_apk(pkg: string, dest: string) -> Result<string> {
+  if string::char_len(pkg) == 0 { return core::err("channel::bad_arg", "the package name must not be empty"); }
+  if string::contains(pkg, "|") || string::contains(dest, "|") {
+    return core::err("channel::bad_arg", "the package name and the dest must not contain '|'");
+  }
+  match call("app_apk", pkg + "|" + dest, 60000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      // "ok <path> <bytes>": the count is last and a path may contain spaces.
+      let f = string::split(t, " ");
+      if f.len() < 2 { return core::err("channel::protocol", "unexpected app_apk reply: " + t); }
+      return core::ok(t);
+    }
+  }
+}
+
+// ---- app icons ----
+
+pub struct Icon { pub path: string, pub w: int64, pub h: int64, pub bytes: int64 }
+
+// The launcher icon of the app whose package name is pkg, written as a PNG into the app's own files
+// directory: app_icon("com.whatsapp", "icons/wa.png") answers with the path, the pixel size and the
+// byte count. The wrapper rasterises a 128x128 square - an adaptive icon's background and foreground
+// layers are composited the way a launcher composites them, the launcher's mask is not applied - and
+// keeps one PNG per package in its own cache (files/icons/<pkg>.png), bounded to 96 files and 4 MB,
+// so asking again for the same app costs a copy instead of a rasterise. Pass "" as dest to take that
+// cached path itself, which is what a list of every app on the device should do.
+//
+// Err("channel::app_icon", "no_package") when no app has that package name - on API 30+ a package
+// this app is not allowed to see answers the same way, and the build declares the launcher intent in
+// <queries> so the apps an extractor lists are visible. "no_icon" when the icon cannot be rasterised,
+// "bad_payload" when the package name or the dest is not something this call can use.
+pub fn app_icon(pkg: string, dest: string) -> Result<Icon> {
+  if string::char_len(pkg) == 0 { return core::err("channel::bad_arg", "the package name must not be empty"); }
+  if string::contains(pkg, "|") || string::contains(dest, "|") {
+    return core::err("channel::bad_arg", "the package name and the dest must not contain '|'");
+  }
+  match call("app_icon", pkg + "|" + dest, 20000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      // "ok <path> <w> <h> <bytes>": the three numbers are last, and a path may contain spaces, so
+      // the path is everything before them rather than f[0].
+      let f = string::split(t, " ");
+      if f.len() < 4 { return core::err("channel::protocol", "unexpected app_icon reply: " + t); }
+      let n = f.len();
+      var w: int64 = 0;
+      var h: int64 = 0;
+      var bytes: int64 = 0;
+      match string::parse_int(f[n - 3]) { Ok(v) => { w = v; } Err(e) => { return core::err("channel::protocol", "unexpected app_icon reply: " + t); } }
+      match string::parse_int(f[n - 2]) { Ok(v) => { h = v; } Err(e) => { return core::err("channel::protocol", "unexpected app_icon reply: " + t); } }
+      match string::parse_int(f[n - 1]) { Ok(v) => { bytes = v; } Err(e) => { return core::err("channel::protocol", "unexpected app_icon reply: " + t); } }
+      var path = "";
+      var i: uint64 = 0;
+      while i < n - 3 { if i > 0 { path = path + " "; } path = path + f[i]; i += 1; }
+      return core::ok(Icon { path: path, w: w, h: h, bytes: bytes });
+    }
+  }
+}
+
+// The same icon as raw pixels: RGBA8, one byte per channel, row-major, top-down, no padding, so the
+// file is exactly w*h*4 bytes at Icon.path. This is the shape a program can draw: the Android surface
+// has plot, fill_rect, circles, lines and a glyph blit, and no PNG decode, so app_icon's PNG is for
+// caching and for anything that wants a file, and this is for putting the icon on the screen.
+// Same drawable path, same no-fallback rule, same named errors (no_package, no_icon, no_file).
+pub fn app_icon_rgba(pkg: string, dest: string) -> Result<Icon> {
+  if string::char_len(pkg) == 0 { return core::err("channel::bad_arg", "the package name must not be empty"); }
+  if string::contains(pkg, "|") || string::contains(dest, "|") {
+    return core::err("channel::bad_arg", "the package name and the dest must not contain '|'");
+  }
+  match call("app_icon_rgba", pkg + "|" + dest, 20000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      // "ok <path> <w> <h> <bytes>": the three numbers are last, and a path may contain spaces, so
+      // the path is everything before them rather than f[0].
+      let f = string::split(t, " ");
+      if f.len() < 4 { return core::err("channel::protocol", "unexpected app_icon_rgba reply: " + t); }
+      let n = f.len();
+      var w: int64 = 0;
+      var h: int64 = 0;
+      var bytes: int64 = 0;
+      match string::parse_int(f[n - 3]) { Ok(v) => { w = v; } Err(e) => { return core::err("channel::protocol", "unexpected app_icon_rgba reply: " + t); } }
+      match string::parse_int(f[n - 2]) { Ok(v) => { h = v; } Err(e) => { return core::err("channel::protocol", "unexpected app_icon_rgba reply: " + t); } }
+      match string::parse_int(f[n - 1]) { Ok(v) => { bytes = v; } Err(e) => { return core::err("channel::protocol", "unexpected app_icon_rgba reply: " + t); } }
+      var path = "";
+      var i: uint64 = 0;
+      while i < n - 3 { if i > 0 { path = path + " "; } path = path + f[i]; i += 1; }
+      return core::ok(Icon { path: path, w: w, h: h, bytes: bytes });
     }
   }
 }
@@ -1731,6 +1889,105 @@ pub fn widget_state() -> Result<int64> {
         match string::parse_int(f[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
       }
       return core::err("channel::protocol", "unexpected widget reply: " + t);
+    }
+  }
+}
+
+// ---- 10. call state, and who is calling ----
+//
+// The one capability in the language whose callback type is a class: PhoneStateListener is not an
+// interface, so no java.lang.reflect.Proxy can stand in for it, and the bridge's watch/proxy path
+// cannot reach it. The wrapper subclasses it (CallStateWatch.java) and every change posts one line
+// into the same bounded event buffer a proxied listener writes to, so the program reads it with the
+// call it already uses and nothing about the execution model changes:
+//
+//   match channel::call_watch(7) { ... }              // events are tagged 7
+//   match androidapi::next_event(2000) {
+//     Ok(e) => {
+//       if androidapi::event_method(e) == "onCallStateChanged" {
+//         let a = androidapi::event_args(e);           // [state, number]
+//         // a[0] is "ringing", "offhook", "idle" or "unknown"; a[1] is the number or null
+//       }
+//     }
+//     Err(e) => { }
+//   }
+//
+// Permissions, and they are two different facts. READ_PHONE_STATE is what makes the callback fire
+// at all. READ_CALL_LOG is what puts the calling number in it: without that permission the platform
+// passes an empty string, which arrives here as null (in an event) and as "" (in call_read), never
+// as a number nobody said. call_watch answers numbers=0|1 so a program knows which of the two it
+// has before a call happens, instead of finding out during one.
+//
+// The watch survives the app losing the foreground on purpose: an incoming call puts the dialer in
+// front, so a watch that stopped on pause would never see the event it exists for.
+
+pub struct Call { pub state: string, pub number: string, pub seq: int64, pub age_ms: int64 }
+
+// Starts the watch. Ok("watching <state> numbers=<0|1>") names the state now and whether the
+// calling number will be delivered. Err carries channel::call with perm_denied,
+// no_telephony_service or bad_payload. id tags every event this watch posts, the same way
+// androidapi::watch tags a proxied listener, so a program with more than one producer can tell
+// them apart.
+pub fn call_watch(id: int64) -> Result<string> {
+  match call("call", "watch " + to_string(id), 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::starts_with(t, "watching ") { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected call reply: " + t);
+    }
+  }
+}
+
+// The newest state, as the platform reported it. Err("channel::call", "no_call") before the first
+// callback arrives - never a made-up "idle", which would be a fact this program does not have.
+// number is "" when the platform gave none, which is what an app without READ_CALL_LOG always sees.
+pub fn call_read() -> Result<Call> {
+  match call("call", "read", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() < 4 { return core::err("channel::protocol", "unexpected call reply: " + t); }
+      var seq: int64 = 0;
+      var age: int64 = 0;
+      match string::parse_int(f[2]) { Ok(v) => { seq = v; } Err(e) => { } }
+      match string::parse_int(f[3]) { Ok(v) => { age = v; } Err(e) => { } }
+      var num = "";
+      if f[1] != "-" { num = unesc(f[1]); }
+      return core::ok(Call { state: f[0], number: num, seq: seq, age_ms: age });
+    }
+  }
+}
+
+// The policy the call screening service applies to every call: "allow" or "block", then numbers to
+// block whatever the default says, space separated. Answers what the service will do -
+// "screening default=allow blocked=1" - or the wrapper's refusal word (bad_policy, bad_number),
+// which leaves the previous policy in force.
+//
+// This is set before a call, not during one: the platform holds a call open until the service
+// answers, and a program's loop is not running inside that window. The decision is the policy, and
+// each screened call arrives afterwards as one event tagged with id, method onScreenCall, args
+// [number, allow|block] - the same drain a program already uses for the call watch.
+pub fn call_screen(policy: string) -> Result<string> {
+  match call("call_screen", policy, 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      if string::starts_with(t, "screening ") { return core::ok(t); }
+      return core::err("channel::protocol", "unexpected call_screen reply: " + t);
+    }
+  }
+}
+
+// Stops the watch and answers how many callbacks it delivered. Stopping a watch that was never
+// started is not an error: it answers 0.
+pub fn call_stop() -> Result<int64> {
+  match call("call", "stop", 10000) {
+    Err(e) => { return core::err(e.code, e.message); }
+    Ok(t) => {
+      let f = string::split(t, " ");
+      if f.len() >= 2 && f[0] == "stopped" {
+        match string::parse_int(f[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
+      }
+      return core::err("channel::protocol", "unexpected call reply: " + t);
     }
   }
 }
