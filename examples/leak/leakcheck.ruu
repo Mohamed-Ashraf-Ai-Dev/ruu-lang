@@ -118,6 +118,11 @@ fn structcopy(n: int32) {
 // live-block counter (tools/leak/mtrack_live.c, 20 blocks at one call, 140 at eleven). The counter
 // is a count of what is still unreachable at exit; the peak figure includes freed-but-retained
 // pages. Quote one reader's before and after against the same reader, never across.
+//
+// It reads higher than structcopy (383.8 against 288.6 B/iteration, 12 blocks a call against 9)
+// because the shape is bigger, not because the defect is worse: it carries one more struct level,
+// so each call allocates and copies more before leaking the same kind of thing. Read the two as
+// two sizes of one defect, and do not read the larger number as a deeper bug.
 struct Inner {
   xs: Vec<int32>,
 }
