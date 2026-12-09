@@ -3076,7 +3076,7 @@ pub fn max_frame(w: &World) -> float64 { return w.max_frame; }
 // is a flat floor only, 0.7 (about 45 degrees) is a slope a character can stand on. Returns the body the
 // feet are on, or -1, and `is_grounded` is the same question as a bool. A pair that is only speculative
 // (not yet touching) is not ground, or a body falling toward a floor would be grounded before it landed.
-pub fn ground_id(w: &World, id: int64, cos_min: float64) -> int64 {
+fn ground_pair(w: &World, id: int64, cos_min: float64) -> int64 {
   if !valid(w, id) { return -1; }
   let gl = fmath::sqrt(w.gx * w.gx + w.gy * w.gy);
   if !(gl > 0.0) { return -1; }
@@ -3102,11 +3102,38 @@ pub fn ground_id(w: &World, id: int64, cos_min: float64) -> int64 {
     }
     if other >= 0 && touching {
       let d = nx * ux + ny * uy;
-      if d > best_dot { best_dot = d; best = other; }
+      if d > best_dot { best_dot = d; best = i; }
     }
     i += 1;
   }
   return best;
+}
+
+pub fn ground_id(w: &World, id: int64, cos_min: float64) -> int64 {
+  let pi = ground_pair(w, id, cos_min);
+  if pi < 0 { return -1; }
+  let p = w.pairs[pi as uint64];
+  if p.a == id { return p.b; }
+  return p.a;
+}
+
+// The direction the ground pushes the body, which is the surface normal pointing away from the surface.
+// A slope walker needs it: the angle of this vector is the slope, and gravity along the slope is what
+// makes a character slide or hold. Zero when nothing is ground, so a caller can test the pair as a whole.
+pub fn ground_normal_x(w: &World, id: int64, cos_min: float64) -> float64 {
+  let pi = ground_pair(w, id, cos_min);
+  if pi < 0 { return 0.0; }
+  var nx = pair_normal_x(w, pi);
+  if w.pairs[pi as uint64].a == id { nx = -nx; }
+  return nx;
+}
+
+pub fn ground_normal_y(w: &World, id: int64, cos_min: float64) -> float64 {
+  let pi = ground_pair(w, id, cos_min);
+  if pi < 0 { return 0.0; }
+  var ny = pair_normal_y(w, pi);
+  if w.pairs[pi as uint64].a == id { ny = -ny; }
+  return ny;
 }
 
 pub fn is_grounded(w: &World, id: int64, cos_min: float64) -> bool {

@@ -2437,5 +2437,79 @@ fn main() {
     yn(bh_landed) + " naming body " + to_string(bh_ground));
   if !bh_ok { fails += 1; }
 
+  // (bi) The ground reports the direction it pushes, so a slope walker does not have to find the pair and
+  // work out the orientation itself. Flat floor is (0, 1) with gravity (0, -9.81); a ramp at 0.3 rad is
+  // (sin 0.3, cos 0.3) up to sign; a body in the air is (0, 0); and a y-down world pushes the other way.
+  var wbi = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbi, 1.0 / 60.0);
+  let bi_floor = physics::add_static_box(&mut wbi, 0.0, 0.0, 20.0, 0.2);
+  let bi_box = physics::add_box(&mut wbi, 0.0, 2.0, 1.0, 1.0, 1.0);
+  // Off the end of the floor, so it is still in the air after the loop rather than landing on it.
+  let bi_air = physics::add_box(&mut wbi, -15.0, 9.0, 0.5, 0.5, 1.0);
+  var bik: int64 = 0;
+  while bik < 120 {
+    physics::step(&mut wbi, 1.0 / 60.0);
+    bik += 1;
+  }
+  let bi_nx = physics::ground_normal_x(&wbi, bi_box, 0.7);
+  let bi_ny = physics::ground_normal_y(&wbi, bi_box, 0.7);
+  let bi_air_nx = physics::ground_normal_x(&wbi, bi_air, 0.7);
+  let bi_air_ny = physics::ground_normal_y(&wbi, bi_air, 0.7);
+  // A ramp: the normal should be the ramp's own up, cos 0.3 = 0.955336 and sin 0.3 = 0.295520.
+  var wbi_s = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbi_s, 1.0 / 60.0);
+  let bi_ramp = physics::add_static_box_rot(&mut wbi_s, 0.0, 0.0, 12.0, 0.4, 0.3);
+  let bi_sbox = physics::add_box(&mut wbi_s, 0.0, 1.5, 0.8, 0.8, 1.0);
+  physics::set_friction(&mut wbi_s, bi_sbox, 0.9);
+  var bik_s: int64 = 0;
+  while bik_s < 240 {
+    physics::step(&mut wbi_s, 1.0 / 60.0);
+    bik_s += 1;
+  }
+  let bi_snx = physics::ground_normal_x(&wbi_s, bi_sbox, 0.7);
+  let bi_sny = physics::ground_normal_y(&wbi_s, bi_sbox, 0.7);
+  let bi_sy = physics::y(&wbi_s, bi_sbox);
+  // A y-down world: gravity (0, 9.8), so the floor is above the body and pushes it toward -y.
+  var wbi_d = physics::new(0.0, 9.8);
+  physics::set_fixed_dt(&mut wbi_d, 1.0 / 60.0);
+  let bi_dfloor = physics::add_static_box(&mut wbi_d, 0.0, 0.0, 20.0, 0.2);
+  let bi_dbox = physics::add_box(&mut wbi_d, 0.0, -2.0, 1.0, 1.0, 1.0);
+  var bik_d: int64 = 0;
+  while bik_d < 120 {
+    physics::step(&mut wbi_d, 1.0 / 60.0);
+    bik_d += 1;
+  }
+  let bi_dny = physics::ground_normal_y(&wbi_d, bi_dbox, 0.7);
+  let bi_dy = physics::y(&wbi_d, bi_dbox);
+  let bi_flat_ok = bi_nx == 0.0 && bi_ny == 1.0;
+  let bi_air_ok = bi_air_nx == 0.0 && bi_air_ny == 0.0;
+  let bi_ramp_ok = fmath::abs(bi_sny - 0.955336489125606) < 0.02 && fmath::abs(fmath::abs(bi_snx) - 0.2955202066613396) < 0.02;
+  let bi_down_ok = fmath::abs(bi_dny + 1.0) < 0.001;
+  // The same question with the body at a LOWER id than its floor: that is the only arrangement in which the
+  // body is the pair's first body, so it is the only one that runs the normal's flip.
+  var wbi_low = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbi_low, 1.0 / 60.0);
+  let bi_low_box = physics::add_box(&mut wbi_low, 0.0, 1.0, 1.0, 1.0, 1.0);
+  let bi_low_floor = physics::add_static_box(&mut wbi_low, 0.0, 0.0, 20.0, 0.2);
+  var bik_low: int64 = 0;
+  while bik_low < 120 {
+    physics::step(&mut wbi_low, 1.0 / 60.0);
+    bik_low += 1;
+  }
+  let bi_low_nx = physics::ground_normal_x(&wbi_low, bi_low_box, 0.7);
+  let bi_low_ny = physics::ground_normal_y(&wbi_low, bi_low_box, 0.7);
+  // A settled box is not exactly axis aligned - it reads -1.97e-12 on x - so the low-id check is a tolerance
+  // and not an equality, unlike the flat floor above where the box never rotated at all.
+  let bi_low_ok = bi_low_box < bi_low_floor && fmath::abs(bi_low_nx) < 1e-6 && fmath::abs(bi_low_ny - 1.0) < 1e-6;
+  let bi_ok = bi_flat_ok && bi_air_ok && bi_ramp_ok && bi_down_ok && bi_low_ok;
+  print((if bi_ok { "PASS " } else { "FAIL " }) +
+    "the ground reports the direction it pushes: a flat floor pushes (" + to_string(bi_nx) + ", " + to_string(bi_ny) +
+    "), a body in the air gets (" + to_string(bi_air_nx) + ", " + to_string(bi_air_ny) + "), a ramp at 0.3 rad pushes (" +
+    to_string(bi_snx) + ", " + to_string(bi_sny) + ") against sin 0.2955202066613396 and cos 0.955336489125606 with the box at y " +
+    to_string(bi_sy) + ", and a y-down world with gravity (0, 9.8) pushes " + to_string(bi_dny) + " with the box at y " +
+    to_string(bi_dy) + ", and a body at a lower id than its floor still gets (" + to_string(bi_low_nx) + ", " +
+    to_string(bi_low_ny) + ") " + yn(bi_low_ok));
+  if !bi_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
