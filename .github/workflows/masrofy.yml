@@ -1,43 +1,50 @@
 name: masrofy
 
-# Builds Masrofy with `ruu build android --type=release-apk`, installs that APK on an x86_64
-# emulator, and drives it through every screen with adb input taps, screenshotting each one.
+# Does the android target build from this tree, and does the APK it produces install and run?
 #
-# The point of the run is that the release APK the compiler produced is the thing that was
-# installed and drawn: nothing here re-signs, rebuilds or patches the artifact. The APK's sha256
-# and byte size are in the build log, and the install output plus the app's own log lines are in
-# the artifacts next to the screenshots.
+# The question is narrow and it is the only one left between a measured tree and an installable
+# file: 15450cc measures 148.0 blocks / 5,899 B a frame on the host bench, and nobody has built
+# this tree for android. A host build links the host shim (fb/shim_env.c defines the gfx clocks);
+# android links the freestanding runtime, so a green host build says nothing about this path.
 #
-# The app draws on a 360-wide logical canvas and scales touches by surface width, so the driver
-# computes its tap scale from `wm size` instead of hardcoding pixels for one device.
+# What the build needs is in .github/actions/android-toolchain and nowhere else: zig 0.17.1, the
+# Android NDK r27c, and the vendored C archives for both Android ABIs (freetype, harfbuzz,
+# sheenbidi, text, and sqlite's libsqlite-android{,-x86_64}.a). The keygen step is the release
+# keystore; --type=release-apk is the same path the APK that was sent came from.
+#
+# Every fact this run reports is printed, not asserted: the APK's path, size and sha256, the
+# build log's own lines, the installed package, the launch's TotalTime, the app's pid, and a
+# screenshot. There is deliberately no threshold in here - a build that gets cheaper must not
+# fail the proof.
 
 on:
-  # Deliberately no push trigger: a commit to this branch does not start a run. The app proves
-  # itself by building and by the frame bench on the host; the emulator run happens when someone
-  # asks for one, so app commits do not compete with the language's gate queue for runners.
   workflow_dispatch:
-    inputs:
-      api_level:
-        description: Android API level of the system image
-        default: "30"
 
 permissions:
   contents: read
 
 concurrency:
-  group: masrofy-${{ github.run_id }}
+  group: masrofy-android-proof-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  emulator:
+  proof:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Take the boot script out of the tree
+        run: |
+          set -euo pipefail
+          cp .github/ci/emu-boot.sh /tmp/emu-boot.sh
+          ls -l /tmp/emu-boot.sh
 
       - name: Enable KVM
         run: |
@@ -48,31 +55,44 @@ jobs:
 
       - uses: ./.github/actions/android-toolchain
 
-      # One release key for every run, so a later build installs over an earlier one. The key lives
-      # in the Actions cache, never in the repository.
+      - name: Record what the toolchain turned out to be
+        run: |
+          set -uo pipefail
+          echo "zig: $("$RUU_ZIG" version 2>&1)"
+          echo "ndk: $RUU_NDK"
+          sed -n 's/^Pkg\.Revision *= *//p' "$RUU_NDK/source.properties" 2>/dev/null | head -1
+          echo "--- vendor archives ---"
+          ls -l compiler/backend/vendor/*/*.a 2>/dev/null
+          echo "--- node ---"
+          node --version
+
       - name: Cache the release keystore
         uses: actions/cache@v4
         with:
           path: ~/.ruu/keystore
           key: ruu-masrofy-keystore-v1
 
-      - name: Build the release APK
+      - name: Build the release APK with ruu build android
         run: |
           set -euo pipefail
-          mkdir -p out
-          # keygen refuses to replace an existing alias (which is the point: an app signed with the
-          # old key could no longer be updated), so on a warm cache it exits 1 and that is success
-          # for this step.
+          mkdir -p out/proof
+          echo "== tree: $(git rev-parse HEAD)"
+          echo "== package in the tree:"; grep '"package"' examples/masrofy/ruu.json
           node bin/ruu.js keygen --alias=release --cn="Mohamed Ashraf" 2>&1 | tee out/keygen.log \
             || echo "keystore already holds the release key; keeping it"
-          node bin/ruu.js build android examples/masrofy/main.ruu --type=release-apk --out=out 2>&1 | tee out/build.log
-          apk=$(ls out/*.apk)
-          {
-            echo "APK: $apk"
-            stat -c 'size: %s bytes' "$apk"
-            sha256sum "$apk"
-          } | tee -a out/build.log
-          echo "APK=$apk" >> "$GITHUB_ENV"
+          node bin/ruu.js build android examples/masrofy/main.ruu --type=release-apk --out=out/proof 2>&1 \
+            | tee out/build.log
+          apk=$(ls out/proof/*.apk 2>/dev/null | head -1)
+          if [ -z "$apk" ]; then
+            echo "::error::ruu build android produced no APK under out/proof"
+            ls -la out/proof || true
+            exit 1
+          fi
+          { echo "APK: $apk"; stat -c 'size: %s bytes' "$apk"; sha256sum "$apk"; } | tee -a out/build.log
+          echo "--- the build log's own apk, dex and sign lines ---"
+          grep -inE "apk|dex|d8|sign|zipalign|target" out/build.log | tail -25 || true
+          echo "--- dex built on this runner? ---"
+          if grep -qiE "d8|dex" out/build.log; then echo "a dex line is present in the log"; else echo "no dex line in the log"; fi
 
       - name: Create the AVD
         run: |
@@ -80,8 +100,7 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
           AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
-          IMAGE="system-images;android-${{ inputs.api_level || '30' }};google_apis;x86_64"
-          echo "system image: $IMAGE"
+          IMAGE="system-images;android-30;google_apis;x86_64"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
           export ANDROID_AVD_HOME="$HOME/.android/avd"
@@ -96,21 +115,41 @@ jobs:
           fi
           echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
 
-      - name: Install the APK and drive every screen
+      - name: Install it and launch it
         env:
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
         run: |
-          bash .github/ci/emu-boot.sh
-          bash .github/ci/masrofy-drive.sh
+          set -uo pipefail
+          bash /tmp/emu-boot.sh || exit 1
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          mkdir -p out/shots
+          apk=$(ls out/proof/*.apk | head -1)
+          pkg=$(node -e 'console.log(require("./examples/masrofy/ruu.json").package)')
+          echo "installing $apk as $pkg"
+          "$ADB" install -r -t "$apk" 2>&1 | tee out/shots/install.txt || exit 1
+          act=$("$ADB" shell cmd package resolve-activity --brief "$pkg" | tr -d '\r' | tail -1)
+          echo "activity: $act"
+          [ -n "$act" ] || { echo "::error::the package manager resolved no activity for $pkg"; exit 1; }
+          "$ADB" shell am start -W -n "$act" 2>&1 | tee out/shots/launch.txt
+          sleep 10
+          "$ADB" exec-out screencap -p > out/shots/welcome.png
+          ls -l out/shots/welcome.png
+          pid=$("$ADB" shell pidof "$pkg" | tr -d '\r')
+          echo "$pid" | tee out/shots/pid.txt
+          "$ADB" logcat -d > out/shots/logcat.txt 2>&1 || true
+          echo "--- the app's own lines ---"
+          grep -iE "masrofy|ruu_|open_ms|FATAL|AndroidRuntime" out/shots/logcat.txt | tail -40 || true
+          if [ -z "$pid" ]; then
+            echo "::error::$pkg was installed but is not running after the launch"
+            exit 1
+          fi
+          echo "$pkg is running as pid $pid"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: masrofy-shots
+          name: masrofy-android-proof
           path: |
-            shots
-            out/*.apk
-            out/build.log
-            out/keygen.log
+            out
             /tmp/emulator.log
           if-no-files-found: warn
