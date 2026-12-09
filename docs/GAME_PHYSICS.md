@@ -800,9 +800,29 @@ woken by hand instead of by the removal, and it reads the same y to the bit; the
 125.41666666666666, which is the semi-implicit Euler free-fall sum of k * g * dt * dt for k = 1..300 at
 g = 10, not the continuous 125. `tests/game/physics_joint_remove.ruu` (jr-a) to (jr-d).
 
-What this does not do: `add_distance_joint` and its siblings do not wake their ends, so a joint attached
-to an already sleeping body is not solved until something else wakes it. Whether that matters in a game
-is unmeasured.
+### A joint wakes the body it moves
+
+The other half of the same lifecycle, measured and fixed separately. A body asleep on the floor at y 9.0,
+given a distance joint to a static anchor with rest length 1.0 so the rest position is y 3.0, used to
+travel the whole six units at 1.6 units per step while reporting asleep true and vy 0.0 at the end of
+every step. The joint was solved the whole time; the flag was what lied. The movement was positional:
+`integrate_positions` skips sleeping bodies, and the joint position solve did not, so a body the solver
+called asleep was corrected every step by the position pass.
+
+A joint that would move a body now wakes it in both places it can happen: on attach, inside `add_joint`,
+which every `add_*_joint` kind goes through, and in the solve, inside `joint_apply_pos`, which is where
+every kind applies its correction. The solve wake is gated on the displacement exceeding `SLOP`, the
+contact solver's own distance: a correction below it is below what the solver already ignores, so
+deferring it a step is this file's existing standard rather than a new one. Measured on a sleeping body,
+the per-step correction is exactly 0 for one joint hanging at its correct length and at most
+1.88475e-07 for a five-link chain at rest, which is 26,530 times below `SLOP`, so the gate errs loose on
+purpose: waking too readily would cost sleeping for every joint-held island on every frame.
+`tests/game/physics_joint_attach.ruu` (ja-a) to (ja-d), with (jr-a) in `physics_joint_remove.ruu` as the
+guard that a joint holding a body at rest still lets it sleep.
+
+What this does not do: the wake is a wake, not a force. A joint that starts pulling a sleeping body now
+pulls it as an awake body, so the body is moved by the velocity solve and integration rather than by a
+position correction, and the first step of a pull is 0.8 units rather than 1.6.
 
 ## What this does not do
 

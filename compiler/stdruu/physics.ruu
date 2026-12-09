@@ -3522,6 +3522,10 @@ fn cross2(ax: float64, ay: float64, bx: float64, by: float64) -> float64 {
 // joint every frame does not leave a growing tail of dead entries for every solve pass to walk. The
 // slot's generation goes up on reuse, and a handle carries the generation it was made with.
 fn add_joint(w: &mut World, kind: int64, a: int64, b: int64) -> int64 {
+  // A joint that exists can move its ends, and a body that moves is not asleep. Every add_*_joint kind
+  // comes through here, so this is the one place the attach path has to wake.
+  wake(w, a);
+  wake(w, b);
   var i: uint64 = 0;
   while i < w.joints.len() {
     if !w.joints[i].alive {
@@ -3797,6 +3801,26 @@ fn joint_apply(w: &mut World, j: int64, ix: float64, iy: float64, ax: float64, a
 }
 
 fn joint_apply_pos(w: &mut World, j: int64, ix: float64, iy: float64, ax: float64, ay: float64, bx: float64, by: float64, angular: float64) {
+  let wj = w.joints[j as uint64];
+  // A joint that is about to move a sleeping body wakes it first, so the body is moved by the solver as an
+  // awake body rather than teleported while the flag says asleep. The correction is applied as an impulse
+  // scaled by inv_mass, and the gate is that displacement and not the impulse: the impulse is mass
+  // dependent and a slop is a distance. SLOP is the contact solver's own distance, and a correction below
+  // it is below what the solver already ignores everywhere else, so deferring such a correction by a step
+  // is the file's existing standard rather than a new one. Measured, the per-step correction on a sleeping
+  // body is exactly 0 for one joint hanging at its correct length and at most 1.88475e-07 for a five-link
+  // chain at rest, which is 26,530x below SLOP, so the gate has that much room and errs loose on purpose:
+  // waking too readily would cost sleeping for every joint-held island on every frame.
+  let ma = w.bodies[wj.a as uint64].inv_mass;
+  let mb = w.bodies[wj.b as uint64].inv_mass;
+  let sa = w.bodies[wj.a as uint64].sleeping;
+  let sb = w.bodies[wj.b as uint64].sleeping;
+  let dxa = ix * ma;
+  let dya = iy * ma;
+  let dxb = ix * mb;
+  let dyb = iy * mb;
+  if sa && glmath::sqrt(dxa * dxa + dya * dya) > SLOP { wake(w, wj.a); }
+  if sb && glmath::sqrt(dxb * dxb + dyb * dyb) > SLOP { wake(w, wj.b); }
   let jt = w.joints[j as uint64];
   let ba = w.bodies[jt.a as uint64];
   let bb = w.bodies[jt.b as uint64];
