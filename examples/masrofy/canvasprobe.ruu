@@ -1,0 +1,13 @@
+// canvasprobe - what new_canvas_scaled costs: the framebuffer allocation and the fill that follows.
+import gfx;
+
+fn main() {
+  var k: int64 = 0;
+  while k < 6 {
+    let t0 = time::now_millis();
+    let c = gfx::new_canvas_scaled(360, 687, 3);
+    let t1 = time::now_millis();
+    print("canvas " + to_string(c.w) + "x" + to_string(c.h) + " ms " + to_string(t1 - t0));
+    k += 1;
+  }
+}

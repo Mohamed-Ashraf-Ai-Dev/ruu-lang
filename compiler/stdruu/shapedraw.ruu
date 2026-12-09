@@ -70,6 +70,10 @@ var mask_cells: int64 = 0;
 var mask_hits: int64 = 0;
 var mask_lookups: int64 = 0;
 var mask_bakes: int64 = 0;
+// Milliseconds spent baking, inserting and replaying masks. The first frame of a screen bakes the
+// whole alphabet it draws, and on the emulator that is most of the frame, so the number is printed
+// with the counters rather than inferred from a paint time.
+var mask_bake_ms: int64 = 0;
 // ~16 MB of cells. Past it a new glyph fills directly instead of joining the cache: a cap with no
 // eviction is honest about its memory, and the visible set is what it holds anyway.
 var mask_cap_cells: int64 = 2000000;
@@ -292,7 +296,7 @@ pub fn mask_chains() -> string {
 }
 
 pub fn mask_stats() -> string {
-  return "glyph_masks=" + to_string(masks.len()) + " cells=" + to_string(mask_cells) + " lookups=" + to_string(mask_lookups) + " hits=" + to_string(mask_hits) + " bakes=" + to_string(mask_bakes);
+  return "glyph_masks=" + to_string(masks.len()) + " cells=" + to_string(mask_cells) + " lookups=" + to_string(mask_lookups) + " hits=" + to_string(mask_hits) + " bakes=" + to_string(mask_bakes) + " bake_ms=" + to_string(mask_bake_ms);
 }
 
 fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
@@ -331,10 +335,12 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
     let phx = pmod(x_fp, 256);
     let phy = pmod(y_base_fp, 256);
     let key = mask_key(face_id(f), gid, px, phx, phy);
+    let t_bake0 = time::now_millis();
     let m = mask_bake(f, gid, px, phx, phy, key, &p);
     mask_bakes = mask_bakes + 1;
     mask_insert(m, gid, px, phx);
     let hit = mask_find(bucket_of(gid, px, phx), key);
+    mask_bake_ms = mask_bake_ms + (time::now_millis() - t_bake0);
     if hit >= 0 { mask_replay(c, hit, x_fp, y_base_fp, color); return; }
   }
   translate(&mut p, x_fp, y_base_fp);
