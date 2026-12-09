@@ -1073,6 +1073,136 @@ export const SHAPES = {
   },
 };
 
+// ---------------------------------------------------------------------------------------------
+// weighted units: the constructs most likely to differ between the interpreter and the compiled
+// backends - module-level state, an if-expression that yields a reference, block tails, owned
+// struct fields, a Vec of structs, and closures that capture.
+// ---------------------------------------------------------------------------------------------
+
+function unitModVar(rng, uid) {
+  const base = int(rng, 0, 30);
+  const name = `MV${uid}`;
+  const decls = [
+    `var ${name}: int64 = ${base};`,
+    `fn bumpmv${uid}() -> int64 { ${name} += 1; return ${name}; }`,
+    `fn peekmv${uid}() -> int64 { return ${name}; }`,
+  ];
+  const body = [
+    printInt(`peekmv${uid}()`),
+    printInt(`bumpmv${uid}()`),
+    printInt(`bumpmv${uid}()`),
+    printInt(`peekmv${uid}()`),
+  ];
+  const lines = [base.toString(), M.add(base, 1n).toString(), M.add(base, 2n).toString(), M.add(base, 2n).toString()];
+  return { decls, body, lines };
+}
+
+function unitIfPtr(rng, uid) {
+  const a = int(rng, 1, 40);
+  const b = int(rng, 41, 90);
+  const d = int(rng, 1, 9);
+  const decls = [`fn readptr${uid}(p: &int64) -> int64 { return *p; }`];
+  const body = [
+    `var a${uid}: int64 = ${a};`,
+    `var c${uid}: int64 = ${a};`,
+    `let b${uid}: int64 = ${b};`,
+    `let t${uid}: bool = true;`,
+    `let r${uid} = if t${uid} { &a${uid} } else { &b${uid} };`,
+    printInt(`*r${uid}`),
+    `let f${uid}: bool = false;`,
+    `let s${uid} = if f${uid} { &c${uid} } else { &b${uid} };`,
+    printInt(`*s${uid}`),
+    `c${uid} = c${uid} + ${d};`,
+    printInt(`readptr${uid}(&c${uid})`),
+  ];
+  const lines = [a.toString(), b.toString(), M.add(a, d).toString()];
+  return { decls, body, lines };
+}
+
+function unitBlockTail(rng, uid) {
+  const k = int(rng, 1, 9);
+  const body = [
+    `let t${uid} = { let k${uid}: int64 = ${k}; k${uid} * 2 };`,
+    printInt(`t${uid}`),
+    `let u${uid} = { let a${uid}: int64 = ${k}; if a${uid} > 3 { a${uid} } else { a${uid} + 10 } };`,
+    printInt(`u${uid}`),
+    `let w${uid} = { let a${uid}: int64 = ${k}; { let b${uid}: int64 = a${uid} + 1; b${uid} * a${uid} } };`,
+    printInt(`w${uid}`),
+  ];
+  const lines = [M.mul(k, 2n).toString(), (k > 3n ? k : k + 10n).toString(), M.mul(M.add(k, 1n), k).toString()];
+  return { decls: [], body, lines };
+}
+
+function unitOwnedField(rng, uid) {
+  const n = int(rng, 1, 30);
+  const name = `O${uid}`;
+  const decls = [
+    `struct ${name} { label: string, n: int64 }`,
+    `fn make${uid}(n: int64) -> ${name} { return ${name} { label: "o" + to_string(n), n: n }; }`,
+    `fn take${uid}(o: ${name}) -> string { return o.label; }`,
+  ];
+  const body = [
+    `let o = make${uid}(${n});`,
+    printStr(`o.label`),
+    printInt(`o.n`),
+    `let s = take${uid}(o);`,
+    printStr(`s`),
+  ];
+  const lines = [`o${n}`, n.toString(), `o${n}`];
+  return { decls, body, lines };
+}
+
+function unitVecOfStruct(rng, uid) {
+  const a = int(rng, 1, 20);
+  const b = int(rng, 21, 40);
+  const name = `V${uid}`;
+  const decls = [`struct ${name} { n: int64 }`];
+  const body = [
+    `let v: Vec<${name}> = Vec::from([${name} { n: ${a} }, ${name} { n: ${b} }]);`,
+    printInt('v.len()'),
+    `var s${uid}: int64 = 0;`,
+    `for e${uid} in v { s${uid} += e${uid}.n; }`,
+    printInt(`s${uid}`),
+    printInt(`v.len()`),
+  ];
+  const lines = ['2', M.add(a, b).toString(), '2'];
+  return { decls, body, lines };
+}
+
+function unitClosureCap(rng, uid) {
+  const base = int(rng, 1, 10);
+  const d = int(rng, 1, 7);
+  const name = `C${uid}`;
+  const decls = [`struct ${name} { n: int64 }`];
+  const body = [
+    `var n${uid}: int64 = ${base};`,
+    `let add${uid} = |x: int64| x + n${uid};`,
+    `n${uid} = ${base + d};`,
+    printInt(`add${uid}(1)`),
+    `let p${uid} = ${name} { n: ${base} };`,
+    `let scale${uid} = |x: int64| x * p${uid}.n;`,
+    printInt(`scale${uid}(3)`),
+    `let moved${uid} = move |x: int64| x + n${uid};`,
+    `n${uid} = ${base + d + 50};`,
+    printInt(`moved${uid}(2)`),
+    printInt(`n${uid}`),
+  ];
+  const lines = [
+    M.add(base + d, 1n).toString(),
+    M.mul(3n, base).toString(),
+    M.add(base + d, 2n).toString(),
+    (base + d + 50).toString(),
+  ];
+  return { decls, body, lines };
+}
+
+function pickWeighted(rng, weights) {
+  const total = weights.reduce((a, w) => a + w[2], 0);
+  let x = rng() * total;
+  for (const w of weights) { x -= w[2]; if (x < 0) return w; }
+  return weights[weights.length - 1];
+}
+
 const UNITS = [
   ['arith', unitArith, 6],
   ['u64', unitU64, 3],
@@ -1109,6 +1239,12 @@ const UNITS = [
   ['refs', unitRefs, 4],
   ['mapset', unitMapSet, 3],
   ['nested', unitNested, 3],
+  ['modvar', unitModVar, 4],
+  ['ifptr', unitIfPtr, 4],
+  ['blocktail', unitBlockTail, 4],
+  ['ownedfield', unitOwnedField, 4],
+  ['vecofstruct', unitVecOfStruct, 4],
+  ['closurecap', unitClosureCap, 4],
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -1129,7 +1265,7 @@ export function genProgram(seed, opts = {}) {
     if (!one) throw new Error(`gen: no unit named ${opts.only}`);
     for (let i = 0; i < (opts.units ?? 1); i++) chosen.push(one);
   } else {
-    for (let i = 0; i < count; i++) chosen.push(pick(rng, weights));
+    for (let i = 0; i < count; i++) chosen.push(pickWeighted(rng, weights));
   }
 
   const decls = [];
