@@ -1924,3 +1924,181 @@ jobs:
             echo "::error::the cursive chain fixture exercised no chain, so it proves nothing about the RightToLeft half of the flag"
             exit 1
           }
+
+  # The leak gate. tools/leak-check.mjs can be seen red four ways - a freed shape that leaks, a leak
+  # shape under its floor, a shape that does not run, and the retention control - and until this job
+  # existed nothing ran it, so every leak number in this project came from a hand run in one lane. A
+  # tool that can fail is not a gate that does.
+  #
+  # TWO LEGS, at the counts the reader is valid at rather than the counts that fit in a second.
+  #   every event           --backend=llvm --n=100000                4 s here
+  #   nightly and dispatch  --backend=<llvm|js|wasm> --n=1000000     about 3 min here, all three
+  # The lane's spec first asked for n = 1,000 on a pull request. That leg is RED ON A CLEAN MAIN: at
+  # n = 1,000 five of ten shapes clear the 8 B/iteration bar with no leak present, worst +110.6
+  # B/iter, because the tool divides an absolute 4 KB to 190 KB of allocator page granularity by n.
+  # Same tree, same bar: n = 10,000 exits 1 with +16.0 worst, n = 100,000 exits 0 with +0.9. Measured
+  # on be82014b, and the tool's own header says the threshold is only meaningful at the default n.
+  #
+  # WHAT THE NIGHTLY BUYS AND WHAT IT DOES NOT. Only the llvm rows are exact and only they can fail
+  # the bar; the js and wasm rows are peak RSS of node, an upper bound the tool never passes or
+  # fails, so the larger count buys information on those two rather than a gate. Measured here at
+  # n = 100,000: llvm 4 s, js 5 s, wasm 14 s, interpreter 23 s, and llvm costs the same 4 s at
+  # n = 1,000,000 - the loop is not the cost. THE INTERPRETER IS EXCLUDED, and the reason is in the
+  # step below: its row can never go red, and at n = 1,000,000 it did not finish in 100 s.
+  #
+  # A NON-ZERO EXIT FROM EITHER LEG FAILS THE JOB, and the exit code alone is not the gate:
+  # leak-check.mjs:137 is process.exit(regressions.length ? 1 : 0) where regressions counts only rows
+  # without an error, so a shape that could not build or run prints SKIPPED and the tool exits 0. A
+  # missing zig, a broken llvm build or an absent shape would then be a green that measured nothing.
+  # The reader fails on a SKIPPED row, on a shape or a whole backend that is missing, on a bar that
+  # is not 8, and on a freed row above the bar.
+  leak-gate:
+    name: leak gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # The shapes are built with this zig, so it has to be the version the rest of the run uses.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: The gate's reader and runner
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/leak_gate_check.mjs" <<'JS'
+          // Decides whether the leak check measured something. The tool's own exit code says whether a
+          // measured shape leaked; this says whether the shapes were measured at all, which the tool does not
+          // say, because it prints SKIPPED and exits 0 when it could not run one.
+          import { readFileSync } from 'node:fs';
+          
+          // Pinned by name, not counted, so a shape that is dropped or renamed is a red here instead of a
+          // quieter gate. Adding a shape to the tool means adding its name here.
+          const SHAPES = ['vecint', 'vecgrow', 'string', 'vecstring', 'structstring',
+                          'closurevec', 'movevec', 'vecvec', 'stringarg', 'veccallback'];
+          const BAR = 8; // B/iteration. Pinned: a bar that moves under this job turns it green.
+          
+          let j;
+          try {
+            j = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          } catch (e) {
+            console.error(`::error::the leak check wrote no readable JSON (${e.message}), so this job measured nothing`);
+            process.exit(1);
+          }
+          
+          const rows = Array.isArray(j.rows) ? j.rows : [];
+          const backends = [...new Set(rows.map((r) => r.backend))];
+          const mib = (b) => (typeof b === 'number' ? (b / 1048576).toFixed(1) : '-').padStart(8);
+          
+          console.log(`leak gate: n = ${j.n}, bar ${j.threshold} B/iteration, backends: ${backends.join(', ') || 'none'}`);
+          console.log('backend      shape           peak(n)  peak(2n)   B/iter  result');
+          let bad = 0;
+          
+          if (j.threshold !== BAR) {
+            console.error(`::error::the bar is ${j.threshold} B/iteration, not ${BAR}: the check was loosened, and a gate that moves its own bar is not a gate`);
+            bad = 1;
+          }
+          const required = (process.argv[3] ?? '').split(',').filter(Boolean);
+          const absent = required.filter((b) => !backends.includes(b));
+          if (absent.length) {
+            console.error(`::error::backend(s) this leg must run are absent from the output: ${absent.join(', ')} - a backend that disappears is the same defect as a shape that does not run`);
+            bad = 1;
+          }
+          if (!backends.length) {
+            console.error('::error::no row at all: the check ran nothing');
+            bad = 1;
+          }
+          
+          for (const b of backends) {
+            const rs = rows.filter((r) => r.backend === b);
+            const seen = rs.map((r) => r.shape);
+            const missing = SHAPES.filter((s) => !seen.includes(s));
+            const extra = seen.filter((s) => !SHAPES.includes(s));
+            const dupes = seen.filter((s, i) => seen.indexOf(s) !== i);
+            if (missing.length) { console.error(`::error::${b}: shape(s) missing from this run: ${missing.join(', ')}`); bad = 1; }
+            if (extra.length) { console.error(`::error::${b}: shape(s) this gate does not know: ${extra.join(', ')} - pin them here before trusting the bar`); bad = 1; }
+            if (dupes.length) { console.error(`::error::${b}: duplicate row(s): ${dupes.join(', ')}`); bad = 1; }
+            for (const r of rs) {
+              if (r.error) {
+                console.log(`${b.padEnd(12)} ${r.shape.padEnd(14)}${'-'.padStart(9)}${'-'.padStart(10)}${'-'.padStart(9)}  SKIPPED: ${r.error}`);
+                console.error(`::error::${b}/${r.shape} did not run (${r.error}), and a shape that did not run is not a shape that passed`);
+                bad = 1;
+                continue;
+              }
+              const exact = b === 'llvm'; // only llvm measures the program's own allocator
+              const over = r.perIter > j.threshold;
+              console.log(`${b.padEnd(12)} ${r.shape.padEnd(14)}${mib(r.peakN)} ${mib(r.peak2N)} ${r.perIter.toFixed(1).padStart(8)}  ${!exact ? 'upper bound (node GC)' : over ? 'LEAK (regression)' : 'zero'}`);
+              // The tool's own exit code already covers this. It is repeated here because the two ways a gate
+              // fails to be a gate are a reader that cannot answer and a reader whose answer is ignored, and
+              // this is the cheapest place to catch the second. Only rows declared freed are judged: a shape
+              // declared leaking is the tool's business, not this reader's.
+              if (exact && r.expect === 'freed' && over) {
+                console.error(`::error::${b}/${r.shape} measured ${r.perIter.toFixed(1)} B/iteration against a bar of ${j.threshold} and is declared freed`);
+                bad = 1;
+              }
+            }
+          }
+          process.exit(bad ? 1 : 0);
+          JS
+          cat > "$RUNNER_TEMP/leak_gate_run.sh" <<'SH'
+          #!/usr/bin/env bash
+          # usage: leak_gate_run.sh <label> <leak-check args...>
+          # Runs the leak check, prints the table, and fails on either status: the tool's (a regression, or a
+          # refusal) and the reader's (a shape that did not run, went missing, or a bar that moved). Nothing
+          # here is allowed to treat a non-zero status as a skip.
+          set -uo pipefail
+          label="$1"; shift
+          out="$RUNNER_TEMP/leak-$label.json"
+          node tools/leak-check.mjs "$@" --json > "$out"
+          tool_status=$?
+          node "$RUNNER_TEMP/leak_gate_check.mjs" "$out" | tee "$RUNNER_TEMP/leak-$label.txt"
+          check_status=${PIPESTATUS[0]}
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            { echo ""; echo "### Leak gate, $label"; echo '```'; cat "$RUNNER_TEMP/leak-$label.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          [ "$tool_status" -eq 0 ] || echo "::error::the leak check exited $tool_status: a freed shape measured above the bar, or the check refused to answer"
+          [ "$check_status" -eq 0 ] || echo "::error::the leak gate reader exited $check_status: a shape did not run, went missing, or the bar moved"
+          if [ "$tool_status" -ne 0 ] || [ "$check_status" -ne 0 ]; then exit 1; fi
+          echo "leak gate ($label): every freed shape measured at or under the bar"
+          SH
+          chmod +x "$RUNNER_TEMP/leak_gate_run.sh"
+
+      - name: "Leak check, every event: llvm at n = 100,000"
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: bash "$RUNNER_TEMP/leak_gate_run.sh" pr llvm --backend=llvm --n=100000
+
+      # One invocation per backend, because --backend takes one value, and because each one then has
+      # its own table, its own JSON and its own status: a backend that dies takes its own step down
+      # instead of leaving a hole in a shared table.
+      #
+      # THE INTERPRETER IS NOT HERE ON PURPOSE. Its row is peak RSS of node, an upper bound the tool
+      # never passes or fails, so it is a row that cannot go red - and at n = 1,000,000 it did not
+      # finish in 100 s, which made it the most expensive row in the job as well. THE GATE DOES NOT
+      # COVER THE INTERPRETER: RSS cannot separate a leak from a working set, and there is no
+      # allocation counter on that path. That is a stated gap, which is worth more than a green row
+      # that means nothing. Covering it later is a question about what that path can measure, not
+      # about what count makes it finish.
+      - name: "Leak check, nightly and dispatch: llvm, js and wasm at n = 1,000,000"
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -euo pipefail
+          for b in llvm js wasm; do
+            bash "$RUNNER_TEMP/leak_gate_run.sh" "nightly-$b" "$b" --backend="$b" --n=1000000
+          done
