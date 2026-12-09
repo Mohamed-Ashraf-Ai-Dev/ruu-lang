@@ -5130,9 +5130,12 @@ fn has_id(v: &Vec<int64>, id: int64) -> bool {
 // is the rectangle's size times the tile size. Ids come back in row-major order, one per rectangle -
 // a rectangle is created at the top row it covers and within a row in column order - so a game can
 // name the ones it cares about (a door, a one-way platform) by the row it drew them in.
-pub fn add_tiles(w: &mut World, cells: &Vec<int32>, cols: int64, tile: float64, x0: float64, y0: float64) -> Vec<int64> {
+// The merge, shared by add_tiles and add_tiles_with_slopes so the two cannot drift: flat quads of
+// (first column, one past the last column, top row, one past the bottom row) in creation order. A cell
+// counts as solid when it is non-zero and not marked as a slope in `slopes`, which is empty for the
+// plain path.
+fn solid_rects(cells: &Vec<int32>, cols: int64, slopes: &Vec<int32>) -> Vec<int64> {
   var out: Vec<int64> = Vec::new();
-  if cols <= 0 || !fin(tile) || !(tile > 0.0) || !fin(x0) || !fin(y0) { return out; }
   let n = cells.len() as int64;
   let rows = n / cols;
   var rc: Vec<int64> = Vec::new();
@@ -5143,9 +5146,9 @@ pub fn add_tiles(w: &mut World, cells: &Vec<int32>, cols: int64, tile: float64, 
   while r < rows {
     var c: int64 = 0;
     while c < cols {
-      if cells[(r * cols + c) as uint64] != 0 {
+      if tile_solid(cells, slopes, r * cols + c) {
         var e = c + 1;
-        while e < cols && cells[(r * cols + e) as uint64] != 0 { e += 1; }
+        while e < cols && tile_solid(cells, slopes, r * cols + e) { e += 1; }
         var hit: int64 = -1;
         var i: uint64 = 0;
         while i < rc.len() {
@@ -5169,13 +5172,62 @@ pub fn add_tiles(w: &mut World, cells: &Vec<int32>, cols: int64, tile: float64, 
   }
   var k: uint64 = 0;
   while k < rc.len() {
-    let bw = (re[k] - rc[k]) as float64 * tile;
-    let bh = (rb[k] - rt[k]) as float64 * tile;
-    let cx = x0 + (rc[k] as float64) * tile + bw * 0.5;
-    let cy = y0 + (rt[k] as float64) * tile + bh * 0.5;
-    let id = add_static_box(w, cx, cy, bw, bh);
-    if id >= 0 { out.push(id); }
+    out.push(rc[k]);
+    out.push(re[k]);
+    out.push(rt[k]);
+    out.push(rb[k]);
     k += 1;
+  }
+  return out;
+}
+
+fn tile_solid(cells: &Vec<int32>, slopes: &Vec<int32>, at: int64) -> bool {
+  if cells[at as uint64] == 0 { return false; }
+  if at < slopes.len() as int64 && slopes[at as uint64] >= 0 { return false; }
+  return true;
+}
+
+pub fn add_tiles(w: &mut World, cells: &Vec<int32>, cols: int64, tile: float64, x0: float64, y0: float64) -> Vec<int64> {
+  var no_slopes: Vec<int32> = Vec::new();
+  return add_tiles_with_slopes(w, cells, cols, tile, x0, y0, &no_slopes);
+}
+
+// The grid with slopes: the same cells array with the same meaning - a non-zero cell is solid - plus a
+// second array of the same length saying which cells are slopes instead, -1 for solid or empty and one of
+// the four SLOPE_ directions for a slope. A slope cell is not merged into a rectangle with its neighbours,
+// because a triangle is not a rectangle; the solid cells merge exactly as they do in add_tiles.
+//
+// Ids come back solids first in the same row-major order add_tiles uses, then the slope cells in row-major
+// order, so a game that only wants the solid bodies can read the first `solid count` of them and a caller
+// that needs the slopes knows where they start.
+pub fn add_tiles_with_slopes(w: &mut World, cells: &Vec<int32>, cols: int64, tile: float64, x0: float64, y0: float64, slopes: &Vec<int32>) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  if cols <= 0 || !fin(tile) || !(tile > 0.0) || !fin(x0) || !fin(y0) { return out; }
+  // An empty slopes array is the plain grid: that is how add_tiles itself calls this.
+  if slopes.len() != 0 && slopes.len() as int64 != cells.len() as int64 { return out; }
+  let rects = solid_rects(cells, cols, slopes);
+  var k: uint64 = 0;
+  while k + 3 < rects.len() {
+    let bw = (rects[k + 1] - rects[k]) as float64 * tile;
+    let bh = (rects[k + 3] - rects[k + 2]) as float64 * tile;
+    let cx = x0 + (rects[k] as float64) * tile + bw * 0.5;
+    let cy = y0 + (rects[k + 2] as float64) * tile + bh * 0.5;
+    out.push(add_static_box(w, cx, cy, bw, bh));
+    k += 4;
+  }
+  let n = cells.len() as int64;
+  let rows = n / cols;
+  var r: int64 = 0;
+  while r < rows {
+    var c: int64 = 0;
+    while c < cols {
+      let at = r * cols + c;
+      if slopes.len() != 0 && cells[at as uint64] != 0 && slopes[at as uint64] >= 0 {
+        out.push(add_tile_slope(w, c, r, tile, x0, y0, slopes[at as uint64] as int64));
+      }
+      c += 1;
+    }
+    r += 1;
   }
   return out;
 }
