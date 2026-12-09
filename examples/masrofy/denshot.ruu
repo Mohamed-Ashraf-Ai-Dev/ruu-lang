@@ -1,0 +1,44 @@
+// denshot - one screen at one density, in a fresh process, to tell a drawing bug from a
+// cache that survived a density change.
+import gfx;
+import state;
+import app;
+import core;
+import ui;
+
+fn shot(a: &state::App, fo: &app::Fonts, s: int32, name: string) {
+  var c = gfx::new_canvas_scaled(360, 687, s);
+  app::frame(&mut c, fo, a, 360, 687);
+  match fs::write_text(name + ".ppm", gfx::ppm(&c)) {
+    Ok(_) => { print("wrote " + name + " " + to_string(c.w) + "x" + to_string(c.h)); }
+    Err(e) => { print("write failed " + e.code); }
+  }
+}
+
+fn main() {
+  let fo = app::load_font();
+  var a = state::new_app();
+  a.today = 20261209;
+  a.mk = 202612;
+  core::seed(&mut a.st, a.today);
+  a.st.seen = true;
+  a.ring_t = 1000;
+  a.bars_t = 1000;
+  a.theme_t = 1000;
+  a.digits_t = 1000;
+  a.screen = 2;
+  a.from = 2;
+  a.trans = 1000;
+  var which: string = "1";
+  match fs::read_text("dens.txt") {
+    Ok(t) => { which = t; }
+    Err(e) => { print("no dens.txt"); }
+  }
+  if which == "3" { shot(&a, &fo, 3, "only_s3"); }
+  else if which == "3g" { ui::pf_set(4); shot(&a, &fo, 3, "off_glow"); }
+  else if which == "3c" { ui::pf_set(2); shot(&a, &fo, 3, "off_card"); }
+  else if which == "3t" { ui::pf_set(1); shot(&a, &fo, 3, "off_txt"); }
+  else if which == "3a" { ui::pf_set(8); shot(&a, &fo, 3, "off_8"); }
+  else if which == "2" { shot(&a, &fo, 2, "only_s2"); }
+  else { shot(&a, &fo, 1, "only_s1"); }
+}

@@ -99,8 +99,24 @@ pub fn blend(dst: uint32, src: uint32, cover: uint32) -> uint32 {
 
 // ---- 2. the pixel seam ----
 
+extern "C" fn ruu_gfx_width() -> int64;
+
+// The default canvas: `lw` x `lh` logical units drawn at the device's own pixel density. On a
+// 1080 wide screen a 360 unit canvas is a 1080 pixel framebuffer, so the frame reaches the
+// display 1:1 and nothing is stretched on the way. The scale is the surface width over the
+// logical width, clamped to 1..3. Before a surface exists (a host render, a probe, a test) the
+// width is 0, the scale is 1, and the canvas is exactly the logical grid it always was: a
+// program that never mentions density gets native pixels on a phone and the same pixels on the
+// host, with no call of its own either way.
 pub fn new_canvas(w: int32, h: int32) -> Canvas {
-  return new_canvas_scaled(w, h, 1);
+  var s: int32 = 1;
+  let dw = unsafe { ruu_gfx_width() } as int32;
+  if dw > 0 && w > 0 {
+    s = dw / w;
+    if s < 1 { s = 1; }
+    if s > 3 { s = 3; }
+  }
+  return new_canvas_scaled(w, h, s);
 }
 
 // A canvas of `lw` x `lh` logical units drawn on a grid `s` times finer: the framebuffer is
@@ -388,7 +404,7 @@ fn fill_round_rect_dev(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r
     rr_scan(c, x + w - rr - 2, y + h - rr - 2, x + w - 1, y + h - 1, x, y, w, h, rr, t, color);
     return;
   }
-  stroke_round_rect(c, x, y, w, h, r, imax(w, h), color);
+  stroke_round_rect_dev(c, x, y, w, h, r, imax(w, h), color);
 }
 
 // The rim of a rounded rectangle, t pixels thick, inside the outline.
