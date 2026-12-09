@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
+import { dumpPageWhenReady } from './_chrome_page.mjs';
 import { mkdtempSync, copyFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -31,9 +32,16 @@ test('wasm host imports: every extern type crosses both ways', { skip: !zig }, (
 });
 
 for (const backend of ['js', 'wasm']) {
-  test(`canvas api_check in headless Chrome (${backend})`, { skip: backend === 'wasm' ? !(zig && chrome) : !chrome, timeout: 120000 }, () => {
+  test(`canvas api_check in headless Chrome (${backend})`, { skip: backend === 'wasm' ? !(zig && chrome) : !chrome, timeout: 120000 }, async () => {
     const out = build('examples/canvas/api_check.ruu', backend, 'html');
-    const r = spawnSync('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--virtual-time-budget=8000', '--dump-dom', 'file://' + join(out, 'program.html')], { encoding: 'utf8' });
+    // Wait for the page's own completion signal, not a wall clock. The page sets
+    // document.body.dataset.ready = "1" once the program has run; the 30 s deadline is a ceiling
+    // that kills a page that hangs, and when it expires the page is dumped and this goes red with
+    // what was actually on it. See tests/_chrome_page.mjs for the two CI failures that made a
+    // budget the wrong signal: an empty output box and an 89-of-93 shortfall, both the dump landing
+    // while the page was still compiling or running.
+    const page = await dumpPageWhenReady('file://' + join(out, 'program.html'), { deadlineMs: 30000 });
+    const r = { stdout: page.html, status: page.ready ? 0 : -1, stderr: page.error ?? '' };
     const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
     const text = (m ? m[1] : '').replace(/<[^>]+>/g, '');
     // Every assertion below fails with the same account of what arrived, because the old message
@@ -61,7 +69,8 @@ for (const backend of ['js', 'wasm']) {
           : `the page produced ${pre.length} bytes of output in a dump of ${r.stdout.length} bytes`;
     const why =
       `${shape}; ok lines ${okLines} against the floor of ${floor}; ` +
-      `chrome exit ${r.status}` +
+      `page ${page.ready ? `signalled ready after ${page.elapsedMs} ms` : `never signalled ready (deadline 30000 ms, waited ${page.elapsedMs} ms)`}` +
+      `; boot record ${JSON.stringify(page.boot)}` +
       (r.stderr ? `; stderr ${JSON.stringify(r.stderr.trim().slice(0, 200))}` : '') +
       `; first lines that are not "ok ...": ${JSON.stringify(notOk)}` +
       `; first 200 chars: ${JSON.stringify(text.slice(0, 200))}`;
