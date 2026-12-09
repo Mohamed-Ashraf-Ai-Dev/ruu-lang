@@ -1,0 +1,68 @@
+// memo_key: the RTL layout memo is keyed on the text's content, not on the caller's string.
+//
+// The memo used to keep the caller's string in a module-level Vec<string> and compare against it on
+// every hit. That is a pointer the memo does not own: the caller's block is released when its
+// function returns, and after the base-block string free the comparison would read freed bytes and
+// could serve one string's glyphs for another. It is a certain defect with an uncertain trigger,
+// which is why what is tested here is the behaviour the fix must preserve rather than a crash.
+//
+// Three things, and the printed lines are the contract:
+//   - the same text laid out twice is a hit, with the same glyphs;
+//   - two different texts of the same byte length are two misses with different glyphs, so the key
+//     is not the length and not a truncation of the text;
+//   - a text laid out from inside a function that has returned (its local released) does not make
+//     the next, different text of the same length a hit.
+import ttf;
+import shape;
+import font_data;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn first_gid(t: Vec<int64>) -> int64 {
+  if t.len() == 0 { return 0 - 1; }
+  return t[0];
+}
+
+// The string here is a local in this function's base block: it is released when the function
+// returns, and the memo must not be holding a pointer into it afterwards.
+fn layout_from_local(f: &ttf::Font, s: string) -> int64 {
+  let g = shape::layout_rtl(f, s, 0, 0, 45);
+  return first_gid(g);
+}
+
+fn main() {
+  let f = load(font_data::font_b64());
+  let a = "مرحبا";
+  let b = "مكتبا";
+  print("key|alen=" + to_string(string::byte_len(a) as int64) + "|blen=" + to_string(string::byte_len(b) as int64));
+
+  let g1 = shape::layout_rtl(&f, a, 0, 0, 45);
+  print("first|gid=" + to_string(first_gid(g1)) + "|" + shape::memo_stats());
+  let g2 = shape::layout_rtl(&f, a, 0, 0, 45);
+  print("second|gid=" + to_string(first_gid(g2)) + "|" + shape::memo_stats());
+
+  let g3 = shape::layout_rtl(&f, b, 0, 0, 45);
+  print("other|gid=" + to_string(first_gid(g3)) + "|" + shape::memo_stats());
+
+  let from_local = layout_from_local(&f, "سلام");
+  print("local|gid=" + to_string(from_local) + "|" + shape::memo_stats());
+  let g4 = shape::layout_rtl(&f, "كتاب", 0, 0, 45);
+  print("after|gid=" + to_string(first_gid(g4)) + "|" + shape::memo_stats());
+
+  // The memo is bounded: push more distinct strings than it holds and it must stop growing.
+  var i: int64 = 0;
+  while i < 200 {
+    let t = "س" + to_string(i);
+    let g = shape::layout_rtl(&f, t, 0, 0, 45 + i);
+    i += 1;
+  }
+  print("bound|" + shape::memo_stats());
+}
