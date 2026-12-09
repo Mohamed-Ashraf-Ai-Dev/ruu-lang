@@ -1210,9 +1210,12 @@ fn main() {
    | ^
 ```
 
-Trait objects run on the interpreter and on `js`: the program above prints the same four lines
-through `ruu run` and through a program built with `ruu build --backend=js`. `llvm` and `wasm`
-refuse a `&dyn` parameter, with `parameter 'animal' has a type this backend cannot represent`.
+Trait objects run on all four backends. The program above prints the same four lines through
+`ruu run` and through programs built with `ruu build --backend=js`, `--backend=llvm` and
+`--backend=wasm`, byte for byte. Dispatch through `&dyn` and `&mut dyn` reaches the implementor's
+own method on every one of them, including a default method that calls another method through
+the vtable and an override that replaces that default. This was measured on x86_64 Linux; real
+ARM64 has never been tested, so the claim rests on x86_64 and the CI device job.
 
 ## 8. Generics
 
