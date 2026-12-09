@@ -595,6 +595,7 @@ class Generator {
         }
         const ty = typeName(s.init?.ty) ?? null;
         if (!s.init) return [`${pad}let ${this.local(s.name, ty)};`];
+        this.refuseDynFromValue(s.init, s.ty);
         // Binding copies, the way the interpreter copies: `let q = p;` leaves q its own value.
         // The initializer is translated before the new name exists, so `let x = x * 10;` in an inner
         // scope reads the outer x.
@@ -1034,6 +1035,12 @@ class Generator {
       case 'StructLit': {
         let name = e.resolved ?? e.path[e.path.length - 1];
         if (name === 'Self' && this.owner) name = this.owner;
+        // A field declared `&dyn` goes through the same refusal as a `let` and a call argument.
+        const decl = this.env?.structs?.get(name)?.node;
+        if (decl && Array.isArray(decl.fields)) {
+          const byName = new Map(decl.fields.map((f) => [f.name, f]));
+          for (const f of e.fields) { const fd = byName.get(f.name); if (fd) this.refuseDynFromValue(f.value, fd.ty); }
+        }
         const built = `R.struct(${JSON.stringify(name)}, { ${e.fields.map((f) => `${f.name}: ${this.expr(f.value)}`).join(', ')} })`;
         const check = this.invariants.get(name);
         return check ? `R.checkInvariants(${built}, ${check}, ${this.where(e)})` : built;
@@ -1293,6 +1300,12 @@ class Generator {
       return `(() => { const ${tmp} = ${this.expr(recv.origin)}; return R.deref(${tmp}) === null ? null : ${this.call(inner)}; })()`;
     }
     const t = e.target;
+    // An argument bound to a `&dyn` parameter goes through the same refusal as a `let`, at the
+    // argument's own position, which is the position llvm and wasm report for the same program.
+    const callee = t && typeof t.fn === 'string' ? this.env?.fns?.get(t.fn)?.node : null;
+    if (callee && Array.isArray(callee.params) && callee.params.length === e.args.length) {
+      e.args.forEach((a, i) => this.refuseDynFromValue(a, callee.params[i] && callee.params[i].ty));
+    }
     // A call through a value: a parameter, a field, an index, a closure.
     if (!t) {
       if (e.callKind === 'value' || !e.callKind) {
@@ -1511,6 +1524,24 @@ class Generator {
     // `&5` or `&make()`: a reference to a temporary, which lives as long as the reference.
     const tmp = this.tmp('tmp');
     return `(() => { let ${tmp} = ${this.expr(n)}; return R.ref(() => ${tmp}, ($x) => { ${tmp} = $x; }); })()`;
+  }
+
+  // A `&dyn Trait` built from a value that carries no run-time type tag cannot be dispatched here:
+  // this backend finds the vtable row by the receiver's own type, and a primitive or a string has
+  // none, so the program built and then died at the call with a runtime [internal] error. llvm and
+  // wasm refuse the same shape at build with E-BACKEND, and the checker's E0602 for the by-value
+  // form tells the user to take a reference instead - so the reference form is legal Ruu and this
+  // backend is the one that is not there yet. Refuse at build, at the borrow, with its position.
+  refuseDynFromValue(node, declared) {
+    if (!node || !declared) return;
+    const target = declared.type === 'RefType' ? declared.inner : declared;
+    if (!target || target.type !== 'DynType') return;
+    const src = node.ty;
+    const base = src && src.k === 'ref' ? src.inner : src;
+    if (!base) return;
+    // A named struct or enum carries its tag; a fat value is already a trait object.
+    if (base.k === 'named' || base.k === 'dyn') return;
+    throw new UnsupportedByBackend('js', node, 'a trait object from this value is not in the js backend yet');
   }
 
   borrow(e) {
