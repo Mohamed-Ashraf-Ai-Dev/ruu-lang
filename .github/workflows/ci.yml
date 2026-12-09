@@ -240,7 +240,7 @@ jobs:
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/stddiff.tap"
 
   test-lanes:
-    name: test lane ${{ matrix.lane }} of 2 (node ${{ matrix.node }})
+    name: test (node ${{ matrix.node }}, lane ${{ matrix.lane }})
     # No event gate. This job was workflow_dispatch-and-schedule only, so a pull_request run skipped
     # it and reported green: on 47988704530 the job is completed/skipped while the PR read as
     # successful. test:rest is the only lane that runs tests/shape_split.test.js, tests/arabic_hb.test.js
