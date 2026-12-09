@@ -1,0 +1,77 @@
+// hostrender - the host harness: paint the app's screens to PPM files, no device needed.
+//   ruu build hostrender.ruu --backend=llvm --module-root=../../engine/gpu \
+//     --link=<fb/shim_env.o> --fs-root=out
+// The same app::frame the phone runs, at the same 360-wide logical size.
+
+import gfx;
+import state;
+import app;
+import core;
+
+fn shot(name: string, a: &state::App, fo: &app::Fonts, w: int32, h: int32) {
+  var c = gfx::new_canvas(w, h);
+  app::frame(&mut c, fo, a, w, h);
+  match fs::write_text(name + ".ppm", gfx::ppm(&c)) {
+    Ok(_) => { print(name + " checksum " + to_string(gfx::checksum(&c))); }
+    Err(e) => { print(name + " write failed " + e.code); }
+  }
+}
+
+fn main() {
+  let fo = app::load_font();
+  print("font_ok " + to_string(fo.ok));
+  var a = state::new_app();
+  a.today = 20261209;
+  a.mk = 202612;
+  core::seed(&mut a.st, a.today);
+  a.st.seen = true;
+  a.ring_t = 1000;
+  a.bars_t = 1000;
+  a.theme_t = 1000;
+  a.digits_t = 1000;
+  a.screen = 5;
+  shot("s5_welcome", &a, &fo, 360, 780);
+  a.screen = 0;
+  a.from = 0;
+  shot("s0_home", &a, &fo, 360, 780);
+  a.screen = 1;
+  shot("s1_stats", &a, &fo, 360, 780);
+  a.screen = 2;
+  shot("s2_settings", &a, &fo, 360, 780);
+  a.screen = 3;
+  a.amount = 175;
+  a.cat_sel = 1;
+  shot("s3_add", &a, &fo, 360, 780);
+  a.screen = 4;
+  a.sel_idx = 1;
+  shot("s4_detail", &a, &fo, 360, 780);
+  a.st.dark = false;
+  a.theme_t = 0;
+  a.screen = 0;
+  shot("s6_home_light", &a, &fo, 360, 780);
+  a.st.dark = true;
+  a.theme_t = 1000;
+  a.screen = 2;
+  a.confirm_del = 1;
+  shot("s7_settings_confirm", &a, &fo, 360, 780);
+  a.confirm_del = 0;
+  a.screen = 3;
+  a.amount = 0;
+  shot("s8_add_empty", &a, &fo, 360, 780);
+  a.screen = 6;
+  a.amount = 5000;
+  shot("s9_budget", &a, &fo, 360, 780);
+  // a push transition caught halfway: the new screen sliding in over the old one
+  a.screen = 3;
+  a.from = 0;
+  a.amount = 250;
+  a.trans = 420;
+  a.trans_kind = 1;
+  shot("s10_transition", &a, &fo, 360, 780);
+  a.trans = 1000;
+  a.toast = "تمت الإضافة";
+  a.toast_ms = 1500;
+  a.screen = 0;
+  a.from = 0;
+  shot("s11_toast", &a, &fo, 360, 780);
+}
