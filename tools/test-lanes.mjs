@@ -207,6 +207,10 @@ function check() {
   for (const f of ran.keys()) if (!files.includes(f)) errors.push(`${f} is not in this tree's pool but a lane ran it`);
   const sum = records.reduce((a, r) => a + (typeof r.tests === 'number' ? r.tests : 0), 0);
   const baseline = (w.measured?.test_counts?.wasm ?? 0) + (w.measured?.test_counts?.rest ?? 0);
+  // The floor is a floor, not an equality: the file-union check cannot see a file that ran but whose
+  // cases were not counted, and a dynamic count cannot be pinned to the test. 99.5% of the recorded
+  // baseline is the bar; the number and the reason live in tools/test-lane-weights.json.
+  const floor = typeof w.count_floor?.value === 'number' ? w.count_floor.value : Math.floor(baseline * 0.995);
   console.log('| lane | files | tests | pass | fail | complete |');
   console.log('| --- | --- | --- | --- | --- | --- |');
   for (let lane = 0; lane < n; lane++) {
@@ -214,9 +218,11 @@ function check() {
     console.log(`| ${lane} | ${(r.files || []).length} | ${r.tests} | ${r.pass} | ${r.fail} | ${r.complete} |`);
   }
   console.log('');
-  console.log(`union: ${ran.size} of ${files.length} files in this tree's pool, ${sum} tests in total`);
-  if (baseline && sum < baseline) {
-    warnings.push(`the lanes report ${sum} tests where the measurement recorded ${baseline}; ${baseline - sum} fewer. A file that runs but drops cases looks like this, so read it before believing the run.`);
+  console.log(`union: ${ran.size} of ${files.length} files in this tree's pool, ${sum} tests in total, floor ${floor} against a recorded ${baseline}`);
+  if (baseline && sum <= floor) {
+    errors.push(`the lanes report ${sum} tests against the ${baseline} recorded with the measurement, which is at or below the floor of ${floor} (99.5%). That many missing cases is a file whose tests were not counted, not churn: read the lane TAPs before believing this run.`);
+  } else if (baseline && sum < baseline) {
+    warnings.push(`the lanes report ${sum} tests where the measurement recorded ${baseline}; ${baseline - sum} fewer, above the floor of ${floor}, so this warns and does not fail.`);
   }
   for (const warning of warnings) console.log(`::warning::${warning}`);
   for (const error of errors) console.log(`::error::${error}`);
