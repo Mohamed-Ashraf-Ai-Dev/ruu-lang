@@ -6181,14 +6181,15 @@ fn dec_joint(d: &Vec<float64>, at: int64) -> (Joint, int64) {
 // Not in it, deliberately: the island union-find and the began/ended lists of the last step. Both are
 // rebuilt from scratch by the next step, so a restored world recomputes them exactly as the original did.
 //
-// The pair list IS in it, warm-start impulses and feature ids included, and there is an honest gap to
-// record next to that: a mutation that zeroes the saved normal impulses, or the saved tangent ones,
-// does not move any case in tests/game/physics_platform.ruu - not the ball-on-box scene saved in steady
-// contact, and not a four-box stack running ONE velocity iteration, which is the configuration built to
-// make the carried impulse decisive. Either the solve converges to the same impulses from zero in one
-// iteration, or warm starting does not change any outcome in this engine at all. The fields are saved
-// because a save that drops state is a lie about what it restores, and the question of whether the
-// engine's warm start does anything measurable is its own investigation rather than a line to assume.
+// The pair list IS in it, warm-start impulses and feature ids included. Whether those impulses matter
+// was measured rather than assumed, and the answer depends on the scene: zeroing them moves nothing in a
+// ball-on-box scene saved in steady contact, nothing in a four box stack at one velocity iteration (top
+// box 0.0045 above its ideal height with them, 0.0184 without), and nothing in a box resting on a 20
+// degree ramp (dx -7.2e-6 with them, 1.8e-5 without, over 600 steps). A twelve box stack at one velocity
+// iteration is the case that does: with the carried impulses it stands within 0.0136 of its ideal height,
+// does not slide and is asleep at the end of 600 steps; with them read as zero the top box ends on the
+// floor, 9.34 units sideways, and all twelve bodies are still awake. tests/game/physics_warmstart.ruu is
+// that case, (wa), and the rest of this paragraph is the reason the fields are saved.
 //
 // The version field is 1.0 and it is not frozen: the format has moved twice since it was written (the
 // joint layout gained the break threshold and then the spring), and a version that changes four times
