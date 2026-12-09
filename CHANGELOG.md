@@ -20,6 +20,10 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   thrown up from below passes through. A program that relied on a one-way body acting as a solid wall
   for dynamic bodies will see those bodies pass through it from below.
 
+- **The save record gained one field per body (`conv_x`, the conveyor surface speed), after `carry_y`.**
+  A save written by an older build of this branch will not load into a newer one: the body record is positional
+  and the format version is still 1.0. Nothing in a program changes unless it saves and reloads across builds.
+
 ## 1.0.1
 
 A patch release that closes one crash. The language, the standard library, the backends and the
