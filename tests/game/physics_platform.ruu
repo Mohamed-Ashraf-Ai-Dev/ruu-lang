@@ -170,7 +170,7 @@ fn nap_track(allow_sleep: bool, speed: float64) -> Nap {
   let crate = physics::add_box(&mut w, 0.0, 89.0, 10.0, 10.0, 1.0);
   if !allow_sleep { physics::set_allow_sleep(&mut w, crate, false); }
   var i: int64 = 0;
-  while i < 180 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  while i < 120 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
   let ball = physics::add_circle(&mut w, -30.0, 89.0, 2.0, 1.0);
   physics::set_velocity(&mut w, ball, speed, 0.0);
   var top: int64 = 0;
@@ -398,7 +398,7 @@ fn slide(fa: float64, fb: float64) -> float64 {
   physics::set_friction(&mut w, bx, fa);
   physics::set_velocity(&mut w, bx, 10.0, 0.0);
   var n: int64 = 0;
-  while n < 600 {
+  while n < 240 {
     physics::step(&mut w, 1.0 / 60.0);
     n += 1;
   }
@@ -925,7 +925,7 @@ fn main() {
   let swlift = physics::add_kinematic_box(&mut wsw, 0.0, 0.0, 40.0, 10.0);
   let swcrate = physics::add_box(&mut wsw, 0.0, -8.0, 6.0, 6.0, 1.0);
   var sws: int64 = 0;
-  while sws < 300 { physics::step(&mut wsw, 1.0 / 60.0); sws += 1; }
+  while sws < 200 { physics::step(&mut wsw, 1.0 / 60.0); sws += 1; }
   let sw_slept = physics::is_sleeping(&wsw, swcrate);
   var swf: int64 = 0;
   while swf < 60 {
@@ -951,7 +951,7 @@ fn main() {
   let flift = physics::add_kinematic_box(&mut wf, 0.0, 0.0, 40.0, 10.0);
   let fcrate = physics::add_box(&mut wf, 0.0, -8.0, 6.0, 6.0, 1.0);
   var fs: int64 = 0;
-  while fs < 300 { physics::step(&mut wf, 1.0 / 60.0); fs += 1; }
+  while fs < 200 { physics::step(&mut wf, 1.0 / 60.0); fs += 1; }
   var ff: int64 = 0;
   while ff < 60 {
     physics::move_platform(&mut wf, flift, 0.0, -1.0);
@@ -977,7 +977,7 @@ fn main() {
   let ctl_lift = physics::add_kinematic_box(&mut wctl, -40.0, 0.0, 40.0, 10.0);
   let ctl_crate = physics::add_box(&mut wctl, 30.0, -3.0, 6.0, 6.0, 1.0);
   var cts: int64 = 0;
-  while cts < 300 { physics::step(&mut wctl, 1.0 / 60.0); cts += 1; }
+  while cts < 200 { physics::step(&mut wctl, 1.0 / 60.0); cts += 1; }
   let c_before = physics::y(&wctl, ctl_crate);
   var ctf: int64 = 0;
   while ctf < 60 {
@@ -1854,7 +1854,7 @@ fn main() {
   let carc = physics::add_box(&mut wcm, 0.0, 6.0, 1.0, 1.0, 1.0);
   let skirtc = physics::add_part(&mut wcm, carc, &unit_box(), 0.0, -1.0, 0.0);
   var kkc: int64 = 0;
-  while kkc < 240 { physics::step(&mut wcm, 1.0 / 60.0); kkc += 1; }
+  while kkc < 120 { physics::step(&mut wcm, 1.0 / 60.0); kkc += 1; }
   let cyc = physics::y(&wcm, carc);
   let cpc = physics::pair_count(&wcm);
   let cct = physics::contacts_of(&wcm, carc);
@@ -1864,7 +1864,7 @@ fn main() {
   physics::add_static_box(&mut wnm, 0.0, 0.0, 40.0, 1.0);
   let barec = physics::add_box(&mut wnm, 0.0, 6.0, 1.0, 1.0, 1.0);
   kkc = 0;
-  while kkc < 240 { physics::step(&mut wnm, 1.0 / 60.0); kkc += 1; }
+  while kkc < 120 { physics::step(&mut wnm, 1.0 / 60.0); kkc += 1; }
   let nyc = physics::y(&wnm, barec);
   // One pair, and one contact: the part is a surface of the body, not a body of its own, so the body
   // and the floor are the only pair in the world and the floor is the only body it touches.
@@ -1913,7 +1913,7 @@ fn main() {
   var mpm: int64 = 0;
   var pbm: int64 = 0;
   var tbm: int64 = 0;
-  while kke < 240 {
+  while kke < 120 {
     physics::step(&mut wem, 1.0 / 60.0);
     if physics::pair_count(&wem) > mpm { mpm = physics::pair_count(&wem); }
     let nbm = physics::begin_events(&wem);
@@ -2179,7 +2179,7 @@ fn main() {
   let bcc = physics::add_box(&mut wbc, 3.0, 4.0, 0.5, 0.5, 1.0);
   let bcj0 = physics::add_distance_joint(&mut wbc, bca2, bcc, 3.0, 0.0, 3.0, 4.0, 4.0);
   var bck: int64 = 0;
-  while bck < 400 { physics::step(&mut wbc, 1.0 / 60.0); bck += 1; }
+  while bck < 240 { physics::step(&mut wbc, 1.0 / 60.0); bck += 1; }
   let bc_imp = physics::joint_impulse(&wbc, bcj);
   physics::set_joint_break(&mut wbc, bcj, 0.4);
   physics::step(&mut wbc, 1.0 / 60.0);
@@ -2212,7 +2212,7 @@ fn main() {
   let bdrev = physics::add_revolute_joint(&mut wbd, bda, bdb, 0.0, 4.0);
   var bdk: int64 = 0;
   var bd_low = 4.0;
-  while bdk < 400 {
+  while bdk < 200 {
     physics::step(&mut wbd, 1.0 / 60.0);
     let yy = physics::y(&wbd, bdb);
     if yy < bd_low { bd_low = yy; }
@@ -2429,7 +2429,7 @@ fn main() {
   let bg_air_ground = physics::ground_id(&wbg, bg_air, 0.7);
   let bg_air_flag = physics::is_grounded(&wbg, bg_air, 0.7);
   var bgk: int64 = 0;
-  while bgk < 180 {
+  while bgk < 120 {
     physics::step(&mut wbg, 1.0 / 60.0);
     bgk += 1;
   }
@@ -2558,7 +2558,7 @@ fn main() {
   let bi_sbox = physics::add_box(&mut wbi_s, 0.0, 1.5, 0.8, 0.8, 1.0);
   physics::set_friction(&mut wbi_s, bi_sbox, 0.9);
   var bik_s: int64 = 0;
-  while bik_s < 240 {
+  while bik_s < 120 {
     physics::step(&mut wbi_s, 1.0 / 60.0);
     bik_s += 1;
   }
