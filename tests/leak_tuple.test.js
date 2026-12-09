@@ -3,6 +3,10 @@
 // tuple local leaked 1 block / 16 B per iteration and a returned tuple 2 blocks / 32 B, while a
 // scalar-only struct local and a struct return were flat. The boundary is the tuple type.
 //
+// A call through a function value cannot be inlined, and that is the row that pins the callee's
+// side of a tuple return: the callee builds the block, the binding used to clone it and free the
+// clone, which orphaned the block the callee built - 1.00 block / 16.00 B per call.
+//
 // The rows below are the measured leak and the control that says the change did not reach the
 // struct path. The negative control this file was committed with is the same three fixtures at the
 // commit before the fix, where tuple_local reads 1.00 blocks / 16.00 B and tuple_call 2.00 / 32.00
@@ -57,12 +61,15 @@ test('a tuple block is freed, local and returned, and the struct path does not m
   assert.ok(zigOk, 'zig is missing: this test is the only regression guard for the tuple free and must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const so = shim();
-  const expected = { tuple_local: 0, tuple_call: 0, struct_control: 0 };
+  const expected = { tuple_local: 0, tuple_call: 0, tuple_call_indirect: 0, struct_control: 0 };
+  // Each fixture's own answer at 4,000 iterations, computed by hand from its source: the two tuple
+  // fixtures and the struct control add 1.0 per pass, the indirect one adds 3.0.
+  const answer = { tuple_local: '4000', tuple_call: '4000', tuple_call_indirect: '12000', struct_control: '4000' };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
     assert.equal(got.blocks.toFixed(2), want.toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want}`);
     assert.equal(got.bytes.toFixed(2), want.toFixed(2), `${name}: bytes per iteration ${got.bytes} want ${want}`);
     // The work guard: a folded loop would measure nothing and read zero on both sides.
-    assert.equal(got.out, '4000', `${name}: the loop did not run: printed ${got.out}, want 4000`);
+    assert.equal(got.out, answer[name], `${name}: the loop did not run: printed ${got.out}, want ${answer[name]}`);
   }
 });
