@@ -78,6 +78,13 @@ test('the value an assignment replaces is freed, on all three shapes that produc
     var_read_after: { blocks: 0, bytes: 0 }, // assigned in the loop, read after it
     var_scalar: { blocks: 0, bytes: 0 },     // one int64 field: ownership, not aggregates
     let_lit: { blocks: 0, bytes: 0 },        // control: already owned and already freed
+    // The string half of the same rule. The declaration's value is a literal, so nothing frees it;
+    // what leaks without the fix is the block each store replaces, and for the loop-local shape the
+    // block the binding still holds when it dies. Measured at 1.00 blocks / 4.80 B an iteration on
+    // a tree without the store's free, on all three.
+    str_var_lit: { blocks: 0, bytes: 0 },
+    str_var_call: { blocks: 0, bytes: 0 },
+    str_loop_var_lit: { blocks: 0, bytes: 0 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
