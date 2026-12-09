@@ -65,4 +65,18 @@ test('a module var is read through an address resolved once per function', { tim
   assert.equal(c.out, runJs('closure'), 'closure.ruu: llvm and js disagree on the same source');
   assert.equal(c.out.trim(), '2001000\n2000', 'closure.ruu: 2,000 increments of a module var from a closure');
 
+  // loop_body.ruu: the module var is read and written directly in a while body, 2,000 times inside
+  // spin(), and read again in main(). Two functions, so two resolutions of each global: not 2,000,
+  // and not zero. Both assertions are needed. Compiling and running proves the address dominates
+  // its uses; the count proves the fix did not buy that by resolving inside the loop.
+  // buildLlvm asserts the build status and the run status before it returns, so reaching the next
+  // line is the proof that the loop-body program compiles and runs.
+  const d = buildLlvm('loop_body');
+  assert.equal(count(d.ir, 'call ptr @llvm.threadlocal.address.p0(ptr @ruug_gcount)'), 2,
+    'loop_body.ruu: one resolution per function that touches the var (2: spin and main)');
+  assert.equal(count(d.ir, 'call ptr @llvm.threadlocal.address.p0(ptr @ruug_gcount_ready)'), 2,
+    'loop_body.ruu: the _ready flag is resolved once per function too, not once per iteration');
+  assert.equal(d.out, runJs('loop_body'), 'loop_body.ruu: llvm and js disagree on the same source');
+  assert.equal(d.out.trim(), '2000\n2000', 'loop_body.ruu: 2,000 increments from inside a loop body');
+
 });
