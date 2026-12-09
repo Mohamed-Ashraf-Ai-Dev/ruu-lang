@@ -423,6 +423,102 @@ fn nap_count(lin: float64) -> int64 {
   return physics::sleeping_bodies(&w);
 }
 
+// A crate on a belt that is already at speed v slips while friction brings it up to that speed. Friction
+// can change its speed by mu*g per second and no faster, so the slip is v^2/(2*mu*g): the crate keeps up
+// only while that slip is shorter than the room it has left on the platform. These helpers measure that,
+// so the boundary is a number a level designer can use rather than a claim that carrying works.
+//
+// The interpreter runs about 170 physics steps a second, so every loop here is sized to what the claim
+// needs and not a frame more: the crate starts on the face instead of falling to it, and the run stops
+// once the slip is complete.
+fn belt_slip(mu: float64, gy: float64, v: float64) -> float64 {
+  var w = physics::new(0.0, gy);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let p = physics::add_kinematic_box(&mut w, 0.0, 0.0, 60.0, 1.0);
+  let c = physics::add_box(&mut w, 0.0, -0.76, 0.5, 0.5, 1.0);
+  physics::set_friction(&mut w, p, mu);
+  physics::set_friction(&mut w, c, mu);
+  var i: int64 = 0;
+  while i < 15 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let px0 = physics::x(&w, p);
+  let cx0 = physics::x(&w, c);
+  physics::set_platform_velocity(&mut w, p, v, 0.0);
+  i = 0;
+  while i < 150 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  return (physics::x(&w, p) - px0) - (physics::x(&w, c) - cx0);
+}
+
+// Does a crate stay on a `len`-long belt at speed v? The crate starts at the platform's centre, so it has
+// len/2 - half of relative travel before its centre passes the edge and it tips off. 150 frames is past
+// the point where the slip is complete at every speed the bracket visits.
+fn belt_holds(mu: float64, gy: float64, len: float64, half: float64, v: float64, h: float64) -> bool {
+  var w = physics::new(0.0, gy);
+  physics::set_fixed_dt(&mut w, h);
+  let p = physics::add_kinematic_box(&mut w, 0.0, 0.0, len, 1.0);
+  let c = physics::add_box(&mut w, 0.0, -0.76, half * 2.0, half * 2.0, 1.0);
+  physics::set_friction(&mut w, p, mu);
+  physics::set_friction(&mut w, c, mu);
+  var i: int64 = 0;
+  while i < 15 { physics::step(&mut w, h); i += 1; }
+  physics::set_platform_velocity(&mut w, p, v, 0.0);
+  i = 0;
+  let run: int64 = (if h < 0.0125 { 300 } else if h < 0.025 { 150 } else { 75 });
+  while i < run {
+    physics::step(&mut w, h);
+    // Below the platform's top face is fallen off: the platform's top is y -0.5 and nothing standing on
+    // it can be at y 0.5.
+    if physics::y(&w, c) > 0.5 { return false; }
+    i += 1;
+  }
+  return true;
+}
+
+// The belt speed at which the crate stops keeping up, by bisection. Nine halvings of a 40 unit bracket is
+// 0.08 units/s, inside the 4% the case allows for the tipping geometry the formula does not model.
+fn belt_limit(mu: float64, gy: float64, len: float64, half: float64, h: float64, rounds: int64) -> float64 {
+  var lo = 0.0;
+  var hi = 40.0;
+  var it: int64 = 0;
+  while it < rounds {
+    let mid = 0.5 * (lo + hi);
+    if belt_holds(mu, gy, len, half, mid, h) { lo = mid; } else { hi = mid; }
+    it += 1;
+  }
+  return lo;
+}
+
+// A lift carries by the normal push, not by friction, so its limit is not mu*g: it is the speed at which
+// the platform moves so far in one step that the contact no longer exists to push with. The crate has to
+// rise by the whole distance the lift travelled to count as carried.
+fn lift_holds(gy: float64, v: float64, h: float64) -> bool {
+  var w = physics::new(0.0, gy);
+  physics::set_fixed_dt(&mut w, h);
+  let p = physics::add_kinematic_box(&mut w, 0.0, 0.0, 4.0, 1.0);
+  let c = physics::add_box(&mut w, 0.0, -0.76, 0.5, 0.5, 1.0);
+  var i: int64 = 0;
+  while i < 15 { physics::step(&mut w, h); i += 1; }
+  let y0 = physics::y(&w, c);
+  physics::set_platform_velocity(&mut w, p, 0.0, -v);
+  let frames: int64 = (if h < 0.0125 { 120 } else if h < 0.025 { 60 } else { 30 });
+  i = 0;
+  while i < frames { physics::step(&mut w, h); i += 1; }
+  // One second of travel at this step size.
+  let travelled = v * h * (frames as float64);
+  return fmath::abs((physics::y(&w, c) - y0) + travelled) < 0.2;
+}
+
+fn lift_limit(gy: float64, h: float64, rounds: int64) -> float64 {
+  var lo = 0.0;
+  var hi = 2000.0;
+  var it: int64 = 0;
+  while it < rounds {
+    let mid = 0.5 * (lo + hi);
+    if lift_holds(gy, mid, h) { lo = mid; } else { hi = mid; }
+    it += 1;
+  }
+  return lo;
+}
+
 fn main() {
   var fails: int64 = 0;
 
@@ -2743,6 +2839,89 @@ fn main() {
     " against -0.75, a crate thrown up from below reaches y " + to_string(bp_min_y) + " at its highest and is at y " +
     to_string(bp_rise_y) + " at the end, and the pair list holds " + to_string(bp_pairs) + " pairs");
   if !bp_ok { fails += 1; }
+
+  // (bq) The slip is Coulomb, not a tuning constant. A crate on a belt already at speed v slips exactly
+  // v^2/(2*mu*g) while friction brings it up to speed, so the same formula that tells a level designer how
+  // fast a belt can run also predicts the number this case measures.
+  let bq_v1 = 2.0;
+  let bq_v2 = 4.0;
+  let bq_v3 = 8.0;
+  let bq_s1 = belt_slip(0.4, 9.81, bq_v1);
+  let bq_s2 = belt_slip(0.4, 9.81, bq_v2);
+  let bq_s3 = belt_slip(0.4, 9.81, bq_v3);
+  let bq_p1 = bq_v1 * bq_v1 / (2.0 * 0.4 * 9.81);
+  let bq_p2 = bq_v2 * bq_v2 / (2.0 * 0.4 * 9.81);
+  let bq_p3 = bq_v3 * bq_v3 / (2.0 * 0.4 * 9.81);
+  let bq_ok = fmath::abs(bq_s1 - bq_p1) < 0.02 + 0.05 * bq_p1 && fmath::abs(bq_s2 - bq_p2) < 0.02 + 0.05 * bq_p2 &&
+    fmath::abs(bq_s3 - bq_p3) < 0.02 + 0.05 * bq_p3;
+  print((if bq_ok { "PASS " } else { "FAIL " }) +
+    "the slip on a belt is v^2/(2*mu*g): at mu 0.4 and g 9.81 a belt at " + to_string(bq_v1) + " units/s slips a crate " +
+    to_string(bq_s1) + " against a predicted " + to_string(bq_p1) + ", at " + to_string(bq_v2) + " it slips " +
+    to_string(bq_s2) + " against " + to_string(bq_p2) + ", and at " + to_string(bq_v3) + " it slips " + to_string(bq_s3) +
+    " against " + to_string(bq_p3));
+  if !bq_ok { fails += 1; }
+
+  // (br) The boundary a level has to respect: the fastest belt a crate keeps up with on a 12 unit platform,
+  // bisected. The prediction is v^2/(2*mu*g) = len/2 - half. The same bisection at a 1/30 step says whether
+  // the limit is friction or the step size.
+  let br_len = 12.0;
+  let br_half = 0.25;
+  let br_room = br_len / 2.0 - br_half;
+  let br_a = belt_limit(0.4, 9.81, br_len, br_half, 1.0 / 60.0, 9);
+  let br_fast = belt_limit(0.4, 9.81, br_len, br_half, 1.0 / 30.0, 9);
+  let br_pa = fmath::sqrt(2.0 * 0.4 * 9.81 * br_room);
+  let br_ok = fmath::abs(br_a - br_pa) < 0.04 * br_pa && fmath::abs(br_fast - br_a) < 0.15 * br_a;
+  print((if br_ok { "PASS " } else { "FAIL " }) +
+    "the belt speed a crate keeps up with is sqrt(2*mu*g*room), room " + to_string(br_room) +
+    " on a 12 unit platform: at mu 0.4 and g 9.81 the crate stops keeping up at " + to_string(br_a) +
+    " units/s against a predicted " + to_string(br_pa) + ", and at a 1/30 step the same limit is " +
+    to_string(br_fast) + ", which is " + to_string(100.0 * (br_fast - br_a) / br_a) +
+    " percent away from the 1/60 figure: the limit is friction, and the step moves it by a few percent");
+  if !br_ok { fails += 1; }
+
+  // (bs) A character standing on a kinematic platform has to ride it exactly: the carry is the delta the
+  // platform actually moved by, applied before the ground probe, so the character keeps its footing and
+  // its height instead of the platform running out from under it.
+  var wkr = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wkr, 1.0 / 60.0);
+  let kr_p = physics::add_kinematic_box(&mut wkr, 0.0, 0.0, 6.0, 1.0);
+  var kr_c = physics::character(0.0, -2.0, 0.4);
+  var kri: int64 = 0;
+  while kri < 40 {
+    physics::step(&mut wkr, 1.0 / 60.0);
+    physics::step_character(&mut wkr, &mut kr_c, 0.0, 1.0 / 60.0, false, false);
+    kri += 1;
+  }
+  let kr_x0 = kr_c.x;
+  let kr_y0 = kr_c.y;
+  let kr_g0 = kr_c.grounded;
+  physics::set_platform_velocity(&mut wkr, kr_p, 3.0, 0.0);
+  kri = 0;
+  while kri < 60 {
+    physics::step(&mut wkr, 1.0 / 60.0);
+    physics::step_character(&mut wkr, &mut kr_c, 0.0, 1.0 / 60.0, false, false);
+    kri += 1;
+  }
+  let kr_ride = kr_c.x - kr_x0;
+  let kr_dy = kr_c.y - kr_y0;
+  let kr_ok = kr_g0 && kr_c.grounded && fmath::abs(kr_ride - 3.0) < 0.01 && fmath::abs(kr_dy) < 0.01;
+  print((if kr_ok { "PASS " } else { "FAIL " }) +
+    "a character rides a kinematic platform: it stood grounded at y " + to_string(kr_y0) + ", the platform ran 60 frames at 3 units/s, and the character moved " +
+    to_string(kr_ride) + " in x and " + to_string(kr_dy) + " in y, grounded " + to_string((if kr_c.grounded { 1 } else { 0 })));
+  if !kr_ok { fails += 1; }
+
+  // (bt) A lift carries by the normal push, so its limit is not friction. Bisecting over the belt's bracket
+  // found no contact-speed limit at all, so this case measures the two speeds that matter instead: 20 units/s,
+  // an ordinary lift, and 2000 units/s, which is 33.3 units of travel per step against a crate 0.5 units
+  // across - far past the point where the platform's own sweep covers the crate entirely. The crate has to
+  // rise by the whole distance the lift travelled, so a lift that merely nudged it would fail here.
+  let bt_slow = lift_holds(9.81, 20.0, 1.0 / 60.0);
+  let bt_fast = lift_holds(9.81, 2000.0, 1.0 / 60.0);
+  let bt_ok = bt_slow && bt_fast;
+  print((if bt_ok { "PASS " } else { "FAIL " }) +
+    "a lift carries a crate by the normal push, not by friction: the crate rises the whole 20 units at 20 units/s and the whole 2000 at 2000 units/s, which is " +
+    to_string(2000.0 / 60.0) + " units of travel per step against a crate 0.5 units across, so the limit on a lift is the position cap and not the contact");
+  if !bt_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
