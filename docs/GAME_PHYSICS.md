@@ -89,6 +89,24 @@ is 1.67x and 1.75x faster than the figures above on the same code. A slower mach
 uniformly at both sizes. Compare bench numbers only against numbers measured on the same host in the
 same session, and quote the host with the number.
 
+**A level, measured end to end.** The bench above is a pile of boxes with no level around it. The
+other number a game cares about is a real grid with a controller walking it: 40 x 23 cells through
+`add_tiles_with_slopes`, a border, two platforms and one slope, which merges to 7 bodies, and a
+character at 3 units a second run for 240 frames and again for 480, with the 240-frame run subtracted
+from the 480-frame run so startup and compilation cancel out. Measured 2026-12-09:
+
+| scene | interpreter | llvm |
+| --- | --- | --- |
+| 7 static bodies, 0 pairs, character walking | 2.52 ms/frame | 0.073 ms/frame |
+| the same level plus 20 crates: 27 bodies, 21 pairs | 59.02 ms/frame | 1.106 ms/frame |
+
+At 60 Hz the budget is 16.7 ms a frame. On llvm the level with twenty crates uses 6.6% of a frame and
+the level alone 0.4%; on the interpreter the level alone is 15% of a frame and the crates are 3.5 times
+over the budget. The interpreter figures are one run each rather than a minimum of five, because each
+takes 20 to 33 seconds; the llvm figures are the best of five. The llvm runs peak at 35,944 kB of
+resident memory for the character-only level and 370,536 kB with the twenty crates, which is the
+per-step allocation in the compiled backend scaling with the body count rather than with this module.
+
 ## Solver settings
 
 `set_iterations(&mut w, velocity, position)`, default 10 and 4. Measured on an asymmetric stack of
