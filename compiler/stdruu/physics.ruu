@@ -69,6 +69,10 @@
 // cycles 3,810 ms, vector at one entry - against 46.8 s and a thousand entries for the same thousand
 // cycles before the fix. On the llvm backend the same unbounded vector turns into memory rather than
 // time, about 2 kB times the cycle count squared, and that measurement is with the compiler lane.
+// Case (bc) earned its keep when the slot work landed: rewriting the break check to read the raw
+// accumulated impulse instead of the carried load - the exact defect the carried load exists for - went
+// red on (bc) before the commit, which is the only evidence that the case is load-bearing.
+//
 // Two mutations hold (be) up. Not reusing a dead slot (`if !w.joints[i].alive` -> `if false`, sha256
 // 6b93262e... -> a03b82e9...) leaves the vector at 1,001 entries after a thousand cycles. Dropping the
 // alive check from set_joint_break (ea3a2286... -> a18600bc...) lets a handle whose slot was removed but
@@ -3135,8 +3139,13 @@ fn add_joint(w: &mut World, kind: int64, a: int64, b: int64) -> int64 {
 // A handle is the slot in the low 32 bits and the generation in the high ones, so it is still an int64
 // and no caller's type changes. A handle from before a slot was reused fails slot_of and every id-taking
 // call refuses it instead of acting on whatever now occupies the slot.
+// An out-of-range slot returns -1, and every id-taking call refuses a negative handle: a caller that
+// ignores this return value gets a handle that does nothing rather than one that indexes something else.
 fn handle_of(w: &World, slot: int64) -> int64 {
   if slot < 0 || slot >= w.joints.len() as int64 { return -1; }
+  // 31 bits of generation above the slot. A slot would have to be reused about two billion times before a
+  // handle from its first incarnation could match again; that is not a risk a game can reach, and the
+  // field is not widened for it.
   let sh: int64 = 32;
   return (w.joints[slot as uint64].gen << sh) | (slot & 4294967295);
 }
