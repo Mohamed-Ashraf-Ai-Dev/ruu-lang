@@ -1532,6 +1532,19 @@ class Checker {
   // A statement holding an expression whose value is thrown away and whose evaluation
   // cannot change anything does nothing. Calls, assignments, awaits, blocks, borrows and
   // closures are left alone: they have an effect even when their value is discarded.
+  // testing::check and testing::fail answer with a Result, and the only thing that turns that
+  // Result into a failed test is testing::require, which traps on the Err. A bare statement throws
+  // the Result away, so the assertion runs and nothing happens: the test reports a pass it cannot
+  // lose. That is worse than no assertion, because it is trusted. This is an error, not a warning,
+  // so a new one cannot be written: it was a warning-shaped silence that hid 61 of them.
+  discardedTestingResult(e) {
+    const x = e.type === 'Paren' ? e.expr : e;
+    if (x.type !== 'Call' || x.callee?.type !== 'Path') return;
+    const name = x.callee.segments.join('::');
+    if (name !== 'testing::check' && name !== 'testing::fail') return;
+    this.err('E0235', `${name} answers with a Result and this statement throws it away, so a false assertion here cannot fail the test; require it: testing::require(${name}(...), "<label>")`, x);
+  }
+
   noEffect(e) {
     const x = e.type === 'Paren' ? e.expr : e;
     const cmp = x.type === 'Binary' && (COMPARE.has(x.op) || x.op === '==' || x.op === '!=');
@@ -1646,6 +1659,7 @@ class Checker {
       }
       case 'ExprStmt': {
         this.expr(s.expr, null);
+        this.discardedTestingResult(s.expr);
         if (this.warnings) this.noEffect(s.expr);
         break;
       }
