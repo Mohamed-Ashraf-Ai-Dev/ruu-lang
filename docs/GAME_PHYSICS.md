@@ -280,9 +280,12 @@ What this does not model: a real spinning platform throws a body outward unless 
 has no friction coefficient in this module, so the surface carry is exact and there is no centrifugal drift. A
 game that wants a character to be flung off a fast turntable has to ask for it; the module will not invent it.
 
-`set_conveyor(w, id, vx)` gives a body a surface speed along x, and `conveyor(w, id)` reads it back. The body
-itself does not move and takes no force, so a belt is usually a static box - and because the rule lives in the
-friction solve, a belt on a kinematic platform is the same rule and not a second feature.
+`set_conveyor(w, id, speed)` gives a body a surface speed and `set_conveyor_dir(w, id, dx, dy)` the direction it
+runs in, normalised, defaulting to +x so a flat belt is still one call. `conveyor`, `conveyor_dir_x` and
+`conveyor_dir_y` read them back. The body itself does not move and takes no force, so a belt is usually a static
+box - and because the rule lives in the friction solve, a belt on a kinematic platform is the same rule and not
+a second feature. One direction and one speed, not a velocity pair: a belt on a ramp wants the direction to
+follow the face, which is what the direction is for.
 
 - Friction drives the relative *surface* velocity to zero, so a crate on a belt is dragged toward the belt's
   speed and stops following when it has caught up. The slip while it catches up is `v^2/(2*mu*g)`: at 6
@@ -294,6 +297,11 @@ friction solve, a belt on a kinematic platform is the same rule and not a second
   units/s belt that would have carried it 7.5 units.
 - A belt at zero is the control, and it is exactly the old behaviour: a crate on one reaches 0.0 units/s and
   does not move.
+- A belt on a 15 degree ramp runs along the face: with the direction set to the ramp's own tangent and the
+  speed at 3 units/s, the direction reads (0.9659258262890683, 0.25881904510252074) and the crate's velocity
+  is (2.897777478867204, 0.776457135307562) against the belt surface (2.897777478867205, 0.7764571353075622),
+  climbing from y -0.7619264002314788 to y 1.1773806820944124. A belt that pushed along x would drive the
+  crate into the face instead.
 
 `conv_x` is part of the save record, so a save written before this field existed does not load.
 
@@ -587,7 +595,9 @@ Named here so nobody has to find them by surprise:
   moved by queries and has no friction coefficient to be overcome. A platformer that flung the player off a
   turntable would be a bug report, not a feature. If you want centrifugal behaviour, put the thing in a
   dynamic body with friction and drive it yourself; bodies get that from the contact solve already.
-- **A belt runs along x only.** A conveyor on a slope pushes horizontally, which is wrong on a ramp.
+- **A belt's direction is one per body, not one per contact point.** A straight ramp is fine because the whole
+  face has one tangent, but a curved ramp needs the direction to turn with the surface, and one direction on
+  the body cannot express that.
 - **A dynamic body cannot climb a step.** The solver stops it at the face; only a character has the step assist.
 - **A kinematic body is stopped by nothing.** It pushes through walls, which is what a platform should do and
   what a moving wall should not.
