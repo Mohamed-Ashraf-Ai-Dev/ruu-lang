@@ -509,19 +509,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
 
   private long lastEventTime() { return android.os.SystemClock.uptimeMillis(); }
-  // The program reads this log from a byte offset and never sees a line twice, so the file only has
-  // to hold what has not been read yet. Left alone it grows for the life of the process, and a long
-  // session then pays for its whole history on every poll. Past EVT_CAP_BYTES the oldest whole
-  // lines are dropped, which is safe because a line is identified by its sequence number.
-  static final int EVT_CAP_BYTES = 65536;
-  static final int EVT_KEEP_BYTES = 16384;
+  // The program reads this log from a byte offset, so the file must only ever grow inside one
+  // session: a file that shrinks or is rewritten under a running program invalidates the offset it
+  // holds. It is therefore emptied at activity start and never trimmed while the activity lives.
+  // Trimming is not needed for speed any more either: a poll reads only the bytes that arrived, so
+  // a long log costs nothing per poll.
   private void evt(String svc, String payload) {
     try {
       String old = readFile("chan_evt.txt");
-      if (old.length() > EVT_CAP_BYTES) {
-        int nl = old.indexOf('\n', old.length() - EVT_KEEP_BYTES);
-        old = nl >= 0 ? old.substring(nl + 1) : "";
-      }
       evtSeq++;
       atomicWrite("chan_evt.txt", old + evtSeq + " " + svc + " " + payload + "\n");
     } catch (Throwable ignored) { }
