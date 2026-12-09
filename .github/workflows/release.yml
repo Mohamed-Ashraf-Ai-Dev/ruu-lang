@@ -160,7 +160,7 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          ls -l */*.a
+          ls -l -- */*.a
 
       - name: Build the sqlite device archive
         run: |
@@ -171,7 +171,7 @@ jobs:
           else
             RUU_ZIG="$RUNNER_TEMP/zig/zig" sh build.sh
           fi
-          ls -l *.a
+          ls -l -- *.a
           test -f libsqlite-android.a
 
       - name: Build the device archives the cross-target tests link
@@ -246,8 +246,11 @@ jobs:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: |
           set -o pipefail
-          node --test --test-reporter=tap \
-            $(ls tests/*.test.js | grep -vE 'backend-wasm|gfx_wasm_apps|std_differential') \
+          # The same three exclusions as ls | grep, without a name that can start with a dash and
+          # without splitting the list into words on the way in.
+          mapfile -t rest < <(find tests -maxdepth 1 -name '*.test.js' \
+            ! -name '*backend-wasm*' ! -name '*gfx_wasm_apps*' ! -name '*std_differential*' | sort)
+          node --test --test-reporter=tap "${rest[@]}" \
             2>&1 | tee "$RUNNER_TEMP/rest.tap"
 
       # The same three slices ci.yml runs, in one lane, with RUU_STD_DIFF_SLICE exactly as it sets
@@ -393,6 +396,15 @@ jobs:
       # The only step here that writes to a release, and it runs only when the ref is a tag. A
       # workflow_dispatch at main runs every step above and stops here, which is the point: a runner
       # verdict on the gate without creating anything.
+      #
+      # This step has never executed successfully, and it cannot be watched from a dispatch: it is
+      # guarded on ref_type == tag, so a workflow_dispatch at main skips it by design, and the one tag
+      # push it was meant to run on (47735242149) failed at Test with this and six other steps behind
+      # it. Its first real execution will be the next release. Two things follow for whoever reads
+      # this before that release: the step's own logic has never been exercised end to end, and the
+      # only way to exercise it is to publish something - at a tag it either edits an existing
+      # release or creates one, and it fails by design when the notes file is missing. A dry run
+      # therefore means this step stays skipped, not that it passed.
       #
       # The body is docs/RELEASE-NOTES-<version>.md from the tagged tree. --generate-notes used to
       # fill it with a commit list: a body that does not say what the release says, published
