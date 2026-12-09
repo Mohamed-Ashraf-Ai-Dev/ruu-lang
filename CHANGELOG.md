@@ -4,6 +4,17 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (branch `physics/raycast-rel`)
 
+- **Behaviour fix: a body woken mid-step no longer misses the forces the step integrated without it.**
+  `integrate_forces` skipped sleeping bodies, so a body woken later in the same step (collect_pairs wakes
+  it before the solve) entered the solve without that step's gravity while still warm-starting the stored
+  support impulse - an impulse that exists only to cancel that gravity. It entered the solve moving up
+  0.1635 units/s instead of ~0. Measured on the (ah) scene, crate final x against a never-sleeping
+  control: 60 units/s -3.552713678800501e-15 (was -0.011341984490542245), 600 units/s 0.0 (unchanged),
+  6000 units/s 0.0 (was -0.02190552150318581), frictionless arm 0.0. Forces are now integrated for
+  sleeping bodies too, and a pass before the sleep verdict zeroes their velocity again, so the only
+  window where a sleeping body carries a nonzero velocity is between integrate_forces and that pass and
+  the sleep timer needs no change. `tests/game/physics_wake.ruu` (wa), (wc), (wd).
+
 - **A character is told which body ran into it and how hard.** `Character` gains `hit_body`,
   `hit_speed` and `hit_impulse`, set by `step_character` on every step: the fastest body closing on
   the disc, the relative normal speed at contact, and that speed times the body's mass. A character is

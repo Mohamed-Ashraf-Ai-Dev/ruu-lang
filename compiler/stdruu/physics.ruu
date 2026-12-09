@@ -2605,7 +2605,7 @@ fn integrate_forces(w: &mut World, dt: float64) {
   var i: uint64 = 0;
   while i < w.bodies.len() {
     let b = w.bodies[i as uint64];
-    if b.alive && b.inv_mass > 0.0 && !b.sleeping {
+    if b.alive && b.inv_mass > 0.0 {
       let gx = w.gx * b.gravity_scale;
       let gy = w.gy * b.gravity_scale;
       var nvx = b.vx + (gx + b.fx * b.inv_mass) * dt;
@@ -3144,6 +3144,15 @@ fn step_once(w: &mut World, full: float64, h: float64, first: bool) {
     solve_joints_position(w);
     solve_contacts_position(w);
     jt += 1;
+  }
+  var zi: uint64 = 0;
+  while zi < w.bodies.len() {
+    if w.bodies[zi].alive && w.bodies[zi].sleeping {
+      w.bodies[zi].vx = 0.0;
+      w.bodies[zi].vy = 0.0;
+      w.bodies[zi].w = 0.0;
+    }
+    zi += 1;
   }
   update_sleep(w, h);
   update_triggers(w);

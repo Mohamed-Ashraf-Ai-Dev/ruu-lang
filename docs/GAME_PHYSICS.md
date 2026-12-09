@@ -733,6 +733,59 @@ into a spike wall at speed" reads `hit_speed` as it stands. Twelve units tall in
 three, because anything under `step_up` 10 is a step: a case built on a short box measures the step
 assist, not the wall.
 
+## Sleep: what a sleeping body is skipped by, and what that cost
+
+A sleeping body is skipped by the force integration and by the position integration: it does not move, and
+nothing about it changes until something wakes it. That is the point of sleeping. It was also wrong for one
+step, and the step was the one that mattered.
+
+The bisect, step 23 of the (ah) scene, crate body 1, phase by phase, before the fix:
+
+| phase | sleeping arm | control arm |
+| --- | --- | --- |
+| 00-start | sleep true, vy 0.0 | sleep false, vy -2.78e-17 |
+| 01-forces | sleep true, **vy 0.0** | sleep false, vy 0.1635 |
+| 02-collect | sleep false, vy 0.0 | sleep false, vy 0.1635 |
+| 05-warm | sleep false, vy -0.1635 | sleep false, vy -2.78e-17 |
+| 06-velsolve | vy -5.5659, vx 17.2284 | vy -5.4675, vx 17.2449 |
+
+The first phase whose numbers differ is 01-forces, with the sleep flag still true. collect_pairs wakes the
+body at 02, before the solve, but the forces were already integrated without it. So the woken body entered
+the solve missing one step of gravity while still receiving the stored support impulse at warm start - and
+that impulse exists in the control only to cancel the gravity. It entered the solve moving up 0.1635 units/s
+instead of ~0, was driven into the floor by the ball, took a smaller normal impulse, and the friction limit
+rides on that impulse: 0.0113 units of final position at 60 units/s and 0.0219 at 6000.
+
+The fix is two edits. integrate_forces now integrates forces for sleeping bodies as well, and a pass just
+before the sleep verdict zeroes vx, vy and w again on every body still sleeping at that point. The sleep
+timer therefore still reads a zero velocity and needs no change of its own, the position integration still
+skips sleeping bodies so nothing moves, and a body woken at any phase of the step has the same velocity it
+would have had if it had never slept.
+
+**The only window in which a sleeping body carries a nonzero velocity is between integrate_forces and that
+zeroing pass.** Everything else sees what it always saw, and the readers are: integrate_forces (now
+integrates it, which is the fix), integrate_positions (skips sleeping bodies, so nothing moves), the sleep
+timer inside update_sleep (reads the zeroed value), the collect_pairs AABB motion term (reads it at the start
+of the next step, after the pass, so the expansion does not grow), island_residual and the adaptive top-up
+loop (both skip sleeping bodies), and save (reads 0.0, so a long-asleep body's saved velocity is identical to
+a freshly slept one's). Damping does not compound across a sleep for the same reason: the velocity is
+recomputed from zero each step rather than decayed.
+
+Measured, (ah) crate final x against a never-sleeping control of the same scene: 60 units/s, one substep,
+-3.552713678800501e-15 (was -0.011341984490542245); 600 units/s, four substeps, 0.0 (was 0.0, unchanged);
+6000 units/s, one substep, 0.0 (was -0.02190552150318581); the frictionless arm 0.0 on both sides. The
+residual at 60 units/s is one ulp and it is floating-point associativity between two orders of the same
+arithmetic, not a modelling error, and it is recorded as such so nobody later "fixes" it by loosening
+something else. `tests/game/physics_wake.ruu` (wa) pins the transient: a crate woken by a touch sinks at most
+0.0 units, peaks at 3.6e-17 units/s, and rests at the same y as a crate that never slept.
+
+Two fixes were measured and rejected, and both are the obvious thing to try next. Waking the island earlier
+is not it: collect_pairs already wakes the body before the solve in the same step, so the missing forces are
+not a wake-timing problem. Crediting the missed forces at the wake site is not it either: the broadphase AABB
+is expanded by a body's own motion, so at 600 units/s the pair is seen several steps early and a crate that
+nothing is touching is credited a full step of gravity, which turns the one regime that was already correct
+into a 0.023 gap.
+
 ## What this does not do
 
 Named here so nobody has to find them by surprise:
