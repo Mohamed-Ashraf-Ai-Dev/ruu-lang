@@ -51,8 +51,8 @@ pub fn id_digits() -> int64 { return 66; }
 // Milliseconds from the process starting to the first frame reaching the display, measured on the
 // phone itself. This is the only cold-start number we will ever get from his device, because he does
 // not run test protocols for us.
-pub var boot_ms: int64 = 0;
-pub fn set_boot_ms(v: int64) { boot_ms = v; }
+pub var open_ms: int64 = 0;
+pub fn set_open_ms(v: int64) { open_ms = v; }
 
 pub fn id_budget() -> int64 { return 67; }
 pub fn id_reset() -> int64 { return 68; }
