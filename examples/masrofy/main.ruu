@@ -32,7 +32,6 @@ extern "C" fn ruu_gfx_swap() -> int64;
 extern "C" fn ruu_gfx_sleep(ms: int64);
 extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string;
 extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
-extern "C" fn ruu_gfx_fb_fill(v: int64);
 extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 
 // The back count the wrapper keeps in files/back.txt: one more per press.
@@ -203,14 +202,6 @@ fn main() {
   // draws at the screen's real width and the frame reaches the display 1:1.
   var c = gfx::new_canvas(w, h);
   print("masrofy density " + to_string(c.s) + " canvas " + to_string(c.w) + "x" + to_string(c.h) + " logical " + to_string(w) + "x" + to_string(h));
-  // TEMPORARY diagnostic: two more fills of the same framebuffer. The fill inside new_canvas pays
-  // for 10 MB being touched for the first time; these two pay only for the write itself.
-  let tr0 = time::now_millis();
-  unsafe { ruu_gfx_fb_fill(255); }
-  let tr1 = time::now_millis();
-  unsafe { ruu_gfx_fb_fill(255); }
-  let tr2 = time::now_millis();
-  print("masrofy canvas_refill ms " + to_string(tr1 - tr0) + " " + to_string(tr2 - tr1));
   print("masrofy stage canvas_ms " + to_string(time::now_millis() - t0));
   // TEMPORARY bench, switched off after the measurement run.
   let bench: bool = false;
@@ -266,7 +257,9 @@ fn main() {
     }
 
     let t_in = time::now_millis();
+    var tap_t0: int64 = 0;
     let evs = touch::poll();
+    if evs.len() > 0 { tap_t0 = time::now_millis(); }
     var i: uint64 = 0;
     while i < evs.len() {
       let e = evs[i];
@@ -323,6 +316,12 @@ fn main() {
         ruu_gfx_clear(((bgc >> 24) & 255) as int64, ((bgc >> 16) & 255) as int64, ((bgc >> 8) & 255) as int64);
         ruu_gfx_blit_rect(0, 0, sw, sh);
         ok = ruu_gfx_swap();
+        // Tap latency as the user feels it: from the touch arriving to the frame it caused being
+        // on the display. Log only; nothing is drawn.
+        if tap_t0 > 0 {
+          print("masrofy tap ms " + to_string(time::now_millis() - tap_t0));
+          tap_t0 = 0;
+        }
       }
       let t_blit = time::now_millis();
       if ok != 1 {
