@@ -86,7 +86,7 @@ jobs:
       - name: Assert the APK carries an x86_64 library
         run: |
           set -euo pipefail
-          apk=$(ls out/*.apk | head -1)
+          apk=$(find out -maxdepth 1 -name '*.apk' | head -1)
           machine=$(unzip -p "$apk" lib/x86_64/libprogram.so 2>/dev/null | od -An -tx1 -N20 | tr -d ' \n' | cut -c37-40)
           if [ "$machine" != "3e00" ]; then
             echo "::error::$apk lib/x86_64/libprogram.so reads machine '$machine', expected 3e00 (EM_X86_64); the frame numbers would come from translation, not from this code" >&2
@@ -98,7 +98,7 @@ jobs:
         run: |
           set -euo pipefail
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -path '*/bin/sdkmanager' -type f 2>/dev/null | head -1)"
           AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
           IMAGE="system-images;android-${{ inputs.api_level || '30' }};${{ inputs.system_image || 'google_apis' }};x86_64"
           echo "system image: $IMAGE"
@@ -126,7 +126,7 @@ jobs:
       - name: Run the frame-budget harness
         run: |
           set -uo pipefail
-          SHOTS=shots bash tools/emu-perf.sh "$(ls out/*.apk | head -1)"
+          SHOTS=shots bash tools/emu-perf.sh "$(find out -maxdepth 1 -name '*.apk' | head -1)"
 
       - name: Screenshot the list
         if: always()
