@@ -414,7 +414,7 @@ var sg_ms: int64 = 0;
 var sg_n: int64 = 0;
 
 pub fn memo_stats() -> string {
-  return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_t.len() as int64) + " ms=" + to_string(mo_ms) + " gsub_ms=" + to_string(sg_ms) + " gsub_calls=" + to_string(sg_n) + " " + gsub::stats();
+  return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_t.len() as int64) + " ms=" + to_string(mo_ms) + " gsub_ms=" + to_string(sg_ms) + " gsub_calls=" + to_string(sg_n);
 }
 
 // Cheap and only an index: a collision costs one string comparison, never a wrong layout, because
