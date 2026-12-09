@@ -4,6 +4,19 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased (branch `physics/raycast-rel`)
 
+- **Behaviour fix: a joint wakes the body it is about to move.** A body asleep on the floor at y 9.0,
+  given a distance joint to a static anchor with rest length 1.0, travelled the whole six units to y 3.0
+  at 1.6 units per step while reporting asleep true and vy 0.0 at the end of every step. The joint was
+  solved; the flag was wrong. `integrate_positions` skips sleeping bodies and the joint position solve
+  did not, so the movement was positional. `add_joint` now wakes both ends, which covers every
+  `add_*_joint` kind, and `joint_apply_pos` wakes a sleeping body before correcting it, gated on the
+  displacement exceeding `SLOP` - measured, a resting joint corrects by 0 and a five-link chain by at
+  most 1.88475e-07, so the gate errs loose to keep joint-held islands asleep.
+  `tests/game/physics_joint_attach.ruu` (ja-a) to (ja-d).
+  Negative result recorded: removing the zeroing pass that 5da9242 added does not isolate anything,
+  because forces are integrated for sleeping bodies and nothing zeroes them, so the sleep timer never
+  accumulates and the body never sleeps at all.
+
 - **Behaviour fix: removing a joint wakes the bodies it was holding.** `remove_joint` cleared the
   joint's alive flag and nothing else, so a body asleep under that joint stayed asleep and stayed where
   the joint left it, in mid-air. Measured on the interpreter at 1/60 s steps, a box held at y 6.0 by a
