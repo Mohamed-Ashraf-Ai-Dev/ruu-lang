@@ -578,6 +578,22 @@ gone through the platform's underside at y 0.5, and the pair list ends holding o
 resting on top. Take the filter out and the thrown crate stops dead at y 0.7016723684210532 and falls
 back to y 5.03494502756878, which is what a game would report as "one-way platforms do not work".
 
+## What this does not do
+
+Named here so nobody has to find them by surprise:
+
+- **A character rides a turning surface exactly and is never thrown outward.** The surface carry is exact by
+  design: the character goes where the surface goes, with no centrifugal drift, because a character is a disc
+  moved by queries and has no friction coefficient to be overcome. A platformer that flung the player off a
+  turntable would be a bug report, not a feature. If you want centrifugal behaviour, put the thing in a
+  dynamic body with friction and drive it yourself; bodies get that from the contact solve already.
+- **A belt runs along x only.** A conveyor on a slope pushes horizontally, which is wrong on a ramp.
+- **A dynamic body cannot climb a step.** The solver stops it at the face; only a character has the step assist.
+- **A kinematic body is stopped by nothing.** It pushes through walls, which is what a platform should do and
+  what a moving wall should not.
+- **A character has no velocity state.** It is moved by the surface it stands on and by the velocity the game
+  passes in, so nothing integrates an impulse into it.
+
 ## Tests
 
 - `tests/game/physics_world.ruu` - integration, resting, restitution, friction, momentum,
