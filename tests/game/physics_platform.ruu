@@ -2630,5 +2630,41 @@ fn main() {
     " with " + to_string(bm2_grounded) + " grounded frames");
   if !bm_ok { fails += 1; }
 
+  // (bn) A grid with slopes: the cells array keeps its meaning - non-zero is solid - and a second array
+  // marks which cells are slopes instead. The solid cells still merge into rectangles, a slope cell does not
+  // merge, and the same grid read through add_tiles treats the slope cell as solid, which is the assertion
+  // that the old entry point did not change what a cell means.
+  var wbn = physics::new(0.0, 9.81);
+  var bn_cells: Vec<int32> = Vec::new();
+  bn_cells.push(0); bn_cells.push(0); bn_cells.push(0); bn_cells.push(0);
+  bn_cells.push(1); bn_cells.push(1); bn_cells.push(0); bn_cells.push(2);
+  bn_cells.push(1); bn_cells.push(1); bn_cells.push(0); bn_cells.push(0);
+  var bn_slopes: Vec<int32> = Vec::new();
+  var bn_i: int64 = 0;
+  while bn_i < 12 {
+    if bn_i == 7 { bn_slopes.push(physics::SLOPE_RISES_RIGHT as int32); } else { bn_slopes.push(-1); }
+    bn_i += 1;
+  }
+  let bn_ids = physics::add_tiles_with_slopes(&mut wbn, &bn_cells, 4, 1.0, 0.0, 0.0, &bn_slopes);
+  // The 2 x 2 solid block merges to one body and the slope cell is the second: solids first, then slopes.
+  let bn_solid_hit = physics::raycast(&wbn, 0.5, 0.0, 0.0, 4.0);
+  let bn_slope_hit = physics::raycast(&wbn, 3.9, 0.0, 0.0, 4.0);
+  let bn_solid_y = (bn_solid_hit ?? physics::no_ray()).y;
+  let bn_slope_y = (bn_slope_hit ?? physics::no_ray()).y;
+  // The same cells through add_tiles: the slope cell is a solid tile, and the ray at the same place meets a
+  // box face at y 1.0 rather than the diagonal at y 1.1.
+  var wbn2 = physics::new(0.0, 9.81);
+  let bn_plain = physics::add_tiles(&mut wbn2, &bn_cells, 4, 1.0, 0.0, 0.0);
+  let bn_plain_hit = physics::raycast(&wbn2, 3.9, 0.0, 0.0, 4.0);
+  let bn_plain_y = (bn_plain_hit ?? physics::no_ray()).y;
+  let bn_ok = bn_ids.len() == 2 && bn_plain.len() == 2 && fmath::abs(bn_solid_y - 1.0) < 0.001 &&
+    fmath::abs(bn_slope_y - 1.1) < 0.01 && fmath::abs(bn_plain_y - 1.0) < 0.001;
+  print((if bn_ok { "PASS " } else { "FAIL " }) +
+    "a grid with slopes keeps what a cell means: the grid gave " + to_string(bn_ids.len()) + " bodies, the solid " +
+    "block is met at y " + to_string(bn_solid_y) + ", the slope cell is met at y " + to_string(bn_slope_y) +
+    " against the diagonal 1.1 where a box would be 1.0, and the same cells through add_tiles gave " +
+    to_string(bn_plain.len()) + " bodies with the slope cell met at y " + to_string(bn_plain_y));
+  if !bn_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
