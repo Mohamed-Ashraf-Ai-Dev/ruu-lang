@@ -1273,6 +1273,11 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
     if (n.type === 'Field' && isP(n.object)) { mentions++; allowed++; return; }
+    // A destructuring let that takes this local as its source copies the parts out and keeps no
+    // pointer to the block, so it is a read of the whole value and the block is still this
+    // binding's to free. Without this a tuple whose only use is `let (x, y) = p` never got a free
+    // and leaked 1 block / 16 B per iteration.
+    if (n.type === 'Let' && n.pattern && n.pattern.type === 'TuplePattern' && isP(n.init)) { mentions++; allowed++; return; }
     if (n.type === 'Call' && Array.isArray(n.args)) {
       let took = false;
       const consumed = [];
@@ -7534,6 +7539,14 @@ class FnGen {
       this.ins(`  ${val} = load ${lty}, ptr ${addr}`);
       this.bindLocal(el.name, this.maybeClone(placeRead(new V(lty, val, typeName(elTy), elTy)))); // the tuple may be a live place
     });
+    // The parts are copied out, so the block they came from is dead here. When the source is a
+    // block this statement built - a tuple literal, or a call whose result type is a tuple, which
+    // the return path always hands back fresh - nothing else holds it, and nothing freed it: every
+    // destructuring let leaked one block, which is what made fmath's cos and sin leak 16 B per call
+    // through `let (n, y) = rem_pio2(x)`. A source that is a live place is owned by its binding and
+    // keeps its free there.
+    const built = !!s.init && (s.init.type === 'TupleLit' || s.init.type === 'Call');
+    if (built && v.lty === 'ptr') this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
   }
 
   // `for i in lo..hi` mirrors the interpreter: an unchecked +1 step, so reaching the
