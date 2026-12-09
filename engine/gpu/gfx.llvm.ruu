@@ -1113,18 +1113,26 @@ fn shadow_comp_slot(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, 
 
 fn shadow_comp_buf(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, buf: &Vec<uint32>) {
   let k = c.s;
+  // The blit is the cost, not the blur: one span per device row per mask cell. Two things skip
+  // work without changing a pixel: a device row outside the clip draws nothing, and a cell whose
+  // cached alpha is 0 blends to itself (blend_span returns before it writes).
   var yy: int32 = 0;
   while yy < sh {
-    let row = (yy * sw) as int64;
-    var xx: int32 = 0;
-    while xx < sw {
-      let v = buf[(row + xx as int64) as uint64];
-      var dy: int32 = 0;
-      while dy < k {
-        blend_span(c, ox + xx * k, oy + yy * k + dy, k, v);
-        dy += 1;
+    let y0 = oy + yy * k;
+    if y0 < c.cy1 && y0 + k > c.cy0 {
+      let row = (yy * sw) as int64;
+      var xx: int32 = 0;
+      while xx < sw {
+        let v = buf[(row + xx as int64) as uint64];
+        if alpha(v) != 0 {
+          var dy: int32 = 0;
+          while dy < k {
+            blend_span(c, ox + xx * k, y0 + dy, k, v);
+            dy += 1;
+          }
+        }
+        xx += 1;
       }
-      xx += 1;
     }
     yy += 1;
   }
