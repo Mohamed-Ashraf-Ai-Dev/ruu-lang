@@ -58,9 +58,17 @@ fn main() {
   let sigs = androidapi::signatures_of("java.lang.Integer", "toHexString");
   match sigs { Ok(t) => { print("signatures=" + t); } Err(e) => { print("signatures!" + core::error_message(e)); } }
 
-  // A character outside the BMP cannot cross modified UTF-8, and must be refused, not mangled.
-  let emoji = androidapi::static_call("java.lang.String", "length", Vec::from([androidapi::arg_string("a\u{1F600}")]));
-  print("non_bmp " + line("r", emoji));
+  // A character outside the BMP crosses both ways now: JNI's modified UTF-8 carries it as a
+  // surrogate pair, and the bridge converts on each side instead of refusing it. Java sees one code
+  // point at index 1, U+1F600 = 128512, not two lone surrogates, and the same text comes back
+  // through an answer unchanged.
+  let cp = androidapi::static_call("java.lang.Character", "codePointAt", Vec::from([androidapi::arg_string("a\u{1F600}"), androidapi::arg_int(1)]));
+  print("non_bmp " + line("r", cp));
+  let back = androidapi::static_call("java.lang.String", "valueOf", Vec::from([androidapi::arg_string("x\u{1F600}y")]));
+  match back {
+    Ok(v) => { print("non_bmp_back=" + androidapi::to_text(v)); }
+    Err(e) => { print("non_bmp_back!" + core::error_code(e)); }
+  }
 
   // N calls through the whole Ruu path: text build, JNI, parse. Host microseconds per call.
   let n: int64 = 20000;

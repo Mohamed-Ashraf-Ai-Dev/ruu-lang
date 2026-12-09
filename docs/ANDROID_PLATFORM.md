@@ -474,6 +474,83 @@ is not something this tree can point at. Sorting them is cheap and matches aapt,
 would separate order from a missing attribute has not been done: `aapt2 dump xmltree` on the artifact
 APK is what settles it.
 
+## Network: HTTPS and WebSocket on the platform's own TLS
+
+`android::https`, `android::ws_open` and the rest of that family are one network primitive in the
+wrapper, reached from the C runtime over JNI. They use `javax.net.ssl` - the platform's own TLS
+provider - so a program that wants to talk to a server needs no vendored TLS library, no per-ABI
+archive and no change to the prebuilt dex. The dex is the same bytes in every app: the primitive is
+fixed code in the wrapper, and a program that never calls it carries no extra cost and asks for no
+permission.
+
+```ruu
+import android;
+
+match android::https("GET", "https://example.com/", "", "") {
+  Ok(r) => { print(to_string(r.status) + " " + to_string(string::byte_len(r.body))); }
+  Err(e) => { print(core::error_code(e)); }
+}
+```
+
+The full surface is `https`, `https_with_timeout`, `ws_open`, `ws_open_headers`, `ws_send`,
+`ws_send_bytes`, `ws_recv`, `ws_close`, `net_hold` and `net_release`, with `Reply` and `Msg` as the
+value types. A `Reply` carries the status, the headers as one `Name: value` per line in the order the
+platform returned them, and the body decoded with the charset the reply declared. A 4xx or 5xx is a
+`Reply` with that status, not an error: only a failure to talk to the server is an `Err`.
+
+**What it needs at build time, and why the build decides it.** The scan of the program's own sources
+(not the stdruu modules, which define every name) adds `android.permission.INTERNET` when the program
+names one of the network functions, and `android::net_hold` additionally adds
+`android.permission.FOREGROUND_SERVICE`, `android.permission.FOREGROUND_SERVICE_DATA_SYNC` and the
+wrapper's `WorkService`. A program that does not ask for the network declares none of it, so the
+manifest keeps meaning what it says. `tests/android_manifest_network.test.js` tests the scan and
+`tests/apk_network_permissions.test.js` tests that the decision reaches a built APK.
+
+**The hold.** `android::net_hold(title, body)` starts the wrapper's foreground service with a partial
+wake lock armed for 30 minutes and re-armed every 25 while it runs; it answers `true` once the service
+reports running, and `net_release` stops it. Without it a long-lived connection dies with the screen:
+a failed start is silent on Android, which is why the answer is a value and not a log line.
+
+**What it costs.** One JNI call and one text exchange per operation: about 14-16 microseconds of
+marshalling on a desktop JVM, measured by `tests/bridge_host.test.js`. The socket work is the
+platform's, so the first call in a process also pays for provider initialisation.
+
+**What it cannot do.** No HTTP/2, no gzip (`Accept-Encoding: identity` on purpose: the wrapper cannot
+inflate a compressed body, and a compressed body would arrive as garbage), no cookie jar between
+calls, no certificate pinning. A request body and a text frame cross as text, so bytes that are not
+UTF-8 go as base64 through `ws_send_bytes`; an HTTPS body has no binary form yet. `ws_open` takes
+`wss://` or `ws://`, and cleartext is subject to the same Android policy as cleartext http.
+
+**The error family.** `core::error_code` is `android::<code>`: `no_bridge` (an APK whose dex predates
+this module), `net_url`, `net_method`, `net_header`, `net_host`, `net_tls`, `net_timeout`, `net_io`,
+`net_big`, `ws_status`, `ws_protocol`, `ws_utf8`, `ws_state`, `ws_handles`, `ws_header`, `ws_big`,
+`bad_handle`, `bad_b64`, `no_host`, `protocol`. The message carries the detail: the status line, the
+exception, the byte count. Network ops refuse the file channel with `no_direct`: that channel answers
+on the UI thread, and a blocking socket read there is an ANR.
+
+**What is proven, and where.** `tests/net_jvm.test.js` drives the primitive against an independent
+Node HTTPS + RFC 6455 server (Node/OpenSSL against the JVM's TLS provider, so the two ends are
+different stacks): handshake, headers, body, a 404 that is a `Reply`, a TLS failure against an
+untrusted certificate, an idle timeout, WebSocket text and binary frames, ping to pong, and a clean
+close. `tests/net_bridge.test.js` drives the same path through the real C bridge and JNI from a Ruu
+program. Against the previous `Bridge.java` the same harness answers `bad_op` for every network op,
+which is the red half of that pair.
+
+What no host test can prove is the phone: Conscrypt instead of the desktop provider, ART, real JNI,
+and the service surviving with the screen off. `examples/android-net` is the device app for that, and
+`tools/device-tests-net.sh` is its assertion set. The contract, for a job that wires it up:
+
+1. build the example and install it: `node bin/ruu.js build android examples/android-net/main.ruu
+   --package=dev.ruu.net --version-code=1 --out=build/net` then `adb install -r
+   build/net/dev.ruu.net-debug.apk`;
+2. have `adb` pointed at a booted device or emulator with a network and a DNS resolver, and
+   `example.com` reachable;
+3. run `RUU_DEVICE_OUT=<evidence dir> tools/device-tests-net.sh`. It waits for the app's `files/net.txt`
+   to end in `done`, asserts the hold answered running, the request answered 200 with a body and
+   headers, the body contains "Example Domain", and the hold released to stopped, then prints
+   `== N passed, M failed, K skipped` to the job output and to logcat under the tag `RuuNet`, and
+   exits non-zero when anything failed. Pointed at another package it SKIPs instead of failing.
+
 ## androidapi: the dynamic bridge
 
 `import androidapi;` (compiler/stdruu/androidapi.ruu) reaches Android APIs that have no typed

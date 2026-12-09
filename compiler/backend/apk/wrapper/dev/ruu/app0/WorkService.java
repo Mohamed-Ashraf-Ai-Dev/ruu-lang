@@ -4,7 +4,10 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
 
 // A foreground service: work that must keep running while the user is in another app, with a
 // notification that says so. Android kills a background process whenever it likes; a foreground
@@ -18,10 +21,40 @@ public final class WorkService extends Service {
   public static final String ACTION_STOP = "dev.ruu.app0.FSVC_STOP";
   public static final String EXTRA_TITLE = "title";
   public static final String EXTRA_BODY = "body";
+  // Set by the network path (Bridge op F): while the connection is open the CPU has to stay awake,
+  // or a socket read waits for the next thing that wakes the device. The lock is always timed and
+  // re-armed while the service runs, so a process that dies cannot leave the CPU up.
+  public static final String EXTRA_HOLD = "hold";
   // Read by the channel's "state" command. Static because the activity and the service live in the
   // same process; the file is the fallback for a process that was recreated.
   public static volatile boolean running = false;
   private static final int NID = 0x46535643;
+  private static final long LOCK_MS = 30 * 60 * 1000L;
+  private static final long LOCK_ARM_MS = 25 * 60 * 1000L;
+  private PowerManager.WakeLock lock;
+  private final Handler handler = new Handler(Looper.getMainLooper());
+  private final Runnable rearm = new Runnable() {
+    public void run() {
+      if (!running) return;
+      armLock();
+      handler.postDelayed(this, LOCK_ARM_MS);
+    }
+  };
+
+  private void armLock() {
+    try {
+      if (lock == null) {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        if (pm == null) return;
+        lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ruu:net");
+        lock.setReferenceCounted(false);
+      }
+      if (lock.isHeld()) lock.release();
+      lock.acquire(LOCK_MS);
+    } catch (Throwable t) {
+      Alarms.log(this, "hold lock-failed " + t.getClass().getName());
+    }
+  }
 
   @Override public int onStartCommand(Intent in, int flags, int startId) {
     String act = in == null || in.getAction() == null ? "" : in.getAction();
@@ -40,6 +73,12 @@ public final class WorkService extends Service {
       else startForeground(NID, n);
       running = true;
       Alarms.log(this, "fsvc start title=" + title);
+      boolean hold = in != null && in.getBooleanExtra(EXTRA_HOLD, false);
+      if (hold) {
+        armLock();
+        handler.removeCallbacks(rearm);
+        handler.postDelayed(rearm, LOCK_ARM_MS);
+      }
     } catch (Throwable t) {
       running = false;
       Alarms.log(this, "fsvc start-failed " + t.getClass().getName());
@@ -50,6 +89,9 @@ public final class WorkService extends Service {
 
   @Override public void onDestroy() {
     running = false;
+    handler.removeCallbacks(rearm);
+    try { if (lock != null && lock.isHeld()) lock.release(); } catch (Throwable ignored) { }
+    lock = null;
     Alarms.log(this, "fsvc stop");
     super.onDestroy();
   }

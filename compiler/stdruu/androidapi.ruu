@@ -192,6 +192,15 @@ fn request(payload: string) -> Result<string> {
   return request_file(payload);
 }
 
+// One exchange over the direct bridge only, with no fallback to the request file. The network module
+// (android::https and the ws_* calls) needs this: those ops block, the file channel answers on the UI
+// thread, and a blocking socket read on the UI thread is an ANR. A build without the direct bridge
+// gets a named error here instead of a hang there.
+pub fn direct_only(req: string) -> Result<string> {
+  if !bridge_ready() { return core::err("androidapi::no_bridge", "this build has no direct bridge: the wrapper dex predates it, or the program is not running inside the wrapper"); }
+  return request_direct(req);
+}
+
 // "direct" when calls go through the in-process bridge, "file" when they go through the request
 // file. A program can print it; a test can assert on it.
 pub fn transport() -> string {

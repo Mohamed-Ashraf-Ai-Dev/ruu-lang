@@ -155,8 +155,49 @@ final class Bridge {
   // (compiler/backend/android_bridge.c), which is what makes a call a call instead of a 150 ms file
   // poll. Same text in, same text out as handle(), so the two transports cannot disagree about a
   // value or an error. Runs on the Ruu thread, not the UI thread: see android_bridge.c.
+  // Set for the length of a direct call, so dispatch can tell the two transports apart. A thread
+  // local rather than a field: the same JVM serves the Ruu thread and the UI thread, and a field
+  // would say whichever call ran last.
+  private static final ThreadLocal<Boolean> directCall = new ThreadLocal<Boolean>();
+
   static String direct(String request) {
-    return handle(request);
+    directCall.set(Boolean.TRUE);
+    try {
+      return handle(request);
+    } finally {
+      directCall.remove();
+    }
+  }
+
+  // A network op that arrived through the request file would run on the UI thread. Refused by name
+  // here, because the alternative is NetworkOnMainThreadException in the middle of a frame.
+  private static void needDirect(boolean onRuuThread, String op) throws Bad {
+    if (!onRuuThread) {
+      throw new Bad("no_direct", op + " needs the direct bridge: this request came through the file channel, which answers on the UI thread");
+    }
+  }
+
+  // A value that may be absent. "-" is the empty string, which is how the network ops say "no
+  // headers" and "no body" without inventing an empty token a split would drop.
+  private static String dash(String tok) {
+    return tok == null || tok.equals("-") ? "" : unesc(tok);
+  }
+
+  private static int intOf(String tok, String what) throws Bad {
+    try {
+      return Integer.parseInt(tok);
+    } catch (Throwable t) {
+      throw new Bad("bad_arg", what + " '" + tok + "'");
+    }
+  }
+
+  // The foreground service, asked for from Ruu's thread: starting a service is a Context call and
+  // any thread may make it. The bridge holds the host reference, so Net.java needs none of its own.
+  private static String foreground(boolean on, String title, String body) throws Bad {
+    if (host == null) throw new Bad("no_host", "no Activity is attached to the wrapper");
+    String state = host.foreground(on, title, body);
+    if (state == null || state.length() == 0) throw new Bad("no_host", "the wrapper has no foreground service to start");
+    return state;
   }
 
   // N ops in, N answers out, in order, each attributable to its own op.
@@ -179,6 +220,10 @@ final class Bridge {
   private static String dispatch(String rest) throws Bad {
     if (rest.length() == 0) throw new Bad("bad_op", "empty request");    String[] t = rest.split(" +");
     String op = t[0];
+    // Whether this op arrived through the direct bridge (Ruu's own thread) or the request file (the
+    // UI thread). The network ops below need the first: a blocking socket read on the UI thread is
+    // an ANR, and the answer to "which thread am I on" has to come from the caller, not a guess.
+    boolean onRuuThread = Boolean.TRUE.equals(directCall.get());
     if (op.equals("h")) {
       if (t.length != 1) throw new Bad("bad_op", "h takes nothing");
       return "ok n=" + handles.size() + " cap=" + HANDLE_CAP;
@@ -196,6 +241,89 @@ final class Bridge {
       Object ctx = (host == null) ? null : host.context();
       if (ctx == null) throw new Bad("internal", "no_context_host");
       return "ok h" + retain(ctx);
+    }
+    // ---- network (Net.java): one HTTPS request/response, one WebSocket client -------------------
+    //
+    // Every one of these runs on Ruu's thread through the direct bridge and nowhere else: a
+    // WebSocket receive blocks until a message, a close or the timeout, and the file channel answers
+    // on the UI thread, where that would freeze the app. A program whose APK carries a wrapper dex
+    // older than these ops gets unknown_service or bad_op from the same bridge, which is a named
+    // error and not a hang.
+    //
+    // The text escapes are Bridge.esc/unesc, so a URL, a header block and a body cross exactly as a
+    // string argument does: spaces, newlines and Arabic survive, and a NUL is refused.
+    if (op.equals("N")) {
+      needDirect(onRuuThread, "N");
+      if (t.length != 5 && t.length != 6) throw new Bad("bad_op", "N needs a method, a url, a header block, a body and an optional read timeout in ms");
+      String headers = dash(t[3]);
+      String body = dash(t[4]);
+      int readMs = t.length == 6 ? intOf(t[5], "read timeout") : 0;
+      Net.Reply reply;
+      try {
+        reply = Net.fetch(t[1], unesc(t[2]), headers, body, readMs);
+      } catch (Net.Fail f) {
+        throw new Bad(f.code, f.detail);
+      }
+      return "ok s" + esc(reply.frame());
+    }
+    if (op.equals("S")) {
+      needDirect(onRuuThread, "S");
+      if (t.length != 3) throw new Bad("bad_op", "S needs a url and a header block ('-' for none)");
+      try {
+        return "ok i" + Net.open(unesc(t[1]), dash(t[2]));
+      } catch (Net.Fail f) {
+        throw new Bad(f.code, f.detail);
+      }
+    }
+    if (op.equals("T")) {
+      needDirect(onRuuThread, "T");
+      if (t.length != 3) throw new Bad("bad_op", "T needs a connection id and the text to send");
+      try {
+        Net.sendText(t[1], unesc(t[2]));
+      } catch (Net.Fail f) {
+        throw new Bad(f.code, f.detail);
+      }
+      return "ok v";
+    }
+    if (op.equals("B")) {
+      needDirect(onRuuThread, "B");
+      if (t.length != 3) throw new Bad("bad_op", "B needs a connection id and base64 bytes");
+      try {
+        Net.sendBinary(t[1], t[2]);
+      } catch (Net.Fail f) {
+        throw new Bad(f.code, f.detail);
+      }
+      return "ok v";
+    }
+    if (op.equals("R")) {
+      needDirect(onRuuThread, "R");
+      if (t.length != 3) throw new Bad("bad_op", "R needs a connection id and a timeout in ms (0 waits)");
+      int ms = intOf(t[2], "timeout");
+      String got;
+      try {
+        got = Net.recv(t[1], ms);
+      } catch (Net.Fail f) {
+        throw new Bad(f.code, f.detail);
+      }
+      return "ok s" + esc(got);
+    }
+    if (op.equals("X")) {
+      needDirect(onRuuThread, "X");
+      if (t.length != 2) throw new Bad("bad_op", "X needs a connection id");
+      try {
+        Net.close(t[1]);
+      } catch (Net.Fail f) {
+        throw new Bad(f.code, f.detail);
+      }
+      return "ok v";
+    }
+    // F: the foreground service, so a connection that outlives the screen is not a connection the
+    // system may kill. "F on <title> <body>" starts it and takes the partial wake lock that keeps
+    // the CPU awake for a socket read with the screen off; "F off" releases both.
+    if (op.equals("F")) {
+      if (t.length == 2 && t[1].equals("off")) return "ok s" + esc(foreground(false, "", ""));
+      if (t.length == 4 && t[1].equals("on")) return "ok s" + esc(foreground(true, unesc(t[2]), unesc(t[3])));
+      throw new Bad("bad_op", "F needs 'on <title> <body>' or 'off'");
     }
     if (op.equals("r")) {
       if (t.length != 2) throw new Bad("bad_op", "r needs a handle and nothing else");
@@ -396,6 +524,11 @@ final class Bridge {
   interface Host {
     void post(Runnable r);
     void ask(String permission, int code);
+    // Start or stop the foreground service that keeps the process up while a connection is open,
+    // and the partial wake lock that keeps the CPU awake for a socket read with the screen off.
+    // Answers "running" or "stopped". A host with no Activity (the JVM harness) cannot do it and
+    // returns null, which the bridge reports as no_host rather than pretending the process is safe.
+    default String foreground(boolean on, String title, String body) { return null; }
     // The Activity, as a Context a program can call getSystemService on. A host with no Activity
     // (the JVM harness) leaves it null and "C" answers internal no_context_host.
     default Object context() { return null; }
@@ -1078,7 +1211,9 @@ final class Bridge {
     return sb.toString();
   }
 
-  private static String unesc(String s) {
+  // Package-visible so Net.java decodes a request argument with this one table instead of a copy
+  // that could drift from the encoder.
+  static String unesc(String s) {
     if (s.indexOf('%') < 0) return s;
     StringBuilder sb = new StringBuilder(s.length());
     int i = 0;

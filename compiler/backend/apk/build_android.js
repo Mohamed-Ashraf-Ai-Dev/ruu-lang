@@ -38,7 +38,7 @@ const RECEIVER_ALARM = { name: `${WRAPPER_PKG}.AlarmReceiver`, exported: false, 
 const RECEIVER_BOOT = { name: `${WRAPPER_PKG}.BootReceiver`, exported: true, actions: ['android.intent.action.BOOT_COMPLETED'] };
 // The foreground service. dataSync (1) is the type that matches "the app is finishing work it
 // started"; API 34+ requires a type to be declared and a matching permission to be held.
-const SERVICE_WORK = { name: `${WRAPPER_PKG}.WorkService`, exported: false, foregroundServiceType: 1 };
+export const SERVICE_WORK = { name: `${WRAPPER_PKG}.WorkService`, exported: false, foregroundServiceType: 1 };
 // The job service the scheduler binds. android:permission is not optional here: JobSchedulerService
 // refuses to schedule a job whose service does not require BIND_JOB_SERVICE, and it reads that
 // attribute out of the parsed manifest, not out of this file.
@@ -118,6 +118,16 @@ export const CHANNEL_NEEDS = {
     permissions: [
       'android.permission.FOREGROUND_SERVICE',
       'android.permission.FOREGROUND_SERVICE_DATA_SYNC', // required from API 34 for the dataSync type
+    ],
+    services: [SERVICE_WORK],
+  },
+  net_hold: {
+    // android::net_hold starts the same foreground service fsvc_start does, from the network side:
+    // it is what keeps a WebSocket's process alive with the screen off. Same two permissions and the
+    // same service, because it is the same component doing the same thing.
+    permissions: [
+      'android.permission.FOREGROUND_SERVICE',
+      'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
     ],
     services: [SERVICE_WORK],
   },
@@ -216,17 +226,20 @@ export function channelUses(modules) {
     const text = blank(src);
     for (const n of names) {
       if (used.has(n)) continue;
-      if (new RegExp(`\\bchannel::${n}\\b`).test(text)) used.add(n);
+      // Both prefixes: the channel module is one way to a capability, and android:: carries the
+      // network hold (android::net_hold) directly.
+      if (new RegExp(`\\b(?:channel|android)::${n}\\b`).test(text)) used.add(n);
     }
   }
   return used;
 }
 
-// The network entry points a program can reach by name: Ruu's own net:: (http, sockets, dns) and
-// the wrapper's android::http_get/http_post. Both end in a socket on the phone, and a socket without
-// INTERNET is a SecurityException at run time, so the permission follows this scan the same way a
-// channel's permissions follow channelUses.
-const NET_RE = /\bnet::[a-z_]+|\bandroid::http_(?:get|post)\b/;
+// The network entry points a program can reach by name: Ruu's own net:: (http, sockets, dns), the
+// wrapper's android::http_get/http_post, and the direct primitive (android::https and the android::ws_*
+// family, which run on javax.net.ssl inside the wrapper). All of them end in a socket on the phone,
+// and a socket without INTERNET is a SecurityException at run time, so the permission follows this
+// scan the same way a channel's permissions follow channelUses.
+const NET_RE = /\bnet::[a-z_]+|\bandroid::(?:http_(?:get|post)|https|https_with_timeout|ws_open|ws_open_headers|ws_send|ws_send_bytes|ws_recv|ws_close)\b/;
 export function networkUses(modules) {
   for (const m of modules.values()) {
     if (!m.file) continue;
@@ -246,7 +259,7 @@ export function manifestPermissions(userPerms, channelPerms, network, log) {
   const out = [...new Set([...(userPerms || []), ...(channelPerms || [])])];
   if (network && !hasPermission(out, 'android.permission.INTERNET')) {
     out.push('android.permission.INTERNET');
-    log?.('manifest: android.permission.INTERNET (this program calls net:: or android::http)');
+    log?.('manifest: android.permission.INTERNET (this program reaches the network)');
   }
   return out;
 }

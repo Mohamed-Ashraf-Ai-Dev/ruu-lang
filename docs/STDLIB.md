@@ -459,6 +459,11 @@ because none has the archive; `docs/ANDROID_PLATFORM.md` has the message in full
 `--net-allow=<host>` plus `--permission=android.permission.INTERNET` (the build refuses the first
 without the second). `net::` is also the way to reach a cleartext `http://` host, which
 `android::http_get` cannot (Android policy refuses cleartext through the platform client).
+
+On Android there is a second road that needs nothing vendored: `android::https`, `android::ws_open`
+and the rest of that family run on the platform's own TLS provider inside the wrapper, with
+`android::net_hold` to keep the connection alive in the background. See
+[ANDROID_PLATFORM.md](ANDROID_PLATFORM.md#network-https-and-websocket-on-the-platforms-own-tls).
 Verification level: both archives link, and each ABI's built `libprogram.so` carries the P-256 group
 order and the ecdsa-with-SHA256 and sha256WithRSA OIDs with no BearSSL symbol left undefined, which
 `tests/android_tls.test.js` reads out of the APK; the same app without TLS carries none of it. No

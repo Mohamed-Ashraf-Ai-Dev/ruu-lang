@@ -2,6 +2,36 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## Unreleased
+
+Ruu programs can make an HTTPS request and hold a WebSocket on Android with no external dependency,
+and without the prebuilt wrapper dex changing per app.
+
+- **One network primitive in the fixed wrapper.** `dev/ruu/app0/Net.java` does HTTPS
+  (`HttpsURLConnection`) and a WebSocket client on `javax.net.ssl`, the platform's own TLS provider:
+  handshake with `Sec-WebSocket-Accept` verification, client masking, 64-bit lengths, fragment
+  reassembly, ping to pong, close codes, and a read timeout that tells an idle connection from a
+  half-received frame. No vendored TLS, no per-ABI archive, no per-app dex.
+- **Reachable from Ruu over JNI.** New bridge ops `N`, `S`, `T`, `B`, `R`, `X` and `F`, and
+  `android::https`, `https_with_timeout`, `ws_open`, `ws_open_headers`, `ws_send`, `ws_send_bytes`,
+  `ws_recv`, `ws_close`, `net_hold`, `net_release` in `compiler/stdruu/android.ruu`. Network ops
+  refuse the file channel (`no_direct`): it answers on the UI thread, where a blocking read is an ANR.
+- **A hold that survives the screen.** `android::net_hold` starts the wrapper's foreground service
+  with a partial wake lock armed for 30 minutes and re-armed every 25; `net_release` stops it.
+- **The build derives the permissions.** INTERNET follows the program's own sources naming a network
+  function; `android::net_hold` adds the two foreground-service permissions and the service. A
+  program that does not ask carries none of it.
+- **Non-BMP text crosses the bridge.** `android_bridge.c` converts UTF-8 to JNI's modified UTF-8 in
+  both directions instead of refusing a character outside the BMP, so an emoji survives a payload.
+- **A host build no longer needs a bridge to link.** The two bridge entry points have weak stand-ins
+  (`compiler/backend/bridge_stub.c`) for a target that has no bridge, which is what `androidapi`
+  answers as "not ready": a program that only wanted a sound used to fail the link with an undefined
+  symbol.
+- **Tests.** `tests/net_jvm.test.js` and `tests/net_bridge.test.js` drive the primitive against an
+  independent Node HTTPS + RFC 6455 server (42 and 25 checks); `tests/android_manifest_network.test.js`
+  and `tests/apk_network_permissions.test.js` cover the derived permissions down to a built APK;
+  `examples/android-net` plus `tools/device-tests-net.sh` are the device half.
+
 ## 1.0.2
 
 A release from the release line that fixes the reason Arabic text was not appearing on Android:

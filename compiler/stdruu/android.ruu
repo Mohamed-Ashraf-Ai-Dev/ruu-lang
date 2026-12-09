@@ -18,6 +18,14 @@
 // platform's (certificates are checked by Android). INTERNET must be requested at build time:
 // `--permission=android.permission.INTERNET`. Cleartext http is refused by Android's default
 // network policy for new apps (use Ruu's own net:: with --net-allow for plain http).
+//
+// THE DIRECT NETWORK PRIMITIVE. https(), ws_open() and the rest below are a different road: they go
+// through the in-process bridge (compiler/backend/android_bridge.c calls Bridge.direct on Ruu's own
+// thread) into Net.java in the wrapper, which uses Android's own TLS stack. No vendored archive, no
+// extra file in the APK, no per-app dex, and a WebSocket receive that is allowed to block because it
+// does not run on the UI thread. A program that calls none of them carries none of it: the build
+// adds android.permission.INTERNET only when the program's own sources name one of these functions.
+import androidapi;
 // play_tone: 1..20000 Hz, 1..3000 ms, mono 22.05 kHz; Ok means the platform's playback head
 // reached the end, not that anyone heard it.
 fn dir_inner() -> Result<string> {
@@ -180,4 +188,285 @@ pub fn keyboard_done() -> bool {
       }
     }
   }
+}
+
+// ---- network: HTTPS and WebSocket on the platform's own TLS ---------------------------------
+//
+//   let r = android::https("GET", "https://example.com/", "", "")?;
+//   print(to_string(r.status) + " " + r.body);
+//
+//   let id = android::ws_open("wss://example.com/socket")?;
+//   android::ws_send(id, "hello")?;
+//   loop {
+//     let m = android::ws_recv(id, 5000)?;
+//     if m.kind == "text" { print(m.text); }
+//     if m.kind == "close" { break; }
+//   }
+//
+// WHAT A CALL COSTS. One JNI call and one text exchange, about 14 microseconds of marshalling on a
+// desktop JVM (tests/bridge_host.test.js measures it). The socket work is the platform's.
+//
+// WHAT IT NEEDS AT BUILD TIME. android.permission.INTERNET, added by the build itself when the
+// program's sources name one of these functions. android::net_hold additionally adds
+// android.permission.FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC and the wrapper's foreground
+// service, because that is what it starts.
+//
+// WHAT IT CANNOT DO. No HTTP/2, no gzip, no cookies kept between calls, no certificate pinning; a
+// request body and a text frame cross as text, so bytes that are not UTF-8 go as base64 through
+// ws_send_bytes (and an HTTPS body has no binary form yet). ws_open is wss:// or ws://; cleartext ws
+// is subject to the same Android policy as cleartext http.
+//
+// THE ONE ERROR FAMILY. Err(core::error_code(e)) is "android::<code>" where <code> is one of:
+// no_bridge (an APK whose classes.dex predates this module), net_url, net_method, net_header,
+// net_host, net_tls, net_timeout, net_io, net_big, ws_status, ws_protocol, ws_utf8, ws_state,
+// ws_handles, ws_header, ws_big, bad_handle, bad_b64, no_host, protocol. core::error_message(e)
+// carries the detail (the HTTP status line, the exception, the byte count).
+
+// One HTTP reply. `headers` is one "Name: value" per line, in the order the platform returned them;
+// `body` is the text of the reply, decoded with the charset the reply declared (UTF-8 when it
+// declared none). A 4xx or 5xx is a Reply with that status, not an error: only a failure to talk to
+// the server is an error.
+pub struct Reply { pub status: int64, pub headers: string, pub body: string }
+
+// One WebSocket message. kind is "text", "binary" (text holds base64), "close" (code holds the
+// close code, 1005 when the peer sent none) or "timeout" (nothing arrived in time).
+pub struct Msg { pub kind: string, pub text: string, pub code: int64 }
+
+fn tok(v: string) -> string {
+  if string::char_len(v) == 0 { return "-"; }
+  return androidapi::escape(v);
+}
+
+// The answer of one direct exchange, as the value token it carries. The direct bridge is the only
+// transport these ops have: the file channel answers on the UI thread, and a blocking socket read
+// there is an ANR. A build without the direct bridge says so instead of hanging.
+fn net_answer(op: string) -> Result<string> {
+  match androidapi::direct_only(op) {
+    Err(e) => { return core::err("android::no_bridge", "this build's wrapper has no direct bridge: " + core::error_message(e)); }
+    Ok(t) => { return parse_ok(t); }
+  }
+}
+
+// One answer line from the bridge: "ok <value>" or "error <code> <detail>". Pure, so the mapping
+// from the bridge's words to this module's errors is testable without a phone.
+fn parse_ok(t: string) -> Result<string> {
+  if string::char_len(t) == 0 { return core::err("android::protocol", "the bridge returned an empty answer"); }
+  if (string::find(t, "ok ") ?? 99) == 0 {
+    return core::ok(match string::slice(t, 3, string::char_len(t)) { Ok(r) => r, Err(e) => "" });
+  }
+  let p = string::split(t, " ");
+  var code = "protocol";
+  var detail = t;
+  if p.len() >= 2 && p[0] == "error" {
+    code = p[1];
+    var i: uint64 = 2;
+    detail = "";
+    while i < p.len() { if i > 2 { detail = detail + " "; } detail = detail + p[i]; i += 1; }
+  }
+  return core::err("android::" + code, detail);
+}
+
+fn net_text(op: string) -> Result<string> {
+  match net_answer(op) {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(t) => {
+      if string::char_len(t) == 0 { return core::err("android::protocol", "an answer with no value"); }
+      let tag = match string::slice(t, 0, 1) { Ok(r) => r, Err(e) => "" };
+      let body = match string::slice(t, 1, string::char_len(t)) { Ok(r) => r, Err(e) => "" };
+      if tag == "s" { return core::ok(androidapi::unescape(body)); }
+      return core::err("android::protocol", "expected a string, got '" + tag + "'");
+    }
+  }
+}
+
+fn net_int(op: string) -> Result<int64> {
+  match net_answer(op) {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(t) => {
+      if string::char_len(t) == 0 { return core::err("android::protocol", "an answer with no value"); }
+      let tag = match string::slice(t, 0, 1) { Ok(r) => r, Err(e) => "" };
+      let body = match string::slice(t, 1, string::char_len(t)) { Ok(r) => r, Err(e) => "" };
+      if tag == "i" { return core::ok(pint(body)); }
+      return core::err("android::protocol", "expected a number, got '" + tag + "'");
+    }
+  }
+}
+
+// One HTTPS (or, where the app's network policy allows it, http) request. `headers` is one
+// "Name: value" per line or ""; `body` is the request body or "". The reply is a Reply whatever its
+// status; a failure to reach the server is an Err.
+pub fn https(method: string, url: string, headers: string, body: string) -> Result<Reply> {
+  return https_with_timeout(method, url, headers, body, 0);
+}
+
+// The same, with a read timeout in milliseconds (0 uses the wrapper's 30 s). A timeout is
+// Err("android::net_timeout").
+pub fn https_with_timeout(method: string, url: string, headers: string, body: string, read_ms: int64) -> Result<Reply> {
+  let op = "N " + method + " " + androidapi::escape(url) + " " + tok(headers) + " " + tok(body) + " " + to_string(read_ms);
+  match net_text(op) {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(frame) => { return parse_reply(frame); }
+  }
+}
+
+// The reply frame: the status, then one header per line, then an empty line, then the body verbatim.
+// Split on the first empty line rather than on every newline, so a body keeps its own newlines.
+fn parse_reply(frame: string) -> Result<Reply> {
+  let n = string::char_len(frame);
+  let at = string::find(frame, "\n\n") ?? n;
+  let head = match string::slice(frame, 0, at) { Ok(r) => r, Err(e) => "" };
+  var body = "";
+  if at + 2 <= n { body = match string::slice(frame, at + 2, n) { Ok(r) => r, Err(e) => "" }; }
+  let lines = string::split(head, "\n");
+  if lines.len() == 0 { return core::err("android::protocol", "a reply with no status line"); }
+  let status = pint(lines[0]);
+  if status == 0 { return core::err("android::protocol", "a reply whose first line is not a status: " + lines[0]); }
+  var headers = "";
+  var i: uint64 = 1;
+  while i < lines.len() {
+    if string::char_len(lines[i]) > 0 {
+      if string::char_len(headers) > 0 { headers = headers + "\n"; }
+      headers = headers + lines[i];
+    }
+    i += 1;
+  }
+  return core::ok(Reply { status: status, headers: headers, body: body });
+}
+
+// Opens one WebSocket and completes the handshake before returning: an id means the server accepted
+// the connection. The connection belongs to this program and is released by ws_close.
+pub fn ws_open(url: string) -> Result<int64> {
+  return ws_open_headers(url, "");
+}
+
+// The same with request headers (an Authorization line, a subprotocol): one "Name: value" per line.
+pub fn ws_open_headers(url: string, headers: string) -> Result<int64> {
+  return net_int("S " + androidapi::escape(url) + " " + tok(headers));
+}
+
+pub fn ws_send(h: int64, text: string) -> Result<bool> {
+  match net_answer("T " + to_string(h) + " " + androidapi::escape(text)) {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(t) => { return core::ok(true); }
+  }
+}
+
+// Bytes that are not UTF-8 text, as standard base64. Err("android::bad_b64") for text that is not
+// base64, rather than sending something else.
+pub fn ws_send_bytes(h: int64, base64_text: string) -> Result<bool> {
+  match net_answer("B " + to_string(h) + " " + base64_text) {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(t) => { return core::ok(true); }
+  }
+}
+
+// One message, waiting up to timeout_ms for it (0 waits indefinitely). Control frames never surface:
+// a ping is answered, a pong is dropped. A timeout is Ok(Msg{kind:"timeout"}), not an error, because
+// a reader loop asks again; a broken connection is an Err.
+pub fn ws_recv(h: int64, timeout_ms: int64) -> Result<Msg> {
+  match net_text("R " + to_string(h) + " " + to_string(timeout_ms)) {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(t) => {
+      if string::char_len(t) == 0 { return core::err("android::protocol", "an empty message"); }
+      let kind = match string::slice(t, 0, 1) { Ok(r) => r, Err(e) => "" };
+      let rest = match string::slice(t, 1, string::char_len(t)) { Ok(r) => r, Err(e) => "" };
+      if kind == "m" { return core::ok(Msg { kind: "text", text: rest, code: 0 }); }
+      if kind == "d" { return core::ok(Msg { kind: "binary", text: rest, code: 0 }); }
+      if kind == "c" { return core::ok(Msg { kind: "close", text: "", code: pint(rest) }); }
+      if kind == "t" { return core::ok(Msg { kind: "timeout", text: "", code: 0 }); }
+      return core::err("android::protocol", "unknown message kind '" + kind + "'");
+    }
+  }
+}
+
+// Sends a close frame, waits briefly for the peer's, and closes the socket. The id is gone after
+// this call: a second ws_close on it is Err("android::bad_handle"), which is how a double close shows
+// up where it happened.
+pub fn ws_close(h: int64) -> Result<bool> {
+  match net_answer("X " + to_string(h)) {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(t) => { return core::ok(true); }
+  }
+}
+
+// Holds the process up for the length of a long-lived connection: a foreground service (with its
+// notification, which the platform requires) and the partial wake lock that keeps the CPU awake for
+// a socket read with the screen off. Answers Ok(true) when the service reports itself running.
+//
+// This is what makes a WebSocket survive the app going to the background. Without it the process is
+// a background process and Android may kill it whenever it likes. Ok(false) means the service did
+// not come up (a manifest without the permissions, or the platform refusing) - the connection still
+// works while the app is in front.
+pub fn net_hold(title: string, body: string) -> Result<bool> {
+  match net_answer("F on " + tok(title) + " " + tok(body)) {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(t) => { return core::ok(t == "running"); }
+  }
+}
+
+// Stops it. Ok(false) when it was not running any more.
+pub fn net_release() -> Result<bool> {
+  match net_answer("F off") {
+    Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
+    Ok(t) => { return core::ok(t == "stopped" || t == "stopping"); }
+  }
+}
+
+// ---- tests (ruu test) ------------------------------------------------------------------------
+
+fn test_parse_reply() {
+  match parse_reply("200\nx-ruu: 1\n\nhello") {
+    Ok(r) => {
+      testing::check(r.status == 200, "status");
+      testing::check(r.headers == "x-ruu: 1", "headers");
+      testing::check(r.body == "hello", "body");
+    }
+    Err(e) => { testing::fail("200 reply"); }
+  }
+  // A body with its own blank line and newlines keeps them: the split is on the first empty line.
+  match parse_reply("201\n\na\n\nb\n") {
+    Ok(r) => { testing::check(r.body == "a\n\nb\n", "a body keeps its blank lines"); }
+    Err(e) => { testing::fail("201 reply"); }
+  }
+  // No headers at all.
+  match parse_reply("204\n\n") {
+    Ok(r) => { testing::check(r.status == 204 && r.body == "" && r.headers == "", "no headers"); }
+    Err(e) => { testing::fail("204 reply"); }
+  }
+  match parse_reply("notastatus\n\nx") {
+    Ok(r) => { testing::fail("a reply with no status must not parse"); }
+    Err(e) => { testing::check(core::error_code(e) == "android::protocol", "protocol code"); }
+  }
+}
+
+fn test_net_answers() {
+  // The bridge's words, mapped to this module's errors, without a bridge to ask.
+  match parse_ok("ok s%20x") {
+    Ok(t) => { testing::check(t == "s%20x", "the value token keeps its escapes until net_text unescapes it"); }
+    Err(e) => { testing::fail("ok answer"); }
+  }
+  match parse_ok("error net_tls CertificateException: no peer") {
+    Ok(t) => { testing::fail("an error line must not parse as a value"); }
+    Err(e) => {
+      testing::check(core::error_code(e) == "android::net_tls", "code: " + core::error_code(e));
+      testing::check(core::error_message(e) == "CertificateException: no peer", "detail: " + core::error_message(e));
+    }
+  }
+  match parse_ok("error ws_status HTTP/1.1 400 Bad Request") {
+    Ok(t) => { testing::fail("an error line must not parse as a value"); }
+    Err(e) => {
+      testing::check(core::error_code(e) == "android::ws_status", "code");
+      testing::check(core::error_message(e) == "HTTP/1.1 400 Bad Request", "the detail keeps its spaces");
+    }
+  }
+  match parse_ok("") {
+    Ok(t) => { testing::fail("an empty answer is an error"); }
+    Err(e) => { testing::check(core::error_code(e) == "android::protocol", "empty"); }
+  }
+  match parse_ok("garbage") {
+    Ok(t) => { testing::fail("an answer that is neither ok nor error must not parse"); }
+    Err(e) => { testing::check(core::error_code(e) == "android::protocol", "garbage"); }
+  }
+  testing::check(tok("") == "-", "an empty value crosses as a dash");
+  testing::check(tok("a b") == "a%20b", "a value crosses escaped");
 }

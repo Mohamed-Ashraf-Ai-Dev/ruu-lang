@@ -2855,6 +2855,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       public void ask(String permission, int code) { requestPermissions(new String[]{ permission }, code); }
       public Object context() { return MainActivity.this; }
       public String permState(String permission) { return permStateOf(permission); }
+      // The network path's foreground service, asked for from Ruu's thread.
+      public String foreground(boolean on, String title, String body) { return startHold(on, title, body); }
     });
     try {
       init(b);
@@ -2870,6 +2872,43 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
   private void note(String s) {
     try { traceView.setText(traceView.getText() + s + "\n"); } catch (Throwable ignored) { }
+  }
+
+  // The network path's foreground service, called from Ruu's thread through the direct bridge
+  // (Bridge op F). "We asked for it" and "it is running" are different answers, and a program that
+  // shows one as the other is a program that lies about being protected: so this waits briefly for
+  // the service to report itself running and answers with what it saw.
+  //
+  // Why a foreground service at all: a socket that is idle looks exactly like an app with nothing to
+  // do, and Android kills a background process whenever it likes. The service, with its notification,
+  // is the platform's own way of saying "still connected"; the wake lock inside it is what keeps the
+  // CPU awake long enough for a socket read to complete with the screen off.
+  private String startHold(boolean on, String title, String body) {
+    try {
+      Intent si = new Intent(this, WorkService.class);
+      if (!on) {
+        si.setAction(WorkService.ACTION_STOP);
+        startService(si);
+        long t0 = System.currentTimeMillis();
+        while (WorkService.running && System.currentTimeMillis() - t0 < 1500) sleepQuiet(25);
+        return WorkService.running ? "stopping" : "stopped";
+      }
+      si.setAction(WorkService.ACTION_START);
+      si.putExtra(WorkService.EXTRA_HOLD, true);
+      si.putExtra(WorkService.EXTRA_TITLE, title == null || title.length() == 0 ? "Connected" : title);
+      si.putExtra(WorkService.EXTRA_BODY, body == null ? "" : body);
+      if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(si); else startService(si);
+      long t0 = System.currentTimeMillis();
+      while (!WorkService.running && System.currentTimeMillis() - t0 < 1500) sleepQuiet(25);
+      return WorkService.running ? "running" : "stopped";
+    } catch (Throwable t) {
+      Alarms.log(this, "hold-failed " + t.getClass().getName() + ": " + t.getMessage());
+      return "failed";
+    }
+  }
+
+  private static void sleepQuiet(long ms) {
+    try { Thread.sleep(ms); } catch (Throwable ignored) { }
   }
 
   private void init(Bundle b) {

@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const bridge = join(root, 'compiler/backend/apk/wrapper/dev/ruu/app0/Bridge.java');
+const netJava = join(root, 'compiler/backend/apk/wrapper/dev/ruu/app0/Net.java');
 const harness = join(root, 'tests/bridge/BridgeHarness.java');
 
 const has = (cmd) => spawnSync('sh', ['-c', `command -v ${cmd}`], { encoding: 'utf8' }).status === 0;
@@ -35,7 +36,7 @@ test('the bridge marshals, batches and reports errors the way its docs say', { t
   try {
     const build = spawnSync(cc.cmd, [
       ...cc.args, '-source', '1.8', '-target', '1.8', '-encoding', 'UTF-8', '-nowarn',
-      '-d', out, bridge, harness,
+      '-d', out, bridge, netJava, harness,
     ], { encoding: 'utf8' });
     assert.equal(build.status, 0, `compiling the bridge failed:\n${build.stdout}${build.stderr}`);
 
