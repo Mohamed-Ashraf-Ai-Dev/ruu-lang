@@ -12,6 +12,11 @@ name: masrofy
 # computes its tap scale from `wm size` instead of hardcoding pixels for one device.
 
 on:
+  # A push to this branch runs it, so the branch itself carries the proof: the workflow does not
+  # have to be on the default branch to be dispatchable, and nothing is merged to get a run.
+  push:
+    branches:
+      - masrofy-app
   workflow_dispatch:
     inputs:
       api_level:
