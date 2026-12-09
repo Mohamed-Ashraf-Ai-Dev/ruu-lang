@@ -27,9 +27,11 @@
 // foot, or a hurtbox the player never sees is ONE body: one mass, one pair, one contact event, one id
 // in every answer. The solver holds two points and one normal per pair, so the two deepest points that
 // share the deepest normal are the points kept - a body on two feet gets one point per foot, which is
-// what keeps it level: measured at y 1.9949999999999999 and 3.5e-16 rad after 240 steps on a floor
-// whose top is 0.5, against y 1.9957 and 0.0013 rad for the same body standing on a single foot one
-// unit below its centre. Queries name the body and never a part: a ray that meets a part reports the
+// what keeps it level: measured with sleeping off at y 1.9947369041499146 and 0.000525900184056341 rad
+// after 240 steps on a floor whose top is 0.5, and that is what (ax) asserts. The y 1.9949999999999999
+// and 3.5e-16 rad this read before were taken with sleeping on and were the pose the body froze at:
+// converged it sits 2.63e-4 lower and leans 5.3e-4 rad, so the old figure was a frozen balance rather
+// than a held one. Queries name the body and never a part: a ray that meets a part reports the
 // body's id, and the point, circle and box queries list a body once however many of its shapes
 // overlap. A part is geometry, not mass: `set_mass` and the inertia still describe the body's own
 // shape, so a game that needs the mass to follow its outline passes the outline to `add_polygon` and
