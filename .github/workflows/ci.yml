@@ -1077,10 +1077,30 @@ jobs:
   # this file it can be dispatched on the branch it is being tested on.
   #
   # Compile only: nothing is installed or run here, and the APKs go to $RUNNER_TEMP, never into
-  # the checkout. The emulator workflow is where two of these apps actually run. The list is
-  # discovered from examples/*/ruu.json, so a new example is covered the moment it lands and a
-  # deleted one cannot leave a stale entry behind. Every example is attempted even after one
-  # fails, and the job fails at the end with the whole table, so one break cannot hide the others.
+  # the checkout. The emulator workflow is where two of these apps actually run. Every project is
+  # attempted even after one fails, and the job fails at the end with the whole table, so one break
+  # cannot hide the others.
+  #
+  # WHAT THIS LOOP COVERS, and what it does not. The sentence that used to stand here - "the list is
+  # discovered from examples/*/ruu.json, so a new example is covered the moment it lands" - was true
+  # of less than it claimed, and it was read as covering every example. Measured on 96c75e73:
+  #
+  #   - The list is examples/*/ruu.json, so a directory that ships a project is covered and a deleted
+  #     project cannot leave a stale entry behind. 24 of the 40 directories under examples/ ship one.
+  #     The other 16 do not - bench, c_abi, canvas, demo, game, gfx, gl, gpu, iter, js, leak, lib,
+  #     macros, site, ui, web - and their 85 .ruu files are never seen by this loop. examples/game is
+  #     built by game-bench-apk instead and physlab-apk passes --module-root, but nothing enumerates
+  #     the rest, so a new .ruu in one of those directories is covered by no job at all.
+  #   - ONE FILE PER PROJECT: the declared entry, plus whatever that entry imports. The 24 projects
+  #     hold 72 .ruu files and 41 of them are not reachable from their own entry. kit-demo-ar is the
+  #     case that showed it: entry kitdemo.ruu, while arabicpos.ruu and arabictest.ruu are separate
+  #     programs in the same directory that nothing compiled, so changing gsub::find_table's
+  #     signature at 22e2224e broke both of them and this job stayed green.
+  #
+  # So a new example is covered here only if it ships a ruu.json AND puts the code worth compiling in
+  # the declared entry. Anything else needs its own job, or an entry that imports it. Until there is
+  # a per-directory check, read this job as covering the 24 declared entries and nothing more.
+  #
   # The android surface - manifest writers, APK and AAB builders, the package rule, the lifecycle
   # and surface suites - runs on every push here, because the only job that carried it is `test`,
   # which is gated on workflow_dispatch and schedule. That left a regression introduced at 08:00

@@ -134,14 +134,23 @@ camera_service_event_log_truncated() { # camera_service_event_log_truncated <dum
 # "CONNECT device ...", so an unanchored search counts every disconnect as a connect as well (it did,
 # in the first draft of this: 60 closes read as 120 connects). Exit 2 when the event log is not there.
 camera_service_events_for_pid() { # camera_service_events_for_pid <dumpsys file> <pid> <CONNECT|DISCONNECT>
-  local dump=$1 pid=$2 kind=$3 n
+  local dump=$1 pid=$2 kind=$3 n text
   [ -r "$dump" ] || return 2
-  tr -d '\r' < "$dump" | grep -q 'Camera service events log' || return 2
+  # `tr ... | grep -q` under `set -o pipefail` reports failure on a dump that matches: grep -q exits
+  # at the first match, tr is still writing and takes SIGPIPE, and pipefail turns that into status
+  # 141, so the guard returned 2 on a good dump with nothing on either stream. Measured on a file
+  # that certainly contains the string: 110 of 200 runs returned non-zero with grep -q, 0 of 200 with
+  # the string read once and matched by the shell itself. Read the dump once and match it here.
+  text=$(tr -d '\r' < "$dump")
+  case $text in
+    *'Camera service events log'*) ;;
+    *) return 2 ;;
+  esac
   # The emulator stamps every event: "  12-08 10:14:40 : CONNECT device 10 client for package
   # dev.ruu.cameraloop (PID 11511)". Anchoring at the start of the line matched nothing at all, which
   # is how run 48036396873 reported 0 connects for a PID that ran 60 sessions. The kind still has to
   # start a word, because "DISCONNECT" contains "CONNECT".
-  n=$(tr -d '\r' < "$dump" | grep -cE "(^|[^A-Z])${kind} device .* \(PID ${pid}\)$" || true)
+  n=$(grep -cE "(^|[^A-Z])${kind} device .* \(PID ${pid}\)$" <<<"$text" || true)
   printf '%s\n' "${n:-0}"
   return 0
 }
