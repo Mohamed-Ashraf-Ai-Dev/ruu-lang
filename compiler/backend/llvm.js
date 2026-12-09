@@ -17309,6 +17309,10 @@ static unsigned char* g_fb = 0;
 static int64_t g_fb_w = 0, g_fb_h = 0;
 int64_t ruu_gfx_fb_init(int64_t w, int64_t h) {
   if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return 0;
+  // Same size: keep the buffer. A surface that returns at the size it left at (a resume, an inset
+  // change) must not free and fault in ten megabytes again. The buffer is not zeroed on reuse;
+  // new_canvas_scaled fills it straight after, which is the contract callers rely on.
+  if (g_fb && g_fb_w == w && g_fb_h == h) return 1;
   free(g_fb);
   g_fb = (unsigned char*)malloc((size_t)w * (size_t)h * 4);
   if (!g_fb) { g_fb_w = 0; g_fb_h = 0; return 0; }
