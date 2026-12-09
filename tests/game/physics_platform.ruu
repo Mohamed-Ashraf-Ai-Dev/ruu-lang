@@ -2666,5 +2666,54 @@ fn main() {
     to_string(bn_plain.len()) + " bodies with the slope cell met at y " + to_string(bn_plain_y));
   if !bn_ok { fails += 1; }
 
+  // (bo) One-way platforms from the grid: the kinds array carries the whole vocabulary, -1 solid, 0..3 the
+  // slope directions and 4 a one-way platform. A body lands on a one-way cell from above and passes through
+  // it from below, and the solid cells on either side of the special ones still merge and stay solid.
+  var wbo = physics::new(0.0, 9.81);
+  var bo_cells: Vec<int32> = Vec::new();
+  bo_cells.push(1); bo_cells.push(1); bo_cells.push(1); bo_cells.push(1);
+  bo_cells.push(0); bo_cells.push(0); bo_cells.push(0); bo_cells.push(0);
+  var bo_kinds: Vec<int32> = Vec::new();
+  bo_kinds.push(physics::TILE_SOLID as int32);
+  bo_kinds.push(physics::SLOPE_RISES_RIGHT as int32);
+  bo_kinds.push(physics::TILE_ONE_WAY as int32);
+  bo_kinds.push(physics::TILE_SOLID as int32);
+  var bo_j: int64 = 0;
+  while bo_j < 4 {
+    bo_kinds.push(physics::TILE_SOLID as int32);
+    bo_j += 1;
+  }
+  let bo_ids = physics::add_tiles_with_slopes(&mut wbo, &bo_cells, 4, 1.0, 0.0, 0.0, &bo_kinds);
+  let bo_solid_oneway = physics::is_one_way(&wbo, bo_ids[0]);
+  let bo_slope_oneway = physics::is_one_way(&wbo, bo_ids[2]);
+  let bo_platform_oneway = physics::is_one_way(&wbo, bo_ids[3]);
+  let bo_ray = physics::raycast(&wbo, 2.5, -2.0, 0.0, 4.0);
+  let bo_ray_y = (bo_ray ?? physics::no_ray()).y;
+  // A box dropped from above lands on the platform: the cell spans y 0..1, so its top face is y 0 and a 0.5
+  // box rests with its centre at -0.25.
+  let bo_drop = physics::add_box(&mut wbo, 2.5, -2.0, 0.5, 0.5, 1.0);
+  var bok: int64 = 0;
+  while bok < 40 {
+    physics::step(&mut wbo, 1.0 / 60.0);
+    bok += 1;
+  }
+  let bo_drop_y = physics::y(&wbo, bo_drop);
+  // The one-way rule is a rule about casts, which is where the character controller lives, and not about
+  // the contact solver: a dynamic body is stopped from both sides. That is what the module does and what the
+  // docs say, and the first version of this case asserted the other thing and was wrong, not the engine.
+  let bo_up = physics::cast_circle(&wbo, 2.5, 3.0, 0.25, 0.0, -2.0);
+  let bo_down = physics::cast_circle(&wbo, 2.5, -2.0, 0.25, 0.0, 4.0);
+  let bo_up_hits = !(bo_up == none);
+  let bo_down_hits = !(bo_down == none);
+  let bo_ok = bo_ids.len() == 4 && !bo_solid_oneway && !bo_slope_oneway && bo_platform_oneway &&
+    fmath::abs(bo_ray_y) < 0.001 && fmath::abs(bo_drop_y + 0.25) < 0.02 && !bo_up_hits && bo_down_hits;
+  print((if bo_ok { "PASS " } else { "FAIL " }) +
+    "one-way platforms come from the grid: the grid gave " + to_string(bo_ids.len()) + " bodies, the solid cell is " +
+    "one-way " + yn(bo_solid_oneway) + ", the slope cell " + yn(bo_slope_oneway) + ", the platform " +
+    yn(bo_platform_oneway) + ", a ray meets the platform at y " + to_string(bo_ray_y) + ", a box dropped from above " +
+    "rests at y " + to_string(bo_drop_y) + " against -0.25, a disc cast up from below hits it " + yn(bo_up_hits) +
+    ", and a disc cast down from above hits it " + yn(bo_down_hits));
+  if !bo_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }

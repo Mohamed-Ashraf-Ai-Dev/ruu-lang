@@ -731,6 +731,10 @@ pub const SLOPE_RISES_RIGHT: int64 = 0;
 pub const SLOPE_RISES_LEFT: int64 = 1;
 pub const SLOPE_CEIL_RISES_RIGHT: int64 = 2;
 pub const SLOPE_CEIL_RISES_LEFT: int64 = 3;
+// The two grid cell kinds that are not a slope direction. -1 is an ordinary solid cell and 4 is a
+// one-way platform, which a body lands on from above and passes through from below.
+pub const TILE_SOLID: int64 = -1;
+pub const TILE_ONE_WAY: int64 = 4;
 
 fn slope_verts(x: float64, y: float64, width: float64, height: float64, dir: int64) -> Vec<float64> {
   let l = x - width * 0.5;
@@ -5181,9 +5185,11 @@ fn solid_rects(cells: &Vec<int32>, cols: int64, slopes: &Vec<int32>) -> Vec<int6
   return out;
 }
 
-fn tile_solid(cells: &Vec<int32>, slopes: &Vec<int32>, at: int64) -> bool {
+fn tile_solid(cells: &Vec<int32>, kinds: &Vec<int32>, at: int64) -> bool {
   if cells[at as uint64] == 0 { return false; }
-  if at < slopes.len() as int64 && slopes[at as uint64] >= 0 { return false; }
+  // A cell with a kind is something other than solid: a slope, or a one-way platform. Solid is -1, and a
+  // grid read through add_tiles has no kinds array at all, which is why an empty one means all solid.
+  if at < kinds.len() as int64 && kinds[at as uint64] != TILE_SOLID as int32 { return false; }
   return true;
 }
 
@@ -5192,10 +5198,18 @@ pub fn add_tiles(w: &mut World, cells: &Vec<int32>, cols: int64, tile: float64, 
   return add_tiles_with_slopes(w, cells, cols, tile, x0, y0, &no_slopes);
 }
 
-// The grid with slopes: the same cells array with the same meaning - a non-zero cell is solid - plus a
-// second array of the same length saying which cells are slopes instead, -1 for solid or empty and one of
-// the four SLOPE_ directions for a slope. A slope cell is not merged into a rectangle with its neighbours,
-// because a triangle is not a rectangle; the solid cells merge exactly as they do in add_tiles.
+// The grid with slopes and one-way platforms: the same cells array with the same meaning - a non-zero cell
+// is solid - plus a second array of the same length giving each cell's kind. The whole vocabulary:
+//
+//   TILE_SOLID (-1)        an ordinary solid cell; merges with its solid neighbours into rectangles
+//   SLOPE_RISES_RIGHT (0)  a slope, solid under the diagonal from the bottom-left corner to the top-right
+//   SLOPE_RISES_LEFT (1)   a slope, solid under the diagonal from the top-left corner to the bottom-right
+//   SLOPE_CEIL_RISES_RIGHT (2)  a slope, solid above the diagonal from the top-left corner to the bottom-right
+//   SLOPE_CEIL_RISES_LEFT (3)   a slope, solid above the diagonal from the top-right corner to the bottom-left
+//   TILE_ONE_WAY (4)       a one-way platform: landed on from above, passed through from below
+//
+// Neither a slope nor a one-way cell merges with its neighbours, because a triangle is not a rectangle and
+// a one-way platform is a statement about that cell; the solid cells merge exactly as they do in add_tiles.
 //
 // Ids come back solids first in the same row-major order add_tiles uses, then the slope cells in row-major
 // order, so a game that only wants the solid bodies can read the first `solid count` of them and a caller
@@ -5222,8 +5236,16 @@ pub fn add_tiles_with_slopes(w: &mut World, cells: &Vec<int32>, cols: int64, til
     var c: int64 = 0;
     while c < cols {
       let at = r * cols + c;
-      if slopes.len() != 0 && cells[at as uint64] != 0 && slopes[at as uint64] >= 0 {
-        out.push(add_tile_slope(w, c, r, tile, x0, y0, slopes[at as uint64] as int64));
+      if slopes.len() != 0 && cells[at as uint64] != 0 {
+        let kind = slopes[at as uint64] as int64;
+        if kind >= 0 && kind <= 3 {
+          out.push(add_tile_slope(w, c, r, tile, x0, y0, kind));
+        }
+        if kind == TILE_ONE_WAY {
+          let cx = x0 + (c as float64 + 0.5) * tile;
+          let cy = y0 + (r as float64 + 0.5) * tile;
+          out.push(add_oneway_box(w, cx, cy, tile, tile));
+        }
       }
       c += 1;
     }
