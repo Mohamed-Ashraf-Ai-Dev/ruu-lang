@@ -31,6 +31,8 @@ extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
 extern "C" fn ruu_gfx_swap() -> int64;
 extern "C" fn ruu_gfx_sleep(ms: int64);
 extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string;
+extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 
 // The back count the wrapper keeps in files/back.txt: one more per press.
 fn back_count() -> int64 {
@@ -277,6 +279,24 @@ fn main() {
         // What the first paint actually spent itself on: the masks it baked and the layouts it
         // cached. Warm, the same screen paints in tens of milliseconds, so the difference is here.
         print("masrofy stage firstpaint masks " + shapedraw::mask_stats() + " memo " + shape::memo_stats() + " shadow " + gfx::shadow_stats());
+      }
+      if frames == 0 {
+        // The pixel seam's price on this device: 100k reads and 100k writes of the same pixel back
+        // (the picture does not change), timed once, so the cost per crossing is measured.
+        let tk0 = time::now_millis();
+        var kk: int64 = 0;
+        var sink: int64 = 0;
+        unsafe {
+          while kk < 100000 { sink += ruu_gfx_fb_get(5, 5); kk += 1; }
+        }
+        let tk1 = time::now_millis();
+        kk = 0;
+        unsafe {
+          let v0: int64 = ruu_gfx_fb_get(5, 5);
+          while kk < 100000 { ruu_gfx_fb_set(5, 5, v0); kk += 1; }
+        }
+        let tk2 = time::now_millis();
+        print("masrofy stage seam fb_get_100k_ms " + to_string(tk1 - tk0) + " fb_set_100k_ms " + to_string(tk2 - tk1) + " sink " + to_string(sink % 7));
       }
       var ok: int64 = 0;
       unsafe {
