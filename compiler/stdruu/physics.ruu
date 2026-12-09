@@ -5637,7 +5637,7 @@ fn enc_body(out: &mut Vec<float64>, v: &Body) {
 
 }
 
-fn dec_body(d: &Vec<float64>, at: int64) -> (Body, int64) {
+fn dec_body(d: &Vec<float64>, at: int64, ver: float64) -> (Body, int64) {
   var r = empty_body();
   var a = at;
   r.alive = d[a as uint64] != 0.0;
@@ -5702,12 +5702,14 @@ fn dec_body(d: &Vec<float64>, at: int64) -> (Body, int64) {
   a += 1;
   r.carry_y = d[a as uint64];
   a += 1;
-  r.conv_speed = d[a as uint64];
-  a += 1;
-  r.conv_dir_x = d[a as uint64];
-  a += 1;
-  r.conv_dir_y = d[a as uint64];
-  a += 1;
+  if ver >= 2.0 {
+    r.conv_speed = d[a as uint64];
+    a += 1;
+    r.conv_dir_x = d[a as uint64];
+    a += 1;
+    r.conv_dir_y = d[a as uint64];
+    a += 1;
+  }
   let n_parts = d[a as uint64] as int64;
   a += 1;
   if n_parts < 0 || n_parts > 100000000 { return (empty_body(), -1); }
@@ -6138,7 +6140,7 @@ fn dec_joint(d: &Vec<float64>, at: int64) -> (Joint, int64) {
 // release carries, and that one cannot move again without a bump.
 pub fn save(w: &World) -> Vec<float64> {
   var out: Vec<float64> = Vec::new();
-  out.push(1.0);                       // format version
+  out.push(2.0);                       // format version: 1 is before a body carried a conveyor, 2 is with it
   out.push((if w.sleep_enabled { 1.0 } else { 0.0 }));
   out.push(w.gx as float64);
   out.push(w.gy as float64);
@@ -6201,7 +6203,11 @@ pub fn save(w: &World) -> Vec<float64> {
 
 pub fn load(w: &mut World, d: &Vec<float64>) -> bool {
   if d.len() < 2 { return false; }
-  if d[0 as uint64] != 1.0 { return false; }
+  // Version 1 is the body record before a conveyor: no conv_speed, no direction. Version 2 is that record plus
+  // the three fields. Both load, because a save written by an earlier build of this branch is still someone's
+  // work and a format that grows silently is how that work is lost.
+  let ver = d[0 as uint64];
+  if ver != 1.0 && ver != 2.0 { return false; }
   var a: int64 = 1;
   var nw = new(w.gx, w.gy);
   nw.sleep_enabled = d[a as uint64] != 0.0;
@@ -6261,7 +6267,7 @@ pub fn load(w: &mut World, d: &Vec<float64>) -> bool {
   if nb < 0 || nb > 1000000 { return false; }
   var i: int64 = 0;
   while i < nb {
-    let (b, na) = dec_body(d, a);
+    let (b, na) = dec_body(d, a, ver);
     if na < 0 { return false; }
     a = na;
     nw.bodies.push(b);
