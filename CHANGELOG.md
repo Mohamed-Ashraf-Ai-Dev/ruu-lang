@@ -13,6 +13,13 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   and a 50 degree face still stops it. A program that relied on the old value stops at 41.4 degrees
   only if it passes `slope` explicitly; one that used the default now climbs a 45 degree slope.
 
+- **Behaviour change: a one-way platform is now one-way for dynamic bodies too.** Until now the one-way
+  rule lived only in the cast path, so a crate dropped on a one-way platform was stopped from both
+  sides by the solver. `rebuild_pairs` now drops the manifold when the one-way body's normal-y sign
+  says the other body is below it: a crate dropped from above rests on the platform, and a crate
+  thrown up from below passes through. A program that relied on a one-way body acting as a solid wall
+  for dynamic bodies will see those bodies pass through it from below.
+
 ## 1.0.1
 
 A patch release that closes one crash. The language, the standard library, the backends and the
