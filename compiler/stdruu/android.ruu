@@ -267,16 +267,22 @@ fn parse_ok(t: string) -> Result<string> {
   return core::err("android::" + code, detail);
 }
 
+// One string value out of a tagged token. The bridge answers "ok s<value>", so the value a caller
+// compares against a word is the token without its tag: comparing the token itself to "running" is
+// a comparison that can never be true, and it reads as a broken hold for a service that is running.
+// Every comparison against a bridge word goes through here.
+fn string_value(t: string) -> Result<string> {
+  if string::char_len(t) == 0 { return core::err("android::protocol", "an answer with no value"); }
+  let tag = match string::slice(t, 0, 1) { Ok(r) => r, Err(e) => "" };
+  let body = match string::slice(t, 1, string::char_len(t)) { Ok(r) => r, Err(e) => "" };
+  if tag == "s" { return core::ok(androidapi::unescape(body)); }
+  return core::err("android::protocol", "expected a string, got '" + tag + "'");
+}
+
 fn net_text(op: string) -> Result<string> {
   match net_answer(op) {
     Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
-    Ok(t) => {
-      if string::char_len(t) == 0 { return core::err("android::protocol", "an answer with no value"); }
-      let tag = match string::slice(t, 0, 1) { Ok(r) => r, Err(e) => "" };
-      let body = match string::slice(t, 1, string::char_len(t)) { Ok(r) => r, Err(e) => "" };
-      if tag == "s" { return core::ok(androidapi::unescape(body)); }
-      return core::err("android::protocol", "expected a string, got '" + tag + "'");
-    }
+    Ok(t) => { return string_value(t); }
   }
 }
 
@@ -399,7 +405,9 @@ pub fn ws_close(h: int64) -> Result<bool> {
 // not come up (a manifest without the permissions, or the platform refusing) - the connection still
 // works while the app is in front.
 pub fn net_hold(title: string, body: string) -> Result<bool> {
-  match net_answer("F on " + tok(title) + " " + tok(body)) {
+  // net_text, not net_answer: the wrapper's answer is "ok s" + the word, and the comparison below
+  // is against the word.
+  match net_text("F on " + tok(title) + " " + tok(body)) {
     Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
     Ok(t) => {
       if t == "running" { return core::ok(true); }
@@ -414,7 +422,7 @@ pub fn net_hold(title: string, body: string) -> Result<bool> {
 
 // Stops it. Ok(false) when it was not running any more.
 pub fn net_release() -> Result<bool> {
-  match net_answer("F off") {
+  match net_text("F off") {
     Err(e) => { return core::err(core::error_code(e), core::error_message(e)); }
     Ok(t) => {
       if t == "stopped" || t == "stopping" { return core::ok(true); }
@@ -456,6 +464,19 @@ fn test_net_answers() {
     Ok(t) => { testing::check(t == "s%20x", "the value token keeps its escapes until net_text unescapes it"); }
     Err(e) => { testing::fail("ok answer"); }
   }
+  // The hold's own answer: "F on" comes back as "ok srunning", and the word the module compares is
+  // "running". Comparing the raw token was a comparison that could never be true, and on a device
+  // it read as a hold that failed for a service that was running.
+  // testing::require, not a bare testing::check: check returns a Result, and a bare call drops it,
+  // so a check that is never required cannot fail.
+  let held = match parse_ok("ok srunning") {
+    Ok(t) => match string_value(t) {
+      Ok(v) => v,
+      Err(e) => "strip failed: " + core::error_message(e),
+    },
+    Err(e) => "parse failed: " + core::error_message(e),
+  };
+  testing::require(testing::check(held == "running", "the tag comes off the hold's answer, got '" + held + "'"), "the hold's answer");
   match parse_ok("error net_tls CertificateException: no peer") {
     Ok(t) => { testing::fail("an error line must not parse as a value"); }
     Err(e) => {
