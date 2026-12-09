@@ -3223,6 +3223,10 @@ const STD_NATIVES = {
   'string::ends_with': { c: 'ruu_std_str_ends_with', args: ['ptr', 'ptr'], ret: 'bool' },
   'string::is_empty': { c: 'ruu_std_str_is_empty', args: ['ptr'], ret: 'bool' },
   'string::char_len': { c: 'ruu_rt_len', args: ['ptr'], ret: 'i64' },
+  // Non-cryptographic content hash: table keys and cheap comparison, never security, and not
+  // stable across releases - the algorithm may change without notice, which is why the name says
+  // what it is for rather than which function it is.
+  'string::hash': { c: 'ruu_std_str_hash', args: ['ptr', 'i64'], ret: 'i64' },
   'string::byte_len': { c: 'ruu_std_str_byte_len', args: ['ptr'], ret: 'i64' },
   'string::count': { c: 'ruu_std_str_count', args: ['ptr', 'ptr'], ret: 'i64' },
   'string::trim': { c: 'ruu_std_str_trim', args: ['ptr'], ret: 'ptr' },
@@ -15297,6 +15301,15 @@ char* ruu_std_crypto_to_hex(const char* b) {
 }
 // ---- binary::*. Same block shape as crypto bytes. Messages follow std/binary.js. ----
 static char* bin_new(int64_t n) { return crypto_block(n); }
+// FNV-1a 64 over the string's bytes in place: no copy, no allocation, no codepoint decode. The
+// bytes matter, not the codepoints - two strings that share codepoints and differ in encoding must
+// not share a key. The accumulator wraps on purpose, so the result is a bit pattern and is signed
+// only because the language has one 64-bit integer type.
+int64_t ruu_std_str_hash(const char* s, int64_t seed) {
+  uint64_t h = (uint64_t)seed;
+  for (const unsigned char* p = (const unsigned char*)s; p && *p; ++p) { h ^= (uint64_t)*p; h *= 1099511628211ULL; }
+  return (int64_t)h;
+}
 static char* bin_from(const unsigned char* d, int64_t n) { char* b = crypto_block(n); if (n) memcpy(b + 8, d, (size_t)n); b[8 + n] = 0; return b; }
 int64_t ruu_std_bin_len(const char* b) { return crypto_len(b); }
 char* ruu_std_core_ok_i64(int64_t v) { return std_ok_i64(v); }
