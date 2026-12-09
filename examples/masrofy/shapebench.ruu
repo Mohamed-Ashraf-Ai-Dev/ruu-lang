@@ -1,0 +1,40 @@
+// shapebench - the host baseline for the first paint's shaping: the same kind of runs the home and
+// welcome screens shape on a cold first paint, each shaped once so the layout memo misses on every
+// one, timed as a single pass. Same source as the app's path (shape::layout_rtl), so the device
+// number can be read against a native one instead of against a guess at the emulator's factor.
+import ttf;
+import shape;
+import app;
+
+fn main() {
+  let fo = app::load_font();
+  var words: Vec<string> = Vec::from([
+    "مصروفي", "ديسمبر ٢٠٢٦", "إجمالي الشهر", "٢٦٧٧٥", "ج.م", "المتبقي", "٢٦٢٢٥", "الميزانية",
+    "٥٣٠٠٠", "٥٠٪", "عدد الحركات", "٧", "المتوسط اليومي", "٨٩", "آخر الحركات", "٧ حركة",
+    "صحة", "٨ ديسمبر", "٤٣٠", "مواصلات", "٦٠", "طعام", "١٩٠", "الرئيسية"
+  ]);
+  let t0 = time::now_millis();
+  var acc: int64 = 0;
+  var i: uint64 = 0;
+  while i < words.len() {
+    let g = shape::layout_rtl(&fo.f, words[i], 340 * 3, 200 * 3, 15 * 3);
+    acc = acc + (g.len() as int64);
+    i += 1;
+  }
+  let t1 = time::now_millis();
+  print("shapebench runs " + to_string(words.len()) + " ms " + to_string(t1 - t0) + " glyphs " + to_string(acc));
+  let t2 = time::now_millis();
+  var acc2: int64 = 0;
+  var j: int64 = 0;
+  while j < 2000000 { acc2 = acc2 + j * 3; j += 1; }
+  let t3 = time::now_millis();
+  print("shapebench calib intloop_2m_ms " + to_string(t3 - t2) + " acc7 " + to_string(acc2 % 7));
+  // 4x the work: if the ratio is not about four, the optimiser ate the loop and the number is not
+  // a measurement of anything.
+  let t4 = time::now_millis();
+  var acc3: int64 = 0;
+  var k: int64 = 0;
+  while k < 8000000 { acc3 = acc3 + k * 3; k += 1; }
+  let t5 = time::now_millis();
+  print("shapebench calib intloop_8m_ms " + to_string(t5 - t4) + " acc7 " + to_string(acc3 % 7));
+}
