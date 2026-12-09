@@ -106,7 +106,7 @@ const FATAL_BOOT = /window-error|unhandled-rejection|compile-failed|run-error/;
  *   report what was actually on the page instead of nothing.
  */
 export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 25, quietMs = 250 } = {}) {
-  const result = { html: '', ready: false, settled: false, timedOut: false, boot: null, error: null, elapsedMs: 0, cleanupError: null };
+  const result = { html: '', ready: false, settled: false, timedOut: false, boot: null, pending: null, error: null, elapsedMs: 0, cleanupError: null };
   const started = Date.now();
   let launched;
   let cdp;
@@ -142,15 +142,26 @@ export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 
     // after the frame callback), so a page that is still working would have to go silent for fifteen
     // frames to be misread as finished.
     if (result.ready) {
+      // A page that counts its own outstanding work can say when it is finished, and that beats any
+      // window: `data-pending` is 0 only when nothing the program started is still running. Quiescence
+      // stays as the condition for pages that do not expose it, and as confirmation for the ones that
+      // do - a page that sets 0 and then keeps writing is a page whose counter is wrong, and the quiet
+      // window catches that.
       const snapshot = async () => evaluate(
-        `(() => { const o = document.getElementById("out"); return (o ? o.textContent.length : -1) + ":" + (document.body.dataset.boot ?? "").length; })()`);
+        `(() => { const o = document.getElementById("out"); return { len: (o ? o.textContent.length : -1), pend: (document.body.dataset.pending ?? null), boot: (document.body.dataset.boot ?? "").length }; })()`);
       let last = await snapshot();
       let changedAt = Date.now();
       while (Date.now() - started < deadlineMs) {
         await sleep(pollMs);
         const now = await snapshot();
-        if (now !== last) { last = now; changedAt = Date.now(); continue; }
-        if (Date.now() - changedAt >= quietMs) break;
+        result.pending = now.pend;
+        if (now.len !== last.len || now.boot !== last.boot || now.pend !== last.pend) {
+          last = now;
+          changedAt = Date.now();
+          continue;
+        }
+        if (Date.now() - changedAt < quietMs) continue;
+        if (now.pend === null || now.pend === '0') break;
       }
       result.settled = Date.now() - changedAt >= quietMs;
     }
