@@ -262,6 +262,24 @@ grounded on every frame.
 
 ### Conveyors
 
+A belt is a surface speed, and so is a spinning platform: the two are one rule. `step_character` moves the
+character by the surface velocity at the point it stands on, minus the ground body's own translation (the carry
+already applied that), plus any conveyor. `point_velocity_x/y(w, id, x, y)` is what reports it, which is
+`omega x r` plus the body's velocity.
+
+- A character 2 units from the pivot of a platform spinning at 1 rad/s was at
+  (2.189774478445381, -0.47514379396521195) after 0.25 rad, against a rotation prediction of
+  (2.1852288026758124, -0.47410450320159886). The 0.005 is the platform's tilt and the contact slop. Before
+  this rule the character did not move at all (x 2.0 to 2.0) and on a tilting box it was airborne in half a
+  second.
+- A platform that does not spin carries nothing: the same character stayed at x 2.0 for 45 frames.
+- A crate on the same spinning platform is dragged by the contact alone, 0.34093690473145016 units from where
+  it started after 0.25 rad, so a rotation carry that moved only characters would be wrong.
+
+What this does not model: a real spinning platform throws a body outward unless friction holds it. A character
+has no friction coefficient in this module, so the surface carry is exact and there is no centrifugal drift. A
+game that wants a character to be flung off a fast turntable has to ask for it; the module will not invent it.
+
 `set_conveyor(w, id, vx)` gives a body a surface speed along x, and `conveyor(w, id)` reads it back. The body
 itself does not move and takes no force, so a belt is usually a static box - and because the rule lives in the
 friction solve, a belt on a kinematic platform is the same rule and not a second feature.
