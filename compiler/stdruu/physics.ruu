@@ -251,6 +251,11 @@ pub struct Body {
   // become three. The direction defaults to +x, so a flat belt is still one number, and the speed defaults to
   // zero, so nothing that existed before changes.
   pub conv_speed: float64, pub conv_dir_x: float64, pub conv_dir_y: float64,
+  // How many fixed steps this body still ignores one-way platforms for: the drop-through a body needs when a
+  // game wants a crate or a body to fall through a jump-through platform the way a character's drop key does.
+  // It is a command with a lifetime, not saved state: a save taken in the middle of a drop restores the body
+  // as not dropping, which is why it does not appear in the save record.
+  pub drop_frames: int64,
   // The shapes this body carries besides its own: `parts` holds a shape id per part and (pox, poy,
   // pang) its offset and angle in the body's frame, so one body can be an L, a T, a hull with a
   // separate head and foot, or a hurtbox the player never sees. They are shapes on THIS body, not
@@ -530,7 +535,7 @@ fn empty_body() -> Body {
     mass: 0.0, inv_mass: 0.0, inertia: 0.0, inv_inertia: 0.0,
     restitution: 0.0, friction: 0.4,
     linear_damping: 0.0, angular_damping: 0.0,
-    gravity_scale: 1.0, sleep_time: 0.0, carry_x: 0.0, carry_y: 0.0, conv_speed: 0.0, conv_dir_x: 1.0, conv_dir_y: 0.0,
+    gravity_scale: 1.0, sleep_time: 0.0, carry_x: 0.0, carry_y: 0.0, conv_speed: 0.0, conv_dir_x: 1.0, conv_dir_y: 0.0, drop_frames: 0,
     parts: Vec::new(), pox: Vec::new(), poy: Vec::new(), pang: Vec::new(),
     trigger: false, trig_prev: Vec::new(), trig_enter: Vec::new(), trig_exit: Vec::new(),
     min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0,
@@ -883,6 +888,21 @@ pub fn set_conveyor_dir(w: &mut World, id: int64, dx: float64, dy: float64) -> b
   w.bodies[id as uint64].conv_dir_y = dy / len;
   wake(w, id);
   return true;
+}
+
+// Let a body fall through one-way platforms for `frames` fixed steps, which is the body-side version of the
+// character's drop key. Only a body with mass can drop: a static platform has nothing to drop.
+pub fn drop_through(w: &mut World, id: int64, frames: int64) -> bool {
+  if !valid(w, id) || frames < 0 { return false; }
+  if w.bodies[id as uint64].inv_mass <= 0.0 { return false; }
+  w.bodies[id as uint64].drop_frames = frames;
+  wake(w, id);
+  return true;
+}
+
+pub fn drop_frames(w: &World, id: int64) -> int64 {
+  if !valid(w, id) { return 0; }
+  return w.bodies[id as uint64].drop_frames;
 }
 
 pub fn conveyor(w: &World, id: int64) -> float64 {
@@ -2027,6 +2047,9 @@ fn world_of(b: &Body, lx: float64, ly: float64) -> (float64, float64) {
 }
 
 fn oneway_man_ok(w: &World, a: int64, b: int64, m: Man) -> bool {
+  // A body that is dropping ignores one-way platforms entirely for as long as the drop lasts, whichever side
+  // of the pair it is on: the question "from above or below" does not apply to something on its way through.
+  if w.bodies[a as uint64].drop_frames > 0 || w.bodies[b as uint64].drop_frames > 0 { return false; }
   if w.bodies[a as uint64].one_way && !(m.ny < 0.0) { return false; }
   if w.bodies[b as uint64].one_way && !(m.ny > 0.0) { return false; }
   return true;
@@ -3192,6 +3215,13 @@ pub fn step(w: &mut World, dt: float64) -> bool {
       let d2 = (glmath::abs(b.vx) + glmath::abs(b.vy)) * w.fixed_dt + glmath::abs(b.w) * w.fixed_dt * s2.br;
       if d2 / size2 > 7.0 && !b.bullet { w.capped += 1; }
     }
+    i += 1;
+  }
+  // The drop-through countdown is in frames, not in substeps: one fixed step is one frame however many
+  // substeps it takes, so a game can say "thirty frames" and get thirty.
+  i = 0;
+  while i < nb {
+    if w.bodies[i as uint64].drop_frames > 0 { w.bodies[i as uint64].drop_frames = w.bodies[i as uint64].drop_frames - 1; }
     i += 1;
   }
   let h = dt / (sub as float64);

@@ -1390,5 +1390,47 @@ fn main() {
     to_string(2000.0 / 60.0) + " units of travel per step against a crate 0.5 units across, so the limit on a lift is the position cap and not the contact");
   if !bt_ok { fails += 1; }
 
+  // (bu) A body can be told to drop through a one-way platform, which is the body-side version of the
+  // character's drop key. For the frames it is told it ignores one-way platforms entirely; when the count runs
+  // out it collides with them again. The crate has a floor below to land on, so "fell through" and "landed"
+  // are two different numbers.
+  var wbu = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wbu, 1.0 / 60.0);
+  let bu_platform = physics::add_oneway_box(&mut wbu, 0.0, 0.0, 4.0, 1.0);
+  let bu_floor = physics::add_static_box(&mut wbu, 0.0, 5.0, 20.0, 1.0);
+  let bu_crate = physics::add_box(&mut wbu, 0.0, -0.76, 0.5, 0.5, 1.0);
+  var bui: int64 = 0;
+  while bui < 15 { physics::step(&mut wbu, 1.0 / 60.0); bui += 1; }
+  let bu_rest = physics::y(&wbu, bu_crate);
+  // A static body has nothing to drop, so the call refuses it.
+  let bu_refused = !physics::drop_through(&mut wbu, bu_floor, 5);
+  let bu_set = physics::drop_through(&mut wbu, bu_crate, 30);
+  let bu_count = physics::drop_frames(&wbu, bu_crate);
+  bui = 0;
+  while bui < 30 { physics::step(&mut wbu, 1.0 / 60.0); bui += 1; }
+  let bu_expired = physics::drop_frames(&wbu, bu_crate);
+  let bu_mid = physics::y(&wbu, bu_crate);
+  bui = 0;
+  while bui < 90 { physics::step(&mut wbu, 1.0 / 60.0); bui += 1; }
+  let bu_landed = physics::y(&wbu, bu_crate);
+  // The control: the same world and the same crate, never told to drop. It stays on the one-way platform,
+  // which is what the platform is for.
+  var wbx = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wbx, 1.0 / 60.0);
+  let bx_platform = physics::add_oneway_box(&mut wbx, 0.0, 0.0, 4.0, 1.0);
+  let bx_floor = physics::add_static_box(&mut wbx, 0.0, 5.0, 20.0, 1.0);
+  let bx_crate = physics::add_box(&mut wbx, 0.0, -0.76, 0.5, 0.5, 1.0);
+  bui = 0;
+  while bui < 135 { physics::step(&mut wbx, 1.0 / 60.0); bui += 1; }
+  let bx_rest = physics::y(&wbx, bx_crate);
+  let bu_ok = bu_refused && bu_set && bu_count == 30 && bu_expired == 0 && fmath::abs(bu_landed - 4.25) < 0.02 &&
+    fmath::abs(bu_rest + 0.7475) < 0.02 && fmath::abs(bx_rest + 0.7475) < 0.02;
+  print((if bu_ok { "PASS " } else { "FAIL " }) +
+    "a body drops through a one-way platform when told to: it rested at y " + to_string(bu_rest) +
+    ", drop_through(30) counted " + to_string(bu_count) + " and expired to " + to_string(bu_expired) +
+    ", 30 frames later it was at y " + to_string(bu_mid) + " and it landed on the floor at y " + to_string(bu_landed) +
+    " against 4.25; the same crate never told to drop stayed at y " + to_string(bx_rest) + ", and a static body was refused");
+  if !bu_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
