@@ -316,7 +316,7 @@ pub fn settings(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h:
   ui::card(c, dx, x, ay, cw, 144, 20, p.card, 40);
   ui::txt(c, f, dx, "عن التطبيق", x + cw - 18, ay + 12, 12, p.muted, 1);
   ui::txt(c, f, dx, "مصروفي", x + cw - 18, ay + 36, 14, p.text, 1);
-  ui::txt(c, f, dx, "1.0.0", x + 18, ay + 36, 12, p.muted, 0);
+  ui::txt(c, f, dx, core::version(), x + 18, ay + 36, 12, p.muted, 0);
   ui::txt(c, f, dx, "دفتر مصاريف شخصي، عربي بالكامل", x + cw - 18, ay + 62, 12, p.muted, 1);
   ui::txt(c, f, dx, "مكتوب بلغة Ruu", x + cw - 18, ay + 86, 12, p.accent, 1);
   ui::txt(c, f, dx, "الخط: Amiri", x + cw - 18, ay + 108, 11, p.muted, 1);
