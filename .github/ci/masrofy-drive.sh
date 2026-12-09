@@ -212,6 +212,27 @@ adb logcat -d > "$SHOTS/logcat.txt" 2>&1 || true
 grep -i masrofy "$SHOTS/logcat.txt" > "$SHOTS/app-log.txt" || true
 cat "$SHOTS/app-log.txt"
 
+# The cold-start number that counts: from the launcher intent to the app's first swapped frame.
+# "Displayed" is the window appearing, which ends before the app has drawn anything (it logged
+# 1.5 s where the first frame came at 3.2 s), so it is printed as "window appears", not as start-up.
+python3 - "$SHOTS/logcat.txt" <<'PYEOF' | tee "$SHOTS/startup.txt"
+import re, sys
+t = open(sys.argv[1], errors="replace").read()
+def ts(s):
+    h, m, x = s.split(":"); return int(h) * 3600 + int(m) * 60 + float(x)
+def at(p):
+    m = re.search(r"(\d\d:\d\d:\d\d\.\d+).*" + p, t)
+    return ts(m.group(1)) if m else None
+st = at(r"ActivityTaskManager: START u0.*masrofy")
+m0 = at(r"stage t0")
+sw = at(r"first_frame swapped")
+d = re.search(r"Displayed com\.moashraf\S+: \+(?:(\d+)s)?(\d+)ms", t)
+if st and m0 and sw:
+    print("masrofy startup: start_to_main_ms %d start_to_first_swap_ms %d window_appears_ms %s" % ((m0 - st) * 1000, (sw - st) * 1000, (int(d.group(1) or 0) * 1000 + int(d.group(2))) if d else "n/a"))
+else:
+    print("masrofy startup: could not find the START / t0 / first_frame swapped lines")
+PYEOF
+
 grep -q 'masrofy font_ok true' "$SHOTS/app-log.txt" || fail "the Amiri font did not load in the app"
 grep -q 'masrofy surface_hash' "$SHOTS/app-log.txt" || fail "the app never read back its own surface"
 echo "masrofy ran and drew every screen"
