@@ -775,23 +775,23 @@ fn test_escape_round_trip() {
   var i: uint64 = 0;
   while i < cases.len() {
     let e = escape(cases[i]);
-    if (string::find(e, " ") ?? 99) != 99 { testing::fail("escape left a space in: " + cases[i]); }
-    if (string::find(e, "\n") ?? 99) != 99 { testing::fail("escape left a newline in: " + cases[i]); }
-    if unescape(e) != cases[i] { testing::fail("round trip changed: " + cases[i]); }
+    if (string::find(e, " ") ?? 99) != 99 { testing::require(testing::fail("escape left a space in: " + cases[i]), "escape_round_trip"); }
+    if (string::find(e, "\n") ?? 99) != 99 { testing::require(testing::fail("escape left a newline in: " + cases[i]), "escape_round_trip"); }
+    if unescape(e) != cases[i] { testing::require(testing::fail("round trip changed: " + cases[i]), "escape_round_trip"); }
     i += 1;
   }
 }
 
 fn test_parse_value() {
-  match parse_value("s") { Ok(r) => { testing::check(r.kind == "string" && r.text == "", "empty string"); } Err(e) => { testing::fail("s"); } }
-  match parse_value("s%20x") { Ok(r) => { testing::check(r.text == " x", "escaped space"); } Err(e) => { testing::fail("s%20x"); } }
-  match parse_value("i-42") { Ok(r) => { testing::check(r.num == -42, "int"); } Err(e) => { testing::fail("i-42"); } }
-  match parse_value("j9000000000000") { Ok(r) => { testing::check(r.num == 9000000000000, "long"); } Err(e) => { testing::fail("j"); } }
-  match parse_value("z1") { Ok(r) => { testing::check(r.flag, "bool"); } Err(e) => { testing::fail("z1"); } }
-  match parse_value("h7") { Ok(r) => { testing::check(r.kind == "object" && r.num == 7, "handle"); } Err(e) => { testing::fail("h7"); } }
-  match parse_value("v") { Ok(r) => { testing::check(r.kind == "void", "void"); } Err(e) => { testing::fail("v"); } }
-  match parse_value("n") { Ok(r) => { testing::check(r.kind == "null", "null"); } Err(e) => { testing::fail("n"); } }
-  match parse_value("q9") { Ok(r) => { testing::fail("an unknown tag must not parse"); } Err(e) => { testing::check(core::error_code(e) == "androidapi::protocol", "unknown tag"); } }
+  match parse_value("s") { Ok(r) => { testing::require(testing::check(r.kind == "string" && r.text == "", "empty string"), "parse_value"); } Err(e) => { testing::require(testing::fail("s"), "parse_value"); } }
+  match parse_value("s%20x") { Ok(r) => { testing::require(testing::check(r.text == " x", "escaped space"), "parse_value"); } Err(e) => { testing::require(testing::fail("s%20x"), "parse_value"); } }
+  match parse_value("i-42") { Ok(r) => { testing::require(testing::check(r.num == -42, "int"), "parse_value"); } Err(e) => { testing::require(testing::fail("i-42"), "parse_value"); } }
+  match parse_value("j9000000000000") { Ok(r) => { testing::require(testing::check(r.num == 9000000000000, "long"), "parse_value"); } Err(e) => { testing::require(testing::fail("j"), "parse_value"); } }
+  match parse_value("z1") { Ok(r) => { testing::require(testing::check(r.flag, "bool"), "parse_value"); } Err(e) => { testing::require(testing::fail("z1"), "parse_value"); } }
+  match parse_value("h7") { Ok(r) => { testing::require(testing::check(r.kind == "object" && r.num == 7, "handle"), "parse_value"); } Err(e) => { testing::require(testing::fail("h7"), "parse_value"); } }
+  match parse_value("v") { Ok(r) => { testing::require(testing::check(r.kind == "void", "void"), "parse_value"); } Err(e) => { testing::require(testing::fail("v"), "parse_value"); } }
+  match parse_value("n") { Ok(r) => { testing::require(testing::check(r.kind == "null", "null"), "parse_value"); } Err(e) => { testing::require(testing::fail("n"), "parse_value"); } }
+  match parse_value("q9") { Ok(r) => { testing::require(testing::fail("an unknown tag must not parse"), "parse_value"); } Err(e) => { testing::require(testing::check(core::error_code(e) == "androidapi::protocol", "unknown tag"), "parse_value"); } }
 }
 
 // A batch answer of twelve lines, with the sixth op failing: every line keeps its own result and
@@ -799,21 +799,21 @@ fn test_parse_value() {
 fn test_batch_answer_attribution() {
   let text = "ok si7\nok sPixel%207\nok sff\nerror no_method nosuch/0\nok z1\nok h3\nok v\nok n\nok d1.5\nok j9000000000000\nok s\nok i0";
   let rs = parse_answers(text);
-  testing::check(rs.len() == 12, "twelve answers");
-  match rs[0] { Ok(r) => { testing::check(r.num == 7, "op 0"); } Err(e) => { testing::fail("op 0"); } }
-  match rs[1] { Ok(r) => { testing::check(r.text == "Pixel 7", "op 1 keeps its own text"); } Err(e) => { testing::fail("op 1"); } }
-  match rs[3] { Ok(r) => { testing::fail("op 3 must be the failure"); } Err(e) => {
-      testing::check(core::error_code(e) == "androidapi::no_method", "op 3 code");
-      testing::check(core::error_message(e) == "nosuch/0", "op 3 detail");
+  testing::require(testing::check(rs.len() == 12, "twelve answers"), "batch_answer_attribution");
+  match rs[0] { Ok(r) => { testing::require(testing::check(r.num == 7, "op 0"), "batch_answer_attribution"); } Err(e) => { testing::require(testing::fail("op 0"), "batch_answer_attribution"); } }
+  match rs[1] { Ok(r) => { testing::require(testing::check(r.text == "Pixel 7", "op 1 keeps its own text"), "batch_answer_attribution"); } Err(e) => { testing::require(testing::fail("op 1"), "batch_answer_attribution"); } }
+  match rs[3] { Ok(r) => { testing::require(testing::fail("op 3 must be the failure"), "batch_answer_attribution"); } Err(e) => {
+      testing::require(testing::check(core::error_code(e) == "androidapi::no_method", "op 3 code"), "batch_answer_attribution");
+      testing::require(testing::check(core::error_message(e) == "nosuch/0", "op 3 detail"), "batch_answer_attribution");
   } }
-  match rs[4] { Ok(r) => { testing::check(r.flag, "op 4 still answered"); } Err(e) => { testing::fail("op 4"); } }
-  match rs[5] { Ok(r) => { testing::check(r.num == 3, "op 5 handle"); } Err(e) => { testing::fail("op 5"); } }
-  match rs[11] { Ok(r) => { testing::check(r.num == 0, "op 11"); } Err(e) => { testing::fail("op 11"); } }
+  match rs[4] { Ok(r) => { testing::require(testing::check(r.flag, "op 4 still answered"), "batch_answer_attribution"); } Err(e) => { testing::require(testing::fail("op 4"), "batch_answer_attribution"); } }
+  match rs[5] { Ok(r) => { testing::require(testing::check(r.num == 3, "op 5 handle"), "batch_answer_attribution"); } Err(e) => { testing::require(testing::fail("op 5"), "batch_answer_attribution"); } }
+  match rs[11] { Ok(r) => { testing::require(testing::check(r.num == 0, "op 11"), "batch_answer_attribution"); } Err(e) => { testing::require(testing::fail("op 11"), "batch_answer_attribution"); } }
 }
 
 fn test_unknown_service_hint() {
   match parse_answer("error unknown_service ") {
-    Ok(r) => { testing::fail("unknown_service must be an error"); }
-    Err(e) => { testing::check(core::error_code(e) == "androidapi::unknown_service", "code"); }
+    Ok(r) => { testing::require(testing::fail("unknown_service must be an error"), "unknown_service_hint"); }
+    Err(e) => { testing::require(testing::check(core::error_code(e) == "androidapi::unknown_service", "code"), "unknown_service_hint"); }
   }
 }
