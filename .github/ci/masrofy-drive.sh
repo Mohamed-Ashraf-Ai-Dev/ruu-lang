@@ -65,10 +65,29 @@ sleep 3
 # read from there rather than assumed: tap a corner first, then ask the app what it received.
 # The probe has to land inside the surface (it starts 145px down, so a tap at y=2 never reaches
 # the app), and on a spot with no handler: logical y=52 is above the app mark on the welcome screen.
-adb shell input tap 540 300 >/dev/null || true
-sleep 3
-OFFY=$(adb logcat -d | tr -d '\r' | sed -n 's/.*rootOnScreen=0,\([0-9][0-9]*\).*/\1/p' | tail -1)
-[ -n "$OFFY" ] || fail "the app never logged where its surface sits on screen"
+# The probe taps, then waits for the app's own line instead of sleeping a fixed time, and taps again
+# if the first tap landed before the loop was reading touches. A fixed sleep made this step fail at
+# random on a build that had passed it: the app was up and its canvas logged, the probe had simply
+# tapped too early. Six taps with ten seconds of looking each, then the logcat tail is printed so a
+# real failure says what the app was doing.
+OFFY=
+for attempt in 1 2 3 4 5 6; do
+  adb shell input tap 540 300 >/dev/null || true
+  look=0
+  while [ "$look" -lt 10 ]; do
+    OFFY=$(adb logcat -d | tr -d '\r' | sed -n 's/.*rootOnScreen=0,\([0-9][0-9]*\).*/\1/p' | tail -1)
+    [ -n "$OFFY" ] && break
+    sleep 1
+    look=$((look + 1))
+  done
+  [ -n "$OFFY" ] && break
+  echo "no touch line after tap $attempt; the app may still be starting"
+done
+if [ -z "$OFFY" ]; then
+  echo '--- last app lines ---'
+  adb logcat -d | tr -d '\r' | grep -i 'masrofy' | tail -20 || true
+  fail "the app never logged where its surface sits on screen"
+fi
 echo "surface offset on screen: y=${OFFY}"
 
 # Layout, in logical pixels, from state.ruu. Every value that depends on the canvas height is
