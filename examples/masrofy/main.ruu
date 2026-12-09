@@ -204,7 +204,7 @@ fn main() {
       state::on_event(&mut a, e.kind, lx, ly, h);
       i += 1;
     }
-    state::tick(&mut a, time::now_millis());
+    state::tick(&mut a, time::now_millis(), h);
     var slow: bool = false;
     if a.need_draw {
       a.need_draw = false;

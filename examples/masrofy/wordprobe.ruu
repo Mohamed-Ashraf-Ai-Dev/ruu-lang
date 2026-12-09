@@ -1,0 +1,44 @@
+// wordprobe - one Arabic word at several sizes, rendered on the host.
+// A shaping question is answered by looking at pixels: the same word at 80, 40, 24, 16 and 10 px
+// in the same font, each written as a PPM. If a long connector appears at one size and not
+// another it is the rasterizer; if it appears at every size it is the font's own glyph.
+
+import gfx;
+import ttf;
+import font_data;
+import ui;
+
+fn load_font() -> ttf::Font {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  var b: bytes = binary::zero(0);
+  match binary::base64_decode(s) {
+    Ok(d) => { b = d; }
+    Err(e) => { b = binary::zero(0); }
+  }
+  return ttf::parse(b);
+}
+
+fn one(f: &ttf::Font, word: string, px: int64, name: string) {
+  let w: int32 = 360;
+  let h: int32 = (px as int32) + 60;
+  var c = gfx::new_canvas(w, h);
+  gfx::clear(&mut c, 0x0B0F1AFF);
+  ui::txt_mid(&mut c, f, 0, word, w / 2, h / 2, px, 0xEFF3FBFF, 2);
+  match fs::write_text(name + ".ppm", gfx::ppm(&c)) {
+    Ok(_) => { print(name + " width " + to_string(ui::tw(f, word, px))); }
+    Err(e) => { print(name + " failed " + e.code); }
+  }
+}
+
+fn main() {
+  let f = load_font();
+  print("glyphs " + to_string(f.num_glyphs));
+  one(&f, "مصروفي", 80, "w80");
+  one(&f, "مصروفي", 40, "w40");
+  one(&f, "مصروفي", 24, "w24");
+  one(&f, "مصروفي", 16, "w16");
+  one(&f, "مصروفي", 10, "w10");
+}
