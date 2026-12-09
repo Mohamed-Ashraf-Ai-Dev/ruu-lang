@@ -372,8 +372,10 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
   return Lay { g: out, w: x_right - xr };
 }
 
-// A UI lays out and draws the same strings every frame, and shaping costs about 0.7 ms per
-// character in gsub::shape_arabic, so the layouts are kept. Three things bound the table: at most
+// A UI lays out and draws the same strings every frame, and one short layout costs about 0.2 ms
+// on a desktop core, so the layouts are kept. It was 0.55 ms while gsub::gb and ttf::gb read every
+// font byte through binary::get, which builds a Result block per byte: about 31,000 of them for a
+// thirteen-character Arabic string. binary::at is that read with no box. Three things bound the table: at most
 // MEMO_MAX entries, a label longer than MEMO_MAX_CHARS is never kept, and a full table stops
 // caching instead of growing without limit.
 //

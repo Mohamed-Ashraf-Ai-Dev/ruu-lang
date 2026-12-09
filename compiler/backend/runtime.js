@@ -2366,6 +2366,12 @@ function ctEqual(a, b) {
 
 const bin = {
   'binary::len': safeNative((b) => BigInt(bytesOf(b).length)),
+  'binary::at': safeNative((b, i) => {
+    const buf = bytesOf(b);
+    const at = Number(strIndex(i));
+    if (!(at >= 0) || at >= buf.length) return 0n;
+    return BigInt(buf[at]);
+  }),
   'binary::get': safeNative((b, i) => {
     const buf = bytesOf(b);
     const at = strIndex(i);

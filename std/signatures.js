@@ -430,6 +430,7 @@ export const SIGNATURES = {
   'binary::len': { params: ['bytes'], ret: 'uint64' },
   'binary::u8': { params: ['uint8'], ret: 'bytes' },
   'binary::get': { params: ['bytes', 'uint64'], ret: 'Result<uint8>' },
+  'binary::at': { params: ['bytes', 'int64'], ret: 'int64' },
   'binary::slice': { params: ['bytes', 'uint64', 'uint64'], ret: 'Result<bytes>' },
   'binary::concat': { params: ['bytes', 'bytes'], ret: 'bytes' },
   'binary::repeat': { params: ['bytes', 'uint32'], ret: 'bytes' },
