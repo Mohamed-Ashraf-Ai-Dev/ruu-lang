@@ -304,6 +304,8 @@ no_shot() { # no_shot <name> <why this stage cannot change the screen>
   # previous stage's picture, poll until two consecutive frames are byte-identical (the screen has
   # settled; bounded to 10 s) and judge the settled frame. A stage that really drew leaves a settled
   # frame that differs, and that still fails. A screen that never settles fails too, naming that.
+  # What this does not cover: a stage that draws something and undraws it inside the settle window is
+  # not detected, because the settled frame is the previous picture again.
   if [ -n "$prev" ] && [ -s "$prev" ] && ! cmp -s "$probe" "$prev"; then
     first_diff=yes
     while [ "$i" -lt 20 ]; do
