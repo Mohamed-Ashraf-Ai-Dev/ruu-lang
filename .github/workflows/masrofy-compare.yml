@@ -1,0 +1,148 @@
+name: masrofy-compare
+
+# Three Masrofy builds, one emulator, ten interleaved cold starts each.
+#
+# The question this answers is not "which commit is faster" but "is the build we are about to put in
+# his hand slower than the one he already has". A single launch per build cannot answer that: the
+# same build on this AVD has come back 30-50 ms apart on consecutive launches of trivial work. So
+# the launches are interleaved (a, b, c, a, b, c, ...) rather than run variant by variant, because
+# drift in the emulator over the run (thermal, JIT, host load) would otherwise land on whichever
+# variant ran last.
+#
+# Every APK here comes from `ruu build android --type=release-apk` on the commit named in its build
+# log. The only edit to a variant's tree is the application id in examples/masrofy/ruu.json, so the
+# three install side by side and a measured launch is a launch rather than an install.
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: Android API level of the system image
+        default: "30"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: masrofy-compare-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Each variant checks out its own commit, so anything this run needs from the tree has to be
+      # taken out of it first.
+      - name: Take the boot and drive scripts out of the tree
+        run: |
+          set -euo pipefail
+          cp .github/ci/emu-boot.sh /tmp/emu-boot.sh
+          cp .github/ci/masrofy-cmp-drive.sh /tmp/masrofy-cmp-drive.sh
+          ls -l /tmp/emu-boot.sh /tmp/masrofy-cmp-drive.sh
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Cache the release keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-masrofy-keystore-v1
+
+      - name: Build the three APKs
+        run: |
+          set -euo pipefail
+          mkdir -p out /tmp/apks
+          node bin/ruu.js keygen --alias=release --cn="Mohamed Ashraf" 2>&1 | tee out/keygen.log \
+            || echo "keystore already holds the release key; keeping it"
+
+          build_variant() {
+            tag=$1; commit=$2; pkg=$3
+            git checkout --detach -f "$commit" >/dev/null 2>&1
+            node -e '
+              const fs = require("fs");
+              const p = "examples/masrofy/ruu.json";
+              const j = JSON.parse(fs.readFileSync(p, "utf8"));
+              j.package = process.argv[1];
+              fs.writeFileSync(p, JSON.stringify(j, null, 2) + "\n");
+            ' "$pkg"
+            echo "== variant $tag: commit $(git rev-parse HEAD), package $pkg"
+            grep '"package"' examples/masrofy/ruu.json
+            node bin/ruu.js build android examples/masrofy/main.ruu --type=release-apk --out="out/$tag" 2>&1 \
+              | tee "out/build-$tag.log"
+            apk=$(ls "out/$tag"/*.apk)
+            {
+              echo "variant $tag"
+              echo "commit $(git rev-parse HEAD)"
+              echo "package $pkg"
+              echo "APK: $apk"
+              stat -c 'size: %s bytes' "$apk"
+              sha256sum "$apk"
+            } | tee -a "out/build-$tag.log"
+            cp "$apk" "/tmp/apks/$tag.apk"
+          }
+
+          # a: the tree the 55 ms single-run drive was taken on, before the app's later commits.
+          # b: what he has now, the release APK built at 18:03.
+          # c: the merged tree, the next candidate.
+          build_variant a a0f12cf com.moashraf.masrofy.cmpa
+          build_variant b 4b30d22 com.moashraf.masrofy.cmpb
+          build_variant c 68f0ea5 com.moashraf.masrofy.cmpc
+
+      - name: Create the AVD
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          IMAGE="system-images;android-${{ inputs.api_level || '30' }};google_apis;x86_64"
+          echo "system image: $IMAGE"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n test -k "$IMAGE" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          [ -x "$EMULATOR" ] || EMULATOR="$(command -v emulator || true)"
+          _pf=$("$EMULATOR" -list-avds 2>/dev/null || true)
+          if ! grep -qx test <<<"$_pf"; then
+            echo "::error::avdmanager did not create the AVD test, so the emulator has nothing to boot"
+            exit 1
+          fi
+          echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
+
+      - name: Install all three and run ten interleaved cold starts each
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+        run: |
+          bash /tmp/emu-boot.sh
+          bash /tmp/masrofy-cmp-drive.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: masrofy-compare
+          path: |
+            /tmp/cmp
+            out/build-a.log
+            out/build-b.log
+            out/build-c.log
+            out/keygen.log
+            /tmp/apks
+            /tmp/emulator.log
+          if-no-files-found: warn
