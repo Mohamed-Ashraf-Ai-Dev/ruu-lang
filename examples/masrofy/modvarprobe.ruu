@@ -1,0 +1,95 @@
+// modvarprobe - what one access costs when the thing being touched is a module-level var, a local,
+// or a field of a struct.
+//
+// The app lane measured a module var at 16.3 ns per access against 0.75 ns for a local on an
+// Android emulator: llvm.js emits module vars as `internal thread_local`, and Android's emulated TLS
+// turns every access into __emutls_get_address -> pthread_getspecific. This fixture is the
+// before-and-after for the compiler fix, so both sides run the same program with the same
+// invocation rather than two programs written to agree.
+//
+// Host:
+//   node bin/ruu.js build examples/masrofy/modvarprobe.ruu --backend=llvm --out=/tmp/mv
+//   /tmp/mv/program
+// Device, from a release APK built the same way as the app, reading the app's own lines:
+//   adb logcat -d | grep 'modvarprobe'
+//
+// Output, one line per case, and every case runs at n and at 4n:
+//   modvarprobe case module_var iters 8000000 ms 130 ns_per_access 16.25 sink 8000000
+// Four times the work has to cost four times the time, or the loop was folded into a closed form
+// and the number means nothing. Read the pair, never the single line.
+
+var g_module: int64 = 0;
+
+struct FieldBox {
+  pub v: int64,
+}
+
+fn bench_module(n: int64) -> int64 {
+  var i: int64 = 0;
+  while i < n {
+    g_module = g_module + 1;
+    i += 1;
+  }
+  return g_module;
+}
+
+fn bench_local(n: int64) -> int64 {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    acc = acc + 1;
+    i += 1;
+  }
+  return acc;
+}
+
+fn bench_field(n: int64) -> int64 {
+  var b: FieldBox = FieldBox { v: 0 };
+  var i: int64 = 0;
+  while i < n {
+    b.v = b.v + 1;
+    i += 1;
+  }
+  return b.v;
+}
+
+fn two_digits(v: int64) -> string {
+  if v < 10 { return "0" + to_string(v); }
+  return to_string(v);
+}
+
+// ns per access to two decimals, from whole milliseconds and a known iteration count. At 8M
+// iterations one millisecond is 0.125 ns, fine enough to separate 16.3 from 0.75.
+fn report(name: string, iters: int64, ms: int64, sink: int64) {
+  var hundredths: int64 = 0;
+  if iters > 0 { hundredths = ms * 100000000 / iters; }
+  print("modvarprobe case " + name + " iters " + to_string(iters) + " ms " + to_string(ms) + " ns_per_access " + to_string(hundredths / 100) + "." + two_digits(hundredths % 100) + " sink " + to_string(sink));
+}
+
+fn main() {
+  let n: int64 = 8000000;
+
+  let t0 = time::now_millis();
+  let s0 = bench_module(n);
+  report("module_var", n, time::now_millis() - t0, s0);
+
+  let t1 = time::now_millis();
+  let s1 = bench_module(4 * n);
+  report("module_var_4x", 4 * n, time::now_millis() - t1, s1);
+
+  let t2 = time::now_millis();
+  let s2 = bench_local(n);
+  report("local", n, time::now_millis() - t2, s2);
+
+  let t3 = time::now_millis();
+  let s3 = bench_local(4 * n);
+  report("local_4x", 4 * n, time::now_millis() - t3, s3);
+
+  let t4 = time::now_millis();
+  let s4 = bench_field(n);
+  report("struct_field", n, time::now_millis() - t4, s4);
+
+  let t5 = time::now_millis();
+  let s5 = bench_field(4 * n);
+  report("struct_field_4x", 4 * n, time::now_millis() - t5, s5);
+}
