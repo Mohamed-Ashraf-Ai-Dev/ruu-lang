@@ -394,6 +394,23 @@ true from frame 20 of 120, with `ground_id` the crate on every frame after and n
 (pj)). `wall_id` costs one cast on the frames the walk is actually blocked, and it runs whether or not the
 game asked for a push, because a wall's identity is a contact event and a push is a force.
 
+### Trigger zones
+
+A sensor never blocks or pushes a character - that is what a sensor is - so the only thing it can do for a
+character is report itself. `character_sensors(w, c)` returns the sensor bodies the character's disc overlaps
+this frame, ascending by id, and `character_in_sensor(w, c, id)` answers for one zone without building a list.
+A game diffs the list between two steps: an id that appears was entered on that frame, an id that disappears
+was left on it.
+
+Measured in `tests/game/physics_trigger.ruu`, all on the interpreter:
+
+- A sensor is walked through at full speed: 3.0 units in 60 frames at 3 units/s with 0 hits, against the same
+  box as a solid, which stops the character at 1.5999 and is named in `wall_id` (case (ta)).
+- Entered on frame 31 and left on frame 68 of 120, 37 frames inside, with the list holding exactly the zone on
+  every one of those frames and nothing else (case (tb)).
+- Two overlapping zones are both reported, ascending: a character that starts inside both sees 2 entries on the
+  first step that asks, and 20 of 20 steps report both (case (tc)).
+
 ### The character
 
 A character is a disc moved by queries, not a rigid body: a step assist, a one-way face and a
@@ -693,6 +710,12 @@ Named here so nobody has to find them by surprise:
   what a moving wall should not.
 - **A character has no velocity state.** It is moved by the surface it stands on and by the velocity the game
   passes in, so nothing integrates an impulse into it.
+- **Two overlapping trigger zones are two entries, not a choice.** `character_sensors` returns both, ascending
+  by id, so a checkpoint inside a damage zone is two ids and the game decides what that means. A single field
+  on the character would have had to pick one.
+- **A character that starts inside a zone gets no entered transition.** The query has no history: it reports the
+  overlap this frame, so a game that spawns a character inside a zone must seed its own previous frame from the
+  first answer, or it will see "inside" without "entered".
 - **A character has no began/ended callbacks.** There is no function to register and nothing is queued: a game
   diffs `grounded`, `ground_id` and `wall_id` between two steps, which is three comparisons and cannot fall out
   of step with the solve the way a queued event can. Sensors, one-way platforms and per-contact-point detail are
