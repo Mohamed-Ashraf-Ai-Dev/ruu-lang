@@ -30,10 +30,12 @@ fn main() {
   a.from = 0;
   var c = gfx::new_canvas(360, 780);
   app::frame(&mut c, &fo, &a, 360, 780);
+  let t0 = time::now_millis();
   var i: int64 = 0;
   while i < frames {
     app::frame(&mut c, &fo, &a, 360, 780);
     i += 1;
   }
-  print("masrofy framebench frames=" + to_string(frames) + " " + shapedraw::lay_stats() + " " + shapedraw::mask_stats());
+  let ms = time::now_millis() - t0;
+  print("masrofy framebench frames=" + to_string(frames) + " ms=" + to_string(ms) + " ms_per_frame=" + to_string(ms * 1000 / frames) + " " + shapedraw::lay_stats() + " " + shapedraw::mask_stats());
 }
