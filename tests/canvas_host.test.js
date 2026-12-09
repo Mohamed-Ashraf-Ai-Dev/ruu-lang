@@ -35,9 +35,33 @@ for (const backend of ['js', 'wasm']) {
     const out = build('examples/canvas/api_check.ruu', backend, 'html');
     const r = spawnSync('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--virtual-time-budget=8000', '--dump-dom', 'file://' + join(out, 'program.html')], { encoding: 'utf8' });
     const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
-    const text = (m ? m[1] : '').replace(/<[^>]+>/g, '');
+    // --dump-dom escapes the text: a check named "rotate 90 -> b=1" arrives as "rotate 90 -&gt; b=1",
+    // so the names have to be unescaped before they are compared or the comparison is on a string
+    // the program never printed.
+    const text = (m ? m[1] : '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'").replace(/&amp;/g, '&');
     assert.ok(/^done$/m.test(text), text.slice(0, 400));
     assert.ok(!/FAIL/.test(text), text);
-    assert.ok((text.match(/^ok /gm) ?? []).length >= 90);
+    // The expected names are read out of the program, so the list cannot drift from the file and a
+    // broken extraction is a red of its own rather than a check that passes because it expected
+    // nothing. Two check calls are left out because a healthy build never reaches them:
+    // "base64 decode " fires only in the Err arm (its name is built from err.code, so the source
+    // text stops at the concatenation), and "cancelled frame must not run" fires only if a frame
+    // that was cancelled ran anyway. Every other check must report ok by name.
+    const NOT_REACHED = new Set(['base64 decode ', 'cancelled frame must not run']);
+    const expected = [...readFileSync(join(root, 'examples/canvas/api_check.ruu'), 'utf8')
+      .matchAll(/\bcheck\("([^"]+)"/g)].map((x) => x[1])
+      .filter((n) => !NOT_REACHED.has(n));
+    assert.equal(expected.length, 93, `read ${expected.length} check names out of examples/canvas/api_check.ruu; the extraction is broken`);
+    const sawOk = new Set((text.match(/^ok (.+)$/gm) ?? []).map((l) => l.slice(3).trim()));
+    const missing = expected.filter((n) => !sawOk.has(n));
+    // Say what was seen. The old assertion compared a count to 90 and threw the count away, so a red
+    // reported `error: ''` and nobody could tell which checks were missing from a wrong bound.
+    assert.deepEqual(missing, [],
+      `${backend} printed ${sawOk.size} ok lines; of ${expected.length} checks that must report ok, ` +
+      `these did not: ${missing.length ? missing.join(', ') : '(none)'}`);
+    assert.ok(sawOk.size >= 90, `${backend} printed ${sawOk.size} ok lines, expected at least 90`);
   });
 }
