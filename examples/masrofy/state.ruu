@@ -48,12 +48,6 @@ pub fn id_prev_month() -> int64 { return 63; }
 pub fn id_next_month() -> int64 { return 64; }
 pub fn id_theme() -> int64 { return 65; }
 pub fn id_digits() -> int64 { return 66; }
-// Milliseconds from the first statement of main to the first frame that reached the display,
-// measured by the app itself on every cold start and shown small on the welcome screen. On a real
-// phone this is the only number we get, because nobody runs a protocol for us.
-pub var boot_ms: int64 = 0;
-pub fn set_boot_ms(v: int64) { boot_ms = v; }
-
 pub fn id_budget() -> int64 { return 67; }
 pub fn id_reset() -> int64 { return 68; }
 pub fn id_demo() -> int64 { return 69; }

@@ -323,10 +323,6 @@ fn main() {
         ruu_gfx_clear(((bgc >> 24) & 255) as int64, ((bgc >> 16) & 255) as int64, ((bgc >> 8) & 255) as int64);
         ruu_gfx_blit_rect(0, 0, sw, sh);
         ok = ruu_gfx_swap();
-        if ok == 1 && state::boot_ms == 0 {
-          state::set_boot_ms(time::now_millis() - t0);
-          print("masrofy boot_to_first_swap ms " + to_string(state::boot_ms));
-        }
       }
       let t_blit = time::now_millis();
       if ok != 1 {

@@ -486,9 +486,6 @@ pub fn welcome(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: 
   ui::txt_mid(c, f, dx, "ابدأ ببيانات تجريبية", w / 2, yb + 31, 16, p.on_accent, 2);
   gfx::stroke_round_rect(c, state::pad() + dx, yc, w - 2 * state::pad(), 62, 20, 1, p.line);
   ui::txt_mid(c, f, dx, "ابدأ من الصفر", w / 2, yc + 31, 16, p.text, 2);
-  if state::boot_ms > 0 {
-    ui::txt_mid(c, f, dx, "فتح في " + money(a, state::boot_ms / 1000) + "٫" + money(a, (state::boot_ms % 1000) / 100) + " ث", w / 2, h - 62, 9, p.muted, 2);
-  }
   ui::txt_mid(c, f, dx, "مبني بلغة Ruu", w / 2, h - 44, 10, p.muted, 2);
   let tw3 = time::now_millis();
   if !WELCOME_LOGGED {
