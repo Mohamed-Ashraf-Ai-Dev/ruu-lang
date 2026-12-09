@@ -105,8 +105,8 @@ const FATAL_BOOT = /window-error|unhandled-rejection|compile-failed|run-error/;
  *   html is always the serialized document, including when the deadline expired, so a caller can
  *   report what was actually on the page instead of nothing.
  */
-export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 25 } = {}) {
-  const result = { html: '', ready: false, timedOut: false, boot: null, error: null, elapsedMs: 0, cleanupError: null };
+export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 25, quietMs = 250 } = {}) {
+  const result = { html: '', ready: false, settled: false, timedOut: false, boot: null, error: null, elapsedMs: 0, cleanupError: null };
   const started = Date.now();
   let launched;
   let cdp;
@@ -121,12 +121,38 @@ export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 
       const r = await cdp.send('Runtime.evaluate', { expression, returnByValue: true }, sessionId);
       return r?.result?.value;
     };
+    // Phase 1: the page's own ready marker, which means the program's entry point returned.
     while (Date.now() - started < deadlineMs) {
       const state = await evaluate('({ready: document.body.dataset.ready ?? null, boot: document.body.dataset.boot ?? null})');
       result.boot = state?.boot ?? null;
       if (state?.ready === '1') { result.ready = true; break; }
       if (result.boot && FATAL_BOOT.test(result.boot)) break;
       await sleep(pollMs);
+    }
+    // Phase 2: quiet. Ready means the entry point returned, NOT that nothing is pending: a program
+    // that starts a callback keeps writing after the marker, and a dump taken the moment ready
+    // appears photographs it mid-flight. That misread produced three wrong conclusions in one
+    // evening - a "shortfall", a "page that never printed done", and a host defect that did not
+    // exist. So wait until the output box stops changing.
+    //
+    // The window is time, not content. Matching on "contains done or FAIL" is wrong for exactly the
+    // case that prompted this: a guard prints FAIL and four more lines arrive after it, so a content
+    // match stops early and calls a working page broken. 250 ms is about fifteen frames at 60 Hz;
+    // the longest gap observed between two lines of output was one frame (the image decode landing
+    // after the frame callback), so a page that is still working would have to go silent for fifteen
+    // frames to be misread as finished.
+    if (result.ready) {
+      const snapshot = async () => evaluate(
+        `(() => { const o = document.getElementById("out"); return (o ? o.textContent.length : -1) + ":" + (document.body.dataset.boot ?? "").length; })()`);
+      let last = await snapshot();
+      let changedAt = Date.now();
+      while (Date.now() - started < deadlineMs) {
+        await sleep(pollMs);
+        const now = await snapshot();
+        if (now !== last) { last = now; changedAt = Date.now(); continue; }
+        if (Date.now() - changedAt >= quietMs) break;
+      }
+      result.settled = Date.now() - changedAt >= quietMs;
     }
     result.timedOut = !result.ready;
     result.html = (await evaluate('document.documentElement.outerHTML')) ?? '';
