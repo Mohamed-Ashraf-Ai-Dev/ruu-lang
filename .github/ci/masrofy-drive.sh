@@ -7,12 +7,22 @@
 # (surface width / 360). Nothing here is a pixel guess about one particular device.
 set -uo pipefail
 
+# emu-boot.sh puts the SDK tools on PATH for its own process only; a plain run step has neither
+# adb nor the emulator on it, so resolve them here the same way that script does.
+if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+  ANDROID_HOME="$ANDROID_SDK_ROOT"
+fi
+ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+
 PKG=com.moashraf.masrofy
 SHOTS=${SHOTS:-shots}
 APK=${APK:-}
 mkdir -p "$SHOTS"
 
 fail() { echo "::error::$1"; exit 1; }
+
+command -v adb >/dev/null || fail "adb is not on PATH (ANDROID_HOME=$ANDROID_HOME)"
 
 [ -n "$APK" ] && [ -f "$APK" ] || fail "APK is not set or does not exist: '$APK'"
 
