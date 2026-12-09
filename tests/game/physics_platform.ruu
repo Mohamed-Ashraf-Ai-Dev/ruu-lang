@@ -2393,5 +2393,49 @@ fn main() {
     " (body " + to_string(bg_low_box) + " on body " + to_string(bg_low_ground) + ")");
   if !bg_ok { fails += 1; }
 
+  // (bh) A pair that exists because the body is about to arrive is not ground. The broadphase builds a
+  // pair before the shapes touch, so a body falling fast has one for several frames; reporting it as
+  // ground would let a character jump a frame before it landed. The frames that matter are the ones whose
+  // separation is POSITIVE - a pair with a negative separation is a contact and ground is the right answer.
+  var wbh = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wbh, 1.0 / 60.0);
+  let bh_floor = physics::add_static_box(&mut wbh, 0.0, 0.0, 20.0, 0.2);
+  let bh_ball = physics::add_box(&mut wbh, 0.0, 6.0, 0.6, 0.6, 1.0);
+  // 8 m/s is a speed at which the broadphase does build the pair a frame before the shapes touch: a probe of
+  // 2, 4, 8, 16, 32 and 64 m/s on the interpreter found 1, 1, 1, 21, 1 and 11 frames with a positive
+  // separation, so this is a measured choice and not a guess.
+  physics::set_velocity(&mut wbh, bh_ball, 0.0, -8.0);
+  var bh_sep_frames: int64 = 0;
+  var bh_sep_grounded: int64 = 0;
+  var bh_first_sep: float64 = 0.0;
+  var bh_small_sep: float64 = 0.0;
+  var bh_sep_y: float64 = 0.0;
+  var bhk: int64 = 0;
+  while bhk < 90 {
+    physics::step(&mut wbh, 1.0 / 60.0);
+    let bh_pi = physics::pair_index(&wbh, bh_floor, bh_ball);
+    if bh_pi >= 0 {
+      let bh_sp = physics::pair_sep(&wbh, bh_pi, 0);
+      if bh_sp > physics::SLOP {
+        bh_sep_frames += 1;
+        if bh_sep_frames == 1 { bh_sep_y = physics::y(&wbh, bh_ball); bh_first_sep = bh_sp; bh_small_sep = bh_sp; }
+        if bh_sp < bh_small_sep { bh_small_sep = bh_sp; }
+        if physics::is_grounded(&wbh, bh_ball, 0.7) { bh_sep_grounded += 1; }
+      }
+    }
+    bhk += 1;
+  }
+  let bh_landed = physics::is_grounded(&wbh, bh_ball, 0.7);
+  let bh_ground = physics::ground_id(&wbh, bh_ball, 0.7);
+  let bh_y = physics::y(&wbh, bh_ball);
+  let bh_ok = bh_sep_frames > 0 && bh_sep_grounded == 0 && bh_landed && bh_ground == bh_floor;
+  print((if bh_ok { "PASS " } else { "FAIL " }) +
+    "a pair that is only speculative is not ground: the falling box had a pair with a positive separation on " +
+    to_string(bh_sep_frames) + " frames (first at y " + to_string(bh_sep_y) + " with a separation of " +
+    to_string(bh_first_sep) + ", closest " + to_string(bh_small_sep) + "), was grounded on " +
+    to_string(bh_sep_grounded) + " of them, and after landing at y " + to_string(bh_y) + " it is grounded " +
+    yn(bh_landed) + " naming body " + to_string(bh_ground));
+  if !bh_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
