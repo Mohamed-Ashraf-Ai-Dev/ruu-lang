@@ -2537,5 +2537,53 @@ fn main() {
     to_string(bk_out_top));
   if !bk_ok { fails += 1; }
 
+  // (bl) A slope is a triangle and not a box, and a tilemap places one by its cell rather than by its
+  // centroid. Gravity is (0, 9.81) here, so y grows downward and a body falls toward larger y: a ray at
+  // x 0.4 down onto a 1 x 1 SLOPE_RISES_RIGHT meets the diagonal y = -x at y -0.4 where a box of the same
+  // extents would be met at y -0.5, the mirror at x -0.4 meets it at y 0.4, a circle of radius 0.25 rests
+  // with x + y = -r * sqrt 2 = -0.35355339059327373, and a slope placed for cell (1, 2) of a grid whose
+  // origin is (0, 0) with one-unit tiles has its surface through (1.5, 2.5).
+  var wbl = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wbl, 1.0 / 60.0);
+  let bl_slope = physics::add_static_slope(&mut wbl, 0.0, 0.0, 1.0, 1.0, physics::SLOPE_RISES_RIGHT);
+  let bl_box = physics::add_static_box(&mut wbl, 4.0, 0.0, 1.0, 1.0);
+  let bl_tile = physics::add_tile_slope(&mut wbl, 1, 2, 1.0, 0.0, 0.0, physics::SLOPE_RISES_RIGHT);
+  let bl_hit_right = physics::raycast(&wbl, 0.4, -2.0, 0.0, 4.0);
+  let bl_hit_left = physics::raycast(&wbl, -0.4, -2.0, 0.0, 4.0);
+  let bl_hit_box = physics::raycast(&wbl, 4.4, -2.0, 0.0, 4.0);
+  let bl_hit_tile = physics::raycast(&wbl, 1.9, 0.0, 0.0, 4.0);
+  let bl_y_right = (bl_hit_right ?? physics::no_ray()).y;
+  let bl_y_left = (bl_hit_left ?? physics::no_ray()).y;
+  let bl_y_box = (bl_hit_box ?? physics::no_ray()).y;
+  let bl_y_tile = (bl_hit_tile ?? physics::no_ray()).y;
+  // A circle dropped onto the slope: it presses on the diagonal and slides off the end, because a 45 degree
+  // face with friction 1.0 is exactly the angle at which it will not hold. What the case asserts is the
+  // surface and not the resting place - the closest the centre ever comes to the line x + y = 0 is r * sqrt 2,
+  // so the largest x + y the circle ever reaches while it is over the slope is -0.35355339059327373.
+  let bl_ball = physics::add_circle(&mut wbl, 0.0, -1.5, 0.25, 1.0);
+  physics::set_friction(&mut wbl, bl_ball, 1.0);
+  var bl_max_sum: float64 = -1000.0;
+  var blk: int64 = 0;
+  while blk < 90 {
+    physics::step(&mut wbl, 1.0 / 60.0);
+    let bx = physics::x(&wbl, bl_ball);
+    let s = bx + physics::y(&wbl, bl_ball);
+    if fmath::abs(bx) <= 0.45 && s > bl_max_sum { bl_max_sum = s; }
+    blk += 1;
+  }
+  let bl_sum = bl_max_sum;
+  let bl_tri_ok = fmath::abs(bl_y_right + 0.4) < 0.01 && fmath::abs(bl_y_left - 0.4) < 0.01;
+  let bl_box_ok = fmath::abs(bl_y_box + 0.5) < 0.001;
+  let bl_tile_ok = fmath::abs(bl_y_tile - 2.1) < 0.01;
+  let bl_rest_ok = bl_sum <= -0.3435533905932737 && bl_sum > -0.40;
+  let bl_ok = bl_slope >= 0 && bl_box >= 0 && bl_tile >= 0 && bl_tri_ok && bl_box_ok && bl_tile_ok && bl_rest_ok;
+  print((if bl_ok { "PASS " } else { "FAIL " }) +
+    "a slope is a triangle and not a box: a downward ray at x 0.4 meets it at y " + to_string(bl_y_right) +
+    " and at x -0.4 at y " + to_string(bl_y_left) + ", the box control of the same extents is met at y " +
+    to_string(bl_y_box) + ", a circle of radius 0.25 over the slope never has x + y above " + to_string(bl_sum) +
+    " against the tangent -r * sqrt 2 = -0.35355339059327373 and it does reach it, and a slope placed for " +
+    "cell (1, 2) of a grid at (0, 0) with one-unit tiles is met at y " + to_string(bl_y_tile) + " against 2.1");
+  if !bl_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }

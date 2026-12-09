@@ -708,6 +708,72 @@ pub fn add_static_box(w: &mut World, x: float64, y: float64, width: float64, hei
   return add_box(w, x, y, width, height, 0.0);
 }
 
+// ---- slopes ----
+// A slope is a triangle, not a rotated box: a rotated box has a slope on both faces and its ends stick out
+// of the cell, so a level made of them has a lip at every join. These four directions name which corner the
+// diagonal runs to, and the solid part is below it (or above it, for the two ceiling directions):
+//
+//   SLOPE_RISES_RIGHT   solid under the diagonal from the bottom-left corner to the top-right corner
+//   SLOPE_RISES_LEFT    solid under the diagonal from the top-left corner to the bottom-right corner
+//   SLOPE_CEIL_RISES_RIGHT  solid above the diagonal from the top-left corner to the bottom-right corner
+//   SLOPE_CEIL_RISES_LEFT   solid above the diagonal from the top-right corner to the bottom-left corner
+//
+// The rectangle is (x, y) with full extents, the same convention as add_box, so a 1 x 1 slope at (0, 0)
+// covers x -0.5..0.5 and y -0.5..0.5 and its surface runs through the two opposite corners.
+pub const SLOPE_RISES_RIGHT: int64 = 0;
+pub const SLOPE_RISES_LEFT: int64 = 1;
+pub const SLOPE_CEIL_RISES_RIGHT: int64 = 2;
+pub const SLOPE_CEIL_RISES_LEFT: int64 = 3;
+
+fn slope_verts(x: float64, y: float64, width: float64, height: float64, dir: int64) -> Vec<float64> {
+  let l = x - width * 0.5;
+  let r = x + width * 0.5;
+  let t = y - height * 0.5;
+  let b = y + height * 0.5;
+  var v: Vec<float64> = Vec::new();
+  if dir == SLOPE_RISES_RIGHT { v.push(l); v.push(b); v.push(r); v.push(b); v.push(r); v.push(t); }
+  if dir == SLOPE_RISES_LEFT { v.push(r); v.push(b); v.push(l); v.push(b); v.push(l); v.push(t); }
+  if dir == SLOPE_CEIL_RISES_RIGHT { v.push(l); v.push(t); v.push(r); v.push(t); v.push(r); v.push(b); }
+  if dir == SLOPE_CEIL_RISES_LEFT { v.push(r); v.push(t); v.push(l); v.push(t); v.push(l); v.push(b); }
+  return v;
+}
+
+// The triangle is placed by its centroid, because add_polygon recentres vertices on their centroid: passing
+// the rectangle's centre instead would shift the slope by a sixth of the cell in both axes, which is small
+// enough to look almost right and wrong enough to make a character catch on a join.
+pub fn add_slope(w: &mut World, x: float64, y: float64, width: float64, height: float64, dir: int64, mass: float64) -> int64 {
+  if !in_range(x) || !in_range(y) { return -1; }
+  if !fin(width) || !(width > 0.0) || width > MAXP { return -1; }
+  if !fin(height) || !(height > 0.0) || height > MAXP { return -1; }
+  if dir < 0 || dir > 3 { return -1; }
+  if !mass_ok(mass) { return -1; }
+  let v = slope_verts(x, y, width, height, dir);
+  let cx = (v[0] + v[2] + v[4]) / 3.0;
+  let cy = (v[1] + v[3] + v[5]) / 3.0;
+  var rel: Vec<float64> = Vec::new();
+  var i: uint64 = 0;
+  while i + 1 < v.len() {
+    rel.push(v[i] - cx);
+    rel.push(v[i + 1] - cy);
+    i += 2;
+  }
+  return add_polygon(w, cx, cy, &rel, mass);
+}
+
+// The tilemap-facing one: give it the grid cell and the grid's origin and tile size, the same three numbers
+// add_tiles takes, and it works out where that cell's centre is. A level builder that places slopes by
+// centroid is off by a third of a cell in both axes and reads it as the engine being wrong, so the corner
+// convention lives in the function that owns the grid rather than in a comment on the one that does not.
+pub fn add_tile_slope(w: &mut World, col: int64, row: int64, tile: float64, x0: float64, y0: float64, dir: int64) -> int64 {
+  if col < 0 || row < 0 { return -1; }
+  if !fin(tile) || !(tile > 0.0) || !fin(x0) || !fin(y0) { return -1; }
+  return add_slope(w, x0 + (col as float64 + 0.5) * tile, y0 + (row as float64 + 0.5) * tile, tile, tile, dir, 0.0);
+}
+
+pub fn add_static_slope(w: &mut World, x: float64, y: float64, width: float64, height: float64, dir: int64) -> int64 {
+  return add_slope(w, x, y, width, height, dir, 0.0);
+}
+
 pub fn add_static_box_rot(w: &mut World, x: float64, y: float64, width: float64, height: float64, angle: float64) -> int64 {
   return add_box_rot(w, x, y, width, height, angle, 0.0);
 }
