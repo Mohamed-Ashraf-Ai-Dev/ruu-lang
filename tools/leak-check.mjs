@@ -142,7 +142,10 @@ if (json) {
   console.log(`shapes (${SHAPES_RUN.length}):`);
   for (const s of SHAPES_RUN) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
   console.log('');
-  console.log('backend      shape          expect  peak(n)  peak(2n)  B/iteration  result');
+  // The two peak columns are readings at n and 2n, not a rate and not an average: the header
+  // names the iteration count each column came from so a 9.4 beside a 9.4 cannot be quoted as one
+  // number, and 29.6 beside 57.1 reads as the doubling it is.
+  console.log(`backend      shape          expect  peak(${n})  peak(${n * 2})  B/iteration  result`);
   for (const r of rows) {
     if (r.error) {
       console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(11)}  SKIPPED: ${r.error}`);
