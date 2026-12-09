@@ -2217,7 +2217,7 @@ function passthroughParam(g, fnDecl, depth = 0) {
 // the same body written as a named function was already owned by its caller. The params are the
 // closure's own, so a body that returns a parameter does not qualify, and a nested closure's returns
 // are its own.
-function freshClosureReturn(g, node, depth = 0) {
+function freshClosureReturn(g, node, depth = 0, bodyCloned = false) {
   if (!node || node.type !== 'Closure' || !node.body || node.body.type !== 'Block') return false;
   if (depth > 6) return false;
   const rets = [];
@@ -2235,7 +2235,11 @@ function freshClosureReturn(g, node, depth = 0) {
   };
   walk(node.body);
   if (!rets.length) return false;
-  const decl = { params: node.params ?? [], body: node.body, name: null, captures: (node.captures ?? []).map((c) => c.name) };
+  // A return that is a Path to a capture is fresh only when the body made a COPY of it, and the
+  // body records that where the copy is emitted (`sawCaptureClone`, kept on the closure node). A
+  // move closure hands out the cell's own pointer and records nothing, so it answers no and the
+  // caller frees nothing - which is right, because the block is still the closure's.
+  const decl = { params: node.params ?? [], body: node.body, name: null, captures: bodyCloned ? (node.captures ?? []).map((c) => c.name) : [] };
   for (const r of rets) if (!freshStringValue(g, decl, r, depth)) return false;
   return true;
 }
@@ -8715,6 +8719,11 @@ FnGen.prototype.exprInner = function (e) {
             // the empty string allocates.
             const cv = this.reg();
             this.ins(`  ${cv} = call ptr @ruu_rt_concat(ptr ${this.g.stringGlobal('')}, ptr ${r})`);
+            // The copy is made HERE, so the fact is recorded here: this body hands its caller a
+            // block of its own, and the caller owns it. A move closure's cell has no record and
+            // never reaches this line, which is why it records nothing - it hands out the cell's
+            // pointer, which the closure still owns.
+            this.sawCaptureClone = true;
             return new V('ptr', cv, slot.ruuTy, slot.ty);
           }
           // Anything else keeps the old rule: the cell forgets the buffer it no longer owns.
@@ -10795,6 +10804,7 @@ FnGen.prototype.closureLit = function (e) {
   }
   sub.enterCall(e);
   sub.body(e.body);
+  (this.g.closureClones ??= new WeakMap()).set(e, !!sub.sawCaptureClone);
   if (!sub.terminated) {
     sub.emitExitFrees(0); // the owned parameter, on the fall-through exit
     if (retLty === 'void') sub.ins('  ret void');
@@ -10994,7 +11004,7 @@ FnGen.prototype.callFnValue = function (e) {
   // A closure whose body builds the string it returns hands the caller that block, exactly as a named
   // function does: the consumers that keep no pointer release it.
   if (retLty === 'ptr' && typeName(fnty.ret) === 'string' && cent0 && cent0.closureNode
-    && freshClosureReturn(this.g, cent0.closureNode)) return fresh(rv);
+    && freshClosureReturn(this.g, cent0.closureNode, 0, this.g.closureClones?.get(cent0.closureNode) === true)) return fresh(rv);
   return rv;
 };
 
