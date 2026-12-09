@@ -1,0 +1,42 @@
+// android-tls: the device app for the one thing no host test can prove - that a TLS connection made
+// from inside an Android build completes a handshake and carries bytes back over it.
+//
+// It makes two requests to the same host on the same port: one over https://, which has to come back
+// with a body, and one over plain http:// to the TLS port, which should not. What it writes into
+// files/tls.txt is a fact per line, and tools/device-tests-tls.sh asserts on those facts and on the
+// body it saves beside them, never on a log line:
+//
+//   started
+//   tls_ok bytes=<n>        the TLS request came back with a body of this many bytes
+//   tls_err <code> <msg>    ...or it did not, with the code the library reports
+//   plain_ok bytes=<n>      the same port over plaintext, which should be refused
+//   plain_err <code>
+//   done
+//
+// The body itself goes into files/tls_body.txt so the device script can check that the answer is the
+// page it asked for. That is the control against a build whose TLS quietly degraded to plaintext: a
+// plaintext request to a TLS port does not come back with the page.
+fn say(path: string, line: string) {
+  match fs::append_text(path, line + "\n") { Ok(_) => { } Err(e) => { } }
+}
+
+fn main() {
+  let dir = os::env("GFX_DIR") ?? ".";
+  let out = dir + "/tls.txt";
+  match fs::write_text(out, "started\n") { Ok(_) => { } Err(e) => { } }
+  match net::https_get_ms("https://example.com/", 15000) {
+    Ok(body) => {
+      match fs::write_text(dir + "/tls_body.txt", body) { Ok(_) => { } Err(e) => { } }
+      say(out, "tls_ok bytes=" + to_string(string::byte_len(body)));
+    }
+    Err(e) => { say(out, "tls_err " + e.code + " " + e.message); }
+  }
+  match net::http_get_ms("http://example.com:443/", 15000) {
+    Ok(body) => {
+      match fs::write_text(dir + "/plain_body.txt", body) { Ok(_) => { } Err(e) => { } }
+      say(out, "plain_ok bytes=" + to_string(string::byte_len(body)));
+    }
+    Err(e) => { say(out, "plain_err " + e.code); }
+  }
+  say(out, "done");
+}

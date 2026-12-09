@@ -1,0 +1,82 @@
+// orderprobe: does the glyph mask cache depend on which face drew first?
+// Same canvas, same two runs (Arabic on one line, Latin on the other, no ink can overlap),
+// painted in opposite order. If the cache is honest the two frames are the same pixels.
+import gfx;
+import kit;
+import kittext;
+import kitfont;
+import shapedraw;
+
+fn hash(c: &gfx::Canvas) -> string {
+  var h: int64 = 0;
+  var y: int64 = 0;
+  while y < 120 {
+    var x: int64 = 0;
+    while x < 400 {
+      let p = gfx::px_get(c, x as int32, y as int32);
+      h = (h * 131 + ((p as int64) % 1000003)) % 1000000007;
+      x += 1;
+    }
+    y += 1;
+  }
+  return to_string(h);
+}
+
+fn build() -> kit::Box {
+  var root = kit::box_col(6, kit::pad(10));
+  root.cross_size = kit::fill(1);
+  var ar = kit::leaf("استخراج المحدد", kit::hug(), kit::hug());
+  ar.fg = 0x000000;
+  kit::add(&mut root, ar);
+  var la = kit::leaf("Extract All", kit::hug(), kit::hug());
+  la.fg = 0x000000;
+  kit::add(&mut root, la);
+  return root;
+}
+
+fn frame(fk: &kitfont::FontKit, runs: &Vec<kittext::Run>, ar_first: bool) -> string {
+  var c = gfx::new_canvas(400, 120);
+  gfx::clear(&mut c, gfx::rgba(255, 255, 255, 255));
+  var a: Vec<kittext::Run> = Vec::new();
+  var b: Vec<kittext::Run> = Vec::new();
+  var i: uint64 = 0;
+  while i < runs.len() {
+    if runs[i].rtl { a.push(runs[i]); } else { b.push(runs[i]); }
+    i += 1;
+  }
+  if ar_first {
+    kitfont::draw_runs(fk, &mut c, &a, 84, 63);
+    kitfont::draw_runs(fk, &mut c, &b, 84, 63);
+  } else {
+    kitfont::draw_runs(fk, &mut c, &b, 84, 63);
+    kitfont::draw_runs(fk, &mut c, &a, 84, 63);
+  }
+  return hash(&c);
+}
+
+fn main() {
+  var root = build();
+  let no_titles: Vec<string> = Vec::new();
+  var fk = kitfont::build(&root, &no_titles, 75, 18, 84, 24);
+  print("ok=" + to_string(fk.ok) + " ok_rtl=" + to_string(fk.ok_rtl));
+  kittext::apply(&mut root, &fk.m);
+  kit::layout(&mut root, 400, 120);
+  let runs = kittext::collect_runs(&root);
+  print("runs=" + to_string(runs.len() as int64));
+  shapedraw::set_mask_cap(0);
+  let a0 = frame(&fk, &runs, true);
+  let b0 = frame(&fk, &runs, false);
+  print("cap0  ar-first=" + a0 + " ltr-first=" + b0);
+  shapedraw::set_mask_cap(2000000);
+  let a1 = frame(&fk, &runs, true);
+  let b1 = frame(&fk, &runs, false);
+  print("cache ar-first=" + a1 + " ltr-first=" + b1);
+  print("ar_first_stable=" + to_string(a0 == a1) + " ltr_first_stable=" + to_string(b0 == b1) + " orders_agree_cap0=" + to_string(a0 == b0) + " orders_agree_cache=" + to_string(a1 == b1));
+  // The property the cache depends on: a gid from one face must never share a key with the same
+  // gid from another face at the same size and phase, and the same face must keep its key.
+  let kp = shapedraw::mask_key_of(&fk.f, 7, 18, 0, 0);
+  let ka = shapedraw::mask_key_of(&fk.fr, 7, 18, 0, 0);
+  print("key_plex=" + to_string(kp) + " key_amiri=" + to_string(ka) + " faces_distinct=" + to_string(kp != ka));
+  print("same_face_same_key=" + to_string(shapedraw::mask_key_of(&fk.fr, 7, 18, 0, 0) == ka));
+  print("stats " + shapedraw::mask_stats());
+}

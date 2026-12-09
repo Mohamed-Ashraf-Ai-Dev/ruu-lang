@@ -1,0 +1,29 @@
+// A Vec of structs whose element has a nested owned field. One element is built and pushed into a
+// fresh Vec per iteration, then the Vec and the element go out of scope. The element's inner Vec holds
+// two elements, so the count follows that buffer: 4.00 blocks / 112.00 B per iteration here, and 3.00
+// blocks / 48.00 B with the two pushes removed. The difference is what proves the counter is measuring
+// the element's storage rather than a constant. Open: the element walk frees the outer Vec's block and
+// not what the element itself owns.
+struct In {
+  v: Vec<uint32>,
+}
+
+struct Out {
+  n: int32,
+  inner: In,
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var inner: In = In { v: Vec::new() };
+    inner.v.push(1);
+    inner.v.push(2);
+    var xs: Vec<Out> = Vec::new();
+    xs.push(Out { n: 1, inner: inner });
+    acc = acc + (xs.len() as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}

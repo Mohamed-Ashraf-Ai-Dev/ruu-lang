@@ -10,12 +10,15 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const tool = join(root, 'tools/fuzz_ownership.mjs');
-const KNOWN = 'closure-captures-a-borrowed-local'; // the shape that was a hole until the capture rule landed
+// The shape that was a hole until the capture rule landed (b1821ea). It is no longer exempt: the
+// tool with --strict and no --allow reports 0 holes and 0 surprises over 29 shapes, so the exemption
+// was hiding nothing but a regression of the shape it named. The name stays for the case below.
+const KNOWN = 'closure-captures-a-borrowed-local';
 
 const run = (args) => spawnSync(process.execPath, [tool, ...args], { encoding: 'utf8', timeout: 120000 });
 
 test('the ownership fuzz finds no new hole and no over-refusal', () => {
-  const r = run(['--json', '--strict', '--allow', KNOWN]);
+  const r = run(['--json', '--strict']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const out = JSON.parse(r.stdout);
   assert.equal(out.holes, 0, 'a program the model says must be refused was accepted');
@@ -23,7 +26,7 @@ test('the ownership fuzz finds no new hole and no over-refusal', () => {
 });
 
 test('no shape is a hole, including the closure that captures a block local', () => {
-  const out = JSON.parse(run(['--json', '--allow', KNOWN]).stdout);
+  const out = JSON.parse(run(['--json']).stdout);
   const known = out.results.filter((x) => x.expect === 'refuse' && x.accepted);
   assert.deepEqual(known, [], 'a program the model says must be refused was accepted');
   // The closure shape is refused for every element kind, and by E0707.

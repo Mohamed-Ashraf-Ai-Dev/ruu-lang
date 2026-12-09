@@ -1,0 +1,20 @@
+// hello-project: the smallest zip-built app that puts pixels on the screen.
+// A canvas is just memory until it is presented: blit uploads it to the
+// surface and swap shows it (the same seam the gpu demos use).
+import gfx;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn main() {
+  var c = gfx::new_canvas(1080, 2400);
+  gfx::clear(c, gfx::rgb(24, 28, 40));
+  gfx::draw_text(c, "hello from a zip", 40, 80, 4, gfx::rgb(235, 240, 250));
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+    // keep the process alive so the presented frame stays on screen
+    while true { ruu_gfx_sleep(500); }
+  }
+}

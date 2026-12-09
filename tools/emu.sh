@@ -90,7 +90,8 @@ wait_for_input() {
   local i
   i=0
   while [ "$i" -lt 90 ]; do
-    if adb shell service check input 2>/dev/null | grep -q found; then
+    _pf=$(adb shell service check input 2>/dev/null  || true)
+    if grep -q found <<<"$_pf"; then
       echo "input service up after ${i}s" | tee -a "$SHOTS/taps.txt"
       return 0
     fi
@@ -182,7 +183,8 @@ wait_for_log() {
   max=$3
   i=0
   while [ "$i" -lt "$max" ]; do
-    if adb logcat -d -s ruu:I 2>/dev/null | grep -qE "$pat"; then
+    _pf=$(adb logcat -d -s ruu:I 2>/dev/null  || true)
+    if grep -qE "$pat" <<<"$_pf"; then
       echo "logcat marker /$pat/ for $pkg after ${i}s" | tee -a "$SHOTS/taps.txt"
       return 0
     fi
@@ -193,7 +195,8 @@ wait_for_log() {
   # build that cannot reach logcat still proves the stage started.
   local i2=0
   while [ "$i2" -lt "$max" ]; do
-    if adb shell "run-as $pkg sh -c 'cat files/crashlog.txt'" 2>/dev/null | grep -Eq "$pat"; then
+    _pf=$(adb shell "run-as $pkg sh -c 'cat files/crashlog.txt'" 2>/dev/null  || true)
+    if grep -Eq "$pat" <<<"$_pf"; then
       echo "app log marker /$pat/ for $pkg after ${i2}s (file)" | tee -a "$SHOTS/taps.txt"
       return 0
     fi
@@ -495,6 +498,109 @@ fontprobe_stage() {
 
 fontprobe_stage
 
+# The wrapper's own log: files/crashlog.txt through run-as, plus logcat tag ruu. Either can carry a line.
+wrapper_log() { # <pkg>
+  adb shell "run-as $1 sh -c 'cat files/crashlog.txt'" 2>/dev/null
+  adb logcat -d -s ruu:I 2>/dev/null
+}
+
+# SHAPED ARABIC ON THE DEVICE, THROUGH THE ORDINARY TEXT CALL. The shaped path has been proven on a
+# host and in pixels on the kit's own surface; nothing has proven it reaches a screen on a device
+# through the call an app actually makes. examples/android-arabic draws one word with gfxtext::text
+# (the same call an app that never loads a font makes) and prints eleven lines, frozen in its source
+# as a contract: the shaped and bitmap canvas checksums, whether they differ, the shaped checksum
+# again on a fresh canvas, whether gfxtext::text equals shapedraw::draw_rtl at the same box and
+# anchor, and the per-draw cost of each path as batch averages.
+#
+# This pass asserts the four things that would otherwise only be printed: both checksums are there,
+# they differ (or nothing was shaped and the run means nothing), the shaped checksum is stable across
+# two draws, and the dispatch is the shaper's own call. The timings are copied into the log rather
+# than asserted - they are a measurement, and a measurement is not a pass condition.
+arabic_assertions() { # <assert log> - prints one line per assertion the capture fails
+  local f=$1
+  grep -qE '^shaped_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed shaped_checksum - nothing was shaped"
+  grep -qE '^bitmap_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed bitmap_checksum - the comparison has no other side"
+  grep -qx 'checksums_differ true' "$f" || echo "::error::arabic: the shaped canvas is the bitmap canvas, so the shaped path did not run"
+  grep -qx 'checksum_stable true' "$f" || echo "::error::arabic: the shaped checksum moved between two draws of the same word"
+  grep -qx 'dispatch_equals_draw_rtl true' "$f" || echo "::error::arabic: gfxtext::text is not shapedraw::draw_rtl at the same box, anchor and px"
+}
+
+arabic_stage() {
+  local pkg=dev.ruu.arabic apk log bad=0 fails
+  apk=$(apk_or_fail arabic "$pkg") || { FAILED=1; return 1; }
+  install_strict "$apk" "$pkg" || { FAILED=1; return 1; }
+  launch "$pkg"
+  if ! wait_for_log "$pkg" "checksum_stable" 180; then
+    dump_state "$pkg" arabic-fail
+    FAILED=1
+    return 1
+  fi
+  # The picture this stage paints, best effort. A screencap that fails is logged and the stage
+  # carries on: a missing screenshot is not a failing assertion about Arabic.
+  if ! adb exec-out screencap -p > "$SHOTS/arabic.png" 2>/dev/null || [ ! -s "$SHOTS/arabic.png" ]; then
+    rm -f "$SHOTS/arabic.png"
+    echo "arabic: screencap produced no file; the stage has no picture and the assertions are unaffected" | tee -a "$SHOTS/taps.txt"
+  fi
+  log=$(wrapper_log "$pkg")
+  printf '%s\n' "$log" > "$SHOTS/arabic.log"
+  # A capture that produced nothing is a broken harness, not a failing product. This is what hid the
+  # real state on the first device run: wrapper_log was defined below this function, so bash printed
+  # "command not found", the log was empty, and all five assertions below fired on an empty string -
+  # including "the app never printed shaped_checksum", which was simply false.
+  if [ -z "$(printf '%s' "$log" | tr -d '[:space:]')" ]; then
+    echo "::error::arabic: the app's log is empty - the capture failed, so no assertion below would mean anything" | tee -a "$SHOTS/taps.txt"
+    dump_state "$pkg" arabic-fail
+    FAILED=1
+    return 1
+  fi
+  # The capture is adb logcat, so every line carries "MM-DD HH:MM:SS.mmm  pid  tid I ruu     : ", and
+  # an anchored ^pattern can never match it. The raw capture stays exactly as captured in
+  # shots/arabic.log; the assertions read this copy, with that one prefix stripped and the patterns
+  # unchanged. Loosening the patterns instead would let a substring from a crash dump pass as a value.
+  sed -E 's/^[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}[ ]+[0-9]+[ ]+[0-9]+ [A-Z] [^:]*: //' \
+    "$SHOTS/arabic.log" > "$SHOTS/arabic.assert.log"
+  fails=$(arabic_assertions "$SHOTS/arabic.assert.log")
+  if [ -n "$fails" ]; then
+    printf '%s\n' "$fails" | tee -a "$SHOTS/taps.txt"
+    bad=1
+  fi
+  # NEGATIVE CONTROL: the reader must go red on a capture that lacks the line, or a green here would
+  # prove nothing. Two copies of the real assert log, each with one line deleted, through the same
+  # reader the stage just used, and the expected message is required from each.
+  grep -vE '^shaped_checksum [0-9]+' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-shaped.log"
+  grep -vx 'checksums_differ true' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-differ.log"
+  {
+    echo "== control 1: the shaped_checksum line deleted from the capture"
+    if arabic_assertions "$SHOTS/arabic-control-no-shaped.log" | grep -q 'never printed shaped_checksum'; then
+      echo "control 1 ok: the reader reported the missing shaped_checksum"
+    else
+      echo "CONTROL FAILED: the reader did not notice a missing shaped_checksum"
+    fi
+    echo "== control 2: the checksums_differ true line deleted from the capture"
+    if arabic_assertions "$SHOTS/arabic-control-no-differ.log" | grep -q 'the shaped canvas is the bitmap canvas'; then
+      echo "control 2 ok: the reader reported the missing checksums_differ true"
+    else
+      echo "CONTROL FAILED: the reader did not notice a missing checksums_differ true"
+    fi
+  } > "$SHOTS/arabic-control.log" 2>&1
+  tee -a "$SHOTS/taps.txt" < "$SHOTS/arabic-control.log"
+  if grep -q 'CONTROL FAILED' "$SHOTS/arabic-control.log"; then
+    echo "::error::arabic: the assertion reader cannot fail on a capture that lacks the line, so a green here would prove nothing" | tee -a "$SHOTS/taps.txt"
+    bad=1
+  fi
+  # The number the atlas decision rests on, in the log where it can be read later. Batch averages:
+  # the only clock is milliseconds, so one draw is below its resolution.
+  grep -E '^(clock ms granularity|shaped_hms|bitmap_hms|ratio_median|loaded (true|false))' "$SHOTS/arabic.assert.log" | tee -a "$SHOTS/taps.txt"
+  if [ "$bad" -ne 0 ]; then
+    dump_state "$pkg" arabic-fail
+    FAILED=1
+    return 1
+  fi
+  return 0
+}
+
+arabic_stage || true
+
 # THE MENU, ON THE DEVICE. Autorun skips the report gate on purpose, so nothing above proves the
 # three buttons are on screen: the layout once put "Run the program" at bounds [0,0][0,0] - present
 # in the tree, laid out outside the window - and a source review cannot see that. This pass takes
@@ -528,7 +634,9 @@ menu_stage() {
   # an APK built with --report-gate, so say so plainly instead of reporting a missing button.
   local gapk
   gapk=$(apk_for "$pkg" || true)
-  if [ -n "$gapk" ] && ! unzip -Z1 "$gapk" 2>/dev/null | grep -qx 'assets/ruu_gate'; then
+  # The listing is read into a variable first. `grep -q` exits on its first match and the unzip
+  # feeding it takes the SIGPIPE, which under pipefail turns a present asset into a missing one.
+  if [ -n "$gapk" ] && ! { _pf=$(unzip -Z1 "$gapk" 2>/dev/null || true); grep -qx 'assets/ruu_gate' <<<"$_pf"; }; then
     echo "::error::menu: $gapk was built without --report-gate, so it opens into the program and has no gate to check: add --report-gate to the build of $pkg" | tee -a "$SHOTS/taps.txt"
     FAILED=1
     return 1
@@ -568,11 +676,6 @@ menu_stage dev.ruu.gpu2 gpu || true
 # taps the centre of each in turn and requires the stage to start (the wrapper writes "tap: <stage>" to
 # files/crashlog.txt and logcat tag ruu). When the centre tap does not start it, taps at -40, -80, -120, -160, -200 px are tried
 # and every result is printed, so the offset in pixels is in the log, and the run fails either way.
-# The wrapper's own log: files/crashlog.txt through run-as, plus logcat tag ruu. Either can carry a line.
-wrapper_log() { # <pkg>
-  adb shell "run-as $1 sh -c 'cat files/crashlog.txt'" 2>/dev/null
-  adb logcat -d -s ruu:I 2>/dev/null
-}
 gate_centre_tap() { # <pkg> <tag> <label> <step text>
   local pkg=$1 tag=$2 label=$3 want=$4 xml node b x1 y1 x2 y2 cx cy dy hit=""
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true

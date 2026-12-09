@@ -2330,24 +2330,6 @@ fn apply_contact_impulse(w: &mut World, a: int64, b: int64, ix: float64, iy: flo
   }
 }
 
-fn contact_vel(w: &World, p: Pair, k: int64, nx: float64, ny: float64) -> float64 {
-  let ba = w.bodies[p.a as uint64];
-  let bb = w.bodies[p.b as uint64];
-  let ax = p.ax[k as uint64];
-  let ay = p.ay[k as uint64];
-  let bx = p.bx[k as uint64];
-  let by = p.by[k as uint64];
-  let rax = ax - ba.x;
-  let ray = ay - ba.y;
-  let rbx = bx - bb.x;
-  let rby = by - bb.y;
-  let vax = ba.vx - ba.w * ray;
-  let vay = ba.vy + ba.w * rax;
-  let vbx = bb.vx - bb.w * rby;
-  let vby = bb.vy + bb.w * rbx;
-  return (vbx - vax) * nx + (vby - vay) * ny;
-}
-
 fn contact_vel_pair(w: &World, pi: uint64, k: int64, nx: float64, ny: float64) -> float64 {
   let a = w.pairs[pi].a;
   let b = w.pairs[pi].b;

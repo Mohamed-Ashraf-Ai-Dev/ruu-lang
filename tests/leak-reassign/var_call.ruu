@@ -1,0 +1,17 @@
+// The same shape where the stored value is a call result: the callee's block is fresh, the
+// assignment takes it rather than copying it, and the block it replaces is freed the same way.
+struct Body { v: [float64; 8] }
+fn make() -> Body {
+  return Body { v: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] };
+}
+fn main() {
+  var i = 0;
+  var acc = 0.0;
+  var c = make();
+  while (i < 2000) {
+    c = make();
+    acc = acc + c.v[7];
+    i = i + 1;
+  }
+  print("{acc}");
+}

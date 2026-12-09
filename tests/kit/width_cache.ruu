@@ -1,0 +1,93 @@
+// width_cache: the shaped-width cache answers with the shaper's number, never a stale one, and the
+// table it lives in cannot grow.
+//
+// Three things are checked here and the printed lines are the contract:
+//   - the second measure of the same string is a hit and returns the same width;
+//   - a different size, a different face, or a right-to-left string is a miss, and the width it
+//     returns equals the shaper's own number computed in this same program without the cache;
+//   - after more distinct strings than the table has slots, the table is still bounded by its slot
+//     count, and a string measured again still returns the shaper's number.
+//
+// The oracle lines call shape::measure_ltr / shape::measure_rtl directly, so a cache that returned
+// something it did not shape would disagree with the line beside it.
+import ttf;
+import kittext;
+import shape;
+import font_data;
+import font_plex;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn ceil_px(w: int64) -> int64 { return (w + 255) / 256; }
+
+fn oracle_ltr(f: &ttf::Font, t: string, px: int64) -> int64 {
+  return ceil_px(shape::measure_ltr(f, t, px));
+}
+
+fn oracle_rtl(f: &ttf::Font, t: string, px: int64) -> int64 {
+  return ceil_px(shape::measure_rtl(f, t, px));
+}
+
+fn main() {
+  let amiri = load(font_data::font_b64());
+  let plex = load(font_plex::font_b64());
+  let px: int64 = 45;
+  let m = kittext::shaped_metrics(amiri, amiri, px, 0);
+  kittext::width_cache_clear();
+  print("cache|slots=" + to_string(kittext::width_cache_slots()));
+
+  let t = "WhatsApp";
+  let w1 = kittext::measure(&m, t);
+  print("first|w=" + to_string(w1) + "|hits=" + to_string(kittext::width_cache_hits())
+    + "|len=" + to_string(kittext::width_cache_len())
+    + "|oracle=" + to_string(oracle_ltr(&amiri, t, px)));
+
+  let w2 = kittext::measure(&m, t);
+  print("second|w=" + to_string(w2) + "|hits=" + to_string(kittext::width_cache_hits())
+    + "|len=" + to_string(kittext::width_cache_len())
+    + "|oracle=" + to_string(oracle_ltr(&amiri, t, px)));
+
+  // Same face, different size: a different key, so it must miss and shape.
+  let m2 = kittext::shaped_metrics(amiri, amiri, px + 6, 0);
+  let w3 = kittext::measure(&m2, t);
+  print("px|w=" + to_string(w3) + "|hits=" + to_string(kittext::width_cache_hits())
+    + "|len=" + to_string(kittext::width_cache_len())
+    + "|oracle=" + to_string(oracle_ltr(&amiri, t, px + 6)));
+
+  // Different face, same size: the Latin face is Plex here, so the width must change and the cache
+  // must not hand back the Amiri number.
+  let m3 = kittext::shaped_metrics(plex, amiri, px, 0);
+  let w4 = kittext::measure(&m3, t);
+  print("face|w=" + to_string(w4) + "|hits=" + to_string(kittext::width_cache_hits())
+    + "|len=" + to_string(kittext::width_cache_len())
+    + "|oracle=" + to_string(oracle_ltr(&plex, t, px)));
+
+  // Right to left goes through the other face and the other shaper.
+  let ar = "تطبيق عربي";
+  let w5 = kittext::measure(&m, ar);
+  print("rtl|w=" + to_string(w5) + "|hits=" + to_string(kittext::width_cache_hits())
+    + "|len=" + to_string(kittext::width_cache_len())
+    + "|oracle=" + to_string(oracle_rtl(&amiri, ar, px)));
+
+  // More distinct strings than the table has slots: the table is bounded by its slot count, not by
+  // how many strings anyone measured.
+  var i: int64 = 0;
+  while i < 600 { let s = "row " + to_string(i); let d = kittext::measure(&m, s); i += 1; }
+  print("bound|len=" + to_string(kittext::width_cache_len())
+    + "|slots=" + to_string(kittext::width_cache_slots())
+    + "|measured=600");
+
+  // The first string again, after the flood: whichever slot it landed in may have been overwritten,
+  // so this is a miss or a hit, and either way the number has to be the shaper's.
+  let w6 = kittext::measure(&m, t);
+  print("evict|w=" + to_string(w6) + "|oracle=" + to_string(oracle_ltr(&amiri, t, px))
+    + "|hits=" + to_string(kittext::width_cache_hits()));
+}
