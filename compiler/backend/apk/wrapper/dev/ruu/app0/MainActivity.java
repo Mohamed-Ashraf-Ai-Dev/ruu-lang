@@ -3353,6 +3353,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // the fallback timer, or a configuration change; only the first call does anything.
   private void latchInsets(String why) {
     if (insetApplied) { addSurfaceIfPending(); return; }
+    if (insDispatch == 0) {
+      // A window that never dispatches an inset at all. The surface still has to appear, so it is
+      // added with no padding - the full window, which is what the app did before there was any
+      // padding - and the latch stays open, so the first dispatch that ever arrives still sets the
+      // padding once. Bounded and said out loud, because a ROM that reports nothing is exactly the
+      // kind of thing this wrapper has to survive rather than wait for.
+      step("insets: no inset dispatch arrived within " + INSET_FALLBACK_MS + " ms; the surface is created with no padding and the first dispatch that arrives will set it");
+      addSurfaceIfPending();
+      return;
+    }
     insetApplied = true;
     if (root != null && (insL != insAppliedL || insT != insAppliedT || insR != insAppliedR || insB != insAppliedB)) {
       root.setPadding(insL, insT, insR, insB);
