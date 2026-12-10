@@ -17,13 +17,15 @@ import { PackageError, renderPackageError } from '../compiler/package/errors.js'
 import { addDependency, findProjectRoot, importChecker, prepareEntry, removeDependency, relock, verifyProject, renderTree } from '../compiler/package/project.js';
 import { cacheList, cacheVerify, cacheClean } from '../compiler/package/cache.js';
 import { renderDiagnostic } from '../compiler/semantic/snippet.js';
+import { pipeGone } from '../compiler/backend/pipe_gone.js';
 
 // Downstream readers may deliberately stop early (head, tail -0).
 process.stdout._handle?.setBlocking?.(true);process.stderr._handle?.setBlocking?.(true);
 // A reader that closed the pipe is normal termination, and it is the same termination a
 // native program gets from SIGPIPE: stop with 128+13 and say nothing. stderr is not the
-// program's output, so a closed stderr is ignored and the run continues.
-const pipeError = (fd) => (error) => { if(error?.code === 'EPIPE'){ if(fd===1)process.exit(141); return; } throw error; };
+// program's output, so a closed stderr is ignored and the run continues. Which errors count as a
+// closed reader is decided in one place, compiler/backend/pipe_gone.js.
+const pipeError = (fd) => (error) => { if(pipeGone(error)){ if(fd===1)process.exit(141); return; } throw error; };
 process.stdout.on('error',pipeError(1));process.stderr.on('error',pipeError(2));
 function forward(fd,data){try{writeSync(fd,data);}catch(error){pipeError(error);}}
 
@@ -296,7 +298,7 @@ function render(file, d) {
 }
 
 function fail(file, e) {
-  if(e?.code === 'EPIPE')process.exit(141);
+  if(pipeGone(e))process.exit(141);
   if (e instanceof PackageError) {
     console.error(renderPackageError(e));
   } else if (e instanceof CheckFailed) {

@@ -36,6 +36,7 @@ package_compiler_parity
 parser
 parser_depth
 pipe_close
+pipe_gone
 pow_float
 prelude_load_errors
 pub_impl

@@ -14,6 +14,7 @@ import { loadModules } from '../modules/loader.js';
 import * as ty from '../types/types.js';
 import { STD_IMPL as CRYPTO_IMPL } from '../../std/crypto.js';
 import { VALUE_ONLY } from '../backend/value_only.js';
+import { pipeGone } from '../backend/pipe_gone.js';
 
 // The standard library's own registry (std/registry.js) is optional: a checkout without
 // std/ still compiles and runs, it just has no extra natives. It is merged over the
@@ -21,11 +22,12 @@ import { VALUE_ONLY } from '../backend/value_only.js';
 // A write to a closed pipe ends the program the way SIGPIPE ends a native one: exit 141 and say
 // nothing. A closed stderr is ignored, so a program whose stderr reader left still runs. The
 // interpreter, the js runtime and the wasm harnesses all do this, so a pipeline sees the same
-// exit status whichever backend produced the binary.
+// exit status whichever backend produced the binary. Which errors count as a closed reader is
+// decided in one place, compiler/backend/pipe_gone.js.
 export const pipeSink = (fd, write) => (s) => {
   try { return write(s); }
   catch (error) {
-    if (error?.code === 'EPIPE') { if (fd === 1) process.exit(141); return undefined; }
+    if (pipeGone(error)) { if (fd === 1) process.exit(141); return undefined; }
     throw error;
   }
 };
