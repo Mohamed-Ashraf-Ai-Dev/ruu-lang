@@ -271,6 +271,26 @@ until adb logcat -d | grep -q 'masrofy perf .* screen 0$'; do
 done
 echo "seed tap landed: the app painted screen 0 after ${i}s"
 
+# The pre-main block, split. Everything between the activity starting and the program's first statement
+# is the largest single item of the first frame on this rig (659 and 840 ms on the two delivered-build
+# launches, 3,442 ms on the 16 KB image), and until now it was one number with nothing inside it. The
+# wrapper now stamps three points on its own clock and the app subtracts them; the four segments must
+# add up to the total the app reports, or the split does not account for the block it claims to split.
+pm=$(adb logcat -d | tr -d '\r' | grep -o 'masrofy premain wrapper_ms [0-9]* lib_ms [0-9]* thread_ms [0-9]* entry_ms [0-9]* total_ms [0-9]*' | head -1)
+if [ -z "$pm" ]; then
+  bad=$(adb logcat -d | tr -d '\r' | grep -o 'masrofy premain unavailable.*' | head -1)
+  fail "the app printed no pre-main split${bad:+ (it said: $bad)}: without it the largest block of the first frame is a single number again"
+fi
+echo "$pm"
+pm_w=$(echo "$pm" | sed -n 's/.*wrapper_ms \([0-9]*\).*/\1/p')
+pm_l=$(echo "$pm" | sed -n 's/.*lib_ms \([0-9]*\).*/\1/p')
+pm_t=$(echo "$pm" | sed -n 's/.*thread_ms \([0-9]*\).*/\1/p')
+pm_e=$(echo "$pm" | sed -n 's/.*entry_ms \([0-9]*\).*/\1/p')
+pm_all=$(echo "$pm" | sed -n 's/.*total_ms \([0-9]*\).*/\1/p')
+pm_sum=$(( pm_w + pm_l + pm_t + pm_e ))
+[ "$pm_sum" = "$pm_all" ] || fail "the pre-main segments add up to ${pm_sum} ms but the app reports the block as ${pm_all} ms: the split does not account for the block it claims to split"
+echo "PASS pre-main: wrapper ${pm_w} ms + library load ${pm_l} ms + thread ${pm_t} ms + entry ${pm_e} ms = ${pm_all} ms, the whole block before the program's first statement"
+
 shot 02_home
 
 # Nothing periodic draws on its own. The app repaints only when something changed, so twenty seconds
