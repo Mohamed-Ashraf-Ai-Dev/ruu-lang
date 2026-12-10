@@ -19490,7 +19490,7 @@ static char* net_fetch_raw(const char* method, const char* url, const char* body
 #ifdef RUU_NET_TLS
     use_tls = 1;
 #else
-    return std_err("net::unsupported_scheme", "https is not supported: this build has no TLS (build with --net-allow), and a request is never downgraded to http");
+    return std_err("net::denied", "https needs the net capability: this build has no TLS (rebuild with --net-allow), and a request is never downgraded to http");
 #endif
   } else if (sl > 31 || strcmp(scheme, "http") != 0) {
     return net_err("net::unsupported_scheme", "the scheme '%s' is not supported, only http and https", scheme, 0);
@@ -20178,7 +20178,7 @@ char* ruu_std_net_ws_connect(const char* url) {
     if (!ws_tls_start(fd, host, deadline)) { free(pbuf); net_sock_close(fd); return std_err("net::tls", g_net_msg); }
 #else
     free(pbuf); net_sock_close(fd);
-    return std_err("net::unsupported_scheme", "wss is not supported: this build has no TLS (build with --net-allow), and a request is never downgraded to ws");
+    return std_err("net::denied", "wss needs the net capability: this build has no TLS (rebuild with --net-allow), and a request is never downgraded to ws");
 #endif
   }
   unsigned char key[16]; crypto_entropy(key, 16);
