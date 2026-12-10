@@ -31,6 +31,22 @@ cd "$ROOT" || exit 1
 
 [ -f examples/masrofy/framebench.ruu ] || { echo "::error::$label: no examples/masrofy/framebench.ruu in $ROOT, so this head cannot be benched with this method"; exit 1; }
 
+# The gate that publishes an APK reads this job's state through a jq program in the workflow, and that
+# program has been wrong twice: once it printed nothing at all, and once it printed the expression
+# instead of the status because the interpolation was written with a doubled backslash. Both times the
+# gate waited blind for fifteen minutes. A stubbed gh cannot catch either, because the defect is in the
+# program the gate hands to jq, so the program is lifted out of the workflow and run here, on payloads
+# whose answers are known. The head tree must carry the test; a comparison tree that predates it says so.
+if [ -f tests/delivery-gate-jq.sh ] && [ -f .github/workflows/masrofy.yml ]; then
+  bash tests/delivery-gate-jq.sh .github/workflows/masrofy.yml \
+    || { echo "::error::$label: the delivery gate's jq program does not read a job's status, so the gate would wait blind"; exit 1; }
+elif [ "$probe" = "require" ]; then
+  echo "::error::$label: head tree, and it has no tests/delivery-gate-jq.sh, so the gate's read was never checked"
+  exit 1
+else
+  echo "== $label: comparison tree (role: skip), no tests/delivery-gate-jq.sh in it, so the gate's read is not checked for this tree - this is a SKIP, not a pass"
+fi
+
 SHIM=$(node --input-type=module -e "import {hostShim} from './tests/_shim.js'; const s=hostShim(); if(!s) process.exit(3); console.log(s)" 2>/dev/null)
 [ -n "${SHIM:-}" ] || { echo "::error::$label: no host shim: zig is not on this runner, so nothing was measured"; exit 1; }
 echo "== $label ($(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)) root $ROOT shim $SHIM"
