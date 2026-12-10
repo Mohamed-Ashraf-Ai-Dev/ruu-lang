@@ -5162,6 +5162,7 @@ class Generator {
       'declare void @ruu_rt_share_local(ptr)',
       'declare void @ruu_rt_local_take(ptr, ptr)',
       'declare i32 @ruu_rt_streq(ptr, ptr)',
+      'declare ptr @ruu_rt_str_dup(ptr)',
       'declare i64 @ruu_rt_len(ptr)',
       'declare i64 @ruu_rt_check_index(i64, i64, ptr, i32, i32)',
       'declare i64 @ruu_rt_intop(i32, i64, i64, ptr, ptr, i32, i32)',
@@ -12401,6 +12402,17 @@ char* ruu_rt_append_local_take(void* state, const char* before, const char* suff
 }
 
 int32_t ruu_rt_streq(const char* a, const char* b) { return strcmp(a, b) == 0; }
+
+// A string's own block, holding the same bytes and the same NUL, so the copy can be freed
+// independently of the original. The allocation is exactly strlen+1 bytes: a Ruu string has no
+// header in front of its characters, which is why the number a caller measures is len+1 and not
+// len+1 plus a prefix.
+char* ruu_rt_str_dup(const char* s) {
+  size_t n = strlen(s);
+  char* d = (char*)ruu_rt_alloc((int64_t)(n + 1));
+  memcpy(d, s, n + 1);
+  return d;
+}
 
 // len() counts code points, as the interpreter does, not bytes.
 int64_t ruu_rt_len(const char* s) {
