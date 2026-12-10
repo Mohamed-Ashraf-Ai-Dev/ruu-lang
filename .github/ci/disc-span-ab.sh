@@ -27,6 +27,10 @@
 # figure on this rig is a range; a crossing count is not, which is why the shape is asserted and the
 # timing only priced. The base tree has no counting code, so this one is the head's own.
 #
+# The last two assertions are the chart's bars rather than the disc: five of the six bars are drawn at
+# alpha 120, and before the same port they fell to the per-pixel scan. barspan.ruu counts them, so the
+# question the record could not answer - whether that class is closed - is answered by a count.
+#
 # Usage: disc-span-ab.sh <head-root> <base-root>
 set -uo pipefail
 
@@ -144,6 +148,36 @@ else
   deny "the head tree printed no crossing counts, so the shape of the fix was not checked"
 fi
 
-echo "disc-span-ab: $ran ran, expected 5, $failed failed"
-[ "$ran" -eq 5 ] || { echo "::error::disc-span: only $ran of the 5 assertions ran, so a property went unchecked"; exit 1; }
+# ---- the chart's six bars: are the five translucent ones on the span path ----
+# The item this closes had been an unattributed phrase: fill_round_rect_dev formed an interior run
+# only for an opaque colour, and five of the chart's six bars are drawn at alpha 120. barspan.ruu
+# draws those six bars and the same six through the per-pixel reference and counts the crossings, so
+# the answer is a count rather than a claim, and the row rule is asserted exactly: one interior call
+# per device row, rect for the opaque bar and span for the translucent ones.
+if build_run "$head" barspan.ruu /tmp/bar-head.txt; then
+  echo "== disc-span: head $(grep '^barspan calls ' /tmp/bar-head.txt | head -1)"
+  echo "== disc-span: head $(grep '^barspan rows ' /tmp/bar-head.txt | head -1)"
+  if grep -q '^::error::barspan' /tmp/bar-head.txt; then
+    deny "the six-bar fixture refused: $(grep '^::error::barspan' /tmp/bar-head.txt | head -1)"
+  else
+    pass "the chart's six bars: the alpha-120 bar goes out as spans and the alpha-255 bar keeps the opaque run, so the translucent bars are not in the per-pixel class"
+  fi
+  bspan=$(grep '^barspan calls ' /tmp/bar-head.txt | sed -n 's/.* new_span \([0-9][0-9]*\).*/\1/p')
+  brect=$(grep '^barspan calls ' /tmp/bar-head.txt | sed -n 's/.* new_rect \([0-9][0-9]*\).*/\1/p')
+  bcalls=$(grep '^barspan calls ' /tmp/bar-head.txt | sed -n 's/.* new_calls \([0-9][0-9]*\).*/\1/p')
+  ocalls=$(grep '^barspan calls ' /tmp/bar-head.txt | sed -n 's/.* old_calls \([0-9][0-9]*\).*/\1/p')
+  if [ -z "$bspan" ] || [ -z "$brect" ] || [ -z "$bcalls" ] || [ -z "$ocalls" ]; then
+    deny "the six-bar fixture printed no crossing counts, so the bars' shape was not checked"
+  elif [ "$(( bcalls * 4 ))" -ge "$ocalls" ]; then
+    deny "the six bars cross the seam $bcalls times against the per-pixel path's $ocalls, which is not a span path"
+  else
+    pass "the six bars cross the seam $bcalls times against the per-pixel path's $ocalls ($bspan span calls for the five translucent bars, $brect rect calls for the selected one)"
+  fi
+else
+  deny "the six-bar fixture could not be built or run, so the bar class was not checked"
+  deny "the six-bar fixture could not be built or run, so the bars' crossings were not counted"
+fi
+
+echo "disc-span-ab: $ran ran, expected 7, $failed failed"
+[ "$ran" -eq 7 ] || { echo "::error::disc-span: only $ran of the 7 assertions ran, so a property went unchecked"; exit 1; }
 [ "$failed" -eq 0 ] || exit 1
