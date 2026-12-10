@@ -1194,6 +1194,8 @@ var sprof_comp_us: int64 = 0;
 var sprof_find_n: int64 = 0;
 var sprof_comp_n: int64 = 0;
 var sprof_px: int64 = 0;
+var sprof_total_us: int64 = 0;
+var sprof_total_n: int64 = 0;
 pub fn shadow_prof(v: bool) { sprof = v; }
 fn sprof_now() -> int64 { return unsafe { ruu_now_us() }; }
 pub fn shadow_take_find_us() -> int64 { let v = sprof_find_us; sprof_find_us = 0; return v; }
@@ -1201,6 +1203,8 @@ pub fn shadow_take_comp_us() -> int64 { let v = sprof_comp_us; sprof_comp_us = 0
 pub fn shadow_take_find_n() -> int64 { let v = sprof_find_n; sprof_find_n = 0; return v; }
 pub fn shadow_take_comp_n() -> int64 { let v = sprof_comp_n; sprof_comp_n = 0; return v; }
 pub fn shadow_take_px() -> int64 { let v = sprof_px; sprof_px = 0; return v; }
+pub fn shadow_take_total_us() -> int64 { let v = sprof_total_us; sprof_total_us = 0; return v; }
+pub fn shadow_take_total_n() -> int64 { let v = sprof_total_n; sprof_total_n = 0; return v; }
 
 var sh_hits: int64 = 0;
 var sh_builds: int64 = 0;
@@ -1356,7 +1360,18 @@ fn shadow_comp_buf(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, b
   if p { sprof_comp_us += sprof_now() - tc; sprof_comp_n += 1; sprof_px += (sw as int64) * (sh as int64); }
 }
 
+// The whole call, timed by the library rather than by the app. A stamp in the app covers the call
+// sites someone remembered to wrap; the library covers every call site by construction, and the
+// difference between the two is exactly the calls the app's stamp misses.
 pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
+  let pt = sprof;
+  var tt: int64 = 0;
+  if pt { tt = sprof_now(); }
+  shadow_round_rect_body(c, x, y, w, h, r, blur, color);
+  if pt { sprof_total_us += sprof_now() - tt; sprof_total_n += 1; }
+}
+
+fn shadow_round_rect_body(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
   if w <= 0 || h <= 0 { return; }
   let e = blur + 2;
   let sw = w + 2 * e;

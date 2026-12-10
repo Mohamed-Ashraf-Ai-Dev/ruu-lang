@@ -44,6 +44,7 @@ fn clear() {
   // announces that two counters are counting different things.
   gfx::shadow_take_find_us(); gfx::shadow_take_comp_us();
   gfx::shadow_take_find_n(); gfx::shadow_take_comp_n(); gfx::shadow_take_px();
+  gfx::shadow_take_total_us(); gfx::shadow_take_total_n();
 }
 // The counts start again when the screen changes: a report that mixed the home screen's frames with
 // the chart's would describe neither, and those are the two the reader wants apart.
@@ -63,5 +64,9 @@ pub fn report(scr: int64) -> string {
   let sfindn = gfx::shadow_take_find_n();
   let scompn = gfx::shadow_take_comp_n();
   let spx = gfx::shadow_take_px();
-  return "masrofy stamps screen=" + to_string(scr) + " frames=" + to_string(fr) + " total_ms=" + to_string(tot / 1000) + " measure_ms=" + to_string(msr / 1000) + " textdraw_ms=" + to_string(tdr / 1000) + " shadow_ms=" + to_string(shd / 1000) + " fill_ms=" + to_string(fil / 1000) + " remainder_ms=" + to_string(rest / 1000) + " shadow_find_us=" + to_string(sfind) + " shadow_find_calls=" + to_string(sfindn) + " shadow_comp_us=" + to_string(scomp) + " shadow_comp_calls=" + to_string(scompn) + " shadow_cells=" + to_string(spx);
+  // Timed by the library, so this covers every shadow call the app makes, including the ones its own
+  // stamp does not wrap. Where this and shadow_ms disagree, the difference IS the missed call sites.
+  let stot = gfx::shadow_take_total_us();
+  let stotn = gfx::shadow_take_total_n();
+  return "masrofy stamps screen=" + to_string(scr) + " frames=" + to_string(fr) + " total_ms=" + to_string(tot / 1000) + " measure_ms=" + to_string(msr / 1000) + " textdraw_ms=" + to_string(tdr / 1000) + " shadow_ms=" + to_string(shd / 1000) + " fill_ms=" + to_string(fil / 1000) + " remainder_ms=" + to_string(rest / 1000) + " shadow_find_us=" + to_string(sfind) + " shadow_find_calls=" + to_string(sfindn) + " shadow_comp_us=" + to_string(scomp) + " shadow_comp_calls=" + to_string(scompn) + " shadow_cells=" + to_string(spx) + " shadow_lib_us=" + to_string(stot) + " shadow_lib_calls=" + to_string(stotn);
 }
