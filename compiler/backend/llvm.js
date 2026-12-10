@@ -3439,6 +3439,12 @@ void ruu_site_dump(void) {
 }
 
 __attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump(); }
+
+// The runtime asks for the dump through this pointer. It is set here, in a constructor, because a
+// weak symbol reference is not reliable across every link this tree produces: it resolved to null on
+// the Android link, and the device run asked for a table that nothing answered.
+extern void (*ruu_site_hook)(void);
+__attribute__((constructor)) static void ruu_site_install(void) { ruu_site_hook = ruu_site_dump; }
 `;
 
 function instrumentSites(ll) {
@@ -12386,12 +12392,15 @@ void ruu_rt_flush(void) {
 #endif
 }
 
-// RUU_SITE_INSTR links its dump beside the runtime. A build without the instrument has no such
-// symbol, so this is weak and resolves to null there; nothing is paid for it when it is absent.
-__attribute__((weak)) void ruu_site_dump(void);
+// RUU_SITE_INSTR links its dump beside the runtime and installs it here from a constructor. A
+// function pointer rather than a weak symbol: a weak reference resolved to null on the Android link,
+// so the dump was reachable, asked for, and never called - the same empty result as before, one
+// layer further in. A pointer the instrument sets cannot fail that way, and in a build without the
+// instrument it stays null and nothing is paid for it.
+void (*ruu_site_hook)(void);
 
 void ruu_rt_print(const char* s) {
-  if (ruu_site_dump && strcmp(s, "site dump") == 0) { ruu_site_dump(); return; }
+  if (ruu_site_hook && strcmp(s, "site dump") == 0) { ruu_site_hook(); return; }
 #if defined(RUU_ANDROID)
   __android_log_write(4, "ruu", s); // an app has no stdout; logcat is where print goes
 #else
