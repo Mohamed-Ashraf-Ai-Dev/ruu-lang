@@ -3,7 +3,10 @@
 // payload, 384 B for a 32 B one - glibc chunks of 32 and 48, read with malloc_usable_size).
 //
 // Two checks, because a fix that frees everything also makes the retention number go flat:
-//  1. retention: the Vec filled with literals must stay within 1 MB of a Vec<int64> control;
+//  1. retention: the Vec filled with literals must leave nothing outstanding, counted in blocks and
+//     bytes at exit by tools/leak/mtrack_live.c at 200,000 and at 400,000 iterations, against a
+//     Vec<int64> control. This used to compare peak RSS against the control under a 1024 kB bound;
+//     a peak is a high-water mark, and 8 leaked blocks an iteration is 8 blocks a peak cannot count.
 //  2. ownership: a Vec that is handed a pushed VARIABLE (a parameter, or a local struct) must not
 //     get the element free. The IR is checked rather than the run, because a wrong free of a
 //     block someone else still holds does not reliably crash - glibc can absorb it.
@@ -12,14 +15,14 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-vecelem-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const RUU = join(process.cwd(), 'bin', 'ruu.js');
 
-const LOOP = (decl, push) => `struct P { a: int64, b: int64 }
+const CHURN = (decl, push) => `struct P { a: int64, b: int64 }
 fn churn(n: int64) -> int64 {
   var acc: int64 = 0;
   var i: int64 = 0;
@@ -31,8 +34,21 @@ fn churn(n: int64) -> int64 {
     i += 1;
   }
   return acc;
-}
-fn main() { print("acc " + to_string(churn(200000))); }`;
+}`;
+
+// The iteration count comes from the command line, so one binary can be counted at two of them.
+const LOOP = (decl, push) => CHURN(decl, push) + `
+fn main() {
+  let args = os::args();
+  var n: int64 = 200000;
+  match string::parse_int(args[0]) { Ok(v) => { n = v; } Err(e) => {} }
+  print("acc " + to_string(churn(n)));
+}`;
+
+// The wasm page test runs the module with no arguments, as it always has: an argument string of its
+// own is one more allocation and grows the module by a page, which would read as a leak.
+const LOOP_FIXED = (decl, push, n) => CHURN(decl, push) + `
+fn main() { print("acc " + to_string(churn(${n}))); }`;
 
 const BORROW = `struct P { a: int64, b: int64 }
 fn hold(p: P) -> int64 {
@@ -54,24 +70,26 @@ fn main() {
   print("acc " + to_string(acc) + " p " + to_string(p.a) + " " + to_string(p.b));
 }`;
 
-const peakRssKb = (bin) => new Promise((resolve, reject) => {
-  const p = spawn(bin, [], { stdio: 'ignore' });
-  let peak = 0;
-  const tick = setInterval(() => {
-    try {
-      const m = /VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${p.pid}/status`, 'utf8'));
-      if (m) peak = Math.max(peak, Number(m[1]));
-    } catch { /* gone */ }
-  }, 2);
-  p.on('error', (e) => { clearInterval(tick); reject(e); });
-  p.on('exit', (code) => { clearInterval(tick); resolve({ code, peak }); });
-});
+// Blocks outstanding at exit, from tools/leak/mtrack_live.c.
+const shim = () => {
+  const so = join(dir, 'mtrack_live.so');
+  const r = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(process.cwd(), 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `the allocation counter must build: ${r.stdout}${r.stderr}`);
+  return so;
+};
+const live = (bin, arg, so) => {
+  const r = spawnSync(bin, [arg], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so } });
+  assert.equal(r.status, 0, `crashed: ${r.stdout}${r.stderr}`);
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+  assert.ok(m, `the counter printed no exit line: ${r.stderr}`);
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout };
+};
 
 const build = (src, name) => {
   const file = join(dir, `${name}.ruu`);
   writeFileSync(file, src);
   const out = join(dir, name);
-  const b = spawnSync(process.execPath, [RUU, 'build', file, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
+  const b = spawnSync(process.execPath, [RUU, 'build', file, '--backend=llvm', '--cap=args', `--out=${out}`], { encoding: 'utf8' });
   assert.equal(b.status, 0, b.stderr);
   return out;
 };
@@ -82,11 +100,19 @@ test('llvm: a Vec of scalar structs filled by literals frees its element blocks'
   if (!a.ok) { t.skip(a.reason); return; }
   const control = build(LOOP('int64', 'k'), 'scalar');
   const full = build(LOOP('P', 'P { a: k, b: k }'), 'full');
-  const c = await peakRssKb(join(control, 'program'));
-  const f = await peakRssKb(join(full, 'program'));
-  assert.equal(c.code, 0); assert.equal(f.code, 0);
-  // 200,000 iterations x 8 blocks x 32 B is about 50 MB; the bound is far under that.
-  assert.ok(f.peak - c.peak < 1024, `200,000 x 8 pushed Vec<P> elements retained ${f.peak - c.peak} kB over the Vec<int64> control`);
+  const so = shim();
+  // 200,000 iterations x 8 blocks x 32 B is about 50 MB, and it is 8 blocks an iteration whether the
+  // loop runs twice as long or not. Six-digit arguments in both runs, so the byte totals are
+  // comparable as well as the block counts.
+  for (const [n, want] of [['200000', 'acc 1600000\n'], ['400000', 'acc 3200000\n']]) {
+    const c = live(join(control, 'program'), n, so);
+    const f = live(join(full, 'program'), n, so);
+    assert.equal(c.out, want, `the Vec<int64> control must actually run at ${n}`);
+    assert.equal(f.out, want, `the Vec<P> loop must actually run at ${n}`);
+    console.log(`${n}: blocks ${c.blocks} (Vec<int64> control) vs ${f.blocks} (Vec<P>); bytes ${c.bytes} vs ${f.bytes}`);
+    assert.equal(f.blocks, c.blocks, `at ${n} iterations the literal-filled Vec<P> left ${f.blocks} blocks outstanding, the Vec<int64> control ${c.blocks}`);
+    assert.equal(f.bytes, c.bytes, `at ${n} iterations the literal-filled Vec<P> left ${f.bytes} B outstanding, the Vec<int64> control ${c.bytes} B`);
+  }
 });
 
 test('llvm: a pushed variable is never given the element free', (t) => {
@@ -134,7 +160,7 @@ test('wasm: the element free walks 8-byte slots and the module does not grow', (
   const a = getBackend('llvm').available();
   if (!a.ok) { t.skip(a.reason); return; }
   const file = join(dir, 'wasm_full.ruu');
-  writeFileSync(file, LOOP('P', 'P { a: k, b: k }'));
+  writeFileSync(file, LOOP_FIXED('P', 'P { a: k, b: k }', 200000));
   const out = join(dir, 'wasm_full');
   const b = spawnSync(process.execPath, [RUU, 'build', file, '--backend=wasm', `--out=${out}`], { encoding: 'utf8' });
   assert.equal(b.status, 0, b.stderr);

@@ -10,12 +10,16 @@
 // the call is deep-copied at the call site, and a binding whose last use is the call is moved into
 // the parameter with no clone. Both must free exactly once - a second free here is a double free,
 // not a leak, so the runs carry MALLOC_CHECK_=3 and MALLOC_PERTURB_=165 to make it abort loudly.
+//
+// The measurement is the allocation count, not peak RSS: tools/leak/mtrack_live.c counts the blocks
+// and bytes outstanding at exit, at 400,000 and at 800,000 copies. This test used to assert peak RSS
+// grew by less than 4096 kB, a high-water mark blind to a one-block-per-call leak.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-dropstructfields-'));
@@ -72,18 +76,20 @@ fn main() {
   print("acc " + to_string(acc));
 }`;
 
-const peakRssKb = (bin, arg) => new Promise((resolve, reject) => {
-  const p = spawn(bin, [arg], { stdio: 'ignore', env: HARD });
-  let peak = 0;
-  const tick = setInterval(() => {
-    try {
-      const m = /VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${p.pid}/status`, 'utf8'));
-      if (m) peak = Math.max(peak, Number(m[1]));
-    } catch { /* the process is gone, or /proc is not this kind of system */ }
-  }, 2);
-  p.on('error', (e) => { clearInterval(tick); reject(e); });
-  p.on('exit', (code) => { clearInterval(tick); resolve({ code, peak }); });
-});
+// Blocks outstanding at exit, from tools/leak/mtrack_live.c.
+const shim = () => {
+  const so = join(dir, 'mtrack_live.so');
+  const r = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(process.cwd(), 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `the allocation counter must build: ${r.stdout}${r.stderr}`);
+  return so;
+};
+const live = (bin, arg, so) => {
+  const r = spawnSync(bin, [arg], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so, MALLOC_CHECK_: '3', MALLOC_PERTURB_: '165' } });
+  assert.equal(r.status, 0, `crashed: ${r.stdout}${r.stderr}`);
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+  assert.ok(m, `the counter printed no exit line: ${r.stderr}`);
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout };
+};
 
 const build = (name, src) => {
   const file = join(dir, `${name}.ruu`);
@@ -93,9 +99,9 @@ const build = (name, src) => {
   return { b, bin: join(out, 'program') };
 };
 
-for (const [name, src, expect] of [
-  ['copied', COPIED, 'acc 640000'],
-  ['moved', MOVED, 'acc 500000'],
+for (const [name, src, expect, counted] of [
+  ['copied', COPIED, 'acc 640000', ['acc 6400000', 'acc 12800000']],
+  ['moved', MOVED, 'acc 500000', ['acc 5000000', 'acc 10000000']],
 ]) {
   test(`llvm: a by-value struct parameter frees the array field its copy owns (${name})`, async (t) => {
     const a = getBackend('llvm').available();
@@ -107,10 +113,17 @@ for (const [name, src, expect] of [
     assert.equal(run.status, 0, `the run must not abort: ${run.stderr}`);
     assert.equal(run.stdout.trim(), expect);
 
-    const base = await peakRssKb(bin, '0');
-    const many = await peakRssKb(bin, '400000');
-    assert.equal(many.code, 0, 'the 400,000-iteration run finished without a double free');
-    // 400,000 copies at 64 bytes an array field is 25.6 MB; the bound is a quarter of that.
-    assert.ok(many.peak - base.peak < 4096, `400,000 by-value copies retained ${many.peak - base.peak} kB over the 0-iteration run`);
+    const so = shim();
+    // Six-digit arguments in both runs, so the parsed argument strings are the same size and the
+    // byte totals are comparable as well as the block counts.
+    const few = live(bin, '400000', so);
+    const many = live(bin, '800000', so);
+    assert.equal(few.out, `${counted[0]}\n`, 'the 400,000-copy loop must actually run');
+    assert.equal(many.out, `${counted[1]}\n`, 'the 800,000-copy loop must actually run');
+    // 400,000 copies at 64 bytes an array field is 25.6 MB; one unfreed field block per copy is one
+    // block per copy, which a peak could not see.
+    console.log(`blocks: ${few.blocks} at 400000, ${many.blocks} at 800000 (${((many.blocks - few.blocks) / 400000).toFixed(3)} per copy); bytes: ${few.bytes} -> ${many.bytes}`);
+    assert.equal(many.blocks, few.blocks, `800,000 by-value copies left ${many.blocks} blocks outstanding, 400,000 left ${few.blocks}`);
+    assert.equal(many.bytes, few.bytes, `800,000 by-value copies left ${many.bytes} B outstanding, 400,000 left ${few.bytes} B`);
   });
 }
