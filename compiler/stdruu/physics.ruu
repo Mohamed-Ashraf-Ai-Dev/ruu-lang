@@ -5999,6 +5999,8 @@ fn enc_body(out: &mut Vec<float64>, v: &Body) {
   out.push(v.px);
   out.push(v.py);
   out.push(v.pangle);
+  out.push(v.sleep_ref_x);
+  out.push(v.sleep_ref_y);
 
 }
 
@@ -6154,6 +6156,18 @@ fn dec_body(d: &Vec<float64>, at: int64, ver: float64) -> (Body, int64) {
   a += 1;
   r.pangle = d[a as uint64];
   a += 1;
+  if ver >= 3.0 {
+    if a + 1 >= d.len() as int64 { return (empty_body(), -1); }
+    r.sleep_ref_x = d[a as uint64];
+    a += 1;
+    r.sleep_ref_y = d[a as uint64];
+    a += 1;
+  } else {
+    // Older saves have no reference for the quiet window. Start it at the saved position,
+    // not at the origin, while preserving the saved sleep timer and asleep flag.
+    r.sleep_ref_x = r.x;
+    r.sleep_ref_y = r.y;
+  }
   return (r, a);
 
 }
@@ -6506,7 +6520,7 @@ fn dec_joint(d: &Vec<float64>, at: int64) -> (Joint, int64) {
 // release carries, and that one cannot move again without a bump.
 pub fn save(w: &World) -> Vec<float64> {
   var out: Vec<float64> = Vec::new();
-  out.push(2.0);                       // format version: 1 is before a body carried a conveyor, 2 is with it
+  out.push(3.0);                       // v2 added conveyors; v3 adds the sleep reference position
   out.push((if w.sleep_enabled { 1.0 } else { 0.0 }));
   out.push(w.gx as float64);
   out.push(w.gy as float64);
@@ -6569,11 +6583,9 @@ pub fn save(w: &World) -> Vec<float64> {
 
 pub fn load(w: &mut World, d: &Vec<float64>) -> bool {
   if d.len() < 2 { return false; }
-  // Version 1 is the body record before a conveyor: no conv_speed, no direction. Version 2 is that record plus
-  // the three fields. Both load, because a save written by an earlier build of this branch is still someone's
-  // work and a format that grows silently is how that work is lost.
+  // Version 1 has no conveyors; version 2 adds them. Version 3 adds the sleep reference position.
   let ver = d[0 as uint64];
-  if ver != 1.0 && ver != 2.0 { return false; }
+  if ver != 1.0 && ver != 2.0 && ver != 3.0 { return false; }
   var a: int64 = 1;
   var nw = new(w.gx, w.gy);
   nw.sleep_enabled = d[a as uint64] != 0.0;
