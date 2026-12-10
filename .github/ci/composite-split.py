@@ -166,6 +166,13 @@ def main(argv):
     if drift > DRIFT_LIMIT:
         sys.exit(f"::error::{label}: the repeat of the row path moved {drift}% ({run} us -> {fagain} us), "
                  "so the frame's numbers are the runner's mood")
+    # The transparent box under-measures the walk, and the size of that bias is known rather than guessed:
+    # the real loop reads every cell once per row plus one more read per run it finds, so the transparent
+    # box (one run per row) leaves out exactly the runs the real box found, which is its blend_rect count.
+    # So the true walk is at most walk * (1 + calls/cells), and a call-dominated answer only needs the
+    # walk re-measured if the margin is inside that bound.
+    walk_bias_permille = int(round(calls * 1000.0 / max(cells, 1)))
+    walk_high = walk * (1.0 + walk_bias_permille / 1000.0)
     walk_per_cell = walk / cells
     f_walk = fcells * walk_per_cell
     f_calls = fcalls * o_rect
@@ -179,6 +186,7 @@ def main(argv):
     print(f"masrofy composite summary box_us={real} box_walk_us={walk} box_calls_us={int(round(calls_us))} "
           f"box_native_us={int(round(native))} cells={cells} calls={calls} "
           f"coverage_permille={coverage:.0f} call_ns={o_rect * 1000:.1f} pixel_ns={px_rect * 1000:.2f} "
+          f"walk_bias_permille={walk_bias_permille} walk_high_us={int(round(walk_high))} "
           f"predicted_cell_us={predicted:.0f} cell_us={cell} "
           f"frame_us={run} frame_walk_us={int(round(f_walk))} frame_calls_us={int(round(f_calls))} "
           f"frame_native_us={int(round(f_native))} frame_other_us={int(round(f_other))} "
