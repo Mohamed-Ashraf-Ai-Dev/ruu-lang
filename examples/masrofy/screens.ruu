@@ -45,8 +45,15 @@ pub fn fab(c: &mut gfx::Canvas, a: &state::App, p: &core::Pal, w: int32, h: int3
 pub fn chrome(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w: int32, h: int32, dx: int32, title: string, active: int64, show_fab: bool) {
   // app bar
   ui::txt_mid(c, f, dx, title, w - state::pad(), 32, 24, p.text, 1);
-  let d = core::date_of_key(a.today);
-  ui::txt_mid(c, f, dx, core::month_name(d.month) + " " + money(a, d.year), w - state::pad(), 52, 11, p.muted, 1);
+  // The month under the title is the month ON SCREEN (a.mk), not today's. Every screen's content is
+  // filtered by a.mk - the home list, its totals, the stats bars - so printing today's month here made
+  // the app bar say "December 2026" over a list from another month, which reads as transactions that
+  // vanished. Drive run 48521219765 hit it: the stats chevrons walked back eight months, home drew the
+  // empty-state card under a December header, and the row tap had nothing to open. a.today is still
+  // what it is, the date a new transaction is recorded on.
+  let mm = a.mk % 100;
+  let yy = a.mk / 100;
+  ui::txt_mid(c, f, dx, core::month_name(mm) + " " + money(a, yy), w - state::pad(), 52, 11, p.muted, 1);
   ui::dots3(c, dx, state::pad() + 20, 32, p.muted);
 
   // tab bar
