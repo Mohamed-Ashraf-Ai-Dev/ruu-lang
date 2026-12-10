@@ -94,11 +94,16 @@ test('a string parameter stored into a tuple does not free the caller\'s block',
   assert.ok(zigOk, 'zig is missing: this test is the only regression guard for the tuple free and must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const so = shim();
+  // The control's pin moved when the borrow rule landed: its callee only reads the parameter, so the
+  // CALLER frees the block now and the row is 0.00 where it was 1.00 / 5.00. The fixture above it
+  // stores the parameter into a tuple, so that callee keeps it and the caller still leaks - 1.00 /
+  // 5.00 - which is the row that proves the rule is not freeing everything in sight.
   const answers = { tuple_string_param: '8012890', tuple_string_param_control: '16014890' };
+  const want = { tuple_string_param: [1, 5], tuple_string_param_control: [0, 0] };
   for (const [name, out] of Object.entries(answers)) {
     const got = perIteration(name, so);
-    assert.equal(got.blocks.toFixed(2), '1.00', `${name}: blocks per iteration ${got.blocks} want 1.00`);
-    assert.equal(got.bytes.toFixed(2), '5.00', `${name}: bytes per iteration ${got.bytes} want 5.00`);
+    assert.equal(got.blocks.toFixed(2), want[name][0].toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want[name][0]}`);
+    assert.equal(got.bytes.toFixed(2), want[name][1].toFixed(2), `${name}: bytes per iteration ${got.bytes} want ${want[name][1]}`);
     assert.equal(got.out, out, `${name}: the loop did not run: printed ${got.out}, want ${out}`);
   }
 });
