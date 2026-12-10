@@ -1,0 +1,19 @@
+// A construct two backends run and two refuse to build. This is the third kind of termination,
+// next to a clean exit and a trap: a build refusal that carries its error code.
+// docs/REFERENCE.md section 4 states it: the structured task extension is refused on llvm and wasm
+// with a located E-BACKEND, and the interpreter and js run it.
+//
+// THE DECLARED REFUSAL IS THE CURRENT STATE, NOT A RULE THAT LASTS. There is an open goal to make
+// this extension run on llvm, and when that lands the refusal here is stale. A red test that says
+// llvm built this program means remove llvm from the declaration and update the reference - it does
+// not mean llvm broke.
+async fn work(n: int64) -> int64 {
+  let t = await concurrent::sleep_int64(0);
+  return n;
+}
+
+async fn main() {
+  let a = concurrent::start_int64(work(1));
+  let x = await concurrent::task_result(a);
+  print(to_string(x));
+}
