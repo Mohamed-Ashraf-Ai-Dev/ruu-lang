@@ -17258,8 +17258,17 @@ int64_t ruu_gfx_swap(void) {
   // the screen stayed black and the program kept running as if it were drawing.
   ruu_gfx_sync();
   if (!g_gfx_surf && !ruu_gfx_egl_up()) {
-    static int warned = 0;
-    if (!warned) { warned = 1; __android_log_write(4, "ruu", "gfx swap: no EGL surface (bring-up failed); nothing can be displayed"); }
+    // Two different facts shared one message, and the difference decides who is at fault. No window
+    // means the wrapper handed the surface back in surfaceDestroyed and there is nothing to present
+    // on until a new one arrives: that is the hand-off working, not a bring-up failure, and the app
+    // was showing a toast about it. A window that EGL refused is a real failure, and ruu_gfx_egl_up
+    // has already logged which call failed and what EGL said about it.
+    static int warned_no_win = 0, warned_up = 0;
+    if (!g_gfx_win) {
+      if (!warned_no_win) { warned_no_win = 1; __android_log_write(4, "ruu", "gfx swap: no window (the surface was handed back); nothing to present, waiting for the next one"); }
+      return 0;
+    }
+    if (!warned_up) { warned_up = 1; __android_log_write(4, "ruu", "gfx swap: window present but EGL bring-up failed; the egl line above names the call that failed"); }
     return 0;
   }
   if (g_gfx_hold_first_swap_ms > 0) {
