@@ -227,3 +227,31 @@ grows inside `make()`, and each growth frees the buffer it replaces, so the live
 falling before the drop. The create and call points are therefore only meaningful on a fixture whose
 captured value does not allocate during the call; the drop point and the exit total are the numbers
 that answer the question, and the reader's `never freed` is what it printed before the fix.
+
+## What the counter cannot see: a use-after-free that frees each block exactly once
+
+Measured while landing the bytes scope-end free, and stated here because it is a limit of every number
+in this file rather than a footnote to one of them.
+
+`examples/leak/bytesescape.ruu` frees nothing on its three escape cases, and that is correct: the block
+escapes into a struct field, into a Vec, and through a return, so freeing it at scope end would leave
+those holders pointing at freed memory. The fixture asserts 1 block a call stays live, and the control
+case asserts 0.
+
+The mutation that bypasses the reads-only proof - free a bytes binding whatever the reads are - produces
+this:
+
+    field / push / return   1 block a call -> 0 blocks a call
+    program exit            0
+    counter                 unknown_free=0 double_free=0
+
+A silent use-after-free. The block is freed while a struct field, a Vec element and a caller's local
+still point at it; nothing crashes, and the counter has nothing to say because each block is freed
+exactly once - which is what a correct free looks like from the allocator's side. `double_free` counts a
+free of a block that is already free, not a free of a block that is still in use, and no allocation
+counter can tell those apart without a proof of ownership.
+
+So the escaping cases are covered by a test and not by the counter: `tests/leak_bytes_scope.test.js`
+asserts the withheld free as a count, and it is the only thing in this tree that would catch that
+mutation. Every "clean" number in this file means "nothing leaked and nothing was double freed"; it does
+not mean "nothing was freed while still in use", and it never will.
