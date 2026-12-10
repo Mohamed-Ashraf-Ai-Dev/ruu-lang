@@ -386,6 +386,16 @@ jobs:
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-drive.sh
 
+      # The device proof of the row composite, as its own step and with always(): the screen walk's
+      # resize cases are flaky on this emulator, and a flake in front of the probe meant the device
+      # proof never ran (two dispatches, zero probe lines). The probe does not depend on the walk.
+      - name: Prove the row composite on the device
+        if: ${{ always() && inputs.probe == 'true' }}
+        env:
+          SHOTS: shots
+        run: |
+          bash .github/ci/masrofy-probe.sh
+
       # The lifecycle proof is a separate drive because it destroys and recreates the activity on
       # purpose, which the screen walk must never do: a screen walk that recreates the activity is
       # measuring something else. Run 48456575956 is the record it exists for.
