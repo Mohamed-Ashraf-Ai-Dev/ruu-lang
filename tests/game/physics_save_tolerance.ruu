@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A save has to carry the world's CONFIGURATION, not only its state. A world restored from a file and
+// stepped has to take the same path as the world that was never interrupted, and that is a claim about
+// every number the step reads - including the ones a caller chose rather than the solver produced.
+//
+// The case that found this: the pose criterion. A game drawing at 40 pixels per world unit sets its own
+// pose_tolerance, saves, restores, and the restored world reports 8.33e-3 - the default for 60 pixels
+// per unit - so the getter describes a scale the game never chose. Measured before the field was in the
+// format: a world saved with 0.02 restored with 8.33e-3. Version 4 of the format carries it.
+//
+// The other arms are the ones that make the first one meaningful: a restored sleeping stack still has to
+// match the run that was never interrupted, and a version 3 save written before the field existed still
+// has to load.
+import physics;
+import fmath;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+fn four_stack() -> (physics::World, int64) {
+  var w = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  var ids: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 4 {
+    ids.push(physics::add_box(&mut w, 0.0, 8.5 - (i as float64), 1.0, 1.0, 1.0));
+    i += 1;
+  }
+  return (w, ids[3 as uint64]);
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (sv-a) The pose criterion is caller configuration and it comes back.
+  var wa = physics::new(0.0, 10.0);
+  physics::set_pose_tolerance(&mut wa, 0.02);
+  physics::add_static_box(&mut wa, 0.0, 10.0, 40.0, 1.0);
+  physics::add_box(&mut wa, 0.0, 6.0, 1.0, 1.0, 1.0);
+  var i: int64 = 0;
+  while i < 30 { physics::step(&mut wa, 1.0 / 60.0); i += 1; }
+  let sv_a = physics::save(&wa);
+  var wb = physics::new(0.0, 0.0);
+  let ld_a = physics::load(&mut wb, &sv_a);
+  let tol_a = physics::pose_tolerance(&wa);
+  let tol_b = physics::pose_tolerance(&wb);
+  fails += check("(sv-a) a saved pose tolerance comes back with the world",
+    ld_a && glmath::abs(tol_a - 0.02) < 1.0e-12 && glmath::abs(tol_b - 0.02) < 1.0e-12,
+    "saved " + to_string(tol_a) + " restored " + to_string(tol_b) + " load " + to_string(ld_a));
+
+  // (sv-b) A sleeping stack restores to the run that was never interrupted, one step and sixty later.
+  let pair = four_stack();
+  var wc = pair.0;
+  let top = pair.1;
+  i = 0;
+  while i < 300 { physics::step(&mut wc, 1.0 / 60.0); i += 1; }
+  let asleep_at_save = physics::is_sleeping(&wc, top);
+  let sv_b = physics::save(&wc);
+  var wd = physics::new(0.0, 0.0);
+  let ld_b = physics::load(&mut wd, &sv_b);
+  let restored_asleep = physics::is_sleeping(&wd, top);
+  physics::step(&mut wc, 1.0 / 60.0);
+  physics::step(&mut wd, 1.0 / 60.0);
+  let y1 = physics::y(&wc, top);
+  let y1r = physics::y(&wd, top);
+  i = 0;
+  while i < 59 { physics::step(&mut wc, 1.0 / 60.0); physics::step(&mut wd, 1.0 / 60.0); i += 1; }
+  let y60 = physics::y(&wc, top);
+  let y60r = physics::y(&wd, top);
+  fails += check("(sv-b) a sleeping stack restores to the run that was never interrupted",
+    ld_b && asleep_at_save && restored_asleep && y1 == y1r && y60 == y60r,
+    "asleep " + to_string(asleep_at_save) + "/" + to_string(restored_asleep) + ", one step " + to_string(y1)
+      + " against " + to_string(y1r) + ", sixty steps " + to_string(y60) + " against " + to_string(y60r));
+
+  // (sv-c) A version 3 save, written before the pose tolerance was in the format, still loads: the two
+  // values are dropped and the version is set back to 3. The header is fixed length, so the pose
+  // tolerance and the ownership flag are the 20th and 21st entries of the file.
+  var v3: Vec<float64> = Vec::new();
+  var k: int64 = 0;
+  let svlen = sv_b.len() as int64;
+  while k < svlen {
+    if k == 0 { v3.push(3.0); }
+    else if k == 19 || k == 20 { }
+    else { v3.push(sv_b[k as uint64]); }
+    k += 1;
+  }
+  var we = physics::new(0.0, 0.0);
+  let ld_c = physics::load(&mut we, &v3);
+  let tol_c = physics::pose_tolerance(&we);
+  let y_c = physics::y(&we, top);
+  let asleep_c = physics::is_sleeping(&we, top);
+  fails += check("(sv-c) a version 3 save still loads and keeps the pose it stored",
+    ld_c && glmath::abs(tol_c - 8.33e-3) < 1.0e-12 && asleep_c && y_c == physics::y(&wc, top),
+    "load " + to_string(ld_c) + " tolerance " + to_string(tol_c) + " asleep " + to_string(asleep_c)
+      + " top y " + to_string(y_c));
+
+  print("FAILS " + to_string(fails));
+}

@@ -1096,6 +1096,9 @@ fixture that follows them checks nothing:
 - `tests/game/physics_world.ruu` - integration, resting, restitution, friction, momentum,
   inertia, polygons, contacts, sleeping, determinism, refused input.
 - `tests/game/physics_joints.ruu` - the four joint types, limits and motors.
+- `tests/game/physics_save_tolerance.ruu` - what a save has to carry beyond state: the pose tolerance a
+  caller chose, which is format version 4; a sleeping four box stack restored to the run that was never
+  interrupted; and a version 3 file written before the field existed.
 - `tests/game/physics_timestep.ruu` - a 5 s frame, a sustained 4 fps, frames that are never exactly
   one step, jittery frame lists, and determinism under a bad frame rate.
 - `tests/game/physics_fuzz.ruu` - a 43-body pile stays finite, inside the walls and under the speed
