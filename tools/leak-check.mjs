@@ -230,6 +230,13 @@ const mtrackBuild = (() => {
 function exact(cmd, args) {
   if (mtrackBuild) return { err: mtrackBuild };
   const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: mtrackSo } });
+  // A FULL SIDE TABLE IS AN INSTRUMENT FAILURE, not a clean reading. Past 2^21 live blocks the
+  // counter has nowhere to record an allocation, the block is never counted, and its later free
+  // finds no slot - so the pair reads flat and a leak is reported as freed. That is the exact lie
+  // this instrument exists to avoid, so the row refuses to judge at this size instead of reporting
+  // a number. It happened at --n=1000000 on the three shapes that hold 2 or 3 blocks per iteration.
+  const sat = /LIVE SATURATED lost=(\d+) cap=(\d+)/.exec(r.stderr || '');
+  if (sat) return { err: `the counter's side table is full: ${sat[1]} allocations of ${sat[2]} slots could not be recorded, so this size cannot be judged exactly (lower --n, or raise CAP in tools/leak/mtrack_live.c)` };
   const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr || '');
   if (r.status !== 0 || !m) {
     const why = ((r.stderr || '') + (r.stdout || '')).trim().split('\n').slice(-2).join(' | ');
@@ -336,8 +343,12 @@ const native = rows.filter((r) => !r.error && r.backend === 'llvm');
 // One row belongs to one bucket: a declared-leak row that falls under its floor is counted as
 // vacuous, not as both vacuous and a program red.
 const programRed = native.filter((r) => r.expect === 'freed'
-  ? (r.exactErr || r.blocksPer === null || r.blocksPer !== 0 || r.bytesPer !== 0)
+  ? (!r.exactErr && (r.blocksPer === null || r.blocksPer !== 0 || r.bytesPer !== 0))
   : false);
+// A row the counter refused to judge is counted on its own, whichever expectation it carries: a
+// leak row that could not be measured is not a leak and not a clean shape either.
+const saturated = native.filter((r) => r.exactErr && /side table is full/.test(r.exactErr));
+const unmeasured = native.filter((r) => r.exactErr && !/side table is full/.test(r.exactErr));
 // The instrument red: the exact counter says the shape frees and the process still grew. It is not
 // clearable by raising the RSS bound, which is why it is counted separately and exits 1 on its own.
 const instrumentRed = native.filter((r) => r.expect === 'freed' && !r.exactErr && r.blocksPer === 0 && r.bytesPer === 0 && r.perIter > threshold);
@@ -353,7 +364,10 @@ const didNotRun = native.filter((r) => !r.exactErr && ((r.ran === false && !r.en
 // missing fixture all read as "nothing to report" otherwise, which is how a gate measures nothing
 // and still passes. Node-hosted rows are exempt only because they are never judged.
 const skipped = rows.filter((r) => r.error && r.backend === 'llvm');
-const summary = `${programRed.length} program red, ${instrumentRed.length} instrument red (counter and RSS disagree), ${vacuous.length} vacuous, ${didNotRun.length} did not run, ${skipped.length} skipped`;
+// Saturation is its own bucket: it is not a missing toolchain, it is a size this gate cannot judge,
+// and calling it "skipped" would hide it among builds that never happened.
+
+const summary = `${programRed.length} program red, ${instrumentRed.length} instrument red (counter and RSS disagree), ${vacuous.length} vacuous, ${didNotRun.length} did not run, ${skipped.length} skipped, ${unmeasured.length} could not be measured, ${saturated.length} counter saturated (too many live blocks for this size)`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
-process.exit(programRed.length || instrumentRed.length || vacuous.length || didNotRun.length || skipped.length ? 1 : 0);
+process.exit(programRed.length || instrumentRed.length || vacuous.length || didNotRun.length || skipped.length || unmeasured.length || saturated.length ? 1 : 0);
