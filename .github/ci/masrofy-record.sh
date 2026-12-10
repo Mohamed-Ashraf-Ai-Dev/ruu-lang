@@ -48,10 +48,19 @@ say "first frame after ~${i}s"
 : > "$SHOTS/record-timeline.txt"
 t=0
 while [ "$t" -le "$SECONDS_TO_WATCH" ]; do
+  # A tap every thirty seconds from the second sample on: an idle canvas app presents nothing, so
+  # without one the timeline cannot tell a frozen program from a program with nothing to draw.
+  if [ "$t" -ge 30 ] && [ $((t % 30)) -eq 0 ]; then
+    adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+    adb shell input tap 540 300 >/dev/null 2>&1 || true
+    say "tapped at ${t}s"
+    sleep 1
+  fi
   f=$(frames); ins=$(cnt 'insets l='); sf=$(surfaces); up=$(cnt 'bring-up failed')
+  tou=$(cnt 'touch: window raw=')
   sw=$(log | grep -o 'swap #[0-9][0-9]*' | tail -1)
-  printf '%3ds frame=%-4s insets=%-3s surface_changes=%-3s bringup_failed=%-2s last_swap=%s\n' \
-    "$t" "${f:-none}" "$ins" "$sf" "$up" "${sw:-none}" >> "$SHOTS/record-timeline.txt"
+  printf '%3ds frame=%-4s insets=%-3s surface_changes=%-3s bringup_failed=%-2s touches=%-2s last_swap=%s\n' \
+    "$t" "${f:-none}" "$ins" "$sf" "$up" "$tou" "${sw:-none}" >> "$SHOTS/record-timeline.txt"
   sleep 5
   t=$((t+5))
 done
@@ -62,8 +71,8 @@ say "logcat-record.txt: $(wc -l < "$SHOTS/logcat-record.txt") lines"
 
 first=$(sed -n '1s/.*frame=\([^ ]*\).*/\1/p' "$SHOTS/record-timeline.txt")
 last=$(tail -1 "$SHOTS/record-timeline.txt" | sed -n 's/.*frame=\([^ ]*\).*/\1/p')
-ins=$(cnt 'insets l='); sf=$(surfaces); up=$(cnt 'bring-up failed')
-say "RECORD: frame ${first} -> ${last} over ${SECONDS_TO_WATCH}s, inset dispatches ${ins}, surface changes ${sf}, bring-up failures ${up}"
+ins=$(cnt 'insets l='); sf=$(surfaces); up=$(cnt 'bring-up failed'); tou=$(cnt 'touch: window raw=')
+say "RECORD: frame ${first} -> ${last} over ${SECONDS_TO_WATCH}s with taps every 30 s, inset dispatches ${ins}, surface changes ${sf}, touches ${tou}, bring-up failures ${up}"
 if [ "$first" = "$last" ]; then
   say "RECORD: the program presented no frame after the first, so the picture on the screen is the one frame it drew"
 else
