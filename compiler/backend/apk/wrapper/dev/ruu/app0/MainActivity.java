@@ -262,8 +262,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // and both looked like the program not running. A helper that quietly does nothing when misused
     // hides every later bug of this shape, so this one says so.
     if (dir == null) {
-      appendLog("atomicWrite " + name + ": no files directory yet (dir is null) - the write was dropped");
-      return;
+      // A dropped write is how the event log failed to start empty on every launch for weeks: this
+      // returned, the caller carried on, and the only trace was a line in a log nobody reads. There is no
+      // case where a write can be skipped and the program still be right, so it fails here instead.
+      throw new IllegalStateException("atomicWrite " + name + ": no files directory yet (dir is null)");
     }
     try {
       File tmp = new File(dir, name + ".tmp");
@@ -2886,6 +2888,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       appendLog("INIT FAILED: " + describe(t));
       note("INIT FAILED: " + describe(t));
       for (StackTraceElement el : t.getStackTrace()) { appendLog("  at " + el); note("  at " + el); }
+      // And then fail the launch. A program started on a half-initialised wrapper - a log that never
+      // started empty, a link that never arrived - runs and draws and looks alive while it is wrong, which
+      // is exactly the shape that cost weeks. A dead launch with the trace above it is the cheaper failure.
+      throw t instanceof RuntimeException ? (RuntimeException) t : new RuntimeException(t);
     }
   }
 
