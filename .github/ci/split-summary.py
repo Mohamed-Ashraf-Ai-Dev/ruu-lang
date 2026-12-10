@@ -3,12 +3,16 @@
 
     python3 .github/ci/split-summary.py <label> <splitframe output file>
 
-The fixture paints the chart screen nine times per round: everything on, text off, chart off, shadow
-off, card fill off, chrome off, category rows off, the full-canvas clear off, and everything on again.
-Each class cost is the difference from the all-on run, the repeat is the control that says the machine
-held still, and the RESIDUAL is what is left of the frame after every class has been taken out of it -
-printed on its own line, because a remainder with no class on it is the thing that cannot be worked on
-and the reason the last four classes exist.
+The fixture paints the chart screen ten times per round: everything on, each of the eight classes off
+in turn, everything off at once, and everything on again. Each class cost is the difference from the
+all-on run and the repeat is the control that says the machine held still.
+
+THE RESIDUAL IS MEASURED, NOT SUBTRACTED. The classes are not disjoint: switching the chrome off also
+removes the five text runs drawn in it, and switching the category rows off removes the six monogram
+letters, so the eight deltas overlap and adding them up under-counts the frame - the first attempt did
+exactly that and came out at -70 us of a 1538 us frame on run 48617945878. So the residual is what the
+all_off configuration still costs with every class switched off, printed on its own line, and a class
+delta larger than that union is refused as the arithmetic telling on itself.
 
 Every refusal here is a case where the arithmetic would still produce three numbers that look like a
 measurement and are not one:
@@ -20,8 +24,11 @@ measurement and are not one:
   - a class whose counter says it drew nothing on this screen: its delta is then not that thing;
   - a switch that was set and whose counter still shows the drawing happening: the number is not the
     thing it names;
-  - a residual that comes out below zero by more than the drift: the classes are overlapping or the
-    run moved, and either way the remainder is not a remainder;
+  - a class delta larger than the union of all the classes: switching one thing off cannot remove more
+    than switching everything off, so that is noise or a switch that does the wrong thing;
+  - a residual below zero, or above the base frame: what is left of the frame when nothing is drawn
+    cannot be more than the frame itself;
+  - an all_off that still drew one of the classes: the union is then not the union;
   - a repeat that moved more than its limit: the numbers are the machine's mood, not the scene. The
     limit is 10% because the five configurations are interleaved round by round: the first version ran
     them one after another and the chart, about 30 us of a 1145 us frame, came out NEGATIVE on run
@@ -36,7 +43,7 @@ LINE = re.compile(
     r"txt (\d+) card (\d+) glow (\d+) panel (\d+) chart (\d+) "
     r"fill (\d+) chrome (\d+) rows (\d+) clear (\d+)")
 NEED = ["all_on", "text_off", "chart_off", "shadow_off", "fill_off", "chrome_off", "rows_off",
-        "clear_off", "all_on_again"]
+        "clear_off", "all_off", "all_on_again"]
 # The eight classes the summary subtracts, in the order it prints them, each with the configuration
 # that takes it out of the frame exactly once. The counter key is the counter that counts THAT class's
 # drawing, or None where no counter counts it: the composite is the shadow's own composite and the
@@ -103,12 +110,24 @@ def main(argv):
         if costs[name] < 0:
             sys.exit(f"::error::{label}: switching {name} off made the frame slower "
                      f"({base} us -> {base - costs[name]} us), which cannot be a cost of {name}")
+    # The union: every class off at once. Its own counters have to be empty, or it is not the union.
+    none = runs["all_off"]
+    for name, cfg, key in CLASSES:
+        if key is not None and none[key] != 0:
+            sys.exit(f"::error::{label}: all_off was run with every switch set and {none[key]} {name} "
+                     f"were still drawn, so it is not the union of the classes")
+    residual = none["us"]
+    named = base - residual
+    if residual < 0 or residual > base:
+        sys.exit(f"::error::{label}: with every class switched off the frame still costs {residual} us "
+                 f"of {base} us, which cannot be what is left of it")
+    slack = base * 2 // 100
+    for name, cfg, key in CLASSES:
+        if costs[name] > named + slack:
+            sys.exit(f"::error::{label}: {name} alone is {costs[name]} us of a {base} us frame but all "
+                     f"eight switched off together only remove {named} us, so switching {name} off "
+                     f"removes more than switching everything off and the pair is not a measurement")
     again = runs["all_on_again"]["us"]
-    residual = base - sum(costs.values())
-    if residual < -(base * 2 // 100):
-        sys.exit(f"::error::{label}: the eight classes sum to {sum(costs.values())} us of a {base} us "
-                 f"frame, more than the frame itself, so they overlap or the run moved and the "
-                 f"remainder ({residual} us) is not a remainder")
     drift = abs(again - base) * 100 // max(base, 1)
     if drift > DRIFT_LIMIT:
         sys.exit(f"::error::{label}: the repeat of the all-on frame moved {drift}% "
@@ -117,9 +136,10 @@ def main(argv):
     print(f"masrofy split summary base_us={base} text_us={costs['text']} chart_us={costs['chart']} "
           f"composite_us={costs['composite']} fill_us={costs['fill']} chrome_us={costs['chrome']} "
           f"rows_us={costs['rows']} clear_us={costs['clear']} residual_us={residual} "
-          f"again_us={again} drift_pct={drift}")
+          f"named_us={named} again_us={again} drift_pct={drift}")
     print(f"masrofy split residual us={residual} pct={residual * 100 // max(base, 1)} of base_us={base} "
-          f"named={sum(costs.values())} pct_named={sum(costs.values()) * 100 // max(base, 1)}")
+          f"named_us={named} pct_named={named * 100 // max(base, 1)} all_off_us={residual} "
+          f"classes_are_not_additive=1")
     print(f"::notice::{label}: steady frame {base} us: text {costs['text']}, chart {costs['chart']}, "
           f"composite {costs['composite']}, fill {costs['fill']}, chrome {costs['chrome']}, "
           f"rows {costs['rows']}, clear {costs['clear']}, residual {residual}, repeat within {drift}%")

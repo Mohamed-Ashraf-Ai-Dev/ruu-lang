@@ -8,10 +8,12 @@
 # use, in the one report that is supposed to say where the frame time goes. So every refusal is
 # exercised here on crafted output, and the case that should pass has to pass.
 #
-# The residual is the reason there are nine runs instead of five: the five-class split left 34% of a
-# steady frame with no class on it, and the summary now prints that remainder on its own line. A
-# residual that comes out negative by more than the drift means the classes overlap or the run moved,
-# and it is refused rather than printed as a number that could be believed.
+# The residual is the reason there are ten runs instead of five: the five-class split left 34% of a
+# steady frame with no class on it, and the summary now prints that remainder on its own line. The
+# classes are NOT disjoint - the chrome carries text runs and the rows carry the monogram letters - so
+# the residual is measured by one configuration with every class switched off, never by adding the
+# deltas up. The first attempt did add them up and came out at -70 us of a 1538 us frame on run
+# 48617945878; the cases below hold that shut, including a class delta larger than the union.
 #
 # usage: bash tests/split-summary.sh [path to split-summary.py]
 #   prints one PASS line per case and closes with "N ran, expected N"; exit 1 if any case is wrong.
@@ -67,12 +69,15 @@ good() {
   local ro="5960 412 3 1 3 1 0 1"
   local cl="5990 412 3 1 3 1 6 0"
   local ag="6060 412 3 1 3 1 6 1"
+  local no="100 0 3 0 0 0 0 0"
   case "$over" in
     fill_kept)   fi="5800 412 3 1 3 1 6 1" ;;
     fill_nocard) fi="5800 412 0 1 0 1 6 1" ;;
     rows_kept)   ro="5960 412 3 1 3 1 6 1" ;;
     rows_zero)   a="6000 412 3 1 3 1 0 1"; ro="5960 412 3 1 3 1 0 1" ;;
-    over_frame)  cr="4000 412 3 1 3 0 6 1" ;;
+    class_gt_union) cr="100 412 3 1 3 0 6 1"; no="5000 0 3 0 0 0 0 0" ;;
+    union_drew)  no="100 0 3 0 0 1 0 0" ;;
+    union_over)  no="6100 0 3 0 0 0 0 0" ;;
     notext)      t="4200 412 3 1 3 1 6 1" ;;
     nochart)     ch="5400 412 3 1 3 1 6 1" ;;
     noscreen)    a="6000 0 0 0 0 0 0 0"; t="6000 0 0 0 0 0 0 0"
@@ -91,13 +96,14 @@ good() {
   line chrome_off 64  1 $cr
   line rows_off   128 1 $ro
   line clear_off  256 1 $cl
+  line all_off    497 3 $no
   line all_on_again 0 1 $ag
 }
 
 # 1. a good output: the eight classes come out of the frame and the residual is what is left.
 good > "$D/good.txt"
 case_ "a good split is accepted and its eight costs and residual come out" "$D/good.txt" ok \
-  'text_us=1800 chart_us=600 composite_us=3000 fill_us=200 chrome_us=250 rows_us=40 clear_us=10 residual_us=100'
+  'text_us=1800 chart_us=600 composite_us=3000 fill_us=200 chrome_us=250 rows_us=40 clear_us=10 residual_us=100 named_us=5900'
 
 # 2. a missing run, one of the four new ones
 good | grep -v 'rows_off' > "$D/missing.txt"
@@ -149,10 +155,21 @@ good rows_zero > "$D/rowszero.txt"
 case_ "a class the screen never drew is refused rather than priced" "$D/rowszero.txt" refuse \
   'would price noise as rows'
 
-# 12. the classes sum to more than the frame, so they overlap or the run moved
-good over_frame > "$D/over.txt"
-case_ "classes that sum past the frame are refused, not turned into a residual" "$D/over.txt" refuse \
-  'is not a remainder'
+# 12. a class delta larger than the union of all the classes: switching one thing off removed more than
+#     switching everything off, which cannot be true of the same frame
+good class_gt_union > "$D/gtunion.txt"
+case_ "a class bigger than the union is refused" "$D/gtunion.txt" refuse \
+  'removes more than switching everything off'
+
+# 13. the all-off configuration still drew one of the classes, so it is not the union
+good union_drew > "$D/uniondrew.txt"
+case_ "an all_off that still drew a class is refused" "$D/uniondrew.txt" refuse \
+  'not the union of the classes'
+
+# 14. the all-off configuration came out below zero
+good union_over > "$D/unionover.txt"
+case_ "a residual larger than the frame is refused" "$D/unionover.txt" refuse \
+  'cannot be what is left of it'
 
 # 13. the prof_on line missing entirely is the bench's own grep, not this parser, but an output with no
 #     split lines at all still has to be refused here rather than crash.
@@ -161,5 +178,5 @@ case_ "an output with no runs at all is refused" "$D/empty.txt" refuse \
   'printed no line for all_on'
 
 echo
-echo "split-summary: $ran ran, expected 13, $failed failed"
+echo "split-summary: $ran ran, expected 15, $failed failed"
 [ "$failed" -eq 0 ] || exit 1
