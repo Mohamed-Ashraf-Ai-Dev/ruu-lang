@@ -535,3 +535,32 @@ jobs:
             /tmp/sides/err.txt
             /tmp/sides/build.log
           if-no-files-found: warn
+
+  # The run reports success when every job it ran succeeded, and that is not the same statement as the
+  # run having done the work. On 10 Dec a dispatch carrying ab=true, apk_run_id, second_apk_run_id AND
+  # bench=true finished GREEN with the emulator job skipped: bench=true switches that job off by its own
+  # condition, so nothing was built and nothing was driven, and every job that ran had succeeded. A
+  # status whose relationship to what it reports is broken is worse than no status, so this job always
+  # runs, reads the emulator job's own result, and refuses the run when it was skipped while the
+  # dispatch asked for something to be driven. The decision lives in .github/ci/assert-driven.sh so it
+  # can be driven through every branch by tests/assert-driven.sh, including that exact combination.
+  assert-driven:
+    name: the run drove what it was asked to drive
+    needs: [emulator]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Refuse a run whose driving job was skipped
+        env:
+          EMU: ${{ needs.emulator.result }}
+          BENCH: ${{ inputs.bench }}
+          AB: ${{ inputs.ab }}
+          APK_RUN: ${{ inputs.apk_run_id }}
+          SECOND_APK_RUN: ${{ inputs.second_apk_run_id }}
+          PROBE: ${{ inputs.probe }}
+          LIFECYCLE: ${{ inputs.lifecycle }}
+          INSETS: ${{ inputs.insets }}
+          STALE: ${{ inputs.stale }}
+          CONTROL: ${{ inputs.control }}
+        run: bash .github/ci/assert-driven.sh
