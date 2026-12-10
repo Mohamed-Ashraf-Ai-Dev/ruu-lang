@@ -137,13 +137,13 @@ def read(scr, n):
     memo = re.search(r"hits=(\d+) misses=(\d+) entries=(\d+) ms=(\d+)", m.group(4))
     mask = re.search(r"glyph_masks=(\d+) cells=(\d+) lookups=(\d+) hits=(\d+) bakes=(\d+) bake_ms=(\d+)", m.group(4))
     lays = re.search(r"lays=(\d+) cap=(\d+)", m.group(4))
-    sh = re.search(r"shadow hits=(\d+) builds=(\d+) entries=(\d+) build_ms=(\d+)", m.group(4))
+    sh = re.search(r"shadow hits=(\d+) builds=(\d+) entries=(\d+) build_ms=(\d+) mask_ms=(\d+) blur_ms=(\d+)", m.group(4))
     return dict(frames=int(m.group(1)), ms=int(m.group(2)), msf=int(m.group(3)),
                 blocks=int(t.group(1)), bytes=int(t.group(2)), sizes=sizes,
                 memo=(int(memo.group(1)), int(memo.group(2)), int(memo.group(3)), int(memo.group(4))) if memo else None,
                 mask=(int(mask.group(1)), int(mask.group(4)), int(mask.group(5))) if mask else None,
                 lays=(int(lays.group(1)), int(lays.group(2))) if lays else None,
-                shadow=(int(sh.group(1)), int(sh.group(2)), int(sh.group(3)), int(sh.group(4))) if sh else None)
+                shadow=(int(sh.group(1)), int(sh.group(2)), int(sh.group(3)), int(sh.group(4)), int(sh.group(5)), int(sh.group(6))) if sh else None)
 
 names = {0: "home", 1: "stats (the chart screen)"}
 for scr in (0, 1):
@@ -167,7 +167,12 @@ for scr in (0, 1):
     if a["mask"] and b["mask"]:
         print(f"   glyph draws/frame (mask lookups) {(b['mask'][1]-a['mask'][1])/dn:.2f}   mask bakes/frame {(b['mask'][2]-a['mask'][2])/dn:.2f}")
     if a["shadow"] and b["shadow"]:
-        print(f"   shadow cache per frame: hits {(b['shadow'][0]-a['shadow'][0])/dn:.2f}  builds {(b['shadow'][1]-a['shadow'][1])/dn:.2f}  build_ms {(b['shadow'][3]-a['shadow'][3])/dn:.2f}   entries {a['shadow'][2]} -> {b['shadow'][2]}")
+        # Cumulative at the end, because a build happens once and a delta between frame 200 and 400
+        # would hide the very thing being measured. The per-frame delta is printed beside it for the
+        # steady state, and the build is split into its silhouette and its blur: they need different
+        # fixes, so a single build_ms cannot say which one to make cheap.
+        print(f"   shadow cache, whole run: hits {b['shadow'][0]}  builds {b['shadow'][1]}  entries {a['shadow'][2]} -> {b['shadow'][2]}  build_ms {b['shadow'][3]}  of which mask_ms {b['shadow'][4]} and blur_ms {b['shadow'][5]}")
+        print(f"   shadow cache per frame (frame 200 to 400): hits {(b['shadow'][0]-a['shadow'][0])/dn:.2f}  builds {(b['shadow'][1]-a['shadow'][1])/dn:.2f}  build_ms {(b['shadow'][3]-a['shadow'][3])/dn:.2f}")
     else:
         print("   shadow cache: the framebench line carried no shadow block")
     if a["lays"] and b["lays"]:

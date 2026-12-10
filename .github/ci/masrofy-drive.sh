@@ -315,7 +315,7 @@ shot 05_stats
 for _i in 1 2 3 4 5 6 7 8; do
   tap 314 100 0.9
 done
-got=$(screen_of)
+got=$(app_screen)
 [ "$got" = "1" ] || fail "the month chevrons left the stats screen: it is on screen $got, not 1"
 stats_frames=$(grep -o 'masrofy perf .* screen 1$' "$SHOTS/logcat.txt" 2>/dev/null | wc -l)
 echo "stats dwell: the app painted $stats_frames frames on screen 1 while the months changed"
