@@ -3433,6 +3433,11 @@ const SITES_RT_C = String.raw`
 #define RUUS_CAP (1u<<21)
 #define RUUS_SITES 8192
 static struct { void *p; int id; } ruus_tab[RUUS_CAP];
+// A deleted slot is a TOMBSTONE, not an empty one. Clearing it outright breaks the probe chain: a block
+// inserted after the cleared slot sits past the hole, and a later lookup that stops at the first empty
+// slot never reaches it, so that block is never dropped and its site's live count is too high. The
+// holes a run leaves depend on the addresses it was given, so the survivor count moved with ASLR.
+#define RUUS_TOMB ((void *)(unsigned long)1)
 static unsigned long long ruus_cnt[RUUS_SITES], ruus_live[RUUS_SITES];
 void ruu_site_drop(void *p);
 void ruu_site_note(void *p, long long id) {
@@ -3442,7 +3447,9 @@ void ruu_site_note(void *p, long long id) {
   for (unsigned i = 0; i < 4096; i++) {
     unsigned j = (h + i) & (RUUS_CAP - 1);
     if (ruus_tab[j].p == p) return;
-    if (!ruus_tab[j].p) { ruus_tab[j].p = p; ruus_tab[j].id = (int)id; return; }
+    // A tombstone may be reused: nothing after it in this chain can be this pointer, because the
+    // pointer was not in the table when the tombstone was made.
+    if (!ruus_tab[j].p || ruus_tab[j].p == RUUS_TOMB) { ruus_tab[j].p = p; ruus_tab[j].id = (int)id; return; }
   }
 }
 // The runtime frees blocks inside its own C (a Vec that grows frees its old buffer), so the IR
@@ -3453,17 +3460,24 @@ extern void *__real_realloc(void *, unsigned long);
 void __wrap_free(void *p) { ruu_site_drop(p); __real_free(p); }
 void *__wrap_realloc(void *p, unsigned long n) { ruu_site_drop(p); return __real_realloc(p, n); }
 
+// A deleted slot is a TOMBSTONE, not an empty one. Clearing it outright breaks the probe chain: a
+// block inserted after the cleared slot sits past the hole, and a later lookup that stops at the first
+// empty slot never reaches it, so that block is never dropped and its site's live count is too high.
+// The holes a run leaves depend on the addresses it was given, so the survivor count used to move with
+// ASLR: five runs at a fixed frame count with ASLR off were byte-identical, and with ASLR on two of
+// five differed, in live counts only, never in totals. The device cannot turn ASLR off, so the count
+// that matters there has to be layout-independent.
 void ruu_site_drop(void *p) {
   if (!p) return;
   unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
   for (unsigned i = 0; i < 4096; i++) {
     unsigned j = (h + i) & (RUUS_CAP - 1);
-    if (ruus_tab[j].p == p) { ruus_tab[j].p = 0; return; }
+    if (ruus_tab[j].p == p) { ruus_tab[j].p = RUUS_TOMB; return; }
     if (!ruus_tab[j].p) return;
   }
 }
 __attribute__((destructor)) static void ruu_site_report(void) {
-  for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p) ruus_live[ruus_tab[i].id]++;
+  for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p && ruus_tab[i].p != RUUS_TOMB) ruus_live[ruus_tab[i].id]++;
   for (int i = 0; i < RUUS_SITES; i++)
     if (ruus_cnt[i] || ruus_live[i]) fprintf(stderr, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
 }
