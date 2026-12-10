@@ -9,6 +9,9 @@
 void mtrack_now(void) __attribute__((weak));
 void ruu_die(void) { if (mtrack_now) mtrack_now(); _exit(0); }
 
+// A RULE THIS FILE LEARNED THE HARD WAY: any fixture whose only effect is an allocation must make the
+// result observable, or the compiler is free to delete the work and the counter reads zero. The first
+// version of ruu_leak_c dropped the pointer and a thousand calls produced LIVE total=0 allocs=0.
 // THE CONTROL'S LEAK, and the point of it is that no compiler change can fix it: 64 bytes asked of the
 // allocator directly, never freed. A control whose leak is a compiler bug stops controlling the day
 // that bug is fixed, and then somebody has to notice and rewrite it.
