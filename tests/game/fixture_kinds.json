@@ -1,0 +1,58 @@
+{
+  "_comment": "How each fixture under tests/game is run by tests/game_fixtures_census.test.js. A fixture absent from this file is a claim fixture: it prints FAILS n and must print FAILS 0. 'bench' prints timings and no verdict, so the census asserts it exists and is named here, not that it passes. 'host' needs something the plain runner does not give, and the entry says exactly what. Nothing goes in this file for being slow or for being red.",
+  "physics_bench_cast.ruu": {
+    "kind": "bench",
+    "measures": "the swept cast against a raycast, microseconds per call on each backend",
+    "cost_s": 36.3
+  },
+  "physics_filter_cost.ruu": {
+    "kind": "bench",
+    "measures": "the layer filter's cost per pair against an unfiltered world",
+    "cost_s": 26.3
+  },
+  "physics_ccd_cost.ruu": {
+    "kind": "bench",
+    "measures": "the cost of the continuous sweep per body",
+    "cost_s": 6.2
+  },
+  "physics_cap_counter.ruu": {
+    "kind": "bench",
+    "measures": "the substep cap counter's cost per step",
+    "cost_s": 8.5
+  },
+  "physics_fuzz.ruu": {
+    "kind": "bench",
+    "measures": "steps, bodies, non-finite count, escapes and max speed for a random 300 step run",
+    "cost_s": 5.0
+  },
+  "alloc_bindleak.ruu": {
+    "kind": "handover",
+    "lane": "the allocation leak lane (tools/leak and the owned_returns check)",
+    "shape": "a Vec element binding leaks one block per binding; prints the bind count and a checksum, so a lane that can count allocations is what it needs",
+    "why": "it is a reproduction of a runtime leak and its verdict is an allocation count, which this runner cannot see"
+  },
+  "alloc_fieldcopy.ruu": {
+    "kind": "handover",
+    "lane": "the allocation leak lane (tools/leak and the owned_returns check)",
+    "shape": "a field copy against a bind on the same data; prints both counts, and the difference is the claim",
+    "why": "same as alloc_bindleak: the claim is an allocation count, not a FAILS line"
+  },
+  "gamepad_leak.ruu": {
+    "kind": "handover",
+    "lane": "the browser-host lane (tests/game_webhost.test.js and the webharness)",
+    "shape": "calls js_live, which only compiler/backend/js_host.js provides, and reads the host's live-object count",
+    "why": "needs a browser host this runner does not give"
+  },
+  "webaudio_early.ruu": {
+    "kind": "handover",
+    "lane": "the browser-host lane (tests/game_webhost.test.js and the webharness)",
+    "shape": "the webaudio graph's behaviour when a node is created before the context is running",
+    "why": "needs a browser host with webaudio, which this runner does not give"
+  },
+  "webaudio_leak.ruu": {
+    "kind": "handover",
+    "lane": "the browser-host lane (tests/game_webhost.test.js and the webharness)",
+    "shape": "a webaudio node graph that is rebuilt every frame, measuring whether the host keeps the old nodes",
+    "why": "needs a browser host with webaudio, which this runner does not give"
+  }
+}
