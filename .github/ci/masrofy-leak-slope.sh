@@ -44,6 +44,13 @@ fail() { echo "::error::$1"; exit 1; }
 PKG_DRAW=com.moashraf.masrofy.memprobe
 PKG_CTL=com.moashraf.masrofy.nodraw
 PKG_S1=com.moashraf.masrofy.memprobes1
+PKG_S2=com.moashraf.masrofy.memprobes2
+# The third canvas point. Two points fit a line by construction and cannot fail to, so they can only
+# say "between the two shapes". A third scale is what decides whether growth = a + b times area is even
+# the right form: the line through scale 1 and scale 3 predicts what scale 2 must read, and this
+# fraction is how far off that prediction may be before the form is called wrong. Declared here,
+# before any number, and it is a check on the model rather than on the app.
+CANVAS_LINE_RESIDUAL=0.15
 
 # run_one <apk> <tag>: install, start, wait for frame 600, capture every mem line, uninstall.
 run_one() {
@@ -142,6 +149,35 @@ if [ -n "${SLOPE_S1_APK:-}" ]; then
   fi
 else
   echo "leak-slope: no scale-1 canvas APK was built, so the canvas cut was skipped"
+fi
+
+if [ -n "${SLOPE_S2_APK:-}" ] && [ -n "${SLOPE_S1_APK:-}" ]; then
+  [ -f "$SLOPE_S2_APK" ] || fail "the scale-2 canvas APK is not at $SLOPE_S2_APK"
+  echo "leak-slope: canvas cut, scale-2 run $SLOPE_S2_APK"
+  run_one "$SLOPE_S2_APK" s2 "$PKG_S2"
+  require_lines s2
+  grep -q '^mem mode 0 frames 600 scale 2$' "$SHOTS/slope-s2.txt" \
+    || fail "the scale-2 run's mode line does not say scale 2, so the third canvas point is not a third scale"
+  slope_of s2 S2
+  ran=$((ran + 1))
+  echo "leak-slope: canvas cut, scale 3 $DRAW_SLOPE, scale 2 $S2_SLOPE, scale 1 $S1_SLOPE bytes a frame, control $CTL_SLOPE"
+  # The line through scale 1 (area 1) and scale 3 (area 9) predicts the scale-2 point (area 4). If the
+  # measured point sits on it, growth is a + b times area and the two parts are a and b. If it does
+  # not, that form is wrong and the step says so instead of printing a and b.
+  awk -v g1="$S1_SLOPE" -v g2="$S2_SLOPE" -v g3="$DRAW_SLOPE" -v lim="$CANVAS_LINE_RESIDUAL" 'BEGIN {
+    pred = g1 + (g3 - g1) * 3.0 / 8.0;
+    res = g2 - pred;
+    frac = (g3 > 0) ? res / g3 : 0;
+    if (frac < 0) af = -frac; else af = frac;
+    printf "leak-slope: canvas line, scale 1 %d, scale 2 measured %d, scale 3 %d; the line through scale 1 and scale 3 predicts %.0f at scale 2, residual %.0f bytes a frame (%.1f%% of the scale-3 rate)\n", g1, g2, g3, pred, res, frac * 100;
+    if (af > lim) {
+      printf "leak-slope: canvas cut, the growth is not a + b times area: the third point misses the line by more than the declared %.0f%%, so no per-call and per-area split is reported\n", lim * 100;
+    } else {
+      b = (g3 - g1) / 8.0;
+      a = g1 - b;
+      printf "leak-slope: canvas cut, growth is a + b times area within the declared %.0f%%: about %.0f bytes a frame that does not move with the canvas and about %.0f that does at scale 3\n", lim * 100, a, b * 9;
+    }
+  }'
 fi
 
 # The verdict comes last, so everything above is printed before the step can go red.

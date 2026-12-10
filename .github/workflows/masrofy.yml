@@ -342,7 +342,7 @@ jobs:
           # separate programs rather than one mode because a control that silently ran the drawing
           # path would make every slope this step reports meaningless, and a program with no draw
           # call in it cannot draw.
-          mkdir -p out-slope out-slope-ctl out-slope-s1 out-site-200 out-site-400
+          mkdir -p out-slope out-slope-ctl out-slope-s1 out-slope-s2 out-site-200 out-site-400 out-ir-200
           node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.memprobe \
             --name="Leak slope probe" --type=release-apk --out=out-slope 2>&1 | tee out-slope/build.log
           ls out-slope/*.apk >/dev/null 2>&1 || { echo "::error::the leak-slope probe built no APK"; exit 1; }
@@ -367,6 +367,11 @@ jobs:
           # The site attribution: the same program with the allocation-site instrument on, at two
           # frame counts, so the difference per site is allocations a frame. The instrument is
           # diagnostic only and off unless RUU_SITE_INSTR is set.
+          node tools/memprobe-variant.mjs 0 2 600 examples/masrofy/memprobe_s2.ruu
+          node bin/ruu.js build android examples/masrofy/memprobe_s2.ruu --package=com.moashraf.masrofy.memprobes2 \
+            --name="Leak slope probe scale 2" --type=release-apk --out=out-slope-s2 2>&1 | tee out-slope-s2/build.log
+          ls out-slope-s2/*.apk >/dev/null 2>&1 || { echo "::error::the scale-2 canvas probe built no APK"; exit 1; }
+          echo "SLOPE_S2_APK=$(ls out-slope-s2/*.apk | head -1)" >> "$GITHUB_ENV"
           node tools/memprobe-variant.mjs 0 3 200 examples/masrofy/memprobe_site200.ruu
           RUU_SITE_INSTR=1 RUU_KEEP_IR="$PWD/ir-site-200" \
             node bin/ruu.js build android examples/masrofy/memprobe_site200.ruu --package=com.moashraf.masrofy.site200 \
@@ -379,13 +384,15 @@ jobs:
           ls out-site-400/*.apk >/dev/null 2>&1 || { echo "::error::the 400-frame site probe built no APK"; exit 1; }
           echo "SITE_APK_200=$(ls out-site-200/*.apk | head -1)" >> "$GITHUB_ENV"
           echo "SITE_APK_400=$(ls out-site-400/*.apk | head -1)" >> "$GITHUB_ENV"
-          # The ids the instrument prints are numbered in the order the IR is walked, so the IR the
-          # build kept is what turns an id into a function. If a build kept none, the step says so
-          # instead of naming a site it cannot name.
+          # The ids the instrument prints are numbered in the order the IR is walked, so the IR is
+          # what turns an id into a function. RUU_KEEP_IR only keeps the IR of a build that FAILS, so
+          # the same variant is built for the host here and that program.ll is the one the ids are
+          # read against. The step refuses to name anything unless that IR's site count matches the
+          # device's highest id, so a host IR that disagrees cannot silently name the wrong function.
+          RUU_SITE_INSTR=1 node bin/ruu.js build examples/masrofy/memprobe_site200.ruu --backend=llvm \
+            --module-root=engine/gpu --fs-root=. --cap=env --out=out-ir-200 2>&1 | tee out-ir-200/build.log
           ir=""
-          for cand in ir-site-400/program.ll ir-site-200/program.ll; do
-            [ -f "$cand" ] && { ir="$cand"; break; }
-          done
+          [ -f out-ir-200/program.ll ] && ir=out-ir-200/program.ll
           echo "SITE_IR=$ir" >> "$GITHUB_ENV"
           echo "site IR: ${ir:-none kept}"
 
