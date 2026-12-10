@@ -12,10 +12,14 @@
 // Everything here is exact: integers are BigInt, decimals are scaled BigInt, no float is used
 // anywhere in the model.
 
+// docs/REFERENCE.md section 2: an integer type has a fixed range and both ends are enforced.
 export const I64_MIN = -(2n ** 63n);
+// docs/REFERENCE.md section 2: an integer type has a fixed range and both ends are enforced.
 export const I64_MAX = 2n ** 63n - 1n;
+// docs/REFERENCE.md section 2: an integer type has a fixed range and both ends are enforced.
 export const U64_MAX = 2n ** 64n - 1n;
 
+// docs/REFERENCE.md section 2: an integer type has a fixed range and both ends are enforced.
 export function boundsFor(type) {
   switch (type) {
     case 'int8': return [-(2n ** 7n), 2n ** 7n - 1n];
@@ -32,6 +36,8 @@ export function boundsFor(type) {
 
 // Checked integer arithmetic. Returns the value, or throws the trap the language documents
 // ("integer overflow: <n> does not fit in <type>").
+// docs/REFERENCE.md section 2, the [overflow] example: an operation that leaves the range traps with
+// [overflow] and the message "integer overflow: <n> does not fit in <type>".
 export function checked(v, type) {
   const [lo, hi] = boundsFor(type);
   if (v < lo || v > hi) {
@@ -42,8 +48,11 @@ export function checked(v, type) {
   return v;
 }
 
+// docs/REFERENCE.md section 2: an integer type has a fixed range and both ends are enforced.
 export const add = (a, b, t = 'int64') => checked(a + b, t);
+// docs/REFERENCE.md section 2: an integer type has a fixed range and both ends are enforced.
 export const sub = (a, b, t = 'int64') => checked(a - b, t);
+// docs/REFERENCE.md section 2: an integer type has a fixed range and both ends are enforced.
 export const mul = (a, b, t = 'int64') => checked(a * b, t);
 // `/` truncates toward zero and `%` takes the sign of the dividend: div_trunc(-7,2) is -3 and
 // rem_trunc(-7,2) is -1 (docs/REFERENCE.md, math). Confirmed against the reference in
@@ -55,10 +64,13 @@ export function div(a, b) {
   if (b === 0n) { const e = new Error('division by zero'); e.trap = 'divzero'; throw e; }
   return a / b;
 }
+// docs/REFERENCE.md section 2, "Division and remainder by zero": `%` by zero traps with
+// [divzero] and the message "remainder by zero".
 export function rem(a, b) {
   if (b === 0n) { const e = new Error('remainder by zero'); e.trap = 'divzero'; throw e; }
   return a % b;
 }
+// docs/REFERENCE.md section 2: an integer type has a fixed range and both ends are enforced.
 export const neg = (a, t = 'int64') => checked(-a, t);
 
 // ---- decimal and money: exact base-10, a value plus a scale ----
@@ -67,21 +79,28 @@ export const neg = (a, t = 'int64') => checked(-a, t);
 // 12.50 + 2.50 is 15.00). `/` is not allowed; div_round supplies scale and mode.
 export const dec = (v, s) => ({ v, s });
 
+// docs/REFERENCE.md section 2, decimal and money: `+` and `-` are exact and the result's scale is
+// max(s1, s2).
 export function decAdd(a, b) {
   const s = Math.max(a.s, b.s);
   return { v: a.v * 10n ** BigInt(s - a.s) + b.v * 10n ** BigInt(s - b.s), s };
 }
+// docs/REFERENCE.md section 2, decimal and money: `+` and `-` are exact, scale max(s1, s2).
 export function decSub(a, b) {
   const s = Math.max(a.s, b.s);
   return { v: a.v * 10n ** BigInt(s - a.s) - b.v * 10n ** BigInt(s - b.s), s };
 }
+// docs/REFERENCE.md section 2, decimal and money: `*` is exact and the result's scale is s1+s2.
 export function decMul(a, b) {
   return { v: a.v * b.v, s: a.s + b.s };
 }
 
+// docs/REFERENCE.md section 15, math: "rounding_modes() returns the seven mode names".
 export const ROUNDING_MODES = ['down', 'up', 'floor', 'ceil', 'half_up', 'half_down', 'half_even'];
 
 // div_round(a, b, scale, mode): round a/b to `scale` decimal places with the named mode.
+// UNSPECIFIED (10 Dec 2026): docs/REFERENCE.md does not state this; the model asserts it and no doc line backs it.
+// The seven modes are named in docs/REFERENCE.md section 15; what each one rounds to is not stated.
 export function divRound(a, b, scale, mode) {
   if (b.v === 0n) { const e = new Error('division by zero'); e.trap = 'divzero'; throw e; }
   const num = a.v * 10n ** BigInt(b.s + scale);
@@ -106,6 +125,8 @@ export function divRound(a, b, scale, mode) {
 }
 
 // to_string of a decimal: the scale is part of the value, so trailing zeros are printed.
+// docs/REFERENCE.md section 15, math: decimal_format(2.5d) is "2.5" and decimal_scale(2.50d) is 2,
+// so the scale is part of the value and trailing zeros print.
 export function decToString(d) {
   const negSign = d.v < 0n;
   let digits = (negSign ? -d.v : d.v).toString();
@@ -117,6 +138,7 @@ export function decToString(d) {
 }
 
 // The literal text of a decimal with the given scale, e.g. dec(1999n, 2) -> "19.99d".
+// docs/REFERENCE.md section 2, decimal literals are written with a `d` suffix.
 export function decLiteral(d) {
   return decToString(d) + 'd';
 }
@@ -124,9 +146,12 @@ export function decLiteral(d) {
 // ---- strings ----
 // Only ASCII is generated, so byte length and character length agree and no shaping or
 // normalization is in play. Anything the model cannot state exactly is not generated.
+// docs/REFERENCE.md section 15, string: byte_len counts bytes and char_len counts code points.
 export const utf8Len = (s) => BigInt(Buffer.byteLength(s, 'utf8'));
 
 // ---- Vec<int64> ----
+// UNSPECIFIED (10 Dec 2026): docs/REFERENCE.md does not state this; the model asserts it and no doc line backs it.
+// Vec<T> is documented in docs/REFERENCE.md section 2; the exact wording of each bound message is not.
 export class MVec {
   constructor(items = []) { this.items = items.slice(); }
   push(x) { this.items.push(x); }
@@ -168,7 +193,9 @@ export class MVec {
   get isEmpty() { return this.items.length === 0; }
 }
 
+// UNSPECIFIED (10 Dec 2026): docs/REFERENCE.md does not state this; the model asserts it and no doc line backs it.
 export const toStr = (v) => (typeof v === 'bigint' ? v.toString() : String(v));
+// UNSPECIFIED (10 Dec 2026): docs/REFERENCE.md does not state this; the model asserts it and no doc line backs it.
 export const vecToString = (v) => '[' + v.items.map(toStr).join(', ') + ']';
 
 // ---- contracts ----
@@ -188,6 +215,8 @@ export const contractMessages = {
 // `to_string` of a float prints the shortest round-tripping decimal, with ".0" on an integral
 // value and "0.0" for both zeros. Confirmed against the reference for 1.0, 0.5, -2.25, 100.0,
 // 1e21, 1e-7, 1/3, 123456789.0, 0.0 and -0.0 in tests/indep_model.test.js.
+// UNSPECIFIED (10 Dec 2026): docs/REFERENCE.md does not state this; the model asserts it and no doc line backs it.
+// The forms below were checked against the reference's own output, which is not a doc line for the rule.
 export function floatToString(x) {
   if (x === 0) return '0.0';
   if (Number.isInteger(x) && Math.abs(x) < 1e21) return x.toFixed(1);
@@ -195,4 +224,5 @@ export function floatToString(x) {
 }
 
 // ---- bytes ----
+// docs/REFERENCE.md section 15, binary: hex_encode is lowercase hexadecimal of the bytes.
 export const hex = (s) => Buffer.from(s, 'utf8').toString('hex');

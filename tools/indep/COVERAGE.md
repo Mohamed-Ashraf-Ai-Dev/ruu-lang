@@ -541,3 +541,26 @@ Commands, three invocations, each with its own `--out`: `--only="harness reports
 --backends=wasm --units=<24, then 14, then 14>`, seed 900, `RUU_ZIG` set. llvm was not measured in
 this run; the earlier `0 of 26` stands as the last measurement of that column and is not a claim
 about today. `git worktree list` after the last invocation showed no `/tmp/cmut-tree-*` left behind.
+
+## The model's coverage, and its stated independence
+
+Two claims, each with a command behind it and a test that fails when it stops being true.
+
+**Coverage.** Over 200 seeds, all 52 unit types are drawn and no unit is dropped while generating:
+`node --test tests/model_coverage.test.js` (the third test walks seeds 1..200). A dropped unit is a
+construct that was never tested, and a generator that drops one silently reports clean about
+programs it never built.
+
+**Independence.** Neither `model.mjs` nor `gen.mjs` imports anything under `compiler/`: asserted by
+the second test. A model that reads its rules from the implementation agrees with it by construction
+and can never catch it being wrong.
+
+**Citations.** The model has 26 exports. 21 carry a `docs/REFERENCE.md` citation in their own
+comment. 5 are marked `UNSPECIFIED (10 Dec 2026)` because the reference does not state them:
+`divRound`'s seven rounding modes (the names are documented, what each rounds to is not), the `MVec`
+bound messages, `toStr`, `vecToString` and `floatToString`. An unmarked export fails the first test,
+which is the gate: deleting one citation reddens the run and names the export at its line.
+
+What this file does NOT claim: that 21 citations mean 21 verified behaviours. A citation says where
+the rule came from, and the fixtures say whether the compiler agrees; neither says the doc line is
+correct, and a doc line that is wrong would be cited faithfully by a wrong model.
