@@ -17,6 +17,7 @@
 // this measures the steady-state frame. On a0f12cf the answer is 382 blocks and 13,527 B a frame,
 // 183 of 16 B, 121 of 64 B, 29 of 32 B.
 import gfx;
+import shape;
 import state;
 import app;
 import core;
@@ -46,5 +47,5 @@ fn main() {
     i += 1;
   }
   let ms = time::now_millis() - t0;
-  print("masrofy framebench frames=" + to_string(frames) + " ms=" + to_string(ms) + " ms_per_frame=" + to_string(ms * 1000 / frames) + " " + shapedraw::lay_stats() + " " + shapedraw::mask_stats());
+  print("masrofy framebench frames=" + to_string(frames) + " ms=" + to_string(ms) + " ms_per_frame=" + to_string(ms * 1000 / frames) + " " + shapedraw::lay_stats() + " " + shapedraw::mask_stats() + " memo " + shape::memo_stats());
 }

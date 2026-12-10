@@ -59,6 +59,25 @@ bench_one() { # screen, frames
   grep -q 'LIVE total=' "$d/err.txt" || { echo "::error::$label screen $scr frames $n: the allocation counter printed no LIVE line, so nothing was counted"; return 1; }
 }
 
+# The fill probe: the span fill against the per-pixel fill, byte for byte, with the coverage counts
+# that decide where the band is. It needs no app module, so it builds and runs in seconds and it runs
+# first: if the picture is not identical there is no point spending the bench on the numbers.
+run_probe() {
+  local d=/tmp/fp-$label
+  rm -rf "$d"; mkdir -p "$d"
+  node bin/ruu.js build examples/masrofy/fillprobe.ruu --backend=llvm --module-root=engine/gpu \
+    --link="$SHIM" --fs-root=. --out="$d" > "$d/build.log" 2>&1 \
+    || { tail -25 "$d/build.log"; echo "::error::$label: the fill probe did not build"; return 1; }
+  "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
+    || { tail -10 "$d/err.txt"; echo "::error::$label: the fill probe exited non-zero"; return 1; }
+  cat "$d/out.txt"
+  grep -q 'fillprobe summary fixtures=' "$d/out.txt" || { echo "::error::$label: the fill probe printed no summary line"; return 1; }
+  grep -q 'fillprobe summary fixtures=[0-9]* mismatch=0' "$d/out.txt" \
+    || { echo "::error::$label: the span fill does not reproduce the per-pixel fill on every fixture"; return 1; }
+  echo "::notice::$label: the span fill matches the per-pixel fill on every fixture"
+}
+run_probe || exit 1
+
 for scr in 0 1; do
   for n in 10 200 400; do
     bench_one "$scr" "$n" || exit 1
