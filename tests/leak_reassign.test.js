@@ -48,6 +48,31 @@ function shim() {
   return so;
 }
 
+// What each fixture must print, with the expected value derived outside the tree under test.
+//
+// Every row is a closed form over the iteration count, worked out from the fixture source by hand:
+// v[7] is 8.0 in each struct-literal row, c.n is 8, and the two string rows print the last
+// to_string(i) with i running to n-1. Each one was then confirmed against the interpreter -
+// `bin/ruu.js run` on the same source with the same iteration rewrite - at 2000 and at 4000. The
+// interpreter is a different path from the llvm backend this suite measures, so it cannot lock in a
+// backend bug the way a value read back from the build under test would: that would have frozen a
+// wrong answer in place and called it correct.
+//
+// The counter line is not a substitute for this. It says how much memory was live at exit; it
+// cannot say whether the value the program computed is still the right one, and a free that removes
+// a leak by freeing the wrong block reads as an improvement on the counter alone.
+const digitSum = (n) => { let s = 0; for (let i = 0; i < n; i += 1) s += String(i).length; return s; };
+const PRINTED = {
+  var_lit: (n) => 8 * n,                  // acc += v[7], once per iteration
+  var_call: (n) => 8 * n,
+  let_lit: (n) => 8 * n,
+  var_read_after: () => 8,                // prints v[7] once, after the loop
+  var_scalar: (n) => 8 * n,               // c.n is 8
+  str_var_lit: (n) => String(n - 1),      // prints the last to_string(i); the loop ends at n-1
+  str_var_call: (n) => String(n - 1),
+  str_loop_var_lit: (n) => digitSum(n),   // sum of len(to_string(i)) for i in [0, n)
+};
+
 function build(name, iterations, so) {
   const src = readFileSync(join(fixtures, `${name}.ruu`), 'utf8');
   const d = tempDir();
@@ -61,6 +86,19 @@ function build(name, iterations, so) {
   assert.equal(r.status, 0, `${name} exited ${r.status}: the store freed a block something else still owns: ${r.stdout}${r.stderr}`);
   const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
   assert.ok(m, `${name}: no counter line: ${r.stderr}`);
+  // The program's own answer, asserted before the counter is even read. A row with no expected
+  // value here is a row that proves nothing about the values it computes, so it is refused rather
+  // than skipped.
+  const want = PRINTED[name];
+  assert.ok(want, `${name}: no expected printed value in PRINTED - add one before adding the fixture`);
+  const printed = r.stdout.trim();
+  const expected = want(iterations);
+  if (typeof expected === 'number') {
+    assert.ok(printed.length > 0, `${name} at ${iterations}: the program printed nothing`);
+    assert.equal(Number(printed), expected, `${name} at ${iterations}: printed ${JSON.stringify(r.stdout)}, want ${expected}`);
+  } else {
+    assert.equal(printed, expected, `${name} at ${iterations}: printed ${JSON.stringify(r.stdout)}, want ${JSON.stringify(expected)}`);
+  }
   return { blocks: Number(m[1]), bytes: Number(m[2]) };
 }
 
