@@ -21,9 +21,9 @@ goes - so this prints every number that answers those three:
   *_delta_*          the shadow counters on that frame MINUS the last frame before the change, which is
                      where the second goes: a build_delta_ms of 0 means no mask was rebuilt and the cost
                      is the repaint itself
-  regens             how many surface regenerations the change produced, and it has to be ONE: the case
-                     makes one wrapper surface event, so a second regeneration is the app answering the
-                     same event twice, and this refuses the log rather than pricing it
+  regens             how many surface regenerations the change produced, asserted against the wrapper's
+                     own count of windows handed over (surfwins) rather than against a count of events the
+                     drive believed it caused
   total_paint_ms     paint + blit summed over the frames up to and including the one that reached
                      steady: the whole cost of the change as the user feels it, not one frame of it
   ratio_permille     the first frame against the steady frame, in permille
@@ -44,9 +44,12 @@ Every refusal is a log that would still produce these numbers and not be a measu
     short and neither is the cost of the change;
   - a baseline of zero: frames that cost nothing are frames that did not draw;
   - a full window of frames that never came back to the baseline: the change is longer than the window;
-  - more than one surface_regen line: one wrapper surface event produced two regenerations, which is the
-    app repainting the same event twice (until fa0b12d the runtime's own EGL bring-up bumped the same
-    generation counter the wrapper bumps, so every app on it answered each event twice);
+  - a regeneration with no window behind it, or a window handed over with no regeneration: the count of
+    regenerations is asserted against the wrapper's own counters (surfsets and surfwins, printed on the
+    frame line), not against a number of events the drive believed it caused. A program can only
+    regenerate for a window it can draw into, so one regeneration per window handed over is the
+    property; a second regeneration with no window behind it is the runtime bumping the generation
+    itself, which is what ruu_gfx_egl_up did until fa0b12d;
   - more uploads than frames, or more canvas bytes than one canvas per frame: the same frame's canvas
     went to the GPU twice, which is the double work the upload counters exist to catch.
 tests/regen-summary.sh drives each of those through this file and has to see it refuse.
@@ -60,6 +63,7 @@ PERF = re.compile(
     r"masrofy perf input (\d+) paint (\d+) blit (\d+) frame (\d+) t (\d+) "
     r"shadow hits=(\d+) builds=(\d+) entries=(\d+) build_ms=(\d+) mask_ms=(\d+) blur_ms=(\d+)")
 BLIT = re.compile(r"blitcalls (\d+) blitbytes (\d+)")
+SURF = re.compile(r"surfsets (\d+) surfwins (\d+)")
 WINDOW = 15
 PRE = 5
 STEADY_LIMIT_PERMILLE = 1250
@@ -81,6 +85,7 @@ def main(argv):
     regens = []
     pre, post = [], []
     saw_blit = False   # whether this log carries the upload counters at all (added at fa0b12d)
+    saw_surf = False   # whether it carries the wrapper's surface counters (added after it)
     segs = []          # one list of frames per surface regeneration, in the order they happened
     for line in lines:
         m = REGEN.search(line)
@@ -95,10 +100,14 @@ def main(argv):
         b = BLIT.search(line)
         if b:
             saw_blit = True
+        u = SURF.search(line)
+        if u:
+            saw_surf = True
         f = dict(paint=int(p.group(2)), blit=int(p.group(3)), frame=int(p.group(4)),
                  hits=int(p.group(6)), builds=int(p.group(7)), build_ms=int(p.group(9)),
                  mask_ms=int(p.group(10)), blur_ms=int(p.group(11)),
-                 blitcalls=int(b.group(1)) if b else 0, blitbytes=int(b.group(2)) if b else 0)
+                 blitcalls=int(b.group(1)) if b else 0, blitbytes=int(b.group(2)) if b else 0,
+                 surfsets=int(u.group(1)) if u else 0, surfwins=int(u.group(2)) if u else 0)
         if not regens:
             pre.append(f)
             if len(pre) > PRE:
@@ -111,21 +120,6 @@ def main(argv):
     if not regens:
         sys.exit(f"::error::{label}: no masrofy surface_regen line in this case's log, so the surface "
                  "did not change and these frames are an ordinary stretch of drawing")
-    # One wrapper surface event, one regeneration. The case makes exactly one (a background and resume, or
-    # one display resize), so two regenerations mean the app answered the same event twice - which is not
-    # a cost to measure but a defect: until fa0b12d ruu_gfx_egl_up bumped the same generation counter that
-    # ruu_gfx_set_surface bumps, so the runtime's own bring-up looked like a second new window and every
-    # app on it repainted every resume twice. Observed once is a measurement of one tree; this is what
-    # stops it coming back.
-    if len(regens) > 1:
-        sys.exit(f"::error::{label}: the case makes one surface event and the app regenerated "
-                 f"{len(regens)} times (generations "
-                 + ", ".join(str(r["gen"]) for r in regens)
-                 + f", at {regens[0]['dims']} and {regens[-1]['dims']}), so it repainted the same event "
-                 "twice. Either the wrapper delivered two surface events and the drive should say so, or "
-                 "something in the runtime is bumping the generation again - ruu_gfx_egl_up did until "
-                 "fa0b12d, and a counter the handler's own response can bump is not a signal about the "
-                 "event")
     # The baseline is the frames the app drew BEFORE the change, because after it the app may go idle
     # and never draw a settled frame at all - on run 48622398417 a background and resume drew exactly
     # two frames and stopped, and a summary that insisted on finding steady in those two refused a
@@ -207,6 +201,33 @@ def main(argv):
         # correct behaviour - the whole canvas is dirty - and two is the double work; a byte count
         # says which on any runner, where a millisecond figure on an emulator cannot.
         before = pre[-1] if idx == 0 else (segs[idx - 1][-1] if segs[idx - 1] else pre[-1])
+        # One regeneration per window handed over, asserted against the wrapper's own counters and not
+        # against how many events the drive believed it caused. A background and resume is TWO calls to
+        # the wrapper (a null surface on destroy, a window on the next change) and ONE window, and the
+        # app can only regenerate for a window it can draw into - so the property is "one regeneration
+        # per window", which is a measurement of the wrapper's events. A second regeneration with no
+        # window behind it is the runtime bumping the generation itself, which is what ruu_gfx_egl_up
+        # did until fa0b12d: every resume repainted the whole app twice, and the app could not tell
+        # "the wrapper gave me a new window" from "I finished answering that".
+        if saw_surf:
+            wins = seg[-1]["surfwins"] - before["surfwins"]
+            sets = seg[-1]["surfsets"] - before["surfsets"]
+            print(f"::notice::{label}: change {idx + 1} regenerated 1 time, and the wrapper handed over "
+                  f"{wins} window(s) in {sets} surface call(s) since the previous regeneration")
+            if wins == 0:
+                sys.exit(f"::error::{label}: change {idx + 1} regenerated with no window handed to it "
+                         f"({sets} surface call(s) since the previous regeneration, none carrying a "
+                         "window), so something else bumped the generation - ruu_gfx_egl_up did until "
+                         "fa0b12d, and a counter the handler's own response can bump is not a signal "
+                         "about the event")
+            if wins > 1:
+                sys.exit(f"::error::{label}: the wrapper handed over {wins} windows before change "
+                         f"{idx + 1} and the app regenerated once, so it drew into a window it was "
+                         "never told about")
+        elif idx == 0:
+            print(f"::notice::{label}: this log carries no surfsets/surfwins counters (they landed after "
+                  "fa0b12d), so how many windows the wrapper handed over is unrecorded here and the "
+                  "regeneration count is not asserted against it")
         up_calls = seg[-1]["blitcalls"] - before["blitcalls"]
         up_bytes = seg[-1]["blitbytes"] - before["blitbytes"]
         try:

@@ -17043,6 +17043,15 @@ static int64_t g_gfx_w = 0, g_gfx_h = 0;
 // repaint branch never ran). Compare ruu_gfx_surface_gen() instead.
 static int64_t g_gfx_gen = 0;
 int64_t ruu_gfx_surface_gen(void) { return g_gfx_gen; }
+// What the wrapper handed us, counted where the generation is bumped and nowhere else: every call,
+// and the ones that carried a window. A program can only regenerate for a window it can actually
+// draw into, so the number of regenerations has to equal the number of windows handed over since the
+// previous one - and the counters make that an assertion against the wrapper's own events instead of
+// a count of how many the drive believed it caused. A bump that does not come from here (which is
+// what ruu_gfx_egl_up did until fa0b12d) shows up as a regeneration with no window behind it.
+static int64_t g_gfx_surf_sets = 0, g_gfx_surf_wins = 0;
+int64_t ruu_gfx_surface_sets(void) { return g_gfx_surf_sets; }
+int64_t ruu_gfx_surface_wins(void) { return g_gfx_surf_wins; }
 // The wrapper calls ruu_gfx_set_surface on the UI thread, but the EGL context is current on the
 // render thread. Destroying the EGL surface here raced the frame in flight and left a freeze after
 // leaving the app and coming back. So the UI thread only records the new window (and bumps the
@@ -17081,6 +17090,8 @@ void ruu_gfx_set_surface(void* env, void* surf) {
   if (g_gfx_pend_win) ANativeWindow_release(g_gfx_pend_win);
   g_gfx_pend_win = nw;
   g_gfx_pend = 1;
+  g_gfx_surf_sets++;
+  if (surf) g_gfx_surf_wins++;
   g_gfx_gen++;
   ruu_gfx_unlock();
 }
