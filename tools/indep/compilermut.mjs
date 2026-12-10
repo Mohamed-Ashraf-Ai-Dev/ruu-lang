@@ -143,7 +143,7 @@ if (SWEEP) {
               if (/\.(mjs|js|ll|wat|txt)$/.test(name) && buf.length < 300 * 1024) entry.text = buf.toString('utf8');
               return entry;
             });
-          } catch { artefact = null; }
+          } catch (e) { artefact = { error: String(e && e.message ? e.message : e) }; }
         }
         rows.push(d ? { unit, backend: be, ok: false, cls: d.cls, detail: d.detail, artefact }
           : { unit, backend: be, ok: true, artefact });
