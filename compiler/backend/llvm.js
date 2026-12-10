@@ -10148,25 +10148,40 @@ FnGen.prototype.call = function (e) {
       v = this.maybeClone(v); // by-value arguments are copies
       const clonedHere = v !== beforeClone;
       // A callee that frees its by-value struct parameter must never be handed the caller's block:
-      // the block it frees has to be one the call site owns. Two shapes are allowed, and they are the
-      // two this file already reasons about. Either maybeClone made a copy right here, or the front
-      // end proved the local dead and marked the argument $owned, so the block passes by move and the
-      // caller cannot read it again. Anything else means the last-use analysis and this free disagree
-      // about who owns the block, and the callee's free would be a use-after-free in the caller - the
-      // one defect class no counter in this repo can see, because the leak counter measures growth
-      // and the double-free detector counts second frees, never reads of freed memory. So the build
-      // refuses instead of emitting, and it names the call rather than a line number, because the
-      // call is what the reader has to look at.
-      // WHAT THIS CATCHES, AND WHAT IT CANNOT. It catches a call site that is neither a copy nor a
-      // move: no clone here and no $owned marker. Measured 2026-12-10 by injecting the mis-mark the
-      // marker is supposed to rule out (the live-out guard in compiler/ir/takes.js disabled), the
-      // argument arrives here marked $owned with no clone, and this check stays silent - a mis-marked
-      // argument is indistinguishable at the call site from a legitimate move, because the marker IS
-      // the claim being checked. So this is a guard against the shape, not a detector for the bug; the
-      // detector for the bug has to establish liveness independently of the marker, and that is its
-      // own item. Do not read a green build here as "no live block was handed over".
-      if (sig.dropStructParams?.has(i) && !clonedHere && !(e.args[i] && e.args[i].$owned === true)) {
-        throw new Error(`call to '${t.fn}' hands the caller's own block to a parameter the callee frees: parameter ${i} is a by-value struct the callee releases, the call site made no copy of the argument, and the argument is not marked as the last use of a local, so nothing proves the caller cannot read the block after the free (in '${this.sig?.name ?? '?'}')`);
+      // the block it frees has to be one the call site owns. Three shapes are allowed. Either
+      // maybeClone made a copy right here, or the front end proved the local dead and marked the
+      // argument $owned so the block passes by move, or the argument is a call result: a block the
+      // callee built and handed over, which no name in this frame refers to.
+      //
+      // WHY A CALL RESULT IS PRIVATE, measured and not assumed. A callee that returns an element or a
+      // field hands back a copy (retValue deep-clones an aliased return); a callee that returns a
+      // local has moved it out of this frame; and the front end refuses to read a local after a
+      // by-value pass (E0700 "was moved and cannot be used here", E0701 "was already moved"), so the
+      // caller cannot still hold the block it passed through. maybeClone already declines to copy a
+      // call result for exactly this reason - "a constructor, a call result is already private" -
+      // which is why this guard saw no clone and refused one.
+      // This was not academic: at this branch's parent c9dc32a4 the guard killed the itemize fixture,
+      // which main 76ec78ee builds and runs to exit 0 with plex-A=27, plex-arabic=0, amiri-arabic=39.
+      // The call is show(cps_of(Vec::from([...]))) with fn cps_of(v: Vec<int64>) -> Vec<int64>
+      // { return v }: the block is built in main's expression, passes through cps_of unchanged, and
+      // show's exit free is the only free of it. Two shapes reach the guard and both are that one:
+      // a call result, and a constructor literal (already $owned).
+      //
+      // WHAT THIS STILL REFUSES, AND WHAT IT STILL CANNOT SEE. It refuses an argument that is neither
+      // a copy, a move, nor a call result. The one reachable shape left is a block-expression
+      // temporary (an if/match whose arms build the value), which is refused today and is a false
+      // refusal of the same kind; it is left refused rather than widened here because the arms of a
+      // block expression are not yet proved to build the value, and it has its own item. And it
+      // cannot detect a mis-marked $owned argument: measured 2026-12-10 by injecting the mis-mark
+      // (the live-out guard in compiler/ir/takes.js disabled), the argument arrives marked $owned
+      // with no clone and this check stays silent, because the marker IS the claim being checked. So
+      // this is a guard against the shape, not a detector for the bug; the detector has to establish
+      // liveness independently of the marker, and that is its own item. Do not read a green build
+      // here as "no live block was handed over".
+      const argNode = e.args[i];
+      const callResult = !!argNode && argNode.type === 'Call';
+      if (sig.dropStructParams?.has(i) && !clonedHere && !(argNode && argNode.$owned === true) && !callResult) {
+        throw new Error(`call to '${t.fn}' hands the caller's own block to a parameter the callee frees: parameter ${i} is a by-value struct the callee releases, the call site made no copy of the argument, and the argument is neither marked as the last use of a local nor a call result, so nothing proves the caller cannot read the block after the free (in '${this.sig?.name ?? '?'}')`);
       }
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
