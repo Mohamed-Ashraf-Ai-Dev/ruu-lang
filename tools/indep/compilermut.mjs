@@ -171,7 +171,11 @@ if (SWEEP) {
         }
         if (built?.ok && outDir) {
           try {
-            artefact = readdirSync(outDir).sort().map((name) => {
+            // Entries are filtered to regular files: a build output can hold a directory (the
+            // wasm out dir does), and readFileSync on one threw EISDIR, which lost the artefact for
+            // the whole red. A red with no output evidence is exactly what this column exists to
+            // avoid, so one unreadable entry must not take the others with it.
+            artefact = readdirSync(outDir, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name).sort().map((name) => {
               const buf = readFileSync(join(outDir, name));
               const entry = { name, bytes: buf.length, sha: createHash('sha256').update(buf).digest('hex').slice(0, 16) };
               if (/\.(mjs|js|ll|wat|txt)$/.test(name) && buf.length < 300 * 1024) entry.text = buf.toString('utf8');
