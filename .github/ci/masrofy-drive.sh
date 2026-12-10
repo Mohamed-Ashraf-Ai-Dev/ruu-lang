@@ -260,6 +260,19 @@ echo "seed tap landed: the app painted screen 0 after ${i}s"
 
 shot 02_home
 
+# Nothing periodic draws on its own. The app repaints only when something changed, so twenty seconds
+# with no input must produce no frames; a frame that appears in that window is work nobody asked
+# for, and the interval between such frames would name what is on a timer. This is what decides
+# whether a long frame is a hitch on a clock or one-off work on an event, so it is measured before
+# anything is tapped again.
+idle_before=$(adb logcat -d | tr -d '\r' | grep -c 'masrofy perf .* screen 0$')
+sleep 20
+idle_after=$(adb logcat -d | tr -d '\r' | grep -c 'masrofy perf .* screen 0$')
+idle_frames=$(( idle_after - idle_before ))
+echo "idle: ${idle_frames} frames on screen 0 in 20s with no input (${idle_before} -> ${idle_after})"
+[ "$idle_frames" -le 1 ] || fail "the app painted ${idle_frames} frames in 20s with no input: something is drawing on a timer, which is the first thing to rule out before blaming any single frame"
+echo "PASS idle: no frame in 20s with no input, so nothing in the app draws on a timer"
+
 # The floating + button covers the bottom-right of the list, so the list has to be able to scroll
 # its last row clear of it (state::list_pad_bottom). Swipe to the end of the list and screenshot it:
 # the last row must be fully visible with no text under the button.
@@ -294,6 +307,18 @@ tap 180 "$SAVE_Y" 12      # حفظ
 shot 04_home_added
 tap 180 "$TAB_Y" 12       # tab: الإحصائيات
 shot 05_stats
+# First paint against steady state on the screen he complained about. The bars animate for 600 ms
+# whenever the month changes, and the chevrons are the only input on this screen that stays on it,
+# so walking back through the months is how to make it draw again without leaving the screen. Eight
+# changes give about fifty frames at the rate this app draws, which is a distribution rather than
+# one number, and every tap is checked to have stayed on screen 1.
+for _i in 1 2 3 4 5 6 7 8; do
+  tap 314 100 0.9
+done
+got=$(screen_of)
+[ "$got" = "1" ] || fail "the month chevrons left the stats screen: it is on screen $got, not 1"
+stats_frames=$(grep -o 'masrofy perf .* screen 1$' "$SHOTS/logcat.txt" 2>/dev/null | wc -l)
+echo "stats dwell: the app painted $stats_frames frames on screen 1 while the months changed"
 tap 60 "$TAB_Y" 12        # tab: الإعدادات
 shot 06_settings
 tap 180 128 12            # المظهر الداكن
@@ -395,6 +420,73 @@ else:
     print("masrofy startup: could not find the START / t0 / first_frame swapped lines")
 PYEOF
 done
+
+# A distribution, not an average: an average cannot tell a slow screen from one that is mostly fast
+# with a few long frames, and those are two different defects with two different fixes. Per screen
+# it prints p50, p90, the worst frame and the counts over 50 and over 100 ms, and it splits the first
+# frame of the screen from the rest, because the first frame of every screen here costs what seven
+# steady frames cost and an average hides exactly that. Every frame over 100 ms is then listed with
+# the gap since the frame before it and the shadow counters it moved, so a long frame can be read as
+# either one-off work (builds on that frame only) or something on a timer (a fixed interval).
+python3 - "$SHOTS/logcat.txt" "$SHOTS/distribution.txt" <<'PYEOF'
+import re, sys
+seen, rows = set(), []
+for m in re.finditer(r"(\d\d:\d\d:\d\d\.\d+) .*?masrofy perf .*?paint (\d+) blit (\d+) frame (\d+)(?: t (\d+) shadow hits=(\d+) builds=(\d+) entries=(\d+) build_ms=(\d+))? screen (\d+)", open(sys.argv[1], errors="replace").read()):
+    key = (m.group(1), m.group(4), m.group(2), m.group(9))
+    if key in seen:
+        continue          # the three logcat dumps overlap, so the same frame arrives more than once
+    seen.add(key)
+    rows.append(dict(paint=int(m.group(2)), blit=int(m.group(3)), frame=int(m.group(4)),
+                     t=int(m.group(5)) if m.group(5) else None,
+                     hits=int(m.group(6) or 0), builds=int(m.group(7) or 0),
+                     entries=int(m.group(8) or 0), bms=int(m.group(9) or 0), screen=int(m.group(10))))
+rows.sort(key=lambda r: (r["t"] is None, r["t"] or 0, r["frame"]))
+out = []
+if not rows:
+    out.append("no per-frame lines: nothing to summarise")
+def pct(v, q):
+    v = sorted(v)
+    return v[min(len(v) - 1, int(q * (len(v) - 1) + 0.5))]
+for s in sorted(set(r["screen"] for r in rows)):
+    g = [r for r in rows if r["screen"] == s]
+    p = [r["paint"] for r in g]
+    b = [r["blit"] for r in g]
+    line = ("screen %d frames=%d paint p50=%d p90=%d max=%d over50=%d over100=%d avg=%.0f  blit p50=%d max=%d"
+            % (s, len(p), pct(p, .5), pct(p, .9), max(p), sum(1 for x in p if x > 50), sum(1 for x in p if x > 100),
+               sum(p) / len(p), pct(b, .5), max(b)))
+    if len(g) > 1:
+        rest = p[1:]
+        line += "  first %d vs steady p50=%d max=%d n=%d" % (p[0], pct(rest, .5), max(rest), len(rest))
+    out.append(line)
+out.append("")
+out.append("every frame over 100 ms, with the gap since the frame before it and what its shadow counters did:")
+have_t = any(r["t"] is not None for r in rows)
+if not have_t:
+    out.append("  the per-frame lines carry no t or shadow fields, so this build predates them")
+prev = None
+shown = 0
+for r in rows:
+    if prev is not None and r["paint"] > 100:
+        shown += 1
+        if shown > 40:
+            prev = r
+            continue
+        gap = ("%dms after the previous frame" % (r["t"] - prev["t"])) if (r["t"] and prev["t"]) else "gap unknown"
+        out.append("  screen %d frame %d paint %d blit %d  %s  shadow hits+%d builds+%d build_ms+%d (entries %d)"
+                   % (r["screen"], r["frame"], r["paint"], r["blit"], gap,
+                      r["hits"] - prev["hits"], r["builds"] - prev["builds"], r["bms"] - prev["bms"], r["entries"]))
+    prev = r
+if shown > 40:
+    out.append("  (%d more frames over 100 ms elided; the per-screen lines above carry them)" % (shown - 40))
+if have_t and len(rows) > 1:
+    builds = [r["builds"] for r in rows]
+    out.append("")
+    out.append("shadow over the whole run: %d builds, %d ms building, entries %d -> %d"
+               % (builds[-1] - builds[0], rows[-1]["bms"] - rows[0]["bms"], rows[0]["entries"], rows[-1]["entries"]))
+print("\n".join(out))
+open(sys.argv[2], "w").write("\n".join(out) + "\n")
+PYEOF
+cat "$SHOTS/distribution.txt"
 
 grep -q 'masrofy font_ok true' "$SHOTS/app-log.txt" || fail "the Amiri font did not load in the app"
 grep -q 'masrofy surface_hash' "$SHOTS/app-log.txt" || fail "the app never read back its own surface"
