@@ -9,8 +9,11 @@
 // format: a world saved with 0.02 restored with 8.33e-3. Version 4 of the format carries it.
 //
 // The other arms are the ones that make the first one meaningful: a restored sleeping stack still has to
-// match the run that was never interrupted, and a version 3 save written before the field existed still
-// has to load.
+// match the run that was never interrupted, and every historical version of the format still has to load
+// and keep what it stored. Version 1 has its own arm in physics_platform (ca); version 2, written by
+// 1894405a before a body carried a sleep reference, is (sv-d); version 3, written before the pose
+// tolerance, is (sv-c). A version number the loader does not know is refused rather than guessed at,
+// which is (sv-e): the format's rule is that a version with no arm is unsupported, not assumed.
 import physics;
 import fmath;
 import glmath;
@@ -100,6 +103,291 @@ fn main() {
     ld_c && glmath::abs(tol_c - 8.33e-3) < 1.0e-12 && asleep_c && y_c == physics::y(&wc, top),
     "load " + to_string(ld_c) + " tolerance " + to_string(tol_c) + " asleep " + to_string(asleep_c)
       + " top y " + to_string(y_c));
+
+  // (sv-d) A version 2 save, written by 1894405a before a body carried a sleep reference and before the
+  // pose tolerance was in the format. The values below are that commit's own save() of a scene with a
+  // conveyor floor at 3.5 along (0.6, 0.8) and one crate dropped onto it for 40 steps, printed by that
+  // tree's to_string and pasted here unchanged. Loading it has to give back the pose the file stored, the
+  // conveyor version 2 added, and the defaults for the two fields the file predates.
+  var v2: Vec<float64> = Vec::new();
+  v2.push(2.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(9.81);
+  v2.push(10.0);
+  v2.push(4.0);
+  v2.push(50.0);
+  v2.push(40.0);
+  v2.push(-1.0);
+  v2.push(0.05);
+  v2.push(0.05);
+  v2.push(0.016666666666666666);
+  v2.push(0.0);
+  v2.push(8.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.01666);
+  v2.push(0.05);
+  v2.push(0.5);
+  v2.push(40.0);
+  v2.push(1.0);
+  v2.push(2.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(2.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(-1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(10.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.4);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(3.5);
+  v2.push(0.6);
+  v2.push(0.8);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(-20.0);
+  v2.push(9.5);
+  v2.push(20.0);
+  v2.push(10.5);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(10.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(-1.0);
+  v2.push(1.0);
+  v2.push(0.6909083806783273);
+  v2.push(9.004209580302451);
+  v2.push(-0.001348082921394148);
+  v2.push(2.0999999999999996);
+  v2.push(1.3877787807814457e-17);
+  v2.push(-5.671945320771542e-16);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(1.0);
+  v2.push(0.16666666666666666);
+  v2.push(6.0);
+  v2.push(0.0);
+  v2.push(0.4);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.19023479375361113);
+  v2.push(8.503535993377735);
+  v2.push(1.1915819676030435);
+  v2.push(9.504883167227167);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.6559083806783272);
+  v2.push(9.004209580302451);
+  v2.push(-0.0013480829213941385);
+  v2.push(2.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(4.0);
+  v2.push(-20.0);
+  v2.push(20.0);
+  v2.push(20.0);
+  v2.push(-20.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(-0.5);
+  v2.push(-0.5);
+  v2.push(0.5);
+  v2.push(0.5);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(-1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(-1.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(20.006249023742555);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(4.0);
+  v2.push(-0.5);
+  v2.push(0.5);
+  v2.push(0.5);
+  v2.push(-0.5);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(-0.5);
+  v2.push(-0.5);
+  v2.push(0.5);
+  v2.push(0.5);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(-1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(-1.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.7071067811865476);
+  v2.push(1.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(1.0);
+  v2.push(2.0);
+  v2.push(0.0);
+  v2.push(-1.0);
+  v2.push(1.1565819676030433);
+  v2.push(0.15658287626668724);
+  v2.push(9.5);
+  v2.push(9.5);
+  v2.push(1.1565819676030433);
+  v2.push(0.15658287626668724);
+  v2.push(9.503535084714091);
+  v2.push(9.504883167227167);
+  v2.push(1.1565819676030433);
+  v2.push(0.15658287626668724);
+  v2.push(-0.5);
+  v2.push(-0.5);
+  v2.push(0.49999999999999994);
+  v2.push(-0.5);
+  v2.push(0.5000000000000002);
+  v2.push(0.4999999999999997);
+  v2.push(-0.0035350847140911412);
+  v2.push(-0.0048831672271667514);
+  v2.push(120.0);
+  v2.push(121.0);
+  v2.push(0.08159579496869725);
+  v2.push(0.08190420503130277);
+  v2.push(-0.03263831798744484);
+  v2.push(0.03263831798745165);
+  v2.push(0.39935396606920553);
+  v2.push(0.4006481274925528);
+  v2.push(0.4006481274925527);
+  v2.push(0.39935396606920576);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.4);
+  v2.push(0.0);
+  v2.push(2.5040442438643673);
+  v2.push(-0.4999945480206138);
+  v2.push(2.4959557561356327);
+  v2.push(0.41599338201838665);
+  v2.push(0.08333257611259802);
+  v2.push(0.41734146575641734);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.25);
+  var wf = physics::new(0.0, 0.0);
+  let ld_d = physics::load(&mut wf, &v2);
+  let x_d = physics::x(&wf, 1);
+  let y_d = physics::y(&wf, 1);
+  let cv_d = physics::conveyor(&wf, 0);
+  let cdx_d = physics::conveyor_dir_x(&wf, 0);
+  let cdy_d = physics::conveyor_dir_y(&wf, 0);
+  let tol_d = physics::pose_tolerance(&wf);
+  let again_d = physics::save(&wf);
+  fails += check("(sv-d) a version 2 save still loads and keeps the pose and conveyor it stored",
+    ld_d && glmath::abs(x_d - 0.6909083806783273) < 1.0e-12 && glmath::abs(y_d - 9.004209580302451) < 1.0e-12 &&
+      glmath::abs(cv_d - 3.5) < 1.0e-12 && glmath::abs(cdx_d - 0.6) < 1.0e-12 && glmath::abs(cdy_d - 0.8) < 1.0e-12 &&
+      glmath::abs(tol_d - 8.33e-3) < 1.0e-12 && again_d[0 as uint64] == 4.0,
+    "load " + to_string(ld_d) + " crate at (" + to_string(x_d) + ", " + to_string(y_d) + ") conveyor "
+      + to_string(cv_d) + " along (" + to_string(cdx_d) + ", " + to_string(cdy_d) + ") tolerance "
+      + to_string(tol_d) + " and it saves again as version " + to_string(again_d[0 as uint64]));
+
+  // (sv-e) A version the loader does not know is refused. A save format that reads an unknown version by
+  // guessing at its layout is how a player loses progress to a build they did not choose to run.
+  var v5: Vec<float64> = Vec::new();
+  k = 0;
+  while k < svlen {
+    if k == 0 { v5.push(5.0); } else { v5.push(sv_b[k as uint64]); }
+    k += 1;
+  }
+  var wg = physics::new(0.0, 0.0);
+  let ld_e = physics::load(&mut wg, &v5);
+  fails += check("(sv-e) a version the loader does not know is refused, not guessed at",
+    !ld_e, "version 5 load " + to_string(ld_e));
 
   print("FAILS " + to_string(fails));
 }

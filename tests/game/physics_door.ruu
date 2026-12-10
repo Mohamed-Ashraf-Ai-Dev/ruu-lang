@@ -1,0 +1,159 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A motorised door, and the two ways it can stay shut. This is the case the module exists for: a game
+// makes a door out of a joint, a motor and a limit, and asks the physics module for all three.
+//
+// The first way was a defect in the limit solver. A door whose closed pose IS its lower limit could not
+// open at all: the velocity pass engaged the lower bound with `t <= lower` and then chose the side to
+// clamp by the sign of the error, which is zero on a bound, so the lower bound behaved like an upper one
+// and cancelled the drive. Measured before the fix, on the interpreter: a revolute arm at angle 0 with
+// limits [0, 0.6] and a motor at 2.0 rad/s stayed at 0.0 for 240 steps, and the same arm with limits
+// [-1e-9, 0.6] reached 0.6. One nanometre inside the bound and the door opens, which is how the defect
+// hid: every hand-written test placed its limit just outside the pose it started at. The platform's own
+// (ae) case, a heavy bar limited to [0, 0.8], never saw it either, and the reason is worth writing down:
+// its bar sags 1.27e-5 BELOW the bound on the first step, which puts the error on the side the old clamp
+// got right by accident. The defect needs the pose to be bit-exactly on the bound, and a door created
+// closed with set_joint_limits(j, 0.0, open) is exactly that.
+//
+// The second way is not a defect and is measured here so it cannot become one. A door asleep against its
+// limit has to stay asleep while the caller refreshes the same command every frame - that is what
+// set_joint_motor's "starting or changing a drive" rule protects - and it still has to open when the
+// limit widens, because the island's motor clause keeps it awake only until it reaches the bound in its
+// direction of travel. (dr-d) is the control that says the widening is not what wakes the door.
+import physics;
+import fmath;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+// A swinging door: a static post hung three units below the pivot, a panel on the pivot at (0, 0), and a
+// motor driving the angle up. No gravity, so the angle is the only thing moving.
+fn swing(sleep: bool, lower: float64, upper: float64) -> (physics::World, int64, int64) {
+  var w = physics::new(0.0, 0.0);
+  physics::set_sleep(&mut w, sleep, 8.33e-3 / 0.5, 0.05, 0.5);
+  let post = physics::add_static_circle(&mut w, 0.0, -3.0, 0.5);
+  let panel = physics::add_box(&mut w, 1.0, 0.0, 2.0, 0.2, 1.0);
+  let j = physics::add_revolute_joint(&mut w, post, panel, 0.0, 0.0);
+  physics::set_joint_limits(&mut w, j, lower, upper);
+  physics::set_joint_motor(&mut w, j, 2.0, 1000.0);
+  return (w, panel, j);
+}
+
+// A sliding door: a post, a panel on a horizontal slide, the same motor.
+fn slide(sleep: bool, lower: float64, upper: float64) -> (physics::World, int64, int64) {
+  var w = physics::new(0.0, 0.0);
+  physics::set_sleep(&mut w, sleep, 8.33e-3 / 0.5, 0.05, 0.5);
+  let post = physics::add_static_box(&mut w, 0.0, 0.0, 0.4, 0.4);
+  let panel = physics::add_box(&mut w, 0.0, 2.0, 1.0, 2.0, 1.0);
+  let j = physics::add_prismatic_joint(&mut w, post, panel, 0.0, 2.0, 1.0, 0.0);
+  physics::set_joint_limits(&mut w, j, lower, upper);
+  physics::set_joint_motor(&mut w, j, 2.0, 1000.0);
+  return (w, panel, j);
+}
+
+fn main() {
+  var fails: int64 = 0;
+  var i: int64 = 0;
+
+  // (dr-a) A door closed at its own lower limit opens.
+  let pa = swing(false, 0.0, 0.6);
+  var wa = pa.0;
+  let panela = pa.1;
+  i = 0;
+  while i < 240 { physics::step(&mut wa, 1.0 / 60.0); i += 1; }
+  let ang_a = physics::angle(&wa, panela);
+  fails += check("(dr-a) a door closed at its own lower limit opens",
+    glmath::abs(ang_a - 0.6) < 1.0e-6, "angle " + to_string(ang_a) + " after 240 steps, limits [0, 0.6]");
+
+  // (dr-b) The same door with sleeping on: asleep against the limit while the caller refreshes the same
+  // command every frame, and open after the limit widens with the command still unchanged.
+  let pb = swing(true, 0.0, 0.6);
+  var wb = pb.0;
+  let panelb = pb.1;
+  let jb = pb.2;
+  i = 0;
+  while i < 240 { physics::step(&mut wb, 1.0 / 60.0); i += 1; }
+  let ang_b0 = physics::angle(&wb, panelb);
+  let asleep_b0 = physics::is_sleeping(&wb, panelb);
+  i = 0;
+  while i < 120 { physics::set_joint_motor(&mut wb, jb, 2.0, 1000.0); physics::step(&mut wb, 1.0 / 60.0); i += 1; }
+  let ang_b1 = physics::angle(&wb, panelb);
+  let asleep_b1 = physics::is_sleeping(&wb, panelb);
+  fails += check("(dr-b) a door asleep at its limit holds while the same command is refreshed every frame",
+    glmath::abs(ang_b0 - 0.6) < 1.0e-6 && asleep_b0 && ang_b1 == ang_b0 && asleep_b1,
+    "at the limit " + to_string(ang_b0) + " asleep " + to_string(asleep_b0) + ", 120 refreshes later "
+      + to_string(ang_b1) + " asleep " + to_string(asleep_b1));
+  physics::set_joint_limits(&mut wb, jb, 0.0, 1.2);
+  i = 0;
+  while i < 300 { physics::set_joint_motor(&mut wb, jb, 2.0, 1000.0); physics::step(&mut wb, 1.0 / 60.0); i += 1; }
+  let ang_b2 = physics::angle(&wb, panelb);
+  fails += check("(dr-b) and opens when the limit widens with the command unchanged",
+    glmath::abs(ang_b2 - 1.2) < 1.0e-6 && physics::is_sleeping(&wb, panelb),
+    "angle " + to_string(ang_b2) + " asleep " + to_string(physics::is_sleeping(&wb, panelb)));
+
+  // (dr-c) The sliding door has the same closed-at-the-lower-bound case, and it was the same defect.
+  let pc = slide(false, 0.0, 1.0);
+  var wc = pc.0;
+  let panelc = pc.1;
+  let jc = pc.2;
+  i = 0;
+  while i < 240 { physics::step(&mut wc, 1.0 / 60.0); i += 1; }
+  let tr_c = physics::joint_translation(&wc, jc);
+  fails += check("(dr-c) a sliding door closed at its own lower limit opens",
+    glmath::abs(tr_c - 1.0) < 1.0e-6, "translation " + to_string(tr_c) + " after 240 steps, limits [0, 1]");
+
+  // (dr-d) The control for (dr-b): the widening alone does not wake a door. With the motor cleared, the
+  // same door stays where it slept across the same widening, so what opens it in (dr-b) is the island's
+  // motor clause noticing the drive is no longer blocked - not set_joint_limits, which wakes nothing.
+  let pd = swing(true, 0.0, 0.6);
+  var wd = pd.0;
+  let paneld = pd.1;
+  let jd = pd.2;
+  i = 0;
+  while i < 240 { physics::step(&mut wd, 1.0 / 60.0); i += 1; }
+  physics::clear_joint_motor(&mut wd, jd);
+  physics::set_joint_limits(&mut wd, jd, 0.0, 1.2);
+  physics::step(&mut wd, 1.0 / 60.0);
+  let asleep_d1 = physics::is_sleeping(&wd, paneld);
+  i = 0;
+  while i < 300 { physics::step(&mut wd, 1.0 / 60.0); i += 1; }
+  let ang_d = physics::angle(&wd, paneld);
+  fails += check("(dr-d) widening a limit wakes nothing by itself, so a door with no drive stays shut",
+    asleep_d1 && glmath::abs(ang_d - 0.6) < 1.0e-6 && physics::is_sleeping(&wd, paneld),
+    "asleep one step after the widening " + to_string(asleep_d1) + ", angle " + to_string(ang_d) + " asleep "
+      + to_string(physics::is_sleeping(&wd, paneld)));
+
+  // (dr-e) The other kind of blocker: a body in the doorway. The panel presses on the post and the door
+  // opens once the post is removed, with the same command still arriving every frame. The island is kept
+  // awake while a drive is unblocked and cannot reach its limit, so a body-blocked door never sleeps -
+  // that is a cost, measured here as awake on every one of the 240 blocked steps, not a shut door.
+  let pe = slide(true, -1.0, 3.0);
+  var we = pe.0;
+  let panele = pe.1;
+  let je = pe.2;
+  let stop = physics::add_static_box(&mut we, 0.9, 2.0, 0.4, 4.0);
+  var awake_blocked: int64 = 0;
+  i = 0;
+  while i < 240 {
+    physics::step(&mut we, 1.0 / 60.0);
+    if !physics::is_sleeping(&we, panele) { awake_blocked += 1; }
+    i += 1;
+  }
+  let tr_e0 = physics::joint_translation(&we, je);
+  physics::remove(&mut we, stop);
+  i = 0;
+  while i < 300 { physics::set_joint_motor(&mut we, je, 2.0, 1000.0); physics::step(&mut we, 1.0 / 60.0); i += 1; }
+  let tr_e1 = physics::joint_translation(&we, je);
+  fails += check("(dr-e) a door blocked by a body opens when the body is removed",
+    awake_blocked == 240 && tr_e0 > 0.1 && glmath::abs(tr_e1 - 3.0) < 1.0e-6,
+    "blocked at translation " + to_string(tr_e0) + ", awake on " + to_string(awake_blocked) + " of 240 blocked steps, "
+      + to_string(tr_e1) + " after the post was removed");
+
+  print("FAILS " + to_string(fails));
+}

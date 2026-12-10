@@ -4173,15 +4173,22 @@ fn solve_revolute_velocity(w: &mut World, j: int64, dt: float64) {
     let a = norm_angle(bb.angle - ba.angle - jt.ref_angle);
     var c = 0.0;
     var active = false;
-    if a <= jt.lower { c = a - jt.lower; active = true; }
-    if a >= jt.upper { c = a - jt.upper; active = true; }
+    // Which bound is engaged decides which way the impulse may push, and the error cannot say which: the
+    // error is zero on a bound, and a door closed at its own lower limit is exactly on one. Reading the
+    // side off `c < 0` put that door on the upper bound's clamp, so the limit cancelled its drive and it
+    // never opened. Measured on the interpreter: an arm at angle 0 with limits [0, 0.6] and a motor at
+    // 2.0 rad/s stayed at 0.0 for 240 steps, while the same arm with limits [-1e-9, 0.6] reached 0.6.
+    // The bound is known here, so it is said here rather than inferred from a number that is zero on both.
+    var at_lower = false;
+    if a <= jt.lower { c = a - jt.lower; active = true; at_lower = true; }
+    else if a >= jt.upper { c = a - jt.upper; active = true; }
     if active {
       let aw = w.bodies[jt.a as uint64].w;
       let bw = w.bodies[jt.b as uint64].w;
       let cdot = bw - aw;
       let dImp = -(cdot + clamp_bias(BETA * c / dt, dt)) / kAng;
       var lim = jt.lim + dImp;
-      if c < 0.0 {
+      if at_lower {
         if lim < 0.0 { lim = 0.0; }
       } else {
         if lim > 0.0 { lim = 0.0; }
@@ -4270,9 +4277,12 @@ fn solve_prismatic_velocity(w: &mut World, j: int64, dt: float64) {
   let t = axx * dx + axy * dy;
   var c = 0.0;
   var active = false;
+  // The same bound flag the revolute limit needs, for the same reason: a sliding door closed at its own
+  // lower limit sits exactly on the bound, where the error is zero and cannot say which side it is on.
+  var at_lower = false;
   if jt.use_limit {
-    if t <= jt.lower { c = t - jt.lower; active = true; }
-    if t >= jt.upper { c = t - jt.upper; active = true; }
+    if t <= jt.lower { c = t - jt.lower; active = true; at_lower = true; }
+    else if t >= jt.upper { c = t - jt.upper; active = true; }
   }
   if active {
     let s1u = cross2(dx + rax, dy + ray, axx, axy);
@@ -4292,7 +4302,7 @@ fn solve_prismatic_velocity(w: &mut World, j: int64, dt: float64) {
       let e1 = -(k22 * r1 - u12 * r2) / udet;
       let e2 = -(-u12 * r1 + u11 * r2) / udet;
       var lim = jt.lim + e1;
-      if c < 0.0 {
+      if at_lower {
         if lim < 0.0 { lim = 0.0; }
       } else {
         if lim > 0.0 { lim = 0.0; }
