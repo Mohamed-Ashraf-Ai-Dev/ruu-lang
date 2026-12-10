@@ -11,6 +11,12 @@
 // visibly softer and must therefore report a difference. A comparison that has never gone red is not
 // evidence, and the repeat render must be byte identical or the program is comparing two runs.
 //
+// The pair runs on both themes. On the dark one the shadow is black over a near-black background, so
+// the frame may have almost nothing to lose and a clean result there would clear the change on a screen
+// where the shadow cannot show at all; the light theme is where a halo has contrast. Mode 3 draws no
+// shadow, and its difference from mode 0 is what the shadow is worth on each theme, in pixels and in
+// levels out of 255.
+//
 // The canvases are snapshotted, not compared: a canvas is a coordinate system over one global
 // framebuffer, so two canvases of the same size compare one buffer with itself.
 import gfx;
@@ -113,42 +119,56 @@ fn main() {
   // The stats screen, the one with the chart: the screen whose mask build froze.
   a.screen = 1;
   a.from = 0;
-  let full = render(&a, &fo, 0, "stats_full");
-  let half = render(&a, &fo, 1, "stats_half");
-  let ctrl = render(&a, &fo, 2, "stats_ctrl_blur_kept");
-  let rep = render(&a, &fo, 0, "stats_full_repeat");
+
+  // Dark theme, the one he runs.
+  a.st.dark = true;
+  a.theme_t = 1000;
+  let full = render(&a, &fo, 0, "dark_stats_full");
+  let half = render(&a, &fo, 1, "dark_stats_half");
+  let ctrl = render(&a, &fo, 2, "dark_stats_ctrl_blur_kept");
+  let rep = render(&a, &fo, 0, "dark_stats_full_repeat");
+  let off = render(&a, &fo, 3, "dark_stats_no_shadow");
 
   let n = full.len() as int64;
   let d_half = compare(&full, &half);
   let d_ctrl = compare(&full, &ctrl);
   let d_rep = compare(&full, &rep);
-  report("stats_half_vs_full", d_half, n);
-  report("stats_ctrl_blur_kept_vs_full", d_ctrl, n);
-  report("stats_repeat_vs_full", d_rep, n);
+  let d_off = compare(&full, &off);
+  report("dark_stats_half_vs_full", d_half, n);
+  report("dark_stats_ctrl_blur_kept_vs_full", d_ctrl, n);
+  report("dark_stats_repeat_vs_full", d_rep, n);
+  report("dark_stats_no_shadow_vs_full", d_off, n);
+
+  // Light theme: the same pair where the halo has contrast against the card and the page.
+  a.st.dark = false;
+  a.theme_t = 0;
+  let lf = render(&a, &fo, 0, "light_stats_full");
+  let lh = render(&a, &fo, 1, "light_stats_half");
+  let lc = render(&a, &fo, 2, "light_stats_ctrl_blur_kept");
+  let lo = render(&a, &fo, 3, "light_stats_no_shadow");
+  let d_lhalf = compare(&lf, &lh);
+  let d_lctrl = compare(&lf, &lc);
+  let d_loff = compare(&lf, &lo);
+  report("light_stats_half_vs_full", d_lhalf, n);
+  report("light_stats_ctrl_blur_kept_vs_full", d_lctrl, n);
+  report("light_stats_no_shadow_vs_full", d_loff, n);
 
   if d_rep.differing == 0 {
     print("shadowscale assert repeat_identical PASS");
   } else {
     print("shadowscale assert repeat_identical FAIL differing=" + to_string(d_rep.differing));
   }
-  if d_ctrl.differing > 0 {
-    print("shadowscale assert control_differs PASS differing=" + to_string(d_ctrl.differing));
+  if d_ctrl.differing > 0 && d_lctrl.differing > 0 {
+    print("shadowscale assert control_differs PASS dark=" + to_string(d_ctrl.differing) + " light=" + to_string(d_lctrl.differing));
   } else {
-    print("shadowscale assert control_differs FAIL the comparison cannot see a softer halo, so a clean result from it proves nothing");
+    print("shadowscale assert control_differs FAIL dark=" + to_string(d_ctrl.differing) + " light=" + to_string(d_lctrl.differing) + ": a comparison that cannot see a softer halo proves nothing");
   }
-  if d_half.painted > 0 {
-    print("shadowscale assert frame_painted PASS painted=" + to_string(d_half.painted));
+  if d_half.painted > 0 && d_lhalf.painted > 0 {
+    print("shadowscale assert frame_painted PASS dark=" + to_string(d_half.painted) + " light=" + to_string(d_lhalf.painted));
   } else {
-    print("shadowscale assert frame_painted FAIL the frame drew nothing");
+    print("shadowscale assert frame_painted FAIL dark=" + to_string(d_half.painted) + " light=" + to_string(d_lhalf.painted));
   }
-  print("shadowscale summary screen=stats differing=" + to_string(d_half.differing) + " of " + to_string(n) + " max=" + to_string(d_half.maxd) + " over8=" + to_string(d_half.over8));
-
-  // The home screen, the same pair, so the verdict is not one screen's accident.
-  a.screen = 0;
-  a.from = 0;
-  let hf = render(&a, &fo, 0, "home_full");
-  let hh = render(&a, &fo, 1, "home_half");
-  let d_home = compare(&hf, &hh);
-  report("home_half_vs_full", d_home, n);
-  print("shadowscale summary screen=home differing=" + to_string(d_home.differing) + " of " + to_string(n) + " max=" + to_string(d_home.maxd) + " over8=" + to_string(d_home.over8));
+  print("shadowscale summary screen=stats theme=dark differing=" + to_string(d_half.differing) + " of " + to_string(n) + " max=" + to_string(d_half.maxd) + " over8=" + to_string(d_half.over8));
+  print("shadowscale summary screen=stats theme=light differing=" + to_string(d_lhalf.differing) + " of " + to_string(n) + " max=" + to_string(d_lhalf.maxd) + " over8=" + to_string(d_lhalf.over8));
+  print("shadowscale summary shadow_worth dark differing=" + to_string(d_off.differing) + " max=" + to_string(d_off.maxd) + " light differing=" + to_string(d_loff.differing) + " max=" + to_string(d_loff.maxd));
 }

@@ -1474,13 +1474,16 @@ fn shadow_comp_buf_cell(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int
 // covers two logical pixels and the mask has a quarter of the cells; the blur radius halves with it, so
 // the halo keeps the width it has in screen space and only the silhouette's own edge takes a step. 2 is
 // a probe's control: half the grid with the radius left at full, which has to come out visibly softer,
-// because a comparison that cannot see a change of that kind cannot clear the change it is judging.
+// because a comparison that cannot see a change of that kind cannot clear the change it is judging. 3
+// draws no shadow at all, so a probe can put a number on what the shadow is worth on a screen before it
+// argues about how finely that shadow was resolved.
 var sh_q: int64 = 0;
 pub fn shadow_scale(m: int64) { sh_q = m; }
 pub fn shadow_scale_get() -> int64 { return sh_q; }
 
 pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
   if w <= 0 || h <= 0 { return; }
+  if sh_q == 3 { return; }
   // Every number below is in mask cells: at scale 0 a cell is a logical pixel, and at 1 or 2 it is two,
   // so the box, its corner radius and the blur radius are all halved together and the composite
   // stretches each cell over kq logical pixels instead of one.
