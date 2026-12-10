@@ -16,15 +16,19 @@
 //
 // The fix marks the lets with the tail in view and flushes after a unit-typed tail, because a block
 // that produces a value can be producing the local itself. Both halves are pinned here: the three
-// shapes assert zero growth, and the escaping-tail control asserts the block that hands its local
+// shapes assert no growth, and the escaping-tail control asserts the block that hands its local
 // out is not freed under the caller (MALLOC_PERTURB_ fills freed memory, so a wrong free reads back
 // as garbage rather than as the same bytes).
+//
+// The measurement is the allocation count, not peak RSS: tools/leak/mtrack_live.c counts the blocks
+// and bytes outstanding at exit, at 200,000 and at 400,000 passes. This used to assert peak RSS grew
+// by less than 4096 kB, a high-water mark blind to a one-block-per-pass leak.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-tailblock-'));
@@ -118,18 +122,20 @@ ${HEAD}    let b = hand_out(&w);
   print("acc " + to_string(acc));
 }`;
 
-const peakRssKb = (bin, arg) => new Promise((resolve, reject) => {
-  const p = spawn(bin, [arg], { stdio: 'ignore', env: HARD });
-  let peak = 0;
-  const tick = setInterval(() => {
-    try {
-      const m = /VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${p.pid}/status`, 'utf8'));
-      if (m) peak = Math.max(peak, Number(m[1]));
-    } catch { /* the process is gone, or /proc is not this kind of system */ }
-  }, 2);
-  p.on('error', (e) => { clearInterval(tick); reject(e); });
-  p.on('exit', (code) => { clearInterval(tick); resolve({ code, peak }); });
-});
+// Blocks outstanding at exit, from tools/leak/mtrack_live.c.
+const shim = () => {
+  const so = join(dir, 'mtrack_live.so');
+  const r = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(process.cwd(), 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `the allocation counter must build: ${r.stdout}${r.stderr}`);
+  return so;
+};
+const live = (bin, arg, so) => {
+  const r = spawnSync(bin, [arg], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so, ...HARD } });
+  assert.equal(r.status, 0, `crashed: ${r.stdout}${r.stderr}`);
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+  assert.ok(m, `the counter printed no exit line: ${r.stderr}`);
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout };
+};
 
 const build = (name, src) => {
   const file = join(dir, `${name}.ruu`);
@@ -140,33 +146,49 @@ const build = (name, src) => {
   return join(out, 'program');
 };
 
-const assertFlat = async (name, src, accAt40000) => {
+// counted is the printed sum at 200,000 and at 400,000 passes; null where the sum depends on the
+// width of the number in the string, so the exact value stays the one asserted at 40,000.
+const assertFlat = async (name, src, accAt40000, counted) => {
   const bin = build(name, src);
   const run = spawnSync(bin, ['40000'], { encoding: 'utf8', env: HARD });
   assert.equal(run.status, 0, `the run must not abort: ${run.stderr}`);
   assert.equal(run.stdout.trim(), `acc ${accAt40000}`);
-  const base = await peakRssKb(bin, '0');
-  const many = await peakRssKb(bin, '400000');
-  assert.equal(many.code, 0, 'the 400,000-iteration run finished');
-  assert.ok(many.peak - base.peak < 4096, `${many.peak - base.peak} kB retained over 400,000 passes through a block whose last statement is an if`);
+  const so = shim();
+  // Six-digit arguments in both runs, so the parsed argument strings are the same size and the byte
+  // totals are comparable as well as the block counts.
+  const few = live(bin, '200000', so);
+  const many = live(bin, '400000', so);
+  if (counted) {
+    assert.equal(few.out, `acc ${counted[0]}\n`, 'the 200,000-pass loop must actually run');
+    assert.equal(many.out, `acc ${counted[1]}\n`, 'the 400,000-pass loop must actually run');
+  } else {
+    // The loop ran and produced a sum: 'acc 0' is what a program that never entered it prints.
+    assert.match(few.out, /^acc \d+\n$/, `the 200,000-pass loop must actually run: ${JSON.stringify(few.out)}`);
+    assert.match(many.out, /^acc \d+\n$/, `the 400,000-pass loop must actually run: ${JSON.stringify(many.out)}`);
+    assert.notEqual(few.out.trim(), 'acc 0', 'the 200,000-pass loop must actually run');
+    assert.notEqual(many.out.trim(), 'acc 0', 'the 400,000-pass loop must actually run');
+  }
+  console.log(`blocks: ${few.blocks} at 200000, ${many.blocks} at 400000 (${((many.blocks - few.blocks) / 200000).toFixed(3)} per pass); bytes: ${few.bytes} -> ${many.bytes}`);
+  assert.equal(many.blocks, few.blocks, `400,000 passes left ${many.blocks} blocks outstanding at exit, 200,000 left ${few.blocks}`);
+  assert.equal(many.bytes, few.bytes, `400,000 passes left ${many.bytes} B outstanding at exit, 200,000 left ${few.bytes} B`);
 };
 
 test('llvm: a struct read in a block that ends in an if is freed at the block end', async (t) => {
   const a = getBackend('llvm').available();
   if (!a.ok) { t.skip(a.reason); return; }
-  await assertFlat('struct_tail', STRUCT_TAIL, 120000);
+  await assertFlat('struct_tail', STRUCT_TAIL, 120000, [600000, 1200000]);
 });
 
 test('llvm: a fresh Vec in a block that ends in an if is freed at the block end', async (t) => {
   const a = getBackend('llvm').available();
   if (!a.ok) { t.skip(a.reason); return; }
-  await assertFlat('vec_tail', VEC_TAIL, 800060000);
+  await assertFlat('vec_tail', VEC_TAIL, 800060000, [20000300000, 80000600000]);
 });
 
 test('llvm: a fresh string in a block that ends in an if is freed at the block end', async (t) => {
   const a = getBackend('llvm').available();
   if (!a.ok) { t.skip(a.reason); return; }
-  await assertFlat('string_tail', STRING_TAIL, 228894);
+  await assertFlat('string_tail', STRING_TAIL, 228894, null);
 });
 
 test('llvm: a block that hands its local out as its value is not freed', async (t) => {
