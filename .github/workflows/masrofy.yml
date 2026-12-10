@@ -1,3 +1,9 @@
+# Branch state (10 Dec, 09:15). masrofy-app is NOT an app-only branch: at this commit it carries the
+# language (compiler/stdruu/channel.ruu), the wrapper (MainActivity.java) and CI commits on top of the
+# delivery tree, and its tree under examples/ is still 318b7d44's, so the app itself is unchanged. The
+# release key lives in the Actions cache keyed by branch, so the delivery APK has to be built HERE: any
+# other branch restores or creates its own key, signs with it, and the build would make him uninstall
+# first. The certificate assertion below is the machine check of that sentence.
 name: masrofy
 
 # Builds Masrofy with `ruu build android --type=release-apk`, installs that APK on an x86_64
