@@ -314,6 +314,12 @@ void ruu_gfx_fb_blend_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v
   if (!fb || w <= 0 || h <= 0) return;
   for (int64_t r = 0; r < h; r++) ruu_gfx_fb_blend_span(x, y + r, w, v);
 }
+// The same upload accounting the device runtime keeps, so a program that prints it builds and runs
+// on the host too. The host blit is a copy into the dump surface; the counters mean what they mean on
+// the device: how many times the canvas went out and how many bytes each time.
+static long long g_blit_calls = 0, g_blit_bytes = 0;
+int64_t ruu_gfx_blit_calls(void) { return g_blit_calls; }
+int64_t ruu_gfx_blit_bytes(void) { return g_blit_bytes; }
 int64_t ruu_gfx_blit(int64_t x, int64_t y) {
   (void)x; (void)y;
   if (fb && getenv("FB_DUMP")) { FILE* f = fopen("/tmp/fb_dump.ppm", "wb"); fprintf(f, "P6\n%lld %lld\n255\n", (long long)fw, (long long)fh); for (int64_t i = 0; i < fw * fh; i++) fwrite(fb + i * 4, 1, 3, f); fclose(f); }
@@ -324,6 +330,8 @@ int64_t ruu_gfx_blit(int64_t x, int64_t y) {
 // host run at SHIM_W=1080 SHIM_H=2400 shows exactly the picture a phone of that size shows.
 int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   s_up = 1;
+  g_blit_calls += 1;
+  g_blit_bytes += (long long)fw * (long long)fh * 4;
   if (!fb || fw <= 0 || fh <= 0 || dw <= 0 || dh <= 0) return 0;
   if (!s_surf || s_sw != fw * 0 + env_dim("SHIM_W", 512) || s_sh != env_dim("SHIM_H", 512)) {
     free(s_surf); s_sw = env_dim("SHIM_W", 512); s_sh = env_dim("SHIM_H", 512);
