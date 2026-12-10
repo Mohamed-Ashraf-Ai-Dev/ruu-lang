@@ -102,7 +102,10 @@ for scr in (0, 1):
     print(f"   LIVE total  400: blocks {b['blocks']} bytes {b['bytes']}")
     print(f"   blocks/frame {(dblk/dn):.2f}   bytes/frame {(dbyt/dn):.1f}   (over {dn} frames)")
     print(f"   ms/frame    200: {a['msf']}   400: {b['msf']}   delta {(b['ms']-a['ms'])/dn:.3f} ms/frame")
-    print(f"   memo ms/frame at n=10: {s10['memo'][3]/10:.3f}  (memo ms total {s10['memo'][3]} over 10 frames)")
+    if s10["memo"]:
+        print(f"   memo ms/frame at n=10: {s10['memo'][3]/10:.3f}  (memo ms total {s10['memo'][3]} over 10 frames)")
+    else:
+        print("   memo ms/frame at n=10: the framebench line carried no memo block at 10 frames")
     if a["memo"] and b["memo"]:
         calls_a = a["memo"][0] + a["memo"][1]
         calls_b = b["memo"][0] + b["memo"][1]
