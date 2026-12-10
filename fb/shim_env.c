@@ -130,12 +130,27 @@ int64_t ruu_gfx_boottime_ms(void) {
   return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 void ruu_gfx_fb_fill(int64_t v) { unsigned char* p = fb; for (int64_t i = 0; i < fw * fh; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } }
-void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) { if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return; unsigned char* p = fb + (y * fw + x) * 4; p[0] = (v >> 24) & 255; p[1] = (v >> 16) & 255; p[2] = (v >> 8) & 255; p[3] = v & 255; }
-int64_t ruu_gfx_fb_get(int64_t x, int64_t y) { if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return 0; unsigned char* p = fb + (y * fw + x) * 4; return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3]; }
+// Seam crossings. The drawing code reaches the framebuffer through these four functions and nothing
+// else, on the host and on the device alike, so counting calls here counts exactly what the device pays
+// per frame: one crossing per call, whatever the call does on the other side. A probe resets the
+// counters around one shape and reads them back, which is how a fill can be reported in crossings and
+// not only in milliseconds - a count does not depend on the machine being quiet.
+static long long cx_get = 0, cx_set = 0, cx_rect = 0, cx_span = 0;
+void ruu_gfx_fb_cx_reset(void) { cx_get = 0; cx_set = 0; cx_rect = 0; cx_span = 0; }
+int64_t ruu_gfx_fb_cx(int64_t which) {
+  if (which == 0) return cx_get;
+  if (which == 1) return cx_set;
+  if (which == 2) return cx_rect;
+  if (which == 3) return cx_span;
+  return 0;
+}
+
+void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) { cx_set++; if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return; unsigned char* p = fb + (y * fw + x) * 4; p[0] = (v >> 24) & 255; p[1] = (v >> 16) & 255; p[2] = (v >> 8) & 255; p[3] = v & 255; }
+int64_t ruu_gfx_fb_get(int64_t x, int64_t y) { cx_get++; if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return 0; unsigned char* p = fb + (y * fw + x) * 4; return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3]; }
 #include "../compiler/backend/fbrow/blend_row.h"
 void ruu_gfx_fb_blend_row(int64_t x, int64_t y, int64_t len, const unsigned char* src) { ruu_fb_blend_row_impl(fb, fw, fh, x, y, len, src); }
-void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) { if (!fb) return; if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; } if (x + w > fw) w = fw - x; if (y + h > fh) h = fh - y; if (w <= 0 || h <= 0) return; for (int64_t r = y; r < y + h; r++) { unsigned char* p = fb + (r * fw + x) * 4; for (int64_t i = 0; i < w; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } } }
-void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) { if (!fb || len <= 0 || y < 0 || y >= fh) return; if (x < 0) { len += x; x = 0; } if (x + len > fw) len = fw - x; if (len <= 0) return; unsigned sa = (unsigned)(v & 255); if (sa == 0) return; unsigned sr = (unsigned)((v >> 24) & 255), sg = (unsigned)((v >> 16) & 255), sb = (unsigned)((v >> 8) & 255); unsigned char* p = fb + (y * fw + x) * 4; if (sa >= 255) { for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)sr; p[1] = (unsigned char)sg; p[2] = (unsigned char)sb; p[3] = 255; p += 4; } return; } for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)((sr * sa + p[0] * (255 - sa) + 127) / 255); p[1] = (unsigned char)((sg * sa + p[1] * (255 - sa) + 127) / 255); p[2] = (unsigned char)((sb * sa + p[2] * (255 - sa) + 127) / 255); p[3] = 255; p += 4; } }
+void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) { cx_rect++; if (!fb) return; if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; } if (x + w > fw) w = fw - x; if (y + h > fh) h = fh - y; if (w <= 0 || h <= 0) return; for (int64_t r = y; r < y + h; r++) { unsigned char* p = fb + (r * fw + x) * 4; for (int64_t i = 0; i < w; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } } }
+void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) { cx_span++; if (!fb || len <= 0 || y < 0 || y >= fh) return; if (x < 0) { len += x; x = 0; } if (x + len > fw) len = fw - x; if (len <= 0) return; unsigned sa = (unsigned)(v & 255); if (sa == 0) return; unsigned sr = (unsigned)((v >> 24) & 255), sg = (unsigned)((v >> 16) & 255), sb = (unsigned)((v >> 8) & 255); unsigned char* p = fb + (y * fw + x) * 4; if (sa >= 255) { for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)sr; p[1] = (unsigned char)sg; p[2] = (unsigned char)sb; p[3] = 255; p += 4; } return; } for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)((sr * sa + p[0] * (255 - sa) + 127) / 255); p[1] = (unsigned char)((sg * sa + p[1] * (255 - sa) + 127) / 255); p[2] = (unsigned char)((sb * sa + p[2] * (255 - sa) + 127) / 255); p[3] = 255; p += 4; } }
 int64_t ruu_gfx_blit(int64_t x, int64_t y) {
   (void)x; (void)y;
   if (fb && getenv("FB_DUMP")) { FILE* f = fopen("/tmp/fb_dump.ppm", "wb"); fprintf(f, "P6\n%lld %lld\n255\n", (long long)fw, (long long)fh); for (int64_t i = 0; i < fw * fh; i++) fwrite(fb + i * 4, 1, 3, f); fclose(f); }
