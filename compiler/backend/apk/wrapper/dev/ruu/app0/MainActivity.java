@@ -3048,6 +3048,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
         android.view.Gravity.TOP));
     setContentView(root);
+    // Test hook, inert unless the launch intent carries the extra: suppress every inset dispatch for
+    // N ms, which is what a ROM that reports nothing (or reports very late) looks like from inside
+    // the wrapper. The point is to exercise the backstop that lets the app launch anyway, and then
+    // to see the padding set once when the reports start.
+    insBlackoutMs = intExtra("ruu_inset_blackout_ms");
+    if (insBlackoutMs > 0) {
+      insBlackoutUntil = android.os.SystemClock.elapsedRealtime() + insBlackoutMs;
+      step("test hook: every inset dispatch is suppressed for " + insBlackoutMs + " ms");
+    }
     setupInsets(root, sv);
     step("content view set");
     note("content view set");
@@ -3299,6 +3308,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     final boolean bleed = fullBleed();
     if (bleed) { insetApplied = true; }
     root.setOnApplyWindowInsetsListener((v, wi) -> {
+      if (insBlackoutUntil > android.os.SystemClock.elapsedRealtime()) {
+        if (insBlackoutSeen < 3) {
+          insBlackoutSeen++;
+          step("test hook: inset dispatch suppressed (as a window that reports nothing); " + insBlackoutSeen + " so far");
+        }
+        return wi;
+      }
       int l, t, r, b;
       if (android.os.Build.VERSION.SDK_INT >= 30) {
         android.graphics.Insets in = wi.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
@@ -3430,6 +3446,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private int insAppliedL, insAppliedT, insAppliedR, insAppliedB;
   private int insAppliedCount = 0;
   private long insFirstAt = 0;
+  private int insBlackoutMs = 0;
+  private long insBlackoutUntil = 0;
+  private int insBlackoutSeen = 0;
   // How many times this process's activity was handed a surface, and how many times one was taken
   // away. A steady-state launch must be created 1 destroyed 0: a surface rebuilt on a timer is a
   // defect whether or not the picture keeps moving.
