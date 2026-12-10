@@ -64,6 +64,15 @@ test('every public physics function is either exercised by a fixture or exempt w
       `Write a fixture that would go red if the function broke, or add an entry to ` +
       `tests/game/physics_api_exempt.json saying why its behaviour is unproven.`,
   );
+  // A function that is BOTH exercised and exempt is the failure this census exists to prevent: the
+  // exemption outlives the gap it was written for and goes on saying "unproven" about a function a
+  // fixture now covers, so the day that fixture stops covering it nothing reddens. Name the overlap
+  // rather than leaving it to arithmetic: "184 + 27 != 209" is a subtraction, not a finding, and it
+  // was the two names clear_joint_motor and pair_points sitting in both lists.
+  const both = exemptNames.filter((n) => exercised.includes(n));
+  assert.deepEqual(both, [],
+    `exempted functions that a fixture now exercises: ${both.join(', ')} - remove the exemption, ` +
+      `because an exemption for a covered function hides the day it stops being covered`);
   assert.ok(exercised.length + exemptNames.length === api.length,
     `census arithmetic: ${exercised.length} exercised + ${exemptNames.length} exempt != ${api.length} public`);
 });
