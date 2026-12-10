@@ -88,6 +88,31 @@ test('a log that did not exist at the first poll is this session\'s, and its fir
   assert.equal(run('llvm', null, 'born'), BORN_EXPECTED);
 });
 
+// The second arm his device takes: open the app, leave it, open it again in one session. The activity
+// start empties the log and this session's tap goes into it, and the new file can be exactly as long as
+// the old one - four lines, a tap in the same place - so a size check alone would skip it and the tap
+// would never arrive.
+const SAME_LENGTH_BEFORE = [
+  '1 ptouch down 0 540 234',
+  '2 touch down 540 234',
+  '3 ptouch up 0 540 234',
+  '4 touch up 540 234 0 0',
+  '',
+].join('\n');
+const SAME_LENGTH_EXPECTED = [
+  'first=[]',
+  'second=[1 ptouch down 0 540 300\n2 touch down 540 300\n3 ptouch up 0 540 300\n4 touch up 540 300 0 0]',
+].join('\n');
+
+test('a log rewritten to the same length is read again, not skipped', () => {
+  assert.equal(run('interpreted', SAME_LENGTH_BEFORE, 'rewrite'), SAME_LENGTH_EXPECTED);
+});
+
+test('a log the first poll found empty is this session\'s, and its events arrive', () => {
+  assert.equal(run('interpreted', '', 'empty'),
+    'first=[]\nsecond=[1 ptouch down 0 540 234\n2 touch down 540 234]');
+});
+
 test('the interpreter delivers the first events of a log it watched being created', () => {
   assert.equal(run('interpreted', null, 'born'), BORN_EXPECTED);
 });
