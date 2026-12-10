@@ -39,6 +39,12 @@ on:
           walk: activity recreation must leave exactly one program thread, the bounded surface wait
           must report a frame that is really in flight, and the beat must draw.
         default: "false"
+      no_accel:
+        description: >-
+          "true" asks the emulator for software emulation (-accel off) and skips the KVM setup, so an
+          arm64-v8a image can boot on the arm64 host that has no /dev/kvm. Slow, and that is fine:
+          the question there is only whether the arm64-v8a library loads and a frame paints.
+        default: "false"
 
 permissions:
   contents: read
@@ -50,7 +56,7 @@ concurrency:
 jobs:
   emulator:
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -59,6 +65,7 @@ jobs:
           node-version: 22
 
       - name: Enable KVM
+        if: ${{ inputs.no_accel != 'true' }}
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
@@ -119,7 +126,7 @@ jobs:
       - name: Install the APK and drive every screen
         if: ${{ inputs.lifecycle != 'true' }}
         env:
-          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none' }}
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-drive.sh
@@ -130,7 +137,7 @@ jobs:
       - name: Prove the render-thread lifecycle and the launch-cover beat
         if: ${{ inputs.lifecycle == 'true' }}
         env:
-          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none' }}
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-lifecycle.sh
