@@ -68,6 +68,7 @@ import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { measure } from './leak/measure.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const src = join(root, 'examples/leak/leakcheck.ruu');
@@ -227,30 +228,20 @@ const mtrackBuild = (() => {
   return 'no C compiler could build tools/leak/mtrack_live.c';
 })();
 
-function exact(cmd, args) {
+function exact(cmd, args, iterations, endsByExit) {
   if (mtrackBuild) return { err: mtrackBuild };
-  const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: mtrackSo } });
-  // A FULL SIDE TABLE IS AN INSTRUMENT FAILURE, not a clean reading. Past 2^21 live blocks the
-  // counter has nowhere to record an allocation, the block is never counted, and its later free
-  // finds no slot - so the pair reads flat and a leak is reported as freed. That is the exact lie
-  // this instrument exists to avoid, so the row refuses to judge at this size instead of reporting
-  // a number. It happened at --n=1000000 on the three shapes that hold 2 or 3 blocks per iteration.
-  const sat = /LIVE SATURATED lost=(\d+) cap=(\d+)/.exec(r.stderr || '');
-  if (sat) return { err: `the counter's side table is full: ${sat[1]} allocations of ${sat[2]} slots could not be recorded, so this size cannot be judged exactly (lower --n, or raise CAP in tools/leak/mtrack_live.c)` };
-  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr || '');
-  if (r.status !== 0 || !m) {
-    const why = ((r.stderr || '') + (r.stdout || '')).trim().split('\n').slice(-2).join(' | ');
-    return { err: `exit ${r.status} under the counter: ${why}` };
+  // One code path for a row and for a hand-run: measure() withholds the number unless the program
+  // exited 0, the counter printed a total, and the program echoed the iteration count it was given.
+  // The echoed count is the check that catches a fixture which ran zero iterations and exited 0.
+  // A row that ends through _exit() cannot print, so the echo check is off for it by name; its
+  // baseline floor is what proves it iterated (see the endsByExit rows).
+  const r = measure({ cmd, args, preload: mtrackSo, expectEcho: endsByExit ? null : iterations });
+  if (r.refused) return { err: r.refused };
+  if (/LIVE SATURATED/.test(r.stderr || '')) {
+    const sat = /LIVE SATURATED lost=(\d+) cap=(\d+)/.exec(r.stderr);
+    return { err: `the counter's side table is full: ${sat[1]} allocations of ${sat[2]} slots could not be recorded, so this size cannot be judged exactly (lower --n, or raise CAP in tools/leak/mtrack_live.c)` };
   }
-  // DID IT RUN AT ALL? A fixture whose arguments fail to parse exits immediately and reports a
-  // small flat pair, which is indistinguishable from a clean shape by its numbers alone - the
-  // testing lane hit exactly that with rebind_push and a mode argument it does not take. Every
-  // fixture prints "done ... <n> ..." as its last line, so the row proves it iterated: the run is
-  // counted only if the program reached its own end and echoed the n it was given.
-  const out = r.stdout || '';
-  const lastArg = String(args[args.length - 1]);
-  const ran = /(^|\n)done /.test(out) && out.includes(lastArg);
-  return { blocks: Number(m[1]), bytes: Number(m[2]), ran, out: out.trim().split('\n').slice(-1)[0] || '' };
+  return { blocks: r.blocks, bytes: r.bytes, ran: true, out: r.tail };
 }
 
 const rows = [];
@@ -277,8 +268,8 @@ for (const b of BACKENDS) {
     // The exact pair, native rows only: on node it counts node's heap, which is not the program's.
     let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
     if (b.name === 'llvm') {
-      const e1 = exact(cmd, [...pre, ...argsFor(n)]);
-      const e2 = exact(cmd, [...pre, ...argsFor(n * 2)]);
+      const e1 = exact(cmd, [...pre, ...argsFor(n)], n, !!s.endsByExit);
+      const e2 = exact(cmd, [...pre, ...argsFor(n * 2)], n * 2, !!s.endsByExit);
       if (e1.err || e2.err) exactErr = e1.err || e2.err;
       else {
         blocksPer = (e2.blocks - e1.blocks) / n; bytesPer = (e2.bytes - e1.bytes) / n;
