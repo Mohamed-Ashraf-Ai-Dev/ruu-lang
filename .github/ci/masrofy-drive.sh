@@ -220,7 +220,7 @@ shot_dup_check() { # name md5
   prev=$(printf '%s' "$SHOT_MD5" | awk -v h="$2" '$2==h {print $1; exit}')
   if [ -n "$prev" ]; then
     case "$1:$prev" in
-      12_relaunch:08_home_light|13_resume:08_home_light|13_resume:12_relaunch|12_relaunch:13_resume|13_resume:11_home_after_delete|12_relaunch:11_home_after_delete|13c_back_upright:11_home_after_delete)
+      12_relaunch:08_home_light|13_resume:08_home_light|13_resume:12_relaunch|12_relaunch:13_resume|13_resume:11_home_after_delete|12_relaunch:11_home_after_delete|13c_back_upright:11_home_after_delete|13e_back_after_taller:13c_back_upright|13e_back_after_taller:11_home_after_delete)
         # Leaving the app and coming back to the screen it left IS the same picture on purpose, so this
         # is the one named exception - and it only stands when the app itself says it returned to the
         # screen it left. Run 48498496562 is the case: 13_resume matched 11_home_after_delete on API 30,
@@ -235,6 +235,10 @@ shot_dup_check() { # name md5
         # 13c_back_upright is the resize round trip: the display was set to 720x1600 and reset, so the app
         # is back at the size and on the screen it left, and the picture MUST be identical. Identity is
         # the assertion for that step, not a failure of it: it says the round trip lost nothing.
+        # 13e_back_after_taller is the same claim for the height-only round trip (1080x2400 and reset),
+        # so it lands on the same picture again. That pair was refused as a duplicate on runs 48639479957
+        # and 48639740372 - a refusal for the wrong reason: two surface changes in a row, each returning
+        # the app to the same screen at the same size, is exactly what those two shots exist to show.
         echo "--- $1 is the same picture as $prev because the app came back to screen $now, the screen it left"
         return 0;;
     esac
