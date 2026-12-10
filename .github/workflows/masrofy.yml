@@ -336,26 +336,21 @@ jobs:
         if: ${{ inputs.probe == 'true' }}
         run: |
           set -euo pipefail
-          # Two APKs from the same source: one draws every frame, one has the app::frame call removed
-          # by the probe's own dens.txt mode. The second is the baseline the first is measured
-          # against, so it is built here, beside it, from the same tree. dens.txt is written without a
-          # trailing newline and put back afterwards, and a dirty file after the restore is refused.
-          dens=examples/masrofy/dens.txt
-          cp "$dens" /tmp/dens.orig
-          restore() { cp /tmp/dens.orig "$dens"; }
-          trap restore EXIT
-          build_one() { # mode, outdir, name
-            printf '%s' "$1" > "$dens"
-            mkdir -p "$2"
-            node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.memprobe \
-              --name="$3" --type=release-apk --out="$2" 2>&1 | tee "$2/build.log"
-            ls "$2"/*.apk >/dev/null 2>&1 || { echo "::error::the leak-slope probe built no APK for mode $1"; exit 1; }
-            echo "leak-slope APK ($1): $(ls "$2"/*.apk | head -1)"
-          }
-          build_one 0 out-slope "Leak slope probe"
-          build_one noframe out-slope-ctl "Leak slope control"
-          restore
-          git diff --quiet -- "$dens" || { echo "::error::dens.txt was left modified by the probe build"; exit 1; }
+          # Two APKs, two programs: memprobe draws every frame, nodraw is the same canvas and the same
+          # 600-iteration loop with no app::frame call in it at all. The second is the baseline the
+          # first is measured against, so it is built here, beside it, from the same tree. They are
+          # separate programs rather than one mode because a control that silently ran the drawing
+          # path would make every slope this step reports meaningless, and a program with no draw
+          # call in it cannot draw.
+          mkdir -p out-slope out-slope-ctl
+          node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.memprobe \
+            --name="Leak slope probe" --type=release-apk --out=out-slope 2>&1 | tee out-slope/build.log
+          ls out-slope/*.apk >/dev/null 2>&1 || { echo "::error::the leak-slope probe built no APK"; exit 1; }
+          node bin/ruu.js build android examples/masrofy/nodraw.ruu --package=com.moashraf.masrofy.nodraw \
+            --name="Leak slope control" --type=release-apk --out=out-slope-ctl 2>&1 | tee out-slope-ctl/build.log
+          ls out-slope-ctl/*.apk >/dev/null 2>&1 || { echo "::error::the leak-slope control built no APK"; exit 1; }
+          echo "leak-slope APK: $(ls out-slope/*.apk | head -1)"
+          echo "leak-slope control APK: $(ls out-slope-ctl/*.apk | head -1)"
           echo "SLOPE_APK=$(ls out-slope/*.apk | head -1)" >> "$GITHUB_ENV"
           echo "SLOPE_CTL_APK=$(ls out-slope-ctl/*.apk | head -1)" >> "$GITHUB_ENV"
 
