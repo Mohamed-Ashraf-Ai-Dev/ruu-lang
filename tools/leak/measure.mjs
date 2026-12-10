@@ -50,7 +50,7 @@ export function measure({ cmd, args = [], preload, expectEcho = null, env = {}, 
   const refused = (why) => ({ refused: why, exit: r.status, tail, stderr: err });
   if (r.error) return refused(`could not run ${cmd}: ${r.error.message}`);
   if (r.signal) return refused(`the program died on ${r.signal}, so it never reached its own end`);
-  if (r.status !== 0) return refused(`the program exited ${r.status}${tail ? ` (its last line was "${tail}")` : ''}${err.trim() ? `: ${err.trim().split('\n').slice(-1)[0]}` : ''}`);
+  if (r.status !== 0) return refused(`${r.status === null ? 'the program was killed by a signal' : `the program exited ${r.status}`}${tail ? ` (its last line was "${tail}")` : ''}${err.trim() ? `: ${err.trim().split('\n').slice(-1)[0]}` : ''}`);
   const total = parseTotal(err, parser);
   if (!total) return refused(`the instrument printed no ${parser.name} line, which is not the same fact as nothing to report`);
   if (expectEcho !== null && !out.includes(String(expectEcho))) return refused(`the program did not echo the iteration count ${expectEcho} it was given (its last line was "${tail}"), so it did not run the shape`);
