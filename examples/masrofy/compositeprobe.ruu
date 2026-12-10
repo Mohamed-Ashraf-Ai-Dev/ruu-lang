@@ -1,0 +1,112 @@
+// compositeprobe - what the shadow composite costs, split into the walk and the seam calls.
+//
+// The split put the shadow composite at 43% of a steady stats frame, the largest class by a wide margin,
+// and the masks are cached there: `builds` stays at 7 while `hits` climb, so the per-frame cost is the
+// composite and not a rebuild. The composite exists in two forms in gfx, already proved to land the same
+// pixels by shadowprobe:
+//   run  mode 1, one blend_rect per run of equal cells, which is what ships
+//   cell mode 0, one seam call per cell per device row, which is the reference path
+// Both walk the cached buffer in Ruu and read every cell in the same order. They differ in how many seam
+// calls they make, so timing both on the same frame separates the two halves of the cost:
+//   T_run  = W + N_run  * c
+//   T_cell = W + N_cell * c
+// where W is the Ruu walk and c is one seam call. Two equations, two unknowns: the parser solves for both
+// and reports the walk and the per-call cost, so the next question - is the fix a native whole-buffer
+// blend, which removes the walk AND the calls - has a number behind it instead of an argument.
+//
+// The assumption this rests on is stated in the output: the two paths read the same cells in the same
+// order, so the difference is the seam calls. If the difference is not attributable that way the numbers
+// come out impossible (a negative walk, or a per-call cost that does not fit) and the parser REFUSES
+// rather than printing a plausible split.
+//
+// The configurations are interleaved round by round with the run path repeated last, exactly like the
+// class split: the runner drifts about 3% a minute, and a comparison of two blocks run one after the
+// other measures the runner. The repeat is the drift control and the parser's limit is 10%.
+//
+// One n is not a frame number: the warm-up frames are outside the timed loops and the number to read is
+// us_per_frame. The counts on each line are one frame's, taken with that mode set, so they describe the
+// configuration rather than the loop.
+import gfx;
+import shape;
+import state;
+import app;
+import core;
+import shapedraw;
+import ui;
+
+extern "C" fn ruu_gfx_fb_cx_enable(on: int64);
+extern "C" fn ruu_gfx_fb_cx_reset();
+extern "C" fn ruu_gfx_fb_cx(which: int64) -> int64;
+
+fn warm(mode: int64, a: &state::App, fo: &app::Fonts, c: &mut gfx::Canvas) {
+  gfx::shadow_comp_mode(mode);
+  var i: int64 = 0;
+  while i < 5 {
+    app::frame(c, fo, a, 360, 780);
+    i += 1;
+  }
+}
+
+fn step(mode: int64, a: &state::App, fo: &app::Fonts, frames: int64, c: &mut gfx::Canvas) -> int64 {
+  gfx::shadow_comp_mode(mode);
+  let t0 = time::now_millis();
+  var i: int64 = 0;
+  while i < frames {
+    app::frame(c, fo, a, 360, 780);
+    i += 1;
+  }
+  return time::now_millis() - t0;
+}
+
+// One line per configuration: the time over the whole interleaved run, and one frame's seam calls with
+// that mode set. span is the per-cell seam call and brect the row composite's, the same numbers on the
+// host and the device.
+fn report(name: string, mode: int64, ms: int64, frames: int64, a: &state::App, fo: &app::Fonts, c: &mut gfx::Canvas) {
+  gfx::shadow_comp_mode(mode);
+  unsafe { ruu_gfx_fb_cx_reset(); }
+  app::frame(c, fo, a, 360, 780);
+  let span = unsafe { ruu_gfx_fb_cx(3) };
+  let brect = unsafe { ruu_gfx_fb_cx(4) };
+  print("masrofy composite " + name + " mode " + to_string(mode) + " frames " + to_string(frames)
+    + " ms " + to_string(ms) + " us_per_frame " + to_string(ms * 1000 / frames)
+    + " span " + to_string(span) + " brect " + to_string(brect));
+}
+
+fn main() {
+  let frames: int64 = 200;
+  let rounds: int64 = 5;
+  let fo = app::load_font();
+  var on: int64 = 0;
+  if ui::pf_on() { on = 1; }
+  print("masrofy compositeprobe prof_on " + to_string(on) + " font_ok " + to_string(fo.ok)
+    + " rounds " + to_string(rounds) + " frames_per_round " + to_string(frames));
+  var a = state::new_app();
+  a.today = 20261209;
+  a.mk = 202612;
+  core::seed(&mut a.st, a.today);
+  a.st.seen = true;
+  a.ring_t = 1000;
+  a.bars_t = 1000;
+  a.theme_t = 1000;
+  a.digits_t = 1000;
+  a.from = 0;
+  a.screen = 1;
+  var c = gfx::new_canvas(360, 780);
+  warm(1, &a, &fo, &mut c);
+  warm(0, &a, &fo, &mut c);
+  warm(1, &a, &fo, &mut c);
+  var ms_run: int64 = 0;
+  var ms_cell: int64 = 0;
+  var ms_again: int64 = 0;
+  var r: int64 = 0;
+  while r < rounds {
+    ms_run += step(1, &a, &fo, frames, &mut c);
+    ms_cell += step(0, &a, &fo, frames, &mut c);
+    ms_again += step(1, &a, &fo, frames, &mut c);
+    r += 1;
+  }
+  let total = rounds * frames;
+  report("run", 1, ms_run, total, &a, &fo, &mut c);
+  report("cell", 0, ms_cell, total, &a, &fo, &mut c);
+  report("run_again", 1, ms_again, total, &a, &fo, &mut c);
+}

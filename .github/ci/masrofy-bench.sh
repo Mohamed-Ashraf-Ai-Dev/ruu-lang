@@ -332,6 +332,51 @@ run_split() {
 }
 run_split || exit 1
 
+# The composite probe: the shadow composite's cost split into the Ruu walk over the cached mask and the
+# seam calls it makes. The class split put the composite at 43% of a steady frame and the mask is cached
+# there, so the question is not the build but what the per-frame composite costs and why - and the answer
+# decides whether the next fix is a native whole-buffer blend. Mode 1 (row runs) and mode 0 (per cell)
+# both walk the same cells in the same order and are already proved to land identical pixels by
+# shadowprobe, so the difference between their times is the seam calls and the two unknowns solve.
+run_composite() {
+  local d=/tmp/cp-$label tree=/tmp/compositetree-$label
+  if [ ! -f examples/masrofy/compositeprobe.ruu ]; then
+    if [ "$probe" = "skip" ]; then
+      echo "== $label: no compositeprobe.ruu in this tree (it predates the fixture), so the composite split is skipped for it by request"
+      return 0
+    fi
+    echo "::error::$label: head tree, and it has no examples/masrofy/compositeprobe.ruu, so the composite was never split into walk and calls"
+    return 1
+  fi
+  if [ -f tests/composite-split.sh ]; then
+    bash tests/composite-split.sh .github/ci/composite-split.py \
+      || { echo "::error::$label: the composite summary accepts output it should refuse, so its two numbers mean nothing"; return 1; }
+  else
+    echo "::error::$label: head tree, and it has no tests/composite-split.sh, so the composite parser was never checked"
+    return 1
+  fi
+  rm -rf "$d" "$tree"
+  mkdir -p "$d" "$tree"
+  cp -a "$ROOT"/. "$tree"/ || { echo "::error::$label: could not copy the tree to $tree for the composite probe"; return 1; }
+  sed -i 's/^const PROF: bool = false;$/const PROF: bool = true;/' "$tree/examples/masrofy/ui.ruu"
+  grep -qx 'const PROF: bool = true;' "$tree/examples/masrofy/ui.ruu" \
+    || { echo "::error::$label: the PROF flip did not land in the tree copy, so the probe would print counters that are not kept"; return 1; }
+  echo "== $label: composite probe on the copy $tree (PROF true there), the delivery tree is untouched"
+  ( cd "$tree" && node bin/ruu.js build examples/masrofy/compositeprobe.ruu --backend=llvm --module-root=engine/gpu \
+    --link="$SHIM" --fs-root="$tree" --out="$d" ) > "$d/build.log" 2>&1 \
+    || { tail -25 "$d/build.log"; echo "::error::$label: the composite probe did not build"; return 1; }
+  "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
+    || { tail -10 "$d/err.txt"; echo "::error::$label: the composite probe exited non-zero"; return 1; }
+  cat "$d/out.txt"
+  grep -q 'masrofy compositeprobe prof_on 1' "$d/out.txt" \
+    || { echo "::error::$label: the composite probe ran with the counters compiled out (prof_on is not 1), so its call counts measure nothing"; return 1; }
+  python3 .github/ci/composite-split.py "$label" "$d/out.txt" \
+    || { echo "::error::$label: the composite did not split into a usable walk and per-call cost"; return 1; }
+  echo "::notice::$label: the composite is split into the Ruu walk and the seam calls, with the repeat inside its limit"
+}
+
+run_composite || exit 1
+
 for scr in 0 1; do
   for n in 10 200 400; do
     bench_one "$scr" "$n" || exit 1
