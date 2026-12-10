@@ -35,31 +35,18 @@
 // WHAT THIS GATE CANNOT SEE, stated because a gate that only reports what it sees reads as a
 // complete answer:
 //
-//   1. A leak small enough to hide under both readers. The whole RSS measurement rides on a 0.31 MB
-//      swing in peak RSS, and 0.31 MB over 100,000 iterations is 3.1 B/iteration - which is why the
-//      negative readings are the proof that the number is noise: a shape reading -1.97 B/iteration
-//      means the 2N run peaked lower than the N run, and no leak can do that. The exact counter is
-//      what makes a sub-page leak visible; what it cannot see is below one block per iteration.
-//      THE WORKED EXAMPLE, with the numbers that actually show it - and note first what RSS CAN
-//      see, because an instrument is only worth distrusting where it is actually blind. A leak of
-//      32 B per iteration is 3.2 MB over 100,000 iterations, and peak RSS reads 19 to 21 B per
-//      iteration on those four rows: RSS would have flagged a leak that size on its own, well over
-//      its bar of 8. The bar was never blind to a leak this big.
-//      What RSS cannot see is the case it was built from: a ONE-BLOCK-PER-CALL leak whose
-//      per-iteration cost hides under page noise. The measured instance in this project is
-//      100,008 live blocks becoming 200,008 while peak RSS moved 96 kB for those extra 100,000
-//      blocks - 0.96 B per iteration, below the noise floor and below any bar that does not also
-//      fail on jitter. A leak that doubles the live block count is invisible to the aggregate
-//      instrument, and that is the reason the counter is the sensitive one and RSS is the backstop.
-//      NOTHING IN THIS FILE WATCHES THOSE TWO NUMBERS: they were measured on the testing lane's
-//      tuple fixture at 100,000 and 200,000 iterations, not on any row below, and no assertion
-//      here can pin them. Treat them as a measurement of a shape this gate does not carry, which is
-//      why the row that would replace them is still owed. Every other number in this header comes
-//      from a row that asserts it.
-//      The two can also disagree in the other direction: on rebind-push RSS reads 95.4 B per
-//      iteration against 64.00 on the counter, over-reporting by about half again. So the counter
-//      is the one to trust for the MAGNITUDE and RSS for "did the process grow at all", and the
-//      fact that either can be wrong is why the pair is the assertion rather than either alone.
+//   1. A leak below 8 B per iteration, and this is an argument from the instrument's RESOLUTION
+//      rather than a run that demonstrated blindness: RSS's bar is 8 B per iteration and its noise
+//      floor is 3.1 B per iteration, so a leak smaller than the bar cannot be reported by it at all.
+//      The project has one - the runtime string at about 7 B per element, still open - which sits
+//      under the bar on its measured slope. NO SHAPE IN THIS REPOSITORY HAS BEEN SHOWN TO HIDE FROM
+//      RSS, and an earlier version of this section claimed one had, with figures that could not be
+//      reproduced; that claim is gone. What the counter's case rests on is precision and the two
+//      instruments disagreeing, both of which are measured below, not on a blindness demonstration.
+//      For the record, and measured: RSS DOES see a 32 B per iteration leak - it reads 19 to 21 on
+//      the four declared-leak rows, well over its bar - and it reads 95.4 on rebind-push against
+//      64.00 on the counter, so the two disagree in EITHER direction. That is why the pair is the
+//      assertion rather than either instrument alone.
 //   2. Anything the runtime allocates outside the C allocator. mtrack_live counts only calls that
 //      go through malloc/calloc/realloc/free, so an allocation made through mmap directly, or inside
 //      zig's own runtime before main, is invisible to the counter - and, for mmap, to RSS until it
