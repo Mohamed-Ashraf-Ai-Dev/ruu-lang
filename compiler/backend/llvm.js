@@ -2987,20 +2987,33 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_vec_slice',
   'ruu_std_vec_sum_int',
 ]);
-// The same rule for a bytes block: a `char*` native whose EVERY return builds a new bin block
-// (bin_from / bin_new / crypto_block) hands its caller a block nobody else holds, so the caller's
-// binding may free it at scope end. Derived by compiler/backend/fresh-result-natives.mjs, which diffs
-// this table against the runtime source and reports every difference by name. Four entries, not every
-// allocating bytes builtin: a native that builds its block in a local and returns the local is not
-// derived, and that under-approximation is deliberate - an unmarked fresh native leaks, a wrongly
-// marked one is freed twice. The natives outside it are bin_concat, bin_copy, bin_xor, hex_encode,
-// base64_encode and base64_decode: each builds its block in a local and returns the local, which the
-// derivation cannot see. They stay leaks until a helper-return rule exists.
+// The same rule for a bytes block: a `char*` native whose EVERY return builds a new block
+// (bin_from / bin_new / crypto_block / ruu_rt_alloc) hands its caller a block nobody else holds, so the
+// caller's binding may free it at scope end. Derived by compiler/backend/fresh-result-natives.mjs,
+// which diffs this table against the runtime source and reports every difference by name.
+//
+// Eight entries, and the table is still a subset of what allocates on purpose. The derivation now
+// follows a block built in a local and returned (`char* o = bin_new(n); ... return o;`) and a helper's
+// block, so bin_concat, bin_repeat, bin_zero and sql::column_bytes are proved and listed. The other
+// 71 functions it proves are natives whose Ruu return is not `bytes`, so this table never sees them.
+//
+// What is outside it and must stay outside:
+//   binary::copy   returns its own ARGUMENT - `{ return (char*)a; }` - while the interpreter's
+//                  binary::copy is `bytesOf(b).slice()`. Marking it fresh would free the caller's
+//                  buffer under it, and the two backends also disagree about whether a copy is a copy.
+//   hex_encode, base64_encode   return `string`, not bytes: OWNED_STRING_RETURNS covers them.
+//   bin_xor, base64_decode      return `Result<bytes>`: the result block is FRESH_RESULT_NATIVES' job.
+// An unmarked fresh native leaks; a wrongly marked one is freed twice, and that asymmetry is why the
+// derivation refuses an alias rather than guessing at it.
 const FRESH_BYTES_NATIVES = new Set([
+  'ruu_std_bin_concat',
   'ruu_std_bin_from_utf8',
+  'ruu_std_bin_repeat',
   'ruu_std_bin_u32_be',
   'ruu_std_bin_u64_be',
   'ruu_std_bin_u8',
+  'ruu_std_bin_zero',
+  'ruu_std_sql_column_bytes',
 ]);
 
 const STD_NATIVES = {
