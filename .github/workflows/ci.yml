@@ -140,7 +140,7 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          ls -l */*.a
+          ls -l -- */*.a
 
       # The font and widget suites link a host shim, fb/shim_env.c, that gives them a surface to
       # paint into and dumps it as PPM. Without RUU_SHIMENV they skipped, and the skip reason named
@@ -173,7 +173,10 @@ jobs:
           set -euo pipefail
           echo "suites: $(wc -l < tests/smoke.txt)"
           set -o pipefail
-          node --test --test-reporter=tap $(sed 's|^|tests/|; s|$|.test.js|' tests/smoke.txt | tr '\n' ' ') \
+          # tests/smoke.txt is one path per line, so the list goes into an array instead of through
+          # word splitting: a name with a space in it must stay one argument.
+          mapfile -t smoke < <(sed 's|^|tests/|; s|$|.test.js|' tests/smoke.txt)
+          node --test --test-reporter=tap "${smoke[@]}" \
             2>&1 | tee "$RUNNER_TEMP/smoke.tap"
 
       # Blocking, not advisory: a push that skips something it should have run is the same lie as a
@@ -194,6 +197,35 @@ jobs:
   # itself (strategy.job-total), so adding a slice is one line here and nothing else changes: a
   # count written in two places is how the next person ends up running half the names and reading
   # it as full coverage.
+  # The workflow files are checked by a schema-aware linter, not only by the tests that read their
+  # conditions. On 2026-12-07 a job-level env used ${{ runner.temp }}: Python's yaml parser accepted
+  # it, tests/ci_tag_gate.test.js accepted it, and GitHub's schema rejected the whole file - the push
+  # produced a ci.yml run with zero jobs that failed in the same second. A test that reads conditions
+  # cannot see that class of error, so this job lints every workflow file on every push and pull
+  # request and fails the run on any finding. actionlint is pinned by version and by the sha256 of the
+  # tarball it downloads, so the binary that gates a push is the binary that was reviewed.
+  workflows:
+    name: workflow files (actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install actionlint 1.7.7
+        run: |
+          set -euo pipefail
+          url="https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz"
+          want="023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757"
+          curl -sSL -o "$RUNNER_TEMP/actionlint.tgz" "$url"
+          echo "$want  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -version
+
+      - name: Lint every workflow file
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/actionlint" -no-color .github/workflows/*.yml
+
   std-differential:
     name: std differential ${{ matrix.slice }} of ${{ strategy.job-total }}
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
@@ -404,7 +436,7 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          ls -l */*.a
+          ls -l -- */*.a
 
       # sqlite's build.sh builds both archives, and the step above runs it with
       # RUU_VENDOR_HOST_ONLY=1, which skips the device one. tests/sqlite.test.js then skipped its
@@ -422,7 +454,7 @@ jobs:
           else
             RUU_ZIG="$RUNNER_TEMP/zig/zig" sh build.sh
           fi
-          ls -l *.a
+          ls -l -- *.a
           test -f libsqlite-android.a
 
       # The device archives the cross-target tests link. They were the last exemption in
@@ -785,7 +817,7 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          ls -l */*.a
+          ls -l -- */*.a
 
       # sqlite's build.sh builds both archives; the vendor step above runs it with
       # RUU_VENDOR_HOST_ONLY=1, which skips the device one. The cross-target sqlite test links
@@ -1184,7 +1216,7 @@ jobs:
             fi
             echo "== $dir ($entry)"
             if node bin/ruu.js build android "$dir/$entry" --type=debug-apk --out="$out/$count" > "$RUNNER_TEMP/$count.log" 2>&1; then
-              apk=$(ls "$out/$count"/*.apk 2>/dev/null | head -1)
+              apk=$(find "$out/$count" -maxdepth 1 -name '*.apk' 2>/dev/null | head -1)
               if [ -z "$apk" ]; then
                 echo "FAIL $dir: the build reported success but wrote no APK" | tee -a "$summary"
                 fail=$((fail + 1))
@@ -1253,7 +1285,7 @@ jobs:
           # from a flag typed on a command line. examples/game is a folder of demos with no project
           # file, which is why the example loop never built this.
           node bin/ruu.js build android examples/bench-game/main.ruu --type=debug-apk --out="$out"
-          apk=$(ls "$out"/*.apk | head -1)
+          apk=$(find "$out" -maxdepth 1 -name '*.apk' | head -1)
           if [ -z "$apk" ]; then
             echo "::error::the build reported success but wrote no APK into $out"
             exit 1
@@ -1262,6 +1294,8 @@ jobs:
           echo "bytes  $(stat -c %s "$apk")"
           echo "sha256 $(sha256sum "$apk" | cut -d" " -f1)"
           echo "head   ${GITHUB_SHA}"
+          # shellcheck disable=SC2016 # the ${...} is a JavaScript template literal inside single
+          # quotes: the shell must not expand it, node does.
           echo "project $(node -e 'const c=require("./examples/bench-game/ruu.json"); console.log(`${c.package} versionCode ${c.versionCode} versionName ${c.versionName} entry ${c.entry}`)')"
           echo
           echo "== native libraries in the APK"

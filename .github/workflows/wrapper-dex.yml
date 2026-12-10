@@ -37,7 +37,9 @@ jobs:
           java -version 2>&1 | head -3
           d8=$(find "${ANDROID_HOME:-/nonexistent}" -maxdepth 3 -name d8 -type f 2>/dev/null | sort -V | tail -1)
           echo "d8=$d8"
-          [ -n "$d8" ] && "$d8" --version || true
+          # if/then, not A && B || C: the version is reported when d8 exists, and a d8 that
+          # cannot answer is not a reason to fail the step.
+          if [ -n "$d8" ]; then "$d8" --version || true; fi
 
       # RUU_DEX_OUT keeps the tree as committed: build-wrapper.sh otherwise overwrites the
       # committed dex, and then the comparison and the test below would both be reading the
