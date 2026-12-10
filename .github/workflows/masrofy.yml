@@ -20,6 +20,37 @@ on:
       api_level:
         description: Android API level of the system image
         default: "30"
+      runner:
+        description: >-
+          Runner label. Empty is ubuntu-latest, an x86_64 host, which cannot run an arm64-v8a
+          image: the emulator refuses one ("Avd's CPU Architecture 'arm64' is not supported by the
+          QEMU2 emulator on x86_64 host"). ubuntu-24.04-arm is the only host that could load the
+          arm64-v8a library in an Android runtime, which is the one thing no probe here has done.
+        default: ""
+      image:
+        description: >-
+          Full system image package. Empty means system-images;android-<api_level>;google_apis;x86_64.
+          Set this to google_apis_ps16k to exercise a 16 KB page-size device, the class his phone
+          belongs to, which no 4 KB image can show.
+        default: ""
+      lifecycle:
+        description: >-
+          "true" runs the render-thread lifecycle and launch-cover beat proof instead of the screen
+          walk: activity recreation must leave exactly one program thread, the bounded surface wait
+          must report a frame that is really in flight, and the beat must draw.
+        default: "false"
+      insets:
+        description: >-
+          "true" runs the no-inset-report proof instead of the lifecycle drive: the app launches with
+          every inset dispatch suppressed (as a ROM that reports nothing would), has to draw anyway,
+          and then has to set its padding exactly once when the reports start.
+        default: "false"
+      no_accel:
+        description: >-
+          "true" asks the emulator for software emulation (-accel off) and skips the KVM setup, so an
+          arm64-v8a image can boot on the arm64 host that has no /dev/kvm. Slow, and that is fine:
+          the question there is only whether the arm64-v8a library loads and a frame paints.
+        default: "false"
 
 permissions:
   contents: read
@@ -30,8 +61,8 @@ concurrency:
 
 jobs:
   emulator:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -40,6 +71,7 @@ jobs:
           node-version: 22
 
       - name: Enable KVM
+        if: ${{ inputs.no_accel != 'true' }}
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
@@ -74,13 +106,26 @@ jobs:
           } | tee -a out/build.log
           echo "APK=$apk" >> "$GITHUB_ENV"
 
+      # A delivery build is only usable if it carries the same signing identity as the APK already
+      # on the phone: Android refuses to install one over the other and the user has to uninstall
+      # first, which throws his data away. The keystore cache is keyed by branch, so this is a real
+      # check and not a formality: the probe branches restore a different key and their APKs come
+      # back with a different certificate. Reading the certificate out of the built APK is the only
+      # answer that counts, so it runs here, on the bytes this job will hand over.
+      - name: Assert the delivery signing certificate
+        if: github.ref_name == 'masrofy-app'
+        env:
+          CERT_SHA256: 15406c06f797236a2e754b26ea246b078d23948cd7c3730e2f73049a09f9f06e
+        run: python3 .github/ci/apk-cert.py "$APK" "$CERT_SHA256"
+
       - name: Create the AVD
         run: |
           set -euo pipefail
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
           AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
-          IMAGE="system-images;android-${{ inputs.api_level || '30' }};google_apis;x86_64"
+          IMAGE="${{ inputs.image }}"
+          if [ -z "$IMAGE" ]; then IMAGE="system-images;android-${{ inputs.api_level || '30' }};google_apis;x86_64"; fi
           echo "system image: $IMAGE"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
@@ -97,11 +142,31 @@ jobs:
           echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
 
       - name: Install the APK and drive every screen
+        if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' }}
         env:
-          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072 -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072' }}
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-drive.sh
+
+      # The lifecycle proof is a separate drive because it destroys and recreates the activity on
+      # purpose, which the screen walk must never do: a screen walk that recreates the activity is
+      # measuring something else. Run 48456575956 is the record it exists for.
+      - name: Prove the app launches when the window never reports an inset
+        if: ${{ inputs.insets == 'true' }}
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072
+        run: |
+          bash .github/ci/emu-boot.sh
+          bash .github/ci/masrofy-insets.sh
+
+      - name: Prove the render-thread lifecycle and the launch-cover beat
+        if: ${{ inputs.lifecycle == 'true' }}
+        env:
+          EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072 -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072' }}
+        run: |
+          bash .github/ci/emu-boot.sh
+          bash .github/ci/masrofy-lifecycle.sh
 
       - uses: actions/upload-artifact@v4
         if: always()
