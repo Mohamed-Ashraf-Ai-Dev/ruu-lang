@@ -78,5 +78,8 @@ fn main() {
       k += 1;
     }
   }
-  print(mode + " sum " + to_string(sum));
+  // The gate refuses a row whose program does not echo the count it was given - without it the
+  // line cannot be tied to the shape that produced it - so the count goes in the line, in the
+  // same shape alloc_bindleak.ruu prints: "<mode> n <n> sum <sum>".
+  print(mode + " n " + to_string(iters) + " sum " + to_string(sum));
 }
