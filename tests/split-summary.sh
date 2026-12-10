@@ -81,6 +81,7 @@ good() {
     union_drew)  no="100 0 3 0 0 1 0 0 0 0" ;;
     disc_kept)   di="5970 412 3 1 3 1 6 1 6 6" ;;
     disc_tookbars) di="5970 412 3 1 3 1 6 1 0 0" ;;
+    bar_noise)   ba="6010 412 3 1 3 1 6 1 6 0" ;;
     union_over)  no="6100 0 3 0 0 0 0 0 0 0" ;;
     notext)      t="4200 412 3 1 3 1 6 1 6 6" ;;
     nochart)     ch="5400 412 3 1 3 1 6 1 6 6" ;;
@@ -109,7 +110,7 @@ good() {
 # 1. a good output: the nine classes come out of the frame and the residual is what is left.
 good > "$D/good.txt"
 case_ "a good split is accepted and its nine costs and residual come out" "$D/good.txt" ok \
-  'text_us=1800 chart_us=600 composite_us=3000 fill_us=200 chrome_us=250 rows_us=40 disc_us=30 bar_us=7 clear_us=10 residual_us=100 named_us=5900'
+  'text_us=1800 chart_us=600 composite_us=3000 fill_us=200 chrome_us=250 rows_us=40 disc_us=30 bar_us=7 clear_us=10 residual_us=100 below_resolution=none named_us=5900'
 
 # 2. a missing run, one of the four new ones
 good | grep -v 'rows_off' > "$D/missing.txt"
@@ -177,12 +178,18 @@ good disc_tookbars > "$D/disctookbars.txt"
 case_ "disc_off that also removed the bars is refused" "$D/disctookbars.txt" refuse \
   'bit 512 took the bars with it'
 
-# 15. the all-off configuration still drew one of the classes, so it is not the union
+# 15. a class that came out slightly negative: below what this run can resolve, so it is printed as 0
+#     and named, not turned into a refusal of the other eight and not printed as a negative cost
+good bar_noise > "$D/barnoise.txt"
+case_ "a class inside the noise floor is printed as 0 and named" "$D/barnoise.txt" ok \
+  'bar_us=0 clear_us=10 residual_us=100 below_resolution=bar'
+
+# 16. the all-off configuration still drew one of the classes, so it is not the union
 good union_drew > "$D/uniondrew.txt"
 case_ "an all_off that still drew a class is refused" "$D/uniondrew.txt" refuse \
   'not the union of the classes'
 
-# 16. the all-off configuration came out below zero
+# 17. the all-off configuration came out below zero
 good union_over > "$D/unionover.txt"
 case_ "a residual larger than the frame is refused" "$D/unionover.txt" refuse \
   'cannot be what is left of it'
@@ -194,5 +201,5 @@ case_ "an output with no runs at all is refused" "$D/empty.txt" refuse \
   'printed no line for all_on'
 
 echo
-echo "split-summary: $ran ran, expected 17, $failed failed"
+echo "split-summary: $ran ran, expected 18, $failed failed"
 [ "$failed" -eq 0 ] || exit 1

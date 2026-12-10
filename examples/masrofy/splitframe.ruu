@@ -97,7 +97,7 @@ fn report(name: string, off: int64, scale: int64, ms: int64, frames: int64, a: &
 }
 
 fn main() {
-  let frames: int64 = 200;
+  let frames: int64 = 400;
   let rounds: int64 = 5;
   let fo = app::load_font();
   var on: int64 = 0;

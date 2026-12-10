@@ -54,6 +54,12 @@ CLASSES = [("text", "text_off", "txt"), ("chart", "chart_off", "chart"),
            ("disc", "disc_off", "disc"), ("bar", "bar_off", "bar"),
            ("clear", "clear_off", "clear")]
 DRIFT_LIMIT = 10
+# A class can cost less than one run of this fixture can resolve. Run 48621850242 priced the share bar
+# at MINUS 29 us of a 1081 us frame: six small round rects are below the noise floor, and refusing the
+# whole split over it would have thrown away eight usable classes. So a delta within this much of zero
+# in the wrong direction is printed as 0 and named as below the resolution, which is what it is; a
+# class that made the frame measurably slower is still refused.
+NOISE_PERMILLE = 30
 
 
 def read(path):
@@ -115,11 +121,15 @@ def main(argv):
         sys.exit(f"::error::{label}: fill_off drew no cards at all, so bit 32 removed the whole card "
                  "instead of stopping before its fill and its delta is not the fill")
     costs = {}
+    below = []
     for name, cfg, key in CLASSES:
         costs[name] = base - runs[cfg]["us"]
         if costs[name] < 0:
-            sys.exit(f"::error::{label}: switching {name} off made the frame slower "
-                     f"({base} us -> {base - costs[name]} us), which cannot be a cost of {name}")
+            if -costs[name] > base * NOISE_PERMILLE // 1000:
+                sys.exit(f"::error::{label}: switching {name} off made the frame slower "
+                         f"({base} us -> {base - costs[name]} us), which cannot be a cost of {name}")
+            below.append(name)
+            costs[name] = 0
     # The union: every class off at once. Its own counters have to be empty, or it is not the union.
     none = runs["all_off"]
     for name, cfg, key in CLASSES:
@@ -147,6 +157,7 @@ def main(argv):
           f"composite_us={costs['composite']} fill_us={costs['fill']} chrome_us={costs['chrome']} "
           f"rows_us={costs['rows']} disc_us={costs['disc']} bar_us={costs['bar']} "
           f"clear_us={costs['clear']} residual_us={residual} "
+          f"below_resolution={','.join(below) if below else 'none'} "
           f"named_us={named} again_us={again} drift_pct={drift}")
     print(f"masrofy split residual us={residual} pct={residual * 100 // max(base, 1)} of base_us={base} "
           f"named_us={named} pct_named={named * 100 // max(base, 1)} all_off_us={residual} "
@@ -154,7 +165,8 @@ def main(argv):
     print(f"::notice::{label}: steady frame {base} us: text {costs['text']}, chart {costs['chart']}, "
           f"composite {costs['composite']}, fill {costs['fill']}, chrome {costs['chrome']}, "
           f"rows {costs['rows']} (disc {costs['disc']}, bar {costs['bar']}), clear {costs['clear']}, "
-          f"residual {residual}, repeat within {drift}%")
+          f"residual {residual}, repeat within {drift}%"
+          + (f"; {', '.join(below)} cost less than this run can resolve and is printed as 0" if below else ""))
     return 0
 
 
