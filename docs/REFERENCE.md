@@ -1813,8 +1813,9 @@ fn main() { print(to_string(f(1))); }
 ```
 
 `assert cond, "message"` and `verify cond` are checked inside a body and trap the same way, with
-`[contract]` and a message. Both are statements, not expressions, and neither is caught by
-anything: a trap ends the process.
+`[contract]` at the statement's own position. The message is `assert failed: <message>` for an
+`assert` and `verify failed: condition is false` for a `verify`. Both are statements, not
+expressions, and neither is caught by anything: a trap ends the process.
 
 `rule` declares a function whose contract is the point of it: `rule name(params) -> T`, then
 `require` and `ensure` clauses, then the body. It is an ordinary function in every other way (it
