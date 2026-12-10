@@ -6739,7 +6739,11 @@ class FnGen {
       if (!this.elemBorrowLets?.has(st) && this.isAggAliasRead(st.init) && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name)) {
         st.freeStructAtEnd = true;
         st.freeStructBorrowCleared = true;
-        st.freeStructFields = ownedStructFieldFreesFromType(this.g, st.init.ty.name, st.name, tail ? [rest, tail] : rest);
+        // The guard above just proved the reads with bcLet, so the field walk gets the same rule: a
+        // whole-struct borrow to a callee that clears does not hand a field out either. Without it
+        // the list came back empty for a borrowed value, the block was freed and its array fields
+        // were left behind - the same shape as the dropStructParams free, in a different place.
+        st.freeStructFields = ownedStructFieldFreesFromType(this.g, st.init.ty.name, st.name, tail ? [rest, tail] : rest, bcLet);
       }
       // The same rule one expression shape further out: a block whose tail is a local the block
       // owns, an if whose branches each yield such a copy, or a call whose callee returns a copy of
