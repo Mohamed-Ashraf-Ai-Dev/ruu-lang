@@ -128,6 +128,52 @@ pub fn proc_start_ms() -> int64 {
   return unsafe { ruu_gfx_proc_start_ms() };
 }
 
+// ---- per-frame work counters ----
+// What the app asked the canvas to do, counted where it costs: each class below is a seam call this
+// file makes, and the classes do not contain each other - a clear is not also a rect, a span is not
+// also a pixel set - so they add up to the drawing without a remainder to explain. Counted rather than
+// timed because a clock read per draw call costs more than the call does; the one class that is a
+// single call per frame, the clear, carries its own milliseconds beside the count.
+//
+// A frame is the app's to delimit: work_reset() at the start of the paint, work_stats() on the frame
+// line. The blit is counted by the runtime's own blitcalls/blitbytes, because it is not a canvas call.
+var st_clear_calls: int64 = 0;
+var st_clear_px: int64 = 0;
+var st_clear_ms: int64 = 0;
+var st_rect_calls: int64 = 0;
+var st_rect_px: int64 = 0;
+var st_span_calls: int64 = 0;
+var st_span_px: int64 = 0;
+var st_brect_calls: int64 = 0;
+var st_brect_px: int64 = 0;
+var st_set_calls: int64 = 0;
+var st_get_calls: int64 = 0;
+
+pub fn work_reset() {
+  st_clear_calls = 0;
+  st_clear_px = 0;
+  st_clear_ms = 0;
+  st_rect_calls = 0;
+  st_rect_px = 0;
+  st_span_calls = 0;
+  st_span_px = 0;
+  st_brect_calls = 0;
+  st_brect_px = 0;
+  st_set_calls = 0;
+  st_get_calls = 0;
+}
+
+// "clear CALLS/PIXELS/MSms rects CALLS/PIXELS spans CALLS/PIXELS brects CALLS/PIXELS pxset CALLS
+// pxget CALLS". Every seam call this file makes is in exactly one of those, which is what lets the
+// parts be added up and a share be taken of them.
+pub fn work_stats() -> string {
+  return "clear " + to_string(st_clear_calls) + "/" + to_string(st_clear_px) + "/" + to_string(st_clear_ms)
+    + " rects " + to_string(st_rect_calls) + "/" + to_string(st_rect_px)
+    + " spans " + to_string(st_span_calls) + "/" + to_string(st_span_px)
+    + " brects " + to_string(st_brect_calls) + "/" + to_string(st_brect_px)
+    + " pxset " + to_string(st_set_calls) + " pxget " + to_string(st_get_calls);
+}
+
 pub fn new_canvas(w: int32, h: int32) -> Canvas {
   var s: int32 = 1;
   let dw = unsafe { ruu_gfx_width() } as int32;
@@ -166,18 +212,34 @@ pub fn surface_probe(w: int32, h: int32) -> Canvas {
 
 // The pixel at (x, y); 0 outside the canvas.
 pub fn px_get(c: &Canvas, x: int32, y: int32) -> uint32 {
+  st_get_calls += 1;
   if x < 0 || y < 0 || x >= c.w || y >= c.h { return 0; }
   return (unsafe { ruu_gfx_fb_get(x as int64, y as int64) }) as uint32;
 }
 
 // Sets one pixel, inside the clip rectangle only.
 pub fn px_set(c: &mut Canvas, x: int32, y: int32, v: uint32) {
+  st_set_calls += 1;
   if x < c.cx0 || y < c.cy0 || x >= c.cx1 || y >= c.cy1 { return; }
   unsafe { ruu_gfx_fb_set(x as int64, y as int64, v as int64); }
 }
 
 // Fills the rectangle [x0, x1) x [y0, y1) with an opaque value, cut to the clip rectangle.
 pub fn px_fill_rect(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, v: uint32) {
+  let a = imax(x0, c.cx0);
+  let b = imax(y0, c.cy0);
+  let e = imin(x1, c.cx1);
+  let f = imin(y1, c.cy1);
+  if e > a && f > b {
+    st_rect_calls += 1;
+    st_rect_px += ((e - a) as int64) * ((f - b) as int64);
+    unsafe { ruu_gfx_fb_rect(a as int64, b as int64, (e - a) as int64, (f - b) as int64, v as int64); }
+  }
+}
+
+// The same fill with no counting, for the clear: a clear is its own class in work_stats, and a rect
+// counter that also counted it would make the two classes overlap and their shares unquotable.
+fn px_fill_rect_raw(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, v: uint32) {
   let a = imax(x0, c.cx0);
   let b = imax(y0, c.cy0);
   let e = imin(x1, c.cx1);
@@ -197,6 +259,8 @@ pub fn blend_span(c: &mut Canvas, x: int32, y: int32, len: int32, color: uint32)
   if xa < c.cx0 { xa = c.cx0; }
   if xb > c.cx1 { xb = c.cx1; }
   if xb <= xa { return; }
+  st_span_calls += 1;
+  st_span_px += (xb - xa) as int64;
   unsafe { ruu_gfx_fb_blend_span(xa as int64, y as int64, (xb - xa) as int64, color as int64); }
 }
 
@@ -214,6 +278,8 @@ pub fn blend_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, color:
   if xa < c.cx0 { xa = c.cx0; }
   if xb > c.cx1 { xb = c.cx1; }
   if xb <= xa { return; }
+  st_brect_calls += 1;
+  st_brect_px += ((xb - xa) as int64) * ((yb - ya) as int64);
   unsafe { ruu_gfx_fb_blend_rect(xa as int64, ya as int64, (xb - xa) as int64, (yb - ya) as int64, color as int64); }
 }
 
@@ -259,12 +325,16 @@ pub fn plot(c: &mut Canvas, x: int32, y: int32, color: uint32, cover: uint32) {
 }
 
 pub fn clear(c: &mut Canvas, color: uint32) {
+  let t_clear = boottime_ms();
   var save_x0 = c.cx0;
   var save_y0 = c.cy0;
   var save_x1 = c.cx1;
   var save_y1 = c.cy1;
   clear_clip(c);
-  px_fill_rect(c, 0, 0, c.w, c.h, color | 255);
+  st_clear_calls += 1;
+  st_clear_px += (c.w as int64) * (c.h as int64);
+  px_fill_rect_raw(c, 0, 0, c.w, c.h, color | 255);
+  st_clear_ms += boottime_ms() - t_clear;
   c.cx0 = save_x0;
   c.cy0 = save_y0;
   c.cx1 = save_x1;
