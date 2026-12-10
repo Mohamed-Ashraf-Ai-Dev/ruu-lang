@@ -119,10 +119,10 @@ const report = (label, hand, got) => {
     const users = usedBy.get(n) || [];
     console.log(`    ${n}   NOT FRESH ON EVERY RETURN PATH${users.length ? `, MAPPED BY ${users.join(', ')}  <- live, investigate` : ''}`);
   }
-  if (dead.length) console.log(`  fresh but no native maps to it (${dead.length}, harmless dead entries): ${dead.join(', ')}`);
+  if (dead.length) console.log(`  DEAD ENTRIES IN THE TABLE (${dead.length}) - fresh, but no native maps to them, so they prove nothing: ${dead.join(', ')}`);
   console.log(`  FRESH BUT UNMARKED (${missing.length}) - leaks these tables could close:`);
   for (const n of missing) console.log(`    ${n}`);
-  return { extra, missing, dangerous };
+  return { extra, missing, dangerous, dead };
 };
 
 const r = report('FRESH_RESULT_NATIVES', handResult, derived.result);
@@ -148,5 +148,7 @@ if (process.argv.includes('--write')) {
   writeFileSync(file, out);
 }
 
-const bad = (r.dangerous || []).length + (b.dangerous || []).length;
+// A dead entry is not dangerous, but it is a false claim in a table that exists to be evidence, and
+// once removed it must not creep back: the check fails on both.
+const bad = (r.dangerous || []).length + (b.dangerous || []).length + (r.dead || []).length + (b.dead || []).length;
 process.exit(bad ? 1 : 0);
