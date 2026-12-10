@@ -12,14 +12,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { llvmInternals } from '../compiler/backend/llvm.js';
-import { facePath, resolveFixture } from './reference-faces.mjs';
+import { resolveFixture } from './reference-faces.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const zig = process.env.RUU_ZIG || (() => { try { return llvmInternals.findZig(); } catch { return null; } })();
 // The reference face is resolved from the manifest and its bytes checked there; no fixture
 // carries a machine path.
-const realFace = () => { try { return facePath('NotoSansCJK-Regular.ttc'); } catch { return null; } };
-const REAL = realFace();
 
 function build(dir) {
   for (const f of ['ttf.ruu', 'paths.ruu', 'gfx.llvm.ruu']) {
@@ -60,7 +58,7 @@ test('a host with no /system/fonts gets an empty chain and no failure', { skip: 
   }
 });
 
-test('a real CJK collection opens and covers Han but not Arabic', { skip: !zig ? 'set RUU_ZIG to the zig binary' : !existsSync(REAL) ? `no ${REAL} on this machine` : false }, () => {
+test('a real CJK collection opens and covers Han but not Arabic', { skip: !zig ? 'set RUU_ZIG to the zig binary' : false }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-sysfont-real-'));
   try {
     const out = build(d);
