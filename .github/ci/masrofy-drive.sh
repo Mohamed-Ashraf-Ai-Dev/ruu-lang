@@ -618,8 +618,15 @@ premain_probe() { # extra key, pad ms; sets probe_w/l/t/e
   adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
   sleep 2
   local before line i n
+  # monkey injects events; it is not a launch primitive. With the activity already on top it delivers
+  # to the running instance, no new process prints a pre-main line, and the boundary test reports that
+  # as "no line within 40 s" - the launch was what went wrong, not the segment. am start creates the
+  # activity and carries the extra. The run that exposed this is 48524746190: the only pre-main line in
+  # its logcat was wrapper_ms 18 lib_ms 5, so the 400 ms pad never reached the app either.
+  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
   before=$(adb logcat -d 2>/dev/null | tr -d '\r' | grep -c 'masrofy premain ')
-  adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER --ei "$1" "$2" 1 >/dev/null 2>&1 || true
+  adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" --ei "$1" "$2" >/dev/null 2>&1 \
+    || fail "the system refused the launch with $1=$2, so the boundary of that segment could not be tested"
   line=""
   i=0
   while [ "$i" -lt 40 ]; do
