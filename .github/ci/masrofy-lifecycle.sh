@@ -20,7 +20,11 @@
 #   4. the bounded wait really fires: with a frame deliberately held in flight, surfaceDestroyed
 #      reports "surface destroyed while a frame was still in flight" instead of returning quietly;
 #   5. the launch-cover beat draws with no frame presented, at two ages, and its seconds climb;
-#   6. the same beat stands still while the UI thread is blocked, and climbs again after.
+#   6. the same beat stands still while the UI thread is blocked, and climbs again after;
+#   7. touch reaches the program after a recreation, and the program acts on it. A released cover is
+#      still a proxy: the drive taps a widget it knows from the screen drive and fails unless the
+#      pixels change, because "a launch cover came down" and "the app answers a finger" are not the
+#      same claim.
 #
 # Phases 5 and 6 are separate launches on purpose: the UI block freezes the beat by design, so one
 # launch cannot photograph it climbing and standing still.
@@ -108,6 +112,57 @@ beat_text() {
 }
 beat_seconds() { printf '%s' "$1" | sed -n 's/^no frame yet \/ \([0-9][0-9]*\) s.*/\1/p'; }
 fatal_signals() { log | grep -cE 'Fatal signal|SIGSEGV|SIGABRT' || true; }
+# A tap in the app's own logical canvas: the program lays out on a 360-wide canvas and scales touches
+# by surface width, so every coordinate here is logical and turned into device pixels with S and the
+# surface's own screen origin. Same arithmetic as the screen drive, which is where these widgets and
+# their positions come from.
+tap_logical() { adb shell input tap $(( $1 * S )) $(( $2 * S + OFFY )) >/dev/null 2>&1 || true; }
+# The program's canvas height, from its own log line: "masrofy surface 1080x2204 logical 734 ...".
+logical_h() {
+  log | sed -n 's/.*masrofy surface [0-9][0-9]*x[0-9][0-9]* logical \([0-9][0-9]*\).*/\1/p' | tail -1
+}
+# The surface's screen origin, from the app's own touch log line. On API 35+ the window is edge to
+# edge while the surface still starts under the status bar, so this is read, never assumed.
+surface_origin() {
+  local i=0 line y
+  while [ "$i" -lt 6 ]; do
+    adb shell input tap 540 300 >/dev/null 2>&1 || true
+    local look=0
+    while [ "$look" -lt 8 ]; do
+      line=$(log | grep -o 'rootOnScreen=[^|]*' | tail -1)
+      if [ -n "$line" ]; then
+        y=$(printf '%s' "$line" | sed -n 's/.*surfaceOnScreen=[0-9-]*, *\([0-9-][0-9-]*\).*/\1/p')
+        [ -n "$y" ] || y=$(printf '%s' "$line" | sed -n 's/.*rootOnScreen=[0-9-]*, *\([0-9-][0-9-]*\).*/\1/p')
+        [ -n "$y" ] && { echo "$y"; return 0; }
+      fi
+      sleep 1; look=$((look+1))
+    done
+    i=$((i+1))
+  done
+  return 1
+}
+# A tap that has to change the app: the event must reach the program's surface, and the screen must
+# stop being what it was. Both, or this drive fails.
+tap_proof() { # label, x, y, what it should do
+  local label=$1 x=$2 y=$3 what=$4 t0 before i
+  shot "lc_tap_${label}_before"
+  before=$(sum_of "lc_tap_${label}_before")
+  t0=$(count_of 'touch: surface got action=0')
+  tap_logical "$x" "$y"
+  wait_count 'touch: surface got action=0' $((t0 + 1)) 15 \
+    || fail "$label: the tap at logical ($x,$y) never reached the app's surface (no 'touch: surface got action=0' line)"
+  i=0
+  while [ "$i" -lt 15 ]; do
+    sleep 1
+    shot "lc_tap_${label}_after"
+    if [ "$(sum_of "lc_tap_${label}_after")" != "$before" ]; then
+      say "$label: a tap at logical ($x,$y) $what, and the screen changed"
+      return 0
+    fi
+    i=$((i+1))
+  done
+  fail "$label: the tap at logical ($x,$y) reached the surface but changed nothing on screen in 15 s. The program is not acting on touch after the recreation: $SHOTS/lc_tap_${label}_before.png and _after.png are identical"
+}
 
 say "install $APK"
 adb logcat -c || true
@@ -128,6 +183,18 @@ adb shell am start -W -n "$COMP" > "$SHOTS/launch1.txt" 2>&1 || { cat "$SHOTS/la
 wait_count 'masrofy frame 1' 1 90 || fail "the app never logged a frame on the first launch"
 wait_count 'splash: first frame presented, launch cover released' 1 40 \
   || fail "the launch cover never came down on the first launch"
+
+# Screen geometry for the touch assertions, measured on the running app rather than assumed.
+SIZE=$(adb shell wm size 2>/dev/null | tr -d '\r' | awk -F': ' '/Physical size/{print $2; exit}')
+[ -n "$SIZE" ] || fail "wm size printed nothing, so the tap scale is unknown"
+S=$(( ${SIZE%x*} / 360 ))
+[ "$S" -ge 1 ] || fail "surface width $SIZE is narrower than the 360-wide logical canvas"
+LH=$(logical_h)
+[ -n "$LH" ] || fail "the app never printed its logical canvas height, so the tap coordinates are unknown"
+OFFY=$(surface_origin) || fail "the app never logged where its surface sits on screen"
+say "tap scale $S, logical canvas 360x$LH, surface origin y=$OFFY"
+SEED_X=180; SEED_Y=$(( 540 * (LH * 1000 / 780) / 1000 + 31 ))   # welcome(): the seed button
+FAB_X=44;   FAB_Y=$(( LH - 112 ))                               # fab_rect: opens the entry screen
 
 PID1=$(pid_now)
 [ -n "$PID1" ] || fail "no pid for $PKG after the first launch"
@@ -214,11 +281,13 @@ recreate one
 check_one_program "after recreation one" "$FRAMES"
 FRAMES=$FRAMES_NEW
 shot lc_after_recreation_one
+tap_proof one "$SEED_X" "$SEED_Y" "opened the home screen (the seed button on the welcome screen)"
 
 recreate two
 check_one_program "after recreation two" "$FRAMES"
 FRAMES=$FRAMES_NEW
 shot lc_after_recreation_two
+tap_proof two "$FAB_X" "$FAB_Y" "opened the entry screen (the floating add button)"
 
 # The same thread has to still be the one drawing. A dead thread would leave one entry until it is
 # joined, so this asks the thread itself: its own cpu time has to keep climbing.
@@ -303,4 +372,4 @@ fi
 shot lc_bounded_after
 log > "$SHOTS/logcat-bounded.txt" 2>&1 || true
 
-say "PASS: one render thread across two recreations (second program refused, a frame and the cover release on each new surface), bounded wait reported a frame in flight, beat climbed at two ages, stood still while the UI thread was blocked, and resumed"
+say "PASS: one render thread across two recreations (second program refused, a frame and the cover release on each new surface, a tap acted on by the program after each), bounded wait reported a frame in flight, beat climbed at two ages, stood still while the UI thread was blocked, and resumed"
