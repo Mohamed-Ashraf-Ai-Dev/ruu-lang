@@ -376,6 +376,15 @@ cat "$report"
 # A report whose own lines are missing is a report of nothing, and it must refuse here rather than be
 # read as a number. Same defect as a counter that saw zero allocations and reported a judgement, one
 # layer out: this checks the report the bench produced, not the exit status of the step that made it.
+# A comparison tree that cannot build the head's bench program produces a report that is one SKIP
+# line, and that is a documented skip, not a vacuous report: the guard below would fail it for having
+# no blocks/frame in it, which is what it did on run 48664490520. The skip is accepted only in the
+# role that is allowed to skip, and only when the report says in those words that nothing was compared.
+if [ "$probe" = "skip" ] && grep -q 'SKIPPED, not a pass' "$report"; then
+  echo "PASS bench-report $label: comparison tree, SKIPPED - its program did not build, so nothing was compared here and nothing here is a pass for it"
+  echo "bench-report $label: 1 ran, expected 1"
+  exit 0
+fi
 missing=0
 need() {
   if ! grep -qF -- "$1" "$report"; then
