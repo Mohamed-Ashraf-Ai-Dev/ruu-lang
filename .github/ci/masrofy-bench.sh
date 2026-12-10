@@ -171,18 +171,7 @@ run_shim_link_guard || exit 1
 
 # The delivery gate's refusal paths, with the bench state stubbed: a gate whose refusal nobody has watched is
 # a path we hope about, and this one was already caught waiting quietly while the bench was red.
-run_delivery_gate_tests() {
-  if [ ! -f tests/delivery-gate-refusals.sh ]; then
-    if [ "$probe" = "require" ]; then
-      echo "::error::$label: head tree, and it has no tests/delivery-gate-refusals.sh, so the delivery gate's refusals were never exercised"
-      return 1
-    fi
-    echo "== $label: comparison tree (role: skip), no tests/delivery-gate-refusals.sh in it, so the delivery gate's refusals are not exercised for this tree - this is a SKIP, not a pass"
-    return 0
-  fi
-  SLEEP=0 bash tests/delivery-gate-refusals.sh || { echo "::error::$label: the delivery gate does not refuse what it must refuse"; return 1; }
-}
-run_delivery_gate_tests || exit 1
+# The old copy-of-the-gate refusal test is gone; tests/delivery-gate-jq.sh drives the real script.
 
 run_probe() {
   local d=/tmp/fp-$label
