@@ -374,7 +374,11 @@ pub struct World {
   // sticky: see `step` for why a count that re-decides from scratch can flip on one ulp.
   pub sub: int64,
   pub sleep_enabled: bool,
-  pub sleep_lin: float64, pub sleep_ang: float64, pub sleep_after: float64,
+  // `sleep_lin` is derived from the pose criterion unless a caller sets it: a body may be admitted to
+  // sleep at the speed that drifts it exactly pose_tolerance over one quiet window, which is
+  // pose_tolerance / sleep_after. `sleep_lin_set` records whether a caller owns the value, so a later
+  // set_pose_tolerance recomputes a derived default and cannot clobber a deliberate one.
+  pub sleep_lin: float64, pub sleep_ang: float64, pub sleep_after: float64, pub sleep_lin_set: bool,
   pub steps: int64,
   pub bp_pairs: int64, pub n_contacts: int64, pub n_spec: int64,
   pub begin_events: int64, pub end_events: int64,
@@ -587,7 +591,7 @@ pub fn new(gx: float64, gy: float64) -> World {
     gx: g1, gy: g2, vel_iters: 10, pos_iters: 4, vel_cap: 50, cap_hits: 0, isl_root: -1, isl: Vec::new(), pose_tolerance: 8.33e-3, adapt_lin: 0.05, adapt_ang: 0.05,
     fixed_dt: 1.0 / 60.0, accum: 0.0, max_steps: 8, capped: 0, sub: 1,
     time_scale: 1.0, paused: false, max_frame: 0.25,
-    sleep_enabled: true, sleep_lin: 0.05, sleep_ang: 0.05, sleep_after: 0.5,
+    sleep_enabled: true, sleep_lin: 8.33e-3 / 0.5, sleep_ang: 0.05, sleep_after: 0.5, sleep_lin_set: false,
     steps: 0, bp_pairs: 0, n_contacts: 0, n_spec: 0,
     begin_events: 0, end_events: 0, began: Vec::new(), ended: Vec::new(), broke: Vec::new(), awake_count: 0, sleep_count: 0,
   };
@@ -613,6 +617,12 @@ pub fn set_iterations(w: &mut World, velocity: int64, position: int64) -> bool {
 pub fn set_pose_tolerance(w: &mut World, units: float64) -> bool {
   if units <= 0.0 { return false; }
   w.pose_tolerance = units;
+  // The admission threshold is derived from this one unless a caller set it: moving the pose
+  // criterion has to move the speed a body may be admitted at, or the two disagree the way they did
+  // when sleep_lin was an independent 0.05. A deliberate set_sleep owns the value and is left alone.
+  if !w.sleep_lin_set {
+    w.sleep_lin = if w.sleep_after > 0.0 { w.pose_tolerance / w.sleep_after } else { w.pose_tolerance };
+  }
   return true;
 }
 
@@ -627,6 +637,7 @@ pub fn set_sleep(w: &mut World, enabled: bool, linear: float64, angular: float64
     if !fin(linear) || !fin(angular) || !fin(after) { return false; }
     if linear <= 0.0 || angular <= 0.0 || after <= 0.0 { return false; }
     w.sleep_lin = linear;
+    w.sleep_lin_set = true;
     w.sleep_ang = angular;
     w.sleep_after = after;
   }
@@ -6503,6 +6514,9 @@ pub fn load(w: &mut World, d: &Vec<float64>) -> bool {
   nw.sleep_ang = d[a as uint64];
   a += 1;
   nw.sleep_after = d[a as uint64];
+  // A loaded world carries the thresholds it was saved with, so the derived default must not
+  // overwrite them on the next set_pose_tolerance.
+  nw.sleep_lin_set = true;
   a += 1;
   nw.steps = d[a as uint64] as int64;
   a += 1;
