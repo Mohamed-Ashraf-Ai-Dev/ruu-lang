@@ -1,21 +1,18 @@
-// discspan - the monogram disc's interior run, proven in one program on one runner.
+// discspan - what the monogram disc's interior run costs, old path against new, in one program on one
+// runner and interleaved round by round.
 //
 // The fix: a translucent disc used to send every pixel of its interior through plot(), a framebuffer
 // read, a blend and a write each, because ring_dev only formed an interior run for an opaque colour.
 // Six monogram discs (alpha 46, radius 14) cost about 55 ns a pixel that way against 3.2 ns for the
-// span blend in the same program, which is 204 of the 251 us the category rows take in a steady
-// stats frame.
+// span blend in the same program, which is 204 of the 251 us the category rows take in a steady stats
+// frame.
 //
-// Two properties, both checked here and not in a report:
-//   PIXELS   the new path and the OLD ALGORITHM BELOW must land the same pixel values, counted pixel
-//            by pixel through px_get, at scale 1 and at scale 3.
-//   CONTROL  the same comparison against a disc one device pixel off centre must find differences, or
-//            the comparison cannot fail and proves nothing.
-//   COST     both paths timed in the same run, interleaved round by round, because two builds are
-//            never compared on this rig and one absolute number from one run is not a measurement.
-//
-// The old algorithm is copied here verbatim from gfx.llvm.ruu before the fix rather than imported:
-// a reference that moves with the code it checks is not a reference.
+// THE PIXELS ARE NOT COMPARED HERE. On the llvm seam every canvas is the one framebuffer, so two
+// canvases in one program are the same memory and comparing them reads clean whatever the code does -
+// the first version of this fixture did exactly that and reported zero mismatches against its own
+// control. The pixel comparison is discppm.ruu against discppm_offalpha.ruu, two builds and cmp, run by
+// .github/ci/disc-span-ab.sh. This file measures cost only, and the old algorithm is kept here verbatim
+// from gfx.llvm.ruu before the fix, as the thing to price.
 import gfx;
 import core;
 
@@ -45,76 +42,31 @@ fn old_disc(c: &mut gfx::Canvas, cx: int32, cy: int32, r: int32, color: uint32) 
   }
 }
 
-// How many pixels two canvases disagree on, over the whole buffer.
-fn mismatched(a: &gfx::Canvas, b: &gfx::Canvas) -> int64 {
-  var n: int64 = 0;
-  var y: int32 = 0;
-  while y < a.h {
-    var x: int32 = 0;
-    while x < a.w {
-      if gfx::px_get(a, x, y) != gfx::px_get(b, x, y) { n += 1; }
-      x += 1;
-    }
-    y += 1;
-  }
-  return n;
-}
-
-// Six discs, where the category rows put their monograms: radius 14 logical, alpha 46, on the card.
-fn draw_new(c: &mut gfx::Canvas, col: uint32, shift: int32) {
+// Six discs where the category rows put their monograms: radius 14 logical, alpha 46, at density 3.
+fn draw_new(c: &mut gfx::Canvas, col: uint32) {
   var i: int32 = 0;
   while i < 6 {
-    gfx::fill_circle(c, 44, 140 + i * 60 + shift, 14, col);
+    gfx::fill_circle(c, 44, 140 + i * 60, 14, col);
     i += 1;
   }
 }
 
-fn draw_old(c: &mut gfx::Canvas, col: uint32, s: int32, shift: int32) {
+fn draw_old(c: &mut gfx::Canvas, col: uint32) {
   var i: int32 = 0;
   while i < 6 {
-    old_disc(c, 44 * s, (140 + i * 60 + shift) * s, 14 * s, col);
+    old_disc(c, 44 * 3, (140 + i * 60) * 3, 14 * 3, col);
     i += 1;
   }
 }
 
 fn main() {
-  let bg: uint32 = 0x0B0F1AFF as uint32;
   let col = gfx::with_alpha(0x4C8DFFFF as uint32, 46);
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  gfx::clear(&mut c, 0x141A24FF as uint32);
 
-  // PIXELS at both scales: the app runs at 3, and 1 is where an off-by-one in the run bounds would
-  // hide behind the scale.
-  var s = 1;
-  while s <= 3 {
-    var a = gfx::new_canvas_scaled(360, 687, s);
-    var b = gfx::new_canvas_scaled(360, 687, s);
-    var k = gfx::new_canvas_scaled(360, 687, s);
-    gfx::clear(&mut a, bg);
-    gfx::clear(&mut b, bg);
-    gfx::clear(&mut k, bg);
-    draw_new(&mut a, col, 0);
-    draw_old(&mut b, col, s, 0);
-    draw_old(&mut k, col, s, 1);
-    let d = mismatched(&a, &b);
-    let dc = mismatched(&a, &k);
-    print("discspan scale " + to_string(s) + " pixels " + to_string(a.w * a.h)
-      + " mismatched " + to_string(d) + " control_mismatched " + to_string(dc)
-      + " new_checksum " + to_string(gfx::checksum(&a)) + " old_checksum " + to_string(gfx::checksum(&b)));
-    if d != 0 {
-      print("::error::discspan: the span path and the per-pixel path disagree on " + to_string(d)
-        + " pixel(s) at scale " + to_string(s) + ", so the fix is not pixel-identical");
-    }
-    if dc == 0 {
-      print("::error::discspan: a disc one device pixel off centre compared equal at scale "
-        + to_string(s) + ", so this comparison cannot fail and proves nothing");
-    }
-    s += 1;
-  }
-
-  // COST at scale 3, the density the app draws at, interleaved so a slow moment hits both paths.
-  var a3 = gfx::new_canvas_scaled(360, 687, 3);
-  var b3 = gfx::new_canvas_scaled(360, 687, 3);
-  gfx::clear(&mut a3, bg);
-  gfx::clear(&mut b3, bg);
+  // Interleaved round by round: a slow moment on the runner lands on both paths instead of on
+  // whichever one ran second. 2000 draws of six discs is about 20 ms of the span path and 400 ms of
+  // the per-pixel one, which is well above the millisecond clock's resolution.
   let iters: int64 = 2000;
   var round: int64 = 0;
   var new_ms: int64 = 0;
@@ -123,29 +75,29 @@ fn main() {
     var t = time::now_millis();
     var i: int64 = 0;
     while i < iters {
-      draw_new(&mut a3, col, 0);
+      draw_new(&mut c, col);
       i += 1;
     }
     new_ms = new_ms + (time::now_millis() - t);
     t = time::now_millis();
     var j: int64 = 0;
     while j < iters {
-      draw_old(&mut b3, col, 3, 0);
+      draw_old(&mut c, col);
       j += 1;
     }
     old_ms = old_ms + (time::now_millis() - t);
     round += 1;
   }
-  // 6 discs of radius 42 device pixels each draw: the pixel count the per-pixel path walks.
-  let discs: int64 = 6;
-  let px: int64 = discs * (2 * 42 + 3) * (2 * 42 + 3);
   let new_us = new_ms * 1000 / (iters * 3);
   let old_us = old_ms * 1000 / (iters * 3);
   var ratio: int64 = 0;
   if old_us > 0 { ratio = new_us * 1000 / old_us; }
-  print("discspan cost rounds 3 iters " + to_string(iters) + " discs " + to_string(discs)
+  print("discspan cost rounds 3 iters " + to_string(iters)
     + " new_ms " + to_string(new_ms) + " old_ms " + to_string(old_ms)
     + " new_us_per_draw " + to_string(new_us) + " old_us_per_draw " + to_string(old_us)
-    + " ratio_permille " + to_string(ratio)
-    + " px_per_draw " + to_string(px));
+    + " ratio_permille " + to_string(ratio));
+  if ratio >= 500 {
+    print("::error::discspan: the span path costs " + to_string(ratio)
+      + " permille of the per-pixel path, which is not the saving the fix exists for");
+  }
 }

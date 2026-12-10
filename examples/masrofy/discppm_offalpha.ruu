@@ -1,0 +1,29 @@
+// discppm_offalpha - the CONTROL for discppm: the same six discs at alpha 47 instead of 46, which moves
+// every blended pixel by about one level. It exists to be compared against discppm: if cmp cannot see
+// this, then the comparison cannot fail and a clean result from discppm proves nothing. Everything else
+// here is byte for byte discppm, including the canvas and the positions.
+//
+//
+//
+import gfx;
+import core;
+
+fn main() {
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  gfx::clear(&mut c, 0x141A24FF as uint32);
+  let ink: uint32 = 0x4C8DFFFF as uint32;
+  // The six the category rows draw: radius 14, alpha 46, the exact call ui::monogram makes.
+  var i: int32 = 0;
+  while i < 6 {
+    gfx::fill_circle(&mut c, 44, 140 + i * 60, 14, gfx::with_alpha(ink, 47));
+    i += 1;
+  }
+  // The other branches of the same function the fix touches, so the picture covers them too: an
+  // opaque disc (the run path that already existed), a ring with an inner edge, a radius that is not
+  // the row's, and a degenerate radius.
+  gfx::fill_circle(&mut c, 200, 120, 14, ink);
+  gfx::ring(&mut c, 200, 220, 14, 4, gfx::with_alpha(ink, 120));
+  gfx::fill_circle(&mut c, 200, 320, 13, gfx::with_alpha(ink, 47));
+  gfx::fill_circle(&mut c, 200, 400, 1, gfx::with_alpha(ink, 47));
+  print(gfx::ppm(&c));
+}
