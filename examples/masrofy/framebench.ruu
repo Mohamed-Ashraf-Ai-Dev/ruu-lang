@@ -60,6 +60,24 @@ fn main() {
   a.theme_t = 1000;
   a.digits_t = 1000;
   a.screen = screen;
+  // FB_ITEMS keeps only the first N transactions, so the number of drawn items can be cut while the
+  // screen and the chrome stay the same. If the leak is one block per drawn item, this is the axis that
+  // shows it; if it follows the pixels instead, the count will not move it.
+  let raw_i = os::env("FB_ITEMS") ?? "";
+  if string::char_len(raw_i) > 0 {
+    match string::parse_int(raw_i) {
+      Ok(n) => {
+        if n >= 0 && (n as uint64) < a.st.txns.len() {
+          var keep: Vec<core::Txn> = Vec::new();
+          var j: uint64 = 0;
+          while j < (n as uint64) { keep.push(a.st.txns[j]); j += 1; }
+          a.st.txns = keep;
+        }
+      }
+      Err(e) => { }
+    }
+  }
+  print("masrofy framebench items " + to_string(a.st.txns.len()));
   a.from = 0;
   var c = gfx::new_canvas(360, 780);
   // The first frame, cold: fresh app, fresh canvas, no shadow built and no mask baked. This is the frame
