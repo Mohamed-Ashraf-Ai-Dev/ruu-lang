@@ -229,9 +229,18 @@ fn main() {
   // established before this pinned value or this tolerance is touched. A range rather than an exact
   // value because which exact value a build produces depends on the arithmetic path, and that path is
   // allowed to change.
+  //
+  // Re-pinned once, for physics. The pin above went red at 0.55 and 0.43 per cent (3.2986070103059815
+  // to 3.2805850121356643 and 3.113953323763651 to 3.1005908026317055), which is four orders of
+  // magnitude past the arithmetic-path shift this tolerance exists to absorb, so it was the physics.
+  // The cause is the two-support-point face manifold: a separated pair is now solved onto the surface
+  // instead of settling 0.005 inside it, so two unit boxes close to a gap of exactly 1.0 instead of
+  // stopping 0.0014 short of touching, and a row of ten transmits the push differently. The tolerance
+  // stayed at 1e-6 and the lower bounds stayed where they were; only the pinned values moved. A red
+  // here again means the same question, answered the same way before anything is touched.
   let ph_ok = ph_ten.0 < 0.07 && ph_ten.1 == 0.0 && ph_sixty.0 > 3.2 && ph_sixty.1 > 3.0 &&
-    fmath::abs(ph_sixty.0 - 3.2986070103059815) <= 1.0e-6 &&
-    fmath::abs(ph_sixty.1 - 3.113953323763651) <= 1.0e-6 &&
+    fmath::abs(ph_sixty.0 - 3.2805850121356643) <= 1.0e-6 &&
+    fmath::abs(ph_sixty.1 - 3.1005908026317055) <= 1.0e-6 &&
     fmath::abs(ph_sixty.0 - ph_sixty.1) < 0.2;
   print((if ph_ok { "PASS " } else { "FAIL " }) +
     "a row of ten crates at 10 units of force moves the first " + to_string(ph_ten.0) +

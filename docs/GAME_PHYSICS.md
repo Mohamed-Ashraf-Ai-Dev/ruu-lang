@@ -36,7 +36,8 @@ fn main() {
 - Solver: sequential impulses with warm starting across steps, a 2x2 block solve for two-point
   manifolds (that is what makes stacks stand), restitution, friction with two tangent directions,
   and a separate position pass with `SLOP` 0.005 and `BETA` 0.2 so penetration is removed without
-  adding energy.
+  adding energy. Where a resting body actually ends up depends on how its contact began, which is not
+  obvious and costs an evening when it is found the hard way: see *What a body rests at* below.
 - Joints: distance, revolute (with limits and a motor), prismatic (with limits and a motor), weld.
 - CCD: substeps the step so no body moves more than one of its own extents per substep. The count
   comes from the fastest body in the world, measured against the world's reference step and
@@ -189,6 +190,32 @@ Cost of 16/8 against 10/4 on the 100-body pile: 60 ms/step against 56, about 7%.
 stays 10/4, and a game that builds towers taller than about ten boxes should call
 `set_iterations(&mut w, 16, 8)`. That is a stated limit, not a fix: the real answer for very tall
 stacks is a block solver over the whole stack, which is not in this module.
+
+## What a body rests at
+
+A resting contact does not always settle in the same place, and the difference is 0.005 world units,
+which is 0.3 pixels at 60 px per unit and enough to make two scenes disagree about where the ground
+is. Measured on a 1x1 box against a static floor whose face is y 9.5, gravity 10, 240 steps, js
+backend, where 9.0 is flush and 9.005 is `SLOP` inside the surface:
+
+| how the contact began | where the box ends |
+| --- | --- |
+| fell into contact (starts at 6.0) | 9.0, exactly on the surface |
+| started 0.4 inside (starts at 9.4) | 9.005, exactly `SLOP` inside |
+| started 0.9 inside (starts at 9.9) | 9.002454619813383 |
+
+The rule: a pair whose closest features are still apart when the contact is created is a speculative
+contact, and a face pair that meets that way gets two support points and is solved onto the surface,
+where it stays. A pair that is already interpenetrating when it is created takes the position pass
+instead, and that pass corrects only penetration deeper than `SLOP`, so it leaves the pair exactly
+`SLOP` inside. In practice: a body dropped, thrown or stepped onto a surface rests on it, and a body
+placed inside a surface, or one whose contact was established while overlapping, rests 0.005 inside
+it. Both are stable; they are just different places.
+
+This is why a pose a scene asserts is worth re-measuring rather than deriving. A box that was placed
+overlapping a floor and one that fell onto the same floor are both settled and both asleep, 0.005
+apart, and nothing in the world reports which case you are in. If a scene needs the geometric rest, let
+the body arrive at the surface rather than starting inside it.
 
 ## A character controller
 
@@ -371,8 +398,9 @@ already applied that), plus any conveyor. `point_velocity_x/y(w, id, x, y)` is w
   this rule the character did not move at all (x 2.0 to 2.0) and on a tilting box it was airborne in half a
   second.
 - A platform that does not spin carries nothing: the same character stayed at x 2.0 for 45 frames.
-- A crate on the same spinning platform is dragged by the contact alone, 0.34093690473145016 units from where
-  it started after 0.25 rad, so a rotation carry that moved only characters would be wrong.
+- A crate on the same spinning platform is dragged by the contact alone, 0.33699999999999997 units from
+  where it started after 0.25 rad (0.34093690473145016 measured before a face pair could be solved
+  with two support points), so a rotation carry that moved only characters would be wrong.
 
 What this does not model: a real spinning platform throws a body outward unless friction holds it. A character
 has no friction coefficient in this module, so the surface carry is exact and there is no centrifugal drift. A

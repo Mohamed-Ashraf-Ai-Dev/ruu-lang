@@ -31,6 +31,14 @@
 // would build the pair earlier and would not stop the body, because the pair was already being built -
 // the contact the solver needed was the one the merge threw away. This file exists to keep that
 // distinction: the numbers moved by a filter on a separation, not by a margin.
+//
+// NOT A PHYSICS SIGNAL IN A SWEEP. Every number in the AFTER table above prints identically on the tree
+// before and after the two-support-point face manifold, so a diff in this file between two trees is a
+// fixture change and not a physics one. It reads that way in the sweep table too, and the reason is
+// structural: this scene's part sits far from the body's centre, so the pair that matters is a compound
+// merge, and the two-support-point path is single-shape only. If a sweep ever shows this file moving,
+// the first question is what changed about the merge or about single-shape detection, not about rest
+// heights.
 import fmath;
 import physics;
 
