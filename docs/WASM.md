@@ -11,6 +11,13 @@ Build a page with:
 `out/program.html` is one file: the program as WebAssembly (base64), and a small script that
 loads it, copies the framebuffer to a canvas and forwards events. Nothing else is in the page.
 
+Two canvases can be in that page, and they are not interchangeable. `#screen` is the surface the
+host copies the software rasterizer into; on a program that does not use that path it stays at its
+default 300x150 and hidden. `gl::start` creates and appends its own canvas instead, so a gl
+program draws on a canvas that is not `#screen`. When you go looking for your pixels, read the
+canvas your program created: `document.querySelector('canvas:not(#screen)')`, or the element
+`gl::start_in` mounted for you.
+
 ## export fn
 
 ```ruu fragment

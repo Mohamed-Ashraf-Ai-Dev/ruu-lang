@@ -1,0 +1,106 @@
+// Waking: a sleeping body must be in the same state, after one step of being awake, as a body that never slept.
+//
+// A sleeping body is skipped by the force integration, so before this fix a body woken mid-step missed the
+// gravity that the same body would have had if it had never slept, while still receiving the stored support
+// impulse at warm start. The result was a different answer, not a slower one: the (ah) crate ended 0.0113 units
+// short at 60 units/s. The fix integrates forces for sleeping bodies too and zeroes their velocity again before
+// the sleep verdict, so a sleeping body is never short of a step of forces and its velocity reads 0.0 at the end
+// of every step.
+import fmath;
+import physics;
+
+// The (ah) scene: a crate resting on a floor, asleep, then a ball arrives from the left at `speed`. Returns the
+// crate's final x.
+fn nap_x(allow_sleep: bool, speed: float64, mu: float64) -> float64 {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  let fl = physics::add_static_box(&mut w, 0.0, 100.0, 400.0, 20.0);
+  let crate = physics::add_box(&mut w, 0.0, 89.0, 10.0, 10.0, 1.0);
+  let f1 = physics::set_friction(&mut w, fl, mu);
+  let f2 = physics::set_friction(&mut w, crate, mu);
+  if !allow_sleep { physics::set_allow_sleep(&mut w, crate, false); }
+  var i: int64 = 0;
+  while i < 120 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let ball = physics::add_circle(&mut w, -30.0, 89.0, 2.0, 1.0);
+  physics::set_velocity(&mut w, ball, speed, 0.0);
+  i = 0;
+  while i < 60 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  return physics::x(&w, crate);
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (wa) The wake transient. A crate rests asleep on a floor, is woken by a touch, and must not sink and must not
+  // jitter: the tolerances are stated here and not chosen after the run. Sink is at most 0.02 units below where it
+  // rested, the speed during the transient never exceeds 0.5 units/s, it is back under 0.01 units/s by the end,
+  // and after 120 steps it rests at the same y as a crate that never slept, within 1e-9. At the fixed 10/4
+  // iteration counts, so a fix that needs more iterations to hide a transient shows up here.
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 0.0, 100.0, 400.0, 20.0);
+  let crate = physics::add_box(&mut w, 0.0, 89.0, 10.0, 10.0, 1.0);
+  var i: int64 = 0;
+  while i < 120 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let slept = physics::is_sleeping(&w, crate);
+  let y_rest = physics::y(&w, crate);
+  let woke = physics::wake(&mut w, crate);
+  var sink = 0.0;
+  var peak = 0.0;
+  i = 0;
+  while i < 120 {
+    physics::step(&mut w, 1.0 / 60.0);
+    let dy = physics::y(&w, crate) - y_rest;
+    if dy > sink { sink = dy; }
+    let v = fmath::abs(physics::velocity_y(&w, crate)) + fmath::abs(physics::velocity_x(&w, crate));
+    if v > peak { peak = v; }
+    i += 1;
+  }
+  let y_after = physics::y(&w, crate);
+  let v_after = fmath::abs(physics::velocity_y(&w, crate)) + fmath::abs(physics::velocity_x(&w, crate));
+  var n = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut n, 1.0 / 60.0);
+  physics::set_iterations(&mut n, 10, 4);
+  physics::add_static_box(&mut n, 0.0, 100.0, 400.0, 20.0);
+  let nbox = physics::add_box(&mut n, 0.0, 89.0, 10.0, 10.0, 1.0);
+  let nsleep = physics::set_allow_sleep(&mut n, nbox, false);
+  i = 0;
+  while i < 240 { physics::step(&mut n, 1.0 / 60.0); i += 1; }
+  let y_ctrl = physics::y(&n, nbox);
+  let wa_ok = slept && woke && nsleep && sink <= 0.02 && peak <= 0.5 && v_after <= 0.01 &&
+    fmath::abs(y_after - y_ctrl) <= 1.0e-9;
+  print((if wa_ok { "PASS " } else { "FAIL " }) + "(wa) a crate woken by a touch: rested at y " +
+    to_string(y_rest) + ", sank at most " + to_string(sink) + " (bound 0.02), peak speed " + to_string(peak) +
+    " (bound 0.5), settled at y " + to_string(y_after) + " with speed " + to_string(v_after) +
+    ", against a never-sleeping crate at " + to_string(y_ctrl));
+  if !wa_ok { fails += 1; }
+
+  // (wc) The friction-0 arm, which is what isolated the mechanism in the first place: with the floor and the crate
+  // frictionless the (ah) gap is floating-point zero on both sides of the fix, so the fix cannot be "made to work"
+  // by changing friction behaviour. The gap must stay 0.0 exactly here, not merely small.
+  let f_sleep = nap_x(true, 60.0, 0.0);
+  let f_wake = nap_x(false, 60.0, 0.0);
+  let wc_ok = f_sleep == f_wake;
+  print((if wc_ok { "PASS " } else { "FAIL " }) + "(wc) friction-0 arm of the (ah) scene: sleeping crate at x " +
+    to_string(f_sleep) + ", never-sleeping at " + to_string(f_wake) + ", gap " + to_string(f_sleep - f_wake) +
+    " - must be exactly 0.0");
+  if !wc_ok { fails += 1; }
+
+  // (wd) The (ah) acceptance. Three regimes, one threshold: at 60 units/s the world takes one substep, at 600 it
+  // takes four, at 6000 the sweep caps it back to one. The crate's final x must match the never-sleeping control
+  // to within 1e-14, which is a few ulps: the remaining difference is floating-point associativity between two
+  // orders of the same arithmetic, NOT a modelling error, and it is recorded this way so nobody later "fixes" it
+  // by loosening something else. 600/4 was already 0.0 before the fix and must stay 0.0 exactly.
+  let g60 = nap_x(true, 60.0, 0.4) - nap_x(false, 60.0, 0.4);
+  let g600 = nap_x(true, 600.0, 0.4) - nap_x(false, 600.0, 0.4);
+  let g6000 = nap_x(true, 6000.0, 0.4) - nap_x(false, 6000.0, 0.4);
+  let wd_ok = fmath::abs(g60) <= 1.0e-14 && g600 == 0.0 && fmath::abs(g6000) <= 1.0e-14;
+  print((if wd_ok { "PASS " } else { "FAIL " }) + "(wd) (ah) acceptance, crate x against the never-sleeping " +
+    "control: 60/1 " + to_string(g60) + ", 600/4 " + to_string(g600) + ", 6000/1 " + to_string(g6000) +
+    " (bound 1e-14, and 600/4 exactly 0.0)");
+  if !wd_ok { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}
