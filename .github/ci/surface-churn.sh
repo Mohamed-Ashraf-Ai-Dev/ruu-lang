@@ -37,6 +37,38 @@ sc_frames() { sc_log | grep -o 'frame [0-9][0-9]*' | sed 's/frame //' | sort -n 
 # right on a good day - the surface must not move at all once it exists.
 sc_handoffs() { sc_log | grep -c 'gfx: surface replaced'; }
 
+# A tap that lands on the app's window, not merely on the screen. Run 48477068365 (16 KB) had three
+# taps that left no touch line at all - another window had focus - and a tap that never arrives is not
+# evidence about the app. So: check what has focus, bring the app back if it is not it, tap, and only
+# then ask whether the program drew.
+sc_tap() { # x, y -> 0 when the app logged a touch
+  local x=${1:-540} y=${2:-300} t0 t1 i try
+  t0=$(sc_log | grep -c 'touch: window raw=')
+  try=0
+  while [ "$try" -lt 4 ]; do
+    if ! adb shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus | grep -q "${PKG:-com.moashraf.masrofy}"; then
+      sc_say "the app does not have focus ($(adb shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus | tr -d '\r')), bringing it to the front"
+      adb shell am start -n "${PKG:-com.moashraf.masrofy}/dev.ruu.app0.MainActivity" >/dev/null 2>&1 || true
+      sleep 2
+    fi
+    adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+    adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
+    if [ $((try % 2)) -eq 0 ]; then
+      adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
+    else
+      adb shell input touchscreen tap "$x" "$y" >/dev/null 2>&1 || true
+    fi
+    i=0
+    while [ "$i" -lt 8 ]; do
+      t1=$(sc_log | grep -c 'touch: window raw=')
+      [ "${t1:-0}" -gt "$t0" ] && return 0
+      sleep 1; i=$((i+1))
+    done
+    try=$((try+1))
+  done
+  return 1
+}
+
 assert_surface_stable() { # label, seconds
   local label=$1 secs=$2 c d f0 f1 disp applied ho i
   i=0
@@ -62,25 +94,11 @@ assert_surface_stable() { # label, seconds
   # frame - and the two steps are asserted separately, because run 48470340082 showed a tap that
   # never reached the app at all (no touch line in the device log) being reported as an app that did
   # not draw. A tap that did not arrive is not evidence about the program.
-  # The screen may be asleep on a slow emulator, and a sleeping screen swallows the tap: wake it
-  # and dismiss the keyguard first, so a tap that does not arrive means something else.
-  adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
-  adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
-  local try=0 t0 t1
+  local t0 t1
   t0=$(sc_log | grep -c 'touch: window raw=')
-  while [ "$try" -lt 3 ]; do
-    adb shell input tap "${SC_TAP_X:-540}" "${SC_TAP_Y:-300}" >/dev/null 2>&1 || true
-    i=0
-    while [ "$i" -lt 8 ]; do
-      t1=$(sc_log | grep -c 'touch: window raw=')
-      [ "${t1:-0}" -gt "$t0" ] && break
-      sleep 1; i=$((i+1))
-    done
-    t1=$(sc_log | grep -c 'touch: window raw=')
-    [ "${t1:-0}" -gt "$t0" ] && break
-    try=$((try+1))
-  done
-  [ "${t1:-0}" -gt "$t0" ] || sc_fail "$label: a tap at ${SC_TAP_X:-540},${SC_TAP_Y:-300} never reached the app (touch lines $t0 -> ${t1:-0}), so the input never got to the window and nothing about drawing was tested"
+  sc_tap "${SC_TAP_X:-540}" "${SC_TAP_Y:-300}" \
+    || sc_fail "$label: four taps at ${SC_TAP_X:-540},${SC_TAP_Y:-300} never reached the app (touch lines $t0 -> $(sc_log | grep -c 'touch: window raw=')), so the input never got to the window and nothing about drawing was tested"
+  t1=$(sc_log | grep -c 'touch: window raw=')
   i=0
   while [ "$i" -lt 15 ]; do
     f1=$(sc_frames)

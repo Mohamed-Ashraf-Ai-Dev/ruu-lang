@@ -297,9 +297,12 @@ recreate() { # $1 = label
 
   wait_count 'surface created again; the program thread is already running' $((a0 + 1)) 40 \
     || fail "recreation $label: the recreated activity's surfaceCreated was not refused a second program (expected the 'already running' line). Without it this run did not reach the state that used to start a second render thread"
+  # Two hand-offs per recreation, and that is the whole point of the count: one when the surface is
+  # taken away (the render thread applies the null window) and one when the new instance's surface
+  # arrives. Anything else - a third from a padding change, or none - fails the run.
   h=$(count_of 'gfx: surface replaced')
-  [ "$h" = "$((HANDOFFS + 1))" ] \
-    || fail "recreation $label: the gfx layer was handed a surface $h times, expected exactly $((HANDOFFS + 1)): one hand-off per recreation and no others"
+  [ "$h" = "$((HANDOFFS + 2))" ] \
+    || fail "recreation $label: the gfx layer was handed a surface $h times, expected exactly $((HANDOFFS + 2)): the surface going away and the new one arriving, and nothing else"
   HANDOFFS=$h
   say "recreation $label: surface destroyed and handed off (gfx hand-offs $h), second program refused (control fired)"
 }
@@ -324,27 +327,11 @@ check_one_program() { # $1 = label, $2 = highest frame number before the recreat
   # the tap arriving is asserted on its own first. Run 48470344166 failed here because the frame
   # never came while nothing had touched the app; run 48470340082 failed here because the tap never
   # reached the app at all, and the two are not the same fact.
-  # The screen may be asleep on a slow emulator, and a sleeping screen swallows the tap: wake it
-  # and dismiss the keyguard first, so a tap that does not arrive means something else.
-  adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
-  adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
-  local t0 t1 try
+  local t0 t1
   t0=$(count_of 'touch: window raw=')
-  try=0
-  while [ "$try" -lt 3 ]; do
-    adb shell input tap 540 300 >/dev/null 2>&1 || true
-    i=0
-    while [ "$i" -lt 8 ]; do
-      t1=$(count_of 'touch: window raw=')
-      [ "${t1:-0}" -gt "$t0" ] && break
-      sleep 1; i=$((i+1))
-    done
-    t1=$(count_of 'touch: window raw=')
-    [ "${t1:-0}" -gt "$t0" ] && break
-    try=$((try+1))
-  done
-  [ "${t1:-0}" -gt "$t0" ] \
-    || fail "$label: a tap at 540,300 never reached the app after the recreation (touch lines $t0 -> ${t1:-0}), so the input never got to the window and nothing about drawing on the new surface was tested"
+  sc_tap 540 300 \
+    || fail "$label: four taps at 540,300 never reached the app after the recreation (touch lines $t0 -> $(count_of 'touch: window raw=')), so the input never got to the window and nothing about drawing on the new surface was tested"
+  t1=$(count_of 'touch: window raw=')
   say "$label: the tap reached the app after the recreation (touch lines $t0 -> $t1)"
   wait_frames_above "$before_frames" 40 \
     || fail "$label: the app received a touch after the recreation and no frame above $before_frames followed, so the recreated surface was never drawn on"
