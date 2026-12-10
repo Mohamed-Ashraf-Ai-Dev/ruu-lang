@@ -1,0 +1,45 @@
+// Four ways a bytes local ESCAPES the block it was built in. In each one the binding must NOT be freed
+// at scope end, because something outside still holds the block: freeing it would be a use-after-free,
+// which is worse than the leak. The counter proves the free was withheld: one block a call stays live.
+struct Holder { b: bytes, n: int64 }
+
+fn make(s: string) -> bytes {
+  let x = binary::from_utf8(s);
+  return x;                      // escapes by return
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  let mode = args[0];
+  let n = string::parse_int(args[1])?;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  var keep: Vec<bytes> = Vec::new();
+  while i < n {
+    let s: string = "hello";
+    if mode == "field" {
+      let x = binary::from_utf8(s);
+      let h = Holder { b: x, n: 1 };   // escapes into a struct field
+      acc += binary::len(h.b) as int64;
+    } else if mode == "push" {
+      let x = binary::from_utf8(s);
+      keep.push(x);                    // escapes into a Vec that outlives the block
+      acc += 1;
+    } else if mode == "return" {
+      let y = make(s);                 // the callee's block escapes to this frame
+      acc += binary::len(y) as int64;
+    } else if mode == "free" {
+      // THE CONTROL: the same block, read only through a value-returning native, so nothing escapes and
+      // the binding must be freed. Zero blocks a call is what a withheld free must NOT look like.
+      let x = binary::from_utf8(s);
+      acc += binary::len(x) as int64;
+    } else {
+      print("unknown mode: " + mode);
+      return core::ok(());
+    }
+    i += 1;
+  }
+  if mode == "push" { acc += keep.len() as int64; }
+  print("acc=" + to_string(acc));
+  return core::ok(());
+}

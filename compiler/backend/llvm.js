@@ -3761,6 +3761,10 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
   return ok && seen > 0;
 }
 
+// Natives that read a bytes block and hand back a VALUE: they cannot carry a pointer out of the block,
+// so a local read only through them may still be freed at scope end.
+const BYTES_PLAIN_READS = new Set(['binary::len', 'binary::get', 'binary::compare', 'binary::equal_ct']);
+
 // Natives that read a string and hand back a NUMBER: the block they read cannot leave the frame
 // through them, so a local read only through one of these may still be freed at scope end. This is a
 // list and not a wildcard on purpose - string::trim, string::to_upper, string::slice and their
@@ -3801,6 +3805,12 @@ function onlyPlainReads(name, nodes, argOk = null) {
     // corruption direction.
     else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
       && TAG_PREDICATES.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    // The bytes readers that hand back a VALUE and keep no pointer into the block: len returns the
+    // length, get returns one byte's value (std_ok_i64, not a view), compare and equal_ct return an
+    // ordering or a bool. A reader that returned a pointer into the block would be a different case and
+    // is not on this list.
+    else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+      && BYTES_PLAIN_READS.has(n.callee.segments.join('::')) && n.args && n.args.length >= 1 && isS(n.args[0])) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
     else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
@@ -9709,7 +9719,7 @@ class FnGen {
         // itself is freed at the end, which is the same block by another route.
         {
           const cell = this.scope.get(s.name);
-          const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield);
+          const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield);
           // A promoted local's record is inside its cell, and the cell may outlive this frame (that
           // is what promotion is for), so the release belongs to whoever frees the cell, not here.
           if (cell && cell.append && !slotFree && !this.promote?.has(s.name)) this.frees().push({ name: s.name, appendCell: true });
@@ -12641,6 +12651,11 @@ FnGen.prototype.call = function (e) {
     // A string the native built belongs to this expression: the consumers that keep no pointer
     // (concatenation, comparison, print, len, a let whose only uses are plain reads) release it.
     // A native the table does not call fresh is handed on unmarked, which leaks rather than frees.
+    // A bytes block the native built belongs to this expression too: every return path of the natives
+    // in FRESH_BYTES_NATIVES allocates a new bin block, so the caller's binding may free it at scope
+    // end. A native outside that table is handed on unmarked, which leaks rather than frees - the safe
+    // direction, and the one the table's own comment says is deliberate.
+    if (n.ret === 'ptr' && typeName(e.ty) === 'bytes' && FRESH_BYTES_NATIVES.has(n.c)) return fresh(rv);
     if (n.ret === 'ptr' && typeName(e.ty) === 'string' && ownedStringReturn(t.fn)) return fresh(rv);
     // A native that builds the Result it returns: the wrapper is this expression's block, and the
     // payload inside it is what `?` hands on. Without this the wrapper and the payload both leak,
