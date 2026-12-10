@@ -107,8 +107,8 @@ assert_surface_stable() { # label, seconds
   done
   sc_say "$label: the tap reached the app (touch lines $t0 -> $t1), frame $f0 -> ${f1:-none}"
   [ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] || sc_fail "$label: the app received the touch and drew no frame in 15 s (frame ${f0:-none} -> ${f1:-none}), so the picture is not moving under a finger"
-  [ "$applied" = "1" ] || sc_fail "$label: the insets padding was applied $applied times ($disp dispatches); it must be applied once per instance, before the surface exists, with the rest counted and ignored
+  [ "$applied" = "1" ] || sc_fail "$label: the insets padding was applied $applied times ($disp dispatches); it must be applied once per instance, before the surface exists, with the rest counted and ignored"
   ho=$(sc_handoffs)
-  [ "$ho" = "1" ] || sc_fail "$label: the gfx layer was handed a surface $ho times in a launch nobody touched; it must be handed exactly one, because a hand-off is the event that a build without the EGL rebuild cannot survive and the event that reset the presented-frame count under the beat""
+  [ "$ho" = "1" ] || sc_fail "$label: the gfx layer was handed a surface $ho times in a launch nobody touched; it must be handed exactly one, because a hand-off is the event that a build without the EGL rebuild cannot survive and the event that reset the presented-frame count under the beat"
   echo "PASS surface: created 1, destroyed 0, one gfx hand-off, over $secs s idle, frame $f0 -> $f1 on a tap, inset dispatches $disp applied 1"
 }

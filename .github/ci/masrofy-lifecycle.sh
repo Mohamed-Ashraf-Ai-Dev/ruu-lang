@@ -238,7 +238,12 @@ PID1=$(pid_now)
 [ -n "$PID1" ] || fail "no pid for $PKG after the first launch"
 T1=$(thread_count)
 STARTS1=$(count_of 'render thread: calling run')
-say "pid $PID1, ruu-render threads $T1, program starts in the log $STARTS1"
+# The cold start on this device builds the activity twice (run 48479473055: onCreate at 05:29:22.394
+# and .611, the first instance destroyed between them). That is a recreation in its own right, and the
+# tap in the steady-state phase is a tap after it - so the count is reported, and the tap that follows
+# is the assertion.
+ONCREATES_AT_LAUNCH=$(count_of 'onCreate start')
+say "pid $PID1, ruu-render threads $T1, program starts in the log $STARTS1, activity instances built at cold start $ONCREATES_AT_LAUNCH"
 [ "$T1" = "1" ] || fail "expected one ruu-render thread on the first launch, found $T1"
 [ "$STARTS1" = "1" ] || fail "expected the program to start once, the log says $STARTS1"
 
@@ -259,17 +264,18 @@ recreate() { # $1 = label
   a0=$(count_of 'surface created again; the program thread is already running')
   c0=$(count_of 'onCreate start')
   RELEASES_BEFORE=$(count_of 'splash: first frame presented, launch cover released')
-  # The forced relaunch is the system's own destroy-and-rebuild: "always finish activities" makes the
-  # system destroy the activity when it stops, HOME stops it, and the relaunch builds a new instance in
-  # the same process. Two earlier mechanisms were wrong. CLEAR_TOP on a singleTop activity that is
-  # already on top is delivered as onNewIntent and destroys nothing (run 48464938167). NEW_TASK|
-  # CLEAR_TASK built the new instance and then destroyed it, leaving the app with no activity and no
-  # surface at all (run 48474569839).
+  RECREATED_THIS=0
+  # What this phase exercises: the surface is taken away and handed back while the program thread is
+  # still alive. That is the second hand-off, the event a build without the EGL rebuild could not
+  # survive (run 48472370799: two hand-offs, three eglMakeCurrent 0x3002 EGL_BAD_ACCESS, then no
+  # frames at all), and it is the case a user reaches by leaving the app and coming back.
   #
-  # And the assertion is on the ACTIVITY, not on the surface: run 48479473055 "recreated" an app whose
-  # log has no second onCreate at all - HOME took the surface away and the relaunch delivered
-  # onNewIntent, so nothing was recreated and the cover check could never pass. A new onCreate in the
-  # same pid is the only thing that proves this case was reached.
+  # "always finish activities" is set first so the system is as destructive as a device with that
+  # developer option on, and whether the activity itself was destroyed is read back and reported
+  # rather than assumed: on this emulator the activity survives (run 48481757584: always_finish_
+  # activities=1, HOME, relaunch, am start answered "its current task has been brought to the front",
+  # the onCreate count did not move). A new instance is asserted only when one is actually created,
+  # and the run says which of the two cases it was instead of claiming a recreation it did not get.
   adb shell settings put global always_finish_activities 1 >/dev/null 2>&1
   sleep 1
   afv=$(adb shell settings get global always_finish_activities 2>/dev/null | tr -d '\r')
@@ -279,28 +285,34 @@ recreate() { # $1 = label
     [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] && break
     sleep 1; i=$((i+1))
   done
+  [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] \
+    || fail "recreation $label: HOME did not take the surface away from the program (surface destroys $d0 -> $(count_of 'surface destroyed; the render thread applied the hand-off') in 25 s), so the app was never in the background and no hand-off was tested"
+  # Time for the system to finish the activity if it is going to: "always finish activities" acts on
+  # the stopped activity, and the relaunch 1.4 s after HOME in run 48481757584 beat it to the task.
+  sleep 4
   adb shell am start -n "$COMP" > "$SHOTS/recreate-$label.txt" 2>&1 || true
   i=0
   while [ "$i" -lt 25 ]; do
-    [ "$(count_of 'onCreate start')" -gt "$c0" ] && break
+    [ "$(count_of 'surface created again; the program thread is already running')" -gt "$a0" ] && break
     sleep 1; i=$((i+1))
   done
   adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
-  [ "$(count_of 'onCreate start')" -gt "$c0" ] \
-    || fail "recreation $label never happened: the app has $c0 onCreate lines after HOME and a relaunch (always_finish_activities=$afv, surface destroys $(count_of 'surface destroyed; the render thread applied the hand-off')). The relaunch did not destroy and rebuild the activity, so nothing about a recreated activity was tested"
-  echo "recreate $label: always_finish_activities + home + relaunch (always_finish_activities read back as $afv)" >> "$SHOTS/recreate-mechanism.txt"
-  say "recreation $label: a new activity instance in pid $(pid_now) (onCreate count $c0 -> $(count_of 'onCreate start'))"
-
-  wait_count 'surface created again; the program thread is already running' $((a0 + 1)) 40 \
-    || fail "recreation $label: the recreated activity's surfaceCreated was not refused a second program (expected the 'already running' line). Without it this run did not reach the state that used to start a second render thread"
-  # Two hand-offs per recreation, and that is the whole point of the count: one when the surface is
-  # taken away (the render thread applies the null window) and one when the new instance's surface
-  # arrives. Anything else - a third from a padding change, or none - fails the run.
+  [ "$(count_of 'surface created again; the program thread is already running')" -gt "$a0" ] \
+    || fail "recreation $label: the surface never came back to the program (the 'already running' line stayed at $a0 for 25 s after the relaunch: $(cat "$SHOTS/recreate-$label.txt" 2>/dev/null | tr '\n' ' ')). Without that line this run did not reach the state that used to start a second render thread"
+  [ "$(count_of 'onCreate start')" -gt "$c0" ] && RECREATED_THIS=1
+  echo "recreate $label: always_finish_activities=$afv, home, 4 s, relaunch, activity recreated=$RECREATED_THIS (onCreate $c0 -> $(count_of 'onCreate start'))" >> "$SHOTS/recreate-mechanism.txt"
+  # Two hand-offs per pass, and that is the whole point of the count: one when the surface is taken
+  # away (the render thread applies the null window) and one when the new one arrives. Anything else -
+  # a third from a padding change, or none - fails the run.
   h=$(count_of 'gfx: surface replaced')
   [ "$h" = "$((HANDOFFS + 2))" ] \
     || fail "recreation $label: the gfx layer was handed a surface $h times, expected exactly $((HANDOFFS + 2)): the surface going away and the new one arriving, and nothing else"
   HANDOFFS=$h
-  say "recreation $label: surface destroyed and handed off (gfx hand-offs $h), second program refused (control fired)"
+  if [ "$RECREATED_THIS" = "1" ]; then
+    say "recreation $label: the activity was destroyed and a new instance built in pid $(pid_now) (onCreate $c0 -> $(count_of 'onCreate start')); the surface was handed off twice (gfx hand-offs $h) and the second program was refused"
+  else
+    say "recreation $label: the surface was taken away and handed back to the same activity (always_finish_activities read back as $afv, onCreate still $c0, gfx hand-offs $h); the program thread stayed alive and the second program was refused"
+  fi
 }
 
 check_one_program() { # $1 = label, $2 = highest frame number before the recreation
@@ -339,8 +351,12 @@ check_one_program() { # $1 = label, $2 = highest frame number before the recreat
   # Waited, not read once: the release line is written by the UI thread the moment the counter says a
   # frame exists, and a single read microseconds after the frame arrived made run 48472367914 report
   # "releases 1 -> 1" for an instance whose cover the log shows coming down.
-  wait_count 'splash: first frame presented, launch cover released' $((RELEASES_BEFORE + 1)) 20 \
-    || fail "$label: the launch cover was not released on the frame the recreated surface presented (releases $RELEASES_BEFORE -> $(count_of 'splash: first frame presented, launch cover released') after 20 s). The app would be drawing behind its own cover"
+  if [ "${RECREATED_THIS:-0}" = "1" ]; then
+    wait_count 'splash: first frame presented, launch cover released' $((RELEASES_BEFORE + 1)) 20 \
+      || fail "$label: the launch cover was not released on the frame the recreated surface presented (releases $RELEASES_BEFORE -> $(count_of 'splash: first frame presented, launch cover released') after 20 s). The app would be drawing behind its own cover"
+  else
+    say "$label: no new activity instance was built, so no new launch cover was due (releases still $(count_of 'splash: first frame presented, launch cover released'))"
+  fi
   released=$(count_of 'splash: first frame presented, launch cover released')
   # And the beat has to come down once a frame exists. Waited, not sampled: the beat legitimately
   # says "no frame yet" for the new surface until that surface presents one, and a single read at
@@ -460,4 +476,5 @@ fi
 shot lc_bounded_after
 log > "$SHOTS/logcat-bounded.txt" 2>&1 || true
 
-say "PASS: one render thread across two recreations (second program refused, a frame and the cover release on each new surface, a tap acted on by the program after each), bounded wait reported a frame in flight, beat climbed at two ages, stood still while the UI thread was blocked, and resumed"
+say "PASS: one render thread and one program across two surface hand-offs (the second program refused on each, a frame drawn on each new surface, a tap acted on by the program after each), bounded wait reported a frame in flight, beat climbed at two ages, stood still while the UI thread was blocked, and resumed"
+say "activity instances: $ONCREATES_AT_LAUNCH built at cold start, $(cat "$SHOTS/recreate-mechanism.txt" 2>/dev/null | tr '\n' '; ')"

@@ -144,7 +144,7 @@ jobs:
       - name: Install the APK and drive every screen
         if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' }}
         env:
-          EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none' }}
+          EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072 -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072' }}
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-drive.sh
@@ -155,7 +155,7 @@ jobs:
       - name: Prove the app launches when the window never reports an inset
         if: ${{ inputs.insets == 'true' }}
         env:
-          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-insets.sh
@@ -163,7 +163,7 @@ jobs:
       - name: Prove the render-thread lifecycle and the launch-cover beat
         if: ${{ inputs.lifecycle == 'true' }}
         env:
-          EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none' }}
+          EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072 -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072' }}
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-lifecycle.sh
