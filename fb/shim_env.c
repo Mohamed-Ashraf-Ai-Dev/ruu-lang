@@ -282,7 +282,28 @@ void ruu_gfx_buf_blur_alpha(int64_t handle, int64_t radius) {
 int64_t ruu_gfx_fb_get(int64_t x, int64_t y) { cx_get++; if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return 0; unsigned char* p = fb + (y * fw + x) * 4; return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3]; }
 #include "../compiler/backend/fbrow/blend_row.h"
 void ruu_gfx_fb_blend_row(int64_t x, int64_t y, int64_t len, const unsigned char* src) { ruu_fb_blend_row_impl(fb, fw, fh, x, y, len, src); }
-void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) { cx_rect++; if (!fb) return; if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; } if (x + w > fw) w = fw - x; if (y + h > fh) h = fh - y; if (w <= 0 || h <= 0) return; for (int64_t r = y; r < y + h; r++) { unsigned char* p = fb + (r * fw + x) * 4; for (int64_t i = 0; i < w; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } } }
+// One pixel is four bytes and they are always stored in that order, whatever the host's endianness,
+// so the fill builds the four bytes once and copies the word: four byte stores a pixel became one
+// word store a pixel, and the bytes written are the same bytes in the same places. A union rather
+// than a cast, so the byte order cannot depend on how a pointer cast would be read.
+void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) {
+  cx_rect++;
+  if (!fb) return;
+  if (x < 0) { w += x; x = 0; }
+  if (y < 0) { h += y; y = 0; }
+  if (x + w > fw) w = fw - x;
+  if (y + h > fh) h = fh - y;
+  if (w <= 0 || h <= 0) return;
+  union { unsigned char b[4]; uint32_t w; } px;
+  px.b[0] = (unsigned char)((v >> 24) & 255);
+  px.b[1] = (unsigned char)((v >> 16) & 255);
+  px.b[2] = (unsigned char)((v >> 8) & 255);
+  px.b[3] = (unsigned char)(v & 255);
+  for (int64_t r = y; r < y + h; r++) {
+    unsigned char* p = fb + (r * fw + x) * 4;
+    for (int64_t i = 0; i < w; i++) { ((uint32_t*)p)[0] = px.w; p += 4; }
+  }
+}
 void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) { if (cx_on) cx_span++; if (!fb || len <= 0 || y < 0 || y >= fh) return; if (x < 0) { len += x; x = 0; } if (x + len > fw) len = fw - x; if (len <= 0) return; unsigned sa = (unsigned)(v & 255); if (sa == 0) return; unsigned sr = (unsigned)((v >> 24) & 255), sg = (unsigned)((v >> 16) & 255), sb = (unsigned)((v >> 8) & 255); unsigned char* p = fb + (y * fw + x) * 4; if (sa >= 255) { for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)sr; p[1] = (unsigned char)sg; p[2] = (unsigned char)sb; p[3] = 255; p += 4; } return; } for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)((sr * sa + p[0] * (255 - sa) + 127) / 255); p[1] = (unsigned char)((sg * sa + p[1] * (255 - sa) + 127) / 255); p[2] = (unsigned char)((sb * sa + p[2] * (255 - sa) + 127) / 255); p[3] = 255; p += 4; } }
 // The row composite's seam call: one call lands k device rows of one value, which is the same blend
 // blend_span does, in a loop, in C. It has to be defined here as well as in the device env

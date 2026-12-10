@@ -17609,10 +17609,18 @@ void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) {
   if (x + w > g_fb_w) w = g_fb_w - x;
   if (y + h > g_fb_h) h = g_fb_h - y;
   if (w <= 0 || h <= 0) return;
-  unsigned char r = (unsigned char)((v >> 24) & 255), g = (unsigned char)((v >> 16) & 255), b = (unsigned char)((v >> 8) & 255), a = (unsigned char)(v & 255);
+  // One pixel is four bytes in a fixed order whatever the target's endianness, so the fill builds
+  // the word once and stores it: four byte stores a pixel became one word store a pixel, writing the
+  // same bytes in the same places. A union rather than a pointer cast, so the byte order cannot
+  // depend on how a cast would be read.
+  union { unsigned char b[4]; uint32_t w; } px;
+  px.b[0] = (unsigned char)((v >> 24) & 255);
+  px.b[1] = (unsigned char)((v >> 16) & 255);
+  px.b[2] = (unsigned char)((v >> 8) & 255);
+  px.b[3] = (unsigned char)(v & 255);
   for (int64_t row = y; row < y + h; row++) {
     unsigned char* p = g_fb + ((size_t)row * (size_t)g_fb_w + (size_t)x) * 4;
-    for (int64_t i = 0; i < w; i++) { *p++ = r; *p++ = g; *p++ = b; *p++ = a; }
+    for (int64_t i = 0; i < w; i++) { ((uint32_t*)p)[0] = px.w; p += 4; }
   }
 }
 // Uploads the framebuffer as a NEAREST texture and draws it 1:1 with its top-left corner at

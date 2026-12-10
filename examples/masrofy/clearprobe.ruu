@@ -1,0 +1,54 @@
+// clearprobe - what the full-screen clear costs, counted and timed, so the fill's store loop can be
+// priced before anyone changes it.
+//
+// The clear is one call per frame: gfx::clear fills the whole canvas with px_fill_rect, which is one
+// seam crossing into ruu_gfx_fb_rect. That function writes the colour byte by byte, four stores a
+// pixel, and at 1080x2061 that is 8.9 MB of stores a frame. This fixture measures the crossing count
+// (structural, holds anywhere) and the per-clear cost on the runner (a range, not a figure to quote).
+//
+// It also writes a PPM, so a change to the fill loop can be proved pixel-identical the way the disc
+// and glow changes were: two builds, one picture each, cmp.
+import gfx;
+
+extern "C" fn ruu_gfx_fb_cx_reset();
+extern "C" fn ruu_gfx_fb_cx(which: int64) -> int64;
+
+fn main() {
+  // The app's canvas: 360x687 logical at density 3, which is 1080x2061 device pixels.
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  let bg: uint32 = 0x141A24FF as uint32;
+
+  // One clear, counted: the whole canvas must go out as a single rect crossing.
+  unsafe { ruu_gfx_fb_cx_reset() };
+  gfx::clear(&mut c, bg);
+  let get = unsafe { ruu_gfx_fb_cx(0) };
+  let set = unsafe { ruu_gfx_fb_cx(1) };
+  let rect = unsafe { ruu_gfx_fb_cx(2) };
+  let span = unsafe { ruu_gfx_fb_cx(3) };
+  print("clearprobe one_clear get " + to_string(get) + " set " + to_string(set) + " rect " + to_string(rect) + " span " + to_string(span));
+  if rect != 1 || get != 0 || set != 0 || span != 0 {
+    print("::error::clearprobe: a clear was not one rect crossing (get " + to_string(get) + " set " + to_string(set) + " rect " + to_string(rect) + " span " + to_string(span) + ")");
+  }
+
+  // Timed over enough clears that the millisecond clock is not the resolution: 1080x2061 is 2.2M
+  // pixels a clear, so 100 of them is 890 MB of stores and well above one millisecond.
+  let iters: int64 = 100;
+  var t = time::now_millis();
+  var i: int64 = 0;
+  while i < iters {
+    gfx::clear(&mut c, bg);
+    i += 1;
+  }
+  let ms = time::now_millis() - t;
+  print("clearprobe cost iters " + to_string(iters) + " ms " + to_string(ms) + " us_per_clear " + to_string(ms * 1000 / iters));
+
+  // A picture, so a changed fill loop can be compared byte for byte with this one.
+  var d = gfx::new_canvas_scaled(360, 687, 3);
+  gfx::clear(&mut d, bg);
+  gfx::fill_round_rect(&mut d, 24, 40, 312, 62, 20, 0x4C8DFFFF as uint32);
+  gfx::fill_rect(&mut d, 24, 140, 312, 40, 0xFF8800FF as uint32);
+  match fs::write_text("clear_before.ppm", gfx::ppm(&d)) {
+    Ok(_) => { print("clearprobe wrote clear_before.ppm"); }
+    Err(e) => { print("clearprobe write failed " + e.code); }
+  }
+}
