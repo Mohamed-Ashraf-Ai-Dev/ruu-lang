@@ -1216,6 +1216,21 @@ pub fn shadow_stats() -> string {
   return "hits=" + to_string(sh_hits) + " builds=" + to_string(sh_builds) + " entries=" + to_string(SH_BUF.len() as int64) + " build_ms=" + to_string(sh_ms) + " mask_ms=" + to_string(sh_mask_ms) + " blur_ms=" + to_string(sh_blur_ms);
 }
 
+// Masks built since the process started, so a probe can say how many a screen cost.
+pub fn shadow_builds() -> int64 { return sh_builds; }
+// Forget every cached mask. A probe that compares one path against another needs the second path to start
+// with an empty cache: without this the second path hits the first path's masks, builds nothing, and agrees
+// with it for the wrong reason.
+pub fn shadow_cache_clear() {
+  var i: int64 = 0;
+  let n: int64 = SH_BUF.len() as int64;
+  while i < n {
+    SH_BUF.remove(0); SH_W.remove(0); SH_H.remove(0); SH_R.remove(0); SH_BLUR.remove(0); SH_COLOR.remove(0); SH_AGE.remove(0);
+    i += 1;
+  }
+  sh_cells = 0;
+}
+
 fn shadow_find(w: int32, h: int32, r: int32, blur: int32, color: uint32) -> int64 {
   var i: uint64 = 0;
   while i < SH_BUF.len() {
@@ -1305,9 +1320,9 @@ var sh_mode: int64 = 1;
 pub fn shadow_comp_mode(m: int64) { sh_mode = m; }
 pub fn shadow_comp_mode_get() -> int64 { return sh_mode; }
 
-fn shadow_comp_slot(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, slot: uint64) {
-  if sh_mode == 0 { shadow_comp_slot_cell(c, ox, oy, sw, sh, slot); return; }
-  let k = c.s;
+fn shadow_comp_slot(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, slot: uint64, kq: int32) {
+  if sh_mode == 0 { shadow_comp_slot_cell(c, ox, oy, sw, sh, slot, kq); return; }
+  let k = c.s * kq;
   var yy: int32 = 0;
   while yy < sh {
     let row = (yy * sw) as int64;
@@ -1325,8 +1340,8 @@ fn shadow_comp_slot(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, 
   }
 }
 
-fn shadow_comp_slot_cell(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, slot: uint64) {
-  let k = c.s;
+fn shadow_comp_slot_cell(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, slot: uint64, kq: int32) {
+  let k = c.s * kq;
   var yy: int32 = 0;
   while yy < sh {
     let row = (yy * sw) as int64;
@@ -1347,9 +1362,9 @@ fn shadow_comp_slot_cell(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: in
   }
 }
 
-fn shadow_comp_buf(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, buf: &Vec<uint32>) {
-  if sh_mode == 0 { shadow_comp_buf_cell(c, ox, oy, sw, sh, buf); return; }
-  let k = c.s;
+fn shadow_comp_buf(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, buf: &Vec<uint32>, kq: int32) {
+  if sh_mode == 0 { shadow_comp_buf_cell(c, ox, oy, sw, sh, buf, kq); return; }
+  let k = c.s * kq;
   var yy: int32 = 0;
   while yy < sh {
     let y0 = oy + yy * k;
@@ -1370,8 +1385,8 @@ fn shadow_comp_buf(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, b
   }
 }
 
-fn shadow_comp_buf_cell(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, buf: &Vec<uint32>) {
-  let k = c.s;
+fn shadow_comp_buf_cell(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, buf: &Vec<uint32>, kq: int32) {
+  let k = c.s * kq;
   // The blit is the cost, not the blur: one span per device row per mask cell. Two things skip
   // work without changing a pixel: a device row outside the clip draws nothing, and a cell whose
   // cached alpha is 0 blends to itself (blend_span returns before it writes).
@@ -1397,27 +1412,59 @@ fn shadow_comp_buf_cell(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int
   }
 }
 
+// The grid a mask is built on. 0 is one mask cell per logical pixel, which is what this engine drew
+// before the question was measured. 1 builds the silhouette on half that grid, so a cell covers two
+// logical pixels and the mask has a quarter of the cells; the blur radius halves with it, so the halo
+// keeps the width it has in screen space and only the silhouette's own edge takes a step. 2 is a
+// probe's control: half the grid with the radius left at full, which has to come out visibly softer,
+// because a comparison that cannot see a change of that kind cannot clear the change it is judging. 3
+// draws no shadow at all, so a probe can put a number on what a shadow is worth before it argues about
+// how finely that shadow was resolved.
+//
+// Masrofy sets 1 at startup. The pair was rendered both ways and judged on the picture: on the dark
+// theme every shadow in the app switched off changes 6,078 pixels by one level of 255, so there is
+// nothing there to lose; on the light theme, where the halo has contrast, half the grid moves 4.6% of
+// the frame by at most 4 levels while a wrong blur width moves it by 14 with 5,714 pixels above 8.
+var sh_q: int64 = 0;
+pub fn shadow_scale(m: int64) { sh_q = m; }
+pub fn shadow_scale_get() -> int64 { return sh_q; }
+
 pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
   if w <= 0 || h <= 0 { return; }
-  let e = blur + 2;
-  let sw = w + 2 * e;
-  let sh = h + 2 * e;
-  let ox = sc(c, x - e);
-  let oy = sc(c, y - e);
-  let slot = shadow_find(w, h, r, blur, color);
+  if sh_q == 3 { return; }
+  // Every number below is in mask cells: at scale 0 a cell is a logical pixel, and at 1 or 2 it is two,
+  // so the box, its corner radius and the blur radius are all halved together and the composite
+  // stretches each cell over kq logical pixels instead of one.
+  let kq: int32 = if sh_q == 0 { 1 } else { 2 };
+  var wq = w;
+  var hq = h;
+  var rq = r;
+  var blurq = blur;
+  if kq == 2 {
+    wq = (w + 1) / 2;
+    hq = (h + 1) / 2;
+    if r > 1 { rq = r / 2; }
+    if sh_q == 1 && blur > 1 { blurq = blur / 2; }
+  }
+  let e = blurq + 2;
+  let sw = wq + 2 * e;
+  let sh = hq + 2 * e;
+  let ox = sc(c, x - e * kq);
+  let oy = sc(c, y - e * kq);
+  let slot = shadow_find(wq, hq, rq, blurq, color);
   if slot >= 0 {
     sh_hits += 1;
-    shadow_comp_slot(c, ox, oy, sw, sh, slot as uint64);
+    shadow_comp_slot(c, ox, oy, sw, sh, slot as uint64, kq);
     return;
   }
   let cells = (sw as int64) * (sh as int64);
   if cells > SH_MAX_CELLS {
     // A box this big would put a buffer of its own in the cache on every draw: build it, composite
     // it, keep nothing, which is what every shadow did before the cache had more than one entry.
-    let bl = shadow_make(w, h, r, blur, color, e, sw, sh);
-    shadow_comp_buf(c, ox, oy, sw, sh, &bl);
+    let bl = shadow_make(wq, hq, rq, blurq, color, e, sw, sh);
+    shadow_comp_buf(c, ox, oy, sw, sh, &bl, kq);
     return;
   }
-  let si = shadow_build(w, h, r, blur, color, e, sw, sh) as uint64;
-  shadow_comp_slot(c, ox, oy, sw, sh, si);
+  let si = shadow_build(wq, hq, rq, blurq, color, e, sw, sh) as uint64;
+  shadow_comp_slot(c, ox, oy, sw, sh, si, kq);
 }

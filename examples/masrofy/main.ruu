@@ -231,6 +231,11 @@ fn main() {
   }
   var back_seen: int64 = back_count();
 
+  // Shadows are built on half the logical grid: the mask has a quarter of the cells and the blur radius
+  // halves with it, so the halo keeps its width on screen. Judged on the picture, not on the argument:
+  // the pair is rendered both ways in one program by examples/masrofy/shadowscale.ruu, and on the dark
+  // theme every shadow in the app switched off changes 6,078 pixels by one level of 255.
+  gfx::shadow_scale(1);
   // No density argument: the language gives a canvas the device's own pixel density, so this
   // draws at the screen's real width and the frame reaches the display 1:1.
   var c = gfx::new_canvas(w, h);

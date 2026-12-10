@@ -1,0 +1,174 @@
+// shadowscale: one screen, one program, one run, two shadow resolutions.
+//
+// The question is a picture question. If a shadow's mask is built on half the logical grid, does the
+// screen look the same? A number cannot answer that, so this program renders the app's own frame - the
+// stats screen, the one with the chart, the screen a mask build froze - from one state, in one process,
+// at the shipped resolution and at half of it, and writes both pictures plus the pixel difference.
+//
+// Mode 0 is the shipped path. Mode 1 is half the grid with the blur radius halved with it, which is the
+// candidate: the halo's width in screen space does not move, only the silhouette's own edge takes a
+// step. Mode 2 is the control: half the grid with the radius left at full, which has to come out
+// visibly softer and must therefore report a difference. A comparison that has never gone red is not
+// evidence, and the repeat render must be byte identical or the program is comparing two runs.
+//
+// The pair runs on both themes. On the dark one the shadow is black over a near-black background, so
+// the frame may have almost nothing to lose and a clean result there would clear the change on a screen
+// where the shadow cannot show at all; the light theme is where a halo has contrast. Mode 3 draws no
+// shadow, and its difference from mode 0 is what the shadow is worth on each theme, in pixels and in
+// levels out of 255.
+//
+// The canvases are snapshotted, not compared: a canvas is a coordinate system over one global
+// framebuffer, so two canvases of the same size compare one buffer with itself.
+import gfx;
+import state;
+import app;
+import core;
+
+struct Diff {
+  pub differing: int64,
+  pub maxd: int64,
+  pub sum: int64,
+  pub over8: int64,
+  pub painted: int64,
+}
+
+fn pix_delta(p: uint32, q: uint32) -> int64 {
+  var d: int64 = 0;
+  let dr = (gfx::red(p) as int64) - (gfx::red(q) as int64);
+  let dg = (gfx::green(p) as int64) - (gfx::green(q) as int64);
+  let db = (gfx::blue(p) as int64) - (gfx::blue(q) as int64);
+  if dr < 0 { d = 0 - dr; } else { d = dr; }
+  if dg < 0 {
+    if 0 - dg > d { d = 0 - dg; }
+  } else {
+    if dg > d { d = dg; }
+  }
+  if db < 0 {
+    if 0 - db > d { d = 0 - db; }
+  } else {
+    if db > d { d = db; }
+  }
+  return d;
+}
+
+fn snap(c: &gfx::Canvas) -> Vec<uint32> {
+  var out: Vec<uint32> = Vec::new();
+  var y: int32 = 0;
+  while y < c.h {
+    var x: int32 = 0;
+    while x < c.w { out.push(gfx::px_get(c, x, y)); x += 1; }
+    y += 1;
+  }
+  return out;
+}
+
+// One render at one mask resolution, its picture written and its pixels handed back. The shadow cache
+// is emptied first: without that the second mode hits the first mode's masks, builds nothing, and
+// agrees with it for the wrong reason.
+fn render(a: &state::App, fo: &app::Fonts, mode: int64, name: string) -> Vec<uint32> {
+  var c = gfx::new_canvas_scaled(360, 780, 1);
+  gfx::shadow_cache_clear();
+  gfx::shadow_scale(mode);
+  let before = gfx::shadow_builds();
+  app::frame(&mut c, fo, a, 360, 780);
+  let built = gfx::shadow_builds() - before;
+  print("shadowscale render mode=" + to_string(mode) + " file=" + name + ".ppm built=" + to_string(built) + " " + gfx::shadow_stats());
+  match fs::write_text(name + ".ppm", gfx::ppm(&c)) {
+    Ok(_) => { print("shadowscale wrote " + name + ".ppm"); }
+    Err(e) => { print("shadowscale write failed " + name + " " + e.code); }
+  }
+  return snap(&c);
+}
+
+fn compare(a: &Vec<uint32>, b: &Vec<uint32>) -> Diff {
+  var d = Diff { differing: 0, maxd: 0, sum: 0, over8: 0, painted: 0 };
+  let n = a.len();
+  var i: uint64 = 0;
+  while i < n {
+    let p = a[i];
+    let q = b[i];
+    let dd = pix_delta(p, q);
+    if dd != 0 { d.differing = d.differing + 1; }
+    if dd > d.maxd { d.maxd = dd; }
+    if dd > 8 { d.over8 = d.over8 + 1; }
+    d.sum = d.sum + dd;
+    if p != 255 { d.painted = d.painted + 1; }
+    i += 1;
+  }
+  return d;
+}
+
+fn report(label: string, d: Diff, n: int64) {
+  let mean_milli: int64 = if n > 0 { d.sum * 1000 / n } else { 0 - 1 };
+  print("shadowscale diff " + label + " differing=" + to_string(d.differing) + " of " + to_string(n) + " max=" + to_string(d.maxd) + " mean_milli=" + to_string(mean_milli) + " over8=" + to_string(d.over8) + " painted=" + to_string(d.painted));
+}
+
+fn main() {
+  let fo = app::load_font();
+  print("shadowscale font_ok " + to_string(fo.ok));
+  var a = state::new_app();
+  a.today = 20261209;
+  a.mk = 202612;
+  core::seed(&mut a.st, a.today);
+  a.st.seen = true;
+  a.ring_t = 1000;
+  a.bars_t = 1000;
+  a.theme_t = 1000;
+  a.digits_t = 1000;
+
+  // The stats screen, the one with the chart: the screen whose mask build froze.
+  a.screen = 1;
+  a.from = 0;
+
+  // Dark theme, the one he runs.
+  a.st.dark = true;
+  a.theme_t = 1000;
+  let full = render(&a, &fo, 0, "dark_stats_full");
+  let half = render(&a, &fo, 1, "dark_stats_half");
+  let ctrl = render(&a, &fo, 2, "dark_stats_ctrl_blur_kept");
+  let rep = render(&a, &fo, 0, "dark_stats_full_repeat");
+  let off = render(&a, &fo, 3, "dark_stats_no_shadow");
+
+  let n = full.len() as int64;
+  let d_half = compare(&full, &half);
+  let d_ctrl = compare(&full, &ctrl);
+  let d_rep = compare(&full, &rep);
+  let d_off = compare(&full, &off);
+  report("dark_stats_half_vs_full", d_half, n);
+  report("dark_stats_ctrl_blur_kept_vs_full", d_ctrl, n);
+  report("dark_stats_repeat_vs_full", d_rep, n);
+  report("dark_stats_no_shadow_vs_full", d_off, n);
+
+  // Light theme: the same pair where the halo has contrast against the card and the page.
+  a.st.dark = false;
+  a.theme_t = 0;
+  let lf = render(&a, &fo, 0, "light_stats_full");
+  let lh = render(&a, &fo, 1, "light_stats_half");
+  let lc = render(&a, &fo, 2, "light_stats_ctrl_blur_kept");
+  let lo = render(&a, &fo, 3, "light_stats_no_shadow");
+  let d_lhalf = compare(&lf, &lh);
+  let d_lctrl = compare(&lf, &lc);
+  let d_loff = compare(&lf, &lo);
+  report("light_stats_half_vs_full", d_lhalf, n);
+  report("light_stats_ctrl_blur_kept_vs_full", d_lctrl, n);
+  report("light_stats_no_shadow_vs_full", d_loff, n);
+
+  if d_rep.differing == 0 {
+    print("shadowscale assert repeat_identical PASS");
+  } else {
+    print("shadowscale assert repeat_identical FAIL differing=" + to_string(d_rep.differing));
+  }
+  if d_ctrl.differing > 0 && d_lctrl.differing > 0 {
+    print("shadowscale assert control_differs PASS dark=" + to_string(d_ctrl.differing) + " light=" + to_string(d_lctrl.differing));
+  } else {
+    print("shadowscale assert control_differs FAIL dark=" + to_string(d_ctrl.differing) + " light=" + to_string(d_lctrl.differing) + ": a comparison that cannot see a softer halo proves nothing");
+  }
+  if d_half.painted > 0 && d_lhalf.painted > 0 {
+    print("shadowscale assert frame_painted PASS dark=" + to_string(d_half.painted) + " light=" + to_string(d_lhalf.painted));
+  } else {
+    print("shadowscale assert frame_painted FAIL dark=" + to_string(d_half.painted) + " light=" + to_string(d_lhalf.painted));
+  }
+  print("shadowscale summary screen=stats theme=dark differing=" + to_string(d_half.differing) + " of " + to_string(n) + " max=" + to_string(d_half.maxd) + " over8=" + to_string(d_half.over8));
+  print("shadowscale summary screen=stats theme=light differing=" + to_string(d_lhalf.differing) + " of " + to_string(n) + " max=" + to_string(d_lhalf.maxd) + " over8=" + to_string(d_lhalf.over8));
+  print("shadowscale summary shadow_worth dark differing=" + to_string(d_off.differing) + " max=" + to_string(d_off.maxd) + " light differing=" + to_string(d_loff.differing) + " max=" + to_string(d_loff.maxd));
+}
