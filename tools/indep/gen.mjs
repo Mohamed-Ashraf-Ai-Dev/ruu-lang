@@ -783,6 +783,7 @@ function unitFloat(rng, uid) {
 function unitI128(rng, uid) {
   const body = [];
   const lines = [];
+  const decls = [];
   const a = int(rng, 0, 10n ** 20n);
   const b = int(rng, 1, 99999);
   body.push(`let a: int128 = ${a};`);
@@ -793,6 +794,13 @@ function unitI128(rng, uid) {
   lines.push((a + b).toString());
   body.push(printInt('a / b'));
   lines.push((a / b).toString());
+  // The same question arith needed answered: does the folder fold int128 arithmetic? Every operand
+  // above is a literal, so if it does, no backend ever sees an int128 add. This line goes through a
+  // helper call, which is opaque to the folder, so the add is executed at run time.
+  decls.push('fn opaque128(x: int128) -> int128 { return x; }');
+  body.push('let r1: int128 = opaque128(7);');
+  body.push(printInt('r1 + b'));
+  lines.push((7n + b).toString());
   const u = int(rng, 0, 10n ** 20n);
   body.push(`let u: uint128 = ${u};`);
   body.push(printInt('u * 2'));
@@ -801,7 +809,7 @@ function unitI128(rng, uid) {
   // widening: cast the small value instead. This unit was one of the ones the drop bug hid.
   body.push(printInt('b as int64'));
   lines.push(b.toString());
-  return { decls: [], body, lines };
+  return { decls, body, lines };
 }
 
 function unitBytes(rng, uid) {
