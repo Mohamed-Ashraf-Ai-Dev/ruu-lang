@@ -301,9 +301,35 @@ check_one_program() { # $1 = label, $2 = highest frame number before the recreat
   [ "$fatal" = "0" ] || fail "$label: the device log has a fatal signal in it; see $SHOTS/logcat-failure.txt"
 
   # The program has to draw on the surface it was handed, not just survive the recreation. Its own
-  # frame number is the only claim that a frame reached the new window.
+  # frame number is the only claim that a frame reached the new window. A canvas app with nothing to
+  # draw presents nothing, so the frame that proves this surface is drawn on comes from a tap - and
+  # the tap arriving is asserted on its own first. Run 48470344166 failed here because the frame
+  # never came while nothing had touched the app; run 48470340082 failed here because the tap never
+  # reached the app at all, and the two are not the same fact.
+  # The screen may be asleep on a slow emulator, and a sleeping screen swallows the tap: wake it
+  # and dismiss the keyguard first, so a tap that does not arrive means something else.
+  adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+  adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
+  local t0 t1 try
+  t0=$(count_of 'touch: window raw=')
+  try=0
+  while [ "$try" -lt 3 ]; do
+    adb shell input tap 540 300 >/dev/null 2>&1 || true
+    i=0
+    while [ "$i" -lt 8 ]; do
+      t1=$(count_of 'touch: window raw=')
+      [ "${t1:-0}" -gt "$t0" ] && break
+      sleep 1; i=$((i+1))
+    done
+    t1=$(count_of 'touch: window raw=')
+    [ "${t1:-0}" -gt "$t0" ] && break
+    try=$((try+1))
+  done
+  [ "${t1:-0}" -gt "$t0" ] \
+    || fail "$label: a tap at 540,300 never reached the app after the recreation (touch lines $t0 -> ${t1:-0}), so the input never got to the window and nothing about drawing on the new surface was tested"
+  say "$label: the tap reached the app after the recreation (touch lines $t0 -> $t1)"
   wait_frames_above "$before_frames" 40 \
-    || fail "$label: no frame above $before_frames in the program's log after the recreation, so the recreated surface was never drawn on"
+    || fail "$label: the app received a touch after the recreation and no frame above $before_frames followed, so the recreated surface was never drawn on"
   frames=$(frames_max)
   say "$label: the program's frame number went from $before_frames to $frames"
   # And the launch cover this instance put up has to come down on that frame. Run 48459712976

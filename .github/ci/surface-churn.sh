@@ -53,23 +53,38 @@ assert_surface_stable() { # label, seconds
   [ "$d" = "0" ] || sc_fail "$label: the surface was destroyed $d times in $secs s of steady state; nothing may take it away while the app is only running"
   # An idle canvas app presents nothing: with no input and nothing animating there is no frame to
   # draw, so "the frame number rose while it sat there" is not a property of a correct app. Run
-  # 48467923447 failed on exactly that and it was the assertion that was wrong, not the app: created
-  # 1 destroyed 0, frame 1 the whole minute. Movement is proven the only way that means anything - a
-  # tap, then a frame - and the tap lands on a spot the welcome screen has no handler for.
-  local try=0
-  while [ "$try" -lt 2 ]; do
+  # 48467923447 failed on exactly that and the assertion was wrong, not the app: created 1 destroyed
+  # 0, frame 1 the whole minute. Movement is proven the only way that means anything - a tap, then a
+  # frame - and the two steps are asserted separately, because run 48470340082 showed a tap that
+  # never reached the app at all (no touch line in the device log) being reported as an app that did
+  # not draw. A tap that did not arrive is not evidence about the program.
+  # The screen may be asleep on a slow emulator, and a sleeping screen swallows the tap: wake it
+  # and dismiss the keyguard first, so a tap that does not arrive means something else.
+  adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+  adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
+  local try=0 t0 t1
+  t0=$(sc_log | grep -c 'touch: window raw=')
+  while [ "$try" -lt 3 ]; do
     adb shell input tap "${SC_TAP_X:-540}" "${SC_TAP_Y:-300}" >/dev/null 2>&1 || true
     i=0
-    while [ "$i" -lt 12 ]; do
-      f1=$(sc_frames)
-      [ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] && break
+    while [ "$i" -lt 8 ]; do
+      t1=$(sc_log | grep -c 'touch: window raw=')
+      [ "${t1:-0}" -gt "$t0" ] && break
       sleep 1; i=$((i+1))
     done
-    [ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] && break
+    t1=$(sc_log | grep -c 'touch: window raw=')
+    [ "${t1:-0}" -gt "$t0" ] && break
     try=$((try+1))
   done
-  sc_say "$label: frame $f0 -> ${f1:-none} after a tap"
-  [ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] || sc_fail "$label: the program drew no frame in the 24 s after a tap (frame ${f0:-none} -> ${f1:-none}), so the picture is not moving under a finger"
+  [ "${t1:-0}" -gt "$t0" ] || sc_fail "$label: a tap at ${SC_TAP_X:-540},${SC_TAP_Y:-300} never reached the app (touch lines $t0 -> ${t1:-0}), so the input never got to the window and nothing about drawing was tested"
+  i=0
+  while [ "$i" -lt 15 ]; do
+    f1=$(sc_frames)
+    [ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] && break
+    sleep 1; i=$((i+1))
+  done
+  sc_say "$label: the tap reached the app (touch lines $t0 -> $t1), frame $f0 -> ${f1:-none}"
+  [ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] || sc_fail "$label: the app received the touch and drew no frame in 15 s (frame ${f0:-none} -> ${f1:-none}), so the picture is not moving under a finger"
   [ "$applied" = "1" ] || sc_fail "$label: the insets padding was applied $applied times ($disp dispatches); it must be applied once per instance, from the window metrics, with the rest counted and ignored"
   echo "PASS surface: created 1, destroyed 0 over $secs s idle, frame $f0 -> $f1 on a tap, inset dispatches $disp applied 1"
 }
