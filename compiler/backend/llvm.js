@@ -2169,8 +2169,14 @@ function freshStringValue(g, fnDecl, n, depth) {
     return !!sub && freshStringReturn(g, sub, depth + 1);
   }
   if (n.type === 'Path' && n.segments?.length === 1) {
+    // A Path can only be judged against the body that declares it. Callers that ask about a single
+    // expression with no body in hand - is this initializer a block built here? - pass null, and the
+    // answer for a Path is no: a name is somebody else's value until a body proves it is a local
+    // this body built. Reading the body without this check is an internal error on any program with
+    // a `let s = other_name;` in it, which is how it reached a real example.
+    if (!fnDecl) return false;
     const name = n.segments[0];
-    if ((fnDecl?.params ?? []).some((p) => p.name === name)) return false; // the caller's own buffer
+    if ((fnDecl.params ?? []).some((p) => p.name === name)) return false; // the caller's own buffer
     // The local must be declared here with a value built here, every other mention must be an
     // append to itself or the return itself, and its only assignment must be those appends.
     const decls = [];
