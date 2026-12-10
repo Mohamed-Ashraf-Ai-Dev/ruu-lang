@@ -87,12 +87,14 @@ fn main() {
   var w5 = physics::new(0.0, 0.0);
   physics::set_fixed_dt(&mut w5, 1.0 / 60.0);
   let b5 = physics::add_box(&mut w5, 0.0, 0.0, 2.0, 2.0, 2.0);
-  physics::apply_force(&mut w5, b5, 0.0, -1000.0);
+  physics::apply_force(&mut w5, b5, 1000.0, -1000.0);
   physics::apply_torque(&mut w5, b5, 1000.0);
   let cleared = physics::clear_forces(&mut w5, b5);
   physics::step(&mut w5, 1.0 / 60.0);
-  fails += check("clear_forces leaves the body alone", cleared && physics::vy(&w5, b5) == 0.0 && physics::angular_velocity(&w5, b5) == 0.0,
-    "vy " + to_string(physics::vy(&w5, b5)) + " w " + to_string(physics::angular_velocity(&w5, b5)));
+  // All three accumulators, not just the one that is easiest to read back: a clear that clears half
+  // the vector leaves a force on x that nothing notices until a game has one.
+  fails += check("clear_forces leaves the body alone on every axis", cleared && physics::vx(&w5, b5) == 0.0 && physics::vy(&w5, b5) == 0.0 && physics::angular_velocity(&w5, b5) == 0.0,
+    "v " + to_string(physics::vx(&w5, b5)) + "," + to_string(physics::vy(&w5, b5)) + " w " + to_string(physics::angular_velocity(&w5, b5)));
 
   // ---- set_mass changes what the same impulse does, and scales the inertia with it ----
   var w6 = physics::new(0.0, 0.0);
