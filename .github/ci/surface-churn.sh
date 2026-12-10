@@ -143,6 +143,7 @@ sc_tap() { # x, y -> 0 when the app logged a touch
 }
 
 assert_surface_stable() { # label, seconds
+  local ho0 ho
   local label=$1 secs=$2 c d f0 f1 disp applied ho i n0=$AS_N
   i=0
   while [ "$i" -lt 30 ]; do
@@ -172,7 +173,7 @@ assert_surface_stable() { # label, seconds
   # frame - and the two steps are asserted separately, because run 48470340082 showed a tap that
   # never reached the app at all (no touch line in the device log) being reported as an app that did
   # not draw. A tap that did not arrive is not evidence about the program.
-  local t0 t1 ho0
+  local t0 t1
   t0=$(sc_log | grep -c 'touch: window raw=')
   as_check "$label: the tap reaches the app's window" "$label: four taps at ${SC_TAP_X:-540},${SC_TAP_Y:-300} never reached the app (touch lines $t0 -> $(sc_log | grep -c 'touch: window raw=')), so the input never got to the window and nothing about drawing was tested" sc_tap "${SC_TAP_X:-540}" "${SC_TAP_Y:-300}"
   t1=$(sc_log | grep -c 'touch: window raw=')
