@@ -3382,6 +3382,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // the fallback timer, or a configuration change; only the first call does anything.
   private void latchInsets(String why) {
     if (insetApplied) { addSurfaceIfPending(); return; }
+    // An instance that is on its way out must not fix the padding: the cold start on Android builds a
+    // second instance almost at once (run 48483523863: onCreate at 06:01:17.304 and 06:01:18.767), and
+    // the first one's window never reported a bottom inset while the second's reported 66. Two instances
+    // of one app disagreeing about the padding is how the surface ends up moving under the program, so
+    // the one that is going away leaves it to the one that stays.
+    if (isFinishing() || isDestroyed()) {
+      step("insets: this instance is going away (finishing=" + isFinishing() + " destroyed=" + isDestroyed()
+        + "); the padding is left to the instance that stays");
+      return;
+    }
     // A top inset alone is not enough to fix the padding: run 48479473055 latched 851 ms after
     // onCreate with b=0 because only the top had been reported, and the recreated instance of the
     // same app then reported 66 - a difference that moves the surface under the program. So a latch

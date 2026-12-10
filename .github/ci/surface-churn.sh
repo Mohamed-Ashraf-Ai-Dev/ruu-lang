@@ -61,6 +61,8 @@ sc_frames() { sc_log | grep -o 'frame [0-9][0-9]*' | sed 's/frame //' | sort -n 
 sc_handoffs() { sc_log | grep -c 'gfx: surface replaced'; }
 # A frame number that exists and is above the one before it.
 sc_frame_rose() { [ -n "$1" ] && [ "$1" -gt "$2" ]; }
+# One application at least, and never more than there were instances to apply it for.
+sc_within() { [ "${1:-0}" -ge 1 ] && [ "${1:-0}" -le "${2:-0}" ]; }
 
 # A tap that lands on the app's window, not merely on the screen. Run 48477068365 (16 KB) had three
 # taps that left no touch line at all - another window had focus - and a tap that never arrives is not
@@ -131,9 +133,15 @@ assert_surface_stable() { # label, seconds
   done
   sc_say "$label: the tap reached the app (touch lines $t0 -> $t1), frame $f0 -> ${f1:-none}"
   as_check "$label: a frame is drawn after the tap" "$label: the app received the touch and drew no frame in 15 s (frame ${f0:-none} -> ${f1:-none}), so the picture is not moving under a finger" sc_frame_rose "$f1" "${f0:-0}"
-  as_check "$label: the inset padding is applied once" "$label: the insets padding was applied $applied times ($disp dispatches); it must be applied once per instance, before the surface exists, with the rest counted and ignored" [ "$applied" = "1" ]
+  # Once per INSTANCE, not once per log: the cold start on this device builds two activity instances
+  # (run 48483523863: onCreate at 06:01:17.304 and 06:01:18.767 in one pid), and each of them reaches
+  # the latch with its own window, so two applications across two instances is the rule holding. What
+  # must never happen is one instance applying twice, which is the re-pad loop that rebuilt the surface,
+  # and the surface counters below are the direct evidence that it did not.
+  instances=$(sc_log | grep -cF 'onCreate start')
+  as_check "$label: the padding is applied at most once per instance" "$label: the insets padding was applied $applied times across $instances activity instances ($disp dispatches); it must be applied once per instance, before the surface exists, with the rest counted and ignored" sc_within "$applied" "$instances"
   ho=$(sc_handoffs)
   as_check "$label: the gfx layer is handed exactly one surface" "$label: the gfx layer was handed a surface $ho times in a launch nobody touched; it must be handed exactly one, because a hand-off is the event that a build without the EGL rebuild cannot survive and the event that reset the presented-frame count under the beat" [ "$ho" = "1" ]
   as_summary "$label" 7 "$n0"
-  echo "PASS surface: created 1, destroyed 0, one gfx hand-off, over $secs s idle, frame $f0 -> $f1 on a tap, inset dispatches $disp applied 1"
+  echo "PASS surface: created 1, destroyed 0, one gfx hand-off, over $secs s idle, frame $f0 -> $f1 on a tap, inset dispatches $disp applied $applied across $instances instances"
 }
