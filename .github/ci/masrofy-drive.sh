@@ -531,19 +531,34 @@ shot 11_home_after_delete
 # the one path here where the surface is destroyed and rebuilt at the same size, which is what the
 # framebuffer reuse exists for. The app logs surface_regen with the cost of the canvas call, so the
 # difference between keeping the buffer and reallocating it is measured rather than assumed.
-# The line count is taken here, before the app is backgrounded, so the surface_regen line this case
-# is waiting for arrives after the marker. Taking it after the wait found that line left the case
-# reading from a point past its own evidence, and the run failed saying the surface never changed.
-logcat_lines() { adb logcat -d 2>/dev/null | wc -l | tr -d ' \r'; }
-mark_resume=$(logcat_lines)
+# WHAT "A NEW REGENERATION" MEANS IS A GENERATION NUMBER, NOT A LINE OFFSET. Run 48628501419 marked the
+# buffer by its line count before resizing the display and then waited for a surface_regen line past that
+# index. The app logged exactly that line 0.4 s later - surface_regen 6 720x1323 logical 661 - the buffer
+# still held it when the case gave up 25 s after that, and the case timed out anyway. A line count is a
+# proxy for "what arrived since": it is only true of a buffer that nothing else appends to. The generation
+# the app prints on the line is the property, so every wait below is on a generation newer than the newest
+# one logged before the case began.
+regen_index() { # stdin: a logcat dump; prints "<line> <generation> <WxH>" for each surface_regen line
+  grep -n 'masrofy surface_regen' \
+    | sed -n 's/^\([0-9][0-9]*\):.*masrofy surface_regen \([0-9][0-9]*\) \([0-9][0-9]*x[0-9][0-9]*\) .*/\1 \2 \3/p'
+}
+regen_gen() { # the newest generation in the buffer, 0 when the app has not logged one
+  adb logcat -d 2>/dev/null | tr -d '\r' | regen_index | awk '{ if ($2 + 0 > g) g = $2 + 0 } END { print g + 0 }'
+}
+gen_before_resume=$(regen_gen)
 adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
 sleep 4
 adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/resume.txt" 2>&1 \
   || { cat "$SHOTS/resume.txt"; fail "monkey could not bring $PKG back"; }
+# A generation newer than the one logged before the app was backgrounded, not "any surface_regen line in
+# the buffer": the launch logged one, so the grep this replaces matched before the resume had happened and
+# every run reported the app back in the foreground after 0 s whatever it did.
 i=0
-until adb logcat -d | grep -q 'masrofy surface_regen'; do
+while [ "$i" -lt 20 ]; do
+  if adb logcat -d 2>/dev/null | tr -d '\r' | regen_index | awk -v g="$gen_before_resume" '$2 + 0 > g + 0 { f = 1 } END { exit(f ? 0 : 1) }'; then
+    break
+  fi
   i=$(( i + 1 ))
-  [ "$i" -ge 20 ] && break
   sleep 1
 done
 echo "back in the foreground after ~${i}s"
@@ -553,31 +568,38 @@ shot 13_resume
 # changes the width the layout is built for). The counters are read from the frame the app printed
 # first after the regeneration, and the case says loudly when the surface did not change, because a
 # case that regenerated nothing must not be read as a cheap regeneration.
-regen_case() { # name, logcat line count before the case began, a size this case must not come back at (or empty)
-  local name=$1 mark=$2 other=$3 tail rl pf p b dims logi slug nf w prev
+regen_case() { # name, newest generation before the case began, a surface width this case is about (or empty), a size it must not come back at (or empty)
+  local name=$1 gen_before=$2 want_w=$3 other=$4
+  local snap anchor prev_line rl pf p b dims logi slug nf w prev
   # Wait until the app STOPS drawing rather than for a fixed count: after a surface change the app
   # repaints and then goes idle, and on run 48622398417 a background and resume drew exactly two frames
   # and stopped. Waiting for six frames spent eight seconds and then summarised a two-frame change
   # anyway. Two seconds without a new frame means it has finished; ten is the ceiling.
-  w=0; prev=-1
-  while [ "$w" -lt 10 ]; do
-    nf=$(adb logcat -d 2>/dev/null | tr -d '\r' | tail -n +"$(( mark + 1 ))" \
-      | awk '/masrofy surface_regen/{seen=1; next} seen && /masrofy perf /{n++} END{print n+0}')
-    [ "$nf" -gt 0 ] && [ "$nf" = "$prev" ] && break
-    prev=$nf
+  w=0; prev=-1; anchor=""; snap=""
+  while [ "$w" -lt 12 ]; do
+    snap=$(adb logcat -d 2>/dev/null | tr -d '\r')
+    # THIS CASE'S change, found by generation and size: the first surface_regen line newer than the newest
+    # generation logged before the case began, at the width this case is about when it names one.
+    anchor=$(printf '%s\n' "$snap" | regen_index | awk -v g="$gen_before" -v w="$want_w" \
+      '$2 + 0 > g + 0 && (w == "" || index($3, w "x") == 1) { print $1; exit }')
+    if [ -n "$anchor" ]; then
+      nf=$(printf '%s\n' "$snap" | tail -n +"$anchor" | awk '/masrofy perf /{n++} END{print n+0}')
+      [ "$nf" -gt 0 ] && [ "$nf" = "$prev" ] && break
+      prev=$nf
+    fi
     w=$(( w + 1 ))
     sleep 1
   done
-  # Only lines that arrived after this case began. The first version of this function read the newest
-  # surface_regen line in the whole buffer, which is the PREVIOUS case's line whenever this case
-  # regenerated nothing: a case that prints another case's numbers is worse than no case at all.
-  # The window starts two hundred lines BEFORE the case began, because the frames the app drew before the
-  # change are the baseline it is measured against and the app may not draw a settled frame after it.
-  tail=$(adb logcat -d 2>/dev/null | tr -d '\r' | tail -n +"$(( mark > 200 ? mark - 200 : 1 ))")
-  rl=$(printf '%s\n' "$tail" | grep 'masrofy surface_regen' | head -1)
-  if [ -z "$rl" ]; then
-    fail "regen $name: no surface_regen line after this case began (logcat line $mark onwards), so the surface did not change and this case measured nothing"
+  if [ -z "$anchor" ]; then
+    fail "regen $name: no surface_regen line newer than generation $gen_before${want_w:+ at ${want_w} wide} appeared in ${w}s, so the surface did not change and this case measured nothing. The regenerations in the buffer: $(printf '%s\n' "$snap" | regen_index | awk '{ printf "%s at %s ", $2, $3 }'); the surface lines the app logged: $(printf '%s\n' "$snap" | grep -o 'ruu *: surface [0-9][0-9]*x[0-9][0-9]*' | tail -3 | tr '\n' ' ')"
   fi
+  # The window handed to the parser starts just after the LAST regeneration before this case's change, so
+  # the parser sees exactly one change and the frames it counts before that change are the frames the app
+  # drew at the old geometry since its previous regeneration. Two hundred lines before a mark was the same
+  # idea anchored on the wrong thing: it put the previous case's regeneration inside this case's window.
+  prev_line=$(printf '%s\n' "$snap" | regen_index | awk -v a="$anchor" '$1 + 0 < a + 0 { p = $1 } END { print p + 0 }')
+  tail=$(printf '%s\n' "$snap" | tail -n +"$(( prev_line + 1 ))")
+  rl=$(printf '%s\n' "$snap" | sed -n "${anchor}p")
   dims=$(printf '%s\n' "$rl" | sed -n 's/.*surface_regen [0-9]* \([0-9]*x[0-9]*\).*/\1/p')
   logi=$(printf '%s\n' "$rl" | sed -n 's/.*logical \([0-9]*\).*/\1/p')
   if [ -z "$dims" ] || [ -z "$logi" ]; then
@@ -589,7 +611,7 @@ regen_case() { # name, logcat line count before the case began, a size this case
   if [ -n "$other" ] && [ "$dims" = "$other" ]; then
     fail "regen $name: the surface came back at $dims, the same size the other case reported, so this case did not change the geometry it exists to change and its numbers are the other case's"
   fi
-  pf=$(printf '%s\n' "$tail" | awk '/masrofy surface_regen/{seen=1; next} seen && /masrofy perf /{print; exit}')
+  pf=$(printf '%s\n' "$snap" | tail -n +"$anchor" | awk '/masrofy perf /{print; exit}')
   p=$(printf '%s\n' "$pf" | sed -n 's/.* paint \([0-9]*\) blit.*/\1/p')
   b=$(printf '%s\n' "$pf" | sed -n 's/.* blit \([0-9]*\) .*/\1/p')
   if [ -z "$p" ]; then
@@ -623,7 +645,7 @@ else
   fail "this tree has no tests/regen-summary.sh, so the surface-change summary's parser was never checked"
 fi
 
-regen_case "same size (background and back)" "$mark_resume" ""
+regen_case "same size (background and back)" "$gen_before_resume" "" ""
 same_dims=$REGEN_DIMS
 same_logical=$REGEN_LOGICAL
 echo "PASS regen same size: the surface came back at $same_dims logical $same_logical after a background and a resume, and the frame after it is the number above"
@@ -632,6 +654,13 @@ echo "PASS regen same size: the surface came back at $same_dims logical $same_lo
 # rotation request this case used to make was silently ignored by the image and the case then measured
 # the previous case again. 720x1600 is a different width AND a different aspect, so the app has to
 # rebuild the canvas for a height it has not laid out at (logical height is 360 times the aspect).
+#
+# THE CASE NEEDS FRAMES AT THE OLD GEOMETRY BEFORE IT, and after the resume case the app had drawn two
+# frames and gone idle: the change would have been priced against two frames. So the list is scrolled once
+# at the old size first, the same input the scroll guard above uses, which costs nothing but frames.
+gen_before_resize=$(regen_gen)
+adb shell input swipe 540 "$SWIPE_UP_FROM" 540 "$SWIPE_UP_TO" 300 >/dev/null 2>&1 || true
+sleep 1
 resize_to=720x1600
 resize_w=${resize_to%x*}
 adb shell wm size "$resize_to" > "$SHOTS/wm-size.txt" 2>&1 || fail "wm size $resize_to was refused, so the different-size case could not be set up: $(cat "$SHOTS/wm-size.txt")"
@@ -643,15 +672,7 @@ adb shell wm size "$resize_to" > "$SHOTS/wm-size.txt" 2>&1 || fail "wm size $res
 ovr=$(adb shell wm size 2>/dev/null | tr -d '\r' | sed -n 's/.*Override size: *\([0-9]*x[0-9]*\).*/\1/p')
 [ "$ovr" = "$resize_to" ] || fail "wm size $resize_to was accepted and the display reads back '$(adb shell wm size 2>/dev/null | tr -d '\r' | tr '\n' ' ')', so the override did not take and this case would price the previous case's numbers again"
 echo "display override reads back $ovr"
-mark=$(logcat_lines)
-i=0
-until adb logcat -d 2>/dev/null | tr -d '\r' | tail -n +"$(( mark + 1 ))" \
-    | grep -Eq "masrofy surface_regen [0-9]+ ${resize_w}x[0-9]+ "; do
-  i=$(( i + 1 ))
-  [ "$i" -ge 25 ] && fail "the display override to $resize_to took, and the app never rebuilt its surface at ${resize_w} wide within 25 s, so the different-geometry case measured nothing"
-  sleep 1
-done
-regen_case "different size (display $resize_to)" "$mark" "$same_dims"
+regen_case "different size (display $resize_to)" "$gen_before_resize" "$resize_w" "$same_dims"
 resized_logical=$REGEN_LOGICAL
 # wm size sets the DISPLAY, and the app's surface is the display minus the system bars: asking for
 # 720x1600 gives the app 720x1323, because the bars keep their height in pixels when the width
@@ -666,12 +687,16 @@ echo "PASS regen resize reached the app: wm size $resize_to gave the app a $REGE
 echo "PASS regen different size: the surface went from $same_dims logical $same_logical to $REGEN_DIMS logical $resized_logical, and the app rebuilt its canvas for the new size"
 shot 13b_resized
 adb shell wm size reset > "$SHOTS/wm-size-reset.txt" 2>&1 || fail "wm size reset was refused after the resize case: the rest of this drive would run at $resize_to"
-mark_back=$(logcat_lines)
+gen_before_back=$(regen_gen)
+adb shell wm size reset > "$SHOTS/wm-size-reset.txt" 2>&1 || fail "wm size reset was refused after the resize case: the rest of this drive would run at $resize_to"
 i=0
-until adb logcat -d 2>/dev/null | tr -d '\r' | tail -n +"$(( mark_back + 1 ))" \
-    | grep -Eq "masrofy surface_regen [0-9]+ $same_dims "; do
+while [ "$i" -lt 25 ]; do
+  if adb logcat -d 2>/dev/null | tr -d '\r' | regen_index \
+      | awk -v g="$gen_before_back" -v w="${same_dims%x*}" '$2 + 0 > g + 0 && index($3, w "x") == 1 { f = 1 } END { exit(f ? 0 : 1) }'; then
+    break
+  fi
   i=$(( i + 1 ))
-  [ "$i" -ge 25 ] && fail "wm size reset was accepted and the app never came back to a $same_dims surface within 25 s, so the drive would carry on at $resize_to"
+  [ "$i" -ge 25 ] && fail "wm size reset was accepted and the app never came back to a $same_dims surface within 25 s, so the drive would carry on at $resize_to (the regenerations in the buffer: $(adb logcat -d 2>/dev/null | tr -d '\r' | regen_index | awk '{ printf "%s at %s ", $2, $3 }'))"
   sleep 1
 done
 shot 13c_back_upright
