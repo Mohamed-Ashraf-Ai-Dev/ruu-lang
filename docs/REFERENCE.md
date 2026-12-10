@@ -1449,7 +1449,7 @@ The checker runs after type checking and before anything executes. Its codes are
 | E0704 | moving out of a borrowed place |
 | E0705 | assigning to a place while it is borrowed |
 | E0706 | reading a value that may not have been assigned yet |
-| E0707 | a reference that outlives the value it borrows |
+| E0707 | a reference, or a closure's capture, that outlives the value it borrows |
 
 A borrow ends at the last use of the reference, so a temporary borrow lasts one statement. A
 move inside a branch is visible after the branch, unless that branch ends in `return` (the
