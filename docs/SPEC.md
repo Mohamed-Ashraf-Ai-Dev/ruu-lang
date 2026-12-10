@@ -824,7 +824,6 @@ check the claim rather than take it.
 | What happens | Established by | Which side is defective |
 |---|---|---|
 | `binary::to_utf8` on bytes containing U+0000 returns a string on the interpreter and traps on `llvm` | S1.4 (the interpreter is the definition) and S8.5 (a backend MUST reproduce its traps). Run here, and `tests/ffi_traps_documented.test.js` reproduces it | **The implementation**, on the interpreter side: a `string` holds text, and S2.7 refuses a NUL in one at the literal, so returning one at run time is the defect rather than the trap |
-| `binary::copy` on `llvm` returns its argument instead of a copy | S3.7 and S6.1: a copy type is copied, and a move is the exception. Proved here from the generated runtime: the `llvm` mapping is `char* ruu_std_bin_concat0(const char* a) { return (char*)a; }`, and `tests/spec_alias_rows.test.js` holds it to that line. Not observable from a Ruu program at this base: `bytes` is immutable, an extern signature cannot take a mutable pointer to a bytes buffer, `binary::from_utf8` and `binary::to_utf8` both copy, and the runtime does not free the buffer during a run, so a copy that outlives its original prints the same on both backends | **The implementation** (`llvm`), in the shape of the value rather than in a printed result. It becomes a wrong value the first time a bytes buffer can be written through |
 
 ### Permitted differences: two backends accept different programs, and that is the rule
 
