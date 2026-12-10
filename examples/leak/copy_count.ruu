@@ -1,0 +1,40 @@
+extern "C" fn ruu_probe_phase(phase: int64);
+struct Tag { n: int32, s: string }
+fn main() -> Result<()> {
+  let args = os::args();
+  let mode = args[0];
+  let n = string::parse_int(args[1])?;
+  let reads = string::parse_int(args[2])?;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  unsafe { ruu_probe_phase(11); }
+  while i < n {
+    var outer: Vec<Tag> = Vec::new();
+    {
+      var s: string = to_string(12);
+      s = s + "xxxxxxxxxxxxxxxx";
+      outer.push(Tag { n: 1, s: s });
+      var inner: Vec<Tag> = Vec::new();
+      if mode == "shared" {
+        inner.push(Tag { n: 2, s: s });
+      } else {
+        inner.push(Tag { n: 2, s: "12xxxxxxxxxxxxxxxx" });
+      }
+      var r: int64 = 0;
+      while r < reads {
+        if inner[0].s == "12xxxxxxxxxxxxxxxx" { acc += 2; }
+        if outer[0].s == "12xxxxxxxxxxxxxxxx" { acc += 1; }
+        r += 1;
+      }
+    };
+    var q: int64 = 0;
+    while q < reads {
+      if outer[0].s == "12xxxxxxxxxxxxxxxx" { acc += 1; }
+      q += 1;
+    }
+    i += 1;
+  }
+  unsafe { ruu_probe_phase(12); }
+  print("done {mode} {n} {reads} {acc}");
+  return core::ok(());
+}
