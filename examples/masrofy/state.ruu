@@ -19,6 +19,10 @@ pub fn sect_y() -> int32 { return 352; }
 pub fn list_y() -> int32 { return 384; }
 pub fn row_h() -> int32 { return 64; }
 
+// How far a press may move and still be a tap. Under this, the press is a tap on whatever it landed on
+// and the list does not move at all; over it, the press is a drag and the list follows it.
+pub fn tap_slop() -> int32 { return 8; }
+
 pub fn list_h(h: int32) -> int32 { return h - tab_h() - 28 - list_y(); }
 
 // The floating + button sits over the bottom of the list: its top edge is above the list's bottom
@@ -77,6 +81,7 @@ pub struct App {
   pub scroll_v: int64,
   pub dragging: int64,
   pub drag_y: int64,
+  pub drag_tot: int64,
   pub press_id: int64,
   pub toast: string,
   pub toast_ms: int64,
@@ -107,6 +112,7 @@ pub fn new_app() -> App {
     scroll_v: 0,
     dragging: 0,
     drag_y: 0,
+    drag_tot: 0,
     press_id: 0,
     toast: "",
     toast_ms: 0,
@@ -334,6 +340,7 @@ pub fn on_event(a: &mut App, kind: string, x: int64, y: int64, h: int32) {
     if kind == "down" && inside(x, y, pad(), list_y(), 360 - 2 * pad(), list_h(h)) {
       a.dragging = 1;
       a.drag_y = y;
+      a.drag_tot = 0;
       a.scroll_v = 0;
       a.press_id = 0;
       return;
@@ -342,15 +349,22 @@ pub fn on_event(a: &mut App, kind: string, x: int64, y: int64, h: int32) {
       if kind == "move" {
         let dy = a.drag_y - y;
         a.drag_y = y;
-        scroll_by(a, dy, h);
-        a.scroll_v = dy * 16;
+        if dy < 0 { a.drag_tot += 0 - dy; } else { a.drag_tot += dy; }
+        if a.drag_tot > (tap_slop() as int64) {
+          scroll_by(a, dy, h);
+          a.scroll_v = dy * 16;
+        }
         return;
       }
       if kind == "up" || kind == "cancel" {
         a.dragging = 0;
         if a.scroll_v > 2400 { a.scroll_v = 2400; }
         if a.scroll_v < -2400 { a.scroll_v = -2400; }
-        return;
+        // A press that never moved is a tap, not a drag. Run 48491086872 is the case this exists for:
+        // every press inside the list viewport took this branch and returned, so the row hit test below
+        // never ran and the app stayed on screen 0 through taps it had received and consumed.
+        if kind == "cancel" || a.drag_tot > (tap_slop() as int64) { return; }
+        a.scroll_v = 0;
       }
     }
     if kind == "up" && a.press_id == 0 {

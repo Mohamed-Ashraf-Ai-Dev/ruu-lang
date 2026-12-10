@@ -283,25 +283,26 @@ tap 180 128 12            # المظهر الداكن
 shot 07_settings_light
 tap 300 "$TAB_Y" 12       # tab: الرئيسية
 shot 08_home_light
-# The first row of the list, read from the app's own answer instead of a number. Rows start at logical
-# y=384 and are 64 tall on every canvas, but the canvas height decides what else is on screen: run
-# 48491086872 tapped logical (180,412), the touch reached the app ("touch: surface got action=0"), the
-# program consumed it ("masrofy tap ms"), and the app stayed on screen 0 for the rest of the run. So the
-# band is tried and the app says which tap opened a row; if none does, the walk fails here and says so
-# rather than shipping five identical pictures as five screens.
-ROW_AT=""
-for ry in 416 448 480 512 544 576 608; do
-  before=$(app_screen)
-  tap 180 "$ry" 1
+# The first row of the list, tapped where the app draws it. Rows start at logical y=384 and are 64 tall
+# (state::list_y, state::row_h) on every canvas, so row 0 owns y 384..440. Run 48491086872 tapped logical
+# (180,412): the touch reached the app ("touch: surface got action=0"), the program consumed it ("masrofy
+# tap ms"), and the app stayed on screen 0 for the rest of the run. The cause was in the app: the list's
+# down handler claimed every press inside the viewport as a drag, and the up returned from the drag branch,
+# so the row hit test never ran. Fixed in state.ruu - a press that moves less than state::tap_slop() is a
+# tap. Two points at opposite ends of row 0 are tapped here and each must land on the detail screen: a row
+# that answers at one y only is still broken. The screen number is the app's own answer from its perf line.
+row_tap() {
+  tap 180 "$1" 1
   sleep 2
-  now=$(app_screen)
-  if [ "$now" != "$before" ]; then ROW_AT=$ry; echo "--- PASS the first list row opened at logical (180,$ry): screen $before -> $now"; break; fi
-  echo "--- the tap at logical (180,$ry) left the app on screen $now"
-done
-if [ -z "$ROW_AT" ]; then
-  adb logcat -d | tr -d '\r' | grep -E 'ruu.*(touch: (window|surface)|masrofy perf|masrofy tap ms)' | tail -14 || true
-  fail "no tap in the list band (logical y 416..608 at x=180) opened a row: the app stayed on screen $(app_screen), so either the list is empty or the row band is not where the app draws it"
-fi
+  local got
+  got=$(app_screen)
+  [ "$got" = "4" ] || fail "a tap at logical (180,$1), inside the first row's band (384..440), left the app on screen $got instead of the detail screen 4"
+  echo "--- PASS the first row opened from logical (180,$1): the app says screen 4"
+}
+row_tap 388
+tap 36 32 12              # the back arrow on the detail screen, back to the list
+sleep 1
+row_tap 428
 shot 09_detail
 tap 180 "$DELETE_Y" 12    # حذف الحركة, the first press asks to confirm
 shot 10_detail_confirm
