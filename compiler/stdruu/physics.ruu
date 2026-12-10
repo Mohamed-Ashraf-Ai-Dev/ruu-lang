@@ -5502,6 +5502,33 @@ fn move_aabb(w: &World, cx: float64, cy: float64, hw: float64, hh: float64, dx: 
   return MoveResult { x: px, y: py, nx: nx, ny: ny, body: body, hits: hits };
 }
 
+// move_box with a step: the same ledge-climbing move move_circle_step gives a disc, for a rectangular actor.
+// A box driven along a floor into a 0.85 high step stops dead without this and walks onto it with it, which
+// is the whole of a platformer's step-up. The three moves are the ones move_step_disc makes: straight up by
+// `step`, across by the full move, and straight down again, and the move is only replaced when all three
+// succeed - so a step that is too high, or a wall that the raised box would still hit, leaves the original
+// blocked result in place rather than a half-climbed position.
+pub fn move_box_step(w: &World, cx: float64, cy: float64, hw: float64, hh: float64, dx: float64, dy: float64, slides: int64, step: float64) -> MoveResult {
+  return move_step_aabb(w, cx, cy, hw, hh, dx, dy, slides, step, -1);
+}
+
+pub fn move_box_step_mask(w: &World, cx: float64, cy: float64, hw: float64, hh: float64, dx: float64, dy: float64, slides: int64, step: float64, mask: int64) -> MoveResult {
+  return move_step_aabb(w, cx, cy, hw, hh, dx, dy, slides, step, mask);
+}
+
+fn move_step_aabb(w: &World, cx: float64, cy: float64, hw: float64, hh: float64, dx: float64, dy: float64, slides: int64, step: float64, mask: int64) -> MoveResult {
+  let m = move_aabb(w, cx, cy, hw, hh, dx, dy, slides, false, mask);
+  if m.hits == 0 || glmath::abs(dx) <= 0.0 || glmath::abs(m.nx) < 0.7 { return m; }
+  if !fin(step) || !(step > 0.0) { return m; }
+  let up = move_aabb(w, cx, cy, hw, hh, 0.0, -step, 1, false, mask);
+  if glmath::abs((up.y - cy) + step) > 1.0e-9 { return m; }
+  let across = move_aabb(w, up.x, up.y, hw, hh, dx, dy, slides, false, mask);
+  if across.hits > 0 { return m; }
+  let down = move_aabb(w, across.x, across.y, hw, hh, 0.0, step, 2, false, mask);
+  if down.y - up.y > step + 1.0e-6 { return m; }
+  return MoveResult { x: down.x, y: down.y, nx: down.nx, ny: down.ny, body: down.body, hits: m.hits + 1 };
+}
+
 fn move_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, sensors: bool, oneway: int64, mask: int64) -> MoveResult {
   var px = cx;
   var py = cy;

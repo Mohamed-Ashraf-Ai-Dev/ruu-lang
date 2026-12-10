@@ -149,6 +149,50 @@ fn main() {
     to_string(bl_skip.fraction) + " (no hit), where the unskipped cast gives " + to_string(ba.fraction) + " (0.3)");
   if !bl_ok { fails += 1; }
 
+  // (bm) The step-up, and it is the whole of a platformer's ledge climb for a box. A 1x1 box standing on a
+  // floor whose top face is y 4 walks 4.0 units into a step whose top face is y 3.2, which is 0.8 above the
+  // floor. With a step of 0.85 it ends on the step at (4.0, 2.6999); without the step it stops against the
+  // step's face at x 2.4999, which is the face at 3.0 less the half extent and less the 1e-4 move_box leaves itself. Both numbers are arithmetic on the
+  // scene, not on the run.
+  var st = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut st, 0.0, 5.0, 40.0, 2.0);
+  let st_step = physics::add_static_box(&mut st, 4.0, 3.6, 2.0, 0.8);
+  let bm_plain = physics::move_box(&st, 0.0, 3.5, 0.5, 0.5, 4.0, 0.0, 2);
+  let bm_step = physics::move_box_step(&st, 0.0, 3.5, 0.5, 0.5, 4.0, 0.0, 2, 0.85);
+  let bm_ok = near(bm_plain.x, 2.4999, 1.0e-9) && near(bm_plain.y, 3.5, 1.0e-9) && bm_plain.hits == 1 &&
+    near(bm_step.x, 4.0, 1.0e-9) && near(bm_step.y, 2.6999, 1.0e-9) && bm_step.hits == 2;
+  print((if bm_ok { "PASS " } else { "FAIL " }) + "(bm) a 1x1 box walking 4.0 into a step 0.8 high: without " +
+    "step (" + to_string(bm_plain.x) + ", " + to_string(bm_plain.y) + ") ((2.5, 3.5), hits " +
+    to_string(bm_plain.hits) + "), with a 0.85 step (" + to_string(bm_step.x) + ", " + to_string(bm_step.y) +
+    ") ((4.0, 2.6999), hits " + to_string(bm_step.hits) + ")");
+  if !bm_ok { fails += 1; }
+
+  // (bn) A step that is too high is not climbed and the blocked result is handed back unchanged: a 1.2 high
+  // ledge against a 0.85 step. This is the arm that would go red if the raised box were allowed to move on
+  // after hitting something, because the box would end up somewhere the plain move never reached.
+  var sn = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut sn, 0.0, 5.0, 40.0, 2.0);
+  physics::add_static_box(&mut sn, 4.0, 3.4, 2.0, 1.2);
+  let bn_plain = physics::move_box(&sn, 0.0, 3.5, 0.5, 0.5, 4.0, 0.0, 2);
+  let bn_step = physics::move_box_step(&sn, 0.0, 3.5, 0.5, 0.5, 4.0, 0.0, 2, 0.85);
+  let bn_ok = near(bn_plain.x, 2.4999, 1.0e-9) && near(bn_step.x, 2.4999, 1.0e-9) &&
+    near(bn_step.y, 3.5, 1.0e-9) && bn_step.hits == 1;
+  print((if bn_ok { "PASS " } else { "FAIL " }) + "(bn) the same walk into a 1.2 high ledge with the same " +
+    "0.85 step: (" + to_string(bn_step.x) + ", " + to_string(bn_step.y) + ") ((2.5, 3.5)), hits " +
+    to_string(bn_step.hits) + " (1) - not climbed");
+  if !bn_ok { fails += 1; }
+
+  // (bo) The step move under a mask, and the mask is what decides whether the step exists at all. The step
+  // body is put on layer 2, and mask 1 does not name layer 2 (2 & 1 is 0), so the step is invisible to the
+  // move while the floor on layer 1 is still solid: the box walks the whole 4.0 across the floor and ends at
+  // (4.0, 3.5) with no hits. The step-up never fires because the thing it would step onto was skipped.
+  physics::set_collision(&mut st, st_step, 2, 2);
+  let bo = physics::move_box_step_mask(&st, 0.0, 3.5, 0.5, 0.5, 4.0, 0.0, 2, 0.85, 1);
+  let bo_ok = near(bo.x, 4.0, 1.0e-9) && near(bo.y, 3.5, 1.0e-9) && bo.hits == 0;
+  print((if bo_ok { "PASS " } else { "FAIL " }) + "(bo) the same 4.0 walk with the step body masked out: (" +
+    to_string(bo.x) + ", " + to_string(bo.y) + ") ((4.0, 3.5)), hits " + to_string(bo.hits) + " (0)");
+  if !bo_ok { fails += 1; }
+
   // (bj) Cost, and work that is actually done: 200 casts against a 400 box grid, summed so the count cannot
   // be zero while the timing looks good. The fractions are summed into a checksum the harness can compare
   // between backends.
