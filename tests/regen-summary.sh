@@ -29,7 +29,7 @@ regen() { # gen dims logical canvas_ms
   printf '12-10 08:32:58.661  2069  2194 I ruu     : masrofy surface_regen %s %s logical %s canvas_call_ms %s\n' \
     "$1" "$2" "$3" "$4"
 }
-# frame N PAINT BLIT BUILD_MS MASK_MS BLUR_MS [BUILDS] [BLITCALLS BLITBYTES] [SURFSETS SURFWINS]
+# frame N PAINT BLIT BUILD_MS MASK_MS BLUR_MS [BUILDS] [BLITCALLS BLITBYTES] [SURFSETS SURFWINS] [TEXSPEC US]
 # The counters are optional so the cases written before them still craft the frames they meant; a case
 # that carries them is a case the assertion about them applies to, and one that does not is a log from
 # before the instrument, which the summary has to notice rather than pass or fail.
@@ -37,6 +37,7 @@ frame() {
   local up="" sf=""
   if [ -n "${8:-}" ]; then up=" blitcalls $8 blitbytes $9"; fi
   if [ -n "${10:-}" ]; then sf=" surfsets $10 surfwins ${11:-0}"; fi
+  if [ -n "${12:-}" ]; then sf="$sf blitsplit texspec ${12:-0} upload ${13:-0} draw ${14:-0} swap ${15:-0}"; fi
   printf '12-10 08:32:58.903  2069  2194 I ruu     : masrofy perf input 0 paint %s blit %s frame %s t 0 shadow hits=9 builds=%s entries=7 build_ms=%s mask_ms=%s blur_ms=%s%s%s screen 0\n' \
     "$2" "$3" "$1" "${7:-12}" "$4" "$5" "$6" "$up" "$sf"
 }
@@ -198,6 +199,23 @@ case_ "more than one canvas per frame in bytes is refused" "$D/upbytes.txt" refu
 case_ "a change that uploaded nothing is refused" "$D/upnone.txt" refuse \
   'uploaded nothing after the surface changed'
 
+# 15. the blit's own split, in the same frame as the bytes: one canvas up at a rate the run can quote.
+#     8912160 bytes over 20000 us of upload+swap is 445.6 MB/s.
+{ baseline
+  regen 5 1080x2063 687 6
+  frame 103 400 180 1394 45 377 12 1 8912160 2 1 100 18000 40 2000
+} > "$D/split.txt"
+case_ "the blit split is printed with the rate it ran at" "$D/split.txt" ok \
+  'blit split on its first frame: texspec 100 us, upload 18000 us, draw 40 us, swap 2000 us; 8912160 bytes over 20000 us of upload+swap is 445.6 MB/s'
+
+# 16. the same frame with no split on the line: the rate is unrecorded, and the summary says so rather
+#     than dividing by zero and printing a number.
+{ baseline
+  regen 5 1080x2063 687 6
+  frame 103 400 180 1394 45 377 12 1 8912160 2 1
+} > "$D/nosplit.txt"
+case_ "a frame with no blit split prints no rate" "$D/nosplit.txt" ok 'regens 1 '
+
 echo
-echo "regen-summary: $ran ran, expected 14, $failed failed"
+echo "regen-summary: $ran ran, expected 16, $failed failed"
 [ "$failed" -eq 0 ] || exit 1

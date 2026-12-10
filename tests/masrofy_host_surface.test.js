@@ -112,6 +112,7 @@ test('the drawing work is counted per frame, by class, on the frame line', { ski
   assert.ok(last, 'the app drew no frame at all, so nothing here is a measurement');
   // The clear covers the whole canvas, so its pixel count is the canvas and not a guess: 1080x2400.
   assert.match(last, /work clear 1\/2592000\/\d+ rects \d+\/\d+ spans \d+\/\d+ brects \d+\/\d+ pxset \d+ pxget \d+/, `the frame line carries no work breakdown: ${last}`);
+  assert.match(last, /blitsplit texspec \d+ upload \d+ draw \d+ swap \d+/, `the frame line carries no blit split: ${last}`);
   const pxset = /pxset (\d+)/.exec(last);
   assert.ok(pxset && Number(pxset[1]) > 0, `nothing was drawn per pixel, so the text pass did not run: ${last}`);
 });

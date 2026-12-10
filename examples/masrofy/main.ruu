@@ -33,6 +33,13 @@ extern "C" fn ruu_gfx_blit_bytes() -> int64;
 // how many the drive believed it caused.
 extern "C" fn ruu_gfx_surface_sets() -> int64;
 extern "C" fn ruu_gfx_surface_wins() -> int64;
+// Where the upload's microseconds went on the last blit and the last swap: re-specifying the texture
+// store, the pixel upload, the draw, and the swap. The upload call returns before the pixels are on the
+// GPU, so the wait for it can land in the swap - which is why the swap is timed beside it.
+extern "C" fn ruu_gfx_blit_texspec_us() -> int64;
+extern "C" fn ruu_gfx_blit_upload_us() -> int64;
+extern "C" fn ruu_gfx_blit_draw_us() -> int64;
+extern "C" fn ruu_gfx_blit_swap_us() -> int64;
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
 extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
@@ -456,6 +463,12 @@ fn main() {
           // What the paint asked the canvas to do, by class, counted rather than timed. Before " mk "
           // for the same reason as the rest.
           + " work " + gfx::work_stats()
+          // The blit's own split, in microseconds, from the last blit and the last swap of this frame:
+          // the bytes say how much went up and these say where the time went.
+          + " blitsplit texspec " + to_string(unsafe { ruu_gfx_blit_texspec_us() })
+          + " upload " + to_string(unsafe { ruu_gfx_blit_upload_us() })
+          + " draw " + to_string(unsafe { ruu_gfx_blit_draw_us() })
+          + " swap " + to_string(unsafe { ruu_gfx_blit_swap_us() })
           + " mk " + to_string(a.mk) + " screen " + to_string(a.screen));
         if frames == 1 {
           print("masrofy first_frame swapped");
