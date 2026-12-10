@@ -54,6 +54,33 @@ appearance each is under-sampling. Raising the weights and re-running the same 9
 to try first. If the shortfall does not close at the same corpus size, the weights were not the
 cause and that is a different finding.
 
+## Three code generators, four runtimes
+
+The four backends are not four witnesses. `compiler/backend/wasm.js` imports `llvmInternals` from
+`compiler/backend/llvm.js` and its own header says the accepted subset is the llvm backend's "because
+they share one code generator": it assembles the same LLVM IR for wasm32-wasi. So llvm and wasm are
+one lowering seen twice, and a green on both is one witness, not two. Counting them separately
+over-counts the coverage by a third.
+
+| stage | shared or per-backend | where it lives |
+| --- | --- | --- |
+| lexing | shared by every runtime | `compiler/lexer/lexer.js` |
+| parsing | shared | `compiler/parser/parser.js` |
+| type checking | shared | `compiler/semantic/checker.js` |
+| ownership and definite-assignment analysis | shared | `compiler/semantic/ownership.js`, `compiler/semantic/definite-assignment.js` |
+| IR lowering and the constant folder | shared | `compiler/ir/lower.js`, `compiler/ir/optimize.js` |
+| interpretation | its own execution engine over the shared IR | `compiler/interpreter/interpreter.js`, reached through `compiler/backend/interpreted.js` |
+| js code generation | per-backend | `compiler/backend/js.js` |
+| llvm code generation | per-backend | `compiler/backend/llvm.js` |
+| wasm code generation | reuses the llvm generator | `compiler/backend/wasm.js` -> `llvmInternals` |
+| runtime and trap messages | per-backend | `compiler/backend/runtime.js` for js; the C runtime for llvm and wasm |
+
+What follows for every differential this lane runs: a front-end bug - lexer, parser, checker,
+ownership analysis, lowering - is invisible to all four runtimes, because they all consume the same
+front end. The independent comparisons available are interpreter against code generator, and js
+against the llvm/wasm generator. That is two real differentials, not six, and the generator should be
+aimed at the stages that are shared as deliberately as at the ones that are not.
+
 ## Three columns, not one
 
 "Reached" and "can fail" are different questions, and the second splits into two more. A unit
