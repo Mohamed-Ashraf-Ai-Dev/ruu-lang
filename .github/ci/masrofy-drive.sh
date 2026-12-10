@@ -579,6 +579,22 @@ shot 13_resume
 # changes the width the layout is built for). The counters are read from the frame the app printed
 # first after the regeneration, and the case says loudly when the surface did not change, because a
 # case that regenerated nothing must not be read as a cheap regeneration.
+# Wait for the app to log a regeneration newer than $1 at width $2, up to $3 seconds. Written once and
+# called for every reset: the version of this that was written inline, twice, is how run 48632122934
+# ended up carrying the reset twice with the generation marker read between the two.
+wait_surface() { # generation before, width, seconds, what to say when it never comes
+  local g=$1 w=$2 lim=$3 what=$4 i=0
+  while [ "$i" -lt "$lim" ]; do
+    if adb logcat -d 2>/dev/null | tr -d '\r' | regen_index \
+        | awk -v g="$g" -v w="$w" '$2 + 0 > g + 0 && index($3, w "x") == 1 { f = 1 } END { exit(f ? 0 : 1) }'; then
+      return 0
+    fi
+    i=$(( i + 1 ))
+    sleep 1
+  done
+  fail "$what (the regenerations in the buffer: $(adb logcat -d 2>/dev/null | tr -d '\r' | regen_index | awk '{ printf "%s at %s ", $2, $3 }'))"
+}
+
 regen_case() { # name, newest generation before the case began, a surface width this case is about (or empty), a size it must not come back at (or empty)
   local name=$1 gen_before=$2 want_w=$3 other=$4
   local snap anchor prev_line rl pf p b dims logi slug nf w prev
@@ -704,17 +720,34 @@ shot 13b_resized
 # one it was waiting for and timed out with both of them in the buffer.
 gen_before_back=$(regen_gen)
 adb shell wm size reset > "$SHOTS/wm-size-reset.txt" 2>&1 || fail "wm size reset was refused after the resize case: the rest of this drive would run at $resize_to"
-i=0
-while [ "$i" -lt 25 ]; do
-  if adb logcat -d 2>/dev/null | tr -d '\r' | regen_index \
-      | awk -v g="$gen_before_back" -v w="${same_dims%x*}" '$2 + 0 > g + 0 && index($3, w "x") == 1 { f = 1 } END { exit(f ? 0 : 1) }'; then
-    break
-  fi
-  i=$(( i + 1 ))
-  [ "$i" -ge 25 ] && fail "wm size reset was accepted and the app never came back to a $same_dims surface within 25 s, so the drive would carry on at $resize_to (the regenerations in the buffer: $(adb logcat -d 2>/dev/null | tr -d '\r' | regen_index | awk '{ printf "%s at %s ", $2, $3 }'))"
-  sleep 1
-done
+wait_surface "$gen_before_back" "${same_dims%x*}" 25 "wm size reset was accepted and the app never came back to a $same_dims surface within 25 s, so the drive would carry on at $resize_to"
 shot 13c_back_upright
+
+# THE SEPARATION CASE: the same width, a taller display. 1080 wide keeps the density scale at 3
+# (1080/360), so no glyph or shape is rasterised on a different grid, while the logical canvas height
+# changes (360 times the aspect), so the layout is rebuilt. That is what tells a glyph re-rasterisation
+# cost apart from a layout rebuild cost: the width case above changed BOTH and cost 3.75 times the
+# background-and-resume case on a canvas 43 per cent of its size, which kills area as an explanation
+# and leaves those two. Same shape as the other cases: frames at the old geometry first, then the
+# change, then the repaint.
+gen_before_tall=$(regen_gen)
+adb shell input swipe 540 "$SWIPE_UP_FROM" 540 "$SWIPE_UP_TO" 300 >/dev/null 2>&1 || true
+sleep 1
+tall_to=1080x2400
+adb shell wm size "$tall_to" > "$SHOTS/wm-size-tall.txt" 2>&1 || fail "wm size $tall_to was refused, so the taller-display case could not be set up: $(cat "$SHOTS/wm-size-tall.txt")"
+ovr=$(adb shell wm size 2>/dev/null | tr -d '\r' | sed -n 's/.*Override size: *\([0-9]*x[0-9]*\).*/\1/p')
+[ "$ovr" = "$tall_to" ] || fail "wm size $tall_to was accepted and the display reads back '$(adb shell wm size 2>/dev/null | tr -d '\r' | tr '\n' ' ')', so this case would price the previous case's numbers"
+echo "display override reads back $ovr"
+regen_case "taller display (display $tall_to)" "$gen_before_tall" "${same_dims%x*}" "$same_dims"
+tall_logical=$REGEN_LOGICAL
+[ "${REGEN_DIMS%x*}" = "${same_dims%x*}" ] || fail "regen taller display: wm size set the width to ${same_dims%x*} and the app's surface came back $REGEN_DIMS, so this case changed more than the height"
+[ "$tall_logical" != "$same_logical" ] || fail "regen taller display: the surface came back at $REGEN_DIMS but the layout is still built for a logical height of $tall_logical, the same as at $same_dims, so the app did not rebuild its canvas for the taller canvas"
+echo "PASS regen taller display: the width stayed ${same_dims%x*} so the density scale is still 3, and the logical canvas went $same_logical to $tall_logical, so this case changes the layout and not the density"
+shot 13d_taller
+gen_before_back2=$(regen_gen)
+adb shell wm size reset > "$SHOTS/wm-size-reset2.txt" 2>&1 || fail "wm size reset was refused after the taller-display case: the rest of this drive would run at $tall_to"
+wait_surface "$gen_before_back2" "${same_dims%x*}" 25 "wm size reset was accepted and the app never came back to a $same_dims surface within 25 s after the taller-display case"
+shot 13e_back_after_taller
 
 # Launch two of two: the same install, launched again in the same run. Nothing dexopts this time,
 # so the gap between the two launches is the install-time compilation window measured rather than
