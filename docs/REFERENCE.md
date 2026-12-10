@@ -152,7 +152,7 @@ and the only way to get one is that check, so a function that takes a `verified`
 signature, and gives `none` for a malformed one. Signing is deterministic, so equal inputs give equal
 proofs. A proof is public data: anyone can read its payload, and it proves who signed it, not that
 the payload is secret. It does not replay-protect by itself: put a nonce or a time in the payload or
-the context. The browser build has no Ed25519, so `prove` and `verify_proof` refuse there. All of it
+the context. The browser build has no Ed25519, so `prove` and `verify_proof` refuse there. The rest
 runs the same on the interpreter, `js`, `llvm` and `wasm`.
 
 ```ruu
