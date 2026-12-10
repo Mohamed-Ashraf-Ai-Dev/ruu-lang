@@ -6729,7 +6729,7 @@ fn dec_joint(d: &Vec<float64>, at: int64) -> (Joint, int64) {
 // release carries, and that one cannot move again without a bump.
 pub fn save(w: &World) -> Vec<float64> {
   var out: Vec<float64> = Vec::new();
-  out.push(3.0);                       // v2 added conveyors; v3 adds the sleep reference position
+  out.push(4.0);                       // v2 added conveyors; v3 the sleep reference; v4 the pose tolerance
   out.push((if w.sleep_enabled { 1.0 } else { 0.0 }));
   out.push(w.gx as float64);
   out.push(w.gy as float64);
@@ -6748,6 +6748,11 @@ pub fn save(w: &World) -> Vec<float64> {
   out.push(w.sleep_lin as float64);
   out.push(w.sleep_ang as float64);
   out.push(w.sleep_after as float64);
+  // The pose criterion is caller configuration, not solver state: a game drawing at 40 px per unit sets
+  // it and expects the same world back. Measured before it was saved: a world saved with 0.02 restored
+  // with 8.33e-3, the default, so the getter reported a scale the game never chose.
+  out.push(w.pose_tolerance);
+  out.push((if w.sleep_lin_set { 1.0 } else { 0.0 }));
   out.push(w.steps as float64);
   out.push(w.bp_pairs as float64);
   out.push(w.n_contacts as float64);
@@ -6792,9 +6797,10 @@ pub fn save(w: &World) -> Vec<float64> {
 
 pub fn load(w: &mut World, d: &Vec<float64>) -> bool {
   if d.len() < 2 { return false; }
-  // Version 1 has no conveyors; version 2 adds them. Version 3 adds the sleep reference position.
+  // Version 1 has no conveyors; version 2 adds them; version 3 adds the sleep reference position;
+  // version 4 adds the pose tolerance and whether a caller owns the sleep speed.
   let ver = d[0 as uint64];
-  if ver != 1.0 && ver != 2.0 && ver != 3.0 { return false; }
+  if ver != 1.0 && ver != 2.0 && ver != 3.0 && ver != 4.0 { return false; }
   var a: int64 = 1;
   var nw = new(w.gx, w.gy);
   nw.sleep_enabled = d[a as uint64] != 0.0;
@@ -6832,10 +6838,18 @@ pub fn load(w: &mut World, d: &Vec<float64>) -> bool {
   nw.sleep_ang = d[a as uint64];
   a += 1;
   nw.sleep_after = d[a as uint64];
-  // A loaded world carries the thresholds it was saved with, so the derived default must not
-  // overwrite them on the next set_pose_tolerance.
-  nw.sleep_lin_set = true;
   a += 1;
+  if ver >= 4.0 {
+    nw.pose_tolerance = d[a as uint64];
+    a += 1;
+    nw.sleep_lin_set = d[a as uint64] != 0.0;
+    a += 1;
+  } else {
+    // Older saves carry the sleep speed but not the pose criterion it was derived from, so the
+    // default stands and the saved speed is treated as owned rather than re-derived: re-deriving
+    // would overwrite a value the file deliberately stored.
+    nw.sleep_lin_set = true;
+  }
   nw.steps = d[a as uint64] as int64;
   a += 1;
   nw.bp_pairs = d[a as uint64] as int64;

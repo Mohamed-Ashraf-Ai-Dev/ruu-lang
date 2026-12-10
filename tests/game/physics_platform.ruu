@@ -2093,7 +2093,7 @@ fn main() {
   // (ca) A save written before a body carried a conveyor still loads. The values below were written by commit
   // cfe6b85, this branch before conv_speed existed: format version 1, 198 values, a static floor and one moving
   // box. Loading it has to give the world back with the conveyor at its defaults, and saving that world again
-  // has to say the current version, 3 - a format that grows silently is how someone's save is lost months later.
+  // has to say the current version, 4 - a format that grows silently is how someone's save is lost months later.
   var ca_v1: Vec<float64> = Vec::new();
   ca_v1.push(1.0);
   ca_v1.push(1.0);
@@ -2303,9 +2303,9 @@ fn main() {
   let ca_again = physics::save(&wca);
   let ca_ver = ca_again[0 as uint64];
   let ca_ok = ca_loaded && fmath::abs(ca_x - 1.5000000000000004) < 1.0e-12 && fmath::abs(ca_y + 0.850125) < 1.0e-12 &&
-    ca_speed == 0.0 && ca_dirx == 1.0 && ca_diry == 0.0 && ca_ver == 3.0;
+    ca_speed == 0.0 && ca_dirx == 1.0 && ca_diry == 0.0 && ca_ver == 4.0;
   print((if ca_ok { "PASS " } else { "FAIL " }) +
-    "a version 1 save loads and saves again as version 3: load " + yn(ca_loaded) + ", the box came back at (" +
+    "a version 1 save loads and saves again as version 4: load " + yn(ca_loaded) + ", the box came back at (" +
     to_string(ca_x) + ", " + to_string(ca_y) + "), its conveyor is " + to_string(ca_speed) + " along (" +
     to_string(ca_dirx) + ", " + to_string(ca_diry) + "), and the save written back says version " + to_string(ca_ver));
   if !ca_ok { fails += 1; }
