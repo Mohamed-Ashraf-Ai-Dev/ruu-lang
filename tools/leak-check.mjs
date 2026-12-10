@@ -68,6 +68,7 @@ import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, readdirSync, copyF
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { measure } from './leak/measure.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -261,6 +262,12 @@ function peak(cmd, args) {
 // bytes=<bytes>" for what is still outstanding at exit. If it will not build, this gate cannot
 // measure exactly, and that is a failure rather than a quieter measurement.
 const mtrackSo = join(work, 'mtrack.so');
+// The counter's SOURCE HASH travels with every number it produces. A stale binary named after a source
+// file is worse than no provenance at all: it looks like provenance. Measured once, printed in every
+// header, so a reading can never be attributed to a file it was not built from.
+const mtrackSrc = process.env.LEAK_MTRACK_SRC || join(root, 'tools/leak/mtrack_live.c');
+const mtrackHash = existsSync(mtrackSrc) ? createHash('sha256').update(readFileSync(mtrackSrc)).digest('hex') : 'NO-SOURCE';
+const shimTag = `mtrack_live.c@${mtrackHash.slice(0, 12)}`;
 const mtrackBuild = (() => {
   for (const cc of [process.env.CC || 'cc', 'cc', 'gcc']) {
     const r = spawnSync(cc, ['-shared', '-fPIC', '-O1', '-o', mtrackSo, process.env.LEAK_MTRACK_SRC || join(root, 'tools/leak/mtrack_live.c')], { encoding: 'utf8' });
@@ -469,7 +476,7 @@ if (process.argv.includes('--histogram')) {
       seen.set(k, row);
     }
   }
-  console.log(`size histogram at n=${n} (mtrack_live bins by floor(size/16); 99999 is the >=4 KiB bin)`);
+  console.log(`size histogram at n=${n} (${shimTag} bins by floor(size/16); 99999 is the >=4 KiB bin)`);
   console.log('bucket            blocks      bytes   mean B  rows');
   for (const k of [...seen.keys()].sort((a, b) => a - b)) {
     const row = seen.get(k);
@@ -555,6 +562,7 @@ if (json) {
   console.log(JSON.stringify({ n, threshold, rows }, null, 2));
 } else {
   console.log(`leak check: peak RSS at n=${n} and n=${n * 2}, difference per iteration`);
+  console.log(`counter: ${shimTag} (sha256 of the source this run's counter was built from: ${mtrackHash})`);
   console.log(`bar: the exact counter asserts EQUALITY - the same [blocks, bytes] at n and 2n - and has no bar to move;`);
   console.log(`     peak RSS ${threshold} B/iteration stays as the backstop, and the two disagreeing is a failure;`);
   console.log(`     a shape declared leak or retained must match its declared blocks exactly and its bytes within 16, or this tool exits 1;`);
