@@ -1,0 +1,2 @@
+fn tag(n: int64) -> string { return "<{n}>"; }
+fn main() { { let s = tag(3); print(s); } print("done"); }
