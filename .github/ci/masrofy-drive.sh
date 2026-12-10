@@ -23,7 +23,16 @@ SHOTS=${SHOTS:-shots}
 APK=${APK:-}
 mkdir -p "$SHOTS"
 
-fail() { echo "::error::$1"; exit 1; }
+# A failure dumps the device log before it exits. The API 34 run lost the reason the app left the
+# foreground because the only logcat copy was taken before it happened, and the artifact carried
+# nothing that could say what the app did next.
+fail() {
+  echo "::error::$1"
+  if [ -n "${SHOTS:-}" ] && command -v adb >/dev/null 2>&1; then
+    adb logcat -d > "$SHOTS/logcat-failure.txt" 2>&1 || true
+  fi
+  exit 1
+}
 
 command -v adb >/dev/null || fail "adb is not on PATH (ANDROID_HOME=$ANDROID_HOME)"
 [ -n "$APK" ] && [ -f "$APK" ] || fail "APK is not set or does not exist: '$APK'"
@@ -75,13 +84,28 @@ sleep 3
 # random on a build that had passed it: the app was up and its canvas logged, the probe had simply
 # tapped too early. Six taps with ten seconds of looking each, then the logcat tail is printed so a
 # real failure says what the app was doing.
+# The number that matters is the SURFACE's screen origin, because the surface is what the app
+# reads touches in. rootOnScreen happens to equal it on API 34, where the window sits below the
+# status bar and the surface fills it, so reading the root was right there by coincidence. From
+# API 35 the window is edge-to-edge (root at 0,0) and the surface still starts under the status
+# bar, so rootOnScreen reads 0 and every tap landed 136 raw pixels, 45 logical pixels, high: the
+# seed tap hit the feature list above the button and the following screenshots were the unchanged
+# welcome screen. Read surfaceOnScreen; fall back to rootOnScreen only when the wrapper does not
+# print a surface origin.
 OFFY=
 for attempt in 1 2 3 4 5 6; do
   adb shell input tap 540 300 >/dev/null || true
   look=0
   while [ "$look" -lt 10 ]; do
-    OFFY=$(adb logcat -d | tr -d '\r' | sed -n 's/.*rootOnScreen=0,\([0-9][0-9]*\).*/\1/p' | tail -1)
-    [ -n "$OFFY" ] && break
+    touchline=$(adb logcat -d | tr -d '\r' | grep -o 'rootOnScreen=[^|]*' | tail -1)
+    if [ -n "$touchline" ]; then
+      OFFY=$(printf '%s' "$touchline" | sed -n 's/.*surfaceOnScreen=[0-9-]*, *\([0-9-][0-9-]*\).*/\1/p')
+      if [ -z "$OFFY" ]; then
+        OFFY=$(printf '%s' "$touchline" | sed -n 's/.*rootOnScreen=[0-9-]*, *\([0-9-][0-9-]*\).*/\1/p')
+        [ -n "$OFFY" ] && echo "no surfaceOnScreen in the touch line, using the root origin: ${touchline}"
+      fi
+      [ -n "$OFFY" ] && break
+    fi
     sleep 1
     look=$((look + 1))
   done
@@ -94,6 +118,7 @@ if [ -z "$OFFY" ]; then
   fail "the app never logged where its surface sits on screen"
 fi
 echo "surface offset on screen: y=${OFFY}"
+echo "first touch line: ${touchline:-none}"
 
 # Layout, in logical pixels, from state.ruu. Every value that depends on the canvas height is
 # derived from LH here rather than assumed to be the 780 of the host renderer.
@@ -162,6 +187,22 @@ shot() {
 
 shot 01_welcome
 tap 180 "$SEED_Y" 12      # ابدأ ببيانات تجريبية: seed data and open the home screen
+# The tap has to have landed, and the app says so itself: it names the screen it painted, and the
+# home screen is 0. Without this check a tap that missed looked exactly like an app that froze,
+# because every later screenshot was simply the same screen again and only the scroll guard
+# noticed. A miss now names the coordinates it sent and prints what the app was doing.
+i=0
+until adb logcat -d | grep -q 'masrofy perf .* screen 0$'; do
+  i=$(( i + 1 ))
+  if [ "$i" -ge 10 ]; then
+    echo "the seed tap missed: logical (180,${SEED_Y}) is raw ($(( 180 * S )),$(( SEED_Y * S + OFFY ))), surface offset ${OFFY}"
+    adb logcat -d | tr -d '\r' | grep -E 'ruu.*(touch: (window|surface)|masrofy perf|masrofy tap ms)' | tail -12 || true
+    fail "the seed tap did not reach the button: no frame on screen 0 within 10s"
+  fi
+  sleep 1
+done
+echo "seed tap landed: the app painted screen 0 after ${i}s"
+
 shot 02_home
 
 # The floating + button covers the bottom-right of the list, so the list has to be able to scroll
