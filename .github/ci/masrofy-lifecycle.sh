@@ -247,8 +247,14 @@ say "pid $PID1, ruu-render threads $T1, program starts in the log $STARTS1"
 # it and starts a new instance; if this build is singleTop that delivers onNewIntent instead and
 # nothing is recreated, so the fallback finishes the activity on stop and relaunches it. Which
 # mechanism ran is recorded either way, and the destroy count is the assertion, not the intent.
+# The gfx layer's own hand-off count, before the first recreation. Each recreation must add exactly
+# one: a hand-off is the event a build without the EGL rebuild cannot survive, so the number is
+# asserted rather than the creation and destruction counters, which are only a proxy for it.
+HANDOFFS=$(count_of 'gfx: surface replaced')
+[ "$HANDOFFS" = "1" ] || fail "the gfx layer was handed a surface $HANDOFFS times on the first launch; it must be handed exactly one"
+
 recreate() { # $1 = label
-  local label=$1 d0 a0 i
+  local label=$1 d0 a0 i h
   d0=$(count_of 'surface destroyed; the render thread applied the hand-off')
   a0=$(count_of 'surface created again; the program thread is already running')
   RELEASES_BEFORE=$(count_of 'splash: first frame presented, launch cover released')
@@ -283,7 +289,11 @@ recreate() { # $1 = label
 
   wait_count 'surface created again; the program thread is already running' $((a0 + 1)) 40 \
     || fail "recreation $label: the recreated activity's surfaceCreated was not refused a second program (expected the 'already running' line). Without it this run did not reach the state that used to start a second render thread"
-  say "recreation $label: surface destroyed and handed off, second program refused (control fired)"
+  h=$(count_of 'gfx: surface replaced')
+  [ "$h" = "$((HANDOFFS + 1))" ] \
+    || fail "recreation $label: the gfx layer was handed a surface $h times, expected exactly $((HANDOFFS + 1)): one hand-off per recreation and no others"
+  HANDOFFS=$h
+  say "recreation $label: surface destroyed and handed off (gfx hand-offs $h), second program refused (control fired)"
 }
 
 check_one_program() { # $1 = label, $2 = highest frame number before the recreation
