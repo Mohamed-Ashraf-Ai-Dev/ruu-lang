@@ -79,7 +79,20 @@ const argOf = (name, dflt) => {
 const json = process.argv.includes('--json');
 const n = Number(argOf('n', '100000'));
 const only = argOf('backend', '');
+const shapeOnly = argOf('shape', ''); // one row, for a mutation pass; the default runs every shape
 const threshold = 8; // RSS backstop, bytes per iteration a freed shape may still show
+// A DECLARED SLOPE HAS TWO EDGES. The floor catches a shape that stopped leaking; the ceiling catches
+// one that leaks MORE than the number written beside it, which the floor alone cannot see (measured:
+// with the counter's free accounting removed, holders-source-first read 8 blocks / 243 B per
+// iteration against its declared 1 / 32 and the row stayed green, because a floor has no top).
+// THE TWO EDGES ARE NOT THE SAME WIDTH, and the first attempt proved why: a blanket 1.6x ceiling on
+// bytes red the retention control's OWN baseline at n=20,000 (101.11 B against a declared 96), because
+// that row's per-iteration block sizes vary with the size the allocator rounds to. Blocks are stable
+// (2.00 at every n measured) and bytes are not, so blocks get 1.5x and bytes get 2x. A ceiling that
+// reds the unmutated row is a false alarm, and a false alarm in a gate is how the real one gets
+// waved through.
+const CEIL_BLOCKS = 1.5;
+const CEIL_BYTES = 2;
 // The exact counter's assertion is EQUALITY, not a bar: identical [blocks, bytes] at n and 2n. There
 // is no noise to clear and no threshold for anyone to move, which is the whole reason it is the
 // sensitive measure. A declared-leak row asserts its measured slope instead (floor, floorBlocks).
@@ -283,6 +296,7 @@ const rows = [];
 for (const b of BACKENDS) {
   if (only && b.name !== only) continue;
   for (const s of SHAPES) {
+    if (shapeOnly && s.shape !== shapeOnly) continue;
     if (b.error) { rows.push({ backend: b.name, ...s, error: b.error }); continue; }
     // A row with its own fixture gets its own program; the ten shared shapes use the one built above.
     let cmd = b.cmd, pre = b.pre;
@@ -322,7 +336,7 @@ if (json) {
   console.log(`leak check: peak RSS at n=${n} and n=${n * 2}, difference per iteration`);
   console.log(`bar: the exact counter asserts EQUALITY - the same [blocks, bytes] at n and 2n - and has no bar to move;`);
   console.log(`     peak RSS ${threshold} B/iteration stays as the backstop, and the two disagreeing is a failure;`);
-  console.log(`     a shape declared leak or retained must stay above its floor, or this tool exits 1;`);
+  console.log(`     a shape declared leak or retained must stay between its floor and its ceiling, or this tool exits 1;`);
   console.log(`     node-hosted rows are node's peak RSS, an upper bound, and never pass or fail`);
   // THE ASSUMPTION THE WHOLE COLUMN RESTS ON, stated once per run rather than once per row: a person
   // reading a 0/0 row reads a fact, and this is the fact's precondition. It is not established by the
@@ -356,10 +370,13 @@ if (json) {
       // is empty by design. For those the baseline is the proof it iterated - a shape holding two
       // blocks per iteration cannot show a hundred thousand of them without having built them.
       : r.ran === false && !r.endsByExit ? `THE SHAPE DID NOT RUN (its last line was "${r.tail}")`
-      : r.endsByExit && r.baselineBlocks !== null && r.baselineBlocks < n * 0.5
-        ? `THE SHAPE DID NOT RUN (only ${r.baselineBlocks} blocks live at n=${n})`
-      : (r.expect === 'leak' && r.baselineBlocks !== null && r.baselineBlocks < n * 0.5)
-        ? `THE SHAPE DID NOT RUN (only ${r.baselineBlocks} blocks live at n=${n}: a shape leaking 1 block per iteration holds about n)`
+      // DID IT RUN, OR DID IT STOP LEAKING? Those are different findings and the live-block count
+      // cannot tell them apart: a shape that leaked 1 block per iteration holds about n blocks, so a
+      // below-floor count was read as THE SHAPE DID NOT RUN - which means the day a fix lands, the
+      // gate reports a harness failure instead of a fix. The evidence that it ran is the program's
+      // own echo of the iteration count it was given (measured: with holders.ruu's source-first
+      // branch disabled, the echo is still there and the count is 8 blocks, so the row must say LEAK
+      // MISSING, not DID NOT RUN). endsByExit rows cannot echo after _exit, so they echo before it.
       : r.expect === 'freed'
         ? (!exactFreed ? 'LEAK (exact counter)'
           : !rssFreed ? 'DISAGREEMENT: the counter says freed and the process grew - find out which of the two is lying'
@@ -367,7 +384,11 @@ if (json) {
       : (r.expect === 'leak' || r.expect === 'retained')
         ? (r.bytesPer < r.floor || r.blocksPer < r.floorBlocks
           ? (r.expect === 'leak' ? `LEAK MISSING (under its ${r.floor} floor)` : `RETENTION LOST (under its ${r.floor} floor)`)
-          : (r.expect === 'leak' ? `leak, declared (floor ${r.floor})` : `retained, declared (floor ${r.floor})`))
+          : (r.bytesPer > r.floor * CEIL_BYTES || r.blocksPer > r.floorBlocks * CEIL_BLOCKS
+            ? (r.expect === 'leak'
+              ? `LEAK GREW (above its ceiling of ${r.floor * CEIL_BYTES} B or ${(r.floorBlocks * CEIL_BLOCKS).toFixed(1)} blocks per iteration: the declared slope is ${r.floor} B, ${r.floorBlocks} blocks)`
+              : `RETENTION GREW (above its ceiling of ${r.floor * CEIL_BYTES} B or ${(r.floorBlocks * CEIL_BLOCKS).toFixed(1)} blocks per iteration: the declared slope is ${r.floor} B, ${r.floorBlocks} blocks)`)
+            : (r.expect === 'leak' ? `leak, declared (floor ${r.floor})` : `retained, declared (floor ${r.floor})`)))
       : 'unknown expectation';
     const ex = (v) => (v === null || v === undefined ? '       n/a' : v.toFixed(2).padStart(10));
     console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)}       ${ex(r.bytesPer)}  ${result}`);
@@ -378,7 +399,9 @@ const native = rows.filter((r) => !r.error && r.backend === 'llvm');
 // vacuous, not as both vacuous and a program red.
 const programRed = native.filter((r) => r.expect === 'freed'
   ? (!r.exactErr && (r.blocksPer === null || r.blocksPer !== 0 || r.bytesPer !== 0))
-  : false);
+  : ((r.expect === 'leak' || r.expect === 'retained') && !r.exactErr
+    && r.blocksPer !== null && r.blocksPer >= r.floorBlocks
+    && (r.blocksPer > r.floorBlocks * CEIL_BLOCKS || r.bytesPer > r.floor * CEIL_BYTES)));
 // A row the counter refused to judge is counted on its own, whichever expectation it carries: a
 // leak row that could not be measured is not a leak and not a clean shape either.
 const saturated = native.filter((r) => r.exactErr && /side table is full/.test(r.exactErr));
@@ -392,8 +415,7 @@ const instrumentRed = native.filter((r) => r.expect === 'freed' && !r.exactErr &
 const vacuous = native.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.blocksPer !== null && r.blocksPer < r.floorBlocks);
 // A row that did not run is neither a leak nor a clean shape: it is a fixture that stopped
 // exercising anything, and it is the one failure mode that looks exactly like a fix.
-const didNotRun = native.filter((r) => !r.exactErr && ((r.ran === false && !r.endsByExit)
-  || ((r.expect === 'leak' || r.endsByExit) && r.baselineBlocks !== null && r.baselineBlocks < n * 0.5)));
+const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false && !r.endsByExit));
 // A row this gate could not measure is not a green: a missing toolchain, a broken build or a
 // missing fixture all read as "nothing to report" otherwise, which is how a gate measures nothing
 // and still passes. Node-hosted rows are exempt only because they are never judged.
