@@ -1,0 +1,182 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A rectangular actor's two queries: cast_box ("if I move this box this far, what do I hit first") and
+// move_box (the same move with the slides a platformer needs). Both are absent from the module before this
+// change, and a game with a wide flat hitbox has to hand-roll them in Ruu on top of cast_circle, which is a
+// different question: a disc of radius 1.01 does not fit a 2.0 wide slot that a 1.96 x 0.4 box passes.
+//
+// Every expected number below is arithmetic on the scene's own coordinates, written before the run:
+//   (ba) a 2x2 box at (5,0) has min_x 4, so a 2x2 mover from (0,0) with dx 10 meets its Minkowski bound at
+//        (4-1)/10 = 0.3, normal -1 on x, centre 3.0
+//   (bb) the same mover shrunk to 1x1 clears that box's top face at y 1.51 (bottom 1.01) and touches it at
+//        1.49 (bottom 0.99), where it stops at (4-0.5)/10 = 0.35
+//   (bc) two 1x10 pillars with inner faces at x -1 and 1 leave a 2.0 slot: the 1.96 x 0.4 box passes, a disc
+//        of radius 1.01 does not and meets the corner at (5 - sqrt(1.01^2 - 1))/10 = 0.4858225531212422, and
+//        a 2.04 wide box does not either and stops on the pillar tops at 0.48
+//   (bd) a 0.05 thick wall 100 units away is met at (4.975-0.1)/100 = 0.04875 in one call, which is the
+//        whole point of a sweep
+//   (be) a one-way platform with top face -5.1 is missed going up and met coming down at (-4.9+0.5+10)/10
+//   (bh) a mover driven 1.0 across and 4.0 down at a floor whose top is 4 stops at y 3.5, keeps all 1.0 of
+//        its horizontal motion and ends at (1.0, 3.4999), the 1e-4 being the distance move_box leaves itself
+//        off the surface it just touched
+import physics;
+import fmath;
+
+fn near(a: float64, b: float64, tol: float64) -> bool { return fmath::abs(a - b) <= tol; }
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (ba) The exact Minkowski bound.
+  var w = physics::new(0.0, 0.0);
+  let target = physics::add_static_box(&mut w, 5.0, 0.0, 2.0, 2.0);
+  let ba = physics::cast_box(&w, 0.0, 0.0, 1.0, 1.0, 10.0, 0.0) ?? physics::no_ray();
+  let ba_ok = ba.body == target && near(ba.fraction, 0.3, 1.0e-12) && near(ba.x, 3.0, 1.0e-12) &&
+    near(ba.y, 0.0, 1.0e-12) && ba.nx == -1.0 && ba.ny == 0.0;
+  print((if ba_ok { "PASS " } else { "FAIL " }) + "(ba) a 1x1 half-extent box swept 10 units at a 2x2 static box: " +
+    "fraction " + to_string(ba.fraction) + " (0.3), centre x " + to_string(ba.x) + " (3.0), normal (" +
+    to_string(ba.nx) + "," + to_string(ba.ny) + ") (-1,0), body " + to_string(ba.body));
+  if !ba_ok { fails += 1; }
+
+  // (bb) A graze that must miss and a graze that must hit. This is what stops (ba) from passing on a query
+  // that reports the target's bounds whatever the mover's height is.
+  let bb_miss = physics::cast_box(&w, 0.0, 1.51, 0.5, 0.5, 10.0, 0.0) ?? physics::no_ray();
+  let bb_hit = physics::cast_box(&w, 0.0, 1.49, 0.5, 0.5, 10.0, 0.0) ?? physics::no_ray();
+  let bb_ok = bb_miss.fraction > 1.0 && near(bb_hit.fraction, 0.35, 1.0e-12);
+  print((if bb_ok { "PASS " } else { "FAIL " }) + "(bb) a 1x1 mover passing the top face at y 1: at 1.51 " +
+    to_string(bb_miss.fraction) + " (no hit, fraction 2), at 1.49 " + to_string(bb_hit.fraction) + " (0.35)");
+  if !bb_ok { fails += 1; }
+
+  // (bc) The pair that separates a box from its circumscribed disc: a 2.0 slot, three movers.
+  var s = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut s, -1.5, 5.0, 1.0, 10.0);
+  physics::add_static_box(&mut s, 1.5, 5.0, 1.0, 10.0);
+  let bc_box = physics::cast_box(&s, 0.0, -5.0, 0.98, 0.2, 0.0, 10.0) ?? physics::no_ray();
+  let bc_disc = physics::cast_circle(&s, 0.0, -5.0, 1.01, 0.0, 10.0) ?? physics::no_ray();
+  let bc_wide = physics::cast_box(&s, 0.0, -5.0, 1.02, 0.2, 0.0, 10.0) ?? physics::no_ray();
+  let bc_ok = bc_box.fraction > 1.0 && near(bc_disc.fraction, 0.4858225531212422, 1.0e-9) &&
+    near(bc_wide.fraction, 0.48, 1.0e-12) && bc_wide.ny == -1.0;
+  print((if bc_ok { "PASS " } else { "FAIL " }) + "(bc) through a 2.0 slot: a 1.96 x 0.4 box " +
+    to_string(bc_box.fraction) + " (no hit), a disc of radius 1.01 " + to_string(bc_disc.fraction) +
+    " (0.4858225531212422), a 2.04 wide box " + to_string(bc_wide.fraction) + " (0.48, normal " +
+    to_string(bc_wide.ny) + ")");
+  if !bc_ok { fails += 1; }
+
+  // (bd) Tunnelling: one call across a 0.05 thick wall 100 units away.
+  var t = physics::new(0.0, 0.0);
+  let wall = physics::add_static_box(&mut t, 5.0, 0.0, 0.05, 10.0);
+  let bd = physics::cast_box(&t, 0.0, 0.0, 0.1, 0.1, 100.0, 0.0) ?? physics::no_ray();
+  let bd_ok = bd.body == wall && near(bd.fraction, 0.04875, 1.0e-12);
+  print((if bd_ok { "PASS " } else { "FAIL " }) + "(bd) a 0.2 x 0.2 mover swept 100 units at a 0.05 thick " +
+    "wall: fraction " + to_string(bd.fraction) + " (0.04875), body " + to_string(bd.body));
+  if !bd_ok { fails += 1; }
+
+  // (be) One-way: up through it is a miss, down onto it is a hit.
+  var o = physics::new(0.0, 0.0);
+  physics::add_oneway_box(&mut o, 0.0, -5.0, 4.0, 0.2);
+  let be_up = physics::cast_box(&o, 0.0, 0.0, 0.5, 0.5, 0.0, -10.0) ?? physics::no_ray();
+  let be_down = physics::cast_box(&o, 0.0, -10.0, 0.5, 0.5, 0.0, 10.0) ?? physics::no_ray();
+  let be_ok = be_up.fraction > 1.0 && near(be_down.fraction, 0.44, 1.0e-12) && be_down.ny == -1.0;
+  print((if be_ok { "PASS " } else { "FAIL " }) + "(be) a one-way platform with top face -5.1: going up " +
+    to_string(be_up.fraction) + " (no hit), coming down " + to_string(be_down.fraction) + " (0.44, normal " +
+    to_string(be_down.ny) + ")");
+  if !be_ok { fails += 1; }
+
+  // (bf) Sensors and layers: the same geometry seen by cast_box, hidden from cast_box_solid, and a body on
+  // its own layer seen only by a mask that names it.
+  var f = physics::new(0.0, 0.0);
+  let sens = physics::add_static_box(&mut f, 5.0, 0.0, 2.0, 2.0);
+  physics::set_sensor(&mut f, sens, true);
+  let bf_all = physics::cast_box(&f, 0.0, 0.0, 1.0, 1.0, 10.0, 0.0) ?? physics::no_ray();
+  let bf_solid = physics::cast_box_solid(&f, 0.0, 0.0, 1.0, 1.0, 10.0, 0.0) ?? physics::no_ray();
+  let lay = physics::add_static_box(&mut f, 5.0, 20.0, 2.0, 2.0);
+  physics::set_collision(&mut f, lay, 2, 2);
+  let bf_m1 = physics::cast_box_mask(&f, 0.0, 20.0, 1.0, 1.0, 10.0, 0.0, 1) ?? physics::no_ray();
+  let bf_m2 = physics::cast_box_mask(&f, 0.0, 20.0, 1.0, 1.0, 10.0, 0.0, 2) ?? physics::no_ray();
+  let bf_ok = near(bf_all.fraction, 0.3, 1.0e-12) && bf_solid.fraction > 1.0 &&
+    bf_m1.fraction > 1.0 && near(bf_m2.fraction, 0.3, 1.0e-12);
+  print((if bf_ok { "PASS " } else { "FAIL " }) + "(bf) a sensor: cast_box " + to_string(bf_all.fraction) +
+    " (0.3), cast_box_solid " + to_string(bf_solid.fraction) + " (no hit); a layer-2 body: mask 1 " +
+    to_string(bf_m1.fraction) + " (no hit), mask 2 " + to_string(bf_m2.fraction) + " (0.3)");
+  if !bf_ok { fails += 1; }
+
+  // (bg) A cast that starts inside the shape is the overlap queries' question, so it answers none rather
+  // than a hit at fraction 0 with a normal nothing defines.
+  let bg = physics::cast_box(&w, 5.0, 0.0, 1.0, 1.0, 10.0, 0.0) ?? physics::no_ray();
+  let bg_ok = bg.fraction > 1.0;
+  print((if bg_ok { "PASS " } else { "FAIL " }) + "(bg) a cast that starts inside the target: fraction " +
+    to_string(bg.fraction) + " (no hit)");
+  if !bg_ok { fails += 1; }
+
+  // (bh) move_box: driven into the floor at (1.0, 4.0), it keeps its horizontal motion and stops on top.
+  var h = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut h, 0.0, 5.0, 40.0, 2.0);
+  let bh = physics::move_box(&h, 0.0, 0.0, 0.5, 0.5, 1.0, 4.0, 2);
+  let bh_ok = bh.hits == 1 && bh.ny == -1.0 && near(bh.x, 1.0, 1.0e-9) && near(bh.y, 3.4999, 1.0e-9);
+  print((if bh_ok { "PASS " } else { "FAIL " }) + "(bh) a 1x1 box moved (1.0, 4.0) at a floor whose top is " +
+    "y 4: ends at (" + to_string(bh.x) + ", " + to_string(bh.y) + ") ((1.0, 3.4999)), hits " +
+    to_string(bh.hits) + " (1), normal y " + to_string(bh.ny) + " (-1)");
+  if !bh_ok { fails += 1; }
+
+  // (bi) The same move with a mask that does not name the floor (layer 2, mask 1: 2 & 1 is 0): nothing is hit
+  // and the full move lands.
+  var g = physics::new(0.0, 0.0);
+  let floor3 = physics::add_static_box(&mut g, 0.0, 5.0, 40.0, 2.0);
+  physics::set_collision(&mut g, floor3, 2, 2);
+  let bi = physics::move_box_mask(&g, 0.0, 0.0, 0.5, 0.5, 1.0, 4.0, 2, 1);
+  let bi_ok = bi.hits == 0 && near(bi.x, 1.0, 1.0e-12) && near(bi.y, 4.0, 1.0e-12);
+  print((if bi_ok { "PASS " } else { "FAIL " }) + "(bi) the same move with mask 1 against a layer-2 floor: " +
+    "ends at (" + to_string(bi.x) + ", " + to_string(bi.y) + ") ((1.0, 4.0)), hits " + to_string(bi.hits) + " (0)");
+  if !bi_ok { fails += 1; }
+
+  // (bk) Flush contact, both ways: a 1x1 half-extent box whose right face is exactly on the wall's face at
+  // x 4. Moving into the wall it must report a hit at fraction 0, and moving away from it must report none -
+  // the rule that lets a box jump off the floor it is standing on. Both arms exist because the second is what
+  // a cast that simply reports the nearest surface would get wrong, and the first is what a cast that only
+  // records a normal when the entering plane is strictly inside the segment gets wrong.
+  let bk_in = physics::cast_box(&w, 3.0, 0.0, 1.0, 1.0, 1.0, 0.0) ?? physics::no_ray();
+  let bk_out = physics::cast_box(&w, 3.0, 0.0, 1.0, 1.0, -1.0, 0.0) ?? physics::no_ray();
+  let bk_ok = near(bk_in.fraction, 0.0, 1.0e-12) && bk_in.nx == -1.0 && bk_out.fraction > 1.0;
+  print((if bk_ok { "PASS " } else { "FAIL " }) + "(bk) a box resting flush on a wall face at x 4: moving " +
+    "into it " + to_string(bk_in.fraction) + " (0.0, normal " + to_string(bk_in.nx) + " -1), moving away " +
+    to_string(bk_out.fraction) + " (no hit)");
+  if !bk_ok { fails += 1; }
+
+  // (bl) cast_box_except: the same cast with the target named as the body to skip, which is how a caller
+  // casts from a body's own pose without finding that body.
+  let bl_skip = physics::cast_box_except(&w, 0.0, 0.0, 1.0, 1.0, 10.0, 0.0, target) ?? physics::no_ray();
+  let bl_ok = bl_skip.fraction > 1.0 && near(ba.fraction, 0.3, 1.0e-12);
+  print((if bl_ok { "PASS " } else { "FAIL " }) + "(bl) the same cast skipping the target body: " +
+    to_string(bl_skip.fraction) + " (no hit), where the unskipped cast gives " + to_string(ba.fraction) + " (0.3)");
+  if !bl_ok { fails += 1; }
+
+  // (bj) Cost, and work that is actually done: 200 casts against a 400 box grid, summed so the count cannot
+  // be zero while the timing looks good. The fractions are summed into a checksum the harness can compare
+  // between backends.
+  var c = physics::new(0.0, 0.0);
+  var gi: int64 = 0;
+  while gi < 400 {
+    let col = gi % 20;
+    let row = gi / 20;
+    physics::add_static_box(&mut c, (col as float64) * 4.0, (row as float64) * 4.0, 1.0, 1.0);
+    gi += 1;
+  }
+  var sum: float64 = 0.0;
+  var found: int64 = 0;
+  var k: int64 = 0;
+  while k < 400 {
+    let col = k % 20;
+    let row = k / 20;
+    let sx = (col as float64) * 4.0 - 3.0;
+    let sy = (row as float64) * 4.0;
+    let ch = physics::cast_box(&c, sx, sy, 0.5, 0.5, 6.0, 0.0) ?? physics::no_ray();
+    if ch.fraction <= 1.0 { sum += ch.fraction; found += 1; }
+    k += 1;
+  }
+  let bj_ok = found == 400 && near(sum, 133.33333333333334, 1.0e-6);
+  print((if bj_ok { "PASS " } else { "FAIL " }) + "(bj) 400 box casts, one at each box of a 400 box grid from " +
+    "3 units left of its centre: " + to_string(found) + " hits (400), checksum " + to_string(sum) +
+    " (400 * 2.0/6)");
+  if !bj_ok { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}
