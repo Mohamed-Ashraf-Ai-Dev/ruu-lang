@@ -143,7 +143,13 @@ const WC_SLOTS: int64 = 512;
 var wc_face: Vec<int64> = Vec::new();   // ttf::face_identity of the face the width came from
 var wc_px: Vec<int64> = Vec::new();
 var wc_rtl: Vec<bool> = Vec::new();
-var wc_text: Vec<string> = Vec::new();
+// The key is content-derived, not a string pointer: the table stores no borrowed pointer, so a
+// caller may free its string the moment measure() returns and nothing here can dangle, and there is
+// nothing to release on eviction. Two independent 64-bit folds of the same bytes plus the byte
+// length identify the text; see the note above wc_slot for what that costs.
+var wc_h1: Vec<int64> = Vec::new();
+var wc_h2: Vec<int64> = Vec::new();
+var wc_len: Vec<int64> = Vec::new();
 var wc_w: Vec<int64> = Vec::new();
 var wc_hits: int64 = 0;
 var wc_misses: int64 = 0;
@@ -155,28 +161,49 @@ fn wc_ready() {
     wc_face.push(0);
     wc_px.push(0);
     wc_rtl.push(false);
-    wc_text.push("");
+    wc_h1.push(0);
+    wc_h2.push(0);
+    wc_len.push(0);
     wc_w.push(0);
     i += 1;
   }
 }
 
-// FNV-1a over every field that changes the answer, folded to the table size. The multiplier is under
-// 2^24 and the accumulator stays under 10^9, so the product stays under 2^48 and nothing overflows.
-fn wc_slot(id: int64, px: int64, rtl: bool, t: string) -> int64 {
+// Fold every field that changes the answer into a slot index. Both content hashes go in - they are
+// independent folds of the same bytes - and the hit test still compares both, because the fold is
+// lossy by construction and the comparison is not.
+//
+// Why content hashes and not the string itself: a table that stored the caller's string would hold a
+// borrowed pointer (a Vec<string> element store does not copy, see the element rule in llvm.js), and
+// the day some unrelated leak stops leaking, that pointer dangles. Hashing reads the bytes twice and
+// allocates nothing.
+//
+// The collision argument, in full: a hit requires wc_h1, wc_h2 and wc_len to equal the lookup's own
+// values, on top of face, px and rtl. Two independent 64-bit folds plus the byte length give 128
+// bits and a length; with 512 slots, the chance that two distinct strings agree on both folds and
+// the length is about 512 * 2^-128 for a program run, and a false hit would return another string's
+// width, which is silent layout corruption rather than a crash. That is why the differential check
+// in tests/width_cache.test.js compares every cached answer against an uncached shape of the same
+// string, on the app's own labels rather than on synthetic text.
+//
+// The multiplier and modulus here are kittext's own (under 2^24 and under 10^9), so the product
+// stays under 2^48 and nothing overflows while the index is computed.
+fn wc_slot(id: int64, px: int64, rtl: bool, k1: int64, k2: int64) -> int64 {
   var a = id % 1000000007;
   if a < 0 { a = 0 - a; }
-  var h: int64 = a % 1000000007;
+  var k = k2;
+  var h: int64 = k1 % 1000000007;
   var i: int64 = 0;
+  while i < 8 { h = (h * 16777619 + k % 256) % 1000000007; k = k / 256; i += 1; }
+  i = 0;
   while i < 8 { h = (h * 16777619 + a % 256) % 1000000007; a = a / 256; i += 1; }
   var b = px;
   i = 0;
   while i < 4 { h = (h * 16777619 + b % 256) % 1000000007; b = b / 256; i += 1; }
   if rtl { h = (h * 16777619 + 1) % 1000000007; }
-  let cps = codepoints(t);
-  i = 0;
-  while i < cps.len() as int64 { h = (h * 16777619 + cps[i as uint64]) % 1000000007; i += 1; }
-  return h % WC_SLOTS;
+  var r: int64 = h % WC_SLOTS;
+  if r < 0 { r = 0 - r; }
+  return r;
 }
 
 // How many slots hold a width, and how many calls hit or missed. Bookkeeping for the tests that
@@ -201,7 +228,9 @@ pub fn width_cache_clear() {
     wc_face[i] = 0;
     wc_px[i] = 0;
     wc_rtl[i] = false;
-    wc_text[i] = "";
+    wc_h1[i] = 0;
+    wc_h2[i] = 0;
+    wc_len[i] = 0;
     wc_w[i] = 0;
     i += 1;
   }
@@ -221,8 +250,17 @@ pub fn measure(m: &Metrics, t: string) -> int64 {
   if rtl { id = ttf::face_identity(m.fr.data, m.fr.face); }
   else { id = ttf::face_identity(m.f.data, m.f.face); }
   wc_ready();
-  let s = wc_slot(id, px, rtl, t) as uint64;
-  if wc_face[s] == id && wc_px[s] == px && wc_rtl[s] == rtl && wc_text[s] == t {
+  // One key per call: both folds and the byte length are computed here, then handed to the slot fold
+  // and to the comparison, so a measure never hashes the same text twice.
+  // The first fold is FNV-1a 64 with its standard offset basis, written as the signed int64 with the
+  // same 64-bit pattern (0xcbf29ce484222325), so k1 is the published hash of the text and the
+  // known-answer test in tests/string_hash.test.js pins the same function the cache keys on. The
+  // second fold uses a different seed so the pair is not one hash read twice.
+  let k1 = string::hash(t, -3750763034362895579);
+  let k2 = string::hash(t, 1099511628211 as int64);
+  let nlen = string::byte_len(t) as int64;
+  let s = wc_slot(id, px, rtl, k1, k2) as uint64;
+  if wc_face[s] == id && wc_px[s] == px && wc_rtl[s] == rtl && wc_h1[s] == k1 && wc_h2[s] == k2 && wc_len[s] == nlen {
     wc_hits += 1;
     return wc_w[s];
   }
@@ -234,7 +272,9 @@ pub fn measure(m: &Metrics, t: string) -> int64 {
   wc_face[s] = id;
   wc_px[s] = px;
   wc_rtl[s] = rtl;
-  wc_text[s] = t;
+  wc_h1[s] = k1;
+  wc_h2[s] = k2;
+  wc_len[s] = nlen;
   wc_w[s] = cw;
   return cw;
 }

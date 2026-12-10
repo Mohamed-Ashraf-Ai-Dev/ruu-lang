@@ -1,0 +1,83 @@
+// slot_collision: the width cache is direct-mapped, so two different strings constantly land in the
+// same slot, and the hit test has to reject the second one.
+//
+// The collision that matters here is the one this table actually produces. The key is two FNV folds
+// plus a byte length, and a pair of strings that agrees on both folds is a 64-bit collision on two
+// independent seeds - infeasible to construct, and not what the table's 512-slot modulus does. What
+// the modulus does is put unrelated strings in one slot several times a second in a real frame, so
+// the case to show is: same face, same size, same slot, different text, and the second measure must
+// miss and return its own shaped width rather than the first one's.
+//
+// The proof of collision does not need the slot index exposed, and it must not be taken on trust
+// from a copied fold. It is eviction: measure A, measure B, measure A again. If A comes back a hit,
+// B went somewhere else. If A comes back a miss, B overwrote A's slot, so the two collided. That is
+// read off width_cache_hits() and nothing else.
+//
+// The pair is found by this program rather than hardcoded, so the test does not depend on a
+// particular slot count, hash or font: it walks candidates until one evicts A.
+import ttf;
+import kittext;
+import shape;
+import font_data;
+import font_plex;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn ceil_px(w: int64) -> int64 { return (w + 255) / 256; }
+
+fn oracle_ltr(f: &ttf::Font, t: string, px: int64) -> int64 {
+  return ceil_px(shape::measure_ltr(f, t, px));
+}
+
+fn main() {
+  let amiri = load(font_data::font_b64());
+  let px: int64 = 45;
+  let m = kittext::shaped_metrics(amiri, amiri, px, 0);
+  kittext::width_cache_clear();
+
+  let a = "WhatsApp";
+  let wa = kittext::measure(&m, a);
+  print("a|w=" + to_string(wa) + "|hits=" + to_string(kittext::width_cache_hits())
+    + "|oracle=" + to_string(oracle_ltr(&amiri, a, px)));
+
+  // Walk candidates until one takes A's slot, which shows up as A no longer being resident.
+  var found = "";
+  var wb: int64 = 0;
+  var tries: int64 = 0;
+  var i: int64 = 0;
+  while i < 4000 && found == "" {
+    let c = "c" + to_string(i);
+    let wc = kittext::measure(&m, c);
+    let h = kittext::width_cache_hits();
+    let again = kittext::measure(&m, a);
+    if kittext::width_cache_hits() == h { found = c; wb = wc; }
+    tries = tries + 1;
+    i = i + 1;
+  }
+  print("search|tries=" + to_string(tries) + "|found=" + found + "|w=" + to_string(wb)
+    + "|oracle=" + to_string(oracle_ltr(&amiri, found, px))
+    + "|oracle_a=" + to_string(oracle_ltr(&amiri, a, px)));
+
+  // Now the same collision, in order, from an empty table: A misses, B misses, A again must miss
+  // because B took the slot, and a fourth measure of A must hit - otherwise the zero above is a
+  // counter that never counts.
+  kittext::width_cache_clear();
+  let r1 = kittext::measure(&m, a);
+  print("r1|w=" + to_string(r1) + "|hits=" + to_string(kittext::width_cache_hits()));
+  let r2 = kittext::measure(&m, found);
+  print("r2|w=" + to_string(r2) + "|hits=" + to_string(kittext::width_cache_hits())
+    + "|oracle=" + to_string(oracle_ltr(&amiri, found, px)));
+  let r3 = kittext::measure(&m, a);
+  print("r3|w=" + to_string(r3) + "|hits=" + to_string(kittext::width_cache_hits())
+    + "|oracle=" + to_string(oracle_ltr(&amiri, a, px)));
+  let r4 = kittext::measure(&m, a);
+  print("r4|w=" + to_string(r4) + "|hits=" + to_string(kittext::width_cache_hits()));
+}

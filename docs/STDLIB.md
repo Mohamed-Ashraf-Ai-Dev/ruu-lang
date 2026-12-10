@@ -136,8 +136,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 368 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
-img 8, io 7, json 23, math 41, net 17, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 45, testing 11,
+function. 369 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
+img 8, io 7, json 23, math 41, net 17, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 46, testing 11,
 text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -230,9 +230,16 @@ Case mapping is the Unicode default mapping (table-driven on every backend, veri
 all four by `tests/stdruu/case_sweep.ruu`), so `ß` becomes `SS` and the length can change. Grapheme clusters (an emoji with a skin tone, a letter plus a combining
 mark) still count as several code points.
 
+`hash(text, seed)` is FNV-1a over the text's UTF-8 bytes: start from `seed`, and for each byte
+`h = (h ^ byte) * 1099511628211`, wrapping to 64 bits, returned as the language's one 64-bit integer.
+It is for table keys and cheap comparison and it is not a cryptographic hash - `crypto::sha256` is
+that. Hashing bytes rather than code points is deliberate: two texts that share code points and
+differ in encoding must not share a key. The accumulator wraps on purpose, so the value is a bit
+pattern, and a negative result is not an error.
+
 `split`, `split_whitespace`, `join`, `trim`, `trim_matches`, `trim_start`, `trim_end`, `insert`, `remove`, `replace`,
 `replace_all`, `find`, `rfind`,
-`contains`, `starts_with`, `ends_with`, `count`, `to_upper`, `to_lower`, `repeat`, `slice`,
+`contains`, `starts_with`, `ends_with`, `count`, `hash`, `to_upper`, `to_lower`, `repeat`, `slice`,
 `char_len`, `byte_len`, `chars`, `reverse`, `is_empty`, `pad_left`, `pad_right`, `parse_int`,
 `parse_float`, `format_int`, `compare`, `lines`, `is_alphabetic`, `is_digit`, `is_alphanumeric`,
 `is_whitespace`, `is_uppercase`, `is_lowercase`, `is_punctuation`. The last seven are Unicode
