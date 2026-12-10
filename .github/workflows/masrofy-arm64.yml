@@ -1,37 +1,40 @@
 name: masrofy-arm64
 
-# masrofy.yml proves the app draws on an x86_64 emulator. arm64 is the ABI the phone runs, and
-# nothing in that run ever executes it. This workflow answers the arm64 question on the runner the
-# repository actually has:
+# The arm64-v8a question, on a host that matches the guest. A macos-14 runner is arm64, so an
+# arm64-v8a system image runs natively and the loader picks the arm64 library out of the APK -
+# the same library his phone loads. Every earlier probe ran x86_64 code under swiftshader on an
+# x86_64 host, and the one attempt at an arm64 image there was refused by the emulator itself
+# ("Avd's CPU Architecture 'arm64' is not supported by the QEMU2 emulator on x86_64 host").
+# This is an emulator on a desktop GPU stack: it is never his phone and never his GPU driver.
 #
-#  * hostrender - the app's own drawing code (app::frame, the same function the phone runs)
-#    compiled for aarch64-linux and executed natively on an arm64 host. That is the aarch64 codegen
-#    path running for real, not translated, and every screen's checksum is printed so the frames
-#    can be compared with the x86_64 host render of the same source.
-#  * probe - what this runner can do for an Android arm64 guest: /dev/kvm, the emulator package,
-#    qemu-system-aarch64. An arm64 AVD needs KVM; a runner without it cannot boot one, and this
-#    job is what says so in the log instead of leaving the question open.
-#
-# The macOS route is closed: this repository gets "The configuration 'macos-14-arm64-us-default'
-# is not supported" and the job is cancelled one second after it starts.
-
+# The parked android-emulator-arm64.yml never got this far: it resolved ANDROID_HOME to the Linux
+# path /usr/local/lib/android/sdk on a macOS runner and died with exit 127 in "Create the AVD".
 on:
-  # Deliberately no push trigger: a commit to this branch does not start a run. The app proves
-  # itself by building and by the frame bench on the host; the emulator run happens when someone
-  # asks for one, so app commits do not compete with the language's gate queue for runners.
   workflow_dispatch:
+    inputs:
+      api_level:
+        description: Android API level of the arm64-v8a system image
+        default: "36"
+      image:
+        description: >-
+          Full system image package. Empty tries system-images;android-<api_level>;google_apis;arm64-v8a
+          and falls back through the arm64 images the SDK actually has.
+        default: ""
+      lifecycle:
+        description: '"true" runs the render-thread lifecycle and beat proof instead of the screen walk'
+        default: "false"
 
 permissions:
   contents: read
 
 concurrency:
-  group: masrofy-arm64-${{ github.ref }}
+  group: masrofy-arm64-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
-  hostrender:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+  emulator:
+    runs-on: macos-14
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -39,68 +42,210 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install zig for arm64 linux
+      # The parked workflow's bug, fixed: on a macOS runner the SDK is under $HOME/Library/Android,
+      # and the Linux fallback path is not a directory at all.
+      - name: Resolve the Android SDK path
+        run: |
+          set -euo pipefail
+          for c in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Library/Android/sdk" "/usr/local/lib/android/sdk"; do
+            if [ -n "$c" ] && [ -d "$c" ]; then
+              echo "ANDROID_HOME=$c" >> "$GITHUB_ENV"
+              echo "resolved: $c"
+              exit 0
+            fi
+          done
+          echo "::error::no Android SDK directory found on this runner"
+          ls -la "$HOME/Library/Android" 2>&1 || true
+          exit 1
+
+      - name: Make sure sdkmanager exists
+        run: |
+          set -euo pipefail
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            echo "sdkmanager already present"; exit 0
+          fi
+          curl -fsSL -o "$RUNNER_TEMP/cmdtools.zip" https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip
+          unzip -q "$RUNNER_TEMP/cmdtools.zip" -d "$RUNNER_TEMP/cmdtools"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+          mv "$RUNNER_TEMP/cmdtools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --version
+
+      - name: Cache zig
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/zig
+          key: zig-0.17.1-macos-aarch64
+
+      - name: Install zig
+        if: steps.zig-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p "$HOME/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$HOME/zig" --strip-components=1
+
+      - name: Put zig on the path
+        run: |
+          set -euo pipefail
           "$HOME/zig/zig" version
           echo "$HOME/zig" >> "$GITHUB_PATH"
           echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
 
-      - name: Build the framebuffer shim for aarch64
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/shim"
-          "$HOME/zig/zig" cc -O2 -mcpu=baseline -c fb/shim_env.c -o "$RUNNER_TEMP/shim/shim.o"
-          uname -m
-          file "$RUNNER_TEMP/shim/shim.o" || true
+      - name: Cache the Android NDK
+        id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/android-ndk-r27c
+          key: ndk-r27c-darwin
 
-      - name: Render every screen from the aarch64 build
+      - name: Install the Android NDK
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/shots-arm64"
-          node bin/ruu.js build examples/masrofy/hostrender.ruu \
-            --backend=llvm --target=aarch64-linux \
-            --module-root=engine/gpu \
-            --link="$RUNNER_TEMP/shim/shim.o" \
-            --fs-root="$GITHUB_WORKSPACE/shots-arm64" \
-            --out="$GITHUB_WORKSPACE/shots-arm64" 2>&1 | tee "$GITHUB_WORKSPACE/shots-arm64/build.log"
-          cd "$GITHUB_WORKSPACE/shots-arm64"
-          file program || true
-          ./program 2>&1 | tee checksums.txt
-          ls -l *.ppm | head -20
-          echo "frames rendered: $(ls *.ppm | wc -l)"
+          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r27c-darwin.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$HOME"
+
+      - name: Point the toolchain at the NDK
+        run: echo "RUU_NDK=$HOME/android-ndk-r27c" >> "$GITHUB_ENV"
+
+      - name: Cache the vendored C archives
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            compiler/backend/vendor/freetype/*.a
+            compiler/backend/vendor/harfbuzz/*.a
+            compiler/backend/vendor/sheenbidi/*.a
+            compiler/backend/vendor/text/*.a
+            compiler/backend/vendor/sqlite/*.a
+          key: vendor-macos-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+
+      - name: Build the vendored C libraries
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$HOME/zig/zig"
+          cd compiler/backend/vendor
+          for d in freetype harfbuzz sheenbidi text; do
+            echo "== $d"
+            ( cd "$d" && sh build.sh )
+          done
+          ls -l */*.a
+
+      - name: Build the Android SQLite archive
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$HOME/zig/zig"
+          cd compiler/backend/vendor/sqlite
+          if [ -f libsqlite-android.a ]; then
+            echo "libsqlite-android.a restored from cache"
+          else
+            sh build.sh
+          fi
+          test -f libsqlite-android.a
+
+      - name: Cache the release keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-masrofy-keystore-arm64-v1
+
+      - name: Build the release APK
+        run: |
+          set -euo pipefail
+          export RUU_ZIG="$HOME/zig/zig"
+          mkdir -p out
+          node bin/ruu.js keygen --alias=release --cn="Mohamed Ashraf" 2>&1 | tee out/keygen.log \
+            || echo "keystore already holds the release key; keeping it"
+          node bin/ruu.js build android examples/masrofy/main.ruu --type=release-apk --out=out 2>&1 | tee out/build.log
+          apk=$(ls out/*.apk)
+          {
+            echo "APK: $apk"
+            echo "size: $(wc -c < "$apk") bytes"
+            shasum -a 256 "$apk"
+          } | tee -a out/build.log
+          echo "APK=$apk" >> "$GITHUB_ENV"
+
+      - name: Create the arm64 AVD
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "emulator" >/tmp/sdkmanager.log 2>&1 || true
+          API="${{ inputs.api_level }}"
+          if [ -n "${{ inputs.image }}" ]; then
+            CANDIDATES="${{ inputs.image }}"
+          else
+            CANDIDATES="system-images;android-$API;google_apis;arm64-v8a system-images;android-$API;google_apis_playstore;arm64-v8a system-images;android-35;google_apis;arm64-v8a system-images;android-34;google_apis;arm64-v8a system-images;android-33;google_apis;arm64-v8a"
+          fi
+          IMG=""
+          for c in $CANDIDATES; do
+            echo "trying $c"
+            if "$SDKMANAGER" "$c" >>/tmp/sdkmanager.log 2>&1; then
+              IMG="$c"; break
+            fi
+          done
+          [ -n "$IMG" ] || { echo "::error::no arm64-v8a system image could be installed"; tail -40 /tmp/sdkmanager.log; exit 1; }
+          echo "system image: $IMG"
+          echo "EMU_SYSIMG=$IMG" >> "$GITHUB_ENV"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n test -k "$IMG" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          [ -x "$EMULATOR" ] || EMULATOR="$(command -v emulator || true)"
+          _pf=$("$EMULATOR" -list-avds 2>/dev/null || true)
+          if ! grep -qx test <<<"$_pf"; then
+            echo "::error::avdmanager did not create the AVD test, so the emulator has nothing to boot"
+            ls -la "$ANDROID_AVD_HOME" || true
+            exit 1
+          fi
+          echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
+          echo "host arch: $(uname -m)"
+
+      - name: Install the APK and drive every screen
+        if: ${{ inputs.lifecycle != 'true' }}
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+        run: |
+          bash .github/ci/emu-boot.sh
+          echo "abilist: $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
+          bash .github/ci/masrofy-drive.sh
+
+      - name: Prove the render-thread lifecycle and the launch-cover beat
+        if: ${{ inputs.lifecycle == 'true' }}
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+        run: |
+          bash .github/ci/emu-boot.sh
+          echo "abilist: $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
+          bash .github/ci/masrofy-lifecycle.sh
+
+      - name: Record the ABI this run actually used
+        if: always()
+        run: |
+          set -uo pipefail
+          {
+            echo "### masrofy on an arm64 host"
+            echo '```'
+            echo "host arch: $(uname -m)"
+            echo "image: ${EMU_SYSIMG:-<unset>}"
+            echo "abilist: $(adb shell getprop ro.product.cpu.abilist 2>&1 | tr -d '\r' || echo 'adb unavailable')"
+            echo "primaryCpuAbi: $(adb shell dumpsys package com.moashraf.masrofy 2>/dev/null | tr -d '\r' | grep primaryCpuAbi || echo 'unknown')"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: masrofy-arm64-hostrender
+          name: masrofy-shots-arm64
           path: |
-            shots-arm64/checksums.txt
-            shots-arm64/build.log
-            shots-arm64/*.ppm
+            shots
+            out/*.apk
+            out/build.log
+            out/keygen.log
+            /tmp/emulator.log
           if-no-files-found: warn
-
-  probe:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
-    continue-on-error: true
-    steps:
-      - name: What an arm64 Android guest would need
-        run: |
-          set -uo pipefail
-          uname -m
-          echo "kvm: $(ls -l /dev/kvm 2>&1 || true)"
-          echo "nested: $(cat /sys/module/kvm/parameters/ignore_msrs 2>/dev/null || echo none)"
-          echo "qemu: $(command -v qemu-system-aarch64 || echo absent)"
-          echo "java: $(java -version 2>&1 | head -1 || echo absent)"
-          SDKMANAGER="$(ls -d /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
-          echo "sdkmanager: ${SDKMANAGER:-absent}"
-          if [ -n "${SDKMANAGER:-}" ]; then
-            "$SDKMANAGER" --list 2>/dev/null | grep -E 'emulator|arm64-v8a' | head -10 || echo "sdkmanager listed nothing usable"
-          else
-            echo "sdkmanager: absent"
-          fi
-          true
