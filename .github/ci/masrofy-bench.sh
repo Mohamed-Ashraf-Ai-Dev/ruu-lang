@@ -372,8 +372,17 @@ run_composite() {
   cat "$d/out.txt"
   grep -q 'masrofy compositeprobe prof_on 1' "$d/out.txt" \
     || { echo "::error::$label: the composite probe ran with the counters compiled out (prof_on is not 1), so its call counts measure nothing"; return 1; }
-  python3 .github/ci/composite-split.py "$label" "$d/out.txt" \
-    || { echo "::error::$label: the composite did not split into a usable walk and per-call cost"; return 1; }
+  # The class split's own output for the same screen, when it ran in this job, is passed in so the frame's
+  # predicted composite is checked against an independent measurement of it. Without that file the parts
+  # are reported alone and the missing check is said out loud rather than quietly skipped.
+  if [ -f "/tmp/sp-$label/out.txt" ]; then
+    python3 .github/ci/composite-split.py "$label" "$d/out.txt" "/tmp/sp-$label/out.txt" \
+      || { echo "::error::$label: the composite did not split into parts that describe the frame the class split measured"; return 1; }
+  else
+    echo "== $label: no class split output at /tmp/sp-$label/out.txt, so the frame's composite is predicted without being checked against one"
+    python3 .github/ci/composite-split.py "$label" "$d/out.txt" \
+      || { echo "::error::$label: the composite did not split into a usable walk and per-call cost"; return 1; }
+  fi
   echo "::notice::$label: the composite is split into the Ruu walk and the seam calls, with the repeat inside its limit"
 }
 

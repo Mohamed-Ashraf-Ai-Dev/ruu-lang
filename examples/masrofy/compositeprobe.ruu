@@ -14,22 +14,27 @@
 //    that assumes they cost the same would attribute the difference between them to the walk.
 //
 // 2. THE WALK, measured by drawing a real box with a mask that is entirely transparent. Same function,
-//    same cache, same loop, same cell reads; the only difference is that `alpha(v) != 0` is never true, so
+//    same cache, same loop, same cell reads; the only difference is that the alpha test is never true, so
 //    the loop runs and makes no seam call. This is the real path with nothing to blend, not a fixture that
-//    imitates it - and its caveat is stated: with every cell equal, the run detection finishes each row in
-//    one step, so it under-measures the walk by the comparisons the real runs need.
+//    imitates it - and its caveat is stated: with every cell equal the run detection finishes each row in
+//    one step, so it under-measures the walk by the extra reads the real runs need, which is exactly the
+//    box's own blend_rect count. The parser prints that bound beside the walk.
 //
-// 3. THE NATIVE BLEND, what is left: the box's real time minus its walk minus its calls. Divided by the
-//    calibrated per-pixel cost it gives the pixels actually blended, which is checked against the box's
-//    own cell count - a coverage over 100% would mean the model is wrong, and the parser refuses.
+// 3. THE NATIVE BLEND, what is left: the box's real time minus its walk minus its calibrated calls.
 //
-// Then the same box is drawn through the per-cell path (mode 0), and the parser checks that the calibrated
-// numbers PREDICT its time. A model that cannot predict a path it was not fitted to is not a model, so that
-// check either passes or the whole split is refused.
+// EVERYTHING IS MEASURED AT THE SHADOW SCALE THE APP SHIPS WITH, and that is not a detail. main.ruu calls
+// shadow_scale(1), which builds the mask on half the logical grid, so one cell covers a 2x2 block of
+// device pixels and a span call blends two of them. The first version of this fixture never called
+// shadow_scale at all, so it measured the default full grid - a configuration nobody runs - and its parts,
+// scaled to the frame, came to 758 us against the class split's own 436 us for the same screen. The scale
+// is set here, read back from gfx and printed, and the parser refuses a scale that is not the app's.
 //
-// The frame section prices the real screen the same way: mode 1 against mode 0 on the app's own shadows,
-// with the box's per-cell walk and per-pixel blend rates applied to the frame's own cell count. Those two
-// frame numbers are scaled from the box and are labelled as scaled; the box's three parts are measured.
+// The rates are carried from the box to the frame in SPAN CALLS, not in cells, because a span call is the
+// unit both the box and the frame produce at the same scale and it needs no assumption about how many
+// device pixels a cell covers. Then the frame's own composite is predicted and, when the class split's
+// output is passed in, checked against what that independent measurement said. A model that cannot
+// predict a path it was not fitted to is not a model, and a model that disagrees with a second
+// measurement of the same screen is not one either.
 //
 // Everything is interleaved round by round with the first configuration repeated last as the drift
 // control, the design that let the class split price the chart at 64 us instead of minus 140.
@@ -122,18 +127,21 @@ fn frame_report(name: string, mode: int64, ms: int64, frames: int64, a: &state::
 
 fn main() {
   let cal_n: int64 = 1000000;
-  let box_iters: int64 = 500;
+  let box_iters: int64 = 2000;
   let frames: int64 = 200;
   let rounds: int64 = 3;
   let fo = app::load_font();
   var on: int64 = 0;
   if ui::pf_on() { on = 1; }
+  // The scale the app ships with, set the same way main.ruu sets it, then read back from gfx so the
+  // number in the output is gfx's answer and not this fixture's intention.
+  gfx::shadow_scale(1);
+  let scale = gfx::shadow_scale_get();
   print("masrofy compositeprobe prof_on " + to_string(on) + " font_ok " + to_string(fo.ok)
     + " rounds " + to_string(rounds) + " box_iters " + to_string(box_iters)
-    + " cal_calls " + to_string(cal_n) + " frames_per_round " + to_string(frames));
+    + " cal_calls " + to_string(cal_n) + " frames_per_round " + to_string(frames)
+    + " shadow_scale " + to_string(scale));
 
-  // The canvas the seam calls are calibrated on, and the k the composite uses, which has to be 1 for a
-  // span count to be a cell count. The parser refuses a k it cannot interpret.
   var cc = gfx::new_canvas(64, 64);
   var bc = gfx::new_canvas(360, 780);
   print("masrofy compositeprobe canvas k " + to_string(bc.s));
@@ -164,7 +172,7 @@ fn main() {
   box_report("cell", 0, BOX_ON, ms_cell, box_total, &mut bc);
   box_report("zero_again", 1, BOX_OFF, ms_zero2, box_total, &mut bc);
 
-  // The frame: the app's own stats screen, priced the same way.
+  // The frame: the app's own stats screen, at the same shadow scale, priced the same way.
   var a = state::new_app();
   a.today = 20261209;
   a.mk = 202612;
