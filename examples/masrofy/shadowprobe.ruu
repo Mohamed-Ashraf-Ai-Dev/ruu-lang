@@ -81,8 +81,13 @@ fn one_case(cs: &Case, bad: &mut int64, invert: bool) -> int64 {
     q += 1;
   }
   // One seam call per painted cell per device row, against one per run of equal cells.
-  // Cells whose alpha is above zero: each covers k by k device pixels and each is drawn by k span calls.
-  let cells = painted / ((if cs.k > 0 { cs.k as int64 } else { 1 }) * (if cs.k > 0 { cs.k as int64 } else { 1 }));
+  // The cells the cell path drew, counted rather than inferred: it makes exactly k span calls per drawn
+  // cell, so span_cell / k is that count. Counting painted pixels instead undercounts, because a blend at
+  // the faintest alphas rounds to the background colour and leaves the pixel unchanged (74,412 of the
+  // card's 419,904 drawn device pixels do exactly that), so painted is a sanity check and not a count.
+  var kk: int64 = 1;
+  if cs.k > 0 { kk = cs.k as int64; }
+  let cells = span_cell / kk;
   if invert {
     if diff == 0 { *bad += 1; }
     print("shadowprobe control colour-plus-one on " + cs.name + " diff=" + to_string(diff) + " blind=" + to_string(if diff != 0 { 0 } else { 1 }));
