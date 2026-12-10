@@ -19,9 +19,15 @@ import { hostShim } from './_shim.js';
 //
 //   good   one window handed over, one regeneration, and the counters say surfsets 2 surfwins 1
 //          (a null surface is a surface call and not a window, which is why the two differ)
-//   bad    SHIM_SURF_BAD replays the bump ruu_gfx_egl_up used to make inside ruu_gfx_ready - the app's
-//          own response to a new window - and the app answers that one window TWICE. Two regenerations
-//          with one window behind them is the defect, and it has to be visible here.
+//   bad    SHIM_SURF_BAD adds a generation change with no window behind it, and the app answers that one
+//          window TWICE. Two regenerations with one window behind them has to be visible here.
+//
+// What "bad" is NOT, and this matters more than what it is: it is not a reproduction of the egl_up bump
+// (removed at fa0b12d) or of the null handover that moved the generation (fixed at 50be932). Both of
+// those are now held by an `if (surf)` guard on the only two writes to the counter, and this replay
+// bypasses that guard on purpose. It proves the assertion can refuse a generation with no window behind
+// it; it proves nothing about the real paths, and it is not a licence for the runtime to behave this
+// way. The emulator run is where the real wrapper's numbers come from.
 //
 // The frame-window rules around a change (three frames of baseline, consecutive frame numbers, a total
 // that is the sum of its parts) stay in regen-summary.py on the emulator, because they need a drive

@@ -354,8 +354,8 @@ int64_t ruu_gfx_blit(int64_t x, int64_t y) {
 // On a phone the SurfaceHolder hands in a null surface when the window goes away and the window on the
 // next change; the host has no such thing, so the harness scripts that pair by frame number:
 //   SHIM_SURF_AT=N   before frame N's blit, hand in a null surface and then a window, as the wrapper does
-//   SHIM_SURF_BAD=1  add the extra bump ruu_gfx_egl_up used to make on top of the handover - the defect
-//                    the counters exist to catch, so a test can watch the assertion refuse it
+//   SHIM_SURF_BAD=1  add a generation change with no window behind it - synthetic, not a reproduction of
+//                    any past bug - so a test can watch the assertion refuse one
 //   SHIM_FRAMES=N    exit after frame N is complete, so a looping app terminates and its log is whole
 // The counters here mean what they mean on the device: how many surfaces were handed over and how many
 // carried a window, which is what a regeneration count is asserted against.
@@ -433,9 +433,12 @@ void ruu_gfx_sleep(int64_t ms) {
     s_surf_done = 1;
     ruu_gfx_set_surface(0, 0);
     ruu_gfx_set_surface(0, (void*)1);
-    // The bump ruu_gfx_egl_up used to make on top of the handover, for a test that has to watch the
-    // assertion refuse the defect it exists for. It is a generation change with no window behind it -
-    // the one thing this counter must never do in a real run, replayed on purpose under an env var.
+    // A SYNTHETIC generation change with no window behind it, so a test can watch the assertion refuse
+    // one. It is NOT a reproduction of any historical bug: the egl_up bump is gone (fa0b12d) and the
+    // real null handover no longer moves the generation either (50be932), so what the real paths do now
+    // is held by the `if (surf)` guard on both writes, not by this. Do not read this line as precedent -
+    // "the shim bumps without a window, so the runtime may too" is exactly the change it must prevent.
+    // No product run sets SHIM_SURF_BAD.
     if (getenv("SHIM_SURF_BAD")) s_bad_pending = 1;
   }
   const char* nf = getenv("SHIM_FRAMES");
