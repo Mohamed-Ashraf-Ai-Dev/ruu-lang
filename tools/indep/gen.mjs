@@ -60,7 +60,26 @@ function intExpr(rng, depth, leaves) {
   } catch {
     return l; // never generate a trap here: the trap units do that on purpose
   }
-  return { src: `(${l.src} ${op} ${r.src})`, val };
+  // Parenthesized only where the grammar needs it. Wrapping every node - which is what this did
+  // until the compiler-mutation column showed the cost - makes the corpus blind to precedence and
+  // associativity: `*` could bind like `+` and not one fixture would notice. The parentheses now
+  // come from the documented table, so the shape the compiler has to parse is the shape the
+  // reference documents, and a disagreement is the compiler's to answer for.
+  return { src: `${child(l, op, 'l')} ${op} ${child(r, op, 'r')}`, val, prec: PREC[op] };
+}
+
+// The documented binary precedence, for the three operators this generator emits. Higher binds
+// tighter; all three are left-associative.
+const PREC = { '+': 1, '-': 1, '*': 2 };
+
+// A child needs its own parentheses when it binds looser than its parent, and on the right of a
+// left-associative operator when it binds equally: `a - (b - c)` is not `a - b - c`. `a + (b + c)`
+// is the same number as `a + b + c`, but it is emitted with parentheses anyway rather than relying
+// on that, so the generator never depends on an arithmetic identity to stay correct.
+function child(node, parentOp, side) {
+  const p = node.prec ?? 3;
+  const need = side === 'l' ? p < PREC[parentOp] : p <= PREC[parentOp];
+  return need ? `(${node.src})` : node.src;
 }
 
 // ---------------------------------------------------------------------------------------------
