@@ -21,7 +21,8 @@
 // opposite directions:
 //
 //   - The exact counter is the sensitive measure. It has no page noise, so its bar is 0.5 B and 0.5
-//     blocks per iteration, and it sees a one-block-per-call leak that RSS cannot resolve at all.
+//     blocks per iteration, and it reports a leak as an exact block and byte count instead of as a
+//     difference between two RSS readings.
 //   - Peak RSS is the backstop, bar 8 B/iteration unchanged. It is the only witness to the counter
 //     itself being broken - a side table that loses a free, or an allocation the interposed symbols
 //     never see - which would otherwise read clean while the process grows.
