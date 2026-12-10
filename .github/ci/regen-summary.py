@@ -21,8 +21,9 @@ goes - so this prints every number that answers those three:
   *_delta_*          the shadow counters on that frame MINUS the last frame before the change, which is
                      where the second goes: a build_delta_ms of 0 means no mask was rebuilt and the cost
                      is the repaint itself
-  regens             how many surface regenerations the change produced (a background and resume on the
-                     delivered build produced two)
+  regens             how many surface regenerations the change produced, and it has to be ONE: the case
+                     makes one wrapper surface event, so a second regeneration is the app answering the
+                     same event twice, and this refuses the log rather than pricing it
   total_paint_ms     paint + blit summed over the frames up to and including the one that reached
                      steady: the whole cost of the change as the user feels it, not one frame of it
   ratio_permille     the first frame against the steady frame, in permille
@@ -42,7 +43,12 @@ Every refusal is a log that would still produce these numbers and not be a measu
   - frame numbers that are not consecutive: the log lost a frame, so the count and the total are both
     short and neither is the cost of the change;
   - a baseline of zero: frames that cost nothing are frames that did not draw;
-  - a full window of frames that never came back to the baseline: the change is longer than the window.
+  - a full window of frames that never came back to the baseline: the change is longer than the window;
+  - more than one surface_regen line: one wrapper surface event produced two regenerations, which is the
+    app repainting the same event twice (until fa0b12d the runtime's own EGL bring-up bumped the same
+    generation counter the wrapper bumps, so every app on it answered each event twice);
+  - more uploads than frames, or more canvas bytes than one canvas per frame: the same frame's canvas
+    went to the GPU twice, which is the double work the upload counters exist to catch.
 tests/regen-summary.sh drives each of those through this file and has to see it refuse.
 """
 import re
@@ -74,6 +80,7 @@ def main(argv):
 
     regens = []
     pre, post = [], []
+    saw_blit = False   # whether this log carries the upload counters at all (added at fa0b12d)
     segs = []          # one list of frames per surface regeneration, in the order they happened
     for line in lines:
         m = REGEN.search(line)
@@ -86,6 +93,8 @@ def main(argv):
         if not p:
             continue
         b = BLIT.search(line)
+        if b:
+            saw_blit = True
         f = dict(paint=int(p.group(2)), blit=int(p.group(3)), frame=int(p.group(4)),
                  hits=int(p.group(6)), builds=int(p.group(7)), build_ms=int(p.group(9)),
                  mask_ms=int(p.group(10)), blur_ms=int(p.group(11)),
@@ -102,6 +111,21 @@ def main(argv):
     if not regens:
         sys.exit(f"::error::{label}: no masrofy surface_regen line in this case's log, so the surface "
                  "did not change and these frames are an ordinary stretch of drawing")
+    # One wrapper surface event, one regeneration. The case makes exactly one (a background and resume, or
+    # one display resize), so two regenerations mean the app answered the same event twice - which is not
+    # a cost to measure but a defect: until fa0b12d ruu_gfx_egl_up bumped the same generation counter that
+    # ruu_gfx_set_surface bumps, so the runtime's own bring-up looked like a second new window and every
+    # app on it repainted every resume twice. Observed once is a measurement of one tree; this is what
+    # stops it coming back.
+    if len(regens) > 1:
+        sys.exit(f"::error::{label}: the case makes one surface event and the app regenerated "
+                 f"{len(regens)} times (generations "
+                 + ", ".join(str(r["gen"]) for r in regens)
+                 + f", at {regens[0]['dims']} and {regens[-1]['dims']}), so it repainted the same event "
+                 "twice. Either the wrapper delivered two surface events and the drive should say so, or "
+                 "something in the runtime is bumping the generation again - ruu_gfx_egl_up did until "
+                 "fa0b12d, and a counter the handler's own response can bump is not a signal about the "
+                 "event")
     # The baseline is the frames the app drew BEFORE the change, because after it the app may go idle
     # and never draw a settled frame at all - on run 48622398417 a background and resume drew exactly
     # two frames and stopped, and a summary that insisted on finding steady in those two refused a
@@ -193,6 +217,25 @@ def main(argv):
         multiples = f"{up_bytes / canvas_bytes:.2f}" if canvas_bytes else "unknown"
         print(f"::notice::{label}: change {idx + 1} uploaded {up_bytes} bytes in {up_calls} call(s), "
               f"and one canvas is {canvas_bytes} bytes, so that is {multiples} canvas(es)")
+        # The upload is where double work shows up without a stopwatch: one canvas per frame is the
+        # picture going up once, and two is the same picture going up twice. A byte count is the same on
+        # any runner, where a millisecond figure on this emulator is not, so this is the assertion.
+        if not saw_blit:
+            print(f"::notice::{label}: change {idx + 1} carries no blitcalls/blitbytes counters (they "
+                  "landed at fa0b12d), so how many times the canvas went to the GPU is unrecorded here")
+        elif up_calls > len(seg):
+            sys.exit(f"::error::{label}: change {idx + 1} uploaded the canvas {up_calls} times over "
+                     f"{len(seg)} frame(s), so one frame's canvas went to the GPU more than once - that "
+                     "is the double upload, not the frame rate")
+        elif canvas_bytes and up_bytes > canvas_bytes * len(seg):
+            sys.exit(f"::error::{label}: change {idx + 1} uploaded {up_bytes} bytes over {len(seg)} "
+                     f"frame(s), and one canvas is {canvas_bytes} bytes, so that is {multiples} "
+                     "canvas(es) for the change, which is more than one canvas per frame: the same pixels "
+                     "went up twice")
+        elif up_calls == 0:
+            sys.exit(f"::error::{label}: change {idx + 1} uploaded nothing after the surface changed, "
+                     "which a regenerated canvas cannot do: either the counters are not wired to the "
+                     "present or the canvas never reached the GPU")
         seg_total = sum(f["paint"] + f["blit"] for f in seg)
         print(f"::notice::{label}: change {idx + 1} (gen {regens[idx]['gen']}, {regens[idx]['dims']}, "
               f"canvas call {regens[idx]['canvas_ms']} ms inside its first frame) cost {seg_total} ms "

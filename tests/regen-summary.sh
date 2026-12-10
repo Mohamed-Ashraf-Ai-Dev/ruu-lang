@@ -29,10 +29,14 @@ regen() { # gen dims logical canvas_ms
   printf '12-10 08:32:58.661  2069  2194 I ruu     : masrofy surface_regen %s %s logical %s canvas_call_ms %s\n' \
     "$1" "$2" "$3" "$4"
 }
-# frame N PAINT BLIT BUILD_MS MASK_MS BLUR_MS [BUILDS]
+# frame N PAINT BLIT BUILD_MS MASK_MS BLUR_MS [BUILDS] [BLITCALLS BLITBYTES]
+# The upload counters (added at fa0b12d) are optional so the cases written before them still craft the
+# frames they meant; a case that carries them is a case the upload assertion applies to.
 frame() {
-  printf '12-10 08:32:58.903  2069  2194 I ruu     : masrofy perf input 0 paint %s blit %s frame %s t 0 shadow hits=9 builds=%s entries=7 build_ms=%s mask_ms=%s blur_ms=%s screen 0\n' \
-    "$2" "$3" "$1" "${7:-12}" "$4" "$5" "$6"
+  local up=""
+  if [ -n "${8:-}" ]; then up=" blitcalls $8 blitbytes $9"; fi
+  printf '12-10 08:32:58.903  2069  2194 I ruu     : masrofy perf input 0 paint %s blit %s frame %s t 0 shadow hits=9 builds=%s entries=7 build_ms=%s mask_ms=%s blur_ms=%s%s screen 0\n' \
+    "$2" "$3" "$1" "${7:-12}" "$4" "$5" "$6" "$up"
 }
 # three steady frames at 116 ms: the baseline every case is measured against
 baseline() {
@@ -119,17 +123,67 @@ case_ "a baseline of zero paint is refused" "$D/zero.txt" refuse \
 case_ "a full window still above the baseline is refused" "$D/slow.txt" refuse \
   'longer than this window'
 
-# 8. the shape run 48622398417 actually logged on the delivered build: two regenerations, two frames,
-#    and the app going idle. builds does not move, so no mask was rebuilt: the cost is the repaint.
+# 8. the shape run 48622398417 logged once the double regeneration is gone: one change, two frames, and
+#    the app going idle after them. builds does not move, so no mask was rebuilt: the cost is the repaint,
+#    and it is priced against the frames before the change because there is no settled frame after it.
+{ baseline
+  regen 3 1080x2063 687 6
+  frame 319 192 58 429 45 377
+  frame 320 216 75 429 45 377
+} > "$D/resume.txt"
+case_ "a change the app went idle after is priced against the frames before it" "$D/resume.txt" ok \
+  'regens 1 .*frames_after 2 first_paint 192 first_blit 58 build_delta_ms 0.*settled 0 total_paint_ms 541'
+
+# 9. the shape run 48622398417 actually logged on the delivered build: two regenerations for one
+#    background and resume. That is the app answering one wrapper event twice, so it is a defect and not
+#    a cost, and the summary has to refuse it rather than price the pair.
 { baseline
   regen 3 1080x2063 687 6
   frame 319 192 58 429 45 377
   regen 5 1080x2063 687 5
   frame 320 216 75 429 45 377
-} > "$D/resume.txt"
-case_ "a change the app went idle after is priced against the frames before it" "$D/resume.txt" ok \
-  'regens 2 .*frames_after 2 first_paint 192 first_blit 58 build_delta_ms 0.*settled 0 total_paint_ms 541'
+} > "$D/twice.txt"
+case_ "two regenerations for one surface event are refused, not priced" "$D/twice.txt" refuse \
+  'one surface event and the app regenerated 2 times'
+
+# 10. the upload, counted, on a change that did the right thing: two frames, two uploads, one canvas each
+#     (1080x2138 is 9236160 bytes). This is the reading every surface change should produce.
+CANVAS=9236160
+{ baseline
+  regen 5 1080x2138 712 3
+  frame 103 1062 39 1394 45 377 12 1 "$CANVAS"
+  frame 104 116 16 1394 45 377 12 2 "$(( CANVAS * 2 ))"
+} > "$D/upgood.txt"
+case_ "one canvas uploaded per frame is accepted" "$D/upgood.txt" ok \
+  'change 1 uploaded 18472320 bytes in 2 call(s).*2.00 canvas(es)'
+
+# 11. the same change with every frame uploaded twice: four calls over two frames. That is the double
+#     work, whatever the millisecond figure says.
+{ baseline
+  regen 5 1080x2138 712 3
+  frame 103 1062 39 1394 45 377 12 2 "$(( CANVAS * 2 ))"
+  frame 104 116 16 1394 45 377 12 4 "$(( CANVAS * 4 ))"
+} > "$D/updouble.txt"
+case_ "two uploads for one frame are refused" "$D/updouble.txt" refuse \
+  'uploaded the canvas 4 times over 2 frame'
+
+# 12. one call that carried two canvases of bytes: the same pixels up twice inside one call.
+{ baseline
+  regen 5 1080x2138 712 3
+  frame 103 1062 39 1394 45 377 12 1 "$(( CANVAS * 2 ))"
+} > "$D/upbytes.txt"
+case_ "more than one canvas per frame in bytes is refused" "$D/upbytes.txt" refuse \
+  'more than one canvas per frame'
+
+# 13. counters wired but nothing uploaded after the surface changed: a regenerated canvas cannot do that,
+#     so the instrument is not reading the present.
+{ baseline
+  regen 5 1080x2138 712 3
+  frame 103 1062 39 1394 45 377 12 0 0
+} > "$D/upnone.txt"
+case_ "a change that uploaded nothing is refused" "$D/upnone.txt" refuse \
+  'uploaded nothing after the surface changed'
 
 echo
-echo "regen-summary: $ran ran, expected 8, $failed failed"
+echo "regen-summary: $ran ran, expected 13, $failed failed"
 [ "$failed" -eq 0 ] || exit 1
