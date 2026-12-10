@@ -3344,16 +3344,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (insFirstAt == 0) insFirstAt = now;
         // The bottom bar is the inset that arrives late: run 48472367914 latched on the second
         // dispatch, when the window still reported b=0, so the first instance padded nothing at the
-        // bottom and the recreated instance padded 66 - a difference that moved the surface. So the
-        // latch waits until a bottom inset has actually been reported, then 250 ms for the top to
-        // finish arriving, and the backstop timer covers a window that never reports one.
-        boolean bottomSeen = insB > 0 && (now - insFirstAt) >= 250;
-        if (bottomSeen) {
-          latchInsets("the window settled");
-          return wi;
+        // bottom and the recreated instance padded 66 - a difference that moved the surface.
+        //
+        // The first dispatch that carries a real inset starts a 250 ms timer and the latch happens
+        // when it fires, whether or not anything else arrives. Waiting for a LATER dispatch that is
+        // itself 250 ms old was the first version of this and it never became true on a healthy
+        // emulator: the window sends two dispatches inside 50 ms and then nothing, so every launch
+        // paid the full 1500 ms backstop and every Ruu app would have paid it. The backstop is for a
+        // window that never reports at all, and it should stay rare.
+        boolean realValue = insB > 0 || insT > 0;
+        if (realValue && !insLatchScheduled) {
+          insLatchScheduled = true;
+          step("insets: the first report with a real inset arrived " + (now - insFirstAt) + " ms after the first dispatch; the padding is fixed "
+            + INSET_SETTLE_MS + " ms from now unless a larger one arrives first");
+          handler.postDelayed(() -> latchInsets("the first report carried a real inset"), INSET_SETTLE_MS);
         }
         if (insDispatch <= 40) step("insets dispatch #" + insDispatch + " l=" + l + " t=" + t + " r=" + r + " b=" + b
-          + " (settling: the largest of each side is applied once, before the surface exists; waiting for the bottom bar)");
+          + " (collecting: the largest of each side is applied once, before the surface exists)");
         return wi;
       }
       if (l != insL || t != insT || r != insR || b != insB) {
@@ -3391,7 +3398,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       insAppliedL = insL; insAppliedT = insT; insAppliedR = insR; insAppliedB = insB;
       insAppliedCount++;
       step("insets applied #" + insAppliedCount + " l=" + insL + " t=" + insT + " r=" + insR + " b=" + insB + " after " + insDispatch
-        + " dispatches (" + why + "); every later dispatch is counted and ignored");
+        + " dispatches, " + (android.os.SystemClock.elapsedRealtime() - launchAt) + " ms after onCreate (" + why
+        + "); every later dispatch is counted and ignored");
     } else {
       step("insets: the window reports the same padding as already applied (l=" + insL + " t=" + insT + " r=" + insR + " b=" + insB
         + ", " + why + "); the surface is not moved for it");
@@ -3432,6 +3440,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       insetApplied = false;
       insL = 0; insT = 0; insR = 0; insB = 0;
       insFirstAt = 0;
+      insLatchScheduled = false;
       step("insets: a configuration change arrived; deciding the padding again (" + insDispatch + " dispatches so far, 1 applied)");
       if (root != null && !fullBleed()) root.requestApplyInsets();
       handler.postDelayed(() -> latchInsets("a configuration change settled"), INSET_FALLBACK_MS);
@@ -3445,10 +3454,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
   // How long the window is given to settle before the padding is fixed, and the longest the surface
   // may be held back waiting for an inset dispatch that never comes.
+  private static final int INSET_SETTLE_MS = 250;
   private static final int INSET_FALLBACK_MS = 1500;
 
   private int insL, insT, insR, insB;
   private boolean surfacePending = false;
+  private boolean insLatchScheduled = false;
   private int insAppliedL, insAppliedT, insAppliedR, insAppliedB;
   private int insAppliedCount = 0;
   private long insFirstAt = 0;
