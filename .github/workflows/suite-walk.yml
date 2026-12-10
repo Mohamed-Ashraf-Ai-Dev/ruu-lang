@@ -32,10 +32,18 @@ env:
   ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
 
 jobs:
+  # FOUR LANES, NOT ONE JOB OVER THE WHOLE SUITE. The weights file has 483 files totalling 6,566 s and
+  # one job carried all of them under a 350-minute cap, so a single file that hung cost the entire
+  # walk and named nothing. Split greedily by measured seconds, the largest lane is 1,642 s - 27.4
+  # minutes, a fifth of the cap - and a hang costs one lane instead of the whole record.
   walk:
-    name: walk every test file
+    name: walk lane ${{ matrix.lane }} of ${{ strategy.job-total }}
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
@@ -128,6 +136,7 @@ jobs:
           ls tests/*.test.js | sort > "$RUNNER_TEMP/all_tests.txt"
           echo "walking $(wc -l < "$RUNNER_TEMP/all_tests.txt") files"
           node tools/suite-walk.mjs --list "$RUNNER_TEMP/all_tests.txt" \
+            --lane ${{ matrix.lane }} --lanes ${{ strategy.job-total }} \
             --log "$RUNNER_TEMP/suite-walk.log" \
             --perdir "$RUNNER_TEMP/suite-walk-logs" \
             --cap 300
@@ -136,7 +145,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: suite-walk-${{ github.sha }}
+          name: suite-walk-${{ github.sha }}-lane${{ matrix.lane }}
           path: |
             ${{ runner.temp }}/suite-walk.log
             ${{ runner.temp }}/suite-walk-logs
