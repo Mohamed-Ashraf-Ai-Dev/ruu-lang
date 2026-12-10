@@ -554,23 +554,26 @@ shot 13_resume
 # first after the regeneration, and the case says loudly when the surface did not change, because a
 # case that regenerated nothing must not be read as a cheap regeneration.
 regen_case() { # name, logcat line count before the case began, a size this case must not come back at (or empty)
-  local name=$1 mark=$2 other=$3 tail rl pf p b dims logi slug nf w
-  # The frames after the change are the measurement, so wait for enough of them to exist before reading:
-  # the summary needs three to know what steady is, and a case that read the buffer the instant the
-  # surface_regen line appeared would report a change it could not price. Six is inside the window it
-  # reads, and eight seconds is longer than a repaint takes on this image.
-  w=0
-  while [ "$w" -lt 8 ]; do
+  local name=$1 mark=$2 other=$3 tail rl pf p b dims logi slug nf w prev
+  # Wait until the app STOPS drawing rather than for a fixed count: after a surface change the app
+  # repaints and then goes idle, and on run 48622398417 a background and resume drew exactly two frames
+  # and stopped. Waiting for six frames spent eight seconds and then summarised a two-frame change
+  # anyway. Two seconds without a new frame means it has finished; ten is the ceiling.
+  w=0; prev=-1
+  while [ "$w" -lt 10 ]; do
     nf=$(adb logcat -d 2>/dev/null | tr -d '\r' | tail -n +"$(( mark + 1 ))" \
       | awk '/masrofy surface_regen/{seen=1; next} seen && /masrofy perf /{n++} END{print n+0}')
-    [ "$nf" -ge 6 ] && break
+    [ "$nf" -gt 0 ] && [ "$nf" = "$prev" ] && break
+    prev=$nf
     w=$(( w + 1 ))
     sleep 1
   done
   # Only lines that arrived after this case began. The first version of this function read the newest
   # surface_regen line in the whole buffer, which is the PREVIOUS case's line whenever this case
   # regenerated nothing: a case that prints another case's numbers is worse than no case at all.
-  tail=$(adb logcat -d 2>/dev/null | tr -d '\r' | tail -n +"$(( mark + 1 ))")
+  # The window starts two hundred lines BEFORE the case began, because the frames the app drew before the
+  # change are the baseline it is measured against and the app may not draw a settled frame after it.
+  tail=$(adb logcat -d 2>/dev/null | tr -d '\r' | tail -n +"$(( mark > 200 ? mark - 200 : 1 ))")
   rl=$(printf '%s\n' "$tail" | grep 'masrofy surface_regen' | head -1)
   if [ -z "$rl" ]; then
     fail "regen $name: no surface_regen line after this case began (logcat line $mark onwards), so the surface did not change and this case measured nothing"
