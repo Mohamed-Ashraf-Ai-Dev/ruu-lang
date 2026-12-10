@@ -18,6 +18,12 @@
 // report a stale entry. An excuse that could fire on an unrelated program would be worse than no
 // excuse at all, which is why the match is on the target, the units and the trap text together.
 
+// `targets` is the DECLARED-BACKENDS field: the backends an entry's divergence must be checked on.
+// An entry whose divergence is js-only declares ['js']; one that is a cross-backend difference
+// declares every backend it spans. A checker may only call an entry STALE when it actually ran every
+// backend the entry declares, and it must report an entry it could not exercise as NOT-EXERCISED, by
+// name, never as passed and never as stale. A stale verdict from a run that never built the backend
+// is an instruction to delete a live bug, which is what happened to js-primitive-trait-object.
 export const KNOWN = [
   {
     id: 'js-primitive-trait-object',
@@ -26,7 +32,12 @@ export const KNOWN = [
     // gives a red, never a false pass, so the list can only fail safe.
     units: ['traitprim', 'dynvecelem'],
     test: (detail) => /no implementation of '/.test(detail ?? ''),
-    what: 'js accepts a trait object made from a primitive impl at build and traps [internal] in dynCall at run, because tagOf gives a primitive no tag; llvm and wasm refuse the same program at build with E-BACKEND. Fix is PR #80 (c098f7b5). Delete this entry when it merges.',
+    // The live witness, re-measured 2026-12-10: the traitprim unit at seed 900 built for js and run
+    // traps `tp.ruu:4:50: runtime error [internal] no implementation of 'show' for this value`, and
+    // dynvecelem traps the same way at 10:16. It reproduces at v1.0.0 (4d199437) and on the fuzz
+    // branch, so this entry is live and must not be deleted on a stale report from a run that did not
+    // build js.
+    what: 'js accepts a trait object made from a primitive impl at build and traps [internal] in dynCall at run, because tagOf gives a primitive no tag; llvm and wasm refuse the same program at build with E-BACKEND. Fix is PR #80; note that c098f7b5 is a merge of main into fix/js-prim-trait-object and touches CI and device files, not the js backend, so it is not the fixing commit - name the real sha when the PR lands. Delete this entry when it merges.',
     since: '2026-12-09',
   },
   {
