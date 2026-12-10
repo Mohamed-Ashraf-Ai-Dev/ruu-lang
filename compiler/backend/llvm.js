@@ -6608,7 +6608,12 @@ class FnGen {
       const fields = pty && pty.k === 'named' && pty.kind === 'struct'
         ? ownedStructFieldFreesFromType(this.g, pty.name, f.params[i].name, [f.body])
         : [];
-      this.frees().push({ name: f.params[i].name, structFields: fields });
+      // The proof that put this parameter in dropStructParams already established that every borrow
+      // of it is non-retaining (onlyFieldReadsOrDroppedArg's borrow argument is borrowClearedAt), so
+      // the exit-free emitters' borrowedLocals skip must not apply here: leaving it on is what kept
+      // the block of every borrowed by-value struct parameter alive for the whole program. The Let
+      // rules set the same flag for the same reason (st.freeStructBorrowCleared).
+      this.frees().push({ name: f.params[i].name, structFields: fields, borrowCleared: true });
     }
     // Contracts, as the interpreter's callFn does them: requires at entry (a failure
     // traps `precondition failed in '<name>'` at the condition's position), then the
