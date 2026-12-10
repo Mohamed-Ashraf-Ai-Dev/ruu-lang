@@ -59,6 +59,7 @@ fn tunnel(speed: float64, with_part: bool) -> Run {
 }
 
 fn main() {
+  var fails: int64 = 0;
   var speeds: Vec<float64> = Vec::new();
   speeds.push(6.0); speeds.push(12.0); speeds.push(30.0);
   speeds.push(60.0); speeds.push(120.0); speeds.push(240.0);
@@ -66,10 +67,20 @@ fn main() {
   while i < speeds.len() {
     let a = tunnel(speeds[i], false);
     let b = tunnel(speeds[i], true);
-    print("speed " + to_string(speeds[i]) + " no part: x " + to_string(a.x) + " vx " + to_string(a.vx) +
-      " | with a part at +4: x " + to_string(b.x) + " vx " + to_string(b.vx) + " pairs " + to_string(b.pairs) +
+    // The table is the study; the two claims under it are what this file now asserts. Without a part
+    // the body stops at the wall face at 5.85 whatever its speed. With a part at +4 its outer face is
+    // at body x + 4.1, so it stops at body x 1.845 to 1.855 - against the wall face at 5.95 - at every
+    // speed. The arm that matters is the fast one: before the merge kept the closest speculative point,
+    // 60, 120 and 240 passed straight through and ended at x 60, 120 and 240.
+    let no_part_ok = fmath::abs(a.x - 5.8500000000000005) < 1.0e-9;
+    let with_part_ok = b.x > 1.80 && b.x < 1.90 && b.vx < 0.05;
+    let ok = no_part_ok && with_part_ok;
+    if !ok { fails += 1; }
+    print((if ok { "PASS " } else { "FAIL " }) + "speed " + to_string(speeds[i]) + " no part: x " + to_string(a.x) +
+      " (5.8500000000000005) | with a part at +4: x " + to_string(b.x) + " (1.845 to 1.855) vx " +
+      to_string(b.vx) + " pairs " + to_string(b.pairs) +
       (if b.x > 8.0 { " PASSED THROUGH" } else { " stopped" }) + "\n");
     i += 1;
   }
-  print("end\n");
+  print("FAILS " + to_string(fails) + "\n");
 }
