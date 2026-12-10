@@ -529,11 +529,23 @@ pub fn measure_rtl(f: &ttf::Font, s: string, px: int64) -> int64 {
   return lay.w;
 }
 
+// Width (fp) of an LTR line computed the long way: the codepoint Vec, the glyph Vec and the whole
+// PosLay built by gpos_place. measure_ltr no longer does this - it sums the same per-glyph advance
+// without building the positions (ttf::gpos_width) - so this function exists to be the thing that
+// path is checked against. tests/gpos_width asserts the two are equal glyph for glyph, which is
+// what makes the shortcut safe; nothing in the kit calls it.
+pub fn ltr_place_width(f: &ttf::Font, s: string, px: int64) -> int64 {
+  let cps = codepoints(s);
+  let gl = ltr_glyphs(f, &cps);
+  return ttf::gpos_place(f, &gl, px, false).w;
+}
+
 // Width (fp) of an LTR line: the same layout draw_ltr places, so the number and the ink agree.
 pub fn measure_ltr(f: &ttf::Font, s: string, px: int64) -> int64 {
   let gl = ltr_glyphs(f, &codepoints(s));
-  let pl = ttf::gpos_place(f, &gl, px, false);
-  return pl.w;
+  // The width, without the position vectors: gpos_width sums the same per-glyph advance
+  // gpos_place accumulates (ttf::glyph_adv), so the number cannot drift from the drawn layout.
+  return ttf::gpos_width(f, &gl, px);
 }
 
 // Greedy word wrap (split on spaces) using the same measurement as drawing.

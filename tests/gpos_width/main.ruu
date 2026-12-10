@@ -1,0 +1,72 @@
+// The measuring path no longer builds the layout: shape::measure_ltr sums the per-glyph advance
+// (ttf::gpos_width) instead of asking gpos_place for a PosLay and reading its width. That is only
+// safe if the sum is the whole of the width, so this program checks the two against each other,
+// glyph for glyph, on the shapes where the claim could fail: Arabic with harakat (mark
+// attachment), Arabic ligatures, plain Latin, and the two cursive-chain faces, where the anchors
+// move glyphs but must not move their advances.
+//
+// Loaded from the repo root, so the caller passes it in: PLACE_ROOT is substituted by
+// tests/gpos_width.test.js.
+import ttf;
+import shape;
+import font_data;
+
+var BAD: int64 = 0;
+
+fn load_b64(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn load(path: string) -> ttf::Font {
+  match fs::read_bytes(path) {
+    Ok(b) => { return ttf::parse(b); }
+    Err(e) => { print("LOAD FAILED " + path); BAD += 1; return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn check(f: &ttf::Font, tag: string, s: string, px: int64) {
+  let fast = shape::measure_ltr(f, s, px);
+  let slow = shape::ltr_place_width(f, s, px);
+  if fast == slow {
+    print("W " + tag + " " + to_string(fast) + " OK");
+  } else {
+    print("W " + tag + " " + to_string(fast) + " MISMATCH " + to_string(slow));
+    BAD += 1;
+  }
+}
+
+fn check_gids(f: &ttf::Font, tag: string, px: int64, rtl: bool) {
+  var g: Vec<int64> = Vec::new();
+  g.push(1); g.push(2); g.push(3); g.push(4);
+  let fast = ttf::gpos_width(f, &g, px);
+  let slow = ttf::gpos_place(f, &g, px, rtl).w;
+  if fast == slow {
+    print("W " + tag + " " + to_string(fast) + " OK");
+  } else {
+    print("W " + tag + " " + to_string(fast) + " MISMATCH " + to_string(slow));
+    BAD += 1;
+  }
+}
+
+fn main() {
+  let amiri = load_b64(font_data::font_b64());
+  check(&amiri, "ltr-abc", "abc", 18);
+  check(&amiri, "ltr-line", "measure this line", 18);
+  check(&amiri, "ltr-pangram", "The quick brown fox jumps over the lazy dog", 18);
+  check(&amiri, "ltr-empty", "", 18);
+  check(&amiri, "ar-plain", "مرحبا", 18);
+  check(&amiri, "ar-harakat", "مَرْحَبًا", 18);
+  check(&amiri, "ar-lamalef", "لا", 18);
+  check(&amiri, "ar-big", "مَرْحَبًا بالعالم", 64);
+  let chain = load("PLACE_ROOT/tests/arabic_hb/cursive_chain.ttf");
+  check_gids(&chain, "chain-rtl", 1000, true);
+  let chain2 = load("PLACE_ROOT/tests/arabic_hb/cursive_chain_nortl.ttf");
+  check_gids(&chain2, "chain-nortl", 1000, false);
+  if BAD == 0 { print("ALL PASS"); } else { print("FAILURES " + to_string(BAD)); }
+}
