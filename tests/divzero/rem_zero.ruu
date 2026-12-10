@@ -1,0 +1,9 @@
+// The remainder operator, which is the one people forget: in C it is undefined rather than trapped.
+fn main() -> Result<()> {
+  let a: int64 = 7;
+  let b: int64 = 0;
+  print("before");
+  print("r {a % b}");
+  print("after");
+  return core::ok(());
+}
