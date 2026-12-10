@@ -51,7 +51,25 @@ assert_surface_stable() { # label, seconds
   sc_say "$label: after $secs s: created $c destroyed $d frame ${f1:-none}, inset dispatches $disp, applied $applied"
   [ "$c" = "1" ] || sc_fail "$label: the surface was created $c times in $secs s of steady state; a steady-state launch creates it once. A surface rebuilt on a timer drops frames, burns battery, and on a build that cannot bring EGL up again after a hand-off it stops presenting entirely"
   [ "$d" = "0" ] || sc_fail "$label: the surface was destroyed $d times in $secs s of steady state; nothing may take it away while the app is only running"
-  [ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] || sc_fail "$label: the program's frame number did not rise during the steady state (${f0:-none} -> ${f1:-none}), so the picture was not moving"
+  # An idle canvas app presents nothing: with no input and nothing animating there is no frame to
+  # draw, so "the frame number rose while it sat there" is not a property of a correct app. Run
+  # 48467923447 failed on exactly that and it was the assertion that was wrong, not the app: created
+  # 1 destroyed 0, frame 1 the whole minute. Movement is proven the only way that means anything - a
+  # tap, then a frame - and the tap lands on a spot the welcome screen has no handler for.
+  local try=0
+  while [ "$try" -lt 2 ]; do
+    adb shell input tap "${SC_TAP_X:-540}" "${SC_TAP_Y:-300}" >/dev/null 2>&1 || true
+    i=0
+    while [ "$i" -lt 12 ]; do
+      f1=$(sc_frames)
+      [ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] && break
+      sleep 1; i=$((i+1))
+    done
+    [ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] && break
+    try=$((try+1))
+  done
+  sc_say "$label: frame $f0 -> ${f1:-none} after a tap"
+  [ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] || sc_fail "$label: the program drew no frame in the 24 s after a tap (frame ${f0:-none} -> ${f1:-none}), so the picture is not moving under a finger"
   [ "$applied" = "1" ] || sc_fail "$label: the insets padding was applied $applied times ($disp dispatches); it must be applied once per instance, from the window metrics, with the rest counted and ignored"
-  echo "PASS surface: created 1, destroyed 0 over $secs s, frame $f0 -> $f1, inset dispatches $disp applied 1"
+  echo "PASS surface: created 1, destroyed 0 over $secs s idle, frame $f0 -> $f1 on a tap, inset dispatches $disp applied 1"
 }
