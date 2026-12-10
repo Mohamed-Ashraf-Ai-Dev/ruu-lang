@@ -21,7 +21,7 @@ prog=$(printf '%s' "$line" | sed -e "s/^prog=//" -e "s/^'//" -e "s/'$//")
 [ -n "$prog" ] || { echo "::error::could not read the gate's jq program out of $gate"; exit 1; }
 echo "gate jq program: $prog"
 
-green='{"jobs":[{"name":"frame bench, this head and 0855e36","status":"completed","conclusion":"success"},{"name":"emulator","status":"in_progress","conclusion":null}]}'
+green='{"jobs":[{"name":"frame bench, this head and 0855e36","status":"completed","conclusion":"success","databaseId":42},{"name":"emulator","status":"in_progress","conclusion":null}]}'
 red='{"jobs":[{"name":"frame bench, this head and 0855e36","status":"completed","conclusion":"failure"}]}'
 none='{"jobs":[{"name":"emulator","status":"in_progress","conclusion":null}]}'
 
@@ -57,6 +57,13 @@ cat > "$stub/gh" <<STUB
 # A stub gh: it answers --json/--jq the way the real one does, over a payload the test chose. With
 # GATE_STUB_GARBAGE set it answers the way the doubled-backslash gate did - the expression, not a status.
 if [ -n "\${GATE_STUB_GARBAGE:-}" ]; then printf '%s\n' '\(.status):\(.conclusion)'; exit 0; fi
+# The log read: the gate asks for the bench job's log to see the verdict the head's own run printed.
+case "\$*" in
+  *api*logs*)
+    if [ -n "\${GATE_STUB_NOLOG:-}" ]; then exit 1; fi
+    printf '%s\n' "\${GATE_STUB_VERDICT:-bench-verdict 0855e3678d27 role=require state=PASS}"
+    exit 0;;
+esac
 prog=''
 while [ \$# -gt 0 ]; do
   case "\$1" in --jq) prog=\$2; shift 2;; *) shift;; esac
@@ -92,8 +99,16 @@ gate_case() { # name, payload, expected exit
   esac
 }
 
-unset GATE_STUB_GARBAGE
+unset GATE_STUB_GARBAGE GATE_STUB_VERDICT GATE_STUB_NOLOG
 gate_case green "$green" 0
+# A green bench job whose head report is a SKIP is not a benched tree. This is the hole a skip that
+# reads like a pass would open, and it is driven through the gate rather than described.
+export GATE_STUB_VERDICT='bench-verdict 0855e3678d27 role=skip state=SKIPPED'
+gate_case green-skip "$green" 1
+unset GATE_STUB_VERDICT
+export GATE_STUB_NOLOG=1
+gate_case green-nolog "$green" 1
+unset GATE_STUB_NOLOG
 gate_case red "$red" 1
 gate_case unknown '{"jobs":[{"name":"frame bench, this head and 0855e36","status":"completed","conclusion":"weird"}]}' 1
 export GATE_STUB_GARBAGE=1; gate_case garbage '{"jobs":[]}' 1
