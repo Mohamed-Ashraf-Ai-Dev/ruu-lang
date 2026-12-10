@@ -124,6 +124,15 @@ const SHAPES = [
   // is marginal at best. It is the concrete case for carrying both readers, not the hypothetical one.
   { shape: 'stringarg', declAllocs: 2, expect: 'leak', declBlocks: 1, declBytes: 8, tracks: 'todo-01M9GX7G5QR6R2A5N7532KPBCD', src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg', String(k)], what: 'a string passed to a function (measured 1 block / 8 B per call)' },
   { shape: 'veccallback', declAllocs: 3, expect: 'freed', what: 'a Vec passed to a closure' },
+  // THE BYTES RESULTS THE CALLER NOW OWNS. binary::concat, binary::repeat and binary::zero each build
+  // their own block (bin_new) on every return path, so the block nobody else holds belongs to the
+  // caller's binding. They were outside FRESH_BYTES_NATIVES because the derivation could not see a
+  // block built in a local and returned; the helper-return rule sees it, and these three rows are what
+  // proves the free actually lands. The input is built once, outside the loop, so the slope is the
+  // shape's own allocation.
+  { shape: 'bytes-concat', declAllocs: 1, expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-concat', String(k)], what: 'binary::concat of a 4-byte block, result read and released' },
+  { shape: 'bytes-repeat', declAllocs: 1, expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-repeat', String(k)], what: 'binary::repeat of a 4-byte block, result read and released' },
+  { shape: 'bytes-zero', declAllocs: 1, expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-zero', String(k)], what: 'binary::zero(4), result read and released' },
   // DECLARED LEAKS. These are the shapes that produced every leak number this project quotes, with
   // the number they produce printed on the row. They are red on purpose: a red line that states what
   // is still leaking is worth more than a green line that hides it. Each flips to expect: 'freed' on
