@@ -87,6 +87,10 @@ log() { adb logcat -d 2>/dev/null | tr -d '\r'; }
 # Every assertion below is a count of lines the app itself wrote, so a step that silently did
 # nothing cannot look like a step that passed.
 count_of() { log | grep -cF -- "$1"; }
+# One surface away and one back during a phase, from the app's cumulative churn counter.
+sc_one_cycle() { # created_before destroyed_before created_after destroyed_after
+  [ "$(($3 - $1))" = "1" ] && [ "$(($4 - $2))" = "1" ]
+}
 # Activity instances the APP created, from the app's own tag. Run 48493788088 is the case this exists
 # for: `grep -cF 'onCreate start'` over the whole log also counts the system's Contacts line
 # ("I ContactsPerf: VoicemailContentProvider.onCreate start"), so a one-instance launch reads as two.
@@ -306,8 +310,9 @@ HANDOFFS=$(count_of 'gfx: surface replaced')
 as_check "the gfx layer is handed one surface on the first launch" "the gfx layer was handed a surface $HANDOFFS times on the first launch; it must be handed exactly one" [ "$HANDOFFS" = "1" ]
 
 recreate() { # $1 = label
-  local label=$1 d0 a0 c0 i h afv
+  local label=$1 d0 a0 c0 i h afv hc0 hd0 hc1 hd1
   d0=$(count_of 'surface destroyed; the render thread applied the hand-off')
+  hc0=$(sc_churn_created); hd0=$(sc_churn_destroyed)
   a0=$(count_of 'surface created again; the program thread is already running')
   c0=$(instances_at)
   RELEASES_BEFORE=$(count_of 'splash: first frame presented, launch cover released')
@@ -346,12 +351,14 @@ recreate() { # $1 = label
   as_check "recreation $label: the surface comes back and the second program is refused" "recreation $label: the surface never came back to the program (the 'already running' line stayed at $a0 for 25 s after the relaunch: $(cat "$SHOTS/recreate-$label.txt" 2>/dev/null | tr '\n' ' ')). Without that line this run did not reach the state that used to start a second render thread" test "$(count_of 'surface created again; the program thread is already running')" -gt "$a0"
   [ "$(instances_at)" -gt "$c0" ] && RECREATED_THIS=1
   echo "recreate $label: always_finish_activities=$afv, home, 4 s, relaunch, activity recreated=$RECREATED_THIS (onCreate $c0 -> $(instances_at))" >> "$SHOTS/recreate-mechanism.txt"
-  # Two hand-offs per pass, and that is the whole point of the count: one when the surface is taken
-  # away (the render thread applies the null window) and one when the new one arrives. Anything else -
-  # a third from a padding change, or none - fails the run.
+  # Away once and back once, read from the app's own cumulative churn counter instead of a count of log
+  # lines. Run 48500369261 is why: on the 16 KB image the buffer wrapped between the two recreations, the
+  # earlier hand-off lines were evicted, a count that had been 3 came back as 1, and a correct recreation
+  # failed on the size of the buffer. The counter lives inside the app's latest line, so it cannot be
+  # evicted. Anything but one away and one back still fails.
+  hc1=$(sc_churn_created); hd1=$(sc_churn_destroyed)
   h=$(count_of 'gfx: surface replaced')
-  as_check "recreation $label: the gfx layer is handed exactly two surfaces, away and back" "recreation $label: the gfx layer was handed a surface $h times, expected exactly $((HANDOFFS + 2)): the surface going away and the new one arriving, and nothing else" [ "$h" = "$((HANDOFFS + 2))" ]
-  HANDOFFS=$h
+  as_check "recreation $label: the surface goes away once and comes back once" "recreation $label: the app's own churn counter went from created $hc0 destroyed $hd0 to created $hc1 destroyed $hd1: a recreation takes the surface away once and hands one back once, and nothing else" sc_one_cycle "$hc0" "$hd0" "$hc1" "$hd1"
   if [ "$RECREATED_THIS" = "1" ]; then
     say "recreation $label: the activity was destroyed and a new instance built in pid $(pid_now) (onCreate $c0 -> $(instances_at)); the surface was handed off twice (gfx hand-offs $h) and the second program was refused"
   else
