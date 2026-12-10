@@ -61,6 +61,20 @@ assert_no_phantom() { # label
     fail "$1: the program consumed input events before a touch was sent in this launch ($n 'masrofy tap ms' line(s), first: $(log | grep -m1 'masrofy tap ms' | sed 's/.*ruu *: //')): the previous session's events were replayed into this process"
   fi
 }
+# The wrapper empties the log at every activity start. If that ever silently no-ops again - the write
+# dropped because dir was null, as it did on every launch until run 48488295256 - the log keeps the previous
+# session's lines and nothing else says so. After one tap this launch has written exactly one tap's four
+# lines, so any more than that is a previous session's events still in the file.
+assert_log_starts_empty() { # label expected_lines
+  EXPECTED=$((EXPECTED+1))
+  local f="$SHOTS/chan_evt_$1-after-tap.txt" n
+  n=$(grep -c . "$f" 2>/dev/null); n=${n:-0}
+  if [ "$n" -eq "$2" ]; then
+    pass_line "log-starts-empty ($1): after one tap the log holds $n line(s), this launch's own, so it started empty at the activity start"
+  else
+    fail "$1: after one tap the log holds $n line(s), not $2: a previous session's events are still in it, so the log did not start empty at the activity start"
+  fi
+}
 assert_tap_acted() { # label frame_before
   EXPECTED=$((EXPECTED+1))
   local n; n=$(count_of 'masrofy tap ms'); n=${n:-0}
@@ -96,6 +110,8 @@ arm() { # label - one cold launch of whatever is installed, then the two asserti
   tap "$label"
   wait_frames_above "$F" 30 || true
   assert_tap_acted "$label" "$F"
+  dump_evt "$label-after-tap"
+  assert_log_starts_empty "$label" 4
 }
 
 [ -n "$APK" ] && [ -f "$APK" ] || fail "APK is not set or does not exist: '$APK'"
