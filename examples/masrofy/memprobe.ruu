@@ -27,10 +27,39 @@ fn main() {
   a.bars_t = 1000;
   a.theme_t = 1000;
   a.digits_t = 1000;
+  // dens.txt carries "<mode> <scale>": the mode picks the screen, the scale picks the canvas the frame
+  // is drawn on. The scale is there for the canvas-size cut - if a per-frame growth is a buffer sized
+  // to the canvas it moves with the scale, and if it is per-call overhead it does not. An Android app
+  // cannot be given an environment variable at launch, so both come from the assets on the device and
+  // from the environment on the host.
   var mode: string = "0";
+  var scale: int64 = 3;
+  var baked_frames: int64 = 0;
   match fs::read_text("dens.txt") {
-    Ok(t) => { mode = t; }
+    Ok(t) => {
+      let parts = string::split(t, " ");
+      if parts.len() > 0 { mode = parts[0]; }
+      if parts.len() > 1 {
+        match string::parse_int(parts[1]) {
+          Ok(n) => { if n > 0 { scale = n; } }
+          Err(e) => { }
+        }
+      }
+      if parts.len() > 2 {
+        match string::parse_int(parts[2]) {
+          Ok(n) => { if n > 0 { baked_frames = n; } }
+          Err(e) => { }
+        }
+      }
+    }
     Err(e) => { }
+  }
+  let raws = os::env("FB_SCALE") ?? "";
+  if string::char_len(raws) > 0 {
+    match string::parse_int(raws) {
+      Ok(n) => { if n > 0 { scale = n; } }
+      Err(e) => { }
+    }
   }
   var scr: int64 = 0;
   if mode == "0t" { ui::pf_set(1); }
@@ -46,6 +75,7 @@ fn main() {
   // ("<mode> <frames>") when it cannot - an Android app cannot be given an environment variable at
   // launch, so the device build bakes the count into dens.txt and the host build passes it here.
   var frames: int64 = 600;
+  if baked_frames > 0 { frames = baked_frames; }
   let rawf = os::env("FB_FRAMES") ?? "";
   if string::char_len(rawf) > 0 {
     match string::parse_int(rawf) {
@@ -53,9 +83,9 @@ fn main() {
       Err(e) => { }
     }
   }
-  print("mem mode " + mode + " frames " + to_string(frames));
+  print("mem mode " + mode + " frames " + to_string(frames) + " scale " + to_string(scale));
   print("mem start " + rss_raw());
-  var c = gfx::new_canvas_scaled(360, 687, 3);
+  var c = gfx::new_canvas_scaled(360, 687, scale as int32);
   print("mem canvas " + rss_raw());
   var i: int64 = 0;
   while i < frames {
@@ -67,4 +97,9 @@ fn main() {
     // a leak, and the line has to say which one it is.
     if i % 100 == 0 { print("mem frame " + to_string(i) + " rss " + rss_raw() + " shadow " + gfx::shadow_stats() + " mask " + shapedraw::mask_stats() + " memo " + shape::memo_stats()); }
   }
+  // The site table is printed by a destructor, and on Android the process does not end when main
+  // returns: the activity keeps it alive until it is killed, and a killed process runs no
+  // destructors. Exiting here is what makes the table exist at all on a device.
+  print("mem done " + rss_raw());
+  os::exit(0);
 }

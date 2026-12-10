@@ -43,6 +43,7 @@ fail() { echo "::error::$1"; exit 1; }
 
 PKG_DRAW=com.moashraf.masrofy.memprobe
 PKG_CTL=com.moashraf.masrofy.nodraw
+PKG_S1=com.moashraf.masrofy.memprobes1
 
 # run_one <apk> <tag>: install, start, wait for frame 600, capture every mem line, uninstall.
 run_one() {
@@ -121,4 +122,32 @@ if [ "$excess" -gt "$ALLOWANCE_ABOVE_CONTROL" ]; then
   fail "the draw path adds $excess bytes a frame over the no-draw baseline, over the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
 fi
 echo "PASS leak-slope: the draw path adds $excess bytes a frame over the measured no-draw baseline of $CTL_SLOPE, at or under the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
-echo "leak-slope: 2 ran, expected 2"
+
+# THE CANVAS CUT. Read before the numbers: a per-frame growth that is a buffer sized to the canvas
+# moves when the canvas does, and per-call overhead does not. So if the scale-1 run grows at the same
+# rate as the scale-3 run, the growth is not a canvas-sized buffer, and if it grows at a third, the
+# growth scales with the canvas area and the buffer is the thing to look for. This is a shape, not a
+# second allowance: it does not change what the step passes on.
+if [ -n "${SLOPE_S1_APK:-}" ]; then
+  [ -f "$SLOPE_S1_APK" ] || fail "the scale-1 canvas APK is not at $SLOPE_S1_APK"
+  grep -q '^mem mode 0 frames 600 scale 3$' "$SHOTS/slope-draw.txt" \
+    || fail "the drawing run's mode line does not say scale 3, so the two canvas sizes cannot be compared"
+  echo "leak-slope: canvas cut, scale-1 run $SLOPE_S1_APK"
+  run_one "$SLOPE_S1_APK" s1 "$PKG_S1"
+  require_lines s1
+  grep -q '^mem mode 0 frames 600 scale 1$' "$SHOTS/slope-s1.txt" \
+    || fail "the scale-1 run's mode line does not say scale 1, so it did not draw on the smaller canvas"
+  slope_of s1 S1
+  echo "leak-slope: canvas cut, scale 3 grew $DRAW_SLOPE bytes a frame, scale 1 grew $S1_SLOPE bytes a frame"
+  if [ "$S1_SLOPE" -eq 0 ] && [ "$DRAW_SLOPE" -gt 0 ]; then
+    echo "leak-slope: canvas cut reads as a canvas-sized growth: a third-size canvas grows nothing while the full one grows $DRAW_SLOPE bytes a frame"
+  elif [ "$DRAW_SLOPE" -gt 0 ] && [ "$S1_SLOPE" -ge "$DRAW_SLOPE" ]; then
+    echo "leak-slope: canvas cut reads as per-call overhead rather than a canvas-sized buffer: the smaller canvas grew at least as fast ($S1_SLOPE against $DRAW_SLOPE)"
+  else
+    echo "leak-slope: canvas cut is between the two shapes: scale 3 $DRAW_SLOPE, scale 1 $S1_SLOPE bytes a frame"
+  fi
+  echo "leak-slope: 3 ran, expected 3"
+else
+  echo "leak-slope: no scale-1 canvas APK was built, so the canvas cut was skipped"
+  echo "leak-slope: 2 ran, expected 2"
+fi
