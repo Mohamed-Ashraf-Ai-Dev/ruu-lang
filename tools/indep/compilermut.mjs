@@ -55,7 +55,10 @@ const SEED = Number(argOf('seed', '900'));
 // The one fixture that eats a whole window is `loop` on llvm: with the checked add emitted as sub
 // its counter runs backwards, it never terminates, and it was stopped at 52 s. That is a
 // nontermination witness, not a slow fixture, and it is recorded as one.
-const BUILD_TIMEOUT = { interp: 8000, js: 8000, llvm: 52000, wasm: 150000 };
+// wasm is a zig build plus a wasi run: measured 2026-12-10, seed 900, x86_64 host, two fixtures
+// (arith, struct): mean 5,834 ms, slowest arith 9,740 ms. 60 s is roughly six times the slowest
+// measured fixture, and it keeps one hang inside one command window instead of three.
+const BUILD_TIMEOUT = { interp: 8000, js: 8000, llvm: 52000, wasm: 60000 };
 const ONLY = argOf('only', '');
 const BACKENDS = argOf('backends', 'interp,js').split(',').filter(Boolean);
 const UNITS = argOf('units', '') ? argOf('units', '').split(',').filter(Boolean) : null;
@@ -101,6 +104,18 @@ const MUTATIONS = [
     to: "{'+':'sub','-':'sub','*':'mul'}[op]",
     expect: 'one:llvm',
   },
+  // A wasm-only mutation. Ruu has no wasm assembler or linker of its own - zig assembles the
+  // shared llvm lowering for wasm32-wasi and links the same C runtime - so the only wasm-only code
+  // in this tree is the boundary: the harness that runs the module and the imports it is given.
+  // This edit is in the harness, and it must leave llvm untouched and change only the wasm
+  // artefact: every program that stops by a trap or a nonzero exit reports success instead.
+  {
+    label: 'wasm: the harness reports exit 0 whatever the program did',
+    file: 'compiler/backend/wasm.js',
+    from: "process.exitCode=(typeof code==='number')?code:1;",
+    to: "process.exitCode=0;",
+    expect: 'one:wasm',
+  },
   {
     label: 'parser: * binds like +',
     file: 'compiler/parser/parser.js',
@@ -144,7 +159,16 @@ if (SWEEP) {
         // A test that reddens for an unrelated reason is a false witness, and that is easiest to
         // mistake on the backends whose output is a binary: the hashes and sizes are the record.
         let artefact = null;
-        const outDir = built?.out ?? (built?.cmd ? dirname(built.cmd[0]) : null);
+        const outPath = built?.out ?? (built?.cmd ? dirname(built.cmd[0]) : null);
+        // A backend's output path is not always a directory: wasm hands back program.mjs, the
+        // harness that runs the module, and readdirSync on it threw ENOTDIR. That threw inside the
+        // capture, the capture recorded {error}, and the printer then crashed on .map - so a wasm
+        // red could not be reported at all. Resolve the directory from the path instead.
+        let outDir = null;
+        if (outPath) {
+          try { outDir = statSync(outPath).isDirectory() ? outPath : dirname(outPath); }
+          catch { outDir = dirname(outPath); }
+        }
         if (built?.ok && outDir) {
           try {
             artefact = readdirSync(outDir).sort().map((name) => {
@@ -267,7 +291,10 @@ try {
     for (const r of reds) {
       const before = base.rows.find((x) => x.unit === r.unit && x.backend === r.backend)?.artefact;
       const after = r.artefact;
-      if (!before || !after) { console.log(`    artefact ${r.unit}/${r.backend}: not captured, so this red has no output evidence`); continue; }
+      if (!Array.isArray(before) || !Array.isArray(after)) {
+        console.log(`    artefact ${r.unit}/${r.backend}: not captured (${JSON.stringify(before ?? after)}), so this red has no output evidence`);
+        continue;
+      }
       const b0 = before.map((f) => `${f.name}:${f.sha}:${f.bytes}`).join(' ');
       const a0 = after.map((f) => `${f.name}:${f.sha}:${f.bytes}`).join(' ');
       if (b0 === a0) { console.log(`    artefact ${r.unit}/${r.backend}: UNCHANGED (${b0}) - a red with an unchanged artefact is a false witness`); continue; }
