@@ -55,7 +55,18 @@ bench_one() { # screen, frames
   grep -q "^  let frames: int64 = $n;$" "$src" || { echo "::error::$label: the frames constant was not rewritten in framebench.ruu"; return 1; }
   grep -q "^  a\.screen = $scr;$" "$src" || { echo "::error::$label: the screen constant was not rewritten in framebench.ruu"; return 1; }
   node bin/ruu.js build "$src" --backend=llvm --module-root=engine/gpu --link="$SHIM" --fs-root=. --out="$d" > "$d/build.log" 2>&1 \
-    || { tail -25 "$d/build.log"; echo "::error::$label screen $scr frames $n: the host build failed"; return 1; }
+    || {
+      tail -25 "$d/build.log"
+      # The comparison tree is a reference, not the thing being delivered: a bench program taken from the head
+      # that the older tree cannot build (it may not export what the head's program calls) is a comparison that
+      # cannot be made, and it says so. The head's own numbers, which are the deliverable, are unaffected.
+      if [ "$probe" = "skip" ]; then
+        echo "== $label screen $scr frames $n: this comparison tree cannot build the head's bench program (see above), so the comparison is SKIPPED for it - this is not a pass for it and not a failure of the head"
+        return 0
+      fi
+      echo "::error::$label screen $scr frames $n: the host build failed"
+      return 1
+    }
   LD_PRELOAD=/tmp/mtrack_live.so "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
     || { tail -10 "$d/err.txt"; echo "::error::$label screen $scr frames $n: the program exited non-zero"; return 1; }
   grep -q 'masrofy framebench' "$d/out.txt" || { cat "$d/out.txt" "$d/err.txt" | tail -10; echo "::error::$label screen $scr frames $n: the program printed no framebench line"; return 1; }
