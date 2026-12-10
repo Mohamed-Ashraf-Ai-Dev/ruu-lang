@@ -213,6 +213,7 @@ recreate() { # $1 = label
   local label=$1 d0 a0 i
   d0=$(count_of 'surface destroyed; the render thread applied the hand-off')
   a0=$(count_of 'surface created again; the program thread is already running')
+  RELEASES_BEFORE=$(count_of 'splash: first frame presented, launch cover released')
   adb shell am start -n "$COMP" -f 0x04000000 > "$SHOTS/recreate-$label.txt" 2>&1 || true
   i=0
   while [ "$i" -lt 25 ]; do
@@ -267,9 +268,17 @@ check_one_program() { # $1 = label, $2 = highest frame number before the recreat
   # showed the failure this asserts against: the cover went up again on every recreation and was
   # never released, so the program drew behind a launch colour that stayed forever.
   released=$(count_of 'splash: first frame presented, launch cover released')
-  [ "$released" -ge "$((RECREATIONS + 1))" ] \
-    || fail "$label: the launch cover was released $released time(s); it has to come down once for the launch and once after each of the $RECREATIONS recreations. The app is drawing behind its own cover"
-  [ -z "$(beat_text)" ] || fail "$label: the beat is still on screen after the recreation, so no frame reached the new surface: $(beat_text)"
+  [ "$released" -gt "$RELEASES_BEFORE" ] \
+    || fail "$label: the launch cover was not released on the frame the recreated surface presented (releases $RELEASES_BEFORE -> $released). The app would be drawing behind its own cover"
+  # And the beat has to come down once a frame exists. Waited, not sampled: the beat legitimately
+  # says "no frame yet" for the new surface until that surface presents one, and a single read at
+  # the wrong moment would call a working beat a broken one.
+  i=0
+  while [ "$i" -lt 12 ]; do
+    [ -z "$(beat_text)" ] && break
+    sleep 1; i=$((i+1))
+  done
+  [ -z "$(beat_text)" ] || fail "$label: the beat is still on screen 12 s after a frame was presented on the new surface: $(beat_text). The app is drawing behind its own launch cover"
   FRAMES_NEW=$frames
 }
 
