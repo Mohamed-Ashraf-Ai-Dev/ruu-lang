@@ -144,6 +144,51 @@ test('--target=html: one self-contained page whose shim runs the embedded wasm (
   assert.throws(() => wasm.emit(optimized, { target: 'x86_64-windows' }), /belongs to --backend=llvm/);
 });
 
+test('--target=html: output that never reaches the box is reported as lost, not as a silent program', opts, async () => {
+  // The page writes its boot record into an empty box only when the run did not finish cleanly or
+  // when emit() delivered characters that the box never received. That second branch is the one
+  // that only fires when something is actually broken, so it is exercised here by a stub box that
+  // drops every appended node: the program prints, the box stays empty, and the page has to say so.
+  const path = tempProgram('fn main() { print("hello"); }\n');
+  const { optimized } = compileFileToIr(path);
+  const html = wasm.emit(optimized, { target: 'html' }).files[0].contents;
+  const script = /<script>([\s\S]*)<\/script>/.exec(html)[1];
+  const runPage = async (swallow) => {
+    const els = {};
+    // textContent has to behave like a real DOM's: it reads back the appended text nodes, and an
+    // assignment replaces them. A stub that leaves it empty while children are present would make
+    // every run look like lost output.
+    const mk = (id) => (els[id] ??= {
+      id, value: '', disabled: false, className: '', children: [],
+      get textContent() { return this.children.map((c) => c.textContent).join(''); },
+      // Assignment replaces the children, as it does in a real DOM, so a clear before a run does
+      // not leave a stale value behind for the next read.
+      set textContent(v) { this.children = v === '' ? [] : [{ className: '', textContent: v }]; },
+      appendChild(c) { if (!swallow) this.children.push(c); },
+      addEventListener(ev, fn) { this.onclick = fn; },
+    });
+    const doc = { body: { dataset: {} }, getElementById: mk, createElement: () => ({ className: '', textContent: '' }), createTextNode: (t) => ({ className: '', textContent: t }) };
+    const ctx = vm.createContext({ document: doc, atob: (s) => Buffer.from(s, 'base64').toString('latin1'), TextEncoder, TextDecoder, WebAssembly, crypto: globalThis.crypto, performance, console });
+    vm.runInContext(script, ctx);
+    for (const id of ['out', 'status', 'run', 'args', 'input']) mk(id);
+    els.input.value = '';
+    els.args.value = '';
+    els.run.onclick();
+    for (let i = 0; i < 200 && els.run.disabled; i++) await new Promise((r) => setTimeout(r, 25));
+    const text = els.out.textContent || els.out.children.map((c) => c.textContent).join('');
+    return { text, status: els.status.textContent };
+  };
+  const healthy = await runPage(false);
+  assert.equal(healthy.text, 'hello\n', 'a run that printed keeps its output and gets no record written over it');
+  assert.doesNotMatch(healthy.text, /output was lost/);
+  const lost = await runPage(true);
+  assert.match(lost.text, /^output was lost: (\d+) chars emitted, box empty; boot record: /, lost.text);
+  const n = Number(/^output was lost: (\d+) chars emitted/.exec(lost.text)[1]);
+  assert.ok(n > 0, 'the count is the characters the program emitted');
+  assert.equal(n, healthy.text.length, 'the count matches what the same program put in the box when the box worked');
+  assert.match(lost.text, /run-finished: exit 0/, 'the record still shows how far the run got');
+});
+
 // A program compiled to wasm and run under node:wasi must print, trap and exit exactly
 // like ruu run: stdout, stderr (trap message and file:line:col) and exit status.
 function sameAsRun(src, why) {
