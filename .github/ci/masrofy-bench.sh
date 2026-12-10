@@ -179,7 +179,7 @@ run_shadow_probe() {
   awk '/^shadowprobe / && !/summary/ && !/control/ {
       for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
       if (v["rect_cell"] != 0) { print "::error::the cell path made " v["rect_cell"] " rect calls on " $2; bad = 1 }
-      if (v["span_cell"] != v["painted"]) { print "::error::the cell path made " v["span_cell"] " span calls for " v["painted"] " painted pixels on " $2; bad = 1 }
+      if (v["painted"] != v["span_cell"] * v["scale"]) { print "::error::the cell path made " v["span_cell"] " span calls for " v["painted"] " painted pixels at scale " v["scale"] " on " $2; bad = 1 }
       if (v["rect_row"] < 1) { print "::error::the row path made no rect calls on " $2; bad = 1 }
       if (v["rect_row"] * v["scale"] != v["span_row"]) { print "::error::the row path made " v["rect_row"] " rect calls but " v["span_row"] " span calls at scale " v["scale"] " on " $2; bad = 1 }
       if (v["rect_row"] >= v["span_cell"]) { print "::error::the row path made " v["rect_row"] " calls where the cell path made " v["span_cell"] " on " $2; bad = 1 }

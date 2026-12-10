@@ -72,7 +72,8 @@ fn one_case(cs: &Case, bad: &mut int64, invert: bool) -> int64 {
   var q: int64 = 0;
   let n = (ca.w as int64) * (ca.h as int64);
   while q < n {
-    if a[q as uint64] != 0xFFFFFFFF as uint32 { painted += 1; }
+    // fb_fill(255) leaves 0,0,0,255, not white: the blank canvas is 0x000000FF.
+    if a[q as uint64] != 0x000000FF as uint32 { painted += 1; }
     if a[q as uint64] != b[q as uint64] {
       diff += 1;
       if fx < 0 { fx = (q % (ca.w as int64)) as int32; fy = (q / (ca.w as int64)) as int32; }
@@ -80,7 +81,8 @@ fn one_case(cs: &Case, bad: &mut int64, invert: bool) -> int64 {
     q += 1;
   }
   // One seam call per painted cell per device row, against one per run of equal cells.
-  let cells = painted / (if cs.k > 0 { cs.k as int64 } else { 1 });
+  // Cells whose alpha is above zero: each covers k by k device pixels and each is drawn by k span calls.
+  let cells = painted / ((if cs.k > 0 { cs.k as int64 } else { 1 }) * (if cs.k > 0 { cs.k as int64 } else { 1 }));
   if invert {
     if diff == 0 { *bad += 1; }
     print("shadowprobe control colour-plus-one on " + cs.name + " diff=" + to_string(diff) + " blind=" + to_string(if diff != 0 { 0 } else { 1 }));
