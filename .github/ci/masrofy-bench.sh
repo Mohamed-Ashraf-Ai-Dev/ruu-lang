@@ -87,6 +87,34 @@ else
   assert_same_gfx || exit 1
 fi
 
+# Every host-callable gfx symbol the device env defines has to link against the host shim, or the next probe
+# that needs one fails to build in the middle of a delivery. This is a link, not a grep, and the control is a
+# copy of the same file with one name broken, which must fail to link for that reason and no other.
+run_shim_link_guard() {
+  local d=/tmp/sg-$label zc
+  zc=cc
+  if command -v zig >/dev/null 2>&1; then zc="zig cc"; fi
+  rm -rf "$d"; mkdir -p "$d"
+  # -lm is the shim's own sqrtf, not the guard's: the shim object needs the math library at link time.
+  $zc -O2 tests/host_shim_symbols.c "$SHIM" -o "$d/guard" -lm > "$d/build.log" 2>&1 \
+    || { tail -20 "$d/build.log"; echo "::error::$label: the host shim is missing a gfx symbol the device env defines"; return 1; }
+  "$d/guard" > "$d/out.txt" 2>&1 || { cat "$d/out.txt"; echo "::error::$label: the shim symbol list did not run"; return 1; }
+  cat "$d/out.txt"
+  grep -qE 'host_shim_symbols linked=[1-9][0-9]*' "$d/out.txt" \
+    || { echo "::error::$label: the shim symbol list linked nothing"; return 1; }
+  sed 's/ruu_gfx_fb_blend_rect/ruu_gfx_fb_blend_rect_missing/' tests/host_shim_symbols.c > "$d/ctl.c"
+  grep -q 'ruu_gfx_fb_blend_rect_missing' "$d/ctl.c" \
+    || { echo "::error::$label: the guard control rewrite did not apply, so the guard was not shown to go red"; return 1; }
+  if $zc -O2 "$d/ctl.c" "$SHIM" -o "$d/ctl" -lm > "$d/ctl.log" 2>&1; then
+    echo "::error::$label: a symbol the shim does not define linked anyway, so the guard above is not checking anything"
+    return 1
+  fi
+  grep -q 'undefined reference to .ruu_gfx_fb_blend_rect_missing' "$d/ctl.log" \
+    || { tail -5 "$d/ctl.log"; echo "::error::$label: the guard control failed for a reason other than the missing symbol"; return 1; }
+  echo "::notice::$label: a host shim symbol the device env defines but the shim does not is a link error here, and the control shows it"
+}
+run_shim_link_guard || exit 1
+
 run_probe() {
   local d=/tmp/fp-$label
   if [ ! -f examples/masrofy/fillprobe.ruu ]; then

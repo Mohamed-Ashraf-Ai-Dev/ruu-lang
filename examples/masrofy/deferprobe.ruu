@@ -33,7 +33,7 @@ fn snap(c: &gfx::Canvas) -> Vec<uint32> {
 fn diff_of(a: &Vec<uint32>, b: &Vec<uint32>, w: int32) -> int64 {
   var d: int64 = 0;
   var q: int64 = 0;
-  let n = a.len();
+  let n: int64 = a.len() as int64;
   while q < n {
     if a[q as uint64] != b[q as uint64] { d += 1; }
     q += 1;
