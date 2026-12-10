@@ -37,8 +37,8 @@ cd "$ROOT" || exit 1
 # gate waited blind for fifteen minutes. A stubbed gh cannot catch either, because the defect is in the
 # program the gate hands to jq, so the program is lifted out of the workflow and run here, on payloads
 # whose answers are known. The head tree must carry the test; a comparison tree that predates it says so.
-if [ -f tests/delivery-gate-jq.sh ] && [ -f .github/workflows/masrofy.yml ]; then
-  bash tests/delivery-gate-jq.sh .github/workflows/masrofy.yml \
+if [ -f tests/delivery-gate-jq.sh ] && [ -f .github/ci/delivery-gate.sh ]; then
+  bash tests/delivery-gate-jq.sh .github/ci/delivery-gate.sh \
     || { echo "::error::$label: the delivery gate's jq program does not read a job's status, so the gate would wait blind"; exit 1; }
 elif [ "$probe" = "require" ]; then
   echo "::error::$label: head tree, and it has no tests/delivery-gate-jq.sh, so the gate's read was never checked"
