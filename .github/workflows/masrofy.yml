@@ -1,45 +1,61 @@
 name: masrofy
 
-# Builds Masrofy with `ruu build android --type=release-apk`, installs that APK on an x86_64
-# emulator, and drives it through every screen with adb input taps, screenshotting each one.
+# Why does 4b30d22 freeze on his phone and not on the API 30 x86_64 emulator?
 #
-# The point of the run is that the release APK the compiler produced is the thing that was
-# installed and drawn: nothing here re-signs, rebuilds or patches the artifact. The APK's sha256
-# and byte size are in the build log, and the install output plus the app's own log lines are in
-# the artifacts next to the screenshots.
+# The emulator evidence for the delivered binary is real: run 48340900153 built sha256 0d5cf61d...,
+# installed it, tapped through screens 0 to 4 and the app logged frames 1 to 108. So the question is
+# not "does it work" but "what is different on a phone". Three differences have never been exercised:
 #
-# The app draws on a 360-wide logical canvas and scales touches by surface width, so the driver
-# computes its tap scale from `wm size` instead of hardcoding pixels for one device.
+#   ABI      the APK ships arm64-v8a and x86_64. Every emulator run so far was x86_64, so the arm64
+#            native code - the app, the freestanding runtime, the gfx - has never executed on Android.
+#            The arm64 runner has no /dev/kvm and no qemu (run 48317221644, job probe), and the macOS
+#            arm64 route is refused for this repository, so an arm64 AVD under TCG is the only way to
+#            run it, and this job is what finds out whether that is possible at all.
+#   API      his phone is not API 30. API 34 is where edge-to-edge, the input dispatcher's behaviour
+#            with a SurfaceView and the splash screen all changed.
+#   GPU      the emulator has only swiftshader. There is no hardware GPU on a hosted runner, so this
+#            one cannot be closed here and is named rather than guessed at.
+#
+# Nothing here asserts a number. Each job prints what the device reports about itself, what the app
+# logged, the render thread's stacks and the ANR traces, so a freeze is evidence rather than a guess.
 
 on:
-  # Deliberately no push trigger: a commit to this branch does not start a run. The app proves
-  # itself by building and by the frame bench on the host; the emulator run happens when someone
-  # asks for one, so app commits do not compete with the language's gate queue for runners.
   workflow_dispatch:
-    inputs:
-      api_level:
-        description: Android API level of the system image
-        default: "30"
 
 permissions:
   contents: read
 
 concurrency:
-  group: masrofy-${{ github.run_id }}
+  group: masrofy-device-gap-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  emulator:
+  probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: arm64-tcg
+            image: system-images;android-30;google_apis;arm64-v8a
+            accel: "-no-accel"
+            boot_cap_s: 2700
+          - tag: api34-x86_64
+            image: system-images;android-34;google_apis;x86_64
+            accel: ""
+            boot_cap_s: 900
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
       - name: Enable KVM
+        if: matrix.accel == ''
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
@@ -48,69 +64,139 @@ jobs:
 
       - uses: ./.github/actions/android-toolchain
 
-      # One release key for every run, so a later build installs over an earlier one. The key lives
-      # in the Actions cache, never in the repository.
       - name: Cache the release keystore
         uses: actions/cache@v4
         with:
           path: ~/.ruu/keystore
           key: ruu-masrofy-keystore-v1
 
-      - name: Build the release APK
+      - name: Build the release APK from this commit
         run: |
           set -euo pipefail
           mkdir -p out
-          # keygen refuses to replace an existing alias (which is the point: an app signed with the
-          # old key could no longer be updated), so on a warm cache it exits 1 and that is success
-          # for this step.
+          echo "== commit $(git rev-parse HEAD)"
           node bin/ruu.js keygen --alias=release --cn="Mohamed Ashraf" 2>&1 | tee out/keygen.log \
             || echo "keystore already holds the release key; keeping it"
-          node bin/ruu.js build android examples/masrofy/main.ruu --type=release-apk --out=out 2>&1 | tee out/build.log
-          apk=$(ls out/*.apk)
-          {
-            echo "APK: $apk"
-            stat -c 'size: %s bytes' "$apk"
-            sha256sum "$apk"
-          } | tee -a out/build.log
-          echo "APK=$apk" >> "$GITHUB_ENV"
+          node bin/ruu.js build android examples/masrofy/main.ruu --type=release-apk --out=out 2>&1 \
+            | tee out/build.log
+          apk=$(ls out/*.apk | head -1)
+          { echo "APK: $apk"; stat -c 'size: %s bytes' "$apk"; sha256sum "$apk"; } | tee -a out/build.log
 
-      - name: Create the AVD
+      - name: Create the AVD for ${{ matrix.tag }}
         run: |
           set -euo pipefail
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
           AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
-          IMAGE="system-images;android-${{ inputs.api_level || '30' }};google_apis;x86_64"
-          echo "system image: $IMAGE"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
-          export ANDROID_AVD_HOME="$HOME/.android/avd"
-          mkdir -p "$ANDROID_AVD_HOME"
-          echo no | "$AVDMANAGER" create avd -n test -k "$IMAGE" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
-          EMULATOR="$ANDROID_HOME/emulator/emulator"
-          [ -x "$EMULATOR" ] || EMULATOR="$(command -v emulator || true)"
-          _pf=$("$EMULATOR" -list-avds 2>/dev/null || true)
-          if ! grep -qx test <<<"$_pf"; then
-            echo "::error::avdmanager did not create the AVD test, so the emulator has nothing to boot"
+          "$SDKMANAGER" "platform-tools" "emulator" >/tmp/sdkmanager.log 2>&1
+          echo "installing ${{ matrix.image }}"
+          if ! "$SDKMANAGER" "${{ matrix.image }}" >>/tmp/sdkmanager.log 2>&1; then
+            echo "::error::sdkmanager could not install ${{ matrix.image }}; this image is not available to this runner"
+            tail -20 /tmp/sdkmanager.log
             exit 1
           fi
-          echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n test -k "${{ matrix.image }}" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          [ -x "$EMULATOR" ] || EMULATOR="$(command -v emulator || true)"
+          echo "avds: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
+          ls -d "$ANDROID_HOME"/emulator/qemu/*/ 2>/dev/null | head
 
-      - name: Install the APK and drive every screen
+      - name: Boot it, install the APK, launch it, and take the stacks
         env:
-          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none ${{ matrix.accel }}
+          BOOT_CAP_S: ${{ matrix.boot_cap_s }}
+          TAG: ${{ matrix.tag }}
         run: |
-          bash .github/ci/emu-boot.sh
-          bash .github/ci/masrofy-drive.sh
+          set -uo pipefail
+          mkdir -p out/shots
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          APK=$(ls out/*.apk | head -1)
+          PKG=$(node -e 'console.log(require("./examples/masrofy/ruu.json").package)')
+
+          echo "== starting the emulator: $EMU_OPTS"
+          "$EMULATOR" -avd test $EMU_OPTS >/tmp/emulator.log 2>&1 </dev/null &
+          EMU=$!
+          disown
+
+          echo "== waiting for the device (cap ${BOOT_CAP_S}s)"
+          i=0
+          until [ "$(timeout 10 "$ADB" get-state 2>/dev/null | tr -d '\r')" = "device" ]; do
+            i=$((i+2)); if [ "$i" -ge "$BOOT_CAP_S" ]; then echo "::error::no adb device after ${i}s"; tail -40 /tmp/emulator.log; exit 1; fi
+            if ! kill -0 $EMU 2>/dev/null; then echo "::error::the emulator exited during boot"; tail -60 /tmp/emulator.log; exit 1; fi
+            sleep 2
+          done
+          echo "adb online after ${i}s"
+
+          i=0
+          until [ "$(timeout 10 "$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do
+            i=$((i+2)); if [ "$i" -ge "$BOOT_CAP_S" ]; then echo "::error::sys.boot_completed never came after ${i}s"; tail -40 /tmp/emulator.log; exit 1; fi
+            if ! kill -0 $EMU 2>/dev/null; then echo "::error::the emulator exited while booting"; tail -60 /tmp/emulator.log; exit 1; fi
+            sleep 2
+          done
+          echo "boot_completed after ${i}s"
+
+          i=0
+          until timeout 15 "$ADB" shell pm path android 2>/dev/null | grep -q '^package:'; do
+            i=$((i+2)); if [ "$i" -ge 600 ]; then echo "::error::the package manager never answered"; exit 1; fi
+            sleep 2
+          done
+
+          {
+            echo "abi: $("$ADB" shell getprop ro.product.cpu.abi | tr -d '\r')"
+            echo "abi list: $("$ADB" shell getprop ro.product.cpu.abilist | tr -d '\r')"
+            echo "sdk: $("$ADB" shell getprop ro.build.version.sdk | tr -d '\r')"
+            echo "release: $("$ADB" shell getprop ro.build.version.release | tr -d '\r')"
+            echo "model: $("$ADB" shell getprop ro.product.model | tr -d '\r')"
+            echo "size: $("$ADB" shell wm size | tr -d '\r')"
+            echo "density: $("$ADB" shell wm density | tr -d '\r')"
+          } | tee out/shots/device.txt
+
+          echo "== installing $APK as $PKG"
+          "$ADB" install -r -t "$APK" 2>&1 | tee out/shots/install.txt
+          grep -q "Success" out/shots/install.txt || { echo "::error::install failed"; exit 1; }
+
+          ACT=$("$ADB" shell cmd package resolve-activity --brief "$PKG" | tr -d '\r' | tail -1)
+          echo "activity: $ACT" | tee out/shots/launch.txt
+          "$ADB" logcat -c
+          "$ADB" shell am start -W -n "$ACT" 2>&1 | tee -a out/shots/launch.txt
+
+          # Give it the same 20 s the wrapper gives a first frame, then look at what it did.
+          sleep 20
+          PID=$("$ADB" shell pidof "$PKG" | tr -d '\r')
+          echo "pid after 20s: '${PID}'" | tee -a out/shots/launch.txt
+          "$ADB" exec-out screencap -p > "out/shots/$TAG-after-launch.png" || true
+
+          if [ -n "$PID" ]; then
+            # A Java stack dump of every thread, into logcat and /data/anr, twice: once as it stands
+            # after the first frame and once after a tap, so a thread parked in a swap or a looper
+            # shows up as parked rather than as a guess.
+            timeout 20 "$ADB" shell kill -3 "$PID" || true
+            sleep 3
+            timeout 20 "$ADB" shell input tap 540 1200 || true
+            sleep 6
+            timeout 20 "$ADB" shell kill -3 "$PID" || true
+            sleep 3
+            timeout 30 "$ADB" shell dumpsys activity processes > out/shots/processes.txt 2>&1 || true
+            timeout 30 "$ADB" shell dumpsys gfxinfo "$PKG" > out/shots/gfxinfo.txt 2>&1 || true
+            timeout 30 "$ADB" shell dumpsys SurfaceFlinger --list > out/shots/surfaces.txt 2>&1 || true
+            "$ADB" exec-out screencap -p > "out/shots/$TAG-after-tap.png" || true
+          fi
+
+          "$ADB" logcat -d > out/shots/logcat.txt 2>&1 || true
+          echo "== the app's own lines"
+          grep -iE "masrofy|ruu +:|splash|FATAL|ANR|AndroidRuntime" out/shots/logcat.txt | tail -60 || true
+          echo "== thread dumps"
+          grep -A4 -E '"ruu-render"|"main"' out/shots/logcat.txt | head -80 || true
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: masrofy-shots
+          name: device-gap-${{ matrix.tag }}
           path: |
-            shots
-            out/*.apk
-            out/build.log
-            out/keygen.log
+            out
             /tmp/emulator.log
           if-no-files-found: warn
