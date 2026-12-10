@@ -1559,7 +1559,8 @@ export function genProgram(seed, opts = {}) {
   const rng = mulberry32(seed >>> 0);
   if (opts.only && SHAPES[opts.only]) {
     const sh = SHAPES[opts.only](seed);
-    return { seed, source: sh.source, units: [{ name: opts.only, fn: 'main', src: sh.source, lines: sh.lines, decls: [], call: '' }], expected: { lines: sh.lines, exit: sh.exit, trap: sh.trap } };
+    return { seed, source: sh.source, units: [{ name: opts.only, fn: 'main', src: sh.source, lines: sh.lines, decls: [], call: '' }], expected: { lines: sh.lines, exit: sh.exit, trap: sh.trap,
+      termination: sh.trap ? { kind: 'trap', code: sh.trap.code, message: sh.trap.message } : { kind: 'clean' } } };
   }
   const count = opts.units ?? 1 + ri(rng, 3);
   const chosen = [];
@@ -1606,7 +1607,13 @@ export function genProgram(seed, opts = {}) {
     lines.push(...u.lines);
   }
   const source = assemble(units);
-  return { seed, source, units, drops, expected: { lines, exit: trap ? 1 : 0, trap } };
+  // The expected termination is DECLARED, not inferred at the point of use. `exit: trap ? 1 : 0`
+  // read as a clean exit whenever the model computed no trap, and a fixture whose termination is
+  // assumed is indistinguishable from one that asserts it: the assumption is silent, and silence is
+  // what a missing-trap defect hides in. The class comes from the docs, through the model's own
+  // rule, and a fixture with no declared class is red rather than clean.
+  const termination = trap ? { kind: 'trap', code: trap.code, message: trap.message } : { kind: 'clean' };
+  return { seed, source, units, drops, expected: { lines, exit: trap ? 1 : 0, trap, termination } };
 }
 
 // Rebuild a program from a subset of its units. Units share no names, so dropping one cannot

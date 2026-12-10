@@ -143,6 +143,12 @@ export function firstDiffLine(a, b) {
 
 // Compare a run against the model's expectation. Returns null when they agree, else a detail.
 export function vsModel(run, expected) {
+  // A fixture that declares no expected termination is red, never clean. Defaulting here would make
+  // "expects a clean exit" and "never thought about it" the same thing, and the second is an omission
+  // that no value comparison can report.
+  if (!expected.termination || !['clean', 'trap'].includes(expected.termination.kind)) {
+    return { cls: 'undeclared-termination', detail: 'this fixture declares no expected termination, so a clean exit would be assumed rather than asserted' };
+  }
   const got = linesOf(run.stdout);
   if (expected.trap) {
     if (run.timedOut) return { cls: 'hang', detail: 'timed out, model expects a trap' };
