@@ -21,6 +21,25 @@ pixel storage. To draw into the wasm framebuffer, swap those for `wasm::fb_*` ca
 framebuffer is contiguous RGBA8 bytes, so a little-endian repack in `px_set` may be needed.
 On wasm, keep long-lived `Ui` data in the state/arr slots.
 
+### One framebuffer, and what a canvas is there
+
+On the two framebuffer seams - `examples/gfx/gfx_fb.ruu` (wasm) and `engine/gpu/gfx.llvm.ruu`
+(llvm) - the framebuffer is **one buffer per process, and it belongs to the program, not to the
+canvas**. A `Canvas` there is geometry only: `w`, `h`, the clip rectangle, and on llvm the density
+scale. Every `px_get` and `px_set` addresses that one buffer. So:
+
+- a second `new_canvas` at the same size hands back the same buffer, and `new_canvas` fills it, so
+  the second canvas erases the first one's drawing;
+- a different size frees the buffer and allocates a new one, so the first canvas's pixels are gone,
+  and the first canvas's handle now addresses the new size.
+
+Two live canvases on those seams are one memory: a pixel written through one reads back through the
+other. `examples/gfx/gfx.ruu`, the interpreted and js version, is not like this: its `Canvas` owns
+its `px` vector, so two canvases there are two buffers. Same source, different aliasing. The
+divergence is recorded in `conformance/MATRIX.md`, and `tests/gfx_fbseam.test.js` compiles
+`tests/kit/fbseam.ruu` against each of them and holds the answer for both, so this paragraph cannot
+drift away from the code.
+
 ## Limits
 
 Canvas size is at most 8192x8192. uint32 arithmetic is checked, so values stay in range.

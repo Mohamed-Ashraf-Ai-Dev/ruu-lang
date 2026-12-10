@@ -230,6 +230,13 @@ function summarize(results) {
   return { perBackend, total, cellsTotal, refusalSplit, invalid };
 }
 const splitLine = (b, refusalSplit) => `${b.id}: ${refusalSplit[b.id]['std-or-native-call']} first refused on a missing std/native call, ${refusalSplit[b.id]['language-feature']} on a missing language feature`;
+// A divergence is not a cell. A program that depends on one of these prints one thing on one backend
+// and another on another, so it can only appear in the matrix above as a MISMATCH - which would make
+// the divergence read as a bug in a program instead of a property of the backends. So the properties
+// are recorded here, by hand, where a regeneration keeps them, each with the test that holds it.
+const DIVERGENCES = [
+  ['two live canvases', 'each canvas owns its `px` vector, so two canvases are two buffers', 'one framebuffer per process: a second `new_canvas` at the same size returns the same buffer, a different size frees the first canvas\'s pixels', '`tests/gfx_fbseam.test.js`'],
+];
 function matrix(results, { perBackend, total, cellsTotal, refusalSplit, invalid }) {
   const L = [];
   L.push('# Cross-backend conformance matrix', '');
@@ -248,6 +255,10 @@ function matrix(results, { perBackend, total, cellsTotal, refusalSplit, invalid 
   for (const r of results) L.push(`| ${r.program} | ${r.reference.summary}${r.invalid ? ' (INVALID)' : ''}${r.nondeterministic ? ' (nondeterministic)' : ''} | ${columns.map((b) => r.cells[b.id].status).join(' | ')} |`);
   const ptrBug = results.filter((r) => columns.some((b) => /integer constant must have integer type/.test(r.cells[b.id].note || '')));
   if (ptrBug.length) L.push('', `**Diagnosis (${ptrBug.length} programs: ${ptrBug.map((r) => '\`' + r.program.replace('conformance/programs/', '') + '\`').join(', ')}):** a ptr-typed optional slot receives an integer constant in the emitted LLVM IR (\`store ptr 5, ptr %t6\`, \`call i64 @ruuf_f(ptr 4)\`), so zig cc rejects the module (llvm and wasm share the lowering). The programs that build but print wrong output (97, 98) read the same slot through a null or mis-typed pointer (SIGSEGV on llvm, empty or 0 on wasm). The fix belongs in the llvm backend's lowering of optional values, not in the programs.`);
+  L.push('', '## Known divergences', '');
+  L.push('The same source, different behaviour. A program that depends on one of these prints different output on different backends, so it cannot be a cell above: recorded here instead, with the test that holds each side.', '');
+  L.push('| what | owns its pixels | aliases one framebuffer | held by |', '|---|---|---|---|');
+  for (const d of DIVERGENCES) L.push(`| ${d[0]} | ${d[1]} | ${d[2]} | ${d[3]} |`);
   L.push('', '## Notes on every non-PASS cell', '');
   for (const r of results) {
     if (r.invalid) L.push(`- \`${r.program}\` INVALID: ${r.invalid}`);

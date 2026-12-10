@@ -1,0 +1,55 @@
+// fbseam - what a Canvas IS on a pixel seam, printed rather than assumed.
+//
+// On the framebuffer seams (examples/gfx/gfx_fb.ruu on wasm, engine/gpu/gfx.llvm.ruu on llvm) a
+// Canvas is geometry only and every pixel call addresses ONE framebuffer for the program, so two live
+// canvases are one memory. On examples/gfx/gfx.ruu, the interpreted and js version, a Canvas owns its
+// px vector, so two canvases are two buffers. Same source, different aliasing - docs/GFX.md says so
+// under "One framebuffer, and what a canvas is there".
+//
+// This program prints which of the two it is running on, and it is compiled against each of them on
+// purpose: tests/gfx_fbseam.test.js builds it with --module-root=examples/gfx and again with
+// --module-root=engine/gpu, and holds the output of each. A paragraph in a document that nothing
+// checks is how "gfx has one framebuffer and two live canvases are the same memory" came to live in a
+// release note and nowhere else, and how a fixture that compared two canvases compared a buffer with
+// itself. So the sentence is asserted here, in both directions, or the suite goes red.
+import gfx;
+
+fn main() {
+  // new_canvas fills every pixel with the value 255, which is the control below. Not 0xFFFFFFFF:
+  // gfx.ruu pushes 255 into its px vector, and the seam's fb_fill(255) writes bytes 0,0,0,255.
+  let fill = 255 as uint32;
+  let drawn = 0x112233FF as uint32;
+  let other = 0x445566FF as uint32;
+
+  var a = gfx::new_canvas(320, 200);
+  var b = gfx::new_canvas(320, 200);
+  // After both exist, because a second new_canvas fills the buffer it shares.
+  gfx::px_fill_rect(&mut a, 40, 40, 41, 41, drawn);
+  if gfx::px_get(&b, 40, 40) == drawn {
+    print("fbseam same-size aliased");
+  } else {
+    print("fbseam same-size separate");
+  }
+
+  // The control. A pixel nobody drew reads the fill: a px_get that answers a constant, or a
+  // px_fill_rect that wrote nothing, cannot print this line and the one above.
+  if gfx::px_get(&b, 100, 100) == fill {
+    print("fbseam control untouched");
+  } else {
+    print("fbseam control dirtied");
+  }
+
+  // A second canvas at a different size. On a seam the buffer is freed and a new one allocated, so
+  // the first canvas's pixel is gone; what its handle reads now is the newer canvas's pixel at the
+  // same row-major offset, which is the sharpest way to say the two are one memory.
+  var c = gfx::new_canvas(320, 240);
+  gfx::px_fill_rect(&mut c, 40, 40, 41, 41, other);
+  let after = gfx::px_get(&a, 40, 40);
+  if after == drawn {
+    print("fbseam resize kept");
+  } else if after == other {
+    print("fbseam resize released reads-newer");
+  } else {
+    print("fbseam resize released");
+  }
+}
