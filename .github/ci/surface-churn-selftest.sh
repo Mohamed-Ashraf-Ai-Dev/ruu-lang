@@ -94,7 +94,23 @@ sc_pad_ok "0 132" "0 132" 2063 2340 && no "a fitted window that was padded again
 sc_pad_ok "0 0" "0 0" 2340 2340 && ok "edge to edge with no inset at all and no padding" || no "no insets and no padding was refused"
 sc_pad_ok "0 66" "0 66" 0 2340 && no "an unreadable root height was accepted" || ok "an unreadable placement fails instead of passing"
 
-echo "--- surface self-test: $N ran, expected 25, $BAD failed"
-[ "$N" -eq 25 ] || { echo "::error::the self-test ran $N controls, expected 25"; exit 1; }
+# The derived count, in both directions. The steady-state phase now reads its own size from the file
+# that defines it, because the hand-written copy of that size is what turned two runs today red while
+# every assertion in them passed. A control has to prove the derivation follows an added assertion,
+# otherwise it is just a number that happens to be right today.
+n=$(sc_assertion_count assert_surface_stable "$HERE/surface-churn.sh")
+[ "$n" -eq 8 ] && ok "the steady-state phase derives its own assertion count ($n)" \
+  || no "the phase derived $n assertions, expected 8"
+mut="$TMP/mutated-surface-churn.sh"
+sed '/^assert_surface_stable() {/a\  as_check "control" "control" true' "$HERE/surface-churn.sh" > "$mut"
+m=$(sc_assertion_count assert_surface_stable "$mut")
+[ "$m" -eq 9 ] && ok "an assertion added to the phase raises its derived count ($m)" \
+  || no "one assertion added to the phase derived $m, expected 9: the count would go stale exactly as it did in 48517943191"
+z=$(sc_assertion_count no_such_phase "$HERE/surface-churn.sh")
+[ "$z" -eq 0 ] && ok "a phase the derivation cannot find derives 0, which the phase refuses as broken" \
+  || no "a missing phase derived $z instead of 0"
+
+echo "--- surface self-test: $N ran, expected 28, $BAD failed"
+[ "$N" -eq 28 ] || { echo "::error::the self-test ran $N controls, expected 28"; exit 1; }
 [ "$BAD" -eq 0 ] || exit 1
 echo "PASS surface self-test: both counts answer correctly in both directions"

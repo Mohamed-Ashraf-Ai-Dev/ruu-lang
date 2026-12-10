@@ -550,6 +550,9 @@ as_check "a cold start on a settled display builds one activity instance" "a col
 # thread comes back, resumes), one for the bounded wait, and one for the cold start on a settled display.
 # Run 48489911252 printed 42 passing assertions against an expectation of 40 because the eighth per-pass
 # assertion above was added without this line; the number is counted from the list, not from the run.
-as_summary "the lifecycle drive" $((5 + 8 + 2 * 11 + 2 + 3 + 1 + 1))
+# The steady-state phase's size is read from the phase itself (SC_LAST_PHASE_N, published by
+# assert_surface_stable) rather than written here: the two drifts today both came from adding an
+# assertion inside that phase and leaving a copy of its size in this sum.
+as_summary "the lifecycle drive" $((5 + ${SC_LAST_PHASE_N:-0} + 2 * 11 + 2 + 3 + 1 + 1))
 say "PASS: one render thread and one program across two surface hand-offs (the second program refused on each, a frame drawn on each new surface, a tap acted on by the program after each), bounded wait reported a frame in flight, beat climbed at two ages, stood still while the UI thread was blocked, and resumed"
 say "activity instances: $ONCREATES_AT_LAUNCH built at cold start, $(cat "$SHOTS/recreate-mechanism.txt" 2>/dev/null | tr '\n' '; ')"
