@@ -56,3 +56,7 @@ __attribute__((destructor)) static void report(void) {
   for (unsigned k = 0; k < 257; k++)
     if (cnt[k]) fprintf(stderr, "LIVE size=%u count=%llu bytes=%llu\n", k == 256 ? 99999 : k*16, cnt[k], byt[k]);
 }
+
+/* Query on demand. A program that leaves through _exit() never reaches the destructor above, so a
+   retention control has to be able to ask for the count while it is still alive. */
+void mtrack_now(void) { report(); }
