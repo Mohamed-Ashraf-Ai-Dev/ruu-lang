@@ -556,6 +556,20 @@ fn fill_round_rect_dev(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r
     }
     a = imax(a, x);
     b = imin(b, x + w - 1);
+    // Recover the boundary pixel the margin gave up. A pixel exactly on the boundary comes out at full
+    // coverage in the per-pixel path (unit() clamps at 1.0), and for a narrow shape that one pixel a
+    // side is a third of the row. The exact expression decides the extension, so identity still holds
+    // by construction rather than by the margin being right.
+    var ext = 0;
+    while ext < 2 && a - 1 >= x && px_cover_dev(a - 1, yy, x, y, w, h, rr, tt) == 255 {
+      a -= 1;
+      ext += 1;
+    }
+    ext = 0;
+    while ext < 2 && b + 1 <= x + w - 1 && px_cover_dev(b + 1, yy, x, y, w, h, rr, tt) == 255 {
+      b += 1;
+      ext += 1;
+    }
     let zl = floor_i(cx - ho - 0.5);
     let zr = ceil_i(cx + ho - 0.5);
     if a <= b {
