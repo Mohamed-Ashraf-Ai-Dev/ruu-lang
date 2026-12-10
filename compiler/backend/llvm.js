@@ -3644,15 +3644,23 @@ function auditFreestanding(zig, rt, dir) {
         say(`ruu: link: ${linkCmd.join(' ')}`);
       }
       run(linkCmd);
-      if (process.env.RUU_LEAK_AUDIT === '1') {
-        process.stderr.write(`ruu: capture frees dropped: ${CAP_FREE_DROPPED}\n`);
+      {
         const skips = [...FREE_SKIPS.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}=${v}`).join(' ');
         const skipTotal = [...FREE_SKIPS.values()].reduce((a, b) => a + b, 0);
-        process.stderr.write(`ruu: free candidates: ${FREE_CANDIDATES} freed: ${FREES_EMITTED} skipped: ${skipTotal}${skips ? ' (' + skips + ')' : ''} exit-walks: ${EXIT_WALKS}\n`);
+        if (process.env.RUU_LEAK_AUDIT === '1') {
+          process.stderr.write(`ruu: capture frees dropped: ${CAP_FREE_DROPPED}\n`);
+          process.stderr.write(`ruu: free candidates: ${FREE_CANDIDATES} freed: ${FREES_EMITTED} skipped: ${skipTotal}${skips ? ' (' + skips + ')' : ''} exit-walks: ${EXIT_WALKS}\n`);
+        }
         // Every decision the flush takes is one of the two outcomes below, so the walks must add up
         // exactly. A mismatch means a path through the flush reached neither a free nor a named skip,
-        // which is the shape that hid the borrowed-parameter leak.
-        if (FREE_CANDIDATES + EXIT_WALKS !== FREES_EMITTED + skipTotal) process.stderr.write(`ruu: FREE ACCOUNTING BROKEN - walks ${FREE_CANDIDATES + EXIT_WALKS} (block-end ${FREE_CANDIDATES} + exit ${EXIT_WALKS}) != freed ${FREES_EMITTED} + skipped ${skipTotal}\n`);
+        // which is the shape that hid the borrowed-parameter leak: the flush had a candidate in hand,
+        // decided not to free it, and recorded nothing. The check is not conditional on the audit
+        // line, because an invariant that only runs when someone remembers to ask is the same
+        // silence; and it fails the build rather than printing, because a number nobody reads is a
+        // number that is allowed to be wrong.
+        if (FREE_CANDIDATES + EXIT_WALKS !== FREES_EMITTED + skipTotal) {
+          throw new Error(`FREE ACCOUNTING BROKEN - walks ${FREE_CANDIDATES + EXIT_WALKS} (block-end ${FREE_CANDIDATES} + exit ${EXIT_WALKS}) != freed ${FREES_EMITTED} + skipped ${skipTotal}${skips ? ' (' + skips + ')' : ''}`);
+        }
       }
       return {
         backend: this.id,
