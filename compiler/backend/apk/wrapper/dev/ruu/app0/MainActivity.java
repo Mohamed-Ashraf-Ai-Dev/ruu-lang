@@ -2858,10 +2858,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     super.onCreate(b);
     // A scheduled job asks this to tell "the program is already running" from "nothing is running".
     Work.appLive = true;
-    // An activity start is a new session: the event log starts empty, so nothing a previous session
-    // wrote can be replayed into this one, and the program's byte cursor starts at the top of a
-    // short file instead of the end of a long one.
-    try { atomicWrite("chan_evt.txt", ""); } catch (Throwable ignored) { }
     // A screen first, built from the simplest widgets only, and every later step inside a catch:
     // a launch must never be a black flash back to the launcher with no reason left on it.
     traceView = new TextView(this);
@@ -2901,6 +2897,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     launchAt = android.os.SystemClock.elapsedRealtime();
     pkgName = getPackageName();
     dir = getFilesDir();
+    // An activity start is a new session: the event log starts empty, so nothing a previous session
+    // wrote can be replayed into this one, and the program's byte cursor starts at the top of a short
+    // file instead of the end of a long one. This ran in onCreate, where dir was still null, so every
+    // launch logged "atomicWrite chan_evt.txt: no files directory yet (dir is null) - the write was
+    // dropped" and the log never started empty. Run 48488295256 read eight lines from two previous
+    // launches at its first poll, delivered the newest four as input events nobody sent ("masrofy tap
+    // ms 283" at frame 1), and then ignored the real tap.
+    atomicWrite("chan_evt.txt", "");
     // Both of these have to be in files/ before anything reads them and before the program's first
     // frame: the launch link so a cold start can read it with an ordinary file read, and back.txt so
     // the run starts at zero presses. They used to be written in onCreate, where dir was still null,

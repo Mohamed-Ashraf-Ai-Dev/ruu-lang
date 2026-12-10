@@ -1004,6 +1004,13 @@ var evt_off: int64 = -1;
 // first read that succeeds comes after this, every line in the file was written by this process and
 // none of it can be a previous session's log.
 var evt_absent: bool = false;
+// A poll saw the file present and empty. With the wrapper emptying the log at activity start, that is
+// the ordinary first poll of a session, so everything written after it belongs to this process.
+var evt_empty: bool = false;
+// The first bytes of the file this process consumed. The wrapper writes the file whole (read, append,
+// rename), so a rewrite can leave a file of exactly the same size - two taps at the same coordinates
+// produce the same length - and a size check alone cannot see it.
+var evt_head: string = "";
 
 // Where this session's events begin in the file: one past the last place the sequence restarts, or
 // -1 when the file has no restart in it and is therefore one session's log end to end.
@@ -1047,6 +1054,40 @@ fn session_start(t: string) -> int64 {
     i += 1;
   }
   return start;
+}
+
+// The sequence number of the first line that has one, or -1 when no line does.
+fn evt_first_seq(t: string) -> int64 {
+  let lines = string::split(t, "\n");
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let ln = lines[i];
+    if len(ln) > 0 {
+      let sp = string::split(ln, " ");
+      if sp.len() >= 2 {
+        match string::parse_int(sp[0]) {
+          Ok(n) => { return n; }
+          Err(e) => { }
+        }
+      }
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+// The first bytes of the file are still the ones this process consumed.
+fn evt_head_ok(path: string) -> bool {
+  if len(evt_head) == 0 { return true; }
+  match fs::read_range(path, 0, string::char_len(evt_head) as int64) {
+    Err(e) => { return false; }
+    Ok(b) => {
+      match binary::to_utf8(b) {
+        Ok(s) => { return s == evt_head; }
+        Err(e) => { return false; }
+      }
+    }
+  }
 }
 
 // The highest sequence number in the file, or -1 when it holds none.
@@ -1168,10 +1209,18 @@ fn evt_fill() -> bool {
           Err(e) => { keep_off = false; }
           Ok(b) => { match binary::to_utf8(b) { Ok(s) => { keep_off = s == "\n"; } Err(e) => { keep_off = false; } } }
         }
+        if keep_off { keep_off = evt_head_ok(path); }
       }
+      // The log was rewritten under this process: it shrank, or the bytes it starts with are not the
+      // ones consumed. The only writer that does that is the wrapper emptying the log at an activity
+      // start, so everything in the file now is this session's, and the read starts over from the top.
+      var rewound: bool = false;
       if evt_off < 0 || size < evt_off || !keep_off {
+        if evt_off > 0 { rewound = true; }
         evt_off = 0;
+        evt_head = "";
       }
+      if size == 0 { evt_empty = true; }
       // Nothing was appended since the last poll: return without reading the file at all.
       if size == evt_off { return true; }
       var t: string = "";
@@ -1182,21 +1231,46 @@ fn evt_fill() -> bool {
       // The wrapper writes the file whole (read, append, write), so a chunk always begins and ends
       // on a line boundary and nothing here has to repair a half line.
       evt_off = size;
+      if len(evt_head) == 0 && len(t) > 0 {
+        if string::char_len(t) <= 32 { evt_head = t; }
+        else { match string::slice(t, 0, 32) { Ok(x) => { evt_head = x; } Err(e) => { evt_head = t; } } }
+      }
       {
           let st = session_start(t);
+          let first_read: bool = !evt_ready;
           if !evt_ready {
             evt_ready = true;
             evt_start = st;
+            // The first content this process reads is its own only when the log was seen empty or
+            // missing first, or was rewritten under it: the wrapper empties the log at activity start,
+            // so a file that already held lines before this process ever saw it empty holds a previous
+            // session's log. Those lines are that session's taps, and delivering them records taps
+            // nobody made - run 48488295256 delivered four of them at frame 1 and then dropped the
+            // real one. A previous session's log is therefore a baseline, never a backlog.
             if st >= 0 { last_seq = -1; }
-            else if evt_absent { last_seq = -1; }
+            else if evt_absent || evt_empty || rewound { last_seq = -1; }
             else { last_seq = evt_max(t); }
+          } else if rewound {
+            evt_start = st;
+            last_seq = -1;
           } else if st >= 0 && st != evt_start {
-            // a new activity start: the wrapper began numbering again
+            // a new activity start inside one chunk: the wrapper began numbering again
             evt_start = st;
             last_seq = -1;
           }
+          // A restart can also land on the first line of an appended chunk, where session_start has
+          // nothing before it to go backwards from: the writer began numbering again and the first
+          // event of the new session is the first line of this chunk. Only this chunk is delivered,
+          // never the file from the top, so the session before it is not replayed.
+          if !first_read && !rewound && len(t) > 0 {
+            let firstn = evt_first_seq(t);
+            if firstn >= 0 && firstn <= last_seq {
+              evt_start = -1;
+              last_seq = -1;
+            }
+          }
           var from: int64 = 0;
-          if st >= 0 { from = st; }
+          if st >= 0 && !rewound { from = st; }
           let lines = string::split(t, "\n");
           var i: uint64 = from as uint64;
           while i < lines.len() {

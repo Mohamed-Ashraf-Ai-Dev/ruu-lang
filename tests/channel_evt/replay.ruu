@@ -24,6 +24,19 @@ fn main() {
     print("second=[" + channel::poll() + "]");
     fs::append_text(dir + "/chan_evt.txt", "4 touch move 218 672\n");
     print("third=[" + channel::poll() + "]");
+  } else if mode == "rewrite" {
+    // The activity start empties the log and this session's tap goes into it, and the new file happens to
+    // be exactly as long as the old one: four lines, a tap in the same place. A size check alone cannot
+    // see that rewrite.
+    print("first=[" + channel::poll() + "]");
+    fs::write_text(dir + "/chan_evt.txt", "1 ptouch down 0 540 300\n2 touch down 540 300\n3 ptouch up 0 540 300\n4 touch up 540 300 0 0\n");
+    print("second=[" + channel::poll() + "]");
+  } else if mode == "empty" {
+    // The activity start emptied the log and the program's first poll found it empty, so everything
+    // written after that is this session's.
+    print("first=[" + channel::poll() + "]");
+    fs::append_text(dir + "/chan_evt.txt", "1 ptouch down 0 540 234\n2 touch down 540 234\n");
+    print("second=[" + channel::poll() + "]");
   } else {
     print("first=[" + channel::poll() + "]");
     print("second=[" + channel::poll() + "]");
