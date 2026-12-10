@@ -537,8 +537,21 @@ function unitRecursion(rng, uid) {
 // A unit that must trap. The runner compares the exit status and the trap code, and the lines
 // printed before the trap must be exactly the ones the model lists: a backend that loses output
 // on the way to a trap is a silent failure.
+// Every operator in the trap set gets a case, and this is the only place the set is written down:
+// an operator added to the language without a row here leaves the generator behind, and a gap in
+// the input space is not a gap in coverage, it is an absence of coverage that reads as coverage.
+// A backend that prints the division message for `%` is caught by the `%` row. The model's own
+// message is not caught here - this comparison uses the declaration below - so it is pinned
+// directly in tests/indep.test.js.
+const TRAP_DIV_OPS = [
+  ['/', 'division by zero'],
+  ['%', 'remainder by zero'],
+];
+
 function unitTrap(rng, uid) {
-  const which = ri(rng, 5);
+  // 0 is overflow by increment, then one draw per division operator, then bounds, then overflow by
+  // multiplication.
+  const which = ri(rng, 2 + TRAP_DIV_OPS.length + 1);
   const body = [];
   const lines = [];
   if (which === 0) {
@@ -546,30 +559,17 @@ function unitTrap(rng, uid) {
     body.push(`x += 1;`);
     return { decls: [], body, lines, trap: { code: 'overflow', message: 'integer overflow: 128 does not fit in int8' } };
   }
-  if (which === 1) {
+  if (which >= 1 && which <= TRAP_DIV_OPS.length) {
+    const [op, message] = TRAP_DIV_OPS[which - 1];
     const a = int(rng, 1, 99);
     body.push(`let a: int64 = ${a};`);
     body.push(`let z: int64 = 0;`);
     body.push(printInt('a'));
     lines.push(a.toString());
-    body.push(printInt('a / z'));
-    return { decls: [], body, lines, trap: { code: 'divzero', message: 'division by zero' } };
+    body.push(printInt(`a ${op} z`));
+    return { decls: [], body, lines, trap: { code: 'divzero', message } };
   }
-  if (which === 4) {
-    // The remainder operator, which the division case above does not cover: `%` by zero traps
-    // with its own message, "remainder by zero" (docs/REFERENCE.md section 2). A backend that
-    // printed the division message for `%` is caught here. The model's own message is not: this
-    // comparison uses the declaration below, so the model's copy is pinned separately in
-    // tests/indep.test.js.
-    const a = int(rng, 1, 99);
-    body.push(`let a: int64 = ${a};`);
-    body.push(`let z: int64 = 0;`);
-    body.push(printInt('a'));
-    lines.push(a.toString());
-    body.push(printInt('a % z'));
-    return { decls: [], body, lines, trap: { code: 'divzero', message: 'remainder by zero' } };
-  }
-  if (which === 2) {
+  if (which === 1 + TRAP_DIV_OPS.length) {
     const len = 1 + ri(rng, 3);
     const xs = Array.from({ length: len }, () => int(rng, 0, 9));
     body.push(`let v: Vec<int64> = Vec::from([${xs.join(', ')}]);`);
