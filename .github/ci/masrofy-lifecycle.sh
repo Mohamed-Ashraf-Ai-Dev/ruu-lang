@@ -1,0 +1,264 @@
+#!/bin/bash
+# Masrofy: prove the render-thread lifecycle and the launch-cover beat, on the APK this run built.
+#
+# Run 48456575956 (API 36, 16 KB pages) is the failure this drive exists to catch: two render
+# threads in one process (2300 and 2336), the first still swapping after its window was destroyed,
+# and the fault inside eglSwapBuffers. The same code froze on his phone and crashed on the emulator,
+# so survival is not evidence: a green launch says the race did not fire that time. This drive
+# therefore asserts structure, and refuses to pass without it:
+#
+#   1. one ruu-render thread in the process, before and after two activity recreations, one program
+#      start in the log, the same pid, and no fatal signal;
+#   2. the control that matters: the recreated activity's surfaceCreated is refused a second
+#      program ("surface created again; the program thread is already running"). That refusal is the
+#      exact event that used to start thread 2336, so a run where it does not appear did not test
+#      the fix at all;
+#   3. the bounded wait really fires: with a frame deliberately held in flight, surfaceDestroyed
+#      reports "surface destroyed while a frame was still in flight" instead of returning quietly;
+#   4. the launch-cover beat draws with no frame presented, at two ages, and its seconds climb;
+#   5. the same beat stands still while the UI thread is blocked, and climbs again after.
+#
+# The APK is installed as built: nothing here re-signs, rebuilds or patches it.
+set -uo pipefail
+
+if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+  ANDROID_HOME="$ANDROID_SDK_ROOT"
+fi
+ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+
+PKG=com.moashraf.masrofy
+SHOTS=${SHOTS:-shots}
+APK=${APK:-}
+HOLD_MS=${HOLD_MS:-45000}
+BLOCK_MS=${BLOCK_MS:-12000}
+mkdir -p "$SHOTS"
+
+fail() {
+  echo "::error::$1"
+  adb logcat -d > "$SHOTS/logcat-failure.txt" 2>&1 || true
+  exit 1
+}
+say() { echo "--- $*"; }
+
+command -v adb >/dev/null || fail "adb is not on PATH (ANDROID_HOME=$ANDROID_HOME)"
+[ -n "$APK" ] && [ -f "$APK" ] || fail "APK is not set or does not exist: '$APK'"
+
+log() { adb logcat -d 2>/dev/null | tr -d '\r'; }
+# How many times the app has logged this exact line. Every assertion below is a count of lines the
+# app itself wrote, so a step that silently did nothing cannot look like a step that passed.
+count_of() { log | grep -cF -- "$1"; }
+wait_count() { # line, want (>=), seconds
+  local i=0 n
+  while [ "$i" -lt "$3" ]; do
+    n=$(count_of "$1")
+    [ "$n" -ge "$2" ] && return 0
+    sleep 1; i=$((i+1))
+  done
+  return 1
+}
+pid_now() { adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}'; }
+# Live threads named ruu-render in the app process: the number this whole drive is about.
+render_tids() {
+  local p; p=$(pid_now)
+  [ -n "$p" ] || return 0
+  local t
+  t=$(adb shell ps -T -p "$p" 2>/dev/null | tr -d '\r' | awk '$NF=="ruu-render" {print $3}')
+  if [ -z "$t" ]; then
+    # ps -T printed nothing usable on this image: read the thread names straight out of /proc and
+    # map them back to their task ids.
+    t=$(adb shell "for d in /proc/$p/task/*; do n=\$(cat \$d/comm 2>/dev/null); [ \"\$n\" = ruu-render ] && echo \${d##*/}; done" 2>/dev/null | tr -d '\r')
+  fi
+  printf '%s\n' "$t" | grep -E '^[0-9]+$' || true
+}
+thread_count() { render_tids | wc -l | tr -d ' '; }
+shot() {
+  adb exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null || true
+  [ -s "$SHOTS/$1.png" ] || fail "screencap $1 produced nothing"
+}
+sum_of() { shasum -a 256 "$SHOTS/$1.png" | cut -d' ' -f1; }
+# The beat's own text, read out of the view hierarchy: "no frame yet / 7 s / render thread alive /
+# at: ...". Empty when the beat is off the screen, which is what a presented frame does to it.
+beat_text() {
+  adb shell uiautomator dump /sdcard/lc_ui.xml >/dev/null 2>&1 || true
+  adb shell cat /sdcard/lc_ui.xml 2>/dev/null | tr -d '\r' \
+    | grep -o 'no frame yet / [0-9]* s[^"]*' | head -1
+}
+beat_seconds() { printf '%s' "$1" | sed -n 's/^no frame yet \/ \([0-9][0-9]*\) s.*/\1/p'; }
+no_fatal_signal() {
+  local n
+  n=$(log | grep -cE 'Fatal signal|SIGSEGV|SIGABRT' || true)
+  echo "$n"
+}
+
+say "install $APK"
+adb logcat -c || true
+adb install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { cat "$SHOTS/install.txt"; fail "the APK did not install"; }
+cat "$SHOTS/install.txt"
+
+COMP=$(adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$PKG" 2>/dev/null | tr -d '\r' | tail -1)
+case "$COMP" in
+  */*) ;;
+  *) fail "could not resolve the launch activity of $PKG (got '$COMP')" ;;
+esac
+say "launch activity: $COMP"
+
+# ---------------------------------------------------------------- one program, two recreations
+adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adb logcat -c || true
+adb shell am start -W -n "$COMP" > "$SHOTS/launch1.txt" 2>&1 || { cat "$SHOTS/launch1.txt"; fail "am start failed"; }
+wait_count 'masrofy frame 1' 1 90 || fail "the app never logged a frame on the first launch"
+
+PID1=$(pid_now)
+[ -n "$PID1" ] || fail "no pid for $PKG after the first launch"
+T1=$(thread_count)
+STARTS1=$(count_of 'render thread: calling run')
+say "pid $PID1, ruu-render threads $T1, program starts in the log $STARTS1"
+[ "$T1" = "1" ] || fail "expected one ruu-render thread on the first launch, found $T1"
+[ "$STARTS1" = "1" ] || fail "expected the program to start once, the log says $STARTS1"
+[ -z "$(beat_text)" ] || say "note: the beat is still on screen on the first launch, so no frame has been presented yet"
+
+# A recreate is an activity destroy and a create in the same process: the case where the instance
+# field that used to hold the thread came back null. CLEAR_TOP on a standard-mode activity finishes
+# it and starts a new instance; if this build is singleTop that delivers onNewIntent instead and
+# nothing is recreated, so the fallback finishes the activity on stop and relaunches it. Which
+# mechanism ran is recorded either way, and the destroy count is the assertion, not the intent.
+recreate() { # $1 = label
+  local label=$1 d0 a0 i
+  d0=$(count_of 'surface destroyed; the render thread applied the hand-off')
+  a0=$(count_of 'surface created again; the program thread is already running')
+  adb shell am start -n "$COMP" -f 0x04000000 > "$SHOTS/recreate-$label.txt" 2>&1 || true
+  i=0
+  while [ "$i" -lt 25 ]; do
+    [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] && break
+    sleep 1; i=$((i+1))
+  done
+  if [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -le "$d0" ]; then
+    say "CLEAR_TOP did not recreate the activity; finishing it on stop instead"
+    adb shell settings put global always_finish_activities 1 >/dev/null 2>&1
+    adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1
+    sleep 3
+    adb shell am start -n "$COMP" > "$SHOTS/recreate-$label-fallback.txt" 2>&1 || true
+    i=0
+    while [ "$i" -lt 25 ]; do
+      [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] && break
+      sleep 1; i=$((i+1))
+    done
+    adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
+    echo "recreate $label: always_finish_activities + home + relaunch" >> "$SHOTS/recreate-mechanism.txt"
+  else
+    echo "recreate $label: am start -f 0x04000000 (CLEAR_TOP)" >> "$SHOTS/recreate-mechanism.txt"
+  fi
+  [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] \
+    || fail "recreation $label never destroyed the activity's surface, so nothing was recreated and the fix was not tested"
+
+  wait_count 'surface created again; the program thread is already running' $((a0 + 1)) 40 \
+    || fail "recreation $label: the recreated activity's surfaceCreated was not refused a second program (expected the 'already running' line). Without it this run did not reach the state that used to start a second render thread"
+  say "recreation $label: surface destroyed and handed off, second program refused (control fired)"
+}
+
+check_one_program() { # $1 = label
+  local label=$1 pid tids n starts fatal
+  pid=$(pid_now)
+  [ -n "$pid" ] || fail "$label: the app process is gone"
+  [ "$pid" = "$PID1" ] || fail "$label: the pid changed from $PID1 to $pid, so the process restarted and nothing about a recreated activity was tested"
+  tids=$(render_tids)
+  n=$(printf '%s\n' "$tids" | grep -cE '^[0-9]+$' || true)
+  starts=$(count_of 'render thread: calling run')
+  fatal=$(no_fatal_signal)
+  say "$label: pid $pid, ruu-render threads $n ($(printf '%s' "$tids" | tr '\n' ' ')), program starts $starts, fatal signals $fatal"
+  [ "$n" = "1" ] || fail "$label: expected exactly one ruu-render thread, found $n: $(printf '%s' "$tids" | tr '\n' ' ')"
+  [ "$starts" = "1" ] || fail "$label: the log shows $starts program starts, so a second program ran in this process"
+  [ "$fatal" = "0" ] || fail "$label: the device log has a fatal signal in it; see $SHOTS/logcat-failure.txt"
+}
+
+recreate one
+check_one_program "after recreation one"
+shot lc_after_recreation_one
+
+recreate two
+check_one_program "after recreation two"
+shot lc_after_recreation_two
+
+# The two recreations must leave the same thread doing the drawing, not a thread that died with its
+# window. A dead render thread would still leave one entry until it is joined, so this asks the
+# thread itself: its CPU time has to keep climbing, and the beat has to stay off the screen because
+# frames are still being presented on the recreated surface.
+TID=$(render_tids | head -1)
+ticks() { adb shell cat "/proc/$(pid_now)/task/$TID/stat" 2>/dev/null | awk '{print $14+$15}'; }
+C1=$(ticks); sleep 6; C2=$(ticks)
+say "render thread $TID cpu ticks: $C1 -> $C2"
+[ -n "$C1" ] && [ -n "$C2" ] || fail "could not read the render thread's cpu time, so 'still drawing' is unproven"
+[ "$C2" -gt "$C1" ] || fail "the render thread's cpu time did not move over 6 s ($C1 -> $C2): the program is not running after the recreations"
+[ -z "$(beat_text)" ] || fail "the beat is still on screen after two recreations, which means no frame has been presented since: $(beat_text)"
+log > "$SHOTS/logcat-lifecycle.txt" 2>&1 || true
+say "lifecycle: one program, one thread, two recreations, no fatal signal"
+
+# ---------------------------------------------------------------- bounded wait with a frame in flight
+# The hold keeps the first swap inside the render thread for HOLD_MS, so the window really is in use
+# when the activity is destroyed. surfaceDestroyed waits SURFACE_ACK_MS (1.5 s) for the hand-off and
+# must then say so on the fatal path. A build that returned quietly here is the defect this asserts.
+adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adb logcat -c || true
+adb shell am start -W -n "$COMP" --ei ruu_hold_first_swap_ms "$HOLD_MS" --ei ruu_block_ui_ms "$BLOCK_MS" \
+  > "$SHOTS/launch2.txt" 2>&1 || { cat "$SHOTS/launch2.txt"; fail "am start with the test hooks failed"; }
+wait_count "test hook: holding the first swap for $HOLD_MS ms" 1 90 \
+  || fail "the hold hook never ran, so there was no frame in flight to test the bounded wait against"
+say "holding the first swap for $HOLD_MS ms: no frame is presented, so the launch cover's beat is up"
+
+# ---------------------------------------------------------------- the beat, at two ages
+sleep 2
+A=$(beat_text); shot lc_beat_age_a
+sleep 4
+B=$(beat_text); shot lc_beat_age_b
+SA=$(beat_seconds "$A"); SB=$(beat_seconds "$B")
+say "beat at age A: '$A'"
+say "beat at age B: '$B'"
+if [ -n "$SA" ] && [ -n "$SB" ]; then
+  [ "$SB" -gt "$SA" ] || fail "the beat's seconds did not climb between two reads ($SA s then $SB s): '$A' / '$B'"
+  say "the beat's seconds climbed from $SA s to $SB s with no frame presented"
+else
+  [ "$(sum_of lc_beat_age_a)" != "$(sum_of lc_beat_age_b)" ] \
+    || fail "the launch cover did not change between two screenshots 4 s apart, and its text could not be read out of the view hierarchy: the beat is unproven"
+  echo "::warning::the beat's text could not be read from the view hierarchy (uiautomator dump returned nothing); the two screenshots differ, so something is drawing, but the climbing number is for a person to read in $SHOTS/lc_beat_age_a.png and lc_beat_age_b.png"
+fi
+
+# ---------------------------------------------------------------- the beat with the UI thread blocked
+wait_count "test hook: blocking the UI thread for $BLOCK_MS ms" 1 60 \
+  || fail "the UI-block hook never ran"
+shot lc_beat_blocked_a
+sleep 4
+shot lc_beat_blocked_b
+say "blocked pair: $(sum_of lc_beat_blocked_a) / $(sum_of lc_beat_blocked_b)"
+[ "$(sum_of lc_beat_blocked_a)" = "$(sum_of lc_beat_blocked_b)" ] \
+  || fail "the screen kept changing while the UI thread was blocked: the beat is not posted from the UI thread, or the block did not happen. The seconds have to stand still to say which thread is stuck"
+wait_count 'test hook: UI thread unblocked' 1 60 || fail "the UI thread never came back from the block"
+sleep 2
+shot lc_beat_after_unblock
+say "after unblock: $(sum_of lc_beat_after_unblock)"
+[ "$(sum_of lc_beat_after_unblock)" != "$(sum_of lc_beat_blocked_b)" ] \
+  || fail "the screen is still frozen after the UI thread unblocked: the beat never resumed"
+log > "$SHOTS/logcat-beat.txt" 2>&1 || true
+say "beat: climbing at two ages, standing still while the UI thread was blocked, climbing again after"
+
+# ---------------------------------------------------------------- the bounded wait reports itself
+# Still inside the hold, so the render thread is in a swap while the activity goes away.
+d1=$(count_of 'surface destroyed while a frame was still in flight')
+adb shell am start -n "$COMP" -f 0x04000000 > "$SHOTS/recreate-bounded.txt" 2>&1 || true
+if wait_count 'surface destroyed while a frame was still in flight' $((d1 + 1)) 40; then
+  say "bounded wait fired and reported itself: $(log | grep -F 'surface destroyed while a frame was still in flight' | tail -1)"
+else
+  # CLEAR_TOP may not have recreated (singleTop); finish the activity on stop and try once more.
+  say "no bounded-wait line after CLEAR_TOP; finishing the activity on stop"
+  adb shell settings put global always_finish_activities 1 >/dev/null 2>&1
+  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1
+  sleep 3
+  adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
+  d1=$(count_of 'surface destroyed while a frame was still in flight')
+  wait_count 'surface destroyed while a frame was still in flight' $((d1 + 1)) 20 \
+    || fail "the bounded wait never reported a frame in flight: with the first swap held for $HOLD_MS ms, surfaceDestroyed returned without saying the render thread still had it"
+fi
+shot lc_bounded_after
+log > "$SHOTS/logcat-bounded.txt" 2>&1 || true
+
+say "PASS: one render thread across two recreations (second program refused), bounded wait reported a frame in flight, beat climbed at two ages, stood still while the UI thread was blocked, and resumed"
