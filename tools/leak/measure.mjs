@@ -18,10 +18,22 @@
 // in the person's hands.
 import { spawnSync } from 'node:child_process';
 
-// The counter's own line, or null. Exported so a test can pin the parse.
-export function parseTotal(stderr) {
-  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(stderr || '');
-  return m ? { blocks: Number(m[1]), bytes: Number(m[2]) } : null;
+// THE SHIM'S LINE IS A PARAMETER. Four instruments print four different lines - the counter's
+// "LIVE total=", dfree's "DFREE fires=", the site tracker's "SITE cnt=", livelog's per-event stream -
+// and the clause this file owns is the same for all of them: did the program run, and did the
+// instrument say anything. Teaching this file one shim at a time is how you get four runners that
+// drift, so a caller passes a parser and the runner stays the only place the clause is implemented.
+//
+// A parser is { name, re, fields(match) }: `name` is what the refusal quotes ("no LIVE total line"),
+// `re` finds the line, `fields` turns the match into the numbers the caller asked for.
+export const COUNTER = { name: 'LIVE total', re: /LIVE total=(\d+) bytes=(\d+)/, fields: (m) => ({ blocks: Number(m[1]), bytes: Number(m[2]) }) };
+export const DFREE = { name: 'DFREE fires', re: /DFREE fires=(\d+)/, fields: (m) => ({ fires: Number(m[1]) }) };
+export const SITE = { name: 'SITE cnt', re: /SITE cnt=(\d+) bytes=(\d+)/, fields: (m) => ({ sites: Number(m[1]), bytes: Number(m[2]) }) };
+
+// The counter's own line, or null. Kept because a test pins it.
+export function parseTotal(stderr, parser = COUNTER) {
+  const m = parser.re.exec(stderr || '');
+  return m ? parser.fields(m) : null;
 }
 
 // The program's own last line, which is where every fixture echoes what it was asked to do.
@@ -30,7 +42,7 @@ export function lastLine(stdout) {
   return lines.length ? lines[lines.length - 1] : '';
 }
 
-export function measure({ cmd, args = [], preload, expectEcho = null, env = {} }) {
+export function measure({ cmd, args = [], preload, expectEcho = null, env = {}, parser = COUNTER }) {
   const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, ...env, ...(preload ? { LD_PRELOAD: preload } : {}) } });
   const out = r.stdout || '';
   const err = r.stderr || '';
@@ -39,10 +51,10 @@ export function measure({ cmd, args = [], preload, expectEcho = null, env = {} }
   if (r.error) return refused(`could not run ${cmd}: ${r.error.message}`);
   if (r.signal) return refused(`the program died on ${r.signal}, so it never reached its own end`);
   if (r.status !== 0) return refused(`the program exited ${r.status}${tail ? ` (its last line was "${tail}")` : ''}${err.trim() ? `: ${err.trim().split('\n').slice(-1)[0]}` : ''}`);
-  const total = parseTotal(err);
-  if (!total) return refused('the counter printed no total, which is not the same fact as zero live blocks');
+  const total = parseTotal(err, parser);
+  if (!total) return refused(`the instrument printed no ${parser.name} line, which is not the same fact as nothing to report`);
   if (expectEcho !== null && !out.includes(String(expectEcho))) return refused(`the program did not echo the iteration count ${expectEcho} it was given (its last line was "${tail}"), so it did not run the shape`);
-  return { ...total, exit: 0, tail, stderr: err };
+  return { ...total, value: total, exit: 0, tail, stderr: err };
 }
 
 // Hand-run: node tools/leak/measure.mjs --preload=/tmp/mtrack.so --expect=1000 -- ./program arg 1000
@@ -53,8 +65,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const cmd = sep >= 0 ? argv[sep + 1] : null;
   const args = sep >= 0 ? argv.slice(sep + 2) : [];
   const expectEcho = flag('expect');
-  if (!cmd) { console.error('usage: measure.mjs --preload=FILE [--expect=N] -- CMD [ARGS...]'); process.exit(2); }
-  const r = measure({ cmd, args, preload: flag('preload'), expectEcho });
+  if (!cmd) { console.error('usage: measure.mjs --preload=FILE [--parser=counter|dfree|site] [--expect=N] -- CMD [ARGS...]'); process.exit(2); }
+  const parsers = { counter: COUNTER, dfree: DFREE, site: SITE };
+  const which = flag('parser') || 'counter';
+  if (!parsers[which]) { console.error(`unknown --parser=${which}: use ${Object.keys(parsers).join(', ')}`); process.exit(2); }
+  const r = measure({ cmd, args, preload: flag('preload'), expectEcho, parser: parsers[which] });
   if (r.refused) { console.error(`REFUSED: ${r.refused}`); process.exit(1); }
-  console.log(`blocks=${r.blocks} bytes=${r.bytes} exit=${r.exit} last="${r.tail}"`);
+  const nums = Object.entries(r.value || {}).map(([k, v]) => `${k}=${v}`).join(' ');
+  console.log(`${nums} exit=${r.exit} last="${r.tail}"`);
 }
