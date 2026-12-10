@@ -111,6 +111,28 @@ run_probe() {
 }
 run_probe || exit 1
 
+# The native blur against the Ruu blur, on the composited canvas. This is the gate for moving the shadow's
+# blur into C: until it prints mismatch=0 on every case, the Android side does not change a line.
+run_blur_probe() {
+  local d=/tmp/bp-$label
+  if [ ! -f examples/masrofy/blurprobe.ruu ]; then
+    echo "== $label: no blurprobe.ruu in this tree, so the native blur was not compared with the Ruu blur"
+    return 0
+  fi
+  rm -rf "$d"; mkdir -p "$d"
+  node bin/ruu.js build examples/masrofy/blurprobe.ruu --backend=llvm --module-root=engine/gpu \
+    --link="$SHIM" --fs-root=. --out="$d" > "$d/build.log" 2>&1 \
+    || { tail -25 "$d/build.log"; echo "::error::$label: the blur probe did not build"; return 1; }
+  "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
+    || { tail -10 "$d/err.txt"; echo "::error::$label: the blur probe exited non-zero"; return 1; }
+  cat "$d/out.txt"
+  grep -q 'blurprobe summary fixtures=' "$d/out.txt" || { echo "::error::$label: the blur probe printed no summary line"; return 1; }
+  grep -q 'blurprobe summary fixtures=[0-9]* mismatch=0' "$d/out.txt" \
+    || { echo "::error::$label: the native blur does not draw the same canvas as the Ruu blur"; return 1; }
+  echo "::notice::$label: the native blur matches the Ruu blur on the composited canvas in every case"
+}
+run_blur_probe || exit 1
+
 for scr in 0 1; do
   for n in 10 200 400; do
     bench_one "$scr" "$n" || exit 1
