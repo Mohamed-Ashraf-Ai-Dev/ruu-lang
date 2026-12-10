@@ -516,3 +516,20 @@ and the four refusals above were reported by that baseline rather than by a muta
 The four refusals are the corpus's answer to the question the third termination kind was built for:
 each of them can now declare `termination { kind: 'refused', code: 'E-BACKEND', backends: ['wasm'] }`
 instead of sitting in a column no assertion reads.
+
+### After the four declarations
+
+The four units named above now declare their refusal instead of being counted as already-red, so
+the baseline line has three numbers where it had two. Measured on the four units themselves, wasm,
+seed 900:
+
+```
+baseline: 0 fixture/backend pair(s) green, 4 declared refused, 0 already red before any mutation
+  baseline refused dynopt/wasm, traitenum/wasm, traitprim/wasm, dynvecelem/wasm
+  blast radius: 0 of 0 green pairs
+```
+
+The backends list is `llvm` and `wasm` for all four, measured per unit on both compiled backends
+rather than read off the wasm column. The other 48 units carry no refusal declaration, so their
+pairs are unchanged by that commit; the full row has NOT been re-run after the declarations, and the
+`2 of 48` in the table above is the measurement from before them. Re-running it is queued.
