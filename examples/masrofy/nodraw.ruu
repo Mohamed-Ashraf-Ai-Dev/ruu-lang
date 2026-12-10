@@ -1,0 +1,33 @@
+// nodraw - the no-draw baseline for the leak slope.
+//
+// The same canvas, the same 600-iteration loop and the same resident-memory lines as memprobe, with no
+// app::frame call anywhere in it. What the renderer costs per frame is the drawing run minus this run,
+// on the same emulator, in the same job, from the same tree.
+//
+// It is its own program rather than a mode inside memprobe because memprobe picks its mode from
+// dens.txt, and that file's resolution depends on the surface the probe is built for. A control that
+// silently ran the drawing path would make every slope this step reports meaningless, and a program
+// with no draw call in it cannot draw.
+import gfx;
+
+// /proc/self/statm: "size resident shared text lib data dt", in 4 KB pages. Printed raw and parsed
+// outside, so the probe does not depend on a parser that may not exist.
+fn rss_raw() -> string {
+  match fs::read_text("/proc/self/statm") {
+    Ok(t) => { return t; }
+    Err(e) => { return "unreadable"; }
+  }
+}
+
+fn main() {
+  print("mem mode nodraw");
+  print("mem start " + rss_raw());
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  print("mem canvas " + rss_raw());
+  var i: int64 = 0;
+  while i < 600 {
+    i += 1;
+    if i % 100 == 0 { print("mem frame " + to_string(i) + " rss " + rss_raw()); }
+  }
+  print("mem done " + rss_raw());
+}

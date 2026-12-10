@@ -41,16 +41,17 @@ fail() { echo "::error::$1"; exit 1; }
 [ -n "$SLOPE_CTL_APK" ] || fail "no no-draw control APK was built, so the baseline this step subtracts would be missing"
 [ -f "$SLOPE_CTL_APK" ] || fail "the no-draw control APK is not at $SLOPE_CTL_APK"
 
-PKG=com.moashraf.masrofy.memprobe
+PKG_DRAW=com.moashraf.masrofy.memprobe
+PKG_CTL=com.moashraf.masrofy.nodraw
 
 # run_one <apk> <tag>: install, start, wait for frame 600, capture every mem line, uninstall.
 run_one() {
-  local apk=$1 tag=$2 mark i
+  local apk=$1 tag=$2 pkg=$3 mark i
   adb install -r "$apk" > "$SHOTS/slope-$tag-install.txt" 2>&1 \
     || { cat "$SHOTS/slope-$tag-install.txt"; fail "the $tag APK did not install"; }
   mark=$(adb logcat -d 2>/dev/null | wc -l | tr -d ' \r')
-  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-  adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/slope-$tag-start.txt" 2>&1 \
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" > "$SHOTS/slope-$tag-start.txt" 2>&1 \
     || { cat "$SHOTS/slope-$tag-start.txt"; fail "the $tag probe did not start"; }
   i=0
   while [ "$i" -lt 240 ]; do
@@ -59,8 +60,8 @@ run_one() {
   done
   adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' \
     | sed -E 's/.*(mem (mode|start|canvas|frame|done) )/\1/' | grep -E '^mem (mode|start|canvas|frame|done) ' > "$SHOTS/slope-$tag.txt" || true
-  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-  adb uninstall "$PKG" > "$SHOTS/slope-$tag-uninstall.txt" 2>&1 || true
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  adb uninstall "$pkg" > "$SHOTS/slope-$tag-uninstall.txt" 2>&1 || true
   cat "$SHOTS/slope-$tag.txt"
 }
 
@@ -95,14 +96,14 @@ slope_of() {
 
 echo "leak-slope: declared allowance $ALLOWANCE_ABOVE_CONTROL bytes a frame of draw-path growth over a measured no-draw baseline, window frame 200 to frame 600 in each run"
 echo "leak-slope: drawing run $SLOPE_APK"
-run_one "$SLOPE_APK" draw
+run_one "$SLOPE_APK" draw "$PKG_DRAW"
 require_lines draw
 echo "leak-slope: no-draw control $SLOPE_CTL_APK"
-run_one "$SLOPE_CTL_APK" ctl
+run_one "$SLOPE_CTL_APK" ctl "$PKG_CTL"
 require_lines ctl
 # The control has to actually be the control. If it drew, the subtraction means nothing.
-grep -q '^mem mode noframe$' "$SHOTS/slope-ctl.txt" \
-  || fail "the control run's mode line does not read noframe, so the run that was supposed to draw nothing drew something and the baseline is not a baseline"
+grep -q '^mem mode nodraw$' "$SHOTS/slope-ctl.txt" \
+  || fail "the control run's mode line does not read nodraw, so the run that was supposed to draw nothing is not the program that cannot draw"
 
 slope_of draw DRAW
 slope_of ctl CTL
