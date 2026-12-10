@@ -457,7 +457,7 @@ jobs:
             # already red. An empty read is reported, and after a minute of empties it is a failure, because a
             # gate that cannot see the thing it gates must not wait quietly.
             st=$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --json jobs \
-              --jq '[.jobs[] | select(.name | test("frame bench")) | "\\(.status):\\(.conclusion)"] | join(",")' 2>/dev/null || true)
+              --jq '[.jobs[] | select(.name | test("frame bench")) | "\(.status):\(.conclusion)"] | join(",")' 2>/dev/null || true)
             if [ -z "$st" ] && [ "$i" -gt 6 ]; then
               echo "::error::could not read the bench job's state after $i tries, so this APK is not a delivery"
               exit 1
