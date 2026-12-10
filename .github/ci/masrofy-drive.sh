@@ -554,7 +554,19 @@ shot 13_resume
 # first after the regeneration, and the case says loudly when the surface did not change, because a
 # case that regenerated nothing must not be read as a cheap regeneration.
 regen_case() { # name, logcat line count before the case began, a size this case must not come back at (or empty)
-  local name=$1 mark=$2 other=$3 tail rl pf p b dims logi
+  local name=$1 mark=$2 other=$3 tail rl pf p b dims logi slug nf w
+  # The frames after the change are the measurement, so wait for enough of them to exist before reading:
+  # the summary needs three to know what steady is, and a case that read the buffer the instant the
+  # surface_regen line appeared would report a change it could not price. Six is inside the window it
+  # reads, and eight seconds is longer than a repaint takes on this image.
+  w=0
+  while [ "$w" -lt 8 ]; do
+    nf=$(adb logcat -d 2>/dev/null | tr -d '\r' | tail -n +"$(( mark + 1 ))" \
+      | awk '/masrofy surface_regen/{seen=1; next} seen && /masrofy perf /{n++} END{print n+0}')
+    [ "$nf" -ge 6 ] && break
+    w=$(( w + 1 ))
+    sleep 1
+  done
   # Only lines that arrived after this case began. The first version of this function read the newest
   # surface_regen line in the whole buffer, which is the PREVIOUS case's line whenever this case
   # regenerated nothing: a case that prints another case's numbers is worse than no case at all.
@@ -582,9 +594,31 @@ regen_case() { # name, logcat line count before the case began, a size this case
   fi
   echo "regen $name: $(printf '%s\n' "$rl" | sed 's/.*masrofy surface_regen //'), and the first frame after it paint $p ms + blit $b ms (emulator)"
   echo "regen $name counters on that frame: $(printf '%s\n' "$pf" | sed -n 's/.* shadow /shadow /p')"
+  # One frame is not the cost of a surface change: the question is how many frames it takes, whether the
+  # whole app is redrawn into the new canvas, and where the second goes. The tail this case collected is
+  # handed to a parser that answers those three, and it REFUSES a log that cannot answer them (no change,
+  # no frame after it, a lost frame, a window that ended while the app was still getting cheaper) rather
+  # than printing a total that is short of the truth.
+  slug=$(printf '%s' "$name" | tr -c 'A-Za-z0-9' '_')
+  printf '%s\n' "$tail" > "$SHOTS/regen-$slug.log"
+  python3 .github/ci/regen-summary.py "$name" "$SHOTS/regen-$slug.log" 2>&1 | tee "$SHOTS/regen-$slug.txt"
+  grep -q "^masrofy regen " "$SHOTS/regen-$slug.txt" \
+    || fail "regen $name: the surface-change summary produced no masrofy regen line, so how many frames this change cost and where the second went are both unrecorded"
+  if grep -q '^::error::' "$SHOTS/regen-$slug.txt"; then
+    fail "regen $name: $(grep '^::error::' "$SHOTS/regen-$slug.txt" | head -1 | cut -c1-200)"
+  fi
   REGEN_DIMS=$dims
   REGEN_LOGICAL=$logi
 }
+
+# The parser above has to be shown refusing logs that cannot answer the question, or its totals are the
+# same unearned number the single-frame line was.
+if [ -f tests/regen-summary.sh ]; then
+  bash tests/regen-summary.sh .github/ci/regen-summary.py \
+    || fail "the surface-change summary accepts logs it should refuse, so its cost numbers mean nothing"
+else
+  fail "this tree has no tests/regen-summary.sh, so the surface-change summary's parser was never checked"
+fi
 
 regen_case "same size (background and back)" "$mark_resume" ""
 same_dims=$REGEN_DIMS
