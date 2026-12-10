@@ -41,6 +41,15 @@ each (integers, decimals, strings, interpolation, arrays, maps, control flow, fu
 closures, structs, enums/match, `?`/Result/Option, value copies, unsafe/atomic, contracts and invariants, shield/secrets, generics with bounds, trait objects, `&mut self` methods, string operations, integer limits, and a dozen runtime traps).
 `04_interpolation.ruu` pins down interpolation holes, escapes and literal `{{`/`}}` braces.
 
+### Adding a program
+
+The numeric prefix is a TOPIC GROUP, not a unique id: duplicate prefixes already exist
+(`100_guard_enum_payload.ruu` and `100_opt_assign_int.ruu`, and the same for 101, 102 and 103), and
+the directory also holds one non-program file, `75_argon2id_vectors.expected`. Take a prefix above
+the highest one in use rather than the next free number, and do not treat a duplicate as an error to
+"fix" - renaming a program changes the name the results are reported under. A file is a program if it
+ends in `.ruu`; everything else in the directory is data.
+
 ## Fuzzing
 
 `tools/fuzz/grammar.mjs` (seeded, reproducible) mutates these programs and the examples at the
