@@ -13,6 +13,11 @@
 #      learned nothing, and waiting is the one response that turns "I cannot read this" into "I am still
 #      checking" - which is how fifteen minutes of patience replaced an error, twice.
 #
+# The cost of the blind wait, measured rather than described: run 48585098870's gate step ran from
+# 2026-12-10T16:00:38Z to 16:17:10Z, sixteen and a half minutes, with the bench job already concluded
+# success, and refused at the end instead of publishing. That is a quarter of an hour of silence that
+# produced nothing, which is what these rules are for.
+#
 # Usage: delivery-gate.sh <run id> <owner/repo> [tries]
 set -uo pipefail
 run=${1:?usage: delivery-gate.sh <run id> <owner/repo> [tries]}
