@@ -380,7 +380,12 @@ fn main() {
         // Where a repaint's time goes, so a slow frame is measured rather than guessed: input is
         // event handling and tick(), paint is the app drawing into the canvas, blit is the engine's
         // upscale of that canvas to the surface plus the swap.
-        print("masrofy perf input " + to_string(t_paint - t_in) + " paint " + to_string(t_pre_blit - t_paint) + " blit " + to_string(t_blit - t_pre_blit) + " frame " + to_string(frames) + " screen " + to_string(a.screen));
+        // t is a monotonic millisecond stamp so a gap between two frames can be read off the log
+        // itself instead of from logcat's own clock, and the shadow counters are printed with it:
+        // the cache is the first thing that could make one frame cost what ten cost, and a frame
+        // that builds shadows is a frame doing work no other frame does. Both are appended before
+        // the screen number, which stays last because the drive reads it from the end of the line.
+        print("masrofy perf input " + to_string(t_paint - t_in) + " paint " + to_string(t_pre_blit - t_paint) + " blit " + to_string(t_blit - t_pre_blit) + " frame " + to_string(frames) + " t " + to_string(time::now_millis()) + " shadow " + gfx::shadow_stats() + " screen " + to_string(a.screen));
         if frames == 1 {
           print("masrofy first_frame swapped");
           print("masrofy stage present_ms " + to_string(time::now_millis() - t0));
