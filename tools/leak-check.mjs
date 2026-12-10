@@ -131,6 +131,16 @@ const SHAPES = [
   // Measured at n=1000 and 2000 with the query form of the counter: 2,009 blocks / 100,714 bytes and
   // 4,009 / 196,906. It cannot be fixed away by a compiler change, which is what a control has to be.
   { shape: 'retain-vec-exit', expect: 'retained', endsByExit: true, floorBlocks: 1.5, floor: 60, src: 'examples/leak/retain_vec_exit.ruu', args: (k) => [String(k)], what: 'a Vec<Vec<int32>> still alive at _exit (measured 2 blocks / 96 B per iteration)' },
+  // THE OPTIONAL SHAPE, and the reason this gate was green while every program that returns an
+  // optional leaked. A function that returns ?T allocates a box and nothing frees it on the path that
+  // consumes it, so each returned optional leaves a live block behind. Both rows are expect: 'freed'
+  // because the box is an internal representation and not an ABI: extern "C" refuses ?T as a
+  // parameter and as a return type (E0901), and a wasm export refuses it too, so no boundary depends
+  // on the box existing. Measured on llvm at n=1,000 and n=2,000, baseline at n=0 subtracted:
+  // ?float64 unwrapped with ?? leaves 1 block of 8 B per iteration; ?H read through ?.a ?? 0 leaves
+  // 3 blocks (one 48 B struct and two 8 B boxes) and 64 B per iteration. RED TODAY, ON PURPOSE.
+  { shape: 'opt-unwrap-float', expect: 'freed', src: 'examples/leak/opt_unwrap.ruu', args: (k) => ['float-plain', String(k)], what: 'a ?float64 returned and unwrapped with ?? (measured 1 block / 8 B per iteration, unfixed)' },
+  { shape: 'opt-unwrap-struct', expect: 'freed', src: 'examples/leak/opt_unwrap.ruu', args: (k) => ['struct-chain', String(k)], what: 'a ?H returned and read through ?. (measured 3 blocks / 64 B per iteration, unfixed)' },
   { shape: 'holders-literal', expect: 'freed', src: 'examples/leak/holders.ruu', args: (k) => ['literal', String(k)], what: 'the same fixture with a literal source: retains nothing, identical pair at n and 2n' },
 ];
 
