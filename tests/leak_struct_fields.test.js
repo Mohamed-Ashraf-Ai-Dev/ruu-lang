@@ -70,6 +70,13 @@ test('a struct field built by the callee costs what the record says per iteratio
   const so = shim();
   const expected = {
     scalars: { blocks: 0, bytes: 0 },   // control: two int32 fields
+    // A struct whose two string fields the CALLEE built, bound fresh from the call. The binding
+    // used to clone the returned block and free nothing - not the callee's block, not the clone,
+    // not either string - which is 4.00 blocks / 43.00 B per iteration at 2c584d4. The callee's
+    // return proof now names the strings it built, the binding takes the callee's block instead of
+    // cloning it, and the two fields are freed before the block. This row is also the double-free
+    // guard: build() fails the test if the program does not exit 0.
+    call_strings: { blocks: 0, bytes: 0 },
     str_lit: { blocks: 0, bytes: 0 },   // a literal is read-only data; nothing to free, block freed
     vec_path: { blocks: 0, bytes: 0 },  // a Vec the callee bound once to Vec::new()
     nest: { blocks: 0, bytes: 0 },      // the inner struct's own block: freed once a move-type literal is owned
