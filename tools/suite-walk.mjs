@@ -56,6 +56,60 @@ if (existsSync(log)) {
 }
 
 const files = only ? [only] : readFileSync(list, 'utf8').split('\n').map((s) => s.trim()).filter(Boolean);
+// A path that does not exist is not a skip and not a pass: node --test ignores it silently, prints
+// no line for it, and still ends "# fail 0". A walk over a list with a phantom entry therefore
+// reports a green over work it did not do, which is the same defect as a skip counted as a pass.
+// Every path is checked before the first run, and a missing one stops the walk instead of being
+// quietly absent from the tally. Found on 10 Dec: a six-file run that named a file absent from the
+// branch reported "25 tests, 25 pass, 0 fail" with the file simply not in the output.
+// A LANE IS A SLICE OF THE SAME LIST, chosen from the recorded weights rather than by index, so the
+// lanes finish together instead of one lane carrying every slow file. The assignment is computed
+// identically on every runner: sort by measured seconds, largest first, and each file goes to the
+// lane with the least work so far. Files with no recorded weight get the file's default, which is
+// the mean, so a new test is not silently free.
+const lane = Number(argOf('lane', '-1'));
+const lanes = Number(argOf('lanes', '1'));
+if (lane >= 0) {
+  if (!(lanes > 0) || lane >= lanes) {
+    console.error(`SUITE-WALK ERROR lane ${lane} is not one of ${lanes} lanes`);
+    process.exit(2);
+  }
+  let weights = {};
+  try {
+    weights = JSON.parse(readFileSync(join(root, 'tools', 'test-lane-weights.json'), 'utf8'));
+  } catch {
+    weights = {};
+  }
+  const secs = weights.seconds || {};
+  const fallback = Number(weights.default_seconds || 60);
+  const load = new Array(lanes).fill(0);
+  const assignment = new Map();
+  for (const f of [...files].sort((a, b) => (secs[b] ?? fallback) - (secs[a] ?? fallback) || a.localeCompare(b))) {
+    let pick = 0;
+    for (let i = 1; i < lanes; i++) if (load[i] < load[pick]) pick = i;
+    assignment.set(f, pick);
+    load[pick] += secs[f] ?? fallback;
+  }
+  const mine = files.filter((f) => assignment.get(f) === lane);
+  console.log(
+    `suite-walk: lane ${lane} of ${lanes}, ${mine.length} of ${files.length} files, ` +
+      `${Math.round(load[lane])}s predicted (largest lane ${Math.round(Math.max(...load))}s)`,
+  );
+  files.length = 0;
+  files.push(...mine);
+  if (files.length === 0) {
+    console.log(`suite-walk: lane ${lane} has no files`);
+    process.exit(0);
+  }
+}
+
+const missing = files.filter((f) => !existsSync(join(root, f)));
+if (missing.length) {
+  const msg = `SUITE-WALK ERROR ${missing.length} of ${files.length} paths do not exist on this tree: ${missing.join(', ')}`;
+  appendFileSync(log, `${msg}\n`);
+  console.error(msg);
+  process.exit(2);
+}
 let ran = 0, skipped = 0, bad = 0;
 for (const f of files) {
   if (done.has(f)) { skipped += 1; continue; }
@@ -81,8 +135,21 @@ for (const f of files) {
   if (skips > 0) verdict += ` skipped=${skips} reason="${reasons.length ? reasons.join('; ') : 'unnamed'}"`;
   appendFileSync(join(perDir, `${name}.log`), out);
   appendFileSync(log, `FILE ${f} ${secs}s rc=${r.status} ${verdict}\n`);
+  // The log file lives in the runner's temp directory and dies with the job. A job killed at
+  // its timeout-minutes runs no further step, so the upload and the summary never happen and
+  // the count is unrecoverable. The job log is kept, so the same line goes there too: a kill
+  // then reads "last started X" instead of "unknown".
+  console.log(`FILE ${f} ${secs}s rc=${r.status} ${verdict}`);
   ran += 1;
   if (!/RUU-RUN: COMPLETE - /.test(verdict)) bad += 1;
 }
-console.log(`suite-walk: ran ${ran}, skipped ${skipped} already COMPLETE, ${bad} not COMPLETE, log ${log}`);
+// The count is compared with the list, not trusted on its own: every file either ran or was skipped
+// as already COMPLETE, and the two together have to be the whole list.
+if (ran + skipped !== files.length) {
+  const msg = `SUITE-WALK ERROR ran ${ran} + skipped ${skipped} is not the ${files.length} files asked for`;
+  appendFileSync(log, `${msg}\n`);
+  console.error(msg);
+  process.exit(2);
+}
+console.log(`suite-walk: ran ${ran}, skipped ${skipped} already COMPLETE, ${bad} not COMPLETE, of ${files.length} asked for, log ${log}`);
 process.exit(bad ? 1 : 0);
