@@ -1,0 +1,29 @@
+// discppm - the monogram disc's pixels as a PPM on stdout, so two builds of gfx can be compared byte
+// for byte. The same shape as glowcmp.ruu, and for a reason worth writing down: on the llvm seam every
+// canvas is the ONE framebuffer - new_canvas_scaled calls ruu_gfx_fb_init and px_get reads the global
+// buffer - so two canvases in one program are the same memory. An in-program "new path against old
+// path" comparison therefore compares a buffer with itself and reads clean whatever the code does.
+// (The first version of this did exactly that and reported zero mismatches against its own control.)
+// Two builds and cmp is the comparison that can fail.
+import gfx;
+import core;
+
+fn main() {
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  gfx::clear(&mut c, 0x141A24FF as uint32);
+  let ink: uint32 = 0x4C8DFFFF as uint32;
+  // The six the category rows draw: radius 14, alpha 46, the exact call ui::monogram makes.
+  var i: int32 = 0;
+  while i < 6 {
+    gfx::fill_circle(&mut c, 44, 140 + i * 60, 14, gfx::with_alpha(ink, 46));
+    i += 1;
+  }
+  // The other branches of the same function the fix touches, so the picture covers them too: an
+  // opaque disc (the run path that already existed), a ring with an inner edge, a radius that is not
+  // the row's, and a degenerate radius.
+  gfx::fill_circle(&mut c, 200, 120, 14, ink);
+  gfx::ring(&mut c, 200, 220, 14, 4, gfx::with_alpha(ink, 120));
+  gfx::fill_circle(&mut c, 200, 320, 13, gfx::with_alpha(ink, 46));
+  gfx::fill_circle(&mut c, 200, 400, 1, gfx::with_alpha(ink, 46));
+  print(gfx::ppm(&c));
+}
