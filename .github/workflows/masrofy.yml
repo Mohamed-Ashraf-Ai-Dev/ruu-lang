@@ -120,7 +120,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: ./head/.github/actions/android-toolchain
+      # zig straight from the archive, not through the shared cache: on the first bench dispatch the
+      # cache restored and $HOME/zig/zig was not there, so the version check failed before anything
+      # was measured. A measurement job should not depend on a cache hit being intact.
+      - name: Install zig 0.17.1
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" -o /tmp/zig.tar.xz
+          mkdir -p "$HOME/zig"
+          tar -xJf /tmp/zig.tar.xz -C "$HOME/zig" --strip-components=1
+          v="$("$HOME/zig/zig" version)"
+          [ "$v" = "0.17.1" ] || { echo "::error::zig $v, asked for 0.17.1"; exit 1; }
+          echo "zig $v"
+          echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
+          echo "$HOME/zig" >> "$GITHUB_PATH"
       - name: Bench this head
         working-directory: head
         run: bash .github/ci/masrofy-bench.sh "$(git rev-parse --short=12 HEAD)"
