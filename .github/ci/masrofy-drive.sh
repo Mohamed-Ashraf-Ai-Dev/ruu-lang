@@ -697,7 +697,11 @@ echo "PASS regen resize reached the app: wm size $resize_to gave the app a $REGE
 [ "$resized_logical" != "$same_logical" ] || fail "regen different size: the surface came back at $REGEN_DIMS but the layout is still built for a logical height of $resized_logical, the same as at $same_dims, so the app did not rebuild its canvas for the new size"
 echo "PASS regen different size: the surface went from $same_dims logical $same_logical to $REGEN_DIMS logical $resized_logical, and the app rebuilt its canvas for the new size"
 shot 13b_resized
-adb shell wm size reset > "$SHOTS/wm-size-reset.txt" 2>&1 || fail "wm size reset was refused after the resize case: the rest of this drive would run at $resize_to"
+# THE MARKER GOES BEFORE THE RESET, not between the reset and the wait. Run 48632122934 carried this
+# line twice - the reset from before this change and the one this change added - and the generation
+# marker landed between them: by the time it was read, the app had already rebuilt at 1080x2063
+# (generation 8, 1.6 s after the first reset), so the wait was looking for a generation newer than the
+# one it was waiting for and timed out with both of them in the buffer.
 gen_before_back=$(regen_gen)
 adb shell wm size reset > "$SHOTS/wm-size-reset.txt" 2>&1 || fail "wm size reset was refused after the resize case: the rest of this drive would run at $resize_to"
 i=0
