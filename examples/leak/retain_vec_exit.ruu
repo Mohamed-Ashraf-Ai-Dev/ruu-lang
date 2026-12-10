@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE RETENTION CONTROL: a legitimate program whose blocks are still alive when the process ends.
+// It builds a Vec<Vec<int32>> of n inner Vecs and then leaves through an extern "C" function that
+// reports the counter's live count and calls _exit(0), so the runtime's own cleanup never runs and
+// the blocks really are outstanding at exit. Nothing here is a compiler bug: a program is allowed
+// to end holding memory it never released, and the gate must classify that as declared retention
+// rather than as a leak. It cannot be fixed away by any compiler change, which is what a control
+// has to be.
+extern "C" fn ruu_die();
+fn main() -> Result<()> {
+  let n = string::parse_int(os::args()[0])?;
+  var keep: Vec<Vec<int32>> = Vec::new();
+  var i: int64 = 0;
+  while i < n { var inner: Vec<int32> = Vec::new(); inner.push(1); keep.push(inner); i += 1; }
+  print("done retain {n} {keep.len()}");
+  unsafe { ruu_die(); }
+  return core::ok(());
+}
