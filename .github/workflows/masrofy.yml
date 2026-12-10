@@ -20,6 +20,13 @@ on:
       api_level:
         description: Android API level of the system image
         default: "30"
+      runner:
+        description: >-
+          Runner label. Empty is ubuntu-latest, an x86_64 host, which cannot run an arm64-v8a
+          image: the emulator refuses one ("Avd's CPU Architecture 'arm64' is not supported by the
+          QEMU2 emulator on x86_64 host"). ubuntu-24.04-arm is the only host that could load the
+          arm64-v8a library in an Android runtime, which is the one thing no probe here has done.
+        default: ""
       image:
         description: >-
           Full system image package. Empty means system-images;android-<api_level>;google_apis;x86_64.
@@ -36,7 +43,7 @@ concurrency:
 
 jobs:
   emulator:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
