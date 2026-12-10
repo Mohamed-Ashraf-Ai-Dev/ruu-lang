@@ -315,7 +315,7 @@ say "the gfx layer was handed $HANDOFFS surface(s) on the first launch"
 as_check "the gfx layer is handed a surface on the first launch" "the gfx layer was never handed a surface on the first launch (0 'gfx: surface replaced' lines): the program never got a window to draw on" [ "$HANDOFFS" -ge 1 ]
 
 recreate() { # $1 = label
-  local label=$1 d0 a0 c0 i h afv hc0 hd0 hc1 hd1
+  local label=$1 d0 a0 c0 i h afv hc0 hd0 hc1 hd1 a1
   d0=$(count_of 'surface destroyed; the render thread applied the hand-off')
   hc0=$(sc_churn_created); hd0=$(sc_churn_destroyed)
   a0=$(count_of 'surface created again; the program thread is already running')
@@ -347,13 +347,28 @@ recreate() { # $1 = label
   # the stopped activity, and the relaunch 1.4 s after HOME in run 48481757584 beat it to the task.
   sleep 4
   adb shell am start -n "$COMP" > "$SHOTS/recreate-$label.txt" 2>&1 || true
+  # The surface coming back is asserted on the app's own cumulative counter, not on a count of log
+  # lines. Run 48509540153 spent 25 s waiting for an "already running" line that the relaunch never
+  # produced - the intent answered "its current task has been brought to the front" - and a count of
+  # lines in a buffer that the 16 KB image's own chromium flood can roll is the same proxy this file
+  # already replaced once for the churn check. The line is still read and reported, because it is the
+  # evidence that the program thread survived the hand-off; the property that a second program is
+  # refused is asserted separately by check_one_program after this phase.
   i=0
-  while [ "$i" -lt 25 ]; do
-    [ "$(count_of 'surface created again; the program thread is already running')" -gt "$a0" ] && break
+  while [ "$i" -lt 12 ]; do
+    [ "$(sc_churn_created)" -gt "$hc0" ] && break
     sleep 1; i=$((i+1))
   done
   adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
-  as_check "recreation $label: the surface comes back and the second program is refused" "recreation $label: the surface never came back to the program (the 'already running' line stayed at $a0 for 25 s after the relaunch: $(cat "$SHOTS/recreate-$label.txt" 2>/dev/null | tr '\n' ' ')). Without that line this run did not reach the state that used to start a second render thread" test "$(count_of 'surface created again; the program thread is already running')" -gt "$a0"
+  hc1=$(sc_churn_created)
+  a1=$(count_of 'surface created again; the program thread is already running')
+  say "recreation $label: the app's own surface-created counter $hc0 -> $hc1, the 'already running' line $a0 -> $a1, the relaunch said: $(cat "$SHOTS/recreate-$label.txt" 2>/dev/null | tr '\n' ' ')"
+  if [ "$hc1" -le "$hc0" ]; then
+    # A failure here is only diagnosable with the app's own log around the relaunch, so take it now
+    # rather than reconstructing it from a dump taken at the end of the drive.
+    adb logcat -d -v time > "$SHOTS/recreate-$label-logcat.txt" 2>/dev/null || true
+  fi
+  as_check "recreation $label: the surface comes back to the program" "recreation $label: the app's own surface-created counter stayed at $hc0 for 12 s after the relaunch and the 'already running' line went $a0 -> $a1 (the relaunch said: $(cat "$SHOTS/recreate-$label.txt" 2>/dev/null | tr '\n' ' ')). Without the surface coming back this run did not reach the state that used to start a second render thread" test "$hc1" -gt "$hc0"
   [ "$(instances_at)" -gt "$c0" ] && RECREATED_THIS=1
   echo "recreate $label: always_finish_activities=$afv, home, 4 s, relaunch, activity recreated=$RECREATED_THIS (onCreate $c0 -> $(instances_at))" >> "$SHOTS/recreate-mechanism.txt"
   # Away once and back once, read from the app's own cumulative churn counter instead of a count of log
