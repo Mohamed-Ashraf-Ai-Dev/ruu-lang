@@ -310,7 +310,10 @@ try {
           if (L0[i] !== L1[i]) { line = ` first differing line ${i + 1}: ${JSON.stringify(L0[i] ?? null)} -> ${JSON.stringify(L1[i] ?? null)}`; break; }
         }
       }
-      console.log(`    artefact ${r.unit}/${r.backend}: changed ${b0} -> ${a0}${line}`);
+      // A minified harness is one line of nine kilobytes; the record needs the fact that the line
+      // changed and which one, not the whole line in a terminal.
+      const shown = line.length > 240 ? `${line.slice(0, 240)}... [line truncated, ${line.length} chars]` : line;
+      console.log(`    artefact ${r.unit}/${r.backend}: changed ${b0} -> ${a0}${shown}`);
     }
     // A hang is a weaker witness than a wrong number: it cannot be told apart from a slow machine,
     // so the two are counted apart and never summed into one "red" figure.
