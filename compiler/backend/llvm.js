@@ -17695,9 +17695,17 @@ void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) {
 static unsigned int g_blit_prog = 0;
 static int g_blit_bad = 0;
 static int g_blit_loc_c = -1, g_blit_loc_res = -1, g_blit_loc_rect = -1, g_blit_loc_tex = -1;
+// How many times the blit program was BUILT, counted at the only place that builds it. A surface change
+// that re-creates the context invalidates every GL name with it, so the program is compiled again on the
+// first blit after it - tens of milliseconds at least, and all of it inside the app's "blit" field. This
+// integer turns "setup is large, so the compile is probably it" into a fact: a large setup with a zero
+// here means something else inside setup is the cost, and the fix is a different fix.
+static int64_t g_blit_prog_builds = 0;
+int64_t ruu_gfx_blit_prog_builds(void) { return g_blit_prog_builds; }
 static int blit_prog_up(void) {
   if (g_blit_prog) return 1;
   if (g_blit_bad) return 0;
+  g_blit_prog_builds += 1;
   unsigned int vs = tri_shader(RUU_GL_VERTEX_SHADER,
     "attribute vec2 c; uniform vec2 res; uniform vec4 rect; varying vec2 t; void main(){ vec2 px = rect.xy + c * rect.zw; gl_Position = vec4(px.x / res.x * 2.0 - 1.0, 1.0 - px.y / res.y * 2.0, 0.0, 1.0); t = c; }", "vertex");
   unsigned int fs = vs ? tri_shader(RUU_GL_FRAGMENT_SHADER,

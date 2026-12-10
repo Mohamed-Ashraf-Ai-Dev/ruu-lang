@@ -346,6 +346,10 @@ int64_t ruu_gfx_blit_bytes(void) { return g_blit_bytes; }
 // host too. The host has no texture store and no swap, so the host's texspec and upload are the copy it
 // actually does and the swap is zero: the numbers mean what they mean on the device, and this file only
 // keeps the program compiling and the fields present.
+// The device's count of how many times the blit program was built. The host has no GL program, so this
+// stays zero: it keeps the field on the frame line, and a zero here on the host means nothing.
+static long long g_blit_prog_builds = 0;
+int64_t ruu_gfx_blit_prog_builds(void) { return g_blit_prog_builds; }
 static long long g_blit_setup_us = 0, g_blit_texspec_us = 0, g_blit_upload_us = 0, g_blit_draw_us = 0, g_blit_swap_us = 0;
 int64_t ruu_gfx_blit_setup_us(void) { return g_blit_setup_us; }
 int64_t ruu_gfx_blit_texspec_us(void) { return g_blit_texspec_us; }
