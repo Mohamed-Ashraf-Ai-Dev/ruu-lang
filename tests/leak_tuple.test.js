@@ -79,3 +79,28 @@ test('a tuple block is freed, local and returned, and the struct path does not m
     assert.equal(got.out, answer[name], `${name}: the loop did not run: printed ${got.out}, want ${answer[name]}`);
   }
 });
+
+// A string PARAMETER stored into a tuple literal is the shape that would free the caller's block if
+// the move were not real. The rows above hold one number for blocks and bytes, which only fits a
+// fixture that frees everything or nothing, so this pair is asserted on both numbers: the tuple's
+// record is freed (0 blocks) and the parameter's own block is not (1 block of 5 bytes per
+// iteration), because the free lands on the callee's return - an early exit - where string slots
+// are skipped on purpose, since the block may still hold the string it was built with. No double
+// free, and the leak is the safe direction.
+test('a string parameter stored into a tuple does not free the caller\'s block', { timeout: 900000 }, () => {
+  assert.ok(zigOk, 'zig is missing: this test is the only regression guard for the tuple free and must not be skipped silently');
+  assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
+  const so = shim();
+  // The control's pin moved when the borrow rule landed: its callee only reads the parameter, so the
+  // CALLER frees the block now and the row is 0.00 where it was 1.00 / 5.00. The fixture above it
+  // stores the parameter into a tuple, so that callee keeps it and the caller still leaks - 1.00 /
+  // 5.00 - which is the row that proves the rule is not freeing everything in sight.
+  const answers = { tuple_string_param: '8012890', tuple_string_param_control: '16014890' };
+  const want = { tuple_string_param: [1, 5], tuple_string_param_control: [0, 0] };
+  for (const [name, out] of Object.entries(answers)) {
+    const got = perIteration(name, so);
+    assert.equal(got.blocks.toFixed(2), want[name][0].toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want[name][0]}`);
+    assert.equal(got.bytes.toFixed(2), want[name][1].toFixed(2), `${name}: bytes per iteration ${got.bytes} want ${want[name][1]}`);
+    assert.equal(got.out, out, `${name}: the loop did not run: printed ${got.out}, want ${out}`);
+  }
+});

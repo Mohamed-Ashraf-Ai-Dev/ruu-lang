@@ -2313,6 +2313,48 @@ function paramOnlyRead(g, fnDecl, name) {
   return ok;
 }
 
+// A string PARAMETER the callee never keeps: read through len, print, a comparison or a concat, or
+// handed to another callee that does not keep it either. The checker treats a string argument as a
+// borrow - a caller may read its own string after the call - so the caller still owns the block and
+// is the side that must free it. This proof is what makes that free safe: if the callee stores the
+// parameter into an aggregate, returns it, captures it or passes it to a callee that keeps it, the
+// answer is no and the caller keeps leaking, which is the safe direction.
+function stringParamNotKept(g, fnDecl, name) {
+  let ok = true;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') { ok = false; return; }
+    if (n.type === 'Return') { if (isP(n.value)) { ok = false; return; } walk(n.value); return; }
+    if (n.type === 'Borrow') { ok = false; return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 && Array.isArray(n.args)) {
+      const cn = n.callee.segments[0];
+      const sig = g.fnTypes?.get(cn);
+      n.args.forEach((a, i) => {
+        if (!isP(a)) return;
+        if (cn === 'print' || cn === 'len') return;
+        if (!(sig && sig.borrowParams && sig.borrowParams.has(i))) ok = false;
+      });
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'callee' || k === 'ty' || k === 'resolved') continue;
+        if (Array.isArray(v)) { for (const x of v) if (!isP(x)) walk(x); continue; } // the bare name was judged above
+        if (v && typeof v === 'object') walk(v);
+      }
+      return;
+    }
+    if (isP(n)) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  return ok;
+}
+
 // Every way out of the callee hands back a tuple block it built itself, so a binding that takes the
 // result can take that block instead of cloning it. Without this the callee's block is orphaned on
 // every call, and it is the second of the two blocks a returned tuple leaked: measured at 2 blocks
@@ -2653,7 +2695,7 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
   return ok && seen > 0;
 }
 
-function onlyPlainReads(name, nodes) {
+function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
   const isS = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
@@ -2664,6 +2706,11 @@ function onlyPlainReads(name, nodes) {
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    else if (argOk && n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 && Array.isArray(n.args)) {
+      // A string handed to a callee that does not keep it is a borrow, not a transfer: the caller
+      // still owns the block, so the mention is a plain read and the scope-end free stays.
+      n.args.forEach((a, i) => { if (isS(a) && argOk(n.callee.segments[0], i)) allowed++; });
+    }
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
     else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
@@ -4977,6 +5024,16 @@ class Generator {
         if (!sig.dropStructParams || sig.dropStructParams.size !== dropStruct.size) changed = true;
         sig.dropStructParams = dropStruct;
       }
+      // A string parameter this callee never keeps: the caller owns the block and frees it at the end
+      // of its own body, so nothing here frees it. The set only grows, so the fixed point above
+      // reaches an answer.
+      const borrow = new Set(sig.borrowParams ?? []);
+      f.params.forEach((pm, i) => {
+        const t = sig.params[i]?.ty;
+        if (typeName(t) !== 'string') return;
+        if (stringParamNotKept(this, f, pm.name)) borrow.add(i);
+      });
+      if (!sig.borrowParams || sig.borrowParams.size !== borrow.size) { sig.borrowParams = borrow; changed = true; }
       if (drop.size) sig.dropParams = drop;
     }
     }
@@ -6911,7 +6968,7 @@ class FnGen {
       if (st.type !== 'Let' || st.pattern || !st.init || st.shield || typeof st.name !== 'string') continue;
       (this.letNodes ??= new Map()).set(st.name, st);
       const rest = stmts.slice(i + 1);
-      st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest);
+      st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest, (cn, i) => !!this.g.fnTypes?.get(cn)?.borrowParams?.has(i));
       st.ownedVecLet = ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest);
       // The header is one allocation with no elements in it, so whether it may be freed has
       // nothing to do with the element type: a fresh Vec::new() that is only used through the
