@@ -357,17 +357,37 @@ and it cannot test the assembler or the linker. A defect in either would be invi
 fixture here, which is worth stating plainly rather than implying the column covers the whole
 backend.
 
-## Three defects found in the harness itself while measuring this
+## An instrument that measures something else, and reports it confidently
 
-Recorded because they are the same class the lane exists to catch, found in the tool rather than in
-the compiler. All three are fixed, and each was found by a run that failed to produce the evidence it
-promised.
+This is a class, not a bug, and it is the class this lane exists to catch, found here in the tool
+rather than in the compiler.
 
-- The artefact capture resolved its directory from `dirname(cmd[0])`, and `build()` returned `out`
-  only when the build failed. For llvm that was the program's own directory, correct by accident;
-  for wasm, whose command is `node`, it was `/usr/bin`. The first wasm artefact diff therefore
-  compared the host's bin directory with itself and printed UNCHANGED, accusing a real witness of
-  being false. `build()` now returns `out` on success.
+The artefact capture resolved its directory from `dirname(cmd[0])`, and `build()` returned `out`
+only when the build failed. For llvm that is the program's own directory, correct by accident; for
+wasm, whose command is `node`, it is `/usr/bin`. The first wasm artefact diff therefore compared the
+host's bin directory with itself, found no difference, and printed **UNCHANGED**, which this tool
+renders as "a red with an unchanged artefact is a false witness".
+
+So the instrument did not fail to check. It checked the wrong tree, and then made a confident
+accusation against a true witness. That is worse than no check at all: a missing check leaves you
+ignorant, and a wrong one gets good work deleted. The same family as a commit message naming a sha
+that is not in its own history, and as a pin whose number came out of the compiler it was refereeing
+- in each case the instrument measures something other than what it claims, and reports the result
+with full confidence.
+
+The lesson is not "return `out` on success", which is the local fix. The lesson is that a capture
+must prove it is looking at the tree it names: the wasm artefact has three files and a directory in
+it, and the run that accused the witness listed neither. A capture that prints what it captured, with
+counts, would have made this visible in the first line of output.
+
+The remaining two defects are ordinary, and each is still a piece of evidence going missing:
+
+- The wasm out dir holds a directory as well as the module, harness and IR, and reading it threw
+  EISDIR inside the capture, which lost the artefact for the whole red: a red losing its own
+  evidence. Entries are filtered to regular files.
+- A minified harness is one line of about nine kilobytes, so one red's first differing line buried
+  the table: the evidence existing and being unreadable. Truncated at 240 characters with the real
+  length named.
 - The wasm out dir holds a directory as well as the module, harness and IR, and reading it threw
   EISDIR inside the capture, which lost the artefact for the whole red. Entries are filtered to
   regular files.
