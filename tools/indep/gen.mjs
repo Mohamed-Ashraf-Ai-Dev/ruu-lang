@@ -538,7 +538,7 @@ function unitRecursion(rng, uid) {
 // printed before the trap must be exactly the ones the model lists: a backend that loses output
 // on the way to a trap is a silent failure.
 function unitTrap(rng, uid) {
-  const which = ri(rng, 4);
+  const which = ri(rng, 5);
   const body = [];
   const lines = [];
   if (which === 0) {
@@ -554,6 +554,20 @@ function unitTrap(rng, uid) {
     lines.push(a.toString());
     body.push(printInt('a / z'));
     return { decls: [], body, lines, trap: { code: 'divzero', message: 'division by zero' } };
+  }
+  if (which === 4) {
+    // The remainder operator, which the division case above does not cover: `%` by zero traps
+    // with its own message, "remainder by zero" (docs/REFERENCE.md section 2). A backend that
+    // printed the division message for `%` is caught here. The model's own message is not: this
+    // comparison uses the declaration below, so the model's copy is pinned separately in
+    // tests/indep.test.js.
+    const a = int(rng, 1, 99);
+    body.push(`let a: int64 = ${a};`);
+    body.push(`let z: int64 = 0;`);
+    body.push(printInt('a'));
+    lines.push(a.toString());
+    body.push(printInt('a % z'));
+    return { decls: [], body, lines, trap: { code: 'divzero', message: 'remainder by zero' } };
   }
   if (which === 2) {
     const len = 1 + ri(rng, 3);

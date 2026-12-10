@@ -39,6 +39,13 @@ test('model: integer division truncates toward zero and the remainder keeps the 
   assert.equal(M.div(7n, 2n), 3n);
   assert.equal(M.rem(-7n, 3n), -1n);
   assert.throws(() => M.div(1n, 0n), /division by zero/);
+  // Each operator names its own trap message (docs/REFERENCE.md section 2, "Division and
+  // remainder by zero"): the model's remainder message is pinned here because the generated trap
+  // programs compare against the generator's declaration, not against what the model throws, so
+  // nothing else would notice the model copying the division message onto `%`.
+  const trapOf = (fn) => { try { fn(); } catch (e) { return { code: e.trap, message: e.message }; } return null; };
+  assert.deepEqual(trapOf(() => M.div(1n, 0n)), { code: 'divzero', message: 'division by zero' });
+  assert.deepEqual(trapOf(() => M.rem(1n, 0n)), { code: 'divzero', message: 'remainder by zero' });
 });
 
 test('generator: a seed fixes the program, and different seeds differ', () => {
@@ -107,14 +114,16 @@ test('negative gate: a case whose "good" program is invalid is reported as a fai
 });
 
 test('comparator: a doctored run is reported as a divergence, and an honest one is not', () => {
-  const expected = { lines: ['1', '2'], exit: 0, trap: null };
+  const expected = { lines: ['1', '2'], exit: 0, trap: null, termination: { kind: 'clean' } };
   const honest = { stdout: Buffer.from('1\n2\n'), status: 0, trap: null };
   assert.equal(vsModel(honest, expected), null);
+  // An expectation with no declared termination is red, not clean: the omission is the finding.
+  assert.equal(vsModel(honest, { lines: ['1', '2'], exit: 0, trap: null }).cls, 'undeclared-termination');
   assert.equal(vsModel({ ...honest, stdout: Buffer.from('1\n3\n') }, expected).cls, 'model-stdout');
   assert.equal(vsModel({ ...honest, stdout: Buffer.from('1\n') }, expected).cls, 'model-stdout');
   assert.match(vsModel({ ...honest, stdout: Buffer.from('1\n') }, expected).detail, /silent loss/);
   assert.equal(vsModel({ ...honest, status: 3 }, expected).cls, 'model-exit');
-  const trapExpected = { lines: [], exit: 1, trap: { code: 'divzero', message: 'division by zero' } };
+  const trapExpected = { lines: [], exit: 1, trap: { code: 'divzero', message: 'division by zero' }, termination: { kind: 'trap', code: 'divzero' } };
   assert.equal(vsModel({ stdout: Buffer.from(''), status: 1, trap: { line: 2, col: 3, message: '[divzero] division by zero' } }, trapExpected), null);
   assert.equal(vsModel({ stdout: Buffer.from(''), status: 1, trap: null }, trapExpected).cls, 'model-trap');
   const ref = { stdout: Buffer.from('a\nb\n'), status: 0, trap: null };
