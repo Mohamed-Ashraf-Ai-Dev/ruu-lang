@@ -16,6 +16,28 @@ static int nsites;
 static unsigned long lo = 33, hi = 1024, base;
 static void *(*rmalloc)(size_t); static void *(*rcalloc)(size_t,size_t); static void *(*rrealloc)(void*,size_t); static void (*rfree)(void*);
 static int ready;
+/* THE STACK RANGE, from /proc/self/maps. The backtrace walk below reads fp[0] and fp[1] through a
+ * frame-pointer chain, and a binary built without frame pointers hands it garbage: measured, this shim
+ * SIGSEGVs (139) on the Masrofy frame loop with no output at all, while mtrack_live and dfree run the
+ * same binary and agree. The walk is only allowed inside the thread stack the kernel mapped. */
+static unsigned long stk_lo, stk_hi;
+static unsigned long long walk_refused;
+static void find_stack(void) {
+  static int done;
+  if (done) return;
+  done = 1;
+  /* CALLED ONLY AFTER ready IS SET: fopen allocates, and an allocation during init re-enters init. */
+  FILE *f = fopen("/proc/self/maps", "r");
+  if (!f) return;
+  char line[512];
+  while (fgets(line, sizeof line, f)) {
+    if (!strstr(line, "[stack]")) continue;
+    unsigned long a = 0, b = 0;
+    if (sscanf(line, "%lx-%lx", &a, &b) == 2) { stk_lo = a; stk_hi = b; }
+    break;
+  }
+  fclose(f);
+}
 
 static int phdr_cb(struct dl_phdr_info *i, size_t s, void *d) { (void)s; (void)d; if (i->dlpi_name && i->dlpi_name[0]=='\0') { base = (unsigned long)i->dlpi_addr; return 1; } return 0; }
 static void init(void) {
@@ -26,6 +48,7 @@ static void init(void) {
   if (a) lo = strtoul(a, NULL, 10);
   if (b) hi = strtoul(b, NULL, 10);
   ready = 1;
+  find_stack(); /* after ready: fopen allocates and would otherwise re-enter init */
 }
 static unsigned site_of(unsigned long *bt, int k) {
   unsigned long h = 1469598103934665603UL;
@@ -40,7 +63,19 @@ static __thread int inbt;
 static void put(void *p, unsigned sz) {
   if (inbt) return; 
   if (!p || sz < lo || sz > hi) return;
-  inbt = 1; void *bt[14]; int k = 0; { void **fp = (void**)__builtin_frame_address(0); bt[k++] = (void*)put; while (k < 14 && fp && ((unsigned long)fp & 7) == 0) { void **nx = (void**)fp[0]; void *ra = fp[1]; if (!ra) break; bt[k++] = ra; if (nx <= fp || (unsigned long)nx - (unsigned long)fp > (1ul<<26)) break; fp = nx; } } inbt = 0;
+  inbt = 1; void *bt[14]; int k = 0; { void **fp = (void**)__builtin_frame_address(0); bt[k++] = (void*)put;
+  /* A FRAME POINTER OUTSIDE THE STACK IS NOT A FRAME POINTER. Every dereference is bounded by the range
+   * the kernel mapped, and a walk that would leave it stops and is COUNTED rather than attempted. */
+  while (k < 14 && fp && ((unsigned long)fp & 7) == 0) {
+    if (!stk_lo || (unsigned long)fp < stk_lo || (unsigned long)fp + 16 > stk_hi) { walk_refused++; break; }
+    void **nx = (void**)fp[0]; void *ra = fp[1];
+    if (!ra) break;
+    if (nx && (unsigned long)nx <= (unsigned long)fp) break;
+    if (nx && ((unsigned long)nx - (unsigned long)fp > (1ul<<26))) break;
+    bt[k++] = ra;
+    if (!nx || (unsigned long)nx < stk_lo || (unsigned long)nx + 16 > stk_hi) { walk_refused++; break; }
+    fp = nx;
+  } } inbt = 0;
   unsigned s = site_of((unsigned long*)bt, k);
   unsigned h = ((unsigned long)p >> 4) & (CAP - 1);
   for (unsigned i = 0; i < 4096; i++) {
@@ -65,6 +100,7 @@ void free(void *p) { if (!ready) init(); del(p); rfree(p); }
 #include <dlfcn.h>
 __attribute__((destructor)) static void report(void) {
   for (unsigned i = 0; i < CAP; i++) if (tab[i].p) { sites[tab[i].site].cnt++; sites[tab[i].site].byt += tab[i].sz; }
+  if (walk_refused) fprintf(stderr, "SITE walk_refused=%llu (a frame pointer left the stack; those sites carry a short backtrace)\n", walk_refused);
   for (int i = 0; i < nsites; i++) if (sites[i].cnt) {
     fprintf(stderr, "SITE cnt=%llu bytes=%llu bt=", sites[i].cnt, sites[i].byt);
     for (int j = 2; j < 12; j++) { unsigned long a = sites[i].bt[j]; if (!a) break; Dl_info d; if (dladdr((void*)a, &d) && d.dli_sname) fprintf(stderr, "%s+%lx<", d.dli_sname, a - (unsigned long)d.dli_saddr); else if (dladdr((void*)a,&d)) fprintf(stderr, "[%s]%lx<", d.dli_fname?d.dli_fname:"?", a-(unsigned long)d.dli_fbase); else fprintf(stderr, "?<"); }
