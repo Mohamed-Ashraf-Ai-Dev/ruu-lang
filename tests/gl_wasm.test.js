@@ -32,7 +32,11 @@ const RAF_SHIM = '<script>window.requestAnimationFrame = (f) => setTimeout(() =>
 // the condition. This says whether the page signalled ready, how long it took, its boot record, and
 // how many bytes reached the box.
 function shapeOf(r, text) {
-  const where = r.ready ? `signalled ready after ${r.elapsedMs} ms` : `never signalled ready (${r.elapsedMs} ms)`;
+  const where = r.ready
+    ? (r.settled
+      ? `signalled ready after ${r.elapsedMs} ms and its box went quiet`
+      : `signalled ready after ${r.elapsedMs} ms but its box was still changing at the deadline`)
+    : `never signalled ready (${r.elapsedMs} ms)`;
   return `page ${where}` +
     (r.boot ? `; boot record ${JSON.stringify(r.boot)}` : '') +
     (r.error ? `; harness error ${JSON.stringify(r.error)}` : '') +
@@ -63,7 +67,14 @@ async function runExample(name, backend = 'wasm', { webgl1 = false, shot = false
     if (g) px[g[1]] = g.slice(2).map(Number);
   }
   const grid = [...text.matchAll(/^grid (\d+),(\d+) (\d+),(\d+),(\d+),\d+$/gm)].map((g) => g.slice(1, 6).map(Number));
-  return { text, px, grid, ctx, hasCtx: Boolean(ctxMatch), ready: r.ready, shape: shapeOf(r, text), png: () => decodePng(readFileSync(join(out, 'shot.png'))) };
+  const shape = shapeOf(r, text);
+  // A page that never goes quiet is read at the deadline, which is the fixed-budget race in another
+  // form: the box may still be growing when it is read. Every page in this file was measured to
+  // reach ready and go quiet in about 1.5 s (triangle, cube3d, sprites2d, offscreen, texture_url),
+  // and a page that keeps printing runs the deadline out with settled false - so a red here names
+  // that condition instead of reporting a page that was read too early.
+  assert.ok(r.settled, `the page never went quiet, so its output may be incomplete: ${shape}`);
+  return { text, px, grid, ctx, hasCtx: Boolean(ctxMatch), ready: r.ready, settled: r.settled, shape, png: () => decodePng(readFileSync(join(out, 'shot.png'))) };
 }
 
 // Minimal PNG reader (8-bit RGB/RGBA, no interlace): returns { w, h, at(x, y) -> [r,g,b] }.
