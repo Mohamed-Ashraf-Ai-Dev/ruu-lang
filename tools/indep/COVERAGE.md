@@ -99,7 +99,36 @@ so it belongs in the same table.
   accepted, which is the tool working: `str`'s `count("beta", "be")` to `count("beta", "b")`
   changes nothing because "beta" holds one "b" as well as one "be", and an early `mapset` attempt
   flipped a literal that was already absent.
-- **would notice a compiler regression**: not measured for any unit.
+- **would notice a compiler regression**: measured by `tools/indep/compilermut.mjs` at seed 900,
+  interpreter and js backends, 52 fixtures (102 green fixture/backend pairs after two js pairs that
+  were already red at baseline). Each row is one narrow edit to a product source file, applied in a
+  throwaway worktree at HEAD, never in the working tree and never committed.
+
+  | mutation | hypothesis | measured | pairs |
+  | --- | --- | --- | --- |
+  | control: every integer literal is one larger | all backends | interp 42/52, js 40/50 | 82 of 102 |
+  | interpreter: int add becomes subtract | interpreter only | interp 18/52, js 4/50 | 22 of 102 |
+  | js: i64 add is emitted as sub | js only | on a 10-fixture subset, js 6/10, interp 0/10 | 6 of 20 |
+  | parser: `*` binds like `+` | all backends | nothing | 0 of 102 |
+
+  What the table says, in the order it matters:
+
+  - The control is the harness proving itself, not a claim about the corpus: 82 of 102 pairs go red,
+    so the tool can see a change at all. The 20 pairs that did not are fixtures that print no value
+    derived from an integer literal, which is a fixture property and worth knowing on its own.
+  - The interpreter mutation is a SURPRISE, not the hypothesis: it also reddens 4 js pairs. The
+    interpreter's integer semantics are shared with the frontend's constant folder, so a change
+    there reaches every backend through folded constants rather than through the interpreter alone.
+    One of its witnesses is `loop`, and it witnesses by hanging, not by printing a wrong number.
+  - The js mutation lands exactly where the hypothesis said (6 of 10 on js, 0 of 10 on interp), and
+    the two fixtures that did not notice are the ones whose arithmetic is constant-folded before
+    codegen ever sees an add: `arith` and `i128`. A codegen bug in int addition is invisible to the
+    fixtures whose additions happen at compile time.
+  - The parser precedence mutation is GREEN on all 102 pairs, and that is the finding: the generator
+    emits fully parenthesized expressions, so no fixture exercises operator precedence at all. A
+    precedence bug would be invisible to this corpus on every backend.
+  - The js row is a 10-fixture subset, not the full set, and is reported as one: a js fixture that
+    hangs costs its whole budget, so the full set is a later run rather than a claim now.
 - Every unit type now has a program-level mutation and all of them are run.
 
 ## What this file is not
