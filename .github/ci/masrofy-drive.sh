@@ -33,6 +33,9 @@ mkdir -p "$SHOTS"
 # nothing that could say what the app did next.
 fail() {
   echo "::error::$1"
+  # A failing run carries the resent-tap count too: the number says how much the emulator's input service
+  # was dropping at the moment it failed, which is the first thing to rule out when a tap looks ignored.
+  echo "taps the system did not deliver and the drive resent, at the point of failure: ${RETRIED_TAPS:-0}"
   if [ -n "${SHOTS:-}" ] && command -v adb >/dev/null 2>&1; then
     adb logcat -d > "$SHOTS/logcat-failure.txt" 2>&1 || true
   fi
