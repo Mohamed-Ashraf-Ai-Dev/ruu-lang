@@ -70,10 +70,28 @@ test('a struct field built by the callee costs what the record says per iteratio
   const so = shim();
   const expected = {
     scalars: { blocks: 0, bytes: 0 },   // control: two int32 fields
+    // A struct whose two string fields the CALLEE built, bound fresh from the call. The binding
+    // used to clone the returned block and free nothing - not the callee's block, not the clone,
+    // not either string - which is 4.00 blocks / 43.00 B per iteration at 2c584d4. The callee's
+    // return proof now names the strings it built, the binding takes the callee's block instead of
+    // cloning it, and the two fields are freed before the block. This row is also the double-free
+    // guard: build() fails the test if the program does not exit 0.
+    call_strings: { blocks: 0, bytes: 0 },
     str_lit: { blocks: 0, bytes: 0 },   // a literal is read-only data; nothing to free, block freed
     vec_path: { blocks: 0, bytes: 0 },  // a Vec the callee bound once to Vec::new()
     nest: { blocks: 0, bytes: 0 },      // the inner struct's own block: freed once a move-type literal is owned
     str_path: { blocks: 2, bytes: 48 }, // no rule: a concat folded to a static string
+    // A struct whose only field is a tuple of strings. The struct's free list walked its Vec,
+    // nested-struct, array and string fields and had no tuple case, so the field's tuple block and
+    // the string the literal built inside it were never reached: about 5 B an iteration, which
+    // reads like a small string leak and is a whole tuple going unreached. The field is part of the
+    // struct's value now - the block goes and so does every element the literal built - and the
+    // binding's own copy is freed by its own record, so both rows are 0 and the shim stays quiet.
+    tuple_field: { blocks: 0, bytes: 0 },
+    // The same field with no binding: the elements are read straight through the field, so nothing
+    // else could free the tuple block and it showed up as 16 B an iteration on its own. This is the
+    // row that says the walk reaches the field's block, not only its elements.
+    tuple_field_read: { blocks: 0, bytes: 0 },
     share: { blocks: 2, bytes: 48 },    // no rule: the field takes a parameter the caller owns
     // A string local whose own value is a fresh temporary and whose loop appends to it: the init
     // block is the local's, nobody else has seen it, and the first append copies it into the cell's
@@ -91,13 +109,14 @@ test('a struct field built by the callee costs what the record says per iteratio
     // storage (the captured local is heap-promoted for exactly that), so dropping the closure frees
     // it even when the local is assigned after the closure was built - an assignment changes what
     // the cell holds, not who owns the cell. What the cell holds is the record's job, and the cell
-    // carries one at offset 8: the fresh init is taken at the binding and the append reuses it, so
-    // the block that is left is the append's own buffer, and it stays because this fixture's closure
-    // hands the string out - `return s` inside the body is a retaining read that clears the record,
-    // and freeing the buffer anyway would leave the caller holding freed bytes (the shape is pinned
-    // as a crash test in tests/closure_capture.test.js). 6 B and not 4: the take sets cap to len+1
-    // and the first append doubles it, so the buffer is 6 B for "12x".
-    closure_cell: { blocks: 1, bytes: 6 },
+    // carries one at offset 8: the fresh init is taken at the binding and the append reuses it.
+    // This row used to be 1.00 block / 6.00 B and is 0.00 now: the body hands the string out
+    // (`return s`), and a captured string that leaves its closure is a COPY - the cell keeps the
+    // buffer it owns and the drop releases it, while the caller owns the copy. The read cannot hand
+    // the cell's own pointer out, because the language means copy: two calls through one closure and
+    // a read of the captured local afterwards all see the value (tests/closure_capture.test.js pins
+    // that program, and it is why this row is 0 rather than a crash).
+    closure_cell: { blocks: 0, bytes: 0 },
     // The same cell with a body that does not hand the string out: `len(s)` is a read that keeps
     // nothing, so the record survives and the drop frees the buffer. This is the row that proves the
     // record is exact rather than "never frees a captured string".
