@@ -497,6 +497,40 @@ else:
 PYEOF
 done
 
+# The split, twice, on the same binary. One reading cannot say whether a segment is the app or the
+# emulator's mood, and the 374 ms shadow and the 2,450 ms launch were both single readings. Both of these
+# launches are the same install of the same APK, so what separates them is noise; the difference is
+# printed beside the numbers rather than left for a reader to wonder about.
+split_row() { # logcat file -> "wrapper lib thread entry total open rest", or nothing
+  local line
+  line=$(grep -o 'masrofy premain wrapper_ms [0-9]* lib_ms [0-9]* thread_ms [0-9]* entry_ms [0-9]* total_ms [0-9]* open_ms [0-9]* rest_ms -\?[0-9]*' "$1" 2>/dev/null | head -1)
+  [ -n "$line" ] || return 0
+  echo "$(echo "$line" | sed -n 's/.*wrapper_ms \([0-9]*\).*/\1/p') $(echo "$line" | sed -n 's/.*lib_ms \([0-9]*\).*/\1/p') $(echo "$line" | sed -n 's/.*thread_ms \([0-9]*\).*/\1/p') $(echo "$line" | sed -n 's/.*entry_ms \([0-9]*\).*/\1/p') $(echo "$line" | sed -n 's/.*total_ms \([0-9]*\).*/\1/p') $(echo "$line" | sed -n 's/.*open_ms \([0-9]*\).*/\1/p') $(echo "$line" | sed -n 's/.*rest_ms \(-\?[0-9]*\).*/\1/p')"
+}
+row1=$(split_row "$SHOTS/logcat-launch1.txt")
+row2=$(split_row "$SHOTS/logcat-launch2.txt")
+[ -n "$row1" ] || fail "launch one printed no pre-main split, so nothing about the block before the program's first statement is measured"
+[ -n "$row2" ] || fail "launch two of the same binary printed no pre-main split, so the split has no run-to-run spread and a single reading cannot be told apart from the emulator's mood"
+# The field order out of split_row is wrapper, library load, thread, entry, total, open_ms, rest, and the
+# names here follow it one for one: naming the fifth field "open" is how a column silently swaps and every
+# number in the report is then about a different segment than its label says.
+read -r pw1 pl1 pt1 pe1 ptt1 pto1 ptr1 <<EOF
+$row1
+EOF
+read -r pw2 pl2 pt2 pe2 ptt2 pto2 ptr2 <<EOF
+$row2
+EOF
+for k in 1 2; do
+  eval "w=\$pw$k; l=\$pl$k; t=\$pt$k; e=\$pe$k; tt=\$ptt$k; o=\$pto$k; r=\$ptr$k"
+  [ "$(( w + l + t + e ))" = "$tt" ] || fail "launch $k: the pre-main segments add to $(( w + l + t + e )) ms but the app reports the block as $tt ms"
+  [ "$r" -ge 0 ] || fail "launch $k: open_ms $o minus the pre-main block $tt is $r ms, a negative remainder, so the wrapper clock and the app's first swap are not on the same origin"
+done
+printf 'pre-main launch 1: wrapper %s + library load %s + thread %s + entry %s = %s ms of open_ms %s, leaving %s ms to the first frame\n' "$pw1" "$pl1" "$pt1" "$pe1" "$ptt1" "$pto1" "$ptr1"
+printf 'pre-main launch 2: wrapper %s + library load %s + thread %s + entry %s = %s ms of open_ms %s, leaving %s ms to the first frame\n' "$pw2" "$pl2" "$pt2" "$pe2" "$ptt2" "$pto2" "$ptr2"
+printf 'pre-main spread, launch 2 minus launch 1 on the same binary: wrapper %+d lib %+d thread %+d entry %+d total %+d open_ms %+d\n' \
+  "$(( pw2 - pw1 ))" "$(( pl2 - pl1 ))" "$(( pt2 - pt1 ))" "$(( pe2 - pe1 ))" "$(( ptt2 - ptt1 ))" "$(( pto2 - pto1 ))"
+echo "PASS pre-main twice: both launches split the same way and add up, with the spread printed above rather than implied"
+
 # A distribution, not an average: an average cannot tell a slow screen from one that is mostly fast
 # with a few long frames, and those are two different defects with two different fixes. Per screen
 # it prints p50, p90, the worst frame and the counts over 50 and over 100 ms, and it splits the first
