@@ -100,6 +100,45 @@ fn one_case(cs: &Case, bad: &mut int64, invert: bool) -> int64 {
   return diff;
 }
 
+// HOW THE BUILD COST SCALES WITH THE MASK'S LINEAR SIZE. The build is a silhouette fill plus a nine-tap
+// separable blur, both proportional to the mask's area, so a mask built at half the linear size should
+// cost about a quarter of the same mask at full size. That ratio is what decides whether resolution is the
+// lever for a build that costs 134 ms on the device, and it is measured rather than assumed: n builds of
+// one box with a distinct colour each (the cache is keyed on the five numbers that decide the pixels, so a
+// new colour is a new build), then n calls in a row on the last colour, which all hit the cache. The build
+// cost is the difference between the two totals, so the composite is subtracted instead of guessed at.
+fn scale_case(name: string, w: int32, h: int32, r: int32, blur: int32, k: int32, n: int64) -> int64 {
+  var c = gfx::new_canvas_scaled(360, 560, k);
+  gfx::clear(&mut c, 0xFF101418);
+  let e = blur + 2;
+  let sw = w + 2 * e;
+  let sh = h + 2 * e;
+  let cells = (sw as int64) * (sh as int64);
+  let t0 = time::now_millis();
+  var i: int64 = 0;
+  while i < n {
+    // A different colour is a different shape to the cache, so every call in this loop is a build.
+    gfx::shadow_round_rect(&mut c, 20, 20, w, h, r, blur, gfx::rgba(i as uint32 + 1, 0, 0, 51));
+    i += 1;
+  }
+  let t1 = time::now_millis();
+  let last: uint32 = gfx::rgba(n as uint32, 0, 0, 51);
+  var j: int64 = 0;
+  while j < n {
+    // The same colour again: a cache hit, which is the composite with no build in it.
+    gfx::shadow_round_rect(&mut c, 20, 20, w, h, r, blur, last);
+    j += 1;
+  }
+  let t2 = time::now_millis();
+  let build_total = t1 - t0;
+  let hit_total = t2 - t1;
+  let net = build_total - hit_total;
+  var per: int64 = 0;
+  if n > 0 { per = net / n; }
+  print("scaleprobe " + name + " w=" + to_string(w) + " h=" + to_string(h) + " r=" + to_string(r) + " blur=" + to_string(blur) + " scale=" + to_string(k) + " cells=" + to_string(cells) + " builds=" + to_string(n) + " build_total_ms=" + to_string(build_total) + " hit_total_ms=" + to_string(hit_total) + " net_ms=" + to_string(net) + " per_build_ms=" + to_string(per));
+  return per;
+}
+
 fn main() {
   // The device counts seam crossings only when asked, so the app does not pay an increment a call.
   unsafe { ruu_gfx_fb_cx_enable(1); }
@@ -125,5 +164,12 @@ fn main() {
   n += 1;
   let ctl = Case { name: "card", w: 300, h: 120, r: 12, blur: 10, k: 3, ox: 20, oy: 20, cw: 360, ch: 200 };
   let cd = one_case(&ctl, &mut bad, true);
+  // The size question, after the pixel cases: the same card at full size and at half the linear size, on
+  // the same canvas scale, so the only thing that changes is how much mask there is to build.
+  let full_ms = scale_case("full", 320, 96, 14, 10, 3, 6);
+  let half_ms = scale_case("half", 160, 48, 7, 5, 3, 6);
+  var permille: int64 = 0;
+  if full_ms > 0 { permille = half_ms * 1000 / full_ms; }
+  print("scaleprobe ratio half_over_full_permille=" + to_string(permille) + " full_ms=" + to_string(full_ms) + " half_ms=" + to_string(half_ms) + " area_permille=" + to_string((174 * 62) * 1000 / (344 * 120)));
   print("shadowprobe summary fixtures=" + to_string(n) + " controls=1 mismatch=" + to_string(bad) + " control_diff=" + to_string(cd));
 }
