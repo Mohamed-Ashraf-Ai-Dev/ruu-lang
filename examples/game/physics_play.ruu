@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // A playable physics playground on the physics module: arrow keys or A/D drive the green box,
-// Space jumps (gated by a downward ray probe, not a pair lookup), a click drops a ball, and the
+// Space jumps (gated by the controller ground probe, not a pair lookup), a click drops a ball, and the
 // pointer picks: every frame casts a ray from the cursor and draws the surface it meets. A hinged arm hangs on the far right, a four-link chain hangs on
 // the right, and every contact is drawn as a yellow dot, so what the solver thinks is visible.
 //
@@ -150,7 +150,6 @@ fn draw_colored(r: &mut gl2d::Renderer, w: &physics::World, id: int64, cr: float
 // else. Its state is a local of main() rather than a field of Play, because a frame closure captures a
 // field of a captured struct by value.
 const R: float64 = 17.0;
-const PROBE: float64 = 17.15;
 const SPEED: float64 = 240.0;
 
 fn draw_hero(r: &mut gl2d::Renderer, c: &physics::Character) {
@@ -192,22 +191,6 @@ fn draw_body(r: &mut gl2d::Renderer, w: &physics::World, id: int64) {
 
 // ---- the two raycast consumers ----
 //
-// The ground probe: a short segment straight down from the player's centre. `raycast` skips a shape
-// whose interior the origin is inside, so the player's own box cannot be the answer and no layer
-// filter is needed. PLAYER_HH is half the player's 34 x 34 box; PROBE adds the slop the solver
-// leaves between two resting surfaces plus a little, so a player standing on any surface reports a
-// hit and a player in the air does not. This is what gates the jump, in both the windowed and the
-// headless path, instead of asking the world whether two particular bodies touch.
-
-fn ground_hit(w: &physics::World, id: int64) -> ?physics::RayHit {
-  return physics::raycast(w, physics::x(w, id), physics::y(w, id), 0.0, PROBE);
-}
-
-fn grounded(w: &physics::World, id: int64) -> bool {
-  let h = ground_hit(w, id) ?? physics::no_ray();
-  return h.fraction < 1.0;
-}
-
 // The cursor pick: a long segment straight down from the pointer, so the first body under the
 // cursor is the one it names. The HUD draws the hit point and the normal it came back with.
 fn pick(w: &physics::World, mx: float64, my: float64) -> ?physics::RayHit {
@@ -232,15 +215,26 @@ fn run_headless(frames: int64) {
     if f < 60 { stick = 1.0; }
     if f >= 90 && f < 150 { stick = -1.0; }
     let jumping = f == 40;
+    let supported = hero.grounded && hero.ground_id >= 0;
+    let before_y = hero.y;
     physics::step_character(&mut g.world, &mut hero, stick * SPEED, 1.0 / 60.0, false, jumping);
-    // one poke through the pick ray, so the headless run exercises what a click does in a window
+    if jumping {
+      print("jump supported " + to_string(supported) + " rose " + to_string(hero.y < before_y) +
+        " upward " + to_string(hero.vy < 0.0));
+    }
+    // Aim above the named stack top, one box height clear of its centre. Use the real cursor ray
+    // and require it to choose that box; do not bypass picking and push the named body directly.
     if f == 200 {
-      let ph = pick(&g.world, 300.0, 300.0) ?? physics::no_ray();
-      if ph.fraction < 1.0 {
+      let stack_x = physics::x(&g.world, g.stack_top);
+      let stack_y = physics::y(&g.world, g.stack_top);
+      let ph = pick(&g.world, stack_x, stack_y - 30.0) ?? physics::no_ray();
+      if ph.fraction < 1.0 && ph.body == g.stack_top {
+        let before_vy = physics::vy(&g.world, ph.body);
         physics::apply_impulse_at(&mut g.world, ph.body, -ph.nx * 900.0, -ph.ny * 900.0, ph.x, ph.y);
-        print("poke body " + to_string(ph.body) + " point " + to_string(ph.x) + "," + to_string(ph.y) + " normal " + to_string(ph.nx) + "," + to_string(ph.ny) + " fraction " + to_string(ph.fraction) + " vy " + to_string(physics::vy(&g.world, ph.body)));
+        print("poke stack top true upward face " + to_string(ph.ny < -0.9) +
+          " impulse moved " + to_string(physics::vy(&g.world, ph.body) > before_vy));
       } else {
-        print("poke missed");
+        print("poke stack top false; ray hit " + to_string(ph.body));
       }
     }
     if f % 45 == 0 && dropped < 6 {
