@@ -40,10 +40,21 @@
 //      negative readings are the proof that the number is noise: a shape reading -1.97 B/iteration
 //      means the 2N run peaked lower than the N run, and no leak can do that. The exact counter is
 //      what makes a sub-page leak visible; what it cannot see is below one block per iteration.
-//      THE WORKED EXAMPLE, measured on 7ee7631f: the four declared-leak rows climb 32 B per
-//      iteration on the counter while peak RSS over the same runs stays flat within noise. That is
-//      one-block-per-call blindness stated as a measurement instead of an argument, and it is the
-//      whole reason the counter is the sensitive instrument and RSS is only the backstop.
+//      THE WORKED EXAMPLE, with the numbers that actually show it - and note first what RSS CAN
+//      see, because an instrument is only worth distrusting where it is actually blind. A leak of
+//      32 B per iteration is 3.2 MB over 100,000 iterations, and peak RSS reads 19 to 21 B per
+//      iteration on those four rows: RSS would have flagged a leak that size on its own, well over
+//      its bar of 8. The bar was never blind to a leak this big.
+//      What RSS cannot see is the case it was built from: a ONE-BLOCK-PER-CALL leak whose
+//      per-iteration cost hides under page noise. The measured instance in this project is
+//      100,008 live blocks becoming 200,008 while peak RSS moved 96 kB for those extra 100,000
+//      blocks - 0.96 B per iteration, below the noise floor and below any bar that does not also
+//      fail on jitter. A leak that doubles the live block count is invisible to the aggregate
+//      instrument, and that is the reason the counter is the sensitive one and RSS is the backstop.
+//      The two can also disagree in the other direction: on rebind-push RSS reads 95.4 B per
+//      iteration against 64.00 on the counter, over-reporting by about half again. So the counter
+//      is the one to trust for the MAGNITUDE and RSS for "did the process grow at all", and the
+//      fact that either can be wrong is why the pair is the assertion rather than either alone.
 //   2. Anything the runtime allocates outside the C allocator. mtrack_live counts only calls that
 //      go through malloc/calloc/realloc/free, so an allocation made through mmap directly, or inside
 //      zig's own runtime before main, is invisible to the counter - and, for mmap, to RSS until it
@@ -115,6 +126,10 @@ const SHAPES = [
   // Vec a literal, so nothing is retained and the pair is identical at n and 2n (8 blocks / 4,238
   // bytes at both sizes). It arrived by accident and it is the proof that pair equality is the right
   // assertion - a shape that retains nothing gives the same pair twice. Do not "simplify" it away.
+  // THIS IS NOT THE RETENTION CONTROL and the difference is the point: it proves equality is
+  // ACHIEVABLE (nothing alive at exit gives the same pair twice), while the control has to prove
+  // the gate can SEE something that IS alive at exit. Those are different assertions, and only the
+  // first is exercised here; the control is still owed.
   { shape: 'holders-literal', expect: 'freed', src: 'examples/leak/holders.ruu', args: (k) => ['literal', String(k)], what: 'the same fixture with a literal source: retains nothing, identical pair at n and 2n' },
 ];
 
