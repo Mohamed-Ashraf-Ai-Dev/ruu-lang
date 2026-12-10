@@ -658,14 +658,26 @@ regen_case() { # name, newest generation before the case began, a surface width 
   if [ -z "$perf_after" ] || [ -z "$(cx_read "$perf_after" lays)" ]; then
     echo "::notice::regen $name: the frame line carries no lay/masks counters (added at 6e8ac82), so this case cannot say whether the text stack was rebuilt"
   else
-    for f in lays glyph_masks bakes bake_ms; do
-      bv=$(cx_read "$perf_before" "$f"); av=$(cx_read "$perf_after" "$f"); nv=$(cx_read "$perf_next" "$f")
-      if [ -z "$bv" ] || [ -z "$nv" ]; then
-        echo "regen $name text cache $f: before ${bv:-?} after ${av:-?} second ${nv:-?}"
+    lb=$(cx_read "$perf_before" lays); la=$(cx_read "$perf_after" lays); ln=$(cx_read "$perf_next" lays)
+    mb=$(cx_read "$perf_before" glyph_masks); ma=$(cx_read "$perf_after" glyph_masks); mn=$(cx_read "$perf_next" glyph_masks)
+    kb=$(cx_read "$perf_before" bakes); ka=$(cx_read "$perf_after" bakes); kn=$(cx_read "$perf_next" bakes)
+    tb=$(cx_read "$perf_before" bake_ms); ta=$(cx_read "$perf_after" bake_ms); tn=$(cx_read "$perf_next" bake_ms)
+    echo "regen $name text cache lays: before ${lb:-?} after ${la:-?} second ${ln:-?}"
+    echo "regen $name text cache glyph_masks: before ${mb:-?} after ${ma:-?} second ${mn:-?}"
+    echo "regen $name text cache bakes: before ${kb:-?} after ${ka:-?} second ${kn:-?}"
+    echo "regen $name text cache bake_ms: before ${tb:-?} after ${ta:-?} second ${tn:-?}"
+    # The cost of ONE mask, which is a candidate mechanism on its own and does not depend on whether the
+    # cache is thrown away too often: if a mask costs about a millisecond to bake, a screen's worth of them
+    # is the stall before anything is painted or blitted. Reported apart from the counts so it is never
+    # read as a cache-hit story when it is a bake-cost story.
+    if [ -n "$kb" ] && [ -n "$ka" ] && [ -n "$tb" ] && [ -n "$ta" ]; then
+      dk=$(( ka - kb )); dt=$(( ta - tb ))
+      if [ "$dk" -gt 0 ]; then
+        echo "regen $name bake cost: $(( dt * 1000 / dk )) us per mask over $dk mask(s) baked at the change, $dt ms of baking in that frame"
       else
-        echo "regen $name text cache $f: before $bv after $av second $nv (delta $(( av - bv )) at the change, then $(( nv - av )))"
+        echo "regen $name bake cost: no mask was baked at the change, so there is no cost per mask to read"
       fi
-    done
+    fi
   fi
   # One frame is not the cost of a surface change: the question is how many frames it takes, whether the
   # whole app is redrawn into the new canvas, and where the second goes. The tail this case collected is
