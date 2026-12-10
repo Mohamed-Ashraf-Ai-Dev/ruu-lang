@@ -2957,6 +2957,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     try { new File(dir, "crashlog.txt").delete(); } catch (Throwable ignored) { }
     try { new File(dir, "crash.txt").delete(); } catch (Throwable ignored) { }
     step("onCreate start");
+    logConfig();
     // What the launcher actually delivered, in the app's own log: without this, "the extra did
     // not arrive" and "the extra arrived and was ignored" look identical from outside.
     try {
@@ -3705,6 +3706,35 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // said - so the wait is bounded, and the bound is logged when it trips.
   private static final int FIRST_FRAME_BOUND_MS = 20000;
   private int frameWaitMs;
+
+  // What the system thinks the configuration is on this instance, and what changed since the last
+  // one in this process. A relaunch caused by a configuration change used to be named by nothing:
+  // the record said "the system relaunched it" and stopped there. This says which field moved, or
+  // that nothing moved and the relaunch came from somewhere else.
+  private static String prevConfigLine;
+
+  private void logConfig() {
+    try {
+      android.content.res.Configuration c = getResources().getConfiguration();
+      String now = "orientation=" + c.orientation
+          + " screenLayout=0x" + Integer.toHexString(c.screenLayout)
+          + " uiMode=0x" + Integer.toHexString(c.uiMode)
+          + " densityDpi=" + c.densityDpi
+          + " fontScale=" + c.fontScale
+          + " layoutDir=" + c.getLayoutDirection()
+          + " locale=" + (c.getLocales().isEmpty() ? "?" : c.getLocales().get(0).toString())
+          + " sw=" + c.smallestScreenWidthDp
+          + " screen=" + c.screenWidthDp + "x" + c.screenHeightDp
+          + " keyboardHidden=" + c.hardKeyboardHidden;
+      String prev = prevConfigLine;
+      prevConfigLine = now;
+      String tail;
+      if (prev == null) tail = " (first instance in this process)";
+      else if (prev.equals(now)) tail = " (UNCHANGED from the previous instance: this relaunch was not a configuration change)";
+      else tail = " CHANGED from " + prev;
+      android.util.Log.i("ruu", "config: " + now + tail);
+    } catch (Throwable ignored) { }
+  }
 
   private void watchFirstFrame() {
     frameWaitMs = 0;
