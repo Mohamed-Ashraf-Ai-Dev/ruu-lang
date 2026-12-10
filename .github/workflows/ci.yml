@@ -1876,23 +1876,22 @@ jobs:
   # existed nothing ran it, so every leak number in this project came from a hand run in one lane. A
   # tool that can fail is not a gate that does.
   #
-  # TWO LEGS, at the counts the reader is valid at rather than the counts that fit in a second.
-  #   every event           --backend=llvm --n=100000                4 s here
-  #   nightly and dispatch  --backend=<llvm|js|wasm> --n=1000000     about 3 min here, all three
+  # TWO JOBS, at the counts the reader is valid at rather than the counts that fit in a second.
+  #   leak gate             every event           --backend=llvm --n=100000      4 s here
+  #   leak gate [nightly]   nightly and dispatch  llvm at n = 1000000 (the verdict, can go red),
+  #                                               js and wasm at the same n (NOT GATED, information)
+  # They are two jobs and not two steps in one because the job name is what the checks list on a
+  # commit shows: one job named `leak gate` that runs a 100,000 leg on a pull request and a
+  # 1,000,000 leg at night makes the checks list say the same thing whether the verdict ran or not.
+  # The [nightly] name follows the form the five other nightly-only jobs carry.
+  #
   # The lane's spec first asked for n = 1,000 on a pull request. That leg is RED ON A CLEAN MAIN: at
   # n = 1,000 five of ten shapes clear the 8 B/iteration bar with no leak present, worst +110.6
   # B/iter, because the tool divides an absolute 4 KB to 190 KB of allocator page granularity by n.
   # Same tree, same bar: n = 10,000 exits 1 with +16.0 worst, n = 100,000 exits 0 with +0.9. Measured
   # on be82014b, and the tool's own header says the threshold is only meaningful at the default n.
   #
-  # WHAT THE NIGHTLY BUYS AND WHAT IT DOES NOT. Only the llvm rows are exact and only they can fail
-  # the bar; the js and wasm rows are peak RSS of node, an upper bound the tool never passes or
-  # fails, so the larger count buys information on those two rather than a gate. Measured here at
-  # n = 100,000: llvm 4 s, js 5 s, wasm 14 s, interpreter 23 s, and llvm costs the same 4 s at
-  # n = 1,000,000 - the loop is not the cost. THE INTERPRETER IS EXCLUDED, and the reason is in the
-  # step below: its row can never go red, and at n = 1,000,000 it did not finish in 100 s.
-  #
-  # A NON-ZERO EXIT FROM EITHER LEG FAILS THE JOB, and the exit code alone is not the gate:
+  # A NON-ZERO EXIT FROM ANY LEG FAILS ITS JOB, and the exit code alone is not the gate:
   # leak-check.mjs:137 is process.exit(regressions.length ? 1 : 0) where regressions counts only rows
   # without an error, so a shape that could not build or run prints SKIPPED and the tool exits 0. A
   # missing zig, a broken llvm build or an absent shape would then be a green that measured nothing.
@@ -1923,7 +1922,6 @@ jobs:
           fi
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
-
       # The reader is tools/leak-gate.mjs rather than a heredoc here, because a reader that lives in
       # the workflow cannot be run or broken locally. Its five refusals were each exercised against a
       # broken input before this job existed: a SKIPPED row, a missing shape, a shape at 50.0
@@ -1934,48 +1932,81 @@ jobs:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: node tools/leak-gate.mjs --backend=llvm --n=100000 --log "$RUNNER_TEMP/leak-pr-llvm.json"
 
-      # One invocation per backend, because --backend takes one value, and because each one then has
-      # its own table, its own JSON and its own status: a backend that dies takes its own step down
-      # instead of leaving a hole in a shared table.
-      #
-      # THE INTERPRETER IS NOT HERE ON PURPOSE. Its row is peak RSS of node, an upper bound the tool
-      # never passes or fails, so it is a row that cannot go red - and at n = 1,000,000 it did not
-      # finish in 100 s, which made it the most expensive row in the job as well. THE GATE DOES NOT
-      # COVER THE INTERPRETER: RSS cannot separate a leak from a working set, and there is no
-      # allocation counter on that path. That is a stated gap, which is worth more than a green row
-      # that means nothing. Covering it later is a question about what that path can measure, not
-      # about what count makes it finish.
-      # The llvm leg is the verdict. js and wasm run in the same job at the same n because the
-      # information is worth having, and they are labelled NOT GATED because a row that cannot go red
-      # is not evidence: their figure is node's peak RSS, an upper bound the tool never passes or
-      # fails. The same row printed inside a green gate would read as proof of something it never
-      # tested, which is the failure mode this project keeps finding.
-      #
-      # One invocation per backend, because --backend takes one value: each backend then has its own
-      # table, its own JSON and its own status, so a backend that dies takes its own step down
-      # instead of leaving a hole in a shared table.
-      - name: "Leak check, nightly and dispatch: llvm at n = 1,000,000 (the verdict)"
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        env:
-          RUU_ZIG: ${{ runner.temp }}/zig/zig
-        run: node tools/leak-gate.mjs --backend=llvm --n=1000000 --log "$RUNNER_TEMP/leak-nightly-llvm.json"
-
-      - name: "Leak check, nightly and dispatch: js at n = 1,000,000 (NOT GATED)"
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        env:
-          RUU_ZIG: ${{ runner.temp }}/zig/zig
-        run: node tools/leak-gate.mjs --backend=js --n=1000000 --informational --log "$RUNNER_TEMP/leak-nightly-js.json"
-
-      - name: "Leak check, nightly and dispatch: wasm at n = 1,000,000 (NOT GATED)"
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        env:
-          RUU_ZIG: ${{ runner.temp }}/zig/zig
-        run: node tools/leak-gate.mjs --backend=wasm --n=1000000 --informational --log "$RUNNER_TEMP/leak-nightly-wasm.json"
-
       - name: Keep the leak gate's log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: leak-gate-${{ github.sha }}
-          path: ${{ runner.temp }}/leak-*.json
+          path: ${{ runner.temp }}/leak-pr-*.json
+          if-no-files-found: warn
+
+  # Nightly and dispatch only, never on a push: the name carries [nightly] so the checks list on a
+  # pushed commit cannot be read as coverage of what landed. A green push says nothing about this
+  # job. See docs/CI.md, "What a green push does not cover".
+  #
+  # THE NIGHTLY VERDICT IS THE LLVM ROW AT n = 1,000,000, and that is the only row in this job that
+  # can fail the bar. The js and wasm rows are peak RSS of node, an upper bound the tool never
+  # passes or fails, so they run at the same n in the same job for the information and are labelled
+  # NOT GATED. A row that cannot go red is not evidence, and the same row printed inside a green gate
+  # would read as proof of something it never tested. A non-zero exit from any of the three still
+  # fails this job, because a tool that crashes is a broken harness rather than an information row.
+  #
+  # THE INTERPRETER IS NOT HERE ON PURPOSE. Its row is peak RSS of node, an upper bound the tool
+  # never passes or fails, so it is a row that cannot go red - and at n = 1,000,000 it did not finish
+  # in 100 s, which made it the most expensive row in the job as well. THE GATE DOES NOT COVER THE
+  # INTERPRETER: RSS cannot separate a leak from a working set, and there is no allocation counter on
+  # that path. That is a stated gap, which is worth more than a green row that means nothing.
+  # Covering it later is a question about what that path can measure, not about what count makes it
+  # finish.
+  #
+  # One invocation per backend, because --backend takes one value: each backend then has its own
+  # table, its own JSON and its own status, so a backend that dies takes its own step down instead
+  # of leaving a hole in a shared table.
+  leak-gate-nightly:
+    name: leak gate [nightly]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # The shapes are built with this zig, so it has to be the version the rest of the run uses.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: "Leak check, nightly: llvm at n = 1,000,000 (the verdict)"
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: node tools/leak-gate.mjs --backend=llvm --n=1000000 --log "$RUNNER_TEMP/leak-nightly-llvm.json"
+
+      - name: "Leak check, nightly: js at n = 1,000,000 (NOT GATED)"
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: node tools/leak-gate.mjs --backend=js --n=1000000 --informational --log "$RUNNER_TEMP/leak-nightly-js.json"
+
+      - name: "Leak check, nightly: wasm at n = 1,000,000 (NOT GATED)"
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: node tools/leak-gate.mjs --backend=wasm --n=1000000 --informational --log "$RUNNER_TEMP/leak-nightly-wasm.json"
+
+      - name: Keep the leak gate's nightly log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: leak-gate-nightly-${{ github.sha }}
+          path: ${{ runner.temp }}/leak-nightly-*.json
           if-no-files-found: warn
