@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { getBackend } from '../compiler/backend/index.js';
+import { hostShim } from './_shim.js';
+
+// The surface handover, on the host, on every test run.
+//
+// The regeneration assertion lived only in .github/ci/regen-summary.py, which runs when someone
+// dispatches the masrofy workflow - so the check existed but nothing made it run. This puts the same
+// property in the host suite: fb/shim_env.c now carries a scripted wrapper (SHIM_SURF_AT hands in a
+// null surface and then a window, exactly as surfaceDestroyed and surfaceChanged do), the real
+// examples/masrofy runs against it, and the app's own loop regenerates for the window it was handed.
+//
+// The property is the one regen-summary asserts, and it is a measurement of the wrapper's own calls:
+//
+//   good   one window handed over, one regeneration, and the counters say surfsets 2 surfwins 1
+//          (a null surface is a surface call and not a window, which is why the two differ)
+//   bad    SHIM_SURF_BAD replays the bump ruu_gfx_egl_up used to make inside ruu_gfx_ready - the app's
+//          own response to a new window - and the app answers that one window TWICE. Two regenerations
+//          with one window behind them is the defect, and it has to be visible here.
+//
+// The frame-window rules around a change (three frames of baseline, consecutive frame numbers, a total
+// that is the sum of its parts) stay in regen-summary.py on the emulator, because they need a drive
+// that draws frames. What runs here is the counter and the regeneration count, which is the part that
+// was wrong.
+const tc = getBackend('llvm').available();
+const shim = tc.ok ? hostShim() : null;
+const skip = tc.ok
+  ? (shim ? false : 'zig is not on this runner, so the host framebuffer shim cannot be built')
+  : `zig unavailable: ${tc.reason}`;
+const dir = mkdtempSync(join(tmpdir(), 'ruu-masrofy-surf-'));
+test.after(() => rmSync(dir, { recursive: true, force: true }));
+const RUU = join(process.cwd(), 'bin', 'ruu.js');
+const OUT = join(dir, 'masrofy');
+
+let built = null;
+function build() {
+  if (built) return built;
+  const b = spawnSync(process.execPath, ['--no-warnings', RUU, 'build', 'examples/masrofy/main.ruu',
+    '--backend=llvm', '--module-root=engine/gpu', `--link=${shim}`, '--fs-root=.', '--cap=env',
+    `--out=${OUT}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  built = b;
+  return b;
+}
+
+// The app loops until the scripted wrapper has had its frames; SHIM_FRAMES makes it exit whole, and
+// stdbuf keeps the lines, because a killed process loses a buffered pipe.
+function run(env) {
+  const e = { ...process.env, SHIM_W: '1080', SHIM_H: '2400', ...env };
+  const r = spawnSync('bash', ['-c', `timeout 60 stdbuf -oL ${join(OUT, 'program')} 2>&1`], { env: e, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return r.stdout || '';
+}
+
+const regens = (log) => log.split('\n').filter((l) => l.includes('masrofy surface_regen')).length;
+const lastFrame = (log) => {
+  const lines = log.split('\n').filter((l) => l.includes('masrofy perf '));
+  return lines.length ? lines[lines.length - 1] : '';
+};
+const counter = (line, name) => {
+  const m = new RegExp(`${name} (\\d+)`).exec(line);
+  return m ? Number(m[1]) : null;
+};
+const frames = (log) => log.split('\n').filter((l) => l.includes('masrofy perf ')).length;
+
+test('one window handed over is one regeneration, on the host', { skip }, () => {
+  const b = build();
+  assert.equal(b.status, 0, b.stderr);
+  const log = run({ SHIM_SURF_AT: '1', SHIM_FRAMES: '2' });
+  const last = lastFrame(log);
+  assert.ok(last, 'the app drew no frame at all, so nothing here is a measurement');
+  assert.equal(counter(last, 'surfsets'), 2, `the scripted handover is two surface calls and the frame line does not say so: ${last}`);
+  assert.equal(counter(last, 'surfwins'), 1, `one of the two calls carried a window and the frame line does not say so: ${last}`);
+  assert.equal(regens(log), 1, `one window has to be one regeneration, and the log has ${regens(log)}`);
+  assert.ok(frames(log) >= 2, `the regeneration has to be followed by a repaint, and the log has ${frames(log)} frame(s)`);
+});
+
+test('the defect it exists for is visible: one window, two regenerations', { skip }, () => {
+  const b = build();
+  assert.equal(b.status, 0, b.stderr);
+  const log = run({ SHIM_SURF_AT: '1', SHIM_FRAMES: '4', SHIM_SURF_BAD: '1' });
+  const last = lastFrame(log);
+  assert.ok(last, 'the app drew no frame at all, so nothing here is a measurement');
+  // The replayed bump moves the generation and no surface with it: this is exactly the reading that
+  // regen-summary.py refuses, and the numbers that make it refuse have to be visible here.
+  assert.equal(counter(last, 'surfwins'), 1, `the replayed defect is one window, and the frame line says ${counter(last, 'surfwins')}: ${last}`);
+  assert.equal(regens(log), 2, `the replayed defect is a second regeneration with no window behind it, and the log has ${regens(log)}`);
+  assert.ok(regens(log) > counter(last, 'surfwins'), 'the regeneration count has to exceed the windows handed over, or the assertion has nothing to catch');
+});
+
+test('the counters are on the frame line before mk, so the tail readers keep working', { skip }, () => {
+  const b = build();
+  assert.equal(b.status, 0, b.stderr);
+  const last = lastFrame(run({ SHIM_SURF_AT: '1', SHIM_FRAMES: '2' }));
+  assert.ok(last, 'the app drew no frame at all, so nothing here is a measurement');
+  const iSurf = last.indexOf('surfsets ');
+  const iMk = last.indexOf(' mk ');
+  assert.ok(iSurf > 0 && iMk > iSurf, `surfsets is missing from the frame line or sits after mk: ${last}`);
+});

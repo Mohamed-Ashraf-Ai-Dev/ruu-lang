@@ -33,6 +33,11 @@ static int s_up = 0;
 // forever, and the demo's loop expects one repaint per surface change.
 static int64_t s_gen = 0;
 int64_t ruu_gfx_surface_gen(void) { return s_gen; }
+// Bench flags for the scripted wrapper below: whether the handover has happened, and whether the next
+// ruu_gfx_ready() should add the bump the runtime's own EGL bring-up used to make - the defect, replayed
+// so a test can watch the assertion refuse it. Both inert unless the harness sets the env.
+static int s_surf_done = 0;
+static int s_bad_pending = 0;
 // The wrapper hands a new Surface in from the UI thread and the render thread adopts it later; on
 // the host there is no window to adopt, so the shim records the one thing an app can observe.
 // The same wrapper-side counters the device runtime keeps: every surface handed in, and the ones that
@@ -42,7 +47,13 @@ static long long s_surf_sets = 0, s_surf_wins = 0;
 int64_t ruu_gfx_surface_sets(void) { return s_surf_sets; }
 int64_t ruu_gfx_surface_wins(void) { return s_surf_wins; }
 void ruu_gfx_set_surface(void* env, void* surf) { (void)env; s_surf_sets++; if (surf) s_surf_wins++; s_gen++; }
-int64_t ruu_gfx_ready(void) { s_up = 1; return 1; }
+int64_t ruu_gfx_ready(void) {
+  // The defect, replayed where it happened: the app polls the generation, then calls ready(), and ready()
+  // used to bump the same counter. SHIM_SURF_BAD makes that bump once, after the scripted handover, so
+  // the app answers one window twice and a test can watch the surface counters catch it.
+  if (s_bad_pending) { s_bad_pending = 0; s_gen++; }
+  s_up = 1; return 1;
+}
 int64_t ruu_gfx_width(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_W", 512); }
 int64_t ruu_gfx_height(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_H", 512); }
 void ruu_gfx_clear(int64_t r, int64_t g, int64_t b) {
@@ -334,7 +345,23 @@ int64_t ruu_gfx_blit(int64_t x, int64_t y) {
 // Scaled blit, mirroring the device path: the canvas (fw x fh) is nearest-neighbour scaled into
 // a SHIM_W x SHIM_H surface at (x, y) with size (dw, dh), and the dump is that surface, so a
 // host run at SHIM_W=1080 SHIM_H=2400 shows exactly the picture a phone of that size shows.
+// A FAKE WRAPPER, so the surface bookkeeping can be exercised on the host and not only by a dispatch.
+// On a phone the SurfaceHolder hands in a null surface when the window goes away and the window on the
+// next change; the host has no such thing, so the harness scripts that pair by frame number:
+//   SHIM_SURF_AT=N   before frame N's blit, hand in a null surface and then a window, as the wrapper does
+//   SHIM_SURF_BAD=1  add the extra bump ruu_gfx_egl_up used to make on top of the handover - the defect
+//                    the counters exist to catch, so a test can watch the assertion refuse it
+//   SHIM_FRAMES=N    exit after frame N is complete, so a looping app terminates and its log is whole
+// The counters here mean what they mean on the device: how many surfaces were handed over and how many
+// carried a window, which is what a regeneration count is asserted against.
+static long long s_blit_n = 0;
+static int s_bench_exit(void) { fflush(stdout); exit(0); return 0; }
 int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
+  s_blit_n += 1;
+  {
+    const char* nf = getenv("SHIM_FRAMES");
+    if (nf && nf[0] && s_blit_n > atoll(nf)) s_bench_exit();
+  }
   s_up = 1;
   g_blit_calls += 1;
   g_blit_bytes += (long long)fw * (long long)fh * 4;
@@ -392,7 +419,23 @@ char* ruu_gfx_hash_rgb(int64_t x, int64_t y, int64_t w, int64_t h) {
   snprintf(out, 24, "%lld", hh); return out;
 }
 int64_t ruu_gfx_gl_error(void) { return 0; }
-void ruu_gfx_sleep(int64_t ms) { struct timespec ts; ts.tv_sec = ms / 1000; ts.tv_nsec = (ms % 1000) * 1000000L; nanosleep(&ts, 0); }
+void ruu_gfx_sleep(int64_t ms) {
+  // The handover is scripted here rather than at a blit, because an idle app sleeps: a real wrapper
+  // hands in the null surface when the window goes away and the window on the next change, and this is
+  // the moment the app is between frames, which is where a phone's surfaceDestroyed lands too.
+  const char* at = getenv("SHIM_SURF_AT");
+  if (!s_surf_done && at && at[0] && s_blit_n >= atoll(at)) {
+    s_surf_done = 1;
+    ruu_gfx_set_surface(0, 0);
+    ruu_gfx_set_surface(0, (void*)1);
+    // The bump ruu_gfx_egl_up used to make on top of the handover, for a test that has to watch the
+    // assertion refuse the defect it exists for. It is a generation bump with no surface behind it.
+    if (getenv("SHIM_SURF_BAD")) s_bad_pending = 1;
+  }
+  const char* nf = getenv("SHIM_FRAMES");
+  if (nf && nf[0] && s_blit_n >= atoll(nf)) s_bench_exit();
+  struct timespec ts; ts.tv_sec = ms / 1000; ts.tv_nsec = (ms % 1000) * 1000000L; nanosleep(&ts, 0);
+}
 
 // Host implementations of the Stage 4 GPU seam, against the shim framebuffer.
 // Mirrors the GLES glue: 4 floats per vertex (x, y, u, v), fixed-point 1/256 px
