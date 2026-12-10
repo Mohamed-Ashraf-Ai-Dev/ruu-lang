@@ -8,6 +8,17 @@
 # (surface width / 360). The canvas is 687 tall on a 1080x2063 fullscreen surface, not 780, which
 # is why nothing below is a hardcoded device pixel: the first version of this script used
 # 780-tall coordinates and tapped the wrong widgets on a 687-tall canvas.
+# RULES A CASE HERE FOLLOWS, both written after a green case measured nothing:
+#   - Anchor on the value the app prints, never on a proxy for it. A logcat line count is not "what
+#     arrived since": run 48628501419 waited for a surface_regen line past a marked line number, the app
+#     logged it 0.4 s later, the buffer still held it when the case gave up 25 s after that, and the case
+#     timed out. Grepping the buffer for any surface_regen line is not "did the resume happen" either: the
+#     launch logs one, so that case reported the app back in the foreground after 0 s whatever it did. The
+#     generation number and the surface size are what the app prints, so they are what a case waits for.
+#   - A refusal for the right reason is a run lost, not a wrong number. The resize case scrolls the list
+#     once at the old size before resizing because the app draws only on input and the summary refuses a
+#     change with fewer than three frames before it: there would be nothing to price the change against.
+#     Do not remove that scroll as unnecessary.
 set -uo pipefail
 
 # emu-boot.sh puts the SDK tools on PATH for its own process only; a plain run step has neither
