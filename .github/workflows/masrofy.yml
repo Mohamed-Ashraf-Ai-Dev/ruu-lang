@@ -100,6 +100,18 @@ jobs:
           } | tee -a out/build.log
           echo "APK=$apk" >> "$GITHUB_ENV"
 
+      # A delivery build is only usable if it carries the same signing identity as the APK already
+      # on the phone: Android refuses to install one over the other and the user has to uninstall
+      # first, which throws his data away. The keystore cache is keyed by branch, so this is a real
+      # check and not a formality: the probe branches restore a different key and their APKs come
+      # back with a different certificate. Reading the certificate out of the built APK is the only
+      # answer that counts, so it runs here, on the bytes this job will hand over.
+      - name: Assert the delivery signing certificate
+        if: github.ref_name == 'masrofy-app'
+        env:
+          CERT_SHA256: 15406c06f797236a2e754b26ea246b078d23948cd7c3730e2f73049a09f9f06e
+        run: python3 .github/ci/apk-cert.py "$APK" "$CERT_SHA256"
+
       - name: Create the AVD
         run: |
           set -euo pipefail
