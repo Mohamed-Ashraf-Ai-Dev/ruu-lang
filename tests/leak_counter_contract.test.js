@@ -66,6 +66,12 @@ test('a double free above the mmap threshold dies on the poison read, and report
   assert.doesNotMatch(r.stderr || '', /LIVE total=/, 'and with no report there is no number to misread');
 });
 
+test('a child that aborts prints no total at all, which is why a missing total is a refusal', () => {
+  const r = spawnSync(bin, ['abort-signal'], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so } });
+  assert.equal(r.signal, 'SIGABRT');
+  assert.doesNotMatch(r.stderr || '', /LIVE total=/, 'abort skips the exit path, so the counter never prints');
+});
+
 test('a double free that reused the chunk UNDER-COUNTS the live blocks, silently', () => {
   // p freed, q malloc'd into the same address, stale p freed again: the header belongs to q, so the
   // counter decrements a block that is still allocated. The fixture writes through q afterwards, which
