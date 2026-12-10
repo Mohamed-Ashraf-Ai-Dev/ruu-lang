@@ -140,7 +140,7 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          ls -l */*.a
+          ls -l ./*/*.a
 
       # The font and widget suites link a host shim, fb/shim_env.c, that gives them a surface to
       # paint into and dumps it as PPM. Without RUU_SHIMENV they skipped, and the skip reason named
@@ -173,7 +173,8 @@ jobs:
           set -euo pipefail
           echo "suites: $(wc -l < tests/smoke.txt)"
           set -o pipefail
-          node --test --test-reporter=tap $(sed 's|^|tests/|; s|$|.test.js|' tests/smoke.txt | tr '\n' ' ') \
+          mapfile -t smoke < <(sed 's|^|tests/|; s|$|.test.js|' tests/smoke.txt)
+          node --test --test-reporter=tap "${smoke[@]}" \
             2>&1 | tee "$RUNNER_TEMP/smoke.tap"
 
       # Blocking, not advisory: a push that skips something it should have run is the same lie as a
@@ -187,6 +188,52 @@ jobs:
       # next one fails here instead of arriving quietly.
       - name: No tracked bytecode
         run: node tools/tracked-cache-check.mjs
+
+  # The workflow files are checked by a schema-aware linter, not only by the tests that read their
+  # conditions. On 2026-12-07 a job-level env used ${{ runner.temp }}: Python's yaml parser accepted
+  # it, tests/ci_tag_gate.test.js accepted it, and GitHub's schema rejected the whole file - the push
+  # produced a ci.yml run with zero jobs that failed in the same second. A test that reads conditions
+  # cannot see that class of error, so this job lints every workflow file on every push and pull
+  # request and fails the run on any finding.
+  #
+  # Both tools are pinned by version and by the sha256 of the artifact that is downloaded, not taken
+  # from the runner image. That is not tidiness: most of what this job reports is shellcheck's, so
+  # the image's shellcheck version would decide whether a tree is red, and a runner update would
+  # change the verdict with no commit behind it. actionlint also runs shellcheck only when it finds
+  # one on PATH and reports clean when it does not, so an unpinned shellcheck is a gate that can pass
+  # by absence. Pinned, the answer to "does this tree lint" is the same on every runner.
+  #
+  # The required check depends on this job: test (node ${{ matrix.node }}) lists workflows in its
+  # needs and its Gate step fails when needs.workflows is not success. A lint job that a merge does
+  # not have to pass is decoration.
+  workflows:
+    name: workflow files (actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install actionlint 1.7.7 and shellcheck 0.10.0, both by sha256
+        run: |
+          set -euo pipefail
+          al_url="https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz"
+          al_want="023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757"
+          curl -sSL -o "$RUNNER_TEMP/actionlint.tgz" "$al_url"
+          echo "$al_want  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
+          sc_url="https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.x86_64.tar.xz"
+          sc_want="6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87"
+          curl -sSL -o "$RUNNER_TEMP/shellcheck.tar.xz" "$sc_url"
+          echo "$sc_want  $RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
+          tar xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/shellcheck-v0.10.0/shellcheck" --version
+          "$RUNNER_TEMP/actionlint" -version
+
+      - name: Lint every workflow file
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/shellcheck-v0.10.0:$PATH"
+          "$RUNNER_TEMP/actionlint" -no-color .github/workflows/*.yml
 
   # std_differential runs about 130 s whole, which is longer than a job should pay for one suite.
   # The suite takes RUU_STD_DIFF_SLICE=i/n and splits its names by index over one list, so the
@@ -404,7 +451,7 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          ls -l */*.a
+          ls -l ./*/*.a
 
       # sqlite's build.sh builds both archives, and the step above runs it with
       # RUU_VENDOR_HOST_ONLY=1, which skips the device one. tests/sqlite.test.js then skipped its
@@ -422,7 +469,7 @@ jobs:
           else
             RUU_ZIG="$RUNNER_TEMP/zig/zig" sh build.sh
           fi
-          ls -l *.a
+          ls -l ./*.a
           test -f libsqlite-android.a
 
       # The device archives the cross-target tests link. They were the last exemption in
@@ -507,7 +554,8 @@ jobs:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: |
           set -o pipefail
-          node tests/run-tests.mjs $(cat "$RUNNER_TEMP/lane.files") -- --test-reporter=tap 2>&1 | tee "$RUNNER_TEMP/lane.tap"
+          mapfile -t lane_files < "$RUNNER_TEMP/lane.files"
+          node tests/run-tests.mjs "${lane_files[@]}" -- --test-reporter=tap 2>&1 | tee "$RUNNER_TEMP/lane.tap"
 
       # This lane's own pass and fail counts, read from its own TAP. A lane is never described by a
       # number another lane produced, and the record carries the file list it actually ran.
@@ -592,7 +640,7 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: test-lanes
+    needs: [test-lanes, workflows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -629,17 +677,23 @@ jobs:
         run: |
           set -uo pipefail
           lanes='${{ needs['test-lanes'].result }}'
+          lint='${{ needs['workflows'].result }}'
           union='${{ steps.union.outcome }}'
           {
             echo "| what | outcome |"
             echo "| --- | --- |"
             echo "| lane jobs | $lanes |"
+            echo "| workflow lint | $lint |"
             echo "| lane union check | $union |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes union=$union"
+          echo "lanes=$lanes lint=$lint union=$union"
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
+            bad=1
+          fi
+          if [ "$lint" != success ]; then
+            echo "::error::the workflow lint job did not succeed (needs.workflows = $lint), so this is not a pass"
             bad=1
           fi
           if [ "$union" != success ]; then
@@ -785,7 +839,7 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          ls -l */*.a
+          ls -l ./*/*.a
 
       # sqlite's build.sh builds both archives; the vendor step above runs it with
       # RUU_VENDOR_HOST_ONLY=1, which skips the device one. The cross-target sqlite test links
@@ -1184,7 +1238,7 @@ jobs:
             fi
             echo "== $dir ($entry)"
             if node bin/ruu.js build android "$dir/$entry" --type=debug-apk --out="$out/$count" > "$RUNNER_TEMP/$count.log" 2>&1; then
-              apk=$(ls "$out/$count"/*.apk 2>/dev/null | head -1)
+              apk=$(find "$out/$count" -maxdepth 1 -type f -name "*.apk" 2>/dev/null | sort | sed -n "1p")
               if [ -z "$apk" ]; then
                 echo "FAIL $dir: the build reported success but wrote no APK" | tee -a "$summary"
                 fail=$((fail + 1))
@@ -1253,7 +1307,7 @@ jobs:
           # from a flag typed on a command line. examples/game is a folder of demos with no project
           # file, which is why the example loop never built this.
           node bin/ruu.js build android examples/bench-game/main.ruu --type=debug-apk --out="$out"
-          apk=$(ls "$out"/*.apk | head -1)
+          apk=$(find "$out" -maxdepth 1 -type f -name "*.apk" | sort | sed -n "1p")
           if [ -z "$apk" ]; then
             echo "::error::the build reported success but wrote no APK into $out"
             exit 1
@@ -1262,7 +1316,7 @@ jobs:
           echo "bytes  $(stat -c %s "$apk")"
           echo "sha256 $(sha256sum "$apk" | cut -d" " -f1)"
           echo "head   ${GITHUB_SHA}"
-          echo "project $(node -e 'const c=require("./examples/bench-game/ruu.json"); console.log(`${c.package} versionCode ${c.versionCode} versionName ${c.versionName} entry ${c.entry}`)')"
+          echo "project $(node -e 'const c=require("./examples/bench-game/ruu.json"); console.log(c.package + " versionCode " + c.versionCode + " versionName " + c.versionName + " entry " + c.entry)')"
           echo
           echo "== native libraries in the APK"
           unzip -l "$apk" | grep -E 'lib/.*\.so' || echo "no .so in the APK"
