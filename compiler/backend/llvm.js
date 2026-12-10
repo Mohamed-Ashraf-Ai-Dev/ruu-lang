@@ -3557,11 +3557,38 @@ void ruu_site_drop(void *p) {
     if (!ruus_tab[j].p) return;
   }
 }
-__attribute__((destructor)) static void ruu_site_report(void) {
+// Where the table goes. An Android app has no stderr: the process's fd 2 is not the log, so a line
+// written there on a device is discarded and the run looks like an instrument that printed nothing.
+// RUU_ANDROID builds go through the same call the runtime's own print uses, so the table lands in
+// logcat beside the program's lines.
+#ifdef RUU_ANDROID
+extern int __android_log_write(int prio, const char* tag, const char* text);
+#define RUUS_EMIT(line) __android_log_write(4, "ruu", (line))
+#else
+#define RUUS_EMIT(line) fputs((line), stderr)
+#endif
+
+// The table is a function, not only a destructor. An Android app is a library inside an activity and
+// cannot exit, so on a device the destructor never runs and the table would never print: the run
+// would read as an instrument that found no sites. The runtime calls this when the program asks for
+// it, through a weak symbol that is null in a build without the instrument.
+//
+// A deleted slot is a TOMBSTONE, not an empty one, so the survivor count skips them: an entry behind
+// a tombstone is still live and must still be counted.
+void ruu_site_dump(void) {
+  char line[128];
+  // Counting is recomputed from the table on every call, not accumulated: the dump is a function a
+  // program may call more than once (and the destructor calls it again), and an accumulating count
+  // would double every live figure on the second call.
+  for (int i = 0; i < RUUS_SITES; i++) ruus_live[i] = 0;
   for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p && ruus_tab[i].p != RUUS_TOMB) ruus_live[ruus_tab[i].id]++;
-  for (int i = 0; i < RUUS_SITES; i++)
-    if (ruus_cnt[i] || ruus_live[i]) fprintf(stderr, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
+  for (int i = 0; i < RUUS_SITES; i++) if (ruus_cnt[i] || ruus_live[i]) {
+    snprintf(line, sizeof line, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
+    RUUS_EMIT(line);
+  }
 }
+
+__attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump(); }
 `;
 
 function instrumentSites(ll) {
@@ -12652,7 +12679,12 @@ void ruu_rt_flush(void) {
 #endif
 }
 
+// RUU_SITE_INSTR links its dump beside the runtime. A build without the instrument has no such
+// symbol, so this is weak and resolves to null there; nothing is paid for it when it is absent.
+__attribute__((weak)) void ruu_site_dump(void);
+
 void ruu_rt_print(const char* s) {
+  if (ruu_site_dump && strcmp(s, "site dump") == 0) { ruu_site_dump(); return; }
 #if defined(RUU_ANDROID)
   __android_log_write(4, "ruu", s); // an app has no stdout; logcat is where print goes
 #else
