@@ -4742,7 +4742,7 @@ class Generator {
         this.cExterns.push(f);
         const prim = (n) => ({ k: 'prim', name: n });
         for (const n of [...f.extern.params, f.extern.ret]) if (typeof n === 'string' && n.startsWith('struct:')) this.cStructType(n.slice(7));
-        const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : prim(n) }));
+        const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n.startsWith('callback:') || n.startsWith('struct:') || n.startsWith('buffer:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : n.startsWith('buffer:') ? { k: 'named', kind: 'struct', name: 'Vec', args: [prim(n.slice(7))] } : prim(n) }));
         this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : f.extern.ret === 'string' ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
         continue;
       }
@@ -5125,7 +5125,7 @@ class Generator {
       const ext = (n) => (n === 'bool' ? 'zeroext i8' : n === 'string' ? 'ptr' : n.startsWith('struct:') ? (this.cStructTypes.get(n.slice(7).replace(/[^A-Za-z0-9_]/g, '_')).size > 16 ? 'void' : this.cStructType(n.slice(7))) : /^u?int(8|16)$/.test(n) ? `${n.startsWith('u') ? 'zeroext' : 'signext'} i${n.replace(/\D/g, '')}` : /^u?int32$/.test(n) ? 'i32' : /^u?int64$/.test(n) ? 'i64' : n === 'float32' ? 'float' : 'double');
       const pext = (n) => { const e = ext(n); const m = /^(zeroext|signext) (i\d+)$/.exec(e); return m ? `${m[2]} ${m[1]}` : e; };
       const sret = typeof f.extern.ret === 'string' && f.extern.ret.startsWith('struct:') && this.cStructTypes.get(f.extern.ret.slice(7).replace(/[^A-Za-z0-9_]/g, '_')).size > 16;
-      const params = f.extern.params.flatMap((n) => (n === 'string' ? ['ptr', this.ptr32 ? 'i32' : 'i64'] : n.startsWith('callback:') ? ['ptr'] : n.startsWith('struct:') ? [this.cStructParam(n.slice(7))] : [pext(n)]));
+      const params = f.extern.params.flatMap((n) => (n === 'string' || n.startsWith('buffer:') ? ['ptr', this.ptr32 ? 'i32' : 'i64'] : n.startsWith('callback:') ? ['ptr'] : n.startsWith('struct:') ? [this.cStructParam(n.slice(7))] : [pext(n)]));
       if (sret) params.unshift(`ptr sret(${this.cStructType(f.extern.ret.slice(7))}) align ${this.cStructTypes.get(f.extern.ret.slice(7).replace(/[^A-Za-z0-9_]/g, '_')).align}`);
       return `declare ${f.extern.ret === 'unit' ? 'void' : ext(f.extern.ret)} @${this.cSym(f.name)}(${params.join(', ')})`;
     });
@@ -6243,6 +6243,26 @@ class FnGen {
           return;
         }
         parts.push({ t: `%struct.ruu.${st.replace(/[^A-Za-z0-9_]/g, '_')}`, v: cur.replace(/^%struct.ruu.\S+ /, '') });
+        return;
+      }
+      if (pn.startsWith('buffer:')) {
+        // A read-only borrow of a Vec crosses as its element pointer and its element count, the same
+        // (pointer, length) shape a string crosses as. Nothing is copied: the C side reads the Vec's
+        // own buffer, and the borrow the checker enforces is what keeps that buffer alive, unmoved and
+        // un-grown for the duration of the call. `&v` is a pointer to the slot holding the block, so
+        // the block itself is one load away (Vec layout: length at 0, capacity at 8, data at 16).
+        const slot = this.expr(e.args[i]);
+        const blk = this.reg();
+        this.ins(`  ${blk} = load ptr, ptr ${slot.text}`);
+        const dataAddr = this.reg();
+        this.ins(`  ${dataAddr} = getelementptr i8, ptr ${blk}, i64 16`);
+        const data = this.reg();
+        this.ins(`  ${data} = load ptr, ptr ${dataAddr}`);
+        const len = this.reg();
+        this.ins(`  ${len} = load i64, ptr ${blk}`);
+        let lenT = 'i64', lenV = len;
+        if (this.g.ptr32) { lenV = this.reg(); this.ins(`  ${lenV} = trunc i64 ${len} to i32`); lenT = 'i32'; }
+        parts.push({ t: 'ptr', v: data }, { t: lenT, v: lenV });
         return;
       }
       const v = this.expr(e.args[i]);
