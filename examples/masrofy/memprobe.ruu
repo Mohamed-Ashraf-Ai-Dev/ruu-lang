@@ -49,6 +49,10 @@ fn main() {
   while i < 600 {
     app::frame(&mut c, &fo, &a, 360, 687);
     i += 1;
-    if i % 100 == 0 { print("mem frame " + to_string(i) + " shadow " + gfx::shadow_stats() + " mask " + shapedraw::mask_stats() + " memo " + shape::memo_stats()); }
+    // rss_raw() is on every line, not only at the start: the slope is the difference between two
+    // frame counts, and a probe that prints memory once cannot be subtracted from anything. The
+    // cache counters ride along because a rise that is the glyph-mask or shadow cache filling is not
+    // a leak, and the line has to say which one it is.
+    if i % 100 == 0 { print("mem frame " + to_string(i) + " rss " + rss_raw() + " shadow " + gfx::shadow_stats() + " mask " + shapedraw::mask_stats() + " memo " + shape::memo_stats()); }
   }
 }
