@@ -178,8 +178,8 @@ const SHAPES = [
   // on the box existing. Measured on llvm at n=1,000 and n=2,000, baseline at n=0 subtracted:
   // ?float64 unwrapped with ?? leaves 1 block of 8 B per iteration; ?H read through ?.a ?? 0 leaves
   // 3 blocks (one 48 B struct and two 8 B boxes) and 64 B per iteration. RED TODAY, ON PURPOSE.
-  { shape: 'opt-unwrap-float', declAllocs: 1, expect: 'freed', src: 'examples/leak/opt_unwrap.ruu', args: (k) => ['float-plain', String(k)], what: 'a ?float64 returned and unwrapped with ?? (measured 1 block / 8 B per iteration, unfixed)' },
-  { shape: 'opt-unwrap-struct', declAllocs: 3, expect: 'freed', src: 'examples/leak/opt_unwrap.ruu', args: (k) => ['struct-chain', String(k)], what: 'a ?H returned and read through ?. (measured 3 blocks / 64 B per iteration, unfixed)' },
+  { shape: 'opt-unwrap-float', declAllocs: 1, expect: 'leak', declBlocks: 1, declBytes: 8, src: 'examples/leak/opt_unwrap.ruu', args: (k) => ['float-plain', String(k)], what: 'a ?float64 returned and unwrapped with ?? (measured 1 block / 8 B per iteration, unfixed)' },
+  { shape: 'opt-unwrap-struct', declAllocs: 3, expect: 'leak', declBlocks: 3, declBytes: 64, src: 'examples/leak/opt_unwrap.ruu', args: (k) => ['struct-chain', String(k)], what: 'a ?H returned and read through ?. (measured 3 blocks / 64 B per iteration, unfixed)' },
   // THE RETENTION CONTROL THAT IS ACTUALLY A CONTROL: one 64-byte allocation per iteration made by
   // examples/leak/exit_probe.c's ruu_leak_c(), never freed, process ends through _exit(0). The compiler
   // cannot fix this leak, so the control cannot be invalidated by a fix.
