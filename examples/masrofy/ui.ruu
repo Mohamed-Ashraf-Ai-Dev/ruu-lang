@@ -179,7 +179,13 @@ pub fn card(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int
     pf_card_n += 1;
     if pf_off & 2 != 0 { return; }
   }
-  gfx::shadow_round_rect(c, x + dx, y + 2, w, h, r, 10, shadow);
+  // Bit 16 takes off the shadow and leaves the card. Bit 2 takes off both. The difference between
+  // the two deltas is what the card fill costs, and the shadow's own delta is its cache lookup plus
+  // its composite plus any build that frame paid for.
+  if PROF && pf_off & 16 != 0 {
+  } else {
+    gfx::shadow_round_rect(c, x + dx, y + 2, w, h, r, 10, shadow);
+  }
   gfx::fill_round_rect(c, x + dx, y, w, h, r, col);
 }
 
