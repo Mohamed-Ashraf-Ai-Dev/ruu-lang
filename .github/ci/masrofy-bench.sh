@@ -87,31 +87,45 @@ else
   assert_same_gfx || exit 1
 fi
 
-# Every host-callable gfx symbol the device env defines has to link against the host shim, or the next probe
-# that needs one fails to build in the middle of a delivery. This is a link, not a grep, and the control is a
-# copy of the same file with one name broken, which must fail to link for that reason and no other.
+# Every host-callable gfx symbol the device env defines has to exist in the host shim, or the next probe that
+# needs one fails to build in the middle of a delivery.
+#
+# THE FIRST VERSION OF THIS CHECKED THE LINK AND THE LINK WAS NOT A CHECK: the control - the same file with
+# one name broken - linked anyway on this runner, so a green from it proved nothing. So the guard asks the
+# built object for its symbols with nm, which no linker flag can wave through, and the link is kept as a
+# second condition because it also proves the shim and a plain C caller agree on the ABI.
 run_shim_link_guard() {
-  local d=/tmp/sg-$label zc
+  local d=/tmp/sg-$label zc missing
   zc=cc
   if command -v zig >/dev/null 2>&1; then zc="zig cc"; fi
   rm -rf "$d"; mkdir -p "$d"
-  # -lm is the shim's own sqrtf, not the guard's: the shim object needs the math library at link time.
-  $zc -O2 tests/host_shim_symbols.c "$SHIM" -o "$d/guard" -lm > "$d/build.log" 2>&1 \
-    || { tail -20 "$d/build.log"; echo "::error::$label: the host shim is missing a gfx symbol the device env defines"; return 1; }
-  "$d/guard" > "$d/out.txt" 2>&1 || { cat "$d/out.txt"; echo "::error::$label: the shim symbol list did not run"; return 1; }
-  cat "$d/out.txt"
-  grep -qE 'host_shim_symbols linked=[1-9][0-9]*' "$d/out.txt" \
-    || { echo "::error::$label: the shim symbol list linked nothing"; return 1; }
-  sed 's/ruu_gfx_fb_blend_rect/ruu_gfx_fb_blend_rect_missing/' tests/host_shim_symbols.c > "$d/ctl.c"
-  grep -q 'ruu_gfx_fb_blend_rect_missing' "$d/ctl.c" \
-    || { echo "::error::$label: the guard control rewrite did not apply, so the guard was not shown to go red"; return 1; }
-  if $zc -O2 "$d/ctl.c" "$SHIM" -o "$d/ctl" -lm > "$d/ctl.log" 2>&1; then
-    echo "::error::$label: a symbol the shim does not define linked anyway, so the guard above is not checking anything"
+  # The list lives in the test file, so there is one home for it: every extern declaration in it is a name.
+  sed -n 's/^extern void \(ruu_gfx_[a-z0-9_]*\)(void);$/\1/p' tests/host_shim_symbols.c | sort -u > "$d/names.txt"
+  local n
+  n=$(wc -l < "$d/names.txt")
+  [ "$n" -ge 50 ] || { echo "::error::$label: the shim symbol list has $n names in it, so the list or its parser is broken"; return 1; }
+  nm -g --defined-only "$SHIM" | awk '{print $NF}' | sort -u > "$d/defined.txt"
+  missing=$(comm -23 "$d/names.txt" "$d/defined.txt")
+  if [ -n "$missing" ]; then
+    echo "$missing" | sed 's/^/  missing: /'
+    echo "::error::$label: the host shim does not define a gfx symbol the device env defines"
     return 1
   fi
-  grep -q 'undefined reference to .ruu_gfx_fb_blend_rect_missing' "$d/ctl.log" \
-    || { tail -5 "$d/ctl.log"; echo "::error::$label: the guard control failed for a reason other than the missing symbol"; return 1; }
-  echo "::notice::$label: a host shim symbol the device env defines but the shim does not is a link error here, and the control shows it"
+  # -lm is the shim's own sqrtf, not the guard's: the shim object needs the math library at link time.
+  $zc -O2 tests/host_shim_symbols.c "$SHIM" -o "$d/guard" -lm > "$d/build.log" 2>&1 \
+    || { tail -20 "$d/build.log"; echo "::error::$label: the guard program did not link against the host shim"; return 1; }
+  "$d/guard" > "$d/out.txt" 2>&1 || { cat "$d/out.txt"; echo "::error::$label: the shim symbol list did not run"; return 1; }
+  cat "$d/out.txt"
+  grep -qE "host_shim_symbols linked=$n\$" "$d/out.txt" \
+    || { cat "$d/out.txt"; echo "::error::$label: the guard linked $n symbols but did not report $n"; return 1; }
+  # The control: a name the object does not define has to be reported missing, or the check above is looking
+  # at nothing.
+  echo "ruu_gfx_fb_blend_rect_missing" >> "$d/names.txt"
+  sort -u -o "$d/names.txt" "$d/names.txt"
+  missing=$(comm -23 "$d/names.txt" "$d/defined.txt")
+  printf '%s\n' "$missing" | grep -qx "ruu_gfx_fb_blend_rect_missing" \
+    || { echo "::error::$label: a symbol the host shim does not define was not reported missing, so the guard above cannot catch one"; return 1; }
+  echo "::notice::$label: $n host-callable gfx symbols are defined in the host shim, and a missing one is reported"
 }
 run_shim_link_guard || exit 1
 
