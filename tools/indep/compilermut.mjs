@@ -48,10 +48,13 @@ const SEED = Number(argOf('seed', '900'));
 // Per-backend budget for one fixture, build plus run. A mutation that breaks a loop condition turns
 // the fixture into a hang, and a hang costs the whole budget, so these are tight on purpose: a
 // fixture that needs longer than this is a slow fixture and should be seen as one.
-// Derived from measurement, not from a run that did not finish. Measured 2026-12-10 on the
-// x86_64 host, seed 900: the slowest llvm fixture costs ~5.2 s including a cold zig build and the
-// slowest js fixture ~0.4 s, so the budgets are roughly ten times the slowest measured fixture.
-// Re-measure with --measure before changing one.
+// Derived from measurement, not from a run that did not finish. Measured 2026-12-10, seed 900,
+// x86_64 host, eight fixtures (arith, struct, refs, vecofstruct, nested, closure, ifptr, mapset):
+// llvm slowest 9,180 ms for arith including a cold zig build, mean 1,509 ms; interpreter slowest
+// 276 ms, mean 270 ms. The budgets are roughly five to ten times the slowest measured fixture.
+// The one fixture that eats a whole window is `loop` on llvm: with the checked add emitted as sub
+// its counter runs backwards, it never terminates, and it was stopped at 52 s. That is a
+// nontermination witness, not a slow fixture, and it is recorded as one.
 const BUILD_TIMEOUT = { interp: 8000, js: 8000, llvm: 52000, wasm: 150000 };
 const ONLY = argOf('only', '');
 const BACKENDS = argOf('backends', 'interp,js').split(',').filter(Boolean);
