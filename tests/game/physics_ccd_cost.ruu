@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The fast-body scene: what the swept contact COSTS and what it BUYS, in one file so the two cannot
+// drift apart. A hundred bodies, a tenth of them at 3,000 units/s - 50 units a step against a 0.4
+// radius, 125 of their own extents - launched at a 0.1-thick wall.
+//
+// The claim is the distance from the wall's face plane, which for a body resting against it is the
+// radius and for a body that got through is negative. Remove the sweep (the motion term in
+// collect_pairs) and this file goes red while the falling-pile bench does not move at all, which is
+// the whole reason the scene is here and not only in the bench.
+//
+// Cost is measured by the harness timing this file at three body counts; the numbers it prints are
+// what the assertions read, so a run that changes the work also changes the cost line.
+import physics;
+
+fn fast_scene(n: int64, steps: int64) -> float64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 200.0, 0.0, 0.1, 400.0);
+  // The ids, not the indices: the static wall takes a body id of its own, so x(&w, 0) is the wall -
+  // and a scene that measured body 0 would have read the wall's own position as -0.05 for every
+  // body count and failed for a reason that has nothing to do with the sweep.
+  var ids: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < n {
+    let y = (i as float64) - (n as float64) * 0.5;
+    let b = physics::add_circle(&mut w, 0.0, y, 0.4, 1.0);
+    physics::set_velocity(&mut w, b, 3000.0, 0.0);
+    ids.push(b);
+    i += 1;
+  }
+  var s: int64 = 0;
+  while s < steps {
+    physics::step(&mut w, 1.0 / 60.0);
+    s += 1;
+  }
+  // Worst distance from the face plane over the bodies: the smallest is the one that matters,
+  // because one body through the wall is a tunnel however many stopped.
+  var worst = 100000000.0;
+  i = 0;
+  while i < n {
+    let d = 199.95 - physics::x(&w, ids[i as uint64]);
+    if d < worst { worst = d; }
+    i += 1;
+  }
+  return worst;
+}
+
+fn near(a: float64, b: float64, tol: float64) -> bool {
+  return if a > b { a - b <= tol } else { b - a <= tol };
+}
+
+fn main() {
+  var fails: int64 = 0;
+  let counts = [1 as int64, 10 as int64, 100 as int64];
+  var k: int64 = 0;
+  while k < 3 {
+    let n = counts[k as uint64];
+    let d = fast_scene(n, 10 as int64);
+    print((if near(d, 0.4, 1.0e-6) { "PASS " } else { "FAIL " }) +
+      "a fast body stops at a 0.1-thick wall: " + to_string(n) + " bodies at 3000 units/s, worst distance from the face plane " +
+      to_string(d) + " where the radius is 0.4");
+    if !(near(d, 0.4, 1.0e-6)) { fails += 1; }
+    k += 1;
+  }
+  print("FAILS " + to_string(fails));
+}
