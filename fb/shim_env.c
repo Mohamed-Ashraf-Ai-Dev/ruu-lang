@@ -42,11 +42,13 @@ static int s_bad_pending = 0;
 // the host there is no window to adopt, so the shim records the one thing an app can observe.
 // The same wrapper-side counters the device runtime keeps: every surface handed in, and the ones that
 // carried a window. A program can only regenerate for a window, so these are what a regeneration count
-// is asserted against rather than a number of events somebody believed the test caused.
+// is asserted against rather than a number of events somebody believed the test caused. The generation
+// moves only for a window, exactly as on the device: a null handover is not something a program can
+// repaint for, and counting it made one pause and resume into two regenerations (run 48647457192).
 static long long s_surf_sets = 0, s_surf_wins = 0;
 int64_t ruu_gfx_surface_sets(void) { return s_surf_sets; }
 int64_t ruu_gfx_surface_wins(void) { return s_surf_wins; }
-void ruu_gfx_set_surface(void* env, void* surf) { (void)env; s_surf_sets++; if (surf) s_surf_wins++; s_gen++; }
+void ruu_gfx_set_surface(void* env, void* surf) { (void)env; s_surf_sets++; if (surf) { s_surf_wins++; s_gen++; } }
 int64_t ruu_gfx_ready(void) {
   // The defect, replayed where it happened: the app polls the generation, then calls ready(), and ready()
   // used to bump the same counter. SHIM_SURF_BAD makes that bump once, after the scripted handover, so

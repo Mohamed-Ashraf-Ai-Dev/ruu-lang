@@ -17037,10 +17037,18 @@ static int64_t g_blit_calls = 0, g_blit_bytes = 0;
 int64_t ruu_gfx_blit_calls(void) { return g_blit_calls; }
 int64_t ruu_gfx_blit_bytes(void) { return g_blit_bytes; }
 static int64_t g_gfx_w = 0, g_gfx_h = 0;
-// Every surface change bumps this counter. A program cannot detect a re-created surface through
-// ruu_gfx_ready(): ready() brings the surface up itself, so a poll of it always sees 1 and the
-// "it was down" edge never happens (that is why a re-created window came back blank: the app's
-// repaint branch never ran). Compare ruu_gfx_surface_gen() instead.
+// Every NEW WINDOW bumps this counter, and a handover that carries no window does not. A program
+// cannot detect a re-created surface through ruu_gfx_ready(): ready() brings the surface up itself,
+// so a poll of it always sees 1 and the "it was down" edge never happens (that is why a re-created
+// window came back blank: the app's repaint branch never ran). Compare ruu_gfx_surface_gen() instead.
+//
+// The null handover is not a surface change a program can act on, and counting it made a pause and
+// resume that land inside one app iteration look like two new windows: the app read the null's
+// generation, found the window already up by the time it asked ready(), rebuilt its canvas and
+// repainted for the window, and then did the whole thing again for the window's own generation. Run
+// 48647457192 is that pair - gens 2 and 3, both 1080x2063, 1.2 s of repainting for one window - and it
+// is why the counter means "a window was handed over" and nothing else. The null still applies
+// through the pend below, so the render thread stops touching a freed window exactly as before.
 static int64_t g_gfx_gen = 0;
 int64_t ruu_gfx_surface_gen(void) { return g_gfx_gen; }
 // What the wrapper handed us, counted where the generation is bumped and nowhere else: every call,
@@ -17091,8 +17099,8 @@ void ruu_gfx_set_surface(void* env, void* surf) {
   g_gfx_pend_win = nw;
   g_gfx_pend = 1;
   g_gfx_surf_sets++;
-  if (surf) g_gfx_surf_wins++;
-  g_gfx_gen++;
+  // Only a handover that carries a window is a generation change: see the comment on g_gfx_gen.
+  if (surf) { g_gfx_surf_wins++; g_gfx_gen++; }
   ruu_gfx_unlock();
 }
 // Render thread only: swap in the window the UI thread recorded, dropping the old EGL surface.
