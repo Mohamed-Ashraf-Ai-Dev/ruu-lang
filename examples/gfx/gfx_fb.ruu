@@ -1,5 +1,9 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // gfx_fb: gfx.ruu with the pixel seam on the wasm framebuffer (wasm::fb_*). Same drawing code;
+// the pixel seam differs, and so does what a canvas IS: this Canvas is geometry over the module's one
+// framebuffer, so two live canvases are one memory, while gfx.ruu's Canvas owns its pixels. Same
+// source, different aliasing - docs/GFX.md says so under "One framebuffer, and what a canvas is
+// there", and tests/gfx_fbseam.test.js holds both halves of it.
 // only new_canvas, px_get, px_set, px_fill_rect, plot, checksum and ppm differ. Not for the js backend.
 // gfx: a software rasterizer in plain Ruu. A pixel buffer, shapes, bitmap text, clipping and
 // a tiny widget layer, with no externs and no closures, so the same source runs on the

@@ -264,5 +264,20 @@ PASS = stdout bytes, exit code, trap message and trap line:col all identical to 
 | examples/vec.ruu | exit 0 | PASS | PASS | PASS |
 | examples/wordstats.ruu | exit 0 | PASS | PASS | PASS |
 
+## Known divergences
+
+The same source, different behaviour. A program that depends on one of these prints different output
+on different backends, so it cannot be a cell above: recorded here instead, with the test that holds
+each side.
+
+| what | owns its pixels | aliases one framebuffer | held by |
+|---|---|---|---|
+| two live canvases | each canvas owns its `px` vector, so two canvases are two buffers | one framebuffer per process: a second `new_canvas` at the same size returns the same buffer, a different size frees the first canvas's pixels | `tests/gfx_fbseam.test.js` |
+
+This section is not part of the recorded run above: it is a property of the backends, written by hand
+where `node conformance/run.js` will keep it. The interpreted and js backends run `examples/gfx/gfx.ruu`,
+whose `Canvas` owns its pixels; llvm and wasm run a framebuffer seam (`engine/gpu/gfx.llvm.ruu`,
+`examples/gfx/gfx_fb.ruu`), whose `Canvas` is geometry over one buffer for the process.
+
 ## Notes on every non-PASS cell
 

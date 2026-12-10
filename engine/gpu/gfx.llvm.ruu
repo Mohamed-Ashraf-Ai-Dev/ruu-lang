@@ -10,7 +10,11 @@ extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
 extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
 extern "C" fn ruu_gfx_fb_blend_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
 
-// gfx (android seam): same drawing code as gfx_fb.ruu; only the pixel seam differs.
+// gfx (android seam): same drawing code as gfx_fb.ruu; the pixel seam differs, and so does what a
+// canvas IS: this Canvas is geometry over one process-wide framebuffer, so two live canvases are one
+// memory, while gfx.ruu's Canvas owns its pixels. Same source, different aliasing - docs/GFX.md says
+// so under "One framebuffer, and what a canvas is there", and tests/gfx_fbseam.test.js holds both
+// halves of it.
 // only new_canvas, px_get, px_set, px_fill_rect, plot, checksum and ppm differ. Not for the js backend.
 // gfx: a software rasterizer in plain Ruu. A pixel buffer, shapes, bitmap text, clipping and
 // a tiny widget layer, with no externs and no closures, so the same source runs on the
