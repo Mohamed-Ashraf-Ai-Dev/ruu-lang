@@ -51,6 +51,28 @@ HOLD_MS=${HOLD_MS:-45000}
 BLOCK_MS=${BLOCK_MS:-12000}
 mkdir -p "$SHOTS"
 
+# The beat's own text on screen: "no frame yet / 7 s / render thread alive / at: ...".
+beat_on_screen() { case "$A$B" in *"no frame yet"*) return 0 ;; *) return 1 ;; esac; }
+# The seconds climbed between the two reads, or - when uiautomator could not read the text at all - the
+# two screenshots differ, which is the weaker claim and says so.
+beat_climbed() {
+  if [ -n "$SA" ] && [ -n "$SB" ]; then [ "$SB" -gt "$SA" ]; return; fi
+  [ "$(sum_of lc_beat_age_a)" != "$(sum_of lc_beat_age_b)" ] || return 1
+  echo "::warning::the beat's text could not be read from the view hierarchy (uiautomator dump returned nothing); the two screenshots differ, so something is drawing, but the climbing number is for a person to read in $SHOTS/lc_beat_age_a.png and lc_beat_age_b.png"
+  return 0
+}
+# The bounded wait, with the one fallback the CLEAR_TOP relaunch needs when it does not recreate.
+bounded_reported() {
+  wait_count 'surface destroyed while a frame was still in flight' $((d1 + 1)) 40 && return 0
+  say "no bounded-wait line after CLEAR_TOP; finishing the activity on stop"
+  adb shell settings put global always_finish_activities 1 >/dev/null 2>&1
+  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1
+  sleep 3
+  adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
+  d1=$(count_of 'surface destroyed while a frame was still in flight')
+  wait_count 'surface destroyed while a frame was still in flight' $((d1 + 1)) 20
+}
+
 fail() {
   echo "::error::$1"
   adb logcat -d > "$SHOTS/logcat-failure.txt" 2>&1 || true
@@ -212,9 +234,8 @@ say "launch activity: $COMP"
 adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
 adb logcat -c || true
 adb shell am start -W -n "$COMP" > "$SHOTS/launch1.txt" 2>&1 || { cat "$SHOTS/launch1.txt"; fail "am start failed"; }
-wait_count 'masrofy frame 1' 1 90 || fail "the app never logged a frame on the first launch"
-wait_count 'splash: first frame presented, launch cover released' 1 40 \
-  || fail "the launch cover never came down on the first launch"
+as_check_wait "the first launch draws a frame" "the app never logged a frame on the first launch" 'masrofy frame 1' 1 90
+as_check_wait "the launch cover comes down on the first launch" "the launch cover never came down on the first launch" 'splash: first frame presented, launch cover released' 1 40
 
 # Steady state first, before anything is done to the app: sixty seconds of a launch nobody touches,
 # and the surface count has to stay at created 1 destroyed 0 with frames still rising. This is the
@@ -244,8 +265,8 @@ STARTS1=$(count_of 'render thread: calling run')
 # is the assertion.
 ONCREATES_AT_LAUNCH=$(count_of 'onCreate start')
 say "pid $PID1, ruu-render threads $T1, program starts in the log $STARTS1, activity instances built at cold start $ONCREATES_AT_LAUNCH"
-[ "$T1" = "1" ] || fail "expected one ruu-render thread on the first launch, found $T1"
-[ "$STARTS1" = "1" ] || fail "expected the program to start once, the log says $STARTS1"
+as_check "one render thread on the first launch" "expected one ruu-render thread on the first launch, found $T1" [ "$T1" = "1" ]
+as_check "one program start on the first launch" "expected the program to start once, the log says $STARTS1" [ "$STARTS1" = "1" ]
 
 # A recreate is an activity destroy and a create in the same process: the case where the instance
 # field that used to hold the thread came back null. CLEAR_TOP on a standard-mode activity finishes
@@ -256,7 +277,7 @@ say "pid $PID1, ruu-render threads $T1, program starts in the log $STARTS1, acti
 # one: a hand-off is the event a build without the EGL rebuild cannot survive, so the number is
 # asserted rather than the creation and destruction counters, which are only a proxy for it.
 HANDOFFS=$(count_of 'gfx: surface replaced')
-[ "$HANDOFFS" = "1" ] || fail "the gfx layer was handed a surface $HANDOFFS times on the first launch; it must be handed exactly one"
+as_check "the gfx layer is handed one surface on the first launch" "the gfx layer was handed a surface $HANDOFFS times on the first launch; it must be handed exactly one" [ "$HANDOFFS" = "1" ]
 
 recreate() { # $1 = label
   local label=$1 d0 a0 c0 i h afv
@@ -285,8 +306,7 @@ recreate() { # $1 = label
     [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] && break
     sleep 1; i=$((i+1))
   done
-  [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] \
-    || fail "recreation $label: HOME did not take the surface away from the program (surface destroys $d0 -> $(count_of 'surface destroyed; the render thread applied the hand-off') in 25 s), so the app was never in the background and no hand-off was tested"
+  as_check "recreation $label: HOME takes the surface away from the program" "recreation $label: HOME did not take the surface away from the program (surface destroys $d0 -> $(count_of 'surface destroyed; the render thread applied the hand-off') in 25 s), so the app was never in the background and no hand-off was tested" test "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0"
   # Time for the system to finish the activity if it is going to: "always finish activities" acts on
   # the stopped activity, and the relaunch 1.4 s after HOME in run 48481757584 beat it to the task.
   sleep 4
@@ -297,16 +317,14 @@ recreate() { # $1 = label
     sleep 1; i=$((i+1))
   done
   adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
-  [ "$(count_of 'surface created again; the program thread is already running')" -gt "$a0" ] \
-    || fail "recreation $label: the surface never came back to the program (the 'already running' line stayed at $a0 for 25 s after the relaunch: $(cat "$SHOTS/recreate-$label.txt" 2>/dev/null | tr '\n' ' ')). Without that line this run did not reach the state that used to start a second render thread"
+  as_check "recreation $label: the surface comes back and the second program is refused" "recreation $label: the surface never came back to the program (the 'already running' line stayed at $a0 for 25 s after the relaunch: $(cat "$SHOTS/recreate-$label.txt" 2>/dev/null | tr '\n' ' ')). Without that line this run did not reach the state that used to start a second render thread" test "$(count_of 'surface created again; the program thread is already running')" -gt "$a0"
   [ "$(count_of 'onCreate start')" -gt "$c0" ] && RECREATED_THIS=1
   echo "recreate $label: always_finish_activities=$afv, home, 4 s, relaunch, activity recreated=$RECREATED_THIS (onCreate $c0 -> $(count_of 'onCreate start'))" >> "$SHOTS/recreate-mechanism.txt"
   # Two hand-offs per pass, and that is the whole point of the count: one when the surface is taken
   # away (the render thread applies the null window) and one when the new one arrives. Anything else -
   # a third from a padding change, or none - fails the run.
   h=$(count_of 'gfx: surface replaced')
-  [ "$h" = "$((HANDOFFS + 2))" ] \
-    || fail "recreation $label: the gfx layer was handed a surface $h times, expected exactly $((HANDOFFS + 2)): the surface going away and the new one arriving, and nothing else"
+  as_check "recreation $label: the gfx layer is handed exactly two surfaces, away and back" "recreation $label: the gfx layer was handed a surface $h times, expected exactly $((HANDOFFS + 2)): the surface going away and the new one arriving, and nothing else" [ "$h" = "$((HANDOFFS + 2))" ]
   HANDOFFS=$h
   if [ "$RECREATED_THIS" = "1" ]; then
     say "recreation $label: the activity was destroyed and a new instance built in pid $(pid_now) (onCreate $c0 -> $(count_of 'onCreate start')); the surface was handed off twice (gfx hand-offs $h) and the second program was refused"
@@ -318,16 +336,16 @@ recreate() { # $1 = label
 check_one_program() { # $1 = label, $2 = highest frame number before the recreation
   local label=$1 before_frames=$2 pid tids n starts fatal frames released
   pid=$(pid_now)
-  [ -n "$pid" ] || fail "$label: the app process is gone"
-  [ "$pid" = "$PID1" ] || fail "$label: the pid changed from $PID1 to $pid, so the process restarted and nothing about a recreated activity was tested"
+  as_check "$label: the app process is alive" "$label: the app process is gone" test -n "$pid"
+  as_check "$label: the same process as the first launch" "$label: the pid changed from $PID1 to $pid, so the process restarted and nothing about a recreated activity was tested" [ "$pid" = "$PID1" ]
   tids=$(render_tids)
   n=$(printf '%s\n' "$tids" | grep -cE '^[0-9]+$' || true)
   starts=$(count_of 'render thread: calling run')
   fatal=$(fatal_signals)
   say "$label: pid $pid, ruu-render threads $n ($(printf '%s' "$tids" | tr '\n' ' ')), program starts $starts, fatal signals $fatal"
-  [ "$n" = "1" ] || fail "$label: expected exactly one ruu-render thread, found $n: $(printf '%s' "$tids" | tr '\n' ' ')"
-  [ "$starts" = "1" ] || fail "$label: the log shows $starts program starts, so a second program ran in this process"
-  [ "$fatal" = "0" ] || fail "$label: the device log has a fatal signal in it; see $SHOTS/logcat-failure.txt"
+  as_check "$label: exactly one render thread" "$label: expected exactly one ruu-render thread, found $n: $(printf '%s' "$tids" | tr '\n' ' ')" [ "$n" = "1" ]
+  as_check "$label: one program in the process" "$label: the log shows $starts program starts, so a second program ran in this process" [ "$starts" = "1" ]
+  as_check "$label: no fatal signal" "$label: the device log has a fatal signal in it; see $SHOTS/logcat-failure.txt" [ "$fatal" = "0" ]
 
   # The program has to draw on the surface it was handed, not just survive the recreation. Its own
   # frame number is the only claim that a frame reached the new window. A canvas app with nothing to
@@ -337,12 +355,10 @@ check_one_program() { # $1 = label, $2 = highest frame number before the recreat
   # reached the app at all, and the two are not the same fact.
   local t0 t1
   t0=$(count_of 'touch: window raw=')
-  sc_tap 540 300 \
-    || fail "$label: four taps at 540,300 never reached the app after the recreation (touch lines $t0 -> $(count_of 'touch: window raw=')), so the input never got to the window and nothing about drawing on the new surface was tested"
+  as_check "$label: a tap reaches the app on the new surface" "$label: four taps at 540,300 never reached the app after the recreation (touch lines $t0 -> $(count_of 'touch: window raw=')), so the input never got to the window and nothing about drawing on the new surface was tested" sc_tap 540 300
   t1=$(count_of 'touch: window raw=')
   say "$label: the tap reached the app after the recreation (touch lines $t0 -> $t1)"
-  wait_frames_above "$before_frames" 40 \
-    || fail "$label: the app received a touch after the recreation and no frame above $before_frames followed, so the recreated surface was never drawn on"
+  as_check "$label: the program draws a frame on the new surface after the tap" "$label: the app received a touch after the recreation and no frame above $before_frames followed, so the recreated surface was never drawn on" wait_frames_above "$before_frames" 40
   frames=$(frames_max)
   say "$label: the program's frame number went from $before_frames to $frames"
   # And the launch cover this instance put up has to come down on that frame. Run 48459712976
@@ -352,10 +368,9 @@ check_one_program() { # $1 = label, $2 = highest frame number before the recreat
   # frame exists, and a single read microseconds after the frame arrived made run 48472367914 report
   # "releases 1 -> 1" for an instance whose cover the log shows coming down.
   if [ "${RECREATED_THIS:-0}" = "1" ]; then
-    wait_count 'splash: first frame presented, launch cover released' $((RELEASES_BEFORE + 1)) 20 \
-      || fail "$label: the launch cover was not released on the frame the recreated surface presented (releases $RELEASES_BEFORE -> $(count_of 'splash: first frame presented, launch cover released') after 20 s). The app would be drawing behind its own cover"
+    as_check_wait "$label: the launch cover comes down on the new instance's frame" "$label: the launch cover was not released on the frame the recreated surface presented (releases $RELEASES_BEFORE -> $(count_of 'splash: first frame presented, launch cover released') after 20 s). The app would be drawing behind its own cover" 'splash: first frame presented, launch cover released' $((RELEASES_BEFORE + 1)) 20
   else
-    say "$label: no new activity instance was built, so no new launch cover was due (releases still $(count_of 'splash: first frame presented, launch cover released'))"
+    as_check "$label: no new launch cover goes up without a new instance" "$label: a launch cover was released again although no new activity instance was built (releases $RELEASES_BEFORE -> $(count_of 'splash: first frame presented, launch cover released')), so the cover is being raised by something other than a launch" [ "$(count_of 'splash: first frame presented, launch cover released')" = "$RELEASES_BEFORE" ]
   fi
   released=$(count_of 'splash: first frame presented, launch cover released')
   # And the beat has to come down once a frame exists. Waited, not sampled: the beat legitimately
@@ -421,18 +436,8 @@ B=$(beat_text); shot lc_beat_age_b
 SA=$(beat_seconds "$A"); SB=$(beat_seconds "$B")
 say "beat at age A: '$A'"
 say "beat at age B: '$B'"
-case "$A$B" in
-  *"no frame yet"*) ;;
-  *) fail "the launch cover's beat is not on the screen with no frame presented: read '$A' then '$B'" ;;
-esac
-if [ -n "$SA" ] && [ -n "$SB" ]; then
-  [ "$SB" -gt "$SA" ] || fail "the beat's seconds did not climb between two reads ($SA s then $SB s): '$A' / '$B'"
-  say "the beat's seconds climbed from $SA s to $SB s with no frame presented"
-else
-  [ "$(sum_of lc_beat_age_a)" != "$(sum_of lc_beat_age_b)" ] \
-    || fail "the launch cover did not change between two screenshots 5 s apart, and its text could not be read out of the view hierarchy: the beat is unproven"
-  echo "::warning::the beat's text could not be read from the view hierarchy (uiautomator dump returned nothing); the two screenshots differ, so something is drawing, but the climbing number is for a person to read in $SHOTS/lc_beat_age_a.png and lc_beat_age_b.png"
-fi
+as_check "the beat is on screen with no frame presented" "the launch cover's beat is not on the screen with no frame presented: read '$A' then '$B'" beat_on_screen
+as_check "the beat's seconds climb with no frame presented" "the beat's seconds did not climb between two reads ($SA s then $SB s): '$A' / '$B', and the two screenshots $( [ "$(sum_of lc_beat_age_a)" = "$(sum_of lc_beat_age_b)" ] && echo 'are identical' || echo 'differ but the number could not be read')" beat_climbed
 
 # ---------------------------------------------------------------- the beat with the UI thread blocked
 adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
@@ -445,14 +450,12 @@ shot lc_beat_blocked_a
 sleep 4
 shot lc_beat_blocked_b
 say "blocked pair: $(sum_of lc_beat_blocked_a) / $(sum_of lc_beat_blocked_b)"
-[ "$(sum_of lc_beat_blocked_a)" = "$(sum_of lc_beat_blocked_b)" ] \
-  || fail "the screen kept changing while the UI thread was blocked: the beat is not posted from the UI thread, or the block did not happen. The seconds have to stand still to say which thread is stuck"
-wait_count 'test hook: UI thread unblocked' 1 60 || fail "the UI thread never came back from the block"
+as_check "the beat stands still while the UI thread is blocked" "the screen kept changing while the UI thread was blocked: the beat is not posted from the UI thread, or the block did not happen. The seconds have to stand still to say which thread is stuck" [ "$(sum_of lc_beat_blocked_a)" = "$(sum_of lc_beat_blocked_b)" ]
+as_check_wait "the UI thread comes back from the block" "the UI thread never came back from the block" 'test hook: UI thread unblocked' 1 60
 sleep 2
 shot lc_beat_after_unblock
 say "after unblock: $(sum_of lc_beat_after_unblock)"
-[ "$(sum_of lc_beat_after_unblock)" != "$(sum_of lc_beat_blocked_b)" ] \
-  || fail "the screen is still frozen after the UI thread unblocked: the beat never resumed"
+as_check "the beat resumes after the UI thread unblocks" "the screen is still frozen after the UI thread unblocked: the beat never resumed" [ "$(sum_of lc_beat_after_unblock)" != "$(sum_of lc_beat_blocked_b)" ]
 log > "$SHOTS/logcat-beat.txt" 2>&1 || true
 say "beat: climbing at two ages, standing still while the UI thread was blocked, climbing again after"
 
@@ -460,21 +463,16 @@ say "beat: climbing at two ages, standing still while the UI thread was blocked,
 # Still inside the hold, so the render thread is in a swap while the activity goes away.
 d1=$(count_of 'surface destroyed while a frame was still in flight')
 adb shell am start -n "$COMP" -f 0x10008000 > "$SHOTS/recreate-bounded.txt" 2>&1 || true
-if wait_count 'surface destroyed while a frame was still in flight' $((d1 + 1)) 40; then
-  say "bounded wait fired and reported itself: $(log | grep -F 'surface destroyed while a frame was still in flight' | tail -1)"
-else
-  # CLEAR_TOP may not have recreated (singleTop); finish the activity on stop and try once more.
-  say "no bounded-wait line after CLEAR_TOP; finishing the activity on stop"
-  adb shell settings put global always_finish_activities 1 >/dev/null 2>&1
-  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1
-  sleep 3
-  adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
-  d1=$(count_of 'surface destroyed while a frame was still in flight')
-  wait_count 'surface destroyed while a frame was still in flight' $((d1 + 1)) 20 \
-    || fail "the bounded wait never reported a frame in flight: with the first swap held for $HOLD_MS ms, surfaceDestroyed returned without saying the render thread still had it"
-fi
+as_check "the bounded wait reports a frame that was still in flight" "the bounded wait never reported a frame in flight: with the first swap held for $HOLD_MS ms, surfaceDestroyed returned without saying the render thread still had it" bounded_reported
+say "bounded wait fired and reported itself: $(log | grep -F 'surface destroyed while a frame was still in flight' | tail -1)"
 shot lc_bounded_after
 log > "$SHOTS/logcat-bounded.txt" 2>&1 || true
 
+# Every assertion above announces itself when it passes, and this is the number the script expects:
+# five on the first launch (a frame, the cover, one render thread, one program start, one hand-off),
+# the seven of assert_surface_stable, ten per surface hand-off pass (three in recreate, seven in
+# check_one_program), two for the beat at two ages, three for the blocked pair (stands still, the thread
+# comes back, resumes), and one for the bounded wait.
+as_summary "the lifecycle drive" $((5 + 7 + 2 * 10 + 2 + 3 + 1))
 say "PASS: one render thread and one program across two surface hand-offs (the second program refused on each, a frame drawn on each new surface, a tap acted on by the program after each), bounded wait reported a frame in flight, beat climbed at two ages, stood still while the UI thread was blocked, and resumed"
 say "activity instances: $ONCREATES_AT_LAUNCH built at cold start, $(cat "$SHOTS/recreate-mechanism.txt" 2>/dev/null | tr '\n' '; ')"

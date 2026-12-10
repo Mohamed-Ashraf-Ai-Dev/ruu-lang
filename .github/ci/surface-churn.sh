@@ -18,6 +18,29 @@
 # Needs adb, PKG, and SHOTS. Its own helpers are prefixed sc_ so it cannot collide with the drive
 # that sources it.
 
+# Every assertion in this file and in the drives that source it announces itself when it passes, and
+# the drive closes with a count against the number it expects. The reason is run 48481757584: an
+# unterminated string had swallowed the hand-off assertion into the previous message's argument, so it
+# never ran, and the drive still printed PASS. Silence that reads like success is the defect this
+# discipline exists to remove - a missing line and a count that does not add up are visible; a missing
+# assertion on its own is not.
+AS_N=${AS_N:-0}
+AS_OK=${AS_OK:-0}
+as_pass() { AS_N=$((AS_N + 1)); AS_OK=$((AS_OK + 1)); echo "--- PASS: $1"; }
+as_check() { # name, message-on-fail, then the test
+  local name=$1 msg=$2; shift 2
+  if "$@"; then as_pass "$name"; else sc_fail "$msg"; fi
+}
+as_check_wait() { # name, message-on-fail, then wait_count's arguments
+  local name=$1 msg=$2; shift 2
+  if wait_count "$@"; then as_pass "$name"; else sc_fail "$msg"; fi
+}
+as_summary() { # label, expected in this phase, count before the phase
+  local label=$1 exp=$2 n0=${3:-0} ran=$((AS_N - ${3:-0}))
+  echo "--- assertions $label: $ran ran, $AS_OK passed in total, this phase expects $exp"
+  [ "$ran" -eq "$exp" ] || sc_fail "$label: $ran assertions ran but this drive expects $exp. A count that does not add up means an assertion did not run, and a run where an assertion silently did not run is not a pass whatever else it printed"
+}
+
 sc_log() { adb logcat -d 2>/dev/null | tr -d '\r'; }
 sc_count() { sc_log | grep -cF -- "$1"; }
 sc_say() { echo "--- $*"; }
@@ -36,6 +59,8 @@ sc_frames() { sc_log | grep -o 'frame [0-9][0-9]*' | sed 's/frame //' | sort -n 
 # after the first one. This is the assertion that does not depend on the counts happening to be
 # right on a good day - the surface must not move at all once it exists.
 sc_handoffs() { sc_log | grep -c 'gfx: surface replaced'; }
+# A frame number that exists and is above the one before it.
+sc_frame_rose() { [ -n "$1" ] && [ "$1" -gt "$2" ]; }
 
 # A tap that lands on the app's window, not merely on the screen. Run 48477068365 (16 KB) had three
 # taps that left no touch line at all - another window had focus - and a tap that never arrives is not
@@ -70,14 +95,14 @@ sc_tap() { # x, y -> 0 when the app logged a touch
 }
 
 assert_surface_stable() { # label, seconds
-  local label=$1 secs=$2 c d f0 f1 disp applied ho i
+  local label=$1 secs=$2 c d f0 f1 disp applied ho i n0=$AS_N
   i=0
   while [ "$i" -lt 30 ]; do
     c=$(sc_churn_created)
     [ -n "$c" ] && break
     sleep 1; i=$((i+1))
   done
-  [ -n "$c" ] || sc_fail "$label: the app never logged a surface churn line, so no surface was accounted for"
+  as_check "$label: the app logged a surface churn line" "$label: the app never logged a surface churn line, so no surface was accounted for" [ -n "$c" ]
   d=$(sc_churn_destroyed); f0=$(sc_frames)
   sc_say "$label: steady state for $secs s, starting at created $c destroyed $d frame ${f0:-none}"
   sleep "$secs"
@@ -85,8 +110,8 @@ assert_surface_stable() { # label, seconds
   disp=$(sc_log | grep -c 'insets dispatch #')
   applied=$(sc_log | grep -c 'insets applied #')
   sc_say "$label: after $secs s: created $c destroyed $d frame ${f1:-none}, inset dispatches $disp, applied $applied"
-  [ "$c" = "1" ] || sc_fail "$label: the surface was created $c times in $secs s of steady state; a steady-state launch creates it once. A surface rebuilt on a timer drops frames, burns battery, and on a build that cannot bring EGL up again after a hand-off it stops presenting entirely"
-  [ "$d" = "0" ] || sc_fail "$label: the surface was destroyed $d times in $secs s of steady state; nothing may take it away while the app is only running"
+  as_check "$label: the surface is created once" "$label: the surface was created $c times in $secs s of steady state; a steady-state launch creates it once. A surface rebuilt on a timer drops frames, burns battery, and on a build that cannot bring EGL up again after a hand-off it stops presenting entirely" [ "$c" = "1" ]
+  as_check "$label: the surface is never destroyed" "$label: the surface was destroyed $d times in $secs s of steady state; nothing may take it away while the app is only running" [ "$d" = "0" ]
   # An idle canvas app presents nothing: with no input and nothing animating there is no frame to
   # draw, so "the frame number rose while it sat there" is not a property of a correct app. Run
   # 48467923447 failed on exactly that and the assertion was wrong, not the app: created 1 destroyed
@@ -96,8 +121,7 @@ assert_surface_stable() { # label, seconds
   # not draw. A tap that did not arrive is not evidence about the program.
   local t0 t1
   t0=$(sc_log | grep -c 'touch: window raw=')
-  sc_tap "${SC_TAP_X:-540}" "${SC_TAP_Y:-300}" \
-    || sc_fail "$label: four taps at ${SC_TAP_X:-540},${SC_TAP_Y:-300} never reached the app (touch lines $t0 -> $(sc_log | grep -c 'touch: window raw=')), so the input never got to the window and nothing about drawing was tested"
+  as_check "$label: the tap reaches the app's window" "$label: four taps at ${SC_TAP_X:-540},${SC_TAP_Y:-300} never reached the app (touch lines $t0 -> $(sc_log | grep -c 'touch: window raw=')), so the input never got to the window and nothing about drawing was tested" sc_tap "${SC_TAP_X:-540}" "${SC_TAP_Y:-300}"
   t1=$(sc_log | grep -c 'touch: window raw=')
   i=0
   while [ "$i" -lt 15 ]; do
@@ -106,9 +130,10 @@ assert_surface_stable() { # label, seconds
     sleep 1; i=$((i+1))
   done
   sc_say "$label: the tap reached the app (touch lines $t0 -> $t1), frame $f0 -> ${f1:-none}"
-  [ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] || sc_fail "$label: the app received the touch and drew no frame in 15 s (frame ${f0:-none} -> ${f1:-none}), so the picture is not moving under a finger"
-  [ "$applied" = "1" ] || sc_fail "$label: the insets padding was applied $applied times ($disp dispatches); it must be applied once per instance, before the surface exists, with the rest counted and ignored"
+  as_check "$label: a frame is drawn after the tap" "$label: the app received the touch and drew no frame in 15 s (frame ${f0:-none} -> ${f1:-none}), so the picture is not moving under a finger" sc_frame_rose "$f1" "${f0:-0}"
+  as_check "$label: the inset padding is applied once" "$label: the insets padding was applied $applied times ($disp dispatches); it must be applied once per instance, before the surface exists, with the rest counted and ignored" [ "$applied" = "1" ]
   ho=$(sc_handoffs)
-  [ "$ho" = "1" ] || sc_fail "$label: the gfx layer was handed a surface $ho times in a launch nobody touched; it must be handed exactly one, because a hand-off is the event that a build without the EGL rebuild cannot survive and the event that reset the presented-frame count under the beat"
+  as_check "$label: the gfx layer is handed exactly one surface" "$label: the gfx layer was handed a surface $ho times in a launch nobody touched; it must be handed exactly one, because a hand-off is the event that a build without the EGL rebuild cannot survive and the event that reset the presented-frame count under the beat" [ "$ho" = "1" ]
+  as_summary "$label" 7 "$n0"
   echo "PASS surface: created 1, destroyed 0, one gfx hand-off, over $secs s idle, frame $f0 -> $f1 on a tap, inset dispatches $disp applied 1"
 }
