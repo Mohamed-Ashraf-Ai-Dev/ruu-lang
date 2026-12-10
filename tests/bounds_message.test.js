@@ -49,13 +49,35 @@ test('every bounds message site renders the same text', () => {
   assert.deepEqual(drifted.map((s) => s.where), [], `these sites no longer say "index <i> out of bounds for length <n>":\n${drifted.map((s) => `${s.where}: ${s.line}`).join('\n')}`);
 });
 
+// Every match below is anchored to the whole line, for the same reason the source pattern above is:
+// an unanchored match passes on a message that grew a suffix, and the first version of these three
+// assertions did exactly that - " elements" appended to the C runtime's format still matched
+// /index 9 out of bounds for length 2/. A substring match that cannot fail is not an assertion.
+//
+// The eleven sites above are read from source, and a source pin on a snprintf is a claim about a
+// template: it says the C runtime was written to print this text, not that a compiled program does.
+// Those are different facts, and only the second one is what a caller meets. So this builds a real
+// llvm binary and compares what it prints. It fails, rather than skipping, when the toolchain is
+// missing - a message nobody checked is not a message that matches.
+test('a compiled llvm program prints the same bounds text', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-bounds-cc-'));
+  const file = join(dir, 'bounds.ruu');
+  writeFileSync(file, 'fn main() {\n  let v: Vec<int32> = Vec::from([1, 2]);\n  print(to_string(v[9]));\n}\n');
+  const out = join(dir, 'out');
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', file, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, `the llvm build failed, so this test cannot judge the message:\n${(b.stdout || '') + (b.stderr || '')}`);
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8' });
+  assert.notEqual(r.status, 0, 'a compiled program indexing past the end must not exit 0');
+  assert.match(r.stderr, /^bounds\.ruu:3:20: runtime error \[bounds\] index 9 out of bounds for length 2$/m);
+});
+
 test('the interpreter prints the documented text, at the index expression', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-bounds-'));
   const file = join(dir, 'bounds.ruu');
   writeFileSync(file, 'fn main() {\n  let v: Vec<int32> = Vec::from([1, 2]);\n  print(to_string(v[9]));\n}\n');
   const r = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'run', file], { encoding: 'utf8' });
   assert.notEqual(r.status, 0, 'indexing past the end must not exit 0');
-  assert.match(r.stderr, /bounds\.ruu:3:20: runtime error \[bounds\] index 9 out of bounds for length 2/);
+  assert.match(r.stderr, /^bounds\.ruu:3:20: runtime error \[bounds\] index 9 out of bounds for length 2$/m);
 });
 
 test('v.remove past the end prints the same text, at the call', () => {
@@ -64,5 +86,5 @@ test('v.remove past the end prints the same text, at the call', () => {
   writeFileSync(file, 'fn main() {\n  var v: Vec<int32> = Vec::from([1, 2]);\n  v.remove(9);\n  print("unreached");\n}\n');
   const r = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'run', file], { encoding: 'utf8' });
   assert.notEqual(r.status, 0, 'removing past the end must not exit 0');
-  assert.match(r.stderr, /remove\.ruu:3:11: runtime error \[bounds\] index 9 out of bounds for length 2/);
+  assert.match(r.stderr, /^remove\.ruu:3:11: runtime error \[bounds\] index 9 out of bounds for length 2$/m);
 });
