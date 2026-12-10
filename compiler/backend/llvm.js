@@ -10140,7 +10140,30 @@ FnGen.prototype.call = function (e) {
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       const aliasedArg = !!v.aliased;
+      const beforeClone = v;
       v = this.maybeClone(v); // by-value arguments are copies
+      const clonedHere = v !== beforeClone;
+      // A callee that frees its by-value struct parameter must never be handed the caller's block:
+      // the block it frees has to be one the call site owns. Two shapes are allowed, and they are the
+      // two this file already reasons about. Either maybeClone made a copy right here, or the front
+      // end proved the local dead and marked the argument $owned, so the block passes by move and the
+      // caller cannot read it again. Anything else means the last-use analysis and this free disagree
+      // about who owns the block, and the callee's free would be a use-after-free in the caller - the
+      // one defect class no counter in this repo can see, because the leak counter measures growth
+      // and the double-free detector counts second frees, never reads of freed memory. So the build
+      // refuses instead of emitting, and it names the call rather than a line number, because the
+      // call is what the reader has to look at.
+      // WHAT THIS CATCHES, AND WHAT IT CANNOT. It catches a call site that is neither a copy nor a
+      // move: no clone here and no $owned marker. Measured 2026-12-10 by injecting the mis-mark the
+      // marker is supposed to rule out (the live-out guard in compiler/ir/takes.js disabled), the
+      // argument arrives here marked $owned with no clone, and this check stays silent - a mis-marked
+      // argument is indistinguishable at the call site from a legitimate move, because the marker IS
+      // the claim being checked. So this is a guard against the shape, not a detector for the bug; the
+      // detector for the bug has to establish liveness independently of the marker, and that is its
+      // own item. Do not read a green build here as "no live block was handed over".
+      if (sig.dropStructParams?.has(i) && !clonedHere && !(e.args[i] && e.args[i].$owned === true)) {
+        throw new Error(`call to '${t.fn}' hands the caller's own block to a parameter the callee frees: parameter ${i} is a by-value struct the callee releases, the call site made no copy of the argument, and the argument is not marked as the last use of a local, so nothing proves the caller cannot read the block after the free (in '${this.sig?.name ?? '?'}')`);
+      }
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
         // only use: a Vec::new()/from() expression, or a local made by one (or by an S0 copy) that is never
