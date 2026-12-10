@@ -448,7 +448,10 @@ of failure to read:
 - A stdout whose reader goes away ends the run with 141 (128+SIGPIPE) and nothing on stderr, in
   every harness and in the interpreter and the native backend, so a pipeline sees one exit status
   whichever backend built the program. A closed stderr is ignored. `tests/epipe_exit.test.js`
-  holds all four backends to that.
+  holds all four backends to that. Which errno counts as a closed reader (EPIPE, ECONNRESET,
+  ERR_STREAM_DESTROYED) is defined once, in `compiler/backend/pipe_gone.js`; the js runtime and the
+  wasm harnesses are emitted text, so they carry that function's own source instead of a copy of
+  the list, and `tests/pipe_gone.test.js` checks the predicate and the inlining.
 - `RUU_WASM_TRACE=1` writes every host import and the wasm memory size to stderr before the call
   and again when it returns. The enter line names the import; the missing done line is what proves
   a stall was inside it rather than after it.
