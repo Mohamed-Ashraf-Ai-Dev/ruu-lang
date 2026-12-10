@@ -63,6 +63,13 @@ sc_handoffs() { sc_log | grep -c 'gfx: surface replaced'; }
 sc_frame_rose() { [ -n "$1" ] && [ "$1" -gt "$2" ]; }
 # One application at least, and never more than there were instances to apply it for.
 sc_within() { [ "${1:-0}" -ge 1 ] && [ "${1:-0}" -le "${2:-0}" ]; }
+# The app can only apply padding it was dispatched. applied, instances, dispatches: never more than one
+# application per instance, and an application whenever a dispatch did arrive; with no dispatch at all
+# there is nothing to apply and the app draws edge to edge (masrofy-insets.sh is the proof of that path).
+sc_insets_ok() { # applied, instances, dispatches that carried a non-zero inset
+  [ "${1:-0}" -le "${2:-0}" ] || return 1
+  if [ "${3:-0}" -eq 0 ]; then [ "${1:-0}" -eq 0 ]; else [ "${1:-0}" -ge 1 ]; fi
+}
 
 # A tap that lands on the app's window, not merely on the screen. Run 48477068365 (16 KB) had three
 # taps that left no touch line at all - another window had focus - and a tap that never arrives is not
@@ -110,8 +117,12 @@ assert_surface_stable() { # label, seconds
   sleep "$secs"
   c=$(sc_churn_created); d=$(sc_churn_destroyed); f1=$(sc_frames)
   disp=$(sc_log | grep -c 'insets dispatch #')
+  # Dispatches that carried a non-zero inset. A dispatch of all zeros is the wrapper's full-bleed case
+  # and legitimately applies nothing, so the application count is checked against these, not against
+  # every dispatch line.
+  nzdisp=$(sc_log | grep 'insets dispatch #' | grep -cvE ' l=0 t=0 r=0 b=0 ')
   applied=$(sc_log | grep -c 'insets applied #')
-  sc_say "$label: after $secs s: created $c destroyed $d frame ${f1:-none}, inset dispatches $disp, applied $applied"
+  sc_say "$label: after $secs s: created $c destroyed $d frame ${f1:-none}, inset dispatches $disp ($nzdisp with a non-zero inset), applied $applied"
   as_check "$label: the surface is created once" "$label: the surface was created $c times in $secs s of steady state; a steady-state launch creates it once. A surface rebuilt on a timer drops frames, burns battery, and on a build that cannot bring EGL up again after a hand-off it stops presenting entirely" [ "$c" = "1" ]
   as_check "$label: the surface is never destroyed" "$label: the surface was destroyed $d times in $secs s of steady state; nothing may take it away while the app is only running" [ "$d" = "0" ]
   # An idle canvas app presents nothing: with no input and nothing animating there is no frame to
@@ -144,7 +155,12 @@ assert_surface_stable() { # label, seconds
   # hand-off assertion below failed a build that had handed exactly one surface to exactly one instance.
   # A count that takes in another process's line is a proxy for the thing, not the thing.
   instances=$(sc_log | grep -cE ' [IWEF] ruu +: onCreate start$')
-  as_check "$label: the padding is applied at most once per instance" "$label: the insets padding was applied $applied times across $instances activity instances ($disp dispatches); it must be applied once per instance, before the surface exists, with the rest counted and ignored" sc_within "$applied" "$instances"
+  # Run 48494316796 and 48494308465 failed this with 0 applied across 0 dispatches, on a headless
+  # emulator that sent the app no insets at all in the 60 s window, while run 48493788088 with the same
+  # script got 3 dispatches and applied 1. Demanding an application whether or not the platform sent one
+  # makes the check a statement about the emulator; the standard that holds either way is one application
+  # per instance at most, and an application whenever a dispatch arrived.
+  as_check "$label: the padding is applied once per instance that was dispatched, and never more" "$label: the insets padding was applied $applied times across $instances activity instances ($disp dispatches, $nzdisp of them with a non-zero inset); it must be applied once per instance, before the surface exists, with the rest counted and ignored; only dispatches carrying a non-zero inset require an application, since a full-bleed dispatch applies nothing" sc_insets_ok "$applied" "$instances" "$nzdisp"
   ho=$(sc_handoffs)
   # One per activity instance, not one per launch. This device's cold start sometimes builds two
   # instances (run 48483523863: onCreate at 06:01:17.304 and 06:01:18.767 in one pid), and each of them
