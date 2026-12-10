@@ -109,7 +109,14 @@ import android.location.LocationManager;
 //     This one callback's type is a class (PhoneStateListener), so no proxy can stand in for it:
 //     CallStateWatch subclasses it and posts into the same event buffer the reflect service drains.
 public class MainActivity extends Activity implements SurfaceHolder.Callback {
-  private Thread renderThread;
+  // One program per process, so this is static: a recreated Activity is a new instance whose
+  // instance field was null, which is how run 48456575956 ended up with threads 2300 and 2336 both
+  // running the program, the first still swapping after its window was destroyed and the fault
+  // landing inside eglSwapBuffers. renderLock makes the start decision atomic against a second
+  // surfaceCreated arriving while the first is still starting the thread.
+  private static Thread renderThread;
+  private static final Object renderLock = new Object();
+  private static boolean programStarted;
   // Crash reporting. The render thread and the JNI surface call can fail before
   // anything is drawn, and a phone cannot read the app's private files, so the
   // status also goes on screen and the next launch shows what the last one saw.
@@ -3202,6 +3209,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     loadLibrary();
     if (libLoadError != null) { showFatal("library load failed: " + libLoadError); return; }
     if (libLoadedFrom != null) step("loaded " + libLoadedFrom);
+    final int holdMs = intExtra("ruu_hold_first_swap_ms");
+    if (holdMs > 0) {
+      try { Program.holdFirstSwap(holdMs); step("test hook: holding the first swap for " + holdMs + " ms"); }
+      catch (Throwable t) { showFatal("holdFirstSwap failed: " + t); }
+    }
     root.addView(sv, 0, new FrameLayout.LayoutParams(
         FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
     step("start: surface added");
@@ -3729,8 +3741,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       step("surface-only: surface created, program not started");
       return;
     }
-    showStatus("surface created; starting render thread");
-    if (renderThread == null || !renderThread.isAlive()) {
+    synchronized (renderLock) {
+      if (renderThread != null && renderThread.isAlive()) {
+        // A recreated activity must not start a second program: two threads drawing one native
+        // surface is the crash this whole change exists to remove.
+        step("surface created again; the program thread is already running (one program per process)");
+        showStatus("surface created again; the program thread is already running");
+        return;
+      }
+      showStatus("surface created; starting render thread");
+      programStarted = true;
       // A big stack: the kit draws a widget tree by recursion, and a bionic worker thread gets
       // far less stack than a host's main thread.
       renderThread = new Thread(null, () -> {
@@ -3748,6 +3768,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       renderThread.start();
       watchFirstFrame();
     }
+    blockUiIfAsked();
   }
   @Override public void surfaceChanged(SurfaceHolder h, int fmt, int w, int ht) {
     if (libLoadError != null) { showFatal("library load failed: " + libLoadError); return; }
@@ -3764,6 +3785,61 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
   @Override public void surfaceDestroyed(SurfaceHolder h) {
     if (libLoadError != null) return;
-    try { Program.nativeSurface(null); } catch (Throwable t) { showFatal("surfaceDestroyed failed: " + t); }
+    // The render thread applies the null surface at its next gfx call, and Android frees this
+    // window as soon as this method returns. Returning before that hand-off has been applied lets
+    // a frame in flight swap into a freed window, which is a SIGSEGV inside eglSwapBuffers. So:
+    // hand off, then wait for the render thread to say it applied it, bounded, and if the bound is
+    // missed say so on the fatal path rather than returning as if nothing happened.
+    try { Program.nativeSurface(null); } catch (Throwable t) { showFatal("surfaceDestroyed failed: " + t); return; }
+    boolean acked = true;
+    if (renderThread != null && renderThread.isAlive()) {
+      acked = false;
+      final long deadline = android.os.SystemClock.elapsedRealtime() + SURFACE_ACK_MS;
+      while (android.os.SystemClock.elapsedRealtime() < deadline) {
+        try {
+          if (Program.surfaceAck() != 0) { acked = true; break; }
+        } catch (Throwable t) {
+          // No ack entry in this build (a library built without the gfx layer): nothing to wait for.
+          acked = true;
+          break;
+        }
+        try { Thread.sleep(5); } catch (Throwable ignored) { }
+      }
+    }
+    if (acked) step("surface destroyed; the render thread applied the hand-off");
+    else showFatal("surface destroyed while a frame was still in flight: the render thread did not release it within " + SURFACE_ACK_MS + " ms");
   }
+
+  // How long surfaceDestroyed waits for the render thread to apply the null surface. A frame in
+  // flight is one swap, so this is generous by two orders of magnitude; a swap that never returns
+  // is the case it cannot fix, and that one is reported rather than hidden.
+  private static final int SURFACE_ACK_MS = 1500;
+
+  // Test hooks. Both are inert unless the launch intent carries the extra, and neither changes
+  // what the app does: one holds the first swap so the launch cover's beat has a real no-frame
+  // window to report on, the other freezes the UI thread after the beat has posted once, so a
+  // screenshot can show the beat's seconds standing still. A diagnostic nobody has seen draw is
+  // not a diagnostic.
+  private boolean uiBlockAsked = false;
+
+  private int intExtra(String k) {
+    try {
+      android.content.Intent it = getIntent();
+      return it == null ? 0 : it.getIntExtra(k, 0);
+    } catch (Throwable t) { return 0; }
+  }
+
+  private void blockUiIfAsked() {
+    final int ms = intExtra("ruu_block_ui_ms");
+    if (ms <= 0 || uiBlockAsked) return;
+    uiBlockAsked = true;
+    View anchor = (sv != null) ? sv : root;
+    if (anchor == null) return;
+    anchor.postDelayed(() -> {
+      step("test hook: blocking the UI thread for " + ms + " ms");
+      try { Thread.sleep(ms); } catch (Throwable ignored) { }
+      step("test hook: UI thread unblocked");
+    }, 2500);
+  }
+
 }

@@ -4360,12 +4360,18 @@ function crossEmit(zig, ll, target, opts, prof) {
         // program has presented. The wrapper asks for the second instead of guessing from the surface
         // existing: a surface exists long before anything is drawn on it, and a launch screen that
         // stops at the wrong moment is the bug this pair exists to prevent.
-        rt += `\nextern void ruu_gfx_set_surface(void*, void*);\nextern int64_t ruu_gfx_frames_presented(void);\nvoid ${ssym}(void* env, void* clazz, void* surf) { ruu_gfx_set_surface(env, surf); }\nint64_t ${fsym}(void* env, void* clazz) { (void)env; (void)clazz; return ruu_gfx_frames_presented(); }\n`;
+        const asym = jniName(cls, 'surfaceAck');
+        const hsym = jniName(cls, 'holdFirstSwap');
+        // Two more entries for the lifecycle fix. surfaceAck() answers whether the render thread has
+        // applied the last surface change, which is what lets surfaceDestroyed wait instead of
+        // returning into a window that a frame in flight is still using. holdFirstSwap() is the test
+        // hook that holds the first swap so the launch cover's beat can be photographed with no frame.
+        rt += `\nextern void ruu_gfx_set_surface(void*, void*);\nextern int64_t ruu_gfx_frames_presented(void);\nextern int64_t ruu_gfx_surface_ack(void);\nextern void ruu_gfx_hold_first_swap(int64_t);\nvoid ${ssym}(void* env, void* clazz, void* surf) { ruu_gfx_set_surface(env, surf); }\nint64_t ${fsym}(void* env, void* clazz) { (void)env; (void)clazz; return ruu_gfx_frames_presented(); }\nint64_t ${asym}(void* env, void* clazz) { (void)env; (void)clazz; return ruu_gfx_surface_ack(); }\nvoid ${hsym}(void* env, void* clazz, int64_t ms) { (void)env; (void)clazz; ruu_gfx_hold_first_swap(ms); }\n`;
         // Both entries have to be dynamic: the JVM finds a native method with dlsym, and a symbol
         // the version script keeps local fails the Java call with UnsatisfiedLinkError. The frame
         // counter was missing here while the surface setter was listed, which would have made
         // framesPresented() throw on the device while the build stayed green.
-        exported += ` ${ssym}; ${fsym};`;
+        exported += ` ${ssym}; ${fsym}; ${asym}; ${hsym};`;
       }
       writeFileSync(join(dir, 'exports.map'), `{ global: ${exported} local: *; };\n`);
       target.jni = { cls, sym };
@@ -11558,13 +11564,25 @@ int ruu_run(void) {
 #if defined(RUU_ANDROID)
   ruu_android_set_gfx_dir();
 #endif
-  if (_setjmp(ruu_jb)) { ruu_jb_armed = 0; return 1; }
+  // One program per process. Two run() calls in one process are two programs drawing to one
+  // native surface from two threads: run 48456575956 shows threads 2300 and 2336 both running
+  // this program, the first still swapping after its window was destroyed, and a SIGSEGV inside
+  // eglSwapBuffers. The wrapper no longer starts a second one; this refuses it as well, so a
+  // wrapper regression cannot bring it back silently. Cleared on every exit path, so a program
+  // that returns and is started again by a later surface is not refused.
+  static int ruu_run_active = 0;
+  if (__atomic_exchange_n(&ruu_run_active, 1, __ATOMIC_ACQ_REL)) {
+    __android_log_write(4, "ruu", "run: a program is already running in this process; refusing a second run");
+    return 3;
+  }
+  if (_setjmp(ruu_jb)) { ruu_jb_armed = 0; __atomic_store_n(&ruu_run_active, 0, __ATOMIC_RELEASE); return 1; }
   ruu_jb_armed = 1;
   ruu_step("run: main entered");
   main(0, 0);
   ruu_jb_armed = 0;
   ruu_step("run: main returned");
   if (ruu_gfx_auto_present) ruu_gfx_auto_present(); // no-op unless the program drew but never presented
+  __atomic_store_n(&ruu_run_active, 0, __ATOMIC_RELEASE);
   return 0;
 }
 #else
@@ -17026,6 +17044,15 @@ static void* g_gfx_pend_win = 0;
 static int g_gfx_pend = 0;
 static int g_gfx_lock = 0;
 static int64_t g_gfx_shown_gen = 0;
+// Asked by the wrapper's UI thread: has the render thread applied the last surface change yet?
+// Android frees the window as soon as surfaceDestroyed returns, so the wrapper waits for 1 here
+// before returning. 1 means nothing is pending, which is the only state in which the window it is
+// about to hand back to the system is not in use by a frame in flight.
+int64_t ruu_gfx_surface_ack(void) { return __atomic_load_n(&g_gfx_pend, __ATOMIC_ACQUIRE) ? 0 : 1; }
+// A launch can hold its first swap so the launch cover's beat has a real no-frame window to report
+// on. Set before the render thread starts, consumed once by the first ruu_gfx_swap, inert at 0.
+static int64_t g_gfx_hold_first_swap_ms = 0;
+void ruu_gfx_hold_first_swap(int64_t ms) { g_gfx_hold_first_swap_ms = ms > 0 ? ms : 0; }
 // How many frames have reached the window. The wrapper's launch screen needs exactly this number:
 // it holds the splash colour over the surface, and the only honest moment to stop saying the splash
 // is what you are looking at is the frame the program presents over it. Counted at the one place a
@@ -17227,6 +17254,18 @@ int64_t ruu_gfx_swap(void) {
     static int warned = 0;
     if (!warned) { warned = 1; __android_log_write(4, "ruu", "gfx swap: no EGL surface (bring-up failed); nothing can be displayed"); }
     return 0;
+  }
+  if (g_gfx_hold_first_swap_ms > 0) {
+    int64_t hms = g_gfx_hold_first_swap_ms;
+    g_gfx_hold_first_swap_ms = 0;
+    char hb[96];
+    snprintf(hb, sizeof hb, "gfx: holding the first swap for %lld ms (test hook)", (long long)hms);
+    __android_log_write(4, "ruu", hb);
+    struct timespec hts;
+    hts.tv_sec = (long)(hms / 1000);
+    hts.tv_nsec = (long)((hms % 1000) * 1000000L);
+    nanosleep(&hts, 0);
+    __android_log_write(4, "ruu", "gfx: hold released; swapping the first frame");
   }
   ruu_gfx_resolve_present(); // no-op unless the resolve FBO is enabled
   ruu_gfx_diag_first_frame();
