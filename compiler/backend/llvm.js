@@ -5255,7 +5255,7 @@ class Generator {
 
   globalConst(it) {
     const v = literalOf(it.value);
-    if (!v) throw new UnsupportedByBackend('llvm', it, `const '${it.name}' is not a literal; only literal const values are in the llvm backend yet`);
+    if (!v) throw new UnsupportedByBackend('llvm', it, `const '${it.name}': this initializer is not a compile-time constant the llvm backend can emit. A constant expression - literals, an earlier const, parentheses, integer + - * and unary minus, bool ! && || and comparisons - is folded by the front end before any backend sees it; what is left here is a call, a struct literal, or an expression that would trap at run time (division by zero, or an integer result that does not fit its type), and those are not folded because the trap has to stay where the program would have hit it`);
     if (v.lty === 'ptr') this.consts.set(it.name, new V('ptr', this.stringGlobal(v.text), 'string', it.value.ty));
     else this.consts.set(it.name, v);
   }

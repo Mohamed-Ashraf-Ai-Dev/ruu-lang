@@ -1,0 +1,7 @@
+const BIG: int64 = 9223372036854775807;
+const WRAP: int64 = BIG + 1;
+
+fn main() -> Result<()> {
+  print(to_string(WRAP));
+  return core::ok(());
+}

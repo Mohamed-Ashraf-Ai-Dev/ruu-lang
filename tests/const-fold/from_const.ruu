@@ -1,0 +1,16 @@
+const A: int64 = 5;
+const B: int64 = A + 1;
+const C: int64 = (B * 2) - 3;
+const NEG: int64 = -A;
+const LESS: bool = A < B;
+const BOTH: bool = LESS && true;
+
+fn main() -> Result<()> {
+  print("A=" + to_string(A));
+  print("B=" + to_string(B));
+  print("C=" + to_string(C));
+  print("NEG=" + to_string(NEG));
+  print("LESS=" + to_string(LESS));
+  print("BOTH=" + to_string(BOTH));
+  return core::ok(());
+}
