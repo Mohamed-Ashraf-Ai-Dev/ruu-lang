@@ -460,6 +460,37 @@ until adb logcat -d | grep -q 'masrofy surface_regen'; do
 done
 echo "back in the foreground after ~${i}s"
 shot 13_resume
+# What a regeneration costs, measured as two cases because one number that mixes them says nothing:
+# the same size (background and back, which he does constantly) and a different size (rotate, which
+# changes the width the layout is built for). The counters are read from the frame the app printed
+# first after the regeneration, and the case says loudly when the surface did not change, because a
+# case that regenerated nothing must not be read as a cheap regeneration.
+regen_case() { # name
+  local name=$1 rl pf p b
+  rl=$(adb logcat -d | tr -d '\r' | awk '/masrofy surface_regen/{l=$0} END{print l}')
+  if [ -z "$rl" ]; then
+    echo "::notice::regen $name: no surface_regen line after this case, so the surface did not change here and this case measured nothing"
+    return 0
+  fi
+  pf=$(adb logcat -d | tr -d '\r' | awk '/masrofy surface_regen/{seen=1; next} seen && /masrofy perf /{print; exit}')
+  p=$(echo "$pf" | sed -n 's/.* paint \([0-9]*\) blit.*/\1/p')
+  b=$(echo "$pf" | sed -n 's/.* blit \([0-9]*\) .*/\1/p')
+  if [ -z "$p" ]; then
+    echo "::notice::regen $name: the surface changed and no frame followed it, so the cost of the regenerated frame was not recorded"
+    return 0
+  fi
+  echo "regen $name: $(echo "$rl" | sed 's/.*masrofy surface_regen //'), and the first frame after it paint $p ms + blit $b ms (emulator)"
+  echo "regen $name counters on that frame: $(echo "$pf" | sed -n 's/.* shadow /shadow /p')"
+}
+regen_case "same size (background and back)"
+adb shell settings put system accelerometer_rotation 0 >/dev/null 2>&1 || true
+adb shell settings put system user_rotation 1 >/dev/null 2>&1 || true
+sleep 5
+shot 13b_rotated
+regen_case "different size (rotated)"
+adb shell settings put system user_rotation 0 >/dev/null 2>&1 || true
+sleep 4
+shot 13c_back_upright
 
 # Launch two of two: the same install, launched again in the same run. Nothing dexopts this time,
 # so the gap between the two launches is the install-time compilation window measured rather than
