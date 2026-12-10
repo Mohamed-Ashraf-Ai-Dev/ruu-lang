@@ -468,3 +468,22 @@ The limits, which are part of the observation:
 - It says nothing about the classes where llvm is the stricter check, which is most of them: a native
   build reports wrong values a sandbox cannot see, because the sandbox has no idea what the program
   meant to print.
+
+## The divzero row, and where its provenance lives
+
+`tests/divzero` holds two hand-authored fixtures, `div_zero.ruu` (`/`) and `rem_zero.ruu` (`%`),
+and `tests/divzero_contract.test.js` runs each on all four backends. Measured, not assumed:
+
+| fixture | interpreted | js | llvm | wasm |
+| --- | --- | --- | --- | --- |
+| `div_zero.ruu` | `div_zero.ruu:7:15: runtime error [divzero] division by zero`, exit 1 | the same | the same | the same |
+| `rem_zero.ruu` | `rem_zero.ruu:6:15: runtime error [divzero] remainder by zero`, exit 1 | the same | the same | the same |
+
+Both fixtures print `before` first and `after` never, so the trap is at the operator and not at a
+call that returns early. The rule the table is evidence for is in docs/REFERENCE.md section 2; the
+citation is in the test's own comment. This table belongs here rather than next to the rule: it is
+a measurement of four runtimes on one machine, not part of the specification.
+
+The limit: x86_64 emulator and the CI device job only. The real ARM64 device has never been
+tested, and nothing in this row depends on the ABI or the hardware - a trap is a diagnostic and an
+exit status on every target.
