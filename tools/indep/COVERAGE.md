@@ -564,3 +564,39 @@ which is the gate: deleting one citation reddens the run and names the export at
 What this file does NOT claim: that 21 citations mean 21 verified behaviours. A citation says where
 the rule came from, and the fixtures say whether the compiler agrees; neither says the doc line is
 correct, and a doc line that is wrong would be cited faithfully by a wrong model.
+
+## The 52 units are the model's vocabulary, not the language's
+
+A construct the generator cannot emit is absent from every differential run, and that absence reads
+as coverage in exactly the way a `%`-by-zero that only ever emitted `/` did. So the question is not
+which units are drawn rarely, it is which constructs can never be drawn at all.
+
+This is a first pass over the reference's own sections against `UNIT_NAMES`, and it is deliberately
+not a claim of completeness: it lists what the reference describes and what the generator can reach.
+
+| construct | in the corpus | if not, why |
+| --- | --- | --- |
+| integers, widths, overflow, u64, i128 | `arith`, `u64`, `widths`, `i128` | covered |
+| decimal and money arithmetic | `dec`, `money` | covered |
+| strings, unicode, code points | `str`, `unicode` | covered |
+| `Vec`, arrays, tuples, structs, enums, optionals, Result | `vec`, `vec2`, `array`, `tuple`, `struct`, `enum`, `opt`, `result` | covered |
+| generics, closures, closure captures, owned-field drops | `generic`, `closure`, `closurecap`, `ownedfield` | covered |
+| contracts: require, ensure, invariants, assert, verify | `contract`, `contractfail` | covered, and the six trigger sites are in tests/contract_family.test.js rather than in the generator |
+| trait objects and dispatch | `dynval`, `dynfield`, `dynret`, `dynvec`, `dynopt`, `dynbranch`, `traitenum`, `traitprim`, `dynvecelem` | covered, and four of them refuse on llvm and wasm by declaration |
+| traps, recursion, loops, block tails, pointers in `if` | `trap`, `recursion`, `loop`, `blocktail`, `ifptr` | covered |
+| `secret`, `secureid`, timestamps, bytes | `secret`, `secureid`, `timestamp`, `bytes` | covered |
+| module-level variables | `modvar` | covered |
+| **async and await** | none | not a unit: the checker's gate is narrow (int64 only, no methods, no contracts) and a program that fails the gate is a compile error, so a unit would test the refusal rather than the feature |
+| **concurrency: spawn, join, channels, atomics, mutexes** | none | not a unit: needs threads and a wall-clock budget, and the leak fixtures are the only places this lane touches it. A hang in a worker is invisible to every unit here |
+| **modules and imports** | none | not a unit: the generator emits one file, and a multi-file program is a different fixture shape (tests/round9_semantics.test.js has one) |
+| **`rule` declarations** | none | not a unit: `rule` is a function with a mandatory contract, and the contract family covers the clauses; the extra check is a parse error, not a run-time behaviour |
+| **`old()` in ensure** | none | not a unit: the reference's own example is the only exercise, and no fixture asserts its value |
+| **unsafe, atomic, extern C** | none | not a unit: these need a native target and a foreign symbol, so a generated program could only test the interpreter's refusal |
+| **json, filesystem, network, process, wasm host functions** | none | not a unit: they need a capability the generator does not have (a file, a socket, a process, a module import object) |
+| **iterators (`iter` module)** | none | not a unit yet: reachable without any capability, so this one is a genuine gap rather than an unreachable construct |
+| **`core::type_name`, reflect** | partly, through `dynval` | `type_name` itself is not asserted anywhere |
+| packages, LSP, site, `fmt` | none | out of scope for a program differential: they are commands, not program behaviour |
+
+The two entries worth acting on are the iterators, which are reachable and missing, and `old()`,
+whose value nothing asserts. The rest are unreachable for a stated reason, which is a different fact
+from being covered and is written here so it cannot be mistaken for either.

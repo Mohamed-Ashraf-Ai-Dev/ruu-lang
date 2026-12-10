@@ -99,8 +99,10 @@ export function decMul(a, b) {
 export const ROUNDING_MODES = ['down', 'up', 'floor', 'ceil', 'half_up', 'half_down', 'half_even'];
 
 // div_round(a, b, scale, mode): round a/b to `scale` decimal places with the named mode.
-// UNSPECIFIED (10 Dec 2026): docs/REFERENCE.md does not state this; the model asserts it and no doc line backs it.
-// The seven modes are named in docs/REFERENCE.md section 15; what each one rounds to is not stated.
+// docs/REFERENCE.md section 2, decimal and money: "The seven modes are `down` (toward zero), `up`
+// (away from zero), `floor`, `ceil`, `half_up`, `half_down` and `half_even`", and the runnable block
+// in that section prints what each one gives for 10.00d / 3d at scale 2. So the meanings are stated;
+// the block is the fixture that measures them.
 export function divRound(a, b, scale, mode) {
   if (b.v === 0n) { const e = new Error('division by zero'); e.trap = 'divzero'; throw e; }
   const num = a.v * 10n ** BigInt(b.s + scale);
@@ -150,8 +152,9 @@ export function decLiteral(d) {
 export const utf8Len = (s) => BigInt(Buffer.byteLength(s, 'utf8'));
 
 // ---- Vec<int64> ----
-// UNSPECIFIED (10 Dec 2026): docs/REFERENCE.md does not state this; the model asserts it and no doc line backs it.
-// Vec<T> is documented in docs/REFERENCE.md section 2; the exact wording of each bound message is not.
+// docs/REFERENCE.md section 2: a run-time index is checked and traps with `[bounds]`. The CLASS is
+// stated; the exact wording of the message is not, so the wording below is
+// UNSPECIFIED (10 Dec 2026) and is what the model asserts rather than what a doc line backs.
 export class MVec {
   constructor(items = []) { this.items = items.slice(); }
   push(x) { this.items.push(x); }
@@ -215,8 +218,9 @@ export const contractMessages = {
 // `to_string` of a float prints the shortest round-tripping decimal, with ".0" on an integral
 // value and "0.0" for both zeros. Confirmed against the reference for 1.0, 0.5, -2.25, 100.0,
 // 1e21, 1e-7, 1/3, 123456789.0, 0.0 and -0.0 in tests/indep_model.test.js.
-// UNSPECIFIED (10 Dec 2026): docs/REFERENCE.md does not state this; the model asserts it and no doc line backs it.
-// The forms below were checked against the reference's own output, which is not a doc line for the rule.
+// docs/REFERENCE.md section 15, string: `parse_float("-0")` is negative zero, which "prints as `0.0`
+// like every other float zero". The zero case is stated; the shortest-round-trip form for every other
+// value is UNSPECIFIED (10 Dec 2026), checked against the reference's own output rather than a rule.
 export function floatToString(x) {
   if (x === 0) return '0.0';
   if (Number.isInteger(x) && Math.abs(x) < 1e21) return x.toFixed(1);
