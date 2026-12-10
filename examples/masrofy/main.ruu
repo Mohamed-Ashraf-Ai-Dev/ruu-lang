@@ -41,6 +41,12 @@ extern "C" fn ruu_gfx_blit_setup_us() -> int64;
 // first blit after it compile one again, and this says whether that is what the setup time is.
 extern "C" fn ruu_gfx_blit_prog_builds() -> int64;
 extern "C" fn ruu_gfx_blit_prog_builds_total() -> int64;
+// How many EGL surfaces were built and taken down, and how many contexts. A size change destroys the
+// surface and builds a new one, so this says whether the change frame's swap is a first-present on a
+// new buffer queue rather than a cost of drawing.
+extern "C" fn ruu_gfx_egl_surf_creates() -> int64;
+extern "C" fn ruu_gfx_egl_surf_destroys() -> int64;
+extern "C" fn ruu_gfx_egl_ctx_creates() -> int64;
 extern "C" fn ruu_gfx_blit_texspec_us() -> int64;
 extern "C" fn ruu_gfx_blit_upload_us() -> int64;
 extern "C" fn ruu_gfx_blit_draw_us() -> int64;
@@ -470,6 +476,8 @@ fn main() {
           + " work " + gfx::work_stats()
           // The blit's own split, in microseconds, from the last blit and the last swap of this frame:
           // the bytes say how much went up and these say where the time went.
+          + " egl surf " + to_string(unsafe { ruu_gfx_egl_surf_creates() }) + "/" + to_string(unsafe { ruu_gfx_egl_surf_destroys() })
+          + " ctx " + to_string(unsafe { ruu_gfx_egl_ctx_creates() })
           + " blitsplit builds " + to_string(unsafe { ruu_gfx_blit_prog_builds() })
           + "/" + to_string(unsafe { ruu_gfx_blit_prog_builds_total() })
           + " setup " + to_string(unsafe { ruu_gfx_blit_setup_us() })

@@ -112,7 +112,7 @@ test('the drawing work is counted per frame, by class, on the frame line', { ski
   assert.ok(last, 'the app drew no frame at all, so nothing here is a measurement');
   // The clear covers the whole canvas, so its pixel count is the canvas and not a guess: 1080x2400.
   assert.match(last, /work clear 1\/2592000\/\d+ rects \d+\/\d+ spans \d+\/\d+ brects \d+\/\d+ pxset \d+ pxget \d+/, `the frame line carries no work breakdown: ${last}`);
-  assert.match(last, /blitsplit builds \d+\/\d+ setup \d+ texspec \d+ upload \d+ draw \d+ swap \d+/, `the frame line carries no blit split: ${last}`);
+  assert.match(last, /egl surf \d+\/\d+ ctx \d+ blitsplit builds \d+\/\d+ setup \d+ texspec \d+ upload \d+ draw \d+ swap \d+/, `the frame line carries no blit split: ${last}`);
   // The host has no GL program to build, so the count must read exactly 0 here. A non-zero on the host
   // would mean the field is being fed from something other than the compile it is meant to report.
   const builds = Number(/blitsplit builds (\d+)\/\d+/.exec(last)[1]);

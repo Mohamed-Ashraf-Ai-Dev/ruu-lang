@@ -350,6 +350,12 @@ int64_t ruu_gfx_blit_bytes(void) { return g_blit_bytes; }
 // stays zero: it keeps the field on the frame line, and a zero here on the host means nothing.
 static long long g_blit_prog_builds = 0;
 int64_t ruu_gfx_blit_prog_builds(void) { return 0; }
+// The host has no EGL surface or context, so these read 0: the field is on the frame line so a reader
+// can tell a host frame from a device frame, and a non-zero here would mean the field is fed from
+// something other than the calls it names.
+int64_t ruu_gfx_egl_surf_creates(void) { return 0; }
+int64_t ruu_gfx_egl_surf_destroys(void) { return 0; }
+int64_t ruu_gfx_egl_ctx_creates(void) { return 0; }
 int64_t ruu_gfx_blit_prog_builds_total(void) { return g_blit_prog_builds; }
 static long long g_blit_setup_us = 0, g_blit_texspec_us = 0, g_blit_upload_us = 0, g_blit_draw_us = 0, g_blit_swap_us = 0;
 int64_t ruu_gfx_blit_setup_us(void) { return g_blit_setup_us; }

@@ -18,7 +18,7 @@ const LINE =
   'lay lays=38 cap=256 masks glyph_masks=171 cells=9000 lookups=500 hits=400 bakes=171 bake_ms=3 ' +
   'blitcalls 40 blitbytes 356000000 surfsets 12 surfwins 3 ' +
   'work clear 1/2592000/3 rects 513/250239 spans 52449/357525 brects 0/0 pxset 16025 pxget 0 ' +
-  'blitsplit builds 2/3 setup 150000 texspec 100 upload 18000 draw 40 swap 2000 ' +
+  'egl surf 3/2 ctx 1 blitsplit builds 2/3 setup 150000 texspec 100 upload 18000 draw 40 swap 2000 ' +
   'mk 202612 screen 0';
 
 const DRIVE = readFileSync('.github/ci/masrofy-drive.sh', 'utf8');
