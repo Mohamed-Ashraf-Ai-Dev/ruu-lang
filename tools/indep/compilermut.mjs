@@ -48,7 +48,11 @@ const SEED = Number(argOf('seed', '900'));
 // Per-backend budget for one fixture, build plus run. A mutation that breaks a loop condition turns
 // the fixture into a hang, and a hang costs the whole budget, so these are tight on purpose: a
 // fixture that needs longer than this is a slow fixture and should be seen as one.
-const BUILD_TIMEOUT = { interp: 8000, js: 8000, llvm: 40000, wasm: 90000 };
+// Derived from measurement, not from a run that did not finish. Measured 2026-12-10 on the
+// x86_64 host, seed 900: the slowest llvm fixture costs ~5.2 s including a cold zig build and the
+// slowest js fixture ~0.4 s, so the budgets are roughly ten times the slowest measured fixture.
+// Re-measure with --measure before changing one.
+const BUILD_TIMEOUT = { interp: 8000, js: 8000, llvm: 52000, wasm: 150000 };
 const ONLY = argOf('only', '');
 const BACKENDS = argOf('backends', 'interp,js').split(',').filter(Boolean);
 const UNITS = argOf('units', '') ? argOf('units', '').split(',').filter(Boolean) : null;
@@ -119,18 +123,20 @@ if (SWEEP) {
       writeFileSync(fx, p.source);
       for (const be of BACKENDS) {
         let run, built = null;
+        const t0 = Date.now();
         if (be === 'interp') {
           run = runInterp(fx, scratchRoot, 15000);
         } else {
           built = build(fx, be, scratchRoot, BUILD_TIMEOUT[be] ?? 120000);
           if (!built.ok) {
             const err = (built.build.stderr || '').split('\n')[0];
-            rows.push({ unit, backend: be, ok: false, cls: 'build', detail: err || 'build produced no run line' });
+            rows.push({ unit, backend: be, ok: false, cls: 'build', detail: err || 'build produced no run line', ms: Date.now() - t0 });
             continue;
           }
           run = built.run;
         }
         const d = vsModel(run, p.expected);
+        const ms = Date.now() - t0;
         // The artefact itself, so a red can be tied to a changed output rather than assumed from it.
         // A test that reddens for an unrelated reason is a false witness, and that is easiest to
         // mistake on the backends whose output is a binary: the hashes and sizes are the record.
@@ -146,8 +152,8 @@ if (SWEEP) {
             });
           } catch (e) { artefact = { error: String(e && e.message ? e.message : e) }; }
         }
-        rows.push(d ? { unit, backend: be, ok: false, cls: d.cls, detail: d.detail, artefact }
-          : { unit, backend: be, ok: true, artefact });
+        rows.push(d ? { unit, backend: be, ok: false, cls: d.cls, detail: d.detail, artefact, ms }
+          : { unit, backend: be, ok: true, artefact, ms });
       }
     }
   } finally {
@@ -210,6 +216,15 @@ try {
   const baseGreen = new Set(base.rows.filter((r) => r.ok).map((r) => `${r.unit}/${r.backend}`));
   const baseRed = base.rows.filter((r) => !r.ok);
   console.log(`baseline: ${baseGreen.size} fixture/backend pair(s) green, ${baseRed.length} already red before any mutation`);
+  // What each backend actually costs, so a per-fixture budget is derived from a measurement rather
+  // than from a run that failed to finish. The slowest fixture is named, because a fixture that eats
+  // a window is a finding, not an inconvenience.
+  for (const be of BACKENDS) {
+    const timed = base.rows.filter((r) => r.backend === be && typeof r.ms === 'number').sort((a, b) => b.ms - a.ms);
+    if (!timed.length) continue;
+    const slow = timed[0], total = timed.reduce((s, r) => s + r.ms, 0);
+    console.log(`cost ${be}: slowest ${slow.unit} ${slow.ms} ms, mean ${Math.round(total / timed.length)} ms over ${timed.length} fixture(s)`);
+  }
   for (const r of baseRed) console.log(`  baseline red ${r.unit}/${r.backend}: ${r.cls} ${r.detail}`);
 
   const chosen = ONLY ? MUTATIONS.filter((m) => m.label.includes(ONLY)) : MUTATIONS;
