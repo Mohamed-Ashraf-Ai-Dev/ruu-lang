@@ -25,6 +25,8 @@ import ui;
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_ready() -> int64;
 extern "C" fn ruu_gfx_surface_gen() -> int64;
+extern "C" fn ruu_gfx_blit_calls() -> int64;
+extern "C" fn ruu_gfx_blit_bytes() -> int64;
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
 extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
@@ -432,6 +434,10 @@ fn main() {
           // shows up as a jump on the first frame after it and nowhere else. Both go before " mk " so
           // the mk and screen readers, which read from the end of the line, keep working.
           + " lay " + shapedraw::lay_stats() + " masks " + shapedraw::mask_stats()
+          // How many times the canvas went to the GPU and how many bytes each time, counted not
+          // timed: one canvas-sized upload after a surface change is correct, two is the defect. Also
+          // before " mk ", for the same reason as the caches.
+          + " blitcalls " + to_string(unsafe { ruu_gfx_blit_calls() }) + " blitbytes " + to_string(unsafe { ruu_gfx_blit_bytes() })
           + " mk " + to_string(a.mk) + " screen " + to_string(a.screen));
         if frames == 1 {
           print("masrofy first_frame swapped");

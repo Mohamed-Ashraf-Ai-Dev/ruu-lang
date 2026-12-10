@@ -17029,6 +17029,13 @@ static void* g_gfx_cfg = 0;
 static unsigned int g_fb_tex = 0;
 static int64_t g_fb_tex_w = 0, g_fb_tex_h = 0;
 static void* g_gfx_surf = 0;
+// Upload accounting, counted rather than timed: how many times the canvas went to the GPU and how
+// many bytes each time. A surface change makes the whole canvas dirty, so ONE upload of the canvas
+// is correct behaviour and the question is only whether the path is being rebuilt or paid twice; a
+// byte count answers that on any runner, which a millisecond figure on an emulator cannot.
+static int64_t g_blit_calls = 0, g_blit_bytes = 0;
+int64_t ruu_gfx_blit_calls(void) { return g_blit_calls; }
+int64_t ruu_gfx_blit_bytes(void) { return g_blit_bytes; }
 static int64_t g_gfx_w = 0, g_gfx_h = 0;
 // Every surface change bumps this counter. A program cannot detect a re-created surface through
 // ruu_gfx_ready(): ready() brings the surface up itself, so a poll of it always sees 1 and the
@@ -17176,7 +17183,13 @@ static int ruu_gfx_egl_up(void) {
   ruu_step("gfx: eglCreateWindowSurface");
   g_gfx_surf = eglCreateWindowSurface(g_gfx_dpy, c, g_gfx_win, 0);
   if (!g_gfx_surf) { ruu_gfx_egl_fail("eglCreateWindowSurface"); return 0; }
-  g_gfx_gen++;
+  // NOT a generation bump. The generation means "the wrapper handed us a new window", and this
+  // bring-up is the program's own response to it: bumping here told a polling program that a second
+  // surface change had arrived, so every resume repainted the whole app twice - once for the
+  // wrapper's new window and once for the runtime's own answer to it. A program that compares the
+  // generation (examples/masrofy/main.ruu does) counted the second one as a new surface.
+  // g_gfx_shown_gen is left stale here on purpose: the new EGL surface has no picture until the
+  // next swap, and that is exactly what makes ruu_gfx_sleep's repaint path fire for an idle app.
   ruu_step("gfx: eglMakeCurrent");
   if (eglMakeCurrent(g_gfx_dpy, g_gfx_surf, g_gfx_surf, g_gfx_ctx) != 1) { ruu_gfx_egl_fail("eglMakeCurrent"); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; return 0; }
   ruu_step("gfx: up");
@@ -17678,6 +17691,8 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
     g_fb_tex_h = g_fb_h;
   }
   glTexSubImage2D(RUU_GL_TEXTURE_2D, 0, 0, 0, (int)g_fb_w, (int)g_fb_h, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, g_fb);
+  g_blit_calls += 1;
+  g_blit_bytes += (int64_t)g_fb_w * (int64_t)g_fb_h * 4;
   glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MIN_FILTER, RUU_GL_NEAREST);
   glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MAG_FILTER, RUU_GL_NEAREST);
   glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_WRAP_S, RUU_GL_CLAMP_TO_EDGE);

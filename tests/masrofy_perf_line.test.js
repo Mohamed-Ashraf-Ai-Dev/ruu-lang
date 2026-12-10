@@ -16,6 +16,7 @@ const LINE =
   '12-10 20:16:11.983  3482  3562 I ruu     : masrofy perf input 0 paint 201 blit 324 frame 320 ' +
   't 1796933765518 shadow hits=1743 builds=12 entries=12 build_ms=428 mask_ms=48 blur_ms=373 ' +
   'lay lays=38 cap=256 masks glyph_masks=171 cells=9000 lookups=500 hits=400 bakes=171 bake_ms=3 ' +
+  'blitcalls 40 blitbytes 356000000 ' +
   'mk 202612 screen 0';
 
 const DRIVE = readFileSync('.github/ci/masrofy-drive.sh', 'utf8');

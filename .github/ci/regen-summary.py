@@ -53,6 +53,7 @@ REGEN = re.compile(
 PERF = re.compile(
     r"masrofy perf input (\d+) paint (\d+) blit (\d+) frame (\d+) t (\d+) "
     r"shadow hits=(\d+) builds=(\d+) entries=(\d+) build_ms=(\d+) mask_ms=(\d+) blur_ms=(\d+)")
+BLIT = re.compile(r"blitcalls (\d+) blitbytes (\d+)")
 WINDOW = 15
 PRE = 5
 STEADY_LIMIT_PERMILLE = 1250
@@ -84,9 +85,11 @@ def main(argv):
         p = PERF.search(line)
         if not p:
             continue
+        b = BLIT.search(line)
         f = dict(paint=int(p.group(2)), blit=int(p.group(3)), frame=int(p.group(4)),
                  hits=int(p.group(6)), builds=int(p.group(7)), build_ms=int(p.group(9)),
-                 mask_ms=int(p.group(10)), blur_ms=int(p.group(11)))
+                 mask_ms=int(p.group(10)), blur_ms=int(p.group(11)),
+                 blitcalls=int(b.group(1)) if b else 0, blitbytes=int(b.group(2)) if b else 0)
         if not regens:
             pre.append(f)
             if len(pre) > PRE:
@@ -175,6 +178,21 @@ def main(argv):
     for idx, seg in enumerate(segs):
         if not seg:
             continue
+        # The upload, counted: how many times the canvas went to the GPU across this change and how
+        # many bytes, against the canvas's own size. One canvas-sized upload after a surface change is
+        # correct behaviour - the whole canvas is dirty - and two is the double work; a byte count
+        # says which on any runner, where a millisecond figure on an emulator cannot.
+        before = pre[-1] if idx == 0 else (segs[idx - 1][-1] if segs[idx - 1] else pre[-1])
+        up_calls = seg[-1]["blitcalls"] - before["blitcalls"]
+        up_bytes = seg[-1]["blitbytes"] - before["blitbytes"]
+        try:
+            dw, dh = (int(v) for v in regens[idx]["dims"].split("x"))
+            canvas_bytes = dw * dh * 4
+        except ValueError:
+            canvas_bytes = 0
+        multiples = f"{up_bytes / canvas_bytes:.2f}" if canvas_bytes else "unknown"
+        print(f"::notice::{label}: change {idx + 1} uploaded {up_bytes} bytes in {up_calls} call(s), "
+              f"and one canvas is {canvas_bytes} bytes, so that is {multiples} canvas(es)")
         seg_total = sum(f["paint"] + f["blit"] for f in seg)
         print(f"::notice::{label}: change {idx + 1} (gen {regens[idx]['gen']}, {regens[idx]['dims']}, "
               f"canvas call {regens[idx]['canvas_ms']} ms inside its first frame) cost {seg_total} ms "
