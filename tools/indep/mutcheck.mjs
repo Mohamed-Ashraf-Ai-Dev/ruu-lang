@@ -44,7 +44,7 @@ const only = argOf('only', '');
 // mutation may not go UP. It only ever comes down, and when the last one lands the ceiling is 0 and
 // the gate is a completeness gate without anyone deciding to tighten it. The ceiling travels with
 // the map so a change to one is visible next to the other.
-const MAX_UNMAPPED = 1;
+const MAX_UNMAPPED = 0;
 
 const MUTATIONS = {
   contract: [
@@ -115,6 +115,12 @@ const MUTATIONS = {
   secureid: [{ label: 'the id is compared with itself instead of the other id', from: 'print(to_string(a == b));', to: 'print(to_string(a == a));' }],
   secret: [{ label: 'a secret is compared with the other secret', from: 'print(to_string(crypto::secret_eq(k, k)));', to: 'print(to_string(crypto::secret_eq(k, j)));' }],
   refs: [{ label: 'the mutation adds a different amount', from: 'bump0(&mut s, 5);', to: 'bump0(&mut s, 6);' }],
+  // The map and set unit. The obvious mutations here do not change the answer: map_get is asked for a
+  // key that was just set, so its ?? fallback never runs, and map_has is asked about "zzz", which no
+  // seed can make a key, so flipping it to a real key would be a no-op for every seed but the one it
+  // was written against. The length is the one number in the unit that always moves, and it is the
+  // unit's first assertion, so an off-by-one there is a real behaviour change on any seed.
+  mapset: [{ label: 'the map length is off by one', from: 'print(to_string(collections::map_len(&m)));', to: 'print(to_string(collections::map_len(&m) + 1));' }],
 };
 
 const root = mkdtempSync(join(tmpdir(), 'mutcheck-'));
