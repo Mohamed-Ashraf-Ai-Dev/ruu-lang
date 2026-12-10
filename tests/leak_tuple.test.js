@@ -66,16 +66,39 @@ test('a tuple block is freed, local and returned, and the struct path does not m
   assert.ok(zigOk, 'zig is missing: this test is the only regression guard for the tuple free and must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const so = shim();
-  const expected = { tuple_local: 0, tuple_call: 0, tuple_call_indirect: 0, destructure_call: 0, destructure_place: 0, struct_control: 0 };
+  // A tuple that OWNS a string frees the string with the record, and a literal part is static so the
+  // record is freed and the characters are left alone. Both read zero; before the widened gate they
+  // read 2.00 and 1.00 blocks per iteration and neither block was ever released.
+  const expected = { tuple_local: 0, tuple_call: 0, tuple_call_indirect: 0, destructure_call: 0, destructure_place: 0, struct_control: 0, tuple_string_local: 0, tuple_string_literal: 0 };
   // Each fixture's own answer at 4,000 iterations, computed by hand from its source: the two tuple
   // fixtures, the destructure control and the struct control add 1.0 per pass, the indirect one
   // adds 3.0, and destructure_call adds 2.0 (its callee returns acc + 1, which it then adds one to).
-  const answer = { tuple_local: '4000', tuple_call: '4000', tuple_call_indirect: '12000', destructure_call: '8000', destructure_place: '4000', struct_control: '4000' };
+  const answer = { tuple_local: '4000', tuple_call: '4000', tuple_call_indirect: '12000', destructure_call: '8000', destructure_place: '4000', struct_control: '4000', tuple_string_local: '8012890', tuple_string_literal: '8010000' };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
     assert.equal(got.blocks.toFixed(2), want.toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want}`);
     assert.equal(got.bytes.toFixed(2), want.toFixed(2), `${name}: bytes per iteration ${got.bytes} want ${want}`);
     // The work guard: a folded loop would measure nothing and read zero on both sides.
     assert.equal(got.out, answer[name], `${name}: the loop did not run: printed ${got.out}, want ${answer[name]}`);
+  }
+});
+
+// A string PARAMETER stored into a tuple literal is the shape that would free the caller's block if
+// the move were not real. The rows above hold one number for blocks and bytes, which only fits a
+// fixture that frees everything or nothing, so this pair is asserted on both numbers: the tuple's
+// record is freed (0 blocks) and the parameter's own block is not (1 block of 5 bytes per
+// iteration), because the free lands on the callee's return - an early exit - where string slots
+// are skipped on purpose, since the block may still hold the string it was built with. No double
+// free, and the leak is the safe direction.
+test('a string parameter stored into a tuple does not free the caller\'s block', { timeout: 900000 }, () => {
+  assert.ok(zigOk, 'zig is missing: this test is the only regression guard for the tuple free and must not be skipped silently');
+  assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
+  const so = shim();
+  const answers = { tuple_string_param: '8012890', tuple_string_param_control: '16014890' };
+  for (const [name, out] of Object.entries(answers)) {
+    const got = perIteration(name, so);
+    assert.equal(got.blocks.toFixed(2), '1.00', `${name}: blocks per iteration ${got.blocks} want 1.00`);
+    assert.equal(got.bytes.toFixed(2), '5.00', `${name}: bytes per iteration ${got.bytes} want 5.00`);
+    assert.equal(got.out, out, `${name}: the loop did not run: printed ${got.out}, want ${out}`);
   }
 });

@@ -6705,9 +6705,40 @@ class FnGen {
       {
         const tt = st.init?.ty?.k === 'tuple' ? st.init.ty : null;
         const primPart = (e) => !!e && e.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(e) ?? ''));
-        if (tt && Array.isArray(tt.elems) && tt.elems.length && tt.elems.every(primPart)
+        // A string part the tuple OWNS is freed with the record. It owns one when the element is a
+        // string this body built, or a local the store moved into the tuple - a store of a non-copy
+        // value is a move, so the checker has already refused any later read of that local (E0700).
+        // A string literal is a static pointer and never owned; a field or an index is not covered
+        // here and keeps the old behaviour, which is to leak rather than to free somebody's bytes.
+        // A Path is accepted here where assignedOwnedStringField rejects one for a struct field, and
+        // the difference is real rather than an oversight: a store into a tuple literal is a move, so
+        // the checker refuses any later read of the source (E0700), while an assignment into a struct
+        // field can leave the source still owning its string. A parameter that is stored the same way
+        // reaches the same case, and on an early exit its slot is skipped with every other string
+        // field free, because the block may still hold the string it was built with: measured on
+        // tuple_string_param, no double free and no free, so the permissive reading costs a leak and
+        // not the caller's block.
+        const stringPart = (el, ty) => {
+          if (typeName(ty) !== 'string' || !el) return null;
+          // A literal is static bytes: the record is still the binding's to free, the characters are
+          // not, so it counts as an acceptable part with nothing to release.
+          if (el.type === 'StringLit') return 'static';
+          if (el.type === 'Path' && el.segments && el.segments.length === 1) return 'owned';
+          return freshStringValue(this.g, this.curFn, el, 0) ? 'owned' : null;
+        };
+        if (tt && Array.isArray(tt.elems) && tt.elems.length
             && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, null, null)) {
-          st.freeTupleAtEnd = true;
+          const elems = st.init.elems ?? [];
+          const slots = [];
+          let all = true;
+          tt.elems.forEach((e, i) => {
+            if (primPart(e)) return;
+            const sp = stringPart(elems[i], e);
+            if (sp === 'static') return;
+            if (sp === 'owned') { slots.push({ index: i, kind: 'string' }); return; }
+            all = false;
+          });
+          if (all) { st.freeTupleAtEnd = true; st.freeTupleStringSlots = slots; }
         }
       }
       // A `var` whose value is replaced inside the block. markFreeLets refuses a local that is
@@ -7381,7 +7412,10 @@ class FnGen {
         }
         // A tuple whose parts are all copies owns nothing but its own block, so the block is the
         // whole free. It is pushed before the string branch because a tuple is never a string.
-        if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name });
+        // A tuple whose parts are copies owns only its block; one that holds an owned string owns
+        // that string too, and the field frees run before the block, the same order the struct path
+        // uses, so a skipped free can only ever leak.
+        if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
