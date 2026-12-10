@@ -3203,9 +3203,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       started = true;
     }
     surfaceOnly = true;
-    root.addView(sv, 0, new FrameLayout.LayoutParams(
-        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-    step("surface-only: surface added, not starting the program");
+    addSurfaceViewDeferred("surface-only: surface added, not starting the program");
   }
 
   private void startProgram() {
@@ -3220,9 +3218,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       try { Program.holdFirstSwap(holdMs); step("test hook: holding the first swap for " + holdMs + " ms"); }
       catch (Throwable t) { showFatal("holdFirstSwap failed: " + t); }
     }
-    root.addView(sv, 0, new FrameLayout.LayoutParams(
-        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-    step("start: surface added");
+    addSurfaceViewDeferred("start: surface added");
   }
 
   // Where a finger actually landed, against where the views are. Every touch is Android's own for the
@@ -3281,29 +3277,27 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
 
   // The window is edge to edge on Android 15+, so the wrapper has to put the surface inside the
-  // system bars itself. It used to do that from every inset dispatch, and on a real window that is
-  // a loop: applying the bottom inset makes the next dispatch report 0, applying 0 makes it report
-  // 66 again, and each of those re-pads the root, which resizes the SurfaceView and destroys and
-  // rebuilds its surface. The device log of run 48462176229 shows the cost - 20 dispatches with the
-  // bottom inset alternating 66/0, and the surface torn down and rebuilt every one to two seconds
-  // (created 03:12:56.915, destroyed 03:12:58.554, created again 03:12:58.788, created again
-  // 03:13:00.496, destroyed 03:13:00.839, ...). A churning surface is a defect on its own: it
-  // drops frames and burns battery, and on a build that could not bring EGL up again after a
-  // hand-off it stopped presenting altogether, which is a screen that holds one picture while the
-  // program keeps running behind it.
+  // system bars itself. Two things went wrong when it did that from every inset dispatch:
   //
-  // So the padding is applied ONCE per instance, from a snapshot of the window's own insets that
-  // our view padding cannot change, and every later dispatch is counted and ignored. Rotation
-  // really does move the bars, so a configuration change re-latches.
+  // 1. On a real window it is a loop. Applying the bottom inset makes the next dispatch report 0,
+  //    applying 0 makes it report 66 again, and each of those re-pads the root, which resizes the
+  //    SurfaceView and destroys and rebuilds its surface. Run 48462176229 logged 20 dispatches with
+  //    the bottom inset alternating 66/0 and a surface torn down and rebuilt every one to two
+  //    seconds. A surface rebuilt on a timer drops frames, burns battery, and on a build that cannot
+  //    bring EGL up again after a hand-off it stops presenting altogether.
+  // 2. It applied the FIRST value it was handed, which is not the settled one: the top inset arrives
+  //    66 and then 136, and the bottom alternates. Run 48472367914 padded 0 at the bottom on the
+  //    first instance and 66 on the recreated one, so the recreation moved the surface and cost a
+  //    destroy and a create - which reset the presented-frame count after the program had drawn, put
+  //    the beat back on the screen and made the launch cover look unreleased.
+  //
+  // So the padding is decided ONCE per instance, from the largest inset each side reports while the
+  // window settles (350 ms after the first dispatch, 900 ms at the latest), and it is applied BEFORE
+  // the SurfaceView is added, so the surface is created once at its final size. Every later dispatch
+  // is counted and ignored. Rotation really does move the bars, so a configuration change re-latches.
   private void setupInsets(final FrameLayout root, final SurfaceView sv) {
     final boolean bleed = fullBleed();
-    if (bleed) { sv.setPadding(0, 0, 0, 0); }
-    else {
-      root.post(() -> {
-        int[] in = windowInsetsSnapshot();
-        if (in != null && !insetApplied) applyInsetsOnce(root, in[0], in[1], in[2], in[3], "the window metrics");
-      });
-    }
+    if (bleed) { insetApplied = true; }
     root.setOnApplyWindowInsetsListener((v, wi) -> {
       int l, t, r, b;
       if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -3320,9 +3314,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         return wi;
       }
       if (!insetApplied) {
-        // The snapshot was not available (it can come back empty before the window is measured):
-        // this first dispatch is then the one that settles it.
-        applyInsetsOnce(v, l, t, r, b, "dispatch #" + insDispatch);
+        if (l > insL) insL = l;
+        if (t > insT) insT = t;
+        if (r > insR) insR = r;
+        if (b > insB) insB = b;
+        if (!insLatchScheduled) {
+          insLatchScheduled = true;
+          handler.postDelayed(() -> latchInsets("the window settled"), INSET_SETTLE_MS);
+        }
+        if (insDispatch <= 40) step("insets dispatch #" + insDispatch + " l=" + l + " t=" + t + " r=" + r + " b=" + b
+          + " (settling: the largest of each side is applied once, " + INSET_SETTLE_MS + " ms after the first dispatch, before the surface exists)");
         return wi;
       }
       if (l != insL || t != insT || r != insR || b != insB) {
@@ -3336,53 +3337,72 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     });
     sv.addOnLayoutChangeListener((v, a, b2, c, d, e, f, g, h) -> publishScreen(root, sv, bleed));
     root.requestApplyInsets();
+    // A window that never dispatches an inset still has to show the surface.
+    handler.postDelayed(() -> latchInsets("no inset dispatch arrived"), INSET_FALLBACK_MS);
   }
 
-  // The insets of the window, from a snapshot taken for the window itself. Unlike the live dispatch
-  // this cannot be moved by padding a view inside the window, so applying it cannot ask for another.
-  private int[] windowInsetsSnapshot() {
-    try {
-      if (android.os.Build.VERSION.SDK_INT >= 30) {
-        android.view.WindowMetrics wm = getWindowManager().getCurrentWindowMetrics();
-        android.graphics.Insets in = wm.getWindowInsets().getInsets(
-          android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
-        if (in.left == 0 && in.top == 0 && in.right == 0 && in.bottom == 0) return null;
-        return new int[]{ in.left, in.top, in.right, in.bottom };
-      }
-    } catch (Throwable ignored) { }
-    return null;
-  }
-
-  private void applyInsetsOnce(View v, int l, int t, int r, int b, String from) {
-    insL = l; insT = t; insR = r; insB = b;
+  // Applies the padding once and lets the deferred surface be added. Called from the settle timer,
+  // the fallback timer, or a configuration change; only the first call does anything.
+  private void latchInsets(String why) {
+    if (insetApplied) { addSurfaceIfPending(); return; }
     insetApplied = true;
-    v.setPadding(l, t, r, b);
-    step("insets applied #1 l=" + l + " t=" + t + " r=" + r + " b=" + b + " (from " + from
-      + "); every later dispatch is counted and ignored");
+    if (root != null) root.setPadding(insL, insT, insR, insB);
+    step("insets applied #1 l=" + insL + " t=" + insT + " r=" + insR + " b=" + insB + " after " + insDispatch
+      + " dispatches (" + why + "); every later dispatch is counted and ignored");
+    addSurfaceIfPending();
+  }
+
+  // The surface is added only once the padding is final, so it is created once at its final size
+  // instead of being created full-window and rebuilt when the padding arrives.
+  // Adds the surface now if the insets are settled, and otherwise holds it until they are: the
+  // surface's size is the window minus the bars, so adding it before that is known means creating it
+  // once at the wrong size and rebuilding it when the padding arrives.
+  private void addSurfaceViewDeferred(String when) {
+    if (insetApplied) {
+      root.addView(sv, 0, new FrameLayout.LayoutParams(
+          FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+      step(when);
+      return;
+    }
+    surfacePending = true;
+    step("start: the surface is held until the window's insets settle, so it is created once at its final size");
+  }
+
+  private void addSurfaceIfPending() {
+    if (!surfacePending) return;
+    surfacePending = false;
+    if (root == null || sv == null) return;
+    root.addView(sv, 0, new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    step("start: surface added after the insets were latched");
   }
 
   // A configuration change can move the bars (rotation puts the cutout on a side), so the latch is
-  // dropped and the padding is applied once again for the new configuration.
+  // dropped and the padding is decided once again for the new configuration.
   private void relatchInsets() {
-    insetApplied = false;
-    step("insets: re-latching after a configuration change (" + insDispatch + " dispatches so far, 1 applied)");
+    if (insetApplied && insDispatch > 0) {
+      insetApplied = false;
+      insL = 0; insT = 0; insR = 0; insB = 0;
+      insLatchScheduled = false;
+      step("insets: re-latching after a configuration change (" + insDispatch + " dispatches so far, 1 applied)");
+      if (root != null && !fullBleed()) root.requestApplyInsets();
+      handler.postDelayed(() -> latchInsets("a configuration change settled"), INSET_FALLBACK_MS);
+    }
   }
 
   @Override public void onConfigurationChanged(android.content.res.Configuration c) {
     super.onConfigurationChanged(c);
-    try {
-      relatchInsets();
-      final FrameLayout r = root; final SurfaceView s = sv;
-      if (r != null && s != null && !fullBleed()) {
-        r.post(() -> {
-          int[] in = windowInsetsSnapshot();
-          if (in != null && !insetApplied) applyInsetsOnce(r, in[0], in[1], in[2], in[3], "the window metrics after a configuration change");
-        });
-      }
-    } catch (Throwable ignored) { }
+    try { relatchInsets(); } catch (Throwable ignored) { }
   }
 
+  // How long the window is given to settle before the padding is fixed, and the longest the surface
+  // may be held back waiting for an inset dispatch that never comes.
+  private static final int INSET_SETTLE_MS = 350;
+  private static final int INSET_FALLBACK_MS = 900;
+
   private int insL, insT, insR, insB;
+  private boolean insLatchScheduled = false;
+  private boolean surfacePending = false;
   // How many times this process's activity was handed a surface, and how many times one was taken
   // away. A steady-state launch must be created 1 destroyed 0: a surface rebuilt on a timer is a
   // defect whether or not the picture keeps moving.
