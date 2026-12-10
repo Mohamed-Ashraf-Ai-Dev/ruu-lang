@@ -137,11 +137,13 @@ def read(scr, n):
     memo = re.search(r"hits=(\d+) misses=(\d+) entries=(\d+) ms=(\d+)", m.group(4))
     mask = re.search(r"glyph_masks=(\d+) cells=(\d+) lookups=(\d+) hits=(\d+) bakes=(\d+) bake_ms=(\d+)", m.group(4))
     lays = re.search(r"lays=(\d+) cap=(\d+)", m.group(4))
+    sh = re.search(r"shadow hits=(\d+) builds=(\d+) entries=(\d+) build_ms=(\d+)", m.group(4))
     return dict(frames=int(m.group(1)), ms=int(m.group(2)), msf=int(m.group(3)),
                 blocks=int(t.group(1)), bytes=int(t.group(2)), sizes=sizes,
                 memo=(int(memo.group(1)), int(memo.group(2)), int(memo.group(3)), int(memo.group(4))) if memo else None,
                 mask=(int(mask.group(1)), int(mask.group(4)), int(mask.group(5))) if mask else None,
-                lays=(int(lays.group(1)), int(lays.group(2))) if lays else None)
+                lays=(int(lays.group(1)), int(lays.group(2))) if lays else None,
+                shadow=(int(sh.group(1)), int(sh.group(2)), int(sh.group(3)), int(sh.group(4))) if sh else None)
 
 names = {0: "home", 1: "stats (the chart screen)"}
 for scr in (0, 1):
@@ -164,6 +166,10 @@ for scr in (0, 1):
         print(f"   layout calls/frame (memo hits+misses) {(calls_b-calls_a)/dn:.2f}   (misses/frame {(b['memo'][1]-a['memo'][1])/dn:.2f})")
     if a["mask"] and b["mask"]:
         print(f"   glyph draws/frame (mask lookups) {(b['mask'][1]-a['mask'][1])/dn:.2f}   mask bakes/frame {(b['mask'][2]-a['mask'][2])/dn:.2f}")
+    if a["shadow"] and b["shadow"]:
+        print(f"   shadow cache per frame: hits {(b['shadow'][0]-a['shadow'][0])/dn:.2f}  builds {(b['shadow'][1]-a['shadow'][1])/dn:.2f}  build_ms {(b['shadow'][3]-a['shadow'][3])/dn:.2f}   entries {a['shadow'][2]} -> {b['shadow'][2]}")
+    else:
+        print("   shadow cache: the framebench line carried no shadow block")
     if a["lays"] and b["lays"]:
         print(f"   layout cache entries {a['lays'][0]} -> {b['lays'][0]} of cap {b['lays'][1]}")
     keys = sorted(set(a["sizes"]) | set(b["sizes"]))

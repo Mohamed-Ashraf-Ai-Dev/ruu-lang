@@ -47,5 +47,5 @@ fn main() {
     i += 1;
   }
   let ms = time::now_millis() - t0;
-  print("masrofy framebench frames=" + to_string(frames) + " ms=" + to_string(ms) + " ms_per_frame=" + to_string(ms * 1000 / frames) + " " + shapedraw::lay_stats() + " " + shapedraw::mask_stats() + " memo " + shape::memo_stats());
+  print("masrofy framebench frames=" + to_string(frames) + " ms=" + to_string(ms) + " ms_per_frame=" + to_string(ms * 1000 / frames) + " " + shapedraw::lay_stats() + " " + shapedraw::mask_stats() + " memo " + shape::memo_stats() + " shadow " + gfx::shadow_stats());
 }
