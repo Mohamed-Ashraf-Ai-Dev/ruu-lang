@@ -38,6 +38,15 @@ const only = argOf('only', '');
 // turn the program red. Add entries here as units are measured; an entry whose `from` no longer
 // occurs in the generated source is reported as STALE, not skipped, because a mutation that
 // silently stopped applying would otherwise read as a unit that passes.
+// WHAT THE ZERO CEILING OBLIGES, and who it lands on. Now that every unit type has a mutation, a new
+// generator unit has to arrive with its mutation IN THE SAME COMMIT or this workflow reddens. That is
+// deliberate, and it means a lane adding a unit mid-PR can see a red that is not its bug: the red is
+// this gate doing its job, and the fix is to add the entry below rather than to raise the ceiling.
+// The file to edit is this one, the MUTATIONS table in tools/indep/mutcheck.mjs; the standard for an
+// acceptable entry is in tools/indep/COVERAGE.md under "can fail at all". Mutate what varies with the
+// seed, not what the seed happens to make constant: mapset sat unmapped for weeks because its two
+// obvious mutations fixed the answer (map_get was asked for a key that was just set, map_has about a
+// literal no seed can make a key), while the length moves on every seed.
 // THE UNMAPPED CEILING, and why it lives here rather than in the workflow. A plain count of unmapped
 // units lets the map rot back to 10 of 52 with nothing going red, and "fail while any unit is
 // unmapped" blocks on today's gap. So this is a ratchet: the number of unit types with no declared
@@ -160,6 +169,10 @@ if (!only && unmeasured > ceiling) {
   const named = UNIT_NAMES.filter((n) => !MUTATIONS[n]);
   console.log(`UNMAPPED ${unmeasured} unit type(s) have no declared mutation, above the ceiling of ${ceiling}: ${named.join(', ')}`);
   console.log('The ceiling only comes down. A new unit type arrives with its mutation, or the ceiling is not raised.');
+  console.log('A new generator unit arrives with its mutation in the same commit, or this workflow reddens.');
+  console.log('Add it to the MUTATIONS table in tools/indep/mutcheck.mjs: one narrow edit to that unit\'s own generated source,');
+  console.log('with the reason it turns the program red. Mutate what varies with the seed, not what the seed makes constant.');
+  console.log('The standard for an acceptable entry is in tools/indep/COVERAGE.md under "can fail at all".');
   process.exit(1);
 }
 process.exit(failed ? 1 : 0);
