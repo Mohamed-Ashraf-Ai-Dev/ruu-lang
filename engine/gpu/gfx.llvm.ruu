@@ -485,6 +485,31 @@ fn floor_i(v: float64) -> int32 {
   return a;
 }
 
+// One row of the per-pixel path, exactly as the whole-box scan drew it: batch a run of full-coverage
+// pixels into a span when the colour is opaque, plot everything else. This is the row a span path has
+// nothing to offer - when the radius has been clamped by the short side until the band covers the row,
+// there is no run to fill and one span call plus two plotted edges costs more than this does.
+fn rr_row(c: &mut Canvas, yy: int32, x: int32, y: int32, w: int32, h: int32, rr: int32, t: int32, color: uint32) {
+  let opaque = alpha(color) == 255;
+  let fill = color | 255;
+  var xx = x;
+  var run: int32 = 0 - 1;
+  while xx < x + w {
+    let d = round_rect_dist((xx as float64) + 0.5, (yy as float64) + 0.5, x, y, w, h, rr);
+    let outer = unit(0.5 - d);
+    let inner = unit(0.5 + d + (t as float64));
+    let cv = cover_of(outer * inner);
+    if opaque && cv == 255 {
+      if run < 0 { run = xx; }
+    } else {
+      if run >= 0 { px_fill_rect(c, run, yy, xx, yy + 1, fill); run = 0 - 1; }
+      plot(c, xx, yy, color, cv);
+    }
+    xx += 1;
+  }
+  if run >= 0 { px_fill_rect(c, run, yy, x + w, yy + 1, fill); }
+}
+
 // A filled rounded rect, a row at a time.
 //
 // The model the per-pixel path implements: outer = unit(0.5 - d), inner = unit(0.5 + d + max(w,h)),
@@ -550,12 +575,11 @@ fn fill_round_rect_dev(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r
         xr += 1;
       }
     } else {
-      var xb = imax(x, zl + 1);
-      let xe = imin(x + w - 1, zr - 1);
-      while xb <= xe {
-        plot(c, xb, yy, color, px_cover_dev(xb, yy, x, y, w, h, rr, tt));
-        xb += 1;
-      }
+      // No run in this row: the span path would pay a call and two plotted edges for nothing, so the
+      // row goes to the per-pixel scan the whole-box path used, which batches its own full-coverage
+      // runs. The decision is the row's own property - is there anything to span - and not a width
+      // chosen in advance.
+      rr_row(c, yy, x, y, w, h, rr, imax(w, h), color);
     }
     yy += 1;
   }
