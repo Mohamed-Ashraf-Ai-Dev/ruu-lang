@@ -223,7 +223,12 @@ tap_proof() { # label, logical x, logical y, what it should do
 # printed at the start of every run and a run that inherits it says so loudly.
 AFV_START=$(adb shell settings get global always_finish_activities 2>/dev/null | tr -d '\r')
 say "always_finish_activities at the start of this run: ${AFV_START:-unreadable}"
-[ "${AFV_START:-0}" = "0" ] || fail "this emulator starts with always_finish_activities=$AFV_START, so the system destroys activities as soon as they stop and no lifecycle number from this run describes a normal phone. Reset it to 0 before reading anything else"
+# A fresh emulator answers "null" for a setting that was never written, which is the same as 0; only a
+# written 1 makes the device not a normal phone.
+case "${AFV_START:-0}" in
+  0|null|"") ;;
+  *) fail "this emulator starts with always_finish_activities=$AFV_START, so the system destroys activities as soon as they stop and no lifecycle number from this run describes a normal phone. Reset it to 0 before reading anything else" ;;
+esac
 
 say "install $APK"
 adb logcat -c || true

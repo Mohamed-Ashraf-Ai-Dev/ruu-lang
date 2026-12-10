@@ -45,6 +45,20 @@ on:
           every inset dispatch suppressed (as a ROM that reports nothing would), has to draw anyway,
           and then has to set its padding exactly once when the reports start.
         default: "false"
+      stale:
+        description: >-
+          "true" runs the stale-channel reproducer instead of a drive: launch, tap, force-stop, launch,
+          tap, with the app's chan_evt.txt and its input counter dumped at every step, then an install
+          over the top to see whether files/ survives an update. Red on a tree where the second launch
+          ignores touch.
+        default: "false"
+      control:
+        description: >-
+          "true" runs the negative controls instead of a drive: the surface-churn assertion is fed a
+          log with two hand-offs and has to refuse it, then the built APK is tapped, sent to the
+          background and tapped again, which on a tree without the EGL rebuild after a hand-off draws
+          nothing. A control that cannot fail proves nothing, so this is the run that shows the red.
+        default: "false"
       no_accel:
         description: >-
           "true" asks the emulator for software emulation (-accel off) and skips the KVM setup, so an
@@ -142,7 +156,7 @@ jobs:
           echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
 
       - name: Install the APK and drive every screen
-        if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' }}
+        if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' && inputs.control != 'true' && inputs.stale != 'true' }}
         env:
           EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072 -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072' }}
         run: |
@@ -159,6 +173,26 @@ jobs:
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-insets.sh
+
+      - name: Reproduce the stale-channel second launch
+        if: ${{ inputs.stale == 'true' }}
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072
+          APK: out/com.moashraf.masrofy-release.apk
+          SHOTS: shots
+        run: |
+          bash .github/ci/emu-boot.sh
+          bash .github/ci/masrofy-stale.sh
+
+      - name: Negative controls for the surface and tap assertions
+        if: ${{ inputs.control == 'true' }}
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072
+          APK: out/com.moashraf.masrofy-release.apk
+          SHOTS: shots
+        run: |
+          bash .github/ci/emu-boot.sh
+          bash .github/ci/masrofy-control.sh
 
       - name: Prove the render-thread lifecycle and the launch-cover beat
         if: ${{ inputs.lifecycle == 'true' }}
