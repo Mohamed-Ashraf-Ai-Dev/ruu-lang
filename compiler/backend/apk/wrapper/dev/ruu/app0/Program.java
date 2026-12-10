@@ -11,4 +11,11 @@ public class Program {
   // goes above zero, and that is a fact the wrapper can ask for rather than infer from a surface
   // existing: a surface exists long before anything is drawn on it.
   public static native long framesPresented();
+  // 1 when the render thread has applied the last surface change and 0 while one is still pending.
+  // surfaceDestroyed waits on this: Android frees the window as soon as it returns, so a frame
+  // still in flight would swap into a freed window.
+  public static native long surfaceAck();
+  // Test hook, inert unless the launch intent asks for it: hold the first swap for this many
+  // milliseconds so the launch cover's beat can be photographed with no frame presented.
+  public static native void holdFirstSwap(long ms);
 }

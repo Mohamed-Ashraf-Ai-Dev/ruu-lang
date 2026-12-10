@@ -33,6 +33,12 @@ on:
           Set this to google_apis_ps16k to exercise a 16 KB page-size device, the class his phone
           belongs to, which no 4 KB image can show.
         default: ""
+      lifecycle:
+        description: >-
+          "true" runs the render-thread lifecycle and launch-cover beat proof instead of the screen
+          walk: activity recreation must leave exactly one program thread, the bounded surface wait
+          must report a frame that is really in flight, and the beat must draw.
+        default: "false"
 
 permissions:
   contents: read
@@ -111,11 +117,23 @@ jobs:
           echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
 
       - name: Install the APK and drive every screen
+        if: ${{ inputs.lifecycle != 'true' }}
         env:
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-drive.sh
+
+      # The lifecycle proof is a separate drive because it destroys and recreates the activity on
+      # purpose, which the screen walk must never do: a screen walk that recreates the activity is
+      # measuring something else. Run 48456575956 is the record it exists for.
+      - name: Prove the render-thread lifecycle and the launch-cover beat
+        if: ${{ inputs.lifecycle == 'true' }}
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+        run: |
+          bash .github/ci/emu-boot.sh
+          bash .github/ci/masrofy-lifecycle.sh
 
       - uses: actions/upload-artifact@v4
         if: always()
