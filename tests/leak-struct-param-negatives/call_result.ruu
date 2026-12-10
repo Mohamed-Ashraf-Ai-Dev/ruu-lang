@@ -1,0 +1,25 @@
+// The itemize shape, reduced to its two lines: a callee that frees its by-value Vec parameter is
+// handed the by-value result of a function that returns its parameter unchanged.
+//
+// The block is built in the caller's own expression (Vec::from), passes through cps_of unchanged,
+// and show's exit free is the only free of it: no name in main refers to it, so nothing here can
+// read it after the call. main 76ec78ee builds this program; the guard added on this branch's
+// parent refused it, which is what made it a false refusal rather than a fixture defect.
+fn total(r: &Vec<int64>) -> int64 {
+  var n: int64 = 0;
+  var k: uint64 = 0;
+  while k < r.len() { n = n + r[k]; k += 1; }
+  return n;
+}
+fn cps_of(v: Vec<int64>) -> Vec<int64> { return v; }
+fn show(v: Vec<int64>) -> int64 { return total(&v); }
+fn main() -> Result<()> {
+  var acc: float64 = 0.0;
+  var i: int64 = 0;
+  while i < 2000 {
+    acc = acc + (show(cps_of(Vec::from([1, 2, 3]))) as float64);
+    i += 1;
+  }
+  print("acc {acc}");
+  return core::ok(());
+}
