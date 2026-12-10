@@ -106,7 +106,11 @@ export function build(programPath, backend, root, timeout) {
     const runWd = mkdtempSync(join(root, 'run-'));
     try {
       const r = sh(cmd, argv, { cwd: runWd, timeout });
-      return { ok: true, build: b, run: { ...r, trap: parseTrap(r.stderr) }, cmd: [cmd, ...argv] };
+      // `out` is returned on success too, not only on failure. It was missing here, so a caller that
+      // wanted the artefact fell back to dirname(cmd[0]) - which is the program's own directory for
+      // llvm (right by luck) and /usr/bin for wasm, whose cmd is node. That made a wasm artefact
+      // diff compare the host's bin directory and report UNCHANGED, a false witness.
+      return { ok: true, build: b, out, run: { ...r, trap: parseTrap(r.stderr) }, cmd: [cmd, ...argv] };
     } finally { rmSync(runWd, { recursive: true, force: true }); }
   } finally { rmSync(wd, { recursive: true, force: true }); }
 }
