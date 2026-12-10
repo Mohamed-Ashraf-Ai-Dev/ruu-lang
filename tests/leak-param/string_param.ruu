@@ -1,0 +1,18 @@
+// A string passed by value to a function that only reads it. The checker treats the argument as a
+// borrow - the caller may read its own string after the call - so the caller still owns the block
+// and frees it at the end of its body. Before this rule neither side freed it: the caller treated
+// the call as a move and the callee never frees a parameter, so every call leaked len+1 bytes.
+fn take(s: string) -> int64 {
+  return len(s) as int64;
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < NNNN {
+    let s = to_string(i);
+    acc = acc + take(s);
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}
