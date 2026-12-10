@@ -1201,6 +1201,66 @@ var SH_CELLS: int64 = 1200000;
 var sh_cells: int64 = 0;
 var sh_hits: int64 = 0;
 var sh_builds: int64 = 0;
+
+// A mask build is 85 to 210 ms on the emulator, and every shape a screen needs was built in the one
+// frame that first showed it: on the delivered build the four bursts were 343, 622, 565 and 369 ms
+// inside a single frame each, which is a freeze and not a frame rate. So the build is spread over
+// frames instead. shadow_frame_begin() starts a frame that builds at most one mask; a card whose
+// mask is not in the cache yet draws without its halo and queues the shape, and shadow_pump() builds
+// one queued shape per call. Nothing about how a mask is made changes, so a mask is the same bytes it
+// always was and every screen settles on the pixels it had; what changes is which frame pays for it.
+// A program that never calls shadow_frame_begin() keeps the old behaviour, a build per call, which
+// is what the shadow probe needs to compare the two composite paths in one frame.
+var sh_defer: bool = false;
+var sh_builds_frame: int64 = 0;
+var sh_pend_w: Vec<int32> = Vec::new();
+var sh_pend_h: Vec<int32> = Vec::new();
+var sh_pend_r: Vec<int32> = Vec::new();
+var sh_pend_blur: Vec<int32> = Vec::new();
+var sh_pend_color: Vec<uint32> = Vec::new();
+
+// From here until the next call, this frame builds at most one mask.
+pub fn shadow_frame_begin() { sh_defer = true; sh_builds_frame = 0; }
+// How many shapes are waiting for a build.
+pub fn shadow_pending() -> int64 { return sh_pend_w.len() as int64; }
+// Masks built since the process started, so a probe can say how many a screen cost and how many a
+// frame paid for.
+pub fn shadow_builds() -> int64 { return sh_builds; }
+
+fn shadow_pend_add(w: int32, h: int32, r: int32, blur: int32, color: uint32) {
+  var i: uint64 = 0;
+  while i < sh_pend_w.len() {
+    if sh_pend_w[i] == w && sh_pend_h[i] == h && sh_pend_r[i] == r && sh_pend_blur[i] == blur && sh_pend_color[i] == color { return; }
+    i += 1;
+  }
+  sh_pend_w.push(w); sh_pend_h.push(h); sh_pend_r.push(r); sh_pend_blur.push(blur); sh_pend_color.push(color);
+}
+
+// Build the shape that has waited longest, and say whether there was one. One per call, so the caller
+// decides how many frames a screen's shapes take.
+pub fn shadow_pump() -> bool {
+  while sh_pend_w.len() > 0 {
+    let w = sh_pend_w[0];
+    let h = sh_pend_h[0];
+    let r = sh_pend_r[0];
+    let blur = sh_pend_blur[0];
+    let color = sh_pend_color[0];
+    sh_pend_w.remove(0);
+    sh_pend_h.remove(0);
+    sh_pend_r.remove(0);
+    sh_pend_blur.remove(0);
+    sh_pend_color.remove(0);
+    // A shape that arrived on its own in the meantime, or one too big to keep, needs no build here.
+    if shadow_find(w, h, r, blur, color) >= 0 { continue; }
+    let e = blur + 2;
+    let sw = w + 2 * e;
+    let sh = h + 2 * e;
+    if (sw as int64) * (sh as int64) > SH_MAX_CELLS { continue; }
+    shadow_build(w, h, r, blur, color, e, sw, sh);
+    return true;
+  }
+  return false;
+}
 // A build splits in two: the silhouette (a rounded rect into a buffer) and the blur over it. They are
 // counted apart because they need different fixes - the silhouette is a fill, the blur is arithmetic
 // over nine taps - and a number that only says "a build is 90 ms" cannot tell which one to make
@@ -1418,6 +1478,13 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
     shadow_comp_buf(c, ox, oy, sw, sh, &bl);
     return;
   }
+  if sh_defer && sh_builds_frame >= 1 {
+    // This frame has already paid for a mask. Draw the card without its halo and build this shape in
+    // a later frame: the halo is what arrives late, and the frame that would have stalled does not.
+    shadow_pend_add(w, h, r, blur, color);
+    return;
+  }
+  sh_builds_frame += 1;
   let si = shadow_build(w, h, r, blur, color, e, sw, sh) as uint64;
   shadow_comp_slot(c, ox, oy, sw, sh, si);
 }

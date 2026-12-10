@@ -307,6 +307,10 @@ fn main() {
     }
     state::tick(&mut a, time::now_millis(), h);
     var slow: bool = false;
+    // This frame builds at most one shadow mask: a mask is a 85 to 210 ms build on this device and a
+    // screen's shapes used to be built in the one frame that first showed it, which is the freeze the
+    // owner reports. See gfx::shadow_frame_begin.
+    gfx::shadow_frame_begin();
     if a.need_draw {
       a.need_draw = false;
       let t_paint = time::now_millis();
@@ -431,6 +435,12 @@ fn main() {
           print("masrofy surface_hash " + unsafe { ruu_gfx_hash_rgb(0, 0, sw, sh) } + " screen " + to_string(a.screen));
         }
       }
+    }
+    if !a.need_draw && gfx::shadow_pending() > 0 {
+      // Nothing to paint, and a shape still waiting: build one and ask for the frame that shows it, so
+      // a screen that stopped animating still finishes its shadows instead of keeping them missing.
+      gfx::shadow_pump();
+      a.need_draw = true;
     }
     if frames % 10 == 0 {
       let bc = back_count();
