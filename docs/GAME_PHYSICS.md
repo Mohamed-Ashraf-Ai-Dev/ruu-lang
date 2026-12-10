@@ -254,6 +254,32 @@ x 608.07, y 418.82. So a game that wants a wall its character cannot walk up sho
 shorter than the radius is not a wall; `tests/game/physics_platform.ruu` case (aa) is the pair that
 pins both sides of that boundary.
 
+### A rectangular actor
+
+`cast_circle` and `move_circle` are the disc's pair; `cast_box` and `move_box` are the same two queries for
+an axis-aligned box, and a box is not a disc with a bigger radius. Two 1x10 pillars with their inner faces at
+x -1 and 1 leave a 2.0 slot: a 1.96 x 0.4 box passes it and its circumscribed disc of radius 1.01 does not,
+meeting the corner at fraction 0.4858225531212422 of a ten-unit move, while a 2.04 wide box is stopped by the
+pillar tops at 0.48. `tests/game/physics_cast_box.ruu` is those three numbers and the rest of the family: a
+swept 0.2 x 0.2 box meeting a 0.05 thick wall 100 units away at 0.04875 in one call, a flush contact reported
+at fraction 0 when the box moves into the face and nothing when it moves away, the one-way rule (a descent
+from y -10 meets the top face at 0.44, the same move upwards is a miss), sensors, layer masks, a cast that
+starts inside its target, `move_box` keeping all of a 1.0 horizontal move while stopping on a floor at
+3.4999, and 400 casts against a 400 box grid summing to 133.33333333333334, which is 400 x 2.0/6, so the
+count cannot be zero while a timing looks good.
+
+What it costs on js is 0.379 s for the 400 casts in that fixture against 0.248 s for the same program with the
+cast loop removed, so 0.33 ms a cast over a 400 body world, 0.8 us a body. The same code that read the body
+struct before rejecting it on its bounds took 1.250 s, 2.5 ms a cast: the struct copy was 87 per cent of the
+cost, and the reject on plain field reads is what removed it.
+
+The narrowphase is the Minkowski sum of the mover and the target's bounds: one slab test on each axis, no
+iteration. That is exact for every body whose geometry fills its bounds - a box, a tile run, a box rotated by
+a quarter turn - and for a polygon rotated off the axes it sees the bounds, the same approximation `raycast`
+makes on a rotated body, so on the corner region such a body does not occupy the box cast can report a hit
+the shape would not give. `move_box` is `move_circle` with that cast, including the 1e-4 it leaves itself
+short of each contact along the normal.
+
 ### Moving platforms
 
 `move_platform` moves a static or kinematic body by a delta and carries or pushes whatever was resting
@@ -670,6 +696,8 @@ The filter is in every path the module exposes, not only the contact list:
 | the pair list | automatic, from the two bodies' layer and mask |
 | `raycast` | `raycast_mask(w, ox, oy, dx, dy, mask)` |
 | `cast_circle` | `cast_circle_mask(w, cx, cy, r, dx, dy, mask)` |
+| `cast_box` | `cast_box_mask(w, cx, cy, hw, hh, dx, dy, mask)` |
+| `move_box` | `move_box_mask(w, cx, cy, hw, hh, dx, dy, slides, mask)` |
 | `overlaps_point` | `overlaps_point_mask(w, x, y, mask)` |
 | `overlaps_circle` | `overlaps_circle_mask(w, cx, cy, r, mask)` |
 | `overlaps_aabb` | `overlaps_aabb_mask(w, minx, miny, maxx, maxy, mask)` |
@@ -1028,6 +1056,10 @@ sweep that accounts for rotation, does not have it here.
   same-layer pairs with eight.
 - `tests/game/physics_bench_cast.ruu` - the cost of the swept cast against a raycast, in microseconds
   per call on each backend.
+- `tests/game/physics_cast_box.ruu` - the rectangular actor's queries: the Minkowski bound, a graze that
+  must miss and one that must hit, the box-versus-disc pair through a 2.0 slot, a 100-unit sweep at a
+  0.05 thick wall, flush contact both ways, one-way, sensors, layers, start-inside, `move_box` and
+  `move_box_mask`, and 400 casts against a 400 box grid.
 - `tools/webharness/tests/physics_platform.mjs` - the demo in a real browser on wasm+html: the room
   is drawn, a held key moves the character, and a wall stops it.
 - `tests/game_physics.test.js` - runs all of them on the interpreter and compares each backend's

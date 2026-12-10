@@ -5287,6 +5287,107 @@ fn cast_poly(w: &World, id: int64, r: float64, ox: float64, oy: float64, dx: flo
   return cast_poly_at(w, b.shape, b.x, b.y, b.angle, r, ox, oy, dx, dy, id);
 }
 
+// "If I move this axis-aligned box this far, what do I hit first": the same question cast_circle asks,
+// for a rectangular actor. A wide flat hitbox is not a disc and cannot be approximated by one, and the
+// fixture measures the pair that separates them: a 1.96 x 0.4 box passes a 2.0 wide slot that its
+// circumscribed disc of radius 1.01 does not.
+//
+// The narrowphase is the Minkowski sum of the moving box and the target's bounds, which is the target's
+// axis-aligned box grown by (hw, hh): one slab test on each axis, no iteration, exact for every body
+// whose geometry fills its bounds - a box, a tile run, a static box rotated by a multiple of a quarter
+// turn. A polygon rotated off the axes is seen through its bounds, the same approximation `raycast`
+// makes on a rotated body, so on the corner region such a body does not occupy this cast can report a
+// hit the shape would not give. The fixture measures that distance rather than leaving it to be guessed.
+//
+// The hit point is the moving box's centre at the moment of contact, the same convention cast_circle
+// uses for the disc's centre. A cast that starts already overlapping returns none, like every other
+// cast here: that is a question for the overlap queries.
+pub fn cast_box(w: &World, cx: float64, cy: float64, hw: float64, hh: float64, dx: float64, dy: float64) -> ?RayHit {
+  return cast_aabb(w, cx, cy, hw, hh, dx, dy, -1, true, -1);
+}
+
+pub fn cast_box_except(w: &World, cx: float64, cy: float64, hw: float64, hh: float64, dx: float64, dy: float64, skip: int64) -> ?RayHit {
+  return cast_aabb(w, cx, cy, hw, hh, dx, dy, skip, true, -1);
+}
+
+// The same cast with a layer mask, so a rectangular hitbox is stopped by the walls and not by the
+// checkpoint it walks over: the query half of set_collision, like raycast_mask.
+pub fn cast_box_mask(w: &World, cx: float64, cy: float64, hw: float64, hh: float64, dx: float64, dy: float64, mask: int64) -> ?RayHit {
+  return cast_aabb(w, cx, cy, hw, hh, dx, dy, -1, false, mask);
+}
+
+// The same cast with the sensors left out: a controller is stopped by walls and not by the trigger it
+// is walking through.
+pub fn cast_box_solid(w: &World, cx: float64, cy: float64, hw: float64, hh: float64, dx: float64, dy: float64) -> ?RayHit {
+  return cast_aabb(w, cx, cy, hw, hh, dx, dy, -1, false, -1);
+}
+
+fn cast_aabb(w: &World, cx: float64, cy: float64, hw: float64, hh: float64, dx: float64, dy: float64, skip: int64, sensors: bool, mask: int64) -> ?RayHit {
+  if !fin(cx) || !fin(cy) || !fin(dx) || !fin(dy) || !fin(hw) || !fin(hh) || !(hw >= 0.0) || !(hh >= 0.0) { return none; }
+  if !(glmath::abs(dx) + glmath::abs(dy) > 0.0) { return none; }
+  var best = no_ray();
+  var i: int64 = 0;
+  let nb = w.bodies.len() as int64;
+  // The mover's swept box, grown by its half extents: a body outside it cannot be reached, and rejecting it
+  // on plain field reads keeps the body struct from being copied once per body per cast. On a 400 body world
+  // that copy was most of the cast's cost.
+  let lox = (if dx < 0.0 { cx + dx } else { cx }) - hw;
+  let hix = (if dx < 0.0 { cx } else { cx + dx }) + hw;
+  let loy = (if dy < 0.0 { cy + dy } else { cy }) - hh;
+  let hiy = (if dy < 0.0 { cy } else { cy + dy }) + hh;
+  while i < nb {
+    if i != skip && w.bodies[i as uint64].alive && (sensors || !w.bodies[i as uint64].sensor) &&
+       (w.bodies[i as uint64].layer & mask) != 0 &&
+       hix >= w.bodies[i as uint64].min_x && lox <= w.bodies[i as uint64].max_x &&
+       hiy >= w.bodies[i as uint64].min_y && loy <= w.bodies[i as uint64].max_y {
+      let b = w.bodies[i as uint64];
+      // A one-way platform is hit only by a cast going down that starts above its top face.
+      let ow_ok = !b.one_way || (dy > 0.0 && cy + hh <= b.min_y + 1.0e-6);
+      // Starting inside the shape is the overlap queries' question, not this one's.
+      let inside = cx + hw > b.min_x && cx - hw < b.max_x && cy + hh > b.min_y && cy - hh < b.max_y;
+      if ow_ok && !inside {
+        let minx = b.min_x - hw;
+        let maxx = b.max_x + hw;
+        let miny = b.min_y - hh;
+        let maxy = b.max_y + hh;
+        var t0: float64 = 0.0;
+        var t1: float64 = 1.0;
+        var nx: float64 = 0.0;
+        var ny: float64 = 0.0;
+        var ok: bool = true;
+        if dx == 0.0 {
+          if cx < minx || cx > maxx { ok = false; }
+        } else {
+          var ia = (minx - cx) / dx;
+          var ib = (maxx - cx) / dx;
+          if ia > ib { let t = ia; ia = ib; ib = t; }
+          if ia >= t0 { t0 = ia; nx = (if dx > 0.0 { -1.0 } else { 1.0 }); ny = 0.0; }
+          if ib < t1 { t1 = ib; }
+        }
+        if ok {
+          if dy == 0.0 {
+            if cy < miny || cy > maxy { ok = false; }
+          } else {
+            var ia = (miny - cy) / dy;
+            var ib = (maxy - cy) / dy;
+            if ia > ib { let t = ia; ia = ib; ib = t; }
+            if ia >= t0 { t0 = ia; nx = 0.0; ny = (if dy > 0.0 { -1.0 } else { 1.0 }); }
+            if ib < t1 { t1 = ib; }
+          }
+        }
+        // The face has to be the one the box is moving into: a box resting against a wall must be able
+        // to move away from it, the same rule the disc cast needs to jump off the floor it stands on.
+        if ok && t0 <= t1 && t0 <= 1.0 && dx * nx + dy * ny < 0.0 && t0 < best.fraction {
+          best = RayHit { body: i, x: cx + dx * t0, y: cy + dy * t0, nx: nx, ny: ny, fraction: t0 };
+        }
+      }
+    }
+    i += 1;
+  }
+  if best.fraction > 1.0 { return none; }
+  return best;
+}
+
 // "Move this disc by this much and slide along whatever it hits": the query a character controller
 // asks every frame, and the piece a platformer would otherwise hand-roll in Ruu on top of
 // cast_circle. Each slide is a cast; what is left of the move is the part of it that lies along the
@@ -5354,6 +5455,51 @@ fn move_step_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, 
 // and the character falls through the platform it is standing on instead of through everything.
 pub fn move_circle_through(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
   return move_disc(w, cx, cy, r, dx, dy, slides, false, 1, -1);
+}
+
+// move_circle for a rectangular actor: the same slides, each one a cast_box, so a box character walks
+// along a wall instead of stopping dead on it. Everything move_circle documents holds here, including
+// the 1e-4 the result sits short of the last contact along its normal.
+pub fn move_box(w: &World, cx: float64, cy: float64, hw: float64, hh: float64, dx: float64, dy: float64, slides: int64) -> MoveResult {
+  return move_aabb(w, cx, cy, hw, hh, dx, dy, slides, true, -1);
+}
+
+pub fn move_box_mask(w: &World, cx: float64, cy: float64, hw: float64, hh: float64, dx: float64, dy: float64, slides: int64, mask: int64) -> MoveResult {
+  return move_aabb(w, cx, cy, hw, hh, dx, dy, slides, false, mask);
+}
+
+fn move_aabb(w: &World, cx: float64, cy: float64, hw: float64, hh: float64, dx: float64, dy: float64, slides: int64, sensors: bool, mask: int64) -> MoveResult {
+  var px = cx;
+  var py = cy;
+  var rdx = dx;
+  var rdy = dy;
+  var nx = 0.0;
+  var ny = 0.0;
+  var body: int64 = -1;
+  var hits: int64 = 0;
+  var n: int64 = 0;
+  while n < slides {
+    if !(glmath::abs(rdx) + glmath::abs(rdy) > 0.0) { break; }
+    let h = cast_aabb(w, px, py, hw, hh, rdx, rdy, -1, sensors, mask) ?? no_ray();
+    if h.fraction > 1.0 {
+      px = px + rdx;
+      py = py + rdy;
+      break;
+    }
+    px = h.x + h.nx * 1.0e-4;
+    py = h.y + h.ny * 1.0e-4;
+    nx = h.nx;
+    ny = h.ny;
+    body = h.body;
+    hits += 1;
+    let rx = rdx * (1.0 - h.fraction);
+    let ry = rdy * (1.0 - h.fraction);
+    let into = rx * h.nx + ry * h.ny;
+    rdx = rx - h.nx * into;
+    rdy = ry - h.ny * into;
+    n += 1;
+  }
+  return MoveResult { x: px, y: py, nx: nx, ny: ny, body: body, hits: hits };
 }
 
 fn move_disc(w: &World, cx: float64, cy: float64, r: float64, dx: float64, dy: float64, slides: int64, sensors: bool, oneway: int64, mask: int64) -> MoveResult {
