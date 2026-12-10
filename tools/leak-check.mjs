@@ -374,7 +374,7 @@ const MUTATIONS = [
     from: 'extern "C" fn ruu_probe_phase(phase: int64);',
     to: 'extern "C" fn ruu_probe_phase(phase: int64);\nextern "C" fn ruu_leak_c();',
     also: { from: '  while i < n {\n', to: '  while i < n {\n    unsafe { ruu_leak_c(); }\n' },
-    rows: [{ shape: 'rebind-push', expect: /LEAK GREW \(3 blocks over n, declared 40000\)/ }],
+    rows: [{ shape: 'rebind-push', expect: /LEAK GREW \(60000 blocks over n, declared 40000\)/ }],
   },
 ];
 
