@@ -55,7 +55,8 @@ sc_handoff_ok 1 1 && ok "one hand-off to one instance" || no "one hand-off to on
 sc_handoff_ok 2 2 && ok "two hand-offs to two instances" || no "two hand-offs to two instances was refused"
 sc_handoff_ok 2 1 && no "a second hand-off with no new instance was accepted" || ok "a hand-off with no new instance fails"
 sc_handoff_ok 3 2 && no "48492630816's shape (three hand-offs, two instances) was accepted" || ok "three hand-offs across two instances fails (48492630816)"
-sc_handoff_ok 0 1 && no "an instance with no hand-off at all was accepted" || ok "an instance with no hand-off fails"
+sc_handoff_ok 0 1 && no "no hand-off at all was accepted: the app never presented" || ok "no hand-off at all fails"
+sc_handoff_ok 1 2 && ok "one hand-off across two instances, the first destroyed before it had a window (48498488055)" || no "48498488055's shape was refused"
 
 sc_insets_ok 1 1 1 && ok "one dispatch with an inset, one instance, applied once" || no "the ordinary case was refused"
 sc_insets_ok 0 1 0 && ok "no dispatch at all, nothing applied (48494316796's shape)" || no "a launch with no dispatch was refused"
@@ -71,7 +72,7 @@ sc_pad_ok "0 132" "0 132" 2063 2340 && no "a fitted window that was padded again
 sc_pad_ok "0 0" "0 0" 2340 2340 && ok "edge to edge with no inset at all and no padding" || no "no insets and no padding was refused"
 sc_pad_ok "0 66" "0 66" 0 2340 && no "an unreadable root height was accepted" || ok "an unreadable placement fails instead of passing"
 
-echo "--- surface self-test: $N ran, expected 20, $BAD failed"
-[ "$N" -eq 20 ] || { echo "::error::the self-test ran $N controls, expected 14"; exit 1; }
+echo "--- surface self-test: $N ran, expected 21, $BAD failed"
+[ "$N" -eq 21 ] || { echo "::error::the self-test ran $N controls, expected 14"; exit 1; }
 [ "$BAD" -eq 0 ] || exit 1
 echo "PASS surface self-test: both counts answer correctly in both directions"
