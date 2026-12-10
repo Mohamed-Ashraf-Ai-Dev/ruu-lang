@@ -65,6 +65,13 @@ on:
           background and tapped again, which on a tree without the EGL rebuild after a hand-off draws
           nothing. A control that cannot fail proves nothing, so this is the run that shows the red.
         default: "false"
+      bench:
+        description: >-
+          "true" runs the host frame bench instead of the emulator work: blocks and bytes a frame
+          from the FRAMES=200/400 subtraction, the app's own ms a frame, layout calls a frame and the
+          memo ms at n=10, on the home screen and on the stats screen with the chart, at this head and
+          at 0855e36 in the same job so the two numbers come off one machine by one method.
+        default: "false"
       no_accel:
         description: >-
           "true" asks the emulator for software emulation (-accel off) and skips the KVM setup, so an
@@ -92,7 +99,37 @@ jobs:
       - name: Prove both counts in both directions
         run: bash ./.github/ci/surface-churn-selftest.sh
 
+  # The host frame bench. No emulator: it builds the app's own frame loop for the host with zig and
+  # counts what a frame allocates and how long it takes, on the home screen and on the stats screen.
+  # Two heads in one job on purpose: a number from one head on one machine is not a comparison.
+  bench:
+    name: frame bench, this head and 0855e36
+    if: ${{ inputs.bench == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out this head
+        uses: actions/checkout@v4
+        with:
+          path: head
+      - name: Check out 0855e36, the build he is on
+        uses: actions/checkout@v4
+        with:
+          path: base
+          ref: 0855e3678d27b4f80513557884e496279f738faa
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: ./head/.github/actions/android-toolchain
+      - name: Bench this head
+        working-directory: head
+        run: bash .github/ci/masrofy-bench.sh "$(git rev-parse --short=12 HEAD)"
+      - name: Bench 0855e36
+        working-directory: head
+        run: bash .github/ci/masrofy-bench.sh 0855e3678d27 ../base
+
   emulator:
+    if: ${{ inputs.bench != 'true' }}
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 90
     steps:
