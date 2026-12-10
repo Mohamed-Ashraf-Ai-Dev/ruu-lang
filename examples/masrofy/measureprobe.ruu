@@ -1,0 +1,56 @@
+// measureprobe: does measuring a text run leak?
+//
+// The site table on the app's frame loop names shape::measure_ltr, and the shaper under it, for 126 of
+// the 148 blocks that leak each frame. A site table says where a block was allocated; it does not say
+// that the call is the cause. This program does one thing and nothing else - measure the same string,
+// once per frame, with no drawing, no layout and no canvas - so the answer cannot be anything but the
+// measure path.
+//
+// The method is the subtraction, as everywhere else in this tree: build once, run at two frame counts
+// with the live counter loaded, and divide the difference. FB_FRAMES sets the count.
+import app;
+import shape;
+
+fn frames_n() -> int64 {
+  var frames: int64 = 200;
+  let raw = os::env("FB_FRAMES") ?? "";
+  if string::char_len(raw) > 0 {
+    match string::parse_int(raw) {
+      Ok(n) => { if n > 0 { frames = n; } }
+      Err(e) => { }
+    }
+  }
+  return frames;
+}
+
+fn main() {
+  let frames = frames_n();
+  let fo = app::load_font();
+  print("measureprobe font_ok " + to_string(fo.ok) + " frames " + to_string(frames));
+  // Three widths, because a shaper can allocate per glyph run, per glyph or per call, and the counts
+  // separate those: a per-call shape is flat in the string, a per-glyph one is not.
+  var w1: int64 = 0;
+  var w2: int64 = 0;
+  var w3: int64 = 0;
+  // FB_ONLY picks one string, so the per-call cost and the per-glyph cost come apart: one glyph,
+  // four glyphs and twenty-nine glyphs are three points on the same line.
+  var only: int64 = 0;
+  let raw_o = os::env("FB_ONLY") ?? "";
+  if string::char_len(raw_o) > 0 {
+    match string::parse_int(raw_o) {
+      Ok(n) => { if n > 0 { only = n; } }
+      Err(e) => { }
+    }
+  }
+  print("measureprobe only " + to_string(only));
+  var i: int64 = 0;
+  while i < frames {
+    if only == 0 || only == 1 { w1 = shape::measure_ltr(&fo.f, "1", 30); }
+    if only == 0 || only == 2 { w2 = shape::measure_ltr(&fo.f, "1,450", 30); }
+    if only == 0 || only == 3 { w3 = shape::measure_ltr(&fo.f, "groceries and the month total", 30); }
+    i += 1;
+  }
+  // The widths are printed so the calls cannot be optimised away and so a zero-width measure - which
+  // would mean the font never loaded and nothing was shaped - is visible instead of silent.
+  print("measureprobe widths " + to_string(w1) + " " + to_string(w2) + " " + to_string(w3));
+}
