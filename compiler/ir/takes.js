@@ -401,6 +401,79 @@ function takeInFn(f, env) {
 // it does not catch a use set that is wrong the same way for both. And if the walk and the fixpoint
 // are wrong in the same way it stays green - acceptable because they are different questions, not a
 // proof of correctness. A third computation over the source shape is the next step, not this one.
+const BODY_STMTS = new Set(['Block', 'UnsafeBlock', 'AtomicBlock']);
+function sourceReads(node, out = new Set()) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) { for (const x of node) sourceReads(x, out); return out; }
+  const t = node.type;
+  if (BODY_STMTS.has(t)) return out;
+  if (t === 'If') { sourceReads(node.cond, out); return out; }
+  if (t === 'While') { sourceReads(node.cond, out); return out; }
+  if (t === 'For') { sourceReads(node.iter, out); return out; }
+  if (t === 'Match') { sourceReads(node.scrutinee, out); return out; }
+  if (t === 'Loop') return out;
+  if (t === 'Closure') return out;
+  if (t === 'Assign') {
+    if (node.op !== '=' || pathName(node.target) === null) sourceReads(node.target, out);
+    sourceReads(node.value ?? node.expr, out);
+    return out;
+  }
+  if (t === 'Path') { const nm = pathName(node); if (nm !== null && node.kind === 'var') out.add(nm); return out; }
+  for (const [k, v] of Object.entries(node)) {
+    if (META.has(k)) continue;
+    if (k === 'target' && t === 'Call') continue;
+    if (v && typeof v === 'object') sourceReads(v, out);
+  }
+  return out;
+}
+
+// The reads of a statement belong to the FIRST step that carries it. The builder splits a statement
+// into a reads step and a bindings step, and both name the same AST node as their owner, so a reader
+// that asks the owner for its reads answers the same thing twice - and the second answer lands after
+// the statement's own bindings, which is where a walk reports a read that already happened.
+function firstStepOfOwner(steps) {
+  const first = new Map();
+  for (let i = 0; i < steps.length; i++) {
+    const o = steps[i].owner;
+    if (o && !first.has(o)) first.set(o, i);
+  }
+  return first;
+}
+
+function sourceDefs(node, out = new Set()) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) { for (const x of node) sourceDefs(x, out); return out; }
+  // A statement written as an expression (`cur = cur + 1` is an ExprStmt over an Assign) binds the
+  // name at the statement it wraps, not at the wrapper. A reader that stops at the wrapper sees no
+  // def, walks straight past the assignment, and reports the read that comes AFTER it as a read of
+  // the value before it - which is how this reader first disagreed with the fixpoint on text::words.
+  if (node.type === 'ExprStmt') { sourceDefs(node.expr, out); return out; }
+  if (BODY_STMTS.has(node.type)) { if (node.tail) sourceDefs(node.tail, out); return out; }
+  if (node.type === 'Let') {
+    if (typeof node.name === 'string') out.add(node.name);
+    patternNames(node.pattern, out);
+  } else if (node.type === 'Assign' && node.op === '=') {
+    const nm = pathName(node.target);
+    if (nm !== null) out.add(nm);
+  } else if (node.type === 'For' && typeof node.name === 'string') out.add(node.name);
+  else if (node.type === 'Match') for (const a of node.arms ?? []) patternNames(a.pattern, out);
+  return out;
+}
+
+function walkForRead(steps, from, name, readsOf, defsOf) {
+  const seen = new Set([from]);
+  const queue = [...(steps[from]?.succ ?? [])];
+  while (queue.length) {
+    const j = queue.shift();
+    if (j === EXIT || j < 0 || !steps[j] || seen.has(j)) continue;
+    seen.add(j);
+    if (readsOf(j).has(name)) return j;
+    if (defsOf(j).has(name)) continue;
+    for (const k of steps[j].succ) if (!seen.has(k)) queue.push(k);
+  }
+  return -1;
+}
+
 function checkMarks(steps, marks) {
   for (const m of marks) {
     const seen = new Set([m.i]);
@@ -415,8 +488,16 @@ function checkMarks(steps, marks) {
       if (st.defs.has(m.name)) continue; // a read past this point reads the new value
       for (const k of st.succ) if (!seen.has(k)) queue.push(k);
     }
-    if (hit >= 0) {
-      throw new Error(`last-use mark is wrong for '${m.name}': the liveness fixpoint reported it dead after step ${m.i}, and a forward walk from that step reaches step ${hit}, which reads it. A mark that takes a value while it is still readable is a use-after-move in the generated code. The two computations disagree, so one of them is wrong: the walk is the simpler question, so distrust the fixpoint first.`);
-    }
+    const first = firstStepOfOwner(steps);
+    const readsOf = (j) => (first.get(steps[j].owner) === j ? sourceReads(steps[j].owner) : new Set());
+    const defsOf = (j) => sourceDefs(steps[j].owner);
+    const viaAst = walkForRead(steps, m.i, m.name, readsOf, defsOf);
+    if (hit < 0 && viaAst < 0) continue;
+    const say = (v) => (v < 0 ? 'no read' : `a read at step ${v}`);
+    throw new Error(`last-use mark is wrong for '${m.name}': the liveness fixpoint reported it dead after step ${m.i}; the walk over the per-step sets reports ${say(hit)}; the walk over the source shape reports ${say(viaAst)}. ` +
+      `A mark that takes a value while it is still readable is a use-after-move in the generated code. ` +
+      (hit >= 0 && viaAst >= 0 ? 'Both looks found the read, so the fixpoint is the one to distrust.'
+        : hit >= 0 ? 'The looks disagree: the per-step set found a read the source shape does not have.'
+          : 'The looks disagree: the per-step set is missing a read the source shape has, which is the dangerous direction - distrust the set.'));
   }
 }
