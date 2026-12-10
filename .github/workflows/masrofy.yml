@@ -285,8 +285,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out-probe
+          # release-apk, not debug-apk: the keystore this runner has is the delivery one, whose only
+          # alias is release, so a debug build cannot be signed here. The probe's package is its own,
+          # so it never installs over the app whatever it is signed with.
           node bin/ruu.js build android examples/masrofy/shadowprobe.ruu --package=com.moashraf.masrofy.probe \
-            --name="Shadow probe" --type=debug-apk --out=out-probe 2>&1 | tee out-probe/build.log
+            --name="Shadow probe" --type=release-apk --out=out-probe 2>&1 | tee out-probe/build.log
           apk=$(ls out-probe/*.apk | head -1)
           [ -n "$apk" ] || { echo "::error::the shadow probe built no APK"; exit 1; }
           echo "probe APK: $apk"
