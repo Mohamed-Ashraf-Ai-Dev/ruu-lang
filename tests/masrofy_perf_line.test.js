@@ -16,7 +16,7 @@ const LINE =
   '12-10 20:16:11.983  3482  3562 I ruu     : masrofy perf input 0 paint 201 blit 324 frame 320 ' +
   't 1796933765518 shadow hits=1743 builds=12 entries=12 build_ms=428 mask_ms=48 blur_ms=373 ' +
   'lay lays=38 cap=256 masks glyph_masks=171 cells=9000 lookups=500 hits=400 bakes=171 bake_ms=3 ' +
-  'blitcalls 40 blitbytes 356000000 ' +
+  'blitcalls 40 blitbytes 356000000 surfsets 12 surfwins 3 ' +
   'mk 202612 screen 0';
 
 const DRIVE = readFileSync('.github/ci/masrofy-drive.sh', 'utf8');
@@ -72,6 +72,23 @@ test('the counters sit before mk, so the three tail readers keep working', () =>
   const iMk = src.lastIndexOf('" mk "');
   assert.ok(iLay > 0 && iMask > 0 && iMk > 0, 'the frame line no longer carries the text cache counters or the mk field');
   assert.ok(iLay < iMk && iMask < iMk, 'a text cache counter was placed after mk, which breaks the tail readers');
+  // The same rule for the two counter pairs added since: uploads and the wrapper's own surface counts.
+  for (const f of ['ruu_gfx_blit_calls()', 'ruu_gfx_blit_bytes()', 'ruu_gfx_surface_sets()', 'ruu_gfx_surface_wins()']) {
+    const i = src.lastIndexOf(f);
+    assert.ok(i > 0 && i < iMk, `${f} is missing from the frame line or sits after mk, which breaks the tail readers`);
+  }
+});
+
+test('the wrapper surface counters are readable from the frame line', () => {
+  // A regeneration can only happen for a window, so these two are what the regeneration count is
+  // asserted against. If they stop being readable the assertion has nothing to read and the defect they
+  // exist for - a generation bumped by the runtime's own bring-up - goes unnoticed again.
+  for (const [field, want] of Object.entries({ surfsets: 12, surfwins: 3 })) {
+    // A space, not an equals: these two print as "surfsets N surfwins M", where the cache counters use
+    // name=value and their reader differs by that one character.
+    const r = sh(`sed -n 's/.* ${field} \\([0-9][0-9]*\\).*/\\1/p'`);
+    assert.equal(r.stdout.trim(), String(want), `${field} is not readable from the frame line`);
+  }
 });
 
 test('a line with paint and blit swapped does not parse as the same frame', { skip: havePython ? false : 'no python3 here' }, () => {

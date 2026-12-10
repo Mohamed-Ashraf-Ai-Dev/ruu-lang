@@ -35,7 +35,13 @@ static int64_t s_gen = 0;
 int64_t ruu_gfx_surface_gen(void) { return s_gen; }
 // The wrapper hands a new Surface in from the UI thread and the render thread adopts it later; on
 // the host there is no window to adopt, so the shim records the one thing an app can observe.
-void ruu_gfx_set_surface(void* env, void* surf) { (void)env; (void)surf; s_gen++; }
+// The same wrapper-side counters the device runtime keeps: every surface handed in, and the ones that
+// carried a window. A program can only regenerate for a window, so these are what a regeneration count
+// is asserted against rather than a number of events somebody believed the test caused.
+static long long s_surf_sets = 0, s_surf_wins = 0;
+int64_t ruu_gfx_surface_sets(void) { return s_surf_sets; }
+int64_t ruu_gfx_surface_wins(void) { return s_surf_wins; }
+void ruu_gfx_set_surface(void* env, void* surf) { (void)env; s_surf_sets++; if (surf) s_surf_wins++; s_gen++; }
 int64_t ruu_gfx_ready(void) { s_up = 1; return 1; }
 int64_t ruu_gfx_width(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_W", 512); }
 int64_t ruu_gfx_height(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_H", 512); }
