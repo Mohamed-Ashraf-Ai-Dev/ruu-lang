@@ -1,16 +1,24 @@
 #!/bin/bash
-# The monogram disc's interior run, proven on one runner: the same pixels and a real cost, the new path
-# against the old algorithm, in one program.
+# The monogram disc's interior run, proven on one runner: the same pixels, and a real cost.
 #
 # Why this shape. Two builds are never compared on this rig for a timing number, and one absolute number
 # from one run is not a measurement: the same surface-change case read paint 192, 216 and 329 ms on the
-# same APK across three emulator runs. So the old algorithm lives INSIDE the fixture
+# same APK across three emulator runs. So the old algorithm lives INSIDE the timing fixture
 # (examples/masrofy/discspan.ruu), both paths run in the same process round by round, and the only thing
 # that changes between them is which code draws the disc.
 #
-# The tree to compare against is run as a control: there the fixture's "new" path IS the old code, so its
-# ratio has to come out at about 1000 permille. A fixture that reports a large win on a tree with no fix
-# is measuring itself, and this refuses that.
+# The pixels cannot be compared inside one program: on the llvm seam every canvas is the one framebuffer
+# (new_canvas_scaled calls ruu_gfx_fb_init and px_get reads it), so two canvases are one memory and the
+# comparison reads clean whatever the code does. The first version of this harness did that and its own
+# control passed. So the pixels are compared the way the glow was: two builds, a PPM each, and cmp.
+#
+#   discppm            the six monograms plus the other branches of the function, in head and in base
+#   discppm_offalpha   the CONTROL: the same discs at alpha 47 instead of 46, which moves every blended
+#                      pixel by about one level. If cmp cannot see that, cmp cannot see anything.
+#
+# The tree to compare against also runs the timing fixture as a control: there the new path IS the old
+# code, so its ratio has to come out at about 1000 permille. A fixture that reports a large win on a tree
+# with no fix is measuring itself, and this refuses that.
 #
 # Usage: disc-span-ab.sh <head-root> <base-root>
 set -uo pipefail
@@ -26,75 +34,76 @@ deny() { ran=$(( ran + 1 )); failed=$(( failed + 1 )); echo "::error::disc-span:
 SHIM=$(cd "$head" && node --input-type=module -e "import {hostShim} from './tests/_shim.js'; const s=hostShim(); if(!s) process.exit(3); console.log(s)" 2>/dev/null)
 [ -n "${SHIM:-}" ] || { echo "::error::disc-span: no host shim: zig is not on this runner, so nothing was measured"; exit 1; }
 
-OUT=""
-one() { # root, label
-  local root=$1 label=$2 d=/tmp/discspan-$2
-  OUT=""
+build_run() { # root, source file, output file -> builds and runs it, the program's stdout in the output file
+  local root=$1 src=$2 out=$3 d
+  d=/tmp/discspan-$(basename "$root")-$(basename "$src" .ruu)
   mkdir -p "$d"
-  if [ ! -f "$root/examples/masrofy/discspan.ruu" ]; then
-    echo "::error::disc-span $label: no examples/masrofy/discspan.ruu in $root, so this tree cannot be measured"
+  if [ ! -f "$root/examples/masrofy/$src" ]; then
+    echo "::error::disc-span: no examples/masrofy/$src in $root, so this tree cannot be measured"
     return 1
   fi
-  ( cd "$root" && node bin/ruu.js build examples/masrofy/discspan.ruu --backend=llvm \
+  ( cd "$root" && node bin/ruu.js build "examples/masrofy/$src" --backend=llvm \
       --module-root=engine/gpu --link="$SHIM" --fs-root=. --out="$d" ) > "$d/build.log" 2>&1 \
-    || { tail -20 "$d/build.log"; echo "::error::disc-span $label: the host build failed"; return 1; }
-  "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
-    || { tail -10 "$d/err.txt"; echo "::error::disc-span $label: the program exited non-zero"; return 1; }
-  if ! grep -q '^discspan ' "$d/out.txt"; then
-    tail -10 "$d/out.txt" "$d/err.txt"
-    echo "::error::disc-span $label: the program printed no discspan line"
-    return 1
-  fi
-  if grep -q '^::error::discspan' "$d/out.txt"; then
-    grep '^::error::discspan' "$d/out.txt"
-    echo "::error::disc-span $label: the fixture refused its own comparison"
-    return 1
-  fi
-  OUT=$d/out.txt
+    || { tail -20 "$d/build.log"; echo "::error::disc-span: the host build of $src in $root failed"; return 1; }
+  "$d/program" > "$out" 2> "$d/err.txt" \
+    || { tail -10 "$d/err.txt"; echo "::error::disc-span: $src in $root exited non-zero"; return 1; }
   return 0
 }
 
 echo "== disc-span: head tree $(cd "$head" && git rev-parse HEAD 2>/dev/null || echo unknown), base tree $(cd "$base" && git rev-parse HEAD 2>/dev/null || echo unknown)"
 
-if one "$head" head; then
-  for s in 1 2 3; do
-    line=$(grep "^discspan scale $s " "$OUT")
-    d=$(printf '%s' "$line" | sed -n 's/.* mismatched \([0-9][0-9]*\) .*/\1/p')
-    dc=$(printf '%s' "$line" | sed -n 's/.* control_mismatched \([0-9][0-9]*\) .*/\1/p')
-    px=$(printf '%s' "$line" | sed -n 's/.* pixels \([0-9][0-9]*\) .*/\1/p')
-    if [ -z "$d" ] || [ -z "$dc" ]; then
-      deny "scale $s printed no mismatched and control_mismatched pair, so its pixels were not compared: $line"
-      continue
-    fi
-    if [ "$d" = "0" ]; then
-      pass "the span path and the per-pixel path land the same pixels at scale $s, over $px pixel(s) compared one by one"
-    else
-      deny "the span path and the per-pixel path disagree on $d pixel(s) at scale $s, so the fix is not pixel-identical"
-    fi
-    if [ "$dc" -gt 0 ]; then
-      pass "the comparison can fail: a disc one device pixel off centre differs on $dc pixel(s) at scale $s"
-    else
-      deny "a disc one device pixel off centre compared equal at scale $s, so the comparison cannot fail and proves nothing"
+# ---- pixels: two builds, one PPM each, cmp ----
+if build_run "$head" discppm.ruu /tmp/disc-head.ppm && build_run "$base" discppm.ruu /tmp/disc-base.ppm \
+   && build_run "$head" discppm_offalpha.ruu /tmp/disc-control.ppm; then
+  for f in /tmp/disc-head.ppm /tmp/disc-base.ppm /tmp/disc-control.ppm; do
+    if ! head -1 "$f" 2>/dev/null | grep -q '^P3$'; then
+      echo "::error::disc-span: $f does not start with a P3 header, so the program printed something other than a picture: $(head -c 80 "$f" 2>/dev/null)"
+      : > "$f"
     fi
   done
-  cost=$(grep '^discspan cost ' "$OUT")
-  ratio=$(printf '%s' "$cost" | sed -n 's/.* ratio_permille \([0-9][0-9]*\).*/\1/p')
-  new_us=$(printf '%s' "$cost" | sed -n 's/.* new_us_per_draw \([0-9][0-9]*\).*/\1/p')
-  old_us=$(printf '%s' "$cost" | sed -n 's/.* old_us_per_draw \([0-9][0-9]*\).*/\1/p')
+  if [ -s /tmp/disc-head.ppm ] && [ -s /tmp/disc-base.ppm ] && [ -s /tmp/disc-control.ppm ]; then
+    echo "== disc-span: head $(sha256sum /tmp/disc-head.ppm | cut -d' ' -f1) $(wc -c < /tmp/disc-head.ppm) bytes, base $(sha256sum /tmp/disc-base.ppm | cut -d' ' -f1) $(wc -c < /tmp/disc-base.ppm) bytes, control $(sha256sum /tmp/disc-control.ppm | cut -d' ' -f1)"
+    if cmp -s /tmp/disc-head.ppm /tmp/disc-base.ppm; then
+      pass "the fixed tree and the tree before it render the same pixels, byte for byte, over $(wc -c < /tmp/disc-head.ppm) bytes of PPM"
+    else
+      deny "the fixed tree and the tree before it differ in $(cmp /tmp/disc-head.ppm /tmp/disc-base.ppm 2>&1 | head -1), so the fix is not pixel-identical"
+    fi
+    if cmp -s /tmp/disc-head.ppm /tmp/disc-control.ppm; then
+      deny "the same discs at alpha 47 instead of 46 compare equal, so this comparison cannot fail and proves nothing"
+    else
+      pass "the comparison can fail: the same discs one alpha level off differ in $(cmp /tmp/disc-head.ppm /tmp/disc-control.ppm 2>&1 | head -1)"
+    fi
+  else
+    deny "a picture came back empty, so the pixels were not compared"
+    deny "a picture came back empty, so the control was not compared"
+  fi
+else
+  deny "the pictures could not be built or run, so the pixels were not compared"
+  deny "the pictures could not be built or run, so the control was not compared"
+fi
+
+# ---- cost: the two paths in one process, and the tree without the fix as the control ----
+cost_line() { grep '^discspan cost ' "$1" | head -1; }
+if build_run "$head" discspan.ruu /tmp/disc-head.txt; then
+  echo "== disc-span: head $(cost_line /tmp/disc-head.txt)"
+  grep '^::error::discspan' /tmp/disc-head.txt && deny "the fixture refused its own cost measurement in the head tree"
+  ratio=$(cost_line /tmp/disc-head.txt | sed -n 's/.* ratio_permille \([0-9][0-9]*\).*/\1/p')
+  new_us=$(cost_line /tmp/disc-head.txt | sed -n 's/.* new_us_per_draw \([0-9][0-9]*\).*/\1/p')
+  old_us=$(cost_line /tmp/disc-head.txt | sed -n 's/.* old_us_per_draw \([0-9][0-9]*\).*/\1/p')
   if [ -z "$ratio" ]; then
-    deny "the cost line carried no ratio_permille, so the two paths were not timed: $cost"
+    deny "the head tree printed no ratio_permille, so the two paths were not timed"
   elif [ "$ratio" -lt 500 ]; then
     pass "the span path costs $ratio permille of the per-pixel path on the same runner in the same run ($new_us us against $old_us us per draw of six discs)"
   else
     deny "the span path costs $ratio permille of the per-pixel path, which is not the saving the fix exists for ($new_us us against $old_us us)"
   fi
 else
-  deny "the head tree could not be measured at all, so there is no pixel or cost number"
+  deny "the head tree could not be timed, so there is no cost number"
 fi
 
-if one "$base" base; then
-  cost=$(grep '^discspan cost ' "$OUT")
-  ratio=$(printf '%s' "$cost" | sed -n 's/.* ratio_permille \([0-9][0-9]*\).*/\1/p')
+if build_run "$base" discspan.ruu /tmp/disc-base.txt; then
+  echo "== disc-span: base $(cost_line /tmp/disc-base.txt)"
+  ratio=$(cost_line /tmp/disc-base.txt | sed -n 's/.* ratio_permille \([0-9][0-9]*\).*/\1/p')
   if [ -z "$ratio" ]; then
     deny "the control tree printed no ratio_permille, so it cannot show the fixture measures the fix rather than itself"
   elif [ "$ratio" -ge 700 ] && [ "$ratio" -le 1400 ]; then
@@ -103,9 +112,9 @@ if one "$base" base; then
     deny "the control tree, which has no fix, reads $ratio permille, so the fixture manufactures a difference and the head's number means nothing"
   fi
 else
-  deny "the control tree could not be measured, so nothing shows the fixture measures the fix rather than itself"
+  deny "the control tree could not be timed, so nothing shows the fixture measures the fix rather than itself"
 fi
 
-echo "disc-span-ab: $ran ran, expected 8, $failed failed"
-[ "$ran" -eq 8 ] || { echo "::error::disc-span: only $ran of the 8 assertions ran, so a property went unchecked"; exit 1; }
+echo "disc-span-ab: $ran ran, expected 5, $failed failed"
+[ "$ran" -eq 5 ] || { echo "::error::disc-span: only $ran of the 5 assertions ran, so a property went unchecked"; exit 1; }
 [ "$failed" -eq 0 ] || exit 1
