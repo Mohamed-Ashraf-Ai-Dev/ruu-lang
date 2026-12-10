@@ -101,11 +101,14 @@ run_shim_link_guard() {
   # The tree to compare against predates the list, so its absence is a skip there and a failure here: the
   # head tree is the one whose shim has to be complete.
   if [ ! -f tests/host_shim_symbols.c ]; then
+    # The role decides, not the file's presence: this job benches a head tree and a comparison tree, and only
+    # the comparison tree may be older than the list. A head tree without it is a failure, because that is
+    # the tree whose shim has to be complete, and a skip there would retire the guard silently.
     if [ "$probe" = "require" ]; then
-      echo "::error::$label: no tests/host_shim_symbols.c in this tree, so the host shim's symbols were never checked"
+      echo "::error::$label: head tree, and it has no tests/host_shim_symbols.c, so the host shim's symbols were never checked"
       return 1
     fi
-    echo "== $label: no tests/host_shim_symbols.c in this tree, so the host shim's symbols are not checked here"
+    echo "== $label: comparison tree (role: skip), no tests/host_shim_symbols.c in it, so the host shim's symbols are not checked for this tree - this is a SKIP, not a pass"
     return 0
   fi
   rm -rf "$d"; mkdir -p "$d"
