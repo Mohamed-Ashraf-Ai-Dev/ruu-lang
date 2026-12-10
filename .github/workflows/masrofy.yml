@@ -332,17 +332,32 @@ jobs:
       # The leak-slope probe: the app's frame loop, rendered flat on the device, printing resident
       # memory every 100 frames to 600 so the slope can be subtracted instead of sampled. Own
       # package, so installing it cannot touch his app.
-      - name: Build the leak-slope probe APK
+      - name: Build the leak-slope probe APKs, drawing and no-draw
         if: ${{ inputs.probe == 'true' }}
         run: |
           set -euo pipefail
-          mkdir -p out-slope
-          node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.memprobe \
-            --name="Leak slope probe" --type=release-apk --out=out-slope 2>&1 | tee out-slope/build.log
-          apk=$(ls out-slope/*.apk | head -1)
-          [ -n "$apk" ] || { echo "::error::the leak-slope probe built no APK"; exit 1; }
-          echo "leak-slope APK: $apk"
-          echo "SLOPE_APK=$apk" >> "$GITHUB_ENV"
+          # Two APKs from the same source: one draws every frame, one has the app::frame call removed
+          # by the probe's own dens.txt mode. The second is the baseline the first is measured
+          # against, so it is built here, beside it, from the same tree. dens.txt is written without a
+          # trailing newline and put back afterwards, and a dirty file after the restore is refused.
+          dens=examples/masrofy/dens.txt
+          cp "$dens" /tmp/dens.orig
+          restore() { cp /tmp/dens.orig "$dens"; }
+          trap restore EXIT
+          build_one() { # mode, outdir, name
+            printf '%s' "$1" > "$dens"
+            mkdir -p "$2"
+            node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.memprobe \
+              --name="$3" --type=release-apk --out="$2" 2>&1 | tee "$2/build.log"
+            ls "$2"/*.apk >/dev/null 2>&1 || { echo "::error::the leak-slope probe built no APK for mode $1"; exit 1; }
+            echo "leak-slope APK ($1): $(ls "$2"/*.apk | head -1)"
+          }
+          build_one 0 out-slope "Leak slope probe"
+          build_one noframe out-slope-ctl "Leak slope control"
+          restore
+          git diff --quiet -- "$dens" || { echo "::error::dens.txt was left modified by the probe build"; exit 1; }
+          echo "SLOPE_APK=$(ls out-slope/*.apk | head -1)" >> "$GITHUB_ENV"
+          echo "SLOPE_CTL_APK=$(ls out-slope-ctl/*.apk | head -1)" >> "$GITHUB_ENV"
 
       # The statement the drive is asked to support is about the bytes on his phone, not about a fresh
       # build of the same source. Fetching the artifact from the run that produced it removes the
