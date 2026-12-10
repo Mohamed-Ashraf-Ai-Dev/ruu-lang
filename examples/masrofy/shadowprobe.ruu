@@ -18,6 +18,7 @@
 // floating action button. A proof of the smooth middle would be a proof of the easy case.
 import gfx;
 
+extern "C" fn ruu_gfx_fb_cx_enable(on: int64);
 extern "C" fn ruu_gfx_fb_cx_reset();
 extern "C" fn ruu_gfx_fb_cx(which: int64) -> int64;
 
@@ -100,6 +101,8 @@ fn one_case(cs: &Case, bad: &mut int64, invert: bool) -> int64 {
 }
 
 fn main() {
+  // The device counts seam crossings only when asked, so the app does not pay an increment a call.
+  unsafe { ruu_gfx_fb_cx_enable(1); }
   var bad: int64 = 0;
   var n: int64 = 0;
   let card = Case { name: "card", w: 300, h: 120, r: 12, blur: 10, k: 3, ox: 20, oy: 20, cw: 360, ch: 200 };
