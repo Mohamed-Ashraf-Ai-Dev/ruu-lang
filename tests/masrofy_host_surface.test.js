@@ -27,6 +27,14 @@ import { hostShim } from './_shim.js';
 // that is the sum of its parts) stay in regen-summary.py on the emulator, because they need a drive
 // that draws frames. What runs here is the counter and the regeneration count, which is the part that
 // was wrong.
+//
+// THE LIMIT OF THIS FILE, written here rather than discovered later: the wrapper is SCRIPTED. This proves
+// the app's bookkeeping against a wrapper that does exactly what this file says it does - a null surface
+// and then a window, or that pair plus a bump with no surface behind it. It cannot prove what a real
+// SurfaceHolder delivers, and it cannot say whether Android hands over one window or two on a resume.
+// That half stays on the emulator, where the numbers come from the device's own callbacks; there it is
+// the confirmation of this property rather than the only witness to it. A green here means the app's
+// bookkeeping is right, never that the wrapper behaved.
 const tc = getBackend('llvm').available();
 const shim = tc.ok ? hostShim() : null;
 const skip = tc.ok
