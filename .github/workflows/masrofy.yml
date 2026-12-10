@@ -72,6 +72,13 @@ on:
           memo ms at n=10, on the home screen and on the stats screen with the chart, at this head and
           at 0855e36 in the same job so the two numbers come off one machine by one method.
         default: "false"
+      sides:
+        description: >-
+          "true" renders one screen twice in one program, once with the shadow mask built on the
+          logical grid and once on half of it, writes both pictures and the pixel difference, and
+          uploads them. A picture question needs the picture: the pair at 1x is the verdict and a
+          magnified crop only explains it.
+        default: "false"
       probe:
         description: >-
           "true" also builds the shadow probe as its own debug APK (package
@@ -486,4 +493,67 @@ jobs:
             out/build.log
             out/keygen.log
             /tmp/emulator.log
+          if-no-files-found: warn
+
+  sides:
+    name: render one screen at both shadow resolutions
+    # The same screen, the same program, the same run, at the shipped mask resolution and at half of it.
+    # The probe refuses to finish green unless the repeat render is identical and the control - half the
+    # grid with the blur radius left at full - reports a difference, because a comparison that cannot see
+    # a softer halo cannot clear the change it is judging.
+    if: ${{ inputs.sides == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Refuse an input the job cannot honour
+        run: |
+          set -euo pipefail
+          v="${{ inputs.build_ref }}"
+          if [ -n "$v" ] && ! printf '%s' "$v" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::'$v' is not a full 40-hex commit sha; checkout treats a short sha as a branch name and fails"
+            exit 1
+          fi
+          echo "inputs are well formed"
+      - name: Check out this head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.build_ref || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install zig 0.17.1
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" -o /tmp/zig.tar.xz
+          mkdir -p "$HOME/zig"
+          tar -xJf /tmp/zig.tar.xz -C "$HOME/zig" --strip-components=1
+          v="$("$HOME/zig/zig" version)"
+          [ "$v" = "0.17.1" ] || { echo "::error::zig $v, asked for 0.17.1"; exit 1; }
+          echo "zig $v"
+          echo "$HOME/zig" >> "$GITHUB_PATH"
+      - name: Render both resolutions
+        run: |
+          set -euo pipefail
+          SHIM=$(node --input-type=module -e "import {hostShim} from './tests/_shim.js'; const s=hostShim(); if(!s) process.exit(3); console.log(s)")
+          [ -n "${SHIM:-}" ] || { echo "::error::no host shim on this runner, so nothing was rendered"; exit 1; }
+          d=/tmp/sides; rm -rf "$d"; mkdir -p "$d"
+          node bin/ruu.js build examples/masrofy/shadowscale.ruu --backend=llvm --module-root=engine/gpu --link="$SHIM" --fs-root="$d" --out="$d" > "$d/build.log" 2>&1 \
+            || { tail -30 "$d/build.log"; echo "::error::the sides probe did not build"; exit 1; }
+          cd "$d"
+          ./program > out.txt 2> err.txt || { tail -20 out.txt; tail -20 err.txt; echo "::error::the sides probe exited non-zero"; exit 1; }
+          cat out.txt
+          grep -q 'shadowscale assert repeat_identical PASS' out.txt || { echo "::error::the probe is not deterministic, so its comparison is not evidence"; exit 1; }
+          grep -q 'shadowscale assert control_differs PASS' out.txt || { echo "::error::the comparison cannot see a softer halo, so a clean result from it proves nothing"; exit 1; }
+          grep -q 'shadowscale assert frame_painted PASS' out.txt || { echo "::error::the frame drew nothing"; exit 1; }
+          echo "=== the difference, verbatim"
+          grep 'shadowscale diff' out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: masrofy-sides
+          path: |
+            /tmp/sides/*.ppm
+            /tmp/sides/out.txt
+            /tmp/sides/err.txt
+            /tmp/sides/build.log
           if-no-files-found: warn
