@@ -42,12 +42,23 @@ fn main() {
   a.screen = scr;
   a.from = scr;
   a.trans = 1000;
-  print("mem mode " + mode);
+  // The frame count comes from FB_FRAMES when the surface can hand one in, and from dens.txt
+  // ("<mode> <frames>") when it cannot - an Android app cannot be given an environment variable at
+  // launch, so the device build bakes the count into dens.txt and the host build passes it here.
+  var frames: int64 = 600;
+  let rawf = os::env("FB_FRAMES") ?? "";
+  if string::char_len(rawf) > 0 {
+    match string::parse_int(rawf) {
+      Ok(n) => { if n > 0 { frames = n; } }
+      Err(e) => { }
+    }
+  }
+  print("mem mode " + mode + " frames " + to_string(frames));
   print("mem start " + rss_raw());
   var c = gfx::new_canvas_scaled(360, 687, 3);
   print("mem canvas " + rss_raw());
   var i: int64 = 0;
-  while i < 600 {
+  while i < frames {
     app::frame(&mut c, &fo, &a, 360, 687);
     i += 1;
     // rss_raw() is on every line, not only at the start: the slope is the difference between two
