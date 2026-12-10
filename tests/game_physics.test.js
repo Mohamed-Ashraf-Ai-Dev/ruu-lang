@@ -49,7 +49,9 @@ for (const prog of PROGS) {
 }
 
 // physics_stack.ruu asserts the stacking thresholds measured on this build: six and ten boxes hold
-// at both 10/4 and 16/8, and so does sixteen (it used to topple at 10/4 with the top box 1.57 rad
+// at both 10/4 and 16/8, and sixteen holds at 16/4 and 16/8 but not at 10/4 - at the default budget
+// its top box slides 0.0670 against the 0.05 bar, so that row asks for the velocity budget sixteen
+// boxes need rather than for a wider bar (it used to topple at 10/4 outright, top box 1.57 rad
 // over and 12.84 slid). Twenty and twenty-four used to be thrown out of the world at BOTH counts,
 // 85 to 206 units away; they now stay inside it, 9.97 and 13.95 from the origin, and sleep.
 //
