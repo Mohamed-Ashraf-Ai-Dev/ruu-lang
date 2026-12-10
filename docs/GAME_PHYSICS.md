@@ -1073,6 +1073,26 @@ sweep that accounts for rotation, does not have it here.
 
 ## Tests
 
+How to write an assertion in these files, because the numbers move whenever the solver does and a
+fixture that follows them checks nothing:
+
+- **Assert a property, not a measurement.** `|top_y - 4.0| < 0.02`, `asleep`, `|angle| < 0.1`, "the
+  lowest vertex is on the floor" survive a solver change and still fail on a real regression. A literal
+  pinned to one machine's last digit asserts one run on one day, and whoever changes the physics next
+  will re-pin it, which is how a suite starts agreeing with the code instead of checking it.
+- **A bound needs a derivation, and the spread goes in the comment.** A bar that sits inside the spread
+  of the same scene across two trees cannot separate a regression from a re-sample. Measure the scene
+  on several trees, print those numbers, and put the bar outside them. A bar wide enough to survive
+  real variation cannot detect real variation, so the comment says which job the row is doing.
+- **A pin is the exception and it carries its reason.** `physics_push`'s two 60-unit positions are
+  pinned within 1e-6, and they went red at 0.55 and 0.43 per cent - four orders of magnitude past the
+  arithmetic-path shift that tolerance exists to absorb - so the values were re-pinned to
+  3.2805850121356643 and 3.1005908026317055 with the reason beside them. The tolerance was not
+  widened, and the next red there asks the same question again.
+- **Do not tighten a range into a literal when a number moves.** If a row asserts a property and the
+  physics changes the number inside that property, the row is still doing its job; rewriting it around
+  the new number would replace the property with a sample.
+
 - `tests/game/physics_world.ruu` - integration, resting, restitution, friction, momentum,
   inertia, polygons, contacts, sleeping, determinism, refused input.
 - `tests/game/physics_joints.ruu` - the four joint types, limits and motors.
