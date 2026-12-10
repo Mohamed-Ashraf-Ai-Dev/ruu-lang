@@ -40,7 +40,11 @@ cc -shared -fPIC -O2 -o /tmp/mtrack_live.so tools/leak/mtrack_live.c -ldl \
 bench_one() { # screen, frames
   local scr=$1 n=$2 d src
   d=/tmp/fb-$label-$scr-$n
-  src=/tmp/framebench-$label-$scr-$n.ruu
+  # Written inside examples/masrofy, not /tmp: framebench.ruu imports its siblings by bare name
+  # (import core; import app;), and a copy in /tmp cannot resolve them - the first bench dispatch died
+  # on "cannot find module 'core'" for exactly that reason. Same directory as the original, so the
+  # module roots are the ones the app itself uses.
+  src=$ROOT/examples/masrofy/framebench-bench-$scr-$n.ruu
   rm -rf "$d"; mkdir -p "$d"
   sed -e "s/^  let frames: int64 = [0-9][0-9]*;/  let frames: int64 = $n;/" \
       -e "s/^  a\.screen = [0-9][0-9]*;/  a.screen = $scr;/" \
@@ -60,6 +64,7 @@ for scr in 0 1; do
     bench_one "$scr" "$n" || exit 1
   done
 done
+rm -f "$ROOT"/examples/masrofy/framebench-bench-*.ruu
 
 python3 - "$label" <<'PY' || exit 1
 import re, sys
