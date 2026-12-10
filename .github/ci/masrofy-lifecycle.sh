@@ -258,11 +258,19 @@ recreate() { # $1 = label
   d0=$(count_of 'surface destroyed; the render thread applied the hand-off')
   a0=$(count_of 'surface created again; the program thread is already running')
   RELEASES_BEFORE=$(count_of 'splash: first frame presented, launch cover released')
-  # CLEAR_TOP alone does not recreate a singleTop activity that is already on top: the system
-  # delivers onNewIntent and nothing is destroyed (run 48464938167: "CLEAR_TOP did not recreate the
-  # activity"). NEW_TASK|CLEAR_TASK empties the task and builds the activity again in the same
-  # process, which is the case that used to start a second render thread.
-  adb shell am start -n "$COMP" -f 0x10008000 > "$SHOTS/recreate-$label.txt" 2>&1 || true
+  # The forced relaunch is the system's own destroy-and-rebuild: "always finish activities" makes the
+  # system destroy the activity when it stops, HOME stops it, and the relaunch builds a new instance
+  # in the same process. Two earlier mechanisms were wrong. CLEAR_TOP on a singleTop activity that is
+  # already on top is delivered as onNewIntent and destroys nothing (run 48464938167). NEW_TASK|
+  # CLEAR_TASK built the new instance and then destroyed it immediately, leaving the app with no
+  # activity and no surface at all - run 48474569839: "surface churn: created 1 destroyed 1 at
+  # surfaceDestroyed" and "onDestroy" right after the new instance's surface was created, and then
+  # every tap reached a window that had nothing to draw on.
+  adb shell settings put global always_finish_activities 1 >/dev/null 2>&1
+  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  sleep 3
+  adb shell am start -n "$COMP" > "$SHOTS/recreate-$label.txt" 2>&1 || true
+  adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
   i=0
   while [ "$i" -lt 25 ]; do
     [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] && break
