@@ -8,6 +8,7 @@ extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
 extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
+extern "C" fn ruu_gfx_fb_blend_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
 
 // gfx (android seam): same drawing code as gfx_fb.ruu; only the pixel seam differs.
 // only new_canvas, px_get, px_set, px_fill_rect, plot, checksum and ppm differ. Not for the js backend.
@@ -193,6 +194,23 @@ pub fn blend_span(c: &mut Canvas, x: int32, y: int32, len: int32, color: uint32)
   if xb > c.cx1 { xb = c.cx1; }
   if xb <= xa { return; }
   unsafe { ruu_gfx_fb_blend_span(xa as int64, y as int64, (xb - xa) as int64, color as int64); }
+}
+
+// One colour over a w x h rectangle, clipped, in one seam call. The per-pixel arithmetic is the same
+// blend blend_span does, row by row inside C, so this lands exactly the pixels w x h span calls would.
+pub fn blend_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, color: uint32) {
+  if w <= 0 || h <= 0 { return; }
+  var ya = y;
+  var yb = y + h;
+  if ya < c.cy0 { ya = c.cy0; }
+  if yb > c.cy1 { yb = c.cy1; }
+  if yb <= ya { return; }
+  var xa = x;
+  var xb = x + w;
+  if xa < c.cx0 { xa = c.cx0; }
+  if xb > c.cx1 { xb = c.cx1; }
+  if xb <= xa { return; }
+  unsafe { ruu_gfx_fb_blend_rect(xa as int64, ya as int64, (xb - xa) as int64, (yb - ya) as int64, color as int64); }
 }
 
 pub fn set_clip(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32) {
@@ -1278,7 +1296,36 @@ fn shadow_make(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int3
 // its memory by the square of the density for pixels nobody can tell apart. What is drawn per device
 // pixel is still the device pixel: the stretch is nearest, so a logical pixel becomes a square block
 // of the same soft value, exactly what the upscale used to do to the whole screen.
+// The composite, two ways, chosen by sh_mode. 0 is the per-cell path this shipped with and stays as the
+// reference the run path is proved against; 1 is one blend_rect per run of equal cells, which is one
+// seam call for k device rows instead of k, and one for a whole run of cells instead of one per cell.
+// Same pixels by construction and by proof: blend_rect runs the same per-pixel blend blend_span does,
+// and shadowprobe.ruu compares the two paths byte for byte on the shadow's own alpha curve.
+var sh_mode: int64 = 1;
+pub fn shadow_comp_mode(m: int64) { sh_mode = m; }
+pub fn shadow_comp_mode_get() -> int64 { return sh_mode; }
+
 fn shadow_comp_slot(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, slot: uint64) {
+  if sh_mode == 0 { shadow_comp_slot_cell(c, ox, oy, sw, sh, slot); return; }
+  let k = c.s;
+  var yy: int32 = 0;
+  while yy < sh {
+    let row = (yy * sw) as int64;
+    var xx: int32 = 0;
+    while xx < sw {
+      let v = SH_BUF[slot][(row + xx as int64) as uint64];
+      var x2: int32 = xx + 1;
+      while x2 < sw && SH_BUF[slot][(row + x2 as int64) as uint64] == v { x2 += 1; }
+      if alpha(v) != 0 {
+        blend_rect(c, ox + xx * k, oy + yy * k, (x2 - xx) * k, k, v);
+      }
+      xx = x2;
+    }
+    yy += 1;
+  }
+}
+
+fn shadow_comp_slot_cell(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, slot: uint64) {
   let k = c.s;
   var yy: int32 = 0;
   while yy < sh {
@@ -1301,6 +1348,29 @@ fn shadow_comp_slot(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, 
 }
 
 fn shadow_comp_buf(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, buf: &Vec<uint32>) {
+  if sh_mode == 0 { shadow_comp_buf_cell(c, ox, oy, sw, sh, buf); return; }
+  let k = c.s;
+  var yy: int32 = 0;
+  while yy < sh {
+    let y0 = oy + yy * k;
+    if y0 < c.cy1 && y0 + k > c.cy0 {
+      let row = (yy * sw) as int64;
+      var xx: int32 = 0;
+      while xx < sw {
+        let v = buf[(row + xx as int64) as uint64];
+        var x2: int32 = xx + 1;
+        while x2 < sw && buf[(row + x2 as int64) as uint64] == v { x2 += 1; }
+        if alpha(v) != 0 {
+          blend_rect(c, ox + xx * k, y0, (x2 - xx) * k, k, v);
+        }
+        xx = x2;
+      }
+    }
+    yy += 1;
+  }
+}
+
+fn shadow_comp_buf_cell(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, buf: &Vec<uint32>) {
   let k = c.s;
   // The blit is the cost, not the blur: one span per device row per mask cell. Two things skip
   // work without changing a pixel: a device row outside the clip draws nothing, and a cell whose
