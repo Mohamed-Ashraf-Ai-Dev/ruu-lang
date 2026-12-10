@@ -41,19 +41,27 @@ adb install -r "$APK" > "$SHOTS/record-install.txt" 2>&1 || { cat "$SHOTS/record
 say "installed $(basename "$APK"), $(stat -c%s "$APK" 2>/dev/null || echo '?') bytes"
 adb shell am start -W -n "$COMP" > "$SHOTS/record-launch.txt" 2>&1 || say "am start reported an error, the log will say what happened"
 
+# Wait for the first frame BEFORE anything is timed or tapped. Run 48472370799 tapped at 30 s while
+# the app was still in EGL bring-up (its first frame arrived at ~45 s) and not one touch reached it,
+# so the run could not say whether the build responds to a finger - the question it existed for.
 i=0
-until log | grep -q 'masrofy frame 1'; do
-  i=$((i+1)); [ "$i" -ge 45 ] && break
+until log | grep -q 'masrofy perf .* frame [0-9]'; do
+  i=$((i+1)); [ "$i" -ge 120 ] && break
   sleep 1
 done
-say "first frame after ~${i}s"
+first_frame_s=$i
+say "first frame ${first_frame_s}s after launch"
+handoffs=$(log | grep -c 'gfx: surface replaced')
+upfail=$(log | grep -c 'eglMakeCurrent failed')
+ready=$(log | grep -o 'gfx_ready 1 after [0-9]* tries' | head -1)
+say "before the timeline: surface hand-offs ${handoffs}, EGL bring-up failures ${upfail}, ${ready:-no gfx_ready line}"
 
 : > "$SHOTS/record-timeline.txt"
 t=0
 while [ "$t" -le "$SECONDS_TO_WATCH" ]; do
-  # A tap every thirty seconds from the second sample on: an idle canvas app presents nothing, so
-  # without one the timeline cannot tell a frozen program from a program with nothing to draw.
-  if [ "$t" -ge 30 ] && [ $((t % 30)) -eq 0 ]; then
+  # A tap every twenty seconds, now that the program has drawn at least once: an idle canvas app
+  # presents nothing, so without a touch the timeline cannot tell a frozen program from an idle one.
+  if [ "$t" -gt 0 ] && [ $((t % 20)) -eq 0 ]; then
     adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
     adb shell input tap 540 300 >/dev/null 2>&1 || true
     say "tapped at ${t}s"
@@ -72,13 +80,15 @@ cat "$SHOTS/record-timeline.txt"
 adb logcat -d > "$SHOTS/logcat-record.txt" 2>&1 || true
 say "logcat-record.txt: $(wc -l < "$SHOTS/logcat-record.txt") lines"
 
-first=$(sed -n '1s/.*frame=\([^ ]*\).*/\1/p' "$SHOTS/record-timeline.txt")
-last=$(tail -1 "$SHOTS/record-timeline.txt" | sed -n 's/.*frame=\([^ ]*\).*/\1/p')
+first=$(sed -n '1s/.*frame=\([^ ]*\) .*/\1/p' "$SHOTS/record-timeline.txt")
+last=$(tail -1 "$SHOTS/record-timeline.txt" | sed -n 's/.*frame=\([^ ]*\) .*/\1/p')
 ins=$(cnt 'insets l='); sf=$(surfaces); up=$(cnt 'bring-up failed'); tou=$(cnt 'touch: window raw=')
-say "RECORD: frame ${first} -> ${last} over ${SECONDS_TO_WATCH}s with taps every 30 s, inset dispatches ${ins}, surface changes ${sf}, touches ${tou}, bring-up failures ${up}"
-if [ "$first" = "$last" ]; then
-  say "RECORD: the program presented no frame after the first, so the picture on the screen is the one frame it drew"
+say "RECORD: first frame ${first_frame_s}s after launch; frame ${first} -> ${last} over ${SECONDS_TO_WATCH}s with a tap every 20 s, inset dispatches ${ins}, surface changes ${sf}, touches ${tou}, bring-up failures ${up}"
+if [ "$tou" = "0" ]; then
+  say "RECORD: no touch reached the app, so this run says nothing about whether the build responds to a finger"
+elif [ "$first" = "$last" ]; then
+  say "RECORD: touches reached the app and the frame number did not move: the program received input and presented nothing"
 else
-  say "RECORD: the program kept presenting frames"
+  say "RECORD: touches reached the app and the program presented frames after them"
 fi
 exit 0
