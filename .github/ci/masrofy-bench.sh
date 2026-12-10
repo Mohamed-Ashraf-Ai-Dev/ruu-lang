@@ -326,8 +326,15 @@ run_split() {
   cat "$d/out.txt"
   grep -q 'masrofy splitframe prof_on 1' "$d/out.txt" \
     || { echo "::error::$label: the split ran with the switches compiled out (prof_on is not 1), so its numbers measure nothing"; return 1; }
-  python3 .github/ci/split-summary.py "$label" "$d/out.txt" \
+  # The summary goes to the log AND to a file: the composite probe's parser is handed this file so it can
+  # check the frame's predicted composite against the composite this independent measurement found. The
+  # first version of that check read $d/out.txt, which holds the fixture's five lines and not the summary,
+  # and refused the composite probe on a file that never had the line it wanted - the check was right and
+  # the path was wrong.
+  python3 .github/ci/split-summary.py "$label" "$d/out.txt" | tee "$d/summary.txt" \
     || { echo "::error::$label: the steady-frame split did not produce three usable numbers"; return 1; }
+  grep -q 'masrofy split summary ' "$d/summary.txt" \
+    || { echo "::error::$label: the split's summary was not written to $d/summary.txt, so the composite probe would have nothing to check its frame against"; return 1; }
   echo "::notice::$label: the steady-frame split is measured, self-consistent, and its repeat lands within its limit"
 }
 run_split || exit 1
@@ -375,11 +382,11 @@ run_composite() {
   # The class split's own output for the same screen, when it ran in this job, is passed in so the frame's
   # predicted composite is checked against an independent measurement of it. Without that file the parts
   # are reported alone and the missing check is said out loud rather than quietly skipped.
-  if [ -f "/tmp/sp-$label/out.txt" ]; then
-    python3 .github/ci/composite-split.py "$label" "$d/out.txt" "/tmp/sp-$label/out.txt" \
+  if [ -f "/tmp/sp-$label/summary.txt" ]; then
+    python3 .github/ci/composite-split.py "$label" "$d/out.txt" "/tmp/sp-$label/summary.txt" \
       || { echo "::error::$label: the composite did not split into parts that describe the frame the class split measured"; return 1; }
   else
-    echo "== $label: no class split output at /tmp/sp-$label/out.txt, so the frame's composite is predicted without being checked against one"
+    echo "== $label: no class split summary at /tmp/sp-$label/summary.txt, so the frame's composite is predicted without being checked against one"
     python3 .github/ci/composite-split.py "$label" "$d/out.txt" \
       || { echo "::error::$label: the composite did not split into a usable walk and per-call cost"; return 1; }
   fi
