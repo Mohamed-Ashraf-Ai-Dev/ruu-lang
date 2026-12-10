@@ -97,7 +97,7 @@ case_ "a screen the counters did not see is refused" "$D/noscreen.txt" refuse \
 case_ "a negative cost is refused" "$D/negative.txt" refuse \
   'cannot be a cost of text'
 
-# 6. the repeat moved 40%
+# 6. the repeat moved 40%, well past the 10% limit
 { line all_on 0 1 6000 412 1
   line text_off 1 1 4200 0 1
   line chart_off 16 1 5400 412 0

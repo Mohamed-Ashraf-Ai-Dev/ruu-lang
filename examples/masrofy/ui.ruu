@@ -49,6 +49,12 @@ pub fn pf_on() -> bool { return PROF; }
 // asks: in a release build the first returns false and the second does nothing, which is the same
 // drawing the build did before this bit existed.
 pub fn pf_chart_off() -> bool { return PROF && (pf_off & 16) != 0; }
+// The counts as numbers, so a fixture can put them on its own line without parsing the string above.
+pub fn pf_txt() -> int64 { return pf_txt_n; }
+pub fn pf_card() -> int64 { return pf_card_n; }
+pub fn pf_glow() -> int64 { return pf_glow_n; }
+pub fn pf_panel() -> int64 { return pf_panel_n; }
+pub fn pf_chart() -> int64 { return pf_chart_n; }
 pub fn pf_chart_run() { if PROF && (pf_off & 16) == 0 { pf_chart_n += 1; } }
 pub fn pf_reset() {
   if PROF { pf_txt_n = 0; pf_card_n = 0; pf_glow_n = 0; pf_panel_n = 0; pf_chart_n = 0; }

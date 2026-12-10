@@ -14,7 +14,10 @@ measurement and are not one:
   - bit 1 set and text still drawn, or bit 16 set and the chart still drawn: the number is not that
     thing; the counters count what was drawn, not what was asked for, which is why this can be said;
   - a negative difference: switching a thing off made the frame slower, which is not a cost of it;
-  - a repeat that moved more than its limit: the numbers are the machine's mood, not the scene.
+  - a repeat that moved more than its limit: the numbers are the machine's mood, not the scene. The
+    limit is 10% because the five configurations are interleaved round by round: the first version ran
+    them one after another and the chart, about 30 us of a 1145 us frame, came out NEGATIVE on run
+    48607366103 when the runner slowed for the minute its block ran in.
 tests/split-summary.sh drives each of those through this file and has to see it refuse.
 """
 import re
@@ -24,7 +27,7 @@ LINE = re.compile(
     r"masrofy split (\w+) off (\d+) scale (\d+) frames (\d+) ms (\d+) us_per_frame (\d+) "
     r"txt (\d+) card (\d+) glow (\d+) panel (\d+) chart (\d+)")
 NEED = ["all_on", "text_off", "chart_off", "shadow_off", "all_on_again"]
-DRIFT_LIMIT = 25
+DRIFT_LIMIT = 10
 
 
 def read(path):
