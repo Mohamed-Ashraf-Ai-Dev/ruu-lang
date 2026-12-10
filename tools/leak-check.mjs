@@ -159,7 +159,14 @@ const SHAPES = [
   // Vec's buffer plus its header) and that the gate calls it declared retention rather than a leak.
   // Measured at n=1000 and 2000 with the query form of the counter: 2,009 blocks / 100,714 bytes and
   // 4,009 / 196,906. It cannot be fixed away by a compiler change, which is what a control has to be.
-  { shape: 'retain-vec-exit', expect: 'retained', endsByExit: true, declBlocks: 2, declBytes: 98.49, src: 'examples/leak/retain_vec_exit.ruu', args: (k) => [String(k)], what: 'a Vec<Vec<int32>> still alive at _exit (measured 2 blocks / 96 B per iteration)' },
+  // ITS DECLARED BYTES ARE THE MAXIMUM ACROSS THE SIZES MEASURED, not the default n's reading, so a run
+  // at another n cannot breach the ceiling for a reason that is not a leak: 96.39 at n=2,000, 98.49 at
+  // 100,000, 101.11 at 20,000. Blocks are stable at 2.00 the whole way.
+  // WHAT THE TWO BLOCKS ARE IS NOT SETTLED, and the row must not claim it: removing keep.push() left the
+  // row at 2.00 blocks / 88.00 B (measured), so its slope is not the outer Vec's retention. It is the
+  // inner Vec's buffer plus one more allocation in the same iteration whose identity is not established
+  // here. Any earlier statement that this row is "2 blocks / 96 B of retained outer Vec" is superseded.
+  { shape: 'retain-vec-exit', expect: 'retained', endsByExit: true, declBlocks: 2, declBytes: 101.11, src: 'examples/leak/retain_vec_exit.ruu', args: (k) => [String(k)], what: 'a Vec<Vec<int32>> still alive at _exit (measured 2 blocks / 96-101 B per iteration; NOT the control)' },
   // THE OPTIONAL SHAPE, and the reason this gate was green while every program that returns an
   // optional leaked. A function that returns ?T allocates a box and nothing frees it on the path that
   // consumes it, so each returned optional leaves a live block behind. Both rows are expect: 'freed'
@@ -170,6 +177,10 @@ const SHAPES = [
   // 3 blocks (one 48 B struct and two 8 B boxes) and 64 B per iteration. RED TODAY, ON PURPOSE.
   { shape: 'opt-unwrap-float', expect: 'freed', src: 'examples/leak/opt_unwrap.ruu', args: (k) => ['float-plain', String(k)], what: 'a ?float64 returned and unwrapped with ?? (measured 1 block / 8 B per iteration, unfixed)' },
   { shape: 'opt-unwrap-struct', expect: 'freed', src: 'examples/leak/opt_unwrap.ruu', args: (k) => ['struct-chain', String(k)], what: 'a ?H returned and read through ?. (measured 3 blocks / 64 B per iteration, unfixed)' },
+  // THE RETENTION CONTROL THAT IS ACTUALLY A CONTROL: one 64-byte allocation per iteration made by
+  // examples/leak/exit_probe.c's ruu_leak_c(), never freed, process ends through _exit(0). The compiler
+  // cannot fix this leak, so the control cannot be invalidated by a fix.
+  { shape: 'control-c-retain', expect: 'retained', endsByExit: true, declBlocks: 1, declBytes: 64, src: 'examples/leak/control_c_retain.ruu', args: (k) => [String(k)], what: 'a 64-byte C allocation per iteration, never freed, alive at _exit (the retention control)' },
   { shape: 'holders-literal', expect: 'freed', src: 'examples/leak/holders.ruu', args: (k) => ['literal', String(k)], what: 'the same fixture with a literal source: retains nothing, identical pair at n and 2n' },
 ];
 
@@ -369,7 +380,7 @@ if (json) {
   console.log(`     instrument cannot establish that: a double free that reused the chunk is silent and can move`);
   console.log(`     the count EITHER way. A child that dies on a signal, or prints no LIVE line, is refused and`);
   console.log(`     never read as 0/0. The shapes are compiler output except copy-count-shared, rebind-push and`);
-  console.log(`     retain-vec-exit, which link hand-written C (examples/leak/alloc_probe.c, exit_probe.c).`);
+  console.log(`     retain-vec-exit and control-c-retain, which link hand-written C (examples/leak/alloc_probe.c, exit_probe.c).`);
   console.log(`shapes (${SHAPES.length}):`);
   for (const s of SHAPES) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
   console.log('');
