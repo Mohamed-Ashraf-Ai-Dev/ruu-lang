@@ -237,11 +237,34 @@ function exact(cmd, args, iterations, endsByExit) {
   // baseline floor is what proves it iterated (see the endsByExit rows).
   const r = measure({ cmd, args, preload: mtrackSo, expectEcho: endsByExit ? null : iterations });
   if (r.refused) return { err: r.refused };
+  // A LIVE COUNT IS ONLY WORTH SOMETHING ON A CLEAN ALLOCATOR HISTORY. A double free decrements a
+  // block that is still allocated when the chunk was reused in between (measured: total=0 with the
+  // block still live and writable, and the double-free count itself stayed 0, so the under-count is
+  // silent), and an unknown free means the counter was handed a pointer it never issued. Neither can
+  // be certified, so the row refuses rather than reporting a number that looks clean.
+  const hist = /LIVE unknown_free=(\d+) double_free=(\d+)/.exec(r.stderr || '');
+  if (hist && (Number(hist[1]) > 0 || Number(hist[2]) > 0)) {
+    return { err: `the allocator history is not clean (unknown_free=${hist[1]} double_free=${hist[2]}), so the live count cannot be certified` };
+  }
   if (/LIVE SATURATED/.test(r.stderr || '')) {
     const sat = /LIVE SATURATED lost=(\d+) cap=(\d+)/.exec(r.stderr);
     return { err: `the counter's side table is full: ${sat[1]} allocations of ${sat[2]} slots could not be recorded, so this size cannot be judged exactly (lower --n, or raise CAP in tools/leak/mtrack_live.c)` };
   }
   return { blocks: r.blocks, bytes: r.bytes, ran: true, out: r.tail };
+}
+
+// SELF-TEST OF THE REFUSAL. The history check above is the only rule in this file that turns a
+// clean-looking number into a refusal, so it is exercised on a program built to trip it: the
+// contract fixture's double-free mode, which frees one small block twice. Remove the check and this
+// exits 1 with the row judged instead; a refusal here is the check working.
+if (process.argv.includes('--selftest')) {
+  const cbin = join(work, 'contract');
+  const built = spawnSync(process.env.CC || 'cc', ['-O1', '-o', cbin, join(root, 'tools/leak/contract.c')], { encoding: 'utf8' });
+  if (built.status !== 0) { console.error('selftest: could not build tools/leak/contract.c'); process.exit(1); }
+  const r = exact(cbin, ['double-free'], 0, true);
+  const refused = Boolean(r.err) && /cannot be certified/.test(r.err);
+  console.log(refused ? `selftest: refused as it should - ${r.err}` : `selftest: FAILED, the history check did not refuse: ${JSON.stringify(r)}`);
+  process.exit(refused ? 0 : 1);
 }
 
 const rows = [];

@@ -42,6 +42,25 @@ int main(int argc, char **argv) {
     if (!p) return 1;
     free(p);
     free(p); /* the poison must catch this: one double_free, live count unchanged by the second */
+  } else if (!strcmp(m, "double-free-big")) {
+    /* Above glibc's mmap threshold: the chunk is unmapped on free, so the poison read in free() is a
+       read of unmapped memory. This mode exists to record what actually happens at that size. */
+    void *p = malloc(4 << 20);
+    if (!p) return 1;
+    ((char *)p)[0] = 1;
+    free(p);
+    free(p);
+  } else if (!strcmp(m, "reuse-then-double-free")) {
+    /* p is freed, q reuses the same chunk, then the STALE p is freed again. The header says LIVE
+       because it is q's header now, so the counter decrements a block that is still allocated. */
+    void *p = malloc(64);
+    if (!p) return 1;
+    free(p);
+    void *q = malloc(64);
+    if (!q) return 1;
+    ((char *)q)[0] = 7;
+    free(p); /* stale */
+    ((char *)q)[0] = 9; /* q is still live and still writable */
   } else if (!strcmp(m, "baseline")) {
     /* nothing */
   } else {
