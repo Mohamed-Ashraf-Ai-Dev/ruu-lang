@@ -1,5 +1,13 @@
 # Ruu 1.0.2 release notes
 
+> **Note, 10 December 2026.** The figures below were produced with the hand-run path this file
+> describes: `LD_PRELOAD` the shim, run the program, read the `LIVE` line. That path cannot tell
+> whether the program reached its own end, so a fixture that trapped at startup reads as a flat pair
+> and looks like a clean shape - it has already produced one false zero. The current invocation is
+> `tools/leak/measure.mjs`, documented in `tools/leak/README.md`; it withholds the number unless the
+> program exited 0, the counter printed a total, and the program echoed the work it was given. Nothing
+> below has been rewritten: these are the measurements as they were made.
+
 A release from the release line. It carries the five lanes merged since 1.0.1 - the codegen lane
 (`89dc88e`), the Arabic shaping lane (`4680d14`), the compiler chain (`4dcc50e`), telephony
 (`bafe901`) and the TLS wiring (`0ca9531`) - and it fixes the reason Arabic text was not appearing on
