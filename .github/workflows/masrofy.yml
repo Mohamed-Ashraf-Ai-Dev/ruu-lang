@@ -445,8 +445,16 @@ jobs:
         run: |
           set -euo pipefail
           for i in $(seq 1 90); do
-            st=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
-              --jq '[.jobs[] | select(.name | test("frame bench")) | "\\(.status):\\(.conclusion)"] | join(",")')
+            # Read through gh run view rather than a raw API call: the first version of this used gh api --jq,
+            # got an empty string on the runner, and sat in its own loop for fifteen minutes with the bench
+            # already red. An empty read is reported, and after a minute of empties it is a failure, because a
+            # gate that cannot see the thing it gates must not wait quietly.
+            st=$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --json jobs \
+              --jq '[.jobs[] | select(.name | test("frame bench")) | "\\(.status):\\(.conclusion)"] | join(",")' 2>/dev/null || true)
+            if [ -z "$st" ] && [ "$i" -gt 6 ]; then
+              echo "::error::could not read the bench job's state after $i tries, so this APK is not a delivery"
+              exit 1
+            fi
             case "$st" in
               *completed:success*) echo "bench on this tree: $st"; exit 0;;
               *completed:failure*|*completed:cancelled*|*completed:timed_out*)
