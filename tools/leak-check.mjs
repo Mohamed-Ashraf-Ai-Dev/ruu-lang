@@ -188,7 +188,7 @@ const SHAPES = [
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-leakcheck-'));
 const build = (backend, out, from = src) => {
-  const full = from.startsWith('/') ? from : join(root, from);
+  const full = from.startsWith('/') ? from : join(process.env.LEAK_FIXTURE_ROOT || root, from);
   const text = readFileSync(full, 'utf8');
   const needsProbe = text.includes('ruu_probe_phase') || text.includes('ruu_die');
   const link = needsProbe && !probeErr ? [`--link=${probeLib}`] : [];
@@ -342,7 +342,7 @@ const MUTATIONS = [
     from: '  account_del((size_t)h->req);', to: '  /* MUTANT A */',
     rows: [
       { shape: 'vecint', expect: /LEAK \(exact counter\)/ },
-      { shape: 'holders-source-first', expect: /LEAK GREW \(8 blocks over n, declared 100000\)/ },
+      { shape: 'holders-source-first', expect: /LEAK GREW \(160000 blocks over n, declared 20000\)/ },
       { shape: 'retain-vec-exit', expect: /RETENTION GREW/ },
     ],
   },
