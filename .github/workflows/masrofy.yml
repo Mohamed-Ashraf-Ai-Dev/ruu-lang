@@ -20,6 +20,12 @@ on:
       api_level:
         description: Android API level of the system image
         default: "30"
+      image:
+        description: >-
+          Full system image package. Empty means system-images;android-<api_level>;google_apis;x86_64.
+          Set this to google_apis_ps16k to exercise a 16 KB page-size device, the class his phone
+          belongs to, which no 4 KB image can show.
+        default: ""
 
 permissions:
   contents: read
@@ -80,7 +86,8 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
           AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
-          IMAGE="system-images;android-${{ inputs.api_level || '30' }};google_apis;x86_64"
+          IMAGE="${{ inputs.image }}"
+          if [ -z "$IMAGE" ]; then IMAGE="system-images;android-${{ inputs.api_level || '30' }};google_apis;x86_64"; fi
           echo "system image: $IMAGE"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
