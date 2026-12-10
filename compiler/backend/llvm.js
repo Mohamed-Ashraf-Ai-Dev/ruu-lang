@@ -3224,15 +3224,12 @@ export function parseShownType(name, isStruct = () => false, isEnum = () => fals
 // source itself (RUU_RT_C below): every `char*` function whose every `return` is `std_res(...)`,
 // `std_ok_*(...)` or `std_err*(...)`. Regenerate with compiler/backend/fresh-result-natives.mjs;
 // a native that is not on this list keeps its leak, which is the safe direction.
+// Every name here is a native a Ruu call can actually name (STD_NATIVES routes to it) AND a function
+// whose every return path builds a new Result block. Both halves are checked by
+// compiler/backend/fresh-result-natives.mjs; the 28 names that failed the first half - helpers and
+// macros like std_err, std_ok_ptr and fs_getcwd, which no native maps to - were removed rather than
+// left in as claims nothing could ever consult.
 const FRESH_RESULT_NATIVES = new Set([
-  'ffi_err2',
-  'fs_errv',
-  'fs_getcwd',
-  'fs_unit',
-  'js_stringify',
-  'js_wrong',
-  'net_err',
-  'process_err2',
   'ruu_std_abs_int',
   'ruu_std_bin_b64_decode',
   'ruu_std_bin_get',
@@ -3243,14 +3240,6 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_bin_u64_from_be',
   'ruu_std_bin_xor',
   'ruu_std_clamp_int',
-  'ruu_std_core_bad_arg',
-  'ruu_std_core_err',
-  'ruu_std_core_ok_f',
-  'ruu_std_core_ok_f_i',
-  'ruu_std_core_ok_f_u',
-  'ruu_std_core_ok_i64',
-  'ruu_std_core_to_int_f',
-  'ruu_std_core_to_int_u',
   'ruu_std_dec_trunc',
   'ruu_std_div_rem',
   'ruu_std_ffi_call_f64',
@@ -3278,18 +3267,6 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_vec_get',
   'ruu_std_vec_slice',
   'ruu_std_vec_sum_int',
-  'std_bad_mode',
-  'std_div_q',
-  'std_div_r',
-  'std_err',
-  'std_err_fmt',
-  'std_ok_i64',
-  'std_ok_pair',
-  'std_ok_ptr',
-  't_bad_format',
-  't_range_err',
-  'tst_fail',
-  'tst_ok',
 ]);
 // The same rule for a bytes block: a `char*` native whose EVERY return builds a new bin block
 // (bin_from / bin_new / crypto_block) hands its caller a block nobody else holds, so the caller's
@@ -3297,7 +3274,9 @@ const FRESH_RESULT_NATIVES = new Set([
 // this table against the runtime source and reports every difference by name. Four entries, not every
 // allocating bytes builtin: a native that builds its block in a local and returns the local is not
 // derived, and that under-approximation is deliberate - an unmarked fresh native leaks, a wrongly
-// marked one is freed twice.
+// marked one is freed twice. The natives outside it are bin_concat, bin_copy, bin_xor, hex_encode,
+// base64_encode and base64_decode: each builds its block in a local and returns the local, which the
+// derivation cannot see. They stay leaks until a helper-return rule exists.
 const FRESH_BYTES_NATIVES = new Set([
   'ruu_std_bin_from_utf8',
   'ruu_std_bin_u32_be',
