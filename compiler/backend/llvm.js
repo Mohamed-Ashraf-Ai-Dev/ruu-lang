@@ -2669,6 +2669,10 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
   return ok && seen > 0;
 }
 
+// Natives that read a bytes block and hand back a value: they cannot carry a pointer out of the block,
+// so a local read only through them may still be freed at scope end.
+const BYTES_PLAIN_READS = new Set(['binary::len', 'binary::get', 'binary::compare', 'binary::equal_ct']);
+
 function onlyPlainReads(name, nodes) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
@@ -2680,6 +2684,12 @@ function onlyPlainReads(name, nodes) {
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    // The bytes readers that hand back a VALUE and keep no pointer into the block: len returns the
+    // length, get returns one byte's value (std_ok_i64, not a view), compare and equal_ct return an
+    // ordering or a bool. A reader that returned a pointer into the block would be a different case and
+    // is not on this list.
+    else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+      && BYTES_PLAIN_READS.has(n.callee.segments.join('::')) && n.args && n.args.length >= 1 && isS(n.args[0])) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
     else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
@@ -7328,7 +7338,9 @@ class FnGen {
           const bco = (cn, i) => borrowClearedAt(this.g, cn, i);
           this.frees().push({ name: s.name, structFields: ownedStructFieldFreesFromType(this.g, s.freeOwnedCopy, s.name, ownScope, bco), borrowCleared: true });
         }
-        if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
+        // A bytes local from a fresh-returning native is freed exactly like a fresh string local: the
+        // block is the binding's, and the reads-only proof (markFreeLets) already ran for it.
+        if (s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
         // unreachable - 112 bytes an iteration that only leak_zero's vecvec case can see. The
@@ -7346,7 +7358,7 @@ class FnGen {
         // itself is freed at the end, which is the same block by another route.
         {
           const cell = this.scope.get(s.name);
-          const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield);
+          const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield);
           // A promoted local's record is inside its cell, and the cell may outlive this frame (that
           // is what promotion is for), so the release belongs to whoever frees the cell, not here.
           if (cell && cell.append && !slotFree && !this.promote?.has(s.name)) this.frees().push({ name: s.name, appendCell: true });
@@ -10046,6 +10058,11 @@ FnGen.prototype.call = function (e) {
     // A string the native built belongs to this expression: the consumers that keep no pointer
     // (concatenation, comparison, print, len, a let whose only uses are plain reads) release it.
     // A native the table does not call fresh is handed on unmarked, which leaks rather than frees.
+    // A bytes block the native built belongs to this expression too: every return path of the natives
+    // in FRESH_BYTES_NATIVES allocates a new bin block, so the caller's binding may free it at scope
+    // end. A native outside that table is handed on unmarked, which leaks rather than frees - the safe
+    // direction, and the one the table's own comment says is deliberate.
+    if (n.ret === 'ptr' && typeName(e.ty) === 'bytes' && FRESH_BYTES_NATIVES.has(n.c)) return fresh(rv);
     return n.ret === 'ptr' && typeName(e.ty) === 'string' && ownedStringReturn(t.fn) ? fresh(rv) : rv;
   }
   if (t.native) throw new UnsupportedByBackend('llvm', e, `native '${t.native}' is not in the llvm backend yet`);
