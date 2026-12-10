@@ -34,11 +34,16 @@ otherwise. Every mutation was applied, run, and reverted; the tree was checked c
 | stringarg | leak, 1 block / 8 B | A | LEAK GREW | LEAK GREW, 2 blocks over n against 1 |
 | veccallback | freed | A | LEAK | LEAK, 3.00 / 112.00 |
 | holders-source-first | leak, 1 / 32 | A | LEAK GREW | LEAK GREW, 8 blocks |
-| holders-source-first | leak, 1 / 32 | B | LEAK MISSING | LEAK MISSING, 0.00 / 0.00, 1 vacuous |
+| holders-source-first | leak, 1 / 32 | B | LEAK MISSING | LEAK MISSING, 0.00 / 0.00, 1 vacuous (run before the allocation floor landed) |
+| holders-source-first | leak, 1 / 32 | B2 (retention dropped, allocations kept) | LEAK MISSING | COULD NOT MEASURE: 120,016 allocations, floor 160,000 |
 | holders-copy-first | leak, 1 / 32 | A | LEAK GREW | LEAK GREW, 8 blocks |
+| holders-copy-first | leak, 1 / 32 | B (branch disabled) | LEAK MISSING | COULD NOT MEASURE: 16 allocations, floor 160,000 |
 | mixed-push | leak, 1 / 32 | A | LEAK GREW | LEAK GREW, 6 blocks |
+| mixed-push | leak, 1 / 32 | B (loop skipped) | LEAK MISSING | COULD NOT MEASURE: 17 allocations, floor 120,000 |
 | copy-count-shared | leak, 1 / 32 | A | LEAK GREW | LEAK GREW, 8 blocks |
+| copy-count-shared | leak, 1 / 32 | B (loop skipped) | LEAK MISSING | COULD NOT MEASURE: 22 allocations, floor 160,000 |
 | rebind-push | leak, 2 / 64 | A | LEAK GREW | LEAK GREW, 6 blocks |
+| rebind-push | leak, 2 / 64 | B (loop skipped) | LEAK MISSING | COULD NOT MEASURE: 13 allocations, floor 120,000 |
 | rebind-push | leak, 2 / 64 | G | LEAK GREW (+1) | LEAK GREW, 3 blocks over n against 2 |
 | retain-vec-exit | retained, 2 / 101.11 | A | RETENTION GREW (+1) | RETENTION GREW, 40,001 blocks against 40,000 |
 | retain-vec-exit | retained, 2 / 101.11 | C | RETENTION LOST | **did not move: 2.00 / 88.00 - the row is not a control** |
@@ -65,6 +70,17 @@ otherwise. Every mutation was applied, run, and reverted; the tree was checked c
    passed to a function leaks one block per call, todo-01M9G7G5QR6R2A5N7532KPBCD).
 6. The first C control was deleted by the optimizer (a `malloc` whose result is unused). A fixture
    whose only effect is an allocation must make the result observable.
+
+## The one clause this pass could not exercise, and why
+
+`LEAK MISSING` - the red that says a shape stopped leaking, which is what a FIX looks like - can only be
+reached by a shape whose allocations stay at their declared count while its live blocks fall. No fixture
+mutation does that: removing the retention also removes the allocations that built it, so the row refuses
+as COULD NOT MEASURE (mutation B2: 120,016 allocations against a floor of 160,000) before the leak clause
+is ever evaluated. That ordering is right for the case it exists for - a real fix frees the payload and
+keeps allocating it, so the floor still passes and the row reports LEAK MISSING - but it means the clause
+is proved only by reasoning about the fix, not by a mutation. The day the first leak in this file is
+fixed, that row is the proof; until then it is named here rather than counted as done.
 
 ## Rules this pass produced
 
