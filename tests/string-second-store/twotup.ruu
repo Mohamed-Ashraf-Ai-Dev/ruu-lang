@@ -1,0 +1,16 @@
+// A string stored into two aggregates. The first store moves the binding's block into the first
+// tuple; the second store copies, so the second tuple owns a block of its own instead of the two
+// sharing one buffer that neither of them may free.
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 200 {
+    let s = to_string(i);
+    let a = (s, i);
+    let b = (s, i + 1);
+    acc = acc + (len(a.0) as int64) + (len(b.0) as int64) + a.1 + b.1;
+    i += 1;
+  }
+  print("acc=" + to_string(acc));
+  return core::ok(());
+}

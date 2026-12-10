@@ -1420,6 +1420,14 @@ function values, and tuples, arrays, optionals, structs and enums built only fro
 trait objects are not copy types either. Assigning a copy type copies it and leaves the source
 usable.
 
+A string is not a copy type: it owns its characters. Storing it into an aggregate moves it, and a
+stored value is copied when it is stored a second time, so each aggregate that holds it owns a
+block of its own instead of two of them sharing one buffer. The copy is not observable: a string
+cannot be indexed, an aggregate element assignment replaces the slot rather than writing through
+it, and no string operation changes the characters of an existing string. What a program can
+observe is the cost, and the cost is one allocation of `len + 1` bytes at each store after the
+first.
+
 The checker runs after type checking and before anything executes. Its codes are:
 
 | Code | Reported for |

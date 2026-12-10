@@ -6363,6 +6363,7 @@ class FnGen {
   run(f, sigOverride = null) {
     this.file = f.file ?? 'main.ruu';
     this.curFn = f;
+    this.strStored = new Set(); // strings already stored into an aggregate in this body
     this.g._ctx = [f.name];
     this.enterCall(f);
     this.sig = sigOverride ?? this.g.fnTypes.get(f.kind === 'method' ? `${f.owner}::${f.name}` : f.name);
@@ -8369,6 +8370,26 @@ FnGen.prototype.storeSlot = function (ptrText, index, v, node) {
   this.ins(`  store ${v.lty} ${v.text}, ptr ${addr}`);
 };
 
+// A string that goes into an aggregate for the SECOND time is copied, so each aggregate owns its
+// own block instead of two of them sharing one buffer with no owner between them. The first store
+// keeps the binding's own block: the string was built by the binding and moving it into the first
+// aggregate is what the ownership rule already does.
+// todo-01M9DNXXPFP9R7F84NXA54ZZPJ. Scope: tuple and array literals, the two places the emitter
+// stores an element into a fresh block. A string stored into a struct field or pushed into a Vec
+// is not covered here and the commit body says so.
+FnGen.prototype.storeElemCopy = function (el, v) {
+  if (!el || el.type !== 'Path' || !el.segments || el.segments.length !== 1) return v;
+  if (v.lty !== 'ptr' || v.ruuTy !== 'string') return v;
+  const name = el.segments[0];
+  // One name, one binding, per function body: a name reused in a nested block is read as the same
+  // binding, which can only copy earlier than needed (a cost, never a wrong answer).
+  const seen = (this.strStored ??= new Set());
+  if (!seen.has(name)) { seen.add(name); return v; }
+  const r = this.reg();
+  this.ins(`  ${r} = call ptr @ruu_rt_str_dup(ptr ${v.text})`);
+  return new V('ptr', r, 'string', v.ty);
+};
+
 FnGen.prototype.exprInner = function (e) {
   switch (e.type) {
     case 'IntLit': {
@@ -8475,6 +8496,7 @@ FnGen.prototype.exprInner = function (e) {
         let v = this.expr(el);
         if (ty.elems[i] && ty.elems[i].k === 'opt') v = this.wrapOpt(v, el, ty.elems[i]);
         v = this.maybeClone(v);
+        v = this.storeElemCopy(el, v);
         this.storeSlot(ptr, i, v, el);
       });
       return new V('ptr', ptr, null, ty);
@@ -8491,6 +8513,7 @@ FnGen.prototype.exprInner = function (e) {
         let v = this.expr(el);
         if (ty.elem && ty.elem.k === 'opt') v = this.wrapOpt(v, el, ty.elem);
         v = this.maybeClone(v);
+        v = this.storeElemCopy(el, v);
         this.storeSlot(ptr, i, v, el);
       });
       return new V('ptr', ptr, null, ty);
