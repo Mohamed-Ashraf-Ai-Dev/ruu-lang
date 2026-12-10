@@ -91,3 +91,63 @@ merely unverified: there is no archive in the tree, and the compiler's on-demand
 
 Each `build.sh` expects its own directory as the working directory and takes the compiler from
 `RUU_ZIG`.
+
+## The leak gate
+
+`leak gate` is the job that turns a leak into a red without anyone running the tool by hand. Until
+it existed, every leak number in this tree came from one person running `tools/leak-check.mjs` in
+one lane.
+
+There are two jobs, and only the `[nightly]` one is a verdict:
+
+| job | when | invocation | verdict |
+| --- | --- | --- | --- |
+| `leak gate` | every pull request, push, nightly and dispatch | `--backend=llvm --n=100000` | gating |
+| `leak gate [nightly]` | nightly and dispatch | `--backend=llvm --n=1000000` | gating, the verdict |
+| `leak gate [nightly]` | nightly and dispatch | `--backend=js --n=1000000`, `--backend=wasm --n=1000000` | NOT GATED, information only |
+
+They are two jobs rather than two steps in one so that the checks list on a commit says which one
+ran: a single job named `leak gate` that runs 100,000 on a pull request and 1,000,000 at night shows
+the same green whether or not the verdict ever ran. The `[nightly]` suffix is the form the other
+nightly-only jobs carry.
+
+Only the llvm rows are the program's own allocator. The js and wasm rows are node's peak RSS, an
+upper bound the tool never passes or fails, so they are printed under a heading that says they are
+not gated. A row that cannot go red is not evidence, and the same row inside a green gate would read
+as proof of something it never tested.
+
+The loop length is not a speed knob. The tool measures `peak(2n) - peak(n)` over `n`, so the noise
+it subtracts is an absolute amount set by page granularity: at n=1000 that reads as tens of bytes an
+iteration and five of the ten shapes are over the bar on a clean tree. n=1000 is also slower than
+n=100000, because the time is in building the llvm program rather than in the loop. A larger n only
+shrinks the noise per iteration, which is why the nightly leg uses 1000000 with the same 8
+B/iteration bar.
+
+**The interpreter is deliberately not covered, and that is a gap rather than an absence.** Its row
+is peak RSS of node, which the tool never passes or fails, so it is a row that cannot go red; at
+n=1000000 it also did not finish inside 100 s here. RSS cannot separate a leak from a working set,
+and there is no allocation counter on that path. Covering it is a question about what that path can
+measure, not about what count makes it finish, and the count was not lowered to fit it.
+
+`tools/leak-gate.mjs` is what makes the job a gate rather than a tool that can fail. On main today
+`tools/leak-check.mjs` exits 0 when a shape could not build or run - it prints `SKIPPED` and counts
+only rows with no error - so the exit code alone would call that run a pass. The reader refuses:
+
+- a non-zero exit from the tool, including exit 2, a reader that could not answer;
+- any row printed as `SKIPPED`;
+- a shape list that is not the ten expected, once each, on the backend the run asked for;
+- a per-iteration figure over the 8 B/iteration bar, read from the log rather than inferred from the
+  exit code;
+- a log whose `n` or `threshold` is not the one the run asked for.
+
+Each of those five has been exercised against a broken input: a `SKIPPED` row, a missing shape, a
+shape at 50.0 B/iteration, a log at n=1000, a log with threshold 64, and stub tools exiting 2,
+exiting 1, and exiting 0 with no rows at all.
+
+The job needs node, zig and python3. It does not need the vendored C archives or the font shim,
+because `examples/leak/leakcheck.ruu` links neither.
+
+Neither job is on the required-status-check list. `leak gate` runs on every pull request, so a leak
+is red on the PR that introduced it, but a red there does not by itself block a merge until that
+list is changed. `leak gate [nightly]` runs only on the schedule and on a dispatch, so a green push
+says nothing about it - the same gap the other `[nightly]` jobs have.
