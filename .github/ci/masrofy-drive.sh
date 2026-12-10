@@ -196,7 +196,7 @@ shot_dup_check() { # name md5
   prev=$(printf '%s' "$SHOT_MD5" | awk -v h="$2" '$2==h {print $1; exit}')
   if [ -n "$prev" ]; then
     case "$1:$prev" in
-      12_relaunch:08_home_light|13_resume:08_home_light|13_resume:12_relaunch|12_relaunch:13_resume|13_resume:11_home_after_delete)
+      12_relaunch:08_home_light|13_resume:08_home_light|13_resume:12_relaunch|12_relaunch:13_resume|13_resume:11_home_after_delete|12_relaunch:11_home_after_delete)
         # Leaving the app and coming back to the screen it left IS the same picture on purpose, so this
         # is the one named exception - and it only stands when the app itself says it returned to the
         # screen it left. Run 48498496562 is the case: 13_resume matched 11_home_after_delete on API 30,

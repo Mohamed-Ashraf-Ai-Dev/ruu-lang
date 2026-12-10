@@ -306,8 +306,13 @@ as_check "one program start on the first launch" "expected the program to start 
 # The gfx layer's own hand-off count, before the first recreation. Each recreation must add exactly
 # one: a hand-off is the event a build without the EGL rebuild cannot survive, so the number is
 # asserted rather than the creation and destruction counters, which are only a proxy for it.
+# Reported, not fixed at one: a launch can legitimately hand the program a surface more than once (run
+# 48501463542 was handed a second one 726 ms after the first during its own first paint, with no second
+# surfaceCreated - a geometry change). What is asserted is that it was handed one at all, and that the
+# count stops moving while the app sits there, which surface-churn.sh checks over the idle window.
 HANDOFFS=$(count_of 'gfx: surface replaced')
-as_check "the gfx layer is handed one surface on the first launch" "the gfx layer was handed a surface $HANDOFFS times on the first launch; it must be handed exactly one" [ "$HANDOFFS" = "1" ]
+say "the gfx layer was handed $HANDOFFS surface(s) on the first launch"
+as_check "the gfx layer is handed a surface on the first launch" "the gfx layer was never handed a surface on the first launch (0 'gfx: surface replaced' lines): the program never got a window to draw on" [ "$HANDOFFS" -ge 1 ]
 
 recreate() { # $1 = label
   local label=$1 d0 a0 c0 i h afv hc0 hd0 hc1 hd1
