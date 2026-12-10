@@ -3373,6 +3373,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
           + " (collecting: the largest of each side is applied once, before the surface exists)");
         return wi;
       }
+      // The bars can arrive after the padding was fixed. Run 48500377498 fixed t=136 b=0 at 2628 ms and
+      // the navigation bar's 66 arrived as dispatch #4 1.3 s later, which was ignored, so the content sat
+      // 66 px under the bar for the rest of the run. A later dispatch may therefore GROW the padding, at
+      // most twice: a smaller value is the re-pad loop the one-application rule exists to prevent
+      // (applying the bottom inset makes the next dispatch report 0). Insets that change for the life of
+      // the instance - the soft keyboard above all - are still not handled; that is its own change.
+      if (insCorrections < 2 && (l > insAppliedL || t > insAppliedT || r > insAppliedR || b > insAppliedB)) {
+        insCorrections++;
+        insL = Math.max(insAppliedL, l); insT = Math.max(insAppliedT, t);
+        insR = Math.max(insAppliedR, r); insB = Math.max(insAppliedB, b);
+        if (root != null) root.setPadding(insL, insT, insR, insB);
+        insAppliedL = insL; insAppliedT = insT; insAppliedR = insR; insAppliedB = insB;
+        insAppliedCount++;
+        step("insets applied #" + insAppliedCount + " l=" + insL + " t=" + insT + " r=" + insR + " b=" + insB
+          + " (correction " + insCorrections + ": dispatch #" + insDispatch + " reported l=" + l + " t=" + t + " r=" + r + " b=" + b + ", larger than the padding had)");
+        return wi;
+      }
       if (l != insL || t != insT || r != insR || b != insB) {
         if (insDispatch <= 40) step("insets dispatch #" + insDispatch + " l=" + l + " t=" + t + " r=" + r + " b=" + b
           + " ignored: the padding was applied once per instance (l=" + insL + " t=" + insT + " r=" + insR + " b=" + insB + ")");
@@ -3544,6 +3561,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private int insLatchTries = 0;
   private int insAppliedL, insAppliedT, insAppliedR, insAppliedB;
   private int insAppliedCount = 0;
+  private int insCorrections = 0;
   private long insFirstAt = 0;
   private int insBlackoutMs = 0;
   private long insBlackoutUntil = 0;
