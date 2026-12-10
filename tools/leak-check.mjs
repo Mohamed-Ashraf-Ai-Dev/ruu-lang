@@ -130,13 +130,22 @@ const SHAPES = [
   // ACHIEVABLE (nothing alive at exit gives the same pair twice), while the control has to prove
   // the gate can SEE something that IS alive at exit. Those are different assertions, and only the
   // first is exercised here; the control is still owed.
+  // THE RETENTION CONTROL. It controls the case the whole class exists for: blocks that are still
+  // alive when the process ends, because the program left through _exit() and the runtime's cleanup
+  // never ran. They are NOT a leak - a program may end holding memory it never released - so the row
+  // asserts that the pair GROWS by its measured slope (2 blocks / 96 B per iteration: the inner
+  // Vec's buffer plus its header) and that the gate calls it declared retention rather than a leak.
+  // Measured at n=1000 and 2000 with the query form of the counter: 2,009 blocks / 100,714 bytes and
+  // 4,009 / 196,906. It cannot be fixed away by a compiler change, which is what a control has to be.
+  { shape: 'retain-vec-exit', expect: 'retained', endsByExit: true, floorBlocks: 1.5, floor: 60, src: 'examples/leak/retain_vec_exit.ruu', args: (k) => [String(k)], what: 'a Vec<Vec<int32>> still alive at _exit (measured 2 blocks / 96 B per iteration)' },
   { shape: 'holders-literal', expect: 'freed', src: 'examples/leak/holders.ruu', args: (k) => ['literal', String(k)], what: 'the same fixture with a literal source: retains nothing, identical pair at n and 2n' },
 ];
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-leakcheck-'));
 const build = (backend, out, from = src) => {
   const full = from.startsWith('/') ? from : join(root, from);
-  const needsProbe = readFileSync(full, 'utf8').includes('ruu_probe_phase');
+  const text = readFileSync(full, 'utf8');
+  const needsProbe = text.includes('ruu_probe_phase') || text.includes('ruu_die');
   const link = needsProbe && !probeErr ? [`--link=${probeLib}`] : [];
   const r = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', full, `--backend=${backend}`, `--out=${out}`, '--cap=args', ...link], { encoding: 'utf8' });
   return r.status === 0 ? null : (r.stdout + r.stderr).trim().split('\n').slice(-3).join(' | ');
@@ -158,10 +167,15 @@ const programs = new Map();
 const probeLib = join(work, 'liballoc_probe.a');
 const probeErr = (() => {
   const o = join(work, 'alloc_probe.o');
-  const r1 = spawnSync(process.env.CC || 'cc', ['-c', '-fPIC', '-O1', '-o', o, join(root, 'examples/leak/alloc_probe.c')], { encoding: 'utf8' });
-  if (r1.status !== 0) return 'could not compile examples/leak/alloc_probe.c';
-  const r2 = spawnSync('ar', ['rcs', probeLib, o], { encoding: 'utf8' });
-  return r2.status === 0 ? null : 'could not archive examples/leak/alloc_probe.c';
+  const objs = [];
+  for (const c of ['alloc_probe.c', 'exit_probe.c']) {
+    const o = join(work, c.replace(/\.c$/, '.o'));
+    const r = spawnSync(process.env.CC || 'cc', ['-c', '-fPIC', '-O1', '-o', o, join(root, 'examples/leak', c)], { encoding: 'utf8' });
+    if (r.status !== 0) return `could not compile examples/leak/${c}`;
+    objs.push(o);
+  }
+  const r2 = spawnSync('ar', ['rcs', probeLib, ...objs], { encoding: 'utf8' });
+  return r2.status === 0 ? null : 'could not archive the probe shims';
 })();
 
 const BACKENDS = [];
@@ -294,7 +308,12 @@ if (json) {
     const rssFreed = r.perIter <= threshold;
     const result = !exact ? 'upper bound (node GC)'
       : r.exactErr ? `COULD NOT MEASURE EXACTLY: ${r.exactErr}`
-      : r.ran === false ? `THE SHAPE DID NOT RUN (its last line was "${r.tail}")`
+      // A row that ends through _exit() cannot print: the runtime's flush never runs, so its stdout
+      // is empty by design. For those the baseline is the proof it iterated - a shape holding two
+      // blocks per iteration cannot show a hundred thousand of them without having built them.
+      : r.ran === false && !r.endsByExit ? `THE SHAPE DID NOT RUN (its last line was "${r.tail}")`
+      : r.endsByExit && r.baselineBlocks !== null && r.baselineBlocks < n * 0.5
+        ? `THE SHAPE DID NOT RUN (only ${r.baselineBlocks} blocks live at n=${n})`
       : (r.expect === 'leak' && r.baselineBlocks !== null && r.baselineBlocks < n * 0.5)
         ? `THE SHAPE DID NOT RUN (only ${r.baselineBlocks} blocks live at n=${n}: a shape leaking 1 block per iteration holds about n)`
       : r.expect === 'freed'
@@ -325,8 +344,8 @@ const instrumentRed = native.filter((r) => r.expect === 'freed' && !r.exactErr &
 const vacuous = native.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.blocksPer !== null && r.blocksPer < r.floorBlocks);
 // A row that did not run is neither a leak nor a clean shape: it is a fixture that stopped
 // exercising anything, and it is the one failure mode that looks exactly like a fix.
-const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false
-  || (r.expect === 'leak' && r.baselineBlocks !== null && r.baselineBlocks < n * 0.5)));
+const didNotRun = native.filter((r) => !r.exactErr && ((r.ran === false && !r.endsByExit)
+  || ((r.expect === 'leak' || r.endsByExit) && r.baselineBlocks !== null && r.baselineBlocks < n * 0.5)));
 // A row this gate could not measure is not a green: a missing toolchain, a broken build or a
 // missing fixture all read as "nothing to report" otherwise, which is how a gate measures nothing
 // and still passes. Node-hosted rows are exempt only because they are never judged.
