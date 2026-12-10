@@ -148,6 +148,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // the launch colour without ever touching the buffer queue.
   private int splashColor;
   private View splashCover;
+  // The beat, on the screen while no frame has been presented. See beatWrite().
+  private TextView beatView;
+  private volatile boolean beatShowing;
+  private volatile long beatPostedAt;
   private boolean started = false;
   private boolean reportBad = false;
   private boolean forceStrip = false;
@@ -3018,6 +3022,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     root.addView(statusView, new FrameLayout.LayoutParams(
         FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
         android.view.Gravity.BOTTOM));
+    // What the launch cover says while it is up and nothing has been drawn yet: the stage the app
+    // reached and how long ago. Added after the status view, so it sits above the cover, at the top
+    // where the status line at the bottom cannot collide with it.
+    beatView = new TextView(this);
+    beatView.setTextSize(11);
+    beatView.setTextColor(Color.WHITE);
+    beatView.setBackgroundColor(0x99000000);
+    beatView.setPadding(12, 12, 12, 12);
+    beatView.setVisibility(View.GONE);
+    root.addView(beatView, new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+        android.view.Gravity.TOP));
     setContentView(root);
     setupInsets(root, sv);
     step("content view set");
@@ -3566,6 +3582,37 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     long jheap = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024);
     boolean alive = renderThread != null && renderThread.isAlive();
     atomicWrite("beat.txt", (android.os.SystemClock.elapsedRealtime() - launchAt) + "ms stage=" + stage + " render=" + (alive ? 1 : 0) + " nheap=" + nheap + "MB jheap=" + jheap + "MB");
+    // The same beat, on the screen, because the phone that hangs is the one whose log nobody will
+    // ever read. It is posted from this thread and not from the UI thread, and that is the point:
+    // a counter that keeps moving while the app looks dead says the UI thread is alive and the
+    // render thread is the one stuck; a counter that stops says the opposite. The stage name is the
+    // last step the wrapper or the program reached, so a screenshot of it names the place.
+    try {
+      // Only once the library is loaded: calling into it first would run Program's static
+      // initialiser against an unbound native method, and a class whose initialiser threw stays
+      // unusable for the life of the process - the beat would take the app down with it.
+      long nf = 0;
+      if (libLoadedFrom != null) { nf = Program.framesPresented(); }
+      if (nf > 0) { hideBeat(); return; }
+      long now = android.os.SystemClock.elapsedRealtime();
+      if (now - beatPostedAt < 1000) return;
+      beatPostedAt = now;
+      final String t = "no frame yet / " + ((now - launchAt) / 1000) + " s / render thread "
+          + (alive ? "alive" : "not started") + " / at: " + stage;
+      final TextView bv = beatView;
+      if (bv == null) return;
+      beatShowing = true;
+      runOnUiThread(() -> { if (beatView != null) { beatView.setText(t); beatView.setVisibility(View.VISIBLE); } });
+    } catch (Throwable ignored) { }
+  }
+
+  // Off the screen the moment a frame exists, so it never becomes part of the app's look.
+  private void hideBeat() {
+    if (!beatShowing) return;
+    beatShowing = false;
+    final TextView bv = beatView;
+    if (bv == null) return;
+    runOnUiThread(() -> { if (beatView != null) beatView.setVisibility(View.GONE); });
   }
 
   private void appendLog(String s) {
@@ -3669,6 +3716,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     final View v = splashCover;
     splashCover = null;
     try { root.removeView(v); } catch (Throwable ignored) { }
+    hideBeat();
     try {
       android.util.Log.i("ruu", "splash: first frame presented, launch cover released (frame " + frame + ")");
     } catch (Throwable ignored) { }
