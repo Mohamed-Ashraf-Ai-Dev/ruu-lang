@@ -2926,12 +2926,15 @@ const FRESH_RESULT_NATIVES = new Set([
 // derivation refuses an alias rather than guessing at it.
 const FRESH_BYTES_NATIVES = new Set([
   'ruu_std_bin_concat',
+  'ruu_std_bin_concat0',
   'ruu_std_bin_from_utf8',
   'ruu_std_bin_repeat',
   'ruu_std_bin_u32_be',
   'ruu_std_bin_u64_be',
   'ruu_std_bin_u8',
   'ruu_std_bin_zero',
+  'ruu_std_crypto_proof_to_bytes',
+  'ruu_std_crypto_verified_payload',
   'ruu_std_sql_column_bytes',
 ]);
 
@@ -15511,7 +15514,17 @@ char* ruu_std_core_to_int_f(double v) {
   return std_ok_i64((int64_t)t);
 }
 char* ruu_std_core_err(const char* c, const char* m) { return std_err(c, m); }
-char* ruu_std_bin_concat0(const char* a) { return (char*)a; }
+// A COPY COPIES. This returned its own argument, so on llvm a copy was a view of the original while the
+// interpreter's binary::copy is bytesOf(b).slice() - the same program printed one thing on the
+// reference and another here, and freeing the copy would have freed the caller's block. Every backend
+// copies now; a zero-copy read, if it is ever wanted, needs its own documented name.
+char* ruu_std_bin_concat0(const char* a) {
+  int64_t n = crypto_len(a);
+  char* o = bin_new(n);
+  if (n) memcpy(o + 8, a + 8, (size_t)n);
+  o[8 + n] = 0;
+  return o;
+}
 char* ruu_std_bin_get(const char* b, int64_t i) {
   if ((uint64_t)i > 9007199254740991ULL) return std_err("std::out_of_range", "index is too large");
   int64_t n = crypto_len(b);
@@ -16923,8 +16936,24 @@ char* ruu_std_crypto_verify_proof(const char* pub, const char* ctx, const char* 
   memcpy(box, &pay, 8);
   return box;
 }
-char* ruu_std_crypto_verified_payload(const char* v) { return (char*)v; }
-char* ruu_std_crypto_proof_to_bytes(const char* v) { return (char*)v; }
+// Same rule as binary::copy: the interpreter's is ([v]) => v.slice(), so this copies too. The docs
+// say "reads the bytes back" and never say borrow or view; a payload's bytes outlive the verified
+// handle on every other backend, and they do here now as well.
+char* ruu_std_crypto_verified_payload(const char* v) {
+  int64_t n = crypto_len(v);
+  char* o = crypto_block(n);
+  if (n) memcpy(o + 8, v + 8, (size_t)n);
+  o[8 + n] = 0;
+  return o;
+}
+// And the same for a proof's bytes: the interpreter copies, so this copies.
+char* ruu_std_crypto_proof_to_bytes(const char* v) {
+  int64_t n = crypto_len(v);
+  char* o = crypto_block(n);
+  if (n) memcpy(o + 8, v + 8, (size_t)n);
+  o[8 + n] = 0;
+  return o;
+}
 char* ruu_std_crypto_proof_from_bytes(const char* b) {
   int64_t cl = 0, ps = 0;
   if (!proof_parse(b, &cl, &ps)) return NULL;
