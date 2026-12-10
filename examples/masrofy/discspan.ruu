@@ -16,6 +16,12 @@
 import gfx;
 import core;
 
+// The host shim and the device env both count seam crossings (fb/shim_env.c, ruu_gfx_fb_cx*), so the
+// two paths can be counted instead of only timed. A count does not care whether the runner was quiet,
+// which is the one thing a millisecond figure on this rig cannot promise.
+extern "C" fn ruu_gfx_fb_cx_reset();
+extern "C" fn ruu_gfx_fb_cx(which: int64) -> int64;
+
 fn unit(v: float64) -> float64 {
   if v < 0.0 { return 0.0; }
   if v > 1.0 { return 1.0; }
@@ -99,5 +105,42 @@ fn main() {
   if ratio >= 500 {
     print("::error::discspan: the span path costs " + to_string(ratio)
       + " permille of the per-pixel path, which is not the saving the fix exists for");
+  }
+
+  // One draw of each path, counted rather than timed. The counters are the shim's own, so this is how
+  // many times the drawing code crossed into the framebuffer: 0 get, 1 set, 2 rect, 3 span. The
+  // per-pixel path reads and writes every pixel through get and set and must never form a run; the span
+  // path must send each disc's interior out as spans. Structural, so it holds on any runner.
+  unsafe { ruu_gfx_fb_cx_reset() };
+  draw_new(&mut c, col);
+  let new_get = unsafe { ruu_gfx_fb_cx(0) };
+  let new_set = unsafe { ruu_gfx_fb_cx(1) };
+  let new_rect = unsafe { ruu_gfx_fb_cx(2) };
+  let new_span = unsafe { ruu_gfx_fb_cx(3) };
+  unsafe { ruu_gfx_fb_cx_reset() };
+  draw_old(&mut c, col);
+  let old_get = unsafe { ruu_gfx_fb_cx(0) };
+  let old_set = unsafe { ruu_gfx_fb_cx(1) };
+  let old_rect = unsafe { ruu_gfx_fb_cx(2) };
+  let old_span = unsafe { ruu_gfx_fb_cx(3) };
+  let new_calls = new_get + new_set + new_rect + new_span;
+  let old_calls = old_get + old_set + old_rect + old_span;
+  print("discspan calls new_get " + to_string(new_get) + " new_set " + to_string(new_set)
+    + " new_rect " + to_string(new_rect) + " new_span " + to_string(new_span)
+    + " new_calls " + to_string(new_calls)
+    + " old_get " + to_string(old_get) + " old_set " + to_string(old_set)
+    + " old_rect " + to_string(old_rect) + " old_span " + to_string(old_span)
+    + " old_calls " + to_string(old_calls));
+  if new_span <= 0 {
+    print("::error::discspan: the span path issued no span call for a disc, so its interior did not go out as a run");
+  }
+  if old_span != 0 {
+    print("::error::discspan: the per-pixel path issued " + to_string(old_span)
+      + " span calls, so it is not the path this fixture prices");
+  }
+  if new_calls * 4 >= old_calls {
+    print("::error::discspan: the span path crossed the seam " + to_string(new_calls)
+      + " times against the per-pixel path's " + to_string(old_calls)
+      + ", which is not a structural saving");
   }
 }
