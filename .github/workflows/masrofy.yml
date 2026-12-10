@@ -72,6 +72,18 @@ on:
           memo ms at n=10, on the home screen and on the stats screen with the chart, at this head and
           at 0855e36 in the same job so the two numbers come off one machine by one method.
         default: "false"
+      build_ref:
+        description: commit to build instead of the dispatched ref (the harness still comes from the dispatched ref)
+        required: false
+        default: ""
+      apk_run_id:
+        description: run id to fetch an already-built APK from instead of building one
+        required: false
+        default: ""
+      expect_sha256:
+        description: sha256 the APK driven by this run must have (empty = do not assert)
+        required: false
+        default: ""
       base_ref:
         description: commit to bench beside this head
         required: false
@@ -176,13 +188,29 @@ jobs:
 
       # One release key for every run, so a later build installs over an earlier one. The key lives
       # in the Actions cache, never in the repository.
+      # Build an earlier commit while the checking scripts come from the ref that was dispatched. The
+      # source and the harness are two different things and a verification run needs the old source
+      # with the new checks.
+      - name: Build an earlier commit with this ref's harness
+        if: inputs.build_ref != ''
+        run: |
+          set -euo pipefail
+          head="$GITHUB_SHA"
+          git fetch --depth=1 origin "${{ inputs.build_ref }}"
+          git checkout -q FETCH_HEAD
+          git checkout -q "$head" -- .github/ci .github/workflows .github/actions
+          echo "source being built: $(git log --oneline -1)"
+          echo "harness from: $head"
+
       - name: Cache the release keystore
+        if: inputs.apk_run_id == ''
         uses: actions/cache@v4
         with:
           path: ~/.ruu/keystore
           key: ruu-masrofy-keystore-v1
 
       - name: Build the release APK
+        if: inputs.apk_run_id == ''
         run: |
           set -euo pipefail
           mkdir -p out
@@ -200,6 +228,39 @@ jobs:
           } | tee -a out/build.log
           echo "APK=$apk" >> "$GITHUB_ENV"
 
+      # The statement the drive is asked to support is about the bytes on his phone, not about a fresh
+      # build of the same source. Fetching the artifact from the run that produced it removes the
+      # signing key from the question entirely: no keygen, no cache, no branch scope.
+      - name: Fetch the APK from an earlier run instead of building one
+        if: inputs.apk_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          gh run download "${{ inputs.apk_run_id }}" -n masrofy-apk -D out/dl --repo "$GITHUB_REPOSITORY"
+          apk=$(ls out/dl/*.apk)
+          mv "$apk" out/
+          apk=$(ls out/*.apk)
+          echo "APK: $apk (fetched from run ${{ inputs.apk_run_id }}, not built in this run)"
+          stat -c 'size: %s bytes' "$apk"
+          sha256sum "$apk"
+          echo "APK=$apk" >> "$GITHUB_ENV"
+
+      - name: Assert this run drives the delivered artifact
+        env:
+          EXPECT_SHA256: ${{ inputs.expect_sha256 }}
+        run: |
+          set -euo pipefail
+          got=$(sha256sum "$APK" | cut -d' ' -f1)
+          echo "APK sha256 $got"
+          if [ -z "${EXPECT_SHA256:-}" ]; then
+            echo "::notice::no expected sha256 given, so this run does not claim to be driving the delivered artifact"
+            exit 0
+          fi
+          echo "expected    $EXPECT_SHA256"
+          [ "$got" = "$EXPECT_SHA256" ] || { echo "::error::this run is driving $got, not the delivered $EXPECT_SHA256, so nothing it measures is about the bytes on his phone"; exit 1; }
+
       # A delivery build is only usable if it carries the same signing identity as the APK already
       # on the phone: Android refuses to install one over the other and the user has to uninstall
       # first, which throws his data away. The keystore cache is keyed by branch, so this is a real
@@ -207,7 +268,6 @@ jobs:
       # back with a different certificate. Reading the certificate out of the built APK is the only
       # answer that counts, so it runs here, on the bytes this job will hand over.
       - name: Assert the delivery signing certificate
-        if: github.ref_name == 'masrofy-app'
         env:
           CERT_SHA256: 15406c06f797236a2e754b26ea246b078d23948cd7c3730e2f73049a09f9f06e
         run: python3 .github/ci/apk-cert.py "$APK" "$CERT_SHA256"
@@ -281,6 +341,13 @@ jobs:
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-lifecycle.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: masrofy-apk
+          path: out/*.apk
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         if: always()
