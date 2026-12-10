@@ -72,12 +72,15 @@ test('a string kept by a Vec survives its own block end and is read back correct
   const so = shim();
   const r = run(build('kept_readback'), so);
   assert.equal(r.out, 'e0=0\ne1=7\ne2=14\n', 'every element reads back after the local that pushed it went out of scope');
-  // The rule refuses this shape, so the Vec still frees only its header and buffer and the three
-  // element strings stay live. That is the conservative answer and this pins it: a future change
-  // that starts freeing them has to prove it here, with the strings still correct.
-  assert.equal(r.blocks, 5, `expected the 3 element strings still live beside the 2 singletons, saw ${r.blocks} blocks`);
+  // The string local is pushed once and its one mention is the push, so the Vec owns it and frees it
+  // with the element walk at the Vec's block end (vec_string_kept.test.js holds the boundary: the
+  // shapes where freeing would free a live block still keep the shallow free). Only the 2 singletons
+  // every program carries stay live. Before the kept-local rule this pinned 5 blocks and NO element
+  // walk, the 3 element strings leaking; the print assertion above is what says the strings were
+  // freed at the Vec's block end and not before the reads.
+  assert.equal(r.blocks, 2, `expected only the 2 singletons live, saw ${r.blocks} blocks`);
   const ir = readFileSync(join(build('kept_readback'), 'program.ll'), 'utf8');
   const start = ir.indexOf('@ruuf_main(');
   const body = ir.slice(start, ir.indexOf('\n}', start));
-  assert.doesNotMatch(body, /call void @ruu_rt_vec_free_elems\(/, 'the kept-by-a-Vec shape keeps the conservative free');
+  assert.match(body, /call void @ruu_rt_vec_free_elems\(/, 'the kept-by-a-Vec shape is freed by the element walk');
 });
