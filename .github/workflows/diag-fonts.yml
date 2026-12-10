@@ -1,0 +1,51 @@
+name: diag fonts apt
+
+# A MEASUREMENT, NOT A GATE. It runs three apt commands and prints what they say, and it exists to
+# answer one question: is fonts-noto-cjk resolvable on the runner image today. It runs no test, builds
+# nothing, and its verdict means nothing about the tree. Delete this file when the question is closed.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  apt:
+    name: apt resolves fonts-noto-cjk
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Which image
+        run: |
+          set -uo pipefail
+          echo "ImageOS=${ImageOS:-<unset>} ImageVersion=${ImageVersion:-<unset>}"
+          . /etc/os-release
+          echo "PRETTY_NAME=$PRETTY_NAME VERSION_ID=$VERSION_ID"
+          echo "--- sources ---"
+          cat /etc/apt/sources.list 2>/dev/null | grep -vE '^\s*#|^\s*$' || true
+          ls /etc/apt/sources.list.d/ 2>/dev/null || true
+
+      - name: apt-get update
+        run: |
+          set -uo pipefail
+          sudo apt-get update -qq
+          echo "update rc=$?"
+
+      - name: apt-cache policy fonts-noto-cjk
+        run: |
+          set -uo pipefail
+          echo "--- apt-cache policy fonts-noto-cjk ---"
+          apt-cache policy fonts-noto-cjk || echo "policy rc=$?"
+          echo "--- apt-cache policy fonts-dejavu-core ---"
+          apt-cache policy fonts-dejavu-core || echo "policy rc=$?"
+          echo "--- apt-cache search noto (top 20) ---"
+          apt-cache search noto 2>/dev/null | head -20 || true
+
+      - name: apt-get install -s fonts-noto-cjk
+        run: |
+          set -uo pipefail
+          echo "--- dry run ---"
+          sudo apt-get install -s fonts-noto-cjk
+          echo "dryrun rc=$?"
