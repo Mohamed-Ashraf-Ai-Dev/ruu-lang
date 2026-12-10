@@ -158,6 +158,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // The beat, on the screen while no frame has been presented. See beatWrite().
   private TextView beatView;
   private volatile boolean beatShowing;
+  // The beat's current intent, read by the posted runnable itself rather than captured in it. A
+  // VISIBLE posted just before a hide could land after the GONE and leave the beat on screen for
+  // the life of the process, which is what run 48462188829 shows: the frame arrived, the cover was
+  // released, and "no frame yet / 12 s" stayed in the corner afterwards.
+  private volatile boolean beatWant;
   private volatile long beatPostedAt;
   private boolean started = false;
   private boolean reportBad = false;
@@ -3614,17 +3619,25 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       final TextView bv = beatView;
       if (bv == null) return;
       beatShowing = true;
-      runOnUiThread(() -> { if (beatView != null) { beatView.setText(t); beatView.setVisibility(View.VISIBLE); } });
+      beatWant = true;
+      runOnUiThread(() -> {
+        if (beatView == null) return;
+        beatView.setText(t);
+        beatView.setVisibility(beatWant ? View.VISIBLE : View.GONE);
+      });
     } catch (Throwable ignored) { }
   }
 
   // Off the screen the moment a frame exists, so it never becomes part of the app's look.
   private void hideBeat() {
+    // Set first: a show posted before this call re-reads it when it runs, so the order the two
+    // runnables reach the UI thread no longer decides what stays on the screen.
+    beatWant = false;
     if (!beatShowing) return;
     beatShowing = false;
     final TextView bv = beatView;
     if (bv == null) return;
-    runOnUiThread(() -> { if (beatView != null) beatView.setVisibility(View.GONE); });
+    runOnUiThread(() -> { if (beatView != null) beatView.setVisibility(beatWant ? View.VISIBLE : View.GONE); });
   }
 
   private void appendLog(String s) {
