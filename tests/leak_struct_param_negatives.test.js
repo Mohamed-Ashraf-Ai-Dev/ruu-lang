@@ -151,3 +151,48 @@ test('a caller that holds a borrow of the local it passes still reads through th
   assert.equal(s.blocks.toFixed(2), '3.00', `alias_local: ${s.blocks} blocks per iteration`);
   assert.ok(s.a.frees > 0, 'alias_local: the detector saw no free at all');
 });
+
+// ---------------------------------------------------------------------------------------------
+// CALL-RESULT shapes. The argument is a call result, so no name in the caller refers to the block
+// and the callee's exit free is the only free of it. All three were refused by the guard added on
+// this branch's parent c9dc32a4 - the same refusal that killed the itemize fixture on a program
+// main 76ec78ee builds and runs. Each row must keep its printed value and free nothing twice.
+// passthru_local is the row that can fail: its block is a moved local's block, so if the caller
+// also frees that local at the end of its scope the detector reports a double free.
+// The three rows below pin 1.00 blocks an iteration, and that block is NOT this change's: a
+// by-value Vec parameter freed through the struct rule is freed with a plain free of its header, so
+// the element buffer stays. Measured identically on the parent c9dc32a4 through a moved local
+// (`let x = mk(); show(x)`, which the guard already allowed): 2,003 live blocks at 2,000 iterations
+// and 4,003 at 4,000, 24 bytes an iteration. The same shape freed through the Vec rule instead
+// (a callee that only reads len and index) is flat, so the two free rules disagree about a Vec
+// parameter and the struct rule is the incomplete one. Named here so the number is a record of
+// behaviour and not a standard; it moves when that free is completed, and that is its own item.
+test('a callee that frees a by-value Vec parameter accepts a call result that returns its argument unchanged', () => {
+  const so = shim();
+  const s = slope('call_result', so, 6);
+  assert.equal(s.blocks.toFixed(2), '1.00', `call_result: ${s.blocks} blocks per iteration`);
+  assert.ok(s.a.frees > 0, 'call_result: the detector saw no free at all, so this row proves nothing');
+});
+
+test('a callee that frees a by-value Vec parameter accepts a plain call result', () => {
+  const so = shim();
+  const s = slope('call_temp', so, 6);
+  assert.equal(s.blocks.toFixed(2), '1.00', `call_temp: ${s.blocks} blocks per iteration`);
+  assert.ok(s.a.frees > 0, 'call_temp: the detector saw no free at all');
+});
+
+test('a call result that hands back a moved local is freed once, by the callee', () => {
+  const so = shim();
+  const s = slope('passthru_local', so, 6);
+  assert.equal(s.blocks.toFixed(2), '1.00', `passthru_local: ${s.blocks} blocks per iteration`);
+  assert.ok(s.a.frees > 0, 'passthru_local: the detector saw no free at all');
+});
+
+test('the widening stops at a call result: a block-expression temporary is still refused', () => {
+  const src = readFileSync(join(fixtures, 'block_temp.ruu'), 'utf8');
+  const file = join(dir, 'block_temp.ruu');
+  writeFileSync(file, src);
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', file, '--backend=llvm', `--out=${join(dir, 'block_temp')}`], { encoding: 'utf8' });
+  assert.notEqual(b.status, 0, 'block_temp built: the widening reached past a call result');
+  assert.match(b.stderr, /hands the caller's own block/, `block_temp was refused for a different reason: ${b.stderr}`);
+});
