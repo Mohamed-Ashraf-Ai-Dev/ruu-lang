@@ -22,6 +22,16 @@ const dir = mkdtempSync(join(tmpdir(), 'ruu-counter-'));
 const so = join(dir, 'mtrack.so');
 const bin = join(dir, 'contract');
 
+// The build and the image travel with the result: a number from a fixture built by an unknown compiler
+// on an unknown image is a number nobody can reproduce. The IMAGE is the field that matters - the same
+// source at the same -O1 kept its allocation calls on one gcc and lost them on a runner image - so it
+// is read from the runner's own variables rather than guessed from platform and arch, which cannot tell
+// ubuntu-22.04 from ubuntu-26.04.
+const gccVersion = (spawnSync('cc', ['--version'], { encoding: 'utf8' }).stdout || '').split('\n')[0].trim();
+const image = process.env.ImageOS || process.env.RUNNER_IMAGE || process.env.ImageVersion || '';
+const imageLabel = image ? `image ${image}` : `image local (${process.platform} ${process.arch}, node ${process.versions.node})`;
+console.log(`leak counter contract: ${gccVersion} | ${imageLabel}`);
+
 const build = spawnSync('cc', ['-shared', '-fPIC', '-O1', '-o', so, join(root, 'tools/leak/mtrack_live.c')], { encoding: 'utf8' });
 const buildC = spawnSync('cc', ['-O0', '-o', bin, join(root, 'tools/leak/contract.c')], { encoding: 'utf8' });
 if (build.status !== 0 || buildC.status !== 0) {
@@ -33,27 +43,37 @@ function run(mode) {
   const err = r.stderr || '';
   const total = /LIVE total=(\d+) bytes=(\d+)/.exec(err);
   const extra = /LIVE unknown_free=(\d+) double_free=(\d+)/.exec(err);
+  const allocs = /allocs=(\d+)/.exec(err);
   assert.ok(total && extra, `${mode}: the counter printed no report (exit ${r.status}): ${err.trim().split('\n').slice(-1)[0]}`);
-  return { exit: r.status, blocks: Number(total[1]), bytes: Number(total[2]), unknown: Number(extra[1]), double: Number(extra[2]) };
+  return { exit: r.status, blocks: Number(total[1]), bytes: Number(total[2]), unknown: Number(extra[1]), double: Number(extra[2]), allocs: allocs ? Number(allocs[1]) : null };
 }
 
 // mode, expected. Every number is the contract's answer, not this implementation's.
+// Every case also declares how many allocation calls the fixture makes, because a run where the
+// allocation was optimized away reports 0 blocks and reads exactly like a clean one. `allocs` is the
+// counter's own count of allocation calls, so a vacuous run is refused BY NAME before any verdict.
 const CASES = [
-  ['baseline',     { blocks: 0,  bytes: 0,     unknown: 0, double: 0 }],
-  ['malloc-10',    { blocks: 10, bytes: 80,    unknown: 0, double: 0 }],
-  ['calloc-zero',  { blocks: 10, bytes: 80,    unknown: 0, double: 0 }], // and the bytes were zeroed: the fixture returns 2 otherwise
-  ['realloc-move', { blocks: 1,  bytes: 65536, unknown: 0, double: 0 }], // moved, counted once
-  ['realloc-null', { blocks: 1,  bytes: 8,     unknown: 0, double: 0 }], // is malloc
-  ['realloc-zero', { blocks: 0,  bytes: 0,     unknown: 0, double: 0 }], // is free
-  ['free-null',    { blocks: 0,  bytes: 0,     unknown: 0, double: 0 }], // a no-op, not an unknown free
-  ['double-free',  { blocks: 0,  bytes: 0,     unknown: 0, double: 1 }], // poison held: the count moves, the live count does not
+  ['baseline',     { blocks: 0,  bytes: 0,     unknown: 0, double: 0, allocs: 0 }],
+  ['malloc-10',    { blocks: 10, bytes: 80,    unknown: 0, double: 0, allocs: 10 }],
+  ['calloc-zero',  { blocks: 10, bytes: 80,    unknown: 0, double: 0, allocs: 11 }], // and the bytes were zeroed: the fixture returns 2 otherwise
+  ['realloc-move', { blocks: 1,  bytes: 65536, unknown: 0, double: 0, allocs: 2 }], // moved, counted once
+  ['realloc-null', { blocks: 1,  bytes: 8,     unknown: 0, double: 0, allocs: 1 }], // is malloc
+  ['realloc-zero', { blocks: 0,  bytes: 0,     unknown: 0, double: 0, allocs: 1 }], // is free
+  ['free-null',    { blocks: 0,  bytes: 0,     unknown: 0, double: 0, allocs: 0 }], // a no-op, not an unknown free
+  ['double-free',  { blocks: 0,  bytes: 0,     unknown: 0, double: 1, allocs: 1 }], // poison held: the count moves, the live count does not
 ];
 
 for (const [mode, want] of CASES) {
   test(`${mode}`, () => {
     const got = run(mode);
     assert.equal(got.exit, 0, `${mode}: the fixture itself failed (exit ${got.exit})`);
-    assert.deepEqual({ blocks: got.blocks, bytes: got.bytes, unknown: got.unknown, double: got.double }, want);
+    if (want.allocs > 0 && got.allocs === 0) {
+      // A VACUOUS RUN, refused by name: the mode declares allocations and the counter saw none, so the
+      // fixture's work did not happen and every number below would be a verdict on nothing.
+      assert.fail(`VACUOUS RUN: ${mode} declares ${want.allocs} allocation(s) and the counter saw 0 - the fixture did not do its work, so this mode has no verdict`);
+    }
+    assert.deepEqual({ blocks: got.blocks, bytes: got.bytes, unknown: got.unknown, double: got.double, allocs: got.allocs },
+      { blocks: want.blocks, bytes: want.bytes, unknown: want.unknown, double: want.double, allocs: want.allocs });
   });
 }
 
