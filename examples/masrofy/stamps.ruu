@@ -14,6 +14,8 @@
 //
 // The clock is ruu_now_us, microseconds, because time::now_millis is whole milliseconds and every
 // region here is a fraction of one: a millisecond clock reports zero for all of them.
+import gfx;
+
 extern "C" fn ruu_now_us() -> int64;
 
 const ON: bool = true;
@@ -44,5 +46,13 @@ pub fn frame(t: int64, scr: int64) {
 // over the same frames, so the remainder is theirs to compute and check.
 pub fn report(scr: int64) -> string {
   let rest = tot - msr - tdr - shd - fil;
-  return "masrofy stamps screen=" + to_string(scr) + " frames=" + to_string(fr) + " total_ms=" + to_string(tot / 1000) + " measure_ms=" + to_string(msr / 1000) + " textdraw_ms=" + to_string(tdr / 1000) + " shadow_ms=" + to_string(shd / 1000) + " fill_ms=" + to_string(fil / 1000) + " remainder_ms=" + to_string(rest / 1000);
+  // The shadow call split into its two halves, and the cells it blended, so the copy's cost per
+  // cell is a number rather than an opinion. The counters are taken (and cleared) here, so each
+  // report covers the frames since the last one, the same window the totals above cover.
+  let sfind = gfx::shadow_take_find_us();
+  let scomp = gfx::shadow_take_comp_us();
+  let sfindn = gfx::shadow_take_find_n();
+  let scompn = gfx::shadow_take_comp_n();
+  let spx = gfx::shadow_take_px();
+  return "masrofy stamps screen=" + to_string(scr) + " frames=" + to_string(fr) + " total_ms=" + to_string(tot / 1000) + " measure_ms=" + to_string(msr / 1000) + " textdraw_ms=" + to_string(tdr / 1000) + " shadow_ms=" + to_string(shd / 1000) + " fill_ms=" + to_string(fil / 1000) + " remainder_ms=" + to_string(rest / 1000) + " shadow_find_us=" + to_string(sfind) + " shadow_find_calls=" + to_string(sfindn) + " shadow_comp_us=" + to_string(scomp) + " shadow_comp_calls=" + to_string(scompn) + " shadow_cells=" + to_string(spx);
 }

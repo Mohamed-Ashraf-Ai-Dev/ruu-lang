@@ -84,6 +84,13 @@ on:
         description: sha256 the APK driven by this run must have (empty = do not assert)
         required: false
         default: ""
+      second_apk_run_id:
+        description: >-
+          Run id whose APK is driven beside the one this run builds, in the same run and on the same
+          emulator, so two builds are compared rather than two runs. Empty = no A/B. The two are
+          driven in both orders (A B B A) and the medians come from one reader.
+        required: false
+        default: ""
       base_ref:
         description: commit to bench beside this head
         required: false
@@ -272,6 +279,21 @@ jobs:
           stat -c 'size: %s bytes' "$apk"
           sha256sum "$apk"
           echo "APK=$apk" >> "$GITHUB_ENV"
+
+      - name: Fetch the second APK for the A/B
+        if: inputs.second_apk_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          gh run download "${{ inputs.second_apk_run_id }}" -n masrofy-apk -D out/dl2 --repo "$GITHUB_REPOSITORY"
+          second=$(find out/dl2 -name '*.apk' | head -1)
+          [ -n "$second" ] || { echo "::error::run ${{ inputs.second_apk_run_id }} has no APK artifact named masrofy-apk, so the A/B has only one build and would compare nothing"; exit 1; }
+          echo "second APK for the A/B: $second"
+          stat -c 'size: %s bytes' "$second"
+          sha256sum "$second"
+          echo "SECOND_APK=$second" >> "$GITHUB_ENV"
 
       - name: Assert this run drives the delivered artifact
         env:

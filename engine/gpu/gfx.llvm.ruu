@@ -1181,6 +1181,27 @@ var SH_NEXT: int64 = 0;
 var SH_MAX_CELLS: int64 = 400000;
 var SH_CELLS: int64 = 1200000;
 var sh_cells: int64 = 0;
+// Shadow profiling, off unless the app turns it on. The stamps line already says what the whole
+// shadow call costs; this separates the two halves it is made of, because a cache that is hit on
+// almost every call and still costs 25 ms a frame is either a slow lookup or a slow copy, and those
+// have different fixes. The flag is read once into a local per call so the instrument does not pay a
+// module read per cell, and the counters are taken and cleared by the reader so each report covers
+// the frames since the last one.
+extern "C" fn ruu_now_us() -> int64;
+var sprof: bool = false;
+var sprof_find_us: int64 = 0;
+var sprof_comp_us: int64 = 0;
+var sprof_find_n: int64 = 0;
+var sprof_comp_n: int64 = 0;
+var sprof_px: int64 = 0;
+pub fn shadow_prof(v: bool) { sprof = v; }
+fn sprof_now() -> int64 { return unsafe { ruu_now_us() }; }
+pub fn shadow_take_find_us() -> int64 { let v = sprof_find_us; sprof_find_us = 0; return v; }
+pub fn shadow_take_comp_us() -> int64 { let v = sprof_comp_us; sprof_comp_us = 0; return v; }
+pub fn shadow_take_find_n() -> int64 { let v = sprof_find_n; sprof_find_n = 0; return v; }
+pub fn shadow_take_comp_n() -> int64 { let v = sprof_comp_n; sprof_comp_n = 0; return v; }
+pub fn shadow_take_px() -> int64 { let v = sprof_px; sprof_px = 0; return v; }
+
 var sh_hits: int64 = 0;
 var sh_builds: int64 = 0;
 // A build splits in two: the silhouette (a rounded rect into a buffer) and the blur over it. They are
@@ -1279,6 +1300,9 @@ fn shadow_make(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int3
 // pixel is still the device pixel: the stretch is nearest, so a logical pixel becomes a square block
 // of the same soft value, exactly what the upscale used to do to the whole screen.
 fn shadow_comp_slot(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, slot: uint64) {
+  let p = sprof;
+  var tc: int64 = 0;
+  if p { tc = sprof_now(); }
   let k = c.s;
   var yy: int32 = 0;
   while yy < sh {
@@ -1298,9 +1322,13 @@ fn shadow_comp_slot(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, 
     }
     yy += 1;
   }
+  if p { sprof_comp_us += sprof_now() - tc; sprof_comp_n += 1; sprof_px += (sw as int64) * (sh as int64); }
 }
 
 fn shadow_comp_buf(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, buf: &Vec<uint32>) {
+  let p = sprof;
+  var tc: int64 = 0;
+  if p { tc = sprof_now(); }
   let k = c.s;
   // The blit is the cost, not the blur: one span per device row per mask cell. Two things skip
   // work without changing a pixel: a device row outside the clip draws nothing, and a cell whose
@@ -1325,6 +1353,7 @@ fn shadow_comp_buf(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, b
     }
     yy += 1;
   }
+  if p { sprof_comp_us += sprof_now() - tc; sprof_comp_n += 1; sprof_px += (sw as int64) * (sh as int64); }
 }
 
 pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
@@ -1334,7 +1363,11 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
   let sh = h + 2 * e;
   let ox = sc(c, x - e);
   let oy = sc(c, y - e);
+  let p = sprof;
+  var tf: int64 = 0;
+  if p { tf = sprof_now(); }
   let slot = shadow_find(w, h, r, blur, color);
+  if p { sprof_find_us += sprof_now() - tf; sprof_find_n += 1; }
   if slot >= 0 {
     sh_hits += 1;
     shadow_comp_slot(c, ox, oy, sw, sh, slot as uint64);

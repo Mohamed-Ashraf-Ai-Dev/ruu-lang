@@ -164,6 +164,10 @@ fn bench_paint(a: &mut state::App, c: &mut gfx::Canvas, fo: &app::Fonts, w: int3
 }
 
 fn main() {
+  // The shadow's own split, on only when the stamps are on: a cache that is hit on nearly every
+  // call and still costs a quarter of the frame is either a slow lookup or a slow copy, and the
+  // stamps line reports the two halves separately so that question is answered by measurement.
+  gfx::shadow_prof(stamps::on());
   // Stage timings on every start, printed whether or not anyone is watching: a cold start that
   // regresses shows up in the run's own log instead of in a user's hand. Each line is milliseconds
   // since the first statement of main; the driver subtracts the process start from logcat, so the
