@@ -3382,6 +3382,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // the fallback timer, or a configuration change; only the first call does anything.
   private void latchInsets(String why) {
     if (insetApplied) { addSurfaceIfPending(); return; }
+    // A top inset alone is not enough to fix the padding: run 48479473055 latched 851 ms after
+    // onCreate with b=0 because only the top had been reported, and the recreated instance of the
+    // same app then reported 66 - a difference that moves the surface under the program. So a latch
+    // with no bottom inset yet waits twice more, 250 ms each, before it accepts zero, which is still
+    // well inside the backstop.
+    if (insB == 0 && insDispatch > 0 && insLatchTries < 2) {
+      insLatchTries++;
+      step("insets: no bottom inset reported yet (" + (android.os.SystemClock.elapsedRealtime() - launchAt)
+        + " ms after onCreate); waiting another " + INSET_SETTLE_MS + " ms for it before fixing the padding");
+      handler.postDelayed(() -> latchInsets(why), INSET_SETTLE_MS);
+      return;
+    }
     if (insDispatch == 0) {
       // A window that never dispatches an inset at all. The surface still has to appear, so it is
       // added with no padding - the full window, which is what the app did before there was any
@@ -3441,6 +3453,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       insL = 0; insT = 0; insR = 0; insB = 0;
       insFirstAt = 0;
       insLatchScheduled = false;
+      insLatchTries = 0;
       step("insets: a configuration change arrived; deciding the padding again (" + insDispatch + " dispatches so far, 1 applied)");
       if (root != null && !fullBleed()) root.requestApplyInsets();
       handler.postDelayed(() -> latchInsets("a configuration change settled"), INSET_FALLBACK_MS);
@@ -3460,6 +3473,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private int insL, insT, insR, insB;
   private boolean surfacePending = false;
   private boolean insLatchScheduled = false;
+  private int insLatchTries = 0;
   private int insAppliedL, insAppliedT, insAppliedR, insAppliedB;
   private int insAppliedCount = 0;
   private long insFirstAt = 0;
