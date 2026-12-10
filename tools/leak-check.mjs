@@ -418,6 +418,36 @@ function runMutation(m) {
   return { id: m.id, what: m.what, ok, results, why: after ? `the tree was dirty AFTER the run:\n${after}` : null };
 }
 
+
+// CROSS-INSTRUMENT: one fixture, both shims, live totals must agree EXACTLY. mtrack_live keeps the
+// count in a header in front of each block; dfree.c keeps an open-addressed live SET and no header at
+// all. Two different structures answering the same question is evidence; one instrument agreeing with
+// its own fixture only proves it can count something nobody frees. Any difference at all is a failure,
+// because a counter that reports the wrong thing is invisible to every row in the table.
+const crossShape = argOf('cross', '');
+if (crossShape) {
+  const s = SHAPES.find((x) => x.shape === crossShape);
+  if (!s) { console.error(`no shape named ${crossShape}`); process.exit(2); }
+  const dfreeSo = join(work, 'dfree.so');
+  const bd = spawnSync(process.env.CC || 'cc', ['-shared', '-fPIC', '-O2', '-o', dfreeSo, process.env.LEAK_DFREE_SRC || join(root, 'tools/leak/dfree.c'), '-ldl'], { encoding: 'utf8' });
+  if (bd.status !== 0) { console.error(`could not build tools/leak/dfree.c: ${(bd.stderr || '').trim().split('\n').pop()}`); process.exit(1); }
+  const prog = programFor('llvm', s.src || src);
+  if (prog.error) { console.error(`could not build the fixture: ${prog.error}`); process.exit(1); }
+  const args = s.args ? s.args(n) : [s.shape, String(n)];
+  const runUnder = (so) => spawnSync(prog.cmd, args, { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so } });
+  const a = runUnder(mtrackSo);
+  const d = runUnder(dfreeSo);
+  const mt = /LIVE total=(\d+) bytes=(\d+)/.exec(a.stderr || '');
+  const df = /DFREE fires=(\d+) live=(\d+) bytes=(\d+)/.exec(d.stderr || '');
+  if (!mt || !df) {
+    console.log(`cross ${crossShape}: COULD NOT COMPARE (mtrack ${mt ? 'reported' : 'printed no total'}, dfree ${df ? 'reported' : 'printed no live total'})`);
+    process.exit(1);
+  }
+  const same = mt[1] === df[2] && mt[2] === df[3];
+  console.log(`cross ${crossShape} at n=${n}: mtrack ${mt[1]} blocks / ${mt[2]} B, dfree ${df[2]} blocks / ${df[3]} B (fires=${df[1]}) -> ${same ? 'MATCH' : 'DISAGREE'}`);
+  process.exit(same ? 0 : 1);
+}
+
 const mutOnly = argOf('mutate', '');
 if (mutOnly) {
   const pick = mutOnly === 'all' ? MUTATIONS : MUTATIONS.filter((m) => m.id === mutOnly);
