@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ROOT, interp, tmp, clean } from './_fourway.js';
@@ -47,8 +47,20 @@ test('the shared reader: the same fixture is refused by interp(), so no test can
 });
 
 test('the gate: the physics platform fixture passes it, on the interpreter', () => {
-  const r = gate(join('tests', 'game', 'physics_platform.ruu'));
+  const fixture = join('tests', 'game', 'physics_platform.ruu');
+  const countFile = join('tests', 'game', 'physics_platform.expected-pass-count.txt');
+  const rawCount = readFileSync(join(ROOT, countFile), 'utf8').trim();
+  assert.match(rawCount, /^[1-9][0-9]*$/, `${countFile} must contain a positive integer`);
+  const expectedPasses = Number(rawCount);
+  assert.ok(Number.isSafeInteger(expectedPasses), `${countFile} must contain a safe integer`);
+
+  const r = gate(fixture);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /36 PASS, 0 FAIL, 0 UNRESOLVED/);
+  const summary = r.stdout.match(/: ([0-9]+) PASS, 0 FAIL, 0 UNRESOLVED,/);
+  assert.ok(summary, r.stdout + r.stderr);
+  // The count lived in this wrapper at 36 while the fixture grew to 59. Keep the pin beside
+  // the fixture so a lost assertion fails and deliberate additions update both files together.
+  assert.equal(Number(summary[1]), expectedPasses,
+    `${fixture}: PASS count differs from ${countFile}. Update that file if cases were changed deliberately.`);
   assert.match(r.stdout, /gate: pass/);
 });
