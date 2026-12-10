@@ -1,0 +1,12 @@
+fn withdraw(balance: int64, amount: int64) -> int64
+  require amount > 0
+  require amount <= balance
+{
+  return balance - amount;
+}
+
+fn main() {
+  print(to_string(withdraw(100, 30)));
+  print("before");
+  print(to_string(withdraw(100, 300)));
+}
