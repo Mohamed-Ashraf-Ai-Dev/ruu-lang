@@ -15,10 +15,9 @@
 //     reference, 0.132 pixels at 60 pixels per world unit and 3.8x inside the half-pixel bar
 //   * cap_hits is 0 over the run, so the criterion and not the iteration cap ended every solve
 //
-// The control is the same code on the same scene with the tolerance loosened to 0.05: it freezes at
-// y 3.0155517126580875, 1.30418e-2 units out, 0.78 pixels, OUTSIDE the bar, and never gets the whole
-// stack to sleep in 60 steps (cap_hits 6). That is what keeps the first assertion from being a case
-// that cannot fail: the bar is missed by the same scene when the tolerance stops being a pose bar.
+// The negative control loosens the tolerance and reduces mandatory velocity passes from 10 to 1.
+// It tests that the pose assertion rejects a settled run with weaker solver work, not the effect
+// of tolerance alone. On JS all 42 sleep and the top freezes at y 3.0179628099931257, 0.9272 px out.
 import physics;
 import fmath;
 
@@ -27,12 +26,14 @@ struct Freeze {
   asleep_at: int64,
   asleep: int64,
   cap: int64,
+  settings_ok: bool,
 }
 
-fn freeze(tol: float64, use_tol: bool, steps: int64) -> Freeze {
+fn freeze(tol: float64, use_tol: bool, steps: int64, weak: bool) -> Freeze {
   var w = physics::new(0.0, 10.0);
   physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
   if use_tol { let ok = physics::set_pose_tolerance(&mut w, tol); }
+  let accepted = if weak { physics::set_iterations(&mut w, 1, 4) } else { true };
   var i: int64 = 0;
   while i < 42 {
     let col = i % 6;
@@ -53,6 +54,7 @@ fn freeze(tol: float64, use_tol: bool, steps: int64) -> Freeze {
     asleep_at: firstfull,
     asleep: physics::sleeping_bodies(&w),
     cap: physics::cap_hits(&w),
+    settings_ok: accepted,
   };
 }
 
@@ -62,7 +64,7 @@ fn main() {
   let POSE_BAR: float64 = 8.33e-3;
   // The top body's y with the stop rule disabled and sleeping off, 300 steps, js.
   let CONVERGED: float64 = 3.0025099268118676;
-  let a = freeze(0.0, false, 60);
+  let a = freeze(0.0, false, 60, false);
   let err = fmath::abs(a.y - CONVERGED);
   let ok_sleep = a.asleep_at > 0 && a.asleep == 42;
   print((if ok_sleep { "PASS " } else { "FAIL " }) +
@@ -84,12 +86,12 @@ fn main() {
     " over 60 steps, so no island reached the iteration cap with the rule unsatisfied");
   if !ok_cap { fails += 1; }
 
-  let loose = freeze(0.05, true, 60);
+  let loose = freeze(0.05, true, 60, true);
   let loose_err = fmath::abs(loose.y - CONVERGED);
-  let ok_control = loose_err > POSE_BAR;
+  let ok_control = loose.settings_ok && loose.asleep_at > 0 && loose.asleep == 42 && loose_err > POSE_BAR;
   print((if ok_control { "PASS " } else { "FAIL " }) +
-    "the control leaves the bar, so the assertion above can fail: the same scene with the tolerance " +
-    "loosened to 0.05 freezes at y " + to_string(loose.y) + ", " + to_string(loose_err) + " units or " +
+    "the weaker solver control must settle outside the bar: tol 0.05, velocity floor 1 accepted " +
+    to_string(loose.settings_ok) + ", first asleep step " + to_string(loose.asleep_at) + ", top y " + to_string(loose.y) + ", " + to_string(loose_err) + " units or " +
     to_string(loose_err * 60.0) + " pixels out, with " + to_string(loose.asleep) +
     " of 42 asleep and cap_hits " + to_string(loose.cap));
   if !ok_control { fails += 1; }

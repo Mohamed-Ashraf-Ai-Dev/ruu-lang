@@ -1733,14 +1733,20 @@ fn clip_segment(nx: float64, ny: float64, offset: float64, x0: float64, y0: floa
   return c;
 }
 
-fn man_poly_poly(pa: Poly, pb: Poly) -> Man {
+fn man_poly_poly(pa: Poly, pb: Poly, single: bool) -> Man {
   var m = empty_man();
   let ia = max_sep(&pa, &pb);
   let sa = sep_value(&pa, &pb, ia);
   let ib = max_sep(&pb, &pa);
   let sb = sep_value(&pb, &pa, ib);
   if sa > 0.0 || sb > 0.0 {
-    // separated: the closest features along the better axis, one speculative point
+    // Separated: the closest features along the better axis. Point 0 is exactly the support vertex
+    // this branch has always returned, so every path that only reads one point is unchanged.
+    // A flat face meeting a flat face is TWO contacts, not one: one point at a support vertex has a
+    // lever arm, so a symmetric landing manufactures an asymmetric torque and the box tips, and that
+    // tilt is what walks a stack. For a single shape meeting a single shape the other end of the
+    // incident edge can supply point 1 when its separation is within SLOP of point 0. Leave
+    // the compound manifold merge alone: it has its own selection across parts.
     if sa >= sb {
       let nx = pa.nx[ia as uint64];
       let ny = pa.ny[ia as uint64];
@@ -1752,6 +1758,21 @@ fn man_poly_poly(pa: Poly, pb: Poly) -> Man {
       m.nx = nx;
       m.ny = ny;
       man_point(&mut m, 0, bx - nx * gap, by - ny * gap, bx, by, gap, 700 + ia * 8 + k);
+      if single && pb.count > 2 {
+        let ii = incident_edge(&pb, nx, ny);
+        let ij = if ii + 1 < pb.count { ii + 1 } else { 0 as int64 };
+        var e1 = ij;
+        if k == ij { e1 = ii; }
+        if k == ii || k == ij {
+          let b1x = pb.x[e1 as uint64];
+          let b1y = pb.y[e1 as uint64];
+          let g1 = nx * (b1x - pa.x[ia as uint64]) + ny * (b1y - pa.y[ia as uint64]);
+          if g1 <= gap + SLOP {
+            m.n = 2;
+            man_point(&mut m, 1, b1x - nx * g1, b1y - ny * g1, b1x, b1y, g1, 700 + ia * 8 + e1);
+          }
+        }
+      }
     } else {
       let nx = pb.nx[ib as uint64];
       let ny = pb.ny[ib as uint64];
@@ -1763,6 +1784,21 @@ fn man_poly_poly(pa: Poly, pb: Poly) -> Man {
       m.nx = -nx;
       m.ny = -ny;
       man_point(&mut m, 0, ax, ay, ax - nx * gap, ay - ny * gap, gap, 800 + ib * 8 + k);
+      if single && pa.count > 2 {
+        let ii = incident_edge(&pa, nx, ny);
+        let ij = if ii + 1 < pa.count { ii + 1 } else { 0 as int64 };
+        var e1 = ij;
+        if k == ij { e1 = ii; }
+        if k == ii || k == ij {
+          let a1x = pa.x[e1 as uint64];
+          let a1y = pa.y[e1 as uint64];
+          let g1 = nx * (a1x - pb.x[ib as uint64]) + ny * (a1y - pb.y[ib as uint64]);
+          if g1 <= gap + SLOP {
+            m.n = 2;
+            man_point(&mut m, 1, a1x, a1y, a1x - nx * g1, a1y - ny * g1, g1, 800 + ib * 8 + e1);
+          }
+        }
+      }
     }
     return m;
   }
@@ -1823,7 +1859,7 @@ fn man_poly_poly(pa: Poly, pb: Poly) -> Man {
 
 // One shape pair's manifold. Everything the manifold functions need is in the pose, so a body's own
 // shape and its parts go through exactly the same code.
-fn collide_pose(w: &World, ba: Body, pa: Pose, bb: Body, pb: Pose) -> Man {
+fn collide_pose(w: &World, ba: Body, pa: Pose, bb: Body, pb: Pose, single: bool) -> Man {
   let sa = w.shapes[pa.shape as uint64];
   let sb = w.shapes[pb.shape as uint64];
   if sa.kind == 0 && sb.kind == 0 {
@@ -1839,7 +1875,7 @@ fn collide_pose(w: &World, ba: Body, pa: Pose, bb: Body, pb: Pose) -> Man {
   }
   let aaa = pose_body(ba, pa);
   let bbb = pose_body(bb, pb);
-  return man_poly_poly(poly_world(&aaa, &sa), poly_world(&bbb, &sb));
+  return man_poly_poly(poly_world(&aaa, &sa), poly_world(&bbb, &sb), single);
 }
 
 // The manifold between two bodies, over every shape each one carries. The solver holds two points
@@ -1855,7 +1891,7 @@ fn collide_pair(w: &World, a: int64, b: int64) -> Man {
   if na == 1 && nb == 1 {
     let pa0 = part_pose(&ba, 0);
     let pb0 = part_pose(&bb, 0);
-    return collide_pose(w, ba, pa0, bb, pb0);
+    return collide_pose(w, ba, pa0, bb, pb0, true);
   }
   var deepest = 1.0e300;
   var bnx = 0.0;
@@ -1868,7 +1904,7 @@ fn collide_pair(w: &World, a: int64, b: int64) -> Man {
       let bb1 = w.bodies[b as uint64];
       let pa1 = part_pose(&ba1, k);
       let pb1 = part_pose(&bb1, l);
-      let m = collide_pose(w, ba1, pa1, bb1, pb1);
+      let m = collide_pose(w, ba1, pa1, bb1, pb1, false);
       var q: int64 = 0;
       while q < m.n {
         if m.sep[q as uint64] < deepest {
@@ -1908,7 +1944,7 @@ fn collide_pair(w: &World, a: int64, b: int64) -> Man {
       let bb3 = w.bodies[b as uint64];
       let pa3 = part_pose(&ba3, k);
       let pb3 = part_pose(&bb3, l2);
-      let m = collide_pose(w, ba3, pa3, bb3, pb3);
+      let m = collide_pose(w, ba3, pa3, bb3, pb3, false);
       var q: int64 = 0;
       while q < m.n {
         // The feature id is offset by the shape pair, so warm starting still matches the same point
