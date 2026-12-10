@@ -144,3 +144,10 @@ test('a caller that holds a borrow of the field it passes still reads through th
   assert.equal(s.blocks.toFixed(2), '9.00', `alias_field: ${s.blocks} blocks per iteration`);
   assert.ok(s.a.frees > 0, 'alias_field: the detector saw no free at all');
 });
+
+test('a caller that holds a borrow of the local it passes still reads through that borrow afterwards', () => {
+  const so = shim();
+  const s = slope('alias_local', so, 4);
+  assert.equal(s.blocks.toFixed(2), '5.00', `alias_local: ${s.blocks} blocks per iteration`);
+  assert.ok(s.a.frees > 0, 'alias_local: the detector saw no free at all');
+});
