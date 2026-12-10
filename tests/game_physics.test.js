@@ -19,6 +19,14 @@ const PROGS = ['physics_world.ruu', 'physics_joints.ruu', 'physics_timestep.ruu'
 const LONG = 240000;
 const skipNative = (backend) => backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set';
 
+test('physics_save_sleep_ref.ruu: a restored sleeping stack stays asleep (js)', { timeout: LONG }, () => {
+  const got = built(P('physics_save_sleep_ref.ruu'), 'js', dir, LONG);
+  assert.ok(!got.buildFailed, got.err);
+  assert.equal(got.status, 0, got.err);
+  assert.match(got.out, /^FAILS 0$/m, got.out);
+  assert.match(got.out, /^PASS sleeping stack survives save\/load\/resume: before 4 after first step 4 exact sleep references true$/m, got.out);
+});
+
 for (const prog of PROGS) {
   test(`${prog}: every check passes (interpreter)`, () => {
     const r = interp(P(prog));

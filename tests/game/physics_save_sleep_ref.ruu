@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Sleep reference positions are state, not transient contact data. Saving away from the origin
+// must not wake four already sleeping boxes when the restored world takes its first step.
+import physics;
+fn main() {
+  var wstack = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wstack, 1.0 / 60.0);
+  let iterations_ok = physics::set_iterations(&mut wstack, 1, 1);
+  physics::add_static_box(&mut wstack, 0.0, 0.0, 40.0, 1.0);
+  let sk1 = physics::add_box(&mut wstack, 7.0, 4.0, 1.0, 1.0, 1.0);
+  let sk2 = physics::add_box(&mut wstack, 7.02, 3.0, 1.0, 1.0, 1.0);
+  let sk3 = physics::add_box(&mut wstack, 6.97, 2.0, 1.0, 1.0, 1.0);
+  let sk4 = physics::add_box(&mut wstack, 7.01, 1.0, 1.0, 1.0, 1.0);
+  var svk: int64 = 0;
+  while svk < 80 { physics::step(&mut wstack, 1.0 / 60.0); svk += 1; }
+  let skdata = physics::save(&wstack);
+  let before = physics::sleeping_bodies(&wstack);
+  var resumed = physics::new(0.0, 0.0);
+  let loaded = physics::load(&mut resumed, &skdata);
+  var refs_ok = loaded;
+  var i: uint64 = 1;
+  while loaded && i <= 4 {
+    if resumed.bodies[i].sleep_ref_x != wstack.bodies[i].sleep_ref_x ||
+       resumed.bodies[i].sleep_ref_y != wstack.bodies[i].sleep_ref_y { refs_ok = false; }
+    i += 1;
+  }
+  physics::step(&mut resumed, 1.0 / 60.0);
+  let after = physics::sleeping_bodies(&resumed);
+  let ok = iterations_ok && before == 4 && refs_ok && after == 4;
+  print((if ok { "PASS " } else { "FAIL " }) + "sleeping stack survives save/load/resume: before " +
+    to_string(before) + " after first step " + to_string(after) + " exact sleep references " + to_string(refs_ok));
+  print(if ok { "FAILS 0" } else { "FAILS 1" });
+}
