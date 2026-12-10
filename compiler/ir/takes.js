@@ -400,7 +400,19 @@ function takeInFn(f, env) {
 // makes both agree. It catches a wrong transfer function, wrong successors and a truncated fixpoint;
 // it does not catch a use set that is wrong the same way for both. And if the walk and the fixpoint
 // are wrong in the same way it stays green - acceptable because they are different questions, not a
-// proof of correctness. A third computation over the source shape is the next step, not this one.
+// proof of correctness.
+//
+// The third computation, below, removes most of that: it recomputes reads and defs from the AST, so a
+// use set that omits a read makes the two looks disagree. What all three still share is the
+// successor edges, and that is the least dangerous shared input here for a reason worth writing
+// down: the same edges drive code generation. A wrong edge set does not quietly make liveness wrong
+// - it emits code that runs the wrong blocks, and every conformance program and every fixture would
+// see that before any liveness question came up. So the dependency they share is covered by being
+// shared with the thing that produces the output, which is not true of the use set.
+//
+// NO MAJORITY VOTE. Two-out-of-three sounds reasonable and is a trap: the pair that agrees may be
+// the pair that shares an input. Any read found by any look refuses the build, and the message says
+// which looks found it and which did not.
 const BODY_STMTS = new Set(['Block', 'UnsafeBlock', 'AtomicBlock']);
 function sourceReads(node, out = new Set()) {
   if (!node || typeof node !== 'object') return out;
