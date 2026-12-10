@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <execinfo.h>
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <link.h>
@@ -52,7 +53,9 @@ static void init(void) {
 }
 static unsigned site_of(unsigned long *bt, int k) {
   unsigned long h = 1469598103934665603UL;
-  for (int i = 1; i < k && i < 12; i++) h = (h ^ (bt[i])) * 1099511628211UL;
+  /* bt[0] is put(), bt[1] the interposed entry, bt[2] backtrace()'s caller: none of them is the program.
+   The site is hashed from bt[3] so the key is the program's own frames, not this shim's. */
+  for (int i = 3; i < k && i < 12; i++) h = (h ^ (bt[i])) * 1099511628211UL;
   for (int i = 0; i < nsites; i++) if (sites[i].h == h) return i;
   if (nsites >= NSITE) return 0;
   sites[nsites].h = h;
@@ -60,22 +63,18 @@ static unsigned site_of(unsigned long *bt, int k) {
   return nsites++;
 }
 static __thread int inbt;
+static __thread int in_walk;
 static void put(void *p, unsigned sz) {
   if (inbt) return; 
   if (!p || sz < lo || sz > hi) return;
-  inbt = 1; void *bt[14]; int k = 0; { void **fp = (void**)__builtin_frame_address(0); bt[k++] = (void*)put;
-  /* A FRAME POINTER OUTSIDE THE STACK IS NOT A FRAME POINTER. Every dereference is bounded by the range
-   * the kernel mapped, and a walk that would leave it stops and is COUNTED rather than attempted. */
-  while (k < 14 && fp && ((unsigned long)fp & 7) == 0) {
-    if (!stk_lo || (unsigned long)fp < stk_lo || (unsigned long)fp + 16 > stk_hi) { walk_refused++; break; }
-    void **nx = (void**)fp[0]; void *ra = fp[1];
-    if (!ra) break;
-    if (nx && (unsigned long)nx <= (unsigned long)fp) break;
-    if (nx && ((unsigned long)nx - (unsigned long)fp > (1ul<<26))) break;
-    bt[k++] = ra;
-    if (!nx || (unsigned long)nx < stk_lo || (unsigned long)nx + 16 > stk_hi) { walk_refused++; break; }
-    fp = nx;
-  } } inbt = 0;
+  inbt = 1; void *bt[14]; int k = 0;
+  /* backtrace() WALKS THE UNWIND TABLES, so it is correct on a binary built without frame pointers -
+   * which the app is, and which is why the frame-pointer walk refused every step (473,492 refusals on
+   * the Masrofy frame loop). It can allocate and take a lock, so a separate flag blocks re-entry into
+   * this function for the duration: an allocation inside the walker must not start another walk. */
+  if (!in_walk) { in_walk = 1; k = backtrace(bt, 14); in_walk = 0; }
+  if (k <= 0) { bt[0] = (void*)put; k = 1; }
+  inbt = 0;
   unsigned s = site_of((unsigned long*)bt, k);
   unsigned h = ((unsigned long)p >> 4) & (CAP - 1);
   for (unsigned i = 0; i < 4096; i++) {
@@ -102,8 +101,11 @@ __attribute__((destructor)) static void report(void) {
   for (unsigned i = 0; i < CAP; i++) if (tab[i].p) { sites[tab[i].site].cnt++; sites[tab[i].site].byt += tab[i].sz; }
   if (walk_refused) fprintf(stderr, "SITE walk_refused=%llu (a frame pointer left the stack; those sites carry a short backtrace)\n", walk_refused);
   for (int i = 0; i < nsites; i++) if (sites[i].cnt) {
+    /* RAW OFFSETS, NOT SYMBOLS. dladdr allocates and is slow enough to change what is being measured,
+     * so the tracer prints base-relative addresses and they are resolved afterwards with addr2line
+     * against the same binary. */
     fprintf(stderr, "SITE cnt=%llu bytes=%llu bt=", sites[i].cnt, sites[i].byt);
-    for (int j = 2; j < 12; j++) { unsigned long a = sites[i].bt[j]; if (!a) break; Dl_info d; if (dladdr((void*)a, &d) && d.dli_sname) fprintf(stderr, "%s+%lx<", d.dli_sname, a - (unsigned long)d.dli_saddr); else if (dladdr((void*)a,&d)) fprintf(stderr, "[%s]%lx<", d.dli_fname?d.dli_fname:"?", a-(unsigned long)d.dli_fbase); else fprintf(stderr, "?<"); }
+    for (int j = 0; j < 12; j++) { unsigned long a = sites[i].bt[j]; if (!a) break; fprintf(stderr, "%lx<", a > base ? a - base : a); }
     fprintf(stderr, "\n");
   }
 }
