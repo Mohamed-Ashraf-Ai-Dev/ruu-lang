@@ -1,0 +1,88 @@
+#!/usr/bin/env node
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Walk every file in a list, one `tests/run-tests.mjs` invocation per file, and append exactly one
+// line per file to a log:
+//
+//   FILE <path> <secs>s rc=<rc> RUU-RUN: COMPLETE|INCOMPLETE|NO SUMMARY [skipped=N reason="..."]
+//
+// Why one file per invocation. A batch shares one timeout across files, so a heavy neighbour can
+// kill a light one and a killed batch cannot say which file it was in: node --test prints no
+// filename in its TAP. Per file, a cap can only ever mean that file, a kill names it, and the
+// per-file wall time is a measured weight rather than an average.
+//
+// Why the skip reason is on the line. A file that proves nothing because the toolchain is missing
+// and a file that proves nothing because of the code are different results, and a bare COMPLETE
+// with "# skipped 4" reads like the first while looking like the second.
+//
+// Why RUU_ZIG is required. On 9 Dec five kit files reported four skips reading "no zig to build
+// fb/shim_env.c" because the variable was unset in that shell, and the run was one line away from
+// being written up as a partial result. A missing toolchain is a refusal to run, not a skip.
+//
+// usage:
+//   node tools/suite-walk.mjs --list /tmp/all_tests.txt --log /tmp/perfile.log
+//   node tools/suite-walk.mjs --only tests/vec_free.test.js --log /tmp/one.log
+//   node tools/suite-walk.mjs --list FILE --log LOG --cap 300
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const argOf = (name, dflt) => {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
+};
+const list = argOf('list', '');
+const only = argOf('only', '');
+const log = argOf('log', join(root, 'suite-walk.log'));
+const cap = Number(argOf('cap', '300'));
+const perDir = argOf('perdir', join(dirname(log), 'suite-walk-logs'));
+
+const zig = process.env.RUU_ZIG;
+if (!zig || !existsSync(zig)) {
+  const msg = `SUITE-WALK ERROR RUU_ZIG is unset or not executable (RUU_ZIG='${zig || ''}'): refusing to walk. A missing toolchain must never look like a code skip.`;
+  appendFileSync(log, `${msg}\n`);
+  console.error(msg);
+  process.exit(2);
+}
+mkdirSync(perDir, { recursive: true });
+
+const done = new Set();
+if (existsSync(log)) {
+  for (const line of readFileSync(log, 'utf8').split('\n')) {
+    const m = /^FILE (\S+) \d+s rc=\d+ RUU-RUN: COMPLETE - /.exec(line);
+    if (m) done.add(m[1]);
+  }
+}
+
+const files = only ? [only] : readFileSync(list, 'utf8').split('\n').map((s) => s.trim()).filter(Boolean);
+let ran = 0, skipped = 0, bad = 0;
+for (const f of files) {
+  if (done.has(f)) { skipped += 1; continue; }
+  const name = f.replace(/^tests\//, '').replace(/\.test\.js$/, '');
+  const start = Date.now();
+  const r = spawnSync(process.execPath, [join(root, 'tests/run-tests.mjs'), f], {
+    cwd: root, encoding: 'utf8', timeout: cap * 1000, maxBuffer: 64 * 1024 * 1024,
+  });
+  const secs = Math.round((Date.now() - start) / 1000);
+  const out = `${r.stdout || ''}${r.stderr || ''}`;
+  const killed = r.signal === 'SIGTERM' || r.error?.code === 'ETIMEDOUT';
+  let verdict = (out.match(/^RUU-RUN: .*$/m) || [''])[0].trim();
+  if (!verdict) verdict = `RUU-RUN: NO SUMMARY (exit ${r.status}${killed ? ', killed at the ' + cap + 's cap' : ''}) - killed before its own verdict`;
+  // A skip is not always a line of its own: node prints `ok 3 - name # SKIP reason` inline, and a
+  // run whose only skip is inline still summarises as `# skipped 0` and `# fail 0`. Counting only
+  // lines that begin with "# SKIP" misses every one of those, which is how four skipped kit files
+  // read as a green run on 9 Dec. Both forms are counted here, and the summary number is used when
+  // it is larger.
+  const inline = [...out.matchAll(/# SKIP[ :]*(.+)$/gm)].map((m) => m[1].trim()).filter(Boolean);
+  const summarised = Number((out.match(/^# skipped (\d+)$/m) || [0, 0])[1]) || 0;
+  const reasons = [...new Set(inline)];
+  const skips = Math.max(reasons.length, summarised);
+  if (skips > 0) verdict += ` skipped=${skips} reason="${reasons.length ? reasons.join('; ') : 'unnamed'}"`;
+  appendFileSync(join(perDir, `${name}.log`), out);
+  appendFileSync(log, `FILE ${f} ${secs}s rc=${r.status} ${verdict}\n`);
+  ran += 1;
+  if (!/RUU-RUN: COMPLETE - /.test(verdict)) bad += 1;
+}
+console.log(`suite-walk: ran ${ran}, skipped ${skipped} already COMPLETE, ${bad} not COMPLETE, log ${log}`);
+process.exit(bad ? 1 : 0);
