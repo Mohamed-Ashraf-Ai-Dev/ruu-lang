@@ -247,6 +247,9 @@ pub struct Body {
   pub linear_damping: float64, pub angular_damping: float64,
   pub gravity_scale: float64,
   pub sleep_time: float64,
+  // Where this body was when its current quiet window started. The admission test is a displacement
+  // over that window rather than an instantaneous speed, so it needs the pose the window began at.
+  pub sleep_ref_x: float64, pub sleep_ref_y: float64,
   // The delta this body moved by in move_platform since the last step, which is what carries a
   // character standing on it. Cleared at the start of every step so a stale delta can never be
   // applied twice.
@@ -376,8 +379,24 @@ pub struct World {
   pub sleep_enabled: bool,
   // `sleep_lin` is derived from the pose criterion unless a caller sets it: a body may be admitted to
   // sleep at the speed that drifts it exactly pose_tolerance over one quiet window, which is
-  // pose_tolerance / sleep_after. `sleep_lin_set` records whether a caller owns the value, so a later
-  // set_pose_tolerance recomputes a derived default and cannot clobber a deliberate one.
+  // pose_tolerance / sleep_after = 1.6667e-2 units/s with the defaults. All of these are world units,
+  // and the default pose_tolerance is half a pixel at an assumed 60 pixels per world unit: a caller
+  // drawing at another scale sets its own, and the derivation carries it through.
+  //
+  // One number, two readings, and both are argued here because the same constant answers both.
+  //   "when may a body sleep": the displacement a body may make over one quiet window without the
+  //   sleep claim becoming false, which is pose_tolerance - the admission test multiplies this value
+  //   by sleep_after to get there, so the constant stays a speed and the conversion is visible where
+  //   it is used.
+  //   "how much relative motion is invisible between two touching bodies": the sleep-wake gate wakes a
+  //   sleeping body when a neighbour's relative speed exceeds this value. That reading is why the
+  //   constant must stay a speed: a displacement bar cannot answer a question about relative speed,
+  //   and a second constant would be free to drift away from this one.
+  // If the two readings ever need to diverge, that is a second constant with its own derivation and
+  // its own evidence, not a quiet split.
+  //
+  // `sleep_lin_set` records whether a caller owns the value, so a later set_pose_tolerance recomputes
+  // a derived default and cannot clobber a deliberate one.
   pub sleep_lin: float64, pub sleep_ang: float64, pub sleep_after: float64, pub sleep_lin_set: bool,
   pub steps: int64,
   pub bp_pairs: int64, pub n_contacts: int64, pub n_spec: int64,
@@ -550,7 +569,7 @@ fn empty_body() -> Body {
     mass: 0.0, inv_mass: 0.0, inertia: 0.0, inv_inertia: 0.0,
     restitution: 0.0, friction: 0.4,
     linear_damping: 0.0, angular_damping: 0.0,
-    gravity_scale: 1.0, sleep_time: 0.0, carry_x: 0.0, carry_y: 0.0, conv_speed: 0.0, conv_dir_x: 1.0, conv_dir_y: 0.0, drop_frames: 0,
+    gravity_scale: 1.0, sleep_time: 0.0, sleep_ref_x: 0.0, sleep_ref_y: 0.0, carry_x: 0.0, carry_y: 0.0, conv_speed: 0.0, conv_dir_x: 1.0, conv_dir_y: 0.0, drop_frames: 0,
     parts: Vec::new(), pox: Vec::new(), poy: Vec::new(), pang: Vec::new(),
     trigger: false, trig_prev: Vec::new(), trig_enter: Vec::new(), trig_exit: Vec::new(),
     min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0,
@@ -1353,6 +1372,10 @@ pub fn wake(w: &mut World, id: int64) -> bool {
   if !valid(w, id) { return false; }
   w.bodies[id as uint64].sleeping = false;
   w.bodies[id as uint64].sleep_time = 0.0;
+  // A quiet window that starts here starts from where the body is now, not from wherever it was when
+  // it last went quiet.
+  w.bodies[id as uint64].sleep_ref_x = w.bodies[id as uint64].x;
+  w.bodies[id as uint64].sleep_ref_y = w.bodies[id as uint64].y;
   return true;
 }
 
@@ -2784,11 +2807,24 @@ fn update_sleep(w: &mut World, dt: float64) {
   while i < nb {
     let b = w.bodies[i as uint64];
     if b.alive && b.inv_mass > 0.0 {
-      let lin = b.vx * b.vx + b.vy * b.vy;
+      // Admission is a displacement test over the quiet window, not an instantaneous speed test.
+      // What a sleeping body claims is that it is not moving, and displacement over the window is
+      // that claim; a pile whose residual speed crosses the bar and back is not moving even while its
+      // speed reads above it. The bar is the same number as ever: sleep_lin is a speed in units per
+      // second, so the displacement it permits over the window the dwell already uses is
+      // sleep_lin * sleep_after - which is pose_tolerance, the number the claim is stated in. The
+      // conversion is written here rather than folded into the constant so the one value keeps one
+      // meaning for its other reader, the sleep-wake gate.
+      let bar = w.sleep_lin * w.sleep_after;
+      let dx = b.x - b.sleep_ref_x;
+      let dy = b.y - b.sleep_ref_y;
+      let moved = dx * dx + dy * dy;
       let ang = b.w * b.w;
-      if lin < w.sleep_lin * w.sleep_lin && ang < w.sleep_ang * w.sleep_ang {
+      if moved < bar * bar && ang < w.sleep_ang * w.sleep_ang {
         w.bodies[i as uint64].sleep_time = b.sleep_time + dt;
       } else {
+        w.bodies[i as uint64].sleep_ref_x = b.x;
+        w.bodies[i as uint64].sleep_ref_y = b.y;
         w.bodies[i as uint64].sleep_time = 0.0;
       }
     }
