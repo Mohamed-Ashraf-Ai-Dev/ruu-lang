@@ -3444,7 +3444,16 @@ __attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump();
 // weak symbol reference is not reliable across every link this tree produces: it resolved to null on
 // the Android link, and the device run asked for a table that nothing answered.
 extern void (*ruu_site_hook)(void);
-__attribute__((constructor)) static void ruu_site_install(void) { ruu_site_hook = ruu_site_dump; }
+__attribute__((constructor)) static void ruu_site_install(void) {
+  char line[128];
+  ruu_site_hook = ruu_site_dump;
+  // Say it is alive before it reports anything. Three device runs in a row produced a clean-looking
+  // empty table - stderr not visible on Android, a destructor a killed app never runs, a weak symbol
+  // that resolved to null - and each took a dispatch to diagnose. One line at startup makes that a
+  // glance.
+  snprintf(line, sizeof line, "SITEINSTR installed cap=%u sites_max=%u\n", (unsigned)RUUS_CAP, (unsigned)RUUS_SITES);
+  RUUS_EMIT(line);
+}
 `;
 
 function instrumentSites(ll) {

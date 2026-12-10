@@ -65,7 +65,11 @@ run_site "$A200" 200 com.moashraf.masrofy.site200 200
 run_site "$A400" 400 com.moashraf.masrofy.site400 400
 grep -q '^mem mode 0 frames 200 ' "$SHOTS/site-200.txt" || fail "the first run's mode line does not say 200 frames, so the two runs cannot be subtracted"
 grep -q '^mem mode 0 frames 400 ' "$SHOTS/site-400.txt" || fail "the second run's mode line does not say 400 frames, so the two runs cannot be subtracted"
-[ -s "$SHOTS/site-200-sites.txt" ] || fail "the 200-frame run printed no site table: the instrument emitted nothing on the device, so there is nothing to attribute"
+for tag in 200 400; do
+  grep -q 'SITEINSTR installed' "$SHOTS/site-$tag-log.txt" \
+    || fail "the $tag run printed no SITEINSTR line, so the instrument was not installed in that build or never reached the log: that is a defect in the probe, not an absent table"
+done
+[ -s "$SHOTS/site-200-sites.txt" ] || fail "the 200-frame run printed no site table: the instrument said it was installed and then reported nothing, so the dump was not called"
 [ -s "$SHOTS/site-400-sites.txt" ] || fail "the 400-frame run printed no site table, so there is no second frame count to subtract"
 for tag in 200 400; do
   dup=$(awk '{print $2}' "$SHOTS/site-$tag-sites.txt" | sort | uniq -d | head -1)
@@ -89,6 +93,14 @@ ids=$(echo "$top" | awk '{print $1}' | tr '\n' ' ')
 names=""
 if [ -n "$IR" ] && [ -f "$IR" ]; then
   names=$(node tools/site-ids.mjs "$IR" $ids 2>&1) || { echo "$names"; fail "the IR the build kept does not name the sites the device reported, so an id cannot be turned into a function"; }
+  # The ids are numbered in the order the IR is walked. An IR from a different build could number them
+  # differently and name the wrong function, so the two site counts have to agree before any name is
+  # printed: the IR says how many sites it has, the device says the highest id it saw.
+  ir_sites=$(echo "$names" | sed -nE 's/^sites ([0-9]+) .*/\1/p' | head -1)
+  dev_max=$(awk '{print $2}' "$SHOTS/site-200-sites.txt" | sort -n | tail -1)
+  [ -n "$ir_sites" ] || fail "the IR did not report a site count, so the ids cannot be checked against it"
+  [ "$dev_max" -lt "$ir_sites" ] \
+    || fail "the device reported site $dev_max and the IR has only $ir_sites, so this IR is not the program that ran and no id can be named from it"
   echo "$names" | grep -v '^sites ' | while IFS=$'\t' read -r id fn alloc; do
     g=$(awk -v i="${id#site }" '$1 == i {print $2}' /tmp/site-growth.txt)
     echo "site-attr: ${id#site } $fn $alloc $g allocations a frame"
