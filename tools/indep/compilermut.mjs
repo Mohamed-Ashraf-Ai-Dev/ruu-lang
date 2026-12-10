@@ -317,8 +317,13 @@ try {
     }
     // A hang is a weaker witness than a wrong number: it cannot be told apart from a slow machine,
     // so the two are counted apart and never summed into one "red" figure.
+    // Three kinds of witness, never summed into one figure. An exit-status mismatch is not a wrong
+    // value: the program printed what it should have printed and then failed to stop, or stopped
+    // when it should have kept going, and that is the signature a value comparison cannot see.
     const byHang = reds.filter((r) => r.cls === 'hang').length;
-    console.log(`  witnesses: ${reds.length - byHang} by a wrong value, ${byHang} by nontermination`);
+    const byExit = reds.filter((r) => r.cls !== 'hang' && /exit|trap/.test(String(r.cls) + String(r.detail))).length;
+    const byValue = reds.length - byHang - byExit;
+    console.log(`  witnesses: ${byValue} by a wrong value, ${byExit} by the wrong termination, ${byHang} by nontermination`);
     const surprise = m.expect === 'all'
       ? (backendsThatSaw.length !== BACKENDS.length)
       : !(backendsThatSaw.length === 1 && backendsThatSaw[0] === m.expect.slice(4));

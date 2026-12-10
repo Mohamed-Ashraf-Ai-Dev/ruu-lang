@@ -396,3 +396,36 @@ The remaining two defects are ordinary, and each is still a piece of evidence go
 
 The dirty-tree gate also refused this session's own uncommitted edit, by name, which is the first
 time it has refused a tree that was genuinely dirty for a reason other than being tested.
+
+## The wasm row at all 52 fixtures
+
+Same mutation, same seed, same host: checked `i64` add emitted as sub in `llvm.js`, measured on the
+wasm backend across every fixture. Baseline 48 of 52 pairs green, and the four red before any
+mutation are the same four the llvm row names - `dynopt`, `traitenum`, `traitprim`, `dynvecelem` -
+because the refusal is the lowering's, and wasm executes the lowering.
+
+**Result: 15 of 48 green pairs red, and they are the same 15 fixtures as the llvm row.** arith,
+struct, closure, array, trap, fnval, refs, nested, modvar, ifptr, vecofstruct, closurecap, loop,
+leakcopy, leakstr. That identity is the finding, not a coincidence: one lowering, two assemblers, so
+a mutation in the lowering must reach both and does.
+
+Where the two backends part company is not which fixtures notice but HOW three of them fail:
+
+| fixture | llvm | wasm |
+|---|---|---|
+| loop | nontermination, budget exhausted | nontermination, budget exhausted |
+| leakcopy | nontermination, budget exhausted | the process dies by a signal, exit null |
+| leakstr | nontermination, budget exhausted | the process dies by a signal, exit null |
+
+Same wrong lowering, same fixture, and on llvm the counter runs backwards for ever while on wasm the
+program dies quickly. That difference lives below the lowering - in how the assembler lays out the
+module and how the runtime reacts - which is exactly the part of the wasm path this tree does not
+own. It is recorded rather than explained, because explaining it would mean claiming a stage the
+row cannot test.
+
+Artefact evidence per red, as in the llvm row: `program.ll` and `program.wasm` both change hash at
+identical byte size and `program.mjs` is unchanged, for all 15. That is the shared-lowering
+signature, and it is the opposite of the boundary mutation's signature in the section above.
+
+Run shape, stated because the numbers depend on it: the same four chunks as the llvm row, with the
+two fixtures that die by signal measured alone so their budget could not swallow a neighbour.
