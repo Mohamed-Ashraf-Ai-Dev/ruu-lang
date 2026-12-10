@@ -2499,6 +2499,11 @@ empty piece: `split("", ",")` is `[""]` (one empty piece, like Python, JavaScrip
 `split("", "")` is `[]`. `parse_float("-0")` is negative zero, which keeps its sign (`1.0 / x` is
 `-Infinity`) but prints as `0.0` like every other float zero.
 
+`string::slice` with a range outside the string returns `Err(std::out_of_range)` and does not trap:
+`slice("hello", 1, 9)` carries `end 9 is past the end of the string (5)` and `slice("hello", 3, 1)`
+carries `start 3 is after end 1`. The ends themselves are legal: `slice("hello", 1, 5)` is `ello`
+and `slice("hello", 5, 5)` is the empty string.
+
 ```ruu
 fn main() {
   let s = "  Ruu,Language  ";
