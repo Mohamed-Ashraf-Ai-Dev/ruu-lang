@@ -105,7 +105,7 @@ fn main() {
   ui::class(badge, "badge");
   let routes = Vec::from([
     ui::route("/", "Ruu Shop", |p: web::Node| { home(p, shop); }),
-    ui::route("/about", "About - Ruu Shop", |p: web::Node| { about(p, shop); }),
+    ui::route("/about", "About - Ruu Store", |p: web::Node| { about(p, shop); }),
     ui::route("/contact", "Contact - Ruu Shop", |p: web::Node| { contact(p, shop); }),
     ui::route("/product/:id", "Product - Ruu Shop", |p: web::Node| { product_page(p, shop); }),
   ]);
