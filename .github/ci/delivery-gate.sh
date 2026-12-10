@@ -30,8 +30,23 @@ while [ "$i" -lt "$tries" ]; do
   st=$(gh run view "$run" --repo "$repo" --json jobs --jq "$prog" 2>/dev/null || true)
   case "$st" in
     completed:success)
-      echo "bench on this tree: $st"
-      exit 0;;
+      # A green bench job is not the same thing as a bench that produced its numbers: the job also runs
+      # the comparison tree, which is allowed to skip, and a step that skips is green. So the gate reads
+      # the verdict the head's own run printed - "bench-verdict <label> role=require state=PASS" - and
+      # accepts only PASS. A verdict it cannot find or cannot parse is a refusal, on the rule above.
+      jid=$(gh run view "$run" --repo "$repo" --json jobs --jq '[.jobs[] | select(.name | test("frame bench"))][0].databaseId' 2>/dev/null || true)
+      case "$jid" in
+        ""|null|*[!0-9]*) echo "::error::the bench job is green but its job id reads [$jid], so its verdict cannot be read and this APK is not a delivery"; exit 1;;
+      esac
+      verdict=$(gh api "repos/$repo/actions/jobs/$jid/logs" 2>/dev/null | grep -o 'bench-verdict [^ ]* role=[a-z]* state=[A-Z]*' | grep 'role=require' | tail -1 || true)
+      case "$verdict" in
+        *state=PASS)
+          echo "bench on this tree: $st, and the head's own report reads [$verdict]"
+          exit 0;;
+        *)
+          echo "::error::the bench job is green but the head's own report reads [$verdict], not role=require state=PASS, so this APK is not a delivery - a skipped or missing bench cannot stand as a benched tree"
+          exit 1;;
+      esac;;
     completed:failure|completed:cancelled|completed:timed_out)
       echo "::error::the bench on this tree concluded $st, so this APK is not a delivery"
       exit 1;;

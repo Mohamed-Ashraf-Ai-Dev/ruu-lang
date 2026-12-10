@@ -380,9 +380,20 @@ cat "$report"
 # line, and that is a documented skip, not a vacuous report: the guard below would fail it for having
 # no blocks/frame in it, which is what it did on run 48664490520. The skip is accepted only in the
 # role that is allowed to skip, and only when the report says in those words that nothing was compared.
-if [ "$probe" = "skip" ] && grep -q 'SKIPPED, not a pass' "$report"; then
-  echo "PASS bench-report $label: comparison tree, SKIPPED - its program did not build, so nothing was compared here and nothing here is a pass for it"
-  echo "bench-report $label: 1 ran, expected 1"
+# Three states, and the words are kept apart so that a reader - and a publish gate - cannot mistake
+# one for another: PASS carries the numbers, SKIPPED carries the reason and never says PASS, FAILED is
+# an error and a non-zero exit. The head's own bench is always invoked in the require role, and a
+# require-role report may never be a skip: a tree whose bench did not run cannot be published as
+# benched, which is the hole a skip that reads like a pass would open.
+if grep -q 'SKIPPED, not a pass' "$report"; then
+  if [ "$probe" != "skip" ]; then
+    echo "::error::$label: the head's own bench report is a SKIP, and a tree whose bench did not run cannot be published as benched"
+    echo "bench-verdict $label role=$probe state=FAILED"
+    exit 1
+  fi
+  echo "SKIPPED bench-report $label: comparison tree, its program did not build, so nothing was compared here - this is not a pass for it"
+  echo "bench-verdict $label role=$probe state=SKIPPED"
+  echo "bench-report $label: 1 ran, 0 passed, 1 skipped"
   exit 0
 fi
 missing=0
@@ -399,6 +410,10 @@ done
 need "first frame, cold:"
 need "ms/frame"
 need "bytes/frame by block size:"
-[ "$missing" -eq 0 ] || exit 1
+if [ "$missing" -ne 0 ]; then
+  echo "bench-verdict $label role=$probe state=FAILED"
+  exit 1
+fi
 echo "PASS bench-report $label: the report carries both screens, their blocks/frame, the cold first frame, ms/frame and the size shares"
-echo "bench-report $label: 1 ran, expected 1"
+echo "bench-verdict $label role=$probe state=PASS"
+echo "bench-report $label: 1 ran, 1 passed, 0 skipped"
