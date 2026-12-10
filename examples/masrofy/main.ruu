@@ -40,6 +40,7 @@ extern "C" fn ruu_gfx_blit_setup_us() -> int64;
 // How many times the blit program has been built: a surface change that re-creates the context makes the
 // first blit after it compile one again, and this says whether that is what the setup time is.
 extern "C" fn ruu_gfx_blit_prog_builds() -> int64;
+extern "C" fn ruu_gfx_blit_prog_builds_total() -> int64;
 extern "C" fn ruu_gfx_blit_texspec_us() -> int64;
 extern "C" fn ruu_gfx_blit_upload_us() -> int64;
 extern "C" fn ruu_gfx_blit_draw_us() -> int64;
@@ -470,6 +471,7 @@ fn main() {
           // The blit's own split, in microseconds, from the last blit and the last swap of this frame:
           // the bytes say how much went up and these say where the time went.
           + " blitsplit builds " + to_string(unsafe { ruu_gfx_blit_prog_builds() })
+          + "/" + to_string(unsafe { ruu_gfx_blit_prog_builds_total() })
           + " setup " + to_string(unsafe { ruu_gfx_blit_setup_us() })
           + " texspec " + to_string(unsafe { ruu_gfx_blit_texspec_us() })
           + " upload " + to_string(unsafe { ruu_gfx_blit_upload_us() })

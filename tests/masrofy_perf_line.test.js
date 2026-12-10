@@ -18,7 +18,7 @@ const LINE =
   'lay lays=38 cap=256 masks glyph_masks=171 cells=9000 lookups=500 hits=400 bakes=171 bake_ms=3 ' +
   'blitcalls 40 blitbytes 356000000 surfsets 12 surfwins 3 ' +
   'work clear 1/2592000/3 rects 513/250239 spans 52449/357525 brects 0/0 pxset 16025 pxget 0 ' +
-  'blitsplit builds 2 setup 150000 texspec 100 upload 18000 draw 40 swap 2000 ' +
+  'blitsplit builds 2/3 setup 150000 texspec 100 upload 18000 draw 40 swap 2000 ' +
   'mk 202612 screen 0';
 
 const DRIVE = readFileSync('.github/ci/masrofy-drive.sh', 'utf8');
@@ -85,9 +85,9 @@ test('the blit split and the work classes are readable from the frame line', () 
   // Both are per-frame and both are read from the same place a frame's numbers come from: the split by
   // regen-summary (which turns it into a rate beside the bytes) and the work classes by anyone asking
   // what the paint did. A field that stops being printed has to fail here, not print zero downstream.
-  const split = /blitsplit builds (\d+) setup (\d+) texspec (\d+) upload (\d+) draw (\d+) swap (\d+)/.exec(LINE);
+  const split = /blitsplit builds (\d+)\/(\d+) setup (\d+) texspec (\d+) upload (\d+) draw (\d+) swap (\d+)/.exec(LINE);
   assert.ok(split, 'the frame line carries no blit split');
-  assert.deepEqual(split.slice(1).map(Number), [2, 150000, 100, 18000, 40, 2000]);
+  assert.deepEqual(split.slice(1).map(Number), [2, 3, 150000, 100, 18000, 40, 2000]);
   assert.match(LINE, /work clear 1\/2592000\/3 rects 513\/250239 spans 52449\/357525 brects 0\/0 pxset 16025 pxget 0/);
 });
 

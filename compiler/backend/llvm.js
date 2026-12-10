@@ -17700,8 +17700,13 @@ static int g_blit_loc_c = -1, g_blit_loc_res = -1, g_blit_loc_rect = -1, g_blit_
 // first blit after it - tens of milliseconds at least, and all of it inside the app's "blit" field. This
 // integer turns "setup is large, so the compile is probably it" into a fact: a large setup with a zero
 // here means something else inside setup is the cost, and the fix is a different fix.
-static int64_t g_blit_prog_builds = 0;
-int64_t ruu_gfx_blit_prog_builds(void) { return g_blit_prog_builds; }
+static int64_t g_blit_prog_builds = 0;      // every build since the process started
+static int64_t g_blit_builds_this = 0;      // builds during the blit being timed, 0 or 1
+// The split fields above are per blit, so this is per blit too: a reader comparing setup against the
+// build count is comparing two numbers from the same call. The second number is the running total,
+// which says how many contexts the app has been through.
+int64_t ruu_gfx_blit_prog_builds(void) { return g_blit_builds_this; }
+int64_t ruu_gfx_blit_prog_builds_total(void) { return g_blit_prog_builds; }
 static int blit_prog_up(void) {
   if (g_blit_prog) return 1;
   if (g_blit_bad) return 0;
@@ -17739,7 +17744,9 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   g_blit_last_ok = 1; g_blit_last_x = x; g_blit_last_y = y; g_blit_last_w = dw; g_blit_last_h = dh;
   if (!g_fb || g_fb_w <= 0 || g_fb_h <= 0) return 0;
   if (dw <= 0 || dh <= 0) return 0;
+  int64_t builds0 = g_blit_prog_builds;
   if (!blit_prog_up()) return 0;
+  g_blit_builds_this = g_blit_prog_builds - builds0;
   ruu_gfx_bind_draw();
   if (!g_fb_tex) glGenTextures(1, &g_fb_tex);
   if (!g_fb_tex) return 0;
