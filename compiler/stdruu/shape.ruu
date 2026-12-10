@@ -542,7 +542,13 @@ pub fn ltr_place_width(f: &ttf::Font, s: string, px: int64) -> int64 {
 
 // Width (fp) of an LTR line: the same layout draw_ltr places, so the number and the ink agree.
 pub fn measure_ltr(f: &ttf::Font, s: string, px: int64) -> int64 {
-  let gl = ltr_glyphs(f, &codepoints(s));
+  // Both Vecs are built here and neither is handed out, so both are released at the end of this
+  // body. main has carried this since the base-scope string free; this branch built the codepoint
+  // Vec inline in the call, so every measure leaked it - 18 blocks a frame on the home screen, 3
+  // per measure call on the probe. The width still comes from gpos_width, so the number and the
+  // drawn positions cannot drift.
+  let cps = codepoints(s);
+  let gl = ltr_glyphs(f, &cps);
   // The width, without the position vectors: gpos_width sums the same per-glyph advance
   // gpos_place accumulates (ttf::glyph_adv), so the number cannot drift from the drawn layout.
   return ttf::gpos_width(f, &gl, px);

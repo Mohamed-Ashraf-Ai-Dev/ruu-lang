@@ -138,8 +138,18 @@ fn empty_card(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal,
 }
 
 fn txn_rows(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w: int32, h: int32, dx: int32) {
-  let list = core::month_desc(&a.st, a.mk);
-  if list.len() == 0 {
+  // The rows are read straight out of the store, newest first, instead of through
+  // core::month_desc. month_desc returns a fresh Vec of copies, and this screen asks for it once a
+  // frame: the Vec and its growth were 14 blocks and 376 bytes of the per-frame leak on the site
+  // table. The order is the same - the loop walks the store backwards, so the first drawn row is the
+  // newest, exactly as list[0] was - and the count pass is what the empty card and the fade need.
+  var n: int64 = 0;
+  var k: int64 = a.st.txns.len() as int64 - 1;
+  while k >= 0 {
+    if core::in_month(&a.st.txns[k as uint64], a.mk) { n += 1; }
+    k -= 1;
+  }
+  if n == 0 {
     empty_card(c, f, a, p, w, state::list_y(), dx);
     return;
   }
@@ -150,11 +160,13 @@ fn txn_rows(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w
   let cx0 = c.cx0; let cy0 = c.cy0; let cx1 = c.cx1; let cy1 = c.cy1;
   gfx::set_clip(c, vx + dx, vy, vw, vh);
   var i: int64 = 0;
-  let n = list.len() as int64;
-  while i < n {
+  var si: int64 = a.st.txns.len() as int64 - 1;
+  while si >= 0 {
+    let t = a.st.txns[si as uint64];
+    si -= 1;
+    if !core::in_month(&t, a.mk) { continue; }
     let ry = vy + (i as int32) * state::row_h() - (a.scroll as int32);
     if ry > vy - state::row_h() && ry < vy + vh {
-      let t = list[i as uint64];
       let rh = state::row_h() - 8;
       ui::card(c, dx, vx, ry, vw, rh, 16, p.card, 36);
       ui::monogram(c, f, dx, vx + vw - 34, ry + rh / 2, 18, core::cat_letter(t.cat), 17, core::cat_color(t.cat), p.text);
