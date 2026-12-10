@@ -20,6 +20,13 @@
 # code, so its ratio has to come out at about 1000 permille. A fixture that reports a large win on a tree
 # with no fix is measuring itself, and this refuses that.
 #
+# The fifth assertion is a count, not a time. The host shim counts seam crossings (ruu_gfx_fb_cx*), and
+# the head tree's fixture prints them for one draw of each path, so the SHAPE of the fix is checked on
+# the same runner in the same run: the span path must issue span calls, the per-pixel path must issue
+# none, and the span path's total crossings must be a fraction of the per-pixel path's. A millisecond
+# figure on this rig is a range; a crossing count is not, which is why the shape is asserted and the
+# timing only priced. The base tree has no counting code, so this one is the head's own.
+#
 # Usage: disc-span-ab.sh <head-root> <base-root>
 set -uo pipefail
 
@@ -113,6 +120,28 @@ if build_run "$base" discspan.ruu /tmp/disc-base.txt; then
   fi
 else
   deny "the control tree could not be timed, so nothing shows the fixture measures the fix rather than itself"
+fi
+
+# ---- shape: crossings counted, not timed ----
+calls_line() { grep '^discspan calls ' "$1" | head -1; }
+if [ -s /tmp/disc-head.txt ] && [ -n "$(calls_line /tmp/disc-head.txt)" ]; then
+  echo "== disc-span: head $(calls_line /tmp/disc-head.txt)"
+  num() { calls_line /tmp/disc-head.txt | sed -n "s/.* $1 \([0-9][0-9]*\).*/\1/p"; }
+  nget=$(num new_get); nset=$(num new_set); nrect=$(num new_rect); nspan=$(num new_span); ncalls=$(num new_calls)
+  oget=$(num old_get); oset=$(num old_set); orect=$(num old_rect); ospan=$(num old_span); ocalls=$(num old_calls)
+  if [ -z "$ncalls" ] || [ -z "$ocalls" ] || [ -z "$nspan" ] || [ -z "$ospan" ]; then
+    deny "the fixture printed no crossing counts, so the shape of the fix was not checked"
+  elif [ "$nspan" -le 0 ]; then
+    deny "the span path issued no span call for a disc (new get $nget set $nset rect $nrect span $nspan), so its interior did not go out as a run"
+  elif [ "$ospan" -ne 0 ]; then
+    deny "the per-pixel path issued $ospan span calls (old get $oget set $oset rect $orect span $ospan), so it is not the path this fixture prices"
+  elif [ "$(( ncalls * 4 ))" -ge "$ocalls" ]; then
+    deny "the span path crossed the seam $ncalls times against the per-pixel path's $ocalls, which is not a structural saving"
+  else
+    pass "the span path crosses the seam $ncalls times against the per-pixel path's $ocalls ($nspan span calls against $ospan, new get $nget set $nset, old get $oget set $oset), which is a shape and not a time"
+  fi
+else
+  deny "the head tree printed no crossing counts, so the shape of the fix was not checked"
 fi
 
 echo "disc-span-ab: $ran ran, expected 5, $failed failed"
