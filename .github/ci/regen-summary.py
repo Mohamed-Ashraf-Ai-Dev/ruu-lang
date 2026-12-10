@@ -27,6 +27,14 @@ goes - so this prints every number that answers those three:
                      steady: the whole cost of the change as the user feels it, not one frame of it
   ratio_permille     the first frame against the steady frame, in permille
 
+The parts have to ADD to the total, and they are printed so they do: first_paint and first_blit are
+frame one, later_paint and later_blit are frames two to N summed, and parts_sum is those four added -
+which is the total, and a summary that printed a total its own parts could not reach would read like
+an accounting and not be one. canvas_call_ms is NOT a fifth part: the app measures it around the
+canvas call inside the first frame after the change, so it is already inside first_paint, and adding
+it to the parts would double-count it. The notice says so in words rather than leaving it to a
+reader to work out, and owner_* names what each part is a share of.
+
 Every refusal is a log that would still produce these numbers and not be a measurement:
   - no surface_regen line: the surface did not change and the frames are an ordinary stretch of drawing;
   - no frame after the change: the cost was not recorded;
@@ -65,11 +73,13 @@ def main(argv):
 
     regens = []
     pre, post = [], []
+    segs = []          # one list of frames per surface regeneration, in the order they happened
     for line in lines:
         m = REGEN.search(line)
         if m:
             regens.append(dict(gen=int(m.group(1)), dims=m.group(2), logical=int(m.group(3)),
                                canvas_ms=int(m.group(4))))
+            segs.append([])
             continue
         p = PERF.search(line)
         if not p:
@@ -83,6 +93,8 @@ def main(argv):
                 pre.pop(0)
         elif len(post) < WINDOW:
             post.append(f)
+            if segs:
+                segs[-1].append(f)
 
     if not regens:
         sys.exit(f"::error::{label}: no masrofy surface_regen line in this case's log, so the surface "
@@ -116,6 +128,13 @@ def main(argv):
     first = post[0]
     last_pre = pre[-1]
     total = sum(f["paint"] + f["blit"] for f in post)
+    later_paint = sum(f["paint"] for f in post[1:])
+    later_blit = sum(f["blit"] for f in post[1:])
+    parts = first["paint"] + first["blit"] + later_paint + later_blit
+    if parts != total:
+        sys.exit(f"::error::{label}: the parts ({first['paint']} + {first['blit']} + {later_paint} + "
+                 f"{later_blit} = {parts}) do not add up to the total ({total}), so one of them is "
+                 "not what it says it is and neither figure can be quoted")
     ratio = first["paint"] * 1000 // baseline
     print(f"masrofy regen {label} regens {len(regens)} gen {regens[0]['gen']} dims {regens[0]['dims']} "
           f"logical {regens[0]['logical']} canvas_call_ms {regens[0]['canvas_ms']} "
@@ -125,8 +144,43 @@ def main(argv):
           f"mask_delta_ms {first['mask_ms'] - last_pre['mask_ms']} "
           f"blur_delta_ms {first['blur_ms'] - last_pre['blur_ms']} "
           f"builds_delta {first['builds'] - last_pre['builds']} "
+          f"later_paint {later_paint} later_blit {later_blit} parts_sum {parts} "
+          f"frames_paint " + ",".join(str(f["paint"]) for f in post) + " "
+          f"frames_blit " + ",".join(str(f["blit"]) for f in post) + " "
           f"last_paint {post[-1]['paint']} settled {settled} total_paint_ms {total} "
           f"ratio_permille {ratio}")
+    # A case that regenerates the surface twice (a background and a resume does) is two changes, not
+    # one: the frames between the first and second regeneration belong to the first change and the rest
+    # to the second, and a total that spans both is not the cost of either. Printed per change.
+    change_parts = []
+    for idx, seg in enumerate(segs):
+        change_parts.append((idx, sum(f["paint"] for f in seg), sum(f["blit"] for f in seg)))
+    print(f"masrofy changes {label} changes {len(segs)} "
+          + " ".join(f"change{i + 1}_frames {len(segs[i])} change{i + 1}_paint {change_parts[i][1]} "
+                     f"change{i + 1}_blit {change_parts[i][2]}" for i in range(len(segs))))
+
+    # What owns the second, in words and shares, so the answer is read off the log rather than added
+    # up by hand: frame one (with the canvas call inside it), the frames after it, and the canvas call
+    # as a share of the frame it sits in.
+    pct = lambda part: part * 100 // total if total > 0 else 0
+    canvas_in_first = 1 if regens[0]["canvas_ms"] <= first["paint"] else 0
+    print(f"::notice::{label}: owner frame1 {first['paint'] + first['blit']} ms of {total} "
+          f"({pct(first['paint'] + first['blit'])} per cent), of which the canvas call "
+          f"{regens[0]['canvas_ms']} ms ({pct(regens[0]['canvas_ms'])} of the total) sits inside "
+          f"frame1_paint {first['paint']} ms"
+          + ("" if canvas_in_first else ", which cannot be right: the canvas call is timed inside that "
+             "frame, so the frame's paint is smaller than the call it contains")
+          + f"; later frames {later_paint + later_blit} ms ({pct(later_paint + later_blit)} per cent) "
+          f"over {len(post) - 1} of them; parts_sum {parts} = total {total}")
+    for idx, seg in enumerate(segs):
+        if not seg:
+            continue
+        seg_total = sum(f["paint"] + f["blit"] for f in seg)
+        print(f"::notice::{label}: change {idx + 1} (gen {regens[idx]['gen']}, {regens[idx]['dims']}, "
+              f"canvas call {regens[idx]['canvas_ms']} ms inside its first frame) cost {seg_total} ms "
+              f"over {len(seg)} frame(s): paint {sum(f['paint'] for f in seg)} ms, blit "
+              f"{sum(f['blit'] for f in seg)} ms, first frame paint {seg[0]['paint']} ms + blit "
+              f"{seg[0]['blit']} ms")
     print(f"::notice::{label}: the surface change cost {total} ms over {len(post)} frame(s) against a "
           f"{baseline} ms baseline; the first frame {first['paint']} ms of paint ({ratio} permille) with "
           f"a mask build of {first['build_ms'] - last_pre['build_ms']} ms"
