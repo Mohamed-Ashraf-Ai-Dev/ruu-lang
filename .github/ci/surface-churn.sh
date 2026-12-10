@@ -73,6 +73,15 @@ sc_within() { [ "${1:-0}" -ge 1 ] && [ "${1:-0}" -le "${2:-0}" ]; }
 # The app can only apply padding it was dispatched. applied, instances, dispatches: never more than one
 # application per instance, and an application whenever a dispatch did arrive; with no dispatch at all
 # there is nothing to apply and the app draws edge to edge (masrofy-insets.sh is the proof of that path).
+# The padding the app fixed has to be the inset its window reports. Run 48495229798 is the case the
+# second half exists for: the window said top=0 bottom=132 and the app had applied nothing, so the
+# content sat under the navigation bar. A window that reports nothing needs no application.
+sc_pad_matches() { # applied "t b" | none, window "t b" | none
+  local a=$1 w=$2
+  if [ "$w" = "none" ] || [ "$w" = "0 0" ]; then [ "$a" = "none" ] || [ "$a" = "0 0" ]; return $?; fi
+  [ "$a" = "$w" ]
+}
+
 sc_insets_ok() { # applied, instances, dispatches that carried a non-zero inset
   [ "${1:-0}" -le "${2:-0}" ] || return 1
   if [ "${3:-0}" -eq 0 ]; then [ "${1:-0}" -eq 0 ]; else [ "${1:-0}" -ge 1 ]; fi
@@ -185,7 +194,7 @@ assert_surface_stable() { # label, seconds
     | sed -n 's/.*t=\([0-9]*\) r=[0-9]* b=\([0-9]*\)/\1 \2/p')
   window_tb=$(sc_log | grep -o 'insets top=[0-9]* bottom=[0-9]*' | tail -1 \
     | sed -n 's/insets top=\([0-9]*\) bottom=\([0-9]*\)/\1 \2/p')
-  as_check "$label: the padding the app fixed is the inset the window reports" "$label: the app fixed the padding at '${applied_tb:-nothing readable}' while its window reports '${window_tb:-nothing readable}' (applied top/bottom against the window's top/bottom, from the app's own lines). A window whose padding and insets disagree moves the surface under the program" [ -n "$applied_tb" ] && [ "$applied_tb" = "$window_tb" ]
+  as_check "$label: the padding the app fixed is the inset the window reports" "$label: the app fixed the padding at '${applied_tb:-nothing readable}' while its window reports '${window_tb:-nothing readable}' (applied top/bottom against the window's top/bottom, from the app's own lines). A window whose padding and insets disagree moves the surface under the program; a window that reports no inset needs no application, and one that reports an inset needs exactly that" sc_pad_matches "${applied_tb:-none}" "${window_tb:-none}"
   as_summary "$label" 8 "$n0"
   echo "PASS surface: created 1, destroyed 0, one gfx hand-off, over $secs s idle, frame $f0 -> $f1 on a tap, inset dispatches $disp applied $applied across $instances instances"
 }

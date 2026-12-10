@@ -36,6 +36,15 @@ fail() { echo "::error::$1"; echo "assertions: ${ASSERTED:-0} ran, ${EXPECTED:-0
 pass_line() { ASSERTED=$((ASSERTED+1)); echo "PASS $*"; }
 log() { adb logcat -d 2>/dev/null | tr -d '\r'; }
 count_of() { log | grep -cF -- "$1"; }
+# The current launch only: everything after the app's own most recent activity start. The buffer is
+# cleared before each launch, but run 48495495693 shows a leftover line survives that: the first
+# launch's "masrofy tap ms 71" was still in the buffer when the second launch was checked, and a process
+# that had consumed nothing was reported as a phantom. A count over the whole buffer counts the run,
+# not the launch.
+log_now() { log | awk '/ I ruu +: onCreate start$/{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}'; }
+count_now() { log_now | grep -cF -- "$1"; }
+frames_now() { log_now | grep -o 'frame [0-9][0-9]*' | sed 's/frame //' | sort -n | tail -1; }
+inputs_now() { log_now | grep -o 'masrofy perf input [0-9][0-9]*' | sed 's/.*input //' | sort -n | tail -1; }
 frames_max() { log | grep -o 'frame [0-9][0-9]*' | sed 's/frame //' | sort -n | tail -1; }
 inputs_max() { log | grep -o 'masrofy perf input [0-9][0-9]*' | sed 's/.*input //' | sort -n | tail -1; }
 wait_frames_above() { local i=0 f; while [ "$i" -lt "$2" ]; do f=$(frames_max); [ -n "$f" ] && [ "$f" -gt "$1" ] && return 0; sleep 1; i=$((i+1)); done; return 1; }
@@ -54,11 +63,11 @@ dump_inputs() { say "input phase ($1): $(inputs_max) ms (masrofy perf input line
 
 assert_no_phantom() { # label
   EXPECTED=$((EXPECTED+1))
-  local n; n=$(count_of 'masrofy tap ms'); n=${n:-0}
+  local n; n=$(count_now 'masrofy tap ms'); n=${n:-0}
   if [ "$n" -eq 0 ]; then
-    pass_line "no-phantom ($1): no input events consumed before a touch was sent in this launch (0 'masrofy tap ms' lines; input phase $(inputs_max) ms at frame $(frames_max))"
+    pass_line "no-phantom ($1): no input events consumed before a touch was sent in this launch (0 'masrofy tap ms' lines in this launch; input phase $(inputs_now) ms at frame $(frames_now))"
   else
-    fail "$1: the program consumed input events before a touch was sent in this launch ($n 'masrofy tap ms' line(s), first: $(log | grep -m1 'masrofy tap ms' | sed 's/.*ruu *: //')): the previous session's events were replayed into this process"
+    fail "$1: the program consumed input events before a touch was sent in this launch ($n 'masrofy tap ms' line(s) in this launch, first: $(log_now | grep -m1 'masrofy tap ms' | sed 's/.*ruu *: //')): events were replayed into this process before any touch was sent"
   fi
 }
 # The wrapper empties the log at every activity start. If that ever silently no-ops again - the write
@@ -77,33 +86,47 @@ assert_log_starts_empty() { # label expected_lines
 }
 assert_tap_acted() { # label frame_before
   EXPECTED=$((EXPECTED+1))
-  local n; n=$(count_of 'masrofy tap ms'); n=${n:-0}
-  if [ "$n" -ge 1 ] && [ "$(frames_max)" -gt "$2" ]; then
-    pass_line "tap-acted ($1): the first real tap was consumed and drew frame $2 -> $(frames_max)"
+  local n; n=$(count_now 'masrofy tap ms'); n=${n:-0}
+  if [ "$n" -ge 1 ] && [ "$(frames_now)" -gt "$2" ]; then
+    pass_line "tap-acted ($1): the first real tap was consumed and drew frame $2 -> $(frames_now)"
   else
-    fail "$1: the first real tap was not acted on (input events consumed: $n, frame $2 -> $(frames_max))"
+    fail "$1: the first real tap was not acted on (input events consumed in this launch: $n, frame $2 -> $(frames_now))"
   fi
 }
 
 tap() { # label -> the app's own touch line must appear
   local t0 i=0 t1
-  t0=$(count_of 'touch: window raw=')
+  t0=$(count_now 'touch: window raw=')
   adb shell input tap 540 300 >/dev/null 2>&1 || true
   while [ "$i" -lt 10 ]; do
-    t1=$(count_of 'touch: window raw=')
+    t1=$(count_now 'touch: window raw=')
     [ "${t1:-0}" -gt "$t0" ] && { say "$1: the tap reached the app (touch lines $t0 -> $t1)"; return 0; }
     sleep 1; i=$((i+1))
   done
   fail "$1: the tap never reached the app's window (touch lines $t0 -> ${t1:-0})"
 }
 
+# App activity starts in the buffer, from the app's own tag. The system logs "onCreate start" for other
+# processes too (run 48493788088: ContactsPerf), so the substring alone is not a count of instances.
+app_instances() { log | grep -cE ' [IWEF] ruu +: onCreate start$'; }
+wait_app_instance() { local i=0; while [ "$i" -lt "$1" ]; do [ "$(app_instances)" -ge 1 ] && return 0; sleep 1; i=$((i+1)); done; return 1; }
+
 arm() { # label - one cold launch of whatever is installed, then the two assertions
-  local label=$1 F
+  local label=$1 F i=0
   adb logcat -c || true
+  # The clear can fail silently - run 48495495693 left the first launch's lines in the buffer - so it is
+  # repeated until the buffer holds no app activity start, and the count is said out loud either way.
+  while [ "$i" -lt 5 ]; do
+    [ "$(app_instances)" -eq 0 ] && break
+    adb logcat -c || true
+    sleep 1; i=$((i+1))
+  done
+  say "$label: the log buffer holds $(app_instances) app activity start(s) before this launch"
   adb shell am start -W -n "$COMP" > "$SHOTS/stale-$label.txt" 2>&1 || fail "$label: the launch failed"
+  wait_app_instance 90 || fail "$label: the app never created an activity"
   wait_frames_above 0 90 || fail "$label: the launch never drew a frame"
-  F=$(frames_max)
-  say "$label: drew frame $F before any touch; 'masrofy tap ms' lines $(count_of 'masrofy tap ms'); input phase $(inputs_max) ms"
+  F=$(frames_now)
+  say "$label: drew frame $F before any touch; 'masrofy tap ms' lines in this launch $(count_now 'masrofy tap ms'); input phase $(inputs_now) ms"
   dump_evt "$label"
   dump_inputs "$label"
   assert_no_phantom "$label"

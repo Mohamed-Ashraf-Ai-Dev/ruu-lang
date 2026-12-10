@@ -90,7 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Prove both counts in both directions
-        run: ./.github/ci/surface-churn-selftest.sh
+        run: bash ./.github/ci/surface-churn-selftest.sh
 
   emulator:
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}

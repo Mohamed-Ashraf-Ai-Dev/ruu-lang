@@ -64,7 +64,13 @@ sc_insets_ok 0 1 1 && no "a non-zero dispatch arrived and nothing was applied" |
 sc_insets_ok 1 1 0 && no "an application with no dispatch was accepted" || ok "an application with no dispatch fails"
 sc_insets_ok 2 2 2 && ok "two instances, two dispatches, two applications" || no "the per-instance case was refused"
 
-echo "--- surface self-test: $N ran, expected 14, $BAD failed"
-[ "$N" -eq 14 ] || { echo "::error::the self-test ran $N controls, expected 14"; exit 1; }
+sc_pad_matches "0 132" "0 132" && ok "the padding the app fixed is the window's inset" || no "a matching padding was refused"
+sc_pad_matches "none" "0 132" && no "48495229798's shape (window reports 0 132, nothing applied) was accepted" || ok "a window reporting an inset with nothing applied fails (48495229798)"
+sc_pad_matches "0 0" "0 0" && ok "a window reporting no inset with no padding" || no "a window with no inset and no padding was refused"
+sc_pad_matches "none" "none" && ok "neither side readable is not a disagreement" || no "both sides unreadable was refused"
+sc_pad_matches "0 132" "none" && no "padding with no window inset to justify it was accepted" || ok "padding the window does not report fails"
+
+echo "--- surface self-test: $N ran, expected 19, $BAD failed"
+[ "$N" -eq 19 ] || { echo "::error::the self-test ran $N controls, expected 14"; exit 1; }
 [ "$BAD" -eq 0 ] || exit 1
 echo "PASS surface self-test: both counts answer correctly in both directions"
