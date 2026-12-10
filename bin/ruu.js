@@ -27,7 +27,11 @@ process.stdout._handle?.setBlocking?.(true);process.stderr._handle?.setBlocking?
 // closed reader is decided in one place, compiler/backend/pipe_gone.js.
 const pipeError = (fd) => (error) => { if(pipeGone(error)){ if(fd===1)process.exit(141); return; } throw error; };
 process.stdout.on('error',pipeError(1));process.stderr.on('error',pipeError(2));
-function forward(fd,data){try{writeSync(fd,data);}catch(error){pipeError(error);}}
+// pipeError is curried - it hands back the handler for one fd - so the handler has to be called
+// with the error. Calling pipeError(error) built a handler whose fd was the error object, returned
+// it and threw it away: the catch consumed the exception, the bytes were dropped, a closed reader
+// produced no 141, and a real write failure was reported as success.
+function forward(fd,data){try{writeSync(fd,data);}catch(error){pipeError(fd)(error);}}
 
 // Run user code on a measured 64 MiB worker stack, not Node's small default stack.
 const { isMainThread, Worker } = await import('node:worker_threads');
