@@ -162,7 +162,7 @@ test('comparator: a trap line or column that differs is a divergence, not a pass
 });
 
 // The fast leg's coverage floor, as an assertion rather than a note in a document. The fast budget
-// is seeds 5000..5095 with three units per program, and its floor is that every unit type is drawn
+// is seeds 5000..5100 with three units per program, and its floor is that every unit type is drawn
 // at least once: a documented shortfall is the same as no floor at all once nobody reads the
 // document. The strict floor (two draws for every type) belongs to the nightly run at roughly 290
 // seeds, where it can be met, and that run asserts it with --min-per-unit 2.
@@ -171,9 +171,14 @@ test('comparator: a trap line or column that differs is a divergence, not a pass
 // the generator: a backend cannot change the draw, and running 96 programs through four backends
 // here would make the assertion too slow to keep in the fast leg. Units chosen after a trap unit are
 // not counted, because they never run.
+//
+// The window grew from 96 seeds to 101 on 2026-12-10, when the corpus gained its 53rd unit (iter):
+// over 96 seeds the new draw left fnval out, and this assertion said so - which is the assertion
+// working. Five more seeds restore the floor. The window is part of the budget's definition, so it
+// moves with the corpus rather than the floor being quietly relaxed.
 test('the fast budget draws every unit type at least once', () => {
   const seen = new Set();
-  for (let seed = 5000; seed <= 5095; seed++) {
+  for (let seed = 5000; seed <= 5100; seed++) {
     const p = genProgram(seed, { units: 3 });
     assert.deepEqual(p.drops ?? [], [], `seed ${seed} dropped a unit while generating, so that construct was never tested`);
     for (const u of p.units) seen.add(String(u.name).split('#')[0]);

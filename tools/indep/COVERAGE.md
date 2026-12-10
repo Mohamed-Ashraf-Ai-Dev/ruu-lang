@@ -153,7 +153,7 @@ so it belongs in the same table.
     fixtures whose additions happen at compile time. Both now carry a line built through an opaque
     helper call, and the full 52-fixture js row at seed 900 reddens 14 of 50 js pairs with arith and
     i128 among the witnesses: 11 by a wrong value, 3 by nontermination.
-  - The 52-unit count is fixed by design, not by the seed: unitcheck iterates every name in
+  - The unit count is fixed by design, not by the seed: unitcheck iterates every name in
     UNIT_NAMES once per run, and the seed varies the values and expression shapes inside each unit.
     So "52 units, 52 ok" at ten seeds is ten runs of fifty-two units and not one program run ten
     times, and the per-seed sha256 of the concatenated generated text proves it - ten distinct
@@ -590,10 +590,10 @@ not a claim of completeness: it lists what the reference describes and what the 
 | **concurrency: spawn, join, channels, atomics, mutexes** | none | not a unit: needs threads and a wall-clock budget, and the leak fixtures are the only places this lane touches it. A hang in a worker is invisible to every unit here |
 | **modules and imports** | none | not a unit: the generator emits one file, and a multi-file program is a different fixture shape (tests/round9_semantics.test.js has one) |
 | **`rule` declarations** | none | not a unit: `rule` is a function with a mandatory contract, and the contract family covers the clauses; the extra check is a parse error, not a run-time behaviour |
-| **`old()` in ensure** | none | not a unit: the reference's own example is the only exercise, and no fixture asserts its value |
+| **`old()` in ensure** | `tests/contract/old_entry_value.ruu`, its control `old_entry_value_control.ruu`, `tests/iter_old_contract.test.js` | covered 2026-12-10: a postcondition that cannot hold under an `old()` reading the current value, so the fixture passes only if `old()` is the entry value. The control must trap and does. Writing it found a divergence: on a method's postcondition the interpreter names `'bump'` and js, llvm and wasm name `'Counter::bump'`; the reference states the free-function form only |
 | **unsafe, atomic, extern C** | none | not a unit: these need a native target and a foreign symbol, so a generated program could only test the interpreter's refusal |
 | **json, filesystem, network, process, wasm host functions** | none | not a unit: they need a capability the generator does not have (a file, a socket, a process, a module import object) |
-| **iterators (`iter` module)** | none | not a unit yet: reachable without any capability, so this one is a genuine gap rather than an unreachable construct |
+| **iterators (`iter` module)** | unit `iter` (gen.mjs), `tests/iter/iter_streams.ruu`, `tests/iter_old_contract.test.js` | covered 2026-12-10: range/skip/take/filter/map/fold/count/sum/chars/zip/enumerate and `for` with break and continue, expected lines computed from section 15's rules, 9 generated iter programs clean on all four backends and the hand-written fixture agreeing on all four |
 | **`core::type_name`, reflect** | partly, through `dynval` | `type_name` itself is not asserted anywhere |
 | packages, LSP, site, `fmt` | none | out of scope for a program differential: they are commands, not program behaviour |
 
