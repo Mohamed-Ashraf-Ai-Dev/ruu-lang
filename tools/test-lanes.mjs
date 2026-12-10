@@ -3,6 +3,7 @@
 //
 //   node tools/test-lanes.mjs --lanes 2 --summary                  what the split costs, per lane
 //   node tools/test-lanes.mjs --lanes 2 --lane 0 --list            the files lane 0 runs, one per line
+//   node tools/test-lanes.mjs --lanes 2 --lane 0 --run --files lane.files --tap lane.tap --out lane.json
 //   node tools/test-lanes.mjs --lanes 2 --lane 0 --counts lane.tap --files lane.files --out lane.json
 //   node tools/test-lanes.mjs --lanes 2 --check --records DIR      the union check, over the lanes' records
 //
@@ -15,6 +16,8 @@
 // Equal halves matter because the lanes run at the same time on separate runners: the run costs the
 // slower lane, so a 4:1 split would waste three quarters of one runner.
 import { readFileSync, readdirSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import os from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -145,6 +148,166 @@ function counts() {
   if (c.why) console.log(`lane ${lane}: ${c.why}`);
 }
 
+// Run this lane's files, one wrapper process per file, and record what each one cost.
+//
+// The TAP names tests and not files, so a single `node --test` over the whole lane cannot say which
+// file spent the minutes. The first two-lane run drifted 3.2 minutes over its prediction on one lane
+// and 7.2 under on the other, with no way to name the file responsible - which is the defect this
+// closes. Each file goes through the same tests/run-tests.mjs wrapper the lane used before, so the
+// completeness contract is unchanged; the wrapper is just invoked per file so its wall clock can be
+// attributed to the file that spent it.
+//
+// The record carries the per-file seconds and the per-file counts it read, so the next rebalance can
+// be computed from measured times instead of a snapshot, and a file with no measured weight is printed
+// with its real time rather than taking the default silently.
+// One file's TAP cannot be concatenated raw: each carries its own plan, its own summary block and its
+// own RUU-RUN line, so a reader that takes the first of each would see only the first file. Those
+// per-file headers are stripped here and one merged plan and summary are written at the end, which is
+// the shape a single `node --test` over the lane produced, so the counts and the completeness check
+// keep meaning what they meant.
+function stripTap(text) {
+  const kept = text
+    .split('\n')
+    .filter((l) => !/^TAP version \d+$/.test(l))
+    .filter((l) => !/^1\.\.\d+$/.test(l))
+    .filter((l) => !/^# (tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b/.test(l))
+    .filter((l) => !/^RUU-RUN: /.test(l));
+  return `${kept.join('\n').replace(/\n+$/, '')}\n`;
+}
+
+// One file, through the same wrapper the lane used before, with its output kept for the merged TAP.
+function runOne(file) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['tests/run-tests.mjs', file, '--', '--test-reporter=tap'], {
+      cwd: ROOT,
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let text = '';
+    child.stdout.on('data', (d) => { text += d; });
+    child.stderr.on('data', (d) => { text += d; });
+    child.on('error', (e) => resolve({ text: `${text}\nRUU-RUN: INCOMPLETE spawn failed: ${e.message}\n`, code: 1 }));
+    child.on('close', (code) => resolve({ text, code: code ?? 1 }));
+  });
+}
+
+// Run this lane's files and record what each one cost.
+//
+// The TAP names tests and not files, so a single `node --test` over the whole lane cannot say which
+// file spent the minutes. The first two-lane run drifted 3.2 minutes over its prediction on one lane
+// and 7.2 under on the other, with no way to name the file responsible, which is the defect this
+// closes. Each file still goes through the same tests/run-tests.mjs wrapper, so the completeness
+// contract is unchanged; the wrapper is invoked per file so its wall clock can be attributed to the
+// file that spent it.
+//
+// Files run concurrently, up to one per available CPU, because that is how `node --test` ran them
+// before: serialising them would trade a measured lane for an hours-long one. The seconds recorded
+// are therefore contended wall seconds, measured the way the lane will be measured in CI, which is
+// the right basis for a split whose lanes run at the same time on separate runners.
+async function run() {
+  const filesFile = flag('files');
+  const tap = flag('tap');
+  const out = flag('out');
+  const lane = Number(flag('lane', '0'));
+  const n = laneCount();
+  if (!filesFile || filesFile === true) fail('--run needs --files with the list this lane runs');
+  if (!tap || tap === true) fail('--run needs --tap for the TAP it writes');
+  if (!out || out === true) fail('--run needs --out for the record it writes');
+  const files = readFileSync(filesFile, 'utf8').split('\n').map((x) => x.trim()).filter(Boolean);
+  if (files.length === 0) fail(`${filesFile} lists no files`);
+  const w = weights();
+  const cpus = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+  const jobs = Math.max(1, Number(flag('jobs', String(cpus))));
+  const started = Date.now();
+  const done = new Array(files.length);
+  let next = 0;
+  const worker = async () => {
+    for (;;) {
+      const i = next;
+      next += 1;
+      if (i >= files.length) return;
+      const f = files[i];
+      const t0 = process.hrtime.bigint();
+      const r = await runOne(f);
+      const seconds = Number((process.hrtime.bigint() - t0) / 1000000n) / 1000;
+      done[i] = { file: f, seconds, text: r.text, code: r.code };
+      console.log(`${seconds.toFixed(1).padStart(7)}s  ${f}`);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(jobs, files.length) }, worker));
+
+  let tests = 0;
+  let pass = 0;
+  let failed = 0;
+  let skipped = 0;
+  let why = null;
+  const blocks = [];
+  const times = [];
+  for (const d of done) {
+    const text = d.text;
+    const num = (re) => {
+      const m = text.match(re);
+      return m ? Number(m[1]) : 0;
+    };
+    const t = num(/^# tests (\d+)$/m);
+    const p = num(/^# pass (\d+)$/m);
+    const fl = num(/^# fail (\d+)$/m);
+    const sk = num(/^# skipped (\d+)$/m);
+    tests += t;
+    pass += p;
+    failed += fl;
+    skipped += sk;
+    const complete = /^RUU-RUN: COMPLETE/m.test(text);
+    if (!complete && why === null) {
+      const inc = (text.match(/^RUU-RUN: INCOMPLETE.*$/m) || [null])[0];
+      why = `${d.file}: ${inc || 'no RUU-RUN summary line, so the run never reached its own end'}`;
+    }
+    blocks.push(stripTap(text));
+    times.push({ file: d.file, seconds: Number(d.seconds.toFixed(1)), tests: t, fail: fl });
+  }
+  const wall = Number(((Date.now() - started) / 1000).toFixed(1));
+  const ranked = [...times].sort((a, b) => b.seconds - a.seconds);
+  const unmeasured = ranked.filter((x) => typeof w.seconds[x.file] !== 'number');
+  console.log('');
+  console.log(`slowest files in lane ${lane} (${jobs} at a time, wall ${wall}s):`);
+  for (const x of ranked.slice(0, 10)) console.log(`  ${x.seconds.toFixed(1).padStart(7)}s  ${x.file}`);
+  if (unmeasured.length) {
+    console.log('');
+    console.log(`${unmeasured.length} file(s) have no measured weight, so the split used the ${w.default_seconds}s default. Their real times:`);
+    for (const x of unmeasured) console.log(`  ${x.seconds.toFixed(1).padStart(7)}s  ${x.file}`);
+  }
+  const merged = [
+    'TAP version 13',
+    `1..${tests}`,
+    `# tests ${tests}`,
+    `# pass ${pass}`,
+    `# fail ${failed}`,
+    `# skipped ${skipped}`,
+    why === null ? 'RUU-RUN: COMPLETE' : `RUU-RUN: INCOMPLETE ${why}`,
+  ];
+  writeFileSync(tap, `${blocks.join('')}${merged.join('\n')}\n`);
+  const record = {
+    lane,
+    lanes: n,
+    files,
+    tests,
+    pass,
+    fail: failed,
+    skipped,
+    complete: why === null && failed === 0,
+    why,
+    wall_seconds: wall,
+    jobs,
+    times,
+    unmeasured,
+  };
+  writeFileSync(out, `${JSON.stringify(record, null, 1)}\n`);
+  console.log('');
+  console.log(`lane ${lane}: ${files.length} files, tests ${tests}, pass ${pass}, fail ${failed}, skipped ${skipped}, wall ${wall}s, complete ${record.complete}`);
+  if (why) console.log(`lane ${lane}: ${why}`);
+  if (!record.complete) process.exitCode = 1;
+}
+
 function recordFiles(dir, acc = []) {
   for (const entry of readdirSync(dir)) {
     const p = join(dir, entry);
@@ -235,7 +398,9 @@ function check() {
 
 const mode = process.argv.includes('--summary')
   ? 'summary'
-  : process.argv.includes('--check')
+  : process.argv.includes('--run')
+    ? 'run'
+    : process.argv.includes('--check')
     ? 'check'
     : process.argv.includes('--counts')
       ? 'counts'
@@ -244,6 +409,7 @@ const mode = process.argv.includes('--summary')
         : null;
 
 if (mode === 'summary') summary();
+else if (mode === 'run') await run();
 else if (mode === 'counts') counts();
 else if (mode === 'check') check();
 else if (mode === 'list') {
@@ -253,5 +419,5 @@ else if (mode === 'list') {
   const { bins } = partition(n, weights());
   console.log(bins[lane].files.join('\n'));
 } else {
-  fail('say what you want: --summary, --list, --counts or --check');
+  fail('say what you want: --summary, --list, --run, --counts or --check');
 }
