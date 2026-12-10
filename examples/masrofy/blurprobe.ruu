@@ -250,9 +250,13 @@ fn one_case(cs: &Case, bad: &mut int64, index: &mut int64, dr: int32, invert: bo
   }
   // Then the composited canvas, which is what a person sees.
   var ca = gfx::new_canvas(cs.cw, cs.ch);
-  var cb = gfx::new_canvas(cs.cw, cs.ch);
   composite(&mut ca, &ref_blur, w, h, cs.ox, cs.oy, cs.k, rgb);
   let pix_a = snapshot(&ca);
+  // The second canvas is created AFTER the first is copied out, because creating it is what clears the
+  // buffer: made earlier, its composite would land on top of the first one and this would compare a
+  // shadow with a shadow drawn twice. The first version of this fix did exactly that and the gate went
+  // red with the difference starting at the shadow's own corner.
+  var cb = gfx::new_canvas(cs.cw, cs.ch);
   composite(&mut cb, &nat, w, h, cs.ox, cs.oy, cs.k, rgb);
   let pix_b = snapshot(&cb);
   var can_diff: int64 = 0;
