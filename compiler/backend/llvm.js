@@ -6937,10 +6937,14 @@ class FnGen {
       // binding leaked its block every pass - measured at 1 block / 16 B per iteration for a local
       // and 2 / 32 when the tuple comes back from a call, where the callee's block is the second.
       {
-        // A field read is an ALIAS of the block the struct holds, not a value of its own: the struct
-        // field owns that block and frees it. Recording the binding as its owner is what made
-        // `let t = s.p` free a block the struct still owned - correct only by luck, and only while
-        // the struct's own free list never reached the tuple.
+        // A field read is not an alias: `let t = s.p` CLONES the tuple into a block of its own (the
+        // IR shows ruuh_dclone_ before the store), so the binding owns that copy and the record set
+        // here is what frees it. The struct's field is a different block, and the struct's own free
+        // list walks into it - the tuple branch in ownedStructFieldFrees - which is what makes the
+        // shape with no binding flat. Two blocks, two owners, two frees: the double-free shim reports
+        // zero fires on both shapes and the live-block counter reports 0.00 blocks and 0.00 B per
+        // iteration at 2000 against 4000. Dropping either record leaves one of the two blocks
+        // unreached, which is why neither is optional.
         const tt = st.init?.ty?.k === 'tuple' ? st.init.ty : null;
         const primPart = (e) => !!e && e.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(e) ?? ''));
         // An element that owns a block of its own: a string or bytes element is a pointer this
