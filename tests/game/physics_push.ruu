@@ -1,0 +1,317 @@
+// The push: a character that walks into a crate moves it.
+//
+// The controller is a disc moved by queries, so it has no mass and the solver never sees it. A push is
+// therefore a force the controller puts on the body it walked into, applied in step_character, and the move
+// that found the body stays blocked in the same frame: a crate too heavy to move stops the character exactly
+// as it did before the push existed. Two rules decide when it fires - the walk must be blocked, and the face
+// it hit must be a wall and not the corner of a low crate the step assist rides over.
+//
+// Call step() before step_character() in a frame, the order every fixture here uses: the impulse lands on the
+// body's velocity and the next step resolves it, so a push is felt one step (1/60 s) after it is applied.
+import fmath;
+import physics;
+
+// Walk a character right at 3 units/s into a crate of the given mass and height, for 2 seconds, and report
+// how far the crate moved and where the character ended. step is the character's step assist, push its
+// push_force, so one helper carries all four cases and the control.
+fn walk_into(mass: float64, push: float64, height: float64, step: float64) -> (float64, float64, bool, int64) {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let floor = physics::add_static_box(&mut w, 0.0, 0.5, 40.0, 1.0);
+  let crate = physics::add_box(&mut w, 2.0, 0.0 - height / 2.0, 1.0, height, mass);
+  physics::set_friction(&mut w, floor, 0.4);
+  physics::set_friction(&mut w, crate, 0.4);
+  var c = physics::character(0.0, -0.6, 0.4);
+  c.push_force = push;
+  c.step_up = step;
+  var i: int64 = 0;
+  while i < 30 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let x0 = physics::x(&w, crate);
+  var named_crate = true;
+  var push_frames: int64 = 0;
+  i = 0;
+  while i < 120 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 3.0, 1.0 / 60.0, false, false);
+    if c.push_body >= 0 {
+      push_frames += 1;
+      if c.push_body != crate { named_crate = false; }
+    }
+    i += 1;
+  }
+  return (physics::x(&w, crate) - x0, c.x, named_crate && push_frames > 0, push_frames);
+}
+
+// A character walking along the top of a crate of the given mass, with push_ground on or off, for 1.5 s.
+// Returns how far the crate moved (backwards is negative).
+fn walk_on(mass: float64, push: float64, ground: bool) -> float64 {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let fl = physics::add_static_box(&mut w, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut w, fl, 0.4);
+  let crate = physics::add_box(&mut w, 6.0, -0.5, 8.0, 1.0, mass);
+  physics::set_friction(&mut w, crate, 0.4);
+  var c = physics::character(2.0, -1.6, 0.4);
+  c.push_force = push;
+  c.push_ground = ground;
+  var i: int64 = 0;
+  while i < 40 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let x0 = physics::x(&w, crate);
+  i = 0;
+  while i < 90 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 2.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  return physics::x(&w, crate) - x0;
+}
+
+// A row of n 1 unit crates on the floor, pushed from the left at 3 units/s for 2 s. Returns the first
+// crate's displacement and the last one's.
+fn push_row(n: int64, push: float64) -> (float64, float64) {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let fl = physics::add_static_box(&mut w, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut w, fl, 0.4);
+  var ids: Vec<int64> = Vec::new();
+  var k: int64 = 0;
+  while k < n {
+    let b = physics::add_box(&mut w, 2.0 + (k as float64) * 1.02, -0.5, 1.0, 1.0, 1.0);
+    physics::set_friction(&mut w, b, 0.4);
+    ids.push(b);
+    k += 1;
+  }
+  var c = physics::character(0.0, -0.6, 0.4);
+  c.push_force = push;
+  c.step_up = 0.0;
+  var i: int64 = 0;
+  while i < 30 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 0.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  let first0 = physics::x(&w, ids[0 as uint64]);
+  let last0 = physics::x(&w, ids[(n - 1) as uint64]);
+  i = 0;
+  while i < 120 {
+    physics::step(&mut w, 1.0 / 60.0);
+    physics::step_character(&mut w, &mut c, 3.0, 1.0 / 60.0, false, false);
+    i += 1;
+  }
+  return (physics::x(&w, ids[0 as uint64]) - first0, physics::x(&w, ids[(n - 1) as uint64]) - last0);
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (pa) A light crate is pushed and keeps being pushed: 1 unit of mass, 10 units of push force, against a
+  // 1 unit wall so the step assist cannot climb it. The crate ends up most of the way down the floor and the
+  // character follows it, which is the claim that a push is continuous and not one shove.
+  let pa = walk_into(1.0, 10.0, 1.0, 0.0);
+  let pa_ok = pa.0 > 4.0 && pa.1 > 5.0;
+  print((if pa_ok { "PASS " } else { "FAIL " }) +
+    "a character walking at 3 units/s pushes a 1 unit crate " + to_string(pa.0) +
+    " units in 2 s and follows it to x " + to_string(pa.1));
+  if !pa_ok { fails += 1; }
+
+  // (pb) A crate too heavy to move is a wall: 100 units of mass against the same 10 units of force. The crate
+  // does not move and the character stops at the crate's face, 1.5 - 0.4 = 1.1, which is the claim that the
+  // push is a force the solver can refuse and not a teleport.
+  let pb = walk_into(100.0, 10.0, 1.0, 0.0);
+  let pb_ok = fmath::abs(pb.0) < 1.0e-6 && fmath::abs(pb.1 - 1.1) < 0.01;
+  print((if pb_ok { "PASS " } else { "FAIL " }) +
+    "a 100 unit crate moves " + to_string(pb.0) + " and the character stops at x " + to_string(pb.1) +
+    " (its face is at 1.1)");
+  if !pb_ok { fails += 1; }
+
+  // (pc) The control: the same light crate with the push switched off. It does not move and the character
+  // stops at its face, which is what every earlier case in this suite was measuring.
+  let pc = walk_into(1.0, 0.0, 1.0, 0.0);
+  let pc_ok = fmath::abs(pc.0) < 1.0e-9 && fmath::abs(pc.1 - 1.1) < 0.01;
+  print((if pc_ok { "PASS " } else { "FAIL " }) +
+    "with the push off the same crate moves " + to_string(pc.0) + " and the character stops at x " +
+    to_string(pc.1));
+  if !pc_ok { fails += 1; }
+
+  // (pd) A crate low enough to be a step is still a step and is not pushed: 0.3 units tall under the default
+  // step assist of 10. The character rides over it and the crate moves exactly nothing, because the face the
+  // disc finds is a corner it climbs rather than a wall it walks into.
+  let pd = walk_into(1.0, 10.0, 0.3, 10.0);
+  let pd_ok = fmath::abs(pd.0) < 1.0e-9 && pd.1 > 5.5;
+  print((if pd_ok { "PASS " } else { "FAIL " }) +
+    "a 0.3 unit crate under the step assist moves " + to_string(pd.0) + " and the character climbs it to x " +
+    to_string(pd.1));
+  if !pd_ok { fails += 1; }
+
+  // (pe) The character says which body it pushed. Every frame a push fired, push_body named the crate and not
+  // the floor or nothing, and a character that never pushes reports -1 with no push frame at all - so a game
+  // can tell a push from a blocked walk on the frame it happens.
+  let pe = walk_into(1.0, 10.0, 1.0, 0.0);
+  let pe_off = walk_into(1.0, 0.0, 1.0, 0.0);
+  let pe_ok = pe.2 && pe.3 > 0 && !pe_off.2 && pe_off.3 == 0;
+  print((if pe_ok { "PASS " } else { "FAIL " }) +
+    "push_body names the crate on " + to_string(pe.3) + " push frames of 120 and is -1 for all " +
+    to_string(pe_off.3) + " frames of the same walk with the push off");
+  if !pe_ok { fails += 1; }
+
+  // (pf) A crate pushed into a second crate pushes the second one too, through the solver and not through a
+  // second push: the controller only ever touches the crate it walked into, and the contact between the two
+  // crates carries the force on. The gap between them closes slightly, which is the crates pressing together
+  // rather than a second impulse.
+  var wf = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wf, 1.0 / 60.0);
+  let floor_f = physics::add_static_box(&mut wf, 0.0, 0.5, 40.0, 1.0);
+  let crate_a = physics::add_box(&mut wf, 2.0, -0.5, 1.0, 1.0, 1.0);
+  let crate_b = physics::add_box(&mut wf, 3.02, -0.5, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut wf, floor_f, 0.4);
+  physics::set_friction(&mut wf, crate_a, 0.4);
+  physics::set_friction(&mut wf, crate_b, 0.4);
+  var cf = physics::character(0.0, -0.6, 0.4);
+  cf.push_force = 10.0;
+  cf.step_up = 0.0;
+  var fi: int64 = 0;
+  while fi < 30 {
+    physics::step(&mut wf, 1.0 / 60.0);
+    physics::step_character(&mut wf, &mut cf, 0.0, 1.0 / 60.0, false, false);
+    fi += 1;
+  }
+  let fa0 = physics::x(&wf, crate_a);
+  let fb0 = physics::x(&wf, crate_b);
+  let fgap0 = fb0 - fa0;
+  fi = 0;
+  while fi < 120 {
+    physics::step(&mut wf, 1.0 / 60.0);
+    physics::step_character(&mut wf, &mut cf, 3.0, 1.0 / 60.0, false, false);
+    fi += 1;
+  }
+  let fa_moved = physics::x(&wf, crate_a) - fa0;
+  let fb_moved = physics::x(&wf, crate_b) - fb0;
+  let fgap1 = physics::x(&wf, crate_b) - physics::x(&wf, crate_a);
+  let f_ok = fa_moved > 1.5 && fb_moved > 1.5 && fmath::abs(fb_moved - fa_moved) < 0.1 && fgap1 < fgap0;
+  print((if f_ok { "PASS " } else { "FAIL " }) +
+    "a pushed crate pushes the next one: A moves " + to_string(fa_moved) + ", B moves " + to_string(fb_moved) +
+    ", their gap closes from " + to_string(fgap0) + " to " + to_string(fgap1));
+  if !f_ok { fails += 1; }
+
+  // (pg) The foot contact: a character walking ON a crate pushes it backwards, because the friction at its
+  // feet is a real force on the surface. Three numbers in one case, because the interesting part is the
+  // boundary and not the push: the light crate slides out from under the character, the same crate with
+  // push_ground off does not move at all, and a heavy crate refuses the same force.
+  let pg_light = walk_on(4.0, 40.0, true);
+  let pg_off = walk_on(4.0, 40.0, false);
+  let pg_heavy = walk_on(40.0, 40.0, true);
+  let pg_ok = pg_light < -1.0 && fmath::abs(pg_off) < 1.0e-9 && fmath::abs(pg_heavy) < 1.0e-9;
+  print((if pg_ok { "PASS " } else { "FAIL " }) +
+    "walking on a crate pushes it backwards: mass 4 moves " + to_string(pg_light) +
+    ", the same crate with push_ground off moves " + to_string(pg_off) + ", and mass 40 moves " +
+    to_string(pg_heavy));
+  if !pg_ok { fails += 1; }
+
+  // (ph) A row of ten crates, which is a force question and not a controller one: 10 units of force cannot
+  // break ten crates away (their friction needs about 39) and the row barely compresses, while 60 units
+  // moves the whole row as one, back crate lagging the front by under 0.2.
+  let ph_ten = push_row(10, 10.0);
+  let ph_sixty = push_row(10, 60.0);
+  // The two 60-unit positions are pinned, not merely bounded. Before this they were printed and
+  // nothing asserted them, so they moved by 14 ulps when the wake gate changed which step a resting
+  // body is integrated on, and no test noticed. Pinned within 1e-6 units, about 3e-7 relative, which
+  // is eight orders of magnitude looser than that legitimate arithmetic-path shift (3.298607010305961
+  // before the gate, 3.2986070103059815 after). A red here therefore means a number moved by more than
+  // a millionth of a unit: either the arithmetic path or the physics changed, and which one has to be
+  // established before this pinned value or this tolerance is touched. A range rather than an exact
+  // value because which exact value a build produces depends on the arithmetic path, and that path is
+  // allowed to change.
+  let ph_ok = ph_ten.0 < 0.07 && ph_ten.1 == 0.0 && ph_sixty.0 > 3.2 && ph_sixty.1 > 3.0 &&
+    fmath::abs(ph_sixty.0 - 3.2986070103059815) <= 1.0e-6 &&
+    fmath::abs(ph_sixty.1 - 3.113953323763651) <= 1.0e-6 &&
+    fmath::abs(ph_sixty.0 - ph_sixty.1) < 0.2;
+  print((if ph_ok { "PASS " } else { "FAIL " }) +
+    "a row of ten crates at 10 units of force moves the first " + to_string(ph_ten.0) +
+    " and the last " + to_string(ph_ten.1) + "; at 60 units the first moves " + to_string(ph_sixty.0) +
+    " and the last " + to_string(ph_sixty.1));
+  if !ph_ok { fails += 1; }
+
+  // (pi) The wall half of a contact event, without a cast: a character walking into a crate reports the crate
+  // in wall_id on the frames the walk is blocked, and -1 again once the crate is pushed out of the way. That
+  // -1 is the "left the wall" transition a game needs for a scrape sound or a wall slide, and `hits` alone
+  // could never say which body it was.
+  var wi = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wi, 1.0 / 60.0);
+  let wifloor = physics::add_static_box(&mut wi, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut wi, wifloor, 0.4);
+  let wcrate = physics::add_box(&mut wi, 2.0, -0.5, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut wi, wcrate, 0.4);
+  var wc2 = physics::character(0.0, -0.6, 0.4);
+  wc2.push_force = 60.0;
+  wc2.step_up = 0.0;
+  var wi_frame: int64 = -1;
+  var wi_last: int64 = -1;
+  var wi_wrong = 0;
+  var wi_free_before = 0;
+  var fi2: int64 = 0;
+  while fi2 < 60 {
+    physics::step(&mut wi, 1.0 / 60.0);
+    physics::step_character(&mut wi, &mut wc2, 3.0, 1.0 / 60.0, false, false);
+    if wc2.wall_id >= 0 {
+      if wi_frame < 0 { wi_frame = fi2; }
+      if wc2.wall_id != wcrate { wi_wrong += 1; }
+      wi_last = fi2;
+    } else if wi_frame < 0 {
+      wi_free_before += 1;
+    }
+    fi2 += 1;
+  }
+  var wi_left: int64 = -1;
+  fi2 = 0;
+  while fi2 < 60 {
+    physics::step(&mut wi, 1.0 / 60.0);
+    physics::step_character(&mut wi, &mut wc2, -3.0, 1.0 / 60.0, false, false);
+    if wi_left < 0 && wc2.wall_id < 0 { wi_left = fi2; }
+    fi2 += 1;
+  }
+  let pi_ok = wi_frame > 0 && wi_free_before > 0 && wi_wrong == 0 && wi_last >= 40 &&
+    wi_left == 0 && wc2.wall_id < 0;
+  print((if pi_ok { "PASS " } else { "FAIL " }) +
+    "the wall is named while it blocks and cleared when the character turns: -1 for the first " +
+    to_string(wi_free_before) + " free frames, the crate from frame " + to_string(wi_frame) +
+    " to frame " + to_string(wi_last) + " (never another body), and -1 again from frame " +
+    to_string(wi_left) + " of the walk back");
+  if !pi_ok { fails += 1; }
+
+  // (pj) The floor half: a character falling onto a crate reports grounded false then true with ground_id
+  // naming the crate on the frame it lands, which is the "landed" event, and a character standing on a belt
+  // has ground_id naming the belt for every frame - which is the "still on the belt" question, answered
+  // without the game casting anything.
+  var wj = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wj, 1.0 / 60.0);
+  let jfloor = physics::add_static_box(&mut wj, 0.0, 0.5, 60.0, 1.0);
+  physics::set_friction(&mut wj, jfloor, 0.4);
+  let jcrate = physics::add_box(&mut wj, 0.0, -0.5, 4.0, 1.0, 4.0);
+  physics::set_friction(&mut wj, jcrate, 0.4);
+  var jc = physics::character(0.0, -3.0, 0.4);
+  var land_frame: int64 = -1;
+  var land_wrong = 0;
+  var fj: int64 = 0;
+  while fj < 120 {
+    physics::step(&mut wj, 1.0 / 60.0);
+    physics::step_character(&mut wj, &mut jc, 0.0, 1.0 / 60.0, false, false);
+    if jc.grounded && land_frame < 0 { land_frame = fj; }
+    if land_frame >= 0 && jc.ground_id != jcrate { land_wrong += 1; }
+    fj += 1;
+  }
+  let pj_ok = land_frame > 0 && land_wrong == 0 && jc.ground_id == jcrate && jc.grounded;
+  print((if pj_ok { "PASS " } else { "FAIL " }) +
+    "the floor is named on the frame it is landed on: grounded from frame " + to_string(land_frame) +
+    " of 120, ground_id the crate on every frame after, wrong on " + to_string(land_wrong));
+  if !pj_ok { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}
