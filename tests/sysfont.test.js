@@ -6,16 +6,20 @@
 // metrics-only read (open_metrics) takes the five tables coverage needs and is measured here too.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, copyFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, copyFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { llvmInternals } from '../compiler/backend/llvm.js';
+import { facePath, resolveFixture } from './reference-faces.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const zig = process.env.RUU_ZIG || (() => { try { return llvmInternals.findZig(); } catch { return null; } })();
-const REAL = '/tmp/realfont/NotoSansCJK-Regular.ttc';
+// The reference face is resolved from the manifest and its bytes checked there; no fixture
+// carries a machine path.
+const realFace = () => { try { return facePath('NotoSansCJK-Regular.ttc'); } catch { return null; } };
+const REAL = realFace();
 
 function build(dir) {
   for (const f of ['ttf.ruu', 'paths.ruu', 'gfx.llvm.ruu']) {
@@ -23,7 +27,7 @@ function build(dir) {
     copyFileSync(from, join(dir, f));
   }
   copyFileSync(join(repo, 'compiler/stdruu/sysfont.ruu'), join(dir, 'sysfont.ruu'));
-  copyFileSync(join(repo, 'tests/sysfont/chain.ruu'), join(dir, 'prog.ruu'));
+  writeFileSync(join(dir, 'prog.ruu'), resolveFixture(readFileSync(join(repo, 'tests/sysfont/chain.ruu'), 'utf8'), 'tests/sysfont/chain.ruu'));
   writeFileSync(join(dir, 'ruu.json'), JSON.stringify({ name: 'sysfont_fixture', version: '0.1.0', entry: 'prog.ruu' }));
   const o = join(dir, 'libshimenv.a'), c = join(dir, 'shim_env.o');
   const cc = spawnSync(zig, ['cc', '-O2', '-c', join(repo, 'fb', 'shim_env.c'), '-o', c], { encoding: 'utf8' });

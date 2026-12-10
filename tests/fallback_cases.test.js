@@ -12,17 +12,21 @@
 //                  before bidi reordering. The per-glyph advances agree.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, copyFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, copyFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { llvmInternals } from '../compiler/backend/llvm.js';
+import { facePath, resolveFixture } from './reference-faces.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const zig = process.env.RUU_ZIG || (() => { try { return llvmInternals.findZig(); } catch { return null; } })();
-const REAL = '/tmp/realfont/NotoSansCJK-Regular.ttc';
-const DEJAVU = '/tmp/realfont/DejaVuSans.ttf';
+// Both faces are resolved from the manifest and their bytes checked there; no fixture carries a
+// machine path.
+const face = (n) => { try { return facePath(n); } catch { return null; } };
+const REAL = face('NotoSansCJK-Regular.ttc');
+const DEJAVU = face('DejaVuSans.ttf');
 
 function build(dir) {
   for (const f of ['ttf.ruu', 'paths.ruu', 'gfx.llvm.ruu']) {
@@ -31,7 +35,7 @@ function build(dir) {
   }
   copyFileSync(join(repo, 'compiler/stdruu/sysfont.ruu'), join(dir, 'sysfont.ruu'));
   copyFileSync(join(repo, 'compiler/stdruu/itemize.ruu'), join(dir, 'itemize.ruu'));
-  copyFileSync(join(repo, 'tests/fallback_cases/chain_cases.ruu'), join(dir, 'prog.ruu'));
+  writeFileSync(join(dir, 'prog.ruu'), resolveFixture(readFileSync(join(repo, 'tests/fallback_cases/chain_cases.ruu'), 'utf8'), 'tests/fallback_cases/chain_cases.ruu'));
   writeFileSync(join(dir, 'ruu.json'), JSON.stringify({ name: 'sysfont_fixture', version: '0.1.0', entry: 'prog.ruu' }));
   // No shim: ttf, sysfont and itemize reach no canvas since ttf's outlines moved to ttfpath, so this
   // program declares no extern "C" function and the compiler refuses a --link it has no use for.

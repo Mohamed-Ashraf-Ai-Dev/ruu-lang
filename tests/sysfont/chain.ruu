@@ -11,10 +11,10 @@ fn main() {
   print("chain=" + to_string(ch.len()));
   print("metrics_chain=" + to_string(sysfont::open_chain_metrics().len()));
   // an explicit path: the device's real CJK collection, when the host has a copy of it
-  match fs::read_bytes("/tmp/realfont/NotoSansCJK-Regular.ttc") {
+  match fs::read_bytes("@@REFACE:NotoSansCJK-Regular.ttc@@") {
     Ok(b) => {
       print("file_bytes=" + to_string(binary::len(b)));
-      let c = sysfont::Candidate { path: "/tmp/realfont/NotoSansCJK-Regular.ttc", index: 0 };
+      let c = sysfont::Candidate { path: "@@REFACE:NotoSansCJK-Regular.ttc@@", index: 0 };
       match sysfont::open(&c, 8388608) {
         Ok(o) => {
           print("opened=" + to_string(o.font.ok));
