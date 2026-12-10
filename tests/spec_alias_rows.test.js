@@ -1,23 +1,32 @@
-// A drift gate for the `binary::copy` aliasing row of the section 15 defect table in docs/SPEC.md.
+// THE COPY-COSTS-AN-ALLOCATION GATE for `binary::copy`.
 //
-// The row came from the independent-testing lane with no repro in this tree. This file is the repro.
-// It says what the row claims and fails when the claim stops being true, because a failure here
-// means "update docs/SPEC.md", never "the fix is wrong".
+// It was a documented-defect test until 23 Dec: its first two assertions pinned the alias body and the
+// mapping, and its third asserted that NO PROGRAM CAN SEE the alias. That third assertion was a hope
+// about the rest of the system rather than a proof, and it was falsified: on the branch where a store
+// copies its buffer, the element walk frees the copy, and the program printed
+// 0000000000000000000000 where it expects 68656c6c6f20776f726c64. A test that pins a defect AND
+// promises it is invisible fails the first time anything nearby improves.
 //
-//   binary::copy     the llvm mapping is a function that returns its argument, so the copy is an
-//                    alias at the machine level - and no Ruu program can see it, because bytes are
-//                    immutable, an extern signature cannot take a mutable pointer to a bytes
-//                    buffer, binary::from_utf8 and binary::to_utf8 both copy, and the runtime does
-//                    not free the buffer during a run. The test pins both halves: the runtime line
-//                    and the fact that a copy survives its original on both backends.
+// WHAT IT ASSERTS NOW, and why each half is there:
 //
-// The json::str row that used to live beside it is gone: the copy is fixed in #300, and its
-// assertion pinned the wrong output, so it was deleted with the row rather than left asserting a
-// defect that no longer exists. #300's tests/json_str_mutation.test.js and
-// tests/json_str_owns_its_text.test.js are the gates for it now.
+//   1. the llvm mapping for binary::copy is still ruu_std_bin_concat0, so a rename cannot quietly
+//      move this test off the thing it pins;
+//   2. that function's body no longer hands its argument back - it builds a block. This is the
+//      assertion that fails if the alias ever comes back;
+//   3. a copied buffer that outlives its source reads the same on the interpreter and on llvm.
 //
-// todo-01M9G1PXJGXNHXF8EMB86DSN7J tracks the alias class. Without zig the llvm half skips with that
-// reason rather than passing.
+// WHY THE ASSERTION IS ON THE BODY AND NOT ON A PROGRAM'S OUTPUT. The obvious visibility program -
+// copy in a callee, free the copy, read the source after - DOES NOT DISTINGUISH the two
+// implementations. Measured on this tree with the alias body planted: it prints
+// 11 / 68656c6c6f20776f726c64 and exits 0 both ways, because the allocator hands the same bytes back.
+// A check that prints the same thing on a broken compiler is not a check. The runtime witness for the
+// ownership difference is the gate's bytes-copy row (tools/leak-check.mjs, examples/leak/leakcheck.ruu),
+// which reds as vacuous when the copy allocates nothing, and the class witness is the derivation in
+// compiler/backend/fresh-result-natives.mjs --alias-list, held empty by
+// tests/backend_copy_semantics.test.js.
+//
+// todo-01M9H2KEVG2JHSGDET9GQ1K86E tracks the class. Without zig the llvm half skips with that reason
+// rather than passing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -38,13 +47,11 @@ function sh(cmd, args, opts = {}) {
   return spawnSync(cmd, args, { encoding: 'utf8', timeout: 120000, ...opts });
 }
 
-function buildAndRun(source, name, link) {
+function buildAndRun(source, name) {
   const app = join(dir, `${name}.ruu`);
   writeFileSync(app, source);
   const out = join(dir, name);
-  const args = [cli, 'build', app, '--backend=llvm', `--out=${out}`];
-  if (link) args.push(`--link=${link}`);
-  const built = sh(process.execPath, args, { cwd: root });
+  const built = sh(process.execPath, [cli, 'build', app, '--backend=llvm', `--out=${out}`], { cwd: root });
   assert.equal(built.status, 0, `build: ${built.stderr}`);
   return sh(join(out, 'program'), [], { cwd: dir, timeout: 20000 });
 }
@@ -68,20 +75,22 @@ fn main() -> Result<()> {
 }
 `;
 
-test('binary::copy is an alias in the generated runtime, and no program can see it', { skip }, () => {
-  // A failure here means the copy became a copy, or the buffer started being freed: either way the
-  // binary::copy row of the section 15 defect table in docs/SPEC.md needs rewriting, and this test
-  // with it.
+test('binary::copy builds its own block on llvm, and a copy outlives its source', { skip }, () => {
   const llvm = readFileSync(join(root, 'compiler', 'backend', 'llvm.js'), 'utf8');
   assert.match(
     llvm,
     /'binary::copy': \{ c: 'ruu_std_bin_concat0', args: \['ptr'\], ret: 'ptr' \}/,
-    'the llvm mapping for binary::copy changed'
+    'the llvm mapping for binary::copy changed, so this test is no longer pinning binary::copy'
+  );
+  assert.doesNotMatch(
+    llvm,
+    /char\* ruu_std_bin_concat0\(const char\* a\) \{ return \(char\*\)a; \}/,
+    'binary::copy hands its argument back again: the copy aliases the caller buffer on llvm'
   );
   assert.match(
     llvm,
-    /char\* ruu_std_bin_concat0\(const char\* a\) \{ return \(char\*\)a; \}/,
-    'binary::copy now builds a real copy, so the alias row is fixed'
+    /char\* ruu_std_bin_concat0\(const char\* a\) \{[\s\S]{0,200}?bin_new\(/,
+    'binary::copy no longer builds a block, so a copy costs no allocation and the gate row cannot see it'
   );
 
   const app = join(dir, 'copyout.ruu');
@@ -90,11 +99,11 @@ test('binary::copy is an alias in the generated runtime, and no program can see 
   assert.equal(interp.status, 0, interp.stderr);
   assert.equal(interp.stdout, '68656c6c6f20776f726c64\n', 'the interpreter changed its copy');
 
-  const native = buildAndRun(COPY_OUTLIVES, 'copyout', null);
+  const native = buildAndRun(COPY_OUTLIVES, 'copyout');
   assert.equal(native.status, 0, native.stderr);
   assert.equal(
     native.stdout,
     interp.stdout,
-    'the two backends disagree about a copied buffer, so the alias is observable now'
+    'the two backends disagree about a copied buffer'
   );
 });

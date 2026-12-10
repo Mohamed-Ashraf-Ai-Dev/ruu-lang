@@ -23,6 +23,12 @@ export const SHAPES = [
   { shape: 'bytes-concat', expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-concat', String(k)], what: 'binary::concat of a 4-byte block, result read and released' },
   { shape: 'bytes-repeat', expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-repeat', String(k)], what: 'binary::repeat of a 4-byte block, result read and released' },
   { shape: 'bytes-zero', expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-zero', String(k)], what: 'binary::zero(4), result read and released' },
+  // A COPY MUST COST AN ALLOCATION, and this is the only place the language can say so: bytes have no
+  // mutator, so an aliased copy is invisible to a program that only reads. The source is built once
+  // outside the loop, so the allocation an iteration is the copy itself, and the vacuity clause is the
+  // reader that reds: with the alias body in place the row allocates nothing per iteration and is
+  // refused as vacuous before any claim about the slope is made. Measured both ways.
+  { shape: 'bytes-copy', expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-copy', String(k)], what: 'binary::copy of a 4-byte block: the copy allocates, and the result is released' },
   // A DECLARED LEAK HAS A KIND, because a floor on a per-iteration rate is a claim that the growth
   // is linear in iterations and nothing used to say which rows that is true of. Two kinds:
   //   shape: 'linear'  - the cost grows with the loop. The row asserts a per-iteration floor
