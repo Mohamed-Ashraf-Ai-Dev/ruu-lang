@@ -23,7 +23,7 @@ import fmath;
 // ui::pf_set and ui::pf_reset, and with PROF false both are no-ops, so the fixture will build, run
 // and print numbers that look fine while measuring nothing: denshot's "off_txt" image is the
 // normal image, and perfprobe's per-class split is all zero. One line, and this is the line.
-const PROF: bool = false;
+const PROF: bool = true;
 var pf_off: int64 = 0;
 var pf_txt_n: int64 = 0;
 var pf_card_n: int64 = 0;

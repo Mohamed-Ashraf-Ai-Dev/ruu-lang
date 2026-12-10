@@ -237,7 +237,7 @@ fn main() {
   print("masrofy density " + to_string(c.s) + " canvas " + to_string(c.w) + "x" + to_string(c.h) + " logical " + to_string(w) + "x" + to_string(h));
   print("masrofy stage canvas_ms " + to_string(time::now_millis() - t0));
   // TEMPORARY bench, switched off after the measurement run.
-  let bench: bool = false;
+  let bench: bool = true;
   if bench {
     a.ring_t = 1000; a.bars_t = 1000; a.theme_t = 1000; a.digits_t = 1000;
     let save = a.screen;
