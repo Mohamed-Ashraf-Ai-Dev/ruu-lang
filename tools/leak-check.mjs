@@ -448,6 +448,38 @@ if (crossShape) {
   process.exit(same ? 0 : 1);
 }
 
+
+// THE SIZE HISTOGRAM, with the bucket boundaries printed beside the counts. mtrack_live bins by
+// floor(size/16), so a row printed as "16" is 16 to 31 bytes - a bucket labelled by its lower bound gets
+// read as its contents, and it was, twice. This prints the range and the mean so the label cannot be
+// mistaken for the size.
+if (process.argv.includes('--histogram')) {
+  const seen = new Map();
+  for (const s of SHAPES) {
+    if (s.endsByExit) continue; // no destructor, no per-class rows
+    // EACH ROW'S OWN FIXTURE: the ten shared shapes share leakcheck.ruu, the declared rows do not, and
+    // building them all from the shared file ran the wrong program for every declared row.
+    const prog = programFor('llvm', s.src || src);
+    if (prog.error) { console.error(`could not build ${s.src || 'leakcheck.ruu'}: ${prog.error}`); process.exit(1); }
+    const r = spawnSync(prog.cmd, s.args ? s.args(n) : [s.shape, String(n)], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: mtrackSo } });
+    for (const m of (r.stderr || '').matchAll(/LIVE size=(\d+) count=(\d+) bytes=(\d+)/g)) {
+      const k = Number(m[1]);
+      const row = seen.get(k) || { shapes: [], count: 0, bytes: 0 };
+      row.shapes.push(s.shape); row.count += Number(m[2]); row.bytes += Number(m[3]);
+      seen.set(k, row);
+    }
+  }
+  console.log(`size histogram at n=${n} (mtrack_live bins by floor(size/16); 99999 is the >=4 KiB bin)`);
+  console.log('bucket            blocks      bytes   mean B  rows');
+  for (const k of [...seen.keys()].sort((a, b) => a - b)) {
+    const row = seen.get(k);
+    // mtrack_live prints the BYTE size (k*16), not the class index, so the bucket is [size, size+15].
+    const label = k === 99999 ? '>= 4096' : `${k}-${k + 15}`;
+    console.log(`${label.padEnd(16)} ${String(row.count).padStart(7)} ${String(row.bytes).padStart(10)} ${(row.bytes / row.count).toFixed(1).padStart(7)}  ${row.shapes.join(', ')}`);
+  }
+  process.exit(0);
+}
+
 const mutOnly = argOf('mutate', '');
 if (mutOnly) {
   const pick = mutOnly === 'all' ? MUTATIONS : MUTATIONS.filter((m) => m.id === mutOnly);
