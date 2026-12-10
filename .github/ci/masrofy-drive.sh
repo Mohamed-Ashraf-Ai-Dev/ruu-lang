@@ -348,6 +348,7 @@ shot 08_home_light
 # failed here with no touch line at all after eight rapid taps, which is the emulator's input service
 # dropping an event, not the app. The tap is retried while no touch line appears, and only a touch that
 # arrived and left the app on the wrong screen is a failure.
+RETRIED_TAPS=0
 row_tap() {
   local t0 tries got
   t0=$(touch_lines)
@@ -357,12 +358,13 @@ row_tap() {
     sleep 2
     if [ "$(touch_lines)" -gt "$t0" ]; then break; fi
     tries=$(( tries + 1 ))
-    echo "--- no touch line after a tap at logical (180,$1); the event did not reach the window, sending it again"
+    RETRIED_TAPS=$(( RETRIED_TAPS + 1 ))
+    echo "--- no touch line after a tap at logical (180,$1); the event did not reach the window, sending it again (retry $tries of 4)"
   done
   [ "$(touch_lines)" -gt "$t0" ] || fail "four taps at logical (180,$1) produced no touch line at all: the events are not reaching the app's window, so this says nothing about the row"
   got=$(app_screen)
   [ "$got" = "4" ] || fail "a tap at logical (180,$1) reached the window (touch lines $t0 -> $(touch_lines)) and left the app on screen $got instead of the detail screen 4"
-  echo "--- PASS the first row opened from logical (180,$1): the app says screen 4"
+  echo "--- PASS the first row opened from logical (180,$1): the app says screen 4, after $tries retr$( [ "$tries" = 1 ] && echo y || echo ies ) of a tap the system did not deliver"
 }
 row_tap 388
 tap 36 32 12              # the back arrow on the detail screen, back to the list
@@ -511,6 +513,11 @@ open(sys.argv[2], "w").write("\n".join(out) + "\n")
 PYEOF
 cat "$SHOTS/distribution.txt"
 
+# A run that only got through by resending taps is weaker evidence than one that did not, and that
+# weakness must not disappear into a green: the count is printed with the result. Three taps were lost by
+# this emulator's input service on 10 Dec, so every device number from a run with retries carries it.
+echo "taps the system did not deliver and the drive resent: $RETRIED_TAPS"
+[ "$RETRIED_TAPS" -le 6 ] || fail "the drive resent $RETRIED_TAPS taps: past that the emulator's input is not delivering reliably enough for this run to be evidence about the app"
 grep -q 'masrofy font_ok true' "$SHOTS/app-log.txt" || fail "the Amiri font did not load in the app"
 grep -q 'masrofy surface_hash' "$SHOTS/app-log.txt" || fail "the app never read back its own surface"
 echo "masrofy ran and drew every screen"

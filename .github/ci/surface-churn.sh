@@ -35,8 +35,24 @@ as_check_wait() { # name, message-on-fail, then wait_count's arguments
   local name=$1 msg=$2; shift 2
   if wait_count "$@"; then as_pass "$name"; else sc_fail "$msg"; fi
 }
+# The number of assertions a phase actually ran, published so a caller that sums phases does not have to
+# keep its own copy of this phase's size. Two runs today went red because an assertion was added inside
+# assert_surface_stable and the hand-written total elsewhere was not updated; a total that is summed from
+# numbers the phases publish cannot drift that way.
+SC_LAST_PHASE_N=0
+# The number of assertion call sites in a function, read from the file that defines it. A phase that
+# carries its own size by hand drifts the moment an assertion is added next to it, which is what turned
+# two runs red today while every assertion in them passed. Each site in a phase like this runs once, so
+# the call-site count is the run count. If an assertion ever moves inside a conditional or a loop the
+# derived number comes out LOW and the phase goes red, which is the safe direction: it cannot quietly
+# pass with more assertions than it claims.
+sc_assertion_count() { # function name, file it is defined in
+  sed -n "/^$1() {/,/^}\$/p" "${2:-${BASH_SOURCE[0]}}" | grep -c '^  as_check '
+}
+
 as_summary() { # label, expected in this phase, count before the phase
   local label=$1 exp=$2 n0=${3:-0} ran=$((AS_N - ${3:-0}))
+  SC_LAST_PHASE_N=$ran
   echo "--- assertions $label: $ran ran, $AS_OK passed in total, this phase expects $exp"
   [ "$ran" -eq "$exp" ] || sc_fail "$label: $ran assertions ran but this drive expects $exp. A count that does not add up means an assertion did not run, and a run where an assertion silently did not run is not a pass whatever else it printed"
 }
@@ -282,10 +298,17 @@ assert_surface_stable() { # label, seconds
   first=$(sc_first_ts)
   sc_say "$label: $inside gfx hand-off line(s) carry a timestamp at or after ${w0:-none}; the oldest line in the buffer is ${first:-none}"
   as_check "$label: the surface does not move while the app sits there" "$label: $inside gfx hand-off line(s) carry a timestamp inside the ${secs} s window that opens at ${w0:-nothing readable}, and the oldest line in the buffer is ${first:-nothing readable} against that marker. A hand-off during the idle window is a surface rebuilt with nobody touching the app, which drops frames, burns battery, and on a build without the EGL rebuild stops presenting. An oldest line newer than the marker means the buffer rolled and the window could not be read at all: that is a red, not a pass, because a zero counted over an unreadable window proves nothing about the surface" sc_handoff_still "$inside" "$first" "$w0"
-  # Eight: the final placement is asserted inside the padding check, so the separate "surface lies
-  # inside the system bars exactly once" check is gone, and the inset correction is its own assertion
-  # in its place - a late bottom inset costs one hand-off and the app names it, and a second one is a
-  # window that keeps changing under it.
-  as_summary "$label" 8 "$n0"
+  # The expected number is counted from this function's own assertion call sites rather than written
+  # here, so an assertion added above cannot leave a stale total behind: this phase was 7 and became 8
+  # when the inset correction got its own check, and a run went red on the 7 while every assertion
+  # passed. Each site runs once, so the call-site count is the run count. If an assertion ever moves
+  # inside a conditional or a loop the derived number comes out LOW and the phase goes red, which is
+  # the safe direction: it cannot quietly pass with more assertions than it claims.
+  local exp
+  exp=$(sc_assertion_count assert_surface_stable)
+  # A derivation that reads nothing (the function renamed, the file moved) would make the phase claim
+  # zero assertions and pass with no count checked at all, so an empty derivation is a red of its own.
+  [ "$exp" -ge 6 ] || fail "$label: the phase's assertion count was derived as $exp, which is too low to be this phase; the derivation is broken and the count cannot be trusted"
+  as_summary "$label" "$exp" "$n0"
   echo "PASS surface: created 1, destroyed 0, one gfx hand-off, over $secs s idle, frame $f0 -> $f1 on a tap, inset dispatches $disp applied $applied across $instances instances"
 }
