@@ -123,7 +123,12 @@ so it belongs in the same table.
   - The js mutation lands exactly where the hypothesis said (6 of 10 on js, 0 of 10 on interp), and
     the two fixtures that did not notice are the ones whose arithmetic is constant-folded before
     codegen ever sees an add: `arith` and `i128`. A codegen bug in int addition is invisible to the
-    fixtures whose additions happen at compile time.
+    fixtures whose additions happen at compile time. Both now carry a line built through an opaque
+    helper call, and the full 52-fixture js row at seed 900 reddens 14 of 50 js pairs with arith and
+    i128 among the witnesses: 11 by a wrong value, 3 by nontermination.
+  - `interp 0 of 52` on that row is a null arm, not a hole: the mutation lives in the js codegen
+    path, so an interpreter that never runs that path cannot see it. Recording it as blindness would
+    be filing a hole where the table has an expected zero.
   - The parser precedence mutation was GREEN on all 102 pairs, and that was the finding: the
     generator emitted fully parenthesized expressions, so no fixture exercised operator precedence at
     all. Fixed in `gen.mjs` - the parentheses now come from the documented table - and the same
