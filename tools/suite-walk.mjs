@@ -121,12 +121,18 @@ for (const f of files) {
   const secs = Math.round((Date.now() - start) / 1000);
   const out = `${r.stdout || ''}${r.stderr || ''}`;
   const killed = r.signal === 'SIGTERM' || r.error?.code === 'ETIMEDOUT';
-  // The LAST RUU-RUN line, not the first. run-tests.mjs prints `RUU-RUN: <n> files asked, ceiling
-  // ...` before it runs anything and `RUU-RUN: COMPLETE - ...` (or INCOMPLETE) as its last line, so
-  // matching the first one read every file's header line as its verdict: the first run of this
-  // workflow reported 110 of 110 files "not COMPLETE" with rc=0 on every one of them, which is a
-  // harness that could not see rather than a suite that failed.
-  const verdicts = [...out.matchAll(/^RUU-RUN: .*$/gm)];
+  // The VERDICT grammar, not the prefix. run-tests.mjs prints `RUU-RUN: <n> files asked, ceiling ...`
+  // before it runs anything and `RUU-RUN: COMPLETE - ...` or `RUU-RUN: INCOMPLETE - ...` as its last
+  // line. Matching /^RUU-RUN: / and taking the first hit read every file's header as its verdict: the
+  // first run of this workflow (48515579588, lane 2 of 4, job 149044829491) reported 110 of 110 files
+  // "not COMPLETE" with rc=0 and a wall time on every one - a harness that could not see a completion
+  // it was handed 110 times.
+  //
+  // Matching only the verdict grammar also survives a child reporter interleaving with its parent:
+  // taking the LAST /^RUU-RUN: / line would let a child's stray line become the parent's verdict, and a
+  // header can never be one here even if it moves. A child that can emit a verdict line is the
+  // wrapper's problem and is fixed there, not papered over in the reader.
+  const verdicts = [...out.matchAll(/^RUU-RUN: (?:COMPLETE|INCOMPLETE) - .*$/gm)];
   let verdict = verdicts.length ? verdicts[verdicts.length - 1][0].trim() : '';
   if (!verdict) verdict = `RUU-RUN: NO SUMMARY (exit ${r.status}${killed ? ', killed at the ' + cap + 's cap' : ''}) - killed before its own verdict`;
   // A skip is not always a line of its own: node prints `ok 3 - name # SKIP reason` inline, and a
