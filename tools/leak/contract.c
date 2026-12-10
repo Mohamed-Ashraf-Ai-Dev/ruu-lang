@@ -61,6 +61,14 @@ int main(int argc, char **argv) {
     ((char *)q)[0] = 7;
     free(p); /* stale */
     ((char *)q)[0] = 9; /* q is still live and still writable */
+  } else if (!strcmp(m, "abort-signal")) {
+    /* A child that dies by signal without ever reaching its end, so it prints no LIVE line. This is
+       the shape that would be read as a perfect non-leak if a missing total parsed as 0/0; it exists
+       to make the gate prove it refuses instead. */
+    void *p = malloc(8);
+    if (!p) return 1;
+    ((char *)p)[0] = 1;
+    abort();
   } else if (!strcmp(m, "baseline")) {
     /* nothing */
   } else {

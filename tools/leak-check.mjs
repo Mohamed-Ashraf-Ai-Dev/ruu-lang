@@ -261,10 +261,22 @@ if (process.argv.includes('--selftest')) {
   const cbin = join(work, 'contract');
   const built = spawnSync(process.env.CC || 'cc', ['-O1', '-o', cbin, join(root, 'tools/leak/contract.c')], { encoding: 'utf8' });
   if (built.status !== 0) { console.error('selftest: could not build tools/leak/contract.c'); process.exit(1); }
-  const r = exact(cbin, ['double-free'], 0, true);
-  const refused = Boolean(r.err) && /cannot be certified/.test(r.err);
-  console.log(refused ? `selftest: refused as it should - ${r.err}` : `selftest: FAILED, the history check did not refuse: ${JSON.stringify(r)}`);
-  process.exit(refused ? 0 : 1);
+  // THREE REFUSALS, and the second and third are the ones that matter most: a child that dies on a
+  // signal prints no LIVE line, and a gate that read a missing total as 0/0 would report a
+  // segfaulting shape as a perfect non-leak. Each case must produce NO number at all.
+  const cases = [
+    ['double-free', /cannot be certified/, 'an unclean allocator history'],
+    ['double-free-big', /died on SIGSEGV/, 'a child that segfaults above the mmap threshold'],
+    ['abort-signal', /died on SIGABRT/, 'a child that aborts before printing a total'],
+  ];
+  let bad = 0;
+  for (const [mode, want, what] of cases) {
+    const r = exact(cbin, [mode], 0, true);
+    const ok = Boolean(r.err) && want.test(r.err) && r.blocks === undefined && r.bytes === undefined;
+    console.log(ok ? `selftest: refused ${what} - ${r.err}` : `selftest: FAILED for ${what}, got ${JSON.stringify(r)}`);
+    if (!ok) bad += 1;
+  }
+  process.exit(bad === 0 ? 0 : 1);
 }
 
 const rows = [];
@@ -312,6 +324,14 @@ if (json) {
   console.log(`     peak RSS ${threshold} B/iteration stays as the backstop, and the two disagreeing is a failure;`);
   console.log(`     a shape declared leak or retained must stay above its floor, or this tool exits 1;`);
   console.log(`     node-hosted rows are node's peak RSS, an upper bound, and never pass or fail`);
+  // THE ASSUMPTION THE WHOLE COLUMN RESTS ON, stated once per run rather than once per row: a person
+  // reading a 0/0 row reads a fact, and this is the fact's precondition. It is not established by the
+  // instrument, and a row whose allocator history is unclean refuses rather than certifying it.
+  console.log(`assumption: the LIVE counts are exact only for a program whose allocator history is clean, and this`);
+  console.log(`     instrument cannot establish that: a double free that reused the chunk is silent and can move`);
+  console.log(`     the count EITHER way. A child that dies on a signal, or prints no LIVE line, is refused and`);
+  console.log(`     never read as 0/0. The shapes are compiler output except copy-count-shared, rebind-push and`);
+  console.log(`     retain-vec-exit, which link hand-written C (examples/leak/alloc_probe.c, exit_probe.c).`);
   console.log(`shapes (${SHAPES.length}):`);
   for (const s of SHAPES) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
   console.log('');
