@@ -17089,6 +17089,13 @@ static void ruu_gfx_sync(void) {
   if (g_gfx_surf) { eglMakeCurrent(g_gfx_dpy, 0, 0, 0); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; }
   if (g_gfx_win) { ANativeWindow_release(g_gfx_win); g_gfx_win = 0; }
   g_gfx_win = nw;
+  // A window that has just been handed over has no frame on it, so the count the wrapper reads
+  // starts again at zero. It used to be cumulative for the life of the process, and that made two
+  // things lie after a recreated activity: the launch cover came straight back down over a surface
+  // nothing had drawn on (the previous window's count was already above zero), and the beat, which
+  // only speaks while no frame exists, never returned. Run 48459712976 is that: frames 7 to 10 were
+  // drawn on the recreated surface while the screen showed nothing but the launch colour.
+  __atomic_store_n(&g_frames_presented, 0, __ATOMIC_RELEASE);
 }
 static int g_gfx_vsync = 1;
 // ruu_gfx_vsync(0) turns vsync pacing off (benchmarks: measures submit cost); 1 is the default.

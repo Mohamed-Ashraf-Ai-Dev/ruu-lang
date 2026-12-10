@@ -3747,6 +3747,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         // surface is the crash this whole change exists to remove.
         step("surface created again; the program thread is already running (one program per process)");
         showStatus("surface created again; the program thread is already running");
+        // This instance put up its own launch cover, and only a frame presented on THIS surface can
+        // take it down. Run 48459712976 shows what happened without this call: the cover went up
+        // again on both recreations (02:54:23 and 02:54:31) and was never released, so the program
+        // kept drawing frames 7 to 10 behind a launch colour that stayed on the screen forever. The
+        // wait is the same one the first surface uses, and the frame count it reads is per surface.
+        watchFirstFrame();
         return;
       }
       showStatus("surface created; starting render thread");
