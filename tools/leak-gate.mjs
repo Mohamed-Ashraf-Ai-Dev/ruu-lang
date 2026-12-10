@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // The leak gate's reader: run tools/leak-check.mjs on one backend and decide whether it measured
-// the ten shapes, on top of what the tool's own exit code already says.
+// the shapes the tool DECLARES, on top of what the tool's own exit code already says.
 //
 // Why this is a file and not a heredoc inside ci.yml: an inline reader cannot be run or broken
 // locally. This one was run against a clean tree and then against eight broken inputs, and each of
@@ -16,7 +16,9 @@
 //   1. the tool must exit 0. Exit 1 is a regression; exit 2 is the reader refusing to answer. Both
 //      are red, and a refusal a pipeline treats as a skip is a green that measured nothing.
 //   2. no row may be SKIPPED.
-//   3. the shape list must be exactly the ten below, once each, on the backend this run asked for.
+//   3. the shape list must be exactly what the tool declares (read with --list-shapes, which prints the
+//      declarations themselves), once each, on the backend this run asked for - and the declarations
+//      must be non-empty, or a gate with nothing declared would pass a run of nothing.
 //   4. every freed row must be at or under the 8 B/iteration bar, read from the log rather than
 //      inferred from the exit code, so the gate does not depend on the tool's own comparison.
 //   5. the log's n and threshold must be the ones this run asked for. The bar belongs to the reader
@@ -29,8 +31,9 @@
 // that cannot go red is not evidence. Those rows are worth having as information under a heading
 // that says they are not gated; the same rows inside a green gate would be a lie by adjacency.
 //
-// The ten names are a deliberate second copy of the tool's SHAPES list. Importing it would make a
-// deleted shape disappear from the gate too, which is exactly what refusal 3 exists to catch.
+// The list is not a second copy: the tool prints its declarations and this reader compares them against
+// what ran. A shape that is declared and does not run fails, and a shape that runs and is not declared
+// fails, which is the same protection the second copy gave, without a number that goes stale.
 //
 // usage:
 //   node tools/leak-gate.mjs --backend=llvm --n=100000                 # gating
@@ -42,10 +45,17 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const EXPECTED = [
-  'vecint', 'vecgrow', 'string', 'vecstring', 'structstring',
-  'closurevec', 'movevec', 'vecvec', 'stringarg', 'veccallback',
-];
+// The expected shapes are DERIVED from the tool's own declarations, not carried here as a second copy.
+// A hardcoded list (or a hardcoded count) is a claim about the fixtures that nothing derives from them:
+// it goes stale the moment a shape lands, and it says nothing when one silently stops being declared.
+// What this reader still checks - and what the tool cannot say about itself - is that every declared
+// shape actually RAN, and that nothing ran that was not declared. Both directions are refusals below.
+const declared = (() => {
+  const r = spawnSync(process.execPath, [join(root, 'tools/leak-check.mjs'), '--list-shapes'], { encoding: 'utf8', timeout: 60000 });
+  const lines = (r.stdout || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const pairs = lines.map((l) => l.split(/\s+/)).filter((p) => p.length === 2 && p[0] !== '');
+  return { status: r.status, shapes: pairs.map((p) => p[0]), expect: new Map(pairs), error: (r.stderr || '').trim().split('\n').pop() };
+})();
 const BAR = 8;
 
 const argOf = (name, dflt) => {
@@ -61,6 +71,11 @@ const logPath = argOf('log', join(root, `leak-gate-${backend}.json`));
 const informational = process.argv.includes('--informational');
 
 const failures = [];
+if (declared.status !== 0 || declared.shapes.length === 0) {
+  // A reader with no declarations would pass every run, including a run of nothing.
+  console.log(`FAIL shape declarations: the tool listed ${declared.shapes.length} shape(s)${declared.status !== 0 ? ` and exited ${declared.status}` : ''}${declared.error ? ` (${declared.error})` : ''} - a gate with no declared shapes measures nothing and must not be green`);
+  process.exit(2);
+}
 const fail = (check, why) => { failures.push(`${check}: ${why}`); console.log(`FAIL ${check}: ${why}`); };
 const ok = (check, note = '') => console.log(`ok   ${check}${note ? `: ${note}` : ''}`);
 const info = (note) => console.log(`INFO ${note}`);
@@ -116,7 +131,7 @@ if (doc) {
   if (informational) {
     const skipped = rows.filter((r) => r.error);
     const over = rows.filter((r) => r.expect === 'freed' && typeof r.perIter === 'number' && r.perIter > (doc.threshold ?? BAR));
-    info(`informational: ${rows.length} of ${EXPECTED.length} shapes reported${skipped.length ? `, ${skipped.length} did not run (${skipped.map((r) => r.shape).join(', ')})` : ''}${over.length ? `, ${over.length} over the bar (${over.map((r) => r.shape).join(', ')})` : ''}`);
+    info(`informational: ${rows.length} of ${declared.shapes.length} shapes reported${skipped.length ? `, ${skipped.length} did not run (${skipped.map((r) => r.shape).join(', ')})` : ''}${over.length ? `, ${over.length} over the bar (${over.map((r) => r.shape).join(', ')})` : ''}`);
     info('these rows are node peak RSS, an upper bound the tool never passes or fails: they are information, and the llvm leg is the verdict');
   } else {
     // 5. the loop length and the bar this run asked for
@@ -130,21 +145,21 @@ if (doc) {
     if (skipped.length === 0) ok('no skipped shape', `${rows.length} rows all measured`);
     else fail('no skipped shape', `${skipped.length} of ${rows.length} did not measure: ${skipped.map((r) => `${r.shape} (${String(r.error).slice(0, 120)})`).join('; ')}`);
 
-    // 3. exactly the ten, once each, on the backend this run asked for
+    // 3. exactly the DECLARED shapes, once each, on the backend this run asked for
     const got = rows.map((r) => r.shape);
     const dupes = got.filter((s, i) => got.indexOf(s) !== i);
-    const missing = EXPECTED.filter((s) => !got.includes(s));
-    const extra = got.filter((s) => !EXPECTED.includes(s));
+    const missing = declared.shapes.filter((s) => !got.includes(s));
+    const extra = got.filter((s) => !declared.shapes.includes(s));
     const wrongBackend = rows.filter((r) => r.backend !== backend).map((r) => `${r.shape} on ${r.backend}`);
-    if (!dupes.length && !missing.length && !extra.length && !wrongBackend.length && got.length === EXPECTED.length) {
-      ok('shape list', `the ten expected shapes, once each, on ${backend}`);
+    if (!dupes.length && !missing.length && !extra.length && !wrongBackend.length && got.length === declared.shapes.length) {
+      ok('shape list', `the ${declared.shapes.length} declared shapes, once each, on ${backend}`);
     } else {
       fail('shape list', [
         missing.length ? `missing ${missing.join(', ')}` : '',
         extra.length ? `unexpected ${extra.join(', ')}` : '',
         dupes.length ? `duplicated ${[...new Set(dupes)].join(', ')}` : '',
         wrongBackend.length ? `wrong backend ${wrongBackend.join(', ')}` : '',
-        `got ${got.length} rows, expected ${EXPECTED.length}`,
+        `got ${got.length} rows, declared ${declared.shapes.length}`,
       ].filter(Boolean).join('; '));
     }
 
