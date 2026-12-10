@@ -2467,6 +2467,19 @@ fn solve_contacts_velocity(w: &mut World) {
     let bii = w.bodies[b as uint64].inv_inertia;
     let amov = aim > 0.0 && !w.bodies[a as uint64].sleeping;
     let bmov = bim > 0.0 && !w.bodies[b as uint64].sleeping;
+    // Neither body can move, so no iteration here can change a velocity: the stored impulse would only
+    // accumulate the correction for the gravity a sleeping body is given (integrate_forces applies it
+    // to every dynamic body on purpose, so a body woken mid-step has that step's forces) that nothing
+    // can then apply. Clear it instead, so a body that wakes re-earns its support impulse in the step
+    // it wakes rather than warm-starting a number that grew while it slept.
+    if !amov && !bmov {
+      w.pairs[i].pn[0] = 0.0;
+      w.pairs[i].pn[1] = 0.0;
+      w.pairs[i].pt[0] = 0.0;
+      w.pairs[i].pt[1] = 0.0;
+      i += 1;
+      continue;
+    }
     var avx = w.bodies[a as uint64].vx;
     var avy = w.bodies[a as uint64].vy;
     var aw = w.bodies[a as uint64].w;
