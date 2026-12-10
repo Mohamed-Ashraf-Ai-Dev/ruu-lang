@@ -91,18 +91,16 @@ test('physics_sleep_10x10.ruu: the 100-body 10-tall grid sleeps within 300 steps
 // top-down ids, a fixed LCG shuffle with seed 12345, and that shuffle reversed) must reach sleep at
 // the DEFAULT 10/4. A player does not choose the order they drop boxes in, so an engine whose resting
 // behaviour depends on construction order is wrong whichever order happens to be the good one.
-// With adaptive per-island iterations bottom-up and top-down both sleep and the shuffle and the
-// reversed shuffle still end with 40 bodies awake (linear speed 0.0365 and 0.0071, below the 0.05
-// threshold, so the angular residual is what keeps the island awake and the cap is being hit), so
-// this test pins 2 PASS / 2 FAIL / FAILS 2. When the engine becomes order-insensitive the count
-// becomes 0 and this test goes red until the record is updated.
-test('physics_order.ruu: the same stack sleeps whatever order it was built in (defect recorded)', { timeout: LONG }, () => {
+// The old two-of-four record was the defect: overlap alone kept waking the shuffled stacks.
+// With the relative-motion wake rule, all four orders sleep all 40 boxes. A return to two-of-four
+// must fail this test instead of passing as an expected defect.
+test('physics_order.ruu: the same stack sleeps in all four build orders (js)', { timeout: LONG }, () => {
   const got = built(P('physics_order.ruu'), 'js', dir, LONG);
   assert.ok(!got.buildFailed, got.err);
   assert.equal(got.status, 0, got.err);
-  assert.equal((got.out.match(/^PASS /gm) || []).length, 2, got.out);
-  assert.equal((got.out.match(/^FAIL /gm) || []).length, 2, got.out);
-  assert.match(got.out, /^FAILS 2$/m, got.out);
+  assert.equal((got.out.match(/^PASS .* awake 0 asleep 40$/gm) || []).length, 4, got.out);
+  assert.ok(!/^FAIL /m.test(got.out), got.out);
+  assert.match(got.out, /^FAILS 0$/m, got.out);
 });
 
 // physics_spin_tunnel.ruu records a tunnelling defect with its controls in the same scene: a
