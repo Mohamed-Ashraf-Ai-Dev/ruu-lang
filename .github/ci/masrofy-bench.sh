@@ -1,0 +1,118 @@
+#!/bin/bash
+# The Masrofy frame bench on the host: what one frame of the app's own scene costs, on the same
+# 360x780 logical canvas the app draws on, at a named head, on the home screen and on the stats
+# screen (the one with the chart).
+#
+# Why the stats screen is in here: at 10:40 on the build shipped at 10:38 he said the app ran well
+# but there is slowness and a visible bit of freezing drawing the chart. A blocks-per-frame number
+# on the home scene cannot answer that, so the bench reports wall-clock frame time and the layout
+# calls per frame for both screens, and the chart screen is the one that matters.
+#
+# The method is the subtraction and it is the only method here (see framebench.ruu):
+#   build with FRAMES=200 and FRAMES=400, run both under the allocation counter, and
+#   (total at 400 - total at 200) / 200 is blocks per frame and the same subtraction on each
+#   size= row is that size's share. One N is not a frame number: the LIVE totals include the font,
+#   the state and every cache, which are all allocated before the loop.
+# Wall-clock frame time is the app's own ms_per_frame from the same run, and layout calls per frame
+# is the memo hit+miss delta over the same 200 frames. The memo ms at n=10 is the small-n figure,
+# reported separately because it is what a first draw costs.
+#
+# Usage: masrofy-bench.sh <label> [root]     (root defaults to the tree this script lives in)
+set -uo pipefail
+
+label=${1:?usage: masrofy-bench.sh <label> [root]}
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=${2:-$(cd "$HERE/../.." && pwd)}
+ROOT=$(cd "$ROOT" && pwd) || { echo "::error::$label: no such tree: $ROOT"; exit 1; }
+cd "$ROOT" || exit 1
+
+[ -f examples/masrofy/framebench.ruu ] || { echo "::error::$label: no examples/masrofy/framebench.ruu in $ROOT, so this head cannot be benched with this method"; exit 1; }
+
+SHIM=$(node --input-type=module -e "import {hostShim} from './tests/_shim.js'; const s=hostShim(); if(!s) process.exit(3); console.log(s)" 2>/dev/null)
+[ -n "${SHIM:-}" ] || { echo "::error::$label: no host shim: zig is not on this runner, so nothing was measured"; exit 1; }
+echo "== $label ($(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)) root $ROOT shim $SHIM"
+
+cc -shared -fPIC -O2 -o /tmp/mtrack_live.so tools/leak/mtrack_live.c -ldl \
+  || { echo "::error::$label: could not build the allocation counter tools/leak/mtrack_live.c"; exit 1; }
+
+# One build and one run. Rewrites the frames constant and the screen, and refuses to run when either
+# rewrite did not land: a bench that silently measured the wrong scene is worse than no bench.
+bench_one() { # screen, frames
+  local scr=$1 n=$2 d src
+  d=/tmp/fb-$label-$scr-$n
+  src=/tmp/framebench-$label-$scr-$n.ruu
+  rm -rf "$d"; mkdir -p "$d"
+  sed -e "s/^  let frames: int64 = [0-9][0-9]*;/  let frames: int64 = $n;/" \
+      -e "s/^  a\.screen = [0-9][0-9]*;/  a.screen = $scr;/" \
+      examples/masrofy/framebench.ruu > "$src"
+  grep -q "^  let frames: int64 = $n;$" "$src" || { echo "::error::$label: the frames constant was not rewritten in framebench.ruu"; return 1; }
+  grep -q "^  a\.screen = $scr;$" "$src" || { echo "::error::$label: the screen constant was not rewritten in framebench.ruu"; return 1; }
+  node bin/ruu.js build "$src" --backend=llvm --module-root=engine/gpu --link="$SHIM" --fs-root=. --out="$d" > "$d/build.log" 2>&1 \
+    || { tail -25 "$d/build.log"; echo "::error::$label screen $scr frames $n: the host build failed"; return 1; }
+  LD_PRELOAD=/tmp/mtrack_live.so "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
+    || { tail -10 "$d/err.txt"; echo "::error::$label screen $scr frames $n: the program exited non-zero"; return 1; }
+  grep -q 'masrofy framebench' "$d/out.txt" || { cat "$d/out.txt" "$d/err.txt" | tail -10; echo "::error::$label screen $scr frames $n: the program printed no framebench line"; return 1; }
+  grep -q 'LIVE total=' "$d/err.txt" || { echo "::error::$label screen $scr frames $n: the allocation counter printed no LIVE line, so nothing was counted"; return 1; }
+}
+
+for scr in 0 1; do
+  for n in 10 200 400; do
+    bench_one "$scr" "$n" || exit 1
+  done
+done
+
+python3 - "$label" <<'PY' || exit 1
+import re, sys
+label = sys.argv[1]
+
+def read(scr, n):
+    d = f"/tmp/fb-{label}-{scr}-{n}"
+    out = open(f"{d}/out.txt", errors="replace").read()
+    err = open(f"{d}/err.txt", errors="replace").read()
+    m = re.search(r"masrofy framebench frames=(\d+) ms=(\d+) ms_per_frame=(\d+)(.*)", out)
+    if not m:
+        sys.exit(f"::error::{label}: no framebench line at screen {scr} frames {n}")
+    t = re.search(r"LIVE total=(\d+) bytes=(\d+)", err)
+    if not t:
+        sys.exit(f"::error::{label}: no LIVE total at screen {scr} frames {n}")
+    sizes = {int(a): (int(b), int(c)) for a, b, c in
+             re.findall(r"LIVE size=(\d+) count=(\d+) bytes=(\d+)", err)}
+    memo = re.search(r"hits=(\d+) misses=(\d+) entries=(\d+) ms=(\d+)", m.group(4))
+    mask = re.search(r"glyph_masks=(\d+) cells=(\d+) lookups=(\d+) hits=(\d+) bakes=(\d+) bake_ms=(\d+)", m.group(4))
+    lays = re.search(r"lays=(\d+) cap=(\d+)", m.group(4))
+    return dict(frames=int(m.group(1)), ms=int(m.group(2)), msf=int(m.group(3)),
+                blocks=int(t.group(1)), bytes=int(t.group(2)), sizes=sizes,
+                memo=(int(memo.group(1)), int(memo.group(2)), int(memo.group(3)), int(memo.group(4))) if memo else None,
+                mask=(int(mask.group(1)), int(mask.group(4)), int(mask.group(5))) if mask else None,
+                lays=(int(lays.group(1)), int(lays.group(2))) if lays else None)
+
+names = {0: "home", 1: "stats (the chart screen)"}
+for scr in (0, 1):
+    a, b, s10 = read(scr, 200), read(scr, 400), read(scr, 10)
+    dn = b["frames"] - a["frames"]
+    dblk = b["blocks"] - a["blocks"]
+    dbyt = b["bytes"] - a["bytes"]
+    print(f"\n== {label} screen {scr}: {names[scr]}")
+    print(f"   LIVE total  200: blocks {a['blocks']} bytes {a['bytes']}")
+    print(f"   LIVE total  400: blocks {b['blocks']} bytes {b['bytes']}")
+    print(f"   blocks/frame {(dblk/dn):.2f}   bytes/frame {(dbyt/dn):.1f}   (over {dn} frames)")
+    print(f"   ms/frame    200: {a['msf']}   400: {b['msf']}   delta {(b['ms']-a['ms'])/dn:.3f} ms/frame")
+    print(f"   memo ms/frame at n=10: {s10['memo'][3]/10:.3f}  (memo ms total {s10['memo'][3]} over 10 frames)")
+    if a["memo"] and b["memo"]:
+        calls_a = a["memo"][0] + a["memo"][1]
+        calls_b = b["memo"][0] + b["memo"][1]
+        print(f"   layout calls/frame (memo hits+misses) {(calls_b-calls_a)/dn:.2f}   (misses/frame {(b['memo'][1]-a['memo'][1])/dn:.2f})")
+    if a["mask"] and b["mask"]:
+        print(f"   glyph draws/frame (mask lookups) {(b['mask'][1]-a['mask'][1])/dn:.2f}   mask bakes/frame {(b['mask'][2]-a['mask'][2])/dn:.2f}")
+    if a["lays"] and b["lays"]:
+        print(f"   layout cache entries {a['lays'][0]} -> {b['lays'][0]} of cap {b['lays'][1]}")
+    keys = sorted(set(a["sizes"]) | set(b["sizes"]))
+    share = []
+    for k in keys:
+        ca, ba = a["sizes"].get(k, (0, 0))
+        cb, bb = b["sizes"].get(k, (0, 0))
+        d = (bb - ba) / dn
+        if abs(d) >= 0.5:
+            share.append(f"{k}B {d:+.1f}")
+    print("   bytes/frame by block size: " + (", ".join(share) if share else "none above 0.5 B"))
+PY

@@ -75,7 +75,35 @@ sc_instances() { sc_log | grep -cE ' [IWEF] ruu +: onCreate start$'; }
 #     with no second surfaceCreated - a geometry change, not a second instance.
 # A hand-off that keeps happening is the defect: that is a surface rebuilt on a timer, which drops frames
 # and, on a build without the EGL rebuild, stops presenting.
-sc_handoff_still() { [ "${1:-0}" = "${2:-0}" ]; }
+# The idle-window hand-off assertion, read as the property instead of a count over a buffer.
+# Run 48504254008 is why. On the ps16k image the WebView processes crash-loop and write about 1500
+# `E chromium` lines a second; the 256 KB buffer rolled during the 60 s window and evicted the two
+# "gfx: surface replaced" lines the launch had written. The closing count came back 0 against an
+# opening count of 2, and the assertion called the eviction a hand-off - a red on a correct build,
+# from a check that read a line count instead of the property. So the window is bounded by its own
+# timestamps: the newest line before the window opens is the marker, a hand-off only counts if its
+# own timestamp is at or after that marker, and the buffer has to still reach back past the marker
+# for a zero to mean anything. An unreadable window is a red, never a pass.
+sc_last_ts() { sc_log | sed -n 's/^\([0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9][0-9][0-9]\).*/\1/p' | tail -1; }
+sc_first_ts() { sc_log | sed -n 's/^\([0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9][0-9][0-9]\).*/\1/p' | head -1; }
+sc_handoffs_since() { # marker -> hand-off lines whose own timestamp is at or after it
+  sc_log | awk -v m="${1:-}" 'match($0, /^[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9][0-9][0-9]/) { ts = substr($0, 1, 18); if (m != "" && ts >= m && /gfx: surface replaced/) n++ } END { print n + 0 }'
+}
+sc_window_covered() { # oldest line in the buffer, window start marker
+  awk -v a="${1:-}" -v b="${2:-}" 'BEGIN { if (a == "" || b == "") exit 1; exit (a <= b) ? 0 : 1 }'
+}
+sc_handoff_still() { # hand-offs inside the window, oldest line in the buffer, window start marker
+  [ "${1:-0}" = "0" ] && sc_window_covered "${2:-}" "${3:-}"
+}
+# The log has to survive the window. On the ps16k image the WebView processes crash-loop and flood
+# the buffer, which is what evicted the launch lines in 48504254008. A bigger buffer and that one tag
+# dropped at the source keep the window readable; sc_window_covered is what makes a buffer that rolls
+# anyway a loud red instead of a quiet pass.
+sc_quiet_log() {
+  adb logcat -G 32M >/dev/null 2>&1 || true
+  adb shell setprop log.tag.chromium ASSERT >/dev/null 2>&1 || true
+  adb logcat -c >/dev/null 2>&1 || true
+}
 # A frame number that exists and is above the one before it.
 sc_frame_rose() { [ -n "$1" ] && [ "$1" -gt "$2" ]; }
 # One application at least, and never more than there were instances to apply it for.
@@ -154,7 +182,8 @@ assert_surface_stable() { # label, seconds
   as_check "$label: the app logged a surface churn line" "$label: the app never logged a surface churn line, so no surface was accounted for" [ -n "$c" ]
   d=$(sc_churn_destroyed); f0=$(sc_frames)
   ho0=$(sc_handoffs)
-  sc_say "$label: steady state for $secs s, starting at created $c destroyed $d frame ${f0:-none}, gfx hand-offs $ho0"
+  w0=$(sc_last_ts)
+  sc_say "$label: steady state for $secs s, starting at created $c destroyed $d frame ${f0:-none}, gfx hand-offs $ho0, the window opens at ${w0:-an unreadable timestamp}"
   sleep "$secs"
   c=$(sc_churn_created); d=$(sc_churn_destroyed); f1=$(sc_frames)
   disp=$(sc_log | grep -c 'insets dispatch #')
@@ -202,8 +231,10 @@ assert_surface_stable() { # label, seconds
   # makes the check a statement about the emulator; the standard that holds either way is one application
   # per instance at most, and an application whenever a dispatch arrived.
   as_check "$label: the padding is applied once per instance that was dispatched, and never more" "$label: the insets padding was applied $applied times across $instances activity instances ($disp dispatches, $nzdisp of them with a non-zero inset); it must be applied once per instance, before the surface exists, with the rest counted and ignored; only dispatches carrying a non-zero inset require an application, since a full-bleed dispatch applies nothing" sc_insets_ok "$applied" "$instances" "$nzdisp"
-  ho=$(sc_handoffs)
-  as_check "$label: the surface does not move while the app sits there" "$label: the gfx layer was handed a surface $ho0 times when the idle window began and $ho times when it ended ($instances activity instance(s) in this launch, ${disp} inset dispatches); a hand-off during the idle window is a surface rebuilt with nobody touching the app, which drops frames, burns battery, and on a build without the EGL rebuild stops presenting" sc_handoff_still "$ho0" "$ho"
+  inside=$(sc_handoffs_since "$w0")
+  first=$(sc_first_ts)
+  sc_say "$label: $inside gfx hand-off line(s) carry a timestamp at or after ${w0:-none}; the oldest line in the buffer is ${first:-none}"
+  as_check "$label: the surface does not move while the app sits there" "$label: $inside gfx hand-off line(s) carry a timestamp inside the ${secs} s window that opens at ${w0:-nothing readable}, and the oldest line in the buffer is ${first:-nothing readable} against that marker. A hand-off during the idle window is a surface rebuilt with nobody touching the app, which drops frames, burns battery, and on a build without the EGL rebuild stops presenting. An oldest line newer than the marker means the buffer rolled and the window could not be read at all: that is a red, not a pass, because a zero counted over an unreadable window proves nothing about the surface" sc_handoff_still "$inside" "$first" "$w0"
   # And the padding the app fixed has to be the padding its window actually reports. This is the case
   # the order in run 48483523863 did not test: the dying instance latched first with b=0 and the
   # survivor second with b=66. Reverse that order and the survivor could fix b=0 while the window

@@ -249,7 +249,7 @@ case "${AFV_START:-0}" in
 esac
 
 say "install $APK"
-adb logcat -c || true
+sc_quiet_log
 adb install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { cat "$SHOTS/install.txt"; fail "the APK did not install"; }
 cat "$SHOTS/install.txt"
 
@@ -262,7 +262,7 @@ say "launch activity: $COMP"
 
 # ---------------------------------------------------------------- one program, two recreations
 adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-adb logcat -c || true
+sc_quiet_log
 adb shell am start -W -n "$COMP" > "$SHOTS/launch1.txt" 2>&1 || { cat "$SHOTS/launch1.txt"; fail "am start failed"; }
 as_check_wait "the first launch draws a frame" "the app never logged a frame on the first launch" 'masrofy frame 1' 1 90
 as_check_wait "the launch cover comes down on the first launch" "the launch cover never came down on the first launch" 'splash: first frame presented, launch cover released' 1 40
@@ -462,7 +462,7 @@ say "lifecycle: one program, one thread, two recreations, a frame on each new su
 # purpose, and a beat frozen between the two age screenshots reads exactly like a beat that never
 # moved. The hold keeps the first swap inside the render thread, so no frame exists to hide it.
 adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-adb logcat -c || true
+sc_quiet_log
 adb shell am start -W -n "$COMP" --ei ruu_hold_first_swap_ms "$BEAT_HOLD_MS" > "$SHOTS/launch2.txt" 2>&1 \
   || { cat "$SHOTS/launch2.txt"; fail "am start with the hold hook failed"; }
 wait_count "test hook: holding the first swap for $BEAT_HOLD_MS ms" 1 90 \
@@ -479,7 +479,7 @@ as_check "the beat's seconds climb with no frame presented" "the beat's seconds 
 
 # ---------------------------------------------------------------- the beat with the UI thread blocked
 adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-adb logcat -c || true
+sc_quiet_log
 adb shell am start -W -n "$COMP" --ei ruu_hold_first_swap_ms "$HOLD_MS" --ei ruu_block_ui_ms "$BLOCK_MS" \
   > "$SHOTS/launch3.txt" 2>&1 || { cat "$SHOTS/launch3.txt"; fail "am start with the block hook failed"; }
 wait_count "test hook: holding the first swap for $HOLD_MS ms" 1 90 || fail "the hold hook never ran on the block launch"
@@ -516,7 +516,7 @@ log > "$SHOTS/logcat-bounded.txt" 2>&1 || true
 # two here as well, the double create is the app or the system's normal cold start and not the display
 # settling, and the next report says so instead of blaming the emulator.
 adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-adb logcat -c || true
+sc_quiet_log
 adb shell am start -W -n "$COMP" > "$SHOTS/launch4.txt" 2>&1 || { cat "$SHOTS/launch4.txt"; fail "am start on the settled display failed"; }
 wait_instances 1 60 || fail "the app never created an activity on the settled launch"
 sleep 6

@@ -49,7 +49,7 @@ S=$(( SW / 360 ))
 [ "$S" -ge 1 ] || fail "surface width $size is narrower than the 360-wide logical canvas"
 echo "surface $size: one logical pixel is $S surface pixels"
 
-adb logcat -c || true
+sc_quiet_log
 adb install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { cat "$SHOTS/install.txt"; fail "the APK did not install"; }
 cat "$SHOTS/install.txt"
 

@@ -51,10 +51,29 @@ LOG=$two; got=$(sc_instances)
 [ "$got" = "2" ] && ok "two app instances count as two ($got)" \
   || no "two real instances read as $got, expected 2"
 
-sc_handoff_still 3 3 && ok "the hand-off count did not move during the idle window" || no "an unchanged hand-off count was refused"
-sc_handoff_still 0 0 && ok "no hand-off at all, before and after" || no "no hand-off before and after was refused"
-sc_handoff_still 3 4 && no "a hand-off during the idle window was accepted" || ok "a hand-off during the idle window fails"
-sc_handoff_still 1 2 && no "the surface moving once while nobody touched it was accepted" || ok "one hand-off during the idle window fails"
+# The idle-window assertion, in both directions. M0 is the newest line before the window opened.
+# Run 48504254008 is the case the third and fourth controls exist for: the ps16k image's WebView
+# crash-loop flooded the buffer, the launch's hand-off lines were evicted, and a count of 0 against
+# an opening count of 2 was read as a hand-off. A rolled buffer now fails instead of passing.
+M0='12-10 08:28:07.750'
+sc_handoff_still 0 '12-10 08:27:58.664' "$M0" && ok "no hand-off inside the window, and the buffer still reaches past the marker" || no "a clean window was refused"
+sc_handoff_still 1 '12-10 08:27:58.664' "$M0" && no "a hand-off inside the idle window was accepted" || ok "a hand-off inside the idle window fails"
+sc_handoff_still 0 '12-10 08:29:05.214' "$M0" && no "a buffer that rolled past the window marker was accepted on a zero" || ok "a rolled buffer fails instead of passing on a zero (48504254008's shape)"
+sc_handoff_still 0 '' "$M0" && no "an unreadable oldest line was accepted" || ok "an unreadable window fails instead of passing"
+
+rolled=$(fixture rolled \
+  '12-10 08:29:05.214   734   766 I ActivityManager: Start proc 5313:com.google.android.webview' \
+  '12-10 08:29:22.333  2104  2104 I ruu     : touch: window raw=0')
+LOG=$rolled
+[ "$(sc_last_ts)" = '12-10 08:29:22.333' ] && ok "the newest line's own timestamp is read ($(sc_last_ts))" || no "sc_last_ts returned '$(sc_last_ts)'"
+[ "$(sc_first_ts)" = '12-10 08:29:05.214' ] && ok "the oldest line's own timestamp is read ($(sc_first_ts))" || no "sc_first_ts returned '$(sc_first_ts)'"
+[ "$(sc_handoffs_since "$M0")" = "0" ] && ok "a buffer that rolled past the marker counts no hand-off" || no "sc_handoffs_since returned '$(sc_handoffs_since "$M0")' on a rolled buffer"
+window=$(fixture window \
+  '12-10 08:28:00.000  2104  2104 I ruu     : gfx: surface replaced' \
+  '12-10 08:28:30.000  2104  2104 I ruu     : gfx: surface replaced' \
+  '12-10 08:28:40.000  2104  2104 I ruu     : touch: window raw=0')
+LOG=$window
+[ "$(sc_handoffs_since "$M0")" = "1" ] && ok "only the hand-off at or after the marker counts ($(sc_handoffs_since "$M0"))" || no "sc_handoffs_since returned '$(sc_handoffs_since "$M0")', expected 1"
 
 sc_insets_ok 1 1 1 && ok "one dispatch with an inset, one instance, applied once" || no "the ordinary case was refused"
 sc_insets_ok 0 1 0 && ok "no dispatch at all, nothing applied (48494316796's shape)" || no "a launch with no dispatch was refused"
@@ -70,7 +89,7 @@ sc_pad_ok "0 132" "0 132" 2063 2340 && no "a fitted window that was padded again
 sc_pad_ok "0 0" "0 0" 2340 2340 && ok "edge to edge with no inset at all and no padding" || no "no insets and no padding was refused"
 sc_pad_ok "0 66" "0 66" 0 2340 && no "an unreadable root height was accepted" || ok "an unreadable placement fails instead of passing"
 
-echo "--- surface self-test: $N ran, expected 19, $BAD failed"
-[ "$N" -eq 19 ] || { echo "::error::the self-test ran $N controls, expected 14"; exit 1; }
+echo "--- surface self-test: $N ran, expected 23, $BAD failed"
+[ "$N" -eq 23 ] || { echo "::error::the self-test ran $N controls, expected 23"; exit 1; }
 [ "$BAD" -eq 0 ] || exit 1
 echo "PASS surface self-test: both counts answer correctly in both directions"

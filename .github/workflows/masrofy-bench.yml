@@ -1,0 +1,59 @@
+name: masrofy-bench
+
+# What one frame of Masrofy's own scene costs, measured on the host rather than guessed: blocks and
+# bytes per frame from the FRAMES=200/400 subtraction, the app's own wall-clock ms per frame, and the
+# layout calls per frame, on the home screen and on the stats screen with the chart drawn.
+#
+# It runs two heads in the same job, on the same machine, by the same method: the delivery head and
+# 0855e36 (the build he was on when he said the chart stutters). A number from one head and a number
+# from another machine is not a comparison.
+#
+# This is not a phone. It is the app's own draw path on the host: it counts what the program
+# allocates and times what the program paints, with no rasteriser and no display in the loop. It
+# answers "does the chart cost more per frame than the home screen, and where", not "how many fps on
+# a realme RMX5070".
+#
+# Deliberately no push trigger, like the emulator drive: a bench is a measurement someone asks for.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: masrofy-bench-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  bench:
+    name: frame bench, delivery head and 0855e36
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the head this run was dispatched on
+        uses: actions/checkout@v4
+        with:
+          path: head
+
+      - name: Check out 0855e36, the build he is on
+        uses: actions/checkout@v4
+        with:
+          path: base
+          ref: 0855e3678d27b4f80513557884e496279f738faa
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # zig is what builds a host program, and a developer machine may have none: this is the same
+      # action the emulator workflow uses, so the compiler version is the one every other run used.
+      - uses: ./head/.github/actions/android-toolchain
+
+      - name: Bench the delivery head
+        working-directory: head
+        run: bash .github/ci/masrofy-bench.sh "$(git rev-parse --short=12 HEAD)"
+
+      - name: Bench 0855e36
+        working-directory: head
+        run: bash .github/ci/masrofy-bench.sh 0855e3678d27 ../base
