@@ -3420,24 +3420,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       // padding - and the latch stays open, so the first dispatch that ever arrives still sets the
       // padding once. Bounded and said out loud, because a ROM that reports nothing is exactly the
       // kind of thing this wrapper has to survive rather than wait for.
-      //
-      // "No dispatch" is not "no insets", though. Run 48495229798 got not one dispatch in 60 s while the
-      // window's own root insets said bottom=132, and the content sat under the navigation bar for the
-      // whole run. So the window is asked directly once the surface exists: if it reports a system-bar
-      // inset by then, the padding is fixed from that value. That is the same single application a late
-      // dispatch would have made, taken from the insets themselves instead of a callback that may never
-      // come.
-      step("insets: no inset dispatch arrived within " + INSET_FALLBACK_MS + " ms; the surface is created with no padding and the window is asked for its own insets once more");
+      step("insets: no inset dispatch arrived within " + INSET_FALLBACK_MS + " ms; the surface is created with no padding and the first dispatch that arrives will set it");
       addSurfaceIfPending();
-      handler.postDelayed(() -> {
-        if (insetApplied) return;
-        int[] own = rootInsetsOrNull();
-        if (own == null || (own[0] == 0 && own[1] == 0 && own[2] == 0 && own[3] == 0)) {
-          step("insets: the window reports no system-bar inset either, so there is no padding to fix");
-          return;
-        }
-        applyInsetsNow(own[0], own[1], own[2], own[3], "read from the window itself, no dispatch arrived");
-      }, INSET_SETTLE_MS * 4);
       return;
     }
     insetApplied = true;
@@ -3469,35 +3453,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     surfacePending = true;
     step("start: the surface is held until the window's insets settle, so it is created once at its final size");
-  }
-
-  // The window's own system-bar insets, left, top, right, bottom, or null when it will not say yet.
-  private int[] rootInsetsOrNull() {
-    try {
-      if (root == null) return null;
-      android.view.WindowInsets wi = root.getRootWindowInsets();
-      if (wi == null) return null;
-      return new int[] { wi.getSystemWindowInsetLeft(), wi.getSystemWindowInsetTop(),
-                         wi.getSystemWindowInsetRight(), wi.getSystemWindowInsetBottom() };
-    } catch (Throwable t) {
-      return null;
-    }
-  }
-
-  // Fixes the padding from values the wrapper has in hand, whether they came from a dispatch or from the
-  // window's own root insets, and closes the latch so no later dispatch moves it again.
-  private void applyInsetsNow(int l, int t, int r, int b, String why) {
-    if (insetApplied) return;
-    insetApplied = true;
-    insL = l; insT = t; insR = r; insB = b;
-    if (root != null && (insL != insAppliedL || insT != insAppliedT || insR != insAppliedR || insB != insAppliedB)) {
-      root.setPadding(insL, insT, insR, insB);
-      insAppliedL = insL; insAppliedT = insT; insAppliedR = insR; insAppliedB = insB;
-      insAppliedCount++;
-      step("insets applied #" + insAppliedCount + " l=" + insL + " t=" + insT + " r=" + insR + " b=" + insB
-        + " (" + why + "); every later dispatch is counted and ignored");
-    }
-    addSurfaceIfPending();
   }
 
   private void addSurfaceIfPending() {

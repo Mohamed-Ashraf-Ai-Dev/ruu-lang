@@ -73,13 +73,26 @@ sc_within() { [ "${1:-0}" -ge 1 ] && [ "${1:-0}" -le "${2:-0}" ]; }
 # The app can only apply padding it was dispatched. applied, instances, dispatches: never more than one
 # application per instance, and an application whenever a dispatch did arrive; with no dispatch at all
 # there is nothing to apply and the app draws edge to edge (masrofy-insets.sh is the proof of that path).
-# The padding the app fixed has to be the inset its window reports. Run 48495229798 is the case the
-# second half exists for: the window said top=0 bottom=132 and the app had applied nothing, so the
-# content sat under the navigation bar. A window that reports nothing needs no application.
-sc_pad_matches() { # applied "t b" | none, window "t b" | none
-  local a=$1 w=$2
-  if [ "$w" = "none" ] || [ "$w" = "0 0" ]; then [ "$a" = "none" ] || [ "$a" = "0 0" ]; return $?; fi
-  [ "$a" = "$w" ]
+# The surface has to lie inside the system bars exactly once. There are two ways that happens and the
+# app is only responsible for one of them:
+#   - the platform fits the content to the system windows and dispatches nothing. API 30 image, run
+#     48495229798: root 1080x2063 at 0,145 on a 1080x2340 screen, no dispatch in 60 s, no padding, and
+#     the content was inside the bars the whole time. Padding here would inset it twice.
+#   - the window is drawn edge to edge and the app pads for the bars. API 36 image, run 48493788088:
+#     root 1080x2340 at 0,0, three dispatches, applied l=0 t=136 r=0 b=66 against the window's own
+#     top=136 bottom=66.
+# The root height against the screen height says which platform this is; the padding then has to be the
+# one that platform needs, and never both. applied "t b"|none, window insets "t b"|none, root h, screen h.
+sc_pad_ok() {
+  local a=${1:-none} w=${2:-none} rh=${3:-0} sh=${4:-0}
+  [ "$rh" -gt 0 ] && [ "$sh" -gt 0 ] || return 1     # nothing readable is not a pass
+  [ "$a" = "none" ] && a="0 0"
+  if [ "$rh" -lt "$sh" ]; then
+    [ "$a" = "0 0" ]                                 # the platform inset the content: no padding
+  else
+    [ "$w" = "none" ] && w="0 0"
+    [ "$a" = "$w" ]                                  # edge to edge: exactly the window's insets
+  fi
 }
 
 sc_insets_ok() { # applied, instances, dispatches that carried a non-zero inset
@@ -194,7 +207,9 @@ assert_surface_stable() { # label, seconds
     | sed -n 's/.*t=\([0-9]*\) r=[0-9]* b=\([0-9]*\)/\1 \2/p')
   window_tb=$(sc_log | grep -o 'insets top=[0-9]* bottom=[0-9]*' | tail -1 \
     | sed -n 's/insets top=\([0-9]*\) bottom=\([0-9]*\)/\1 \2/p')
-  as_check "$label: the padding the app fixed is the inset the window reports" "$label: the app fixed the padding at '${applied_tb:-nothing readable}' while its window reports '${window_tb:-nothing readable}' (applied top/bottom against the window's top/bottom, from the app's own lines). A window whose padding and insets disagree moves the surface under the program; a window that reports no inset needs no application, and one that reports an inset needs exactly that" sc_pad_matches "${applied_tb:-none}" "${window_tb:-none}"
+  root_h=$(sc_log | grep -o ' root=[0-9]*x[0-9]*' | tail -1 | sed 's/.*x//')
+  screen_h=$(adb shell wm size 2>/dev/null | tr -d '\r' | sed -n 's/.* \([0-9]*\)x\([0-9]*\)$/\2/p')
+  as_check "$label: the surface lies inside the system bars exactly once" "$label: the app fixed the padding at '${applied_tb:-nothing readable}' while its window reports '${window_tb:-nothing readable}', with the root ${root_h:-unreadable} tall on a ${screen_h:-unreadable} screen. A root shorter than the screen means the platform already fitted the content to the system windows and the app must not pad again; a root as tall as the screen means the app draws edge to edge and must pad by exactly the window's insets. Content under a bar, or padded twice, both fail here" sc_pad_ok "${applied_tb:-none}" "${window_tb:-none}" "${root_h:-0}" "${screen_h:-0}"
   as_summary "$label" 8 "$n0"
   echo "PASS surface: created 1, destroyed 0, one gfx hand-off, over $secs s idle, frame $f0 -> $f1 on a tap, inset dispatches $disp applied $applied across $instances instances"
 }
