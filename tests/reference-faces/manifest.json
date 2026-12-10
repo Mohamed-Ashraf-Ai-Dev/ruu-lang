@@ -1,0 +1,22 @@
+{
+  "why": "The reference faces are the suite's ground truth for the five fallback cases and the sysfont chain. A ground truth that arrives from a package mirror whose index depends on which machine asks is not a ground truth: at 15:17Z one runner could not resolve fonts-noto-cjk while another installed it and ran tests three minutes earlier, and a newer build of the same package changes metrics inside assertions nobody edited. A ground truth checked against a hash is one the next person can prove they are looking at.",
+  "faces": [
+    {
+      "name": "DejaVuSans.ttf",
+      "sha256": "b4c632e3cdf9acc7f28758fb5a323c8524d7fc6660d46904d9b6cbe2809c419c",
+      "bytes": 759720,
+      "vendored": "tests/reference-faces/DejaVuSans.ttf",
+      "provenance": "fonts-dejavu-core 2.37-8build1, /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf, from pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8build1_all.deb",
+      "licence": "tests/reference-faces/OFL.txt"
+    },
+    {
+      "name": "NotoSansCJK-Regular.ttc",
+      "sha256": "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a",
+      "bytes": 19484784,
+      "vendored": "tests/reference-faces/NotoSansCJK-Regular.ttc",
+      "provenance": "fonts-noto-cjk 1:20240730+repack1-1build1, the version the 15:25Z diagnostic named as the candidate: usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc from pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20240730+repack1-1build1_all.deb",
+      "licence": "tests/reference-faces/OFL.txt (SIL Open Font License 1.1)"
+    }
+  ],
+  "if_18mb_becomes_a_problem": "The answer is a separate data repository or a release asset pinned by the same hash, never a history rewrite: the font is in main, and main is not rewritten."
+}
