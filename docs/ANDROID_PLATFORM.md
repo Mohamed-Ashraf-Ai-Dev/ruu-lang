@@ -797,13 +797,20 @@ new surface: a resize or an inset change calls `nativeSurface` again, which dest
 surface and leaves the new window empty. `ruu_gfx_ready()` cannot tell you that happened, because
 ready() brings the surface up itself, so a poll of it always answers 1 and the "it was down" edge
 never occurs (that is exactly how the GPU demo ended up showing a stale frame after a recreate).
-Compare `ruu_gfx_surface_gen()` instead: it counts surface changes, so a repaint loop keeps the
-value from the last frame it drew and redraws when a later poll sees a different one.
+Compare `ruu_gfx_surface_gen()` instead: it counts the windows the wrapper has handed over, so a
+repaint loop keeps the value from the last frame it drew and redraws when a later poll sees a
+different one.
 
-The contract in one line: the generation moves when the framebuffer comes up or changes size, and
-a present does not move it. A present must not move it, or an app that polls the generation to
-decide whether to repaint would repaint on every frame and never stop. `tests/gfx_surface_gen.test.js`
-pins the contract on the host, and `fb/shim_env.c` implements it the same way.
+The contract in one line: the generation a program polls equals the number of windows it could have
+repainted for. It moves when a window is handed over, and a present does not move it - or an app
+that polls the generation would repaint on every frame and never stop. A handover that carries NO
+window (the wrapper hands in a null surface when the window goes away) does not move it either:
+a program cannot repaint for a surface that is not there, and counting that handover made a pause
+and a resume landing inside one app iteration repaint twice for one window (run 48647457192).
+`ruu_gfx_surface_sets()` and `ruu_gfx_surface_wins()` expose both counts, which is how
+`.github/ci/regen-summary.py` asserts one regeneration per window. `tests/gfx_surface_gen.test.js`
+and `tests/masrofy_host_surface.test.js` pin the contract on the host, and `fb/shim_env.c`
+implements it the same way.
 
 ## Verifying a debug APK before you hand it to anyone
 

@@ -17042,13 +17042,20 @@ static int64_t g_gfx_w = 0, g_gfx_h = 0;
 // so a poll of it always sees 1 and the "it was down" edge never happens (that is why a re-created
 // window came back blank: the app's repaint branch never ran). Compare ruu_gfx_surface_gen() instead.
 //
-// The null handover is not a surface change a program can act on, and counting it made a pause and
-// resume that land inside one app iteration look like two new windows: the app read the null's
-// generation, found the window already up by the time it asked ready(), rebuilt its canvas and
-// repainted for the window, and then did the whole thing again for the window's own generation. Run
-// 48647457192 is that pair - gens 2 and 3, both 1080x2063, 1.2 s of repainting for one window - and it
-// is why the counter means "a window was handed over" and nothing else. The null still applies
-// through the pend below, so the render thread stops touching a freed window exactly as before.
+// THE RULE, in one line: the generation a program polls equals the number of windows it could have
+// repainted for. Nothing else moves it. It has one write, in ruu_gfx_set_surface, and only when that
+// handover carries a window; the null handover applies through the pend below so the render thread
+// stops touching a freed window exactly as before, but it is not something a program can repaint for
+// and it does not count.
+//
+// The class this came from, twice in the same variable: A COUNTER MOVES FOR AN EVENT THE CONSUMER
+// CANNOT ACT ON, AND THE CONSUMER THEN ACTS ON IT TWICE. ruu_gfx_egl_up bumped this same counter, so
+// the program's own answer to a new window looked like a second new window (fixed at fa0b12d). The
+// null handover bumped it too, so a pause and resume landing inside one app iteration made the program
+// rebuild and repaint for the window, then rebuild and repaint again for the window's own generation
+// (run 48647457192: gens 2 and 3, both 1080x2063, 1.2 s of repainting for one window; fixed at
+// 50be932). Both were invisible because the resulting number looked plausible. A future write here
+// has to answer one question: could a program repaint for this? If not, it needs its own counter.
 static int64_t g_gfx_gen = 0;
 int64_t ruu_gfx_surface_gen(void) { return g_gfx_gen; }
 // What the wrapper handed us, counted where the generation is bumped and nowhere else: every call,

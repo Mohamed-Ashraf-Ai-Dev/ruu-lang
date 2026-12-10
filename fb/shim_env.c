@@ -43,8 +43,11 @@ static int s_bad_pending = 0;
 // The same wrapper-side counters the device runtime keeps: every surface handed in, and the ones that
 // carried a window. A program can only regenerate for a window, so these are what a regeneration count
 // is asserted against rather than a number of events somebody believed the test caused. The generation
-// moves only for a window, exactly as on the device: a null handover is not something a program can
-// repaint for, and counting it made one pause and resume into two regenerations (run 48647457192).
+// moves only for a window, exactly as on the device: the generation a program polls equals the number
+// of windows it could have repainted for, and a null handover is not one of them (counting it made one
+// pause and resume into two regenerations, run 48647457192). The one other write to s_gen is
+// SHIM_SURF_BAD below, which exists to be a generation change with no window behind it so a test can
+// watch the assertion refuse it; no product run sets that variable.
 static long long s_surf_sets = 0, s_surf_wins = 0;
 int64_t ruu_gfx_surface_sets(void) { return s_surf_sets; }
 int64_t ruu_gfx_surface_wins(void) { return s_surf_wins; }
@@ -431,7 +434,8 @@ void ruu_gfx_sleep(int64_t ms) {
     ruu_gfx_set_surface(0, 0);
     ruu_gfx_set_surface(0, (void*)1);
     // The bump ruu_gfx_egl_up used to make on top of the handover, for a test that has to watch the
-    // assertion refuse the defect it exists for. It is a generation bump with no surface behind it.
+    // assertion refuse the defect it exists for. It is a generation change with no window behind it -
+    // the one thing this counter must never do in a real run, replayed on purpose under an env var.
     if (getenv("SHIM_SURF_BAD")) s_bad_pending = 1;
   }
   const char* nf = getenv("SHIM_FRAMES");
