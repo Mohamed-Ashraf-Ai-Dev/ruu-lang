@@ -43,7 +43,10 @@ fn draw_one(c: &mut gfx::Canvas, fo: &Fonts, a: &state::App, which: int64, w: in
 // Paint one frame. `w` and `h` are the logical canvas size, not the surface.
 pub fn frame(c: &mut gfx::Canvas, fo: &Fonts, a: &state::App, w: int32, h: int32) {
   let p = state::pal_of(a);
-  gfx::clear(c, p.bg);
+  // The clear is a full-canvas write every frame and it is neither text, a card, a shadow nor a panel, so
+  // it was part of the unnamed remainder until bit 256 gave it a name.
+  ui::pf_clear_run();
+  if !ui::pf_clear_off() { gfx::clear(c, p.bg); }
   gfx::clear_clip(c);
   if a.trans < 1000 && a.from != a.screen {
     let e = ui::ease_out(a.trans);

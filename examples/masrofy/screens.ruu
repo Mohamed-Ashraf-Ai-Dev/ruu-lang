@@ -43,6 +43,11 @@ pub fn fab(c: &mut gfx::Canvas, a: &state::App, p: &core::Pal, w: int32, h: int3
 }
 
 pub fn chrome(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w: int32, h: int32, dx: int32, title: string, active: int64, show_fab: bool) {
+  // Bit 64 takes the app bar and the tab bar out of the frame, which is the largest piece of the frame
+  // that is neither text nor a card. The text inside the bars has its own bit, so the two overlap and
+  // are never added together.
+  ui::pf_chrome_run();
+  if ui::pf_chrome_off() { return; }
   // app bar
   ui::txt_mid(c, f, dx, title, w - state::pad(), 32, 24, p.text, 1);
   // The month under the title is the month ON SCREEN (a.mk), not today's. Every screen's content is
@@ -265,12 +270,19 @@ pub fn stats(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: in
   while c2 < 6 {
     let amt = core::sum_month_cat(&a.st.txns, a.mk, c2);
     let ry = by + 40 + (c2 as int32) * 44;
-    ui::monogram(c, f, dx, w - state::pad() - 30, ry + 12, 14, core::cat_letter(c2), 13, core::cat_color(c2), p.text);
+    // The monogram disc and the share bar are the row's drawing, priced by bit 128; the row's text has
+    // the text bit, so the two are separate classes and are never summed.
+    ui::pf_rows_run();
+    if !ui::pf_rows_off() {
+      ui::monogram(c, f, dx, w - state::pad() - 30, ry + 12, 14, core::cat_letter(c2), 13, core::cat_color(c2), p.text);
+    }
     ui::txt_mid(c, f, dx, core::cat_name(c2), w - state::pad() - 52, ry + 12, 14, p.text, 1);
     ui::txt_mid(c, f, dx, money(a, amt), state::pad() + 16, ry + 12, 13, p.text, 0);
     var pc: int64 = 0;
     if total > 0 { pc = amt * 1000 / total; }
-    ui::bar(c, dx, state::pad() + 16, ry + 26, w - 2 * state::pad() - 32, 6, pc, p.track, core::cat_color(c2));
+    if !ui::pf_rows_off() {
+      ui::bar(c, dx, state::pad() + 16, ry + 26, w - 2 * state::pad() - 32, 6, pc, p.track, core::cat_color(c2));
+    }
     c2 += 1;
   }
 }

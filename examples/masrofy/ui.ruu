@@ -12,6 +12,11 @@ import fmath;
 // class of drawing switched off and taking the difference. Counters say how many runs a screen
 // draws, which is what makes the milliseconds per call mean something.
 //   bit 1 text, bit 2 cards and their shadows, bit 4 the glow, bit 8 panels, bit 16 the chart's bars
+//   bit 32 the card's own fill, leaving its shadow; bit 64 the chrome (app bar and tab bar); bit 128 the
+//   category rows' bars and monograms; bit 256 the full-canvas clear at the top of a frame.
+// The second four exist because the first five left a third of the frame unnamed: whatever is not text,
+// not the chart, not the shadow and not a card is 34% of a steady frame, and a remainder with no class
+// on it cannot be worked on.
 //
 // PROF is false, so none of this is in the draw path of a release build: the counter and the
 // switch-off test both sit behind it. That matters twice over. The counters are module-level, and
@@ -29,6 +34,10 @@ var pf_txt_n: int64 = 0;
 var pf_card_n: int64 = 0;
 var pf_glow_n: int64 = 0;
 var pf_panel_n: int64 = 0;
+var pf_fill_n: int64 = 0;
+var pf_chrome_n: int64 = 0;
+var pf_rows_n: int64 = 0;
+var pf_clear_n: int64 = 0;
 var pf_chart_n: int64 = 0;
 
 // has_rtl is asked about every run drawn and every run measured, and the answer for a string never
@@ -56,8 +65,24 @@ pub fn pf_glow() -> int64 { return pf_glow_n; }
 pub fn pf_panel() -> int64 { return pf_panel_n; }
 pub fn pf_chart() -> int64 { return pf_chart_n; }
 pub fn pf_chart_run() { if PROF && (pf_off & 16) == 0 { pf_chart_n += 1; } }
+// The four that name the rest of the frame. Same shape as the chart's two hooks: the screen asks, a
+// release build answers false, and the drawing is the drawing it always was.
+pub fn pf_fill_off() -> bool { return PROF && (pf_off & 32) != 0; }
+pub fn pf_chrome_off() -> bool { return PROF && (pf_off & 64) != 0; }
+pub fn pf_rows_off() -> bool { return PROF && (pf_off & 128) != 0; }
+pub fn pf_clear_off() -> bool { return PROF && (pf_off & 256) != 0; }
+pub fn pf_chrome_run() { if PROF && (pf_off & 64) == 0 { pf_chrome_n += 1; } }
+pub fn pf_rows_run() { if PROF && (pf_off & 128) == 0 { pf_rows_n += 1; } }
+pub fn pf_clear_run() { if PROF && (pf_off & 256) == 0 { pf_clear_n += 1; } }
+pub fn pf_fill() -> int64 { return pf_fill_n; }
+pub fn pf_chrome() -> int64 { return pf_chrome_n; }
+pub fn pf_rows() -> int64 { return pf_rows_n; }
+pub fn pf_clear() -> int64 { return pf_clear_n; }
 pub fn pf_reset() {
-  if PROF { pf_txt_n = 0; pf_card_n = 0; pf_glow_n = 0; pf_panel_n = 0; pf_chart_n = 0; }
+  if PROF {
+    pf_txt_n = 0; pf_card_n = 0; pf_glow_n = 0; pf_panel_n = 0; pf_chart_n = 0;
+    pf_fill_n = 0; pf_chrome_n = 0; pf_rows_n = 0; pf_clear_n = 0;
+  }
 }
 pub fn pf_counts() -> string {
   return "txt " + to_string(pf_txt_n) + " card " + to_string(pf_card_n) + " glow " + to_string(pf_glow_n) + " panel " + to_string(pf_panel_n) + " chart " + to_string(pf_chart_n);
@@ -196,6 +221,12 @@ pub fn card(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int
     pf_card_n += 1;
   }
   gfx::shadow_round_rect(c, x + dx, y + 2, w, h, r, 10, shadow);
+  // The fill is priced apart from the shadow it sits on: bit 32 draws the shadow and stops. Bit 2
+  // still removes the whole card, so a probe that wants no card keeps its old meaning.
+  if PROF {
+    if pf_off & 32 != 0 { return; }
+    pf_fill_n += 1;
+  }
   gfx::fill_round_rect(c, x + dx, y, w, h, r, col);
 }
 
