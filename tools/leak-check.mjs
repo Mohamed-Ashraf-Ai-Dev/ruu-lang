@@ -133,6 +133,11 @@ const SHAPES = [
   { shape: 'bytes-concat', declAllocs: 1, expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-concat', String(k)], what: 'binary::concat of a 4-byte block, result read and released' },
   { shape: 'bytes-repeat', declAllocs: 1, expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-repeat', String(k)], what: 'binary::repeat of a 4-byte block, result read and released' },
   { shape: 'bytes-zero', declAllocs: 1, expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-zero', String(k)], what: 'binary::zero(4), result read and released' },
+  // A COPY MUST COST AN ALLOCATION, and this is the only place the language can say so: bytes have no
+  // mutator, so an aliased copy is invisible to a program that only reads. The source is built once
+  // outside the loop, so the one allocation an iteration IS the copy: the floor reds while copy returns
+  // its argument, which is what llvm did until this commit, and the slope says it is released after.
+  { shape: 'bytes-copy', declAllocs: 1, expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-copy', String(k)], what: 'binary::copy of a 4-byte block: one allocation an iteration, released' },
   // DECLARED LEAKS. These are the shapes that produced every leak number this project quotes, with
   // the number they produce printed on the row. They are red on purpose: a red line that states what
   // is still leaking is worth more than a green line that hides it. Each flips to expect: 'freed' on
