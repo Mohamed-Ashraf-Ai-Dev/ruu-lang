@@ -26,7 +26,7 @@ import { spawnSync } from 'node:child_process';
 //
 // A parser is { name, re, fields(match) }: `name` is what the refusal quotes ("no LIVE total line"),
 // `re` finds the line, `fields` turns the match into the numbers the caller asked for.
-export const COUNTER = { name: 'LIVE total', re: /LIVE total=(\d+) bytes=(\d+)/, fields: (m) => ({ blocks: Number(m[1]), bytes: Number(m[2]) }) };
+export const COUNTER = { name: 'LIVE total', re: /LIVE total=(\d+) bytes=(\d+) allocs=(\d+)/, fields: (m) => ({ blocks: Number(m[1]), bytes: Number(m[2]), allocs: Number(m[3]) }) };
 export const DFREE = { name: 'DFREE fires', re: /DFREE fires=(\d+)/, fields: (m) => ({ fires: Number(m[1]) }) };
 export const SITE = { name: 'SITE cnt', re: /SITE cnt=(\d+) bytes=(\d+)/, fields: (m) => ({ sites: Number(m[1]), bytes: Number(m[2]) }) };
 
