@@ -27,7 +27,10 @@ say() { echo "--- $*"; }
 log() { adb logcat -d 2>/dev/null | tr -d '\r'; }
 cnt() { log | grep -cF -- "$1"; }
 frames() { log | grep -o 'frame [0-9][0-9]*' | sed 's/frame //' | sort -n | tail -1; }
-surfaces() { log | grep -cE 'ruu: surface [0-9]+x[0-9]+$'; }
+# The wrapper's own line for a new surface. The tag is padded in logcat ("ruu     : surface 1080x2138"),
+# so this matches on the message alone; the first version anchored on "ruu: " and counted 0 in run
+# 48470399043 while the app was plainly logging its surface.
+surfaces() { log | grep -cE 'surface [0-9]+x[0-9]+$'; }
 
 command -v adb >/dev/null || { echo "::error::adb is not on PATH"; exit 1; }
 [ -n "$APK" ] && [ -f "$APK" ] || { echo "::error::APK is not set or does not exist: '$APK'"; exit 1; }
