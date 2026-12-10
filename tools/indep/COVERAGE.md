@@ -72,21 +72,28 @@ so it belongs in the same table.
 
 ## Status of the columns
 
-- **reached**: all 43, distribution above.
-- **can fail at all**: measured for 10 of 43 (`tools/indep/mutcheck.mjs`, seed 900), each by a
+- **reached**: all 52 of the current generator's unit types (all 43 of the earlier one, distribution
+  above).
+- **can fail at all**: measured for 52 of 52 (`tools/indep/mutcheck.mjs`, seed 900), each by a
   narrow mutation of its own generated program, each red for the expected reason with the unmutated
-  control green: `arith` (line 2: model "970" got "1455"), `bool` ("false" got "true"), `contract`
-  (two mutations: `trap [contract] precondition failed in 'withdraw0'` and `postcondition failed`),
-  `dec` ("76.3" got "144.7"), `float` ("0.75" got "2.0"), `i128` ("350680646395977" got
-  "1066912539373850480836608"), `loop` ("10" got "15"), `str` ("true" got "false"), `u64` ("49"
-  got "17"), `widths` ("-2815476092" got "-4223214138"). Red in this harness looks like a
-  model-stdout or model-exit mismatch carrying the value or the trap.
-  The remaining 33 are NOT MEASURED, and the tool prints that per unit rather than leaving it out.
-  One attempt at `str` was `count("beta", "be")` to `count("beta", "b")`, which changes nothing
-  because "beta" holds one "b" as well as one "be": it came back green and the tool refused the
-  unit, which is the tool working. The entry was replaced with one that changes the answer.
+  control green. The full run prints `measured 52 unit type(s), not measured 0, 0 failed`. The
+  first ten measured were `arith` (line 2: model "970" got "1455"), `bool` ("false" got "true"),
+  `contract` (two mutations: `trap [contract] precondition failed in 'withdraw0'` and
+  `postcondition failed`), `dec` ("76.3" got "144.7"), `float` ("0.75" got "2.0"), `i128`
+  ("350680646395977" got "1066912539373850480836608"), `loop` ("10" got "15"), `str` ("true" got
+  "false"), `u64` ("49" got "17"), `widths` ("-2815476092" got "-4223214138"). Red in this harness
+  looks like a model-stdout or model-exit mismatch carrying the value or the trap.
+  The last one, `mapset`, was the unit that held the map at 51 of 52: its obvious mutations change
+  nothing (`map_get` is asked for a key that was just set, so its fallback never runs; `map_has` is
+  asked about a literal no seed can make a key), and the mutation that works is the map length,
+  `collections::map_len(&m)` to `collections::map_len(&m) + 1`, red as `model "2" got "3"`.
+  The unmapped ceiling in that tool is now **0**, so a unit type arriving without a mutation fails
+  the workflow instead of spending slack. Two mutations were refused by the tool before they were
+  accepted, which is the tool working: `str`'s `count("beta", "be")` to `count("beta", "b")`
+  changes nothing because "beta" holds one "b" as well as one "be", and an early `mapset` attempt
+  flipped a literal that was already absent.
 - **would notice a compiler regression**: not measured for any unit.
-- The other 42 program-level mutations are not run yet.
+- Every unit type now has a program-level mutation and all of them are run.
 
 ## What this file is not
 
