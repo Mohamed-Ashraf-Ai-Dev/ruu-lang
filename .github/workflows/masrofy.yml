@@ -65,6 +65,29 @@ on:
           background and tapped again, which on a tree without the EGL rebuild after a hand-off draws
           nothing. A control that cannot fail proves nothing, so this is the run that shows the red.
         default: "false"
+      bench:
+        description: >-
+          "true" runs the host frame bench instead of the emulator work: blocks and bytes a frame
+          from the FRAMES=200/400 subtraction, the app's own ms a frame, layout calls a frame and the
+          memo ms at n=10, on the home screen and on the stats screen with the chart, at this head and
+          at 0855e36 in the same job so the two numbers come off one machine by one method.
+        default: "false"
+      build_ref:
+        description: commit to build instead of the dispatched ref (the harness still comes from the dispatched ref)
+        required: false
+        default: ""
+      apk_run_id:
+        description: run id to fetch an already-built APK from instead of building one
+        required: false
+        default: ""
+      expect_sha256:
+        description: sha256 the APK driven by this run must have (empty = do not assert)
+        required: false
+        default: ""
+      base_ref:
+        description: commit to bench beside this head
+        required: false
+        default: 0855e3678d27b4f80513557884e496279f738faa
       no_accel:
         description: >-
           "true" asks the emulator for software emulation (-accel off) and skips the KVM setup, so an
@@ -92,7 +115,84 @@ jobs:
       - name: Prove both counts in both directions
         run: bash ./.github/ci/surface-churn-selftest.sh
 
+  # The host frame bench. No emulator: it builds the app's own frame loop for the host with zig and
+  # counts what a frame allocates and how long it takes, on the home screen and on the stats screen.
+  # Two heads in one job on purpose: a number from one head on one machine is not a comparison.
+  bench:
+    name: frame bench, this head and 0855e36
+    if: ${{ inputs.bench == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # An input that is silently ignored is a green that ran nothing: bench=1 instead of bench=true
+      # skipped this job and measured nothing, and a short sha as base_ref made checkout retry and
+      # fail. Both are cheap to check here, so the job refuses them instead of skipping or half-running.
+      - name: Refuse an input the job cannot honour
+        run: |
+          set -euo pipefail
+          fail=0
+          for v in "${{ inputs.base_ref }}" "${{ inputs.build_ref }}"; do
+            [ -z "$v" ] && continue
+            if ! printf '%s' "$v" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "::error::'$v' is not a full 40-hex commit sha; checkout treats a short sha as a branch name and fails"
+              fail=1
+            fi
+          done
+          # The bench job builds the dispatch ref for its head. A build_ref it cannot honour would
+          # look accepted and measure the wrong tree, so it is refused here instead of ignored.
+          if [ "${{ inputs.bench }}" = "true" ] && [ -n "${{ inputs.build_ref }}" ] \
+             && [ "${{ inputs.build_ref }}" != "${{ github.sha }}" ]; then
+            echo "::error::the bench job benches the dispatch ref (${{ github.sha }}); build_ref ${{ inputs.build_ref }} would be silently ignored, so dispatch the bench on the ref whose code you want as head"
+            fail=1
+          fi
+          for v in "${{ inputs.bench }}" "${{ inputs.lifecycle }}"; do
+            case "$v" in true|false) ;; *) echo "::error::'$v' is not true or false"; fail=1;; esac
+          done
+          [ "$fail" = "0" ] || exit 1
+          echo "inputs are well formed"
+      - name: Check out this head
+        uses: actions/checkout@v4
+        with:
+          path: head
+      - name: Check out the tree to compare against
+        uses: actions/checkout@v4
+        with:
+          path: base
+          ref: ${{ inputs.base_ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # zig straight from the archive, not through the shared cache: on the first bench dispatch the
+      # cache restored and $HOME/zig/zig was not there, so the version check failed before anything
+      # was measured. A measurement job should not depend on a cache hit being intact.
+      - name: Install zig 0.17.1
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" -o /tmp/zig.tar.xz
+          mkdir -p "$HOME/zig"
+          tar -xJf /tmp/zig.tar.xz -C "$HOME/zig" --strip-components=1
+          v="$("$HOME/zig/zig" version)"
+          [ "$v" = "0.17.1" ] || { echo "::error::zig $v, asked for 0.17.1"; exit 1; }
+          echo "zig $v"
+          echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
+          echo "$HOME/zig" >> "$GITHUB_PATH"
+      # The bench program comes from this head, not from the older tree: the measurement has to be the
+      # same program on both sides, or the difference is the program and not the code under test.
+      - name: Copy the bench program into the tree to compare against
+        run: |
+          set -euo pipefail
+          mkdir -p base/examples/masrofy
+          cp head/examples/masrofy/framebench.ruu base/examples/masrofy/framebench.ruu
+          echo "copied the bench program into base; base keeps its own gfx, its own app and its own fill"
+      - name: Bench this head
+        working-directory: head
+        run: bash .github/ci/masrofy-bench.sh "$(git rev-parse --short=12 HEAD)" . require
+      - name: Bench the tree to compare against
+        working-directory: head
+        run: bash .github/ci/masrofy-bench.sh "$(git -C ../base rev-parse --short=12 HEAD)" ../base skip
+
   emulator:
+    if: ${{ inputs.bench != 'true' }}
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 90
     steps:
@@ -114,13 +214,29 @@ jobs:
 
       # One release key for every run, so a later build installs over an earlier one. The key lives
       # in the Actions cache, never in the repository.
+      # Build an earlier commit while the checking scripts come from the ref that was dispatched. The
+      # source and the harness are two different things and a verification run needs the old source
+      # with the new checks.
+      - name: Build an earlier commit with this ref's harness
+        if: inputs.build_ref != ''
+        run: |
+          set -euo pipefail
+          head="$GITHUB_SHA"
+          git fetch --depth=1 origin "${{ inputs.build_ref }}"
+          git checkout -q FETCH_HEAD
+          git checkout -q "$head" -- .github/ci .github/workflows .github/actions
+          echo "source being built: $(git log --oneline -1)"
+          echo "harness from: $head"
+
       - name: Cache the release keystore
+        if: inputs.apk_run_id == ''
         uses: actions/cache@v4
         with:
           path: ~/.ruu/keystore
           key: ruu-masrofy-keystore-v1
 
       - name: Build the release APK
+        if: inputs.apk_run_id == ''
         run: |
           set -euo pipefail
           mkdir -p out
@@ -138,6 +254,39 @@ jobs:
           } | tee -a out/build.log
           echo "APK=$apk" >> "$GITHUB_ENV"
 
+      # The statement the drive is asked to support is about the bytes on his phone, not about a fresh
+      # build of the same source. Fetching the artifact from the run that produced it removes the
+      # signing key from the question entirely: no keygen, no cache, no branch scope.
+      - name: Fetch the APK from an earlier run instead of building one
+        if: inputs.apk_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          gh run download "${{ inputs.apk_run_id }}" -n masrofy-apk -D out/dl --repo "$GITHUB_REPOSITORY"
+          apk=$(ls out/dl/*.apk)
+          mv "$apk" out/
+          apk=$(ls out/*.apk)
+          echo "APK: $apk (fetched from run ${{ inputs.apk_run_id }}, not built in this run)"
+          stat -c 'size: %s bytes' "$apk"
+          sha256sum "$apk"
+          echo "APK=$apk" >> "$GITHUB_ENV"
+
+      - name: Assert this run drives the delivered artifact
+        env:
+          EXPECT_SHA256: ${{ inputs.expect_sha256 }}
+        run: |
+          set -euo pipefail
+          got=$(sha256sum "$APK" | cut -d' ' -f1)
+          echo "APK sha256 $got"
+          if [ -z "${EXPECT_SHA256:-}" ]; then
+            echo "::notice::no expected sha256 given, so this run does not claim to be driving the delivered artifact"
+            exit 0
+          fi
+          echo "expected    $EXPECT_SHA256"
+          [ "$got" = "$EXPECT_SHA256" ] || { echo "::error::this run is driving $got, not the delivered $EXPECT_SHA256, so nothing it measures is about the bytes on his phone"; exit 1; }
+
       # A delivery build is only usable if it carries the same signing identity as the APK already
       # on the phone: Android refuses to install one over the other and the user has to uninstall
       # first, which throws his data away. The keystore cache is keyed by branch, so this is a real
@@ -145,7 +294,6 @@ jobs:
       # back with a different certificate. Reading the certificate out of the built APK is the only
       # answer that counts, so it runs here, on the bytes this job will hand over.
       - name: Assert the delivery signing certificate
-        if: github.ref_name == 'masrofy-app'
         env:
           CERT_SHA256: 15406c06f797236a2e754b26ea246b078d23948cd7c3730e2f73049a09f9f06e
         run: python3 .github/ci/apk-cert.py "$APK" "$CERT_SHA256"
@@ -219,6 +367,13 @@ jobs:
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-lifecycle.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: masrofy-apk
+          path: out/*.apk
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         if: always()

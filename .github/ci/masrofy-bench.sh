@@ -81,7 +81,11 @@ assert_same_gfx() {
   [ "$app" = "$probe" ] || { echo "::error::$label: the app reads gfx from [$app] and the probe from [$probe]: the probe does not test the code the app loads"; return 1; }
   echo "::notice::$label: app and probe resolve the same gfx module: $app"
 }
-assert_same_gfx || exit 1
+if [ "$probe" = "skip" ]; then
+  echo "== $label: no probe in this tree by request, so the gfx resolution check is skipped for it; the app reads $(resolve_gfx examples/masrofy/main.ruu)"
+else
+  assert_same_gfx || exit 1
+fi
 
 run_probe() {
   local d=/tmp/fp-$label
@@ -107,6 +111,45 @@ run_probe() {
 }
 run_probe || exit 1
 
+# The native blur against the Ruu blur, on the composited canvas. This is the gate for moving the shadow's
+# blur into C: until it prints mismatch=0 on every case, the Android side does not change a line.
+run_blur_probe() {
+  local d=/tmp/bp-$label
+  if [ ! -f examples/masrofy/blurprobe.ruu ]; then
+    echo "== $label: no blurprobe.ruu in this tree, so the native blur was not compared with the Ruu blur"
+    return 0
+  fi
+  rm -rf "$d"; mkdir -p "$d"
+  node bin/ruu.js build examples/masrofy/blurprobe.ruu --backend=llvm --module-root=engine/gpu \
+    --link="$SHIM" --fs-root=. --out="$d" > "$d/build.log" 2>&1 \
+    || { tail -25 "$d/build.log"; echo "::error::$label: the blur probe did not build"; return 1; }
+  "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
+    || { tail -10 "$d/err.txt"; echo "::error::$label: the blur probe exited non-zero"; return 1; }
+  cat "$d/out.txt"
+  grep -q 'blurprobe summary fixtures=' "$d/out.txt" || { echo "::error::$label: the blur probe printed no summary line"; return 1; }
+  grep -q 'blurprobe summary fixtures=[0-9]* controls=1 mismatch=0' "$d/out.txt" \
+    || { echo "::error::$label: the native blur does not draw the same canvas as the Ruu blur, or the control did not run"; return 1; }
+  # The gate has to be shown to go red, or a green means only that nothing was compared. The same
+  # fixture is rebuilt with every case given a native blur one radius larger than its reference, and
+  # the shipped comparison must report a non-zero mismatch on that build.
+  local d2=/tmp/bp-ctl-$label
+  rm -rf "$d2"; mkdir -p "$d2"
+  sed 's/, 0, false);/, 1, false);/' examples/masrofy/blurprobe.ruu > examples/masrofy/blurprobe-ctl.ruu
+  grep -q ', 1, false);' examples/masrofy/blurprobe-ctl.ruu \
+    || { echo "::error::$label: the control rewrite did not apply, so the gate was not shown to go red"; rm -f examples/masrofy/blurprobe-ctl.ruu; return 1; }
+  node bin/ruu.js build examples/masrofy/blurprobe-ctl.ruu --backend=llvm --module-root=engine/gpu \
+    --link="$SHIM" --fs-root=. --out="$d2" > "$d2/build.log" 2>&1 \
+    || { tail -20 "$d2/build.log"; rm -f examples/masrofy/blurprobe-ctl.ruu; echo "::error::$label: the blur control did not build"; return 1; }
+  rm -f examples/masrofy/blurprobe-ctl.ruu
+  "$d2/program" > "$d2/out.txt" 2>&1 || true
+  grep -qE 'blurprobe summary fixtures=[0-9]* controls=1 mismatch=[1-9]' "$d2/out.txt" \
+    || { tail -8 "$d2/out.txt"; echo "::error::$label: a wrong native radius did not make the comparison fail, so the green above is a comparison that cannot catch a wrong blur"; return 1; }
+  grep -oE 'blurprobe summary fixtures=[0-9]* controls=1 mismatch=[0-9]*' "$d2/out.txt" | tail -1
+  echo "::notice::$label: the comparison goes red when the native blur is given the wrong radius, so the gate above can catch one"
+  echo "::notice::$label: the native blur matches the Ruu blur on the composited canvas in every case"
+}
+run_blur_probe || exit 1
+
 for scr in 0 1; do
   for n in 10 200 400; do
     bench_one "$scr" "$n" || exit 1
@@ -130,14 +173,19 @@ def read(scr, n):
         sys.exit(f"::error::{label}: no LIVE total at screen {scr} frames {n}")
     sizes = {int(a): (int(b), int(c)) for a, b, c in
              re.findall(r"LIVE size=(\d+) count=(\d+) bytes=(\d+)", err)}
+    ff = re.search(r"first_frame_ms=(\d+)", out)
+    if not ff:
+        sys.exit(f"::error::{label}: the framebench line carries no first_frame_ms at screen {scr} frames {n}, so the cold first frame was not measured")
     memo = re.search(r"hits=(\d+) misses=(\d+) entries=(\d+) ms=(\d+)", m.group(4))
     mask = re.search(r"glyph_masks=(\d+) cells=(\d+) lookups=(\d+) hits=(\d+) bakes=(\d+) bake_ms=(\d+)", m.group(4))
     lays = re.search(r"lays=(\d+) cap=(\d+)", m.group(4))
-    return dict(frames=int(m.group(1)), ms=int(m.group(2)), msf=int(m.group(3)),
+    sh = re.search(r"shadow hits=(\d+) builds=(\d+) entries=(\d+) build_ms=(\d+) mask_ms=(\d+) blur_ms=(\d+)", m.group(4))
+    return dict(first=int(ff.group(1)), frames=int(m.group(1)), ms=int(m.group(2)), msf=int(m.group(3)),
                 blocks=int(t.group(1)), bytes=int(t.group(2)), sizes=sizes,
                 memo=(int(memo.group(1)), int(memo.group(2)), int(memo.group(3)), int(memo.group(4))) if memo else None,
                 mask=(int(mask.group(1)), int(mask.group(4)), int(mask.group(5))) if mask else None,
-                lays=(int(lays.group(1)), int(lays.group(2))) if lays else None)
+                lays=(int(lays.group(1)), int(lays.group(2))) if lays else None,
+                shadow=(int(sh.group(1)), int(sh.group(2)), int(sh.group(3)), int(sh.group(4)), int(sh.group(5)), int(sh.group(6))) if sh else None)
 
 names = {0: "home", 1: "stats (the chart screen)"}
 for scr in (0, 1):
@@ -149,6 +197,7 @@ for scr in (0, 1):
     print(f"   LIVE total  200: blocks {a['blocks']} bytes {a['bytes']}")
     print(f"   LIVE total  400: blocks {b['blocks']} bytes {b['bytes']}")
     print(f"   blocks/frame {(dblk/dn):.2f}   bytes/frame {(dbyt/dn):.1f}   (over {dn} frames)")
+    print(f"   first frame, cold: {a['first']} ms   (fresh app and canvas, drawn before the loop)")
     print(f"   ms/frame    200: {a['msf']}   400: {b['msf']}   delta {(b['ms']-a['ms'])/dn:.3f} ms/frame")
     if s10["memo"]:
         print(f"   memo ms/frame at n=10: {s10['memo'][3]/10:.3f}  (memo ms total {s10['memo'][3]} over 10 frames)")
@@ -160,6 +209,15 @@ for scr in (0, 1):
         print(f"   layout calls/frame (memo hits+misses) {(calls_b-calls_a)/dn:.2f}   (misses/frame {(b['memo'][1]-a['memo'][1])/dn:.2f})")
     if a["mask"] and b["mask"]:
         print(f"   glyph draws/frame (mask lookups) {(b['mask'][1]-a['mask'][1])/dn:.2f}   mask bakes/frame {(b['mask'][2]-a['mask'][2])/dn:.2f}")
+    if a["shadow"] and b["shadow"]:
+        # Cumulative at the end, because a build happens once and a delta between frame 200 and 400
+        # would hide the very thing being measured. The per-frame delta is printed beside it for the
+        # steady state, and the build is split into its silhouette and its blur: they need different
+        # fixes, so a single build_ms cannot say which one to make cheap.
+        print(f"   shadow cache, whole run: hits {b['shadow'][0]}  builds {b['shadow'][1]}  entries {a['shadow'][2]} -> {b['shadow'][2]}  build_ms {b['shadow'][3]}  of which mask_ms {b['shadow'][4]} and blur_ms {b['shadow'][5]}")
+        print(f"   shadow cache per frame (frame 200 to 400): hits {(b['shadow'][0]-a['shadow'][0])/dn:.2f}  builds {(b['shadow'][1]-a['shadow'][1])/dn:.2f}  build_ms {(b['shadow'][3]-a['shadow'][3])/dn:.2f}")
+    else:
+        print("   shadow cache: the framebench line carried no shadow block")
     if a["lays"] and b["lays"]:
         print(f"   layout cache entries {a['lays'][0]} -> {b['lays'][0]} of cap {b['lays'][1]}")
     keys = sorted(set(a["sizes"]) | set(b["sizes"]))
