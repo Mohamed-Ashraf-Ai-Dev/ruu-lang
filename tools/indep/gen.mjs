@@ -90,6 +90,7 @@ function unitArith(rng, uid) {
   const leaves = [];
   const body = [];
   const lines = [];
+  const decls = [];
   const n = 2 + ri(rng, 3);
   for (let i = 0; i < n; i++) {
     const v = int(rng, -500, 500);
@@ -99,12 +100,30 @@ function unitArith(rng, uid) {
   const e = intExpr(rng, 1 + ri(rng, 3), leaves);
   body.push(printInt(e.src));
   lines.push(e.val.toString());
+  // A second expression whose value the constant folder cannot know. The first one is all literals,
+  // so the folder computes it at compile time and the backend never sees an add: a mutation that
+  // breaks int addition in codegen reddened 0 of 10 js fixtures because of exactly that. A runtime
+  // parse is opaque to the folder, so this expression survives to the backend and the add is really
+  // executed there. Both lines stay: the folded one tests the folder, the runtime one tests codegen,
+  // and dropping either would answer only one of the two questions.
+  // A call through a helper whose body is not a literal: the folder folds literal arithmetic, and a
+  // parameter is not a literal, so the add in the expression below survives to the backend. The
+  // first attempt used string::parse_int, which is opaque too but needs the enclosing function to
+  // return a Result, and the unit functions return () - it failed to check, which the run said
+  // loudly rather than silently.
+  decls.push('fn opaque0(x: int64) -> int64 { return x; }');
+  body.push('let r0: int64 = opaque0(7);');
+  const rt = { src: 'r0', val: 7n };
+  let e2 = intExpr(rng, 1 + ri(rng, 2), [...leaves, rt]);
+  if (!e2.src.includes('r0')) e2 = { src: `${child(e2, '+', 'l')} + r0`, val: M.add(e2.val, 7n), prec: PREC['+'] };
+  body.push(printInt(e2.src));
+  lines.push(e2.val.toString());
   // one widening cast, which must not change the value
   const w = int(rng, -1000, 1000);
   body.push(`let w: int16 = ${w};`);
   body.push(printInt(`(w as int64) * 2`));
   lines.push(M.mul(w, 2n).toString());
-  return { decls: [], body, lines };
+  return { decls, body, lines };
 }
 
 function unitU64(rng, uid) {
