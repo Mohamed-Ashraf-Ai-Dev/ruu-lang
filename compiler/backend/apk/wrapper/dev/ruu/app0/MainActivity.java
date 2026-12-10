@@ -3402,6 +3402,27 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         + "); the padding is left to the instance that stays");
       return;
     }
+    // The dispatches and the window can disagree, and the window is the thing. Run 48497322971: three
+    // dispatches reported b=0, the padding was fixed at b=0, and dispatch #4 arrived 75 ms later with
+    // b=66 and was ignored - the content sat 66 px under the navigation bar for the rest of the run.
+    // On a window drawn edge to edge nothing else insets the content, so the larger of each side is
+    // taken from the root's own insets before the padding is fixed. On a window the platform has already
+    // fitted (the root shorter than the screen) those root insets describe that fitting and are not
+    // padding, so they are not read: run 48495229798 was an API 30 window with root 1080x2063 on a
+    // 1080x2340 screen reporting b=132, and padding it would have inset the content twice.
+    if (insDispatch > 0 && edgeToEdge()) {
+      int[] own = rootInsetsOrNull();
+      if (own != null) {
+        int nl = Math.max(insL, own[0]), nt = Math.max(insT, own[1]);
+        int nr = Math.max(insR, own[2]), nb = Math.max(insB, own[3]);
+        if (nl != insL || nt != insT || nr != insR || nb != insB) {
+          step("insets: the window itself reports l=" + own[0] + " t=" + own[1] + " r=" + own[2] + " b=" + own[3]
+            + " where the dispatches reported l=" + insL + " t=" + insT + " r=" + insR + " b=" + insB
+            + "; the larger of each side is fixed, because the window is drawn edge to edge and nothing else insets it");
+          insL = nl; insT = nt; insR = nr; insB = nb;
+        }
+      }
+    }
     // A top inset alone is not enough to fix the padding: run 48479473055 latched 851 ms after
     // onCreate with b=0 because only the top had been reported, and the recreated instance of the
     // same app then reported 66 - a difference that moves the surface under the program. So a latch
@@ -3453,6 +3474,33 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     surfacePending = true;
     step("start: the surface is held until the window's insets settle, so it is created once at its final size");
+  }
+
+  // True when the window is drawn edge to edge: the root is as tall as the display, so nothing has fitted
+  // the content to the system bars. On an API 30 window the decor insets the root (1080x2063 on a
+  // 1080x2340 screen, run 48495229798) and this is false.
+  private boolean edgeToEdge() {
+    try {
+      if (root == null || root.getHeight() <= 0) return false;
+      android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+      getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+      return root.getHeight() >= dm.heightPixels;
+    } catch (Throwable t) {
+      return false;
+    }
+  }
+
+  // The window's own system-bar insets, left, top, right, bottom, or null when it will not say yet.
+  private int[] rootInsetsOrNull() {
+    try {
+      if (root == null) return null;
+      android.view.WindowInsets wi = root.getRootWindowInsets();
+      if (wi == null) return null;
+      return new int[] { wi.getSystemWindowInsetLeft(), wi.getSystemWindowInsetTop(),
+                         wi.getSystemWindowInsetRight(), wi.getSystemWindowInsetBottom() };
+    } catch (Throwable t) {
+      return null;
+    }
   }
 
   private void addSurfaceIfPending() {
