@@ -37,3 +37,7 @@ compiler/backend/vendor/*/lib*.a
 screen.txt
 examples/android-lifecycle/report.txt
 examples/android-lifecycle/runs.txt
+
+# Python bytecode
+__pycache__/
+*.pyc
