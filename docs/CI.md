@@ -4,7 +4,7 @@ Seven workflows live in `.github/workflows/`.
 
 | workflow | runner | what it proves |
 | --- | --- | --- |
-| `ci.yml` | ubuntu | on a push: the smoke suite (`tests/smoke.txt`, every suite that finishes in about 20 seconds or less) and the packed tarball installing and running from a throwaway prefix. On `workflow_dispatch` or the nightly schedule: the full suite on node 20 and 22, plus the conformance suite |
+| `ci.yml` | ubuntu | on a push: the smoke suite (`tests/smoke.txt`, every suite that finishes in about 20 seconds or less) and the packed tarball installing and running from a throwaway prefix. On `workflow_dispatch` or the nightly schedule: the full suite, the conformance suite, the std differential, the fuzz lanes and the physics bench. Five jobs are marked `[nightly]` and never run on a push - see below |
 | `release.yml` | ubuntu | tag `v*`: the same checks, then the tarball and its sha256 attached to the release. Nothing goes to the npm registry (`package.json` is private) |
 | `android-emulator.yml`, `android-emulator-arm64.yml` | ubuntu (x86_64 image), macOS (arm64 image) | the two demo APKs build from source and run in an emulator, with screenshots and logcat uploaded as the `android-emulator-shots` artifact |
 | `wrapper-dex.yml` | ubuntu | rebuilds `compiler/backend/apk/wrapper/classes.dex` with `tools/build-wrapper.sh` on the battery's runner image and runs the two wrapper-dex tests against the tree |
@@ -26,6 +26,32 @@ cases, which is where a compiler change usually shows up first. Everything else 
 
 All three workflows cancel a superseded run (`concurrency` with `cancel-in-progress`) and every
 job has a `timeout-minutes`, so a hung job cannot hold a queue slot for an hour.
+
+## What a green push does not cover
+
+Five jobs in `ci.yml` run on `workflow_dispatch` and the nightly schedule. Four of them never run on
+a push to main or on a pull request at all; the physics bench runs on a push only when the pushed
+commit's message carries `[bench]`.
+
+| job | also runs when |
+| --- | --- |
+| `std differential [nightly] <slice> of <n>` | - |
+| `conformance (node 22) [nightly]` | - |
+| `conformance (native lane) [nightly]` | - |
+| `fuzz (grammar + differential) [nightly]` | - |
+| `physics bench [nightly]` | the pushed commit's message contains `[bench]` |
+
+So a green push, and a green pull request, say nothing about any of these five. Their names carry
+`[nightly]` for exactly that reason: a job that always skips otherwise reads as coverage, and a
+reader looking at a checks list has no way to tell "passed" from "never asked". The reason they are
+not on every push is cost and noise, not doubt about what they measure: the full suite, the
+conformance matrix, the std differential, the fuzz lanes and the physics bench together are longer
+than a push is worth, fuzzing on every push is how a fuzz lane gets disabled the first time it
+flakes, and the physics bench is a measurement rather than a gate.
+
+The nightly is the run that covers them: it fires at 03:00 UTC and runs all five. If you need one of
+them for a specific commit, dispatch `ci.yml` on that ref; if you need the bench with different
+sweep sizes, pass `bench-bodies` and `bench-steps`, or put `[bench]` in a commit message.
 
 ## Two rules a check has to obey
 
