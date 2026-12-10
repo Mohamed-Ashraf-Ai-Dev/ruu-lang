@@ -124,9 +124,12 @@ so it belongs in the same table.
     the two fixtures that did not notice are the ones whose arithmetic is constant-folded before
     codegen ever sees an add: `arith` and `i128`. A codegen bug in int addition is invisible to the
     fixtures whose additions happen at compile time.
-  - The parser precedence mutation is GREEN on all 102 pairs, and that is the finding: the generator
-    emits fully parenthesized expressions, so no fixture exercises operator precedence at all. A
-    precedence bug would be invisible to this corpus on every backend.
+  - The parser precedence mutation was GREEN on all 102 pairs, and that was the finding: the
+    generator emitted fully parenthesized expressions, so no fixture exercised operator precedence at
+    all. Fixed in `gen.mjs` - the parentheses now come from the documented table - and the same
+    mutation now reddens 2 of 2 pairs on the arith fixture at seed 903, a seed whose expression mixes
+    `+`, `-` and `*`: model "9124" got "11914" on interpreter and js. The gate is the same mutation
+    before and after; the difference is the corpus, not the compiler.
   - The js row is a 10-fixture subset, not the full set, and is reported as one: a js fixture that
     hangs costs its whole budget, so the full set is a later run rather than a claim now.
 - Every unit type now has a program-level mutation and all of them are run.
