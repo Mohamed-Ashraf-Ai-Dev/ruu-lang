@@ -7276,6 +7276,7 @@ class FnGen {
           const rh = this.reg();
           this.ins(`  ${rh} = load ptr, ptr ${slot.ptr}`);
           this.ins(`  call void @ruu_rt_closure_free(ptr ${rh})`);
+          FREES_EMITTED += 1;
         } else skipFree('exit-closure-helper-no-slot');
         continue;
       }
@@ -7323,7 +7324,7 @@ class FnGen {
       const name = f.name;
       const slot = this.scope.get(name);
       if (f.appendCell) {
-        if (slot && slot.append) this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
+        if (slot && slot.append) { this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`); FREES_EMITTED += 1; }
         else skipFree('append-cell-no-slot');
         continue;
       }
@@ -7332,6 +7333,7 @@ class FnGen {
           const rh = this.reg();
           this.ins(`  ${rh} = load ptr, ptr ${slot.ptr}`);
           this.ins(`  call void @ruu_rt_closure_free(ptr ${rh})`);
+          FREES_EMITTED += 1;
         } else skipFree('closure-helper-no-slot');
         continue;
       }

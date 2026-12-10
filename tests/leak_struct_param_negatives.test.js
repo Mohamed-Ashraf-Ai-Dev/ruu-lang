@@ -34,7 +34,7 @@ function shim() {
 
 const ITERATION_LOOP = /while\s+i\s*<\s*\d+/g;
 
-function run(name, iterations, so) {
+function run(name, iterations, so, accPerIter) {
   const src = readFileSync(join(fixtures, `${name}.ruu`), 'utf8');
   const before = src.match(ITERATION_LOOP) ?? [];
   assert.ok(before.length > 0, `${name}: no 'while i < N' loop to scale`);
@@ -53,12 +53,18 @@ function run(name, iterations, so) {
   assert.ok(free, `${name}: the detector reported nothing, so this row has no evidence either way: ${r.stderr}`);
   assert.equal(Number(free[2]), 0, `${name}: ${free[2]} blocks were freed twice`);
   assert.equal(Number(free[3]), 0, `${name}: ${free[3]} frees were of pointers never allocated`);
+  if (accPerIter !== undefined) {
+    // The caller reads its own value after the call, so the printed number is the check that the
+    // block the callee freed was not the block the caller then read: a use-after-free shows up here
+    // as a different number, not as a crash.
+    assert.equal(r.stdout.trim(), `acc ${(accPerIter * iterations).toFixed(1)}`, `${name}: the printed value moved, which is what a read of a freed block looks like`);
+  }
   return { blocks: Number(live[1]), bytes: Number(live[2]), stdout: r.stdout.trim(), frees: Number(free[1]) };
 }
 
 // The slope of a program between two sizes. One size is a total with a slope's name on it.
-function slope(name, so) {
-  const a = run(name, 2000, so), b = run(name, 4000, so);
+function slope(name, so, accPerIter) {
+  const a = run(name, 2000, so, accPerIter), b = run(name, 4000, so, accPerIter);
   return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000, a, b };
 }
 
@@ -90,4 +96,51 @@ test('a callee whose body is not visible at the call site still leaks, and leaks
   // body is known at the call site. The leak stays and that is the correct answer - a leak over a
   // crash in someone's program.
   assert.equal(s.blocks.toFixed(2), '3.00', `opaque_callee: ${s.blocks} blocks per iteration`);
+});
+
+// ---------------------------------------------------------------------------------------------
+// CALLER-SIDE shapes. The four above vary the callee's body; these vary what the CALLER does with
+// the local it hands over, which is where the flag's failure mode actually lives: it frees the
+// block the parameter points at, correct only while that block is a copy the call site made for the
+// pass. Each program below therefore reads its own value AFTER the call and prints it, and the
+// printed number is checked as well as the slope - a use-after-free prints a different number long
+// before it crashes.
+//
+// Measured: the call site clones (`ruuh_clone_struct$3aP`) whenever the argument's block is still
+// live, so the freed block is the clone and the caller's local is untouched. Every row below frees
+// exactly one clone per call and keeps its printed value.
+
+test('a caller that reads its local after the call keeps its value and frees only the clone', () => {
+  const so = shim();
+  const s = slope('read_after', so, 4);
+  assert.equal(s.blocks.toFixed(2), '2.00', `read_after: ${s.blocks} blocks per iteration`);
+  assert.ok(s.a.frees > 0, 'read_after: the detector saw no free at all, so this row proves nothing about the flag');
+});
+
+test('a caller that hands the same local to two callees in sequence frees no block twice', () => {
+  const so = shim();
+  const s = slope('two_calls', so, 7);
+  assert.equal(s.blocks.toFixed(2), '4.00', `two_calls: ${s.blocks} blocks per iteration`);
+  assert.ok(s.a.frees > 0, 'two_calls: the detector saw no free at all');
+});
+
+test('a caller that hands the same slot over on every iteration frees one clone per call', () => {
+  const so = shim();
+  const s = slope('slot_in_loop', so, 3);
+  assert.equal(s.blocks.toFixed(2), '2.00', `slot_in_loop: ${s.blocks} blocks per iteration`);
+  assert.ok(s.a.frees > 0, 'slot_in_loop: the detector saw no free at all');
+});
+
+test('a caller that passes a field of another struct frees the clone, not the field', () => {
+  const so = shim();
+  const s = slope('field_arg', so, 4);
+  assert.equal(s.blocks.toFixed(2), '8.00', `field_arg: ${s.blocks} blocks per iteration`);
+  assert.ok(s.a.frees > 0, 'field_arg: the detector saw no free at all');
+});
+
+test('a caller that holds a borrow of the field it passes still reads through that borrow afterwards', () => {
+  const so = shim();
+  const s = slope('alias_field', so, 4);
+  assert.equal(s.blocks.toFixed(2), '9.00', `alias_field: ${s.blocks} blocks per iteration`);
+  assert.ok(s.a.frees > 0, 'alias_field: the detector saw no free at all');
 });
