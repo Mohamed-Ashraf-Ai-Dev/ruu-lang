@@ -113,21 +113,14 @@ echo "leak-slope: no-draw control, resident pages $CTL_R200 at frame 200 -> $CTL
 excess=$((DRAW_SLOPE - CTL_SLOPE))
 echo "leak-slope: draw path above the baseline $excess bytes a frame, against the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
 grep '^mem frame 600 ' "$SHOTS/slope-draw.txt" | sed 's/^/leak-slope: counters at frame 600: /'
-# The baseline climbing at the drawing run's rate is the answer that the renderer is innocent, and it
-# is a refusal rather than a pass: nothing here can bound a draw path when the wrapper is what grows.
-if [ "$CTL_SLOPE" -ge "$DRAW_SLOPE" ] && [ "$CTL_SLOPE" -gt "$ALLOWANCE_ABOVE_CONTROL" ]; then
-  fail "the no-draw control grows $CTL_SLOPE bytes a frame against the drawing run's $DRAW_SLOPE, so the growth is not the renderer's and this step will not attribute it"
-fi
-if [ "$excess" -gt "$ALLOWANCE_ABOVE_CONTROL" ]; then
-  fail "the draw path adds $excess bytes a frame over the no-draw baseline, over the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
-fi
-echo "PASS leak-slope: the draw path adds $excess bytes a frame over the measured no-draw baseline of $CTL_SLOPE, at or under the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
 
-# THE CANVAS CUT. Read before the numbers: a per-frame growth that is a buffer sized to the canvas
-# moves when the canvas does, and per-call overhead does not. So if the scale-1 run grows at the same
-# rate as the scale-3 run, the growth is not a canvas-sized buffer, and if it grows at a third, the
-# growth scales with the canvas area and the buffer is the thing to look for. This is a shape, not a
-# second allowance: it does not change what the step passes on.
+# THE CANVAS CUT, AND WHY IT RUNS BEFORE THE VERDICT. Read before the numbers: a per-frame growth that
+# is a buffer sized to the canvas moves when the canvas does, and per-call overhead does not. If the
+# scale-1 run grows at the same rate as the scale-3 run, the growth is not a canvas-sized buffer; if it
+# grows at a third, the growth scales with the canvas area. That shape is worth having exactly when the
+# allowance refuses, which is the only time the leak is open - so the cut runs here, ahead of the
+# verdict, and a red step still reports it. It is a shape, not a second allowance.
+ran=2
 if [ -n "${SLOPE_S1_APK:-}" ]; then
   [ -f "$SLOPE_S1_APK" ] || fail "the scale-1 canvas APK is not at $SLOPE_S1_APK"
   grep -q '^mem mode 0 frames 600 scale 3$' "$SHOTS/slope-draw.txt" \
@@ -138,6 +131,7 @@ if [ -n "${SLOPE_S1_APK:-}" ]; then
   grep -q '^mem mode 0 frames 600 scale 1$' "$SHOTS/slope-s1.txt" \
     || fail "the scale-1 run's mode line does not say scale 1, so it did not draw on the smaller canvas"
   slope_of s1 S1
+  ran=3
   echo "leak-slope: canvas cut, scale 3 grew $DRAW_SLOPE bytes a frame, scale 1 grew $S1_SLOPE bytes a frame"
   if [ "$S1_SLOPE" -eq 0 ] && [ "$DRAW_SLOPE" -gt 0 ]; then
     echo "leak-slope: canvas cut reads as a canvas-sized growth: a third-size canvas grows nothing while the full one grows $DRAW_SLOPE bytes a frame"
@@ -146,8 +140,18 @@ if [ -n "${SLOPE_S1_APK:-}" ]; then
   else
     echo "leak-slope: canvas cut is between the two shapes: scale 3 $DRAW_SLOPE, scale 1 $S1_SLOPE bytes a frame"
   fi
-  echo "leak-slope: 3 ran, expected 3"
 else
   echo "leak-slope: no scale-1 canvas APK was built, so the canvas cut was skipped"
-  echo "leak-slope: 2 ran, expected 2"
 fi
+
+# The verdict comes last, so everything above is printed before the step can go red.
+# The baseline climbing at the drawing run's rate is the answer that the renderer is innocent, and it
+# is a refusal rather than a pass: nothing here can bound a draw path when the wrapper is what grows.
+if [ "$CTL_SLOPE" -ge "$DRAW_SLOPE" ] && [ "$CTL_SLOPE" -gt "$ALLOWANCE_ABOVE_CONTROL" ]; then
+  fail "the no-draw control grows $CTL_SLOPE bytes a frame against the drawing run's $DRAW_SLOPE, so the growth is not the renderer's and this step will not attribute it"
+fi
+if [ "$excess" -gt "$ALLOWANCE_ABOVE_CONTROL" ]; then
+  fail "the draw path adds $excess bytes a frame over the no-draw baseline, over the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
+fi
+echo "PASS leak-slope: the draw path adds $excess bytes a frame over the measured no-draw baseline of $CTL_SLOPE, at or under the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
+echo "leak-slope: $ran ran, expected $ran"
