@@ -17573,6 +17573,15 @@ void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
     p += 4;
   }
 }
+// One colour over a rectangle, for the shadow composite's row path: it lands k device rows of one
+// value in one call. It calls the same per-pixel blend as blend_span, row by row, so the pixels are
+// the pixels blend_span would have written. The Android side has its own copy of this, not the host
+// shim's, so it carries its own proof: the host probe proves the run logic and the shim, and the
+// device screenshots are what prove this one.
+void ruu_gfx_fb_blend_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) {
+  if (!g_fb || w <= 0 || h <= 0) return;
+  for (int64_t r = 0; r < h; r++) ruu_gfx_fb_blend_span(x, y + r, w, v);
+}
 // ruu_gfx_auto_present: called by ruu_run after main returns. If the program
 // drew to the canvas but never presented, present once and say so loudly on
 // logcat, so a black screen always comes with a reason.
