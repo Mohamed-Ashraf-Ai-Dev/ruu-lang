@@ -3559,8 +3559,8 @@ function auditFreestanding(zig, rt, dir) {
   auditCacheEvict(cacheDir);
 }
 
-    if (target) { requireVendor(ll, opts, target); return crossEmit(zig, ll, target, opts, prof); }
-    requireVendor(ll, opts, null);
+    if (target) { requireVendor(ll, opts, target, gen.firstVendorUse); return crossEmit(zig, ll, target, opts, prof, gen.firstVendorUse); }
+    requireVendor(ll, opts, null, gen.firstVendorUse);
     const dir = mkdtempSync(join(tmpdir(), 'ruu-llvm-'));
     try {
       const instrSites = !!process.env.RUU_SITE_INSTR;
@@ -3586,7 +3586,7 @@ function auditFreestanding(zig, rt, dir) {
         }
       };
       run(['cc', ...prof.irFlags, '-c', 'program.ll', '-o', 'program.o']);
-      const sqlLibs = sqliteLink(null, ll);
+      const sqlLibs = sqliteLink(null, ll, gen.firstVendorUse.get('sql'));
       // The C glue compiles only when the archive links: ruu_rt.o is one object, so its
       // sqlite3_* references would be undefined in a program that never calls sql::.
       const rtDir = rtCacheDir(zig, ['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrc, includeRoots(RUNTIME_INCLUDE_ROOTS));
@@ -4006,6 +4006,16 @@ function vendorArchive(dir, base, target) {
   return null;
 }
 const BEARSSL_DIR = new URL('./vendor/bearssl/', import.meta.url);
+// Which vendored archive a std native needs, keyed the way requireVendor names them. One home for
+// the mapping so a new archive-backed native is recorded where it is lowered and named where the
+// link refuses it.
+function vendorFamilyOf(fn) {
+  if (fn.startsWith('sql::')) return 'sql';
+  if (fn.startsWith('img::')) return 'img';
+  if (fn.startsWith('text::')) return 'text';
+  if (['net::https_get', 'net::https_post', 'net::https_get_ms', 'net::https_post_ms', 'net::ws_connect', 'net::fetch_raw'].includes(fn)) return 'bearssl';
+  return null;
+}
 const BEARSSL_INC = fileURLToPath(new URL('./inc/', BEARSSL_DIR));
 const BEARSSL_SHIM = fileURLToPath(new URL('./shim/', BEARSSL_DIR));
 // The targets a BearSSL archive actually exists for on this machine, read from the directory rather
@@ -4237,7 +4247,7 @@ const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM];
 // char*/const char* mismatch that is only a warning here is the same mismatch that reads the wrong
 // bytes on the phone. Fatal in the audit, one list, so the set has one home like the includes.
 const RUNTIME_FATAL_WARNINGS = ['-Werror=incompatible-pointer-types-discards-qualifiers', '-Werror=incompatible-pointer-types', '-Werror=int-conversion'];
-function sqliteLink(target, ll) {
+function sqliteLink(target, ll, node) {
   // Call sites only: every native build declares all sql natives, so a bare name match
   // would link the archive into programs that never touch sql::.
   if (!/call\b[^\n]*@ruu_std_sql_/.test(ll)) return [];
@@ -4246,7 +4256,7 @@ function sqliteLink(target, ll) {
   const a = fileURLToPath(new URL(`./libsqlite-${name}.a`, SQLITE_DIR));
   if (!existsSync(a)) {
     const how = target ? ` ${name} ${target.triple}` : '';
-    throw new UnsupportedByBackend('llvm', null, `this program uses sql:: but the vendored SQLite archive is not built for the ${name} target: run compiler/backend/vendor/sqlite/build.sh${how} first`);
+    throw new UnsupportedByBackend('llvm', node ?? null, `this program uses sql:: but the vendored SQLite archive is not built for the ${name} target: run compiler/backend/vendor/sqlite/build.sh${how} first`);
   }
   return [a];
 }
@@ -4281,7 +4291,7 @@ export function vendorRefusal(feature, libs, how, target) {
     ? `${feature} is not available for --target=${asked}${triple}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}).${where} Or leave ${feature.split(' ')[0]} out.`
     : `${feature} is not available on this machine: no ${libs} archive has been built for it (build it with ${how}).${where}`;
 }
-function requireVendor(ll, opts, target) {
+function requireVendor(ll, opts, target, uses) {
   // Match call sites only: the module emits a `declare` line for every std native it imports,
   // so a bare `@name(` substring also matches programs that never call the native.
   const usesNative = (prefix) => Object.entries(STD_NATIVES).some(([k, v]) => k.startsWith(prefix) && new RegExp(`\\bcall\\s[^\\n]*@${v.c}\\(`).test(ll));
@@ -4292,20 +4302,20 @@ function requireVendor(ll, opts, target) {
   // right message, and let the build continue into the linker: a fresh checkout without the
   // archive got "ld.lld: error: undefined symbol: br_ssl_client_init_full" instead of the sentence
   // that says which script builds the archive. Every need() below was affected, BearSSL included.
-  const need = (feature, libs, how) => { throw new UnsupportedByBackend('llvm', null, vendorRefusal(feature, libs, how, target)); };
-  if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh');
+  const need = (feature, libs, how, fam) => { throw new UnsupportedByBackend('llvm', uses?.get?.(fam) ?? null, vendorRefusal(feature, libs, how, target)); };
+  if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh', 'img');
   if (usesNative('text::') && !textArchives(target).libs.length) {
     // Name the ones that are actually missing: on a tree where only the arm64 HarfBuzz archive is
     // built, "build FreeType/HarfBuzz/SheenBidi" sends the reader to rebuild three archives that
     // are already there.
     const missing = textArchives(target).missing.map((m) => `lib${m}.a`).join(', ');
-    need('text:: (shaping and glyph rendering)', `FreeType/HarfBuzz/SheenBidi (missing: ${missing})`, 'the build.sh in vendor/{text,freetype,harfbuzz,sheenbidi}');
+    need('text:: (shaping and glyph rendering)', `FreeType/HarfBuzz/SheenBidi (missing: ${missing})`, 'the build.sh in vendor/{text,freetype,harfbuzz,sheenbidi}', 'text');
   }
   // Only when the runtime will actually reference BearSSL: RUU_NET_TLS follows the program's calls
   // (netDefines), so a program that never reaches TLS links no archive and must not be refused for
   // wanting one. --net-allow alone is not the test; usesTls(ll) is, and it is the same test the C
   // is compiled under.
-  if ((opts.netAllow ?? []).length && usesTls(ll) && !bearsslLink(opts, target, ll).length) need('net:: with TLS (--net-allow)', 'BearSSL', 'compiler/backend/vendor/bearssl/build.sh');
+  if ((opts.netAllow ?? []).length && usesTls(ll) && !bearsslLink(opts, target, ll).length) need('net:: with TLS (--net-allow)', 'BearSSL', 'compiler/backend/vendor/bearssl/build.sh', 'bearssl');
   // gfx:: has no vendored archive: its framebuffer lives in fb/shim_env.c, which the kit suites
   // link with --link. The runtime defines those symbols for android only, so on every other target
   // a program that touches a canvas used to die in the linker with "undefined symbol:
@@ -4341,7 +4351,7 @@ function keepIrOnFailure(dir) {
   return kept.length ? `; RUU_KEEP_IR kept the IR at ${kept[0]}` : `; RUU_KEEP_IR kept nothing: ${dir} held no program.ll`;
 }
 
-function crossEmit(zig, ll, target, opts, prof) {
+function crossEmit(zig, ll, target, opts, prof, uses) {
   if (prof.lto && (target.kind === 'android' || target.windows || target.macos)) throw new UnsupportedByBackend('llvm', null, `--lto is not supported for the ${target.name} target yet`);
   const dir = mkdtempSync(join(tmpdir(), 'ruu-cross-'));
   const run = (args, maxLines = 12) => {
@@ -4398,7 +4408,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     // 32-bit targets have no __int128, and the runtime's checked arithmetic and decimals
     // use it. clang's _BitInt(128) is the same 128-bit integer on every target (C23), so
     // the runtime is compiled with __int128 spelled as that.
-    const sqlLibs = sqliteLink(target, ll);
+    const sqlLibs = sqliteLink(target, ll, uses?.get?.('sql') ?? null);
     const defs = [
       // RUU_NO_FB follows the target, not whether a framebuffer seam is linked: a cross target
       // that links its own seam still compiles the stub branch, and its img:: calls then trap
@@ -4552,6 +4562,10 @@ class Generator {
     this.wasm = !!gopts.wasm; // extern "C" cannot be called from a wasm module
     this.ptr32 = !!gopts.ptr32; // a 32-bit target: size_t is 32 bits wide
     this.cExterns = []; // extern "C" declarations, for the module's declare lines and link diagnostics
+    // The first call site per vendored archive family (sql, img, text, bearssl). The link step
+    // refuses a program whose archive is not built, and it runs after lowering where no node
+    // exists; this is the node it names instead of pointing at nothing.
+    this.firstVendorUse = new Map();
     this.noNet = !!gopts.noNet; // the wasm build has no sockets wired up here
     this.gc = !!gopts.gc; // wasm page builds with the collector: entry points count themselves in and out
     this.wasmExports = !!gopts.wasmExports; // the wasm backend may expose `export fn` functions
@@ -5211,7 +5225,7 @@ class Generator {
   globalConst(it) {
     const v = literalOf(it.value);
     if (!v) throw new UnsupportedByBackend('llvm', it, `const '${it.name}' is not a literal; only literal const values are in the llvm backend yet`);
-    if (v.lty === 'ptr') this.consts.set(it.name, new V('ptr', this.stringGlobal(v.text), 'string', it.value.ty));
+    if (v.lty === 'ptr') this.consts.set(it.name, new V('ptr', this.stringGlobal(v.text, it), 'string', it.value.ty));
     else this.consts.set(it.name, v);
   }
 
@@ -5223,11 +5237,11 @@ class Generator {
   block(p) { return `${p}${++this.labelN}`; }
 
   // A UTF-8 string literal as a private global, escaped the way LLVM's c"..." form wants.
-  stringGlobal(s) {
+  stringGlobal(s, node) {
     // Strings are NUL-terminated C strings here, so a literal with an embedded NUL would be silently
     // cut short (and an fs path built from it would name a different file). Refuse it, as
     // io::read_line and fs::read_text already refuse NUL input.
-    if (s.includes('\0')) throw new UnsupportedByBackend('llvm', null, 'a string literal holds a NUL byte (\\u{0}), which a string cannot hold in the llvm and wasm backends');
+    if (s.includes('\0')) throw new UnsupportedByBackend('llvm', node ?? null, 'a string literal holds a NUL byte (\\u{0}), which a string cannot hold in the llvm and wasm backends');
     const hit = this.strings.get(s);
     if (hit) return hit;
     const bytes = Buffer.from(s, 'utf8');
@@ -5314,6 +5328,9 @@ class Generator {
       const subst = this.substFor(item, name);
       fields = item.fields.map((f) => ({ name: f.name, ty: this.resolveSyntax(f.ty, subst) }));
     } else {
+      // No position on purpose: a backend-internal type lookup. The checker resolves every type name
+      // before lowering, so no program reaches this; if one ever does, that is a compiler bug and the
+      // name in the message is the lead, not a source line.
       throw new UnsupportedByBackend('llvm', null, `no struct named '${name}' is known to the llvm backend`);
     }
     for (const f of fields) {
@@ -5340,6 +5357,7 @@ class Generator {
       const subst = this.substFor(item, name);
       variants = item.variants.map((v) => ({ name: v.name, types: v.fields.map((f) => this.resolveSyntax(f, subst)) }));
     } else {
+      // No position on purpose, for the same reason as the struct lookup above.
       throw new UnsupportedByBackend('llvm', null, `no enum named '${name}' is known to the llvm backend`);
     }
     for (const v of variants) {
@@ -5478,6 +5496,10 @@ class Generator {
   dynCloneName(traitName) {
     return this.helper(`dynclone_${traitName}`, (fname) => {
       const methods = this.env?.traitSigs?.get?.(traitName);
+      // No position on purpose: this runs while a helper is being generated, where no source node
+      // is in scope. Carrying one means threading it through cloneName and the four call sites that
+      // ask for a dyn clone (8197, 8204, 9456, 5476 in the tree at this commit), each of which is
+      // already wrapped in at() and would attach it for free if this threw BackendRefusal instead.
       if (!methods) throw new UnsupportedByBackend('llvm', null, `copying a '${traitName}' trait object is not in the llvm backend yet`);
       const f = new LLFn(this);
       const vt = f.reg();
@@ -7138,6 +7160,8 @@ class FnGen {
 
   wipeShield(name, keepText) {
     const b = this.scope.get(name);
+    // No position on purpose: a shield is wiped from scope cleanup, which runs after the scope's
+    // last statement and has no node; the binding's declaration site is not kept on the entry.
     if (!b || b.lty !== 'ptr') throw new UnsupportedByBackend('llvm', null, `shield binding '${name}' is not a secret this backend can wipe`);
     const cur = this.reg();
     this.ins(`  ${cur} = load ptr, ptr ${b.ptr}`);
@@ -9994,6 +10018,10 @@ FnGen.prototype.call = function (e) {
     if (this.g.wasm && t.fn.startsWith('text::')) throw new UnsupportedByBackend('llvm', e, `'${t.fn}' is not in this build target: text:: shapes and rasterizes with vendored FreeType, HarfBuzz and SheenBidi (the native llvm targets have it; wasm cannot call C libraries)`);
     if (this.g.noRandom && (t.fn.startsWith('crypto::random_') || t.fn === 'crypto::ed25519_generate')) throw new UnsupportedByBackend('llvm', e, `'${t.fn}' is not in this build target: no entropy source is wired up there`);
     if (e.args.length !== n.args.length) throw new UnsupportedByBackend('llvm', e, `'${t.fn}' called with ${e.args.length} argument(s)`);
+    {
+      const fam = vendorFamilyOf(t.fn);
+      if (fam && !this.g.firstVendorUse.has(fam)) this.g.firstVendorUse.set(fam, e);
+    }
     {
       const hot = this.hotMathCall(e, t.fn);
       if (hot) return hot;

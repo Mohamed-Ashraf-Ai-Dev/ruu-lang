@@ -515,3 +515,29 @@ Limits, stated plainly:
 - `-fcf-protection` leaves no `.note.gnu.property` in the final file (the linker drops it because `program.o` is built from IR), so the kernel will not enforce CET for the process. The landing pads are present in the code.
 - On the Android `.so` and the Windows `.exe` only the optimization level, `-g` and symbol stripping of a mode apply. The js backend ignores `--mode` and `--lto` and says so. The wasm backend takes `--mode=debug` (keep the debug sections and the name section) against every other mode (strip them), still applies none of a mode's other flags, and says so for `--lto` and for modes other than `debug` and `release`. The `audit` gate still runs for both.
 - Hardening makes exploitation harder. It does not stop someone reverse engineering a binary: a stripped native Ruu program can still be disassembled, and its strings are readable.
+
+## Which refusals carry a position, and which cannot
+
+An `E-BACKEND` refusal names a file, a line and a column when the thing it refuses is a
+construct in the program: `file.ruu:3:12: error[E-BACKEND]: llvm cannot compile Call at 3:12: ...`.
+The position comes from the node the backend was lowering, and a refusal raised without one
+prints `cannot compile this node` and no position. That is correct for the refusals below, and
+adding a position to one of them would point at a source line that has nothing to do with the
+failure:
+
+| refusal | why it has no position |
+|---|---|
+| `zig cc toolchain not found on this machine` | about the machine, not the program |
+| `--link library not found` / `--link was given but the program declares no extern "C"` | about a flag and the link |
+| `building with --mode=... failed` | the compiler that failed printed its own diagnostics |
+| `unknown --target '...'` | about a flag |
+| `the C library ... carries sanitizer instrumentation` | about a library the link found |
+| `cross-compiling for ... failed` | the cross compiler printed the reason |
+| `--lto is not supported for ...` | about a flag and a target |
+| `--jni-class '...' is not a Java class name` / `--android-gfx only applies to an Android target` | about a flag |
+
+Refusals that are about the program do carry a position, and a change to one of them keeps it:
+the duplicate-`extern "C"` refusal names the second declaration, a string literal holding a NUL
+byte names the const or the expression it is written in, and the type-keyed helper refusals
+(`to_string`, equality, clone) are raised as `BackendRefusal` and converted at the `at(node, ...)`
+that asked for the helper, so they name the expression that needed it.

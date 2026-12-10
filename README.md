@@ -52,8 +52,10 @@ attaches one:
     ruu 1.0.0 (build 1.0.0-<short sha>)
 
 What ships in the package is `bin/`, `compiler/`, `std/`, `crypto/`, `examples/`, `docs/`,
-`engine/`, `README.md`, `CONTRIBUTING.md`, `LICENSE` and `CHANGELOG.md`. `crypto/` is in there because `std/` imports it;
-the examples are in there so `ruu run` has something to run on day one:
+`engine/`, `fb/`, `tools/wrapper-src-digest.mjs`, `README.md`, `CONTRIBUTING.md`, `LICENSE` and
+`CHANGELOG.md`. `crypto/` is in there because `std/` imports it; `fb/` is the host framebuffer seam
+`gfx::` programs link; `tools/wrapper-src-digest.mjs` is the dex source digest the APK builder
+imports; the examples are in there so `ruu run` has something to run on day one:
 
     $ ls /tmp/prefix/lib/node_modules/ruu-lang/examples
     bank.ruu  fib.ruu  hash_tool.ruu  interest.ruu  ...
@@ -64,7 +66,15 @@ the `PATH`. `ruu backends` says whether each can run here. The `interpreted` and
 backends need nothing but node.
 
 If `ruu` is not on your PATH after a global install, your npm prefix is not on it either:
-`npm config get prefix` prints the prefix, and `<prefix>/bin` is the directory to add.
+`npm config get prefix` prints the prefix, and `<prefix>/bin` is the directory to add. A global
+install also writes into that prefix, so a prefix the current user cannot write to fails with
+`EACCES`; `npm config set prefix ~/.npm-global` (then add `~/.npm-global/bin` to `PATH`) gives you
+a user-owned one, and `npm help config` documents the setting. The standalone tarball needs no
+npm at all.
+
+The npm and checkout paths both need Node.js 20 or newer; on a machine without it they stop at a
+bare `node: command not found` before anything of Ruu runs. The standalone tarball is the path
+that needs no Node.js at all.
 
 ## Try it in five minutes
 
@@ -324,10 +334,11 @@ because a closure that only uses the `Vec` through the whitelist takes ownership
 exit. Not measured yet: a `Vec` passed to a callback or a method the freeing rule does not cover,
 and the web page's own allocations on wasm. `docs/STABILITY.md` has the numbers and the method.
 
-Native binaries on Linux are built position-independent (PIE) with RELRO and stripped,
-statically linked against musl. That is a hardened link, not a security audit of the generated
-code. The Windows `.exe` and the Android `.so` that `--target` produces are built
-and inspected, but they have never been run.
+A native build on Linux is position-independent (PIE) with RELRO and stripped, linked against
+the host's libc; `--target=x86_64-linux`, `--target=aarch64-linux` and `--target=armv7-linux`
+build static musl binaries instead, which need no libc on the machine that runs them. That is a
+hardened link, not a security audit of the generated code. The Windows `.exe` and the Android `.so`
+that `--target` produces are built and inspected, but they have never been run.
 
 Both need a zig toolchain at build time. Without one the tests that execute native and
 WebAssembly artifacts cannot run, so `npm test` is red for a missing toolchain rather than for

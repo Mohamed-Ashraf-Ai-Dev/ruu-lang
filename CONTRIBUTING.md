@@ -23,6 +23,29 @@ For the full suite, put a zig toolchain on the `PATH`. The `llvm` backend drives
 fail where they assert a build (docs/STABILITY.md); with one, the whole suite passes.
 `docs/BACKENDS.md` has the details.
 
+Past zig, several suites need something a bare machine does not have. Each skips with a reason
+when it is absent (a missing zig is the exception: it fails its lanes instead of skipping). To
+run them all:
+
+- the vendored C archives that `text::`, `sql::`, `img::` and `net::https_*` link. The tree
+  carries their sources, not the archives; build them with the zig above:
+
+      cd compiler/backend/vendor
+      export RUU_ZIG=/tmp/zig/zig RUU_VENDOR_HOST_ONLY=1
+      ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libbearssl-host.a )
+      for d in freetype harfbuzz sheenbidi text sqlite; do ( cd "$d" && sh build.sh ); done
+      ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
+
+- the two reference faces `tests/fallback_cases.test.js` compares against, as
+  `DejaVuSans.ttf` and `NotoSansCJK-Regular.ttc` in `/tmp/realfont` (Ubuntu's
+  `fonts-dejavu-core` and `fonts-noto-cjk`), which is where the release workflow puts them;
+- a Java compiler for the bridge suites, `javac` or an ECJ jar in `RUU_ECJ`, and
+  `RUU_JVM_LIB` pointing at a `libjvm.so` for `tests/bridge_host.test.js`;
+- a Chrome binary for the browser suites.
+
+A skip is not a pass in CI: `tools/skip-gate.mjs` fails a lane for any skip whose reason
+`tests/skip-allowlist.txt` does not carry.
+
 ## Where things live
 
     bin/ruu.js                 the CLI: argument parsing and the seventeen commands
