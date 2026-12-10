@@ -429,3 +429,42 @@ signature, and it is the opposite of the boundary mutation's signature in the se
 
 Run shape, stated because the numbers depend on it: the same four chunks as the llvm row, with the
 two fixtures that die by signal measured alone so their budget could not swallow a neighbour.
+
+## The boundary row at all 52 fixtures
+
+The wasm-only mutation - the harness reporting exit 0 whatever the program did - measured on every
+fixture. Baseline 48 of 52 green, the same four refusals. Result: **2 of 48 green pairs red, both by
+the wrong termination**: `trap` and `contractfail`, each "the model expects a trap and the program
+exited 0". llvm, measured in the same invocation on one chunk of 26 pairs, was 0 of 26.
+
+That is the whole red set, and its size is the point. A boundary defect that swallows termination
+cannot be seen by any fixture that exits cleanly, however many there are, because a program that
+should have run to the end and did looks identical whether the boundary reports its status correctly
+or not. Two fixtures in the corpus carry that dimension, and both of them are the ones whose expected
+answer is "this must stop".
+
+So the boundary row is a coverage statement about the corpus as much as about the backend: the wasm
+boundary is exercised, and only the two fixtures that declare a non-clean termination can report it.
+Every other fixture in the corpus is silent on this surface, not because it passed a check but
+because it never made one.
+
+## A native green is not the stronger claim
+
+Observation, with its limits attached, because it is the kind of sentence that gets quoted without
+them.
+
+Same deliberately corrupted lowering, same fixture: `leakcopy` and `leakstr` never terminate on llvm
+and die by a signal within seconds on wasm. The native build lets a broken program run; the sandboxed
+runtime stops it. So for a memory-error class, a green on wasm is a stronger statement than a green
+on llvm, and "tested on llvm" is not the stronger claim it reads as. Anyone comparing the two columns
+should read them the other way round for that class.
+
+The limits, which are part of the observation:
+
+- It comes from a corrupted lowering written for this row. It says how the two runtimes respond to a
+  bad program, not that any shipped defect behaves this way.
+- It is one fixture pair, not a survey. Nothing here counts how often native execution outruns a
+  sandboxed one, and no figure is offered for that.
+- It says nothing about the classes where llvm is the stricter check, which is most of them: a native
+  build reports wrong values a sandbox cannot see, because the sandbox has no idea what the program
+  meant to print.
