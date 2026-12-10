@@ -211,6 +211,9 @@ export const SIGNATURES = {
   'string::repeat': { params: ['string', 'uint32'], ret: 'string' },
   'string::slice': { params: ['string', 'uint64', 'uint64'], ret: 'Result<string>' },
   'string::char_len': { params: ['string'], ret: 'uint64' },
+  // Non-cryptographic content hash: table keys and cheap comparison, never security, and the
+  // algorithm may change between releases - the name says what it is for, not which function it is.
+  'string::hash': { params: ['string', 'int64'], ret: 'int64' },
   'string::byte_len': { params: ['string'], ret: 'uint64' },
   'string::chars': { params: ['string'], ret: 'Vec<string>' },
   'string::reverse': { params: ['string'], ret: 'string' },

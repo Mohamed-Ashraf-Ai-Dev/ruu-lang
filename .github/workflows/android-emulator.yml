@@ -240,7 +240,7 @@ jobs:
         run: |
           set -euo pipefail
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(find "$ANDROID_HOME"/cmdline-tools -maxdepth 3 -path '*/bin/sdkmanager' 2>/dev/null | sort | sed -n '1p')"
           AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
           IMAGE="system-images;android-${{ inputs.api_level || '30' }};${{ inputs.system_image || 'google_apis' }};x86_64"
           echo "system image: $IMAGE"
@@ -298,7 +298,7 @@ jobs:
           fi
           abilist=$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')
           echo "abilist: $abilist" | tee /tmp/abi.txt
-          apk=$(ls out/nogate/*.apk 2>/dev/null | head -1)
+          apk=$(find out/nogate -maxdepth 1 -type f -name "*.apk" 2>/dev/null | sort | sed -n "1p")
           if [ -n "$apk" ] && adb install -r "$apk" >/tmp/abi-install.txt 2>&1; then
             abi=$(adb shell dumpsys package dev.ruu.nogate | tr -d '\r' | awk -F= '/primaryCpuAbi=/{print $2; exit}')
             echo "primaryCpuAbi: $abi" | tee -a /tmp/abi.txt
