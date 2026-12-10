@@ -5,6 +5,7 @@ backend-js-argon2
 backend-js-propagation
 docs_transcripts
 epipe_exit
+forward_write_failure
 fuzz_ownership
 img_native_trap
 interp-fat-frames
