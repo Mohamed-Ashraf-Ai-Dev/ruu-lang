@@ -1,0 +1,9 @@
+// Control 2: the local is mentioned twice - pushed and then read - so the Vec cannot claim it; the
+// local keeps its own owner and the Vec must not free the slot.
+fn main() -> Result<()> {
+  var v: Vec<string> = Vec::new();
+  var s = to_string(9);
+  v.push(s);
+  print("s=" + s);
+  return core::ok(());
+}
