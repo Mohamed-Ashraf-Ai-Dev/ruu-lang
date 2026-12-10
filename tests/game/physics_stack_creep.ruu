@@ -1,44 +1,9 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// A box that lands on a floor does not stay where it was put, and in a stack it walks.
-//
-// Measured on js, 600 steps at 1/60, sleeping off so only the solver can move anything, friction 0.5
-// unless an arm says otherwise, one 1x1 box on a 40 x 1 static floor:
-//
-//   placed exactly on the surface      dx  0.0          dy  0.0
-//   placed 0.001 above                 dx -0.000506     dy  0.001764   angle -0.001520
-//   placed 0.01 above                  dx -0.001905     dy  0.012572   angle -0.004853
-//   placed 0.001 above, friction 0     dx  0.0          dy  0.002067   angle -0.002132
-//   a 1.0 circle, 0.001 above          dx  0.0          dy  0.001000   (exactly the gap)
-//   a 1.0 circle, 0.01 above           dx  0.0          dy  0.010000   (exactly the gap)
-//
-// Three things fall out of that table and this file asserts the first two and records the third.
-//
-// ONE, the lateral drift needs friction. With friction 0 the box ends at dx 0.0 exactly and still
-// tilts, so the tilt is the manifold's and the sideways movement is friction acting on it. A circle,
-// whose single contact has its normal through the centre and so no torque arm, is exactly 0.0 with
-// friction on. The circle is the control: it is what "no torque arm" looks like with everything else
-// the same.
-//
-// TWO, the drift scales with the drop. Four times the gap gave 3.8 times the drift on the same box.
-//
-// THREE, AND NOT UNDERSTOOD, so it is recorded rather than explained: the tilt peaks at half-width 0.5
-// and falls at both ends. half-width 0.05 gives dx -0.000128 and angle -0.000257; 0.5 gives -0.000506
-// and -0.001520; 2.0 gives -0.000256 and -0.000633; 8.0 gives -0.000083 and -0.000166. "Wider box,
-// longer torque arm" is WRONG and is not the mechanism. What holds in every arm is the ratio: dx is
-// about a third to a half of the angle, which is what a body of half-height 0.5 would move sideways if
-// it rolled through that angle while in contact.
-//
-// THE DEFECT, and it is why this file exists: the drift accumulates up a stack. Twenty 1x1 boxes with a
-// 0.001 gap between each, every one starting at x 0, settled for 600 steps:
-//   box 0   dx -0.000229   angle -0.000318
-//   box 9   dx -0.020230   angle -0.005484
-//   box 19  dx -0.111336   angle -0.013896
-// The top box has walked 11 per cent of its own width. That is not a settling artefact that stops; it
-// is a per-level gain, about 0.0055 a level near the top, and it is what a tall stack in a game would
-// look like leaning over.
-//
-// The last case asserts that the drift is there and is large, not that it is right. When the solver is
-// fixed the case goes red on purpose and whoever fixes it updates the number and the table above.
+// Before the speculative face manifold fix (JS, 600 steps), the 20-box stack had four small,
+// non-monotone bottom offsets, then grew monotonically in magnitude from level 4 (0.002075) to
+// 19 (0.111336), a factor of 53.7 over 15 levels. A ten-box stack also exceeded 0.01 (0.023888).
+// After the fix the bottom, tenth and top offsets are 0.0. The old drift/tilt existence checks
+// described the defect: a level, centered drop has no lateral asymmetry to excite either one.
 import physics;
 import glmath;
 
@@ -79,6 +44,51 @@ fn disc(gap: float64) -> Settled {
   return Settled { dx: physics::x(&w, b), dy: physics::y(&w, b) - (9.0 - gap), angle: 0.0 };
 }
 
+fn first_face_contact() -> int64 {
+  var w = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let f = physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  let b = physics::add_box(&mut w, 0.0, 8.999, 1.0, 1.0, 1.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  let pair = physics::pair_index(&w, f, b);
+  let n = physics::pair_points(&w, pair);
+  let a = physics::angle(&w, b);
+  let spin = physics::angular_velocity(&w, b);
+  return check("first speculative face contact has two points and no spin", n == 2 &&
+    physics::pair_sep(&w, pair, 0) > 0.0 && physics::pair_sep(&w, pair, 1) > 0.0 &&
+    a == 0.0 && spin == 0.0,
+    "points " + to_string(n) + " angle " + to_string(a) + " angular velocity " + to_string(spin));
+}
+
+fn motion_control() -> int64 {
+  // a box dropped from a height must fall
+  var w = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_sleep(&mut w, false, 0.05, 0.05, 0.5);
+  let f = physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w, f, 0.5);
+  let b = physics::add_box(&mut w, 0.0, 6.0, 1.0, 1.0, 1.0);
+  var i: int64 = 0;
+  while i < 30 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let fell = physics::y(&w, b) - 6.0;  // y grows downward in this world, so a fall is positive
+
+  // a box on a frictionless 30 degree slope must slide
+  var s = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut s, 1.0 / 60.0);
+  physics::set_sleep(&mut s, false, 0.05, 0.05, 0.5);
+  let ramp = physics::add_static_box(&mut s, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut s, ramp, 0.0);
+  physics::set_rotation(&mut s, ramp, 0.5235987755982988);
+  let c = physics::add_box(&mut s, 0.0, 6.0, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut s, c, 0.0);
+  var j: int64 = 0;
+  while j < 60 { physics::step(&mut s, 1.0 / 60.0); j += 1; }
+  let slid = glmath::abs(physics::x(&s, c));
+
+  return check("a box falls and a box on a frictionless incline slides", fell > 0.5 && slid > 0.1,
+    "fell " + to_string(fell) + " slid " + to_string(slid));
+}
+
 fn main() {
   var fails: int64 = 0;
   let b1 = one(0.001, 0.5);
@@ -92,13 +102,15 @@ fn main() {
     glmath::abs(c2.dx) == 0.0 && glmath::abs(c2.dy - 0.01) < 1.0e-12,
     "gap 0.001: dx " + to_string(c1.dx) + " dy " + to_string(c1.dy) + "; gap 0.01: dx " + to_string(c2.dx) + " dy " + to_string(c2.dy));
 
-  fails += check("a box with no friction does not move sideways either, though it still tilts",
-    glmath::abs(bf.dx) == 0.0 && glmath::abs(bf.angle) > 1.0e-4,
-    "dx " + to_string(bf.dx) + " angle " + to_string(bf.angle));
-
-  fails += check("with friction the same box drifts, and four times the drop gives more drift",
-    glmath::abs(b1.dx) > 1.0e-4 && glmath::abs(b2.dx) > glmath::abs(b1.dx) * 3.0,
-    "gap 0.001 dx " + to_string(b1.dx) + ", gap 0.01 dx " + to_string(b2.dx));
+  fails += check("a level box without friction lands without tilt or sideways drift",
+    bf.dx == 0.0 && bf.angle == 0.0 && glmath::abs(bf.dy - 0.001) < 1.0e-12,
+    "dx " + to_string(bf.dx) + " angle " + to_string(bf.angle) + " dy " + to_string(bf.dy));
+  fails += check("friction does not tip or move a level box sideways at either drop height",
+    b1.dx == 0.0 && b2.dx == 0.0 && b1.angle == 0.0 && b2.angle == 0.0 &&
+    glmath::abs(b1.dy - 0.001) < 1.0e-12 && glmath::abs(b2.dy - 0.01) < 1.0e-12,
+    "gap 0.001 dx " + to_string(b1.dx) + " dy " + to_string(b1.dy) + ", gap 0.01 dx " + to_string(b2.dx) + " dy " + to_string(b2.dy));
+  fails += first_face_contact();
+  fails += motion_control();
 
   var w = physics::new(0.0, 10.0);
   physics::set_fixed_dt(&mut w, 1.0 / 60.0);
@@ -119,16 +131,7 @@ fn main() {
   let d9 = physics::x(&w, ids[9]);
   let d19 = physics::x(&w, ids[19]);
 
-  fails += check("the drift accumulates up a stack: the top of twenty has walked a tenth of its own width",
-    glmath::abs(d19) > 0.05 && glmath::abs(d19) > glmath::abs(d9) && glmath::abs(d9) > glmath::abs(d0),
-    "bottom " + to_string(d0) + ", tenth " + to_string(d9) + ", top " + to_string(d19));
-
-  // THE BOUND, written before the fix and red on purpose. The acceptance bar for the drift is that
-  // after twenty 1x1 levels every box is still within one per cent of a width (0.01 units) of where it
-  // started; 0.01 units is 0.6 px at the 60 px/unit the game draws at, so a passing box has not visibly
-  // moved. The assertion above records that the drift EXISTS and is large; it cannot tell better from
-  // worse, because a solver that made the drift twenty times larger would still satisfy it. This one can.
-  // Today it fails at 0.111336 on the top box, which is 11 per cent of a width, and that is the point.
+  // Every box stays within 1% of a box width (0.6 pixels at 60 pixels per unit).
   var worst = 0.0;
   var j: int64 = 0;
   while j < 20 {
@@ -137,7 +140,7 @@ fn main() {
     j += 1;
   }
   fails += check("every box in the stack stays within one per cent of a width of where it started",
-    worst <= 0.01, "worst |dx| " + to_string(worst));
+    worst <= 0.01, "worst |dx| " + to_string(worst) + ", bottom " + to_string(d0) + ", tenth " + to_string(d9) + ", top " + to_string(d19));
 
   print("FAILS " + to_string(fails) + "\n");
 }
