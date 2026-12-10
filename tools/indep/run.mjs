@@ -141,12 +141,40 @@ export function firstDiffLine(a, b) {
   return null;
 }
 
+// A build refusal is the third kind of termination, next to a clean exit and a trap: the backend
+// declines to build the program and says why, carrying an error code. A fixture declares it as
+// termination { kind: 'refused', code: 'E-BACKEND', backends: ['llvm', 'wasm'] }. On a listed
+// backend the build must be refused carrying that code; on any other backend the ordinary
+// lines/exit/trap expectation applies, so a refusal there is a finding too.
+//
+// A refusal the fixture does not declare is recorded in the REFUSED column and no assertion looks
+// at it. That is the gap this kind exists to close: a program a backend cannot build is not a hang
+// and not a clean exit, and without a declaration nothing says which of the two it was meant to be.
+export function vsRefusal(expected, backend, outcome) {
+  const t = expected && expected.termination;
+  if (!t || t.kind !== 'refused') return null;
+  if (!t.code) return { cls: 'undeclared-termination', detail: 'a refused termination must name the error code the refusal carries' };
+  const listed = Array.isArray(t.backends) && t.backends.includes(backend);
+  if (listed && outcome.built) {
+    return { cls: 'model-refusal', detail: `${backend} was declared to refuse this program with ${t.code}, and it built it` };
+  }
+  if (!listed && !outcome.built) {
+    return { cls: 'model-refusal', detail: `${backend} was not declared to refuse this program, and it refused the build: ${String(outcome.stderr ?? '').split('\n')[0]}` };
+  }
+  if (!listed) return null;
+  const line = String(outcome.stderr ?? '').split('\n').find((l) => l.includes(t.code));
+  if (!line) {
+    return { cls: 'model-refusal', detail: `${backend} refused the build without ${t.code}: ${String(outcome.stderr ?? '').split('\n')[0]}` };
+  }
+  return null;
+}
+
 // Compare a run against the model's expectation. Returns null when they agree, else a detail.
 export function vsModel(run, expected) {
   // A fixture that declares no expected termination is red, never clean. Defaulting here would make
   // "expects a clean exit" and "never thought about it" the same thing, and the second is an omission
   // that no value comparison can report.
-  if (!expected.termination || !['clean', 'trap'].includes(expected.termination.kind)) {
+  if (!expected.termination || !['clean', 'trap', 'refused'].includes(expected.termination.kind)) {
     return { cls: 'undeclared-termination', detail: 'this fixture declares no expected termination, so a clean exit would be assumed rather than asserted' };
   }
   const got = linesOf(run.stdout);
@@ -235,11 +263,15 @@ export function compareFile(file, opts, expected, unitNames) {
       }
       if (isBackendRefusal(b.build.stderr)) {
         res.refused[backend] = b.build.stderr.split('\n').find((l) => /E-BACKEND/.test(l))?.trim() ?? 'E-BACKEND';
+        const d = vsRefusal(expected, backend, { built: false, stderr: b.build.stderr });
+        if (d) res.findings.push({ ...d, target: backend });
         continue;
       }
       res.findings.push({ cls: 'build-failed', target: backend, detail: b.build.stderr.split('\n').slice(0, 3).join(' | ') });
       continue;
     }
+    const builtDeclaredRefused = vsRefusal(expected, backend, { built: true });
+    if (builtDeclaredRefused) res.findings.push({ ...builtDeclaredRefused, target: backend });
     let run = b.run;
     if (run.timedOut) {
       const again = build(file, backend, root, opts.slow);

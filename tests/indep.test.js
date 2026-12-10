@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import * as M from '../tools/indep/model.mjs';
 import { genProgram, UNIT_NAMES } from '../tools/indep/gen.mjs';
 import { CASES, runCases } from '../tools/indep/neg.mjs';
-import { vsModel, vsRef, runInterp, check, parseTrap } from '../tools/indep/run.mjs';
+import { vsModel, vsRef, vsRefusal, runInterp, check, parseTrap } from '../tools/indep/run.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-indep-t-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -130,6 +130,27 @@ test('comparator: a doctored run is reported as a divergence, and an honest one 
   assert.equal(vsRef(ref, { stdout: Buffer.from('a\nb\n'), status: 0, trap: null }), null);
   assert.match(vsRef(ref, { stdout: Buffer.from('a\nc\n'), status: 0, trap: null }), /stdout line 2/);
   assert.match(vsRef(ref, { stdout: Buffer.from('a\nb\n'), status: 0, trap: { line: 1, col: 1, message: 'x' } }), /trap/);
+});
+
+// The third kind of termination: a build refusal carrying its error code. Both directions, because
+// a kind nobody has seen refuse is not a kind: a declared refusal that carries the code is clean, a
+// declared refusal that carries another code is a finding, a backend declared to refuse that builds
+// anyway is a finding, and a backend that refuses without being declared is a finding too.
+test('comparator: a declared build refusal is checked against its error code, both directions', () => {
+  const declared = { termination: { kind: 'refused', code: 'E-BACKEND', backends: ['llvm', 'wasm'] } };
+  const refusal = { built: false, stderr: "prog.ruu:6:40: error[E-BACKEND]: llvm cannot compile Call at 6:40\n" };
+  assert.equal(vsRefusal(declared, 'llvm', refusal), null);
+  assert.equal(vsRefusal(declared, 'wasm', refusal), null);
+  assert.equal(vsRefusal(declared, 'llvm', { built: false, stderr: 'error[E-BACKEND]: something else\n' }), null);
+  assert.equal(vsRefusal(declared, 'llvm', { built: false, stderr: 'error[E0999]: a different refusal\n' }).cls, 'model-refusal');
+  assert.equal(vsRefusal(declared, 'llvm', { built: true }).cls, 'model-refusal');
+  assert.equal(vsRefusal(declared, 'js', { built: true }), null);
+  assert.equal(vsRefusal(declared, 'js', { built: false, stderr: 'error[E-BACKEND]: refused\n' }).cls, 'model-refusal');
+  assert.equal(vsRefusal({ termination: { kind: 'refused', backends: ['llvm'] } }, 'llvm', refusal).cls, 'undeclared-termination');
+  // A fixture that declares nothing is not a refusal fixture: the REFUSED column records it and no
+  // assertion looks at it. That is the gap the kind closes, pinned here so it cannot be forgotten.
+  assert.equal(vsRefusal({ termination: { kind: 'clean' } }, 'llvm', refusal), null);
+  assert.equal(vsRefusal(null, 'llvm', refusal), null);
 });
 
 test('comparator: a trap line or column that differs is a divergence, not a pass', () => {
