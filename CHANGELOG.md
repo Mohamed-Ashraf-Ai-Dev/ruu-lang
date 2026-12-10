@@ -520,8 +520,9 @@ Labels: host-verified means built and run on the build machine; device-verified 
 
 ## 0.7.0
 
-- Android GL apps: `ruu_gfx_surface_gen()` reports how many times the wrapper has handed the
-program a surface. A repaint loop cannot use `ruu_gfx_ready()` for that (ready() brings the
+- Android GL apps: `ruu_gfx_surface_gen()` reports how many windows the wrapper has handed the
+program. (Corrected later: it used to count a null handover too, which is not a surface a program
+can repaint for; see `docs/ANDROID_PLATFORM.md`.) A repaint loop cannot use `ruu_gfx_ready()` for that (ready() brings the
 surface up itself, so it always answers 1 and the "it was down" edge never happens), which left a
 recreated window showing the previous frame instead of redrawing the scene. `docs/ANDROID_PLATFORM.md`
 documents it and `tests/gfx_surface_gen.test.js` pins it on the host.
