@@ -672,4 +672,68 @@ wdiff=$(( aw > bw ? aw - bw : bw - aw ))
 [ "$wdiff" -le 250 ] || fail "the wrapper segment moved ${wdiff} ms between two launches that differ only in where a pad sits, so the pad is leaking into a segment that should not see it (${aw} -> ${bw})"
 echo "PASS pre-main boundaries: a ${PAD_MS} ms pad before the load moved lib_ms ${bl} -> ${al} and a pad after it moved thread_ms ${at} -> ${bt}, while the wrapper segment stayed ${aw} -> ${bw} and the entry segment ${ae} -> ${be}"
 
+# A/B, one run, two builds, one emulator. The two medians in the record came from two different runs on
+# two different emulator states and differ by a factor of two, and a number measured on one emulator
+# state cannot be compared with a number measured on another. This drives both APKs through the same
+# taps in both orders (A B B A) and prints the medians from one reader, so what is left between them is
+# the build and the order, and the order is printed beside the numbers rather than left to be guessed.
+if [ -n "${SECOND_APK:-}" ]; then
+  ab_install() { # label, apk
+    adb uninstall "$PKG" >/dev/null 2>&1 || true
+    adb install -r "$2" > "$SHOTS/ab-install-$1.txt" 2>&1 \
+      || fail "the A/B could not install $2 as $1: $(cat "$SHOTS/ab-install-$1.txt")"
+  }
+  ab_drive() { # label
+    local label=$1
+    adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+    adb logcat -c >/dev/null 2>&1 || true
+    adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/ab-start-$label.txt" 2>&1 \
+      || fail "the A/B could not launch $label"
+    i=0
+    until adb logcat -d | grep -q 'masrofy perf '; do
+      i=$(( i + 1 ))
+      [ "$i" -ge 40 ] && fail "the A/B launch of $label drew no frame in 40 s"
+      sleep 1
+    done
+    sleep 2
+    tap 180 "$SEED_Y" 12       # the same seed tap the walk uses, on the welcome screen
+    sleep 1
+    tap 300 "$TAB_Y" 12        # home
+    sleep 6                    # a dwell long enough to take a median on one screen
+    tap 180 "$TAB_Y" 12        # the chart
+    sleep 6
+    adb logcat -d > "$SHOTS/ab-$label.txt" 2>&1 || true
+  }
+  ab_install A "$APK";        ab_drive A
+  ab_install B "$SECOND_APK"; ab_drive B
+  ab_install B "$SECOND_APK"; ab_drive B2
+  ab_install A "$APK";        ab_drive A2
+  python3 - "$SHOTS" <<'PYEOF' | tee "$SHOTS/ab.txt"
+import re, statistics as st, sys, os
+shots = sys.argv[1]
+def read(p):
+    rows, srf = [], None
+    for line in open(p, errors="replace"):
+        m = re.search(r"masrofy perf input \d+ paint (\d+) blit (\d+) frame (\d+).* screen (\d+)\s*$", line)
+        if m:
+            rows.append((int(m.group(1)), int(m.group(2)), int(m.group(4))))
+        s = re.search(r"masrofy surface (\d+x\d+) logical (\d+)", line)
+        if s:
+            srf = "%s logical %s" % (s.group(1), s.group(2))
+    return rows, srf
+print("A/B, one run, one emulator, both builds driven with the same taps in the order A B B A:")
+for lab in ("A", "B", "B2", "A2"):
+    p = os.path.join(shots, "ab-%s.txt" % lab)
+    if not os.path.exists(p):
+        print("  %-2s MISSING %s, so this reading says nothing" % (lab, p))
+        continue
+    rows, srf = read(p)
+    parts = []
+    for scr in (0, 1):
+        v = [a + b for a, b, s in rows if s == scr]
+        parts.append("screen %d n=%d median paint+blit %s" % (scr, len(v), int(st.median(v)) if v else "n/a"))
+    print("  %-2s surface %s | %s" % (lab, srf or "n/a", " | ".join(parts)))
+PYEOF
+fi
+
 echo "masrofy ran and drew every screen (taps the system did not deliver and the drive resent: $RETRIED_TAPS)"
