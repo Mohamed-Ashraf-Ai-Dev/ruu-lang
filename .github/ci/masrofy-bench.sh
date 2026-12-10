@@ -71,7 +71,18 @@ bench_one() { # screen, frames
   grep -q "^  let frames: int64 = $n;$" "$src" || { echo "::error::$label: the frames constant was not rewritten in framebench.ruu"; return 1; }
   grep -q "^  a\.screen = $scr;$" "$src" || { echo "::error::$label: the screen constant was not rewritten in framebench.ruu"; return 1; }
   node bin/ruu.js build "$src" --backend=llvm --module-root=engine/gpu --link="$SHIM" --fs-root=. --out="$d" > "$d/build.log" 2>&1 \
-    || { tail -25 "$d/build.log"; echo "::error::$label screen $scr frames $n: the host build failed"; return 1; }
+    || {
+      tail -25 "$d/build.log"
+      # The comparison tree is a reference, not the thing being delivered: a bench program taken from the head
+      # that the older tree cannot build (it may not export what the head's program calls) is a comparison that
+      # cannot be made, and it says so. The head's own numbers, which are the deliverable, are unaffected.
+      if [ "$probe" = "skip" ]; then
+        echo "== $label screen $scr frames $n: this comparison tree cannot build the head's bench program (see above), so the comparison is SKIPPED for it - this is not a pass for it and not a failure of the head"
+        return 0
+      fi
+      echo "::error::$label screen $scr frames $n: the host build failed"
+      return 1
+    }
   LD_PRELOAD=/tmp/mtrack_live.so "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
     || { tail -10 "$d/err.txt"; echo "::error::$label screen $scr frames $n: the program exited non-zero"; return 1; }
   grep -q 'masrofy framebench' "$d/out.txt" || { cat "$d/out.txt" "$d/err.txt" | tail -10; echo "::error::$label screen $scr frames $n: the program printed no framebench line"; return 1; }
@@ -102,6 +113,66 @@ if [ "$probe" = "skip" ]; then
 else
   assert_same_gfx || exit 1
 fi
+
+# Every host-callable gfx symbol the device env defines has to exist in the host shim, or the next probe that
+# needs one fails to build in the middle of a delivery.
+#
+# THE FIRST VERSION OF THIS CHECKED THE LINK AND THE LINK WAS NOT A CHECK: the control - the same file with
+# one name broken - linked anyway on this runner, so a green from it proved nothing. So the guard asks the
+# built object for its symbols with nm, which no linker flag can wave through, and the link is kept as a
+# second condition because it also proves the shim and a plain C caller agree on the ABI.
+run_shim_link_guard() {
+  local d=/tmp/sg-$label zc missing
+  zc=cc
+  if command -v zig >/dev/null 2>&1; then zc="zig cc"; fi
+  # The tree to compare against predates the list, so its absence is a skip there and a failure here: the
+  # head tree is the one whose shim has to be complete.
+  if [ ! -f tests/host_shim_symbols.c ]; then
+    # The role decides, not the file's presence: this job benches a head tree and a comparison tree, and only
+    # the comparison tree may be older than the list. A head tree without it is a failure, because that is
+    # the tree whose shim has to be complete, and a skip there would retire the guard silently.
+    if [ "$probe" = "require" ]; then
+      echo "::error::$label: head tree, and it has no tests/host_shim_symbols.c, so the host shim's symbols were never checked"
+      return 1
+    fi
+    echo "== $label: comparison tree (role: skip), no tests/host_shim_symbols.c in it, so the host shim's symbols are not checked for this tree - this is a SKIP, not a pass"
+    return 0
+  fi
+  rm -rf "$d"; mkdir -p "$d"
+  # The list lives in the test file, so there is one home for it: every extern declaration in it is a name.
+  sed -n 's/^extern void \(ruu_gfx_[a-z0-9_]*\)(void);$/\1/p' tests/host_shim_symbols.c | sort -u > "$d/names.txt"
+  local n
+  n=$(wc -l < "$d/names.txt")
+  [ "$n" -ge 50 ] || { echo "::error::$label: the shim symbol list has $n names in it, so the list or its parser is broken"; return 1; }
+  nm -g --defined-only "$SHIM" | awk '{print $NF}' | sort -u > "$d/defined.txt"
+  missing=$(comm -23 "$d/names.txt" "$d/defined.txt")
+  if [ -n "$missing" ]; then
+    echo "$missing" | sed 's/^/  missing: /'
+    echo "::error::$label: the host shim does not define a gfx symbol the device env defines"
+    return 1
+  fi
+  # -lm is the shim's own sqrtf, not the guard's: the shim object needs the math library at link time.
+  $zc -O2 tests/host_shim_symbols.c "$SHIM" -o "$d/guard" -lm > "$d/build.log" 2>&1 \
+    || { tail -20 "$d/build.log"; echo "::error::$label: the guard program did not link against the host shim"; return 1; }
+  "$d/guard" > "$d/out.txt" 2>&1 || { cat "$d/out.txt"; echo "::error::$label: the shim symbol list did not run"; return 1; }
+  cat "$d/out.txt"
+  grep -qE "host_shim_symbols linked=$n\$" "$d/out.txt" \
+    || { cat "$d/out.txt"; echo "::error::$label: the guard linked $n symbols but did not report $n"; return 1; }
+  # The control: a name the object does not define has to be reported missing, or the check above is looking
+  # at nothing.
+  echo "ruu_gfx_fb_blend_rect_missing" >> "$d/names.txt"
+  sort -u -o "$d/names.txt" "$d/names.txt"
+  missing=$(comm -23 "$d/names.txt" "$d/defined.txt")
+  printf '%s\n' "$missing" | grep -qx "ruu_gfx_fb_blend_rect_missing" \
+    || { echo "::error::$label: a symbol the host shim does not define was not reported missing, so the guard above cannot catch one"; return 1; }
+  echo "::notice::$label: $n host-callable gfx symbols are defined in the host shim, and a missing one is reported"
+}
+run_shim_link_guard || exit 1
+
+# The delivery gate's refusal paths, with the bench state stubbed: a gate whose refusal nobody has watched is
+# a path we hope about, and this one was already caught waiting quietly while the bench was red.
+# The old copy-of-the-gate refusal test is gone: it tested a copy of the gate's case statement, which drifted
+# when the gate moved to .github/ci/delivery-gate.sh. tests/delivery-gate-jq.sh now drives the real script.
 
 run_probe() {
   local d=/tmp/fp-$label
@@ -166,6 +237,48 @@ run_blur_probe() {
 }
 run_blur_probe || exit 1
 
+# The deferred shadow build: a frame builds at most one mask and the rest of the screen draws without its
+# halo until its turn comes, so the gate is that the screen it settles on is the screen the one-frame build
+# drew, pixel for pixel, and that no frame built more than one mask.
+run_defer_probe() {
+  local d=/tmp/dp-$label
+  if [ ! -f examples/masrofy/deferprobe.ruu ]; then
+    echo "== $label: no deferprobe.ruu in this tree, so the deferred shadow build was not compared with the one-frame build"
+    return 0
+  fi
+  rm -rf "$d"; mkdir -p "$d"
+  node bin/ruu.js build examples/masrofy/deferprobe.ruu --backend=llvm --module-root=engine/gpu \
+    --link="$SHIM" --fs-root=. --out="$d" > "$d/build.log" 2>&1 \
+    || { tail -25 "$d/build.log"; echo "::error::$label: the defer probe did not build"; return 1; }
+  "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
+    || { tail -10 "$d/err.txt"; echo "::error::$label: the defer probe exited non-zero"; return 1; }
+  cat "$d/out.txt"
+  grep -q 'deferprobe summary fixtures=' "$d/out.txt" || { echo "::error::$label: the defer probe printed no summary line"; return 1; }
+  grep -q 'deferprobe summary fixtures=1 controls=1 mismatch=0' "$d/out.txt" \
+    || { echo "::error::$label: the deferred build does not land the same screen as the one-frame build, or a frame built more than one mask, or the two builds did not build the same set of shapes"; return 1; }
+  grep -qE 'deferprobe control frame1_diff=[1-9][0-9]* blind=0' "$d/out.txt" \
+    || { echo "::error::$label: the defer control did not see the halos missing on the first frame, so the green above is a comparison that cannot see a missing shadow"; return 1; }
+  # The gate has to be shown to go red, or a green means only that nothing was compared. The same probe is
+  # built with the frame loop cut to two frames, so the deferred screen is compared while shapes are still
+  # queued, and the shipped comparison must report a non-zero pixel difference on that build.
+  local d2=/tmp/dp-ctl-$label
+  rm -rf "$d2"; mkdir -p "$d2"
+  sed 's/while f < 64 {/while f < 2 {/' examples/masrofy/deferprobe.ruu > examples/masrofy/deferprobe-ctl.ruu
+  grep -q 'while f < 2 {' examples/masrofy/deferprobe-ctl.ruu \
+    || { echo "::error::$label: the control rewrite did not apply, so the gate was not shown to go red"; rm -f examples/masrofy/deferprobe-ctl.ruu; return 1; }
+  node bin/ruu.js build examples/masrofy/deferprobe-ctl.ruu --backend=llvm --module-root=engine/gpu \
+    --link="$SHIM" --fs-root=. --out="$d2" > "$d2/build.log" 2>&1 \
+    || { tail -20 "$d2/build.log"; rm -f examples/masrofy/deferprobe-ctl.ruu; echo "::error::$label: the defer control did not build"; return 1; }
+  rm -f examples/masrofy/deferprobe-ctl.ruu
+  "$d2/program" > "$d2/out.txt" 2>&1 || true
+  grep -qE 'deferprobe screen diff=[1-9]' "$d2/out.txt" \
+    || { tail -8 "$d2/out.txt"; echo "::error::$label: a screen whose masks are still queued did not make the pixel comparison fail, so the green above cannot catch a missing halo"; return 1; }
+  grep -oE 'deferprobe screen diff=[0-9]+' "$d2/out.txt" | tail -1
+  echo "::notice::$label: the comparison goes red on a screen whose masks are still queued, so the gate above can catch a missing shadow"
+  echo "::notice::$label: the deferred shadow build lands the same screen as building every shape in one frame"
+}
+run_defer_probe || exit 1
+
 for scr in 0 1; do
   for n in 10 200 400; do
     bench_one "$scr" "$n" || exit 1
@@ -173,12 +286,18 @@ for scr in 0 1; do
 done
 rm -f "$ROOT"/examples/masrofy/framebench-bench-*.ruu
 
-python3 - "$label" <<'PY' || exit 1
-import re, sys
+python3 - "$label" "$probe" <<'PY' || exit 1
+import os, re, sys
 label = sys.argv[1]
+mode = sys.argv[2] if len(sys.argv) > 2 else "require"
 
 def read(scr, n):
     d = f"/tmp/fb-{label}-{scr}-{n}"
+    # A comparison tree whose bench program did not build has no output at all, and the comparison that
+    # cannot be made says so instead of failing the head, whose own numbers are the deliverable.
+    if not os.path.exists(f"{d}/out.txt") and mode == "skip":
+        print(f"== {label}: no framebench output in this tree (its program did not build), so there is nothing to compare here - SKIPPED, not a pass")
+        sys.exit(0)
     out = open(f"{d}/out.txt", errors="replace").read()
     err = open(f"{d}/err.txt", errors="replace").read()
     m = re.search(r"masrofy framebench frames=(\d+) ms=(\d+) ms_per_frame=(\d+)(.*)", out)
