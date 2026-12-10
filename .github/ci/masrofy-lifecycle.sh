@@ -63,11 +63,13 @@ render_tids() {
   local p; p=$(pid_now)
   [ -n "$p" ] || return 0
   local t
-  t=$(adb shell ps -T -p "$p" 2>/dev/null | tr -d '\r' | awk '$NF=="ruu-render" {print $3}')
+  # Straight out of /proc first: the thread's own name, and the task directory is its tid, so there
+  # is no column to guess at. ps -T is the fallback, taking the field before the name rather than a
+  # fixed column, because the column order differs between toybox versions.
+  t=$(adb shell "for d in /proc/$p/task/*; do n=\$(cat \$d/comm 2>/dev/null); [ \"\$n\" = ruu-render ] && echo \${d##*/}; done" 2>/dev/null | tr -d '\r')
   if [ -z "$t" ]; then
-    # ps -T printed nothing usable on this image: read the thread names straight out of /proc and
-    # map them back to their task ids.
-    t=$(adb shell "for d in /proc/$p/task/*; do n=\$(cat \$d/comm 2>/dev/null); [ \"\$n\" = ruu-render ] && echo \${d##*/}; done" 2>/dev/null | tr -d '\r')
+    t=$(adb shell ps -T -p "$p" 2>/dev/null | tr -d '\r' \
+      | awk '$NF=="ruu-render" {for (i = 1; i <= NF; i++) if ($i == "ruu-render") print $(i - 1)}')
   fi
   printf '%s\n' "$t" | grep -E '^[0-9]+$' || true
 }
