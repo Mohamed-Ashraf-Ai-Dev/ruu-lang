@@ -44,11 +44,12 @@ run_site() {
     || { cat "$SHOTS/site-$tag-start.txt"; fail "the $tag probe did not start"; }
   i=0
   while [ "$i" -lt 240 ]; do
-    adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q "mem frame $want " && break
+    adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q "mem done " && break
     i=$((i+1)); sleep 1
   done
-  # The table is printed after the last frame line, when the program exits. A capture that stops at
-  # the frame line would read like an instrument that printed nothing.
+  # The wait is for the program's own last line, not for a frame line in the middle of the loop: the
+  # table is printed when the program asks for it after the loop, and a capture that stopped at a
+  # frame line would read like an instrument that printed nothing.
   sleep 5
   adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' > "$SHOTS/site-$tag-log.txt"
   sed -E 's/.*(mem (mode|done) .*)$/\1/' "$SHOTS/site-$tag-log.txt" | grep -E '^mem (mode|done) ' > "$SHOTS/site-$tag.txt" || true

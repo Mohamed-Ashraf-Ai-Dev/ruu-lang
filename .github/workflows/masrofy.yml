@@ -357,25 +357,26 @@ jobs:
           # that is a buffer sized to the canvas moves with the scale; per-call overhead does not.
           # dens.txt is what the device build reads its mode, scale and frame count from, so it is
           # written before each build and put back afterwards.
-          printf '0 1 600' > examples/masrofy/dens.txt
-          node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.memprobes1 \
+          # A device build reads neither the environment nor a file - the fs root is a path resolved
+          # on the machine that built the APK - so the numbers are baked into the program instead.
+          node tools/memprobe-variant.mjs 0 1 600 examples/masrofy/memprobe_s1.ruu
+          node bin/ruu.js build android examples/masrofy/memprobe_s1.ruu --package=com.moashraf.masrofy.memprobes1 \
             --name="Leak slope probe scale 1" --type=release-apk --out=out-slope-s1 2>&1 | tee out-slope-s1/build.log
           ls out-slope-s1/*.apk >/dev/null 2>&1 || { echo "::error::the scale-1 canvas probe built no APK"; exit 1; }
           echo "SLOPE_S1_APK=$(ls out-slope-s1/*.apk | head -1)" >> "$GITHUB_ENV"
           # The site attribution: the same program with the allocation-site instrument on, at two
           # frame counts, so the difference per site is allocations a frame. The instrument is
           # diagnostic only and off unless RUU_SITE_INSTR is set.
-          printf '0 3 200' > examples/masrofy/dens.txt
+          node tools/memprobe-variant.mjs 0 3 200 examples/masrofy/memprobe_site200.ruu
           RUU_SITE_INSTR=1 RUU_KEEP_IR="$PWD/ir-site-200" \
-            node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.site200 \
+            node bin/ruu.js build android examples/masrofy/memprobe_site200.ruu --package=com.moashraf.masrofy.site200 \
             --name="Site probe 200" --type=release-apk --out=out-site-200 2>&1 | tee out-site-200/build.log
           ls out-site-200/*.apk >/dev/null 2>&1 || { echo "::error::the 200-frame site probe built no APK"; exit 1; }
-          printf '0 3 400' > examples/masrofy/dens.txt
+          node tools/memprobe-variant.mjs 0 3 400 examples/masrofy/memprobe_site400.ruu
           RUU_SITE_INSTR=1 RUU_KEEP_IR="$PWD/ir-site-400" \
-            node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.site400 \
+            node bin/ruu.js build android examples/masrofy/memprobe_site400.ruu --package=com.moashraf.masrofy.site400 \
             --name="Site probe 400" --type=release-apk --out=out-site-400 2>&1 | tee out-site-400/build.log
           ls out-site-400/*.apk >/dev/null 2>&1 || { echo "::error::the 400-frame site probe built no APK"; exit 1; }
-          printf '0' > examples/masrofy/dens.txt
           echo "SITE_APK_200=$(ls out-site-200/*.apk | head -1)" >> "$GITHUB_ENV"
           echo "SITE_APK_400=$(ls out-site-400/*.apk | head -1)" >> "$GITHUB_ENV"
           # The ids the instrument prints are numbered in the order the IR is walked, so the IR the
