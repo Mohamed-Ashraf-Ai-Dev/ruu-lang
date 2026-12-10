@@ -48,12 +48,15 @@ export const mul = (a, b, t = 'int64') => checked(a * b, t);
 // `/` truncates toward zero and `%` takes the sign of the dividend: div_trunc(-7,2) is -3 and
 // rem_trunc(-7,2) is -1 (docs/REFERENCE.md, math). Confirmed against the reference in
 // tests/indep_model.test.js.
+// `b == 0` traps with [divzero] before a value exists, and the message names the operator:
+// "division by zero" for `/`, "remainder by zero" for `%` (docs/REFERENCE.md section 2,
+// "Division and remainder by zero").
 export function div(a, b) {
   if (b === 0n) { const e = new Error('division by zero'); e.trap = 'divzero'; throw e; }
   return a / b;
 }
 export function rem(a, b) {
-  if (b === 0n) { const e = new Error('division by zero'); e.trap = 'divzero'; throw e; }
+  if (b === 0n) { const e = new Error('remainder by zero'); e.trap = 'divzero'; throw e; }
   return a % b;
 }
 export const neg = (a, t = 'int64') => checked(-a, t);
