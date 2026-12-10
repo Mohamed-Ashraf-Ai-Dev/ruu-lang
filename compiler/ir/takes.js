@@ -355,6 +355,7 @@ function takeInFn(f, env) {
     else if (n.type === 'Call' && n.callee?.kind === 'variant') n.$owned = true;
   }
 
+  const marks = [];
   for (let i = 0; i < steps.length; i++) {
     const s = steps[i];
     const done = new Set();
@@ -375,6 +376,47 @@ function takeInFn(f, env) {
       if (shared.has(n)) continue;
       if (!takesValue(n.ty, env) && !movesValue(n.ty, env)) continue;
       n.$owned = true;
+      marks.push({ i, name });
+    }
+  }
+  checkMarks(steps, marks);
+}
+
+// ---- a second look at every mark -------------------------------------------------------------
+// The mark is decided by the backward fixpoint above, and a wrong mark is invisible to everything
+// downstream: the call-site guard in the llvm backend asks "is this argument marked $owned", so a
+// mark that should not be there answers its own question. Measured 2026-12-10: with the live-out
+// guard in this file disabled, that guard stayed silent and the build succeeded.
+//
+// So each mark is re-checked by a different question: can the CFG REACH, from the step that carries
+// the mark, a step that reads the name - stopping at a step that re-defines it, because a read after
+// a re-definition reads the new value. That is a forward reachability search over the same edges,
+// with no fixpoint and no liveIn/liveOut, so it does not inherit a fixpoint that stopped early: the
+// liveness loop above gives up after 500 rounds and says nothing when it does, and a truncated
+// fixpoint is exactly the failure this catches.
+//
+// WHAT IT SHARES, stated because it is the difference between a check and a second opinion: it reads
+// the per-step use and def sets, the same def-use map the fixpoint runs on. A wrong use set therefore
+// makes both agree. It catches a wrong transfer function, wrong successors and a truncated fixpoint;
+// it does not catch a use set that is wrong the same way for both. And if the walk and the fixpoint
+// are wrong in the same way it stays green - acceptable because they are different questions, not a
+// proof of correctness. A third computation over the source shape is the next step, not this one.
+function checkMarks(steps, marks) {
+  for (const m of marks) {
+    const seen = new Set([m.i]);
+    const queue = [...(steps[m.i]?.succ ?? [])];
+    let hit = -1;
+    while (queue.length && hit < 0) {
+      const j = queue.shift();
+      if (j === EXIT || j < 0 || !steps[j] || seen.has(j)) continue;
+      seen.add(j);
+      const st = steps[j];
+      if (st.uses.has(m.name)) { hit = j; break; }
+      if (st.defs.has(m.name)) continue; // a read past this point reads the new value
+      for (const k of st.succ) if (!seen.has(k)) queue.push(k);
+    }
+    if (hit >= 0) {
+      throw new Error(`last-use mark is wrong for '${m.name}': the liveness fixpoint reported it dead after step ${m.i}, and a forward walk from that step reaches step ${hit}, which reads it. A mark that takes a value while it is still readable is a use-after-move in the generated code. The two computations disagree, so one of them is wrong: the walk is the simpler question, so distrust the fixpoint first.`);
     }
   }
 }
