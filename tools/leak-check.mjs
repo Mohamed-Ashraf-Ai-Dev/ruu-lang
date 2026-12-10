@@ -264,7 +264,7 @@ function exact(cmd, args, iterations, endsByExit) {
     const sat = /LIVE SATURATED lost=(\d+) cap=(\d+)/.exec(r.stderr);
     return { err: `the counter's side table is full: ${sat[1]} allocations of ${sat[2]} slots could not be recorded, so this size cannot be judged exactly (lower --n, or raise CAP in tools/leak/mtrack_live.c)` };
   }
-  return { blocks: r.blocks, bytes: r.bytes, ran: true, out: r.tail };
+  return { blocks: r.blocks, bytes: r.bytes, allocs: r.allocs, ran: true, out: r.tail };
 }
 
 // SELF-TEST OF THE REFUSAL. The history check above is the only rule in this file that turns a
@@ -316,17 +316,26 @@ for (const b of BACKENDS) {
     }
     const perIter = (c - a) / n;
     // The exact pair, native rows only: on node it counts node's heap, which is not the program's.
-    let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
+    let blocksPer = null, bytesPer = null, allocs = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
     if (b.name === 'llvm') {
       const e1 = exact(cmd, [...pre, ...argsFor(n)], n, !!s.endsByExit);
       const e2 = exact(cmd, [...pre, ...argsFor(n * 2)], n * 2, !!s.endsByExit);
+      // A SHAPE THAT ALLOCATED NOTHING PROVES NOTHING, and its 0/0 is indistinguishable from a shape
+      // that frees correctly. THE FLOOR IS DERIVED FROM THE DECLARATION, not chosen: a row declared to
+      // allocate k blocks per iteration must show at least k*n total allocations at n. Measured at
+      // n=20,000: vecint 40,013 allocations (2 per iteration, over its floor), string and stringarg 13
+      // - the runtime's own startup, nothing per iteration. Those two rows were passing as evidence
+      // that strings free correctly while exercising nothing, and the runtime's 13 is exactly why a
+      // "zero allocations" test would have missed them.
+      const floorAllocs = n * (s.declBlocks ?? 1);
       if (e1.err || e2.err) exactErr = e1.err || e2.err;
+      else if (e1.allocs < floorAllocs) exactErr = `the shape allocated only ${e1.allocs} blocks over ${n} iterations (floor ${floorAllocs}), so it did not run the shape it is named for`;
       else {
-        blocksPer = (e2.blocks - e1.blocks) / n; bytesPer = (e2.bytes - e1.bytes) / n;
+        blocksPer = (e2.blocks - e1.blocks) / n; bytesPer = (e2.bytes - e1.bytes) / n; allocs = e1.allocs;
         baselineBlocks = e1.blocks; ran = e1.ran && e2.ran; tail = e1.out;
       }
     }
-    rows.push({ backend: b.name, ...s, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactErr, baselineBlocks, ran, tail });
+    rows.push({ backend: b.name, ...s, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, allocs, exactErr, baselineBlocks, ran, tail });
   }
 }
 
@@ -350,7 +359,7 @@ if (json) {
   console.log(`shapes (${SHAPES.length}):`);
   for (const s of SHAPES) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
   console.log('');
-  console.log('backend      shape          expect  peak(n)  peak(2n)  RSS B/it  exact blocks/it  exact B/it  result');
+  console.log('backend      shape          expect  peak(n)  peak(2n)  RSS B/it  exact blocks/it  exact B/it   allocs  result');
   for (const r of rows) {
     if (r.error) {
       console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(11)}  SKIPPED: ${r.error}`);
@@ -394,7 +403,7 @@ if (json) {
               : (r.expect === 'leak' ? `leak, declared (${r.declBlocks} blocks, ${r.declBytes} B per iteration)` : `retained, declared (${r.declBlocks} blocks, ${r.declBytes} B per iteration)`))
       : 'unknown expectation';
     const ex = (v) => (v === null || v === undefined ? '       n/a' : v.toFixed(2).padStart(10));
-    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)}       ${ex(r.bytesPer)}  ${result}`);
+    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)}       ${ex(r.bytesPer)}  ${String(r.allocs ?? 'n/a').padStart(8)}  ${result}`);
   }
 }
 const native = rows.filter((r) => !r.error && r.backend === 'llvm');
