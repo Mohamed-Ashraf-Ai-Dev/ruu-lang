@@ -17580,6 +17580,12 @@ void ruu_gfx_fb_blend_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v
   if (!g_fb || w <= 0 || h <= 0) return;
   for (int64_t r = 0; r < h; r++) ruu_gfx_fb_blend_span(x, y + r, w, v);
 }
+// Monotonic microseconds, for a measurement build only.
+int64_t ruu_gfx_now_us(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000000 + (int64_t)(ts.tv_nsec / 1000);
+}
 // ruu_gfx_auto_present: called by ruu_run after main returns. If the program
 // drew to the canvas but never presented, present once and say so loudly on
 // logcat, so a black screen always comes with a reason.

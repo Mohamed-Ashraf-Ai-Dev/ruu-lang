@@ -9,6 +9,7 @@ extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
 extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
 extern "C" fn ruu_gfx_fb_blend_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
+extern "C" fn ruu_gfx_now_us() -> int64;
 
 // gfx (android seam): same drawing code as gfx_fb.ruu; only the pixel seam differs.
 // only new_canvas, px_get, px_set, px_fill_rect, plot, checksum and ppm differ. Not for the js backend.
@@ -1212,8 +1213,14 @@ var sh_blur_ms: int64 = 0;
 // attributed by measurement rather than by which cache looks suspicious.
 var sh_ms: int64 = 0;
 
+// Measurement only, and reverted after the run: the whole shadow call and the composite inside it, in
+// microseconds, so the number is not a millisecond counter's rounding summed 90 times.
+var sh_call_us: int64 = 0;
+var sh_call_n: int64 = 0;
+var sh_comp_us: int64 = 0;
+pub fn shadow_now_us() -> int64 { return unsafe { ruu_gfx_now_us() }; }
 pub fn shadow_stats() -> string {
-  return "hits=" + to_string(sh_hits) + " builds=" + to_string(sh_builds) + " entries=" + to_string(SH_BUF.len() as int64) + " build_ms=" + to_string(sh_ms) + " mask_ms=" + to_string(sh_mask_ms) + " blur_ms=" + to_string(sh_blur_ms);
+  return "hits=" + to_string(sh_hits) + " builds=" + to_string(sh_builds) + " entries=" + to_string(SH_BUF.len() as int64) + " build_ms=" + to_string(sh_ms) + " mask_ms=" + to_string(sh_mask_ms) + " blur_ms=" + to_string(sh_blur_ms) + " call_us=" + to_string(sh_call_us) + " call_n=" + to_string(sh_call_n) + " comp_us=" + to_string(sh_comp_us);
 }
 
 fn shadow_find(w: int32, h: int32, r: int32, blur: int32, color: uint32) -> int64 {
@@ -1306,7 +1313,12 @@ pub fn shadow_comp_mode(m: int64) { sh_mode = m; }
 pub fn shadow_comp_mode_get() -> int64 { return sh_mode; }
 
 fn shadow_comp_slot(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, slot: uint64) {
-  if sh_mode == 0 { shadow_comp_slot_cell(c, ox, oy, sw, sh, slot); return; }
+  let t0 = shadow_now_us();
+  if sh_mode == 0 { shadow_comp_slot_cell(c, ox, oy, sw, sh, slot); } else { shadow_comp_slot_run(c, ox, oy, sw, sh, slot); }
+  sh_comp_us += shadow_now_us() - t0;
+}
+
+fn shadow_comp_slot_run(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, slot: uint64) {
   let k = c.s;
   var yy: int32 = 0;
   while yy < sh {
@@ -1348,7 +1360,12 @@ fn shadow_comp_slot_cell(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: in
 }
 
 fn shadow_comp_buf(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, buf: &Vec<uint32>) {
-  if sh_mode == 0 { shadow_comp_buf_cell(c, ox, oy, sw, sh, buf); return; }
+  let t0 = shadow_now_us();
+  if sh_mode == 0 { shadow_comp_buf_cell(c, ox, oy, sw, sh, buf); } else { shadow_comp_buf_run(c, ox, oy, sw, sh, buf); }
+  sh_comp_us += shadow_now_us() - t0;
+}
+
+fn shadow_comp_buf_run(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int32, buf: &Vec<uint32>) {
   let k = c.s;
   var yy: int32 = 0;
   while yy < sh {
@@ -1398,6 +1415,13 @@ fn shadow_comp_buf_cell(c: &mut Canvas, ox: int32, oy: int32, sw: int32, sh: int
 }
 
 pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
+  let t0 = shadow_now_us();
+  shadow_round_rect_body(c, x, y, w, h, r, blur, color);
+  sh_call_us += shadow_now_us() - t0;
+  sh_call_n += 1;
+}
+
+fn shadow_round_rect_body(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
   if w <= 0 || h <= 0 { return; }
   let e = blur + 2;
   let sw = w + 2 * e;
