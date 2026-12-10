@@ -81,7 +81,11 @@ assert_same_gfx() {
   [ "$app" = "$probe" ] || { echo "::error::$label: the app reads gfx from [$app] and the probe from [$probe]: the probe does not test the code the app loads"; return 1; }
   echo "::notice::$label: app and probe resolve the same gfx module: $app"
 }
-assert_same_gfx || exit 1
+if [ "$probe" = "skip" ]; then
+  echo "== $label: no probe in this tree by request, so the gfx resolution check is skipped for it; the app reads $(resolve_gfx examples/masrofy/main.ruu)"
+else
+  assert_same_gfx || exit 1
+fi
 
 run_probe() {
   local d=/tmp/fp-$label

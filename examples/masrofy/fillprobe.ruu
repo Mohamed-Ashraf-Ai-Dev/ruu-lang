@@ -306,6 +306,14 @@ fn main() {
   bad += check("at-origin", 0, 0, 120, 80, 8, ink); fixtures += 1;
   bad += check("off-bottom-right", 240, 260, 120, 80, 8, ink); fixtures += 1;
   bad += check("negative-origin", 0 - 20, 0 - 20, 120, 80, 8, ink); fixtures += 1;
+  // The small fills the app draws: the two 4-wide accent bars on the home card, the zero-value
+  // fallback bar, the category track, and the two big rounded panels.
+  bad += check("app-4x32-r2", 40, 40, 4, 32, 2, ink); fixtures += 1;
+  bad += check("app-18x4-r2", 40, 40, 18, 4, 2, ink); fixtures += 1;
+  bad += check("app-252x8-r4", 10, 40, 252, 8, 4, ink); fixtures += 1;
+  bad += check("app-92x92-r28", 40, 40, 92, 92, 28, ink); fixtures += 1;
+  bad += check("app-312x62-r20", 0, 40, 312, 62, 20, ink); fixtures += 1;
+  bad += check("app-312x62-r20-soft", 0, 40, 312, 62, 20, soft); fixtures += 1;
   // The chart's own bars at the size the stats screen draws them.
   bad += check("stats-bar-22x100", 100, 100, 22, 100, 8, ink); fixtures += 1;
 
