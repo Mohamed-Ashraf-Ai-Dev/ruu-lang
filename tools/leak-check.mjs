@@ -105,7 +105,21 @@ const SHAPES = [
   { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
   { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
-  { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
+  // DECLARED LEAK, AND IT WAS HIDING. This row concatenated two literals until 6f569aaf, so the concat
+  // folded before codegen and the row allocated 13 blocks for a whole n=20,000 run - green, and proving
+  // nothing. Built from a runtime value it allocates 40,013 and leaks one block per CALL:
+  //   takes_string("a" + to_string(n))      -> 1.00 block / 7-8 B per iteration
+  //   let s = ...; takes_string(s)          -> 1.00 block / 7.00 B   (so it is not the argument-position
+  //                                           temporary, todo-01M9DQ26AWGSKCS5X1YVQ5EE9R)
+  //   let s = ...; if s == "a0" {}          -> 0.00 / 0.00           (concat and compare are clean)
+  // takes_string only reads len(s). THE MECHANISM IS THE CALL: a string passed to a function leaks one
+  // block per call, wherever the argument was built. Owner: todo-01M9GX7G5QR6R2A5N7532KPBCD. This flips
+  // to freed in the same change that lands the fix - otherwise the vacuity clause turns the fix into
+  // LEAK MISSING and the cheapest way to clear it is to re-declare the leak.
+  // AT THE INSTRUMENT'S RESOLUTION LIMIT: 8 B per iteration is exactly the RSS backstop's bar, so this
+  // is the first row where the exact counter is the only reader that can see the defect and the backstop
+  // is marginal at best. It is the concrete case for carrying both readers, not the hypothetical one.
+  { shape: 'stringarg', expect: 'leak', declBlocks: 1, declBytes: 8, src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg', String(k)], what: 'a string passed to a function (measured 1 block / 8 B per call, todo-01M9GX7G5QR6R2A5N7532KPBCD)' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
   // DECLARED LEAKS. These are the shapes that produced every leak number this project quotes, with
   // the number they produce printed on the row. They are red on purpose: a red line that states what
