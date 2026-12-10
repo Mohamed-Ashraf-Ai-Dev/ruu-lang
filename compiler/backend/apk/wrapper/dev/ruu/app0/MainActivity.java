@@ -3023,7 +3023,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     step("content view set");
     note("content view set");
     beat();
-    if (libLoadError != null) showStatus("library load failed: " + libLoadError);
+    if (libLoadError != null) showFatal("library load failed: " + libLoadError);
     else if (libLoadedFrom != null) step("loaded " + libLoadedFrom);
     // Every launch starts on the report screen with the program behind a tap. A fresh install
     // has no evidence files, so a gate that only appeared after a bad run never appeared at all.
@@ -3161,7 +3161,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private void startLibraryOnly() {
     step("load-library: before");
     loadLibrary();
-    if (libLoadError != null) { showStatus("library load failed: " + libLoadError); return; }
+    if (libLoadError != null) { showFatal("library load failed: " + libLoadError); return; }
     step("load-library: after");
     showStatus("library loaded ok from " + libLoadedFrom + " (tap 2 to create the surface)");
   }
@@ -3170,7 +3170,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (!started) {
       step("surface-only: before load");
       loadLibrary();
-      if (libLoadError != null) { showStatus("library load failed: " + libLoadError); return; }
+      if (libLoadError != null) { showFatal("library load failed: " + libLoadError); return; }
       started = true;
     }
     surfaceOnly = true;
@@ -3184,7 +3184,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     started = true;
     step("start: loading library");
     loadLibrary();
-    if (libLoadError != null) { showStatus("library load failed: " + libLoadError); return; }
+    if (libLoadError != null) { showFatal("library load failed: " + libLoadError); return; }
     if (libLoadedFrom != null) step("loaded " + libLoadedFrom);
     root.addView(sv, 0, new FrameLayout.LayoutParams(
         FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -3579,16 +3579,32 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     try { android.util.Log.i("ruu", s); } catch (Throwable ignored) { }
   }
 
-  private void showStatus(final String s) {
+  // Severity decides whether a status reaches the screen; the wording only decides it for
+  // informational lines. The gate below used to be a keyword allow-list - a line was shown only if
+  // it happened to contain "failed", "error", "stopped", "last run" or "crash" - and a failure the
+  // user could not see is how that was found. watchFirstFrame trips its 20 s bound and reports
+  // "no frame after 20 s: the launch colour is still on the screen", which contains none of those
+  // words, so it went to logcat and never to the screen: the phone sat on a near-black launch
+  // colour, no text, no response to touch, and nothing on screen said why. Anything fatal now
+  // displays whatever its wording and stays up; the keyword list is left to informational lines.
+  private static final int SEV_INFO = 0;
+  private static final int SEV_FATAL = 1;
+
+  private void showStatus(final String s) { showStatus(s, SEV_INFO); }
+
+  private void showFatal(final String s) { showStatus(s, SEV_FATAL); }
+
+  private void showStatus(final String s, final int severity) {
     appendLog(s);
     if (statusView == null) return;
-    if (!DEBUG_STRIP && !forceStrip && s.indexOf("failed") < 0 && s.indexOf("error") < 0 && s.indexOf("stopped") < 0 && s.indexOf("last run") < 0 && s.indexOf("crash") < 0) return;
+    final boolean fatal = severity == SEV_FATAL;
+    if (!fatal && !DEBUG_STRIP && !forceStrip
+        && s.indexOf("failed") < 0 && s.indexOf("error") < 0 && s.indexOf("stopped") < 0
+        && s.indexOf("last run") < 0 && s.indexOf("crash") < 0) return;
     runOnUiThread(() -> {
       statusView.setText(s);
       statusView.setVisibility(View.VISIBLE);
-      if (s.indexOf("failed") < 0 && s.indexOf("error") < 0 && s.indexOf("last run") < 0 && s.indexOf("crash") < 0) {
-        statusView.postDelayed(() -> statusView.setVisibility(View.GONE), 6000);
-      }
+      if (!fatal) statusView.postDelayed(() -> statusView.setVisibility(View.GONE), 6000);
     });
   }
 
@@ -3637,7 +3653,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         frameWaitMs += 100;
         if (frameWaitMs >= FIRST_FRAME_BOUND_MS) {
           try { android.util.Log.i("ruu", "splash: no frame after " + FIRST_FRAME_BOUND_MS + " ms; the launch colour is still on the screen and the program has not drawn"); } catch (Throwable ignored) { }
-          showStatus("no frame after " + (FIRST_FRAME_BOUND_MS / 1000) + " s: the launch colour is still on the screen");
+          showFatal("no frame after " + (FIRST_FRAME_BOUND_MS / 1000) + " s: the launch colour is still on the screen");
           return;
         }
         handler.postDelayed(this, 100);
@@ -3659,7 +3675,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
 
   @Override public void surfaceCreated(SurfaceHolder h) {
-    if (libLoadError != null) { showStatus("library load failed: " + libLoadError); return; }
+    if (libLoadError != null) { showFatal("library load failed: " + libLoadError); return; }
     if (surfaceOnly) {
       showStatus("surface created ok (" + h.getSurfaceFrame().width() + "x" + h.getSurfaceFrame().height() + "); program not started (tap 3 to run it)");
       step("surface-only: surface created, program not started");
@@ -3674,11 +3690,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
           step("render thread: calling run");
           int code = Program.run();
           String trap = readFile("trap.txt");
-          if (trap.length() > 0) showStatus("program stopped: " + trap.trim());
-          else showStatus("program stopped: code " + code);
+          if (trap.length() > 0) showFatal("program stopped: " + trap.trim());
+          else showFatal("program stopped: code " + code);
         } catch (Throwable t) {
           writeFile("resp.txt", "error: " + t.getClass().getName() + ": " + t.getMessage());
-          showStatus("run failed: " + t.getClass().getName() + ": " + t.getMessage());
+          showFatal("run failed: " + t.getClass().getName() + ": " + t.getMessage());
         }
       }, "ruu-render", 16L * 1024 * 1024);
       renderThread.start();
@@ -3686,7 +3702,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
   }
   @Override public void surfaceChanged(SurfaceHolder h, int fmt, int w, int ht) {
-    if (libLoadError != null) { showStatus("library load failed: " + libLoadError); return; }
+    if (libLoadError != null) { showFatal("library load failed: " + libLoadError); return; }
     showStatus("surface " + w + "x" + ht + "; calling native from " + libLoadedFrom);
     step("surface " + w + "x" + ht);
     // Nothing here may touch the Surface with a Canvas: lockCanvas connects the buffer queue to the
@@ -3695,11 +3711,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       Program.nativeSurface(h.getSurface());
       showStatus("native returned; drawing");
     } catch (Throwable t) {
-      showStatus("nativeSurface failed: " + t.getClass().getName() + ": " + t.getMessage());
+      showFatal("nativeSurface failed: " + t.getClass().getName() + ": " + t.getMessage());
     }
   }
   @Override public void surfaceDestroyed(SurfaceHolder h) {
     if (libLoadError != null) return;
-    try { Program.nativeSurface(null); } catch (Throwable t) { showStatus("surfaceDestroyed failed: " + t); }
+    try { Program.nativeSurface(null); } catch (Throwable t) { showFatal("surfaceDestroyed failed: " + t); }
   }
 }
