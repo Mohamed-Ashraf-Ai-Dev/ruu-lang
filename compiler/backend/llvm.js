@@ -3425,7 +3425,11 @@ extern int __android_log_write(int prio, const char* tag, const char* text);
 #define RUUS_EMIT(line) fputs((line), stderr)
 #endif
 
-__attribute__((destructor)) static void ruu_site_report(void) {
+// The table is a function, not only a destructor. An Android app is a library inside an activity and
+// cannot exit, so on a device the destructor never runs and the table would never print: the run
+// would read as an instrument that found no sites. The runtime calls this when the program asks for
+// it, through a weak symbol that is null in a build without the instrument.
+void ruu_site_dump(void) {
   char line[128];
   for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p) ruus_live[ruus_tab[i].id]++;
   for (int i = 0; i < RUUS_SITES; i++) if (ruus_cnt[i] || ruus_live[i]) {
@@ -3433,6 +3437,8 @@ __attribute__((destructor)) static void ruu_site_report(void) {
     RUUS_EMIT(line);
   }
 }
+
+__attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump(); }
 `;
 
 function instrumentSites(ll) {
@@ -12380,7 +12386,12 @@ void ruu_rt_flush(void) {
 #endif
 }
 
+// RUU_SITE_INSTR links its dump beside the runtime. A build without the instrument has no such
+// symbol, so this is weak and resolves to null there; nothing is paid for it when it is absent.
+__attribute__((weak)) void ruu_site_dump(void);
+
 void ruu_rt_print(const char* s) {
+  if (ruu_site_dump && strcmp(s, "site dump") == 0) { ruu_site_dump(); return; }
 #if defined(RUU_ANDROID)
   __android_log_write(4, "ruu", s); // an app has no stdout; logcat is where print goes
 #else
