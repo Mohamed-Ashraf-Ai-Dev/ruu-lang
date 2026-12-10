@@ -1,0 +1,18 @@
+// A struct whose only field is a tuple of strings. The struct block was freed and the tuple the
+// field holds was not, so the field's block and the string inside it leaked - about 5 B an
+// iteration, which reads like a small string leak and is really a whole tuple going unreached. The
+// field is part of the struct's value, so the struct's free list walks into it: the tuple's block
+// goes, and so does every element the literal built (not the "x", which is read-only data).
+struct Pair { p: (string, string) }
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let s = Pair { p: (to_string(i), "x") };
+    let t = s.p;
+    acc = acc + (len(t.0) as int64) + (len(t.1) as int64);
+    i += 1;
+  }
+  print("{acc}");
+}
