@@ -98,13 +98,18 @@ Each `build.sh` expects its own directory as the working directory and takes the
 it existed, every leak number in this tree came from one person running `tools/leak-check.mjs` in
 one lane.
 
-Two legs, and only one of them is a verdict:
+There are two jobs, and only the `[nightly]` one is a verdict:
 
-| when | invocation | verdict |
-| --- | --- | --- |
-| every pull request, push, nightly and dispatch | `--backend=llvm --n=100000` | gating |
-| nightly and dispatch | `--backend=llvm --n=1000000` | gating |
-| nightly and dispatch | `--backend=js --n=1000000`, `--backend=wasm --n=1000000` | NOT GATED, information only |
+| job | when | invocation | verdict |
+| --- | --- | --- | --- |
+| `leak gate` | every pull request, push, nightly and dispatch | `--backend=llvm --n=100000` | gating |
+| `leak gate [nightly]` | nightly and dispatch | `--backend=llvm --n=1000000` | gating, the verdict |
+| `leak gate [nightly]` | nightly and dispatch | `--backend=js --n=1000000`, `--backend=wasm --n=1000000` | NOT GATED, information only |
+
+They are two jobs rather than two steps in one so that the checks list on a commit says which one
+ran: a single job named `leak gate` that runs 100,000 on a pull request and 1,000,000 at night shows
+the same green whether or not the verdict ever ran. The `[nightly]` suffix is the form the other
+nightly-only jobs carry.
 
 Only the llvm rows are the program's own allocator. The js and wasm rows are node's peak RSS, an
 upper bound the tool never passes or fails, so they are printed under a heading that says they are
@@ -142,5 +147,7 @@ exiting 1, and exiting 0 with no rows at all.
 The job needs node, zig and python3. It does not need the vendored C archives or the font shim,
 because `examples/leak/leakcheck.ruu` links neither.
 
-It is not on the required-status-check list. It runs on every pull request, so a leak is red on the
-PR that introduced it, but a red here does not by itself block a merge until that list is changed.
+Neither job is on the required-status-check list. `leak gate` runs on every pull request, so a leak
+is red on the PR that introduced it, but a red there does not by itself block a merge until that
+list is changed. `leak gate [nightly]` runs only on the schedule and on a dispatch, so a green push
+says nothing about it - the same gap the other `[nightly]` jobs have.
