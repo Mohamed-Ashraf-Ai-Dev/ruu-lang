@@ -6449,7 +6449,7 @@ class FnGen {
       // callee hands out is refused there and stays with the copy rather than being freed twice.
       const pty = this.sig.params[i]?.ty;
       const fields = pty && pty.k === 'named' && pty.kind === 'struct'
-        ? ownedStructFieldFreesFromType(this.g, pty.name, f.params[i].name, [f.body])
+        ? ownedStructFieldFreesFromType(this.g, pty.name, f.params[i].name, [f.body], (cn, ci) => borrowClearedAt(this.g, cn, ci))
         : [];
       // The proof that put this parameter in dropStructParams already established that every borrow
       // of it is non-retaining (onlyFieldReadsOrDroppedArg's borrow argument is borrowClearedAt), so

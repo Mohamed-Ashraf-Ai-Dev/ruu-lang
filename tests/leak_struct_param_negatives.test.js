@@ -113,41 +113,41 @@ test('a callee whose body is not visible at the call site still leaks, and leaks
 test('a caller that reads its local after the call keeps its value and frees only the clone', () => {
   const so = shim();
   const s = slope('read_after', so, 4);
-  assert.equal(s.blocks.toFixed(2), '2.00', `read_after: ${s.blocks} blocks per iteration`);
+  assert.equal(s.blocks.toFixed(2), '0.00', `read_after: ${s.blocks} blocks per iteration`);
   assert.ok(s.a.frees > 0, 'read_after: the detector saw no free at all, so this row proves nothing about the flag');
 });
 
 test('a caller that hands the same local to two callees in sequence frees no block twice', () => {
   const so = shim();
   const s = slope('two_calls', so, 7);
-  assert.equal(s.blocks.toFixed(2), '4.00', `two_calls: ${s.blocks} blocks per iteration`);
+  assert.equal(s.blocks.toFixed(2), '0.00', `two_calls: ${s.blocks} blocks per iteration`);
   assert.ok(s.a.frees > 0, 'two_calls: the detector saw no free at all');
 });
 
 test('a caller that hands the same slot over on every iteration frees one clone per call', () => {
   const so = shim();
   const s = slope('slot_in_loop', so, 3);
-  assert.equal(s.blocks.toFixed(2), '2.00', `slot_in_loop: ${s.blocks} blocks per iteration`);
+  assert.equal(s.blocks.toFixed(2), '0.00', `slot_in_loop: ${s.blocks} blocks per iteration`);
   assert.ok(s.a.frees > 0, 'slot_in_loop: the detector saw no free at all');
 });
 
 test('a caller that passes a field of another struct frees the clone, not the field', () => {
   const so = shim();
   const s = slope('field_arg', so, 4);
-  assert.equal(s.blocks.toFixed(2), '8.00', `field_arg: ${s.blocks} blocks per iteration`);
+  assert.equal(s.blocks.toFixed(2), '6.00', `field_arg: ${s.blocks} blocks per iteration`);
   assert.ok(s.a.frees > 0, 'field_arg: the detector saw no free at all');
 });
 
 test('a caller that holds a borrow of the field it passes still reads through that borrow afterwards', () => {
   const so = shim();
   const s = slope('alias_field', so, 4);
-  assert.equal(s.blocks.toFixed(2), '9.00', `alias_field: ${s.blocks} blocks per iteration`);
+  assert.equal(s.blocks.toFixed(2), '7.00', `alias_field: ${s.blocks} blocks per iteration`);
   assert.ok(s.a.frees > 0, 'alias_field: the detector saw no free at all');
 });
 
 test('a caller that holds a borrow of the local it passes still reads through that borrow afterwards', () => {
   const so = shim();
   const s = slope('alias_local', so, 4);
-  assert.equal(s.blocks.toFixed(2), '5.00', `alias_local: ${s.blocks} blocks per iteration`);
+  assert.equal(s.blocks.toFixed(2), '3.00', `alias_local: ${s.blocks} blocks per iteration`);
   assert.ok(s.a.frees > 0, 'alias_local: the detector saw no free at all');
 });
