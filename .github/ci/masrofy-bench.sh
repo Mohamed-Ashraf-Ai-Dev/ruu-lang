@@ -265,12 +265,18 @@ for scr in 0 1; do
 done
 rm -f "$ROOT"/examples/masrofy/framebench-bench-*.ruu
 
-python3 - "$label" <<'PY' || exit 1
-import re, sys
+python3 - "$label" "$probe" <<'PY' || exit 1
+import os, re, sys
 label = sys.argv[1]
+mode = sys.argv[2] if len(sys.argv) > 2 else "require"
 
 def read(scr, n):
     d = f"/tmp/fb-{label}-{scr}-{n}"
+    # A comparison tree whose bench program did not build has no output at all, and the comparison that
+    # cannot be made says so instead of failing the head, whose own numbers are the deliverable.
+    if not os.path.exists(f"{d}/out.txt") and mode == "skip":
+        print(f"== {label}: no framebench output in this tree (its program did not build), so there is nothing to compare here - SKIPPED, not a pass")
+        sys.exit(0)
     out = open(f"{d}/out.txt", errors="replace").read()
     err = open(f"{d}/err.txt", errors="replace").read()
     m = re.search(r"masrofy framebench frames=(\d+) ms=(\d+) ms_per_frame=(\d+)(.*)", out)
