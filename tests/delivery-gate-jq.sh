@@ -9,16 +9,16 @@
 # that, because the defect is in the program the gate hands to jq. So this test lifts the jq program out
 # of the workflow file and runs it on payloads whose answers are known.
 #
-# Usage: delivery-gate-jq.sh <workflow.yml>
+# Usage: delivery-gate-jq.sh [gate script]
 set -uo pipefail
 
-wf=${1:?usage: delivery-gate-jq.sh <workflow.yml>}
-[ -f "$wf" ] || { echo "::error::no workflow at $wf"; exit 1; }
+gate=${1:-.github/ci/delivery-gate.sh}
+[ -f "$gate" ] || { echo "::error::no gate script at $gate"; exit 1; }
 
-line=$(grep -- '--jq' "$wf" | grep 'join(",")' | head -1)
-[ -n "$line" ] || { echo "::error::the gate's jq program is not in $wf, so nothing here can test it"; exit 1; }
-prog=$(printf '%s' "$line" | sed -e "s/.*--jq '//" -e "s/' .*//")
-[ -n "$prog" ] || { echo "::error::could not read the gate's jq program out of $wf"; exit 1; }
+line=$(grep "^prog=" "$gate" | head -1)
+[ -n "$line" ] || { echo "::error::the gate's jq program is not in $gate, so nothing here can test it"; exit 1; }
+prog=$(printf '%s' "$line" | sed -e "s/^prog=//" -e "s/^'//" -e "s/'$//")
+[ -n "$prog" ] || { echo "::error::could not read the gate's jq program out of $gate"; exit 1; }
 echo "gate jq program: $prog"
 
 green='{"jobs":[{"name":"frame bench, this head and 0855e36","status":"completed","conclusion":"success"},{"name":"emulator","status":"in_progress","conclusion":null}]}'
@@ -47,6 +47,56 @@ check() { # name, payload, expected
 check green "$green" 'completed:success'
 check red "$red" 'completed:failure'
 check absent "$none" ''
+
+# The fall-through rule, driven through the gate itself with a stubbed gh: a state the gate does not
+# know has to fail at once, not sleep. This is the shape that cost fifteen minutes twice.
+stub=$(mktemp -d)
+mkdir -p "$stub"
+cat > "$stub/gh" <<STUB
+#!/bin/bash
+# A stub gh: it answers --json/--jq the way the real one does, over a payload the test chose. With
+# GATE_STUB_GARBAGE set it answers the way the doubled-backslash gate did - the expression, not a status.
+if [ -n "\${GATE_STUB_GARBAGE:-}" ]; then printf '%s\n' '\(.status):\(.conclusion)'; exit 0; fi
+prog=''
+while [ \$# -gt 0 ]; do
+  case "\$1" in --jq) prog=\$2; shift 2;; *) shift;; esac
+done
+if [ -n "\$prog" ]; then jq -r "\$prog" "$stub/payload.json"; else cat "$stub/payload.json"; fi
+STUB
+chmod +x "$stub/gh"
+
+gate_case() { # name, payload, expected exit
+  local name=$1 payload=$2 expect=$3 out rc
+  want=$((want + 1))
+  printf '%s' "$payload" > "$stub/payload.json"
+  out=$(PATH="$stub:$PATH" bash "$gate" 1 owner/repo 3 2>&1)
+  rc=$?
+  ran=$((ran + 1))
+  if [ "$rc" = "$expect" ]; then
+    echo "PASS gate-run $name -> exit $rc"
+  else
+    echo "FAIL gate-run $name -> exit $rc, expected $expect: $out"
+    failed=$((failed + 1))
+  fi
+  case "$name" in
+    unknown)
+      case "$out" in
+        *"not a state this gate knows"*) ;;
+        *) echo "FAIL gate-run $name did not name the unreadable state: $out"; failed=$((failed + 1));;
+      esac;;
+    garbage)
+      case "$out" in
+        *"not a state this gate knows"*) ;;
+        *) echo "FAIL gate-run $name fell through instead of failing: $out"; failed=$((failed + 1));;
+      esac;;
+  esac
+}
+
+unset GATE_STUB_GARBAGE
+gate_case green "$green" 0
+gate_case red "$red" 1
+gate_case unknown '{"jobs":[{"name":"frame bench, this head and 0855e36","status":"completed","conclusion":"weird"}]}' 1
+export GATE_STUB_GARBAGE=1; gate_case garbage '{"jobs":[]}' 1
 
 echo "delivery gate read: $ran ran, expected $want, $failed failed"
 [ "$failed" = "0" ] || exit 1
