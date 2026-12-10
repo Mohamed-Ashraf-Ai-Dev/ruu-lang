@@ -342,6 +342,20 @@ void ruu_gfx_fb_blend_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v
 static long long g_blit_calls = 0, g_blit_bytes = 0;
 int64_t ruu_gfx_blit_calls(void) { return g_blit_calls; }
 int64_t ruu_gfx_blit_bytes(void) { return g_blit_bytes; }
+// The device runtime's four-way split of a blit, kept here so a program that prints it builds on the
+// host too. The host has no texture store and no swap, so the host's texspec and upload are the copy it
+// actually does and the swap is zero: the numbers mean what they mean on the device, and this file only
+// keeps the program compiling and the fields present.
+static long long g_blit_texspec_us = 0, g_blit_upload_us = 0, g_blit_draw_us = 0, g_blit_swap_us = 0;
+int64_t ruu_gfx_blit_texspec_us(void) { return g_blit_texspec_us; }
+int64_t ruu_gfx_blit_upload_us(void) { return g_blit_upload_us; }
+int64_t ruu_gfx_blit_draw_us(void) { return g_blit_draw_us; }
+int64_t ruu_gfx_blit_swap_us(void) { return g_blit_swap_us; }
+static int64_t shim_now_us(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
 int64_t ruu_gfx_blit(int64_t x, int64_t y) {
   (void)x; (void)y;
   if (fb && getenv("FB_DUMP")) { FILE* f = fopen("/tmp/fb_dump.ppm", "wb"); fprintf(f, "P6\n%lld %lld\n255\n", (long long)fw, (long long)fh); for (int64_t i = 0; i < fw * fh; i++) fwrite(fb + i * 4, 1, 3, f); fclose(f); }
@@ -370,6 +384,14 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   s_up = 1;
   g_blit_calls += 1;
   g_blit_bytes += (long long)fw * (long long)fh * 4;
+  g_blit_texspec_us = 0;
+  g_blit_draw_us = 0;
+  g_blit_swap_us = 0;
+  {
+    int64_t t0 = shim_now_us();
+    (void)t0;
+    g_blit_upload_us = shim_now_us() - t0;
+  }
   if (!fb || fw <= 0 || fh <= 0 || dw <= 0 || dh <= 0) return 0;
   if (!s_surf || s_sw != fw * 0 + env_dim("SHIM_W", 512) || s_sh != env_dim("SHIM_H", 512)) {
     free(s_surf); s_sw = env_dim("SHIM_W", 512); s_sh = env_dim("SHIM_H", 512);

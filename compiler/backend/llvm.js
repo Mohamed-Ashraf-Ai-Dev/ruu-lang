@@ -17036,6 +17036,21 @@ static void* g_gfx_surf = 0;
 static int64_t g_blit_calls = 0, g_blit_bytes = 0;
 int64_t ruu_gfx_blit_calls(void) { return g_blit_calls; }
 int64_t ruu_gfx_blit_bytes(void) { return g_blit_bytes; }
+// Where an upload's time goes, in microseconds, kept from the last blit and the last swap: re-specifying
+// the texture store, the pixel upload itself, the draw, and the swap. The upload call is asynchronous on
+// a GLES driver - it hands the pixels over and returns - so the wait for it can land in the swap, which
+// is why the swap is timed beside it rather than assumed to be presentation. A surface change uploads the
+// whole canvas because a new surface has nothing in it, so the SIZE is necessary and the rate is the
+// question: bytes against the upload's own microseconds, in the same frame, answers it on any runner.
+static int64_t g_blit_texspec_us = 0, g_blit_upload_us = 0, g_blit_draw_us = 0, g_blit_swap_us = 0;
+int64_t ruu_gfx_blit_texspec_us(void) { return g_blit_texspec_us; }
+int64_t ruu_gfx_blit_upload_us(void) { return g_blit_upload_us; }
+int64_t ruu_gfx_blit_draw_us(void) { return g_blit_draw_us; }
+int64_t ruu_gfx_blit_swap_us(void) { return g_blit_swap_us; }
+// Defined beside ruu_gfx_now_ms below, where the CLOCK_MONOTONIC guard and the timespec declaration
+// for this translation unit live: this file is compiled with no system headers on Android, so the
+// clock has to be declared in the RUU_ANDROID block rather than pulled from a header.
+static int64_t ruu_gfx_now_us(void);
 static int64_t g_gfx_w = 0, g_gfx_h = 0;
 // Every NEW WINDOW bumps this counter, and a handover that carries no window does not. A program
 // cannot detect a re-created surface through ruu_gfx_ready(): ready() brings the surface up itself,
@@ -17309,6 +17324,11 @@ static int64_t ruu_gfx_now_ms(void) {
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+static int64_t ruu_gfx_now_us(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
 int64_t ruu_gfx_swap(void) {
   // A program may present without ever calling ruu_gfx_ready (kit-demo calls only blit+swap):
   // bring EGL up here, so a first frame is never thrown away. Before this, swap returned 0,
@@ -17349,7 +17369,9 @@ int64_t ruu_gfx_swap(void) {
   // presented, without filling logcat on a demo that swaps for minutes.
   g_gfx_diag_swap_n += 1;
   if (g_gfx_diag_swap_n <= 3 || (g_gfx_diag_swap_n % 200) == 0) ruu_gfx_diag_sample("swap", g_gfx_diag_swap_n);
+  int64_t t_sw0 = ruu_gfx_now_us();
   int ok = eglSwapBuffers(g_gfx_dpy, g_gfx_surf) == 1 ? 1 : 0;
+  g_blit_swap_us = ruu_gfx_now_us() - t_sw0;
   {
     static int first = 0;
     if (!first) {
@@ -17711,12 +17733,17 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   // The texture store is allocated once per canvas size, not once per frame: re-specifying the
   // whole image every blit made the driver free and allocate a texture store 60 times a second,
   // which showed up on the phone as a stalling blit. Only the pixels change between frames.
+  int64_t t_tex0 = ruu_gfx_now_us();
   if (g_fb_tex_w != g_fb_w || g_fb_tex_h != g_fb_h) {
     glTexImage2D(RUU_GL_TEXTURE_2D, 0, (int)RUU_GL_RGBA, (int)g_fb_w, (int)g_fb_h, 0, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, 0);
     g_fb_tex_w = g_fb_w;
     g_fb_tex_h = g_fb_h;
   }
+  int64_t t_up0 = ruu_gfx_now_us();
   glTexSubImage2D(RUU_GL_TEXTURE_2D, 0, 0, 0, (int)g_fb_w, (int)g_fb_h, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, g_fb);
+  int64_t t_up1 = ruu_gfx_now_us();
+  g_blit_texspec_us = t_up0 - t_tex0;
+  g_blit_upload_us = t_up1 - t_up0;
   g_blit_calls += 1;
   g_blit_bytes += (int64_t)g_fb_w * (int64_t)g_fb_h * 4;
   glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MIN_FILTER, RUU_GL_NEAREST);
@@ -17731,6 +17758,7 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   glEnableVertexAttribArray((unsigned int)g_blit_loc_c);
   glVertexAttribPointer((unsigned int)g_blit_loc_c, 2, RUU_GL_FLOAT, 0, 0, quad);
   glDrawArrays(RUU_GL_TRIANGLES, 0, 6);
+  g_blit_draw_us = ruu_gfx_now_us() - t_up1;
   glDisableVertexAttribArray((unsigned int)g_blit_loc_c);
   glBindTexture(RUU_GL_TEXTURE_2D, 0);
   return 1;

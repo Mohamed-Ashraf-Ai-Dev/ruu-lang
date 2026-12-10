@@ -64,6 +64,7 @@ PERF = re.compile(
     r"shadow hits=(\d+) builds=(\d+) entries=(\d+) build_ms=(\d+) mask_ms=(\d+) blur_ms=(\d+)")
 BLIT = re.compile(r"blitcalls (\d+) blitbytes (\d+)")
 SURF = re.compile(r"surfsets (\d+) surfwins (\d+)")
+SPLIT = re.compile(r"blitsplit texspec (\d+) upload (\d+) draw (\d+) swap (\d+)")
 WINDOW = 15
 PRE = 5
 STEADY_LIMIT_PERMILLE = 1250
@@ -86,6 +87,7 @@ def main(argv):
     pre, post = [], []
     saw_blit = False   # whether this log carries the upload counters at all (added at fa0b12d)
     saw_surf = False   # whether it carries the wrapper's surface counters (added after it)
+    saw_split = False  # whether it carries the blit's four-way microsecond split
     segs = []          # one list of frames per surface regeneration, in the order they happened
     for line in lines:
         m = REGEN.search(line)
@@ -103,11 +105,16 @@ def main(argv):
         u = SURF.search(line)
         if u:
             saw_surf = True
+        sp = SPLIT.search(line)
+        if sp:
+            saw_split = True
         f = dict(paint=int(p.group(2)), blit=int(p.group(3)), frame=int(p.group(4)),
                  hits=int(p.group(6)), builds=int(p.group(7)), build_ms=int(p.group(9)),
                  mask_ms=int(p.group(10)), blur_ms=int(p.group(11)),
                  blitcalls=int(b.group(1)) if b else 0, blitbytes=int(b.group(2)) if b else 0,
-                 surfsets=int(u.group(1)) if u else 0, surfwins=int(u.group(2)) if u else 0)
+                 surfsets=int(u.group(1)) if u else 0, surfwins=int(u.group(2)) if u else 0,
+                 texspec_us=int(sp.group(1)) if sp else 0, upload_us=int(sp.group(2)) if sp else 0,
+                 draw_us=int(sp.group(3)) if sp else 0, swap_us=int(sp.group(4)) if sp else 0)
         if not regens:
             pre.append(f)
             if len(pre) > PRE:
@@ -257,6 +264,20 @@ def main(argv):
             sys.exit(f"::error::{label}: change {idx + 1} uploaded nothing after the surface changed, "
                      "which a regenerated canvas cannot do: either the counters are not wired to the "
                      "present or the canvas never reached the GPU")
+        # The upload's rate, measured in the same frame as its size: the bytes are the canvas (one upload
+        # after a surface change is correct, because a new surface has nothing in it), so the question is
+        # what rate those bytes went up at. The upload call returns before the pixels are on the GPU, so
+        # the swap is printed beside it - the wait for the upload can land there.
+        first_up = seg[0]
+        if saw_split:
+            up_us = first_up["upload_us"] + first_up["swap_us"]
+            # Bytes per microsecond IS megabytes per second, so the two numbers on the line are the
+            # same measurement: the size and the rate it went up at, from the same frame.
+            rate = up_bytes / up_us if up_us > 0 else 0.0
+            print(f"::notice::{label}: change {idx + 1} blit split on its first frame: texspec "
+                  f"{first_up['texspec_us']} us, upload {first_up['upload_us']} us, draw "
+                  f"{first_up['draw_us']} us, swap {first_up['swap_us']} us; {up_bytes} bytes over "
+                  f"{up_us} us of upload+swap is {rate:.1f} MB/s")
         seg_total = sum(f["paint"] + f["blit"] for f in seg)
         print(f"::notice::{label}: change {idx + 1} (gen {regens[idx]['gen']}, {regens[idx]['dims']}, "
               f"canvas call {regens[idx]['canvas_ms']} ms inside its first frame) cost {seg_total} ms "
