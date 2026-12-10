@@ -150,6 +150,48 @@ run_blur_probe() {
 }
 run_blur_probe || exit 1
 
+# The deferred shadow build: a frame builds at most one mask and the rest of the screen draws without its
+# halo until its turn comes, so the gate is that the screen it settles on is the screen the one-frame build
+# drew, pixel for pixel, and that no frame built more than one mask.
+run_defer_probe() {
+  local d=/tmp/dp-$label
+  if [ ! -f examples/masrofy/deferprobe.ruu ]; then
+    echo "== $label: no deferprobe.ruu in this tree, so the deferred shadow build was not compared with the one-frame build"
+    return 0
+  fi
+  rm -rf "$d"; mkdir -p "$d"
+  node bin/ruu.js build examples/masrofy/deferprobe.ruu --backend=llvm --module-root=engine/gpu \
+    --link="$SHIM" --fs-root=. --out="$d" > "$d/build.log" 2>&1 \
+    || { tail -25 "$d/build.log"; echo "::error::$label: the defer probe did not build"; return 1; }
+  "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
+    || { tail -10 "$d/err.txt"; echo "::error::$label: the defer probe exited non-zero"; return 1; }
+  cat "$d/out.txt"
+  grep -q 'deferprobe summary fixtures=' "$d/out.txt" || { echo "::error::$label: the defer probe printed no summary line"; return 1; }
+  grep -q 'deferprobe summary fixtures=1 controls=1 mismatch=0' "$d/out.txt" \
+    || { echo "::error::$label: the deferred build does not land the same screen as the one-frame build, or a frame built more than one mask, or the two builds did not build the same set of shapes"; return 1; }
+  grep -qE 'deferprobe control frame1_diff=[1-9][0-9]* blind=0' "$d/out.txt" \
+    || { echo "::error::$label: the defer control did not see the halos missing on the first frame, so the green above is a comparison that cannot see a missing shadow"; return 1; }
+  # The gate has to be shown to go red, or a green means only that nothing was compared. The same probe is
+  # built with the frame loop cut to two frames, so the deferred screen is compared while shapes are still
+  # queued, and the shipped comparison must report a non-zero pixel difference on that build.
+  local d2=/tmp/dp-ctl-$label
+  rm -rf "$d2"; mkdir -p "$d2"
+  sed 's/while f < 64 {/while f < 2 {/' examples/masrofy/deferprobe.ruu > examples/masrofy/deferprobe-ctl.ruu
+  grep -q 'while f < 2 {' examples/masrofy/deferprobe-ctl.ruu \
+    || { echo "::error::$label: the control rewrite did not apply, so the gate was not shown to go red"; rm -f examples/masrofy/deferprobe-ctl.ruu; return 1; }
+  node bin/ruu.js build examples/masrofy/deferprobe-ctl.ruu --backend=llvm --module-root=engine/gpu \
+    --link="$SHIM" --fs-root=. --out="$d2" > "$d2/build.log" 2>&1 \
+    || { tail -20 "$d2/build.log"; rm -f examples/masrofy/deferprobe-ctl.ruu; echo "::error::$label: the defer control did not build"; return 1; }
+  rm -f examples/masrofy/deferprobe-ctl.ruu
+  "$d2/program" > "$d2/out.txt" 2>&1 || true
+  grep -qE 'deferprobe screen diff=[1-9]' "$d2/out.txt" \
+    || { tail -8 "$d2/out.txt"; echo "::error::$label: a screen whose masks are still queued did not make the pixel comparison fail, so the green above cannot catch a missing halo"; return 1; }
+  grep -oE 'deferprobe screen diff=[0-9]+' "$d2/out.txt" | tail -1
+  echo "::notice::$label: the comparison goes red on a screen whose masks are still queued, so the gate above can catch a missing shadow"
+  echo "::notice::$label: the deferred shadow build lands the same screen as building every shape in one frame"
+}
+run_defer_probe || exit 1
+
 for scr in 0 1; do
   for n in 10 200 400; do
     bench_one "$scr" "$n" || exit 1

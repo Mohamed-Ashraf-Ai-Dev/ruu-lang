@@ -1,0 +1,114 @@
+// deferprobe: does spreading the shadow builds over frames land the same screen as building every
+// shape in the one frame that first showed it?
+//
+// The app built every shape a screen needs inside a single frame: on the delivered build that was four
+// bursts of 343, 622, 565 and 369 ms, which is a freeze and not a frame rate. gfx::shadow_frame_begin()
+// makes a frame build at most one mask and lets the rest of the screen draw without its halo until its
+// turn comes. The claim to prove is that the screen it settles on is the same screen: the mask
+// arithmetic is untouched, so a mask is the same bytes, and only the frame that pays for it changes.
+//
+// THE COMPARISON IS ON SNAPSHOTS, NOT ON THE CANVASES. A canvas is a coordinate system over one global
+// framebuffer, so two canvases of the same size are one buffer and comparing them compares it with
+// itself. Each path is drawn, then copied out with px_get into a Vec, and the Vecs are compared.
+//
+// A is every shape built in one frame. B is one shape a frame, painting the whole screen each frame as
+// the app does, then the frame that follows the last build. B must equal A byte for byte. The control is
+// B snapshotted on its FIRST frame, before the later shapes exist: that must differ, or the comparison
+// cannot see a missing halo and its agreement would mean nothing.
+import gfx;
+
+struct Card { pub w: int32, pub h: int32, pub r: int32, pub blur: int32, pub ox: int32, pub oy: int32 }
+
+fn snap(c: &gfx::Canvas) -> Vec<uint32> {
+  var out: Vec<uint32> = Vec::new();
+  var y: int32 = 0;
+  while y < c.h {
+    var x: int32 = 0;
+    while x < c.w { out.push(gfx::px_get(c, x, y)); x += 1; }
+    y += 1;
+  }
+  return out;
+}
+
+fn diff_of(a: &Vec<uint32>, b: &Vec<uint32>, w: int32) -> int64 {
+  var d: int64 = 0;
+  var q: int64 = 0;
+  let n = a.len();
+  while q < n {
+    if a[q as uint64] != b[q as uint64] { d += 1; }
+    q += 1;
+  }
+  return d;
+}
+
+// What a screen draws: four card heights of the sizes the walk shows, plus the floating action button,
+// all in one frame, which is the shape of the freeze.
+fn screen_cards() -> Vec<Card> {
+  var v: Vec<Card> = Vec::new();
+  v.push(Card { w: 320, h: 96, r: 14, blur: 10, ox: 16, oy: 40 });
+  v.push(Card { w: 320, h: 72, r: 14, blur: 10, ox: 16, oy: 150 });
+  v.push(Card { w: 320, h: 120, r: 14, blur: 10, ox: 16, oy: 236 });
+  v.push(Card { w: 320, h: 64, r: 14, blur: 10, ox: 16, oy: 370 });
+  v.push(Card { w: 56, h: 56, r: 28, blur: 14, ox: 260, oy: 470 });
+  return v;
+}
+
+fn draw(c: &mut gfx::Canvas, cards: &Vec<Card>, shadow: uint32) {
+  gfx::clear(c, 0xFF101418);
+  var i: uint64 = 0;
+  while i < cards.len() {
+    let cd = cards[i];
+    gfx::shadow_round_rect(c, cd.ox, cd.oy, cd.w, cd.h, cd.r, cd.blur, shadow);
+    gfx::fill_round_rect(c, cd.ox, cd.oy, cd.w, cd.h, cd.r, 0xFFF7F7F7);
+    i += 1;
+  }
+}
+
+fn main() {
+  let cards = screen_cards();
+  let shadow: uint32 = 0x00000033;
+  var bad: int64 = 0;
+
+  // A: the whole screen in one frame, which is what the app did.
+  var ca = gfx::new_canvas_scaled(360, 560, 3);
+  let b0 = gfx::shadow_builds();
+  draw(&mut ca, &cards, shadow);
+  let builds_immediate = gfx::shadow_builds() - b0;
+  let a = snap(&ca);
+  let pending_immediate = gfx::shadow_pending();
+
+  // B: one mask a frame, the whole screen painted each frame.
+  var cb = gfx::new_canvas_scaled(360, 560, 3);
+  let b1 = gfx::shadow_builds();
+  var frame1: Vec<uint32> = Vec::new();
+  var frames_used: int64 = 0;
+  var max_per_frame: int64 = 0;
+  var f: int64 = 0;
+  while f < 64 {
+    gfx::shadow_frame_begin();
+    let before = gfx::shadow_builds();
+    draw(&mut cb, &cards, shadow);
+    let this_frame = gfx::shadow_builds() - before;
+    if this_frame > max_per_frame { max_per_frame = this_frame; }
+    f += 1;
+    if f == 1 { frame1 = snap(&cb); }
+    if gfx::shadow_pending() == 0 && this_frame == 0 { frames_used = f; break; }
+  }
+  let builds_deferred = gfx::shadow_builds() - b1;
+  let bsnap = snap(&cb);
+  let diff = diff_of(&a, &bsnap, ca.w);
+  let control = diff_of(&a, &frame1, ca.w);
+
+  print("deferprobe screen cards=" + to_string(cards.len() as int64) + " builds_immediate=" + to_string(builds_immediate) + " builds_deferred=" + to_string(builds_deferred) + " pending_after_one_frame=" + to_string(pending_immediate) + " frames_used=" + to_string(frames_used) + " max_builds_per_frame=" + to_string(max_per_frame));
+  print("deferprobe screen diff=" + to_string(diff));
+  print("deferprobe control frame1_diff=" + to_string(control) + " blind=" + to_string(if control != 0 { 0 } else { 1 }));
+
+  // The deferred screen has to match, the shape count has to be the same set of shapes, no frame may
+  // build more than one mask, and the control has to go red.
+  if diff != 0 { bad += 1; }
+  if builds_immediate != builds_deferred { bad += 1; }
+  if max_per_frame > 1 { bad += 1; }
+  if frames_used == 0 { bad += 1; }
+  if control == 0 { bad += 1; }
+  print("deferprobe summary fixtures=1 controls=1 mismatch=" + to_string(bad) + " control_diff=" + to_string(control));
+}
