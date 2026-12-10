@@ -182,5 +182,50 @@ fn main() {
   let mot_bad2 = physics::set_joint_motor(&mut w9, 99, 1.0, 1.0);
   fails += check("bad motor refused", !mot_bad1 && !mot_bad2, "ok");
 
+  // 11. Starting a motor after the world settles must wake the hinge and drive to its limit.
+  var wm = physics::new(0.0, 0.0);
+  let motor_post = physics::add_static_box(&mut wm, 0.0, 0.0, 0.2, 0.2);
+  let door = physics::add_box(&mut wm, 1.0, 0.0, 1.0, 0.2, 1.0);
+  let motor_hinge = physics::add_revolute_joint(&mut wm, motor_post, door, 0.0, 0.0);
+  let limit_ok = physics::set_joint_limits(&mut wm, motor_hinge, -1.2, 1.2);
+  i = 0;
+  while i < 40 { physics::step(&mut wm, 1.0 / 60.0); i += 1; }
+  let asleep_before = physics::is_sleeping(&wm, door);
+  let motor_ok = physics::set_joint_motor(&mut wm, motor_hinge, 2.0, 6000.0);
+  let awake_after = !physics::is_sleeping(&wm, door);
+  i = 0;
+  while i < 100 { physics::step(&mut wm, 1.0 / 60.0); i += 1; }
+  let at_limit = physics::joint_angle(&wm, motor_hinge);
+  fails += check("motor starts a sleeping door and reaches its limit",
+    limit_ok && motor_ok && asleep_before && awake_after && near(at_limit, 1.2, 0.001),
+    "asleep before " + to_string(asleep_before) + " awake after " + to_string(awake_after) +
+    " angle " + to_string(at_limit));
+
+  // A slow drive is below both sleep thresholds. It must keep travelling, then sleep at
+  // the directional limit even while the game repeats the same command every frame.
+  var ws = physics::new(0.0, 0.0);
+  let slow_post = physics::add_static_box(&mut ws, 0.0, 0.0, 0.2, 0.2);
+  let slow_door = physics::add_box(&mut ws, 1.0, 0.0, 1.0, 0.2, 1.0);
+  let slow_hinge = physics::add_revolute_joint(&mut ws, slow_post, slow_door, 0.0, 0.0);
+  physics::set_joint_limits(&mut ws, slow_hinge, -0.1, 0.1);
+  var mid_angle = 0.0;
+  var mid_awake = false;
+  i = 0;
+  while i < 360 {
+    physics::set_joint_motor(&mut ws, slow_hinge, 0.02, 6000.0);
+    physics::step(&mut ws, 1.0 / 60.0);
+    i += 1;
+    if i == 120 {
+      mid_angle = physics::joint_angle(&ws, slow_hinge);
+      mid_awake = !physics::is_sleeping(&ws, slow_door);
+    }
+  }
+  let slow_end = physics::joint_angle(&ws, slow_hinge);
+  let slow_asleep = physics::is_sleeping(&ws, slow_door);
+  fails += check("slow motor travels awake and sleeps at its directional limit",
+    mid_awake && mid_angle > 0.02 && mid_angle < 0.1 && near(slow_end, 0.1, 0.00001) && slow_asleep,
+    "mid angle " + to_string(mid_angle) + " awake " + to_string(mid_awake) +
+    " final angle " + to_string(slow_end) + " asleep " + to_string(slow_asleep));
+
   print("FAILS " + to_string(fails));
 }

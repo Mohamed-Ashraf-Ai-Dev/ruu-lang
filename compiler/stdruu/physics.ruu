@@ -2800,6 +2800,32 @@ fn update_sleep(w: &mut World, dt: float64) {
     }
     i += 1;
   }
+  // A drive can deliberately move below both sleep thresholds. Keep its island awake until
+  // it reaches the limit in its direction of travel. A stopped or zero-capacity motor is quiet.
+  j = 0;
+  while j < w.joints.len() {
+    let jt = w.joints[j];
+    if jt.alive && jt.use_motor && jt.max_motor_impulse > 0.0 && jt.motor_speed != 0.0 &&
+       (jt.kind == 2 || jt.kind == 3) {
+      var blocked = false;
+      if jt.use_limit {
+        let ba = w.bodies[jt.a as uint64];
+        let bb = w.bodies[jt.b as uint64];
+        var t = norm_angle(bb.angle - ba.angle - jt.ref_angle);
+        if jt.kind == 3 {
+          let pa = world_of(&ba, jt.ax, jt.ay);
+          let pb = world_of(&bb, jt.bx, jt.by);
+          let axis = prismatic_axes(w, jt);
+          t = axis.0 * (pb.0 - pa.0) + axis.1 * (pb.1 - pa.1);
+        }
+        blocked = (jt.motor_speed > 0.0 && t >= jt.upper) || (jt.motor_speed < 0.0 && t <= jt.lower);
+      }
+      if !blocked {
+        island_sleep[uf_find(&parent, jt.a) as uint64] = false;
+      }
+    }
+    j += 1;
+  }
   var awake: int64 = 0;
   var asleep: int64 = 0;
   i = 0;
@@ -3725,6 +3751,13 @@ pub fn set_joint_motor(w: &mut World, j: int64, speed: float64, max_impulse: flo
   if s < 0 { return false; }
   if !w.joints[s as uint64].alive { return false; }
   if !fin(speed) || !fin(max_impulse) || max_impulse < 0.0 { return false; }
+  let jt = w.joints[s as uint64];
+  // Starting or changing a drive is new motion. Leave an unchanged command alone so a game
+  // that refreshes its input every frame does not keep a joint awake at its limit.
+  if max_impulse > 0.0 && (!jt.use_motor || jt.motor_speed != speed || jt.max_motor_impulse != max_impulse) {
+    if w.bodies[jt.a as uint64].inv_mass > 0.0 { wake(w, jt.a); }
+    if w.bodies[jt.b as uint64].inv_mass > 0.0 { wake(w, jt.b); }
+  }
   w.joints[s as uint64].motor_speed = speed;
   w.joints[s as uint64].max_motor_impulse = max_impulse;
   w.joints[s as uint64].use_motor = true;
