@@ -37,6 +37,21 @@
 // Build and run: .github/ci/masrofy-bench.sh does it (node bin/ruu.js build ... --link=<host shim>).
 import gfx;
 
+// The host framebuffer counts the calls that cross into it. One count per call, which is what the
+// device pays per call: plot() is a get and a set, px_fill_rect is one rect, blend_span is one span.
+// A count does not depend on the machine being quiet, so the crossings are the evidence and the
+// milliseconds are a second opinion.
+extern "C" fn ruu_gfx_fb_cx_reset();
+extern "C" fn ruu_gfx_fb_cx(which: int64) -> int64;
+
+fn cx_reset() {
+  unsafe { ruu_gfx_fb_cx_reset(); }
+}
+
+fn cx_total() -> int64 {
+  return (unsafe { ruu_gfx_fb_cx(0) }) + (unsafe { ruu_gfx_fb_cx(1) }) + (unsafe { ruu_gfx_fb_cx(2) }) + (unsafe { ruu_gfx_fb_cx(3) });
+}
+
 const CANVAS_W: int32 = 300;
 const CANVAS_H: int32 = 300;
 const EPS: float64 = 0.000001;
@@ -122,8 +137,8 @@ fn tally_px(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int3
           t.frac += 1;
           var seen = false;
           var i = 0;
-          while i < cols.len() {
-            if cols[i] == xx { seen = true; }
+          while i < cols.len() as int32 {
+            if cols[i as uint64] == xx { seen = true; }
             i += 1;
           }
           if seen == false { cols.push(xx); }
@@ -153,18 +168,25 @@ fn check(name: string, x: int32, y: int32, w: int32, h: int32, r: int32, color: 
   paint_bg(&mut ca);
   paint_bg(&mut cb);
   paint_bg(&mut cc);
+  cx_reset();
   gfx::fill_round_rect_px(&mut ca, x, y, w, h, r, color);
-  let t = tally_px(&mut cb, x, y, w, h, r, color);
+  let cx_old = cx_total();
+  cx_reset();
   gfx::fill_round_rect(&mut cc, x, y, w, h, r, color);
+  let cx_new = cx_total();
+  let t = tally_px(&mut cb, x, y, w, h, r, color);
   var replica_diff: int64 = 0;
   var span_diff: int64 = 0;
-  var i = 0;
-  let n = CANVAS_W * CANVAS_H;
-  while i < n {
-    let ia = i as uint64;
-    if ca.px[ia] != cb.px[ia] { replica_diff += 1; }
-    if ca.px[ia] != cc.px[ia] { span_diff += 1; }
-    i += 1;
+  var py = 0;
+  while py < CANVAS_H {
+    var pxx = 0;
+    while pxx < CANVAS_W {
+      let va = gfx::px_get(&ca, pxx, py);
+      if va != gfx::px_get(&cb, pxx, py) { replica_diff += 1; }
+      if va != gfx::px_get(&cc, pxx, py) { span_diff += 1; }
+      pxx += 1;
+    }
+    py += 1;
   }
   var verdict = "MATCH";
   if replica_diff != 0 || span_diff != 0 { verdict = "MISMATCH"; }
@@ -172,7 +194,8 @@ fn check(name: string, x: int32, y: int32, w: int32, h: int32, r: int32, color: 
         " h=" + to_string(h) + " r=" + to_string(r) + " px=" + to_string(w * h) +
         " full=" + to_string(t.full) + " zero=" + to_string(t.zero) + " frac=" + to_string(t.frac) +
         " frac_cols=" + to_string(t.frac_cols) + " pen_short=" + to_string(t.pen_short) +
-        " evals=" + to_string(t.evals) + " replica_diff=" + to_string(replica_diff) +
+        " evals=" + to_string(t.evals) + " cx_old=" + to_string(cx_old) +
+        " cx_new=" + to_string(cx_new) + " replica_diff=" + to_string(replica_diff) +
         " span_diff=" + to_string(span_diff) + " " + verdict);
   return replica_diff + span_diff;
 }
@@ -217,8 +240,8 @@ fn tally_frac(name: string, xf: float64, yf: float64, wf: float64, hf: float64, 
           t.frac += 1;
           var seen = false;
           var i = 0;
-          while i < cols.len() {
-            if cols[i] == xx { seen = true; }
+          while i < cols.len() as int32 {
+            if cols[i as uint64] == xx { seen = true; }
             i += 1;
           }
           if seen == false { cols.push(xx); }
@@ -285,6 +308,28 @@ fn main() {
   bad += check("negative-origin", 0 - 20, 0 - 20, 120, 80, 8, ink); fixtures += 1;
   // The chart's own bars at the size the stats screen draws them.
   bad += check("stats-bar-22x100", 100, 100, 22, 100, 8, ink); fixtures += 1;
+
+  // The chart's own bars, six of them at 22 wide and 100 tall with radius 8, the selected month at
+  // full alpha and the other five at 120: the crossings this screen costs per frame, old against new.
+  var c = gfx::new_canvas(CANVAS_W, CANVAS_H);
+  paint_bg(&mut c);
+  cx_reset();
+  var bi = 0;
+  while bi < 6 {
+    let a = if bi == 5 { 255 as uint32 } else { 120 as uint32 };
+    gfx::fill_round_rect_px(&mut c, 40 + bi * 26, 40, 22, 100, 8, gfx::with_alpha(ink, a));
+    bi += 1;
+  }
+  let chart_old = cx_total();
+  cx_reset();
+  bi = 0;
+  while bi < 6 {
+    let a2 = if bi == 5 { 255 as uint32 } else { 120 as uint32 };
+    gfx::fill_round_rect(&mut c, 40 + bi * 26, 40, 22, 100, 8, gfx::with_alpha(ink, a2));
+    bi += 1;
+  }
+  let chart_new = cx_total();
+  print("fillprobe chart-sim bars=6 old_crossings=" + to_string(chart_old) + " new_crossings=" + to_string(chart_new));
 
   print("fillprobe summary fixtures=" + to_string(fixtures) + " mismatch=" + to_string(bad));
 

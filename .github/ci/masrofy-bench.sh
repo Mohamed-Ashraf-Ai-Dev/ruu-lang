@@ -65,6 +65,24 @@ bench_one() { # screen, frames
 # The fill probe: the span fill against the per-pixel fill, byte for byte, with the coverage counts
 # that decide where the band is. It needs no app module, so it builds and runs in seconds and it runs
 # first: if the picture is not identical there is no point spending the bench on the numbers.
+# Which gfx module file does each program actually read? The app and the probe must resolve the same
+# one: a fill fix proved on a copy the app never loads is a green that proves nothing, and a symbol
+# that happens to be missing is luck rather than a check. This is the check, and it runs first.
+resolve_gfx() {
+  node bin/ruu.js check --emit-ir "$1" 2>&1 | grep -oE '[A-Za-z0-9_./-]*gfx[A-Za-z0-9_.-]*\.ruu' | sort -u | tr '\n' ' '
+}
+assert_same_gfx() {
+  local app probe
+  app=$(resolve_gfx examples/masrofy/main.ruu)
+  probe=$(resolve_gfx examples/masrofy/fillprobe.ruu)
+  echo "== $label: gfx the app reads: ${app:-<none>}"
+  echo "== $label: gfx the probe reads: ${probe:-<none>}"
+  [ -n "$app" ] || { echo "::error::$label: could not resolve which gfx module examples/masrofy/main.ruu reads, so nothing here can say the probe tests the app's code"; return 1; }
+  [ "$app" = "$probe" ] || { echo "::error::$label: the app reads gfx from [$app] and the probe from [$probe]: the probe does not test the code the app loads"; return 1; }
+  echo "::notice::$label: app and probe resolve the same gfx module: $app"
+}
+assert_same_gfx || exit 1
+
 run_probe() {
   local d=/tmp/fp-$label
   if [ ! -f examples/masrofy/fillprobe.ruu ]; then
