@@ -9,6 +9,7 @@
 //
 // usage: leakcheck <shape> <n>          (needs --cap=args)
 // shapes: vecint string vecstring structstring closurevec movevec vecgrow vecvec stringarg veccallback
+//         bytes-concat bytes-repeat bytes-zero
 
 struct Point {
   label: string,
@@ -98,6 +99,26 @@ fn veccallback(n: int32) {
   if take(v) == 0 { print("never"); }
 }
 
+// THE BYTES NATIVES WHOSE EVERY RETURN PATH BUILDS A NEW BLOCK: binary::concat, binary::repeat and
+// binary::zero each allocate their own block (bin_new) and copy into it, so the caller's binding owns
+// what comes back. They were outside FRESH_BYTES_NATIVES because the derivation could not see a block
+// built in a local and returned, so every call leaked it. The input is built ONCE, before the loop, so
+// the only per-iteration allocation in these rows is the one the row names.
+fn bytesconcat(src: bytes, n: int32) {
+  let c = binary::concat(src, src);
+  if binary::len(c) == 0 { print("never"); }
+}
+
+fn bytesrepeat(src: bytes, n: int32) {
+  let c = binary::repeat(src, 3 as uint32);
+  if binary::len(c) == 0 { print("never"); }
+}
+
+fn byteszero(n: int32) {
+  let c = binary::zero(4 as uint64);
+  if binary::len(c) == 0 { print("never"); }
+}
+
 fn main() -> Result<()> {
   let args = os::args();
   if args.len() < 2 {
@@ -107,6 +128,7 @@ fn main() -> Result<()> {
   let shape = args[0];
   let n = string::parse_int(args[1])? as int32;
   var i: int32 = 0;
+  let src = binary::from_utf8("abcd");
   if shape == "vecint" {
     while i < n { vecint(i); i += 1; }
   } else if shape == "string" {
@@ -127,6 +149,12 @@ fn main() -> Result<()> {
     while i < n { stringarg(i); i += 1; }
   } else if shape == "veccallback" {
     while i < n { veccallback(i); i += 1; }
+  } else if shape == "bytes-concat" {
+    while i < n { bytesconcat(src, i); i += 1; }
+  } else if shape == "bytes-repeat" {
+    while i < n { bytesrepeat(src, i); i += 1; }
+  } else if shape == "bytes-zero" {
+    while i < n { byteszero(i); i += 1; }
   } else {
     print("unknown shape {shape}");
     return core::err("shape", "unknown shape");
