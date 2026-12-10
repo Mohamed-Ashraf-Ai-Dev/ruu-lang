@@ -1,0 +1,17 @@
+struct P { n: int64, xs: [float64; 8], ys: [float64; 8] }
+fn empty_poly() -> P {
+  return P { n: 7, xs: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], ys: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] };
+}
+fn apply(f: fn(P) -> int64, p: P) -> int64 { return f(p); }
+fn readn(q: P) -> int64 { return q.n; }
+fn main() -> Result<()> {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let x = empty_poly();
+    acc = acc + apply(readn, x);
+    i += 1;
+  }
+  print("acc {acc}");
+  return core::ok(());
+}
