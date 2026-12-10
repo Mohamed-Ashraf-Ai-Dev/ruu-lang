@@ -526,13 +526,13 @@ as_check "a cold start on a settled display builds one activity instance" "a col
 
 # Every assertion above announces itself when it passes, and this is the number the script expects:
 # five on the first launch (a frame, the cover, one render thread, one program start, one hand-off),
-# the eight of assert_surface_stable, eleven per surface hand-off pass (three in recreate, and eight in
+# the seven of assert_surface_stable (the final placement folded into the padding check), eleven per surface hand-off pass (three in recreate, and eight in
 # check_one_program: the process is alive, it is the same process, one render thread, one program, no
 # fatal signal, the tap reaches the window, a frame follows the tap, and no new launch cover goes up
 # without a new instance), two for the beat at two ages, three for the blocked pair (stands still, the
 # thread comes back, resumes), one for the bounded wait, and one for the cold start on a settled display.
 # Run 48489911252 printed 42 passing assertions against an expectation of 40 because the eighth per-pass
 # assertion above was added without this line; the number is counted from the list, not from the run.
-as_summary "the lifecycle drive" $((5 + 8 + 2 * 11 + 2 + 3 + 1 + 1))
+as_summary "the lifecycle drive" $((5 + 7 + 2 * 11 + 2 + 3 + 1 + 1))
 say "PASS: one render thread and one program across two surface hand-offs (the second program refused on each, a frame drawn on each new surface, a tap acted on by the program after each), bounded wait reported a frame in flight, beat climbed at two ages, stood still while the UI thread was blocked, and resumed"
 say "activity instances: $ONCREATES_AT_LAUNCH built at cold start, $(cat "$SHOTS/recreate-mechanism.txt" 2>/dev/null | tr '\n' '; ')"

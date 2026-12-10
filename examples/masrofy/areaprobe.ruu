@@ -1,0 +1,54 @@
+// areaprobe - does a filled rounded rect cost what its AREA says?
+//
+// The report from his phone is a stutter drawing the chart. The bars are gfx::fill_round_rect, and
+// in examples/gfx/gfx.ruu that is stroke_round_rect with a pen as thick as the whole rect, which is a
+// double loop over every pixel of the box: a distance, two coverage terms and a plot per pixel, in
+// Ruu code, on the CPU, on the device exactly as on the host. So the cost of a bar should scale with
+// its area. This measures whether it does.
+//
+// Two modes on the same canvas, the same 40 bars at the same pitch and the same heights, so the only
+// term that changes between them is the width of each bar: mode 0 is 4 px wide, mode 1 is 40 px wide,
+// a tenfold area difference at an identical number of draw calls.
+//
+// No text and no app frame on purpose: text shaping is held at zero in both modes so the difference
+// cannot come from it, and the app's own text and layout cost is measured by framebench, not here.
+// What this answers is narrow and useful: if ms/frame rises roughly tenfold with the area while
+// blocks/frame stays flat, the fill is the cost, and the number to attack is pixels drawn.
+//
+// The frames constant is rewritten by .github/ci/masrofy-bench.sh, which builds each mode at
+// FRAMES=200 and 400 and subtracts, the same method framebench uses.
+import gfx;
+
+fn frame(c: &mut gfx::Canvas, bw: int32, w: int32, h: int32) {
+  // A clear first, identical in both modes, so the difference between them is only the bars.
+  gfx::fill_rect(c, 0, 0, w, h, 0xff101418);
+  let pitch: int32 = 44;
+  let base: int32 = h - 40;
+  var i: int32 = 0;
+  while i < 40 {
+    // Heights vary the way the app's chart varies them, so the area is not one rectangle repeated.
+    let bh: int32 = 40 + (i % 7) * 10;
+    let x: int32 = 20 + i * pitch;
+    gfx::fill_round_rect(c, x, base - bh, bw, bh, 8, 0xff3ddc84);
+    i += 1;
+  }
+}
+
+fn main() {
+  let mode: int64 = 0;
+  let frames: int64 = 200;
+  let w: int32 = 1920;
+  let h: int32 = 780;
+  let bw: int32 = if mode == 0 { 4 } else { 40 };
+  var c = gfx::new_canvas(w, h);
+  var warm: int64 = 0;
+  while warm < 5 { frame(&mut c, bw, w, h); warm += 1; }
+  let t0 = time::now_millis();
+  var i: int64 = 0;
+  while i < frames { frame(&mut c, bw, w, h); i += 1; }
+  let t1 = time::now_millis();
+  var area: int64 = 0;
+  var k: int32 = 0;
+  while k < 40 { area += (40 + (k % 7) * 10) as int64 * (bw as int64); k += 1; }
+  print("masrofy areaprobe mode=" + to_string(mode) + " bars=40 bar_w=" + to_string(bw) + " canvas=" + to_string(w) + "x" + to_string(h) + " fill_px_per_frame=" + to_string(area) + " frames=" + to_string(frames) + " ms=" + to_string(t1 - t0) + " ms_per_frame=" + to_string((t1 - t0) * 1000 / frames));
+}
