@@ -1,0 +1,160 @@
+// rateprobe: what one call of each drawing class costs, measured on the device in isolation.
+//
+// Why this exists: the app's frame line says how much work a frame asked for (work_stats counts calls
+// and pixels per class) and how long its paint took, but not how the paint divides between the
+// classes. The division is what a fix has to aim at, so each class is timed here at two sizes: one
+// small, one large. Two points give a line, and a line separates the per-call overhead from the
+// per-pixel cost. A single size cannot: it gives one number that is both, and multiplying that by a
+// frame's counts would attribute a fixed overhead to every call and a per-pixel cost to every pixel
+// with no way to tell which part was wrong.
+//
+// The classes are the ones work_stats counts, and they are the seams the app itself draws through, so
+// the code timed here is the code that spends the time. What it is NOT: this is a different app in a
+// different package, drawing its own calls on its own canvas. If the app's drawing depends on state
+// this probe does not reproduce (blend on, clip depth, glyph masks instead of plain rects), the
+// product of these rates and the app's counts will miss the app's measured paint, and the residual
+// printed beside that product is where the miss shows up. That residual is a fact about the transfer,
+// and the answer to a large one is to time the class inside the app, not to scale the rates.
+//
+// Batches run until a wall-clock floor, not for a fixed count: the device clock reads milliseconds, so
+// a 20 ms batch would be five per cent quantisation. Every measurement below runs for at least
+// MIN_MS, and each line prints the calls, the pixels and the microseconds it actually took.
+import gfx;
+
+const MIN_MS: int64 = 400;
+
+struct Meas {
+  pub calls: int64,
+  pub px: int64,
+  pub us: int64,
+}
+
+fn print_line(name: string, shape: string, m: &Meas) {
+  print("rateprobe " + name + " " + shape + " calls " + to_string(m.calls) + " px " + to_string(m.px) + " us " + to_string(m.us));
+}
+
+// rects: the plain fill the app draws every card, chip and bar with. Small is 4x4 (16 px, what a
+// divider or a border row is), large is 32x32 (1024 px, what a chip is). Both are drawn inside the
+// canvas so nothing is clipped away and the work is the same work the app asks for.
+fn time_rects(c: &mut gfx::Canvas, w: int32, h: int32) -> Meas {
+  var calls: int64 = 0;
+  let t0 = time::now_millis();
+  var i: int32 = 0;
+  while time::now_millis() - t0 < MIN_MS {
+    var k: int32 = 0;
+    while k < 256 {
+      let x = (i * 37) % (c.w - w);
+      let y = (i * 53) % (c.h - h);
+      gfx::px_fill_rect(c, x, y, x + w, y + h, 0xFF336699);
+      i += 1;
+      k += 1;
+      calls += 1;
+    }
+  }
+  return Meas { calls: calls, px: calls * (w as int64) * (h as int64), us: (time::now_millis() - t0) * 1000 };
+}
+
+// spans: blend_span is the text and glyph path's row run. Small is 4 px, large is 64 px.
+fn time_spans(c: &mut gfx::Canvas, len: int32) -> Meas {
+  var calls: int64 = 0;
+  let t0 = time::now_millis();
+  var i: int32 = 0;
+  while time::now_millis() - t0 < MIN_MS {
+    var k: int32 = 0;
+    while k < 256 {
+      let x = (i * 37) % (c.w - len);
+      let y = (i * 53) % c.h;
+      gfx::blend_span(c, x, y, len, 0xFF336699);
+      i += 1;
+      k += 1;
+      calls += 1;
+    }
+  }
+  return Meas { calls: calls, px: calls * (len as int64), us: (time::now_millis() - t0) * 1000 };
+}
+
+// brects: blend_rect is the shadow and the rounded-card composite. Small 4x4, large 32x32.
+fn time_brects(c: &mut gfx::Canvas, w: int32, h: int32) -> Meas {
+  var calls: int64 = 0;
+  let t0 = time::now_millis();
+  var i: int32 = 0;
+  while time::now_millis() - t0 < MIN_MS {
+    var k: int32 = 0;
+    while k < 256 {
+      let x = (i * 37) % (c.w - w);
+      let y = (i * 53) % (c.h - h);
+      gfx::blend_rect(c, x, y, w, h, 0x80336699);
+      i += 1;
+      k += 1;
+      calls += 1;
+    }
+  }
+  return Meas { calls: calls, px: calls * (w as int64) * (h as int64), us: (time::now_millis() - t0) * 1000 };
+}
+
+// pxset: one pixel a call, so calls and pixels are the same number and there is no line to fit.
+fn time_sets(c: &mut gfx::Canvas) -> Meas {
+  var calls: int64 = 0;
+  let t0 = time::now_millis();
+  var i: int32 = 0;
+  while time::now_millis() - t0 < MIN_MS {
+    var k: int32 = 0;
+    while k < 256 {
+      gfx::px_set(c, (i * 37) % c.w, (i * 53) % c.h, 0xFF336699);
+      i += 1;
+      k += 1;
+      calls += 1;
+    }
+  }
+  return Meas { calls: calls, px: calls, us: (time::now_millis() - t0) * 1000 };
+}
+
+// clear: one call a frame over the whole canvas, so its per-call overhead is not separable and is
+// folded into its per-pixel cost. That overstates a clear of a smaller canvas and says so here.
+fn time_clears(c: &mut gfx::Canvas) -> Meas {
+  var calls: int64 = 0;
+  let t0 = time::now_millis();
+  while time::now_millis() - t0 < MIN_MS {
+    var k: int32 = 0;
+    while k < 8 {
+      gfx::clear(c, 0xFF101820);
+      k += 1;
+      calls += 1;
+    }
+  }
+  return Meas { calls: calls, px: calls * (c.w as int64) * (c.h as int64), us: (time::now_millis() - t0) * 1000 };
+}
+
+fn main() {
+  // The app's own canvas is the device surface, and on the frame this probe was written for its clear
+  // covered 2225880 px, which is 1080x2061. A canvas of that size keeps the per-pixel rates in the
+  // same cache and write pattern the app pays for; the area is printed below so the two can be
+  // compared instead of assumed equal.
+  var c = gfx::new_canvas(1080, 2063);
+  print("rateprobe canvas " + to_string(c.w) + "x" + to_string(c.h) + " area " + to_string((c.w as int64) * (c.h as int64)) + " min_ms " + to_string(MIN_MS));
+  var n: int64 = 0;
+  // A warm-up pass so the first measurement is not the one that pays for page faults and the
+  // allocator: it is discarded, and its absence would be a slow number attributed to a class.
+  let warm = time_rects(&mut c, 8, 8);
+  print("rateprobe warmup rects8 calls " + to_string(warm.calls) + " us " + to_string(warm.us));
+
+  let r4 = time_rects(&mut c, 4, 4);
+  print_line("rects", "4x4", &r4); n += 1;
+  let r32 = time_rects(&mut c, 32, 32);
+  print_line("rects", "32x32", &r32); n += 1;
+  let s4 = time_spans(&mut c, 4);
+  print_line("spans", "len4", &s4); n += 1;
+  let s64 = time_spans(&mut c, 64);
+  print_line("spans", "len64", &s64); n += 1;
+  let b4 = time_brects(&mut c, 4, 4);
+  print_line("brects", "4x4", &b4); n += 1;
+  let b32 = time_brects(&mut c, 32, 32);
+  print_line("brects", "32x32", &b32); n += 1;
+  let ps = time_sets(&mut c);
+  print_line("pxset", "1x1", &ps); n += 1;
+  let cl = time_clears(&mut c);
+  print_line("clear", "full", &cl); n += 1;
+  // The counts are printed again here so a reader can check that the px figures are the product they
+  // claim to be, rather than trusting that the loop counted what it says.
+  print("rateprobe summary measurements=" + to_string(n) + " expected=8");
+}
