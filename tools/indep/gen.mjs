@@ -763,7 +763,7 @@ function unitContractFail(rng, uid) {
     printInt(`${f}(${bal}, ${bal})`),
     printInt(`${f}(${bal}, ${bal + 1n})`),
   ];
-  return { decls, body, lines: ['0'], trap: { code: 'contract', message: `precondition failed in '${f}'` } };
+  return { decls, body, lines: ['0'], trap: { code: 'contract', message: M.contractMessages.precondition(f) } };
 }
 
 

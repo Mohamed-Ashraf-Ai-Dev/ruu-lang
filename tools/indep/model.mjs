@@ -171,6 +171,19 @@ export class MVec {
 export const toStr = (v) => (typeof v === 'bigint' ? v.toString() : String(v));
 export const vecToString = (v) => '[' + v.items.map(toStr).join(', ') + ']';
 
+// ---- contracts ----
+// A failed clause traps with [contract], and the position is the clause itself, not the statement
+// that caused it (docs/REFERENCE.md section 11). An invariant traps at the literal or the write
+// that broke it, not at the declaration (section 5). `assert cond, "message"` and `verify cond`
+// trap the same way and carry their own text (section 11).
+export const contractMessages = {
+  invariant: (type) => `invariant of '${type}' violated`,
+  precondition: (fn) => `precondition failed in '${fn}'`,
+  postcondition: (fn) => `postcondition failed in '${fn}'`,
+  assertion: (message) => `assert failed: ${message}`,
+  verification: () => 'verify failed: condition is false',
+};
+
 // ---- floats ----
 // `to_string` of a float prints the shortest round-tripping decimal, with ".0" on an integral
 // value and "0.0" for both zeros. Confirmed against the reference for 1.0, 0.5, -2.25, 100.0,
