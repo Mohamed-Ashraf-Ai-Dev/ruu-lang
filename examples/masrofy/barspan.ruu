@@ -1,0 +1,163 @@
+// barspan - where the chart's six bars go, counted rather than argued.
+//
+// The item this closes: `fill_round_rect_dev` formed an interior run only for an opaque colour, so a
+// translucent fill fell to the per-pixel scan. The chart draws six bars at screens.ruu:232, five of
+// them at alpha 120 and the selected one at 255, which put five of the six in that class. The port at
+// 6ae644b9 plus the boundary-pixel extension at d4e762e7 made the run a span for a translucent colour
+// too - blend_span computes exactly blend(dst, color, 255) per pixel on the far side of the seam - so
+// this fixture answers the question the record could not: are the five translucent bars on the span
+// path now, and does the opaque one still take the opaque run?
+//
+// Counted, not timed: the counters are the shim's own (fb/shim_env.c, ruu_gfx_fb_cx*), so this is how
+// many times the drawing code crossed into the framebuffer: 0 get, 1 set, 2 rect, 3 span. A count does
+// not care whether the runner was quiet, which a millisecond figure on this rig cannot promise.
+//
+// The control is the same six bars through fill_round_rect_px, the per-pixel path kept as the
+// reference: it reads and writes every pixel through get and set and must never form a run. If the
+// control ever issues a span call, this fixture is not pricing the path it claims to.
+//
+// The shape asserted is per row, because that is what the row rule is: a bar of height H device pixels
+// issues exactly one interior call per row, and nothing else. The selected bar's rows go out as rects
+// (px_fill_rect, the opaque run) and the five translucent bars' rows as spans, and the sum of the two
+// has to be the total row count of the six bars. A bar that fell back to the per-pixel scan would show
+// up as hundreds of get and set crossings per row instead of one call.
+import gfx;
+
+extern "C" fn ruu_gfx_fb_cx_reset();
+extern "C" fn ruu_gfx_fb_cx(which: int64) -> int64;
+
+// The chart's six bars, in logical units: width 22, radius 8, the five older months at alpha 120 and
+// the selected one at 255. fill_round_rect scales by the canvas density itself, so these stay logical.
+const BAR_W: int32 = 22;
+const BAR_R: int32 = 8;
+const BASE_Y: int32 = 400;
+const BAR_BW: int32 = 40;
+
+fn heights() -> Vec<int64> { return Vec::from([40, 70, 55, 90, 30, 120]); }
+
+fn draw_bars(c: &mut gfx::Canvas, accent: uint32) {
+  let hs = heights();
+  var i: uint64 = 0;
+  while i < hs.len() {
+    let bh = hs[i] as int32;
+    let bx = 20 + 24 + (5 - (i as int32)) * BAR_BW;
+    let a: uint32 = if i == 5 { 255 } else { 120 };
+    gfx::fill_round_rect(c, bx, BASE_Y - bh, BAR_W, bh, BAR_R, gfx::with_alpha(accent, a));
+    i += 1;
+  }
+}
+
+fn draw_bars_px(c: &mut gfx::Canvas, accent: uint32) {
+  let hs = heights();
+  var i: uint64 = 0;
+  while i < hs.len() {
+    let bh = hs[i] as int32;
+    let bx = 20 + 24 + (5 - (i as int32)) * BAR_BW;
+    let a: uint32 = if i == 5 { 255 } else { 120 };
+    gfx::fill_round_rect_px(c, bx, BASE_Y - bh, BAR_W, bh, BAR_R, gfx::with_alpha(accent, a));
+    i += 1;
+  }
+}
+
+fn draw_one(c: &mut gfx::Canvas, accent: uint32, a: uint32) {
+  gfx::fill_round_rect(c, 60, 300, BAR_W, 90, BAR_R, gfx::with_alpha(accent, a));
+}
+
+fn main() {
+  let accent: uint32 = 0x4C8DFFFF as uint32;
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  gfx::clear(&mut c, 0x141A24FF as uint32);
+
+  // One translucent bar on its own: the class the item was about.
+  unsafe { ruu_gfx_fb_cx_reset() };
+  draw_one(&mut c, accent, 120);
+  let t_get = unsafe { ruu_gfx_fb_cx(0) };
+  let t_set = unsafe { ruu_gfx_fb_cx(1) };
+  let t_rect = unsafe { ruu_gfx_fb_cx(2) };
+  let t_span = unsafe { ruu_gfx_fb_cx(3) };
+  print("barspan one translucent alpha 120 get " + to_string(t_get) + " set " + to_string(t_set)
+    + " rect " + to_string(t_rect) + " span " + to_string(t_span));
+
+  // One opaque bar: the run must go out as rects, which is the opaque rule it always had.
+  unsafe { ruu_gfx_fb_cx_reset() };
+  draw_one(&mut c, accent, 255);
+  let o_get = unsafe { ruu_gfx_fb_cx(0) };
+  let o_set = unsafe { ruu_gfx_fb_cx(1) };
+  let o_rect = unsafe { ruu_gfx_fb_cx(2) };
+  let o_span = unsafe { ruu_gfx_fb_cx(3) };
+  print("barspan one opaque alpha 255 get " + to_string(o_get) + " set " + to_string(o_set)
+    + " rect " + to_string(o_rect) + " span " + to_string(o_span));
+
+  // Six bars as the chart draws them, then the same six through the per-pixel reference.
+  unsafe { ruu_gfx_fb_cx_reset() };
+  draw_bars(&mut c, accent);
+  let new_get = unsafe { ruu_gfx_fb_cx(0) };
+  let new_set = unsafe { ruu_gfx_fb_cx(1) };
+  let new_rect = unsafe { ruu_gfx_fb_cx(2) };
+  let new_span = unsafe { ruu_gfx_fb_cx(3) };
+  let new_calls = new_get + new_set + new_rect + new_span;
+
+  unsafe { ruu_gfx_fb_cx_reset() };
+  draw_bars_px(&mut c, accent);
+  let old_get = unsafe { ruu_gfx_fb_cx(0) };
+  let old_set = unsafe { ruu_gfx_fb_cx(1) };
+  let old_rect = unsafe { ruu_gfx_fb_cx(2) };
+  let old_span = unsafe { ruu_gfx_fb_cx(3) };
+  let old_calls = old_get + old_set + old_rect + old_span;
+
+  print("barspan calls new_get " + to_string(new_get) + " new_set " + to_string(new_set)
+    + " new_rect " + to_string(new_rect) + " new_span " + to_string(new_span)
+    + " new_calls " + to_string(new_calls)
+    + " old_get " + to_string(old_get) + " old_set " + to_string(old_set)
+    + " old_rect " + to_string(old_rect) + " old_span " + to_string(old_span)
+    + " old_calls " + to_string(old_calls));
+
+  // What the row rule promises: one interior call per device row, rect for the opaque bar and span
+  // for the five translucent ones, so the two counts add up to the six bars' row count.
+  let hs = heights();
+  var span_rows: int64 = 0;
+  var rect_rows: int64 = 0;
+  var i: uint64 = 0;
+  while i < hs.len() {
+    if i == 5 { rect_rows = rect_rows + hs[i] * 3; } else { span_rows = span_rows + hs[i] * 3; }
+    i += 1;
+  }
+  print("barspan rows expect_span " + to_string(span_rows) + " expect_rect " + to_string(rect_rows)
+    + " got_span " + to_string(new_span) + " got_rect " + to_string(new_rect));
+
+  var failed = 0;
+  if t_span <= 0 {
+    print("::error::barspan: the alpha-120 bar issued no span call, so its interior did not go out as a run and it is still on the per-pixel scan");
+    failed = 1;
+  } else {
+    print("PASS barspan: the alpha-120 bar sends its interior out as spans (" + to_string(t_span) + " span calls, " + to_string(t_rect) + " rect calls)");
+  }
+  if o_span != 0 {
+    print("::error::barspan: the alpha-255 bar issued " + to_string(o_span) + " span calls, so the opaque run rule changed under it");
+    failed = 1;
+  } else if o_rect <= 0 {
+    print("::error::barspan: the alpha-255 bar issued no rect call, so its interior did not go out as an opaque run");
+    failed = 1;
+  } else {
+    print("PASS barspan: the alpha-255 bar keeps the opaque run (" + to_string(o_rect) + " rect calls, no spans)");
+  }
+  if new_span != span_rows {
+    print("::error::barspan: the five translucent bars issued " + to_string(new_span) + " span calls, and one per device row is " + to_string(span_rows));
+    failed = 1;
+  }
+  if new_rect != rect_rows {
+    print("::error::barspan: the selected bar issued " + to_string(new_rect) + " rect calls, and one per device row is " + to_string(rect_rows));
+    failed = 1;
+  }
+  if old_span != 0 {
+    print("::error::barspan: the per-pixel reference issued " + to_string(old_span) + " span calls, so it is not the path this fixture prices and the comparison means nothing");
+    failed = 1;
+  }
+  if old_calls <= 0 || new_calls * 4 >= old_calls {
+    print("::error::barspan: the six bars cross the seam " + to_string(new_calls) + " times against the per-pixel path's " + to_string(old_calls) + ", which is not a span path");
+    failed = 1;
+  }
+  if failed == 0 {
+    print("PASS barspan: the six bars cross the seam " + to_string(new_calls) + " times against the per-pixel path's " + to_string(old_calls) + ", and every interior row went out as one call");
+  }
+}
