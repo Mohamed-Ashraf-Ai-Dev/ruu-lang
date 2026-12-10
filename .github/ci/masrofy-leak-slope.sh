@@ -102,92 +102,103 @@ slope_of() {
   eval "${pre}_SLOPE=$(( (r600 - r200) * 4096 / 400 ))"
 }
 
+REPEATS=${SLOPE_REPEATS:-3}
 echo "leak-slope: declared allowance $ALLOWANCE_ABOVE_CONTROL bytes a frame of draw-path growth over a measured no-draw baseline, window frame 200 to frame 600 in each run"
-echo "leak-slope: drawing run $SLOPE_APK"
-run_one "$SLOPE_APK" draw "$PKG_DRAW"
-require_lines draw
+echo "leak-slope: $REPEATS repeats at each canvas scale: scale 1 read 4,884 bytes a frame in one job and 6,184 in the next on the same source, and a spread that size is larger than the difference the cut exists to resolve, so one pair at one scale is not a shape"
+
+# median <values...>
+median() { tr ' ' '\n' | grep -v '^$' | sort -n | awk '{a[NR]=$1} END { if (NR == 0) { print "" } else { print a[int((NR + 1) / 2)] } }'; }
+spread() { tr ' ' '\n' | grep -v '^$' | sort -n | awk 'NR==1{min=$1} {max=$1} END{print min"-"max}'; }
+
+# run_scale <apk> <tagprefix> <pkg> <scale|-> : REPEATS runs of one canvas, printing every value.
+run_scale() {
+  local apk=$1 pre=$2 pkg=$3 want=$4 i=1 v vals=""
+  while [ "$i" -le "$REPEATS" ]; do
+    run_one "$apk" "$pre$i" "$pkg"
+    require_lines "$pre$i"
+    if [ "$want" != "-" ]; then
+      grep -q "^mem mode 0 frames 600 scale $want\$" "$SHOTS/slope-$pre$i.txt" \
+        || fail "the $pre repeat $i mode line does not say scale $want, so that run did not draw the canvas it was built for"
+    fi
+    slope_of "$pre$i" "V$pre$i"
+    eval "v=\$V${pre}${i}_SLOPE"
+    vals="$vals $v"
+    i=$((i + 1))
+  done
+  echo "$vals"
+}
+
 echo "leak-slope: no-draw control $SLOPE_CTL_APK"
 run_one "$SLOPE_CTL_APK" ctl "$PKG_CTL"
 require_lines ctl
-# The control has to actually be the control. If it drew, the subtraction means nothing.
 grep -q '^mem mode nodraw$' "$SHOTS/slope-ctl.txt" \
   || fail "the control run's mode line does not read nodraw, so the run that was supposed to draw nothing is not the program that cannot draw"
-
-slope_of draw DRAW
 slope_of ctl CTL
-echo "leak-slope: drawing run, resident pages $DRAW_R200 at frame 200 -> $DRAW_R600 at frame 600, $DRAW_SLOPE bytes a frame"
-echo "leak-slope: no-draw control, resident pages $CTL_R200 at frame 200 -> $CTL_R600 at frame 600, $CTL_SLOPE bytes a frame"
-excess=$((DRAW_SLOPE - CTL_SLOPE))
-echo "leak-slope: draw path above the baseline $excess bytes a frame, against the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
-grep '^mem frame 600 ' "$SHOTS/slope-draw.txt" | sed 's/^/leak-slope: counters at frame 600: /'
+echo "leak-slope: no-draw control, one run, $CTL_SLOPE bytes a frame (it has read zero in every job so far, so it is not repeated)"
 
-# THE CANVAS CUT, AND WHY IT RUNS BEFORE THE VERDICT. Read before the numbers: a per-frame growth that
-# is a buffer sized to the canvas moves when the canvas does, and per-call overhead does not. If the
-# scale-1 run grows at the same rate as the scale-3 run, the growth is not a canvas-sized buffer; if it
-# grows at a third, the growth scales with the canvas area. That shape is worth having exactly when the
-# allowance refuses, which is the only time the leak is open - so the cut runs here, ahead of the
-# verdict, and a red step still reports it. It is a shape, not a second allowance.
-ran=2
+echo "leak-slope: drawing run $SLOPE_APK, $REPEATS repeats"
+D3=$(run_scale "$SLOPE_APK" d3 "$PKG_DRAW" 3)
+M3=$(echo "$D3" | median); S3=$(echo "$D3" | spread)
+echo "leak-slope: canvas 3, bytes a frame:$D3, median $M3, range $S3"
+
+ran=$REPEATS
 if [ -n "${SLOPE_S1_APK:-}" ]; then
-  [ -f "$SLOPE_S1_APK" ] || fail "the scale-1 canvas APK is not at $SLOPE_S1_APK"
-  grep -q '^mem mode 0 frames 600 scale 3$' "$SHOTS/slope-draw.txt" \
-    || fail "the drawing run's mode line does not say scale 3, so the two canvas sizes cannot be compared"
-  echo "leak-slope: canvas cut, scale-1 run $SLOPE_S1_APK"
-  run_one "$SLOPE_S1_APK" s1 "$PKG_S1"
-  require_lines s1
-  grep -q '^mem mode 0 frames 600 scale 1$' "$SHOTS/slope-s1.txt" \
-    || fail "the scale-1 run's mode line does not say scale 1, so it did not draw on the smaller canvas"
-  slope_of s1 S1
-  ran=3
-  echo "leak-slope: canvas cut, scale 3 grew $DRAW_SLOPE bytes a frame, scale 1 grew $S1_SLOPE bytes a frame"
-  if [ "$S1_SLOPE" -eq 0 ] && [ "$DRAW_SLOPE" -gt 0 ]; then
-    echo "leak-slope: canvas cut reads as a canvas-sized growth: a third-size canvas grows nothing while the full one grows $DRAW_SLOPE bytes a frame"
-  elif [ "$DRAW_SLOPE" -gt 0 ] && [ "$S1_SLOPE" -ge "$DRAW_SLOPE" ]; then
-    echo "leak-slope: canvas cut reads as per-call overhead rather than a canvas-sized buffer: the smaller canvas grew at least as fast ($S1_SLOPE against $DRAW_SLOPE)"
-  else
-    echo "leak-slope: canvas cut is between the two shapes: scale 3 $DRAW_SLOPE, scale 1 $S1_SLOPE bytes a frame"
-  fi
+  echo "leak-slope: scale-1 run $SLOPE_S1_APK, $REPEATS repeats"
+  D1=$(run_scale "$SLOPE_S1_APK" d1 "$PKG_S1" 1)
+  M1=$(echo "$D1" | median); S1R=$(echo "$D1" | spread)
+  echo "leak-slope: canvas 1, bytes a frame:$D1, median $M1, range $S1R"
+  ran=$((ran + REPEATS))
 else
-  echo "leak-slope: no scale-1 canvas APK was built, so the canvas cut was skipped"
+  echo "leak-slope: no scale-1 canvas APK was built, so that canvas is missing"
+fi
+if [ -n "${SLOPE_S2_APK:-}" ]; then
+  echo "leak-slope: scale-2 run $SLOPE_S2_APK, $REPEATS repeats"
+  D2=$(run_scale "$SLOPE_S2_APK" d2 "$PKG_S2" 2)
+  M2=$(echo "$D2" | median); S2R=$(echo "$D2" | spread)
+  echo "leak-slope: canvas 2, bytes a frame:$D2, median $M2, range $S2R"
+  ran=$((ran + REPEATS))
+else
+  echo "leak-slope: no scale-2 canvas APK was built, so that canvas is missing"
 fi
 
-if [ -n "${SLOPE_S2_APK:-}" ] && [ -n "${SLOPE_S1_APK:-}" ]; then
-  [ -f "$SLOPE_S2_APK" ] || fail "the scale-2 canvas APK is not at $SLOPE_S2_APK"
-  echo "leak-slope: canvas cut, scale-2 run $SLOPE_S2_APK"
-  run_one "$SLOPE_S2_APK" s2 "$PKG_S2"
-  require_lines s2
-  grep -q '^mem mode 0 frames 600 scale 2$' "$SHOTS/slope-s2.txt" \
-    || fail "the scale-2 run's mode line does not say scale 2, so the third canvas point is not a third scale"
-  slope_of s2 S2
-  ran=$((ran + 1))
-  echo "leak-slope: canvas cut, scale 3 $DRAW_SLOPE, scale 2 $S2_SLOPE, scale 1 $S1_SLOPE bytes a frame, control $CTL_SLOPE"
-  # The line through scale 1 (area 1) and scale 3 (area 9) predicts the scale-2 point (area 4). If the
-  # measured point sits on it, growth is a + b times area and the two parts are a and b. If it does
-  # not, that form is wrong and the step says so instead of printing a and b.
-  awk -v g1="$S1_SLOPE" -v g2="$S2_SLOPE" -v g3="$DRAW_SLOPE" -v lim="$CANVAS_LINE_RESIDUAL" 'BEGIN {
-    pred = g1 + (g3 - g1) * 3.0 / 8.0;
-    res = g2 - pred;
-    frac = (g3 > 0) ? res / g3 : 0;
-    if (frac < 0) af = -frac; else af = frac;
-    printf "leak-slope: canvas line, scale 1 %d, scale 2 measured %d, scale 3 %d; the line through scale 1 and scale 3 predicts %.0f at scale 2, residual %.0f bytes a frame (%.1f%% of the scale-3 rate)\n", g1, g2, g3, pred, res, frac * 100;
-    if (af > lim) {
-      printf "leak-slope: canvas cut, the growth is not a + b times area: the third point misses the line by more than the declared %.0f%%, so no per-call and per-area split is reported\n", lim * 100;
-    } else {
-      b = (g3 - g1) / 8.0;
-      a = g1 - b;
-      printf "leak-slope: canvas cut, growth is a + b times area within the declared %.0f%%: about %.0f bytes a frame that does not move with the canvas and about %.0f that does at scale 3\n", lim * 100, a, b * 9;
-    }
-  }'
+# The shape, decided on medians and only when the ranges do not overlap. If they do overlap, the scales
+# are not separable at this instrument's noise and the step says that instead of fitting a line through
+# numbers it cannot tell apart. A fit through one point per scale is arithmetic, not evidence.
+if [ -n "${D1:-}" ] && [ -n "${D2:-}" ]; then
+  min3=$(echo "$D3" | tr ' ' '\n' | grep -v '^$' | sort -n | head -1)
+  max1=$(echo "$D1" | tr ' ' '\n' | grep -v '^$' | sort -n | tail -1)
+  echo "leak-slope: canvas cut, medians scale 3 $M3 (range $S3), scale 2 $M2 (range $S2R), scale 1 $M1 (range $S1R)"
+  if [ "$max1" -ge "$min3" ]; then
+    echo "leak-slope: canvas cut, the scales are not separable at this noise: the highest scale-1 run ($max1) is at or above the lowest scale-3 run ($min3), so no per-call and per-area split is reported"
+  else
+    echo "leak-slope: canvas cut, scale 3 and scale 1 do separate on medians ($M3 against $M1)"
+    if [ -n "${M2:-}" ]; then
+      awk -v g1="$M1" -v g2="$M2" -v g3="$M3" -v lim="$CANVAS_LINE_RESIDUAL" 'BEGIN {
+        pred = g1 + (g3 - g1) * 3.0 / 8.0;
+        res = g2 - pred;
+        frac = (g3 > 0) ? res / g3 : 0;
+        if (frac < 0) af = -frac; else af = frac;
+        printf "leak-slope: canvas line on medians, scale 1 %d, scale 2 measured %d, scale 3 %d; the line through scale 1 and scale 3 predicts %.0f at scale 2, residual %.0f bytes a frame (%.1f%% of the scale-3 median)\n", g1, g2, g3, pred, res, frac * 100;
+        if (af > lim) {
+          printf "leak-slope: canvas cut, growth is not a + b times area: the third point misses the line by more than the declared %.0f%%, so no split is reported\n", lim * 100;
+        } else {
+          b = (g3 - g1) / 8.0;
+          a = g1 - b;
+          printf "leak-slope: canvas cut, growth is a + b times area within the declared %.0f%%: about %.0f bytes a frame that does not move with the canvas and about %.0f that does at scale 3, both from medians of %d runs\n", lim * 100, a, b * 9, REPEATS;
+        }
+      }'
+    fi
+  fi
 fi
 
 # The verdict comes last, so everything above is printed before the step can go red.
-# The baseline climbing at the drawing run's rate is the answer that the renderer is innocent, and it
-# is a refusal rather than a pass: nothing here can bound a draw path when the wrapper is what grows.
-if [ "$CTL_SLOPE" -ge "$DRAW_SLOPE" ] && [ "$CTL_SLOPE" -gt "$ALLOWANCE_ABOVE_CONTROL" ]; then
-  fail "the no-draw control grows $CTL_SLOPE bytes a frame against the drawing run's $DRAW_SLOPE, so the growth is not the renderer's and this step will not attribute it"
+excess=$((M3 - CTL_SLOPE))
+echo "leak-slope: draw path above the baseline $excess bytes a frame on the scale-3 median, against the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
+if [ "$CTL_SLOPE" -ge "$M3" ] && [ "$CTL_SLOPE" -gt "$ALLOWANCE_ABOVE_CONTROL" ]; then
+  fail "the no-draw control grows $CTL_SLOPE bytes a frame against the drawing run's median of $M3, so the growth is not the renderer's and this step will not attribute it"
 fi
 if [ "$excess" -gt "$ALLOWANCE_ABOVE_CONTROL" ]; then
-  fail "the draw path adds $excess bytes a frame over the no-draw baseline, over the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
+  fail "the draw path adds $excess bytes a frame over the no-draw baseline on the scale-3 median of $M3, over the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
 fi
 echo "PASS leak-slope: the draw path adds $excess bytes a frame over the measured no-draw baseline of $CTL_SLOPE, at or under the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
-echo "leak-slope: $ran ran, expected $ran"
+echo "leak-slope: $ran drawing runs and 1 control ran, expected $ran drawing runs and 1 control"
