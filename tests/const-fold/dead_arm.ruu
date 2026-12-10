@@ -1,0 +1,21 @@
+const DEBUG: bool = false;
+const TRACE: bool = true;
+
+fn main() -> Result<()> {
+  var n: int64 = 0;
+  if DEBUG {
+    print("dead-arm-ran");
+    n = n + 100;
+  }
+  if TRACE {
+    print("live-arm-ran");
+  }
+  let flag: bool = n > 0;
+  if flag {
+    print("runtime-arm-ran");
+  } else {
+    print("runtime-else-ran");
+  }
+  print("n=" + to_string(n));
+  return core::ok(());
+}
