@@ -98,6 +98,16 @@ run_shim_link_guard() {
   local d=/tmp/sg-$label zc missing
   zc=cc
   if command -v zig >/dev/null 2>&1; then zc="zig cc"; fi
+  # The tree to compare against predates the list, so its absence is a skip there and a failure here: the
+  # head tree is the one whose shim has to be complete.
+  if [ ! -f tests/host_shim_symbols.c ]; then
+    if [ "$probe" = "require" ]; then
+      echo "::error::$label: no tests/host_shim_symbols.c in this tree, so the host shim's symbols were never checked"
+      return 1
+    fi
+    echo "== $label: no tests/host_shim_symbols.c in this tree, so the host shim's symbols are not checked here"
+    return 0
+  fi
   rm -rf "$d"; mkdir -p "$d"
   # The list lives in the test file, so there is one home for it: every extern declaration in it is a name.
   sed -n 's/^extern void \(ruu_gfx_[a-z0-9_]*\)(void);$/\1/p' tests/host_shim_symbols.c | sort -u > "$d/names.txt"
