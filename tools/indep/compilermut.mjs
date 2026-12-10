@@ -138,6 +138,16 @@ if (SWEEP) {
 // ---- driver mode ----
 const git = (argv, cwd) => runSh('git', argv, { cwd, timeout: 120000 });
 const head = git(['rev-parse', '--short', 'HEAD'], ROOT).stdout.trim();
+// The worktree is built from HEAD, so a dirty working tree means this run would measure a tree the
+// caller did not edit. That happened once and the result was a confident GREEN on a mutation the
+// edited tree could see. Refusing is cheaper than remembering.
+const dirty = (git(['status', '--porcelain'], ROOT).stdout || '').trim();
+if (dirty) {
+  console.log('compilermut: the working tree has uncommitted changes, so HEAD is not the tree you are measuring:');
+  for (const line of dirty.split('\n').slice(0, 10)) console.log(`  ${line}`);
+  console.log('Commit them first, or the mutation runs against a tree that does not contain your edit.');
+  process.exit(2);
+}
 const scratch = mkdtempSync(join(tmpdir(), 'cmut-tree-'));
 const tree = join(scratch, 'tree');
 let worktreeAdded = false;
