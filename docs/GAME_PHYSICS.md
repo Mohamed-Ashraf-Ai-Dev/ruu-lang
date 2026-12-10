@@ -1096,6 +1096,10 @@ fixture that follows them checks nothing:
 - `tests/game/physics_world.ruu` - integration, resting, restitution, friction, momentum,
   inertia, polygons, contacts, sleeping, determinism, refused input.
 - `tests/game/physics_joints.ruu` - the four joint types, limits and motors.
+- `tests/game/physics_door.ruu` - a motorised door: closed at its own lower limit, asleep at its limit
+  while the same command is refreshed every frame, opened by widening the limit, blocked by a body and
+  freed when the body goes. Also the case where a limit identified its bound by the sign of an error that
+  is zero on both bounds.
 - `tests/game/physics_save_tolerance.ruu` - what a save has to carry beyond state: the pose tolerance a
   caller chose, which is format version 4; a sleeping four box stack restored to the run that was never
   interrupted; and a version 3 file written before the field existed.
