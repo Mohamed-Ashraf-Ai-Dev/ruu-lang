@@ -141,7 +141,13 @@ assert_surface_stable() { # label, seconds
   instances=$(sc_log | grep -cF 'onCreate start')
   as_check "$label: the padding is applied at most once per instance" "$label: the insets padding was applied $applied times across $instances activity instances ($disp dispatches); it must be applied once per instance, before the surface exists, with the rest counted and ignored" sc_within "$applied" "$instances"
   ho=$(sc_handoffs)
-  as_check "$label: the gfx layer is handed exactly one surface" "$label: the gfx layer was handed a surface $ho times in a launch nobody touched; it must be handed exactly one, because a hand-off is the event that a build without the EGL rebuild cannot survive and the event that reset the presented-frame count under the beat" [ "$ho" = "1" ]
+  # One per activity instance, not one per launch. This device's cold start sometimes builds two
+  # instances (run 48483523863: onCreate at 06:01:17.304 and 06:01:18.767 in one pid), and each of them
+  # gets its own window and therefore its own surface: run 48492630816 was handed three surfaces across
+  # two instances and was failed for it, while the padding assertion beside this one already counted per
+  # instance for exactly that reason. What must never happen is a surface handed over without a new
+  # instance, which is the hand-off a build without the EGL rebuild cannot survive.
+  as_check "$label: the gfx layer is handed one surface per instance" "$label: the gfx layer was handed a surface $ho times across $instances activity instance(s) in a launch nobody touched; it must be one per instance, because a hand-off without a new instance is the event a build without the EGL rebuild cannot survive and the event that resets the presented-frame count under the beat" [ "$ho" = "$instances" ]
   # And the padding the app fixed has to be the padding its window actually reports. This is the case
   # the order in run 48483523863 did not test: the dying instance latched first with b=0 and the
   # survivor second with b=66. Reverse that order and the survivor could fix b=0 while the window
