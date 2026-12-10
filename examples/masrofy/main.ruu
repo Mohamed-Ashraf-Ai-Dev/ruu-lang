@@ -426,7 +426,13 @@ fn main() {
         // the cache is the first thing that could make one frame cost what ten cost, and a frame
         // that builds shadows is a frame doing work no other frame does. Both are appended before
         // the screen number, which stays last because the drive reads it from the end of the line.
-        print("masrofy perf input " + to_string(t_paint - t_in) + " paint " + to_string(t_pre_blit - t_paint) + " blit " + to_string(t_blit - t_pre_blit) + " frame " + to_string(frames) + " t " + to_string(time::now_millis()) + " shadow " + gfx::shadow_stats() + " mk " + to_string(a.mk) + " screen " + to_string(a.screen));
+        print("masrofy perf input " + to_string(t_paint - t_in) + " paint " + to_string(t_pre_blit - t_paint) + " blit " + to_string(t_blit - t_pre_blit) + " frame " + to_string(frames) + " t " + to_string(time::now_millis()) + " shadow " + gfx::shadow_stats()
+          // Whether a surface change re-shapes and re-bakes, or only re-paints: the layout cache count
+          // and the glyph mask cache counters are cumulative, so a change that invalidates either one
+          // shows up as a jump on the first frame after it and nowhere else. Both go before " mk " so
+          // the mk and screen readers, which read from the end of the line, keep working.
+          + " lay " + shapedraw::lay_stats() + " masks " + shapedraw::mask_stats()
+          + " mk " + to_string(a.mk) + " screen " + to_string(a.screen));
         if frames == 1 {
           print("masrofy first_frame swapped");
           print("masrofy stage present_ms " + to_string(time::now_millis() - t0));
