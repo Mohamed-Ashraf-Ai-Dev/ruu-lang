@@ -36,6 +36,21 @@ extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 
 // When the wrapper started this activity, on the clock gfx::boottime_ms reads. Zero when the file
 // is not there, which is the host renderer and any build that has no wrapper.
+// One integer out of a wrapper stamp file, on the clock gfx::boottime_ms reads. Zero when the file is
+// missing, which is the host renderer and any build with no wrapper.
+fn stamp_of(name: string) -> int64 {
+  if !fs::exists(name) { return 0; }
+  match fs::read_text(name) {
+    Ok(t) => {
+      match string::parse_int(string::trim(t)) {
+        Ok(v) => { return v; }
+        Err(e) => { return 0; }
+      }
+    }
+    Err(e) => { return 0; }
+  }
+}
+
 fn launch_at() -> int64 {
   if !fs::exists("launch_at.txt") { return 0; }
   match fs::read_text("launch_at.txt") {
@@ -153,6 +168,9 @@ fn main() {
   // since the first statement of main; the driver subtracts the process start from logcat, so the
   // .so load and the wrapper's own init are in the same account.
   let t0 = time::now_millis();
+  // The same instant on the wrapper's clock, captured at the first statement so the pre-main split
+  // below ends exactly where the app's own stage numbers begin.
+  let b0 = gfx::boottime_ms();
   var a = state::load_app("masrofy.txt");
   let fo = app::load_font();
   print("masrofy font_ok " + to_string(fo.ok) + " mk " + to_string(a.mk) + " screen " + to_string(a.screen));
@@ -350,6 +368,20 @@ fn main() {
           if at > 0 {
             state::set_open_ms(gfx::boottime_ms() - at);
             print("masrofy open_ms " + to_string(state::open_ms));
+            // The pre-main block, split where it can be split: activity start to the library load,
+            // the load itself (dlopen, relocation, JNI_OnLoad), anything between the load returning and
+            // the program being entered, and the entry to this first statement. All four are on the
+            // wrapper's clock, so they add up to b0 - at, which is the block the open_ms number above
+            // already contains. Printed as unavailable when the wrapper left no stamps, so a missing
+            // split is a line in the log rather than a silence.
+            let libs = stamp_of("launch_lib_start.txt");
+            let libe = stamp_of("launch_lib_end.txt");
+            let runs = stamp_of("launch_run_start.txt");
+            if at > 0 && libs >= at && libe >= libs && runs >= libe && b0 >= runs {
+              print("masrofy premain wrapper_ms " + to_string(libs - at) + " lib_ms " + to_string(libe - libs) + " thread_ms " + to_string(runs - libe) + " entry_ms " + to_string(b0 - runs) + " total_ms " + to_string(b0 - at));
+            } else {
+              print("masrofy premain unavailable launch_at " + to_string(at) + " lib_start " + to_string(libs) + " lib_end " + to_string(libe) + " run_start " + to_string(runs) + " first " + to_string(b0));
+            }
           }
         }
         // Tap latency as the user feels it: from the touch arriving to the frame it caused being

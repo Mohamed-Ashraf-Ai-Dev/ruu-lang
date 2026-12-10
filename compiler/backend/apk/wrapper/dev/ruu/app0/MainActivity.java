@@ -132,6 +132,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private volatile boolean beatStop = false;
   private Thread beatThread;
   private long launchAt = 0;
+  // The three stamps that split the app's pre-main block: when the library load started, when it
+  // returned, and when the program was entered. Written to launch_split.txt beside launch_at.txt, so
+  // the app can put a number on the time between the activity starting and its own first statement -
+  // which on this rig is the largest single block of the first frame and was, until now, one figure
+  // with no split inside it.
+  private long libStartAt = 0;
+  private long libEndAt = 0;
+  private long runStartAt = 0;
   private long installedAt = 0;
   private long firstInstall = 0;
   private String markDropped = "";
@@ -3185,6 +3193,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // the library from our own APK and load it by absolute path, and report both
     // failures with their causes so the screen names the real reason.
     try { new File(dir, "trap.txt").delete(); } catch (Throwable ignored) { }
+    libStartAt = android.os.SystemClock.elapsedRealtime();
     try {
       System.loadLibrary("program");
       libLoadedFrom = "installer lib dir";
@@ -3210,6 +3219,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         libLoadError = sb.toString();
       }
     }
+    libEndAt = android.os.SystemClock.elapsedRealtime();
   }
 
   private void startLibraryOnly() {
@@ -4081,6 +4091,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       renderThread = new Thread(null, () -> {
         try {
           step("render thread: calling run");
+          runStartAt = android.os.SystemClock.elapsedRealtime();
+          // Written here, before the program is entered, so the app finds them at its first statement.
+          // All of them are on the clock launch_at.txt uses (CLOCK_BOOTTIME), which is what makes them
+          // subtractable from each other and from the app's own first stamp.
+          atomicWrite("launch_lib_start.txt", Long.toString(libStartAt));
+          atomicWrite("launch_lib_end.txt", Long.toString(libEndAt));
+          atomicWrite("launch_run_start.txt", Long.toString(runStartAt));
           int code = Program.run();
           String trap = readFile("trap.txt");
           if (trap.length() > 0) showFatal("program stopped: " + trap.trim());
