@@ -12,22 +12,16 @@
 //                  before bidi reordering. The per-glyph advances agree.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, copyFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { llvmInternals } from '../compiler/backend/llvm.js';
-import { facePath, resolveFixture } from './reference-faces.mjs';
+import { resolveFixture } from './reference-faces.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const zig = process.env.RUU_ZIG || (() => { try { return llvmInternals.findZig(); } catch { return null; } })();
-// Both faces are resolved from the manifest and their bytes checked there; no fixture carries a
-// machine path.
-const face = (n) => { try { return facePath(n); } catch { return null; } };
-const REAL = face('NotoSansCJK-Regular.ttc');
-const DEJAVU = face('DejaVuSans.ttf');
-
 function build(dir) {
   for (const f of ['ttf.ruu', 'paths.ruu', 'gfx.llvm.ruu']) {
     const from = f === 'ttf.ruu' ? join(repo, 'compiler/stdruu', f) : join(repo, 'engine/gpu', f);
@@ -53,7 +47,7 @@ const line = (out, k) => {
 };
 
 test('the five fallback cases itemize as the reference and our two documented deltas say',
-  { skip: !zig ? 'set RUU_ZIG to the zig binary' : !existsSync(REAL) || !existsSync(DEJAVU) ? 'needs the two reference faces in /tmp/realfont' : false },
+  { skip: !zig ? 'set RUU_ZIG to the zig binary' : false },
   () => {
     const d = mkdtempSync(join(tmpdir(), 'ruu-fallback-'));
     try {

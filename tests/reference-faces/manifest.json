@@ -7,7 +7,7 @@
       "bytes": 759720,
       "vendored": "tests/reference-faces/DejaVuSans.ttf",
       "provenance": "fonts-dejavu-core 2.37-8build1, /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf, from pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8build1_all.deb",
-      "licence": "tests/reference-faces/OFL.txt"
+      "licence": "tests/reference-faces/DejaVu-LICENSE.txt (Bitstream Vera; DejaVu changes public domain)"
     },
     {
       "name": "NotoSansCJK-Regular.ttc",
@@ -18,5 +18,5 @@
       "licence": "tests/reference-faces/OFL.txt (SIL Open Font License 1.1)"
     }
   ],
-  "if_18mb_becomes_a_problem": "The answer is a separate data repository or a release asset pinned by the same hash, never a history rewrite: the font is in main, and main is not rewritten."
+  "if_18mb_becomes_a_problem": "Move future distribution to a separate data repository or a release asset pinned by the same hash; never rewrite published history."
 }

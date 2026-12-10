@@ -41,3 +41,15 @@ export function resolveFixture(text, where = 'fixture') {
     return facePath(name);
   });
 }
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  try {
+    for (const f of manifest.faces) {
+      facePath(f.name);
+      console.log(`${f.name}: sha256 ${f.sha256} as recorded`);
+    }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}
