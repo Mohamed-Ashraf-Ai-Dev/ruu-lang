@@ -20,6 +20,14 @@
 // genuinely cannot have carries `# ci-exempt: <why>` in the allowlist, and the gate prints every
 // exemption it uses, so an exemption stays visible instead of becoming furniture.
 //
+// The same gate also fails a lane whose file registered NO TESTS. A test file that registers nothing
+// runs cleanly and node reports it as ONE PASSING TEST - the file itself - with no skip line to read,
+// so the suite sees a pass where nothing inside the file executed. That is how a brand-new test file
+// whose cases never register reads as proof, and it is the one shape a skip gate cannot see. The
+// signal is already in the TAP: node names the FILE as the test only when the file contributed no
+// cases of its own. The rule is matched against this lane's own file list rather than against a
+// `.test.js` suffix, so a real test whose name is a path cannot trip it.
+//
 // Node's TAP reporter prints a skipped test as `ok 12 - name # SKIP reason`, at any indent, so the
 // reason is read from there. A skip with no reason is itself an offender.
 import { readFileSync, existsSync } from 'node:fs';
@@ -53,18 +61,47 @@ function readAllow() {
   return allow;
 }
 
-const lanes = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const filesAt = argv.indexOf('--files');
+const filesList = filesAt === -1 ? null : argv[filesAt + 1];
+const lanes = filesAt === -1 ? argv : argv.filter((a, i) => i !== filesAt && i !== filesAt + 1);
 if (!lanes.length) {
   console.error('skip-gate: give it the TAP files to read, e.g. node tools/skip-gate.mjs /tmp/rest.tap');
   process.exit(2);
 }
+if (filesAt !== -1 && (!filesList || filesList.startsWith('--'))) {
+  console.error('skip-gate: --files needs the path of the list this lane ran, the same list passed to the runner');
+  process.exit(2);
+}
+
+// The files this lane was asked to run. The empty-file rule is matched against this set and nothing
+// else: a test whose NAME happens to be a path must not be read as a file that registered nothing.
+const asked = new Set();
+if (filesList) {
+  if (!existsSync(filesList)) {
+    console.error(`skip-gate: ${filesList} does not exist, so the files this lane ran cannot be known`);
+    process.exit(2);
+  }
+  for (const raw of readFileSync(filesList, 'utf8').split('\n')) {
+    const f = raw.trim();
+    if (f) asked.add(f);
+  }
+}
+const normalise = (name) => {
+  let n = name.trim().replace(/^file:\/\//, '');
+  if (n.startsWith(ROOT)) n = n.slice(ROOT.length).replace(/^\//, '');
+  if (n.startsWith('./')) n = n.slice(2);
+  return n;
+};
 
 const allow = readAllow();
 const offenders = new Map();
 const envOffenders = new Map();
 const exempted = new Set();
+const emptyFiles = new Map();
 let total = 0;
 let allowed = 0;
+let topLevel = 0;
 
 for (const lane of lanes) {
   if (!existsSync(lane)) {
@@ -73,6 +110,16 @@ for (const lane of lanes) {
   }
   const text = readFileSync(lane, 'utf8');
   for (const line of text.split('\n')) {
+    // A top-level entry: no indent. node puts a file here only when the file itself was the test.
+    const top = /^(?:ok|not ok) \d+ - (.+?)\s*$/.exec(line);
+    if (top) {
+      topLevel++;
+      const named = normalise(top[1]);
+      if (asked.has(named)) {
+        if (!emptyFiles.has(named)) emptyFiles.set(named, []);
+        emptyFiles.get(named).push(basename(lane));
+      }
+    }
     const m = /^\s*ok \d+ - (.*?)(?: # SKIP(?: (.*))?)?\s*$/.exec(line);
     if (!m || m[2] === undefined) continue;
     total++;
@@ -140,7 +187,19 @@ if (offenders.size) {
     if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
   }
 }
-if (!offenders.size && !envOffenders.size) {
+console.log(
+  `skip-gate: read ${topLevel} top-level entries across ${lanes.length} lane file(s)` +
+    (filesList ? `, against ${asked.size} file(s) this lane was asked to run` : '; no --files list given, so the empty-file rule did not run'),
+);
+if (emptyFiles.size) {
+  console.error('skip-gate: these files registered NO TESTS. node named the file itself as the test,');
+  console.error('which it does only when nothing inside the file registered. The run is green and the');
+  console.error('cases never ran: fix the registration, do not delete the file to quiet this.');
+  for (const [file, where] of emptyFiles) {
+    console.error(`  - ${file} (${where.join(', ')})`);
+  }
+}
+if (!offenders.size && !envOffenders.size && !emptyFiles.size) {
   console.log('skip-gate: every skip is accounted for in tests/skip-allowlist.txt');
   process.exit(0);
 }
