@@ -163,6 +163,12 @@ settle() {
   echo "::warning::the screen was still changing after 40s"
 }
 
+# The screen the app itself says it painted last, from its own perf line. This is the app's own answer,
+# not a proxy: a tap that acted changes it, and a tap that did not leaves it alone.
+app_screen() {
+  adb logcat -d 2>/dev/null | tr -d '\r' | grep -o 'masrofy perf .* screen [0-9][0-9]*$' | tail -1 | sed 's/.* screen //'
+}
+
 # The package holding the foreground window, or empty when the system will not say.
 foreground_pkg() {
   adb shell dumpsys window 2>/dev/null | tr -d '\r' \
@@ -172,6 +178,28 @@ foreground_pkg() {
 # Resident memory of the app in kB, or empty.
 app_rss_kb() {
   adb shell dumpsys meminfo "$PKG" 2>/dev/null | tr -d '\r' | awk '/TOTAL/ {print $2; exit}'
+}
+
+# Two steps of the walk that produce the same picture: the later one proved nothing. Run 48491086872 is
+# the case this exists for - 08_home_light, 09_detail, 10_detail_confirm, 11_home_after_delete, 12_relaunch
+# and 13_resume all came back as md5 1b98f97b079befa0f51fec0fd3b6bda3, and nothing in the run said so. A
+# walk that counts the same picture twice is not a walk. Leaving the app and coming back to the screen it
+# left IS the same picture on purpose, so those two steps are the one named exception, and the exception
+# says so out loud instead of passing quietly.
+SHOT_MD5=""
+shot_dup_check() { # name md5
+  local prev
+  prev=$(printf '%s' "$SHOT_MD5" | awk -v h="$2" '$2==h {print $1; exit}')
+  if [ -n "$prev" ]; then
+    case "$1:$prev" in
+      12_relaunch:08_home_light|13_resume:08_home_light|13_resume:12_relaunch|12_relaunch:13_resume)
+        echo "--- $1 is the same picture as $prev by design: leaving the app and coming back must return to the screen it left"
+        return 0;;
+    esac
+    fail "screenshot $1 is byte-identical to $prev (md5 $2): that step proved nothing, and a walk that counts one picture as two screens is exactly what this check exists to refuse"
+  fi
+  SHOT_MD5="$SHOT_MD5$1 $2
+"
 }
 
 shot() {
@@ -186,6 +214,7 @@ shot() {
   [ "$bytes" -gt 20000 ] || fail "screenshot $1 is $bytes bytes: nothing was drawn"
   rss=$(app_rss_kb)
   echo "shot $1: $bytes bytes, rss ${rss:-?} kB"
+  shot_dup_check "$1" "$(shasum "$SHOTS/$1.png" | cut -d' ' -f1)"
   # A drawing app that grows frame after frame ends up killed by the kernel, which on a phone is a
   # crash the user sees. Record the number every screenshot and refuse a run that grew past a
   # budget a drawing app has no business crossing.
@@ -254,7 +283,25 @@ tap 180 128 12            # المظهر الداكن
 shot 07_settings_light
 tap 300 "$TAB_Y" 12       # tab: الرئيسية
 shot 08_home_light
-tap 180 412 12            # the first row in the list
+# The first row of the list, read from the app's own answer instead of a number. Rows start at logical
+# y=384 and are 64 tall on every canvas, but the canvas height decides what else is on screen: run
+# 48491086872 tapped logical (180,412), the touch reached the app ("touch: surface got action=0"), the
+# program consumed it ("masrofy tap ms"), and the app stayed on screen 0 for the rest of the run. So the
+# band is tried and the app says which tap opened a row; if none does, the walk fails here and says so
+# rather than shipping five identical pictures as five screens.
+ROW_AT=""
+for ry in 416 448 480 512 544 576 608; do
+  before=$(app_screen)
+  tap 180 "$ry" 1
+  sleep 2
+  now=$(app_screen)
+  if [ "$now" != "$before" ]; then ROW_AT=$ry; echo "--- PASS the first list row opened at logical (180,$ry): screen $before -> $now"; break; fi
+  echo "--- the tap at logical (180,$ry) left the app on screen $now"
+done
+if [ -z "$ROW_AT" ]; then
+  adb logcat -d | tr -d '\r' | grep -E 'ruu.*(touch: (window|surface)|masrofy perf|masrofy tap ms)' | tail -14 || true
+  fail "no tap in the list band (logical y 416..608 at x=180) opened a row: the app stayed on screen $(app_screen), so either the list is empty or the row band is not where the app draws it"
+fi
 shot 09_detail
 tap 180 "$DELETE_Y" 12    # حذف الحركة, the first press asks to confirm
 shot 10_detail_confirm
