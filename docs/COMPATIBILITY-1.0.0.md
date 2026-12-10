@@ -64,8 +64,10 @@ real arm64 device is untested, and Arabic shaping is a partial because of one kn
 | `wasm --target=html` | One page that embeds the module and a WASI shim | P | pass (R1), 2 tests. Experimental: no filesystem, no network, no server |
 | `ruu test` | Runs every `fn test_*()` in a program on the interpreter | T | pass (R1), `tests/cli_run.test.js` |
 
-Every backend refuses what it cannot lower with a located `E-BACKEND` diagnostic rather than
-approximating it. That refusal path is itself tested (see
+Every backend refuses what it cannot lower with an `E-BACKEND` diagnostic rather than
+approximating it, and every refusal measured for this page names the line and column it
+happened at, with one exception: the trait-object-over-an-enum refusal in *Constructs whose
+validity depends on the backend* below names neither. That refusal path is itself tested (see
 Appendix A for the exact file name that carries it in this tree).
 
 ## Host platforms and cross targets
@@ -156,6 +158,133 @@ re-ran it".
 | Language server (`ruu lsp`) | P | pass (R1) (see Appendix A). Diagnostics, hover, definition, references, completion, rename. No code actions, no workspace symbols, whole-program re-check on every change |
 | Debugger | U | There is none. `--emit-ir` and trap positions are the whole debugging story |
 | Package registry | U | `ruu add` takes a path, a git URL or a registry URL you supply. No central index, exact versions only |
+
+### Constructs whose validity depends on the backend
+
+Two constructs are accepted and run by the interpreter and `js`, and refused at build by `llvm`
+and `wasm`. Both are ordinary shapes, so for a program that uses one, whether the program is
+valid depends on the backend it is built for. Neither is in R1 or R2: no test file in this tree
+carries either probe, and the conformance suite's trait-object programs use structs, not enums.
+
+The cells below are a measurement made for this page on 2026-12-10, not a suite result. Each
+probe was written to a file, run on the interpreter with `ruu run`, then built for `js`, `llvm`
+and `wasm` and executed. `T` means that backend built the probe and printed what the row says;
+`U` means it refused the probe with the text quoted under the table. The machine: Linux x86_64,
+1 core (Intel Xeon Platinum 8375C, 2.9 GHz), node 22.23.5, zig 0.17.1, this tree at `4d19943`.
+That is not the machine Appendix A names: these probes ran on 2026-12-10, after the suite sweep,
+on a host with a different CPU, so the two sections state their own machine and neither number
+crosses over.
+
+| Construct | interp | js | llvm | wasm | Evidence |
+|---|---|---|---|---|---|
+| A `const` whose initializer is not a literal: another const's name (`const PROBE: float64 = PLAYER_HH;`), or arithmetic over a const (`const PROBE: float64 = PLAYER_HH + 0.15;`) | T | T | U | U | Probes 1 and 2 below. The interpreter and `js` print `1.77` and `1.62`; `llvm` and `wasm` refuse both, naming the const and its position. Measured on a `float64` const and on an `int64` const (`const DERIVED: int64 = BASE;`), same result both times. `docs/BACKENDS.md` lists the llvm limit as "const bindings of literal values". A const whose initializer is arithmetic over literals only (`const PROBE: float64 = 1.62 + 0.15;`, probe 3) builds and prints `1.77` on all four, so the line is the non-literal initializer, not arithmetic |
+| A trait object over an enum: `&dyn Show` taken from an enum, and a by-value `dyn Show` | T | T | U | U | Probes 4 and 5 below. The interpreter and `js` print `circ 2.0`; `llvm` and `wasm` refuse both forms. The by-reference refusal names no line and no column; the by-value one is located at `17:30` |
+
+The refusals, copied from the runs rather than paraphrased, because the exact words are what a
+user searches for:
+
+```text
+compat_const_from_const.ruu:2:1: error[E-BACKEND]: llvm cannot compile Const at 2:1: const 'PROBE' is not a literal; only literal const values are in the llvm backend yet
+compat_const_from_const.ruu:2:1: error[E-BACKEND]: wasm cannot compile Const at 2:1: const 'PROBE' is not a literal; only literal const values are in the wasm backend yet
+compat_const_plain_ref.ruu:2:1: error[E-BACKEND]: llvm cannot compile Const at 2:1: const 'PROBE' is not a literal; only literal const values are in the llvm backend yet
+compat_const_plain_ref.ruu:2:1: error[E-BACKEND]: wasm cannot compile Const at 2:1: const 'PROBE' is not a literal; only literal const values are in the wasm backend yet
+compat_dyn_enum_ref.ruu:error[E-BACKEND]: llvm cannot compile this node: no struct named 'Sh0' is known to the llvm backend
+compat_dyn_enum_ref.ruu:error[E-BACKEND]: wasm cannot compile null: no struct named 'Sh0' is known to the wasm backend
+compat_dyn_enum_value.ruu:17:30: error[E-BACKEND]: llvm cannot compile Call at 17:30: a trait object from this value is not in the llvm backend yet
+compat_dyn_enum_value.ruu:17:30: error[E-BACKEND]: wasm cannot compile Call at 17:30: a trait object from this value is not in the wasm backend yet
+```
+
+Three things about that text, all measured and none of them a guess at a cause. The two
+`compat_dyn_enum_ref` refusals name no line and no column, which is the exception to the
+located-refusal sentence above the Backends table. The two backends disagree with each other
+about the object they are looking at: `llvm` calls `Sh0` a struct, `wasm` reports `null`, and
+`Sh0` is an enum in both programs. The const refusals do name the const and its position, so a
+user who hits one is told which const and where.
+
+Where each limit lives in this tree, so a reader can follow it without a cause analysis here.
+The const refusal is thrown at `compiler/backend/llvm.js:3768`, and `docs/BACKENDS.md` records the
+llvm limit as "const bindings of literal values"; `docs/WASM.md` does not mention it. The
+trait-object-over-an-enum refusal is thrown at `compiler/backend/llvm.js:3872` by reference and
+at `:8424` and `:8449` by value, and no document in this tree records it, so this section is its
+record. The wasm backend shares that one code generator (`compiler/backend/wasm.js`, lines 11-12)
+and renames the refusal to the backend the user asked for (lines 351-353), which is why the wasm
+text names wasm.
+
+Neither construct is fixed in 1.0.0, and this page does not fix them: the rows are here so the
+limit is visible before the program is written. The five probes, verbatim:
+
+```ruu
+const PLAYER_HH: float64 = 1.62;
+const PROBE: float64 = PLAYER_HH + 0.15;
+
+fn main() {
+  print(to_string(PROBE));
+}
+```
+
+```ruu
+const PLAYER_HH: float64 = 1.62;
+const PROBE: float64 = PLAYER_HH;
+
+fn main() {
+  print(to_string(PROBE));
+}
+```
+
+```ruu
+const PROBE: float64 = 1.62 + 0.15;
+
+fn main() {
+  print(to_string(PROBE));
+}
+```
+
+```ruu
+trait Show {
+  fn show(&self) -> string;
+}
+
+enum Sh0 { Circ(float64), Dot }
+
+impl Show for Sh0 {
+  fn show(&self) -> string {
+    match self {
+      Sh0::Circ(r) => "circ " + to_string(r),
+      Sh0::Dot => "dot",
+    }
+  }
+}
+
+fn by_ref(s: &dyn Show) -> string { return s.show(); }
+
+fn main() {
+  let a: Sh0 = Sh0::Circ(2.0);
+  print(a.show());
+  print(by_ref(&a));
+}
+```
+
+```ruu
+trait Show {
+  fn show(&self) -> string;
+}
+
+enum Sh0 { Circ(float64), Dot }
+
+impl Show for Sh0 {
+  fn show(&self) -> string {
+    match self {
+      Sh0::Circ(r) => "circ " + to_string(r),
+      Sh0::Dot => "dot",
+    }
+  }
+}
+
+fn main() {
+  let a: dyn Show = Sh0::Circ(2.0);
+  print(a.show());
+}
+```
 
 ## Standard library, module by module
 
