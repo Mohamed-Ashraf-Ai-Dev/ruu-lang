@@ -1,0 +1,169 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The force, impulse, mass, damping, gravity and rotation surface a game drives a body with - none of
+// it called by any fixture on this branch before this file. Every line prints PASS or FAIL with the
+// numbers behind it; the node test asserts FAILS 0.
+//
+// Every expected value here comes from the documented model, not from what the code prints today:
+//   - an impulse changes velocity by exactly j/m (definition of impulse),
+//   - an off-centre impulse changes angular velocity by (r x j) / I (definition of angular impulse),
+//   - a rectangle's inertia about its centre is m (w^2 + h^2) / 12,
+//   - a constant force over t seconds changes velocity by (F/m) t,
+//   - linear damping d models dv/dt = -d v, whose solution is v(t) = v0 exp(-d t); the solver's
+//     per-step factor is a first-order approximation of that, and the assertion is against exp(-1)
+//     with a bound whose size is stated beside it.
+// If a future change to the shape model or the integrator breaks one of these, the fixture goes red
+// and names which law moved. That is the point: a value copied from the current tree would lock in
+// whatever the tree does, including a defect.
+import physics;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+fn near(a: float64, b: float64, tol: float64) -> bool {
+  let d = a - b;
+  return glmath::abs(d) <= tol;
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  // ---- inertia: a 2 x 2 box of mass 2 has I = 2 (4 + 4) / 12 = 4/3 ----
+  // add_box takes full extents (a 1-unit-tall static box at y = 10 has its top face at 9.5, which is
+  // what physics_world.ruu rests a 0.5-radius circle on), so the extents here are 2 and 2.
+  var wi = physics::new(0.0, 0.0);
+  let bi = physics::add_box(&mut wi, 0.0, 0.0, 2.0, 2.0, 2.0);
+  fails += check("a 2x2 box of mass 2 has inertia 4/3", near(physics::inertia(&wi, bi), 4.0 / 3.0, 1.0e-12), "inertia " + to_string(physics::inertia(&wi, bi)));
+  fails += check("mass and inverse mass agree", near(physics::mass(&wi, bi), 2.0, 1.0e-15) && near(physics::inv_mass(&wi, bi), 0.5, 1.0e-15),
+    "mass " + to_string(physics::mass(&wi, bi)) + " inv " + to_string(physics::inv_mass(&wi, bi)));
+
+  // ---- a centred impulse changes velocity by exactly j/m ----
+  var w1 = physics::new(0.0, 0.0);
+  let b1 = physics::add_box(&mut w1, 0.0, 0.0, 2.0, 2.0, 2.0);
+  physics::apply_impulse(&mut w1, b1, 4.0, 0.0);
+  fails += check("a centred impulse gives v = j/m", near(physics::vx(&w1, b1), 2.0, 1.0e-15) && physics::vy(&w1, b1) == 0.0 && physics::angular_velocity(&w1, b1) == 0.0,
+    "v " + to_string(physics::vx(&w1, b1)) + "," + to_string(physics::vy(&w1, b1)) + " w " + to_string(physics::angular_velocity(&w1, b1)));
+
+  // ---- an off-centre impulse spins by (r x j)/I: r = (0, 1), j = (4, 0), I = 4/3, so w = -3 ----
+  var w2 = physics::new(0.0, 0.0);
+  let b2 = physics::add_box(&mut w2, 0.0, 0.0, 2.0, 2.0, 2.0);
+  physics::apply_impulse_at(&mut w2, b2, 4.0, 0.0, 0.0, 1.0);
+  fails += check("an off-centre impulse spins by (r x j)/I", near(physics::angular_velocity(&w2, b2), -3.0, 1.0e-14) && near(physics::vx(&w2, b2), 2.0, 1.0e-15),
+    "w " + to_string(physics::angular_velocity(&w2, b2)) + " vx " + to_string(physics::vx(&w2, b2)));
+
+  // ---- a constant force integrates to (F/m) t ----
+  // 120 N down on 2 kg for 30 steps of 1/60 s is 60 units/s^2 for 0.5 s: 30 units/s down.
+  var w3 = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w3, 1.0 / 60.0);
+  let b3 = physics::add_box(&mut w3, 0.0, 0.0, 2.0, 2.0, 2.0);
+  var i: int64 = 0;
+  while i < 30 {
+    physics::apply_force(&mut w3, b3, 0.0, -120.0);
+    physics::step(&mut w3, 1.0 / 60.0);
+    i += 1;
+  }
+  fails += check("a force held for 30 steps gives (F/m) t", near(physics::vy(&w3, b3), -30.0, 1.0e-12), "vy " + to_string(physics::vy(&w3, b3)));
+
+  // ---- a force is an accumulator cleared at the end of every step ----
+  // The same force applied once must change velocity on one step only. If forces survived a step, the
+  // second step would add another -60 units/s and this reads -120.
+  var w4 = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w4, 1.0 / 60.0);
+  let b4 = physics::add_box(&mut w4, 0.0, 0.0, 2.0, 2.0, 2.0);
+  physics::apply_force(&mut w4, b4, 0.0, -120.0);
+  physics::step(&mut w4, 1.0 / 60.0);
+  let after_one = physics::vy(&w4, b4);
+  physics::step(&mut w4, 1.0 / 60.0);
+  fails += check("a force applies to one step only", near(after_one, -1.0, 1.0e-12) && near(physics::vy(&w4, b4), after_one, 1.0e-15),
+    "after one step " + to_string(after_one) + " after two " + to_string(physics::vy(&w4, b4)));
+
+  // ---- clear_forces drops what was accumulated ----
+  var w5 = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w5, 1.0 / 60.0);
+  let b5 = physics::add_box(&mut w5, 0.0, 0.0, 2.0, 2.0, 2.0);
+  physics::apply_force(&mut w5, b5, 0.0, -1000.0);
+  physics::apply_torque(&mut w5, b5, 1000.0);
+  let cleared = physics::clear_forces(&mut w5, b5);
+  physics::step(&mut w5, 1.0 / 60.0);
+  fails += check("clear_forces leaves the body alone", cleared && physics::vy(&w5, b5) == 0.0 && physics::angular_velocity(&w5, b5) == 0.0,
+    "vy " + to_string(physics::vy(&w5, b5)) + " w " + to_string(physics::angular_velocity(&w5, b5)));
+
+  // ---- set_mass changes what the same impulse does, and scales the inertia with it ----
+  var w6 = physics::new(0.0, 0.0);
+  let b6 = physics::add_box(&mut w6, 0.0, 0.0, 2.0, 2.0, 1.0);
+  let set_ok = physics::set_mass(&mut w6, b6, 4.0);
+  physics::apply_impulse(&mut w6, b6, 4.0, 0.0);
+  fails += check("set_mass changes the impulse response", set_ok && near(physics::vx(&w6, b6), 1.0, 1.0e-15), "vx " + to_string(physics::vx(&w6, b6)));
+  fails += check("set_mass scales the inertia with the new mass", near(physics::inertia(&w6, b6), 8.0 / 3.0, 1.0e-12), "inertia " + to_string(physics::inertia(&w6, b6)));
+
+  // ---- torque integrates to (T/I) t ----
+  // 12 units of torque on I = 4/3 for 0.5 s is 9 units/s^2 for 0.5 s: 4.5 rad/s.
+  var w7 = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w7, 1.0 / 60.0);
+  let b7 = physics::add_box(&mut w7, 0.0, 0.0, 2.0, 2.0, 2.0);
+  i = 0;
+  while i < 30 {
+    physics::apply_torque(&mut w7, b7, 12.0);
+    physics::step(&mut w7, 1.0 / 60.0);
+    i += 1;
+  }
+  fails += check("a torque held for 30 steps gives (T/I) t", near(physics::angular_velocity(&w7, b7), 4.5, 1.0e-12), "w " + to_string(physics::angular_velocity(&w7, b7)));
+
+  // ---- no damping means no change at all: a drifting body keeps its speed exactly ----
+  var w8 = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w8, 1.0 / 60.0);
+  let b8 = physics::add_box(&mut w8, 0.0, 0.0, 2.0, 2.0, 2.0);
+  physics::set_velocity(&mut w8, b8, 100.0, 0.0);
+  i = 0;
+  while i < 60 { physics::step(&mut w8, 1.0 / 60.0); i += 1; }
+  fails += check("an undamped body keeps its speed exactly", physics::vx(&w8, b8) == 100.0, "vx " + to_string(physics::vx(&w8, b8)));
+
+  // ---- linear damping follows dv/dt = -d v to within the scheme's own error ----
+  // d = 1 over 1 s: the model says v(1) = 100 exp(-1) = 36.78794. A first-order factor per step
+  // carries a relative error of about d^2 dt T / 2 = 0.0083 for these numbers, so the bound is 1 per
+  // cent - wide enough to accept the scheme, narrow enough that a damping that is ignored (100.0) or
+  // applied twice (about 13.5) both land outside it.
+  var w9 = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w9, 1.0 / 60.0);
+  let b9 = physics::add_box(&mut w9, 0.0, 0.0, 2.0, 2.0, 2.0);
+  physics::set_damping(&mut w9, b9, 1.0, 0.0);
+  physics::set_velocity(&mut w9, b9, 100.0, 0.0);
+  i = 0;
+  while i < 60 { physics::step(&mut w9, 1.0 / 60.0); i += 1; }
+  let model = 36.787944117144235;
+  fails += check("linear damping follows exp(-d t) within 1 per cent", near(physics::vx(&w9, b9), model, model * 0.01),
+    "vx " + to_string(physics::vx(&w9, b9)) + " model " + to_string(model));
+
+  // ---- set_gravity changes the fall a body makes ----
+  // 20 units/s^2 for 0.5 s is 10 units/s down. The world was built at 0, so this also proves the
+  // setter replaced the gravity rather than adding to it.
+  var w10 = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w10, 1.0 / 60.0);
+  let b10 = physics::add_box(&mut w10, 0.0, 0.0, 2.0, 2.0, 2.0);
+  let grav_ok = physics::set_gravity(&mut w10, 0.0, -20.0);
+  i = 0;
+  while i < 30 { physics::step(&mut w10, 1.0 / 60.0); i += 1; }
+  fails += check("set_gravity sets the fall", grav_ok && near(physics::vy(&w10, b10), -10.0, 1.0e-12), "vy " + to_string(physics::vy(&w10, b10)));
+
+  // ---- set_rotation turns the body, and normalises the angle it is given ----
+  // A quarter turn maps a vertex (x, y) to (-y, x) about the centre. The box sits at the origin, so
+  // world and body coordinates are the same and the mapping is exact.
+  var w11 = physics::new(0.0, 0.0);
+  let b11 = physics::add_box(&mut w11, 0.0, 0.0, 2.0, 2.0, 2.0);
+  let vx0 = physics::vertex_x(&w11, b11, 0);
+  let vy0 = physics::vertex_y(&w11, b11, 0);
+  let rot_ok = physics::set_rotation(&mut w11, b11, 1.5707963267948966);
+  fails += check("set_rotation turns a vertex a quarter turn",
+    rot_ok && near(physics::vertex_x(&w11, b11, 0), -vy0, 1.0e-12) && near(physics::vertex_y(&w11, b11, 0), vx0, 1.0e-12),
+    "vertex " + to_string(physics::vertex_x(&w11, b11, 0)) + "," + to_string(physics::vertex_y(&w11, b11, 0)) + " from " + to_string(vx0) + "," + to_string(vy0));
+  physics::set_rotation(&mut w11, b11, 6.283185307179586 + 0.5);
+  fails += check("set_rotation normalises a wrapped angle", near(physics::angle(&w11, b11), 0.5, 1.0e-12), "angle " + to_string(physics::angle(&w11, b11)));
+
+  print("FAILS " + to_string(fails));
+}
