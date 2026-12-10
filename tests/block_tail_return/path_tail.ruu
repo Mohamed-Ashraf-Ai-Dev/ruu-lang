@@ -1,0 +1,14 @@
+// Negative control: this body's last expression is a PATH, not a value it built. The callee hands
+// back memory its caller already owns, so the caller must not free the result. A rule that marked
+// every block-tail return as fresh would free `s`'s block here while `s` is still live, and the
+// print would read freed memory.
+fn ident(s: string) -> string {
+  s
+}
+fn main() -> Result<()> {
+  var s = to_string(5);
+  var t = ident(s);
+  print("s=" + s);
+  print("t=" + t);
+  return core::ok(());
+}
