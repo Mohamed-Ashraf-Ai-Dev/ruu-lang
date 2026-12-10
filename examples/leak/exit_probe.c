@@ -8,3 +8,15 @@
 #include <unistd.h>
 void mtrack_now(void) __attribute__((weak));
 void ruu_die(void) { if (mtrack_now) mtrack_now(); _exit(0); }
+
+// THE CONTROL'S LEAK, and the point of it is that no compiler change can fix it: 64 bytes asked of the
+// allocator directly, never freed. A control whose leak is a compiler bug stops controlling the day
+// that bug is fixed, and then somebody has to notice and rewrite it.
+// THE POINTER IS STORED IN A VOLATILE STATIC ON PURPOSE. With the pointer dropped, the compiler is
+// allowed to delete a malloc whose result is never used - measured: a C program calling this in a loop
+// a thousand times showed 0 allocations under the counter, so the control was measuring nothing. The
+// store keeps the allocation in the generated code while still leaking it (the static holds only the
+// last pointer, and nothing frees any of them).
+#include <stdlib.h>
+static void *volatile hold;
+void ruu_leak_c(void) { void *p = malloc(64); if (p) { ((char *)p)[0] = 1; hold = p; } }
