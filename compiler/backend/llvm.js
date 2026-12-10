@@ -17042,7 +17042,13 @@ int64_t ruu_gfx_blit_bytes(void) { return g_blit_bytes; }
 // is why the swap is timed beside it rather than assumed to be presentation. A surface change uploads the
 // whole canvas because a new surface has nothing in it, so the SIZE is necessary and the rate is the
 // question: bytes against the upload's own microseconds, in the same frame, answers it on any runner.
-static int64_t g_blit_texspec_us = 0, g_blit_upload_us = 0, g_blit_draw_us = 0, g_blit_swap_us = 0;
+// setup_us is everything before the texture work: the pending surface applied, the EGL bring-up if the
+// surface is new, the blit program compiled if the context is new, and the draw state bound. It is timed
+// because that is where a surface change's cost can hide: the first blit on a new surface pays for a
+// context and a shader program that a steady frame does not, and none of that is an upload. Without it
+// the parts add up to less than the frame's own blit field and the difference has no name.
+static int64_t g_blit_setup_us = 0, g_blit_texspec_us = 0, g_blit_upload_us = 0, g_blit_draw_us = 0, g_blit_swap_us = 0;
+int64_t ruu_gfx_blit_setup_us(void) { return g_blit_setup_us; }
 int64_t ruu_gfx_blit_texspec_us(void) { return g_blit_texspec_us; }
 int64_t ruu_gfx_blit_upload_us(void) { return g_blit_upload_us; }
 int64_t ruu_gfx_blit_draw_us(void) { return g_blit_draw_us; }
@@ -17719,6 +17725,7 @@ static int blit_prog_up(void) {
 // upscale is pixel-exact: every source pixel becomes an SxS block, no blurring, no resampling
 // of glyph edges. ruu_gfx_blit(x, y) is the 1:1 case (dest size = canvas size).
 int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
+  int64_t t_setup0 = ruu_gfx_now_us();
   ruu_gfx_sync();
   if (!g_gfx_surf && !ruu_gfx_egl_up()) return 0; // same lazy bring-up as swap
   g_blit_last_ok = 1; g_blit_last_x = x; g_blit_last_y = y; g_blit_last_w = dw; g_blit_last_h = dh;
@@ -17734,6 +17741,7 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   // whole image every blit made the driver free and allocate a texture store 60 times a second,
   // which showed up on the phone as a stalling blit. Only the pixels change between frames.
   int64_t t_tex0 = ruu_gfx_now_us();
+  g_blit_setup_us = t_tex0 - t_setup0;
   if (g_fb_tex_w != g_fb_w || g_fb_tex_h != g_fb_h) {
     glTexImage2D(RUU_GL_TEXTURE_2D, 0, (int)RUU_GL_RGBA, (int)g_fb_w, (int)g_fb_h, 0, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, 0);
     g_fb_tex_w = g_fb_w;

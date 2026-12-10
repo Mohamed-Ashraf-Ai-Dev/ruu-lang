@@ -36,6 +36,7 @@ extern "C" fn ruu_gfx_surface_wins() -> int64;
 // Where the upload's microseconds went on the last blit and the last swap: re-specifying the texture
 // store, the pixel upload, the draw, and the swap. The upload call returns before the pixels are on the
 // GPU, so the wait for it can land in the swap - which is why the swap is timed beside it.
+extern "C" fn ruu_gfx_blit_setup_us() -> int64;
 extern "C" fn ruu_gfx_blit_texspec_us() -> int64;
 extern "C" fn ruu_gfx_blit_upload_us() -> int64;
 extern "C" fn ruu_gfx_blit_draw_us() -> int64;
@@ -465,7 +466,8 @@ fn main() {
           + " work " + gfx::work_stats()
           // The blit's own split, in microseconds, from the last blit and the last swap of this frame:
           // the bytes say how much went up and these say where the time went.
-          + " blitsplit texspec " + to_string(unsafe { ruu_gfx_blit_texspec_us() })
+          + " blitsplit setup " + to_string(unsafe { ruu_gfx_blit_setup_us() })
+          + " texspec " + to_string(unsafe { ruu_gfx_blit_texspec_us() })
           + " upload " + to_string(unsafe { ruu_gfx_blit_upload_us() })
           + " draw " + to_string(unsafe { ruu_gfx_blit_draw_us() })
           + " swap " + to_string(unsafe { ruu_gfx_blit_swap_us() })
