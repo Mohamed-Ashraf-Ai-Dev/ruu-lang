@@ -1,0 +1,38 @@
+// fbrect - what the framebuffer rectangle fill writes, read back pixel by pixel.
+//
+// ruu_gfx_fb_rect fills a rectangle by writing four channel bytes a pixel, and the fill was changed to
+// build those four bytes once and store them as one word. That is only safe if the bytes land in the
+// same order in the same places, so this fixture writes values that would be reordered by a mistake -
+// a value whose channels are all different, a translucent one, a rectangle cut by the left and top
+// edges, and a single pixel - and reads every one back.
+//
+// Run on the llvm seam (engine/gpu/gfx.llvm.ruu) with the host framebuffer shim; tests/fbrect.test.js
+// compiles it and asserts these exact lines.
+import gfx;
+
+fn px(c: &gfx::Canvas, x: int32, y: int32) -> string {
+  let v = gfx::px_get(c, x, y);
+  return to_string(gfx::red(v)) + "," + to_string(gfx::green(v)) + "," + to_string(gfx::blue(v)) + "," + to_string(gfx::alpha(v));
+}
+
+fn main() {
+  var c = gfx::new_canvas(16, 12);
+  gfx::clear(&mut c, 0x112233FF as uint32);
+  print("fbrect clear corner " + px(&c, 0, 0) + " far " + px(&c, 15, 11));
+
+  // All four channels distinct, so any reordering shows: 255,128,0,255.
+  gfx::px_fill_rect(&mut c, 2, 2, 6, 4, 0xFF8000FF as uint32);
+  print("fbrect opaque start " + px(&c, 2, 2) + " end " + px(&c, 5, 3) + " right_of " + px(&c, 6, 2) + " below " + px(&c, 2, 4));
+
+  // A translucent value is stored as it is, alpha included: 16,32,48,64.
+  gfx::px_fill_rect(&mut c, 8, 2, 12, 3, 0x10203040 as uint32);
+  print("fbrect translucent start " + px(&c, 8, 2) + " end " + px(&c, 11, 2) + " right_of " + px(&c, 12, 2));
+
+  // Cut by the left and top edges: the visible quarter is written, nothing outside is.
+  gfx::px_fill_rect(&mut c, -3, -3, 3, 3, 0x00FF00FF as uint32);
+  print("fbrect clipped inside " + px(&c, 0, 0) + " corner " + px(&c, 2, 2) + " outside " + px(&c, 3, 3));
+
+  // One pixel, at the far corner, with an alpha that is neither 0 nor 255.
+  gfx::px_fill_rect(&mut c, 15, 11, 16, 12, 0x00000080 as uint32);
+  print("fbrect single " + px(&c, 15, 11) + " neighbour " + px(&c, 14, 11));
+}
