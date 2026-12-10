@@ -112,6 +112,23 @@ fn main() {
     + " old_rect " + to_string(old_rect) + " old_span " + to_string(old_span)
     + " old_calls " + to_string(old_calls));
 
+  // Each bar on its own, so the sums above can be added up from the parts rather than trusted: a
+  // chart bar's band is its two caps, which depend on the radius and the width and not on the height,
+  // so every bar in this chart contributes the same get and set count whatever its height.
+  let bhs = heights();
+  var bi: uint64 = 0;
+  while bi < bhs.len() {
+    let bh = bhs[bi] as int32;
+    let bx = 20 + 24 + (5 - (bi as int32)) * BAR_BW;
+    let a: uint32 = if bi == 5 { 255 } else { 120 };
+    unsafe { ruu_gfx_fb_cx_reset() };
+    gfx::fill_round_rect(&mut c, bx, BASE_Y - bh, BAR_W, bh, BAR_R, gfx::with_alpha(accent, a));
+    print("barspan bar " + to_string(bi) + " alpha " + to_string(a) + " rows " + to_string(bh * 3)
+      + " get " + to_string(unsafe { ruu_gfx_fb_cx(0) }) + " set " + to_string(unsafe { ruu_gfx_fb_cx(1) })
+      + " rect " + to_string(unsafe { ruu_gfx_fb_cx(2) }) + " span " + to_string(unsafe { ruu_gfx_fb_cx(3) }));
+    bi += 1;
+  }
+
   // What the row rule promises: one interior call per device row, rect for the opaque bar and span
   // for the five translucent ones, so the two counts add up to the six bars' row count.
   let hs = heights();
