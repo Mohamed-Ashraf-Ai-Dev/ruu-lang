@@ -258,3 +258,63 @@ programs (5763 slots) gives a spread of 2.93x between the rarest and the commone
 at zero: arith 70 at the bottom, money 205 at the top. So a rare unit in a 267-slot corpus is small
 sample, not a broken draw, and a distribution read from a corpus this size has that much noise in
 every cell.
+
+## The llvm compiler-mutation row, all 52 fixtures
+
+Measured 2026-12-10 at `71b5655d`, seed 900, llvm only, x86_64 host. The mutation is one line in
+`compiler/backend/llvm.js`: a checked `i64` add is emitted as a subtract. The question is not
+whether the suite passes; it is which fixtures can see the compiler being wrong at all.
+
+Baseline before any mutation: **48 of 52 fixture/backend pairs green.** The four that are red
+before the mutation are not failures and not coverage: `dynopt`, `traitenum`, `traitprim` and
+`dynvecelem` are refused by the llvm backend by name (`E-BACKEND`: dyn dispatch on this receiver,
+trait object from this value, no struct named `Sh0`). They are documented backend limits and they
+leave the denominator, so the row is measured against 48 pairs, not 52.
+
+The mutation: **15 of 48 green pairs red, llvm 15/48.** Witnesses split 12 by a wrong value and 3
+by nontermination, counted apart and never summed into one figure.
+
+| fixture | witness |
+|---|---|
+| arith | model line 2 "59", got "-45" |
+| struct | model line 1 "-11", got "-15" |
+| closure | model line 1 "11", got "-9" |
+| fnval | model line 1 "6", got "2" |
+| refs | model line 2 "15", got "5" |
+| nested | model line 2 "5", got "3" |
+| modvar | model line 2 "6", got "4" |
+| ifptr | model line 3 "14", got "2" |
+| array | model line 2 "38", got "-20" |
+| vecofstruct | model line 2 "36", got "-36" |
+| closurecap | model line 1 "7", got "-5" |
+| trap | model expects trap [overflow] "128 does not fit in int8", got no trap, exit 0 |
+| loop | nontermination: the counter runs backwards, budget exhausted |
+| leakcopy | nontermination, budget exhausted |
+| leakstr | nontermination, budget exhausted |
+
+`trap` is worth naming separately: the mutated add does not trap where the model says an int8
+overflow must, so the fixture reports a missing trap rather than a wrong number, which is the
+failure mode a value comparison cannot see.
+
+The other 33 green pairs are the coverage answer, not a pass. A green pair means that fixture's
+program cannot observe this mutation, because its arithmetic does not reach a checked `i64` add:
+it is `u64`, `i128`, float, or an untaken branch. `i128` is the clearest case and it is why that
+unit now carries its own i128 add mutation rather than being counted as noticing the i64 one.
+
+Artefact evidence, per the rule that a mutation must be shown to change the backend's output and
+not merely redden a test: all 15 reds changed the generated artefact. Each carries the sha256 and
+byte size of `program`, `program.ll` and `program.o` before and after, printed by the tool with
+the red rather than after it, so a red with an unchanged artefact is reported as a false witness
+and none of the 15 was one. The arith case, recorded in full earlier: `program.ll` line 576
+`add i128` becomes `sub i128`, identical byte sizes, three different hashes.
+
+How the row was run, because the numbers depend on it: in four chunks of the fixture list (13, 13,
+13 and 13, the last carrying the four baseline refusals so 9 green pairs), each chunk recomputing
+its own baseline, summing to the full 48. A single 52-fixture run outlives one command window on
+this harness, and the chunk boundaries are drawn from `UNIT_NAMES` order rather than from anything
+the measurement showed. Every chunk was green-then-mutated in the same invocation, so no chunk
+compares against a baseline measured at a different tree.
+
+Caveat on every figure: x86_64 emulator plus the CI device job, never real ARM64. The mutation is
+in code generation, so a different lowering on another architecture would change which fixtures
+see it; nothing here claims otherwise.
