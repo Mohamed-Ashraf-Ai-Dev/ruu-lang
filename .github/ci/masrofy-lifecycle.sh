@@ -254,46 +254,42 @@ HANDOFFS=$(count_of 'gfx: surface replaced')
 [ "$HANDOFFS" = "1" ] || fail "the gfx layer was handed a surface $HANDOFFS times on the first launch; it must be handed exactly one"
 
 recreate() { # $1 = label
-  local label=$1 d0 a0 i h
+  local label=$1 d0 a0 c0 i h afv
   d0=$(count_of 'surface destroyed; the render thread applied the hand-off')
   a0=$(count_of 'surface created again; the program thread is already running')
+  c0=$(count_of 'onCreate start')
   RELEASES_BEFORE=$(count_of 'splash: first frame presented, launch cover released')
   # The forced relaunch is the system's own destroy-and-rebuild: "always finish activities" makes the
-  # system destroy the activity when it stops, HOME stops it, and the relaunch builds a new instance
-  # in the same process. Two earlier mechanisms were wrong. CLEAR_TOP on a singleTop activity that is
+  # system destroy the activity when it stops, HOME stops it, and the relaunch builds a new instance in
+  # the same process. Two earlier mechanisms were wrong. CLEAR_TOP on a singleTop activity that is
   # already on top is delivered as onNewIntent and destroys nothing (run 48464938167). NEW_TASK|
-  # CLEAR_TASK built the new instance and then destroyed it immediately, leaving the app with no
-  # activity and no surface at all - run 48474569839: "surface churn: created 1 destroyed 1 at
-  # surfaceDestroyed" and "onDestroy" right after the new instance's surface was created, and then
-  # every tap reached a window that had nothing to draw on.
+  # CLEAR_TASK built the new instance and then destroyed it, leaving the app with no activity and no
+  # surface at all (run 48474569839).
+  #
+  # And the assertion is on the ACTIVITY, not on the surface: run 48479473055 "recreated" an app whose
+  # log has no second onCreate at all - HOME took the surface away and the relaunch delivered
+  # onNewIntent, so nothing was recreated and the cover check could never pass. A new onCreate in the
+  # same pid is the only thing that proves this case was reached.
   adb shell settings put global always_finish_activities 1 >/dev/null 2>&1
+  sleep 1
+  afv=$(adb shell settings get global always_finish_activities 2>/dev/null | tr -d '\r')
   adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
-  sleep 3
-  adb shell am start -n "$COMP" > "$SHOTS/recreate-$label.txt" 2>&1 || true
-  adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
   i=0
   while [ "$i" -lt 25 ]; do
     [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] && break
     sleep 1; i=$((i+1))
   done
-  if [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -le "$d0" ]; then
-    say "NEW_TASK|CLEAR_TASK did not recreate the activity either; finishing it on stop instead"
-    adb shell settings put global always_finish_activities 1 >/dev/null 2>&1
-    adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1
-    sleep 3
-    adb shell am start -n "$COMP" > "$SHOTS/recreate-$label-fallback.txt" 2>&1 || true
-    i=0
-    while [ "$i" -lt 25 ]; do
-      [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] && break
-      sleep 1; i=$((i+1))
-    done
-    adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
-    echo "recreate $label: always_finish_activities + home + relaunch" >> "$SHOTS/recreate-mechanism.txt"
-  else
-    echo "recreate $label: am start -f 0x10008000 (NEW_TASK|CLEAR_TASK)" >> "$SHOTS/recreate-mechanism.txt"
-  fi
-  [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] \
-    || fail "recreation $label never destroyed the activity's surface, so nothing was recreated and the fix was not tested"
+  adb shell am start -n "$COMP" > "$SHOTS/recreate-$label.txt" 2>&1 || true
+  i=0
+  while [ "$i" -lt 25 ]; do
+    [ "$(count_of 'onCreate start')" -gt "$c0" ] && break
+    sleep 1; i=$((i+1))
+  done
+  adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
+  [ "$(count_of 'onCreate start')" -gt "$c0" ] \
+    || fail "recreation $label never happened: the app has $c0 onCreate lines after HOME and a relaunch (always_finish_activities=$afv, surface destroys $(count_of 'surface destroyed; the render thread applied the hand-off')). The relaunch did not destroy and rebuild the activity, so nothing about a recreated activity was tested"
+  echo "recreate $label: always_finish_activities + home + relaunch (always_finish_activities read back as $afv)" >> "$SHOTS/recreate-mechanism.txt"
+  say "recreation $label: a new activity instance in pid $(pid_now) (onCreate count $c0 -> $(count_of 'onCreate start'))"
 
   wait_count 'surface created again; the program thread is already running' $((a0 + 1)) 40 \
     || fail "recreation $label: the recreated activity's surfaceCreated was not refused a second program (expected the 'already running' line). Without it this run did not reach the state that used to start a second render thread"
