@@ -1,0 +1,10 @@
+// Division by zero at the operator, not at a library call. The line before the operator prints so a
+// run that never reaches the division cannot be mistaken for a run that trapped correctly.
+fn main() -> Result<()> {
+  let a: int64 = 1;
+  let b: int64 = 0;
+  print("before");
+  print("q {a / b}");
+  print("after");
+  return core::ok(());
+}
