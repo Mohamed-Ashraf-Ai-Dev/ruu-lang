@@ -150,6 +150,42 @@ run_blur_probe() {
 }
 run_blur_probe || exit 1
 
+# The row-based shadow composite against the per-cell one, byte for byte, with the seam call count for
+# each path. This is the gate for the change that takes the composite's inner loop from one call per
+# device row per cell to one call per run of equal cells: until it prints mismatch=0 on every case, the
+# row path does not ship.
+run_shadow_probe() {
+  local d=/tmp/sp-$label
+  if [ ! -f examples/masrofy/shadowprobe.ruu ]; then
+    echo "== $label: no shadowprobe.ruu in this tree, so the row composite was not compared with the cell composite"
+    return 0
+  fi
+  rm -rf "$d"; mkdir -p "$d"
+  node bin/ruu.js build examples/masrofy/shadowprobe.ruu --backend=llvm --module-root=engine/gpu \
+    --link="$SHIM" --fs-root=. --out="$d" > "$d/build.log" 2>&1 \
+    || { tail -25 "$d/build.log"; echo "::error::$label: the shadow probe did not build"; return 1; }
+  "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
+    || { tail -10 "$d/err.txt"; echo "::error::$label: the shadow probe exited non-zero"; return 1; }
+  cat "$d/out.txt"
+  grep -q 'shadowprobe summary fixtures=' "$d/out.txt" || { echo "::error::$label: the shadow probe printed no summary line"; return 1; }
+  grep -qE 'shadowprobe summary fixtures=[0-9]+ controls=1 mismatch=0 control_diff=[1-9]' "$d/out.txt" \
+    || { echo "::error::$label: the row composite does not land the cell composite's pixels, or the control did not go red"; return 1; }
+  # A run path that quietly fell back to the cell path would pass the pixel comparison and buy nothing,
+  # so the call counts are checked as well: the cell path makes one span call per painted device pixel
+  # and no rect calls; the row path makes one rect call per run, each spanning k rows.
+  awk '/^shadowprobe / && !/summary/ && !/control/ {
+      for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
+      if (v["rect_cell"] != 0) { print "::error::the cell path made " v["rect_cell"] " rect calls on " $2; bad = 1 }
+      if (v["span_cell"] != v["painted"]) { print "::error::the cell path made " v["span_cell"] " span calls for " v["painted"] " painted pixels on " $2; bad = 1 }
+      if (v["rect_row"] < 1) { print "::error::the row path made no rect calls on " $2; bad = 1 }
+      if (v["rect_row"] * v["scale"] != v["span_row"]) { print "::error::the row path made " v["rect_row"] " rect calls but " v["span_row"] " span calls at scale " v["scale"] " on " $2; bad = 1 }
+      if (v["rect_row"] >= v["span_cell"]) { print "::error::the row path made " v["rect_row"] " calls where the cell path made " v["span_cell"] " on " $2; bad = 1 }
+      n++
+    } END { if (n == 0) { print "::error::no per-case shadowprobe lines to check"; bad = 1 } exit bad }' "$d/out.txt" || return 1
+  echo "::notice::$label: the row shadow composite lands the cell composite's pixels and makes fewer seam calls in every case"
+}
+run_shadow_probe || exit 1
+
 for scr in 0 1; do
   for n in 10 200 400; do
     bench_one "$scr" "$n" || exit 1

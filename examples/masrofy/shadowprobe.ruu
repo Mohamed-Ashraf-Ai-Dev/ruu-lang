@@ -1,0 +1,119 @@
+// shadowprobe: does the row-based shadow composite land the same pixels as the per-cell one?
+//
+// The composite is 34 ms a frame and 99.7 percent of the shadow's cost. Its inner loop makes one seam
+// call per device row per logical cell, each blending k pixels: 221,000 cells a frame is 663,000 calls.
+// The row path collects a run of equal cells and lands it with one blend_rect, one call covering k rows.
+// This probe proves it lands the same pixels, and prints the call counts for each path so the win is a
+// number and not a feeling.
+//
+// THE COMPARISON IS ON SNAPSHOTS, NOT ON THE CANVASES. A canvas is a coordinate system over one global
+// framebuffer: new_canvas_scaled of the same size does not allocate a second buffer, and px_get reads
+// whichever buffer is current. Comparing two canvases therefore compares one buffer with itself and
+// always agrees. Each path is drawn, then its pixels are copied out with px_get into a Vec, and the two
+// Vecs are compared. A pixel count of painted cells is printed too, so a blank canvas cannot pass.
+//
+// The cases are chosen for the shadow's OWN alpha curve, not for a smooth gradient: blur 1 and 2 put
+// the steepest edge the app can draw on the canvas, where a run of equal cells is one cell long and the
+// run rule is under the most pressure; blur 10 and 14 are the two the app uses, the card and the
+// floating action button. A proof of the smooth middle would be a proof of the easy case.
+import gfx;
+
+extern "C" fn ruu_gfx_fb_cx_reset();
+extern "C" fn ruu_gfx_fb_cx(which: int64) -> int64;
+
+struct Case {
+  pub name: string,
+  pub w: int32,
+  pub h: int32,
+  pub r: int32,
+  pub blur: int32,
+  pub k: int32,
+  pub ox: int32,
+  pub oy: int32,
+  pub cw: int32,
+  pub ch: int32,
+}
+
+fn snap(c: &gfx::Canvas) -> Vec<uint32> {
+  var out: Vec<uint32> = Vec::new();
+  var y: int32 = 0;
+  while y < c.h {
+    var x: int32 = 0;
+    while x < c.w { out.push(gfx::px_get(c, x, y)); x += 1; }
+    y += 1;
+  }
+  return out;
+}
+
+// invert is the control: a comparison that has never gone red is not evidence that it compares
+// anything, so one case draws a colour one step different on the second path and must report a
+// difference.
+fn one_case(cs: &Case, bad: &mut int64, invert: bool) -> int64 {
+  let col: uint32 = 0x10203080;
+  let col2: uint32 = if invert { 0x10203081 } else { 0x10203080 };
+  gfx::shadow_comp_mode(0);
+  var ca = gfx::new_canvas_scaled(cs.cw, cs.ch, cs.k);
+  unsafe { ruu_gfx_fb_cx_reset(); }
+  gfx::shadow_round_rect(&mut ca, cs.ox, cs.oy, cs.w, cs.h, cs.r, cs.blur, col);
+  let span_cell = unsafe { ruu_gfx_fb_cx(3) };
+  let rect_cell = unsafe { ruu_gfx_fb_cx(4) };
+  let a = snap(&ca);
+  gfx::shadow_comp_mode(1);
+  var cb = gfx::new_canvas_scaled(cs.cw, cs.ch, cs.k);
+  unsafe { ruu_gfx_fb_cx_reset(); }
+  gfx::shadow_round_rect(&mut cb, cs.ox, cs.oy, cs.w, cs.h, cs.r, cs.blur, col2);
+  let span_row = unsafe { ruu_gfx_fb_cx(3) };
+  let rect_row = unsafe { ruu_gfx_fb_cx(4) };
+  let b = snap(&cb);
+  var diff: int64 = 0;
+  var painted: int64 = 0;
+  var fx: int32 = 0 - 1;
+  var fy: int32 = 0 - 1;
+  var q: int64 = 0;
+  let n = (ca.w as int64) * (ca.h as int64);
+  while q < n {
+    if a[q as uint64] != 0xFFFFFFFF as uint32 { painted += 1; }
+    if a[q as uint64] != b[q as uint64] {
+      diff += 1;
+      if fx < 0 { fx = (q % (ca.w as int64)) as int32; fy = (q / (ca.w as int64)) as int32; }
+    }
+    q += 1;
+  }
+  // One seam call per painted cell per device row, against one per run of equal cells.
+  let cells = painted / (if cs.k > 0 { cs.k as int64 } else { 1 });
+  if invert {
+    if diff == 0 { *bad += 1; }
+    print("shadowprobe control colour-plus-one on " + cs.name + " diff=" + to_string(diff) + " blind=" + to_string(if diff != 0 { 0 } else { 1 }));
+    return diff;
+  }
+  if diff != 0 { *bad += 1; }
+  if painted == 0 { *bad += 1; }
+  print("shadowprobe " + cs.name + " w=" + to_string(cs.w) + " h=" + to_string(cs.h) + " r=" + to_string(cs.r) + " blur=" + to_string(cs.blur) + " scale=" + to_string(cs.k) + " painted=" + to_string(painted) + " cells=" + to_string(cells) + " span_cell=" + to_string(span_cell) + " rect_cell=" + to_string(rect_cell) + " span_row=" + to_string(span_row) + " rect_row=" + to_string(rect_row) + " diff=" + to_string(diff) + (if diff != 0 { " first_at=" + to_string(fx) + "," + to_string(fy) } else { "" }));
+  return diff;
+}
+
+fn main() {
+  var bad: int64 = 0;
+  var n: int64 = 0;
+  let card = Case { name: "card", w: 300, h: 120, r: 12, blur: 10, k: 3, ox: 20, oy: 20, cw: 360, ch: 200 };
+  one_case(&card, &mut bad, false);
+  n += 1;
+  let fab = Case { name: "fab", w: 56, h: 56, r: 28, blur: 14, k: 3, ox: 40, oy: 40, cw: 160, ch: 160 };
+  one_case(&fab, &mut bad, false);
+  n += 1;
+  let sharp1 = Case { name: "sharp1", w: 64, h: 40, r: 6, blur: 1, k: 3, ox: 10, oy: 10, cw: 100, ch: 80 };
+  one_case(&sharp1, &mut bad, false);
+  n += 1;
+  let sharp2 = Case { name: "sharp2", w: 64, h: 40, r: 6, blur: 2, k: 3, ox: 10, oy: 10, cw: 100, ch: 80 };
+  one_case(&sharp2, &mut bad, false);
+  n += 1;
+  let edge = Case { name: "edge", w: 120, h: 80, r: 10, blur: 6, k: 3, ox: 0 - 30, oy: 0 - 20, cw: 160, ch: 120 };
+  one_case(&edge, &mut bad, false);
+  n += 1;
+  let one = Case { name: "scale1", w: 80, h: 50, r: 8, blur: 6, k: 1, ox: 10, oy: 10, cw: 100, ch: 80 };
+  one_case(&one, &mut bad, false);
+  n += 1;
+  let ctl = Case { name: "card", w: 300, h: 120, r: 12, blur: 10, k: 3, ox: 20, oy: 20, cw: 360, ch: 200 };
+  let cd = one_case(&ctl, &mut bad, true);
+  print("shadowprobe summary fixtures=" + to_string(n) + " controls=1 mismatch=" + to_string(bad) + " control_diff=" + to_string(cd));
+}
