@@ -35,7 +35,16 @@ pub fn add(kind: int64, d: int64) {
   else if kind == 4 { fil += d; }
 }
 var last_screen: int64 = 0 - 1;
-fn clear() { fr = 0; tot = 0; msr = 0; tdr = 0; shd = 0; fil = 0; }
+fn clear() {
+  fr = 0; tot = 0; msr = 0; tdr = 0; shd = 0; fil = 0;
+  // The shadow's own counters are drained here too, and this line is the whole point of them being
+  // right: they are cleared on the same event as the totals above (a screen change), so a report's
+  // split covers exactly the frames its total covers. Clearing them at report time instead let a
+  // window's composite exceed the window's own total, which is how a part bigger than its whole
+  // announces that two counters are counting different things.
+  gfx::shadow_take_find_us(); gfx::shadow_take_comp_us();
+  gfx::shadow_take_find_n(); gfx::shadow_take_comp_n(); gfx::shadow_take_px();
+}
 // The counts start again when the screen changes: a report that mixed the home screen's frames with
 // the chart's would describe neither, and those are the two the reader wants apart.
 pub fn frame(t: int64, scr: int64) {
