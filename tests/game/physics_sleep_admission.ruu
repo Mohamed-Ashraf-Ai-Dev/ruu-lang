@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// RED ON THIS BRANCH BY DESIGN. One claim, and it is false today.
+//
+// The module's stop test is documented as a pose test (physics.ruu, in the adaptive top-up): a body
+// that must not end up more than pose_tolerance away from where it settles cannot be moving faster
+// than pose_tolerance per quiet window, so the residual velocity it may keep is
+// pose_tolerance / sleep_after. With the defaults that is 8.33e-3 / 0.5 = 0.016667 units/s.
+//
+// The admission test in update_sleep uses a different number: a body is admitted once its speed is
+// below the linear threshold passed to set_sleep, which defaults to 0.05 - three times the stop
+// criterion. So a body sliding at 0.0333 units/s, twice the criterion the module says bounds the pose
+// error, is put to sleep and stopped with that motion still owed.
+//
+// Measured on 440b720327cb3536488458d31064ecbccb377be3, js backend: sleeping true, vx 0.0, pose
+// criterion 0.01666, slide speed 0.0333, moved x 0.017205 before it was frozen.
+//
+// This is not a test to weaken. Either the default sleep_lin becomes the criterion the module states
+// (pose_tolerance / sleep_after, recomputed whenever either changes), or the doc's claim about pose
+// error stops being made. Until one of those happens this file stays red and must not land.
+import physics;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  // A body on a frictionless floor keeps a steady horizontal speed, so nothing about the scene changes
+  // except the sleep decision. 0.0333 is twice pose_tolerance / sleep_after and below the default
+  // admission threshold of 0.05.
+  var w = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let floor = physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w, floor, 0.0);
+  let box = physics::add_box(&mut w, 0.0, 9.0, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w, box, 0.0);
+  physics::set_velocity(&mut w, box, 0.0333, 0.0);
+  var i: int64 = 0;
+  while i < 120 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let crit = physics::pose_tolerance(&w) / 0.5;
+  fails += check("the default admission threshold does not stop a body the stop criterion still counts as moving",
+    !physics::is_sleeping(&w, box),
+    "sleeping " + to_string(physics::is_sleeping(&w, box)) + " vx " + to_string(physics::vx(&w, box)) + " slide speed 0.0333 pose criterion " + to_string(crit) + " moved x " + to_string(physics::x(&w, box)));
+
+  print("FAILS " + to_string(fails));
+}
