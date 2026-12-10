@@ -133,9 +133,26 @@ sc_pad_ok() {
   fi
 }
 
-sc_insets_ok() { # applied, instances, dispatches that carried a non-zero inset
-  [ "${1:-0}" -le "${2:-0}" ] || return 1
-  if [ "${3:-0}" -eq 0 ]; then [ "${1:-0}" -eq 0 ]; else [ "${1:-0}" -ge 1 ]; fi
+# The padding rule as three properties, not a count. A second application is legitimate when it is a
+# CORRECTION, and a correction grows the padding, happens at most twice, and leaves the final padding
+# equal to the window's insets; never shrinking, never a repeat.
+# Run 48507316263 is why a count is the wrong shape. On the ps16k image the platform dispatched
+# t=136 b=0 twice, the wrapper applied t=136 b=0, then dispatch #3 reported b=66 and the wrapper
+# applied the correction - the grow-only path added at e4bedcca doing exactly its job, with the
+# surface ending at y=136 and 2138 tall inside a 2340 screen. "Once per instance, never more" failed
+# that, which is a check forbidding the fix it exists to protect. The properties below accept it and
+# still fail a re-pad loop (the same values twice is not a growth), a shrink, a third application, and
+# a final padding that disagrees with the window.
+sc_pad_ok_props() { # applied list "t:b t:b" (empty for none), window "t b"|none, root h, screen h
+  local list=${1:-} win=${2:-none} rh=${3:-0} sh=${4:-0} n last
+  n=$(printf '%s' "$list" | wc -w)
+  [ "$n" -le 2 ] || return 1
+  if [ "$n" -ge 2 ]; then
+    printf '%s' "$list" | awk '{split($1,a,":");split($2,b,":"); if (b[1]<a[1] || b[2]<a[2]) exit 1; if (b[1]==a[1] && b[2]==a[2]) exit 1; exit 0}' || return 1
+  fi
+  last=$(printf '%s' "$list" | awk '{print $NF}')
+  [ -n "$last" ] && last=$(printf '%s' "$last" | tr ':' ' ')
+  sc_pad_ok "${last:-none}" "$win" "$rh" "$sh"
 }
 
 # A tap that lands on the app's window, not merely on the screen. Run 48477068365 (16 KB) had three
@@ -224,29 +241,24 @@ assert_surface_stable() { # label, seconds
   # VoicemailContentProvider.onCreate start"), so a one-instance launch was counted as two and the
   # hand-off assertion below failed a build that had handed exactly one surface to exactly one instance.
   # A count that takes in another process's line is a proxy for the thing, not the thing.
-  instances=$(sc_instances)
-  # Run 48494316796 and 48494308465 failed this with 0 applied across 0 dispatches, on a headless
-  # emulator that sent the app no insets at all in the 60 s window, while run 48493788088 with the same
-  # script got 3 dispatches and applied 1. Demanding an application whether or not the platform sent one
-  # makes the check a statement about the emulator; the standard that holds either way is one application
-  # per instance at most, and an application whenever a dispatch arrived.
-  as_check "$label: the padding is applied once per instance that was dispatched, and never more" "$label: the insets padding was applied $applied times across $instances activity instances ($disp dispatches, $nzdisp of them with a non-zero inset); it must be applied once per instance, before the surface exists, with the rest counted and ignored; only dispatches carrying a non-zero inset require an application, since a full-bleed dispatch applies nothing" sc_insets_ok "$applied" "$instances" "$nzdisp"
-  inside=$(sc_handoffs_since "$w0")
-  first=$(sc_first_ts)
-  sc_say "$label: $inside gfx hand-off line(s) carry a timestamp at or after ${w0:-none}; the oldest line in the buffer is ${first:-none}"
-  as_check "$label: the surface does not move while the app sits there" "$label: $inside gfx hand-off line(s) carry a timestamp inside the ${secs} s window that opens at ${w0:-nothing readable}, and the oldest line in the buffer is ${first:-nothing readable} against that marker. A hand-off during the idle window is a surface rebuilt with nobody touching the app, which drops frames, burns battery, and on a build without the EGL rebuild stops presenting. An oldest line newer than the marker means the buffer rolled and the window could not be read at all: that is a red, not a pass, because a zero counted over an unreadable window proves nothing about the surface" sc_handoff_still "$inside" "$first" "$w0"
-  # And the padding the app fixed has to be the padding its window actually reports. This is the case
-  # the order in run 48483523863 did not test: the dying instance latched first with b=0 and the
-  # survivor second with b=66. Reverse that order and the survivor could fix b=0 while the window
-  # reports 66, which is the same surface-moving disagreement by a different route - so the numbers are
-  # compared instead of the order being trusted.
+  applied_list=$(sc_log | grep -o 'insets applied #[0-9]* l=[0-9]* t=[0-9]* r=[0-9]* b=[0-9]*' | sed -n 's/.* t=\([0-9]*\) r=[0-9]* b=\([0-9]*\)/\1:\2/p' | tr '\n' ' ' | sed 's/ *$//')
   applied_tb=$(sc_log | grep -o 'insets applied #[0-9]* l=[0-9]* t=[0-9]* r=[0-9]* b=[0-9]*' | tail -1 \
     | sed -n 's/.*t=\([0-9]*\) r=[0-9]* b=\([0-9]*\)/\1 \2/p')
   window_tb=$(sc_log | grep -o 'insets top=[0-9]* bottom=[0-9]*' | tail -1 \
     | sed -n 's/insets top=\([0-9]*\) bottom=\([0-9]*\)/\1 \2/p')
   root_h=$(sc_log | grep -o ' root=[0-9]*x[0-9]*' | tail -1 | sed 's/.*x//')
   screen_h=$(adb shell wm size 2>/dev/null | tr -d '\r' | sed -n 's/.* \([0-9]*\)x\([0-9]*\)$/\2/p')
-  as_check "$label: the surface lies inside the system bars exactly once" "$label: the app fixed the padding at '${applied_tb:-nothing readable}' while its window reports '${window_tb:-nothing readable}', with the root ${root_h:-unreadable} tall on a ${screen_h:-unreadable} screen. A root shorter than the screen means the platform already fitted the content to the system windows and the app must not pad again; a root as tall as the screen means the app draws edge to edge and must pad by exactly the window's insets. Content under a bar, or padded twice, both fail here" sc_pad_ok "${applied_tb:-none}" "${window_tb:-none}" "${root_h:-0}" "${screen_h:-0}"
+  instances=$(sc_instances)
+  # Run 48494316796 and 48494308465 failed this with 0 applied across 0 dispatches, on a headless
+  # emulator that sent the app no insets at all in the 60 s window, while run 48493788088 with the same
+  # script got 3 dispatches and applied 1. Demanding an application whether or not the platform sent one
+  # makes the check a statement about the emulator; the standard that holds either way is one application
+  # per instance at most, and an application whenever a dispatch arrived.
+  as_check "$label: the padding is the window's insets, corrected at most twice, never shrunk" "$label: the insets padding was applied as [${applied_list:-nothing}] across $instances activity instance(s) ($disp dispatches, $nzdisp of them carrying a non-zero inset). A second application is legitimate only as a correction: it must grow the padding, there may be at most two applications in all, and the last one has to equal the window's insets, with the surface ending inside the bars exactly once. A repeat of the same values is a re-pad loop, a smaller value is a shrink, a third application is a loop, and a final padding that disagrees with the window leaves the content under a bar or inset twice" sc_pad_ok_props "$applied_list" "${window_tb:-none}" "${root_h:-0}" "${screen_h:-0}"
+  inside=$(sc_handoffs_since "$w0")
+  first=$(sc_first_ts)
+  sc_say "$label: $inside gfx hand-off line(s) carry a timestamp at or after ${w0:-none}; the oldest line in the buffer is ${first:-none}"
+  as_check "$label: the surface does not move while the app sits there" "$label: $inside gfx hand-off line(s) carry a timestamp inside the ${secs} s window that opens at ${w0:-nothing readable}, and the oldest line in the buffer is ${first:-nothing readable} against that marker. A hand-off during the idle window is a surface rebuilt with nobody touching the app, which drops frames, burns battery, and on a build without the EGL rebuild stops presenting. An oldest line newer than the marker means the buffer rolled and the window could not be read at all: that is a red, not a pass, because a zero counted over an unreadable window proves nothing about the surface" sc_handoff_still "$inside" "$first" "$w0"
   as_summary "$label" 8 "$n0"
   echo "PASS surface: created 1, destroyed 0, one gfx hand-off, over $secs s idle, frame $f0 -> $f1 on a tap, inset dispatches $disp applied $applied across $instances instances"
 }

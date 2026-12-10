@@ -75,12 +75,17 @@ window=$(fixture window \
 LOG=$window
 [ "$(sc_handoffs_since "$M0")" = "1" ] && ok "only the hand-off at or after the marker counts ($(sc_handoffs_since "$M0"))" || no "sc_handoffs_since returned '$(sc_handoffs_since "$M0")', expected 1"
 
-sc_insets_ok 1 1 1 && ok "one dispatch with an inset, one instance, applied once" || no "the ordinary case was refused"
-sc_insets_ok 0 1 0 && ok "no dispatch at all, nothing applied (48494316796's shape)" || no "a launch with no dispatch was refused"
-sc_insets_ok 2 1 2 && no "one instance applied an inset twice and was accepted" || ok "one instance applied twice fails"
-sc_insets_ok 0 1 1 && no "a non-zero dispatch arrived and nothing was applied" || ok "a non-zero dispatch with no application fails"
-sc_insets_ok 1 1 0 && no "an application with no dispatch was accepted" || ok "an application with no dispatch fails"
-sc_insets_ok 2 2 2 && ok "two instances, two dispatches, two applications" || no "the per-instance case was refused"
+# The padding rule as properties: a second application is a correction only when it grows, there are
+# at most two in all, and the last one equals the window's insets. 48507316263 is the case the second
+# control is for: b=0 applied, then b=66 as "correction 1", surface ending inside the bars.
+sc_pad_ok_props "0:66" "0 66" 2340 2340 && ok "one application equal to the window's insets" || no "the ordinary edge-to-edge case was refused"
+sc_pad_ok_props "0:0 0:66" "0 66" 2340 2340 && ok "a correction that grows the padding to the window (48507316263)" || no "48507316263's correct correction was refused"
+sc_pad_ok_props "" "0 132" 2063 2340 && ok "no dispatch, nothing applied, the platform fitted the content (48494316796)" || no "a launch with no dispatch was refused"
+sc_pad_ok_props "0:0 0:66 0:66" "0 66" 2340 2340 && no "three applications were accepted" || ok "a third application fails"
+sc_pad_ok_props "0:66 0:0" "0 66" 2340 2340 && no "a shrinking correction was accepted" || ok "a shrink fails"
+sc_pad_ok_props "0:66 0:66" "0 66" 2340 2340 && no "the same padding applied twice was accepted as a correction" || ok "a repeat is a re-pad loop and fails"
+sc_pad_ok_props "0:0" "0 66" 2340 2340 && no "a final padding that disagrees with the window was accepted" || ok "a final padding short of the window fails"
+sc_pad_ok_props "0:0 0:66" "0 66" 2063 2340 && no "padding applied to a window the platform had already fitted was accepted" || ok "padding a fitted window fails"
 
 sc_pad_ok "0 66" "0 66" 2340 2340 && ok "edge to edge: the padding is the window's insets (48493788088)" || no "the edge-to-edge case was refused"
 sc_pad_ok "none" "0 132" 2063 2340 && ok "the platform fitted the content and the app did not pad (48495229798)" || no "48495229798's shape was refused: a fitted window needs no padding"
@@ -89,7 +94,7 @@ sc_pad_ok "0 132" "0 132" 2063 2340 && no "a fitted window that was padded again
 sc_pad_ok "0 0" "0 0" 2340 2340 && ok "edge to edge with no inset at all and no padding" || no "no insets and no padding was refused"
 sc_pad_ok "0 66" "0 66" 0 2340 && no "an unreadable root height was accepted" || ok "an unreadable placement fails instead of passing"
 
-echo "--- surface self-test: $N ran, expected 23, $BAD failed"
-[ "$N" -eq 23 ] || { echo "::error::the self-test ran $N controls, expected 23"; exit 1; }
+echo "--- surface self-test: $N ran, expected 25, $BAD failed"
+[ "$N" -eq 25 ] || { echo "::error::the self-test ran $N controls, expected 25"; exit 1; }
 [ "$BAD" -eq 0 ] || exit 1
 echo "PASS surface self-test: both counts answer correctly in both directions"
