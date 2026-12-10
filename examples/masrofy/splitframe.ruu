@@ -1,0 +1,77 @@
+// splitframe - where a steady frame's paint goes on one screen, priced by subtraction.
+//
+// The chart screen is the one he called slow, and "the shadow is expensive" does not say what is left.
+// This paints the same screen over and over with one class of drawing switched off and takes the
+// difference, so the answer is three numbers and not one:
+//   text     paint with ui::pf_off bit 1 set, which skips every text run (shaping, measuring, glyphs)
+//   chart    paint with bit 16 set, which skips the bars and the axis line of the six-month chart
+//   composite paint with the shadow grid set to 3, which draws no shadow at all: on a steady frame the
+//             masks are already cached, so what is left of the shadow is the composite
+// and a fifth run with everything on again, because a bench whose repeat does not land near its first
+// number is measuring the machine's mood rather than the scene.
+//
+// The switches only exist when ui.ruu is built with PROF true, and with PROF false every pf_set is a
+// no-op: the five runs would print five identical numbers that look like a measurement. The fixture
+// prints prof_on and the bench refuses to believe its output unless that is 1.
+//
+// ONE N IS NOT A FRAME NUMBER, same as framebench: the warm-up runs are outside the timed loop and the
+// number to read is us_per_frame. time::now_millis has 1 ms resolution, so 200 frames is the floor for
+// a number worth dividing.
+//
+// The screen and the frame count are rewritten by the bench script, which refuses to run when either
+// rewrite did not land - a split that silently measured the wrong screen is worse than no split.
+import gfx;
+import shape;
+import state;
+import app;
+import core;
+import shapedraw;
+import ui;
+
+fn bench(label: string, off: int64, scale: int64, a: &state::App, fo: &app::Fonts, frames: int64) {
+  var c = gfx::new_canvas(360, 780);
+  gfx::shadow_scale(scale);
+  ui::pf_set(off);
+  // Five frames first, so this run starts from a settled screen and a warm shadow cache, like every
+  // other number this bench reports.
+  var warm: int64 = 0;
+  while warm < 5 {
+    app::frame(&mut c, fo, a, 360, 780);
+    warm += 1;
+  }
+  ui::pf_reset();
+  let t0 = time::now_millis();
+  var i: int64 = 0;
+  while i < frames {
+    app::frame(&mut c, fo, a, 360, 780);
+    i += 1;
+  }
+  let ms = time::now_millis() - t0;
+  print("masrofy split " + label + " off " + to_string(off) + " scale " + to_string(scale)
+    + " frames " + to_string(frames) + " ms " + to_string(ms)
+    + " us_per_frame " + to_string(ms * 1000 / frames) + " " + ui::pf_counts());
+}
+
+fn main() {
+  let frames: int64 = 200;
+  let fo = app::load_font();
+  var on: int64 = 0;
+  if ui::pf_on() { on = 1; }
+  print("masrofy splitframe prof_on " + to_string(on) + " font_ok " + to_string(fo.ok));
+  var a = state::new_app();
+  a.today = 20261209;
+  a.mk = 202612;
+  core::seed(&mut a.st, a.today);
+  a.st.seen = true;
+  a.ring_t = 1000;
+  a.bars_t = 1000;
+  a.theme_t = 1000;
+  a.digits_t = 1000;
+  a.from = 0;
+  a.screen = 1;
+  bench("all_on", 0, 1, &a, &fo, frames);
+  bench("text_off", 1, 1, &a, &fo, frames);
+  bench("chart_off", 16, 1, &a, &fo, frames);
+  bench("shadow_off", 0, 3, &a, &fo, frames);
+  bench("all_on_again", 0, 1, &a, &fo, frames);
+}

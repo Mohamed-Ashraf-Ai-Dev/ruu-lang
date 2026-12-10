@@ -279,6 +279,56 @@ run_defer_probe() {
 }
 run_defer_probe || exit 1
 
+# The steady-frame split: where the chart screen's paint goes, as three numbers and not one.
+#   text       paint with bit 1, which skips every text run
+#   chart      paint with bit 16, which skips the chart's bars and axis line
+#   composite  paint with the shadow grid at 3, which draws no shadow: on a steady frame the masks are
+#              cached, so what is left of the shadow is the composite
+# The switches are compiled out unless PROF is true, and with PROF false every pf_set is a no-op that
+# prints five identical numbers looking like a measurement. So the split is measured on a COPY of the
+# tree with that one line flipped, and the fixture prints prof_on so a no-op cannot pass as a number.
+# The delivery tree, and therefore the APK, is not touched by this: the copy is benched and thrown away.
+run_split() {
+  local d=/tmp/sp-$label tree=/tmp/splittree-$label
+  if [ ! -f examples/masrofy/splitframe.ruu ]; then
+    if [ "$probe" = "skip" ]; then
+      echo "== $label: no splitframe.ruu in this tree (it predates the fixture), so the steady-frame split is skipped for it by request"
+      return 0
+    fi
+    echo "::error::$label: head tree, and it has no examples/masrofy/splitframe.ruu, so the steady-frame split was never measured"
+    return 1
+  fi
+  # The parser that turns the five runs into three numbers is lifted out of this script so it can be
+  # driven on crafted output, the same way the delivery gate's jq program is: a parser that returns
+  # three numbers for output that means nothing is the defect this phase exists to avoid.
+  if [ -f tests/split-summary.sh ]; then
+    bash tests/split-summary.sh .github/ci/split-summary.py \
+      || { echo "::error::$label: the split summary accepts output it should refuse, so its three numbers mean nothing"; return 1; }
+  else
+    echo "::error::$label: head tree, and it has no tests/split-summary.sh, so the split's parser was never checked"
+    return 1
+  fi
+  rm -rf "$d" "$tree"
+  mkdir -p "$d" "$tree"
+  cp -a "$ROOT"/. "$tree"/ || { echo "::error::$label: could not copy the tree to $tree for the split"; return 1; }
+  sed -i 's/^const PROF: bool = false;$/const PROF: bool = true;/' "$tree/examples/masrofy/ui.ruu"
+  grep -qx 'const PROF: bool = true;' "$tree/examples/masrofy/ui.ruu" \
+    || { echo "::error::$label: the PROF flip did not land in the tree copy, so every switch in the split would be a no-op"; return 1; }
+  echo "== $label: split on the copy $tree (PROF true there), the delivery tree is untouched"
+  node bin/ruu.js build "$tree/examples/masrofy/splitframe.ruu" --backend=llvm --module-root=engine/gpu \
+    --link="$SHIM" --fs-root="$tree" --out="$d" > "$d/build.log" 2>&1 \
+    || { tail -25 "$d/build.log"; echo "::error::$label: the split fixture did not build"; return 1; }
+  "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
+    || { tail -10 "$d/err.txt"; echo "::error::$label: the split fixture exited non-zero"; return 1; }
+  cat "$d/out.txt"
+  grep -q 'masrofy splitframe prof_on 1' "$d/out.txt" \
+    || { echo "::error::$label: the split ran with the switches compiled out (prof_on is not 1), so its numbers measure nothing"; return 1; }
+  python3 .github/ci/split-summary.py "$label" "$d/out.txt" \
+    || { echo "::error::$label: the steady-frame split did not produce three usable numbers"; return 1; }
+  echo "::notice::$label: the steady-frame split is measured, self-consistent, and its repeat lands within its limit"
+}
+run_split || exit 1
+
 for scr in 0 1; do
   for n in 10 200 400; do
     bench_one "$scr" "$n" || exit 1

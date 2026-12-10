@@ -232,21 +232,29 @@ pub fn stats(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: in
   let area = w - 2 * state::pad() - 40;
   let bw = area / 7;
   i = 0;
+  // The bars and the axis line are the chart's drawing: bit 16 switches them off so a bench can price
+  // them against the rest of the frame. The month labels stay, because they are text and text has its
+  // own bit. With PROF false this is a constant true and the release build draws exactly what it did.
+  ui::pf_chart_run();
   while i < vals.len() {
     let bh = (vals[i] * 100 / maxv) as int32 * (a.bars_t as int32) / 1000;
     let bx = state::pad() + 24 + (5 - (i as int32)) * bw + (bw - 22) / 2;
     let col = if i == 5 { p.accent } else { p.accent2 };
-    gfx::fill_round_rect(c, bx + dx, base - bh, 22, bh, 8, gfx::with_alpha(col, if i == 5 { 255 } else { 120 }));
-    // a month with nothing in it still gets a stub on the axis, so the six months read as a row
-    // instead of a chart with holes in it
-    if bh < 4 { gfx::fill_round_rect(c, bx + dx + 2, base - 4, 18, 4, 2, gfx::with_alpha(col, 70)); }
+    if !ui::pf_chart_off() {
+      gfx::fill_round_rect(c, bx + dx, base - bh, 22, bh, 8, gfx::with_alpha(col, if i == 5 { 255 } else { 120 }));
+      // a month with nothing in it still gets a stub on the axis, so the six months read as a row
+      // instead of a chart with holes in it
+      if bh < 4 { gfx::fill_round_rect(c, bx + dx + 2, base - 4, 18, 4, 2, gfx::with_alpha(col, 70)); }
+    }
     ui::txt_mid(c, f, dx, labels[i], bx + 11, base + 16, 10, p.muted, 2);
     if vals[i] > 0 {
       ui::txt_mid(c, f, dx, money(a, vals[i]), bx + 11, base - bh - 10, 10, p.text, 2);
     }
     i += 1;
   }
-  gfx::hline(c, state::pad() + 12 + dx, base, w - 2 * state::pad() - 24, p.line);
+  if !ui::pf_chart_off() {
+    gfx::hline(c, state::pad() + 12 + dx, base, w - 2 * state::pad() - 24, p.line);
+  }
 
   // category breakdown
   let by = cy + ch + 16;
