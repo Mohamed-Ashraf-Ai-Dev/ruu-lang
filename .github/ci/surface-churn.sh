@@ -138,7 +138,12 @@ assert_surface_stable() { # label, seconds
   # the latch with its own window, so two applications across two instances is the rule holding. What
   # must never happen is one instance applying twice, which is the re-pad loop that rebuilt the surface,
   # and the surface counters below are the direct evidence that it did not.
-  instances=$(sc_log | grep -cF 'onCreate start')
+  # Counted from the app's own log line and nothing else. Run 48493788088 is the case this exists for:
+  # `grep -cF 'onCreate start'` also matched the system's Contacts line ("I ContactsPerf:
+  # VoicemailContentProvider.onCreate start"), so a one-instance launch was counted as two and the
+  # hand-off assertion below failed a build that had handed exactly one surface to exactly one instance.
+  # A count that takes in another process's line is a proxy for the thing, not the thing.
+  instances=$(sc_log | grep -cE ' [IWEF] ruu +: onCreate start$')
   as_check "$label: the padding is applied at most once per instance" "$label: the insets padding was applied $applied times across $instances activity instances ($disp dispatches); it must be applied once per instance, before the surface exists, with the rest counted and ignored" sc_within "$applied" "$instances"
   ho=$(sc_handoffs)
   # One per activity instance, not one per launch. This device's cold start sometimes builds two
