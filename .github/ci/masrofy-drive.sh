@@ -165,6 +165,8 @@ settle() {
 
 # The screen the app itself says it painted last, from its own perf line. This is the app's own answer,
 # not a proxy: a tap that acted changes it, and a tap that did not leaves it alone.
+touch_lines() { adb logcat -d 2>/dev/null | tr -d '\r' | grep -c 'touch: window raw='; }
+
 app_screen() {
   adb logcat -d 2>/dev/null | tr -d '\r' | grep -o 'masrofy perf .* screen [0-9][0-9]*$' | tail -1 | sed 's/.* screen //'
 }
@@ -312,13 +314,21 @@ shot 05_stats
 # so walking back through the months is how to make it draw again without leaving the screen. Eight
 # changes give about fifty frames at the rate this app draws, which is a distribution rather than
 # one number, and every tap is checked to have stayed on screen 1.
+dwell_before=$(adb logcat -d | tr -d '\r' | grep -c 'masrofy perf .* screen 1$')
+dwell_touches=$(touch_lines)
 for _i in 1 2 3 4 5 6 7 8; do
   tap 314 100 0.9
 done
+# The count comes from logcat itself, not from the concatenated file: that file is assembled at the end
+# of the run, so reading it here counted zero frames and reported a working dwell as an idle screen
+# (run 48518795624). A month change resets the bars animation, so every tap must repaint at least once.
+dwell_after=$(adb logcat -d | tr -d '\r' | grep -c 'masrofy perf .* screen 1$')
+dwell_frames=$(( dwell_after - dwell_before ))
+dwell_touch_after=$(touch_lines)
 got=$(app_screen)
 [ "$got" = "1" ] || fail "the month chevrons left the stats screen: it is on screen $got, not 1"
-stats_frames=$(grep -o 'masrofy perf .* screen 1$' "$SHOTS/logcat.txt" 2>/dev/null | wc -l)
-echo "stats dwell: the app painted $stats_frames frames on screen 1 while the months changed"
+echo "stats dwell: touch lines $dwell_touches -> $dwell_touch_after, frames on screen 1 $dwell_before -> $dwell_after ($dwell_frames painted while the months changed)"
+[ "$dwell_frames" -ge 8 ] || fail "eight taps on the month chevrons painted $dwell_frames frames on screen 1: a month change resets the bars animation, so each tap must repaint at least once, and fewer means the taps are not acting"
 tap 60 "$TAB_Y" 12        # tab: الإعدادات
 shot 06_settings
 tap 180 128 12            # المظهر الداكن
@@ -333,12 +343,25 @@ shot 08_home_light
 # so the row hit test never ran. Fixed in state.ruu - a press that moves less than state::tap_slop() is a
 # tap. Two points at opposite ends of row 0 are tapped here and each must land on the detail screen: a row
 # that answers at one y only is still broken. The screen number is the app's own answer from its perf line.
+# A tap the system never delivered is not the app failing to act on it: the wrapper logs every touch that
+# reaches the window ("touch: window raw="), so a tap with no new touch line never arrived. Run 48518795624
+# failed here with no touch line at all after eight rapid taps, which is the emulator's input service
+# dropping an event, not the app. The tap is retried while no touch line appears, and only a touch that
+# arrived and left the app on the wrong screen is a failure.
 row_tap() {
-  tap 180 "$1" 1
-  sleep 2
-  local got
+  local t0 tries got
+  t0=$(touch_lines)
+  tries=0
+  while [ "$tries" -lt 4 ]; do
+    tap 180 "$1" 1
+    sleep 2
+    if [ "$(touch_lines)" -gt "$t0" ]; then break; fi
+    tries=$(( tries + 1 ))
+    echo "--- no touch line after a tap at logical (180,$1); the event did not reach the window, sending it again"
+  done
+  [ "$(touch_lines)" -gt "$t0" ] || fail "four taps at logical (180,$1) produced no touch line at all: the events are not reaching the app's window, so this says nothing about the row"
   got=$(app_screen)
-  [ "$got" = "4" ] || fail "a tap at logical (180,$1), inside the first row's band (384..440), left the app on screen $got instead of the detail screen 4"
+  [ "$got" = "4" ] || fail "a tap at logical (180,$1) reached the window (touch lines $t0 -> $(touch_lines)) and left the app on screen $got instead of the detail screen 4"
   echo "--- PASS the first row opened from logical (180,$1): the app says screen 4"
 }
 row_tap 388
