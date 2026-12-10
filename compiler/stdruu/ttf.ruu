@@ -541,7 +541,7 @@ pub fn cmap_count(f: &Font) -> int64 {
 // The font states how its own glyphs sit next to each other: pair adjustments, cursive joins,
 // mark anchors, and the chained-context lookups that reach them. Until now the kit read
 // mark_data/kern_data, tables generated offline from this font's GPOS by
-// tools/gen_arabic_tables.py. Those could only describe the pairs the generator probed: on the
+// tools/gen_arabic_tables.py. Both modules are deleted: nothing read them. Those could only describe the pairs the generator probed: on the
 // Amiri subset they were missing 13 kern pairs, every chained single adjustment, and the
 // base-mark pair adjustment that carries an alef's 73-unit offset and 146-unit advance. This
 // walks the table instead, so any font positions its own text and no generated table can
