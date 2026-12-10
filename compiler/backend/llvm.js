@@ -7780,6 +7780,29 @@ class FnGen {
     }
   }
 
+  // The one question every path asks before it frees an owned slot: does the slot own what it
+  // holds right now? A slot with no ownership flag owns what it holds on every path that reaches
+  // it, so the free is unconditional. A slot with a flag owns it only when the flag says so - the
+  // store path clears the flag when the value it stored was not one this block built - so the
+  // answer is a runtime test. Both paths that free an owned slot call this, and the block labels
+  // carry the site, so the emitted IR says which path decided. A second copy of these lines at a
+  // third call site is how the next abort happens.
+  emitOwnedSlotFree(slot, f, site) {
+    const v = this.reg();
+    this.ins(`  ${v} = load ptr, ptr ${slot.ptr}`);
+    const call = () => this.ins(`  call void @${f.ownVec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${v})`);
+    if (!slot.ownFlag) { call(); return; }
+    const owns = this.reg(), cond = this.reg();
+    this.ins(`  ${owns} = load i32, ptr ${slot.ownFlag}`);
+    this.ins(`  ${cond} = icmp ne i32 ${owns}, 0`);
+    const yes = this.block(`own.free.${site}.`), no = this.block(`own.skip.${site}.`);
+    this.ins(`  br i1 ${cond}, label %${yes}, label %${no}`);
+    this.startBlock(yes);
+    call();
+    this.br(no);
+    this.startBlock(no);
+  }
+
   // The drop stack is also flushed, without popping, on an early exit: every free that a path
   // out of the function (return) or out of a loop body (break, continue, down to the loop's
   // mark) would otherwise skip.
@@ -7793,6 +7816,14 @@ class FnGen {
       // it on a return, break or continue is the safe direction; the normal block end still frees
       // what the cell owns.
       if (f.appendCell) continue;
+      // The exit path asks the same question the block end asks, through the same predicate: a slot
+      // that was handed a borrow does not own what it holds here, and freeing it releases a block
+      // somebody else still holds - the caller's parameter, in the shape this was found on.
+      if (f.ownFlag) {
+        if (!slot || !slot.ownFlag) continue;
+        this.emitOwnedSlotFree(slot, f, 'exit');
+        continue;
+      }
       if (f.closureHelper) {
         if (slot) {
           const rh = this.reg();
@@ -7837,16 +7868,7 @@ class FnGen {
       const slot = this.scope.get(name);
       if (f.ownFlag) {
         if (!slot || !slot.ownFlag) continue;
-        const oldStr = this.reg(), owns = this.reg(), cond = this.reg();
-        this.ins(`  ${oldStr} = load ptr, ptr ${slot.ptr}`);
-        this.ins(`  ${owns} = load i32, ptr ${slot.ownFlag}`);
-        this.ins(`  ${cond} = icmp ne i32 ${owns}, 0`);
-        const doFree = this.block(), join = this.block();
-        this.ins(`  br i1 ${cond}, label %${doFree}, label %${join}`);
-        this.startBlock(doFree);
-        this.ins(`  call void @ruu_rt_free(ptr ${oldStr})`);
-        this.br(join);
-        this.startBlock(join);
+        this.emitOwnedSlotFree(slot, f, 'block-end');
         continue;
       }
       if (f.appendCell) {
