@@ -25,8 +25,12 @@ fn vecint(n: int32) {
 
 // Freed: a string built by a concat and compared right away.
 fn string(n: int32) {
-  let s = "left" + "right";
-  if s == "leftright" { }
+  // THE INPUT COMES FROM A RUNTIME VALUE ON PURPOSE. With two literals the concat was folded before
+  // codegen and the shape allocated NOTHING per iteration - measured: 13 allocations for a whole
+  // n=20,000 run, the runtime's own startup, which made this row a green that proved nothing. n is
+  // read from argv, so the concat cannot be folded and the row now exercises what it names.
+  let s = to_string(n) + "right";
+  if s == "0right" { }
 }
 
 // Freed: the old buffer each time a Vec<int32> grows.
@@ -82,7 +86,8 @@ fn takes_string(s: string) -> int32 {
 }
 
 fn stringarg(n: int32) {
-  if takes_string("a" + "b") == 0 { print("never"); }
+  // Same reason as string(): a literal concat folds away, so the argument is built from a runtime value.
+  if takes_string("a" + to_string(n)) == 0 { print("never"); }
 }
 
 // Unmeasured: a Vec passed to a callback.
