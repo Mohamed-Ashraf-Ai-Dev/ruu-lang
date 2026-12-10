@@ -318,3 +318,61 @@ compares against a baseline measured at a different tree.
 Caveat on every figure: x86_64 emulator plus the CI device job, never real ARM64. The mutation is
 in code generation, so a different lowering on another architecture would change which fixtures
 see it; nothing here claims otherwise.
+
+## The wasm half, and the stage this tree does not own
+
+Measured 2026-12-10 at `26fdb81b` and its two artefact fixes, seed 900, x86_64 host. Two questions:
+does the shared-lowering mutation reach wasm's artefact, and is there any wasm-only stage left in
+this tree to mutate.
+
+**The shared lowering, seen from wasm.** The same `i64` checked add emitted as sub, measured on the
+wasm backend for two fixtures: `arith` and `struct`, both green before, both red after, with the
+same wrong values llvm gives (`59` against `-45`, `-11` against `-15`). The artefact is the point:
+`program.ll` changed hash at identical byte size, `program.wasm` changed hash at identical byte
+size, and `program.mjs`, the harness, is unchanged. First differing IR line 576
+`%t30 = add i128 %t28, %t29` becomes `%t30 = sub i128 %t28, %t29`; for `struct` it is line 644.
+So a wasm red is tied to a changed module, not assumed from one, and the module changes because the
+lowering changed rather than because the harness did.
+
+The mutation's `expect` names llvm, so a wasm-only run of it reports SURPRISE. That is the tool
+being literal about a hypothesis written for a different backend, not a finding; the row above is
+read as "the shared lowering changed and wasm's module followed".
+
+**Is there a wasm-only assemble or link stage to mutate?** No, and that is the finding. `wasm.js`
+imports `llvmInternals` from `llvm.js`, compiles that same lowering for `wasm32-wasi` with zig, and
+links the same C runtime. Assembly and linking are zig's stages, not this tree's; a mutation there
+would be a mutation of a third-party toolchain and would belong to zig's own tests, not to ours. The
+wasm-only code Ruu does own is the boundary: the harness that runs the module on node's WASI, and
+the imports it is given.
+
+**So the boundary is what gets mutated.** One narrow edit in the harness: report exit 0 whatever the
+program did. Measured on `trap` and `arith` with both backends in the same run: wasm 1/2 red
+(`trap`: the model expects a trap and the program exits 0), llvm 0/2. The artefact says exactly what
+a wasm-only mutation should: `program.mjs` changed, 8,901 bytes to 8,871, while `program.ll` and
+`program.wasm` are unchanged. That is the one shape of evidence a shared-lowering mutation can never
+produce, and it is what makes the wasm row more than a second reading of llvm.
+
+What this means for the row's claims: the wasm column can test the shared lowering and the boundary,
+and it cannot test the assembler or the linker. A defect in either would be invisible to every
+fixture here, which is worth stating plainly rather than implying the column covers the whole
+backend.
+
+## Three defects found in the harness itself while measuring this
+
+Recorded because they are the same class the lane exists to catch, found in the tool rather than in
+the compiler. All three are fixed, and each was found by a run that failed to produce the evidence it
+promised.
+
+- The artefact capture resolved its directory from `dirname(cmd[0])`, and `build()` returned `out`
+  only when the build failed. For llvm that was the program's own directory, correct by accident;
+  for wasm, whose command is `node`, it was `/usr/bin`. The first wasm artefact diff therefore
+  compared the host's bin directory with itself and printed UNCHANGED, accusing a real witness of
+  being false. `build()` now returns `out` on success.
+- The wasm out dir holds a directory as well as the module, harness and IR, and reading it threw
+  EISDIR inside the capture, which lost the artefact for the whole red. Entries are filtered to
+  regular files.
+- A minified harness is one line of about nine kilobytes, so one red's first differing line buried
+  the table. The line is truncated at 240 characters with its real length named.
+
+The dirty-tree gate also refused this session's own uncommitted edit, by name, which is the first
+time it has refused a tree that was genuinely dirty for a reason other than being tested.
