@@ -11,7 +11,7 @@ import { homedir } from 'node:os';
 import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, scryptSync, createCipheriv, createDecipheriv } from 'node:crypto';
 import { writeZip } from './zip.js';
 import { signApkV2, makeSelfSignedCert, generateRsaKey } from './sign.js';
-import { writeManifest, writeArsc, CONFIG_CHANGES_ROTATION } from './axml.js';
+import { writeManifest, writeArsc, CONFIG_CHANGES_CANVAS } from './axml.js';
 import { writeResourceTable } from './resources.js';
 import { splashEntries, SPLASH_STYLE, SPLASH_ICON, THEME_FULLSCREEN, THEME_WINDOWED } from './splash.js';
 import { widgetEntries, widgetFiles, widgetReceiver, WIDGET_INFO, WIDGET_LAYOUT, WIDGET_TEXT_ID } from './widget.js';
@@ -575,7 +575,7 @@ export function manifestSpec(raw) {
     activity: `${WRAPPER_PKG}.MainActivity`,
     // Rotation must not restart the program: the activity handles the configuration changes itself
     // (see CONFIG_CHANGES_ROTATION in axml.js) and the wrapper hands the new surface size to Ruu.
-    configChanges: CONFIG_CHANGES_ROTATION,
+    configChanges: CONFIG_CHANGES_CANVAS,
     // singleTop keeps a deep link, a share or a shortcut on the activity that is already running
     // (onNewIntent) instead of starting a second instance of the app - a second instance is a
     // second run of main() with its own state, and the share that caused it would land on a

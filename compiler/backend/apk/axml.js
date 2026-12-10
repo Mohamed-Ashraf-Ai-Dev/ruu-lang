@@ -76,6 +76,15 @@ const A_FOREGROUND_SERVICE_TYPE = 0x01010599; // android:foregroundServiceType (
 // orientation 0x0080 | keyboardHidden 0x0020 | screenLayout 0x0100 | screenSize 0x0400 |
 // smallestScreenSize 0x0800.
 export const CONFIG_CHANGES_ROTATION = 0x0080 | 0x0020 | 0x0100 | 0x0400 | 0x0800;
+// Everything a canvas app should handle itself: it redraws from its own state every frame and has no
+// resource layout to re-inflate. Declaring only rotation|screenSize meant any other change - a
+// dark-mode switch, a density or font-scale change, a locale change, the system applying its insets
+// on a cold start - was handled by tearing the activity down and building a new one, which is the
+// relaunch that produced the duplicate render thread. Bits from ActivityInfo.CONFIG_*:
+// locale 0x0004, touchscreen 0x0008, keyboard 0x0010, navigation 0x0040, uiMode 0x0200,
+// density 0x1000, layoutDirection 0x2000, fontScale 0x4000, colorMode 0x40000000.
+export const CONFIG_CHANGES_CANVAS = CONFIG_CHANGES_ROTATION
+  | 0x0004 | 0x0008 | 0x0010 | 0x0040 | 0x0200 | 0x1000 | 0x2000 | 0x4000 | 0x40000000;
 // android:launchMode values: 0 standard, 1 singleTop, 2 singleTask, 3 singleInstance.
 const LAUNCH_MODE_SINGLE_TOP = 1;
 
