@@ -465,31 +465,72 @@ shot 13_resume
 # changes the width the layout is built for). The counters are read from the frame the app printed
 # first after the regeneration, and the case says loudly when the surface did not change, because a
 # case that regenerated nothing must not be read as a cheap regeneration.
-regen_case() { # name
-  local name=$1 rl pf p b
-  rl=$(adb logcat -d | tr -d '\r' | awk '/masrofy surface_regen/{l=$0} END{print l}')
+logcat_lines() { adb logcat -d 2>/dev/null | wc -l | tr -d ' \r'; }
+regen_case() { # name, logcat line count before the case began, a size this case must not come back at (or empty)
+  local name=$1 mark=$2 other=$3 tail rl pf p b dims logi
+  # Only lines that arrived after this case began. The first version of this function read the newest
+  # surface_regen line in the whole buffer, which is the PREVIOUS case's line whenever this case
+  # regenerated nothing: a case that prints another case's numbers is worse than no case at all.
+  tail=$(adb logcat -d 2>/dev/null | tr -d '\r' | tail -n +"$(( mark + 1 ))")
+  rl=$(printf '%s\n' "$tail" | grep 'masrofy surface_regen' | head -1)
   if [ -z "$rl" ]; then
-    echo "::notice::regen $name: no surface_regen line after this case, so the surface did not change here and this case measured nothing"
-    return 0
+    fail "regen $name: no surface_regen line after this case began (logcat line $mark onwards), so the surface did not change and this case measured nothing"
   fi
-  pf=$(adb logcat -d | tr -d '\r' | awk '/masrofy surface_regen/{seen=1; next} seen && /masrofy perf /{print; exit}')
-  p=$(echo "$pf" | sed -n 's/.* paint \([0-9]*\) blit.*/\1/p')
-  b=$(echo "$pf" | sed -n 's/.* blit \([0-9]*\) .*/\1/p')
+  dims=$(printf '%s\n' "$rl" | sed -n 's/.*surface_regen [0-9]* \([0-9]*x[0-9]*\).*/\1/p')
+  logi=$(printf '%s\n' "$rl" | sed -n 's/.*logical \([0-9]*\).*/\1/p')
+  if [ -z "$dims" ] || [ -z "$logi" ]; then
+    fail "regen $name: the surface_regen line carried no size and logical width, so this case cannot say what geometry the app rebuilt for: $rl"
+  fi
+  # The property, not a proxy. A rotation request the emulator ignored left the last run with two
+  # cases at the same 1080x2063 logical 687, and only a screenshot check noticed, three lines after
+  # the number that would have said so.
+  if [ -n "$other" ] && [ "$dims" = "$other" ]; then
+    fail "regen $name: the surface came back at $dims, the same size the other case reported, so this case did not change the geometry it exists to change and its numbers are the other case's"
+  fi
+  pf=$(printf '%s\n' "$tail" | awk '/masrofy surface_regen/{seen=1; next} seen && /masrofy perf /{print; exit}')
+  p=$(printf '%s\n' "$pf" | sed -n 's/.* paint \([0-9]*\) blit.*/\1/p')
+  b=$(printf '%s\n' "$pf" | sed -n 's/.* blit \([0-9]*\) .*/\1/p')
   if [ -z "$p" ]; then
-    echo "::notice::regen $name: the surface changed and no frame followed it, so the cost of the regenerated frame was not recorded"
-    return 0
+    fail "regen $name: the surface changed to $dims and no frame followed it, so the cost of the regenerated frame was not recorded"
   fi
-  echo "regen $name: $(echo "$rl" | sed 's/.*masrofy surface_regen //'), and the first frame after it paint $p ms + blit $b ms (emulator)"
-  echo "regen $name counters on that frame: $(echo "$pf" | sed -n 's/.* shadow /shadow /p')"
+  echo "regen $name: $(printf '%s\n' "$rl" | sed 's/.*masrofy surface_regen //'), and the first frame after it paint $p ms + blit $b ms (emulator)"
+  echo "regen $name counters on that frame: $(printf '%s\n' "$pf" | sed -n 's/.* shadow /shadow /p')"
+  REGEN_DIMS=$dims
+  REGEN_LOGICAL=$logi
 }
-regen_case "same size (background and back)"
-adb shell settings put system accelerometer_rotation 0 >/dev/null 2>&1 || true
-adb shell settings put system user_rotation 1 >/dev/null 2>&1 || true
-sleep 5
-shot 13b_rotated
-regen_case "different size (rotated)"
-adb shell settings put system user_rotation 0 >/dev/null 2>&1 || true
-sleep 4
+
+mark=$(logcat_lines)
+regen_case "same size (background and back)" "$mark" ""
+same_dims=$REGEN_DIMS
+same_logical=$REGEN_LOGICAL
+echo "PASS regen same size: the surface came back at $same_dims logical $same_logical after a background and a resume, and the frame after it is the number above"
+
+# The different size: set the display with wm size rather than asking for a rotation, because the
+# rotation request this case used to make was silently ignored by the image and the case then measured
+# the previous case again. 720x1600 is a different width AND a different aspect, so the app has to
+# rebuild the canvas for a height it has not laid out at (logical height is 360 times the aspect).
+resize_to=720x1600
+mark=$(logcat_lines)
+adb shell wm size "$resize_to" > "$SHOTS/wm-size.txt" 2>&1 || fail "wm size $resize_to was refused, so the different-size case could not be set up: $(cat "$SHOTS/wm-size.txt")"
+i=0
+until adb logcat -d | grep -q "masrofy surface_regen .* $resize_to"; do
+  i=$(( i + 1 ))
+  [ "$i" -ge 25 ] && break
+  sleep 1
+done
+regen_case "different size (display $resize_to)" "$mark" "$same_dims"
+resized_logical=$REGEN_LOGICAL
+[ "$REGEN_DIMS" = "$resize_to" ] || fail "regen different size: wm size asked for $resize_to and the surface came back at $REGEN_DIMS, so the size this case set is not the size the app was given"
+[ "$resized_logical" != "$same_logical" ] || fail "regen different size: the surface came back at $REGEN_DIMS but the layout is still built for a logical height of $resized_logical, the same as at $same_dims, so the app did not rebuild its canvas for the new size"
+echo "PASS regen different size: the surface went from $same_dims logical $same_logical to $REGEN_DIMS logical $resized_logical, and the app rebuilt its canvas for the new size"
+shot 13b_resized
+adb shell wm size reset > "$SHOTS/wm-size-reset.txt" 2>&1 || fail "wm size reset was refused after the resize case: the rest of this drive would run at $resize_to"
+i=0
+until adb logcat -d | grep -q "masrofy surface_regen .* $same_dims"; do
+  i=$(( i + 1 ))
+  [ "$i" -ge 25 ] && break
+  sleep 1
+done
 shot 13c_back_upright
 
 # Launch two of two: the same install, launched again in the same run. Nothing dexopts this time,
