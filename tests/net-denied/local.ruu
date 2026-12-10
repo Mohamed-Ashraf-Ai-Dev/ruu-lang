@@ -1,0 +1,7 @@
+fn main() -> Result<()> {
+  match net::http_get("http://127.0.0.1:9/") {
+    Ok(_) => { print("ok"); }
+    Err(e) => { print("err " + e.code); }
+  }
+  return core::ok(());
+}
