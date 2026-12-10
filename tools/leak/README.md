@@ -6,13 +6,32 @@ kitweb page work; without them a block number cannot be reproduced, so they live
 ## mtrack_live.c - live blocks and bytes
 
     cc -shared -fPIC -O2 -o mtrack_live.so mtrack_live.c -ldl
-    LD_PRELOAD=$PWD/mtrack_live.so ./program
+    node tools/leak/measure.mjs --preload=$PWD/mtrack_live.so --expect=<iterations> -- ./program <args>
+
+Run it through measure.mjs, not through LD_PRELOAD by hand. The shim counts blocks; it cannot tell
+whether the program ran, and a fixture that traps at startup reports a flat pair that is
+indistinguishable from a clean shape. That has already happened once, to the person who wrote the
+gate. measure.mjs refuses to print a number unless the program exited 0, the counter printed a total,
+and the program echoed the iteration count it was given, so it prints
+
+    blocks=<n> bytes=<n> exit=0 last="done <n> <acc>"
+
+or
+
+    REFUSED: <why>
+
+and exits 1. A refusal is not a zero.
 
 Interposes malloc, calloc, realloc and free. Every live region at exit is counted and summed by
-requested size, printed on stderr as
+requested size, printed on stderr by the shim as
 
     LIVE total=<blocks> bytes=<bytes>
     LIVE size=<bucket> count=<n> bytes=<n>
+    LIVE SATURATED lost=<n> cap=<n>      (only when the side table filled)
+
+A saturated line means the table had no room to record an allocation and the pair is not trustworthy
+at that size: raise the size of the run down, or CAP in the shim. The gate turns it into COULD NOT
+MEASURE EXACTLY rather than reading the pair.
 
 A block is one allocation: one malloc/calloc/realloc result that has not been freed. Bytes are the
 requested size, not the usable size. The size histogram buckets by 16 bytes under 4 KiB.

@@ -105,11 +105,15 @@ page. Both are committed, so no generation step is needed to reproduce these num
     node bin/ruu.js build tools/leak/programs/kitdemo_ar_15.ruu -o /tmp/kad15 --backend=llvm --module-root=examples/demo/kitweb
     node bin/ruu.js build tools/leak/programs/kitdemo_ar_45.ruu -o /tmp/kad45 --backend=llvm --module-root=examples/demo/kitweb
 
-Run each one and keep the `LIVE total=` line:
+Run each one through the measuring wrapper, which withholds the number unless the program exited 0
+and the counter printed a total - a flat pair from a program that trapped reads exactly like a clean
+shape otherwise. These harnesses echo a frame count rather than an iteration count, so no --expect is
+passed and the exit status plus the counter's own line are the two witnesses:
 
     for n in kw15 kw45 ka15 ka45 kad15 kad45; do
       printf '%-6s ' $n
-      ( cd /tmp/$n && setarch $(uname -m) -R env LD_PRELOAD=/tmp/mtrack_live.so MALLOC_PERTURB_=165 GFX_DIR=. ./program 2>&1 | grep '^LIVE total' )
+      ( cd /tmp/$n && node /path/to/repo/tools/leak/measure.mjs --preload=/tmp/mtrack_live.so -- \
+          env setarch $(uname -m) -R MALLOC_PERTURB_=165 GFX_DIR=. ./program )
     done
 
 For the split in section 2, rebuild with symbols and run under the site tracker. The site tracker
