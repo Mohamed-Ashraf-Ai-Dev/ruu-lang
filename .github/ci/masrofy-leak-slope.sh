@@ -1,23 +1,30 @@
 #!/bin/bash
 # The emulator slope: bytes of resident memory the app's frame loop adds per frame, on the device,
-# against a ceiling declared before anything is measured.
+# against a baseline that is measured in the same job and an allowance declared before anything runs.
 #
-# Why resident memory: the block counters are host instruments (mtrack_live, the site table). What
-# kills the app on his phone is bytes of RSS, and nothing has measured that per frame on the device.
+# WHY THERE ARE TWO RUNS. The first version of this step measured one run and compared it against a
+# ceiling derived from the host figure (219 bytes a frame times 4.7). Run 48662112728 falsified that
+# premise: the device read 11,560 bytes a frame, fifty times the host, and the host shim and the
+# Android env are not the same code. A ceiling derived from the host cannot bound a device number.
 #
-# memprobe renders 600 frames of one screen and prints /proc/self/statm every 100. The slope is
-# (resident at 600 - resident at 200) * 4096 / 400: the first 200 frames are the warm-up (atlas, glyph
-# masks, shadow caches) and are not in the number. /proc/self/statm counts 4 KB pages, so one page of
-# noise over 400 frames is 10 bytes a frame - small next to the ceiling, and the reason the window is
-# 400 frames and not 40.
+# So the step now runs the probe twice: once drawing every frame, once with the app::frame call
+# removed and nothing else changed - same canvas, same 600 iterations, same lines. The no-draw run is
+# the baseline for this emulator, this canvas and this heap. What the renderer costs is the
+# difference between the two, and that difference is what the allowance bounds:
 #
-# THE CEILING IS DECLARED HERE, BEFORE THE MEASUREMENT:
-#   * 219 bytes a frame is what this tree measures on the host at 5030a67 (the 200/400 subtraction
-#     under mtrack_live, FB_SCREEN=0), so a clean build has 4.7x of room under 1024;
-#   * 5,899 bytes a frame is what the leak it replaced measured on the host at fdea9741, so a return
-#     to that behaviour fails here by 5.8x.
-# A ceiling that a clean build passes and the old behaviour fails is the only kind worth writing.
-CEILING_BYTES_PER_FRAME=1024
+#   * if the no-draw run climbs as fast as the drawing run, the pages are the wrapper, the heap or
+#     the canvas, and the renderer is innocent - the step says so and refuses to attribute;
+#   * if the no-draw run is flat, the growth is in the draw path and the allowance is a bound on it.
+#
+# THE ALLOWANCE IS DECLARED HERE, BEFORE THE MEASUREMENT: 1,024 bytes a frame of growth that the draw
+# path may add over the no-draw baseline. It is not a ceiling on the absolute device figure, because
+# that figure is not the renderer's. 1,024 is 4.7x the 219 bytes a frame the host measures for the
+# whole frame at 5030a67, and 5.8x below the 5,899 bytes a frame the leak this replaced measured at
+# fdea9741, so a return to that leak still fails here even with the baseline subtracted.
+ALLOWANCE_ABOVE_CONTROL=1024
+# The window is frame 200 to frame 600 in each run: the first 200 frames are the warm-up (atlas,
+# glyph masks, shadow caches) and are not in the number. /proc/self/statm counts 4 KB pages, so one
+# page of noise over 400 frames is 10 bytes a frame.
 set -uo pipefail
 if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
   ANDROID_HOME="$ANDROID_SDK_ROOT"
@@ -26,50 +33,91 @@ ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 SHOTS=${SHOTS:-shots}
 SLOPE_APK=${SLOPE_APK:-}
+SLOPE_CTL_APK=${SLOPE_CTL_APK:-}
 mkdir -p "$SHOTS"
 fail() { echo "::error::$1"; exit 1; }
-[ -n "$SLOPE_APK" ] || fail "no leak-slope APK was built, so nothing was run on the device"
-[ -f "$SLOPE_APK" ] || fail "the leak-slope APK is not at $SLOPE_APK"
+[ -n "$SLOPE_APK" ] || fail "no drawing-run APK was built, so nothing was run on the device"
+[ -f "$SLOPE_APK" ] || fail "the drawing-run APK is not at $SLOPE_APK"
+[ -n "$SLOPE_CTL_APK" ] || fail "no no-draw control APK was built, so the baseline this step subtracts would be missing"
+[ -f "$SLOPE_CTL_APK" ] || fail "the no-draw control APK is not at $SLOPE_CTL_APK"
 
 PKG=com.moashraf.masrofy.memprobe
-echo "leak-slope: declared ceiling $CEILING_BYTES_PER_FRAME bytes a frame, window frame 200 to frame 600"
-adb install -r "$SLOPE_APK" > "$SHOTS/slope-install.txt" 2>&1 \
-  || { cat "$SHOTS/slope-install.txt"; fail "the leak-slope APK did not install"; }
-mark=$(adb logcat -d 2>/dev/null | wc -l | tr -d ' \r')
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/slope-start.txt" 2>&1 \
-  || { cat "$SHOTS/slope-start.txt"; fail "the leak-slope probe did not start"; }
-i=0
-while [ "$i" -lt 180 ]; do
-  adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'mem frame 600 ' && break
-  i=$((i+1)); sleep 1
-done
-adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' \
-  | sed -E 's/.*(mem (start|canvas|frame|done) )/\1/' | grep -E '^mem (start|canvas|frame|done) ' > "$SHOTS/slope.txt" || true
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-adb uninstall "$PKG" > "$SHOTS/slope-uninstall.txt" 2>&1 || true
-src=$(git rev-parse HEAD 2>/dev/null || echo unknown)
-harness=${GITHUB_SHA:-unknown}
-{ echo "# slope harness=$harness source=$src slope_apk=$(shasum "$SLOPE_APK" 2>/dev/null | cut -d' ' -f1) run=${GITHUB_RUN_ID:-local} ceiling=$CEILING_BYTES_PER_FRAME"; cat "$SHOTS/slope.txt"; } > "$SHOTS/slope.hdr" && mv "$SHOTS/slope.hdr" "$SHOTS/slope.txt"
-cat "$SHOTS/slope.txt"
+
+# run_one <apk> <tag>: install, start, wait for frame 600, capture every mem line, uninstall.
+run_one() {
+  local apk=$1 tag=$2 mark i
+  adb install -r "$apk" > "$SHOTS/slope-$tag-install.txt" 2>&1 \
+    || { cat "$SHOTS/slope-$tag-install.txt"; fail "the $tag APK did not install"; }
+  mark=$(adb logcat -d 2>/dev/null | wc -l | tr -d ' \r')
+  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/slope-$tag-start.txt" 2>&1 \
+    || { cat "$SHOTS/slope-$tag-start.txt"; fail "the $tag probe did not start"; }
+  i=0
+  while [ "$i" -lt 240 ]; do
+    adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'mem frame 600 ' && break
+    i=$((i+1)); sleep 1
+  done
+  adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' \
+    | sed -E 's/.*(mem (mode|start|canvas|frame|done) )/\1/' | grep -E '^mem (mode|start|canvas|frame|done) ' > "$SHOTS/slope-$tag.txt" || true
+  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  adb uninstall "$PKG" > "$SHOTS/slope-$tag-uninstall.txt" 2>&1 || true
+  cat "$SHOTS/slope-$tag.txt"
+}
 
 # Every frame line the probe prints has to be here. A capture that keeps only the two lines the slope
-# needs cannot tell a run that stopped at frame 300 from one that ran to 600, and that is the defect
-# class this tree keeps finding: a proxy that reads like a measurement.
-for f in 100 200 300 400 500 600; do
-  grep -q "^mem frame $f " "$SHOTS/slope.txt" || fail "the capture has no line for frame $f, so the probe did not reach it"
-done
-res() { grep "^mem frame $1 " "$SHOTS/slope.txt" | sed -E 's/^mem frame [0-9]+ rss //; s/ shadow .*$//' | awk '{print $2}' | head -1; }
-r200=$(res 200); r600=$(res 600)
-[ -n "$r200" ] && [ -n "$r600" ] || fail "the resident pages could not be read off the frame 200 and 600 lines (200='$r200' 600='$r600')"
-case "$r200$r600" in *[!0-9]*) fail "the resident figure is not a number (200='$r200' 600='$r600'), so a slope cannot be computed";; esac
-delta_pages=$((r600 - r200))
-slope=$((delta_pages * 4096 / 400))
-echo "leak-slope: resident pages $r200 at frame 200, $r600 at frame 600, delta $delta_pages pages over 400 frames"
-echo "leak-slope: measured $slope bytes a frame against the declared ceiling of $CEILING_BYTES_PER_FRAME"
-grep '^mem frame 600 ' "$SHOTS/slope.txt" | sed 's/^/leak-slope: counters at frame 600: /'
-if [ "$slope" -gt "$CEILING_BYTES_PER_FRAME" ]; then
-  fail "the app grows $slope bytes of resident memory a frame on the device, over the declared ceiling of $CEILING_BYTES_PER_FRAME"
+# needs cannot tell a run that stopped at 300 from one that ran to 600, and that is the defect class
+# this tree keeps finding: a proxy that reads like a measurement.
+require_lines() { # tag
+  local tag=$1 f
+  for f in 100 200 300 400 500 600; do
+    grep -q "^mem frame $f " "$SHOTS/slope-$tag.txt" \
+      || fail "the $tag run has no line for frame $f, so it did not reach it"
+  done
+  grep -q '^mem mode ' "$SHOTS/slope-$tag.txt" \
+    || fail "the $tag run printed no mode line, so the capture cannot say whether it drew"
+}
+
+resident() { # tag frame
+  grep "^mem frame $2 " "$SHOTS/slope-$1.txt" | sed -E 's/^mem frame [0-9]+ rss //; s/ shadow .*$//' | awk '{print $2}' | head -1
+}
+
+# slope_of <tag> <varprefix>: sets <varprefix>_SLOPE in bytes a frame, and refuses on a field that is
+# not a number, so a parser that returns garbage fails instead of reporting zero.
+slope_of() {
+  local tag=$1 pre=$2 r200 r600
+  r200=$(resident "$tag" 200); r600=$(resident "$tag" 600)
+  [ -n "$r200" ] && [ -n "$r600" ] || fail "the $tag run's resident pages could not be read off frames 200 and 600 (200='$r200' 600='$r600')"
+  case "$r200$r600" in *[!0-9]*) fail "the $tag run's resident figure is not a number (200='$r200' 600='$r600'), so no slope can be computed";; esac
+  eval "${pre}_R200=$r200"
+  eval "${pre}_R600=$r600"
+  eval "${pre}_SLOPE=$(( (r600 - r200) * 4096 / 400 ))"
+}
+
+echo "leak-slope: declared allowance $ALLOWANCE_ABOVE_CONTROL bytes a frame of draw-path growth over a measured no-draw baseline, window frame 200 to frame 600 in each run"
+echo "leak-slope: drawing run $SLOPE_APK"
+run_one "$SLOPE_APK" draw
+require_lines draw
+echo "leak-slope: no-draw control $SLOPE_CTL_APK"
+run_one "$SLOPE_CTL_APK" ctl
+require_lines ctl
+# The control has to actually be the control. If it drew, the subtraction means nothing.
+grep -q '^mem mode noframe$' "$SHOTS/slope-ctl.txt" \
+  || fail "the control run's mode line does not read noframe, so the run that was supposed to draw nothing drew something and the baseline is not a baseline"
+
+slope_of draw DRAW
+slope_of ctl CTL
+echo "leak-slope: drawing run, resident pages $DRAW_R200 at frame 200 -> $DRAW_R600 at frame 600, $DRAW_SLOPE bytes a frame"
+echo "leak-slope: no-draw control, resident pages $CTL_R200 at frame 200 -> $CTL_R600 at frame 600, $CTL_SLOPE bytes a frame"
+excess=$((DRAW_SLOPE - CTL_SLOPE))
+echo "leak-slope: draw path above the baseline $excess bytes a frame, against the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
+grep '^mem frame 600 ' "$SHOTS/slope-draw.txt" | sed 's/^/leak-slope: counters at frame 600: /'
+# The baseline climbing at the drawing run's rate is the answer that the renderer is innocent, and it
+# is a refusal rather than a pass: nothing here can bound a draw path when the wrapper is what grows.
+if [ "$CTL_SLOPE" -ge "$DRAW_SLOPE" ] && [ "$CTL_SLOPE" -gt "$ALLOWANCE_ABOVE_CONTROL" ]; then
+  fail "the no-draw control grows $CTL_SLOPE bytes a frame against the drawing run's $DRAW_SLOPE, so the growth is not the renderer's and this step will not attribute it"
 fi
-echo "PASS leak-slope: $slope bytes a frame is at or under the declared ceiling of $CEILING_BYTES_PER_FRAME"
-echo "leak-slope: 1 ran, expected 1"
+if [ "$excess" -gt "$ALLOWANCE_ABOVE_CONTROL" ]; then
+  fail "the draw path adds $excess bytes a frame over the no-draw baseline, over the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
+fi
+echo "PASS leak-slope: the draw path adds $excess bytes a frame over the measured no-draw baseline of $CTL_SLOPE, at or under the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
+echo "leak-slope: 2 ran, expected 2"

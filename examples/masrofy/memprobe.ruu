@@ -32,6 +32,12 @@ fn main() {
     Ok(t) => { mode = t; }
     Err(e) => { }
   }
+  // "noframe" is the control: the same canvas, the same 600-iteration loop, the same RSS lines, and
+  // no app::frame call in it. If the slope is the frame's, this run is flat; if this run climbs as
+  // fast as the frame run, then the pages are not the frame at all and a device slope number would
+  // have been about the loop, the canvas or the heap.
+  var draw: bool = true;
+  if mode == "noframe" { draw = false; }
   var scr: int64 = 0;
   if mode == "0t" { ui::pf_set(1); }
   if mode == "0c" { ui::pf_set(2); }
@@ -42,12 +48,13 @@ fn main() {
   a.screen = scr;
   a.from = scr;
   a.trans = 1000;
+  print("mem mode " + mode);
   print("mem start " + rss_raw());
   var c = gfx::new_canvas_scaled(360, 687, 3);
   print("mem canvas " + rss_raw());
   var i: int64 = 0;
   while i < 600 {
-    app::frame(&mut c, &fo, &a, 360, 687);
+    if draw { app::frame(&mut c, &fo, &a, 360, 687); }
     i += 1;
     // rss_raw() is on every line, not only at the start: the slope is the difference between two
     // frame counts, and a probe that prints memory once cannot be subtracted from anything. The
