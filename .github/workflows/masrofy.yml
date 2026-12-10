@@ -20,6 +20,13 @@ on:
       api_level:
         description: Android API level of the system image
         default: "30"
+      record:
+        description: >-
+          "true" runs the surface record instead of the screen walk: it samples the app's own frame
+          number, inset dispatches, surface changes and EGL bring-up failures every five seconds for
+          ninety seconds and writes the timeline. It asserts nothing and always passes; it exists to
+          put numbers on what a build without the inset fix does.
+        default: "false"
 
 permissions:
   contents: read
@@ -101,7 +108,11 @@ jobs:
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
         run: |
           bash .github/ci/emu-boot.sh
-          bash .github/ci/masrofy-drive.sh
+          if [ "${{ inputs.record }}" = "true" ]; then
+            bash .github/ci/masrofy-record.sh
+          else
+            bash .github/ci/masrofy-drive.sh
+          fi
 
       - uses: actions/upload-artifact@v4
         if: always()
