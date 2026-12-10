@@ -1398,6 +1398,52 @@ function onlyFieldReads(name, nodes) {
 // such an expression. Anything else - a copy into another local, a call argument, a store into
 // another aggregate, a push, a return, a borrow, a capture - vetoes, and the field is left unfreed.
 // A leak wastes memory; a double free corrupts it, so every uncertain case keeps the leak.
+
+// A binding of a field (`let t = s.p`) is an alias, not a new owner: the field keeps the block and
+// frees it. That is only safe while the alias cannot outlive the field or hand the block out, so
+// this answers the narrow question - is the bound name used anywhere except as the argument of a
+// call that copies it (len, print)? A read of one of its parts is fine (`len(t.0)`), because the
+// block is still the field's. Anything else - an assignment, a return, a borrow, a closure, a call
+// that might keep it - answers no, and no keeps the leak rather than risking the crash.
+function tupleAliasMeasuredOnly(nodes, letName) {
+  let ok = true, measured = 0, seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === letName;
+  const walk = (n, anc) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x, anc); return; }
+    if (n.type === 'Let' && n.name === letName) {
+      // The alias binding itself (`let t = s.p`) is not a use of t: its init is the field this walk
+      // is judging. A second binding of the same name to anything else is a rebind and refuses.
+      const init = n.init ?? n.value ?? n.expr;
+      if (!init || init.type !== 'Field') ok = false;
+      return;
+    }
+    if (n.type === 'Closure') { ok = false; return; }
+    if (isP(n)) {
+      for (const a of anc) {
+        if (a.n.type === 'Closure' || a.n.type === 'Borrow') { ok = false; return; }
+        // A write through the alias (`t = ...`, `t.0 = ...`) or an alias that is returned or handed
+        // to a callee that may keep it: the field can no longer free the block on its own proof.
+        if (a.n.type === 'Assign' && a.k === 'target') { ok = false; return; }
+        if (a.n.type === 'Return') { ok = false; return; }
+        if (a.n.type === 'Call' || a.n.type === 'MethodCall') {
+          const callee = a.n.callee?.type === 'Path' && a.n.callee.segments?.length === 1 ? a.n.callee.segments[0] : null;
+          if (callee !== 'len' && callee !== 'print') { ok = false; return; }
+        }
+      }
+      measured++;
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v, [...anc, { n, k }]);
+    }
+  };
+  walk(nodes, []);
+  return ok && measured > 0;
+}
+
 function onlyFieldInnerReads(name, field, nodes, methods = VEC_METHODS, borrowCleared) {
   // `field` is a path: ['inner'] for a field of the struct itself, ['inner', 'xs'] for a field of a
   // nested struct field. A nested struct's own fields are freed by the same walk, so the reads that
@@ -1432,7 +1478,12 @@ function onlyFieldInnerReads(name, field, nodes, methods = VEC_METHODS, borrowCl
       // A read one field deeper (`c.inner.xs`) is a mention of the outer field that keeps nothing:
       // the deeper level has its own entry in the same free list and is judged there.
       const pIsDeeper = p && p.type === 'Field' && p.object === n;
-      if (pIsIndex || pIsMethod || pIsDeeper) allowed++; else ok = false;
+      // A binding of the field is an alias the field still owns, provided the alias is only ever
+      // measured and never handed out. This is the `let t = s.p` shape: the tuple record on the
+      // binding was cleared for a field read (the field owns the block), so the field's own free
+      // list has to be able to reach the block - otherwise the block and its elements leak.
+      const pIsAliasLet = p && p.type === 'Let' && p.init === n && p.name && tupleAliasMeasuredOnly(nodes, p.name);
+      if (pIsIndex || pIsMethod || pIsDeeper || pIsAliasLet) allowed++; else ok = false;
       return;
     }
     if (n.type === 'Closure') { ok = false; return; }
@@ -1606,6 +1657,35 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       if (!src || src.type !== 'Path' || !Array.isArray(src.segments) || src.segments.length !== 1) return;
       if (usesNameAsPath(nodes, src.segments[0])) return;
       out.push({ index, kind: 'closure' });
+      return;
+    }
+    // A tuple field is a block the struct holds, so it is part of the struct's value exactly as a
+    // Vec or a nested struct field is: the field's block goes, and so does every element the literal
+    // BUILT inside it. Only a tuple the literal made is described here - a field copied from
+    // somewhere else belongs to whoever made it - and only elements this literal built, because a
+    // string literal is static bytes and a Path is somebody else's block.
+    // A tuple field is a block the struct holds, so it is part of the struct's value exactly as a
+    // Vec or a nested struct field is: the field's block goes, and so does every element the literal
+    // BUILT inside it. The TYPES come off the tuple type (`t.elems`); the "did this literal build
+    // it" question comes off the literal's own element expressions (`src.elems`), which are AST
+    // nodes and carry no type of their own - reading a type off them silently matched nothing.
+    // Only a tuple the literal made is described here, and only elements this literal built: a
+    // string literal is static bytes and a Path is somebody else's block.
+    if (t && t.k === 'tuple' && src.type === 'TupleLit') {
+      const eTypes = t.elems ?? [];
+      const eNodes = src.elems ?? [];
+      if (!eTypes.length || eTypes.length !== eNodes.length) return;
+      const ownedEl = (e) => !!e && e.k === 'prim' && /^(string|bytes)$/.test(String(typeName(e) ?? ''));
+      const primEl = (e) => !!e && e.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(e) ?? ''));
+      if (!eTypes.every((e) => primEl(e) || ownedEl(e))) return;
+      if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
+      const sub = [];
+      eTypes.forEach((e, i) => {
+        if (!ownedEl(e)) return;
+        const n = eNodes[i];
+        if (n && n.type !== 'Path' && n.type !== 'StringLit') sub.push({ index: i, kind: 'string' });
+      });
+      out.push({ index, kind: 'struct', sub });
       return;
     }
     // A string field the block itself filled: one predicate decides both the veto above and this
@@ -6704,6 +6784,11 @@ class FnGen {
       if (!owner) continue;
       // A borrowed or captured struct is not this block's to take a field out of.
       if (this.borrowedLocals?.has(base) || this.promote?.has(base)) continue;
+      // A tuple field is a block the struct KEEPS. Binding it is an alias, not a move of the field
+      // out of the struct - the binding's own tuple record refuses a field read for exactly this
+      // reason - so the struct's free list must still reach the block and its elements. Treating it
+      // as a move left the field out of that list and the block with no owner at all.
+      if (init.ty?.k === 'tuple') continue;
       // The mark lives in a set, not on the node: every AST walk in this file iterates the node's own
       // keys, and a marker object there reads as a mention of the base local (it cost one debugging
       // round: the struct-free proof counted `s` twice and refused the whole struct).
@@ -6846,6 +6931,10 @@ class FnGen {
       // binding leaked its block every pass - measured at 1 block / 16 B per iteration for a local
       // and 2 / 32 when the tuple comes back from a call, where the callee's block is the second.
       {
+        // A field read is an ALIAS of the block the struct holds, not a value of its own: the struct
+        // field owns that block and frees it. Recording the binding as its owner is what made
+        // `let t = s.p` free a block the struct still owned - correct only by luck, and only while
+        // the struct's own free list never reached the tuple.
         const tt = st.init?.ty?.k === 'tuple' ? st.init.ty : null;
         const primPart = (e) => !!e && e.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(e) ?? ''));
         // An element that owns a block of its own: a string or bytes element is a pointer this
