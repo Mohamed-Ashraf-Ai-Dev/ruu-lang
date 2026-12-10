@@ -1,0 +1,210 @@
+// Read a page's DOM after the page itself says it has finished, over CDP.
+//
+// Why this exists: the canvas harness used to launch Chrome with --dump-dom and
+// --virtual-time-budget=8000 and call whatever came back the answer. The budget is a wall-clock
+// guess, and the page's program reaches the DOM through an off-thread wasm compile and instantiate,
+// which consume no virtual time. So the dump could land before the program had run at all (an empty
+// output box, 0 checks) or in the middle of it (89 of 93 checks). Both shapes were seen in CI, and
+// both were reported as if the program had failed.
+//
+// Every page this repo generates sets `document.body.dataset.ready = "1"` once the program has run.
+// That is the completion signal, and this waits for it in real time. A page that never becomes ready
+// is still dumped, and the caller is told it timed out - the deadline is a ceiling that kills a
+// hung page, not the thing that decides the run was finished.
+//
+// No dependency: Node 22 has a global WebSocket, and the DevTools protocol is plain JSON over it.
+
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Chrome prints "DevTools listening on ws://..." on stderr once the endpoint is up. Waiting for that
+// line is how we learn the port, because the port is 0 (the OS picks one).
+async function launchChrome() {
+  const profile = mkdtempSync(join(tmpdir(), 'ruu-cdp-'));
+  const child = spawn('google-chrome', [
+    '--headless=new', '--no-sandbox', '--disable-gpu',
+    '--remote-debugging-port=0', `--user-data-dir=${profile}`,
+    'about:blank',
+  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let stderr = '';
+  let exited = null;
+  child.on('exit', (code, signal) => { exited = signal ?? code; });
+  const wsUrl = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`chrome printed no DevTools endpoint within 15s (exit ${exited}); stderr: ${JSON.stringify(stderr.slice(-400))}`));
+    }, 15000);
+    child.stderr.on('data', (d) => {
+      stderr += d.toString();
+      const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderr);
+      if (m) { clearTimeout(timer); resolve(m[1]); }
+    });
+    child.on('exit', () => {
+      clearTimeout(timer);
+      reject(new Error(`chrome exited (${exited}) before its DevTools endpoint was up; stderr: ${JSON.stringify(stderr.slice(-400))}`));
+    });
+  });
+  return { child, wsUrl, profile };
+}
+
+function connect(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  let nextId = 1;
+  const pending = new Map();
+  const ready = new Promise((resolve, reject) => {
+    ws.addEventListener('open', () => resolve());
+    ws.addEventListener('error', (e) => reject(new Error('websocket error: ' + (e?.message ?? 'unknown'))));
+  });
+  ws.addEventListener('message', (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message)); else resolve(msg.result);
+    }
+  });
+  const send = (method, params = {}, sessionId) => {
+    const id = nextId++;
+    const p = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+    ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    return p;
+  };
+  return { ready, send, close: () => { try { ws.close(); } catch { /* already closed */ } } };
+}
+
+// A browser that has printed its endpoint can still refuse the socket for a moment. Giving up there
+// would report a browser defect that is not one, so the connect is bounded and retried.
+async function connectRetry(wsUrl, tries = 5) {
+  let last;
+  for (let i = 1; i <= tries; i++) {
+    const cdp = connect(wsUrl);
+    try {
+      await cdp.ready;
+      return cdp;
+    } catch (e) {
+      last = e;
+      cdp.close();
+      await sleep(100 * i);
+    }
+  }
+  throw new Error(`could not connect to the browser after ${tries} tries: ${last?.message}`);
+}
+
+// Boot stages that mean the page will never become ready: it failed, and waiting out the deadline
+// would only make a red slower.
+const FATAL_BOOT = /window-error|unhandled-rejection|compile-failed|run-error/;
+
+/**
+ * Load a file:// page in headless Chrome, wait for its `data-ready` marker, and return its DOM.
+ *
+ * @returns {Promise<{html: string, ready: boolean, timedOut: boolean, boot: string|null,
+ *                    error: string|null, elapsedMs: number}>}
+ *   html is always the serialized document, including when the deadline expired, so a caller can
+ *   report what was actually on the page instead of nothing.
+ */
+export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 25, quietMs = 250, screenshotPath = null } = {}) {
+  const result = { html: '', ready: false, settled: false, timedOut: false, boot: null, pending: null, error: null, elapsedMs: 0, cleanupError: null, screenshot: null };
+  const started = Date.now();
+  let launched;
+  let cdp;
+  try {
+    launched = await launchChrome();
+    cdp = await connectRetry(launched.wsUrl);
+    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    await cdp.send('Page.enable', {}, sessionId);
+    await cdp.send('Page.navigate', { url: fileUrl }, sessionId);
+    const evaluate = async (expression) => {
+      const r = await cdp.send('Runtime.evaluate', { expression, returnByValue: true }, sessionId);
+      return r?.result?.value;
+    };
+    // Phase 1: the page's own ready marker, which means the program's entry point returned.
+    while (Date.now() - started < deadlineMs) {
+      const state = await evaluate('({ready: document.body.dataset.ready ?? null, boot: document.body.dataset.boot ?? null})');
+      result.boot = state?.boot ?? null;
+      if (state?.ready === '1') { result.ready = true; break; }
+      if (result.boot && FATAL_BOOT.test(result.boot)) break;
+      await sleep(pollMs);
+    }
+    // Phase 2: quiet. Ready means the entry point returned, NOT that nothing is pending: a program
+    // that starts a callback keeps writing after the marker, and a dump taken the moment ready
+    // appears photographs it mid-flight. That misread produced three wrong conclusions in one
+    // evening - a "shortfall", a "page that never printed done", and a host defect that did not
+    // exist. So wait until the output box stops changing.
+    //
+    // The window is time, not content. Matching on "contains done or FAIL" is wrong for exactly the
+    // case that prompted this: a guard prints FAIL and four more lines arrive after it, so a content
+    // match stops early and calls a working page broken. 250 ms is about fifteen frames at 60 Hz;
+    // the longest gap observed between two lines of output was one frame (the image decode landing
+    // after the frame callback), so a page that is still working would have to go silent for fifteen
+    // frames to be misread as finished.
+    if (result.ready) {
+      // A page that counts its own outstanding work can say when it is finished, and that beats any
+      // window: `data-pending` is 0 only when nothing the program started is still running. Quiescence
+      // stays as the condition for pages that do not expose it, and as confirmation for the ones that
+      // do - a page that sets 0 and then keeps writing is a page whose counter is wrong, and the quiet
+      // window catches that.
+      const snapshot = async () => evaluate(
+        `(() => { const o = document.getElementById("out"); return { len: (o ? o.textContent.length : -1), pend: (document.body.dataset.pending ?? null), boot: (document.body.dataset.boot ?? "").length }; })()`);
+      let last = await snapshot();
+      let changedAt = Date.now();
+      while (Date.now() - started < deadlineMs) {
+        await sleep(pollMs);
+        const now = await snapshot();
+        result.pending = now.pend;
+        if (now.len !== last.len || now.boot !== last.boot || now.pend !== last.pend) {
+          last = now;
+          changedAt = Date.now();
+          continue;
+        }
+        if (Date.now() - changedAt < quietMs) continue;
+        if (now.pend === null || now.pend === '0') break;
+      }
+      // Settled means both conditions held: the box went quiet AND, for a page that publishes one,
+      // the page said nothing was outstanding. A page that runs out the deadline with data-pending
+      // still 1 has told us it is not finished, and reporting that as settled would be the harness
+      // trusting its own window over the page's own statement.
+      const quietAtEnd = Date.now() - changedAt >= quietMs;
+      result.settled = quietAtEnd && (result.pending === null || result.pending === '0');
+    }
+    result.timedOut = !result.ready;
+    // A caller that needs the rendered canvas asks for a screenshot in the same run, after the same
+    // wait. A separate fixed-budget run for the picture would be the dump race again, one layer down.
+    if (screenshotPath) {
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId);
+      if (shot?.data) { writeFileSync(screenshotPath, Buffer.from(shot.data, 'base64')); result.screenshot = screenshotPath; }
+      else result.error = 'Page.captureScreenshot returned no data';
+    }
+    result.html = (await evaluate('document.documentElement.outerHTML')) ?? '';
+  } catch (e) {
+    result.error = String((e && e.message) || e);
+  } finally {
+    cdp?.close();
+    if (launched) {
+      launched.child.kill('SIGKILL');
+      if (launched.child.exitCode === null && launched.child.signalCode === null) {
+        await new Promise((resolve) => launched.child.once('exit', resolve));
+      }
+      // Chrome's renderer and gpu children outlive the parent by a moment and keep writing to the
+      // profile, so the first remove can lose a race with them. Retry, and report a profile that
+      // survived rather than swallowing it: a harness that leaves browsers and temp directories
+      // behind fails later runs on a full disk or a stale lock, far from the cause.
+      for (let i = 1; i <= 5; i++) {
+        try {
+          rmSync(launched.profile, { recursive: true, force: true });
+          result.cleanupError = null;
+          break;
+        } catch (e) {
+          result.cleanupError = `${e.code ?? 'error'}: ${(e.message ?? '').split('\n')[0]}`;
+          if (i === 5) break;
+          await sleep(100 * i);
+        }
+      }
+    }
+    result.elapsedMs = Date.now() - started;
+  }
+  return result;
+}
