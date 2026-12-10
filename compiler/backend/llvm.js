@@ -17085,6 +17085,15 @@ int64_t ruu_gfx_surface_gen(void) { return g_gfx_gen; }
 // previous one - and the counters make that an assertion against the wrapper's own events instead of
 // a count of how many the drive believed it caused. A bump that does not come from here (which is
 // what ruu_gfx_egl_up did until fa0b12d) shows up as a regeneration with no window behind it.
+// A size change takes the EGLSurface away and builds a new one; the EGLContext is kept, which is why
+// the blit program is compiled once and never again. A new surface is a new buffer queue, and the
+// first eglSwapBuffers on it is a candidate for the large swap seen on a change frame. These count
+// the creates and destroys at the only places that call eglCreateWindowSurface/eglDestroySurface, so
+// "the surface was recreated" is a number in the log rather than a reading of the source.
+static int64_t g_gfx_surf_creates = 0, g_gfx_surf_destroys = 0, g_gfx_ctx_creates = 0;
+int64_t ruu_gfx_egl_surf_creates(void) { return g_gfx_surf_creates; }
+int64_t ruu_gfx_egl_surf_destroys(void) { return g_gfx_surf_destroys; }
+int64_t ruu_gfx_egl_ctx_creates(void) { return g_gfx_ctx_creates; }
 static int64_t g_gfx_surf_sets = 0, g_gfx_surf_wins = 0;
 int64_t ruu_gfx_surface_sets(void) { return g_gfx_surf_sets; }
 int64_t ruu_gfx_surface_wins(void) { return g_gfx_surf_wins; }
@@ -17140,7 +17149,7 @@ static void ruu_gfx_sync(void) {
   g_gfx_pend = 0;
   ruu_gfx_unlock();
   ruu_step("gfx: surface replaced");
-  if (g_gfx_surf) { eglMakeCurrent(g_gfx_dpy, 0, 0, 0); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; }
+  if (g_gfx_surf) { eglMakeCurrent(g_gfx_dpy, 0, 0, 0); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; g_gfx_surf_destroys += 1; }
   if (g_gfx_win) { ANativeWindow_release(g_gfx_win); g_gfx_win = 0; }
   g_gfx_win = nw;
   // A window that has just been handed over has no frame on it, so the count the wrapper reads
@@ -17226,10 +17235,12 @@ static int ruu_gfx_egl_up(void) {
     const ruu_egl_int ca[] = { RUU_EGL_CTX_VERSION, 2, RUU_EGL_NONE };
     g_gfx_ctx = eglCreateContext(g_gfx_dpy, c, 0, ca);
     if (!g_gfx_ctx) { ruu_gfx_egl_fail("eglCreateContext"); return 0; }
+    g_gfx_ctx_creates += 1;
   }
   ruu_step("gfx: eglCreateWindowSurface");
   g_gfx_surf = eglCreateWindowSurface(g_gfx_dpy, c, g_gfx_win, 0);
   if (!g_gfx_surf) { ruu_gfx_egl_fail("eglCreateWindowSurface"); return 0; }
+  g_gfx_surf_creates += 1;
   // NOT a generation bump. The generation means "the wrapper handed us a new window", and this
   // bring-up is the program's own response to it: bumping here told a polling program that a second
   // surface change had arrived, so every resume repainted the whole app twice - once for the
