@@ -106,11 +106,19 @@ sed '/^assert_surface_stable() {/a\  as_check "control" "control" true' "$HERE/s
 m=$(sc_assertion_count assert_surface_stable "$mut")
 [ "$m" -eq 9 ] && ok "an assertion added to the phase raises its derived count ($m)" \
   || no "one assertion added to the phase derived $m, expected 9: the count would go stale exactly as it did in 48517943191"
+# The derivation counts CALL SITES, not pattern matches. A commented-out assertion must not raise the
+# count: if it did, the phase would claim more assertions than it runs and pass or fail for a reason
+# that has nothing to do with the app.
+cmt="$TMP/commented-surface-churn.sh"
+sed '/^assert_surface_stable() {/a\  # as_check "control" "control" true' "$HERE/surface-churn.sh" > "$cmt"
+k=$(sc_assertion_count assert_surface_stable "$cmt")
+[ "$k" -eq 8 ] && ok "a commented-out assertion in the phase does not raise its derived count ($k)" \
+  || no "a commented-out assertion raised the derived count to $k: the derivation counts pattern matches, not call sites"
 z=$(sc_assertion_count no_such_phase "$HERE/surface-churn.sh")
 [ "$z" -eq 0 ] && ok "a phase the derivation cannot find derives 0, which the phase refuses as broken" \
   || no "a missing phase derived $z instead of 0"
 
-echo "--- surface self-test: $N ran, expected 28, $BAD failed"
-[ "$N" -eq 28 ] || { echo "::error::the self-test ran $N controls, expected 28"; exit 1; }
+echo "--- surface self-test: $N ran, expected 29, $BAD failed"
+[ "$N" -eq 29 ] || { echo "::error::the self-test ran $N controls, expected 29"; exit 1; }
 [ "$BAD" -eq 0 ] || exit 1
 echo "PASS surface self-test: both counts answer correctly in both directions"
