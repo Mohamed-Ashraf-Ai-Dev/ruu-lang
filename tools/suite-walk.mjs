@@ -56,6 +56,19 @@ if (existsSync(log)) {
 }
 
 const files = only ? [only] : readFileSync(list, 'utf8').split('\n').map((s) => s.trim()).filter(Boolean);
+// A path that does not exist is not a skip and not a pass: node --test ignores it silently, prints
+// no line for it, and still ends "# fail 0". A walk over a list with a phantom entry therefore
+// reports a green over work it did not do, which is the same defect as a skip counted as a pass.
+// Every path is checked before the first run, and a missing one stops the walk instead of being
+// quietly absent from the tally. Found on 10 Dec: a six-file run that named a file absent from the
+// branch reported "25 tests, 25 pass, 0 fail" with the file simply not in the output.
+const missing = files.filter((f) => !existsSync(join(root, f)));
+if (missing.length) {
+  const msg = `SUITE-WALK ERROR ${missing.length} of ${files.length} paths do not exist on this tree: ${missing.join(', ')}`;
+  appendFileSync(log, `${msg}\n`);
+  console.error(msg);
+  process.exit(2);
+}
 let ran = 0, skipped = 0, bad = 0;
 for (const f of files) {
   if (done.has(f)) { skipped += 1; continue; }
@@ -84,5 +97,13 @@ for (const f of files) {
   ran += 1;
   if (!/RUU-RUN: COMPLETE - /.test(verdict)) bad += 1;
 }
-console.log(`suite-walk: ran ${ran}, skipped ${skipped} already COMPLETE, ${bad} not COMPLETE, log ${log}`);
+// The count is compared with the list, not trusted on its own: every file either ran or was skipped
+// as already COMPLETE, and the two together have to be the whole list.
+if (ran + skipped !== files.length) {
+  const msg = `SUITE-WALK ERROR ran ${ran} + skipped ${skipped} is not the ${files.length} files asked for`;
+  appendFileSync(log, `${msg}\n`);
+  console.error(msg);
+  process.exit(2);
+}
+console.log(`suite-walk: ran ${ran}, skipped ${skipped} already COMPLETE, ${bad} not COMPLETE, of ${files.length} asked for, log ${log}`);
 process.exit(bad ? 1 : 0);
