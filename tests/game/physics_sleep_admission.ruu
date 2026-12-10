@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// RED ON THIS BRANCH BY DESIGN. One claim, and it is false today.
+// The admission threshold against the module's own stop criterion, from both sides of the ownership
+// flag: the default follows the pose criterion, and a deliberate set_sleep is not overwritten by a
+// later set_pose_tolerance.
 //
 // The module's stop test is documented as a pose test (physics.ruu, in the adaptive top-up): a body
 // that must not end up more than pose_tolerance away from where it settles cannot be moving faster
@@ -14,9 +16,9 @@
 // Measured on 440b720327cb3536488458d31064ecbccb377be3, js backend: sleeping true, vx 0.0, pose
 // criterion 0.01666, slide speed 0.0333, moved x 0.017205 before it was frozen.
 //
-// This is not a test to weaken. Either the default sleep_lin becomes the criterion the module states
-// (pose_tolerance / sleep_after, recomputed whenever either changes), or the doc's claim about pose
-// error stops being made. Until one of those happens this file stays red and must not land.
+// The default is now derived: sleep_lin defaults to pose_tolerance / sleep_after and is recomputed by
+// set_pose_tolerance unless a caller set it through set_sleep, which is what sleep_lin_set records.
+// All three assertions below are green on this branch; each was broken deliberately to check that.
 import physics;
 import glmath;
 
@@ -48,6 +50,39 @@ fn main() {
   fails += check("the default admission threshold does not stop a body the stop criterion still counts as moving",
     !physics::is_sleeping(&w, box),
     "sleeping " + to_string(physics::is_sleeping(&w, box)) + " vx " + to_string(physics::vx(&w, box)) + " slide speed 0.0333 pose criterion " + to_string(crit) + " moved x " + to_string(physics::x(&w, box)));
+
+  // The derived default follows a moved pose criterion: 0.05 / 0.5 = 0.1, so the same slide is now
+  // inside the bar and the body is expected to sleep.
+  var w2 = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w2, 1.0 / 60.0);
+  let floor2 = physics::add_static_box(&mut w2, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w2, floor2, 0.0);
+  let box2 = physics::add_box(&mut w2, 0.0, 9.0, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w2, box2, 0.0);
+  physics::set_velocity(&mut w2, box2, 0.0333, 0.0);
+  physics::set_pose_tolerance(&mut w2, 0.05);
+  i = 0;
+  while i < 120 { physics::step(&mut w2, 1.0 / 60.0); i += 1; }
+  fails += check("the derived admission threshold follows set_pose_tolerance",
+    physics::is_sleeping(&w2, box2),
+    "sleeping " + to_string(physics::is_sleeping(&w2, box2)) + " criterion now " + to_string(physics::pose_tolerance(&w2) / 0.5));
+
+  // A deliberate threshold owns the value: set_sleep says 0.01, so a later set_pose_tolerance that
+  // would derive 0.1 must not overwrite it, and the body stays awake.
+  var w3 = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w3, 1.0 / 60.0);
+  let floor3 = physics::add_static_box(&mut w3, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w3, floor3, 0.0);
+  let box3 = physics::add_box(&mut w3, 0.0, 9.0, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w3, box3, 0.0);
+  physics::set_velocity(&mut w3, box3, 0.0333, 0.0);
+  physics::set_sleep(&mut w3, true, 0.01, 0.01, 0.5);
+  physics::set_pose_tolerance(&mut w3, 0.05);
+  i = 0;
+  while i < 120 { physics::step(&mut w3, 1.0 / 60.0); i += 1; }
+  fails += check("an explicit set_sleep is not overwritten by set_pose_tolerance",
+    !physics::is_sleeping(&w3, box3),
+    "sleeping " + to_string(physics::is_sleeping(&w3, box3)) + " after set_pose_tolerance(0.05)");
 
   print("FAILS " + to_string(fails));
 }
