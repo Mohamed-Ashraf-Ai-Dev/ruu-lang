@@ -95,7 +95,10 @@ fn main() {
     if this_frame > max_per_frame { max_per_frame = this_frame; }
     f += 1;
     if f == 1 { frame1 = snap(&cb); }
-    if gfx::shadow_pending() == 0 && this_frame == 0 { frames_used = f; break; }
+    // The settled frame is the first frame that built nothing: every shape is cached, so the screen is what
+    // it will be from here on. The queue may still hold shapes that a later draw built first - the pump skips
+    // those - so a non-empty queue is not the same as an unfinished screen and must not hold the loop open.
+    if this_frame == 0 { frames_used = f; break; }
   }
   let builds_deferred = gfx::shadow_builds() - b1;
   let bsnap = snap(&cb);
