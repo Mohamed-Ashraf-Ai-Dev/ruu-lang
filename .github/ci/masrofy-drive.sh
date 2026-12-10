@@ -523,7 +523,15 @@ until adb logcat -d | grep -q "masrofy surface_regen .* $resize_to"; do
 done
 regen_case "different size (display $resize_to)" "$mark" "$same_dims"
 resized_logical=$REGEN_LOGICAL
-[ "$REGEN_DIMS" = "$resize_to" ] || fail "regen different size: wm size asked for $resize_to and the surface came back at $REGEN_DIMS, so the size this case set is not the size the app was given"
+# wm size sets the DISPLAY, and the app's surface is the display minus the system bars: asking for
+# 720x1600 gives the app 720x1323, because the bars keep their height in pixels when the width
+# changes. So the property to assert is the width, which is what wm size sets, and that the surface
+# is not the other case's. Asserting equality with the display size was wrong and it failed a case
+# that had worked.
+resize_w=${resize_to%x*}
+got_w=${REGEN_DIMS%x*}
+[ "$got_w" = "$resize_w" ] || fail "regen different size: wm size set the display width to $resize_w and the app's surface came back $REGEN_DIMS, so the resize did not reach the app"
+echo "PASS regen resize reached the app: wm size $resize_to gave the app a $REGEN_DIMS surface (the display minus the system bars, whose height does not scale with the width)"
 [ "$resized_logical" != "$same_logical" ] || fail "regen different size: the surface came back at $REGEN_DIMS but the layout is still built for a logical height of $resized_logical, the same as at $same_dims, so the app did not rebuild its canvas for the new size"
 echo "PASS regen different size: the surface went from $same_dims logical $same_logical to $REGEN_DIMS logical $resized_logical, and the app rebuilt its canvas for the new size"
 shot 13b_resized
