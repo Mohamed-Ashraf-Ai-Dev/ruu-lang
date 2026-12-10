@@ -329,6 +329,21 @@ jobs:
           echo "rate probe APK: $apk"
           echo "RATE_APK=$apk" >> "$GITHUB_ENV"
 
+      # The leak-slope probe: the app's frame loop, rendered flat on the device, printing resident
+      # memory every 100 frames to 600 so the slope can be subtracted instead of sampled. Own
+      # package, so installing it cannot touch his app.
+      - name: Build the leak-slope probe APK
+        if: ${{ inputs.probe == 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p out-slope
+          node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.memprobe \
+            --name="Leak slope probe" --type=release-apk --out=out-slope 2>&1 | tee out-slope/build.log
+          apk=$(ls out-slope/*.apk | head -1)
+          [ -n "$apk" ] || { echo "::error::the leak-slope probe built no APK"; exit 1; }
+          echo "leak-slope APK: $apk"
+          echo "SLOPE_APK=$apk" >> "$GITHUB_ENV"
+
       # The statement the drive is asked to support is about the bytes on his phone, not about a fresh
       # build of the same source. Fetching the artifact from the run that produced it removes the
       # signing key from the question entirely: no keygen, no cache, no branch scope.
@@ -439,6 +454,17 @@ jobs:
           SHOTS: shots
         run: |
           bash .github/ci/masrofy-rate-probe.sh
+
+      # The frame loop's memory slope on the device, against a ceiling declared in the script before
+      # the measurement. Separate from the two probes above because it answers a different question:
+      # not what one call costs, and not whether a composite lands, but whether 600 frames of the app
+      # leave memory behind. The host has a block counter for that; the device has RSS.
+      - name: Measure the frame loop's memory slope on the device
+        if: ${{ always() && inputs.probe == 'true' }}
+        env:
+          SHOTS: shots
+        run: |
+          bash .github/ci/masrofy-leak-slope.sh
 
       # The lifecycle proof is a separate drive because it destroys and recreates the activity on
       # purpose, which the screen walk must never do: a screen walk that recreates the activity is
