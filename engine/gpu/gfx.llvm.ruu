@@ -1183,13 +1183,19 @@ var SH_CELLS: int64 = 1200000;
 var sh_cells: int64 = 0;
 var sh_hits: int64 = 0;
 var sh_builds: int64 = 0;
+// A build splits in two: the silhouette (a rounded rect into a buffer) and the blur over it. They are
+// counted apart because they need different fixes - the silhouette is a fill, the blur is arithmetic
+// over nine taps - and a number that only says "a build is 90 ms" cannot tell which one to make
+// cheap. Printed beside build_ms so the split travels with every measurement.
+var sh_mask_ms: int64 = 0;
+var sh_blur_ms: int64 = 0;
 // Milliseconds spent building silhouettes and blurring them, which the comment above says is the
 // most expensive thing a screen draws. Printed with the counters so a first frame's cost is
 // attributed by measurement rather than by which cache looks suspicious.
 var sh_ms: int64 = 0;
 
 pub fn shadow_stats() -> string {
-  return "hits=" + to_string(sh_hits) + " builds=" + to_string(sh_builds) + " entries=" + to_string(SH_BUF.len() as int64) + " build_ms=" + to_string(sh_ms);
+  return "hits=" + to_string(sh_hits) + " builds=" + to_string(sh_builds) + " entries=" + to_string(SH_BUF.len() as int64) + " build_ms=" + to_string(sh_ms) + " mask_ms=" + to_string(sh_mask_ms) + " blur_ms=" + to_string(sh_blur_ms);
 }
 
 fn shadow_find(w: int32, h: int32, r: int32, blur: int32, color: uint32) -> int64 {
@@ -1255,8 +1261,13 @@ fn shadow_make(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int3
   let n = (sw as int64) * (sh as int64);
   var q: int64 = 0;
   while q < n { sil.push(0); q += 1; }
+  let t_mask0 = time::now_millis();
   fill_round_rect_buf(&mut sil, sw, sh, e, e, w, h, r, color);
-  return blur_buf(&sil, sw, sh, blur);
+  sh_mask_ms = sh_mask_ms + (time::now_millis() - t_mask0);
+  let t_blur0 = time::now_millis();
+  let out = blur_buf(&sil, sw, sh, blur);
+  sh_blur_ms = sh_blur_ms + (time::now_millis() - t_blur0);
+  return out;
 }
 
 // Composite a cached buffer. A global cannot be borrowed here (the borrow checker refuses a borrow
