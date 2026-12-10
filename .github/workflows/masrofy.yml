@@ -39,6 +39,12 @@ on:
           walk: activity recreation must leave exactly one program thread, the bounded surface wait
           must report a frame that is really in flight, and the beat must draw.
         default: "false"
+      insets:
+        description: >-
+          "true" runs the no-inset-report proof instead of the lifecycle drive: the app launches with
+          every inset dispatch suppressed (as a ROM that reports nothing would), has to draw anyway,
+          and then has to set its padding exactly once when the reports start.
+        default: "false"
       no_accel:
         description: >-
           "true" asks the emulator for software emulation (-accel off) and skips the KVM setup, so an
@@ -136,7 +142,7 @@ jobs:
           echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
 
       - name: Install the APK and drive every screen
-        if: ${{ inputs.lifecycle != 'true' }}
+        if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' }}
         env:
           EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none' }}
         run: |
@@ -146,6 +152,14 @@ jobs:
       # The lifecycle proof is a separate drive because it destroys and recreates the activity on
       # purpose, which the screen walk must never do: a screen walk that recreates the activity is
       # measuring something else. Run 48456575956 is the record it exists for.
+      - name: Prove the app launches when the window never reports an inset
+        if: ${{ inputs.insets == 'true' }}
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+        run: |
+          bash .github/ci/emu-boot.sh
+          bash .github/ci/masrofy-insets.sh
+
       - name: Prove the render-thread lifecycle and the launch-cover beat
         if: ${{ inputs.lifecycle == 'true' }}
         env:
