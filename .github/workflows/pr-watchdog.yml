@@ -1,0 +1,43 @@
+name: pr watchdog
+# A reporter, not a gate. It is deliberately NOT on the required-checks list: it never blocks a
+# merge, it names the PRs that can never get a run of their own. A PR whose head has no check runs
+# and whose mergeable_state is not clean sits in a queue forever - nothing is red, so nothing gets
+# looked at, and "waiting for a verdict" becomes silently permanent.
+#
+# It never comments on a PR. A daily comment on a stuck PR is noise, noise gets muted, and a muted
+# check is the same as no check. The list goes in the job summary, and a non-empty list fails the
+# job so it shows up red the one way this repository looks at.
+on:
+  workflow_dispatch:
+  # Daily, at a quiet hour and off the hour so it does not queue behind the 03:00 nightly suite.
+  schedule:
+    - cron: '17 4 * * *'
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+
+concurrency:
+  group: pr-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watchdog:
+    name: pr watchdog (open PRs with no run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The self-test runs first, in the same job, so every scheduled run proves the detector can
+      # name the case it exists for before it tells us there is nothing to name. A reporter that has
+      # never named anything is indistinguishable from one that cannot.
+      - name: Detector self-test, then the live query
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node tools/pr-watchdog.mjs
