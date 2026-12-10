@@ -181,6 +181,20 @@ struct Case {
 // same silhouette is blurred natively at a radius one larger and the reader must report a difference.
 // invert says what a pass means: normally a difference is a failure, for the control a difference is
 // the pass and no difference is the failure.
+// The pixels of a canvas, copied out. A canvas is a coordinate system over ONE global framebuffer, so
+// comparing two canvases compares that buffer with itself and always agrees; two snapshots taken after
+// each draw are two real pictures. Found while writing shadowprobe.ruu, which needed the same thing.
+fn snapshot(c: &gfx::Canvas) -> Vec<uint32> {
+  var out: Vec<uint32> = Vec::new();
+  var y: int32 = 0;
+  while y < c.h {
+    var x: int32 = 0;
+    while x < c.w { out.push(gfx::px_get(c, x, y)); x += 1; }
+    y += 1;
+  }
+  return out;
+}
+
 fn one_case(cs: &Case, bad: &mut int64, index: &mut int64, dr: int32, invert: bool) -> int64 {
   let rgb: uint32 = 0x10203000;
   let w = cs.w;
@@ -238,15 +252,17 @@ fn one_case(cs: &Case, bad: &mut int64, index: &mut int64, dr: int32, invert: bo
   var ca = gfx::new_canvas(cs.cw, cs.ch);
   var cb = gfx::new_canvas(cs.cw, cs.ch);
   composite(&mut ca, &ref_blur, w, h, cs.ox, cs.oy, cs.k, rgb);
+  let pix_a = snapshot(&ca);
   composite(&mut cb, &nat, w, h, cs.ox, cs.oy, cs.k, rgb);
+  let pix_b = snapshot(&cb);
   var can_diff: int64 = 0;
   var first_x: int32 = 0 - 1;
   var first_y: int32 = 0 - 1;
   var py: int32 = 0;
-  while py < cs.ch {
+  while py < ca.h {
     var px: int32 = 0;
-    while px < cs.cw {
-      if gfx::px_get(&ca, px, py) != gfx::px_get(&cb, px, py) {
+    while px < ca.w {
+      if pix_a[(py * ca.w + px) as uint64] != pix_b[(py * ca.w + px) as uint64] {
         can_diff += 1;
         if first_x < 0 { first_x = px; first_y = py; }
       }
