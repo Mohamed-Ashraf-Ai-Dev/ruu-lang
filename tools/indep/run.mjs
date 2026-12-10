@@ -1,0 +1,387 @@
+// Differential runner for generated Ruu programs.
+//
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+//   node tools/indep/run.mjs --seed 1 --count 50 [--backends js,llvm,wasm] [--timeout 15000]
+//                            [--out DIR] [--only UNIT] [--units N] [--no-shrink] [--slow 90000]
+//
+// For every seed it generates a program whose answer the model computed (tools/indep/gen.mjs),
+// then compares three things:
+//
+//   1. the model against the interpreter (`ruu run`), on stdout lines and exit status;
+//   2. the model against each compiled backend, the same way;
+//   3. each compiled backend against the interpreter, on stdout bytes, exit status and the
+//      trap (message, line, column), exactly as conformance/run.js compares.
+//
+// A disagreement between backends is not automatically a bug on the compiled side, and a
+// disagreement with the model is not automatically a bug in the compiler: the model is written
+// from docs/REFERENCE.md and the finding records what the reference says, so the judgement can
+// be made from the evidence instead of from which side ran.
+//
+// Every backend is run twice, so a program whose own output changes is `nondet` rather than a
+// pass. A run that hits the timeout is retried with the long timeout: a program that finishes
+// then is `slow` (reported with its time), not a `hang`.
+//
+// Exit status: 0 when every seed came back clean or REFUSED, 1 when any finding was recorded.
+
+import { spawnSync } from 'node:child_process';
+import { readFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { genProgram, assemble, UNIT_NAMES } from './gen.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const ROOT = resolve(HERE, '..', '..');
+export const CLI = join(ROOT, 'bin', 'ruu.js');
+
+export function sh(cmd, argv, opts = {}) {
+  const started = Date.now();
+  const r = spawnSync(cmd, argv, {
+    encoding: 'buffer', timeout: opts.timeout ?? 30000, maxBuffer: 64 << 20, cwd: opts.cwd,
+  });
+  return {
+    status: r.status, signal: r.signal, timedOut: r.error?.code === 'ETIMEDOUT',
+    stdout: r.stdout ?? Buffer.alloc(0), stderr: (r.stderr ?? Buffer.alloc(0)).toString('utf8'),
+    error: r.error && r.error.code !== 'ETIMEDOUT' ? String(r.error.message) : null,
+    ms: Date.now() - started,
+  };
+}
+
+// A trap is `<file>:<line>:<col>: runtime error <message>` on stderr. The file part is not
+// compared (backends print it differently); message, line and column are.
+export function parseTrap(stderr) {
+  const m = stderr.match(/^.*?:(\d+):(\d+): runtime error (.*)$/m);
+  return m ? { line: Number(m[1]), col: Number(m[2]), message: m[3].trim() } : null;
+}
+export const isLocated = (stderr) => /:\d+:\d+: .*error\[/.test(stderr);
+export const isBackendRefusal = (stderr) => /:\d+:\d+: error\[E-BACKEND\]/.test(stderr);
+
+const linesOf = (buf) => {
+  const s = buf.toString('utf8');
+  if (s === '') return [];
+  const ls = s.split('\n');
+  if (ls[ls.length - 1] === '') ls.pop();
+  return ls;
+};
+
+// A fresh working directory with the program in it as prog.ruu, the conformance cwd contract:
+// every execution gets its own empty directory, so fs:: and relative paths see the same sandbox
+// on every backend and no run sees another run's files.
+function freshDir(programPath, root) {
+  const d = mkdtempSync(join(root, 'wd-'));
+  copyFileSync(programPath, join(d, 'prog.ruu'));
+  return d;
+}
+
+export function runInterp(programPath, root, timeout) {
+  const wd = freshDir(programPath, root);
+  try {
+    const r = sh(process.execPath, [CLI, 'run', '--cap=args,env', 'prog.ruu'], { cwd: wd, timeout });
+    return { ...r, trap: parseTrap(r.stderr) };
+  } finally { rmSync(wd, { recursive: true, force: true }); }
+}
+
+export function build(programPath, backend, root, timeout) {
+  const wd = freshDir(programPath, root);
+  const out = join(root, `out-${backend}-${Math.random().toString(36).slice(2, 8)}`);
+  try {
+    const b = sh(process.execPath, [CLI, 'build', '--cap=args,env', 'prog.ruu', `--backend=${backend}`, `--out=${out}`], { cwd: wd, timeout });
+    const runLine = b.stdout.toString('utf8').match(/^run it with: (.*)$/m);
+    if (b.status !== 0 || !runLine) return { ok: false, build: b, out };
+    const parts = runLine[1].trim().split(/\s+/);
+    const cmd = parts[0] === 'node' ? process.execPath : resolve(wd, parts[0]);
+    const argv = parts[0] === 'node' ? parts.slice(1).map((p) => resolve(wd, p)) : parts.slice(1);
+    const runWd = mkdtempSync(join(root, 'run-'));
+    try {
+      const r = sh(cmd, argv, { cwd: runWd, timeout });
+      return { ok: true, build: b, run: { ...r, trap: parseTrap(r.stderr) }, cmd: [cmd, ...argv] };
+    } finally { rmSync(runWd, { recursive: true, force: true }); }
+  } finally { rmSync(wd, { recursive: true, force: true }); }
+}
+
+// Run an already-built artifact again, in a fresh directory: the determinism check must ask
+// whether the program prints the same thing twice, not whether the build is reproducible.
+export function rerun(cmd, root, timeout) {
+  const wd = mkdtempSync(join(root, 'rerun-'));
+  try {
+    const r = sh(cmd[0], cmd.slice(1), { cwd: wd, timeout });
+    return { ...r, trap: parseTrap(r.stderr) };
+  } finally { rmSync(wd, { recursive: true, force: true }); }
+}
+
+export function check(programPath, timeout) {
+  const wd = freshDir(programPath, ROOT);
+  try {
+    const r = sh(process.execPath, [CLI, 'check', 'prog.ruu'], { cwd: wd, timeout });
+    return { ...r };
+  } finally { rmSync(wd, { recursive: true, force: true }); }
+}
+
+// ---- comparison ----
+export function firstDiffLine(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if (a[i] !== b[i]) return { index: i, left: a[i] ?? null, right: b[i] ?? null };
+  }
+  return null;
+}
+
+// Compare a run against the model's expectation. Returns null when they agree, else a detail.
+export function vsModel(run, expected) {
+  const got = linesOf(run.stdout);
+  if (expected.trap) {
+    if (run.timedOut) return { cls: 'hang', detail: 'timed out, model expects a trap' };
+    const t = run.trap;
+    if (!t) return { cls: 'model-trap', detail: `model expects trap [${expected.trap.code}] ${expected.trap.message}, got no trap (exit ${run.status})` };
+    const want = `[${expected.trap.code}] ${expected.trap.message}`;
+    if (t.message !== want) return { cls: 'model-trap', detail: `trap message: model ${JSON.stringify(want)} got ${JSON.stringify(t.message)}` };
+    if (run.status === 0) return { cls: 'model-exit', detail: 'trapped but exited 0' };
+    if (JSON.stringify(got) !== JSON.stringify(expected.lines)) {
+      const d = firstDiffLine(expected.lines, got);
+      return { cls: 'model-stdout', detail: `output before the trap differs at line ${d.index + 1}: model ${JSON.stringify(d.left)} got ${JSON.stringify(d.right)}` };
+    }
+    return null;
+  }
+  if (run.timedOut) return { cls: 'hang', detail: 'timed out' };
+  if (run.status !== expected.exit) return { cls: 'model-exit', detail: `exit: model ${expected.exit} got ${run.status}${run.trap ? ` (trap ${run.trap.message})` : ''}` };
+  if (JSON.stringify(got) !== JSON.stringify(expected.lines)) {
+    const d = firstDiffLine(expected.lines, got);
+    if (d && d.right === null && got.length < expected.lines.length) {
+      return { cls: 'model-stdout', detail: `silent loss: ${expected.lines.length - got.length} line(s) missing after line ${d.index} (exit ${run.status})` };
+    }
+    return { cls: 'model-stdout', detail: `line ${d ? d.index + 1 : '?'}: model ${JSON.stringify(d?.left)} got ${JSON.stringify(d?.right)}` };
+  }
+  return null;
+}
+
+// Compare a backend against the interpreter, on bytes, status and trap location.
+export function vsRef(ref, got) {
+  const d = [];
+  if (!ref.stdout.equals(got.stdout)) {
+    const a = linesOf(ref.stdout), b = linesOf(got.stdout);
+    const f = firstDiffLine(a, b);
+    d.push(f ? `stdout line ${f.index + 1}: interpreter ${JSON.stringify(f.left)} backend ${JSON.stringify(f.right)}`
+      : `stdout differs in bytes only (${ref.stdout.length} vs ${got.stdout.length})`);
+  }
+  if (ref.status !== got.status || ref.signal !== got.signal) d.push(`exit: interpreter ${ref.status ?? ref.signal} backend ${got.status ?? got.signal}`);
+  const f = (t) => (t ? `${t.line}:${t.col} ${t.message}` : 'no trap');
+  if (JSON.stringify(ref.trap) !== JSON.stringify(got.trap)) {
+    d.push(JSON.stringify(ref.trap) === JSON.stringify(got.trap) ? '' : `trap: interpreter ${f(ref.trap)} backend ${f(got.trap)}`);
+  }
+  return d.length ? d.join('; ') : null;
+}
+
+// ---- one seed ----
+export function runSeed(seed, opts) {
+  const root = opts.root;
+  const program = genProgram(seed, { only: opts.only, units: opts.units });
+  const dir = join(root, `s${seed}`);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'program.ruu');
+  writeFileSync(file, program.source);
+  const res = { seed, units: program.units.map((u) => u.name), findings: [], refused: {}, slow: {} };
+
+  const ck = check(file, opts.timeout);
+  if (ck.status !== 0) {
+    if (ck.timedOut) res.findings.push({ cls: 'check-hang', detail: 'ruu check timed out' });
+    else if (!isLocated(ck.stderr)) res.findings.push({ cls: 'check-crash', detail: ck.stderr.split('\n').slice(0, 4).join(' | ') });
+    else res.findings.push({ cls: 'invalid', detail: ck.stderr.split('\n').slice(0, 2).join(' | ') });
+    res.program = program;
+    res.file = file;
+    return res;
+  }
+
+  const ref = runInterp(file, root, opts.timeout);
+  if (ref.timedOut) {
+    const again = runInterp(file, root, opts.slow);
+    if (again.timedOut) res.findings.push({ cls: 'hang', target: 'interpreter', detail: `still running after ${opts.slow} ms` });
+    else { res.slow.interpreter = again.ms; res.ref = again; }
+  }
+  if (!res.ref) res.ref = ref;
+  if (res.ref && !res.slow.interpreter) {
+    const d = vsModel(res.ref, program.expected);
+    if (d) res.findings.push({ ...d, target: 'interpreter' });
+  }
+
+  for (const backend of opts.backends) {
+    const b = build(file, backend, root, opts.timeout);
+    if (!b.ok) {
+      if (b.build.timedOut) {
+        const again = build(file, backend, root, opts.slow);
+        if (again.ok) { res.slow[backend] = again.run.ms; res.backends = { ...(res.backends ?? {}), [backend]: again }; }
+        else res.findings.push({ cls: 'hang', target: backend, detail: `build still running after ${opts.slow} ms` });
+        continue;
+      }
+      if (isBackendRefusal(b.build.stderr)) {
+        res.refused[backend] = b.build.stderr.split('\n').find((l) => /E-BACKEND/.test(l))?.trim() ?? 'E-BACKEND';
+        continue;
+      }
+      res.findings.push({ cls: 'build-failed', target: backend, detail: b.build.stderr.split('\n').slice(0, 3).join(' | ') });
+      continue;
+    }
+    let run = b.run;
+    if (run.timedOut) {
+      const again = build(file, backend, root, opts.slow);
+      if (again.ok && !again.run.timedOut) { res.slow[backend] = again.run.ms; run = again.run; }
+      else { res.findings.push({ cls: 'hang', target: backend, detail: `still running after ${opts.slow} ms` }); continue; }
+    }
+    res.backends = { ...(res.backends ?? {}), [backend]: run };
+    // determinism: the same artifact run again must print the same bytes and exit the same way
+    const againRun = rerun(b.cmd, root, opts.timeout);
+    if (!againRun.timedOut) {
+      if (!againRun.stdout.equals(run.stdout) || againRun.status !== run.status) {
+        res.findings.push({ cls: 'nondet', target: backend, detail: `two runs of the same program differ: ${JSON.stringify(linesOf(run.stdout).slice(0, 3))} vs ${JSON.stringify(linesOf(againRun.stdout).slice(0, 3))}` });
+      }
+    }
+    // the interpreter is checked the same way: two runs, same bytes
+    const ref2 = runInterp(file, root, opts.timeout);
+    if (!ref2.timedOut && (!ref2.stdout.equals(res.ref.stdout) || ref2.status !== res.ref.status)) {
+      res.findings.push({ cls: 'nondet', target: 'interpreter', detail: `two runs of the same program differ: ${JSON.stringify(linesOf(res.ref.stdout).slice(0, 3))} vs ${JSON.stringify(linesOf(ref2.stdout).slice(0, 3))}` });
+    }
+    const vsm = vsModel(run, program.expected);
+    if (vsm) res.findings.push({ ...vsm, target: backend });
+    const vsr = vsRef(res.ref, run);
+    if (vsr) res.findings.push({ cls: 'diff', target: backend, detail: vsr });
+  }
+
+  res.program = program;
+  res.file = file;
+  return res;
+}
+
+// ---- shrinking: drop units while the same finding survives ----
+export function shrink(res, finding, opts) {
+  if (res.units.length < 2) return { units: res.units, source: res.program.source };
+  let units = res.program.units.slice();
+  let best = { units, source: assemble(units) };
+  const reproduces = (src) => {
+    const dir = mkdtempSync(join(opts.root, 'shrink-'));
+    const f = join(dir, 'program.ruu');
+    writeFileSync(f, src);
+    try {
+      const ck = check(f, opts.timeout);
+      if (ck.status !== 0) return false;
+      if (finding.target === 'interpreter') {
+        const r = runInterp(f, opts.root, opts.timeout);
+        const d = vsModel(r, genProgram(res.seed, { only: opts.only, units: opts.units }).expected);
+        return !!d && d.cls === finding.cls;
+      }
+      const b = build(f, finding.target, opts.root, opts.timeout);
+      if (!b.ok) return finding.cls === 'build-failed';
+      const d = vsModel(b.run, res.program.expected);
+      if (d && d.cls === finding.cls) return true;
+      if (finding.cls === 'diff') {
+        const ref = runInterp(f, opts.root, opts.timeout);
+        return !!vsRef(ref, b.run);
+      }
+      return false;
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  for (let i = units.length - 1; i >= 0; i--) {
+    const trial = units.filter((_, k) => k !== i);
+    if (!trial.length) continue;
+    const src = assemble(trial);
+    if (reproduces(src)) { units = trial; best = { units, source: src }; }
+  }
+  return best;
+}
+
+// ---- main ----
+function parseArgs(argv) {
+  const a = { seed: 1, count: 10, backends: ['js', 'llvm', 'wasm'], timeout: 20000, slow: 90000, out: join(ROOT, 'indep-findings'), shrink: true, only: null, units: undefined, quiet: false, minPerUnit: 0 };
+  for (let i = 0; i < argv.length; i++) {
+    const v = argv[i];
+    const next = () => argv[++i];
+    if (v === '--seed') a.seed = Number(next());
+    else if (v === '--count') a.count = Number(next());
+    else if (v === '--backends') a.backends = next().split(',').filter(Boolean);
+    else if (v === '--timeout') a.timeout = Number(next());
+    else if (v === '--slow') a.slow = Number(next());
+    else if (v === '--out') a.out = resolve(next());
+    else if (v === '--only') a.only = next();
+    else if (v === '--units') a.units = Number(next());
+    else if (v === '--min-per-unit') a.minPerUnit = Number(next());
+    else if (v === '--no-shrink') a.shrink = false;
+    else if (v === '--quiet') a.quiet = true;
+    else if (v === '--help' || v === '-h') { console.log('see the header of tools/indep/run.mjs'); process.exit(0); }
+    else { console.error(`unknown option ${v}`); process.exit(2); }
+  }
+  return a;
+}
+
+const invokedDirectly = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) {
+  const opts = parseArgs(process.argv.slice(2));
+  const root = mkdtempSync(join(tmpdir(), 'ruu-indep-'));
+  opts.root = root;
+  process.on('exit', () => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(opts.out, { recursive: true });
+  const seen = new Map();
+  // Coverage is a property of the budget, not a hope of the weights: a construct that never
+  // appears was never tested, and a run that reports "no findings" about it is reporting nothing.
+  // Counts accumulate in <out>/coverage.json so a budget split across several invocations is
+  // judged as one budget.
+  const covFile = join(opts.out, 'coverage.json');
+  let coverage = {};
+  try { coverage = JSON.parse(readFileSync(covFile, 'utf8')); } catch { coverage = {}; }
+  const bump = (units) => { for (const u of units) { const k = String(u).split('#')[0]; coverage[k] = (coverage[k] ?? 0) + 1; } };
+  const counts = { clean: 0, refused: 0, slow: 0, findings: 0, invalid: 0, dropped: 0 };
+  const dropList = [];
+  for (let s = opts.seed; s < opts.seed + opts.count; s++) {
+    const res = runSeed(s, opts);
+    bump(res.units ?? []);
+    for (const d of res.program?.drops ?? []) { counts.dropped++; dropList.push({ seed: s, ...d }); }
+    const real = res.findings.filter((f) => f.cls !== 'invalid');
+    if (res.findings.some((f) => f.cls === 'invalid')) counts.invalid++;
+    if (Object.keys(res.refused).length) counts.refused++;
+    if (Object.keys(res.slow).length) counts.slow++;
+    if (!real.length) counts.clean++;
+    for (const f of res.findings) {
+      counts.findings++;
+      const sig = `${f.cls}|${f.target ?? '-'}|${(f.detail ?? '').slice(0, 120)}`;
+      const dup = seen.get(sig);
+      if (dup) { dup.seeds.push(s); continue; }
+      const rec = { seed: s, ...f, units: res.units, refused: res.refused, seeds: [s] };
+      seen.set(sig, rec);
+      if (f.cls === 'invalid') { rec.source = res.program.source; rec.detail = f.detail; }
+      if (opts.shrink && f.cls !== 'invalid' && f.cls !== 'hang' && res.program) {
+        try { rec.shrunk = shrink(res, f, opts); } catch { /* shrinking is best effort; the seed reproduces */ }
+      }
+      const d = join(opts.out, `${f.cls}-${f.target ?? 'check'}-seed${s}`);
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, 'program.ruu'), rec.shrunk?.source ?? res.program.source);
+      writeFileSync(join(d, 'meta.json'), JSON.stringify({ seed: s, class: f.cls, target: f.target ?? null, detail: f.detail, units: res.units, refused: res.refused, model: res.program.expected, got: { exit: res.ref?.status, lines: res.ref ? linesOf(res.ref.stdout) : null, backend: res.backends?.[f.target] ? linesOf(res.backends[f.target].stdout) : null }, repro: `node tools/indep/run.mjs --seed ${s} --count 1 --backends ${opts.backends.join(',')}` }, null, 2));
+      if (!opts.quiet) console.log(`FINDING ${f.cls}${f.target ? ` [${f.target}]` : ''} seed ${s}: ${f.detail}`);
+    }
+    if (!opts.quiet && !real.length && !Object.keys(res.refused).length) process.stdout.write(`seed ${s}: clean (${res.units.join(', ')})\n`);
+    else if (!opts.quiet && !real.length) process.stdout.write(`seed ${s}: ${Object.keys(res.refused).map((b) => `${b}=REFUSED`).join(' ')}\n`);
+  }
+  const classes = {};
+  for (const r of seen.values()) classes[r.cls] = (classes[r.cls] ?? 0) + 1;
+  console.log(`\n${opts.count} programs (seeds ${opts.seed}..${opts.seed + opts.count - 1}) x backends ${opts.backends.join(',')}`);
+  console.log(`clean ${counts.clean}, with a REFUSED column ${counts.refused}, slow ${counts.slow}, invalid ${counts.invalid}, findings ${counts.findings}, units dropped while generating ${counts.dropped} (${Object.entries(classes).map(([k, v]) => `${k}:${v}`).join(', ') || 'none'})`);
+  writeFileSync(covFile, JSON.stringify(coverage, null, 2));
+  const all = UNIT_NAMES.slice().sort();
+  const seenTypes = all.filter((n) => (coverage[n] ?? 0) > 0).length;
+  console.log(`coverage: ${seenTypes}/${all.length} unit types exercised so far (counts accumulate in ${covFile})`);
+  if (opts.minPerUnit > 0) {
+    const short = all.filter((n) => (coverage[n] ?? 0) < opts.minPerUnit);
+    const lowest = all.slice().sort((a, b) => (coverage[a] ?? 0) - (coverage[b] ?? 0) || a.localeCompare(b)).slice(0, 8);
+    console.log(`lowest coverage: ${lowest.map((n) => `${n}=${coverage[n] ?? 0}`).join(', ')}`);
+    if (short.length) {
+      console.log(`SHORTFALL: ${short.length} of ${all.length} unit types are below the declared minimum of ${opts.minPerUnit}: ${short.map((n) => `${n}=${coverage[n] ?? 0}`).join(', ')}`);
+      console.log('A run that never exercised a construct has not tested it; this budget is not evidence about the units named above.');
+      process.exit(2);
+    }
+    console.log(`coverage minimum met: every one of ${all.length} unit types appeared at least ${opts.minPerUnit} times`);
+  }
+  // A dropped unit is a construct that was never tested. It is a hard failure, not a count: the
+  // try/catch that swallows a throwing generator is how 8.7% of draws vanished while every run
+  // reported clean, and an exit code is the only thing that stops that from happening quietly.
+  if (counts.dropped > 0) {
+    for (const d of dropList.slice(0, 10)) console.log(`DROPPED seed ${d.seed}: ${d.name}: ${d.error}${d.stack ? ` [${d.stack}]` : ''}`);
+    console.log(`DROPPED: ${counts.dropped} unit draw(s) threw while generating, so those constructs were never tested. Fix the generator; a run that drops units is not evidence about them.`);
+    process.exit(2);
+  }
+  process.exit(counts.findings ? 1 : 0);
+}

@@ -33,9 +33,19 @@ const argOf = (name, dflt) => {
   return hit ? hit.slice(name.length + 3) : dflt;
 };
 const json = process.argv.includes('--json');
-const n = Number(argOf('n', '100000'));
-const only = argOf('backend', '');
+let n = Number(argOf('n', '100000'));
+let only = argOf('backend', '');
 const threshold = 8; // bytes per iteration a freed shape may still show
+// Two tiers, because they answer different questions and a check that says "no leaks" when it
+// cannot see 27 B/iteration is lying. The fast tier is the one that can run on every pull
+// request: one pair at n and 2n, which resolves regressions above roughly 100 B/iteration and
+// reports everything below that as zero - a lower bound, not a claim. The slow tier is one large
+// pair, 500,000 against 1,000,000, on llvm only, for the shapes registered as freed; that is the
+// tier whose zero is a claim. Both directions were measured on the stringloop shape, which leaks
+// 27.2 B/iteration: zero in the fast tier, a failure in the slow tier.
+const tier = argOf('tier', 'fast');
+const requireFreed = argOf('require-freed', '').split(',').filter(Boolean);
+if (tier === 'slow') { only = only || 'llvm'; n = Number(argOf('n', '500000')); }
 
 const SHAPES = [
   { shape: 'vecint', expect: 'freed', what: 'Vec<int32> local, 8 pushes, dropped' },
@@ -48,7 +58,16 @@ const SHAPES = [
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
   { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
+  // Both of these are expected to leak today, so they are registered as 'leaks': the number is
+  // printed and compared, and the run does not fail on it. A shape listed as 'freed' is enforced.
+  { shape: 'structcopy', expect: 'leaks', what: 'a struct holding an int64 and a 3-element Vec, copied out of a Vec in a loop' },
+  { shape: 'stringloop', expect: 'leaks', what: 'a bare string created per call and reassigned in the base scope' },
 ];
+
+const SHAPES_RUN = tier === 'slow'
+  ? SHAPES.filter((s) => s.expect === 'freed' || requireFreed.includes(s.shape))
+  : SHAPES;
+const expectOf = (s) => (requireFreed.includes(s.shape) ? 'freed' : s.expect);
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-leakcheck-'));
 const build = (backend, out) => {
@@ -93,16 +112,16 @@ function peak(cmd, args) {
 const rows = [];
 for (const b of BACKENDS) {
   if (only && b.name !== only) continue;
-  for (const s of SHAPES) {
-    if (b.error) { rows.push({ backend: b.name, ...s, error: b.error }); continue; }
+  for (const s of SHAPES_RUN) {
+    if (b.error) { rows.push({ backend: b.name, ...s, expect: expectOf(s), error: b.error }); continue; }
     const a = peak(b.cmd, [...b.pre, s.shape, String(n)]);
     const c = peak(b.cmd, [...b.pre, s.shape, String(n * 2)]);
     if (typeof a !== 'number' || typeof c !== 'number') {
-      rows.push({ backend: b.name, ...s, error: (a.err || c.err || 'run failed') });
+      rows.push({ backend: b.name, ...s, expect: expectOf(s), error: (a.err || c.err || 'run failed') });
       continue;
     }
     const perIter = (c - a) / n;
-    rows.push({ backend: b.name, ...s, peakN: a, peak2N: c, perIter });
+    rows.push({ backend: b.name, ...s, expect: expectOf(s), peakN: a, peak2N: c, perIter });
   }
 }
 
@@ -111,10 +130,17 @@ if (json) {
   console.log(JSON.stringify({ n, threshold, rows }, null, 2));
 } else {
   console.log(`leak check: peak RSS at n=${n} and n=${n * 2}, difference per iteration`);
-  console.log(`bar: every shape must stay under ${threshold} B/iteration on the llvm backend (exact);`);
+  if (tier === 'slow') {
+    console.log('slow tier: llvm only, one large pair; this is the tier whose zero is a claim');
+  } else {
+    console.log('fast tier: one pair at n and 2n. It resolves regressions above about 100 B/iteration;');
+    console.log('           anything below that reads as zero, which is a lower bound and not a claim.');
+    console.log('           Use --tier=slow for the zero claims (llvm, 500,000 against 1,000,000).');
+  }
+  console.log(`bar: every shape registered freed must stay under ${threshold} B/iteration on the llvm backend (exact);`);
   console.log(`     node-hosted rows are node's peak RSS, an upper bound, and never pass or fail`);
-  console.log(`shapes (${SHAPES.length}):`);
-  for (const s of SHAPES) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
+  console.log(`shapes (${SHAPES_RUN.length}):`);
+  for (const s of SHAPES_RUN) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
   console.log('');
   console.log('backend      shape          expect  peak(n)  peak(2n)  B/iteration  result');
   for (const r of rows) {
