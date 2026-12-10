@@ -23,6 +23,7 @@ import { VALUE_ONLY } from './value_only.js';
 import { dirname, resolve, relative } from 'node:path';
 import { UnsupportedByBackend } from './errors.js';
 import { takesValue, movesValue } from '../ir/takes.js';
+import { pipeGone } from './pipe_gone.js';
 
 const CONCURRENCY = readFileSync(new URL('../interpreter/concurrency.js',import.meta.url),'utf8');
 const RUNTIME_SRC = readFileSync(new URL('./runtime.js', import.meta.url), 'utf8');
@@ -32,9 +33,16 @@ const RUNTIME_SRC = readFileSync(new URL('./runtime.js', import.meta.url), 'utf8
 // has one source, and the emitted artifact carries a literal instead of an import. If this ever
 // stops matching, the build fails loudly with a missing ./value_only.js rather than running with
 // an empty set.
+//
+// The closed-pipe predicate is injected the same way and for the same reason: a build output has
+// no compiler beside it, so the artifact gets the function's own source rather than a second
+// spelling of the errno list that decides when a closed reader ends the program at 141.
 const RUNTIME = RUNTIME_SRC.replace(
   "import { VALUE_ONLY } from './value_only.js';",
   `const VALUE_ONLY = new Set(${JSON.stringify([...VALUE_ONLY])});`,
+).replace(
+  "import { pipeGone } from './pipe_gone.js';",
+  `const pipeGone = ${pipeGone.toString()};`,
 );
 
 // The directory of the file the program came from, for the fs:: sandbox.

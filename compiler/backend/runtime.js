@@ -7,7 +7,9 @@
 // tag, vals}, tuple = {$t}, reference = {$r: {get, set}, $t}.
 //
 // This file is copied verbatim into the build output as ruu-runtime.mjs, so it imports only
-// what node itself provides - crypto, the filesystem, paths - and nothing from the compiler.
+// what node itself provides - crypto, the filesystem, paths - and nothing from the compiler. The
+// two compiler imports below are the exception: the js backend replaces each of them with the
+// definition it names when it copies the file, so the artifact imports neither.
 
 // The emitted program is an ES module, where `require` is not defined. Node's own modules are
 // reached through createRequire, which works the same whether this file is loaded as a module
@@ -27,8 +29,14 @@ const nodeRequire = (() => {
 // A closed pipe on stdout is normal termination, and it is the termination a native program
 // gets from SIGPIPE: 128+13, silently. A closed stderr is ignored and the program carries on,
 // because stderr is not the output the reader asked for. Every backend does the same.
+//
+// Which errors mean "the reader is gone" is decided in one place, ./pipe_gone.js, because Node
+// does not report a closed reader with one errno. This file is copied into a build output, where
+// that module is not there to import, so the js backend writes the definition in over the import
+// line below, the same way it inlines VALUE_ONLY.
+import { pipeGone } from './pipe_gone.js';
 if (typeof process !== 'undefined' && process.versions?.node) {
-  const pipeError = (fd) => (error) => { if(error?.code === 'EPIPE'){ if(fd===1)process.exit(141); return; } throw error; };
+  const pipeError = (fd) => (error) => { if(pipeGone(error)){ if(fd===1)process.exit(141); return; } throw error; };
   process.stdout.on('error',pipeError(1));process.stderr.on('error',pipeError(2));
 }
 

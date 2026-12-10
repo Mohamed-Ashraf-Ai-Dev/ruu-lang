@@ -16,6 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { UnsupportedByBackend } from './errors.js';
+import { pipeGone } from './pipe_gone.js';
 import { llvmInternals } from './llvm.js';
 import { sourceDir as sourceDirOf } from './js.js';
 import { wasmHtml } from './wasm_html.js';
@@ -23,6 +24,11 @@ import { ruuWasmImports } from './wasm_host.js';
 
 const { Generator, RUU_RT_C, findZig, fsDefines, fsRootDef, capDefines } = llvmInternals;
 
+// The four harnesses below all decide "the reader of this stream is gone" in order to end a run at
+// 141. They are emitted text, so they cannot import the compiler: the predicate's own source
+// (compiler/backend/pipe_gone.js) is written into each of them with pipeGone.toString(), which
+// keeps one definition of which errno means that instead of four that can drift apart.
+//
 // The harness is copied verbatim into the build output, so it must not import anything
 // beyond node builtins. It reads program.wasm from its own directory.
 const HARNESS = `// Runs the wasm32-wasi program built by \`ruu build --backend=wasm\`.
@@ -39,8 +45,9 @@ if (isMainThread) {
  // A closed reader is not always reported as EPIPE: Node surfaces ECONNRESET when the other end
  // goes away mid-write, and ERR_STREAM_DESTROYED when the stream was destroyed under it. All three
  // mean the same thing here - the reader is gone - and treating only EPIPE as that turned a closed
- // pipe into a harness crash with an exit code of 70.
- const pipeGone=e=>e?.code==='EPIPE'||e?.code==='ECONNRESET'||e?.code==='ERR_STREAM_DESTROYED';
+ // pipe into a harness crash with an exit code of 70. Which codes count is decided in one place,
+ // compiler/backend/pipe_gone.js, and the harness cannot import it, so its source is written in.
+ const pipeGone=${pipeGone.toString()};
  const parentPipe=(fd)=>(error)=>{if(pipeGone(error)){if(fd===1)process.exit(141);return;}throw error;};
  process.stdout.on('error',parentPipe(1));process.stderr.on('error',parentPipe(2));
  const nap=new Int32Array(new SharedArrayBuffer(4));
@@ -72,7 +79,7 @@ const bytes = readFileSync(new URL('./program.wasm', import.meta.url));
 let memory;
 const imports={...wasi.wasiImport};
 const sleep=new Int32Array(new SharedArrayBuffer(4));
-const pipeGone=e=>e?.code==='EPIPE'||e?.code==='ECONNRESET'||e?.code==='ERR_STREAM_DESTROYED';
+const pipeGone=${pipeGone.toString()};
 const originalWrite=imports.fd_write;
 imports.fd_write=(fd,iovs,count,written)=>{
  if(fd!==1 && fd!==2)return originalWrite(fd,iovs,count,written);
@@ -168,7 +175,7 @@ const wasi = new WASI({ version: 'preview1', args: [], env: { RUU_CWD: process.c
 const bytes = readFileSync(new URL('./program.wasm', import.meta.url));
 let memory = null;
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
-const pipeGone = (e) => e?.code === 'EPIPE' || e?.code === 'ECONNRESET' || e?.code === 'ERR_STREAM_DESTROYED';
+const pipeGone = ${pipeGone.toString()};
 // A pipe can be full: writeSync then throws EAGAIN or writes only part, and the C library gives up
 // on the first short or failed write, which truncated piped output. Keep going until all is out.
 const fdWrite = (fd, iovs, iovsLen, nwritten) => {
@@ -261,7 +268,7 @@ host.exports = () => instance.exports; // for hosts that measure or poke the mod
 const ruu = ruuWasmImports(manifest, host, () => instance.exports);
 // Both stdio directions are the harness's own: node:wasi's view of the wasm memory goes stale
 // when the program grows the heap inside a call, which crashes or hangs the host.
-const pipeGone = (e) => e?.code === 'EPIPE' || e?.code === 'ECONNRESET' || e?.code === 'ERR_STREAM_DESTROYED';
+const pipeGone = ${pipeGone.toString()};
 const stdio = (memory) => ({
  fd_read: (fd, iovs, iovsLen, nread) => {
   if (fd !== 0) return wasi.wasiImport.fd_read(fd, iovs, iovsLen, nread);
