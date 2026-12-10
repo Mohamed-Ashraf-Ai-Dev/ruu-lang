@@ -188,6 +188,31 @@ jobs:
       - name: No tracked bytecode
         run: node tools/tracked-cache-check.mjs
 
+      # tests/site_e2e.mjs builds examples/site/shop with `ruu site build`, serves the output over
+      # a local http server and drives it in headless Chrome: 24 checks in about 20 seconds, on the
+      # site's own router, forms, local storage and 404 handling. Nothing ran it - not a workflow,
+      # not an npm script - so the tree carried a suite that no gate reached, which reads as
+      # coverage and is not.
+      #
+      # It runs here, in the job a push and a pull request both get, because 20 s is cheap enough
+      # that leaving it unwired is not a judgement call. Not a lane: it is not a *.test.js file and
+      # it reports its own count. Not a job of its own: a job that runs one 20 s script pays the
+      # whole toolchain - zig, the vendored archives, the shim - to run it. The browser is the
+      # runner image's Chrome, which tests/chrome_driver.mjs finds by name; if it is missing the
+      # script throws instead of skipping, which is the behaviour wanted from a gate.
+      - name: Site end-to-end in headless Chrome
+        run: node tests/site_e2e.mjs "$RUNNER_TEMP/site-shots"
+
+      # A red in the step above is a page: the shots are what says which one. Only on failure, so
+      # a green run uploads nothing.
+      - name: Keep the site screenshots when this job fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-e2e-shots
+          path: ${{ runner.temp }}/site-shots
+          if-no-files-found: warn
+
   # std_differential runs about 130 s whole, which is longer than a job should pay for one suite.
   # The suite takes RUU_STD_DIFF_SLICE=i/n and splits its names by index over one list, so the
   # slices are disjoint and their union is every generated call. The count comes from the matrix
