@@ -1,0 +1,36 @@
+// The returned-string contract, one case per mode, so the two properties it pins are asserted rather
+// than re-derived:
+//   1. bound and unbound are identical block for block, so the caller's binding is not the variable;
+//   2. a callee that concatenates leaks ONE block, not two - its own temporary IS freed, its result is
+//      not. Only visible by running the concat callee against the plain one.
+// An explicit `return` does not free the returned string: the leaked site lands in the callee's frame
+// (to_string's for fresh, concat's for concat), one site, every call.
+fn fresh(n: int64) -> string { return to_string(n); }
+fn concat(n: int64) -> string { return to_string(n) + "xx"; }
+
+fn main() -> Result<()> {
+  let args = os::args();
+  let mode = args[0];
+  let n = string::parse_int(args[1])?;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    if mode == "fresh-bound" {
+      let a = fresh(i);
+      acc += string::char_len(a) as int64;
+    } else if mode == "fresh-unbound" {
+      acc += string::char_len(fresh(i)) as int64;
+    } else if mode == "concat-bound" {
+      let b = concat(i);
+      acc += string::char_len(b) as int64;
+    } else if mode == "concat-unbound" {
+      acc += string::char_len(concat(i)) as int64;
+    } else {
+      print("unknown mode: " + mode);
+      return core::ok(());
+    }
+    i += 1;
+  }
+  print("acc=" + to_string(acc));
+  return core::ok(());
+}
