@@ -64,9 +64,9 @@
 //   node tools/leak-check.mjs --n=10000       # smaller loop (faster, less sensitive)
 //   node tools/leak-check.mjs --json
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, readdirSync, copyFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measure } from './leak/measure.mjs';
 
@@ -263,7 +263,7 @@ function peak(cmd, args) {
 const mtrackSo = join(work, 'mtrack.so');
 const mtrackBuild = (() => {
   for (const cc of [process.env.CC || 'cc', 'cc', 'gcc']) {
-    const r = spawnSync(cc, ['-shared', '-fPIC', '-O1', '-o', mtrackSo, join(root, 'tools/leak/mtrack_live.c')], { encoding: 'utf8' });
+    const r = spawnSync(cc, ['-shared', '-fPIC', '-O1', '-o', mtrackSo, process.env.LEAK_MTRACK_SRC || join(root, 'tools/leak/mtrack_live.c')], { encoding: 'utf8' });
     if (r.status === 0) return null;
   }
   return 'no C compiler could build tools/leak/mtrack_live.c';
@@ -320,6 +320,123 @@ if (process.argv.includes('--selftest')) {
   process.exit(bad === 0 ? 0 : 1);
 }
 
+
+// THE EXECUTABLE TABLE. tools/leak/MUTATIONS.md is a set of claims; this makes the claims run. Each
+// mutation names the file it edits, the exact text it replaces, the rows it should red, and the red
+// each row must show. --mutate=<id> applies it to a TEMP COPY (never the tree), runs only the affected
+// rows, and fails unless the observed red is the expected one. --mutate=all runs every mutation.
+//
+// Three rules, each from a failure already seen:
+//   - the patch must PROVE IT APPLIED. A textual mutation that matches nothing produces an unmutated
+//     run, whose normal reading then compares unequal and looks like a caught defect, or matches the
+//     expectation and looks like proof. A patch that changes no bytes is its own refusal.
+//   - the tree must be clean BEFORE and AFTER. A mutation left in place makes the next run measure a
+//     mutated fixture, silently.
+//   - the expectation is written here by a person and the observation comes from the run; the table is
+//     never generated from the run.
+const MUTATIONS = [
+  {
+    id: 'A',
+    what: 'the counter stops decrementing the live count on free, so freed blocks look live',
+    file: 'tools/leak/mtrack_live.c', instrument: true,
+    from: '  account_del((size_t)h->req);', to: '  /* MUTANT A */',
+    rows: [
+      { shape: 'vecint', expect: /LEAK \(exact counter\)/ },
+      { shape: 'holders-source-first', expect: /LEAK GREW \(8 blocks over n, declared 100000\)/ },
+      { shape: 'retain-vec-exit', expect: /RETENTION GREW/ },
+    ],
+  },
+  {
+    id: 'floor',
+    what: 'the counter stops counting allocations, so every row falls under its derived floor',
+    file: 'tools/leak/mtrack_live.c', instrument: true,
+    from: '  allocs_total++;\n  account_add(n);', to: '  account_add(n);',
+    rows: [{ shape: 'vecint', expect: /COULD NOT MEASURE EXACTLY: the shape allocated only 0 blocks/ }],
+  },
+  {
+    id: 'D',
+    what: "vecint's inner loop runs zero iterations, so the shape stops doing its work",
+    file: 'examples/leak/leakcheck.ruu', instrument: false,
+    from: '  while i < 8 { v.push(i); i += 1; }', to: '  while i < 0 { v.push(i); i += 1; }',
+    rows: [{ shape: 'vecint', expect: /COULD NOT MEASURE EXACTLY: the shape allocated only 20013 blocks/ }],
+  },
+  {
+    id: 'F',
+    what: 'the C control frees the block it is supposed to leak',
+    file: 'examples/leak/exit_probe.c', instrument: false,
+    from: 'if (p) { ((char *)p)[0] = 1; hold = p; }', to: 'if (p) { ((char *)p)[0] = 1; hold = p; free(p); }',
+    rows: [{ shape: 'control-c-retain', expect: /RETENTION LOST \(0 blocks over n, declared 20000\)/ }],
+  },
+  {
+    id: 'G',
+    what: 'exactly one extra 64 B C allocation per iteration on rebind-push: the +1 block case',
+    file: 'examples/leak/rebind_push.ruu', instrument: false,
+    from: 'extern "C" fn ruu_probe_phase(phase: int64);',
+    to: 'extern "C" fn ruu_probe_phase(phase: int64);\nextern "C" fn ruu_leak_c();',
+    also: { from: '  while i < n {\n', to: '  while i < n {\n    unsafe { ruu_leak_c(); }\n' },
+    rows: [{ shape: 'rebind-push', expect: /LEAK GREW \(3 blocks over n, declared 40000\)/ }],
+  },
+];
+
+
+// Run one mutation from the table above against a TEMP COPY and compare what each affected row says
+// with what the table says it should say. Nothing in the tree is ever written.
+function runMutation(m) {
+  const dirty = () => (spawnSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8' }).stdout || '').trim();
+  const before = dirty();
+  if (before) return { id: m.id, ok: false, why: `the tree is dirty before the mutation run:\n${before}` };
+  const tmp = mkdtempSync(join(tmpdir(), 'ruu-mut-'));
+  let text = readFileSync(join(root, m.file), 'utf8');
+  for (const p of [{ from: m.from, to: m.to }, ...(m.also ? [m.also] : [])]) {
+    if (!text.includes(p.from)) return { id: m.id, ok: false, why: `the patch matched nothing in ${m.file}, so the run would have been unmutated` };
+    text = text.replace(p.from, p.to);
+  }
+  const env = { ...process.env };
+  if (m.instrument) {
+    const p = join(tmp, 'mtrack_live.c');
+    writeFileSync(p, text);
+    env.LEAK_MTRACK_SRC = p;
+  } else {
+    const dst = join(tmp, 'examples', 'leak');
+    mkdirSync(dst, { recursive: true });
+    for (const f of readdirSync(join(root, 'examples', 'leak'))) {
+      const from = join(root, 'examples', 'leak', f);
+      try { copyFileSync(from, join(dst, f)); } catch { /* directories: none today */ }
+    }
+    writeFileSync(join(dst, basename(m.file)), text);
+    env.LEAK_FIXTURE_ROOT = tmp;
+  }
+  const results = [];
+  for (const row of m.rows) {
+    const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--backend=llvm', `--shape=${row.shape}`, '--n=20000'], { encoding: 'utf8', env });
+    const line = (r.stdout || '').split('\n').find((l) => l.startsWith('llvm'));
+    const observed = line ? line.split(/\s{2,}/).pop().trim() : `(no row printed; the run said: ${((r.stderr || '').trim().split('\n').pop() || 'nothing')})`;
+    results.push({ shape: row.shape, ok: row.expect.test(observed), expect: row.expect.source, observed });
+  }
+  const after = dirty();
+  const ok = results.every((x) => x.ok) && !after;
+  return { id: m.id, what: m.what, ok, results, why: after ? `the tree was dirty AFTER the run:\n${after}` : null };
+}
+
+const mutOnly = argOf('mutate', '');
+if (mutOnly) {
+  const pick = mutOnly === 'all' ? MUTATIONS : MUTATIONS.filter((m) => m.id === mutOnly);
+  if (!pick.length) { console.error(`no mutation named ${mutOnly}: the table has ${MUTATIONS.map((m) => m.id).join(', ')}`); process.exit(2); }
+  let bad = 0;
+  for (const m of pick) {
+    const r = runMutation(m);
+    console.log(`mutation ${r.id}: ${r.what || m.what}`);
+    if (r.why) { console.log(`  REFUSED: ${r.why}`); bad += 1; continue; }
+    for (const x of r.results) {
+      console.log(`  ${x.shape.padEnd(20)} expected ${x.expect}`);
+      console.log(`  ${''.padEnd(20)} observed ${x.observed}   ${x.ok ? 'MATCH' : 'MISMATCH'}`);
+      if (!x.ok) bad += 1;
+    }
+  }
+  console.log(bad === 0 ? `\nmutations: ${pick.length} applied, every row showed the red the table names` : `\nmutations: ${bad} disagreement(s) between the table and the run`);
+  process.exit(bad === 0 ? 0 : 1);
+}
+
 const rows = [];
 for (const b of BACKENDS) {
   if (only && b.name !== only) continue;
@@ -331,7 +448,7 @@ for (const b of BACKENDS) {
     if (s.src) {
       const p = programFor(b.name === 'interpreter' ? 'js' : b.name, s.src);
       if (p.error) { rows.push({ backend: b.name, ...s, error: p.error }); continue; }
-      pre = b.name === 'interpreter' ? [join(root, 'bin/ruu.js'), 'run', s.src.startsWith('/') ? s.src : join(root, s.src), '--cap=args', '--'] : [];
+      pre = b.name === 'interpreter' ? [join(root, 'bin/ruu.js'), 'run', s.src.startsWith('/') ? s.src : join(process.env.LEAK_FIXTURE_ROOT || root, s.src), '--cap=args', '--'] : [];
       cmd = b.name === 'interpreter' ? process.execPath : p.cmd;
     }
     const argsFor = (k) => (s.args ? s.args(k) : [s.shape, String(k)]);
