@@ -315,8 +315,11 @@ run_split() {
   grep -qx 'const PROF: bool = true;' "$tree/examples/masrofy/ui.ruu" \
     || { echo "::error::$label: the PROF flip did not land in the tree copy, so every switch in the split would be a no-op"; return 1; }
   echo "== $label: split on the copy $tree (PROF true there), the delivery tree is untouched"
-  node bin/ruu.js build "$tree/examples/masrofy/splitframe.ruu" --backend=llvm --module-root=engine/gpu \
-    --link="$SHIM" --fs-root="$tree" --out="$d" > "$d/build.log" 2>&1 \
+  # Built FROM INSIDE THE COPY, not from $ROOT with a path into it: with the entry file in the copy and the
+  # module root in the original tree, the compiler sees two copies of every engine module and refuses with
+  # "module 'gfx' is defined more than once", which is what the first dispatch of this phase did.
+  ( cd "$tree" && node bin/ruu.js build examples/masrofy/splitframe.ruu --backend=llvm --module-root=engine/gpu \
+    --link="$SHIM" --fs-root="$tree" --out="$d" ) > "$d/build.log" 2>&1 \
     || { tail -25 "$d/build.log"; echo "::error::$label: the split fixture did not build"; return 1; }
   "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
     || { tail -10 "$d/err.txt"; echo "::error::$label: the split fixture exited non-zero"; return 1; }
