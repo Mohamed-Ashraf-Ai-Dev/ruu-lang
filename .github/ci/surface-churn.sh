@@ -142,6 +142,16 @@ assert_surface_stable() { # label, seconds
   as_check "$label: the padding is applied at most once per instance" "$label: the insets padding was applied $applied times across $instances activity instances ($disp dispatches); it must be applied once per instance, before the surface exists, with the rest counted and ignored" sc_within "$applied" "$instances"
   ho=$(sc_handoffs)
   as_check "$label: the gfx layer is handed exactly one surface" "$label: the gfx layer was handed a surface $ho times in a launch nobody touched; it must be handed exactly one, because a hand-off is the event that a build without the EGL rebuild cannot survive and the event that reset the presented-frame count under the beat" [ "$ho" = "1" ]
-  as_summary "$label" 7 "$n0"
+  # And the padding the app fixed has to be the padding its window actually reports. This is the case
+  # the order in run 48483523863 did not test: the dying instance latched first with b=0 and the
+  # survivor second with b=66. Reverse that order and the survivor could fix b=0 while the window
+  # reports 66, which is the same surface-moving disagreement by a different route - so the numbers are
+  # compared instead of the order being trusted.
+  applied_tb=$(sc_log | grep -o 'insets applied #[0-9]* l=[0-9]* t=[0-9]* r=[0-9]* b=[0-9]*' | tail -1 \
+    | sed -n 's/.*t=\([0-9]*\) r=[0-9]* b=\([0-9]*\)/\1 \2/p')
+  window_tb=$(sc_log | grep -o 'insets top=[0-9]* bottom=[0-9]*' | tail -1 \
+    | sed -n 's/insets top=\([0-9]*\) bottom=\([0-9]*\)/\1 \2/p')
+  as_check "$label: the padding the app fixed is the inset the window reports" "$label: the app fixed the padding at '${applied_tb:-nothing readable}' while its window reports '${window_tb:-nothing readable}' (applied top/bottom against the window's top/bottom, from the app's own lines). A window whose padding and insets disagree moves the surface under the program" [ -n "$applied_tb" ] && [ "$applied_tb" = "$window_tb" ]
+  as_summary "$label" 8 "$n0"
   echo "PASS surface: created 1, destroyed 0, one gfx hand-off, over $secs s idle, frame $f0 -> $f1 on a tap, inset dispatches $disp applied $applied across $instances instances"
 }

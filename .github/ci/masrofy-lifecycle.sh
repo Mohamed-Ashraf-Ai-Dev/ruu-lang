@@ -218,6 +218,13 @@ tap_proof() { # label, logical x, logical y, what it should do
   fail "$label: the tap at logical ($x,$y) reached the surface but the screen never settled on a new state within 40 s. The program is not acting on touch after the recreation: $SHOTS/lc_tap_${label}_before.png against _after.png and _settled.png"
 }
 
+# The one setting that would make every lifecycle number here suspect: "always finish activities" makes
+# the system destroy an activity the moment it stops, so a device with it on is not a normal phone. It is
+# printed at the start of every run and a run that inherits it says so loudly.
+AFV_START=$(adb shell settings get global always_finish_activities 2>/dev/null | tr -d '\r')
+say "always_finish_activities at the start of this run: ${AFV_START:-unreadable}"
+[ "${AFV_START:-0}" = "0" ] || fail "this emulator starts with always_finish_activities=$AFV_START, so the system destroys activities as soon as they stop and no lifecycle number from this run describes a normal phone. Reset it to 0 before reading anything else"
+
 say "install $APK"
 adb logcat -c || true
 adb install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { cat "$SHOTS/install.txt"; fail "the APK did not install"; }
@@ -468,11 +475,29 @@ say "bounded wait fired and reported itself: $(log | grep -F 'surface destroyed 
 shot lc_bounded_after
 log > "$SHOTS/logcat-bounded.txt" 2>&1 || true
 
+# ---------------------------------------------------------------- a cold start on a settled display
+# The first launch of a run builds two activity instances in one pid (run 48483523863: onCreate at
+# 06:01:17.304 and 06:01:18.767, the app's own config line saying the configuration was UNCHANGED and
+# WindowManager logging "finishDrawing of relaunch"), and the display was still settling at that moment
+# (DisplayController CHANGE_SUPPORTED_BOUNDS at 06:01:17.061, TaskbarManager onConfigurationChanged at
+# 06:01:18.175, fourteen seconds after boot completed). This launch is the control for that: the app is
+# force-stopped and started again with the display settled, and it must build ONE instance. If it builds
+# two here as well, the double create is the app or the system's normal cold start and not the display
+# settling, and the next report says so instead of blaming the emulator.
+adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adb logcat -c || true
+adb shell am start -W -n "$COMP" > "$SHOTS/launch4.txt" 2>&1 || { cat "$SHOTS/launch4.txt"; fail "am start on the settled display failed"; }
+wait_count 'onCreate start' 1 60 || fail "the app never created an activity on the settled launch"
+sleep 6
+SETTLED_INSTANCES=$(count_of 'onCreate start')
+say "cold start on a settled display: $SETTLED_INSTANCES activity instance(s) built"
+as_check "a cold start on a settled display builds one activity instance" "a cold start on a settled display built $SETTLED_INSTANCES activity instances in one pid ($(log | grep -cF 'onCreate start') in the log), so the double create is not the display settling and belongs to the app or the system's normal cold start" [ "$SETTLED_INSTANCES" = "1" ]
+
 # Every assertion above announces itself when it passes, and this is the number the script expects:
 # five on the first launch (a frame, the cover, one render thread, one program start, one hand-off),
-# the seven of assert_surface_stable, ten per surface hand-off pass (three in recreate, seven in
+# the eight of assert_surface_stable, ten per surface hand-off pass (three in recreate, seven in
 # check_one_program), two for the beat at two ages, three for the blocked pair (stands still, the thread
-# comes back, resumes), and one for the bounded wait.
-as_summary "the lifecycle drive" $((5 + 7 + 2 * 10 + 2 + 3 + 1))
+# comes back, resumes), one for the bounded wait, and one for the cold start on a settled display.
+as_summary "the lifecycle drive" $((5 + 8 + 2 * 10 + 2 + 3 + 1 + 1))
 say "PASS: one render thread and one program across two surface hand-offs (the second program refused on each, a frame drawn on each new surface, a tap acted on by the program after each), bounded wait reported a frame in flight, beat climbed at two ages, stood still while the UI thread was blocked, and resumed"
 say "activity instances: $ONCREATES_AT_LAUNCH built at cold start, $(cat "$SHOTS/recreate-mechanism.txt" 2>/dev/null | tr '\n' '; ')"
