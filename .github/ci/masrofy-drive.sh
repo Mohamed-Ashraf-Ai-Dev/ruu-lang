@@ -633,12 +633,22 @@ echo "PASS regen same size: the surface came back at $same_dims logical $same_lo
 # the previous case again. 720x1600 is a different width AND a different aspect, so the app has to
 # rebuild the canvas for a height it has not laid out at (logical height is 360 times the aspect).
 resize_to=720x1600
-mark=$(logcat_lines)
+resize_w=${resize_to%x*}
 adb shell wm size "$resize_to" > "$SHOTS/wm-size.txt" 2>&1 || fail "wm size $resize_to was refused, so the different-size case could not be set up: $(cat "$SHOTS/wm-size.txt")"
+# THE OVERRIDE HAS TO BE READ BACK, and the surface has to be looked for at the DISPLAY WIDTH, not at the
+# display size. Run 48625720113 waited for a surface_regen line containing 720x1600, which can never exist
+# because the app's surface is the display minus the system bars (720 wide, 1323 tall), timed out, and
+# then priced the previous case's regeneration as this one's. Two mistakes in one line, so both are
+# checked here: the display reads back the override, and the wait matches the width only.
+ovr=$(adb shell wm size 2>/dev/null | tr -d '\r' | sed -n 's/.*Override size: *\([0-9]*x[0-9]*\).*/\1/p')
+[ "$ovr" = "$resize_to" ] || fail "wm size $resize_to was accepted and the display reads back '$(adb shell wm size 2>/dev/null | tr -d '\r' | tr '\n' ' ')', so the override did not take and this case would price the previous case's numbers again"
+echo "display override reads back $ovr"
+mark=$(logcat_lines)
 i=0
-until adb logcat -d | grep -q "masrofy surface_regen .* $resize_to"; do
+until adb logcat -d 2>/dev/null | tr -d '\r' | tail -n +"$(( mark + 1 ))" \
+    | grep -Eq "masrofy surface_regen [0-9]+ ${resize_w}x[0-9]+ "; do
   i=$(( i + 1 ))
-  [ "$i" -ge 25 ] && break
+  [ "$i" -ge 25 ] && fail "the display override to $resize_to took, and the app never rebuilt its surface at ${resize_w} wide within 25 s, so the different-geometry case measured nothing"
   sleep 1
 done
 regen_case "different size (display $resize_to)" "$mark" "$same_dims"
@@ -656,10 +666,12 @@ echo "PASS regen resize reached the app: wm size $resize_to gave the app a $REGE
 echo "PASS regen different size: the surface went from $same_dims logical $same_logical to $REGEN_DIMS logical $resized_logical, and the app rebuilt its canvas for the new size"
 shot 13b_resized
 adb shell wm size reset > "$SHOTS/wm-size-reset.txt" 2>&1 || fail "wm size reset was refused after the resize case: the rest of this drive would run at $resize_to"
+mark_back=$(logcat_lines)
 i=0
-until adb logcat -d | grep -q "masrofy surface_regen .* $same_dims"; do
+until adb logcat -d 2>/dev/null | tr -d '\r' | tail -n +"$(( mark_back + 1 ))" \
+    | grep -Eq "masrofy surface_regen [0-9]+ $same_dims "; do
   i=$(( i + 1 ))
-  [ "$i" -ge 25 ] && break
+  [ "$i" -ge 25 ] && fail "wm size reset was accepted and the app never came back to a $same_dims surface within 25 s, so the drive would carry on at $resize_to"
   sleep 1
 done
 shot 13c_back_upright
