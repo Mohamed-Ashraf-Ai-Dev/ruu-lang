@@ -1226,6 +1226,18 @@ pub fn shadow_pending() -> int64 { return sh_pend_w.len() as int64; }
 // Masks built since the process started, so a probe can say how many a screen cost and how many a
 // frame paid for.
 pub fn shadow_builds() -> int64 { return sh_builds; }
+// Forget every cached mask. A probe that compares one path against another needs the second path to start
+// with an empty cache: without this the second path hits the first path's masks, builds nothing, and agrees
+// with it for the wrong reason - which is what the defer probe's control caught.
+pub fn shadow_cache_clear() {
+  var i: int64 = 0;
+  let n: int64 = SH_BUF.len() as int64;
+  while i < n {
+    SH_BUF.remove(0); SH_W.remove(0); SH_H.remove(0); SH_R.remove(0); SH_BLUR.remove(0); SH_COLOR.remove(0); SH_AGE.remove(0);
+    i += 1;
+  }
+  sh_cells = 0;
+}
 
 fn shadow_pend_add(w: int32, h: int32, r: int32, blur: int32, color: uint32) {
   var i: uint64 = 0;

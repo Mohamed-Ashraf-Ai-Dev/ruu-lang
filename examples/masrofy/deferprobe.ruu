@@ -77,7 +77,10 @@ fn main() {
   let a = snap(&ca);
   let pending_immediate = gfx::shadow_pending();
 
-  // B: one mask a frame, the whole screen painted each frame.
+  // B: one mask a frame, the whole screen painted each frame. The cache is global to the process, so it is
+  // emptied first: path A built every mask and B would otherwise hit all of them, build nothing, and agree
+  // with A for the wrong reason.
+  gfx::shadow_cache_clear();
   var cb = gfx::new_canvas_scaled(360, 560, 3);
   let b1 = gfx::shadow_builds();
   var frame1: Vec<uint32> = Vec::new();
