@@ -176,7 +176,12 @@ struct Case {
   pub ch: int32,
 }
 
-fn one_case(cs: &Case, bad: &mut int64, index: &mut int64) -> int64 {
+// dr shifts the radius the NATIVE blur is given, without touching the reference. It exists only for the
+// control below: a comparison that has never gone red is not evidence that it compares anything, so the
+// same silhouette is blurred natively at a radius one larger and the reader must report a difference.
+// invert says what a pass means: normally a difference is a failure, for the control a difference is
+// the pass and no difference is the failure.
+fn one_case(cs: &Case, bad: &mut int64, index: &mut int64, dr: int32, invert: bool) -> int64 {
   let rgb: uint32 = 0x10203000;
   let w = cs.w;
   let h = cs.h;
@@ -206,7 +211,7 @@ fn one_case(cs: &Case, bad: &mut int64, index: &mut int64) -> int64 {
     }
     yy += 1;
   }
-  unsafe { ruu_gfx_buf_blur_alpha(handle, cs.blur as int64); }
+  unsafe { ruu_gfx_buf_blur_alpha(handle, (cs.blur + dr) as int64); }
   var nat: Vec<uint32> = Vec::new();
   yy = 0;
   while yy < h {
@@ -249,7 +254,14 @@ fn one_case(cs: &Case, bad: &mut int64, index: &mut int64) -> int64 {
     }
     py += 1;
   }
-  if can_diff != 0 || buf_diff != 0 { *bad += 1; }
+  let differs = can_diff != 0 || buf_diff != 0;
+  if invert {
+    if !differs { *bad += 1; }
+    print("blurprobe control radius-plus-one on " + cs.name + " buffer_diff=" + to_string(buf_diff) + " worst_alpha=" + to_string(worst) + " canvas_diff=" + to_string(can_diff) + " blind=" + to_string(if differs { 0 } else { 1 }));
+    *index += 1;
+    return can_diff;
+  }
+  if differs { *bad += 1; }
   print("blurprobe " + cs.name + " w=" + to_string(w) + " h=" + to_string(h) + " blur=" + to_string(cs.blur) + " scale=" + to_string(cs.k) + " offset=" + to_string(cs.ox) + "," + to_string(cs.oy) + " buffer_diff=" + to_string(buf_diff) + " worst_alpha=" + to_string(worst) + " canvas_diff=" + to_string(can_diff) + (if can_diff != 0 { " first_at=" + to_string(first_x) + "," + to_string(first_y) } else { "" }));
   *index += 1;
   return can_diff;
@@ -272,8 +284,15 @@ fn main() {
   cases.push(Case { name: "tiny", w: 8, h: 8, blur: 9, k: 1, ox: 2, oy: 2, cw: 30, ch: 30 });
   var i: int64 = 0;
   while i < (cases.len() as int64) {
-    one_case(&cases[i as uint64], &mut bad, &mut index);
+    one_case(&cases[i as uint64], &mut bad, &mut index, 0, false);
     i += 1;
   }
-  print("blurprobe summary fixtures=" + to_string(index) + " mismatch=" + to_string(bad));
+  // The control: the subcell silhouette, the native blur given a radius one larger than the reference.
+  // A reader that is not looking at the pixels reports zero difference here, and that counts as a
+  // mismatch so the gate goes red rather than passing on a comparison that proves nothing.
+  var ctl: int64 = 0;
+  var ctl_i: int64 = 0;
+  one_case(&cases[2], &mut ctl, &mut ctl_i, 1, true);
+  bad += ctl;
+  print("blurprobe summary fixtures=" + to_string(index) + " controls=1 mismatch=" + to_string(bad));
 }
