@@ -54,23 +54,26 @@ echo "== $label ($(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)) r
 cc -shared -fPIC -O2 -o /tmp/mtrack_live.so tools/leak/mtrack_live.c -ldl \
   || { echo "::error::$label: could not build the allocation counter tools/leak/mtrack_live.c"; exit 1; }
 
-# One build and one run. Rewrites the frames constant and the screen, and refuses to run when either
-# rewrite did not land: a bench that silently measured the wrong scene is worse than no bench.
+# One build and one run per screen and frame count, with the frame count and the screen handed in
+# through the environment (FB_FRAMES, FB_SCREEN) rather than rewritten in the source.
+#
+# This function used to sed two constants in framebench.ruu and refuse when either rewrite did not
+# land. When framebench moved to the environment at 293ebd3, the sed stopped matching and the refusal
+# started firing on every head - the job went red on a bench that had not run, which is the refusal
+# doing its job and the harness not being updated with the probe. The check that replaces it is
+# stronger than the one that was there: the program prints what it ran, "masrofy framebench frames N
+# screen S", and that line is compared against what was asked for. A wrong count or a wrong scene is
+# refused from the program's own account of itself, not from the text of its source.
 bench_one() { # screen, frames
   local scr=$1 n=$2 d src
   d=/tmp/fb-$label-$scr-$n
-  # Written inside examples/masrofy, not /tmp: framebench.ruu imports its siblings by bare name
-  # (import core; import app;), and a copy in /tmp cannot resolve them - the first bench dispatch died
-  # on "cannot find module 'core'" for exactly that reason. Same directory as the original, so the
-  # module roots are the ones the app itself uses.
-  src=$ROOT/examples/masrofy/framebench-bench-$scr-$n.ruu
   rm -rf "$d"; mkdir -p "$d"
-  sed -e "s/^  let frames: int64 = [0-9][0-9]*;/  let frames: int64 = $n;/" \
-      -e "s/^  a\.screen = [0-9][0-9]*;/  a.screen = $scr;/" \
-      examples/masrofy/framebench.ruu > "$src"
-  grep -q "^  let frames: int64 = $n;$" "$src" || { echo "::error::$label: the frames constant was not rewritten in framebench.ruu"; return 1; }
-  grep -q "^  a\.screen = $scr;$" "$src" || { echo "::error::$label: the screen constant was not rewritten in framebench.ruu"; return 1; }
-  node bin/ruu.js build "$src" --backend=llvm --module-root=engine/gpu --link="$SHIM" --fs-root=. --out="$d" > "$d/build.log" 2>&1 \
+  src=$ROOT/examples/masrofy/framebench.ruu
+  [ -f "$src" ] || { echo "::error::$label: no framebench.ruu at $src"; return 1; }
+  # --cap=env: framebench reads FB_FRAMES and FB_SCREEN through os::env, and a binary built without the
+  # capability refuses the read with "os::env needs the capability" instead of benching anything. The
+  # build line predates the probe taking its inputs from the environment.
+  node bin/ruu.js build "$src" --backend=llvm --module-root=engine/gpu --link="$SHIM" --fs-root=. --cap=env --out="$d" > "$d/build.log" 2>&1 \
     || {
       tail -25 "$d/build.log"
       # The comparison tree is a reference, not the thing being delivered: a bench program taken from the head
@@ -83,9 +86,12 @@ bench_one() { # screen, frames
       echo "::error::$label screen $scr frames $n: the host build failed"
       return 1
     }
-  LD_PRELOAD=/tmp/mtrack_live.so "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
+  FB_FRAMES=$n FB_SCREEN=$scr LD_PRELOAD=/tmp/mtrack_live.so "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
     || { tail -10 "$d/err.txt"; echo "::error::$label screen $scr frames $n: the program exited non-zero"; return 1; }
   grep -q 'masrofy framebench' "$d/out.txt" || { cat "$d/out.txt" "$d/err.txt" | tail -10; echo "::error::$label screen $scr frames $n: the program printed no framebench line"; return 1; }
+  # The program's own account of what it ran, which is what the sed used to guess at from the source.
+  grep -q "^masrofy framebench frames $n screen $scr\$" "$d/out.txt" \
+    || { head -3 "$d/out.txt"; echo "::error::$label screen $scr frames $n: the bench did not run the frame count and the screen it was asked for - it printed the line above"; return 1; }
   grep -q 'LIVE total=' "$d/err.txt" || { echo "::error::$label screen $scr frames $n: the allocation counter printed no LIVE line, so nothing was counted"; return 1; }
 }
 
@@ -286,7 +292,8 @@ for scr in 0 1; do
 done
 rm -f "$ROOT"/examples/masrofy/framebench-bench-*.ruu
 
-python3 - "$label" "$probe" <<'PY' || exit 1
+report=/tmp/bench-report-$label.txt
+python3 - "$label" "$probe" > "$report" 2>&1 <<'PY' || { cat "$report"; exit 1; }
 import os, re, sys
 label = sys.argv[1]
 mode = sys.argv[2] if len(sys.argv) > 2 else "require"
@@ -365,3 +372,24 @@ for scr in (0, 1):
             share.append(f"{k}B {d:+.1f}")
     print("   bytes/frame by block size: " + (", ".join(share) if share else "none above 0.5 B"))
 PY
+cat "$report"
+# A report whose own lines are missing is a report of nothing, and it must refuse here rather than be
+# read as a number. Same defect as a counter that saw zero allocations and reported a judgement, one
+# layer out: this checks the report the bench produced, not the exit status of the step that made it.
+missing=0
+need() {
+  if ! grep -qF -- "$1" "$report"; then
+    echo "::error::$label: the bench report has no line '$1', so it did not measure what it claims to report"
+    missing=$((missing + 1))
+  fi
+}
+for scr in 0 1; do
+  need "== $label screen $scr:"
+  need "blocks/frame"
+done
+need "first frame, cold:"
+need "ms/frame"
+need "bytes/frame by block size:"
+[ "$missing" -eq 0 ] || exit 1
+echo "PASS bench-report $label: the report carries both screens, their blocks/frame, the cold first frame, ms/frame and the size shares"
+echo "bench-report $label: 1 ran, expected 1"
