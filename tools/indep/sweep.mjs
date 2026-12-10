@@ -36,6 +36,17 @@ const argOf = (name, fallback) => {
   return i === -1 ? fallback : process.argv[i + 1];
 };
 
+// An argument this tool does not understand is an error, not something to ignore: the first version
+// silently ignored `--units=a,b` and swept all 52 while the output looked like a completed run of
+// the three units that were asked for. A tool that proceeds on an argument it did not parse reports
+// on a run nobody requested.
+const KNOWN_FLAGS = ['backends', 'units', 'limit', 'seed', 'json'];
+const unknown = process.argv.slice(2).filter((a) => a.startsWith('--') && !KNOWN_FLAGS.some((f) => a === `--${f}` || a.startsWith(`--${f}=`)));
+if (unknown.length) {
+  console.error(`sweep: unknown argument(s): ${unknown.join(' ')}; known: ${KNOWN_FLAGS.map((f) => `--${f}`).join(' ')}`);
+  process.exit(2);
+}
+
 const BACKENDS = argOf('backends', 'interp,js').split(',').filter(Boolean);
 const UNITS = argOf('units', '') ? argOf('units', '').split(',').filter(Boolean) : UNIT_NAMES;
 const LIMIT = Number(argOf('limit', '10000'));
