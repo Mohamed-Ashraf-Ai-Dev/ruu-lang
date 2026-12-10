@@ -372,14 +372,29 @@ pub fn ring(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, color: uin
   ring_dev(c, sc(c, cx), sc(c, cy), sc(c, r), sc(c, t), color);
 }
 
+// One interior run of a disc row: every pixel in it has cover 255, so the run goes out in one call.
+// An opaque colour writes it straight. A TRANSLUCENT one used to fall through to plot() a pixel at a
+// time - a framebuffer read, a blend and a write per pixel - which is why the monogram disc (alpha 46,
+// radius 14, six of them in the category rows) cost about 55 ns a pixel against the 3.2 ns the span
+// blend costs in the same program. blend_span carries the alpha in the colour's low byte and blends with
+// cover 255, which is exactly what plot(c, x, y, color, 255) does per pixel, so the pixels are the same:
+// ui.ruu's glow helper was rewritten the same way for the same reason.
+fn ring_run(c: &mut Canvas, x0: int32, x1: int32, y: int32, color: uint32, opaque: bool) {
+  if x1 <= x0 { return; }
+  if opaque {
+    px_fill_rect(c, x0, y, x1, y + 1, color);
+    return;
+  }
+  blend_span(c, x0, y, x1 - x0, color);
+}
+
 fn ring_dev(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, color: uint32) {
   if r <= 0 || t <= 0 { return; }
   let outer = r as float64;
   let inner = (r - t) as float64;
-  // Same run rule as rr_scan: an interior run of a disc is fully covered, so it goes out as one
-  // span; the two AA ends of each row and every translucent colour keep the per-pixel path.
+  // The run rule: an interior run of a disc is fully covered, so it goes out as one span whatever the
+  // colour's alpha is; only the two AA ends of each row keep the per-pixel path.
   let opaque = alpha(color) == 255;
-  let fill = color | 255;
   var y = cy - r - 1;
   while y <= cy + r + 1 {
     var x = cx - r - 1;
@@ -391,15 +406,15 @@ fn ring_dev(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, color: uin
       var k = unit(outer - d + 0.5);
       if inner > 0.0 { k = k * unit(d - inner + 0.5); }
       let cv = (k * 255.0 + 0.5) as uint32;
-      if opaque && cv == 255 {
+      if cv == 255 {
         if run < 0 { run = x; }
       } else {
-        if run >= 0 { px_fill_rect(c, run, y, x, y + 1, fill); run = 0 - 1; }
+        if run >= 0 { ring_run(c, run, x, y, color, opaque); run = 0 - 1; }
         plot(c, x, y, color, cv);
       }
       x += 1;
     }
-    if run >= 0 { px_fill_rect(c, run, y, cx + r + 2, y + 1, fill); }
+    if run >= 0 { ring_run(c, run, cx + r + 2, y, color, opaque); }
     y += 1;
   }
 }
