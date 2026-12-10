@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A box that lands on a floor does not stay where it was put, and in a stack it walks.
+//
+// Measured on js, 600 steps at 1/60, sleeping off so only the solver can move anything, friction 0.5
+// unless an arm says otherwise, one 1x1 box on a 40 x 1 static floor:
+//
+//   placed exactly on the surface      dx  0.0          dy  0.0
+//   placed 0.001 above                 dx -0.000506     dy  0.001764   angle -0.001520
+//   placed 0.01 above                  dx -0.001905     dy  0.012572   angle -0.004853
+//   placed 0.001 above, friction 0     dx  0.0          dy  0.002067   angle -0.002132
+//   a 1.0 circle, 0.001 above          dx  0.0          dy  0.001000   (exactly the gap)
+//   a 1.0 circle, 0.01 above           dx  0.0          dy  0.010000   (exactly the gap)
+//
+// Three things fall out of that table and this file asserts the first two and records the third.
+//
+// ONE, the lateral drift needs friction. With friction 0 the box ends at dx 0.0 exactly and still
+// tilts, so the tilt is the manifold's and the sideways movement is friction acting on it. A circle,
+// whose single contact has its normal through the centre and so no torque arm, is exactly 0.0 with
+// friction on. The circle is the control: it is what "no torque arm" looks like with everything else
+// the same.
+//
+// TWO, the drift scales with the drop. Four times the gap gave 3.8 times the drift on the same box.
+//
+// THREE, AND NOT UNDERSTOOD, so it is recorded rather than explained: the tilt peaks at half-width 0.5
+// and falls at both ends. half-width 0.05 gives dx -0.000128 and angle -0.000257; 0.5 gives -0.000506
+// and -0.001520; 2.0 gives -0.000256 and -0.000633; 8.0 gives -0.000083 and -0.000166. "Wider box,
+// longer torque arm" is WRONG and is not the mechanism. What holds in every arm is the ratio: dx is
+// about a third to a half of the angle, which is what a body of half-height 0.5 would move sideways if
+// it rolled through that angle while in contact.
+//
+// THE DEFECT, and it is why this file exists: the drift accumulates up a stack. Twenty 1x1 boxes with a
+// 0.001 gap between each, every one starting at x 0, settled for 600 steps:
+//   box 0   dx -0.000229   angle -0.000318
+//   box 9   dx -0.020230   angle -0.005484
+//   box 19  dx -0.111336   angle -0.013896
+// The top box has walked 11 per cent of its own width. That is not a settling artefact that stops; it
+// is a per-level gain, about 0.0055 a level near the top, and it is what a tall stack in a game would
+// look like leaning over.
+//
+// The last case asserts that the drift is there and is large, not that it is right. When the solver is
+// fixed the case goes red on purpose and whoever fixes it updates the number and the table above.
+import physics;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail + "\n");
+    return 0;
+  }
+  print("FAIL " + name + " " + detail + "\n");
+  return 1;
+}
+
+struct Settled { pub dx: float64, pub dy: float64, pub angle: float64 }
+
+fn one(gap: float64, fric: float64) -> Settled {
+  var w = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_sleep(&mut w, false, 0.05, 0.05, 0.5);
+  let f = physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w, f, fric);
+  let b = physics::add_box(&mut w, 0.0, 9.0 - gap, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w, b, fric);
+  var i: int64 = 0;
+  while i < 600 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  return Settled { dx: physics::x(&w, b), dy: physics::y(&w, b) - (9.0 - gap), angle: physics::angle(&w, b) };
+}
+
+fn disc(gap: float64) -> Settled {
+  var w = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_sleep(&mut w, false, 0.05, 0.05, 0.5);
+  let f = physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w, f, 0.5);
+  let b = physics::add_circle(&mut w, 0.0, 9.0 - gap, 0.5, 1.0);
+  physics::set_friction(&mut w, b, 0.5);
+  var i: int64 = 0;
+  while i < 600 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  return Settled { dx: physics::x(&w, b), dy: physics::y(&w, b) - (9.0 - gap), angle: 0.0 };
+}
+
+fn main() {
+  var fails: int64 = 0;
+  let b1 = one(0.001, 0.5);
+  let b2 = one(0.01, 0.5);
+  let bf = one(0.001, 0.0);
+  let c1 = disc(0.001);
+  let c2 = disc(0.01);
+
+  fails += check("a circle dropped on the floor lands exactly on the surface and does not move sideways",
+    glmath::abs(c1.dx) == 0.0 && glmath::abs(c1.dy - 0.001) < 1.0e-12 &&
+    glmath::abs(c2.dx) == 0.0 && glmath::abs(c2.dy - 0.01) < 1.0e-12,
+    "gap 0.001: dx " + to_string(c1.dx) + " dy " + to_string(c1.dy) + "; gap 0.01: dx " + to_string(c2.dx) + " dy " + to_string(c2.dy));
+
+  fails += check("a box with no friction does not move sideways either, though it still tilts",
+    glmath::abs(bf.dx) == 0.0 && glmath::abs(bf.angle) > 1.0e-4,
+    "dx " + to_string(bf.dx) + " angle " + to_string(bf.angle));
+
+  fails += check("with friction the same box drifts, and four times the drop gives more drift",
+    glmath::abs(b1.dx) > 1.0e-4 && glmath::abs(b2.dx) > glmath::abs(b1.dx) * 3.0,
+    "gap 0.001 dx " + to_string(b1.dx) + ", gap 0.01 dx " + to_string(b2.dx));
+
+  var w = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_sleep(&mut w, false, 0.05, 0.05, 0.5);
+  let f = physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w, f, 0.5);
+  var ids: Vec<int64> = Vec::new();
+  var k: int64 = 0;
+  while k < 20 {
+    let b = physics::add_box(&mut w, 0.0, 9.0 - 0.001 - (k as float64) * 1.001, 1.0, 1.0, 1.0);
+    physics::set_friction(&mut w, b, 0.5);
+    ids.push(b);
+    k += 1;
+  }
+  var i: int64 = 0;
+  while i < 600 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let d0 = physics::x(&w, ids[0]);
+  let d9 = physics::x(&w, ids[9]);
+  let d19 = physics::x(&w, ids[19]);
+
+  fails += check("the drift accumulates up a stack: the top of twenty has walked a tenth of its own width",
+    glmath::abs(d19) > 0.05 && glmath::abs(d19) > glmath::abs(d9) && glmath::abs(d9) > glmath::abs(d0),
+    "bottom " + to_string(d0) + ", tenth " + to_string(d9) + ", top " + to_string(d19));
+
+  print("FAILS " + to_string(fails) + "\n");
+}
