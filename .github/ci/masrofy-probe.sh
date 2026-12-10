@@ -33,8 +33,10 @@ while [ "$pi" -lt 90 ]; do
   adb logcat -d 2>/dev/null | tail -n +"$((pmark + 1))" | grep -q 'shadowprobe summary' && break
   pi=$((pi+1)); sleep 1
 done
-adb logcat -d 2>/dev/null | tail -n +"$((pmark + 1))" | tr -d '\r' | grep 'shadowprobe' \
-  | sed 's/.*shadowprobe /shadowprobe /' > "$SHOTS/probe.txt" || true
+# shadowprobe and scaleprobe both, because the probe prints its size measurement under its own prefix and a
+# filter that keeps only one of them silently drops half of what the probe measured.
+adb logcat -d 2>/dev/null | tail -n +"$((pmark + 1))" | tr -d '\r' | grep -E 'shadowprobe|scaleprobe' \
+  | sed -E 's/.*(shadowprobe|scaleprobe) /\1 /' > "$SHOTS/probe.txt" || true
 adb shell am force-stop "$PROBE_PKG" >/dev/null 2>&1 || true
 adb uninstall "$PROBE_PKG" > "$SHOTS/probe-uninstall.txt" 2>&1 || true
 cat "$SHOTS/probe.txt"
