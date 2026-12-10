@@ -11,11 +11,18 @@ frames the change costs, whether the whole app is redrawn into the new canvas, a
 goes - so this prints every number that answers those three:
 
   frames             how many consecutive frames were logged after the change
-  to_steady          how many of them were needed before the frame came back within 25% of the
-                     window's last frame, which is the closest thing in the window to a settled frame
-  first_*            the first frame after the change: paint, blit, and the shadow counters, which is
-                     where the second goes if the masks were rebuilt rather than reused
-  steady_paint       what a frame costs once it has settled
+  baseline_paint     the frames the app drew BEFORE the change, median paint: the number the change is
+                     measured against, because after it the app may go idle and never draw a settled
+                     frame at all
+  frames_after       how many frames the change cost, consecutive, up to fifteen
+  settled            1 when the last of them is back within 25% of the baseline; when it is 0 and the
+                     window is not full the app stopped drawing, and the total is a lower bound
+  first_*            the first frame after the change: paint and blit
+  *_delta_*          the shadow counters on that frame MINUS the last frame before the change, which is
+                     where the second goes: a build_delta_ms of 0 means no mask was rebuilt and the cost
+                     is the repaint itself
+  regens             how many surface regenerations the change produced (a background and resume on the
+                     delivered build produced two)
   total_paint_ms     paint + blit summed over the frames up to and including the one that reached
                      steady: the whole cost of the change as the user feels it, not one frame of it
   ratio_permille     the first frame against the steady frame, in permille
@@ -23,10 +30,11 @@ goes - so this prints every number that answers those three:
 Every refusal is a log that would still produce these numbers and not be a measurement:
   - no surface_regen line: the surface did not change and the frames are an ordinary stretch of drawing;
   - no frame after the change: the cost was not recorded;
-  - fewer than three frames: there is no steady frame in the window to compare against;
+  - fewer than three frames before the change: there is no baseline to measure it against;
   - frame numbers that are not consecutive: the log lost a frame, so the count and the total are both
     short and neither is the cost of the change;
-  - a steady paint of zero: a frame that costs nothing is a frame that did not draw.
+  - a baseline of zero: frames that cost nothing are frames that did not draw;
+  - a full window of frames that never came back to the baseline: the change is longer than the window.
 tests/regen-summary.sh drives each of those through this file and has to see it refuse.
 """
 import re
@@ -38,6 +46,7 @@ PERF = re.compile(
     r"masrofy perf input (\d+) paint (\d+) blit (\d+) frame (\d+) t (\d+) "
     r"shadow hits=(\d+) builds=(\d+) entries=(\d+) build_ms=(\d+) mask_ms=(\d+) blur_ms=(\d+)")
 WINDOW = 15
+PRE = 5
 STEADY_LIMIT_PERMILLE = 1250
 
 
@@ -54,70 +63,75 @@ def main(argv):
     with open(path, errors="replace") as f:
         lines = f.read().splitlines()
 
-    regen = None
-    frames = []
+    regens = []
+    pre, post = [], []
     for line in lines:
-        if regen is None:
-            m = REGEN.search(line)
-            if m:
-                regen = dict(gen=int(m.group(1)), dims=m.group(2), logical=int(m.group(3)),
-                             canvas_ms=int(m.group(4)))
+        m = REGEN.search(line)
+        if m:
+            regens.append(dict(gen=int(m.group(1)), dims=m.group(2), logical=int(m.group(3)),
+                               canvas_ms=int(m.group(4))))
             continue
-        if len(frames) >= WINDOW:
-            break
         p = PERF.search(line)
-        if p:
-            frames.append(dict(paint=int(p.group(2)), blit=int(p.group(3)), frame=int(p.group(4)),
-                               hits=int(p.group(6)), builds=int(p.group(7)),
-                               build_ms=int(p.group(9)), mask_ms=int(p.group(10)),
-                               blur_ms=int(p.group(11))))
+        if not p:
+            continue
+        f = dict(paint=int(p.group(2)), blit=int(p.group(3)), frame=int(p.group(4)),
+                 hits=int(p.group(6)), builds=int(p.group(7)), build_ms=int(p.group(9)),
+                 mask_ms=int(p.group(10)), blur_ms=int(p.group(11)))
+        if not regens:
+            pre.append(f)
+            if len(pre) > PRE:
+                pre.pop(0)
+        elif len(post) < WINDOW:
+            post.append(f)
 
-    if regen is None:
+    if not regens:
         sys.exit(f"::error::{label}: no masrofy surface_regen line in this case's log, so the surface "
                  "did not change and these frames are an ordinary stretch of drawing")
-    if not frames:
-        sys.exit(f"::error::{label}: the surface changed to {regen['dims']} and no frame followed it, so "
-                 "the cost of the regenerated frame was not recorded")
-    if len(frames) < 3:
-        sys.exit(f"::error::{label}: only {len(frames)} frame(s) after the surface change, so there is "
-                 "no steady frame in the window to compare the change against")
-    for a, b in zip(frames, frames[1:]):
+    # The baseline is the frames the app drew BEFORE the change, because after it the app may go idle
+    # and never draw a settled frame at all - on run 48622398417 a background and resume drew exactly
+    # two frames and stopped, and a summary that insisted on finding steady in those two refused a
+    # change it could price perfectly well against the frames before it.
+    if len(pre) < 3:
+        sys.exit(f"::error::{label}: only {len(pre)} frame(s) before the surface change in this window, "
+                 "so there is no baseline to say what the change cost against")
+    baseline = median([f["paint"] for f in pre])
+    if baseline <= 0:
+        sys.exit(f"::error::{label}: the frames before the change cost 0 ms of paint, so they did not "
+                 "draw and the comparison means nothing")
+    if not post:
+        sys.exit(f"::error::{label}: the surface changed to {regens[0]['dims']} and no frame followed it, "
+                 "so the cost of the regenerated frame was not recorded")
+    for a, b in zip(post, post[1:]):
         if b["frame"] != a["frame"] + 1:
             sys.exit(f"::error::{label}: the frames after the change are not consecutive (frame "
                      f"{a['frame']} then {b['frame']}), so the log lost one and the count and the total "
                      "are both short of what the change cost")
-    steady = frames[-1]["paint"]
-    if steady <= 0:
-        sys.exit(f"::error::{label}: the steady frame in this window costs 0 ms of paint, so it did not "
-                 "draw and the comparison means nothing")
-    limit = steady * STEADY_LIMIT_PERMILLE // 1000
-    # The last frame DEFINES steady, so it is not a candidate for reaching it: searching all of them
-    # made the refusal below unreachable, since the frame the limit was taken from always satisfies it.
-    to_steady = None
-    for i, f in enumerate(frames[:-1]):
-        if f["paint"] <= limit:
-            to_steady = i + 1
-            break
-    if to_steady is None:
-        sys.exit(f"::error::{label}: none of the {len(frames)} frames after the change came back within "
-                 f"25% of the window's last frame ({steady} ms), so the window ended while the app was "
-                 "still getting cheaper and the total below would be short of what the change cost")
-    first = frames[0]
-    total = sum(f["paint"] + f["blit"] for f in frames[:to_steady])
-    ratio = first["paint"] * 1000 // steady
-    flat = abs(frames[-1]["paint"] - frames[-2]["paint"]) * 1000 // max(steady, 1)
-    print(f"masrofy regen {label} gen {regen['gen']} dims {regen['dims']} "
-          f"logical {regen['logical']} canvas_call_ms {regen['canvas_ms']} "
-          f"frames {len(frames)} to_steady {to_steady} "
+    limit = baseline * STEADY_LIMIT_PERMILLE // 1000
+    settled = 1 if post[-1]["paint"] <= limit else 0
+    if not settled and len(post) >= WINDOW:
+        sys.exit(f"::error::{label}: all {len(post)} frames in the window are still above "
+                 f"{limit} ms of paint ({STEADY_LIMIT_PERMILLE / 1000:.2f} of the {baseline} ms "
+                 "baseline), so the change's cost is longer than this window and the total would be "
+                 "short of it")
+    first = post[0]
+    last_pre = pre[-1]
+    total = sum(f["paint"] + f["blit"] for f in post)
+    ratio = first["paint"] * 1000 // baseline
+    print(f"masrofy regen {label} regens {len(regens)} gen {regens[0]['gen']} dims {regens[0]['dims']} "
+          f"logical {regens[0]['logical']} canvas_call_ms {regens[0]['canvas_ms']} "
+          f"baseline_paint {baseline} frames_after {len(post)} "
           f"first_paint {first['paint']} first_blit {first['blit']} "
-          f"first_build_ms {first['build_ms']} first_mask_ms {first['mask_ms']} "
-          f"first_blur_ms {first['blur_ms']} first_builds {first['builds']} "
-          f"steady_paint {steady} steady_build_ms {frames[-1]['build_ms']} "
-          f"total_paint_ms {total} max_paint {max(f['paint'] for f in frames[:to_steady])} "
-          f"ratio_permille {ratio} window_flat_permille {flat}")
-    print(f"::notice::{label}: the surface change cost {total} ms over {to_steady} frame(s): the first "
-          f"frame {first['paint']} ms of paint ({ratio} permille of the steady {steady} ms) with "
-          f"build_ms {first['build_ms']} against a steady {frames[-1]['build_ms']}, then back to steady")
+          f"build_delta_ms {first['build_ms'] - last_pre['build_ms']} "
+          f"mask_delta_ms {first['mask_ms'] - last_pre['mask_ms']} "
+          f"blur_delta_ms {first['blur_ms'] - last_pre['blur_ms']} "
+          f"builds_delta {first['builds'] - last_pre['builds']} "
+          f"last_paint {post[-1]['paint']} settled {settled} total_paint_ms {total} "
+          f"ratio_permille {ratio}")
+    print(f"::notice::{label}: the surface change cost {total} ms over {len(post)} frame(s) against a "
+          f"{baseline} ms baseline; the first frame {first['paint']} ms of paint ({ratio} permille) with "
+          f"a mask build of {first['build_ms'] - last_pre['build_ms']} ms"
+          + ("" if settled else ", and the app stopped drawing before a frame came back to the "
+             "baseline, so the total is a lower bound"))
     return 0
 
 
