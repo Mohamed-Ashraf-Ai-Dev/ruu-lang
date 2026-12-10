@@ -103,7 +103,7 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          ls -l */*.a
+          ls -l ./*/*.a
 
       - name: Build the font shim the kit tests link
         run: |
@@ -151,7 +151,7 @@ jobs:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: |
           set -euo pipefail
-          ls tests/*.test.js | sort > "$RUNNER_TEMP/all_tests.txt"
+          find tests -maxdepth 1 -type f -name "*.test.js" | sort > "$RUNNER_TEMP/all_tests.txt"
           echo "walking $(wc -l < "$RUNNER_TEMP/all_tests.txt") files"
           node tools/suite-walk.mjs --list "$RUNNER_TEMP/all_tests.txt" \
             --lane ${{ matrix.lane }} --lanes ${{ strategy.job-total }} \

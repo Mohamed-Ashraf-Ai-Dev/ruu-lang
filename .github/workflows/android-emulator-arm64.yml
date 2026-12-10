@@ -90,7 +90,7 @@ jobs:
             echo "== $d"
             ( cd "$d" && sh build.sh )
           done
-          ls -l */*.a
+          ls -l ./*/*.a
 
 
       # The sqlite stage builds its own APK and runs it on the device; that APK needs
@@ -106,7 +106,7 @@ jobs:
           else
             sh build.sh
           fi
-          ls -l *.a
+          ls -l ./*.a
           test -f libsqlite-android.a
 
       # One debug key for every run. A fresh key per run means a cached AVD holding an older
