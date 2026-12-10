@@ -15,7 +15,7 @@
 // No dependency: Node 22 has a global WebSocket, and the DevTools protocol is plain JSON over it.
 
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -105,8 +105,8 @@ const FATAL_BOOT = /window-error|unhandled-rejection|compile-failed|run-error/;
  *   html is always the serialized document, including when the deadline expired, so a caller can
  *   report what was actually on the page instead of nothing.
  */
-export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 25, quietMs = 250 } = {}) {
-  const result = { html: '', ready: false, settled: false, timedOut: false, boot: null, pending: null, error: null, elapsedMs: 0, cleanupError: null };
+export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 25, quietMs = 250, screenshotPath = null } = {}) {
+  const result = { html: '', ready: false, settled: false, timedOut: false, boot: null, pending: null, error: null, elapsedMs: 0, cleanupError: null, screenshot: null };
   const started = Date.now();
   let launched;
   let cdp;
@@ -171,6 +171,13 @@ export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 
       result.settled = quietAtEnd && (result.pending === null || result.pending === '0');
     }
     result.timedOut = !result.ready;
+    // A caller that needs the rendered canvas asks for a screenshot in the same run, after the same
+    // wait. A separate fixed-budget run for the picture would be the dump race again, one layer down.
+    if (screenshotPath) {
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId);
+      if (shot?.data) { writeFileSync(screenshotPath, Buffer.from(shot.data, 'base64')); result.screenshot = screenshotPath; }
+      else result.error = 'Page.captureScreenshot returned no data';
+    }
     result.html = (await evaluate('document.documentElement.outerHTML')) ?? '';
   } catch (e) {
     result.error = String((e && e.message) || e);
