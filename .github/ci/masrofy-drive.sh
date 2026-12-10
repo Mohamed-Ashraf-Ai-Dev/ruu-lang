@@ -646,6 +646,27 @@ regen_case() { # name, newest generation before the case began, a surface width 
   fi
   echo "regen $name: $(printf '%s\n' "$rl" | sed 's/.*masrofy surface_regen //'), and the first frame after it paint $p ms + blit $b ms (emulator)"
   echo "regen $name counters on that frame: $(printf '%s\n' "$pf" | sed -n 's/.* shadow /shadow /p')"
+  # The text caches: a level before the change, the level after it, and the second frame after it. These
+  # counters are cumulative, so a final value alone cannot tell "invalidated once" from "invalidated every
+  # frame", and the second is a different and much worse defect hiding inside the first. bakes says the
+  # mask cache was thrown away; bake_ms says how much of the stall went into rebuilding it, which is the
+  # difference between naming a mechanism and accounting for the time.
+  cx_read() { printf '%s\n' "$1" | sed -n "s/.* $2=\\([0-9][0-9]*\\).*/\\1/p" | head -1; }
+  perf_before=$(printf '%s\n' "$tail" | awk -v k="$(( anchor - prev_line ))" 'NR < k && /masrofy perf /{ b = $0 } END { if (b != "") print b }')
+  perf_after=$(printf '%s\n' "$tail" | awk -v k="$(( anchor - prev_line ))" 'NR > k && /masrofy perf /{ print; exit }')
+  perf_next=$(printf '%s\n' "$tail" | awk -v k="$(( anchor - prev_line ))" 'NR > k && /masrofy perf /{ n++; if (n == 2) { print; exit } }')
+  if [ -z "$perf_after" ] || [ -z "$(cx_read "$perf_after" lays)" ]; then
+    echo "::notice::regen $name: the frame line carries no lay/masks counters (added at 6e8ac82), so this case cannot say whether the text stack was rebuilt"
+  else
+    for f in lays glyph_masks bakes bake_ms; do
+      bv=$(cx_read "$perf_before" "$f"); av=$(cx_read "$perf_after" "$f"); nv=$(cx_read "$perf_next" "$f")
+      if [ -z "$bv" ] || [ -z "$nv" ]; then
+        echo "regen $name text cache $f: before ${bv:-?} after ${av:-?} second ${nv:-?}"
+      else
+        echo "regen $name text cache $f: before $bv after $av second $nv (delta $(( av - bv )) at the change, then $(( nv - av )))"
+      fi
+    done
+  fi
   # One frame is not the cost of a surface change: the question is how many frames it takes, whether the
   # whole app is redrawn into the new canvas, and where the second goes. The tail this case collected is
   # handed to a parser that answers those three, and it REFUSES a log that cannot answer them (no change,
