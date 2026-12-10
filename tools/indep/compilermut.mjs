@@ -36,7 +36,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { genProgram, UNIT_NAMES } from './gen.mjs';
-import { runInterp, build, vsModel, ROOT } from './run.mjs';
+import { runInterp, build, vsModel, vsRefusal, ROOT } from './run.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const SELF = fileURLToPath(import.meta.url);
@@ -148,7 +148,15 @@ if (SWEEP) {
           built = build(fx, be, scratchRoot, BUILD_TIMEOUT[be] ?? 120000);
           if (!built.ok) {
             const err = (built.build.stderr || '').split('\n')[0];
-            rows.push({ unit, backend: be, ok: false, cls: 'build', detail: err || 'build produced no run line', ms: Date.now() - t0 });
+            // A refusal the fixture declares is not a red: the unit says this backend cannot build it,
+            // and that declaration is what makes the row readable. Anything else that fails to build
+            // is still red, because nothing declared it.
+            const declared = vsRefusal(p.expected, be, { built: false, stderr: built.build.stderr ?? '' });
+            const refused = p.expected.termination?.kind === 'refused'
+              && (p.expected.termination.backends ?? []).includes(be)
+              && declared === null;
+            rows.push({ unit, backend: be, ok: refused, refused, cls: refused ? 'refused' : 'build',
+              detail: err || 'build produced no run line', ms: Date.now() - t0 });
             continue;
           }
           run = built.run;
@@ -244,9 +252,14 @@ try {
   console.log(`# compiler mutations at ${head}, seed ${SEED}, backends ${BACKENDS.join('+')}, ${UNITS ? `${UNITS.length} fixtures` : `${UNIT_NAMES.length} fixtures`}`);
   const baseFile = join(scratch, 'base.json');
   const base = sweep(baseFile, tree);
-  const baseGreen = new Set(base.rows.filter((r) => r.ok).map((r) => `${r.unit}/${r.backend}`));
+  // A declared refusal is neither green nor red: the fixture says this backend cannot build it, so
+  // the pair cannot witness a mutation and cannot be counted as coverage either. Counting it green
+  // would put a build that never ran into the coverage figure.
+  const baseGreen = new Set(base.rows.filter((r) => r.ok && !r.refused).map((r) => `${r.unit}/${r.backend}`));
+  const baseRefused = base.rows.filter((r) => r.refused);
   const baseRed = base.rows.filter((r) => !r.ok);
-  console.log(`baseline: ${baseGreen.size} fixture/backend pair(s) green, ${baseRed.length} already red before any mutation`);
+  console.log(`baseline: ${baseGreen.size} fixture/backend pair(s) green, ${baseRefused.length} declared refused, ${baseRed.length} already red before any mutation`);
+  for (const r of baseRefused) console.log(`  baseline refused ${r.unit}/${r.backend}: declared by the fixture, ${r.detail.slice(0, 90)}`);
   // What each backend actually costs, so a per-fixture budget is derived from a measurement rather
   // than from a run that failed to finish. The slowest fixture is named, because a fixture that eats
   // a window is a finding, not an inconvenience.
