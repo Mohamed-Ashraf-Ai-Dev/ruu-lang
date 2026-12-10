@@ -71,7 +71,7 @@ import { fileURLToPath } from 'node:url';
 import { measure } from './leak/measure.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const src = join(root, 'examples/leak/leakcheck.ruu');
+const src = join(process.env.LEAK_FIXTURE_ROOT || root, 'examples/leak/leakcheck.ruu');
 const argOf = (name, dflt) => {
   const hit = process.argv.find((a) => a.startsWith(`--${name}=`));
   return hit ? hit.slice(name.length + 3) : dflt;
@@ -215,7 +215,7 @@ const probeErr = (() => {
   const objs = [];
   for (const c of ['alloc_probe.c', 'exit_probe.c']) {
     const o = join(work, c.replace(/\.c$/, '.o'));
-    const r = spawnSync(process.env.CC || 'cc', ['-c', '-fPIC', '-O1', '-o', o, join(root, 'examples/leak', c)], { encoding: 'utf8' });
+    const r = spawnSync(process.env.CC || 'cc', ['-c', '-fPIC', '-O1', '-o', o, join(process.env.LEAK_FIXTURE_ROOT || root, 'examples/leak', c)], { encoding: 'utf8' });
     if (r.status !== 0) return `could not compile examples/leak/${c}`;
     objs.push(o);
   }
