@@ -1427,6 +1427,13 @@ the llvm backend at 400,000 reads of an eight-field struct, the binding path tak
 in-place read 13 ms, and the binding path allocates one heap block the size of the struct per
 binding where the in-place read allocates none (tests/game/alloc_fieldcopy.ruu reproduces both
 numbers).
+A string is not a copy type: it owns its characters. Storing it into an aggregate moves it, and a
+stored value is copied when it is stored a second time, so each aggregate that holds it owns a
+block of its own instead of two of them sharing one buffer. The copy is not observable: a string
+cannot be indexed, an aggregate element assignment replaces the slot rather than writing through
+it, and no string operation changes the characters of an existing string. What a program can
+observe is the cost, and the cost is one allocation of `len + 1` bytes at each store after the
+first.
 
 The checker runs after type checking and before anything executes. Its codes are:
 
