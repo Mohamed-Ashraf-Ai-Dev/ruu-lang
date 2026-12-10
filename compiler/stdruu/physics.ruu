@@ -2074,8 +2074,23 @@ fn collect_pairs(w: &mut World, dt: float64) -> Vec<int64> {
         // does not hit the bullets" are one statement written on each body, and a pair that either
         // side refuses is never built - it costs no manifold and no wake.
         if dyna && (ba.mask & bb.layer) != 0 && (bb.mask & ba.layer) != 0 {
-          if da && bb.inv_mass > 0.0 && bb.sleeping { wake(w, pb.id); }
-          if db && ba.inv_mass > 0.0 && ba.sleeping { wake(w, pa.id); }
+          // A sleeping body is woken by a neighbour only when that neighbour is actually moving
+          // relative to it, faster than the speed at which a body is allowed to fall asleep. That
+          // threshold is sleep_lin, the same derived constant the admission test reads, so the two
+          // cannot drift apart into a second constant doing the same job.
+          // Without the speed test, AABB overlap alone wakes a sleeper, and in a settled pile every
+          // box's inflated AABB overlaps its neighbours' permanently: any body the island verdict has
+          // not yet put to sleep then wakes everything it overlaps, every step, and a pile that has
+          // earned its quiet window can never keep it. At the default 1.6667e-2 units/s a neighbour
+          // moves 2.7778e-4 units in one 1/60 step, far under SLOP, so one this gate lets through
+          // cannot tunnel in a step. A heavy body arriving slowly is not let through and does not
+          // need to be: by the time it is slow it is already in contact and the solver owns it. The
+          // gate suppresses a wake, never a pair.
+          let rvx = ba.vx - bb.vx;
+          let rvy = ba.vy - bb.vy;
+          let rel = glmath::sqrt(rvx * rvx + rvy * rvy);
+          if da && bb.inv_mass > 0.0 && bb.sleeping && rel > w.sleep_lin { wake(w, pb.id); }
+          if db && ba.inv_mass > 0.0 && ba.sleeping && rel > w.sleep_lin { wake(w, pa.id); }
           var lo = pa.id;
           var hi = pb.id;
           if lo > hi { lo = pb.id; hi = pa.id; }
