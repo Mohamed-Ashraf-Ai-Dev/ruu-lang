@@ -88,7 +88,14 @@ so it belongs in the same table.
   asked about a literal no seed can make a key), and the mutation that works is the map length,
   `collections::map_len(&m)` to `collections::map_len(&m) + 1`, red as `model "2" got "3"`.
   The unmapped ceiling in that tool is now **0**, so a unit type arriving without a mutation fails
-  the workflow instead of spending slack. Two mutations were refused by the tool before they were
+  the workflow instead of spending slack. What that obliges: a new generator unit arrives with its
+  mutation in the same commit, or the workflow reddens, and a lane adding a unit mid-PR can see a red
+  that is not its bug. The file to edit is the `MUTATIONS` table in `tools/indep/mutcheck.mjs`, and
+  the standard is the paragraph you are reading.
+  The general lesson from mapset, which applies to every column below: mutate what varies with the
+  seed, not what the seed happens to make constant. `map_get` and `map_has` could not be mutated
+  because the generated arguments fixed their answers; the length assertion moves on every seed, and
+  that is why it is the one that can be broken. Two mutations were refused by the tool before they were
   accepted, which is the tool working: `str`'s `count("beta", "be")` to `count("beta", "b")`
   changes nothing because "beta" holds one "b" as well as one "be", and an early `mapset` attempt
   flipped a literal that was already absent.
