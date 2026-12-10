@@ -186,6 +186,15 @@ const SHAPES = [
   { shape: 'control-c-retain', declAllocs: 1, expect: 'retained', endsByExit: true, declBlocks: 1, declBytes: 64, src: 'examples/leak/control_c_retain.ruu', args: (k) => [String(k)], what: 'a 64-byte C allocation per iteration, never freed, alive at _exit (the retention control)' },
   { shape: 'holders-literal', declAllocs: 6, expect: 'freed', src: 'examples/leak/holders.ruu', args: (k) => ['literal', String(k)], what: 'the same fixture with a literal source: retains nothing, identical pair at n and 2n' },
 ];
+// --list-shapes prints the declarations themselves, one per line, as `<shape>\t<expectation>`. A reader
+// that decides whether a run measured what the tool declares must take the list from here rather than
+// carry its own copy: a hardcoded count goes stale the moment a shape lands, and a hardcoded list goes
+// stale the moment one is renamed. What the reader still has to check is the thing this cannot say -
+// that every shape printed here actually RAN, and that nothing ran that is not printed here.
+if (process.argv.includes('--list-shapes')) {
+  for (const s of SHAPES) console.log(`${s.shape}\t${s.expect}`);
+  process.exit(0);
+}
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-leakcheck-'));
 const build = (backend, out, from = src, extra = []) => {
