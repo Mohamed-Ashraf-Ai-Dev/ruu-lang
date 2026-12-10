@@ -342,7 +342,7 @@ jobs:
           # separate programs rather than one mode because a control that silently ran the drawing
           # path would make every slope this step reports meaningless, and a program with no draw
           # call in it cannot draw.
-          mkdir -p out-slope out-slope-ctl
+          mkdir -p out-slope out-slope-ctl out-slope-s1 out-site-200 out-site-400
           node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.memprobe \
             --name="Leak slope probe" --type=release-apk --out=out-slope 2>&1 | tee out-slope/build.log
           ls out-slope/*.apk >/dev/null 2>&1 || { echo "::error::the leak-slope probe built no APK"; exit 1; }
