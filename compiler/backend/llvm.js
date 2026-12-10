@@ -3414,10 +3414,24 @@ void ruu_site_drop(void *p) {
     if (!ruus_tab[j].p) return;
   }
 }
+// Where the table goes. An Android app has no stderr: the process's fd 2 is not the log, so a line
+// written there on a device is discarded and the run looks like an instrument that printed nothing.
+// RUU_ANDROID builds go through the same call the runtime's own print uses, so the table lands in
+// logcat beside the program's lines.
+#ifdef RUU_ANDROID
+extern int __android_log_write(int prio, const char* tag, const char* text);
+#define RUUS_EMIT(line) __android_log_write(4, "ruu", (line))
+#else
+#define RUUS_EMIT(line) fputs((line), stderr)
+#endif
+
 __attribute__((destructor)) static void ruu_site_report(void) {
+  char line[128];
   for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p) ruus_live[ruus_tab[i].id]++;
-  for (int i = 0; i < RUUS_SITES; i++)
-    if (ruus_cnt[i] || ruus_live[i]) fprintf(stderr, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
+  for (int i = 0; i < RUUS_SITES; i++) if (ruus_cnt[i] || ruus_live[i]) {
+    snprintf(line, sizeof line, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
+    RUUS_EMIT(line);
+  }
 }
 `;
 

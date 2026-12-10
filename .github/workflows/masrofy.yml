@@ -353,6 +353,40 @@ jobs:
           echo "leak-slope control APK: $(ls out-slope-ctl/*.apk | head -1)"
           echo "SLOPE_APK=$(ls out-slope/*.apk | head -1)" >> "$GITHUB_ENV"
           echo "SLOPE_CTL_APK=$(ls out-slope-ctl/*.apk | head -1)" >> "$GITHUB_ENV"
+          # The canvas cut: the same program on a canvas a third the linear size. A per-frame growth
+          # that is a buffer sized to the canvas moves with the scale; per-call overhead does not.
+          # dens.txt is what the device build reads its mode, scale and frame count from, so it is
+          # written before each build and put back afterwards.
+          printf '0 1 600' > examples/masrofy/dens.txt
+          node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.memprobes1 \
+            --name="Leak slope probe scale 1" --type=release-apk --out=out-slope-s1 2>&1 | tee out-slope-s1/build.log
+          ls out-slope-s1/*.apk >/dev/null 2>&1 || { echo "::error::the scale-1 canvas probe built no APK"; exit 1; }
+          echo "SLOPE_S1_APK=$(ls out-slope-s1/*.apk | head -1)" >> "$GITHUB_ENV"
+          # The site attribution: the same program with the allocation-site instrument on, at two
+          # frame counts, so the difference per site is allocations a frame. The instrument is
+          # diagnostic only and off unless RUU_SITE_INSTR is set.
+          printf '0 3 200' > examples/masrofy/dens.txt
+          RUU_SITE_INSTR=1 RUU_KEEP_IR="$PWD/ir-site-200" \
+            node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.site200 \
+            --name="Site probe 200" --type=release-apk --out=out-site-200 2>&1 | tee out-site-200/build.log
+          ls out-site-200/*.apk >/dev/null 2>&1 || { echo "::error::the 200-frame site probe built no APK"; exit 1; }
+          printf '0 3 400' > examples/masrofy/dens.txt
+          RUU_SITE_INSTR=1 RUU_KEEP_IR="$PWD/ir-site-400" \
+            node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.site400 \
+            --name="Site probe 400" --type=release-apk --out=out-site-400 2>&1 | tee out-site-400/build.log
+          ls out-site-400/*.apk >/dev/null 2>&1 || { echo "::error::the 400-frame site probe built no APK"; exit 1; }
+          printf '0' > examples/masrofy/dens.txt
+          echo "SITE_APK_200=$(ls out-site-200/*.apk | head -1)" >> "$GITHUB_ENV"
+          echo "SITE_APK_400=$(ls out-site-400/*.apk | head -1)" >> "$GITHUB_ENV"
+          # The ids the instrument prints are numbered in the order the IR is walked, so the IR the
+          # build kept is what turns an id into a function. If a build kept none, the step says so
+          # instead of naming a site it cannot name.
+          ir=""
+          for cand in ir-site-400/program.ll ir-site-200/program.ll; do
+            [ -f "$cand" ] && { ir="$cand"; break; }
+          done
+          echo "SITE_IR=$ir" >> "$GITHUB_ENV"
+          echo "site IR: ${ir:-none kept}"
 
       # The statement the drive is asked to support is about the bytes on his phone, not about a fresh
       # build of the same source. Fetching the artifact from the run that produced it removes the
@@ -475,6 +509,18 @@ jobs:
           SHOTS: shots
         run: |
           bash .github/ci/masrofy-leak-slope.sh
+
+      # The device attribution: which allocation site the per-frame allocations belong to, from the
+      # instrument's exact allocation totals at two frame counts. Separate from the slope above
+      # because it answers a different question - which line allocates, not what is left behind - and
+      # because the field it reads is total, not live: live is a survivor count that moves with the
+      # addresses a run is handed, and an Android app cannot disable ASLR.
+      - name: Attribute the per-frame allocations to sites on the device
+        if: ${{ always() && inputs.probe == 'true' }}
+        env:
+          SHOTS: shots
+        run: |
+          bash .github/ci/masrofy-site-attr.sh
 
       # The lifecycle proof is a separate drive because it destroys and recreates the activity on
       # purpose, which the screen walk must never do: a screen walk that recreates the activity is
