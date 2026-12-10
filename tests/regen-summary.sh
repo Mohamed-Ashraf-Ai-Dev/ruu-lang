@@ -37,7 +37,7 @@ frame() {
   local up="" sf=""
   if [ -n "${8:-}" ]; then up=" blitcalls $8 blitbytes $9"; fi
   if [ -n "${10:-}" ]; then sf=" surfsets $10 surfwins ${11:-0}"; fi
-  if [ -n "${12:-}" ]; then sf="$sf blitsplit builds ${17:-0} setup ${12:-0} texspec ${13:-0} upload ${14:-0} draw ${15:-0} swap ${16:-0}"; fi
+  if [ -n "${12:-}" ]; then sf="$sf blitsplit builds ${17:-0}/${18:-0} setup ${12:-0} texspec ${13:-0} upload ${14:-0} draw ${15:-0} swap ${16:-0}"; fi
   printf '12-10 08:32:58.903  2069  2194 I ruu     : masrofy perf input 0 paint %s blit %s frame %s t 0 shadow hits=9 builds=%s entries=7 build_ms=%s mask_ms=%s blur_ms=%s%s%s screen 0\n' \
     "$2" "$3" "$1" "${7:-12}" "$4" "$5" "$6" "$up" "$sf"
 }
@@ -203,10 +203,10 @@ case_ "a change that uploaded nothing is refused" "$D/upnone.txt" refuse \
 #     8912160 bytes over 20000 us of upload+swap is 445.6 MB/s.
 { baseline
   regen 5 1080x2063 687 6
-  frame 103 400 180 1394 45 377 12 1 8912160 2 1 150000 100 18000 40 2000 2
+  frame 103 400 180 1394 45 377 12 1 8912160 2 1 150000 100 18000 40 2000 2 2
 } > "$D/split.txt"
 case_ "the blit split is printed with the rate it ran at" "$D/split.txt" ok \
-  'blit split on its first frame: the blit program was built 2 time(s) by then, setup 150000 us, texspec 100 us, upload 18000 us, draw 40 us, swap 2000 us, parts 170140 us against the frame.s blit field 180000 us (94 per cent); 8912160 bytes over 20000 us of upload+swap is 445.6 MB/s'
+  'blit split on its first frame: the blit program was built 2 time(s) inside this blit (2 in the run), setup 150000 us, texspec 100 us, upload 18000 us, draw 40 us, swap 2000 us, parts 170140 us against the frame.s blit field 180000 us (94 per cent); 8912160 bytes over 20000 us of upload+swap is 445.6 MB/s'
 
 # 16. the same frame with no split on the line: the rate is unrecorded, and the summary says so rather
 #     than dividing by zero and printing a number.
