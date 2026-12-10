@@ -13,7 +13,8 @@ import fmath;
 // draws, which is what makes the milliseconds per call mean something.
 //   bit 1 text, bit 2 cards and their shadows, bit 4 the glow, bit 8 panels, bit 16 the chart's bars
 //   bit 32 the card's own fill, leaving its shadow; bit 64 the chrome (app bar and tab bar); bit 128 the
-//   category rows' bars and monograms; bit 256 the full-canvas clear at the top of a frame.
+//   category rows' bars and monograms; bit 256 the full-canvas clear at the top of a frame; bit 512 the
+//   monogram disc alone, leaving its letter; bit 1024 the share bar alone.
 // The second four exist because the first five left a third of the frame unnamed: whatever is not text,
 // not the chart, not the shadow and not a card is 34% of a steady frame, and a remainder with no class
 // on it cannot be worked on.
@@ -38,6 +39,8 @@ var pf_fill_n: int64 = 0;
 var pf_chrome_n: int64 = 0;
 var pf_rows_n: int64 = 0;
 var pf_clear_n: int64 = 0;
+var pf_disc_n: int64 = 0;
+var pf_bar_n: int64 = 0;
 var pf_chart_n: int64 = 0;
 
 // has_rtl is asked about every run drawn and every run measured, and the answer for a string never
@@ -74,6 +77,15 @@ pub fn pf_clear_off() -> bool { return PROF && (pf_off & 256) != 0; }
 pub fn pf_chrome_run() { if PROF && (pf_off & 64) == 0 { pf_chrome_n += 1; } }
 pub fn pf_rows_run() { if PROF && (pf_off & 128) == 0 { pf_rows_n += 1; } }
 pub fn pf_clear_run() { if PROF && (pf_off & 256) == 0 { pf_clear_n += 1; } }
+// Bit 128 takes the whole row; 512 and 1024 take the disc and the bar on their own, so the row's cost
+// can be split into the two drawings it is made of. Each sub-switch is nested under the row's, and the
+// counters follow the same nesting: a disc counts unless the row or the disc is switched off.
+pub fn pf_disc_off() -> bool { return PROF && (pf_off & 512) != 0; }
+pub fn pf_bar_off() -> bool { return PROF && (pf_off & 1024) != 0; }
+pub fn pf_disc_run() { if PROF && (pf_off & 128) == 0 && (pf_off & 512) == 0 { pf_disc_n += 1; } }
+pub fn pf_bar_run() { if PROF && (pf_off & 128) == 0 && (pf_off & 1024) == 0 { pf_bar_n += 1; } }
+pub fn pf_disc() -> int64 { return pf_disc_n; }
+pub fn pf_bar() -> int64 { return pf_bar_n; }
 pub fn pf_fill() -> int64 { return pf_fill_n; }
 pub fn pf_chrome() -> int64 { return pf_chrome_n; }
 pub fn pf_rows() -> int64 { return pf_rows_n; }
@@ -82,6 +94,7 @@ pub fn pf_reset() {
   if PROF {
     pf_txt_n = 0; pf_card_n = 0; pf_glow_n = 0; pf_panel_n = 0; pf_chart_n = 0;
     pf_fill_n = 0; pf_chrome_n = 0; pf_rows_n = 0; pf_clear_n = 0;
+    pf_disc_n = 0; pf_bar_n = 0;
   }
 }
 pub fn pf_counts() -> string {
@@ -383,6 +396,11 @@ pub fn toggle(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, on: int64, tra
 
 // A horizontal track with a filled portion, 0..1000.
 pub fn bar(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int32, pct: int64, track: uint32, fill: uint32) {
+  if PROF {
+    if pf_off & 128 != 0 { return; }
+    if pf_off & 1024 != 0 { return; }
+    pf_bar_n += 1;
+  }
   gfx::fill_round_rect(c, x + dx, y, w, h, h / 2, track);
   var p = pct;
   if p < 0 { p = 0; }
@@ -394,7 +412,15 @@ pub fn bar(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int3
 
 // A round monogram chip for a category.
 pub fn monogram(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, cx: int32, cy: int32, r: int32, letter: string, px: int64, col: uint32, ink: uint32) {
-  gfx::fill_circle(c, cx + dx, cy, r, gfx::with_alpha(col, 46));
+  if PROF {
+    if pf_off & 128 != 0 { return; }
+    if pf_off & 512 == 0 {
+      pf_disc_n += 1;
+      gfx::fill_circle(c, cx + dx, cy, r, gfx::with_alpha(col, 46));
+    }
+  } else {
+    gfx::fill_circle(c, cx + dx, cy, r, gfx::with_alpha(col, 46));
+  }
   txt_mid(c, f, dx, letter, cx, cy + 1, px, col, 2);
 }
 

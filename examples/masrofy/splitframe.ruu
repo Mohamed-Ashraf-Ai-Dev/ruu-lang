@@ -9,6 +9,9 @@
 //   fill      bit 32, which draws each card's shadow and stops before its fill
 //   chrome    bit 64, which skips the app bar and the tab bar
 //   rows      bit 128, which skips the category rows' monogram discs and share bars
+//   disc      bit 512, which skips the monogram disc and leaves its letter: the disc is a translucent
+//             circle, so it is a blend per pixel, and the letter is text with the text bit
+//   bar       bit 1024, which skips the share bar, a track and a fill drawn as two round rects
 //   clear     bit 256, which skips the full-canvas clear at the top of the frame
 //
 // The last four are the remainder made nameable. With only the first five, a third of a steady frame was
@@ -20,7 +23,7 @@
 // rows carry the six monogram letters, so "chrome off" removes some text as well. That is why the
 // residual is MEASURED and not solved: all_off turns every class off at once (bits 1, 16, 32, 64, 128,
 // 256, and the shadow grid at 3) and what that configuration still costs is the residual, printed on
-// its own line. The first version of this fixture subtracted the eight deltas from the base and got
+// its own line. The first version of this fixture subtracted the nine deltas from the base and got
 // -70 us on run 48617945878 - a remainder below zero - because those eleven text runs were counted in
 // both the text delta and the chrome and rows deltas. The summary now refuses a class delta larger
 // than the union, which is the arithmetic telling on itself.
@@ -89,7 +92,8 @@ fn report(name: string, off: int64, scale: int64, ms: int64, frames: int64, a: &
     + " glow " + to_string(ui::pf_glow()) + " panel " + to_string(ui::pf_panel())
     + " chart " + to_string(ui::pf_chart()) + " fill " + to_string(ui::pf_fill())
     + " chrome " + to_string(ui::pf_chrome()) + " rows " + to_string(ui::pf_rows())
-    + " clear " + to_string(ui::pf_clear()));
+    + " clear " + to_string(ui::pf_clear()) + " disc " + to_string(ui::pf_disc())
+    + " bar " + to_string(ui::pf_bar()));
 }
 
 fn main() {
@@ -120,7 +124,9 @@ fn main() {
   warm(64, 1, &a, &fo, &mut c);
   warm(128, 1, &a, &fo, &mut c);
   warm(256, 1, &a, &fo, &mut c);
-  warm(497, 3, &a, &fo, &mut c);
+  warm(512, 1, &a, &fo, &mut c);
+  warm(1024, 1, &a, &fo, &mut c);
+  warm(2033, 3, &a, &fo, &mut c);
   warm(0, 1, &a, &fo, &mut c);
   var ms_on: int64 = 0;
   var ms_txt: int64 = 0;
@@ -130,6 +136,8 @@ fn main() {
   var ms_chrome: int64 = 0;
   var ms_rows: int64 = 0;
   var ms_clear: int64 = 0;
+  var ms_disc: int64 = 0;
+  var ms_bar: int64 = 0;
   var ms_none: int64 = 0;
   var ms_again: int64 = 0;
   var r: int64 = 0;
@@ -142,7 +150,9 @@ fn main() {
     ms_chrome += step(64, 1, &a, &fo, frames, &mut c);
     ms_rows += step(128, 1, &a, &fo, frames, &mut c);
     ms_clear += step(256, 1, &a, &fo, frames, &mut c);
-    ms_none += step(497, 3, &a, &fo, frames, &mut c);
+    ms_disc += step(512, 1, &a, &fo, frames, &mut c);
+    ms_bar += step(1024, 1, &a, &fo, frames, &mut c);
+    ms_none += step(2033, 3, &a, &fo, frames, &mut c);
     ms_again += step(0, 1, &a, &fo, frames, &mut c);
     r += 1;
   }
@@ -155,6 +165,8 @@ fn main() {
   report("chrome_off", 64, 1, ms_chrome, total, &a, &fo, &mut c);
   report("rows_off", 128, 1, ms_rows, total, &a, &fo, &mut c);
   report("clear_off", 256, 1, ms_clear, total, &a, &fo, &mut c);
-  report("all_off", 497, 3, ms_none, total, &a, &fo, &mut c);
+  report("disc_off", 512, 1, ms_disc, total, &a, &fo, &mut c);
+  report("bar_off", 1024, 1, ms_bar, total, &a, &fo, &mut c);
+  report("all_off", 2033, 3, ms_none, total, &a, &fo, &mut c);
   report("all_on_again", 0, 1, ms_again, total, &a, &fo, &mut c);
 }

@@ -1,14 +1,14 @@
 #!/bin/bash
 # The split summary's refusals, driven through the real parser.
 #
-# .github/ci/split-summary.py turns the split fixture's nine runs into eight class costs and a
+# .github/ci/split-summary.py turns the split fixture's twelve runs into nine class costs and a
 # residual. Its arithmetic would still produce numbers on output that means nothing - a switch that
 # was compiled out, a counter that saw no screen, a run that is missing, a class that drew nothing
 # and therefore has no cost to find - and a bench that printed those would be a number nobody could
 # use, in the one report that is supposed to say where the frame time goes. So every refusal is
 # exercised here on crafted output, and the case that should pass has to pass.
 #
-# The residual is the reason there are ten runs instead of five: the five-class split left 34% of a
+# The residual is the reason there are twelve runs instead of five: the five-class split left 34% of a
 # steady frame with no class on it, and the summary now prints that remainder on its own line. The
 # classes are NOT disjoint - the chrome carries text runs and the rows carry the monogram letters - so
 # the residual is measured by one configuration with every class switched off, never by adding the
@@ -32,8 +32,8 @@ fail() { ran=$((ran + 1)); failed=$((failed + 1)); echo "FAIL $1"; }
 # line NAME OFF SCALE US TXT CARD CHART FILL CHROME ROWS CLEAR - the fields the parser reads, in the
 # fixture's own shape. glow and panel sit between card and chart in the real line and are not read.
 line() {
-  printf 'masrofy split %s off %s scale %s frames 200 ms 0 us_per_frame %s txt %s card %s glow 2 panel 3 chart %s fill %s chrome %s rows %s clear %s\n' \
-    "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" "${11}"
+  printf 'masrofy split %s off %s scale %s frames 200 ms 0 us_per_frame %s txt %s card %s glow 2 panel 3 chart %s fill %s chrome %s rows %s clear %s disc %s bar %s\n' \
+    "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" "${11}" "${12}" "${13}"
 }
 
 # case NAME FILE EXPECT(ok|refuse) PATTERN
@@ -56,37 +56,41 @@ case_() {
   fi
 }
 
-# The shape every case starts from: a 6000 us frame whose eight classes are named and add up to 5900,
+# The shape every case starts from: a 6000 us frame whose nine classes are named and add up to 5900,
 # leaving a 100 us residual, with a repeat 1% away. Args are overrides for one configuration's fields.
 good() {
   local over=${1:-}
-  local a="6000 412 3 1 3 1 6 1"
-  local t="4200 0 3 1 3 1 6 1"
-  local ch="5400 412 3 0 3 1 6 1"
-  local sh="3000 412 3 1 3 1 6 1"
-  local fi="5800 412 3 1 0 1 6 1"
-  local cr="5750 412 3 1 3 0 6 1"
-  local ro="5960 412 3 1 3 1 0 1"
-  local cl="5990 412 3 1 3 1 6 0"
-  local ag="6060 412 3 1 3 1 6 1"
-  local no="100 0 3 0 0 0 0 0"
+  local a="6000 412 3 1 3 1 6 1 6 6"
+  local t="4200 0 3 1 3 1 6 1 6 6"
+  local ch="5400 412 3 0 3 1 6 1 6 6"
+  local sh="3000 412 3 1 3 1 6 1 6 6"
+  local fi="5800 412 3 1 0 1 6 1 6 6"
+  local cr="5750 412 3 1 3 0 6 1 6 6"
+  local ro="5960 412 3 1 3 1 0 1 0 0"
+  local cl="5990 412 3 1 3 1 6 0 6 6"
+  local di="5970 412 3 1 3 1 6 1 0 6"
+  local ba="5993 412 3 1 3 1 6 1 6 0"
+  local ag="6060 412 3 1 3 1 6 1 6 6"
+  local no="100 0 3 0 0 0 0 0 0 0"
   case "$over" in
-    fill_kept)   fi="5800 412 3 1 3 1 6 1" ;;
-    fill_nocard) fi="5800 412 0 1 0 1 6 1" ;;
-    rows_kept)   ro="5960 412 3 1 3 1 6 1" ;;
-    rows_zero)   a="6000 412 3 1 3 1 0 1"; ro="5960 412 3 1 3 1 0 1" ;;
-    class_gt_union) cr="100 412 3 1 3 0 6 1"; no="5000 0 3 0 0 0 0 0" ;;
-    union_drew)  no="100 0 3 0 0 1 0 0" ;;
-    union_over)  no="6100 0 3 0 0 0 0 0" ;;
-    notext)      t="4200 412 3 1 3 1 6 1" ;;
-    nochart)     ch="5400 412 3 1 3 1 6 1" ;;
-    noscreen)    a="6000 0 0 0 0 0 0 0"; t="6000 0 0 0 0 0 0 0"
-                 ch="6000 0 0 0 0 0 0 0"; sh="6000 0 0 0 0 0 0 0"
-                 fi="6000 0 0 0 0 0 0 0"; cr="6000 0 0 0 0 0 0 0"
-                 ro="6000 0 0 0 0 0 0 0"; cl="6000 0 0 0 0 0 0 0"
-                 ag="6000 0 0 0 0 0 0 0" ;;
-    negative)    t="6600 0 3 1 3 1 6 1" ;;
-    drift)       ag="8400 412 3 1 3 1 6 1" ;;
+    fill_kept)   fi="5800 412 3 1 3 1 6 1 6 6" ;;
+    fill_nocard) fi="5800 412 0 1 0 1 6 1 6 6" ;;
+    rows_kept)   ro="5960 412 3 1 3 1 6 1 0 0" ;;
+    rows_zero)   a="6000 412 3 1 3 1 0 1 6 6"; ro="5960 412 3 1 3 1 0 1 6 6" ;;
+    class_gt_union) cr="100 412 3 1 3 0 6 1 6 6"; no="5000 0 3 0 0 0 0 0 0 0" ;;
+    union_drew)  no="100 0 3 0 0 1 0 0 0 0" ;;
+    disc_kept)   di="5970 412 3 1 3 1 6 1 6 6" ;;
+    disc_tookbars) di="5970 412 3 1 3 1 6 1 0 0" ;;
+    union_over)  no="6100 0 3 0 0 0 0 0 0 0" ;;
+    notext)      t="4200 412 3 1 3 1 6 1 6 6" ;;
+    nochart)     ch="5400 412 3 1 3 1 6 1 6 6" ;;
+    noscreen)    a="6000 0 0 0 0 0 0 0 0 0"; t="6000 0 0 0 0 0 0 0 0 0"
+                 ch="6000 0 0 0 0 0 0 0 0 0"; sh="6000 0 0 0 0 0 0 0 0 0"
+                 fi="6000 0 0 0 0 0 0 0 0 0"; cr="6000 0 0 0 0 0 0 0 0 0"
+                 ro="6000 0 0 0 0 0 0 0 0 0"; cl="6000 0 0 0 0 0 0 0 0 0"
+                 ag="6000 0 0 0 0 0 0 0 0 0" ;;
+    negative)    t="6600 0 3 1 3 1 6 1 6 6" ;;
+    drift)       ag="8400 412 3 1 3 1 6 1 6 6" ;;
   esac
   line all_on     0   1 $a
   line text_off   1   1 $t
@@ -96,14 +100,16 @@ good() {
   line chrome_off 64  1 $cr
   line rows_off   128 1 $ro
   line clear_off  256 1 $cl
-  line all_off    497 3 $no
+  line disc_off   512 1 $di
+  line bar_off    1024 1 $ba
+  line all_off    2033 3 $no
   line all_on_again 0 1 $ag
 }
 
-# 1. a good output: the eight classes come out of the frame and the residual is what is left.
+# 1. a good output: the nine classes come out of the frame and the residual is what is left.
 good > "$D/good.txt"
-case_ "a good split is accepted and its eight costs and residual come out" "$D/good.txt" ok \
-  'text_us=1800 chart_us=600 composite_us=3000 fill_us=200 chrome_us=250 rows_us=40 clear_us=10 residual_us=100 named_us=5900'
+case_ "a good split is accepted and its nine costs and residual come out" "$D/good.txt" ok \
+  'text_us=1800 chart_us=600 composite_us=3000 fill_us=200 chrome_us=250 rows_us=40 disc_us=30 bar_us=7 clear_us=10 residual_us=100 named_us=5900'
 
 # 2. a missing run, one of the four new ones
 good | grep -v 'rows_off' > "$D/missing.txt"
@@ -161,12 +167,22 @@ good class_gt_union > "$D/gtunion.txt"
 case_ "a class bigger than the union is refused" "$D/gtunion.txt" refuse \
   'removes more than switching everything off'
 
-# 13. the all-off configuration still drew one of the classes, so it is not the union
+# 13. the disc's switch left the disc in
+good disc_kept > "$D/disckept.txt"
+case_ "discs still drawn with bit 512 set is refused" "$D/disckept.txt" refuse \
+  'does not switch disc'
+
+# 14. the disc's switch took the share bars with it, so its delta is both drawings
+good disc_tookbars > "$D/disctookbars.txt"
+case_ "disc_off that also removed the bars is refused" "$D/disctookbars.txt" refuse \
+  'bit 512 took the bars with it'
+
+# 15. the all-off configuration still drew one of the classes, so it is not the union
 good union_drew > "$D/uniondrew.txt"
 case_ "an all_off that still drew a class is refused" "$D/uniondrew.txt" refuse \
   'not the union of the classes'
 
-# 14. the all-off configuration came out below zero
+# 16. the all-off configuration came out below zero
 good union_over > "$D/unionover.txt"
 case_ "a residual larger than the frame is refused" "$D/unionover.txt" refuse \
   'cannot be what is left of it'
@@ -178,5 +194,5 @@ case_ "an output with no runs at all is refused" "$D/empty.txt" refuse \
   'printed no line for all_on'
 
 echo
-echo "split-summary: $ran ran, expected 15, $failed failed"
+echo "split-summary: $ran ran, expected 17, $failed failed"
 [ "$failed" -eq 0 ] || exit 1
