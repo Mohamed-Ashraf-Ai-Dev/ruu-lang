@@ -51,6 +51,11 @@
 //      blocks - 0.96 B per iteration, below the noise floor and below any bar that does not also
 //      fail on jitter. A leak that doubles the live block count is invisible to the aggregate
 //      instrument, and that is the reason the counter is the sensitive one and RSS is the backstop.
+//      NOTHING IN THIS FILE WATCHES THOSE TWO NUMBERS: they were measured on the testing lane's
+//      tuple fixture at 100,000 and 200,000 iterations, not on any row below, and no assertion
+//      here can pin them. Treat them as a measurement of a shape this gate does not carry, which is
+//      why the row that would replace them is still owed. Every other number in this header comes
+//      from a row that asserts it.
 //      The two can also disagree in the other direction: on rebind-push RSS reads 95.4 B per
 //      iteration against 64.00 on the counter, over-reporting by about half again. So the counter
 //      is the one to trust for the MAGNITUDE and RSS for "did the process grow at all", and the
