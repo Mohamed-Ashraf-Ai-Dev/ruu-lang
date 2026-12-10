@@ -126,16 +126,6 @@ export function decLiteral(d) {
 // normalization is in play. Anything the model cannot state exactly is not generated.
 export const utf8Len = (s) => BigInt(Buffer.byteLength(s, 'utf8'));
 
-export function sliceBytes(s, start, end) {
-  const b = Buffer.from(s, 'utf8');
-  if (start < 0 || end < start || end > b.length) {
-    const e = new Error(`string::slice: ${start}..${end} is not inside a string of ${b.length} bytes`);
-    e.trap = 'slice';
-    throw e;
-  }
-  return b.subarray(start, end).toString('utf8');
-}
-
 // ---- Vec<int64> ----
 export class MVec {
   constructor(items = []) { this.items = items.slice(); }
