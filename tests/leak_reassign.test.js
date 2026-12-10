@@ -20,7 +20,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -48,31 +48,6 @@ function shim() {
   return so;
 }
 
-// What each fixture must print, with the expected value derived outside the tree under test.
-//
-// Every row is a closed form over the iteration count, worked out from the fixture source by hand:
-// v[7] is 8.0 in each struct-literal row, c.n is 8, and the two string rows print the last
-// to_string(i) with i running to n-1. Each one was then confirmed against the interpreter -
-// `bin/ruu.js run` on the same source with the same iteration rewrite - at 2000 and at 4000. The
-// interpreter is a different path from the llvm backend this suite measures, so it cannot lock in a
-// backend bug the way a value read back from the build under test would: that would have frozen a
-// wrong answer in place and called it correct.
-//
-// The counter line is not a substitute for this. It says how much memory was live at exit; it
-// cannot say whether the value the program computed is still the right one, and a free that removes
-// a leak by freeing the wrong block reads as an improvement on the counter alone.
-const digitSum = (n) => { let s = 0; for (let i = 0; i < n; i += 1) s += String(i).length; return s; };
-const PRINTED = {
-  var_lit: (n) => 8 * n,                  // acc += v[7], once per iteration
-  var_call: (n) => 8 * n,
-  let_lit: (n) => 8 * n,
-  var_read_after: () => 8,                // prints v[7] once, after the loop
-  var_scalar: (n) => 8 * n,               // c.n is 8
-  str_var_lit: (n) => String(n - 1),      // prints the last to_string(i); the loop ends at n-1
-  str_var_call: (n) => String(n - 1),
-  str_loop_var_lit: (n) => digitSum(n),   // sum of len(to_string(i)) for i in [0, n)
-};
-
 function build(name, iterations, so) {
   const src = readFileSync(join(fixtures, `${name}.ruu`), 'utf8');
   const d = tempDir();
@@ -86,47 +61,49 @@ function build(name, iterations, so) {
   assert.equal(r.status, 0, `${name} exited ${r.status}: the store freed a block something else still owns: ${r.stdout}${r.stderr}`);
   const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
   assert.ok(m, `${name}: no counter line: ${r.stderr}`);
-  // The program's own answer, asserted before the counter is even read. A row with no expected
-  // value here is a row that proves nothing about the values it computes, so it is refused rather
-  // than skipped.
-  const want = PRINTED[name];
-  assert.ok(want, `${name}: no expected printed value in PRINTED - add one before adding the fixture`);
-  const printed = r.stdout.trim();
-  const expected = want(iterations);
-  if (typeof expected === 'number') {
-    assert.ok(printed.length > 0, `${name} at ${iterations}: the program printed nothing`);
-    assert.equal(Number(printed), expected, `${name} at ${iterations}: printed ${JSON.stringify(r.stdout)}, want ${expected}`);
-  } else {
-    assert.equal(printed, expected, `${name} at ${iterations}: printed ${JSON.stringify(r.stdout)}, want ${JSON.stringify(expected)}`);
-  }
-  return { blocks: Number(m[1]), bytes: Number(m[2]) };
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim() };
 }
 
 function perIteration(name, so) {
   const a = build(name, 2000, so), b = build(name, 4000, so);
-  return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000 };
+  return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000, out: [a.out, b.out] };
 }
 
 test('the value an assignment replaces is freed, on all three shapes that produce one', { timeout: 900000 }, () => {
   requireToolchain();
   const so = shim();
+  // Every row carries its expected output as well as its count, at both n. A block count cannot
+  // tell a correct free from an incorrect one: a free of the wrong block removes a leak from the
+  // counter and changes the answer, so a suite that only counts would report that as progress. The
+  // outputs are the interpreter's, which is the semantics of record, and they are what the program
+  // is for.
   const expected = {
-    var_lit: { blocks: 0, bytes: 0 },        // the stored value is a struct literal
-    var_call: { blocks: 0, bytes: 0 },       // the stored value is a call result
-    var_read_after: { blocks: 0, bytes: 0 }, // assigned in the loop, read after it
-    var_scalar: { blocks: 0, bytes: 0 },     // one int64 field: ownership, not aggregates
-    let_lit: { blocks: 0, bytes: 0 },        // control: already owned and already freed
+    var_lit: { blocks: 0, bytes: 0, out: ['16000.0', '32000.0'] },        // the stored value is a struct literal
+    var_call: { blocks: 0, bytes: 0, out: ['16000.0', '32000.0'] },       // the stored value is a call result
+    var_read_after: { blocks: 0, bytes: 0, out: ['8.0', '8.0'] },         // assigned in the loop, read after it
+    var_scalar: { blocks: 0, bytes: 0, out: ['16000', '32000'] },         // one int64 field: ownership, not aggregates
+    let_lit: { blocks: 0, bytes: 0, out: ['16000.0', '32000.0'] },        // control: already owned and already freed
     // The string half of the same rule. The declaration's value is a literal, so nothing frees it;
     // what leaks without the fix is the block each store replaces, and for the loop-local shape the
     // block the binding still holds when it dies. Measured at 1.00 blocks / 4.80 B an iteration on
     // a tree without the store's free, on all three.
-    str_var_lit: { blocks: 0, bytes: 0 },
-    str_var_call: { blocks: 0, bytes: 0 },
-    str_loop_var_lit: { blocks: 0, bytes: 0 },
+    str_var_lit: { blocks: 0, bytes: 0, out: ['1999', '3999'] },
+    str_var_call: { blocks: 0, bytes: 0, out: ['1999', '3999'] },
+    str_loop_var_lit: { blocks: 0, bytes: 0, out: ['6890', '14890'] },
+    // The row the exit path got wrong: the slot holds the caller's parameter when the function
+    // returns, so it owns nothing there. Without the flag check the exit-free releases the caller's
+    // block - an abort under glibc, a wrong answer anywhere else.
+    str_param_store: { blocks: 0, bytes: 0, out: ['2000', '4000'] },
   };
+  // A fixture with no row here runs nowhere and proves nothing - the same defect as a row that
+  // cannot fail. This suite refuses to be silent about a file it does not check.
+  const onDisk = readdirSync(fixtures).filter((f) => f.endsWith('.ruu')).map((f) => f.slice(0, -4)).sort();
+  const inTable = Object.keys(expected).sort();
+  assert.deepEqual(inTable, onDisk, `the rows and the fixtures disagree: table ${JSON.stringify(inTable)}, files ${JSON.stringify(onDisk)}`);
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
     assert.equal(got.blocks.toFixed(2), want.blocks.toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want.blocks}`);
     assert.equal(got.bytes.toFixed(2), want.bytes.toFixed(2), `${name}: bytes per iteration ${got.bytes} want ${want.bytes}`);
+    assert.deepEqual(got.out, want.out, `${name}: printed ${JSON.stringify(got.out)} want ${JSON.stringify(want.out)} - a free of the wrong block shows up here first`);
   }
 });
