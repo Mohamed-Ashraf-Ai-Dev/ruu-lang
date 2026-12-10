@@ -1,0 +1,57 @@
+#!/bin/bash
+# The surface is created once and never taken away while the app is in steady state.
+#
+# This is a standing assertion, sourced by every Masrofy drive, because the defect it catches was
+# invisible in every other signal for four nights. In run 48462176229 the wrapper re-applied its
+# inset padding on every inset dispatch, the bottom inset alternated between 66 and 0, and each
+# re-pad resized the SurfaceView, which destroyed and rebuilt its surface:
+#   created 03:12:56.915  destroyed 03:12:58.554  created again 03:12:58.788
+#   created again 03:13:00.496  destroyed 03:13:00.839  created again 03:13:09.741
+#   destroyed 03:13:10.707
+# Every frame assertion in that run passed while it happened. On a build that cannot bring EGL up
+# again after a hand-off it is worse than waste: the app presents once, the surface goes away, and
+# the screen holds a still picture with a live program behind it.
+#
+# So: created 1, destroyed 0, the program's own frame number still rising, and the inset padding
+# applied once (the dispatch count is printed, so a report can say "N dispatches, 1 applied").
+#
+# Needs adb, PKG, and SHOTS. Its own helpers are prefixed sc_ so it cannot collide with the drive
+# that sources it.
+
+sc_log() { adb logcat -d 2>/dev/null | tr -d '\r'; }
+sc_count() { sc_log | grep -cF -- "$1"; }
+sc_say() { echo "--- $*"; }
+
+sc_fail() {
+  echo "::error::$1"
+  if command -v adb >/dev/null 2>&1; then adb logcat -d > "${SHOTS:-.}/logcat-churn.txt" 2>&1 || true; fi
+  exit 1
+}
+
+# "created N destroyed M" from the app's own last churn line.
+sc_churn_created() { sc_log | grep -o 'surface churn: created [0-9][0-9]* destroyed [0-9][0-9]*' | tail -1 | awk '{print $4}'; }
+sc_churn_destroyed() { sc_log | grep -o 'surface churn: created [0-9][0-9]* destroyed [0-9][0-9]*' | tail -1 | awk '{print $6}'; }
+sc_frames() { sc_log | grep -o 'frame [0-9][0-9]*' | sed 's/frame //' | sort -n | tail -1; }
+
+assert_surface_stable() { # label, seconds
+  local label=$1 secs=$2 c d f0 f1 disp applied i
+  i=0
+  while [ "$i" -lt 30 ]; do
+    c=$(sc_churn_created)
+    [ -n "$c" ] && break
+    sleep 1; i=$((i+1))
+  done
+  [ -n "$c" ] || sc_fail "$label: the app never logged a surface churn line, so no surface was accounted for"
+  d=$(sc_churn_destroyed); f0=$(sc_frames)
+  sc_say "$label: steady state for $secs s, starting at created $c destroyed $d frame ${f0:-none}"
+  sleep "$secs"
+  c=$(sc_churn_created); d=$(sc_churn_destroyed); f1=$(sc_frames)
+  disp=$(sc_log | grep -c 'insets dispatch #')
+  applied=$(sc_log | grep -c 'insets applied #')
+  sc_say "$label: after $secs s: created $c destroyed $d frame ${f1:-none}, inset dispatches $disp, applied $applied"
+  [ "$c" = "1" ] || sc_fail "$label: the surface was created $c times in $secs s of steady state; a steady-state launch creates it once. A surface rebuilt on a timer drops frames, burns battery, and on a build that cannot bring EGL up again after a hand-off it stops presenting entirely"
+  [ "$d" = "0" ] || sc_fail "$label: the surface was destroyed $d times in $secs s of steady state; nothing may take it away while the app is only running"
+  [ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] || sc_fail "$label: the program's frame number did not rise during the steady state (${f0:-none} -> ${f1:-none}), so the picture was not moving"
+  [ "$applied" = "1" ] || sc_fail "$label: the insets padding was applied $applied times ($disp dispatches); it must be applied once per instance, from the window metrics, with the rest counted and ignored"
+  echo "PASS surface: created 1, destroyed 0 over $secs s, frame $f0 -> $f1, inset dispatches $disp applied 1"
+}
