@@ -1257,6 +1257,20 @@ const FIELD_DBG = process.env.RUU_DBG_FIELD === '1' ? (...a) => console.error('[
 // whose capture is declared inside a block expression drops its Vec free here and leaves 3.00 blocks
 // / 96.00 B per iteration behind.
 let CAP_FREE_DROPPED = 0;
+// Every skip the free flush takes is counted under a named reason. A bare `continue` is how the
+// borrowed-parameter leak stayed invisible: the flush had a free candidate in hand, decided not to
+// free it, and nothing recorded that a decision had been made, so the counter built to catch exactly
+// this shape could not see it. FREE_CANDIDATES counts the entries the flush walked, each skip
+// increments a bucket that says why, FREES_EMITTED counts the ones that became a free. The audit line
+// prints all three, and candidates = frees + skips must hold or the build says so.
+const FREE_SKIPS = new Map();
+function skipFree(reason) { FREE_SKIPS.set(reason, (FREE_SKIPS.get(reason) ?? 0) + 1); }
+let FREE_CANDIDATES = 0, FREES_EMITTED = 0;
+// The early-exit flush walks the drop stack WITHOUT popping, so the same entry is walked once per
+// exit path out of the function and a global candidates = freed + skipped would double-count it.
+// The invariant is therefore checked on the block-end flush, which pops each entry exactly once;
+// the exit walks are counted separately and printed beside it.
+let EXIT_WALKS = 0;
 function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
   let mentions = 0, allowed = 0, ok = true;
   let info = null;
@@ -3630,7 +3644,16 @@ function auditFreestanding(zig, rt, dir) {
         say(`ruu: link: ${linkCmd.join(' ')}`);
       }
       run(linkCmd);
-      if (process.env.RUU_LEAK_AUDIT === '1') process.stderr.write(`ruu: capture frees dropped: ${CAP_FREE_DROPPED}\n`);
+      if (process.env.RUU_LEAK_AUDIT === '1') {
+        process.stderr.write(`ruu: capture frees dropped: ${CAP_FREE_DROPPED}\n`);
+        const skips = [...FREE_SKIPS.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}=${v}`).join(' ');
+        const skipTotal = [...FREE_SKIPS.values()].reduce((a, b) => a + b, 0);
+        process.stderr.write(`ruu: free candidates: ${FREE_CANDIDATES} freed: ${FREES_EMITTED} skipped: ${skipTotal}${skips ? ' (' + skips + ')' : ''} exit-walks: ${EXIT_WALKS}\n`);
+        // Every decision the flush takes is one of the two outcomes below, so the walks must add up
+        // exactly. A mismatch means a path through the flush reached neither a free nor a named skip,
+        // which is the shape that hid the borrowed-parameter leak.
+        if (FREE_CANDIDATES + EXIT_WALKS !== FREES_EMITTED + skipTotal) process.stderr.write(`ruu: FREE ACCOUNTING BROKEN - walks ${FREE_CANDIDATES + EXIT_WALKS} (block-end ${FREE_CANDIDATES} + exit ${EXIT_WALKS}) != freed ${FREES_EMITTED} + skipped ${skipTotal}\n`);
+      }
       return {
         backend: this.id,
         files: [
@@ -4771,6 +4794,7 @@ class Generator {
     });
     const exportWrappers = this.exportWrappers(fns);
     CAP_FREE_DROPPED = 0; // per build: the count is read back when the object is produced
+    FREE_SKIPS.clear(); FREE_CANDIDATES = 0; FREES_EMITTED = 0; EXIT_WALKS = 0;
     const bodies = fns.filter((f) => !(f.extern && f.extern.abi === 'C')).map((f) => (f.extern ? this.externWrapper(f) : f.isAsync ? this.asyncFn(f) : new FnGen(this).run(f)));
     const ms = this.fnTypes.get('main');
     // main's value is the exit code (`-> int32`) or a Result: an Err is reported on stderr as
@@ -6995,17 +7019,18 @@ class FnGen {
       // one the cell still holds, and the cell cannot tell that from a value nobody kept. Leaking
       // it on a return, break or continue is the safe direction; the normal block end still frees
       // what the cell owns.
-      if (f.appendCell) continue;
+      EXIT_WALKS += 1;
+      if (f.appendCell) { skipFree('exit-append-cell'); continue; }
       if (f.closureHelper) {
         if (slot) {
           const rh = this.reg();
           this.ins(`  ${rh} = load ptr, ptr ${slot.ptr}`);
           this.ins(`  call void @ruu_rt_closure_free(ptr ${rh})`);
-        }
+        } else skipFree('exit-closure-helper-no-slot');
         continue;
       }
       if (f.closure || f.promoted) {
-        if (!slot) { CAP_FREE_DROPPED += 1; continue; }
+        if (!slot) { CAP_FREE_DROPPED += 1; skipFree('exit-capture-no-slot'); continue; }
         if (f.closure) {
           const r0 = this.reg();
           this.ins(`  ${r0} = load ptr, ptr ${slot.ptr}`);
@@ -7019,27 +7044,37 @@ class FnGen {
       this.ins(`  ${this.vecFreeCall(f, v0)}`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
+        FREES_EMITTED += 1;
         continue;
       }
-      if (!slot || slot.lty !== 'ptr' || this.promote?.has(f.name) || !this.borrowedLocals || (this.borrowedLocals.has(f.name) && !f.borrowCleared)) continue;
+      if (!slot) { skipFree('exit-no-slot'); continue; }
+      if (slot.lty !== 'ptr') { skipFree('exit-not-a-pointer'); continue; }
+      if (this.promote?.has(f.name)) { skipFree('exit-promoted'); continue; }
+      if (!this.borrowedLocals) { skipFree('exit-no-borrow-set'); continue; }
+      if (this.borrowedLocals.has(f.name) && !f.borrowCleared) { skipFree('exit-borrowed-not-cleared'); continue; }
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
-      if (f.nullable) { this.emitNullableFree(slot, r); continue; }
+      if (f.nullable) { this.emitNullableFree(slot, r); FREES_EMITTED += 1; continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields, true);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
+      FREES_EMITTED += 1;
     }
   }
 
   // Frees, in reverse order, the marked lets this block bound; a path that left early
   // (terminated) never gets here and simply leaks, as before.
   flushFrees(mark) {
-    if (this.terminated) { this.frees().length = mark; return; }
+    // A block that already left early never reaches its own end, so the frees it marked are dropped
+    // here. That is a decision like any other and it is counted like one.
+    if (this.terminated) { for (let i = this.frees().length - 1; i >= mark; i--) { FREE_CANDIDATES += 1; skipFree('terminated-block'); } this.frees().length = mark; return; }
     while (this.frees().length > mark) {
       const f = this.frees().pop();
+      FREE_CANDIDATES += 1;
       const name = f.name;
       const slot = this.scope.get(name);
       if (f.appendCell) {
         if (slot && slot.append) this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
+        else skipFree('append-cell-no-slot');
         continue;
       }
       if (f.closureHelper) {
@@ -7047,11 +7082,11 @@ class FnGen {
           const rh = this.reg();
           this.ins(`  ${rh} = load ptr, ptr ${slot.ptr}`);
           this.ins(`  call void @ruu_rt_closure_free(ptr ${rh})`);
-        }
+        } else skipFree('closure-helper-no-slot');
         continue;
       }
       if (f.closure || f.promoted) {
-        if (!slot) { CAP_FREE_DROPPED += 1; continue; }
+        if (!slot) { CAP_FREE_DROPPED += 1; skipFree('capture-no-slot'); continue; }
         if (f.closure) {
           const r = this.reg();
           this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
@@ -7071,14 +7106,21 @@ class FnGen {
       this.ins(`  ${this.vecFreeCall(f, val)}`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
+        FREES_EMITTED += 1;
         continue;
       }
-      if (!slot || slot.lty !== 'ptr' || this.promote?.has(name) || !this.borrowedLocals || (this.borrowedLocals.has(name) && !f.borrowCleared)) continue;
+      // Each reason is named so that a skip is a number in the audit line instead of a silent decision.
+      if (!slot) { skipFree('no-slot'); continue; }
+      if (slot.lty !== 'ptr') { skipFree('not-a-pointer'); continue; }
+      if (this.promote?.has(name)) { skipFree('promoted'); continue; }
+      if (!this.borrowedLocals) { skipFree('no-borrow-set'); continue; }
+      if (this.borrowedLocals.has(name) && !f.borrowCleared) { skipFree('borrowed-not-cleared'); continue; }
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
-      if (f.nullable) { this.emitNullableFree(slot, r); continue; }
+      if (f.nullable) { this.emitNullableFree(slot, r); FREES_EMITTED += 1; continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
+      FREES_EMITTED += 1;
     }
   }
 
