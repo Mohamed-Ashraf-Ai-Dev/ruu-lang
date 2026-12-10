@@ -138,6 +138,13 @@ jobs:
               fail=1
             fi
           done
+          # The bench job builds the dispatch ref for its head. A build_ref it cannot honour would
+          # look accepted and measure the wrong tree, so it is refused here instead of ignored.
+          if [ "${{ inputs.bench }}" = "true" ] && [ -n "${{ inputs.build_ref }}" ] \
+             && [ "${{ inputs.build_ref }}" != "${{ github.sha }}" ]; then
+            echo "::error::the bench job benches the dispatch ref (${{ github.sha }}); build_ref ${{ inputs.build_ref }} would be silently ignored, so dispatch the bench on the ref whose code you want as head"
+            fail=1
+          fi
           for v in "${{ inputs.bench }}" "${{ inputs.lifecycle }}"; do
             case "$v" in true|false) ;; *) echo "::error::'$v' is not true or false"; fail=1;; esac
           done

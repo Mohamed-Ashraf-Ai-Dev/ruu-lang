@@ -39,7 +39,12 @@ fn main() {
   a.screen = 0;
   a.from = 0;
   var c = gfx::new_canvas(360, 780);
+  // The first frame, cold: fresh app, fresh canvas, no shadow built and no mask baked. This is the frame
+  // a person waits for when a screen opens, and the loop deliberately leaves it OUTSIDE the average, so
+  // the chart's shadow build and every fill crossing of the chart land here and nowhere else.
+  let ff0 = time::now_millis();
   app::frame(&mut c, &fo, &a, 360, 780);
+  let first_ms = time::now_millis() - ff0;
   let t0 = time::now_millis();
   var i: int64 = 0;
   while i < frames {
@@ -47,5 +52,5 @@ fn main() {
     i += 1;
   }
   let ms = time::now_millis() - t0;
-  print("masrofy framebench frames=" + to_string(frames) + " ms=" + to_string(ms) + " ms_per_frame=" + to_string(ms * 1000 / frames) + " " + shapedraw::lay_stats() + " " + shapedraw::mask_stats() + " memo " + shape::memo_stats() + " shadow " + gfx::shadow_stats());
+  print("masrofy framebench frames=" + to_string(frames) + " ms=" + to_string(ms) + " ms_per_frame=" + to_string(ms * 1000 / frames) + " " + shapedraw::lay_stats() + " " + shapedraw::mask_stats() + " memo " + shape::memo_stats() + " shadow " + gfx::shadow_stats() + " first_frame_ms=" + to_string(first_ms));
 }
