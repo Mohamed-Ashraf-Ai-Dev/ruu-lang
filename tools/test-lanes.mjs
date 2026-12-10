@@ -56,15 +56,16 @@ function weights() {
   return w;
 }
 
-// A file named in the table has the cost measured for it, including 0: a 0 means its time is inside a
-// neighbour's figure, because the TAP names tests and not files, and the lane total stays exact. A file
-// the table does not name is new since the measurement, so it takes default_seconds and still moves the
-// split instead of counting as free.
+// A file named in the table has the cost measured for it. A file the table does not name has no
+// measurement at all - it is new since the walk, or its cost was never attributed to it - and it takes
+// default_seconds. It must never take 0: a missing measurement read as zero is a file counted free in
+// the required lane split, the same defect as a cap read from a stale weight, and silent in the same
+// way. Twenty-one files sat in that hole - they were in measured.pool but absent from seconds - until
+// every weight was re-derived from the walk in run 48535637064.
 function cost(file, w) {
   const s = w.seconds[file];
   if (typeof s === 'number') return Math.max(0, s);
-  const measuredPool = new Set(w.measured?.pool || []);
-  return measuredPool.has(file) ? 0 : w.default_seconds;
+  return w.default_seconds;
 }
 
 // Longest processing time first, ties broken by path so the same tree always gives the same lanes.
