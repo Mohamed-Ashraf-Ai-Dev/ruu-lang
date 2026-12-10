@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, proof/leak-gate-edge-control]
   # `edited` is deliberately not in this list. It was implicit, so editing a PR body started a second
   # full run on the same head, and that run cancelled the one already going (47835806421 cancelled by
   # the run behind 47836017601). A body is documentation: it does not change what a run would measure.
@@ -532,7 +532,12 @@ jobs:
       # the reason the old single-job step gave: at 20,000 the same tool exits 1 on page noise alone.
       - name: Leak shapes (native, exact, n pinned)
         if: matrix.lane == 0
-        run: node tools/leak-check.mjs --backend=llvm --n=1000000
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/proof/leak-gate-edge-control ]; then
+            echo "::error::CONTROL: intentional failure of the lane 0 leak step"
+            exit 73
+          fi
+          node tools/leak-check.mjs --backend=llvm --n=1000000
 
       - name: Upload this lane's record
         if: always()
