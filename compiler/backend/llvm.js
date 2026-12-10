@@ -17551,7 +17551,15 @@ void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) {
   unsigned char* p = g_fb + ((size_t)y * (size_t)g_fb_w + (size_t)x) * 4;
   p[0] = (unsigned char)((v >> 24) & 255); p[1] = (unsigned char)((v >> 16) & 255); p[2] = (unsigned char)((v >> 8) & 255); p[3] = (unsigned char)(v & 255);
 }
+// Seam crossings, counted only when a probe asks: a per-call increment on the device would be paid by
+// every frame the app draws, and the shadow composite makes 663,000 calls a frame. Off by default, and
+// the probe that needs the counts turns them on for itself.
+static long long g_cx_span = 0, g_cx_rect = 0, g_cx_on = 0;
+void ruu_gfx_fb_cx_enable(int64_t on) { g_cx_on = on ? 1 : 0; g_cx_span = 0; g_cx_rect = 0; }
+void ruu_gfx_fb_cx_reset(void) { g_cx_span = 0; g_cx_rect = 0; }
+int64_t ruu_gfx_fb_cx(int64_t which) { if (which == 3) return g_cx_span; if (which == 4) return g_cx_rect; return 0; }
 void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
+  if (g_cx_on) g_cx_span++;
   if (!g_fb || len <= 0 || y < 0 || y >= g_fb_h) return;
   g_fb_dirty = 1;
   if (x < 0) { len += x; x = 0; }
@@ -17579,6 +17587,7 @@ void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
 // shim's, so it carries its own proof: the host probe proves the run logic and the shim, and the
 // device screenshots are what prove this one.
 void ruu_gfx_fb_blend_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) {
+  if (g_cx_on) g_cx_rect++;
   if (!g_fb || w <= 0 || h <= 0) return;
   for (int64_t r = 0; r < h; r++) ruu_gfx_fb_blend_span(x, y + r, w, v);
 }

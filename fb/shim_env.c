@@ -136,6 +136,7 @@ void ruu_gfx_fb_fill(int64_t v) { unsigned char* p = fb; for (int64_t i = 0; i <
 // counters around one shape and reads them back, which is how a fill can be reported in crossings and
 // not only in milliseconds - a count does not depend on the machine being quiet.
 static long long cx_get = 0, cx_set = 0, cx_rect = 0, cx_span = 0, cx_brect = 0;
+void ruu_gfx_fb_cx_enable(int64_t on) { (void)on; }
 void ruu_gfx_fb_cx_reset(void) { cx_get = 0; cx_set = 0; cx_rect = 0; cx_span = 0; cx_brect = 0; }
 int64_t ruu_gfx_fb_cx(int64_t which) {
   if (which == 0) return cx_get;
