@@ -126,6 +126,24 @@ jobs:
           cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /tmp/realfont/NotoSansCJK-Regular.ttc
           ls -l /tmp/realfont
 
+      # tests/arabic_wide_asset.test.js runs tools/arabic_wide_audit.py, which imports uharfbuzz and
+      # fontTools. ci.yml's lane job installs the pair; this workflow did not, so the same three tests
+      # failed here on every run with a ModuleNotFoundError and the wide-subset audit never measured
+      # anything. A test that cannot run is not a test that failed, so the dependency is installed here
+      # and the audit names a missing module itself if it is ever absent again.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install fontTools and uharfbuzz for the wide-subset audit
+        run: |
+          set -euo pipefail
+          pip install --quiet 'fonttools==4.65.0' 'uharfbuzz==0.56.4'
+          # A wheel that installs but does not import is a different failure from one that does not
+          # install, and pip's exit code only reports the second. Prove the modules are importable
+          # here, so a broken dependency is a setup failure and never three test failures.
+          python -c 'import uharfbuzz, fontTools; print("uharfbuzz", uharfbuzz.__version__, "fontTools", fontTools.version)'
+
       # The walk refuses to start without RUU_ZIG rather than skipping the files that need it, so a
       # missing toolchain fails here instead of reading as a green run of skips.
       - name: Walk every test file

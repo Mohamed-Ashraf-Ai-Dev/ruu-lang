@@ -38,6 +38,36 @@ const log = argOf('log', join(root, 'suite-walk.log'));
 const cap = Number(argOf('cap', '300'));
 const perDir = argOf('perdir', join(dirname(log), 'suite-walk-logs'));
 
+// THE CAP IS DERIVED PER FILE FROM A RECORDED MEASUREMENT, NOT A FLAT NUMBER.
+// A flat 300 s killed tests/conformance-sweep.test.js while tools/test-lane-weights.json recorded
+// 623 s measured for it, so that red named the cap and not the file. The cap for a file is its
+// recorded seconds x CAP_FACTOR, never below the --cap floor; a file with no recorded weight takes
+// the floor. The cap and the number it came from are printed with every FILE line, so a reader sees
+// "cap=1558s from 623s measured (run 48270267218)" and a wrong weight shows up as a wrong cap
+// instead of being blamed on the file. When an uncapped run disagrees with a weight by more than
+// the margin, the weight in that file is REWRITTEN from the run with its id, not left beside it.
+const CAP_FACTOR = 2.5;
+let laneWeights = {};
+try {
+  laneWeights = JSON.parse(readFileSync(join(root, 'tools', 'test-lane-weights.json'), 'utf8'));
+} catch {
+  laneWeights = {};
+}
+const recordedSecs = laneWeights.seconds || {};
+const weightsRun = laneWeights.measured && laneWeights.measured.run_id
+  ? `run ${laneWeights.measured.run_id}`
+  : 'no run recorded';
+const capFor = (f) => {
+  const measured = Number(recordedSecs[f]);
+  if (!Number.isFinite(measured) || measured <= 0) {
+    return { cap, from: `the ${cap}s floor, no recorded weight` };
+  }
+  return {
+    cap: Math.max(cap, Math.round(measured * CAP_FACTOR)),
+    from: `${measured}s measured x${CAP_FACTOR} (${weightsRun})`,
+  };
+};
+
 const zig = process.env.RUU_ZIG;
 if (!zig || !existsSync(zig)) {
   const msg = `SUITE-WALK ERROR RUU_ZIG is unset or not executable (RUU_ZIG='${zig || ''}'): refusing to walk. A missing toolchain must never look like a code skip.`;
@@ -115,8 +145,9 @@ for (const f of files) {
   if (done.has(f)) { skipped += 1; continue; }
   const name = f.replace(/^tests\//, '').replace(/\.test\.js$/, '');
   const start = Date.now();
+  const { cap: fileCap, from: capFrom } = capFor(f);
   const r = spawnSync(process.execPath, [join(root, 'tests/run-tests.mjs'), f], {
-    cwd: root, encoding: 'utf8', timeout: cap * 1000, maxBuffer: 64 * 1024 * 1024,
+    cwd: root, encoding: 'utf8', timeout: fileCap * 1000, maxBuffer: 64 * 1024 * 1024,
   });
   const secs = Math.round((Date.now() - start) / 1000);
   const out = `${r.stdout || ''}${r.stderr || ''}`;
@@ -134,7 +165,7 @@ for (const f of files) {
   // wrapper's problem and is fixed there, not papered over in the reader.
   const verdicts = [...out.matchAll(/^RUU-RUN: (?:COMPLETE|INCOMPLETE) - .*$/gm)];
   let verdict = verdicts.length ? verdicts[verdicts.length - 1][0].trim() : '';
-  if (!verdict) verdict = `RUU-RUN: NO SUMMARY (exit ${r.status}${killed ? ', killed at the ' + cap + 's cap' : ''}) - killed before its own verdict`;
+  if (!verdict) verdict = `RUU-RUN: NO SUMMARY (exit ${r.status}${killed ? ', killed at the ' + fileCap + 's cap (' + capFrom + ')' : ''}) - killed before its own verdict`;
   // A skip is not always a line of its own: node prints `ok 3 - name # SKIP reason` inline, and a
   // run whose only skip is inline still summarises as `# skipped 0` and `# fail 0`. Counting only
   // lines that begin with "# SKIP" misses every one of those, which is how four skipped kit files
@@ -146,12 +177,12 @@ for (const f of files) {
   const skips = Math.max(reasons.length, summarised);
   if (skips > 0) verdict += ` skipped=${skips} reason="${reasons.length ? reasons.join('; ') : 'unnamed'}"`;
   appendFileSync(join(perDir, `${name}.log`), out);
-  appendFileSync(log, `FILE ${f} ${secs}s rc=${r.status} ${verdict}\n`);
+  appendFileSync(log, `FILE ${f} ${secs}s rc=${r.status} cap=${fileCap}s from ${capFrom} ${verdict}\n`);
   // The log file lives in the runner's temp directory and dies with the job. A job killed at
   // its timeout-minutes runs no further step, so the upload and the summary never happen and
   // the count is unrecoverable. The job log is kept, so the same line goes there too: a kill
   // then reads "last started X" instead of "unknown".
-  console.log(`FILE ${f} ${secs}s rc=${r.status} ${verdict}`);
+  console.log(`FILE ${f} ${secs}s rc=${r.status} cap=${fileCap}s from ${capFrom} ${verdict}`);
   ran += 1;
   if (!/RUU-RUN: COMPLETE - /.test(verdict)) bad += 1;
 }
