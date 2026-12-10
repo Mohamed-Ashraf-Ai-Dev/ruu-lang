@@ -97,30 +97,45 @@ tap_and_see() { # label
   fail "$1: the tap never reached the app's window (touch lines $t0 -> ${t1:-0}), so this says nothing about drawing"
 }
 
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-adb logcat -c || true
-adb shell am start -W -n "$COMP" > "$SHOTS/control-launch.txt" 2>&1 || { cat "$SHOTS/control-launch.txt"; fail "am start failed"; }
-wait_frames_above 0 90 || fail "the app never drew a first frame"
-F0=$(frames_max)
-say "control B: the first launch drew frame $F0"
-tap_and_see "control B, before the hand-off"
-wait_frames_above "$F0" 30 \
-  || fail "control B, before the hand-off: the app drew no frame above $F0 after a tap that reached it, so the first launch is already frozen and the second half of this control proves nothing"
-F1=$(frames_max)
-say "control B: a tap drew frame $F0 -> $F1"
+# Control B is repeated: the failure is intermittent (his build acted on a tap when the surface was
+# handed over once and drew nothing when it was handed over twice), so one green attempt says nothing.
+# Every attempt that draws after the hand-off is recorded, the first attempt that does not is the red
+# this control exists to produce, and a run where no attempt goes red says INCONCLUSIVE rather than
+# letting a green stand for "his build was fine".
+ATTEMPTS=${CONTROL_ATTEMPTS:-4}
+n=0
+while [ "$n" -lt "$ATTEMPTS" ]; do
+  n=$((n+1))
+  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  adb logcat -c || true
+  adb shell am start -W -n "$COMP" > "$SHOTS/control-launch-$n.txt" 2>&1 || { cat "$SHOTS/control-launch-$n.txt"; fail "attempt $n: am start failed"; }
+  wait_frames_above 0 90 || fail "attempt $n: the app never drew a first frame"
+  F0=$(frames_max)
+  tap_and_see "attempt $n, before the hand-off"
+  wait_frames_above "$F0" 30 \
+    || fail "attempt $n, before the hand-off: the app drew no frame above $F0 after a tap that reached it, so the first launch is already frozen and the rest of this attempt proves nothing"
+  F1=$(frames_max)
+  say "attempt $n: a tap drew frame $F0 -> $F1"
 
-# The surface taken away and handed back to a live program: leave the app and come back. No activity
-# recreation is forced here on purpose - this is the route a person takes, and the one his build died on.
-say "control B: HOME, then the app again"
-adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
-sleep 4
-adb shell am start -n "$COMP" > "$SHOTS/control-relaunch.txt" 2>&1 || true
-sleep 4
-say "control B: relaunched ($(tr -d '\r' < "$SHOTS/control-relaunch.txt" | tail -1))"
-tap_and_see "control B, after the hand-off"
-if wait_frames_above "$F1" 30; then
-  say "control B passed: a tap drew frame $F1 -> $(frames_max) after the surface was handed back"
-  echo "PASS control: the fixture with two hand-offs was refused, and a tap drew a frame after the surface was handed back"
-  exit 0
-fi
-fail "control B: the app received the touch after the surface was handed back and drew no frame in 30 s (frame $F1 -> $(frames_max)). This is the frozen-after-hand-off failure, and it is what this assertion exists to catch"
+  # The surface taken away and handed back to a live program: leave the app and come back. No forced
+  # activity destruction and no flags - this is the route a person takes, and the one his build died on.
+  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  sleep 4
+  adb shell am start -n "$COMP" > "$SHOTS/control-relaunch-$n.txt" 2>&1 || true
+  sleep 4
+  say "attempt $n: relaunched ($(tr -d '\r' < "$SHOTS/control-relaunch-$n.txt" | tail -1))"
+  tap_and_see "attempt $n, after the hand-off"
+  # What the log can say about the hand-off on this tree: the fixed tree counts it, his tree predates
+  # the counter, so its surface creations are counted instead and the report says which was used.
+  HO=$(count_of 'gfx: surface replaced')
+  SC=$(count_of 'surface created')
+  say "attempt $n: gfx hand-offs in the log $HO, surface-created lines $SC"
+  if wait_frames_above "$F1" 30; then
+    say "attempt $n passed: a tap drew frame $F1 -> $(frames_max) after the surface was handed back"
+    continue
+  fi
+  fail "control B: the app received the touch after the surface was handed back and drew no frame in 30 s (frame $F1 -> $(frames_max)) on attempt $n of $ATTEMPTS (gfx hand-offs $HO, surface-created lines $SC). This is the frozen-after-hand-off failure, and it is what this assertion exists to catch"
+done
+say "control B: $ATTEMPTS attempts, no red"
+echo "::error::control B: $ATTEMPTS attempts and the app drew after the surface was handed back every time, so the intermittent failure this control exists for was NOT reproduced. That is INCONCLUSIVE, not a pass - report it with the hand-off counts above, never as 'the build was fine'"
+exit 1
