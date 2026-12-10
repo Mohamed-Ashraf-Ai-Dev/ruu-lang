@@ -303,6 +303,10 @@ true
 abc-3
 ```
 
+`to_string` of a float prints its shortest round-tripping decimal, with `.0` on an integral
+value: `1.5` is `1.5`, `1.0` is `1.0`, `1e21` is `1e+21`, and zero is `0.0` (negative zero prints
+`0.0` as well). The interpreter, `llvm` and `wasm` print the same text.
+
 `float32` and `float64` are IEEE binary floats and are not exact: `0.1 + 0.2` prints
 `0.30000000000000004`. That is why money is a separate type. All three backends run them:
 `llvm` and `wasm` lower the type as IEEE-754 doubles with the interpreter's semantics, which
@@ -409,6 +413,10 @@ outside the array is a compile error (E0218) while a run-time index is checked a
 `[bounds]`. An array can be iterated by value, which copies it, or by reference. There is no
 `[value; count]` repeat syntax.
 
+A `[bounds]` trap's message is `index <i> out of bounds for length <n>`, the same text on the
+interpreter, `llvm` and `wasm`: on a `Vec` of length 2, `v[9]` reports `index 9 out of bounds for
+length 2` at the index expression, and `v.remove(9)` reports the same wording at the call.
+
 ```ruu
 fn main() {
   let xs: [int32; 3] = [10, 20, 30];
@@ -432,7 +440,9 @@ fn main() {
 
 ### Vec
 
-`Vec<T>` is a growable vector, the one standard type that owns a buffer. `Vec::new()` needs the
+`Vec<T>` is a growable vector, the one standard type that owns a buffer. `to_string` of one writes
+its elements in brackets, separated by a comma and a space: `to_string(Vec::from([1, 2]))` is
+`[1, 2]`, the same on the interpreter, `llvm` and `wasm`. `Vec::new()` needs the
 element type from context, `Vec::from([a, b, c])` takes it from an array. Methods are
 `push`, `pop` (which returns `?T`), `len`, `is_empty`, `get` (which returns `?T`), `set`,
 `insert(i, x)` (shifts the tail right; `i == len` appends), `remove(i)` (returns the element and
