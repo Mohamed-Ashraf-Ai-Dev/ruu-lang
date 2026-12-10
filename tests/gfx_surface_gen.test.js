@@ -23,6 +23,8 @@ test('the surface generation changes on every surface change and not on a ready(
   writeFileSync(app, `extern "C" fn ruu_gfx_ready() -> int64;
 extern "C" fn ruu_gfx_surface_gen() -> int64;
 extern "C" fn ruu_gfx_set_surface(env: int64, surf: int64);
+extern "C" fn ruu_gfx_surface_sets() -> int64;
+extern "C" fn ruu_gfx_surface_wins() -> int64;
 fn main() {
   let g0 = unsafe { ruu_gfx_surface_gen() };
   let r1 = unsafe { ruu_gfx_ready() };
@@ -33,7 +35,12 @@ fn main() {
   let g2 = unsafe { ruu_gfx_surface_gen() };
   unsafe { ruu_gfx_set_surface(0, 1) };
   let g3 = unsafe { ruu_gfx_surface_gen() };
-  print("gen_after_null=" + to_string(g2) + " gen_after_new=" + to_string(g3) + " bumps=" + to_string(g3 > g2 && g2 > g1));
+  // A null handover is not a surface change a program can repaint for: counting it made one pause and
+  // resume look like two new windows (run 48647457192: gens 2 and 3 for a null and a window, both
+  // 1080x2063). The generation moves for the window and only the window, and the counters say which of
+  // the two calls it was.
+  print("gen_null_same=" + to_string(g2 == g1) + " gen_new_plus_one=" + to_string(g3 == g2 + 1)
+        + " sets=" + to_string(unsafe { ruu_gfx_surface_sets() }) + " wins=" + to_string(unsafe { ruu_gfx_surface_wins() }));
   // the shape the demo's repaint loop uses: keep the generation from the last frame, and redraw
   // when a later poll sees a different one
   var seen = g3;
@@ -53,6 +60,8 @@ fn main() {
   const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', env: { ...process.env, SHIM_W: '1080', SHIM_H: '2400' }, timeout: 20000 });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /ready=11 gen_same_after_ready=true/);
-  assert.match(r.stdout, /bumps=true/);
+  // The shim starts with one window handed in by nothing, so sets and wins are counted from zero here:
+  // two calls, one of them a window, is sets=2 wins=1.
+  assert.match(r.stdout, /gen_null_same=true gen_new_plus_one=true sets=2 wins=1/);
   assert.match(r.stdout, /repaints=1/, 'a recreated surface repaints once, and only once');
 });
