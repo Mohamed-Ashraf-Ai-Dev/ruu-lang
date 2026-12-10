@@ -751,3 +751,12 @@ void ruu_gfx_set_msaa(int64_t v) { (void)v; }
 int64_t ruu_gfx_msaa(void) { return 0; }
 
 void ruu_gfx_vsync(int64_t on) { (void)on; }
+
+// A microsecond monotonic clock for the app's own frame stamps. time::now_millis is whole
+// milliseconds and every region of a frame that matters here is a fraction of one, so a region
+// timed with the millisecond clock reads zero.
+long long ruu_now_us(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (long long)ts.tv_sec * 1000000LL + (long long)(ts.tv_nsec / 1000);
+}

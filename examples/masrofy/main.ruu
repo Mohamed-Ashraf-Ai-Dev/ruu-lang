@@ -18,6 +18,7 @@ import touch;
 import shapedraw;
 import shape;
 import state;
+import stamps;
 import app;
 import channel;
 import ui;
@@ -421,6 +422,8 @@ fn main() {
         // the cache is the first thing that could make one frame cost what ten cost, and a frame
         // that builds shadows is a frame doing work no other frame does. Both are appended before
         // the screen number, which stays last because the drive reads it from the end of the line.
+        stamps::frame((t_blit - t_paint) * 1000, a.screen);
+        if frames % 30 == 0 { print(stamps::report(a.screen)); }
         print("masrofy perf input " + to_string(t_paint - t_in) + " paint " + to_string(t_pre_blit - t_paint) + " blit " + to_string(t_blit - t_pre_blit) + " frame " + to_string(frames) + " t " + to_string(time::now_millis()) + " shadow " + gfx::shadow_stats() + " mk " + to_string(a.mk) + " screen " + to_string(a.screen));
         if frames == 1 {
           print("masrofy first_frame swapped");

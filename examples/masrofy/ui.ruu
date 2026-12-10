@@ -6,6 +6,7 @@ import ttf;
 import shape;
 import shapedraw;
 import fmath;
+import stamps;
 
 // ---- paint profiling, off in a shipped build ----
 // A repaint is what the user feels, so the cost is measured by painting the same screen with one
@@ -91,8 +92,11 @@ pub fn has_rtl(s: string) -> bool {
 }
 
 pub fn tw(f: &ttf::Font, s: string, px: int64) -> int32 {
-  if has_rtl(s) { return (shape::measure_rtl(f, s, px) / 256) as int32; }
-  return (shape::measure_ltr(f, s, px) / 256) as int32;
+  let st = stamps::on();
+  let t0 = if st { stamps::now() } else { 0 as int64 };
+  let r = if has_rtl(s) { (shape::measure_rtl(f, s, px) / 256) as int32 } else { (shape::measure_ltr(f, s, px) / 256) as int32 };
+  if st { stamps::add(1, stamps::now() - t0); }
+  return r;
 }
 
 pub fn ascent(f: &ttf::Font, px: int64) -> int32 { return ttf::ascent_px(f, px) as int32; }
@@ -101,6 +105,13 @@ pub fn line_h(f: &ttf::Font, px: int64) -> int32 { return ttf::line_px(f, px) as
 // Draw one run with its top edge at y. align: 0 = x is the left edge, 1 = the right edge,
 // 2 = x is the centre.
 pub fn txt(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, x: int32, y: int32, px: int64, col: uint32, align: int64) {
+  let st = stamps::on();
+  let t0 = if st { stamps::now() } else { 0 as int64 };
+  txt_raw(c, f, dx, s, x, y, px, col, align);
+  if st { stamps::add(2, stamps::now() - t0); }
+}
+
+fn txt_raw(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, x: int32, y: int32, px: int64, col: uint32, align: int64) {
   if string::byte_len(s) == 0 { return; }
   if PROF {
     pf_txt_n += 1;
@@ -166,7 +177,10 @@ pub fn panel(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: in
     pf_panel_n += 1;
     if pf_off & 8 != 0 { return; }
   }
+  let st = stamps::on();
+  let t0 = if st { stamps::now() } else { 0 as int64 };
   gfx::fill_round_rect(c, x + dx, y, w, h, r, col);
+  if st { stamps::add(4, stamps::now() - t0); }
 }
 
 pub fn panel_stroke(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int32, r: int32, t: int32, col: uint32) {
@@ -179,8 +193,13 @@ pub fn card(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int
     pf_card_n += 1;
     if pf_off & 2 != 0 { return; }
   }
+  let st = stamps::on();
+  let t0 = if st { stamps::now() } else { 0 as int64 };
   gfx::shadow_round_rect(c, x + dx, y + 2, w, h, r, 10, shadow);
+  if st { stamps::add(3, stamps::now() - t0); }
+  let t1 = if st { stamps::now() } else { 0 as int64 };
   gfx::fill_round_rect(c, x + dx, y, w, h, r, col);
+  if st { stamps::add(4, stamps::now() - t1); }
 }
 
 // A soft radial glow, used behind the hero number. Concentric low-alpha circles: cheap, smooth,

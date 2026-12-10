@@ -1,0 +1,48 @@
+// Frame stamps for the probe build only, and the reason it exists.
+//
+// The switch-off probe could not answer this: it painted the same screen with a class of drawing off,
+// so the first variant paid every shadow build and every glyph bake and the later ones inherited its
+// caches, and turning the profiling flag on put an emulated-TLS read inside the very draw path being
+// measured. This instrument has ONE code path - the one that ships - and a clock pair around each
+// region of every frame, so there is nothing to warm and nothing to inherit.
+//
+// Two rules keep the instrument from becoming the measurement:
+//   1. one clock pair per region per call, taken before and after the region, never inside a loop;
+//   2. the flag is read ONCE into a local at the top of each function and the region branches on that
+//      local, because a module-level read on Android is an emulated-TLS access and paying it per cell
+//      is what broke the last probe.
+//
+// The clock is ruu_now_us, microseconds, because time::now_millis is whole milliseconds and every
+// region here is a fraction of one: a millisecond clock reports zero for all of them.
+extern "C" fn ruu_now_us() -> int64;
+
+const ON: bool = true;
+var fr: int64 = 0;   // frames counted
+var tot: int64 = 0;  // their paint time, us
+var msr: int64 = 0;  // text measuring and shaping
+var tdr: int64 = 0;  // text drawing, which is the glyph replay plus the bake
+var shd: int64 = 0;  // the shadow call, hit or build
+var fil: int64 = 0;  // card and panel fills
+
+pub fn on() -> bool { return ON; }
+pub fn now() -> int64 { return unsafe { ruu_now_us() }; }
+pub fn add(kind: int64, d: int64) {
+  if kind == 1 { msr += d; }
+  else if kind == 2 { tdr += d; }
+  else if kind == 3 { shd += d; }
+  else if kind == 4 { fil += d; }
+}
+var last_screen: int64 = 0 - 1;
+fn clear() { fr = 0; tot = 0; msr = 0; tdr = 0; shd = 0; fil = 0; }
+// The counts start again when the screen changes: a report that mixed the home screen's frames with
+// the chart's would describe neither, and those are the two the reader wants apart.
+pub fn frame(t: int64, scr: int64) {
+  if scr != last_screen { clear(); last_screen = scr; }
+  fr += 1; tot += t;
+}
+// Pairs of absolutes, not percentages: the reader gets the frame total and each region's own total
+// over the same frames, so the remainder is theirs to compute and check.
+pub fn report(scr: int64) -> string {
+  let rest = tot - msr - tdr - shd - fil;
+  return "masrofy stamps screen=" + to_string(scr) + " frames=" + to_string(fr) + " total_ms=" + to_string(tot / 1000) + " measure_ms=" + to_string(msr / 1000) + " textdraw_ms=" + to_string(tdr / 1000) + " shadow_ms=" + to_string(shd / 1000) + " fill_ms=" + to_string(fil / 1000) + " remainder_ms=" + to_string(rest / 1000);
+}
