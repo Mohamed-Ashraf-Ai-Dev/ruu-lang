@@ -517,19 +517,27 @@ The four refusals are the corpus's answer to the question the third termination 
 each of them can now declare `termination { kind: 'refused', code: 'E-BACKEND', backends: ['wasm'] }`
 instead of sitting in a column no assertion reads.
 
-### After the four declarations
+### After the four declarations: the full row, re-measured
 
-The four units named above now declare their refusal instead of being counted as already-red, so
-the baseline line has three numbers where it had two. Measured on the four units themselves, wasm,
-seed 900:
+Three invocations over the 52 units (24 + 14 + 14), wasm, seed 900, same mutation as above.
 
-```
-baseline: 0 fixture/backend pair(s) green, 4 declared refused, 0 already red before any mutation
-  baseline refused dynopt/wasm, traitenum/wasm, traitprim/wasm, dynvecelem/wasm
-  blast radius: 0 of 0 green pairs
-```
+| | before the declarations | after the declarations |
+| --- | --- | --- |
+| baseline green | 48 of 52 | 48 of 52 |
+| declared refused | not expressible | 4 of 52: `dynopt`, `traitenum`, `traitprim`, `dynvecelem`, llvm and wasm measured per unit |
+| already red before any mutation | 4 of 52, the same four, unnamed | 0 of 52 |
+| red under the mutation | 2 of 48 | 2 of 48 |
+| which | `trap`, `contractfail` | `trap`, `contractfail` |
+| how | "the model expects a trap and the program exited 0" | `model-exit trapped but exited 0` on both |
+| witnesses | wrong value 0, wrong termination 2, nontermination 0 | the same |
 
-The backends list is `llvm` and `wasm` for all four, measured per unit on both compiled backends
-rather than read off the wasm column. The other 48 units carry no refusal declaration, so their
-pairs are unchanged by that commit; the full row has NOT been re-run after the declarations, and the
-`2 of 48` in the table above is the measurement from before them. Re-running it is queued.
+The four pairs that used to be counted as "already red" are now declared refused, and they no longer
+enter the green set: a pair that never built can neither witness a mutation nor be counted as
+coverage. So the set the mutation can be seen by is 48 pairs before and 48 after, and the set in the
+experiment is 52 in both. What changed is that the four are in it as refusals rather than as
+unexplained reds.
+
+Commands, three invocations, each with its own `--out`: `--only="harness reports exit 0"
+--backends=wasm --units=<24, then 14, then 14>`, seed 900, `RUU_ZIG` set. llvm was not measured in
+this run; the earlier `0 of 26` stands as the last measurement of that column and is not a claim
+about today. `git worktree list` after the last invocation showed no `/tmp/cmut-tree-*` left behind.
