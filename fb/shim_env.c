@@ -280,6 +280,7 @@ void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) { cx
 // this lands them in one call instead of k. It calls the same per-pixel blend as blend_span, row by
 // row, so the pixels it writes are the pixels blend_span would have written - which is what the
 // shadow probe proves byte for byte rather than assumes.
+void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v);
 void ruu_gfx_fb_blend_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) {
   cx_brect++;
   if (!fb || w <= 0 || h <= 0) return;
