@@ -314,8 +314,17 @@ for lab in ("A", "B", "B2", "A2"):
     rows, srf = read(p)
     parts = []
     for scr in (0, 1):
-        v = [a + b for a, b, s in rows if s == scr]
-        parts.append("screen %d n=%d median paint+blit %s" % (scr, len(v), int(st.median(v)) if v else "n/a"))
+        paint = [a for a, b, s in rows if s == scr]
+        blit = [b for a, b, s in rows if s == scr]
+        tot = [a + b for a, b, s in rows if s == scr]
+        if not tot:
+            parts.append("screen %d n=0 n/a" % scr)
+            continue
+        # Paint and blit are printed apart, not only summed: on run 48607314025 the sum was 82 ms on
+        # both builds on the home screen while the paint under it had moved 4 ms, so a summary that
+        # prints only the sum rounds a real change away and the next reader concludes nothing changed.
+        parts.append("screen %d n=%d median paint %d blit %d sum %d" % (
+            scr, len(tot), int(st.median(paint)), int(st.median(blit)), int(st.median(tot))))
     print("  %-2s surface %s | %s" % (lab, srf or "n/a", " | ".join(parts)))
 PYEOF
 }
