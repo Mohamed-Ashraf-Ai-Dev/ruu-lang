@@ -1923,110 +1923,16 @@ jobs:
           fi
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
-      - name: The gate's reader and runner
-        run: |
-          set -euo pipefail
-          cat > "$RUNNER_TEMP/leak_gate_check.mjs" <<'JS'
-          // Decides whether the leak check measured something. The tool's own exit code says whether a
-          // measured shape leaked; this says whether the shapes were measured at all, which the tool does not
-          // say, because it prints SKIPPED and exits 0 when it could not run one.
-          import { readFileSync } from 'node:fs';
-          
-          // Pinned by name, not counted, so a shape that is dropped or renamed is a red here instead of a
-          // quieter gate. Adding a shape to the tool means adding its name here.
-          const SHAPES = ['vecint', 'vecgrow', 'string', 'vecstring', 'structstring',
-                          'closurevec', 'movevec', 'vecvec', 'stringarg', 'veccallback'];
-          const BAR = 8; // B/iteration. Pinned: a bar that moves under this job turns it green.
-          
-          let j;
-          try {
-            j = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-          } catch (e) {
-            console.error(`::error::the leak check wrote no readable JSON (${e.message}), so this job measured nothing`);
-            process.exit(1);
-          }
-          
-          const rows = Array.isArray(j.rows) ? j.rows : [];
-          const backends = [...new Set(rows.map((r) => r.backend))];
-          const mib = (b) => (typeof b === 'number' ? (b / 1048576).toFixed(1) : '-').padStart(8);
-          
-          console.log(`leak gate: n = ${j.n}, bar ${j.threshold} B/iteration, backends: ${backends.join(', ') || 'none'}`);
-          console.log('backend      shape           peak(n)  peak(2n)   B/iter  result');
-          let bad = 0;
-          
-          if (j.threshold !== BAR) {
-            console.error(`::error::the bar is ${j.threshold} B/iteration, not ${BAR}: the check was loosened, and a gate that moves its own bar is not a gate`);
-            bad = 1;
-          }
-          const required = (process.argv[3] ?? '').split(',').filter(Boolean);
-          const absent = required.filter((b) => !backends.includes(b));
-          if (absent.length) {
-            console.error(`::error::backend(s) this leg must run are absent from the output: ${absent.join(', ')} - a backend that disappears is the same defect as a shape that does not run`);
-            bad = 1;
-          }
-          if (!backends.length) {
-            console.error('::error::no row at all: the check ran nothing');
-            bad = 1;
-          }
-          
-          for (const b of backends) {
-            const rs = rows.filter((r) => r.backend === b);
-            const seen = rs.map((r) => r.shape);
-            const missing = SHAPES.filter((s) => !seen.includes(s));
-            const extra = seen.filter((s) => !SHAPES.includes(s));
-            const dupes = seen.filter((s, i) => seen.indexOf(s) !== i);
-            if (missing.length) { console.error(`::error::${b}: shape(s) missing from this run: ${missing.join(', ')}`); bad = 1; }
-            if (extra.length) { console.error(`::error::${b}: shape(s) this gate does not know: ${extra.join(', ')} - pin them here before trusting the bar`); bad = 1; }
-            if (dupes.length) { console.error(`::error::${b}: duplicate row(s): ${dupes.join(', ')}`); bad = 1; }
-            for (const r of rs) {
-              if (r.error) {
-                console.log(`${b.padEnd(12)} ${r.shape.padEnd(14)}${'-'.padStart(9)}${'-'.padStart(10)}${'-'.padStart(9)}  SKIPPED: ${r.error}`);
-                console.error(`::error::${b}/${r.shape} did not run (${r.error}), and a shape that did not run is not a shape that passed`);
-                bad = 1;
-                continue;
-              }
-              const exact = b === 'llvm'; // only llvm measures the program's own allocator
-              const over = r.perIter > j.threshold;
-              console.log(`${b.padEnd(12)} ${r.shape.padEnd(14)}${mib(r.peakN)} ${mib(r.peak2N)} ${r.perIter.toFixed(1).padStart(8)}  ${!exact ? 'upper bound (node GC)' : over ? 'LEAK (regression)' : 'zero'}`);
-              // The tool's own exit code already covers this. It is repeated here because the two ways a gate
-              // fails to be a gate are a reader that cannot answer and a reader whose answer is ignored, and
-              // this is the cheapest place to catch the second. Only rows declared freed are judged: a shape
-              // declared leaking is the tool's business, not this reader's.
-              if (exact && r.expect === 'freed' && over) {
-                console.error(`::error::${b}/${r.shape} measured ${r.perIter.toFixed(1)} B/iteration against a bar of ${j.threshold} and is declared freed`);
-                bad = 1;
-              }
-            }
-          }
-          process.exit(bad ? 1 : 0);
-          JS
-          cat > "$RUNNER_TEMP/leak_gate_run.sh" <<'SH'
-          #!/usr/bin/env bash
-          # usage: leak_gate_run.sh <label> <leak-check args...>
-          # Runs the leak check, prints the table, and fails on either status: the tool's (a regression, or a
-          # refusal) and the reader's (a shape that did not run, went missing, or a bar that moved). Nothing
-          # here is allowed to treat a non-zero status as a skip.
-          set -uo pipefail
-          label="$1"; shift
-          out="$RUNNER_TEMP/leak-$label.json"
-          node tools/leak-check.mjs "$@" --json > "$out"
-          tool_status=$?
-          node "$RUNNER_TEMP/leak_gate_check.mjs" "$out" | tee "$RUNNER_TEMP/leak-$label.txt"
-          check_status=${PIPESTATUS[0]}
-          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            { echo ""; echo "### Leak gate, $label"; echo '```'; cat "$RUNNER_TEMP/leak-$label.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          fi
-          [ "$tool_status" -eq 0 ] || echo "::error::the leak check exited $tool_status: a freed shape measured above the bar, or the check refused to answer"
-          [ "$check_status" -eq 0 ] || echo "::error::the leak gate reader exited $check_status: a shape did not run, went missing, or the bar moved"
-          if [ "$tool_status" -ne 0 ] || [ "$check_status" -ne 0 ]; then exit 1; fi
-          echo "leak gate ($label): every freed shape measured at or under the bar"
-          SH
-          chmod +x "$RUNNER_TEMP/leak_gate_run.sh"
 
+      # The reader is tools/leak-gate.mjs rather than a heredoc here, because a reader that lives in
+      # the workflow cannot be run or broken locally. Its five refusals were each exercised against a
+      # broken input before this job existed: a SKIPPED row, a missing shape, a shape at 50.0
+      # B/iteration, n=1000, threshold=64, and stub tools exiting 2, exiting 1, and exiting 0 with no
+      # rows. Every one of them is a red here.
       - name: "Leak check, every event: llvm at n = 100,000"
         env:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
-        run: bash "$RUNNER_TEMP/leak_gate_run.sh" pr llvm --backend=llvm --n=100000
+        run: node tools/leak-gate.mjs --backend=llvm --n=100000 --log "$RUNNER_TEMP/leak-pr-llvm.json"
 
       # One invocation per backend, because --backend takes one value, and because each one then has
       # its own table, its own JSON and its own status: a backend that dies takes its own step down
@@ -2039,12 +1945,37 @@ jobs:
       # allocation counter on that path. That is a stated gap, which is worth more than a green row
       # that means nothing. Covering it later is a question about what that path can measure, not
       # about what count makes it finish.
-      - name: "Leak check, nightly and dispatch: llvm, js and wasm at n = 1,000,000"
+      # The llvm leg is the verdict. js and wasm run in the same job at the same n because the
+      # information is worth having, and they are labelled NOT GATED because a row that cannot go red
+      # is not evidence: their figure is node's peak RSS, an upper bound the tool never passes or
+      # fails. The same row printed inside a green gate would read as proof of something it never
+      # tested, which is the failure mode this project keeps finding.
+      #
+      # One invocation per backend, because --backend takes one value: each backend then has its own
+      # table, its own JSON and its own status, so a backend that dies takes its own step down
+      # instead of leaving a hole in a shared table.
+      - name: "Leak check, nightly and dispatch: llvm at n = 1,000,000 (the verdict)"
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
-        run: |
-          set -euo pipefail
-          for b in llvm js wasm; do
-            bash "$RUNNER_TEMP/leak_gate_run.sh" "nightly-$b" "$b" --backend="$b" --n=1000000
-          done
+        run: node tools/leak-gate.mjs --backend=llvm --n=1000000 --log "$RUNNER_TEMP/leak-nightly-llvm.json"
+
+      - name: "Leak check, nightly and dispatch: js at n = 1,000,000 (NOT GATED)"
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: node tools/leak-gate.mjs --backend=js --n=1000000 --informational --log "$RUNNER_TEMP/leak-nightly-js.json"
+
+      - name: "Leak check, nightly and dispatch: wasm at n = 1,000,000 (NOT GATED)"
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: node tools/leak-gate.mjs --backend=wasm --n=1000000 --informational --log "$RUNNER_TEMP/leak-nightly-wasm.json"
+
+      - name: Keep the leak gate's log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: leak-gate-${{ github.sha }}
+          path: ${{ runner.temp }}/leak-*.json
+          if-no-files-found: warn
