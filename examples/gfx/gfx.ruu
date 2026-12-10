@@ -285,9 +285,134 @@ fn round_rect_dist(px: float64, py: float64, x: int32, y: int32, w: int32, h: in
   return outside + inside - (r as float64);
 }
 
-// A filled rectangle with rounded corners of radius r, anti-aliased.
+// A filled rectangle with rounded corners of radius r, anti-aliased, drawn a row at a time.
+//
+// The coverage model, stated so the two paths cannot meet at a seam. For a pixel centre at distance d
+// from the outline (negative inside), the per-pixel path below computes
+//   outer = unit(0.5 - d)         1.0 exactly when d <= -0.5, 0.0 exactly when d >= 0.5
+//   inner = unit(0.5 + d + t)     with t = max(w, h), which for a fill is never below 1.0
+//   cover = round(255 * outer * inner)
+// so a pixel is at full coverage exactly where d <= -0.5, is not drawn at all where d >= 0.5, and is
+// fractional only in the band between. That band is the corners and, when the rect is small, the whole
+// row; the interior is a run of full-coverage pixels that needs no per-pixel distance at all.
+//
+// This fills the run with a span, skips the pixels that are certainly outside, and hands everything
+// else to the same expression the per-pixel path uses. The run is shrunk by a margin and the skipped
+// region inflated by one, so a pixel where the analytic span and the distance test disagree by an
+// epsilon is drawn by the exact path rather than by the span: identity by construction, not by luck.
+// fill_round_rect_px is that exact path, kept as the reference the two are proved against
+// (examples/masrofy/fillprobe.ruu compares them byte for byte on 33 shapes and fails the bench if a
+// single pixel differs).
 pub fn fill_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, color: uint32) {
+  if w <= 0 || h <= 0 { return; }
+  let rr = imin(r, imin(w, h) / 2);
+  let tt = imax(w, h) as float64;
+  // Small, degenerate and unrounded shapes stay on the per-pixel path: they are cheap, and a bar
+  // narrower than its radius or one pixel tall is all band anyway, so there is nothing to win there
+  // and something to get wrong.
+  if rr < 1 || w < 4 || h < 4 {
+    fill_round_rect_px(c, x, y, w, h, r, color);
+    return;
+  }
+  let hx = (w as float64) / 2.0;
+  let hy = (h as float64) / 2.0;
+  let cx = (x as float64) + hx;
+  let cy = (y as float64) + hy;
+  let rf = rr as float64;
+  let opaque = alpha(color) == 255;
+  var yy = y;
+  while yy < y + h {
+    let oy = (yy as float64) + 0.5 - cy;
+    // Certainly full coverage: inside the shape eroded by half a pixel, less a margin.
+    let hi = span_half(oy, hx, hy, rf, 0.5) - 0.000001;
+    // Certainly not drawn: outside the shape inflated by half a pixel, plus a margin.
+    let ho = span_half(oy, hx, hy, rf, 0.0 - 0.5) + 0.000001;
+    if ho < 0.0 {
+      yy += 1;
+      continue;
+    }
+    var a = 0;
+    var b = 0 - 1;
+    if hi > 0.0 {
+      a = ceil_i(cx - hi - 0.5);
+      b = floor_i(cx + hi - 0.5);
+    }
+    a = imax(a, x);
+    b = imin(b, x + w - 1);
+    let zl = floor_i(cx - ho - 0.5);
+    let zr = ceil_i(cx + ho - 0.5);
+    if a <= b {
+      if opaque {
+        px_fill_rect(c, a, yy, b + 1, yy + 1, color | 255);
+      } else {
+        var xf = a;
+        while xf <= b {
+          plot(c, xf, yy, color, 255);
+          xf += 1;
+        }
+      }
+      var xl = imax(x, zl + 1);
+      while xl < a {
+        plot(c, xl, yy, color, px_cover(xl, yy, x, y, w, h, rr, tt));
+        xl += 1;
+      }
+      var xr = b + 1;
+      while xr < zr && xr <= x + w - 1 {
+        plot(c, xr, yy, color, px_cover(xr, yy, x, y, w, h, rr, tt));
+        xr += 1;
+      }
+    } else {
+      var xb = imax(x, zl + 1);
+      let xe = imin(x + w - 1, zr - 1);
+      while xb <= xe {
+        plot(c, xb, yy, color, px_cover(xb, yy, x, y, w, h, rr, tt));
+        xb += 1;
+      }
+    }
+    yy += 1;
+  }
+}
+
+// The per-pixel fill: the rim of a rounded rect with a pen as thick as the rect. Kept as the reference
+// for the span path above, and used for the shapes the span path declines.
+pub fn fill_round_rect_px(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, color: uint32) {
   stroke_round_rect(c, x, y, w, h, r, imax(w, h), color);
+}
+
+// The coverage of one pixel of a rounded rect filled with a pen of max(w, h): the expression the
+// per-pixel path uses, for the band the span path does not claim.
+fn px_cover(xx: int32, yy: int32, x: int32, y: int32, w: int32, h: int32, rr: int32, t: float64) -> uint32 {
+  let d = round_rect_dist((xx as float64) + 0.5, (yy as float64) + 0.5, x, y, w, h, rr);
+  return cover_of(unit(0.5 - d) * unit(0.5 + d + t));
+}
+
+// Half the width, at row offset `oy` from the centre, of the rounded rect eroded by `e` (inflated when
+// e is negative). -1.0 means the row is outside it entirely.
+fn span_half(oy: float64, hx: float64, hy: float64, rr: float64, e: float64) -> float64 {
+  let ay = math::abs_float(oy);
+  let hx2 = hx - e;
+  let hy2 = hy - e;
+  if hx2 <= 0.0 || hy2 <= 0.0 { return 0.0 - 1.0; }
+  if ay > hy2 { return 0.0 - 1.0; }
+  let rr2 = rr - e;
+  if rr2 <= 0.0 { return hx2; }
+  if ay <= hy2 - rr2 { return hx2; }
+  let dy = ay - (hy2 - rr2);
+  let s = rr2 * rr2 - dy * dy;
+  if s <= 0.0 { return hx2 - rr2; }
+  return (hx2 - rr2) + math::sqrt_float(s);
+}
+
+fn ceil_i(v: float64) -> int32 {
+  var a = v as int32;
+  if (a as float64) < v { a += 1; }
+  return a;
+}
+
+fn floor_i(v: float64) -> int32 {
+  var a = v as int32;
+  if (a as float64) > v { a -= 1; }
+  return a;
 }
 
 // The rim of a rounded rectangle, t pixels thick, inside the outline.

@@ -17,10 +17,13 @@
 # is the memo hit+miss delta over the same 200 frames. The memo ms at n=10 is the small-n figure,
 # reported separately because it is what a first draw costs.
 #
-# Usage: masrofy-bench.sh <label> [root]     (root defaults to the tree this script lives in)
+# Usage: masrofy-bench.sh <label> [root] [probe]   (root defaults to the tree this script lives in;
+# probe is "require" by default and "skip" for a tree that predates the probe, which is said out loud in
+# the log rather than passing silently)
 set -uo pipefail
 
-label=${1:?usage: masrofy-bench.sh <label> [root]}
+label=${1:?usage: masrofy-bench.sh <label> [root] [probe]}
+probe=${3:-require}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=${2:-$(cd "$HERE/../.." && pwd)}
 ROOT=$(cd "$ROOT" && pwd) || { echo "::error::$label: no such tree: $ROOT"; exit 1; }
@@ -64,6 +67,14 @@ bench_one() { # screen, frames
 # first: if the picture is not identical there is no point spending the bench on the numbers.
 run_probe() {
   local d=/tmp/fp-$label
+  if [ ! -f examples/masrofy/fillprobe.ruu ]; then
+    if [ "$probe" = "skip" ]; then
+      echo "== $label: no fillprobe.ruu in this tree (it predates the probe), so the picture comparison is skipped for it by request"
+      return 0
+    fi
+    echo "::error::$label: no examples/masrofy/fillprobe.ruu in this tree, so the span fill was never compared with the per-pixel fill"
+    return 1
+  fi
   rm -rf "$d"; mkdir -p "$d"
   node bin/ruu.js build examples/masrofy/fillprobe.ruu --backend=llvm --module-root=engine/gpu \
     --link="$SHIM" --fs-root=. --out="$d" > "$d/build.log" 2>&1 \

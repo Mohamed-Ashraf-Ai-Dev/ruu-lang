@@ -72,6 +72,10 @@ on:
           memo ms at n=10, on the home screen and on the stats screen with the chart, at this head and
           at 0855e36 in the same job so the two numbers come off one machine by one method.
         default: "false"
+      base_ref:
+        description: commit to bench beside this head
+        required: false
+        default: 0855e3678d27b4f80513557884e496279f738faa
       no_accel:
         description: >-
           "true" asks the emulator for software emulation (-accel off) and skips the KVM setup, so an
@@ -112,11 +116,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: head
-      - name: Check out 0855e36, the build he is on
+      - name: Check out the tree to compare against
         uses: actions/checkout@v4
         with:
           path: base
-          ref: 0855e3678d27b4f80513557884e496279f738faa
+          ref: ${{ inputs.base_ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -134,12 +138,20 @@ jobs:
           echo "zig $v"
           echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
           echo "$HOME/zig" >> "$GITHUB_PATH"
+      # The bench program comes from this head, not from the older tree: the measurement has to be the
+      # same program on both sides, or the difference is the program and not the code under test.
+      - name: Copy the bench program into the tree to compare against
+        run: |
+          set -euo pipefail
+          mkdir -p base/examples/masrofy
+          cp head/examples/masrofy/framebench.ruu base/examples/masrofy/framebench.ruu
+          echo "copied the bench program into base; base keeps its own gfx, its own app and its own fill"
       - name: Bench this head
         working-directory: head
-        run: bash .github/ci/masrofy-bench.sh "$(git rev-parse --short=12 HEAD)"
-      - name: Bench 0855e36
+        run: bash .github/ci/masrofy-bench.sh "$(git rev-parse --short=12 HEAD)" . require
+      - name: Bench the tree to compare against
         working-directory: head
-        run: bash .github/ci/masrofy-bench.sh 0855e3678d27 ../base
+        run: bash .github/ci/masrofy-bench.sh "$(git -C ../base rev-parse --short=12 HEAD)" ../base skip
 
   emulator:
     if: ${{ inputs.bench != 'true' }}
