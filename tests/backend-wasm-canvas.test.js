@@ -63,7 +63,25 @@ test('canvas page: pixels reach the canvas and a pointer press calls pointer_dow
     const ev = async (expr) => (await send('Runtime.evaluate', { expression: expr, returnByValue: true })).result.result.value;
     await send('Page.enable');
     await send('Page.navigate', { url: `file://${page}` });
-    await sleep(1500);
+    const deadline = performance.now() + 15000;
+    let state;
+    do {
+      state = await ev(`(() => {
+        const screen = document.getElementById('screen');
+        return {
+          readyState: document.readyState,
+          hasScreen: screen !== null,
+          hidden: screen?.hidden ?? null,
+          width: screen?.$fb?.width ?? screen?.width ?? null,
+          height: screen?.$fb?.height ?? screen?.height ?? null,
+          output: document.getElementById('out')?.textContent?.slice(0, 300) ?? null,
+        };
+      })()`);
+      if (state?.hidden === false && state.output === 'ready\n') break;
+      await sleep(50);
+    } while (performance.now() < deadline);
+    assert.ok(state?.hidden === false && state.output === 'ready\n',
+      `canvas never became visible and ready: ${JSON.stringify(state ?? { pageState: 'unavailable' })}`);
     const pix = (x, y) => ev(`Array.from((document.getElementById('screen').$fb || document.getElementById('screen')).getContext('2d').getImageData(${x},${y},1,1).data).join(',')`);
     assert.equal(await ev("document.getElementById('screen').hidden"), false);
     assert.equal(await ev("(document.getElementById('screen').$fb || document.getElementById('screen')).width"), 160);
