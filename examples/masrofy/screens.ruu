@@ -37,7 +37,7 @@ pub fn fab(c: &mut gfx::Canvas, a: &state::App, p: &core::Pal, w: int32, h: int3
   let cy = fr.1 + fr.3 / 2;
   let down = a.press_id == state::id_fab();
   let r = if down { 26 } else { 28 };
-  gfx::shadow_round_rect(c, cx + dx - r, cy - r + 4, 2 * r, 2 * r, r, 14, 100);
+  gfx::shadow_round_rect_fine(c, cx + dx - r, cy - r + 4, 2 * r, 2 * r, r, 14, 100);
   gfx::fill_circle(c, cx + dx, cy, r, p.accent);
   ui::plus(c, dx, cx, cy, 20, 3, p.on_accent);
 }

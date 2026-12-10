@@ -1468,3 +1468,14 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
   let si = shadow_build(wq, hq, rq, blurq, color, e, sw, sh) as uint64;
   shadow_comp_slot(c, ox, oy, sw, sh, si, kq);
 }
+
+// The same shadow at the full logical grid whatever shadow_scale says, for a small shape whose halo is
+// seen as a shape. On the light theme the add button's halo at half grid was visibly blockier (up to 15
+// levels of 255 over 1,442 pixels) while its mask is a few thousand cells, so halving it buys nothing. Mode 3
+// (no shadow) still draws nothing, and mode 2 is left alone so a probe's control means what it says.
+pub fn shadow_round_rect_fine(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
+  let keep = sh_q;
+  if sh_q == 1 { sh_q = 0; }
+  shadow_round_rect(c, x, y, w, h, r, blur, color);
+  sh_q = keep;
+}
