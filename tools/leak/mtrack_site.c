@@ -40,7 +40,24 @@ static void find_stack(void) {
   fclose(f);
 }
 
-static int phdr_cb(struct dl_phdr_info *i, size_t s, void *d) { (void)s; (void)d; if (i->dlpi_name && i->dlpi_name[0]=='\0') { base = (unsigned long)i->dlpi_addr; return 1; } return 0; }
+static unsigned long exe_hi;
+static int phdr_cb(struct dl_phdr_info *i, size_t s, void *d) { (void)s; (void)d;
+  if (i->dlpi_name && i->dlpi_name[0]=='\0') {
+    base = (unsigned long)i->dlpi_addr;
+    /* The executable's own address range, so a frame can be labelled as the program's or not. A site
+       keyed on the program's frames must not be compared through the shim's or libc's frames: those
+       move with ASLR on every run and made an identical attribution read as a changing one. */
+    unsigned long end = 0;
+    for (int j = 0; j < i->dlpi_phnum; j++) {
+      unsigned long e = (unsigned long)i->dlpi_phdr[j].p_vaddr + (unsigned long)i->dlpi_phdr[j].p_memsz;
+      if (e > end) end = e;
+    }
+    exe_hi = base + end;
+    return 1;
+  }
+  return 0;
+}
+static int is_program(unsigned long a) { return a >= base && a < exe_hi; }
 static void init(void) {
   rmalloc = dlsym(RTLD_NEXT,"malloc"); rcalloc = dlsym(RTLD_NEXT,"calloc");
   rrealloc = dlsym(RTLD_NEXT,"realloc"); rfree = dlsym(RTLD_NEXT,"free");
@@ -105,7 +122,10 @@ __attribute__((destructor)) static void report(void) {
      * so the tracer prints base-relative addresses and they are resolved afterwards with addr2line
      * against the same binary. */
     fprintf(stderr, "SITE cnt=%llu bytes=%llu bt=", sites[i].cnt, sites[i].byt);
-    for (int j = 0; j < 12; j++) { unsigned long a = sites[i].bt[j]; if (!a) break; fprintf(stderr, "%lx<", a > base ? a - base : a); }
+    for (int j = 0; j < 12; j++) { unsigned long a = sites[i].bt[j]; if (!a) break;
+      /* A program frame prints as its base-relative offset; any other frame (this shim, libc) prints
+         with a leading '~' so a reader can tell which frames the attribution is actually keyed on. */
+      if (is_program(a)) fprintf(stderr, "%lx<", a - base); else fprintf(stderr, "~%lx<", a); }
     fprintf(stderr, "\n");
   }
 }
