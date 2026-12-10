@@ -57,6 +57,25 @@ for (const [mode, want] of CASES) {
   });
 }
 
+// THE TWO LIMITS OF THE POISON, asserted so they stay facts rather than fading into the code's
+// comment. Neither is a defect to fix here: the first is the allocator unmapping the chunk, the second
+// is the absence of a table to tell a stale pointer from a live one.
+test('a double free above the mmap threshold dies on the poison read, and reports nothing', () => {
+  const r = spawnSync(bin, ['double-free-big'], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so } });
+  assert.equal(r.signal, 'SIGSEGV', 'the 4 MiB chunk is unmapped on free, so the poison read faults');
+  assert.doesNotMatch(r.stderr || '', /LIVE total=/, 'and with no report there is no number to misread');
+});
+
+test('a double free that reused the chunk UNDER-COUNTS the live blocks, silently', () => {
+  // p freed, q malloc'd into the same address, stale p freed again: the header belongs to q, so the
+  // counter decrements a block that is still allocated. The fixture writes through q afterwards, which
+  // is the proof q was live when the count said nothing was.
+  const r = run('reuse-then-double-free');
+  assert.equal(r.exit, 0, 'the fixture completed: q was still writable after the stale free');
+  assert.equal(r.blocks, 0, 'the live count says nothing is alive');
+  assert.equal(r.double, 0, 'and the double-free count did not move either - the under-count is silent');
+});
+
 test('the unknown-free baseline is zero on a program that allocates nothing unusual', () => {
   // Condition on trusting this counter at all: if a trivial program already shows unknown frees, the
   // number is noise and a real one hides inside it. It is zero, so any future non-zero has a cause.

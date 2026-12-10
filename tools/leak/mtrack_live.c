@@ -16,11 +16,27 @@
    free finds it by arithmetic, and there is no capacity to run out of.
 
    LAYOUT: 32 bytes in front of every block, so the pointer a program sees stays 16-byte aligned.
-   The first 16 are padding and the MAGIC SITS AT OFFSET 16, which is not a detail: glibc writes its
-   own tcache next/key into the first 16 bytes of a chunk the moment it is freed, so a magic kept
-   there is destroyed by the free it is supposed to survive, and the second free then reads garbage,
-   takes the unknown-free path and hands glibc a pointer it never issued (measured: munmap_chunk():
-   invalid pointer, SIGABRT). At offset 16 the poison outlives the free and the double free is caught.
+   THE SIZE IS DERIVED, NOT CHOSEN: 16 bytes of allocator scratch plus the 16 the magic, the size
+   class and the requested size need.
+
+   THE MAGIC SITS AT OFFSET 16 AND MUST NOT MOVE TO 0. glibc writes its own tcache next/key into the
+   first 16 bytes of a chunk the moment it is freed, so a magic kept there is destroyed by the free it
+   is supposed to survive: the second free then reads garbage, takes the unknown-free path and hands
+   glibc a pointer it never issued. Measured with the magic at offset 0: "munmap_chunk(): invalid
+   pointer", SIGABRT (134). At offset 16 the poison outlives the free and the double free is counted.
+   If someone shrinks this header to 16 bytes, that is the bug they reintroduce.
+
+   TWO LIMITS OF THE POISON, measured, not implied away:
+   - IT ONLY COVERS CHUNKS THAT STAY MAPPED. Above glibc's mmap threshold the chunk is unmapped on
+     free, so the poison read faults: measured with a 4 MiB block freed twice, SIGSEGV (139), no
+     report at all. Double-free detection therefore covers small blocks and not large ones.
+   - IT CANNOT SEE A DOUBLE FREE THAT REUSED THE CHUNK. p freed, q malloc'd into the same address,
+     then the stale p freed again: the header says LIVE because it is q's header now, so the counter
+     decrements a block that is still allocated and reports fewer live blocks than exist. Measured:
+     total=0 with q still live and writable, and double_free=0 - the under-count is SILENT. With no
+     table there is no way to tell a stale pointer from a live one, so this is a limit, not a bug to
+     be fixed here: a live count is only certified on a program with a clean allocator history, which
+     is why the gate refuses to judge a row whose double_free count is not zero.
    The cost is 32 bytes per LIVE block, in this process only; the RSS lane runs without this shim.
 
    THE COUNTERS ARE INCREMENTAL. They are bumped when the block is handed out and decremented when it
