@@ -126,6 +126,15 @@ so it belongs in the same table.
     fixtures whose additions happen at compile time. Both now carry a line built through an opaque
     helper call, and the full 52-fixture js row at seed 900 reddens 14 of 50 js pairs with arith and
     i128 among the witnesses: 11 by a wrong value, 3 by nontermination.
+  - The 52-unit count is fixed by design, not by the seed: unitcheck iterates every name in
+    UNIT_NAMES once per run, and the seed varies the values and expression shapes inside each unit.
+    So "52 units, 52 ok" at ten seeds is ten runs of fifty-two units and not one program run ten
+    times, and the per-seed sha256 of the concatenated generated text proves it - ten distinct
+    hashes, seed 900 `199a0db7df3ee36d`, 901 `cda9088a7fa7509c`, 902 `e5938d587adc0494`, 903
+    `3d7afacb8537cb2a`, 904 `d9730c883673a417`, 905 `f91fe37f1cd43f87`, 906 `4cf454a8a3c75dd4`,
+    907 `16495ce3e6140b17`, 908 `dcdd040ba2370e14`, 909 `e3a6d040f5b6ee81`. Seed 900's arith
+    prints `v0` and seed 901's prints `(-28 as int64) - ((0 as int64) + v1)`, which is the
+    difference the hashes are summarising.
   - `interp 0 of 52` on that row is a null arm, not a hole: the mutation lives in the js codegen
     path, so an interpreter that never runs that path cannot see it. Recording it as blindness would
     be filing a hole where the table has an expected zero.
