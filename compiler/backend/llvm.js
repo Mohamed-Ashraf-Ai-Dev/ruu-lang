@@ -2996,6 +2996,19 @@ const FRESH_RESULT_NATIVES = new Set([
   'tst_fail',
   'tst_ok',
 ]);
+// The same rule for a bytes block: a `char*` native whose EVERY return builds a new bin block
+// (bin_from / bin_new / crypto_block) hands its caller a block nobody else holds, so the caller's
+// binding may free it at scope end. Derived by compiler/backend/fresh-result-natives.mjs, which diffs
+// this table against the runtime source and reports every difference by name. Four entries, not every
+// allocating bytes builtin: a native that builds its block in a local and returns the local is not
+// derived, and that under-approximation is deliberate - an unmarked fresh native leaks, a wrongly
+// marked one is freed twice.
+const FRESH_BYTES_NATIVES = new Set([
+  'ruu_std_bin_from_utf8',
+  'ruu_std_bin_u32_be',
+  'ruu_std_bin_u64_be',
+  'ruu_std_bin_u8',
+]);
 
 const STD_NATIVES = {
   'math::abs_int': { c: 'ruu_std_abs_int', args: ['i64'], ret: 'ptr' },
