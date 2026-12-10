@@ -1,0 +1,146 @@
+// discspan - what the monogram disc's interior run costs, old path against new, in one program on one
+// runner and interleaved round by round.
+//
+// The fix: a translucent disc used to send every pixel of its interior through plot(), a framebuffer
+// read, a blend and a write each, because ring_dev only formed an interior run for an opaque colour.
+// Six monogram discs (alpha 46, radius 14) cost about 55 ns a pixel that way against 3.2 ns for the
+// span blend in the same program, which is 204 of the 251 us the category rows take in a steady stats
+// frame.
+//
+// THE PIXELS ARE NOT COMPARED HERE. On the llvm seam every canvas is the one framebuffer, so two
+// canvases in one program are the same memory and comparing them reads clean whatever the code does -
+// the first version of this fixture did exactly that and reported zero mismatches against its own
+// control. The pixel comparison is discppm.ruu against discppm_offalpha.ruu, two builds and cmp, run by
+// .github/ci/disc-span-ab.sh. This file measures cost only, and the old algorithm is kept here verbatim
+// from gfx.llvm.ruu before the fix, as the thing to price.
+import gfx;
+import core;
+
+// The host shim and the device env both count seam crossings (fb/shim_env.c, ruu_gfx_fb_cx*), so the
+// two paths can be counted instead of only timed. A count does not care whether the runner was quiet,
+// which is the one thing a millisecond figure on this rig cannot promise.
+extern "C" fn ruu_gfx_fb_cx_reset();
+extern "C" fn ruu_gfx_fb_cx(which: int64) -> int64;
+
+fn unit(v: float64) -> float64 {
+  if v < 0.0 { return 0.0; }
+  if v > 1.0 { return 1.0; }
+  return v;
+}
+
+// gfx.llvm.ruu's ring_dev as it was, in device pixels, for a disc (t = r): every pixel through plot().
+fn old_disc(c: &mut gfx::Canvas, cx: int32, cy: int32, r: int32, color: uint32) {
+  if r <= 0 { return; }
+  let outer = r as float64;
+  var y = cy - r - 1;
+  while y <= cy + r + 1 {
+    var x = cx - r - 1;
+    while x <= cx + r + 1 {
+      let dx = (x - cx) as float64;
+      let dy = (y - cy) as float64;
+      let d = math::sqrt_float(dx * dx + dy * dy);
+      let k = unit(outer - d + 0.5);
+      let cv = (k * 255.0 + 0.5) as uint32;
+      gfx::plot(c, x, y, color, cv);
+      x += 1;
+    }
+    y += 1;
+  }
+}
+
+// Six discs where the category rows put their monograms: radius 14 logical, alpha 46, at density 3.
+fn draw_new(c: &mut gfx::Canvas, col: uint32) {
+  var i: int32 = 0;
+  while i < 6 {
+    gfx::fill_circle(c, 44, 140 + i * 60, 14, col);
+    i += 1;
+  }
+}
+
+fn draw_old(c: &mut gfx::Canvas, col: uint32) {
+  var i: int32 = 0;
+  while i < 6 {
+    old_disc(c, 44 * 3, (140 + i * 60) * 3, 14 * 3, col);
+    i += 1;
+  }
+}
+
+fn main() {
+  let col = gfx::with_alpha(0x4C8DFFFF as uint32, 46);
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  gfx::clear(&mut c, 0x141A24FF as uint32);
+
+  // Interleaved round by round: a slow moment on the runner lands on both paths instead of on
+  // whichever one ran second. 2000 draws of six discs is about 20 ms of the span path and 400 ms of
+  // the per-pixel one, which is well above the millisecond clock's resolution.
+  let iters: int64 = 2000;
+  var round: int64 = 0;
+  var new_ms: int64 = 0;
+  var old_ms: int64 = 0;
+  while round < 3 {
+    var t = time::now_millis();
+    var i: int64 = 0;
+    while i < iters {
+      draw_new(&mut c, col);
+      i += 1;
+    }
+    new_ms = new_ms + (time::now_millis() - t);
+    t = time::now_millis();
+    var j: int64 = 0;
+    while j < iters {
+      draw_old(&mut c, col);
+      j += 1;
+    }
+    old_ms = old_ms + (time::now_millis() - t);
+    round += 1;
+  }
+  let new_us = new_ms * 1000 / (iters * 3);
+  let old_us = old_ms * 1000 / (iters * 3);
+  var ratio: int64 = 0;
+  if old_us > 0 { ratio = new_us * 1000 / old_us; }
+  print("discspan cost rounds 3 iters " + to_string(iters)
+    + " new_ms " + to_string(new_ms) + " old_ms " + to_string(old_ms)
+    + " new_us_per_draw " + to_string(new_us) + " old_us_per_draw " + to_string(old_us)
+    + " ratio_permille " + to_string(ratio));
+  if ratio >= 500 {
+    print("::error::discspan: the span path costs " + to_string(ratio)
+      + " permille of the per-pixel path, which is not the saving the fix exists for");
+  }
+
+  // One draw of each path, counted rather than timed. The counters are the shim's own, so this is how
+  // many times the drawing code crossed into the framebuffer: 0 get, 1 set, 2 rect, 3 span. The
+  // per-pixel path reads and writes every pixel through get and set and must never form a run; the span
+  // path must send each disc's interior out as spans. Structural, so it holds on any runner.
+  unsafe { ruu_gfx_fb_cx_reset() };
+  draw_new(&mut c, col);
+  let new_get = unsafe { ruu_gfx_fb_cx(0) };
+  let new_set = unsafe { ruu_gfx_fb_cx(1) };
+  let new_rect = unsafe { ruu_gfx_fb_cx(2) };
+  let new_span = unsafe { ruu_gfx_fb_cx(3) };
+  unsafe { ruu_gfx_fb_cx_reset() };
+  draw_old(&mut c, col);
+  let old_get = unsafe { ruu_gfx_fb_cx(0) };
+  let old_set = unsafe { ruu_gfx_fb_cx(1) };
+  let old_rect = unsafe { ruu_gfx_fb_cx(2) };
+  let old_span = unsafe { ruu_gfx_fb_cx(3) };
+  let new_calls = new_get + new_set + new_rect + new_span;
+  let old_calls = old_get + old_set + old_rect + old_span;
+  print("discspan calls new_get " + to_string(new_get) + " new_set " + to_string(new_set)
+    + " new_rect " + to_string(new_rect) + " new_span " + to_string(new_span)
+    + " new_calls " + to_string(new_calls)
+    + " old_get " + to_string(old_get) + " old_set " + to_string(old_set)
+    + " old_rect " + to_string(old_rect) + " old_span " + to_string(old_span)
+    + " old_calls " + to_string(old_calls));
+  if new_span <= 0 {
+    print("::error::discspan: the span path issued no span call for a disc, so its interior did not go out as a run");
+  }
+  if old_span != 0 {
+    print("::error::discspan: the per-pixel path issued " + to_string(old_span)
+      + " span calls, so it is not the path this fixture prices");
+  }
+  if new_calls * 4 >= old_calls {
+    print("::error::discspan: the span path crossed the seam " + to_string(new_calls)
+      + " times against the per-pixel path's " + to_string(old_calls)
+      + ", which is not a structural saving");
+  }
+}

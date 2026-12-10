@@ -220,6 +220,19 @@ jobs:
       - name: Bench the tree to compare against
         working-directory: head
         run: bash .github/ci/masrofy-bench.sh "$(git -C ../base rev-parse --short=12 HEAD)" ../base skip
+      # The disc comparison carries its own reference algorithm, so one run of it in the head tree is the
+      # before and the after together. The tree to compare against runs it as a CONTROL: there the new path
+      # is the old code, so a fixture that reports a win on it is measuring itself, and that is refused.
+      - name: Copy the disc comparisons into the tree to compare against
+        run: |
+          set -euo pipefail
+          for f in discppm.ruu discppm_offalpha.ruu discspan.ruu; do
+            cp "head/examples/masrofy/$f" "base/examples/masrofy/$f"
+          done
+          echo "copied the three disc programs into base; base keeps its own gfx, which is the thing being compared"
+      - name: Disc run-span A/B
+        working-directory: head
+        run: bash .github/ci/disc-span-ab.sh . ../base
 
   emulator:
     if: ${{ inputs.bench != 'true' }}
