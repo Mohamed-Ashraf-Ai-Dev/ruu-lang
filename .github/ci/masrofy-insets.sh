@@ -60,26 +60,22 @@ adb logcat -c || true
 adb shell am start -W -n "$COMP" --ei ruu_inset_blackout_ms "$BLACKOUT_MS" > "$SHOTS/insets-launch.txt" 2>&1 \
   || { cat "$SHOTS/insets-launch.txt"; fail "am start failed"; }
 
-wait_count 'test hook: every inset dispatch is suppressed for' 1 30 \
-  || fail "the launch did not carry the suppression hook, so the no-dispatch path was not entered"
-wait_count 'insets: no inset dispatch arrived within' 1 30 \
-  || fail "the backstop did not fire within 30 s: a window that never reports an inset left the app waiting instead of launching"
+as_check_wait "the launch carries the suppression hook" "the launch did not carry the suppression hook, so the no-dispatch path was not entered" 'test hook: every inset dispatch is suppressed for' 1 30
+as_check_wait "the backstop fires when no inset ever arrives" "the backstop did not fire within 30 s: a window that never reports an inset left the app waiting instead of launching" 'insets: no inset dispatch arrived within' 1 30
 say "the backstop fired: $(log | grep -o 'insets: no inset dispatch arrived within[^"]*' | head -1)"
 
 # The app has to be on the screen, drawn, with the latch still open.
-wait_count 'masrofy frame' 1 40 || fail "the program never drew a frame with the inset dispatch suppressed, so a window that reports nothing stops the app instead of launching it"
+as_check_wait "the program draws with no inset report at all" "the program never drew a frame with the inset dispatch suppressed, so a window that reports nothing stops the app instead of launching it" 'masrofy frame' 1 40
 say "the program drew with no inset report: $(log | grep -o 'masrofy frame [0-9]*' | head -1)"
 adb shell screencap -p /sdcard/insets-fullwindow.png >/dev/null 2>&1 && adb pull /sdcard/insets-fullwindow.png "$SHOTS/insets_fullwindow.png" >/dev/null 2>&1 || true
-[ "$(count_of 'insets applied #')" = "0" ] \
-  || fail "the padding was applied before any inset report arrived ($(count_of 'insets applied #') applications), so the latch was not open"
+as_check "the padding is not applied while no inset has been reported" "the padding was applied before any inset report arrived ($(count_of 'insets applied #') applications), so the latch was not open" [ "$(count_of 'insets applied #')" = "0" ]
 
 # Now let the reports through: the padding must be set once, and only once.
-wait_count 'insets applied #1' 1 40 \
-  || fail "the first inset report after the suppression did not set the padding within 40 s"
+as_check_wait "the first report after the suppression sets the padding" "the first inset report after the suppression did not set the padding within 40 s" 'insets applied #1' 1 40
 say "the padding was set once the reports arrived: $(log | grep -o 'insets applied #1[^"]*' | head -1)"
 sleep 4
 n=$(count_of 'insets applied #')
-[ "$n" = "1" ] || fail "the padding was applied $n times after the reports started; it must be applied once"
+as_check "the padding is applied exactly once" "the padding was applied $n times after the reports started; it must be applied once" [ "$n" = "1" ]
 adb shell screencap -p /sdcard/insets-padded.png >/dev/null 2>&1 && adb pull /sdcard/insets-padded.png "$SHOTS/insets_padded.png" >/dev/null 2>&1 || true
 
 # And the program still draws after the padding moved the surface under it.
@@ -92,7 +88,7 @@ while [ "$i" -lt 15 ]; do
   [ "$(count_of 'touch: window raw=')" -gt "$t0" ] && break
   sleep 1; i=$((i+1))
 done
-[ "$(count_of 'touch: window raw=')" -gt "$t0" ] || fail "the tap after the late padding never reached the app"
+as_check "the tap after the late padding reaches the app" "the tap after the late padding never reached the app" test "$(count_of 'touch: window raw=')" -gt "$t0"
 i=0
 f1=$f0
 while [ "$i" -lt 15 ]; do
@@ -100,8 +96,9 @@ while [ "$i" -lt 15 ]; do
   [ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] && break
   sleep 1; i=$((i+1))
 done
-[ -n "$f1" ] && [ "$f1" -gt "${f0:-0}" ] || fail "the program received a touch after the late padding and drew no frame (frame ${f0:-none} -> ${f1:-none})"
+as_check "the program draws after the padding moved the surface" "the program received a touch after the late padding and drew no frame (frame ${f0:-none} -> ${f1:-none})" sc_frame_rose "$f1" "${f0:-0}"
 say "after the late padding the program still draws: frame $f0 -> $f1 on a tap"
 
+as_summary "the no-inset proof" 7
 adb logcat -d > "$SHOTS/logcat-insets.txt" 2>&1 || true
 say "PASS insets: launched with no inset report at all, drew frame 1 anyway, then set the padding exactly once when the reports arrived and kept drawing"
