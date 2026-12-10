@@ -187,18 +187,35 @@ app_rss_kb() {
 # left IS the same picture on purpose, so those two steps are the one named exception, and the exception
 # says so out loud instead of passing quietly.
 SHOT_MD5=""
+SHOT_SCREEN=""
+# The screen the app reported when a shot was taken, by name, so the leave-and-come-back exception can
+# say which screen it came back to instead of assuming it came back at all.
+shot_screen_of() { printf '%s' "$SHOT_SCREEN" | awk -v n="$1" '$1==n {print $2; exit}'; }
 shot_dup_check() { # name md5
-  local prev
+  local prev before now
   prev=$(printf '%s' "$SHOT_MD5" | awk -v h="$2" '$2==h {print $1; exit}')
   if [ -n "$prev" ]; then
     case "$1:$prev" in
-      12_relaunch:08_home_light|13_resume:08_home_light|13_resume:12_relaunch|12_relaunch:13_resume)
-        echo "--- $1 is the same picture as $prev by design: leaving the app and coming back must return to the screen it left"
+      12_relaunch:08_home_light|13_resume:08_home_light|13_resume:12_relaunch|12_relaunch:13_resume|13_resume:11_home_after_delete)
+        # Leaving the app and coming back to the screen it left IS the same picture on purpose, so this
+        # is the one named exception - and it only stands when the app itself says it returned to the
+        # screen it left. Run 48498496562 is the case: 13_resume matched 11_home_after_delete on API 30,
+        # where coming back to the home list redraws the same pixels, and the old exception list did not
+        # cover that pair, so a correct resume failed. A resume that came back to a DIFFERENT screen and
+        # drew the same pixels still fails here.
+        before=$(shot_screen_of "$prev")
+        now=$(app_screen)
+        if [ -z "$before" ] || [ -z "$now" ] || [ "$now" != "$before" ]; then
+          fail "screenshot $1 is byte-identical to $prev and the app reports screen '${now:-nothing}' where it reported '${before:-nothing}' for $prev: the leave-and-come-back exception only stands when the app says it returned to the same screen"
+        fi
+        echo "--- $1 is the same picture as $prev because the app came back to screen $now, the screen it left"
         return 0;;
     esac
     fail "screenshot $1 is byte-identical to $prev (md5 $2): that step proved nothing, and a walk that counts one picture as two screens is exactly what this check exists to refuse"
   fi
   SHOT_MD5="$SHOT_MD5$1 $2
+"
+  SHOT_SCREEN="$SHOT_SCREEN$1 $(app_screen)
 "
 }
 

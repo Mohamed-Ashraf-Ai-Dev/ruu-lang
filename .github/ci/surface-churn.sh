@@ -64,8 +64,14 @@ sc_handoffs() { sc_log | grep -c 'gfx: surface replaced'; }
 # start") and failed a launch that had handed one surface to one instance. The loose count was 2, this
 # one is 1. The self-test beside this file holds both directions.
 sc_instances() { sc_log | grep -cE ' [IWEF] ruu +: onCreate start$'; }
-# One surface hand-off per instance, and none without a new instance.
-sc_handoff_ok() { [ "${1:-0}" = "${2:-0}" ]; }
+# A surface hand-off never happens without a new activity instance, and the app does hand one over. The
+# count is per instance, not per launch: run 48498488055 built two instances 11 ms apart at cold start
+# (07:50:17.014 and 07:50:18.310 in one pid), the first was destroyed before it ever had a window
+# ("this instance is going away (finishing=false destroyed=true)" at 07:50:18.620), and the survivor
+# created the surface once at 07:50:19.669 and was handed it once. Requiring one hand-off per instance
+# called that correct launch a failure. What must never happen is the other direction: run 48492630816
+# was handed three surfaces across two instances and fails here.
+sc_handoff_ok() { [ "${1:-0}" -ge 1 ] && [ "${1:-0}" -le "${2:-0}" ]; }
 # A frame number that exists and is above the one before it.
 sc_frame_rose() { [ -n "$1" ] && [ "$1" -gt "$2" ]; }
 # One application at least, and never more than there were instances to apply it for.
@@ -197,7 +203,7 @@ assert_surface_stable() { # label, seconds
   # two instances and was failed for it, while the padding assertion beside this one already counted per
   # instance for exactly that reason. What must never happen is a surface handed over without a new
   # instance, which is the hand-off a build without the EGL rebuild cannot survive.
-  as_check "$label: the gfx layer is handed one surface per instance" "$label: the gfx layer was handed a surface $ho times across $instances activity instance(s) in a launch nobody touched; it must be one per instance, because a hand-off without a new instance is the event a build without the EGL rebuild cannot survive and the event that resets the presented-frame count under the beat" sc_handoff_ok "$ho" "$instances"
+  as_check "$label: no surface is handed over without a new instance" "$label: the gfx layer was handed a surface $ho times across $instances activity instance(s) in a launch nobody touched; a hand-off without a new instance is the event a build without the EGL rebuild cannot survive and the event that resets the presented-frame count under the beat, and an instance that died before it had a window owes none" sc_handoff_ok "$ho" "$instances"
   # And the padding the app fixed has to be the padding its window actually reports. This is the case
   # the order in run 48483523863 did not test: the dying instance latched first with b=0 and the
   # survivor second with b=66. Reverse that order and the survivor could fix b=0 while the window
