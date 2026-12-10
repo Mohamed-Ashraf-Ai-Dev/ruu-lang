@@ -25,6 +25,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const file = join(here, 'llvm.js');
 const src = readFileSync(file, 'utf8');
 const rt = llvmInternals.RUU_RT_C;
+const argOf = (name, dflt) => {
+  const hit = process.argv.find((a) => a.startsWith(`--${name}=`));
+  return hit ? hit.slice(name.length + 3) : dflt;
+};
 
 // Comments out first: a `return` inside a comment is not a return path, and one of the runtime's
 // comments quotes a return expression verbatim.
@@ -134,18 +138,57 @@ console.log(`defined outside RUU_RT_C (${derived.otherChunk.size}): ${[...derive
 console.log(`MIXED RETURN PATHS (${derived.odd.length}) - never belong in either table:`);
 for (const o of derived.odd) console.log(`    ${o.name}: ${o.returns.join(' | ')}`);
 
-// --write IS DISABLED until the rule handles a native that returns a HELPER's block: 28 of the Result
-// table's entries return `fs_errno(...)`, `fs_unit()` or a local filled from one, which this rule cannot
-// see, and writing the table from it deleted them. A table rewritten from a rule that under-approximates
-// turns a leak into nothing at all, which is the one direction this must never move.
+// --write IS ENABLED AGAIN, WITH TWO GUARDS, because the rule now sees the shapes that made it unsafe.
+// It refuses when the rewrite would DELETE an entry the derivation does not prove - that is the 28 that
+// vanished last time, and a table rewritten from an under-approximating rule turns a leak into nothing
+// at all - and it writes EXACTLY the hand list plus the entries --accept=<name,...> names, so nothing
+// can be added that a person did not read. An accepted name the derivation does not produce is refused
+// rather than ignored, which is what catches a typo in the list. The rest of the derivation is reported
+// as left in the leak, not written. A dead entry (fresh, but no native routes to it) is dropped and
+// printed, because it proves nothing either way.
 if (process.argv.includes('--write')) {
+  const accepted = new Set((argOf('accept', '') || '').split(',').map((x) => x.trim()).filter(Boolean));
+  const lost = [...(handResult || [])].filter((n) => !derived.result.has(n))
+    .concat([...(handBytes || [])].filter((n) => !derived.bytes.has(n)));
+  const added = [...derived.result].filter((n) => !(handResult || new Set()).has(n))
+    .concat([...derived.bytes].filter((n) => !(handBytes || new Set()).has(n)));
+  // An accepted name has to be one this derivation produces for SOME family: a name that is already
+  // marked is not a typo, and a name nothing derives is.
+  const derivable = new Set([...derived.result, ...derived.bytes]);
+  const unknown = [...accepted].filter((n) => !derivable.has(n)).sort();
+  if (lost.length) {
+    console.log(`REFUSED: --write would delete ${lost.length} entr(ies) this derivation does not prove: ${lost.join(', ')}`);
+    process.exit(2);
+  }
+  if (unknown.length) {
+    for (const n of unknown) console.log(`  ACCEPTED BUT NOT DERIVED ${n}`);
+    console.log(`REFUSED: ${unknown.length} accepted name(s) are not additions this derivation makes - a name that matches nothing is a typo, not a decision`);
+    process.exit(2);
+  }
+  console.log(`accepting ${accepted.size} of the ${added.length} derivable additions; the other ${added.length - accepted.size} stay leaks, unmarked`);
   const emit = (name, set) => `const ${name} = new Set([\n${[...set].sort().map((n) => `  '${n}',`).join('\n')}\n]);`;
+  const live = (set) => new Set([...set].filter((n) => usedBy.has(n)));
+  // A table whose membership did not change is left byte for byte alone: rewriting it would reorder it
+  // and bury four real additions under a diff that looks like the whole table moved.
+  const sameSet = (a, b) => a.size === b.size && [...a].every((n) => b.has(n));
+  const dropDead = (hand, want) => [...hand].filter((n) => !usedBy.has(n) && want);
   let out = src;
-  if (handResult) out = out.replace(/const FRESH_RESULT_NATIVES = new Set\(\[[\s\S]*?\]\);/, emit('FRESH_RESULT_NATIVES', derived.result));
-  if (handBytes) out = out.replace(/const FRESH_BYTES_NATIVES = new Set\(\[[\s\S]*?\]\);/, emit('FRESH_BYTES_NATIVES', derived.bytes));
-  console.log('REFUSED: --write is disabled until the helper-return rule is implemented; see the comment above');
-  process.exit(2);
+  if (handResult) {
+    const deadR = dropDead(handResult, true);
+    if (deadR.length) console.log(`dropped ${deadR.length} dead entr(ies) from FRESH_RESULT_NATIVES: ${deadR.join(', ')}`);
+    const nextR = live(new Set([...handResult, ...[...accepted].filter((n) => derived.result.has(n))]));
+    if (!sameSet(nextR, handResult)) out = out.replace(/const FRESH_RESULT_NATIVES = new Set\(\[[\s\S]*?\]\);/, emit('FRESH_RESULT_NATIVES', nextR));
+    else console.log('FRESH_RESULT_NATIVES unchanged, left as it is');
+  }
+  if (handBytes) {
+    const deadB = dropDead(handBytes, true);
+    if (deadB.length) console.log(`dropped ${deadB.length} dead entr(ies) from FRESH_BYTES_NATIVES: ${deadB.join(', ')}`);
+    const nextB = live(new Set([...handBytes, ...[...accepted].filter((n) => derived.bytes.has(n))]));
+    if (!sameSet(nextB, handBytes)) out = out.replace(/const FRESH_BYTES_NATIVES = new Set\(\[[\s\S]*?\]\);/, emit('FRESH_BYTES_NATIVES', nextB));
+    else console.log('FRESH_BYTES_NATIVES unchanged, left as it is');
+  }
   writeFileSync(file, out);
+  console.log(`wrote ${file}: ${live(new Set([...(handResult || []), ...[...accepted].filter((n) => derived.result.has(n))])).size} Result entries, ${live(new Set([...(handBytes || []), ...[...accepted].filter((n) => derived.bytes.has(n))])).size} bytes entries`);
 }
 
 // A dead entry is not dangerous, but it is a false claim in a table that exists to be evidence, and
