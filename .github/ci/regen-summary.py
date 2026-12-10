@@ -64,7 +64,7 @@ PERF = re.compile(
     r"shadow hits=(\d+) builds=(\d+) entries=(\d+) build_ms=(\d+) mask_ms=(\d+) blur_ms=(\d+)")
 BLIT = re.compile(r"blitcalls (\d+) blitbytes (\d+)")
 SURF = re.compile(r"surfsets (\d+) surfwins (\d+)")
-SPLIT = re.compile(r"blitsplit texspec (\d+) upload (\d+) draw (\d+) swap (\d+)")
+SPLIT = re.compile(r"blitsplit (?:setup (\d+) )?texspec (\d+) upload (\d+) draw (\d+) swap (\d+)")
 WINDOW = 15
 PRE = 5
 STEADY_LIMIT_PERMILLE = 1250
@@ -113,8 +113,9 @@ def main(argv):
                  mask_ms=int(p.group(10)), blur_ms=int(p.group(11)),
                  blitcalls=int(b.group(1)) if b else 0, blitbytes=int(b.group(2)) if b else 0,
                  surfsets=int(u.group(1)) if u else 0, surfwins=int(u.group(2)) if u else 0,
-                 texspec_us=int(sp.group(1)) if sp else 0, upload_us=int(sp.group(2)) if sp else 0,
-                 draw_us=int(sp.group(3)) if sp else 0, swap_us=int(sp.group(4)) if sp else 0)
+                 setup_us=int(sp.group(1) or 0) if sp else 0,
+                 texspec_us=int(sp.group(2)) if sp else 0, upload_us=int(sp.group(3)) if sp else 0,
+                 draw_us=int(sp.group(4)) if sp else 0, swap_us=int(sp.group(5)) if sp else 0)
         if not regens:
             pre.append(f)
             if len(pre) > PRE:
@@ -274,10 +275,14 @@ def main(argv):
             # Bytes per microsecond IS megabytes per second, so the two numbers on the line are the
             # same measurement: the size and the rate it went up at, from the same frame.
             rate = up_bytes / up_us if up_us > 0 else 0.0
-            print(f"::notice::{label}: change {idx + 1} blit split on its first frame: texspec "
-                  f"{first_up['texspec_us']} us, upload {first_up['upload_us']} us, draw "
-                  f"{first_up['draw_us']} us, swap {first_up['swap_us']} us; {up_bytes} bytes over "
-                  f"{up_us} us of upload+swap is {rate:.1f} MB/s")
+            parts_us = (first_up["setup_us"] + first_up["texspec_us"] + first_up["upload_us"]
+                        + first_up["draw_us"] + first_up["swap_us"])
+            print(f"::notice::{label}: change {idx + 1} blit split on its first frame: setup "
+                  f"{first_up['setup_us']} us, texspec {first_up['texspec_us']} us, upload "
+                  f"{first_up['upload_us']} us, draw {first_up['draw_us']} us, swap "
+                  f"{first_up['swap_us']} us, parts {parts_us} us against the frame's blit field "
+                  f"{first_up['blit'] * 1000} us ({parts_us * 100 // max(1, first_up['blit'] * 1000)} "
+                  f"per cent); {up_bytes} bytes over {up_us} us of upload+swap is {rate:.1f} MB/s")
         seg_total = sum(f["paint"] + f["blit"] for f in seg)
         print(f"::notice::{label}: change {idx + 1} (gen {regens[idx]['gen']}, {regens[idx]['dims']}, "
               f"canvas call {regens[idx]['canvas_ms']} ms inside its first frame) cost {seg_total} ms "
