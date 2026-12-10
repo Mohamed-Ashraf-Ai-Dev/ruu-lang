@@ -2059,6 +2059,11 @@ function freshStringReturn(g, fnDecl, depth = 0) {
     }
   };
   walk(fnDecl.body);
+  // A body's last expression is a way out of the function exactly like a `return`, so it is
+  // collected here too. Without this line `fn f() -> string { to_string(n) }` is not a fresh-string
+  // return, the caller does not take ownership of the value, and one string leaks per call while the
+  // same body written with the `return` keyword is freed - the two spellings of one value disagreed.
+  if (fnDecl.body.tail && fnDecl.body.tail.type !== 'Return') rets.push(fnDecl.body.tail);
   let ok = rets.length > 0;
   for (const r of rets) { if (!freshStringValue(g, fnDecl, r, depth)) { ok = false; break; } }
   g._fsrBusy.delete(fnDecl);
