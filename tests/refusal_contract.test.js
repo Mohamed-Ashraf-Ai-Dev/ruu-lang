@@ -12,12 +12,13 @@
 // finding they should - the last one pinned so the gap the kind closes stays visible.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compareFile } from '../tools/indep/run.mjs';
+import { genProgram } from '../tools/indep/gen.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const source = join(root, 'tests/refusal/structured_task.ruu');
@@ -99,4 +100,24 @@ test('compareFile: an undeclared refusal is still only a column, which is the ga
   const res = compareFile(source, { root: dir, backends: ['llvm', 'wasm'], timeout: 60000, slow: 120000 }, expected, []);
   assert.deepEqual(res.findings, [], 'nothing asserts an undeclared refusal');
   assert.deepEqual(Object.keys(res.refused).sort(), ['llvm', 'wasm'], 'and the refusal is only recorded');
+});
+
+// The generator declares the refusal too, so the corpus's four refusing units stop being a column
+// nobody asserts. This uses the unit itself rather than a hand-written program: if the unit stops
+// refusing on llvm or wasm, the declaration is what has to change, and a narrowed declaration here
+// stands in for that.
+test('a generated program containing a refusing unit declares the refusal, and a narrowed declaration is a finding', () => {
+  const p = genProgram(900, { only: 'traitprim' });
+  assert.deepEqual(p.expected.termination, { kind: 'refused', code: 'E-BACKEND', backends: ['llvm', 'wasm'] },
+    'the generated program must declare the refusal the unit measured');
+  const file = join(dir, 'gen-traitprim.ruu');
+  writeFileSync(file, p.source);
+  const opts = { root: dir, backends: ['llvm', 'wasm'], timeout: 60000, slow: 120000 };
+  assert.deepEqual(compareFile(file, opts, p.expected, []).findings, [],
+    'a generated program that declares its refusal and gets it has no findings');
+  const narrowed = { ...p.expected, termination: { ...p.expected.termination, backends: ['llvm'] } };
+  const findings = compareFile(file, opts, narrowed, []).findings;
+  assert.equal(findings.length, 1, `one backend refuses without being declared: ${JSON.stringify(findings)}`);
+  assert.equal(findings[0].cls, 'model-refusal');
+  assert.equal(findings[0].target, 'wasm');
 });

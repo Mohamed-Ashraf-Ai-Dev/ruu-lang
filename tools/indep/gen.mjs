@@ -588,6 +588,12 @@ function unitTrap(rng, uid) {
 }
 
 
+// A trait object built from a primitive or from a Vec element is refused by llvm and wasm at build
+// time with a located E-BACKEND, and accepted by the interpreter and js. Measured per unit on seed
+// 900, not inferred from one backend's column: dynopt, traitenum, traitprim and dynvecelem each
+// build on interp and js and refuse on both compiled backends.
+const REFUSED_TRATOBJ = { code: 'E-BACKEND', backends: ['llvm', 'wasm'] };
+
 // ---- units added for the areas where a backend has historically diverged ----
 
 const ARABIC = ['مرحبا', 'كتاب', 'اللغة', 'رِو', 'شكرا'];
@@ -1410,7 +1416,10 @@ function unitDynOpt(rng, uid) {
     `let o${uid}: ?&${tr} = &s${uid};`,
     printStr(`(o${uid} ?? &s${uid}).show()`),
   ];
-  return { decls, body, lines: [`sq ${a}`] };
+  // Refused by llvm and wasm, measured 10 Dec 2026 on seed 900: both report a located E-BACKEND
+  // for the dyn call, the interpreter and js run it. A trait object held in an optional is not a
+  // backend that can build it yet, so the refusal is the declared outcome rather than a column.
+  return { decls, body, lines: [`sq ${a}`], refuse: REFUSED_TRATOBJ };
 }
 
 function unitDynBranch(rng, uid) {
@@ -1451,7 +1460,9 @@ function unitDynVecElem(rng, uid) {
     printStr(`p${uid}.show()`),
     printStr(`describe${uid}(&v${uid}[1])`),
   ];
-  return { decls, body, lines: [`i32 ${a}`, `i32 ${b}`] };
+  // Refused by llvm and wasm (E-BACKEND on the borrow of a Vec element into a trait object),
+  // measured on seed 900; the interpreter and js run it.
+  return { decls, body, lines: [`i32 ${a}`, `i32 ${b}`], refuse: REFUSED_TRATOBJ };
 }
 
 function unitTraitEnum(rng, uid) {
@@ -1472,7 +1483,9 @@ function unitTraitEnum(rng, uid) {
     `let p${uid}: &${tr} = &c${uid};`,
     printStr(`p${uid}.show()`),
   ];
-  return { decls, body, lines: [`circ ${r}`, 'dot', `circ ${r}`] };
+  // Refused by llvm and wasm (E-BACKEND, no struct known for the enum's trait impl), measured on
+  // seed 900; the interpreter and js run it.
+  return { decls, body, lines: [`circ ${r}`, 'dot', `circ ${r}`], refuse: REFUSED_TRATOBJ };
 }
 
 function unitTraitPrim(rng, uid) {
@@ -1493,7 +1506,11 @@ function unitTraitPrim(rng, uid) {
     `let h${uid}: ${holder} = ${holder} { w: &n${uid} };`,
     printStr(`h${uid}.w.show()`),
   ];
-  return { decls, body, lines: [`i32 ${n}`, `i32 ${n}`, `i32 ${n}`] };
+  // Refused by llvm and wasm (E-BACKEND on the borrow of an int32 into a trait object), measured on
+  // seed 900. This unit is also the evidence for an open defect: js ACCEPTS a primitive-backed trait
+  // object and dies at run time, while llvm and wasm refuse it at build. The declaration below is
+  // what that defect rests on, so if it changes, the defect entry changes with it.
+  return { decls, body, lines: [`i32 ${n}`, `i32 ${n}`, `i32 ${n}`], refuse: REFUSED_TRATOBJ };
 }
 
 function pickWeighted(rng, weights) {
@@ -1591,6 +1608,7 @@ export function genProgram(seed, opts = {}) {
   const bodies = [];
   const lines = [];
   const units = [];
+  let refuse = null;
   const drops = [];
   let trap = null;
   for (let i = 0; i < chosen.length; i++) {
@@ -1608,6 +1626,7 @@ export function genProgram(seed, opts = {}) {
       continue;
     }
     if (trap) continue; // nothing after a trap runs
+    if (u.refuse) refuse = mergeRefuse(refuse, u.refuse);
     const fnName = `unit_${i}_${name}`;
     units.push({ name: `${name}#${i}`, fn: fnName, src: `fn ${fnName}() {\n  ${u.body.join('\n  ')}\n}`, lines: u.lines, decls: u.decls, call: `  ${fnName}();` });
     decls.push(...u.decls);
@@ -1626,8 +1645,22 @@ export function genProgram(seed, opts = {}) {
   // assumed is indistinguishable from one that asserts it: the assumption is silent, and silence is
   // what a missing-trap defect hides in. The class comes from the docs, through the model's own
   // rule, and a fixture with no declared class is red rather than clean.
-  const termination = trap ? { kind: 'trap', code: trap.code, message: trap.message } : { kind: 'clean' };
+  // A program containing a unit a backend refuses cannot run there: the build stops before main, so
+  // the declared termination on those backends is the refusal, while lines/exit/trap stay the
+  // expectation for the backends that do build it. Without this the refusal is a column nobody
+  // asserts, and a backend that stopped refusing would be invisible.
+  const termination = refuse
+    ? { kind: 'refused', code: refuse.code, backends: refuse.backends }
+    : trap ? { kind: 'trap', code: trap.code, message: trap.message } : { kind: 'clean' };
   return { seed, source, units, drops, expected: { lines, exit: trap ? 1 : 0, trap, termination } };
+}
+
+// Two units in one program may refuse on different backends; the program refuses on the union. Two
+// different codes in one program is a generator defect, not something to paper over.
+function mergeRefuse(a, b) {
+  if (!a) return { code: b.code, backends: [...b.backends] };
+  if (a.code !== b.code) throw new Error(`gen: two units refuse with different codes (${a.code}, ${b.code})`);
+  return { code: a.code, backends: [...new Set([...a.backends, ...b.backends])] };
 }
 
 // Rebuild a program from a subset of its units. Units share no names, so dropping one cannot
