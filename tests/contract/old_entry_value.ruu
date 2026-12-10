@@ -1,0 +1,18 @@
+struct Counter { n: int64 }
+
+impl Counter {
+  fn bump(&mut self) -> int64
+    ensure self.n == old(self.n) + 1
+    ensure result == self.n
+  {
+    self.n = self.n + 1;
+    return self.n;
+  }
+}
+
+fn main() {
+  var c: Counter = Counter { n: 5 };
+  print(to_string(c.bump()));
+  print(to_string(c.n));
+  print(to_string(c.bump()));
+}
