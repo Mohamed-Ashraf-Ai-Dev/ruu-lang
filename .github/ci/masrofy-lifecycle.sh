@@ -87,6 +87,20 @@ log() { adb logcat -d 2>/dev/null | tr -d '\r'; }
 # Every assertion below is a count of lines the app itself wrote, so a step that silently did
 # nothing cannot look like a step that passed.
 count_of() { log | grep -cF -- "$1"; }
+# Activity instances the APP created, from the app's own tag. Run 48493788088 is the case this exists
+# for: `grep -cF 'onCreate start'` over the whole log also counts the system's Contacts line
+# ("I ContactsPerf: VoicemailContentProvider.onCreate start"), so a one-instance launch reads as two.
+# Everything about instances below is this number, not that substring.
+instances_at() { log | grep -cE ' [IWEF] ruu +: onCreate start$'; }
+wait_instances() { # want (>=), seconds
+  local i=0 n
+  while [ "$i" -lt "$2" ]; do
+    n=$(instances_at)
+    [ "$n" -ge "$1" ] && return 0
+    sleep 1; i=$((i + 1))
+  done
+  return 1
+}
 wait_count() { # line, want (>=), seconds
   local i=0 n
   while [ "$i" -lt "$3" ]; do
@@ -275,7 +289,7 @@ STARTS1=$(count_of 'render thread: calling run')
 # and .611, the first instance destroyed between them). That is a recreation in its own right, and the
 # tap in the steady-state phase is a tap after it - so the count is reported, and the tap that follows
 # is the assertion.
-ONCREATES_AT_LAUNCH=$(count_of 'onCreate start')
+ONCREATES_AT_LAUNCH=$(instances_at)
 say "pid $PID1, ruu-render threads $T1, program starts in the log $STARTS1, activity instances built at cold start $ONCREATES_AT_LAUNCH"
 as_check "one render thread on the first launch" "expected one ruu-render thread on the first launch, found $T1" [ "$T1" = "1" ]
 as_check "one program start on the first launch" "expected the program to start once, the log says $STARTS1" [ "$STARTS1" = "1" ]
@@ -295,7 +309,7 @@ recreate() { # $1 = label
   local label=$1 d0 a0 c0 i h afv
   d0=$(count_of 'surface destroyed; the render thread applied the hand-off')
   a0=$(count_of 'surface created again; the program thread is already running')
-  c0=$(count_of 'onCreate start')
+  c0=$(instances_at)
   RELEASES_BEFORE=$(count_of 'splash: first frame presented, launch cover released')
   RECREATED_THIS=0
   # What this phase exercises: the surface is taken away and handed back while the program thread is
@@ -330,8 +344,8 @@ recreate() { # $1 = label
   done
   adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
   as_check "recreation $label: the surface comes back and the second program is refused" "recreation $label: the surface never came back to the program (the 'already running' line stayed at $a0 for 25 s after the relaunch: $(cat "$SHOTS/recreate-$label.txt" 2>/dev/null | tr '\n' ' ')). Without that line this run did not reach the state that used to start a second render thread" test "$(count_of 'surface created again; the program thread is already running')" -gt "$a0"
-  [ "$(count_of 'onCreate start')" -gt "$c0" ] && RECREATED_THIS=1
-  echo "recreate $label: always_finish_activities=$afv, home, 4 s, relaunch, activity recreated=$RECREATED_THIS (onCreate $c0 -> $(count_of 'onCreate start'))" >> "$SHOTS/recreate-mechanism.txt"
+  [ "$(instances_at)" -gt "$c0" ] && RECREATED_THIS=1
+  echo "recreate $label: always_finish_activities=$afv, home, 4 s, relaunch, activity recreated=$RECREATED_THIS (onCreate $c0 -> $(instances_at))" >> "$SHOTS/recreate-mechanism.txt"
   # Two hand-offs per pass, and that is the whole point of the count: one when the surface is taken
   # away (the render thread applies the null window) and one when the new one arrives. Anything else -
   # a third from a padding change, or none - fails the run.
@@ -339,7 +353,7 @@ recreate() { # $1 = label
   as_check "recreation $label: the gfx layer is handed exactly two surfaces, away and back" "recreation $label: the gfx layer was handed a surface $h times, expected exactly $((HANDOFFS + 2)): the surface going away and the new one arriving, and nothing else" [ "$h" = "$((HANDOFFS + 2))" ]
   HANDOFFS=$h
   if [ "$RECREATED_THIS" = "1" ]; then
-    say "recreation $label: the activity was destroyed and a new instance built in pid $(pid_now) (onCreate $c0 -> $(count_of 'onCreate start')); the surface was handed off twice (gfx hand-offs $h) and the second program was refused"
+    say "recreation $label: the activity was destroyed and a new instance built in pid $(pid_now) (onCreate $c0 -> $(instances_at)); the surface was handed off twice (gfx hand-offs $h) and the second program was refused"
   else
     say "recreation $label: the surface was taken away and handed back to the same activity (always_finish_activities read back as $afv, onCreate still $c0, gfx hand-offs $h); the program thread stayed alive and the second program was refused"
   fi
@@ -492,11 +506,11 @@ log > "$SHOTS/logcat-bounded.txt" 2>&1 || true
 adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
 adb logcat -c || true
 adb shell am start -W -n "$COMP" > "$SHOTS/launch4.txt" 2>&1 || { cat "$SHOTS/launch4.txt"; fail "am start on the settled display failed"; }
-wait_count 'onCreate start' 1 60 || fail "the app never created an activity on the settled launch"
+wait_instances 1 60 || fail "the app never created an activity on the settled launch"
 sleep 6
-SETTLED_INSTANCES=$(count_of 'onCreate start')
+SETTLED_INSTANCES=$(instances_at)
 say "cold start on a settled display: $SETTLED_INSTANCES activity instance(s) built"
-as_check "a cold start on a settled display builds one activity instance" "a cold start on a settled display built $SETTLED_INSTANCES activity instances in one pid ($(log | grep -cF 'onCreate start') in the log), so the double create is not the display settling and belongs to the app or the system's normal cold start" [ "$SETTLED_INSTANCES" = "1" ]
+as_check "a cold start on a settled display builds one activity instance" "a cold start on a settled display built $SETTLED_INSTANCES activity instances in one pid ($(log | grep -cF 'onCreate start') lines in the whole log mention it, other processes included), so the double create is not the display settling and belongs to the app or the system's normal cold start" [ "$SETTLED_INSTANCES" = "1" ]
 
 # Every assertion above announces itself when it passes, and this is the number the script expects:
 # five on the first launch (a frame, the cover, one render thread, one program start, one hand-off),
