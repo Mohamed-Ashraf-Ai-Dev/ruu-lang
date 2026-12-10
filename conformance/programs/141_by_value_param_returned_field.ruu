@@ -1,0 +1,22 @@
+// A by-value struct parameter that the callee reads through a borrow and returns a value from:
+// `return read(&p)`. The parameter is the callee's own block - the call site copies it for the
+// pass - so the callee may free it, and the caller keeps reading its own value afterwards.
+struct P { n: int64, xs: [float64; 8], ys: [float64; 8] }
+
+fn read(q: &P) -> float64 { return q.xs[0] + q.ys[1]; }
+
+fn take_ref(p: P) -> float64 { return read(&p); }
+
+fn main() -> Result<()> {
+  var acc: float64 = 0.0;
+  var i: int64 = 0;
+  while i < 5 {
+    let x = P { n: 7, xs: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], ys: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] };
+    acc = acc + take_ref(x);
+    acc = acc + x.xs[0];
+    acc = acc + x.xs[3];
+    i += 1;
+  }
+  print("acc {acc}");
+  return core::ok(());
+}
