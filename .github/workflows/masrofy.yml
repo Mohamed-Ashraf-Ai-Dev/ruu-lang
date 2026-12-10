@@ -80,6 +80,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The two counts the surface assertion rests on, proved in both directions on crafted device logs:
+  # the app-instance count must ignore another process's onCreate and still see two real instances, and
+  # the padding rule must allow a launch with no inset dispatch while failing one instance applied twice.
+  # No emulator, seconds to run, and it runs on every dispatch so a check that has gone quiet is red.
+  surface-selftest:
+    name: surface count controls
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prove both counts in both directions
+        run: ./.github/ci/surface-churn-selftest.sh
+
   emulator:
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 90
