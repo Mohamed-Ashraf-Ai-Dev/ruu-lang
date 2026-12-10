@@ -121,7 +121,13 @@ for (const f of files) {
   const secs = Math.round((Date.now() - start) / 1000);
   const out = `${r.stdout || ''}${r.stderr || ''}`;
   const killed = r.signal === 'SIGTERM' || r.error?.code === 'ETIMEDOUT';
-  let verdict = (out.match(/^RUU-RUN: .*$/m) || [''])[0].trim();
+  // The LAST RUU-RUN line, not the first. run-tests.mjs prints `RUU-RUN: <n> files asked, ceiling
+  // ...` before it runs anything and `RUU-RUN: COMPLETE - ...` (or INCOMPLETE) as its last line, so
+  // matching the first one read every file's header line as its verdict: the first run of this
+  // workflow reported 110 of 110 files "not COMPLETE" with rc=0 on every one of them, which is a
+  // harness that could not see rather than a suite that failed.
+  const verdicts = [...out.matchAll(/^RUU-RUN: .*$/gm)];
+  let verdict = verdicts.length ? verdicts[verdicts.length - 1][0].trim() : '';
   if (!verdict) verdict = `RUU-RUN: NO SUMMARY (exit ${r.status}${killed ? ', killed at the ' + cap + 's cap' : ''}) - killed before its own verdict`;
   // A skip is not always a line of its own: node prints `ok 3 - name # SKIP reason` inline, and a
   // run whose only skip is inline still summarises as `# skipped 0` and `# fail 0`. Counting only
