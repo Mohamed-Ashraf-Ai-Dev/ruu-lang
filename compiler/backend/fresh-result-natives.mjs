@@ -42,7 +42,7 @@
 //     The write happens inside the callee and is invisible here, so the initialiser is not the value.
 //   - a local with more than one assignment, or one assigned an expression this proof does not accept.
 //   - a call to a function this proof does not accept for F, or to anything it cannot see.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { llvmInternals } from './llvm.js';
@@ -175,6 +175,16 @@ function locals(body) {
 // RUU_RT_C), and a scan of RUU_RT_C alone would report a native defined in another chunk as missing -
 // the same false provenance the tables had. The chunks are inline in this file, so the scan covers the
 // file's C text and records which chunk each definition came from.
+// The interpreter's own bodies, which is where the reverse direction has to be read: std/*.js and the
+// interpreter's runtime registry. Without them the reverse class cannot fire, and a class that cannot
+// fire is a green line that measures nothing.
+const interp = (() => {
+  const dir = join(here, '..', '..', 'std');
+  const files = [];
+  try { for (const f of readdirSync(dir)) if (f.endsWith('.js')) files.push(readFileSync(join(dir, f), 'utf8')); } catch { /* std/ absent */ }
+  try { files.push(readFileSync(join(here, 'runtime.js'), 'utf8')); } catch { /* no interpreter registry */ }
+  return strip(files.join('\n'));
+})();
 const clean = strip(src);
 // An environment is the parsed text plus the memo, so the proof below can be run on crafted C as well
 // as on the runtime: --selftest does exactly that, because a rule that has never been shown refusing
@@ -226,7 +236,29 @@ for (const [key, n] of Object.entries(llvmInternals.STD_NATIVES || {})) {
   usedBy.get(n.c).push(key);
 }
 
-const derived = { result: new Set(), bytes: new Set(), odd: [], alias: [], otherChunk: new Set(), allFresh: new Set() };
+// THE OTHER DIRECTION, and the one that is easy to miss: the interpreter hands the argument back while
+// the C body allocates. That is the safe direction for memory (an extra block that leaks) but it is the
+// same class of divergence, and a native that silently became a copy on one backend and not the other
+// is exactly what this enumeration exists to catch. It is derived from the interpreter's own registered
+// body, and only for the shape it can prove: a bare identity, `(v) => v` or `([v]) => v`. Anything it
+// cannot read is listed as unclassified rather than guessed at.
+const identityOf = (text, key) => {
+  // EVERY registration of the key is tried, because the first one in the tree is the signature table in
+  // std/signatures.js - `{ params: [...], ret: 'bytes' }` - which has no body at all. Reading only the
+  // first occurrence made this class silently empty, which is the failure mode a gate row exists to
+  // prevent, so it was caught by making the class fire on a planted alias before trusting it.
+  const needle = `'${key}':`;
+  for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) {
+    const tail = text.slice(at, at + 400);
+    const head = /(?:\(\s*\[?\s*([A-Za-z_$][\w$]*)\s*\]?\s*\)|([A-Za-z_$][\w$]*))\s*=>/.exec(tail);
+    if (!head) continue;
+    const name = head[1] || head[2];
+    const body = /=>\s*([A-Za-z_$][\w$]*)\s*[,)]/.exec(tail);
+    if (body && body[1] === name) return name;
+  }
+  return null;
+};
+const derived = { result: new Set(), bytes: new Set(), odd: [], alias: [], reverseAlias: [], otherChunk: new Set(), allFresh: new Set() };
 for (const [name, body] of BODIES) {
   const rs = returns(body);
   if (!rs.length) continue;
@@ -240,6 +272,22 @@ for (const [name, body] of BODIES) {
   else if (freshBytes) derived.bytes.add(name);
   else if (cls.some((c) => c.kind === 'alias')) derived.alias.push({ name, names: cls.filter((c) => c.kind === 'alias').map((c) => c.name), returns: rs });
   else if (cls.some((c) => c.kind === 'ctor' || c.kind === 'call' || c.kind === 'local')) derived.odd.push({ name, returns: rs });
+}
+
+// The reverse class, computed after the loop so it can see which C bodies are proved fresh.
+for (const [key, n] of Object.entries(llvmInternals.STD_NATIVES || {})) {
+  if (!(derived.result.has(n.c) || derived.bytes.has(n.c))) continue;
+  const id = identityOf(interp, key);
+  if (id) derived.reverseAlias.push({ name: n.c, natives: [key], param: id });
+}
+
+// --alias-list is the machine-readable form the gate row reads: one line per divergence, and NOTHING
+// when there is none. A count written down anywhere would be the thing that goes stale; this prints the
+// entries themselves, so "empty" is the assertion and the number is whatever the derivation says.
+if (process.argv.includes('--alias-list')) {
+  for (const a of derived.alias) console.log(`llvm-alias\t${a.name}\t${(usedBy.get(a.name) || []).join(',')}\treturns ${a.names.join(',')}`);
+  for (const r of derived.reverseAlias) console.log(`interpreter-alias\t${r.name}\t${r.natives.join(',')}\treturns ${r.param}`);
+  process.exit(0);
 }
 
 // The hand lists, read out of the file itself rather than imported, so the diff compares the source of

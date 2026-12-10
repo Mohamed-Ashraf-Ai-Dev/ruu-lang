@@ -9,7 +9,7 @@
 //
 // usage: leakcheck <shape> <n>          (needs --cap=args)
 // shapes: vecint string vecstring structstring closurevec movevec vecgrow vecvec stringarg veccallback
-//         bytes-concat bytes-repeat bytes-zero
+//         bytes-concat bytes-repeat bytes-zero bytes-copy
 
 struct Point {
   label: string,
@@ -114,6 +114,15 @@ fn bytesrepeat(src: bytes, n: int32) {
   if binary::len(c) == 0 { print("never"); }
 }
 
+// A COPY MUST COST AN ALLOCATION. binary::copy returns its own argument on llvm and a real copy on
+// the interpreter, js and wasm, so the block count is the only thing that can tell the two apart from
+// inside the language: this row declares TWO allocations an iteration, one for from_utf8 and one for
+// the copy, and the floor reds while copy hands the argument back.
+fn bytescopy(src: bytes, n: int32) {
+  let c = binary::copy(src);
+  if binary::len(c) != 4 { print("never"); }
+}
+
 fn byteszero(n: int32) {
   let c = binary::zero(4 as uint64);
   if binary::len(c) == 0 { print("never"); }
@@ -153,6 +162,8 @@ fn main() -> Result<()> {
     while i < n { bytesconcat(src, i); i += 1; }
   } else if shape == "bytes-repeat" {
     while i < n { bytesrepeat(src, i); i += 1; }
+  } else if shape == "bytes-copy" {
+    while i < n { bytescopy(src, i); i += 1; }
   } else if shape == "bytes-zero" {
     while i < n { byteszero(i); i += 1; }
   } else {
