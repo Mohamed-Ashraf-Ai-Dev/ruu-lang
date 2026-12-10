@@ -33,7 +33,7 @@ import { spawnSync } from 'node:child_process';
 import { writeFileSync, readFileSync, mkdtempSync, rmSync, mkdirSync, copyFileSync, readdirSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { genProgram, UNIT_NAMES } from './gen.mjs';
 import { runInterp, build, vsModel, ROOT } from './run.mjs';
@@ -135,10 +135,11 @@ if (SWEEP) {
         // A test that reddens for an unrelated reason is a false witness, and that is easiest to
         // mistake on the backends whose output is a binary: the hashes and sizes are the record.
         let artefact = null;
-        if (built?.ok && built.out) {
+        const outDir = built?.out ?? (built?.cmd ? dirname(built.cmd[0]) : null);
+        if (built?.ok && outDir) {
           try {
-            artefact = readdirSync(built.out).sort().map((name) => {
-              const buf = readFileSync(join(built.out, name));
+            artefact = readdirSync(outDir).sort().map((name) => {
+              const buf = readFileSync(join(outDir, name));
               const entry = { name, bytes: buf.length, sha: createHash('sha256').update(buf).digest('hex').slice(0, 16) };
               if (/\.(mjs|js|ll|wat|txt)$/.test(name) && buf.length < 300 * 1024) entry.text = buf.toString('utf8');
               return entry;
