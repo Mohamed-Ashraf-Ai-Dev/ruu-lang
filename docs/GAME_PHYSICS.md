@@ -268,6 +268,14 @@ starts inside its target, `move_box` keeping all of a 1.0 horizontal move while 
 3.4999, and 400 casts against a 400 box grid summing to 133.33333333333334, which is 400 x 2.0/6, so the
 count cannot be zero while a timing looks good.
 
+The box has the disc's step move too. A 1x1 box standing with its top on a floor face at y 4 walks 4.0 into a
+step whose top face is y 3.2: without a step it stops at 2.4999, which is the face at 3.0 less the half extent
+and less the 1e-4 `move_box` leaves itself, and with a step of 0.85 it ends at (4.0, 2.6999) with two hits,
+raised over the lip and dropped onto it. The same walk into a 1.2 ledge with the same 0.85 step is not
+climbed and hands back the blocked result unchanged at 2.4999 with one hit, and the mask arm shows what the
+step is standing on: put the step body on layer 2 and cast with mask 1, and the box walks the whole 4.0
+across the floor to (4.0, 3.5) with no hits, because the thing it would step onto was filtered out.
+
 What it costs on js is 0.379 s for the 400 casts in that fixture against 0.248 s for the same program with the
 cast loop removed, so 0.33 ms a cast over a 400 body world, 0.8 us a body. The same code that read the body
 struct before rejecting it on its bounds took 1.250 s, 2.5 ms a cast: the struct copy was 87 per cent of the
@@ -698,6 +706,7 @@ The filter is in every path the module exposes, not only the contact list:
 | `cast_circle` | `cast_circle_mask(w, cx, cy, r, dx, dy, mask)` |
 | `cast_box` | `cast_box_mask(w, cx, cy, hw, hh, dx, dy, mask)` |
 | `move_box` | `move_box_mask(w, cx, cy, hw, hh, dx, dy, slides, mask)` |
+| `move_box_step` | `move_box_step_mask(w, cx, cy, hw, hh, dx, dy, slides, step, mask)` |
 | `overlaps_point` | `overlaps_point_mask(w, x, y, mask)` |
 | `overlaps_circle` | `overlaps_circle_mask(w, cx, cy, r, mask)` |
 | `overlaps_aabb` | `overlaps_aabb_mask(w, minx, miny, maxx, maxy, mask)` |
@@ -1059,7 +1068,8 @@ sweep that accounts for rotation, does not have it here.
 - `tests/game/physics_cast_box.ruu` - the rectangular actor's queries: the Minkowski bound, a graze that
   must miss and one that must hit, the box-versus-disc pair through a 2.0 slot, a 100-unit sweep at a
   0.05 thick wall, flush contact both ways, one-way, sensors, layers, start-inside, `move_box` and
-  `move_box_mask`, and 400 casts against a 400 box grid.
+  `move_box_mask`, the step move climbing a 0.8 step and refusing a 1.2 ledge, its mask arm, and 400 casts
+  against a 400 box grid.
 - `tools/webharness/tests/physics_platform.mjs` - the demo in a real browser on wasm+html: the room
   is drawn, a held key moves the character, and a wall stops it.
 - `tests/game_physics.test.js` - runs all of them on the interpreter and compares each backend's
