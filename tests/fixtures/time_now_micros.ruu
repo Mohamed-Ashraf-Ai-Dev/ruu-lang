@@ -1,0 +1,34 @@
+// time::now_micros: a monotonic clock fine enough to time a region of a frame.
+//
+// It is not time::now_millis. now_millis is the wall clock, which can step backwards when the
+// system adjusts it, so a difference of two of them can be negative. This one is monotonic and its
+// origin is unspecified: a value from here is only subtractable from another value from here.
+//
+// Backends: js, llvm, wasm and android, all four. The C runtime implements it once (CLOCK_MONOTONIC,
+// which wasi also implements) and the wasm and android backends link that same runtime; the js
+// backend and the interpreter implement it in JavaScript. There is no backend on which it silently
+// returns zero, because a clock that reads zero produces a profile of all zeros that looks fast.
+//
+// Only booleans are printed, so the same output is expected from every backend.
+
+
+fn main() {
+  let a = time::now_micros();
+  let b = time::now_micros();
+  print("nonzero " + to_string(a > 0));
+  print("monotonic " + to_string(b >= a));
+  // Long enough that a millisecond clock would move many times over, so "advanced" cannot pass by
+  // luck on a clock that is too coarse to time anything.
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  let t0 = time::now_micros();
+  while i < 2000000 { acc = acc + i % 7; i += 1; }
+  let t1 = time::now_micros();
+  print("advanced " + to_string(t1 > t0));
+  print("delta_positive " + to_string(t1 - t0 > 0));
+
+  // The cost bound lives in its own fixture: it is a number that differs per backend and by
+  // machine, so it cannot be part of an output that has to match across backends. See
+  // tests/fixtures/time_now_micros_cost.ruu and the note in tests/time_now_micros.test.js.
+  if acc == 987654321 { print("unreachable " + to_string(acc)); }
+}

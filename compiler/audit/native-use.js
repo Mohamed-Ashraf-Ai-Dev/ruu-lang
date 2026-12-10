@@ -31,7 +31,7 @@ export const CAPABILITY_OF = {
   // Opening a database creates or writes a file (":memory:" aside); the rest of sql::
   // only reaches a file through the handle open hands out.
   'sql::open': 'fs.write',
-  'time::now_millis': 'time.clock', 'time::now_unix': 'time.clock',
+  'time::now_millis': 'time.clock', 'time::now_unix': 'time.clock', 'time::now_micros': 'time.clock',
   'crypto::random_bytes': 'random', 'crypto::random_secret': 'random',
 };
 // Pure helpers in the same namespaces (fs::join, fs::basename, fs::dirname) need nothing.

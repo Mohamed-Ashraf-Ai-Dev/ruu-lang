@@ -103,6 +103,8 @@ function daysInMonth(y, m) {
 
 export function register(reg) {
   reg.define('time::now_millis', 0, safe(() => reg.now()));
+  // Monotonic, like the native one: performance.now() cannot step backwards and Date.now() can.
+  reg.define('time::now_micros', 0, safe(() => BigInt(Math.round(performance.now() * 1000))));
   reg.define('time::now_unix', 0, safe(() => reg.now() / 1000n));
   reg.define('time::format_iso', 1, safe((v) => formatIso(millis(v))));
   reg.define('time::parse_iso', 1, safe((s) => ok(parseIso(s))));

@@ -517,9 +517,17 @@ value whose type is known at the call (not an optional or a reference).
 
 ### time
 
-`now_millis`, `now_unix`, `format_iso`, `parse_iso`, `format_date`, `format_time`,
+`now_micros`, `now_millis`, `now_unix`, `format_iso`, `parse_iso`, `format_date`, `format_time`,
 `format_month_name`, `weekday`, `diff_millis`, `add_millis`, `days_between`, `is_leap_year`,
 `days_in_month`.
+
+`now_micros` is a monotonic microsecond counter (on the Android/LLVM/WASM backends it reads
+`CLOCK_MONOTONIC`; on the JavaScript backends `performance.now()` scaled to microseconds). It is for
+measuring elapsed time, not for wall-clock time, and its zero point is arbitrary, so only differences
+between two readings are meaningful. It is implemented on every backend the compiler targets, so no
+backend refuses it. Reading it costs a host call on the JavaScript backends: a pair of readings
+around a single tight loop iteration costs more than the iteration there, which is why per-call
+instrumentation belongs on the native backends (see `tests/fixtures/time_now_micros_cost.ruu`).
 
 Instants are `int64` milliseconds since the Unix epoch. Everything is UTC and fixed-width;
 there is no local-time zone handling, because a time zone needs a database that changes

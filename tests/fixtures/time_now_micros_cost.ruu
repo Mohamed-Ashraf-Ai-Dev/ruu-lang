@@ -1,0 +1,31 @@
+// What a clock pair costs, as a fraction of the work it wraps. Not part of the parity fixture: the
+// number differs per backend and per machine, so it cannot be compared across backends. The bound
+// is stated here and asserted by tests/time_now_micros.test.js:
+//
+//   a pair of reads around a loop iteration must not add more than 100 percent to that iteration.
+//
+// If a backend cannot meet it, that backend cannot carry a per-call instrument, and the test says
+// so for that backend rather than widening the bound for all of them.
+fn main() {
+  var acc: int64 = 0;
+  var j: int64 = 0;
+  let c0 = time::now_micros();
+  while j < 400000 { acc = acc + j % 5; j += 1; }
+  let c1 = time::now_micros();
+  var k: int64 = 0;
+  let d0 = time::now_micros();
+  while k < 400000 {
+    let s = time::now_micros();
+    acc = acc + k % 5;
+    let e = time::now_micros();
+    acc = acc + (e - s) % 3;
+    k += 1;
+  }
+  let d1 = time::now_micros();
+  let plain = if c1 - c0 > 0 { c1 - c0 } else { 1 as int64 };
+  let with_pairs = if d1 - d0 > 0 { d1 - d0 } else { 1 as int64 };
+  let pct = with_pairs * 100 / plain;
+  print("clock_pair_overhead_pct " + to_string(pct));
+  print("within_100pct " + to_string(with_pairs < plain * 2));
+  if acc == 987654321 { print("unreachable " + to_string(acc)); }
+}

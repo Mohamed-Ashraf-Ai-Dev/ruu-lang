@@ -3469,6 +3469,9 @@ function tParseIso(text) {
 
 const timeNatives = {
   'time::now_millis': safeNative(() => BigInt(Date.now())),
+  // Monotonic like the native one. performance.now() is monotonic and sub-millisecond; Date.now()
+  // is neither, so a profile built on it can go backwards.
+  'time::now_micros': safeNative(() => BigInt(Math.round(performance.now() * 1000))),
   'time::now_unix': safeNative(() => BigInt(Date.now()) / 1000n),
   'time::format_iso': safeNative((v) => tFormatIso(tMillis(v))),
   'time::parse_iso': safeNative((s) => okRes(tParseIso(s))),

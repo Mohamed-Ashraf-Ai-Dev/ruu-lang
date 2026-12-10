@@ -388,6 +388,9 @@ export const SIGNATURES = {
   'os::sleep': { params: ['int64'], ret: '()' },
   'os::platform': { params: [], ret: 'string' },
   'time::now_millis': { params: [], ret: 'int64' },
+  // Monotonic microseconds. Its origin is unspecified: a value from here is only subtractable from
+  // another value from here, and it is not related to now_millis, which is the wall clock.
+  'time::now_micros': { params: [], ret: 'int64' },
   'time::now_unix': { params: [], ret: 'int64' },
   'time::format_iso': { params: ['int64'], ret: 'string' },
   'time::parse_iso': { params: ['string'], ret: 'Result<int64>' },

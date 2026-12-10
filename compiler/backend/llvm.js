@@ -3241,6 +3241,10 @@ const STD_NATIVES = {
   'io::read_line': { c: 'ruu_std_io_read_line', args: [], ret: 'ptr', loc: true },
   'io::read_all': { c: 'ruu_std_io_read_all', args: [], ret: 'ptr', loc: true },
   'time::now_millis': { c: 'ruu_std_time_now_millis', args: [], ret: 'i64' },
+  // Monotonic, unlike time::now_millis: a profile subtracts two of these and a wall clock that
+  // steps backwards would report a negative region. Its origin is unspecified, so a value from
+  // here is only ever subtractable from another value from here.
+  'time::now_micros': { c: 'ruu_std_time_now_micros', args: [], ret: 'i64' },
   'time::now_unix': { c: 'ruu_std_time_now_unix', args: [], ret: 'i64' },
   'time::format_iso': { c: 'ruu_std_time_format_iso', args: ['i64'], ret: 'ptr', loc: true },
   'time::parse_iso': { c: 'ruu_std_time_parse_iso', args: ['ptr'], ret: 'ptr' },
@@ -19003,6 +19007,14 @@ int64_t ruu_std_time_now_millis(void) {
   struct timespec ts;
   clock_gettime(CLOCK_REALTIME, &ts);
   return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+// CLOCK_MONOTONIC, and not CLOCK_REALTIME: this exists to be subtracted from itself, and the wall
+// clock can step. CLOCK_MONOTONIC is also the clock wasi implements, and the wasm backend links
+// this same runtime, so the function holds on every backend that uses it.
+int64_t ruu_std_time_now_micros(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000000 + (int64_t)(ts.tv_nsec / 1000);
 }
 int64_t ruu_std_time_now_unix(void) { return ruu_std_time_now_millis() / 1000; }
 char* ruu_std_time_format_iso(int64_t v, const char* file, int32_t line, int32_t col) {
