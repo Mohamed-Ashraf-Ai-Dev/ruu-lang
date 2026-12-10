@@ -323,6 +323,10 @@ fn main() {
     if a.need_draw {
       a.need_draw = false;
       let t_paint = time::now_millis();
+      // The drawing's own split, counted from here: every seam call the canvas makes lands in one class
+      // (clear, rects, spans, blended rects, per-pixel sets and gets) and the classes do not overlap, so
+      // a share of the paint can be taken of them instead of guessed at from one number.
+      gfx::work_reset();
       if bad { draw_diag(&mut c, &fo, sw, sh, gen, tries, swap_fail, w, h); }
       else { app::frame(&mut c, &fo, &a, w, h); }
       if frames == 0 {
@@ -449,6 +453,9 @@ fn main() {
           // case asserts regenerations == windows handed over since the previous one, which is a
           // measurement of the wrapper's events rather than a count the drive assumed.
           + " surfsets " + to_string(unsafe { ruu_gfx_surface_sets() }) + " surfwins " + to_string(unsafe { ruu_gfx_surface_wins() })
+          // What the paint asked the canvas to do, by class, counted rather than timed. Before " mk "
+          // for the same reason as the rest.
+          + " work " + gfx::work_stats()
           + " mk " + to_string(a.mk) + " screen " + to_string(a.screen));
         if frames == 1 {
           print("masrofy first_frame swapped");

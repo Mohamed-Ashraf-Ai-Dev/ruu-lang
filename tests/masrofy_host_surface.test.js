@@ -105,6 +105,17 @@ test('the defect it exists for is visible: one window, two regenerations', { ski
   assert.ok(regens(log) > counter(last, 'surfwins'), 'the regeneration count has to exceed the windows handed over, or the assertion has nothing to catch');
 });
 
+test('the drawing work is counted per frame, by class, on the frame line', { skip }, () => {
+  const b = build();
+  assert.equal(b.status, 0, b.stderr);
+  const last = lastFrame(run({ SHIM_SURF_AT: '1', SHIM_FRAMES: '2' }));
+  assert.ok(last, 'the app drew no frame at all, so nothing here is a measurement');
+  // The clear covers the whole canvas, so its pixel count is the canvas and not a guess: 1080x2400.
+  assert.match(last, /work clear 1\/2592000\/\d+ rects \d+\/\d+ spans \d+\/\d+ brects \d+\/\d+ pxset \d+ pxget \d+/, `the frame line carries no work breakdown: ${last}`);
+  const pxset = /pxset (\d+)/.exec(last);
+  assert.ok(pxset && Number(pxset[1]) > 0, `nothing was drawn per pixel, so the text pass did not run: ${last}`);
+});
+
 test('the counters are on the frame line before mk, so the tail readers keep working', { skip }, () => {
   const b = build();
   assert.equal(b.status, 0, b.stderr);
