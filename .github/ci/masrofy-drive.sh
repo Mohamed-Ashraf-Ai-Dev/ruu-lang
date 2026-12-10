@@ -18,6 +18,11 @@ fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 
+HERE=$(cd "$(dirname "$0")" && pwd)
+# The surface is created once and never destroyed in steady state: shared with the lifecycle proof
+# so every drive carries the assertion (see surface-churn.sh for the run that made it necessary).
+. "$HERE/surface-churn.sh"
+
 PKG=com.moashraf.masrofy
 SHOTS=${SHOTS:-shots}
 APK=${APK:-}
@@ -70,6 +75,10 @@ echo "logical canvas 360x${LH}"
 # anything else touches it, so the second launch is compared against its own record.
 adb logcat -d > "$SHOTS/logcat-launch1.txt" 2>&1 || true
 sleep 3
+
+# Steady state: sixty seconds untouched, created 1 destroyed 0, frames still rising, insets applied
+# once. The launch-1 record above is already set aside, so this does not touch its timing numbers.
+assert_surface_stable "steady state" 60
 
 # The app's surface is not the whole screen: on this AVD it sits at y=145 inside a 2340-tall
 # screen (132px of it is below the surface), and the app maps a raw touch to its own canvas by

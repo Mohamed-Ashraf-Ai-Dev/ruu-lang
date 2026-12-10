@@ -17257,6 +17257,14 @@ static void ruu_gfx_diag_sample(const char* what, int n) {
 // instead, says so once, and says how long it waited when it presents again on the new window.
 static int g_gfx_no_win = 0;
 static int64_t g_gfx_no_win_since = 0;
+// This translation unit carries no headers on the android target, and the runtime's own
+// CLOCK_MONOTONIC guard sits thousands of lines further down with the net stack, so the id has to
+// be defined here as well (1 is the value bionic gives it). Without this the aarch64-linux-android
+// build stops with "use of undeclared identifier 'CLOCK_MONOTONIC'" - run 48465098343 - while the
+// host build gets it from a vendor header and never notices.
+#if !defined(_WIN32) && !defined(CLOCK_MONOTONIC)
+#define CLOCK_MONOTONIC 1
+#endif
 static int64_t ruu_gfx_now_ms(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);

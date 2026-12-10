@@ -38,6 +38,11 @@ fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 
+HERE=$(cd "$(dirname "$0")" && pwd)
+# The surface must be created once and never destroyed in steady state. Shared with the screen
+# drive, so the assertion is in the suite and not only in this proof.
+. "$HERE/surface-churn.sh"
+
 PKG=com.moashraf.masrofy
 SHOTS=${SHOTS:-shots}
 APK=${APK:-}
@@ -211,6 +216,12 @@ wait_count 'masrofy frame 1' 1 90 || fail "the app never logged a frame on the f
 wait_count 'splash: first frame presented, launch cover released' 1 40 \
   || fail "the launch cover never came down on the first launch"
 
+# Steady state first, before anything is done to the app: sixty seconds of a launch nobody touches,
+# and the surface count has to stay at created 1 destroyed 0 with frames still rising. This is the
+# assertion that would have caught the inset loop on the first night: every other frame check in
+# this drive passed while the surface was being rebuilt every one to two seconds.
+assert_surface_stable "steady state" 60
+
 # Screen geometry for the touch assertions, measured on the running app rather than assumed.
 SIZE=$(adb shell wm size 2>/dev/null | tr -d '\r' | awk -F': ' '/Physical size/{print $2; exit}')
 [ -n "$SIZE" ] || fail "wm size printed nothing, so the tap scale is unknown"
@@ -241,14 +252,18 @@ recreate() { # $1 = label
   d0=$(count_of 'surface destroyed; the render thread applied the hand-off')
   a0=$(count_of 'surface created again; the program thread is already running')
   RELEASES_BEFORE=$(count_of 'splash: first frame presented, launch cover released')
-  adb shell am start -n "$COMP" -f 0x04000000 > "$SHOTS/recreate-$label.txt" 2>&1 || true
+  # CLEAR_TOP alone does not recreate a singleTop activity that is already on top: the system
+  # delivers onNewIntent and nothing is destroyed (run 48464938167: "CLEAR_TOP did not recreate the
+  # activity"). NEW_TASK|CLEAR_TASK empties the task and builds the activity again in the same
+  # process, which is the case that used to start a second render thread.
+  adb shell am start -n "$COMP" -f 0x10008000 > "$SHOTS/recreate-$label.txt" 2>&1 || true
   i=0
   while [ "$i" -lt 25 ]; do
     [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] && break
     sleep 1; i=$((i+1))
   done
   if [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -le "$d0" ]; then
-    say "CLEAR_TOP did not recreate the activity; finishing it on stop instead"
+    say "NEW_TASK|CLEAR_TASK did not recreate the activity either; finishing it on stop instead"
     adb shell settings put global always_finish_activities 1 >/dev/null 2>&1
     adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1
     sleep 3
@@ -261,7 +276,7 @@ recreate() { # $1 = label
     adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
     echo "recreate $label: always_finish_activities + home + relaunch" >> "$SHOTS/recreate-mechanism.txt"
   else
-    echo "recreate $label: am start -f 0x04000000 (CLEAR_TOP)" >> "$SHOTS/recreate-mechanism.txt"
+    echo "recreate $label: am start -f 0x10008000 (NEW_TASK|CLEAR_TASK)" >> "$SHOTS/recreate-mechanism.txt"
   fi
   [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] \
     || fail "recreation $label never destroyed the activity's surface, so nothing was recreated and the fix was not tested"
@@ -398,7 +413,7 @@ say "beat: climbing at two ages, standing still while the UI thread was blocked,
 # ---------------------------------------------------------------- the bounded wait reports itself
 # Still inside the hold, so the render thread is in a swap while the activity goes away.
 d1=$(count_of 'surface destroyed while a frame was still in flight')
-adb shell am start -n "$COMP" -f 0x04000000 > "$SHOTS/recreate-bounded.txt" 2>&1 || true
+adb shell am start -n "$COMP" -f 0x10008000 > "$SHOTS/recreate-bounded.txt" 2>&1 || true
 if wait_count 'surface destroyed while a frame was still in flight' $((d1 + 1)) 40; then
   say "bounded wait fired and reported itself: $(log | grep -F 'surface destroyed while a frame was still in flight' | tail -1)"
 else

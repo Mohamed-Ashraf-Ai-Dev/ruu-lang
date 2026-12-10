@@ -3280,8 +3280,30 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     try { getAssets().open("ruu_fullbleed").close(); return true; } catch (Throwable t) { return false; }
   }
 
+  // The window is edge to edge on Android 15+, so the wrapper has to put the surface inside the
+  // system bars itself. It used to do that from every inset dispatch, and on a real window that is
+  // a loop: applying the bottom inset makes the next dispatch report 0, applying 0 makes it report
+  // 66 again, and each of those re-pads the root, which resizes the SurfaceView and destroys and
+  // rebuilds its surface. The device log of run 48462176229 shows the cost - 20 dispatches with the
+  // bottom inset alternating 66/0, and the surface torn down and rebuilt every one to two seconds
+  // (created 03:12:56.915, destroyed 03:12:58.554, created again 03:12:58.788, created again
+  // 03:13:00.496, destroyed 03:13:00.839, ...). A churning surface is a defect on its own: it
+  // drops frames and burns battery, and on a build that could not bring EGL up again after a
+  // hand-off it stopped presenting altogether, which is a screen that holds one picture while the
+  // program keeps running behind it.
+  //
+  // So the padding is applied ONCE per instance, from a snapshot of the window's own insets that
+  // our view padding cannot change, and every later dispatch is counted and ignored. Rotation
+  // really does move the bars, so a configuration change re-latches.
   private void setupInsets(final FrameLayout root, final SurfaceView sv) {
     final boolean bleed = fullBleed();
+    if (bleed) { sv.setPadding(0, 0, 0, 0); }
+    else {
+      root.post(() -> {
+        int[] in = windowInsetsSnapshot();
+        if (in != null && !insetApplied) applyInsetsOnce(root, in[0], in[1], in[2], in[3], "the window metrics");
+      });
+    }
     root.setOnApplyWindowInsetsListener((v, wi) -> {
       int l, t, r, b;
       if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -3291,16 +3313,83 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         l = wi.getSystemWindowInsetLeft(); t = wi.getSystemWindowInsetTop();
         r = wi.getSystemWindowInsetRight(); b = wi.getSystemWindowInsetBottom();
       }
-      insL = l; insT = t; insR = r; insB = b;
-      if (!bleed) v.setPadding(l, t, r, b); else v.setPadding(0, 0, 0, 0);
-      step("insets l=" + l + " t=" + t + " r=" + r + " b=" + b + (bleed ? " (full bleed: not applied)" : " applied as padding"));
+      insDispatch++;
+      if (bleed) {
+        insL = l; insT = t; insR = r; insB = b;
+        if (insDispatch <= 40) step("insets dispatch #" + insDispatch + " l=" + l + " t=" + t + " r=" + r + " b=" + b + " (full bleed: not applied)");
+        return wi;
+      }
+      if (!insetApplied) {
+        // The snapshot was not available (it can come back empty before the window is measured):
+        // this first dispatch is then the one that settles it.
+        applyInsetsOnce(v, l, t, r, b, "dispatch #" + insDispatch);
+        return wi;
+      }
+      if (l != insL || t != insT || r != insR || b != insB) {
+        if (insDispatch <= 40) step("insets dispatch #" + insDispatch + " l=" + l + " t=" + t + " r=" + r + " b=" + b
+          + " ignored: the padding was applied once per instance (l=" + insL + " t=" + insT + " r=" + insR + " b=" + insB + ")");
+      } else if (insDispatch <= 40) {
+        step("insets dispatch #" + insDispatch + " l=" + l + " t=" + t + " r=" + r + " b=" + b + " ignored: same as the padding already applied");
+      }
+      if (insDispatch % 25 == 0) step("insets: " + insDispatch + " dispatches, 1 applied");
       return wi;
     });
     sv.addOnLayoutChangeListener((v, a, b2, c, d, e, f, g, h) -> publishScreen(root, sv, bleed));
     root.requestApplyInsets();
   }
 
+  // The insets of the window, from a snapshot taken for the window itself. Unlike the live dispatch
+  // this cannot be moved by padding a view inside the window, so applying it cannot ask for another.
+  private int[] windowInsetsSnapshot() {
+    try {
+      if (android.os.Build.VERSION.SDK_INT >= 30) {
+        android.view.WindowMetrics wm = getWindowManager().getCurrentWindowMetrics();
+        android.graphics.Insets in = wm.getWindowInsets().getInsets(
+          android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+        if (in.left == 0 && in.top == 0 && in.right == 0 && in.bottom == 0) return null;
+        return new int[]{ in.left, in.top, in.right, in.bottom };
+      }
+    } catch (Throwable ignored) { }
+    return null;
+  }
+
+  private void applyInsetsOnce(View v, int l, int t, int r, int b, String from) {
+    insL = l; insT = t; insR = r; insB = b;
+    insetApplied = true;
+    v.setPadding(l, t, r, b);
+    step("insets applied #1 l=" + l + " t=" + t + " r=" + r + " b=" + b + " (from " + from
+      + "); every later dispatch is counted and ignored");
+  }
+
+  // A configuration change can move the bars (rotation puts the cutout on a side), so the latch is
+  // dropped and the padding is applied once again for the new configuration.
+  private void relatchInsets() {
+    insetApplied = false;
+    step("insets: re-latching after a configuration change (" + insDispatch + " dispatches so far, 1 applied)");
+  }
+
+  @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+    super.onConfigurationChanged(c);
+    try {
+      relatchInsets();
+      final FrameLayout r = root; final SurfaceView s = sv;
+      if (r != null && s != null && !fullBleed()) {
+        r.post(() -> {
+          int[] in = windowInsetsSnapshot();
+          if (in != null && !insetApplied) applyInsetsOnce(r, in[0], in[1], in[2], in[3], "the window metrics after a configuration change");
+        });
+      }
+    } catch (Throwable ignored) { }
+  }
+
   private int insL, insT, insR, insB;
+  // How many times this process's activity was handed a surface, and how many times one was taken
+  // away. A steady-state launch must be created 1 destroyed 0: a surface rebuilt on a timer is a
+  // defect whether or not the picture keeps moving.
+  private int surfaceCreates = 0;
+  private int surfaceDestroys = 0;
+  private int insDispatch = 0;
+  private boolean insetApplied = false;
 
   // files/screen.txt: "<x> <y> <w> <h> <insetL> <insetT> <insetR> <insetB> <fullbleed 0|1>", the
   // surface's rectangle in window coordinates (informational) and the insets the program still has to
@@ -3788,7 +3877,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       if (renderThread != null && renderThread.isAlive()) {
         // A recreated activity must not start a second program: two threads drawing one native
         // surface is the crash this whole change exists to remove.
+        surfaceCreates++;
         step("surface created again; the program thread is already running (one program per process)");
+        step("surface churn: created " + surfaceCreates + " destroyed " + surfaceDestroys + " at surfaceCreated (already running)");
         showStatus("surface created again; the program thread is already running");
         // This instance put up its own launch cover, and only a frame presented on THIS surface can
         // take it down. Run 48459712976 shows what happened without this call: the cover went up
@@ -3799,6 +3890,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         return;
       }
       showStatus("surface created; starting render thread");
+      surfaceCreates++;
+      step("surface churn: created " + surfaceCreates + " destroyed " + surfaceDestroys + " at surfaceCreated (starting the program)");
       programStarted = true;
       // A big stack: the kit draws a widget tree by recursion, and a bionic worker thread gets
       // far less stack than a host's main thread.
@@ -3855,7 +3948,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         try { Thread.sleep(5); } catch (Throwable ignored) { }
       }
     }
-    if (acked) step("surface destroyed; the render thread applied the hand-off");
+    if (acked) {
+      surfaceDestroys++;
+      step("surface destroyed; the render thread applied the hand-off");
+      step("surface churn: created " + surfaceCreates + " destroyed " + surfaceDestroys + " at surfaceDestroyed");
+    }
     else showFatal("surface destroyed while a frame was still in flight: the render thread did not release it within " + SURFACE_ACK_MS + " ms");
   }
 
