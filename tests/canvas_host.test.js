@@ -40,7 +40,9 @@ test('wasm host imports: every extern type crosses both ways', { skip: !zig }, (
 // 90" - a number, not a defect. A floor cannot name what is missing, and an equality against the
 // page's own total cannot either, because a page that counts its own checks agrees with itself while
 // checks are silently absent. Set equality against a recorded list is the only one of the three that
-// says "these four checks did not run".
+// says "these four checks did not run". The comparison is order-insensitive on purpose: the list
+// records which checks must run, not where they appear, because four of them run inside a
+// canvas::image_on_load callback whose firing point is a race. Ordering is reported, never asserted.
 //
 // Observed 1 failure in 22 runs before this list existed, on a page that dumped 209,630 bytes instead
 // of 209,714 and performed 89 of the 93 checks - so the shortfall is real and intermittent, and this
@@ -195,9 +197,18 @@ for (const backend of ['js', 'wasm']) {
       `; checks ${observed.length} of ${EXPECTED_CHECKS.length} expected` +
       (missing.length ? `; MISSING: ${JSON.stringify(missing)}` : '') +
       (unexpected.length ? `; UNEXPECTED: ${JSON.stringify(unexpected)}` : '') +
-      (orderOnly ? '; same checks, different order' : '');
+      (orderOnly ? '; same checks, different order' : '') +
+      `; observed order: ${JSON.stringify(observed)}`;
     assert.ok(/^done$/m.test(text), setWhy);
     assert.ok(!/FAIL/.test(text), setWhy);
-    assert.deepEqual(observed, EXPECTED_CHECKS, setWhy);
+    // Set equality, not order equality. The list above states which checks must run; where a check
+    // sits in the output is not something this program controls. Four of them run inside a
+    // canvas::image_on_load callback, and whether that callback fires before or after the
+    // request_frame check is a race in the language, not a property of the fixture. Asserting the
+    // order added a second claim nobody asked for, and it was a coin flip: at ba5811c08, 6 of 10
+    // local runs of the js backend failed here with "same checks, different order" while all 93
+    // checks passed. The missing/unexpected difference is what this gate is for and it is
+    // unchanged; the observed order stays in the message so it can be read.
+    assert.deepEqual([...observed].sort(), [...EXPECTED_CHECKS].sort(), setWhy);
   });
 }
