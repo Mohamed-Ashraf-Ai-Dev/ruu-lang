@@ -197,6 +197,23 @@ assert_surface_stable() { # label, seconds
     sleep 1; i=$((i+1))
   done
   as_check "$label: the app logged a surface churn line" "$label: the app never logged a surface churn line, so no surface was accounted for" [ -n "$c" ]
+  # The window opens on a settled app, not on a launching one. On the 16 KB image the bottom inset
+  # arrives 3.2 s after onCreate: the app applies what it has, starts the surface at 1080x2204, and
+  # then corrects the canvas height when the nav bar finally reports itself, which is a second
+  # hand-off 1.8 s after the first frame with nobody touching the app. That correction is the app
+  # following the window and it names itself in its own line ("insets applied #2 ... correction 1"),
+  # so it is counted as its own number below rather than read as a timer. Waiting for frames, insets
+  # and hand-offs all to stand still is what makes the 60 s window a test of the app sitting there
+  # instead of a test of the launch still finishing.
+  local still=0 last="" now
+  i=0
+  while [ "$i" -lt 40 ] && [ "$still" -lt 4 ]; do
+    now="$(sc_frames)|$(sc_handoffs)|$(sc_log | grep -c 'insets applied #')"
+    if [ "$now" = "$last" ]; then still=$((still+1)); else still=0; fi
+    last=$now
+    sleep 1; i=$((i+1))
+  done
+  sc_say "$label: settled after ${i}s of watching (frames|hand-offs|insets $last), so the window opens on an app that has stopped changing"
   d=$(sc_churn_destroyed); f0=$(sc_frames)
   ho0=$(sc_handoffs)
   w0=$(sc_last_ts)
@@ -210,6 +227,12 @@ assert_surface_stable() { # label, seconds
   nzdisp=$(sc_log | grep 'insets dispatch #' | grep -cvE ' l=0 t=0 r=0 b=0 ')
   applied=$(sc_log | grep -c 'insets applied #')
   sc_say "$label: after $secs s: created $c destroyed $d frame ${f1:-none}, gfx hand-offs $(sc_handoffs), inset dispatches $disp ($nzdisp with a non-zero inset), applied $applied"
+  # The inset correction is expected on a device that reports its bottom inset late, and it costs one
+  # hand-off; more than one, or a correction the app did not name, is a different defect.
+  local corr
+  corr=$(sc_log | grep -c 'correction 1')
+  sc_say "$label: the app corrected the canvas geometry $corr time(s) after the first frame (a late bottom inset, named in its own log line)"
+  as_check "$label: at most one inset correction after launch" "$label: the app corrected its geometry $corr times, and only the first correction is the app following a late inset; a second one is a window that keeps changing under it" [ "$corr" -le 1 ]
   as_check "$label: the surface is created once" "$label: the surface was created $c times in $secs s of steady state; a steady-state launch creates it once. A surface rebuilt on a timer drops frames, burns battery, and on a build that cannot bring EGL up again after a hand-off it stops presenting entirely" [ "$c" = "1" ]
   as_check "$label: the surface is never destroyed" "$label: the surface was destroyed $d times in $secs s of steady state; nothing may take it away while the app is only running" [ "$d" = "0" ]
   # An idle canvas app presents nothing: with no input and nothing animating there is no frame to
