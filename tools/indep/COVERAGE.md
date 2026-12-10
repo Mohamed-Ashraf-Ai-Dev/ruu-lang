@@ -487,3 +487,32 @@ a measurement of four runtimes on one machine, not part of the specification.
 The limit: x86_64 emulator and the CI device job only. The real ARM64 device has never been
 tested, and nothing in this row depends on the ABI or the hardware - a trap is a diagnostic and an
 exit status on every target.
+
+### Re-run after the third termination kind, before and after side by side
+
+The row above was measured before `run.mjs` learned to check a declared build refusal. That change
+touches the comparison path, so the row was re-measured rather than assumed to hold.
+
+| | before (10 Dec, earlier) | after (10 Dec, this run) |
+| --- | --- | --- |
+| baseline green | 48 of 52 | 48 of 52 |
+| already red before any mutation | "the same four refusals" | the same four, now named: `dynopt`, `traitenum`, `traitprim`, `dynvecelem`, each a located `E-BACKEND` from wasm |
+| red under the mutation | 2 of 48 | 2 of 48 |
+| which | `trap`, `contractfail` | `trap`, `contractfail` |
+| how | "the model expects a trap and the program exited 0" | `model-exit trapped but exited 0` on both |
+| witnesses | wrong value 0, wrong termination 2, nontermination 0 | wrong value 0, wrong termination 2, nontermination 0 |
+
+So the change moved nothing: the same two fixtures are the whole red set, both by the wrong
+termination. `llvm` was not re-measured in this run - the earlier `0 of 26` stands as the last
+measurement of that column, and it is not a claim about today.
+
+How it was run, because a count without its command is not reproducible: `RUU_ZIG=<zig> node
+tools/indep/compilermut.mjs --only="harness reports exit 0" --backends=wasm --units=<list>`, six
+invocations covering the 52 units (4 + 18 + 16 + 12 + 1 + 1), each writing `--out` to its own JSON.
+A single invocation over all 52 does not fit in the command window this lane runs under; chunking
+cannot change a pair's classification, because each chunk runs its own unmutated baseline first,
+and the four refusals above were reported by that baseline rather than by a mutation.
+
+The four refusals are the corpus's answer to the question the third termination kind was built for:
+each of them can now declare `termination { kind: 'refused', code: 'E-BACKEND', backends: ['wasm'] }`
+instead of sitting in a column no assertion reads.
