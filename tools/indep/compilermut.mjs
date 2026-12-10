@@ -153,6 +153,15 @@ const sweep = (outFile, treeRoot) => {
 };
 
 try {
+  // A run that is killed by an outer timeout never reaches the finally below, and a worktree left
+  // registered would make the next run's `worktree add` collide with it. Sweep up before adding.
+  const stale = (git(['worktree', 'list', '--porcelain'], ROOT).stdout || '')
+    .split('\n').filter((l) => l.startsWith('worktree /tmp/cmut-tree-')).map((l) => l.slice(9));
+  for (const dir of stale) {
+    git(['worktree', 'remove', '--force', dir], ROOT);
+    rmSync(dir, { recursive: true, force: true });
+  }
+  git(['worktree', 'prune'], ROOT);
   mkdirSync(tree, { recursive: true });
   const add = git(['worktree', 'add', '--detach', tree, 'HEAD'], ROOT);
   if (add.status !== 0) throw new Error(`git worktree add failed: ${add.stderr.trim()}`);
