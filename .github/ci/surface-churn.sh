@@ -282,8 +282,10 @@ assert_surface_stable() { # label, seconds
   first=$(sc_first_ts)
   sc_say "$label: $inside gfx hand-off line(s) carry a timestamp at or after ${w0:-none}; the oldest line in the buffer is ${first:-none}"
   as_check "$label: the surface does not move while the app sits there" "$label: $inside gfx hand-off line(s) carry a timestamp inside the ${secs} s window that opens at ${w0:-nothing readable}, and the oldest line in the buffer is ${first:-nothing readable} against that marker. A hand-off during the idle window is a surface rebuilt with nobody touching the app, which drops frames, burns battery, and on a build without the EGL rebuild stops presenting. An oldest line newer than the marker means the buffer rolled and the window could not be read at all: that is a red, not a pass, because a zero counted over an unreadable window proves nothing about the surface" sc_handoff_still "$inside" "$first" "$w0"
-  # Seven, not eight: the final placement is asserted inside the padding check now, so the separate
-  # "surface lies inside the system bars exactly once" check is gone and the phase runs one fewer.
+  # Eight: the final placement is asserted inside the padding check, so the separate "surface lies
+  # inside the system bars exactly once" check is gone, and the inset correction is its own assertion
+  # in its place - a late bottom inset costs one hand-off and the app names it, and a second one is a
+  # window that keeps changing under it.
   as_summary "$label" 8 "$n0"
   echo "PASS surface: created 1, destroyed 0, one gfx hand-off, over $secs s idle, frame $f0 -> $f1 on a tap, inset dispatches $disp applied $applied across $instances instances"
 }
