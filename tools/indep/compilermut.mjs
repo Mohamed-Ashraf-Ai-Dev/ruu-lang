@@ -48,7 +48,7 @@ const SEED = Number(argOf('seed', '900'));
 // Per-backend budget for one fixture, build plus run. A mutation that breaks a loop condition turns
 // the fixture into a hang, and a hang costs the whole budget, so these are tight on purpose: a
 // fixture that needs longer than this is a slow fixture and should be seen as one.
-const BUILD_TIMEOUT = { interp: 8000, js: 8000, llvm: 120000, wasm: 240000 };
+const BUILD_TIMEOUT = { interp: 8000, js: 8000, llvm: 40000, wasm: 90000 };
 const ONLY = argOf('only', '');
 const BACKENDS = argOf('backends', 'interp,js').split(',').filter(Boolean);
 const UNITS = argOf('units', '') ? argOf('units', '').split(',').filter(Boolean) : null;
