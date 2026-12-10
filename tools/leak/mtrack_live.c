@@ -56,6 +56,11 @@ static int ready;
 static unsigned long long live_cnt[257], live_by[257];
 static unsigned long long live_total, live_bytes_total;
 static unsigned long long unknown_free, double_free, saturated_class;
+// EVERY ALLOCATION THIS SHIM SERVED, live or not. The live count says what is outstanding; it cannot
+// say whether the shape allocated anything at all, and a freed row whose work was folded away reads
+// 0/0 exactly like a row that frees correctly. This counter is the positive control the live count
+// cannot be: a row declared to allocate k blocks per iteration must show at least k*n of these.
+static unsigned long long allocs_total;
 
 static void init(void) {
   rmalloc = dlsym(RTLD_NEXT, "malloc");
@@ -92,6 +97,7 @@ void *malloc(size_t n) {
   if (!base) return NULL;
   hdr *h = (hdr *)base;
   h->magic = MAGIC_LIVE; h->cls = class_of(n); h->req = (uint64_t)n;
+  allocs_total++;
   account_add(n);
   return base + HDR;
 }
@@ -131,6 +137,7 @@ void *realloc(void *p, size_t n) {
   nh->magic = MAGIC_LIVE; nh->cls = class_of(n); nh->req = (uint64_t)n;
   /* The counters MOVE with the block: one out, one in, never two out or two in. */
   account_del(old);
+  allocs_total++; /* a move is one new block */
   account_add(n);
   return nb + HDR;
 }
@@ -139,7 +146,7 @@ __attribute__((destructor)) static void report(void) {
   static int done;
   if (done) return;
   done = 1;
-  fprintf(stderr, "LIVE total=%llu bytes=%llu\n", live_total, live_bytes_total);
+  fprintf(stderr, "LIVE total=%llu bytes=%llu allocs=%llu\n", live_total, live_bytes_total, allocs_total);
   for (unsigned k = 0; k < 257; k++)
     if (live_cnt[k]) fprintf(stderr, "LIVE size=%u count=%llu bytes=%llu\n", k == 256 ? 99999 : k*16, live_cnt[k], live_by[k]);
   fprintf(stderr, "LIVE unknown_free=%llu double_free=%llu\n", unknown_free, double_free);
