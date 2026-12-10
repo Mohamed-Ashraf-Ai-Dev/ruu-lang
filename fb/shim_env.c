@@ -146,6 +146,131 @@ int64_t ruu_gfx_fb_cx(int64_t which) {
 }
 
 void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) { cx_set++; if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return; unsigned char* p = fb + (y * fw + x) * 4; p[0] = (v >> 24) & 255; p[1] = (v >> 16) & 255; p[2] = (v >> 8) & 255; p[3] = v & 255; }
+// A native pixel buffer the Ruu side addresses by an opaque integer handle.
+//
+// THE GAP THIS FILLS, AND WHY IT IS NOT THE DESIGN. Ruu can hand native code coordinates and integers but
+// not memory it owns: `extern "C"` cannot take a buffer, so anything native must touch - the framebuffer,
+// a coverage mask, a blurred silhouette - has to live in native memory and be addressed by index. That is
+// a hole in the seam, not a property of drawing. The shape that closes it is a scoped borrow,
+// `with_buffer(v, |ptr| ...)`, where the Vec cannot be reallocated or freed for the duration of the call,
+// so the ownership model can see the borrow and still prove what it proves today. A raw pointer handed
+// over without that is the LTM memo problem again: native holds an address, the Vec reallocates, and the
+// proof cannot see it. Until the language has the borrow, this handle is the honest workaround, and it is
+// built as one general buffer rather than one per caller so there is a single mechanism to keep equal
+// instead of a shadow one and a glyph one that drift apart.
+//
+// Cells are `cell` bytes wide (1 for a coverage mask, 4 for premultiplied RGBA). The blur below works on
+// the low byte of each cell, which is the coverage, because a blurred silhouette is one colour times a
+// coverage and storing the other three bytes would be three quarters of the buffer spent on a constant.
+// The arithmetic is the Ruu blur's tap for tap - same nine weights, same fixed-point spacing, same
+// rounding - because the alpha channel's result does not depend on the other three. A probe compares the
+// two cell for cell on a composited canvas rather than trusting that sentence.
+#define RUU_BUF_MAX 8
+static unsigned char* g_buf[RUU_BUF_MAX];
+static int64_t g_buf_w[RUU_BUF_MAX];
+static int64_t g_buf_h[RUU_BUF_MAX];
+static int64_t g_buf_cell[RUU_BUF_MAX];
+
+int64_t ruu_gfx_buf_new(int64_t w, int64_t h, int64_t cell) {
+  if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return -1;
+  if (cell != 1 && cell != 4) return -1;
+  for (int64_t i = 0; i < RUU_BUF_MAX; i++) {
+    if (!g_buf[i]) {
+      g_buf[i] = (unsigned char*)calloc((size_t)(w * h * cell), 1);
+      if (!g_buf[i]) return -1;
+      g_buf_w[i] = w; g_buf_h[i] = h; g_buf_cell[i] = cell;
+      return i;
+    }
+  }
+  return -1;
+}
+
+void ruu_gfx_buf_free(int64_t handle) {
+  if (handle < 0 || handle >= RUU_BUF_MAX) return;
+  free(g_buf[handle]); g_buf[handle] = 0; g_buf_w[handle] = 0; g_buf_h[handle] = 0; g_buf_cell[handle] = 0;
+}
+
+int64_t ruu_gfx_buf_len(int64_t handle) {
+  if (handle < 0 || handle >= RUU_BUF_MAX || !g_buf[handle]) return 0;
+  return g_buf_w[handle] * g_buf_h[handle];
+}
+
+void ruu_gfx_buf_set(int64_t handle, int64_t x, int64_t y, int64_t v) {
+  if (handle < 0 || handle >= RUU_BUF_MAX || !g_buf[handle]) return;
+  if (x < 0 || y < 0 || x >= g_buf_w[handle] || y >= g_buf_h[handle]) return;
+  unsigned char* p = g_buf[handle] + (y * g_buf_w[handle] + x) * g_buf_cell[handle];
+  int64_t c = g_buf_cell[handle];
+  for (int64_t b = 0; b < c; b++) p[b] = (unsigned char)((v >> (8 * b)) & 255);
+}
+
+int64_t ruu_gfx_buf_get(int64_t handle, int64_t x, int64_t y) {
+  if (handle < 0 || handle >= RUU_BUF_MAX || !g_buf[handle]) return 0;
+  if (x < 0 || y < 0 || x >= g_buf_w[handle] || y >= g_buf_h[handle]) return 0;
+  unsigned char* p = g_buf[handle] + (y * g_buf_w[handle] + x) * g_buf_cell[handle];
+  int64_t v = 0;
+  for (int64_t b = g_buf_cell[handle] - 1; b >= 0; b--) v = (v << 8) | p[b];
+  return v;
+}
+
+static int64_t ruu_buf_wt(int64_t k) {
+  int64_t a = k < 0 ? -k : k;
+  if (a == 0) return 2993720;
+  if (a == 1) return 2259780;
+  if (a == 2) return 971920;
+  if (a == 3) return 238180;
+  return 33260;
+}
+
+static int ruu_buf_clamp(int64_t v) {
+  int64_t q = (v + 327680000000LL) / 655360000000LL;
+  if (q > 255) q = 255;
+  if (q < 0) q = 0;
+  return (int)q;
+}
+
+// The nine-tap separable blur over the coverage byte of every cell, in place.
+void ruu_gfx_buf_blur_alpha(int64_t handle, int64_t radius) {
+  if (handle < 0 || handle >= RUU_BUF_MAX || !g_buf[handle] || radius <= 0) return;
+  int64_t w = g_buf_w[handle], ht = g_buf_h[handle], cell = g_buf_cell[handle];
+  unsigned char* src = g_buf[handle];
+  unsigned char* tmp = (unsigned char*)malloc((size_t)(w * ht));
+  if (!tmp) return;
+  int64_t sp = (radius * 65536) / 4;
+  int64_t koff[9], kfr[9], kwt[9], kinv[9];
+  for (int64_t k = -4; k <= 4; k++) {
+    int64_t off0 = k * sp;
+    int64_t i0 = off0 / 65536;
+    if (off0 < 0 && off0 % 65536 != 0) i0 -= 1;
+    int64_t fr0 = off0 - i0 * 65536;
+    koff[k + 4] = i0; kfr[k + 4] = fr0; kwt[k + 4] = ruu_buf_wt(k); kinv[k + 4] = 65536 - fr0;
+  }
+  for (int64_t y = 0; y < ht; y++) {
+    for (int64_t x = 0; x < w; x++) {
+      int64_t acc = 0;
+      for (int64_t k = -4; k <= 4; k++) {
+        int64_t kk = k + 4;
+        int64_t sx0 = x + koff[kk]; if (sx0 < 0) sx0 = 0; if (sx0 > w - 1) sx0 = w - 1;
+        int64_t sx1 = x + koff[kk] + 1; if (sx1 < 0) sx1 = 0; if (sx1 > w - 1) sx1 = w - 1;
+        acc += kwt[kk] * ((int64_t)src[(y * w + sx0) * cell] * kinv[kk] + (int64_t)src[(y * w + sx1) * cell] * kfr[kk]);
+      }
+      tmp[y * w + x] = (unsigned char)ruu_buf_clamp(acc);
+    }
+  }
+  for (int64_t y = 0; y < ht; y++) {
+    for (int64_t x = 0; x < w; x++) {
+      int64_t acc = 0;
+      for (int64_t k = -4; k <= 4; k++) {
+        int64_t kk = k + 4;
+        int64_t sy0 = y + koff[kk]; if (sy0 < 0) sy0 = 0; if (sy0 > ht - 1) sy0 = ht - 1;
+        int64_t sy1 = y + koff[kk] + 1; if (sy1 < 0) sy1 = 0; if (sy1 > ht - 1) sy1 = ht - 1;
+        acc += kwt[kk] * ((int64_t)tmp[sy0 * w + x] * kinv[kk] + (int64_t)tmp[sy1 * w + x] * kfr[kk]);
+      }
+      src[(y * w + x) * cell] = (unsigned char)ruu_buf_clamp(acc);
+    }
+  }
+  free(tmp);
+}
+
 int64_t ruu_gfx_fb_get(int64_t x, int64_t y) { cx_get++; if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return 0; unsigned char* p = fb + (y * fw + x) * 4; return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3]; }
 #include "../compiler/backend/fbrow/blend_row.h"
 void ruu_gfx_fb_blend_row(int64_t x, int64_t y, int64_t len, const unsigned char* src) { ruu_fb_blend_row_impl(fb, fw, fh, x, y, len, src); }

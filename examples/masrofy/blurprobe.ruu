@@ -1,0 +1,279 @@
+// blurprobe: does the native blur draw the same pixels as the Ruu blur it replaces?
+//
+// The shadow's cost is its blur: a nine-tap separable pass over the silhouette, 72 of the 82 ms a build
+// takes. Moving it into C runs into the seam's limit - extern "C" cannot take a buffer - so the native
+// side owns the memory and this probe checks the two implementations against each other the only way
+// that means anything: on the COMPOSITED CANVAS, cell for cell, not on the intermediate buffer.
+//
+// Two reasons the canvas is the right place to compare. The intermediate bytes are allowed to differ by
+// construction (the native side keeps alpha only, the Ruu side keeps RGBA), so a buffer comparison would
+// fail for the right reason and prove nothing. And what a person sees is the composite, which is where a
+// wrong cell actually reaches the screen.
+//
+// The reference is a copy of gfx's blur_buf with the three colour channels removed: the alpha channel's
+// result does not depend on them, which is the whole premise of storing coverage alone. If that premise
+// is wrong, the alpha-only native buffer cannot reproduce the shadow and this probe says so.
+//
+// Cases are chosen for where a separable blur is most likely to be wrong rather than for the happy path:
+// a plain shape; a shadow at an offset that is not a whole multiple of the device scale; a shadow that
+// straddles the edge of the surface; and a shape smaller than the blur radius.
+import gfx;
+
+extern "C" fn ruu_gfx_buf_new(w: int64, h: int64, cell: int64) -> int64;
+extern "C" fn ruu_gfx_buf_free(h: int64);
+extern "C" fn ruu_gfx_buf_set(h: int64, x: int64, y: int64, v: int64);
+extern "C" fn ruu_gfx_buf_get(h: int64, x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_buf_blur_alpha(h: int64, radius: int64);
+
+// The nine weights and the rounding are gfx's own, copied rather than imported because they are private
+// there. If these ever change in gfx, this probe is comparing against the wrong reference, so the numbers
+// are here in one place with the name of what they came from.
+fn wt(k: int32) -> int64 {
+  let a = if k < 0 { 0 - k } else { k };
+  if a == 0 { return 2993720; }
+  if a == 1 { return 2259780; }
+  if a == 2 { return 971920; }
+  if a == 3 { return 238180; }
+  return 33260;
+}
+
+fn clamp_fp(v: int64) -> uint32 {
+  var q = (v + 327680000000) / 655360000000;
+  if q > 255 { q = 255; }
+  if q < 0 { q = 0; }
+  return q as uint32;
+}
+
+// The reference: gfx::blur_buf, alpha only, in Ruu.
+fn blur_ref(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32> {
+  var out: Vec<uint32> = Vec::new();
+  var tmp: Vec<uint32> = Vec::new();
+  let n = (w as int64) * (h as int64);
+  var q: int64 = 0;
+  while q < n { out.push(0); tmp.push(0); q += 1; }
+  if radius <= 0 {
+    q = 0;
+    while q < n { out[q as uint64] = src[q as uint64] & 255; q += 1; }
+    return out;
+  }
+  let sp = ((radius as int64) * 65536) / 4;
+  var koff: Vec<int64> = Vec::new();
+  var kfr: Vec<int64> = Vec::new();
+  var kwt: Vec<int64> = Vec::new();
+  var kinv: Vec<int64> = Vec::new();
+  var kk0: int32 = 0 - 4;
+  while kk0 <= 4 {
+    let off0 = (kk0 as int64) * sp;
+    var i00 = off0 / 65536;
+    if off0 < 0 && off0 % 65536 != 0 { i00 -= 1; }
+    let fr0 = off0 - i00 * 65536;
+    koff.push(i00);
+    kfr.push(fr0);
+    kwt.push(wt(kk0));
+    kinv.push(65536 - fr0);
+    kk0 += 1;
+  }
+  var yy: int32 = 0;
+  while yy < h {
+    var xx: int32 = 0;
+    while xx < w {
+      var aa: int64 = 0;
+      var k: int32 = 0 - 4;
+      while k <= 4 {
+        let kk = (k + 4) as uint64;
+        let i0 = koff[kk];
+        let fr = kfr[kk];
+        let sx0 = imin2(imax2(xx + i0 as int32, 0), w - 1);
+        let sx1 = imin2(imax2(xx + i0 as int32 + 1, 0), w - 1);
+        let v0 = src[(yy * w + sx0) as uint64] & 255;
+        let v1 = src[(yy * w + sx1) as uint64] & 255;
+        aa += kwt[kk] * (v0 as int64 * kinv[kk] + v1 as int64 * fr);
+        k += 1;
+      }
+      tmp[(yy * w + xx) as uint64] = clamp_fp(aa);
+      xx += 1;
+    }
+    yy += 1;
+  }
+  yy = 0;
+  while yy < h {
+    var xx: int32 = 0;
+    while xx < w {
+      var aa: int64 = 0;
+      var k: int32 = 0 - 4;
+      while k <= 4 {
+        let kk = (k + 4) as uint64;
+        let i0 = koff[kk];
+        let fr = kfr[kk];
+        let sy0 = imin2(imax2(yy + i0 as int32, 0), h - 1);
+        let sy1 = imin2(imax2(yy + i0 as int32 + 1, 0), h - 1);
+        let v0 = tmp[(sy0 * w + xx) as uint64] & 255;
+        let v1 = tmp[(sy1 * w + xx) as uint64] & 255;
+        aa += kwt[kk] * (v0 as int64 * kinv[kk] + v1 as int64 * fr);
+        k += 1;
+      }
+      out[(yy * w + xx) as uint64] = clamp_fp(aa);
+      xx += 1;
+    }
+    yy += 1;
+  }
+  return out;
+}
+
+fn imin2(a: int32, b: int32) -> int32 {
+  if a < b { return a; }
+  return b;
+}
+
+fn imax2(a: int32, b: int32) -> int32 {
+  if a > b { return a; }
+  return b;
+}
+
+// A soft-edged box silhouette in coverage units: 255 inside, a one-cell ramp outside, 0 beyond. Integer
+// arithmetic in half-cell units so there is no float rounding to disagree about between the two sides.
+fn cover(x: int32, y: int32, bx: int32, by: int32, bw: int32, bh: int32) -> uint32 {
+  let cx = 2 * x + 1;
+  let cy = 2 * y + 1;
+  let dx = imax2(imax2(2 * bx - cx, cx - 2 * (bx + bw)), 0);
+  let dy = imax2(imax2(2 * by - cy, cy - 2 * by - 2 * bh), 0);
+  let d = imax2(dx, dy);
+  if d >= 2 { return 0; }
+  return (255 - d * 255 / 2) as uint32;
+}
+
+// Composite a blurred coverage buffer onto a canvas exactly the way the shadow does: one logical cell is a
+// run of k device pixels with one value, one blend_span per device row of that cell.
+fn composite(c: &mut gfx::Canvas, mask: &Vec<uint32>, w: int32, h: int32, ox: int32, oy: int32, k: int32, rgb: uint32) {
+  var yy: int32 = 0;
+  while yy < h {
+    let row = (yy * w) as int64;
+    var xx: int32 = 0;
+    while xx < w {
+      let a = mask[(row + xx as int64) as uint64] & 255;
+      if a != 0 {
+        var dy: int32 = 0;
+        while dy < k {
+          gfx::blend_span(c, ox + xx * k, oy + yy * k + dy, k, rgb | a);
+          dy += 1;
+        }
+      }
+      xx += 1;
+    }
+    yy += 1;
+  }
+}
+
+struct Case {
+  pub name: string,
+  pub w: int32,
+  pub h: int32,
+  pub blur: int32,
+  pub k: int32,
+  pub ox: int32,
+  pub oy: int32,
+  pub cw: int32,
+  pub ch: int32,
+}
+
+fn one_case(cs: &Case, bad: &mut int64, index: &mut int64) -> int64 {
+  let rgb: uint32 = 0x10203000;
+  let w = cs.w;
+  let h = cs.h;
+  let n = (w as int64) * (h as int64);
+  // The silhouette, as coverage, once. Both paths blur this same mask.
+  var mask: Vec<uint32> = Vec::new();
+  var q: int64 = 0;
+  while q < n { mask.push(0); q += 1; }
+  var yy: int32 = 0;
+  while yy < h {
+    var xx: int32 = 0;
+    while xx < w {
+      mask[(yy * w + xx) as uint64] = cover(xx, yy, 2, 2, w - 4, h - 4);
+      xx += 1;
+    }
+    yy += 1;
+  }
+  let ref_blur = blur_ref(&mask, w, h, cs.blur);
+  let handle = unsafe { ruu_gfx_buf_new(w as int64, h as int64, 1) };
+  if handle < 0 { print("blurprobe: no native buffer for case " + cs.name); return 1; }
+  yy = 0;
+  while yy < h {
+    var xx: int32 = 0;
+    while xx < w {
+      unsafe { ruu_gfx_buf_set(handle, xx as int64, yy as int64, (mask[(yy * w + xx) as uint64] & 255) as int64); }
+      xx += 1;
+    }
+    yy += 1;
+  }
+  unsafe { ruu_gfx_buf_blur_alpha(handle, cs.blur as int64); }
+  var nat: Vec<uint32> = Vec::new();
+  yy = 0;
+  while yy < h {
+    var xx: int32 = 0;
+    while xx < w {
+      nat.push((unsafe { ruu_gfx_buf_get(handle, xx as int64, yy as int64) }) as uint32 & 255);
+      xx += 1;
+    }
+    yy += 1;
+  }
+  unsafe { ruu_gfx_buf_free(handle); }
+  // The blurred buffers themselves first: if these differ, the composite cannot match and there is no
+  // point reading it, and the number says how far apart the two blurs are.
+  var buf_diff: int64 = 0;
+  var worst: int64 = 0;
+  q = 0;
+  while q < n {
+    let a = (ref_blur[q as uint64] & 255) as int64;
+    let b = (nat[q as uint64] & 255) as int64;
+    if a != b { buf_diff += 1; let dd = if a > b { a - b } else { b - a }; if dd > worst { worst = dd; } }
+    q += 1;
+  }
+  // Then the composited canvas, which is what a person sees.
+  var ca = gfx::new_canvas(cs.cw, cs.ch);
+  var cb = gfx::new_canvas(cs.cw, cs.ch);
+  composite(&mut ca, &ref_blur, w, h, cs.ox, cs.oy, cs.k, rgb);
+  composite(&mut cb, &nat, w, h, cs.ox, cs.oy, cs.k, rgb);
+  var can_diff: int64 = 0;
+  var first_x: int32 = 0 - 1;
+  var first_y: int32 = 0 - 1;
+  var py: int32 = 0;
+  while py < cs.ch {
+    var px: int32 = 0;
+    while px < cs.cw {
+      if gfx::px_get(&ca, px, py) != gfx::px_get(&cb, px, py) {
+        can_diff += 1;
+        if first_x < 0 { first_x = px; first_y = py; }
+      }
+      px += 1;
+    }
+    py += 1;
+  }
+  if can_diff != 0 || buf_diff != 0 { *bad += 1; }
+  print("blurprobe " + cs.name + " w=" + to_string(w) + " h=" + to_string(h) + " blur=" + to_string(cs.blur) + " scale=" + to_string(cs.k) + " offset=" + to_string(cs.ox) + "," + to_string(cs.oy) + " buffer_diff=" + to_string(buf_diff) + " worst_alpha=" + to_string(worst) + " canvas_diff=" + to_string(can_diff) + (if can_diff != 0 { " first_at=" + to_string(first_x) + "," + to_string(first_y) } else { "" }));
+  *index += 1;
+  return can_diff;
+}
+
+fn main() {
+  var bad: int64 = 0;
+  var index: int64 = 0;
+  var cases: Vec<Case> = Vec::new();
+  // A plain shadow, one device pixel per logical cell.
+  cases.push(Case { name: "plain", w: 64, h: 24, blur: 6, k: 1, ox: 4, oy: 4, cw: 80, ch: 40 });
+  // The same at three device pixels per cell: the composite is where the scaling lives.
+  cases.push(Case { name: "scaled", w: 64, h: 24, blur: 6, k: 3, ox: 4, oy: 4, cw: 220, ch: 100 });
+  // A sub-cell offset: the shadow does not start on a whole multiple of the device scale, which is the
+  // case a fixture written from the happy path never has.
+  cases.push(Case { name: "subcell", w: 48, h: 20, blur: 5, k: 3, ox: 5, oy: 2, cw: 180, ch: 90 });
+  // Straddling the edge of the surface on the left and the top.
+  cases.push(Case { name: "straddle", w: 40, h: 40, blur: 4, k: 2, ox: 0 - 30, oy: 0 - 12, cw: 80, ch: 90 });
+  // A shape smaller than its own blur radius.
+  cases.push(Case { name: "tiny", w: 8, h: 8, blur: 9, k: 1, ox: 2, oy: 2, cw: 30, ch: 30 });
+  var i: int64 = 0;
+  while i < (cases.len() as int64) {
+    one_case(&cases[i as uint64], &mut bad, &mut index);
+    i += 1;
+  }
+  print("blurprobe summary fixtures=" + to_string(index) + " mismatch=" + to_string(bad));
+}
