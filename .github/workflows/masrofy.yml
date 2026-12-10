@@ -143,7 +143,10 @@ jobs:
   # Two heads in one job on purpose: a number from one head on one machine is not a comparison.
   bench:
     name: frame bench, this head and 0855e36
-    if: ${{ inputs.bench == 'true' }}
+    # A delivery is an APK someone will install, so the bench runs for every run that builds one, not only
+    # when someone remembers to ask for it. build_ref is honoured by the checkout below, so the bench
+    # measures the tree the APK was built from and not whatever the dispatch ref happens to be.
+    if: ${{ inputs.bench == 'true' || inputs.build_ref != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -161,13 +164,9 @@ jobs:
               fail=1
             fi
           done
-          # The bench job builds the dispatch ref for its head. A build_ref it cannot honour would
-          # look accepted and measure the wrong tree, so it is refused here instead of ignored.
-          if [ "${{ inputs.bench }}" = "true" ] && [ -n "${{ inputs.build_ref }}" ] \
-             && [ "${{ inputs.build_ref }}" != "${{ github.sha }}" ]; then
-            echo "::error::the bench job benches the dispatch ref (${{ github.sha }}); build_ref ${{ inputs.build_ref }} would be silently ignored, so dispatch the bench on the ref whose code you want as head"
-            fail=1
-          fi
+          # build_ref is honoured by the checkout below, so a bench dispatched with one measures that tree.
+          # It used to be refused here as unhonourable, which is what made a delivery's bench measure the
+          # dispatch ref instead of the tree the APK came from.
           for v in "${{ inputs.bench }}" "${{ inputs.lifecycle }}"; do
             case "$v" in true|false) ;; *) echo "::error::'$v' is not true or false"; fail=1;; esac
           done
@@ -177,6 +176,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: head
+          ref: ${{ inputs.build_ref || github.sha }}
       - name: Check out the tree to compare against
         uses: actions/checkout@v4
         with:
@@ -435,8 +435,34 @@ jobs:
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-lifecycle.sh
 
+      # The APK is the delivery, so it does not get published unless the bench on the same tree passed. The
+      # bench is the job this pipeline already has; this waits for its conclusion rather than re-running it,
+      # and refuses the artifact when the bench was skipped, failed, or never concluded.
+      - name: Refuse to publish an APK whose tree has not been benched
+        if: ${{ inputs.apk_run_id == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 90); do
+            st=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+              --jq '[.jobs[] | select(.name | test("frame bench")) | "\\(.status):\\(.conclusion)"] | join(",")')
+            case "$st" in
+              *completed:success*) echo "bench on this tree: $st"; exit 0;;
+              *completed:failure*|*completed:cancelled*|*completed:timed_out*)
+                echo "::error::the bench on this tree concluded $st, so this APK is not a delivery"; exit 1;;
+              *completed:skipped*)
+                echo "::error::the bench was skipped for this run, so this APK is not a delivery: dispatch with build_ref set (a delivery) or bench=true"
+                exit 1;;
+              "") echo "no bench job in this run yet ($i)"; sleep 10;;
+              *) echo "bench: $st ($i)"; sleep 10;;
+            esac
+          done
+          echo "::error::the bench on this tree never concluded, so this APK is not a delivery"
+          exit 1
+
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: success()
         with:
           name: masrofy-apk
           path: out/*.apk
