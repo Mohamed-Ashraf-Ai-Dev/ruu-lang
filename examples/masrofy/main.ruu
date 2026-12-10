@@ -155,7 +155,7 @@ fn main() {
   let t0 = time::now_millis();
   var a = state::load_app("masrofy.txt");
   let fo = app::load_font();
-  print("masrofy font_ok " + to_string(fo.ok) + " screen " + to_string(a.screen));
+  print("masrofy font_ok " + to_string(fo.ok) + " mk " + to_string(a.mk) + " screen " + to_string(a.screen));
   print("masrofy stage t0 " + to_string(t0) + " font_ms " + to_string(time::now_millis() - t0));
 
   // Wait for the surface. The wrapper creates it after the program starts, so this is a wait, not

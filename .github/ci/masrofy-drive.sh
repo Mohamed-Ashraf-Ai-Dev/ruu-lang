@@ -167,6 +167,14 @@ settle() {
 # not a proxy: a tap that acted changes it, and a tap that did not leaves it alone.
 touch_lines() { adb logcat -d 2>/dev/null | tr -d '\r' | grep -c 'touch: window raw='; }
 
+app_mk() {
+  adb logcat -d 2>/dev/null | tr -d '\r' | grep -o 'masrofy perf .* mk [0-9][0-9]*' | tail -1 | sed 's/.* mk //'
+}
+
+device_ym() {
+  adb shell date +%Y%m 2>/dev/null | tr -d '\r' | tr -d ' '
+}
+
 app_screen() {
   adb logcat -d 2>/dev/null | tr -d '\r' | grep -o 'masrofy perf .* screen [0-9][0-9]*$' | tail -1 | sed 's/.* screen //'
 }
@@ -328,6 +336,22 @@ dwell_touch_after=$(touch_lines)
 got=$(app_screen)
 [ "$got" = "1" ] || fail "the month chevrons left the stats screen: it is on screen $got, not 1"
 echo "stats dwell: touch lines $dwell_touches -> $dwell_touch_after, frames on screen 1 $dwell_before -> $dwell_after ($dwell_frames painted while the months changed)"
+# The month on screen is one value shared by every screen: the home list, its totals and the stats bars
+# are all filtered by it, so the dwell left the app on a month eight back and the home list below has no
+# rows in it. Run 48521219765 failed the row tap for exactly that: home drew the empty-state card, the
+# tap landed on it, and the app bar still said December, which reads as data that vanished. The app bar
+# printed today's month instead of the month on screen (fixed in screens.ruu chrome()). Walk the month
+# back to this one, which the app clamps at, and assert it from the app's own mk rather than from the
+# label, before a single tap is aimed at the home list.
+k=0
+want=$(device_ym)
+until [ "$(app_mk)" = "$want" ] || [ "$k" -ge 12 ]; do
+  tap 46 100 0.9          # the forward chevron, which the app stops at this month
+  k=$(( k + 1 ))
+done
+have=$(app_mk)
+[ "$have" = "$want" ] || fail "the app is showing month ${have:-nothing} and twelve forward taps did not bring it back to $want, so the home list below is not the current month's and the row tap would say nothing about the app"
+echo "the month on screen is back on this one ($have) after $k forward tap(s)"
 [ "$dwell_frames" -ge 8 ] || fail "eight taps on the month chevrons painted $dwell_frames frames on screen 1: a month change resets the bars animation, so each tap must repaint at least once, and fewer means the taps are not acting"
 tap 60 "$TAB_Y" 12        # tab: الإعدادات
 shot 06_settings
@@ -363,7 +387,7 @@ row_tap() {
   done
   [ "$(touch_lines)" -gt "$t0" ] || fail "four taps at logical (180,$1) produced no touch line at all: the events are not reaching the app's window, so this says nothing about the row"
   got=$(app_screen)
-  [ "$got" = "4" ] || fail "a tap at logical (180,$1) reached the window (touch lines $t0 -> $(touch_lines)) and left the app on screen $got instead of the detail screen 4"
+  [ "$got" = "4" ] || fail "a tap at logical (180,$1) reached the window (touch lines $t0 -> $(touch_lines)) and left the app on screen $got instead of the detail screen 4, on month $(app_mk) with the device on $(device_ym)"
   echo "--- PASS the first row opened from logical (180,$1): the app says screen 4, after $tries retr$( [ "$tries" = 1 ] && echo y || echo ies ) of a tap the system did not deliver"
 }
 row_tap 388
