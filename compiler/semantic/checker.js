@@ -1367,11 +1367,23 @@ class Checker {
             }
             return 'struct:' + t.name;
           };
+          // A buffer parameter: a READ-ONLY borrow of a Vec of scalars, passed as the element pointer
+          // and the element count - the same (pointer, length) shape a string already crosses as, with
+          // no NUL and no copy. Read-only on purpose: native code that could change the length under a
+          // Vec that believes it owns its buffer would be a class of bug this shape must not open.
+          // The borrow is what makes it safe to hand out at all - the checker keeps the Vec alive,
+          // unmoved and un-grown for the duration of the call.
+          const cBuffer = t => {
+            if (!t || t.k !== 'ref' || t.mut || !t.inner) return null;
+            const el = this.vecElem(t.inner);
+            const n = el && el.k === 'prim' ? el.name : null;
+            return n && cScalar.has(n) ? 'buffer:' + n : null;
+          };
           if (it.body || it.isAsync || it.requires.length || it.ensures.length) this.err('E0901', 'extern functions must have a semicolon, no body, async marker or contracts', it);
           if (it.name === 'main') this.err('E0901', 'main cannot be an extern function', it);
-          const params = sg.params.map(p => cName(p.ty) ?? cbType(p.ty) ?? cStruct(p.ty)), ret = cName(sg.ret) ?? cStruct(sg.ret);
-          const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || (t && (t.startsWith('callback:') || t.startsWith('struct:')))));
-          if (badP >= 0) this.err('E0901', `extern "C" parameter '${sg.params[badP].name ?? badP + 1}' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`, it);
+          const params = sg.params.map(p => cName(p.ty) ?? cbType(p.ty) ?? cStruct(p.ty) ?? cBuffer(p.ty)), ret = cName(sg.ret) ?? cStruct(sg.ret);
+          const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || (t && (t.startsWith('callback:') || t.startsWith('struct:') || t.startsWith('buffer:')))));
+          if (badP >= 0) this.err('E0901', `extern "C" parameter '${sg.params[badP].name ?? badP + 1}' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), a read-only borrow of a Vec of scalars such as &Vec<int64> (passed as the element pointer and the element count, not copied), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`, it);
           else if (!(ret === 'unit' || cScalar.has(ret) || ret === 'string' || (ret && ret.startsWith('struct:')))) this.err('E0901', 'extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, string (an owned, NUL-terminated pointer the C side allocated with the C library\'s own allocator) or a struct with only scalar fields (returned by value)', it);
           else it.extern = {...it.extern, params, ret};
           (this.externC ??= new Set()).add(it.name);

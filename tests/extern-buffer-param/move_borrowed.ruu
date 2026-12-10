@@ -1,0 +1,9 @@
+fn main() -> Result<()> {
+  var v: Vec<int64> = Vec::new();
+  v.push(1);
+  let b = &v;
+  let w = v;
+  print(to_string(b.len()));
+  print(to_string(w.len()));
+  return core::ok(());
+}

@@ -1,0 +1,9 @@
+extern "C" fn ruu_test_bufsum(xs: &mut Vec<int64>) -> int64;
+
+fn main() -> Result<()> {
+  var v: Vec<int64> = Vec::new();
+  v.push(1);
+  let s = unsafe { ruu_test_bufsum(&mut v) };
+  print(to_string(s));
+  return core::ok(());
+}
