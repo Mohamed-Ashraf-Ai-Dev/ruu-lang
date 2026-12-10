@@ -64,14 +64,18 @@ sc_handoffs() { sc_log | grep -c 'gfx: surface replaced'; }
 # start") and failed a launch that had handed one surface to one instance. The loose count was 2, this
 # one is 1. The self-test beside this file holds both directions.
 sc_instances() { sc_log | grep -cE ' [IWEF] ruu +: onCreate start$'; }
-# A surface hand-off never happens without a new activity instance, and the app does hand one over. The
-# count is per instance, not per launch: run 48498488055 built two instances 11 ms apart at cold start
-# (07:50:17.014 and 07:50:18.310 in one pid), the first was destroyed before it ever had a window
-# ("this instance is going away (finishing=false destroyed=true)" at 07:50:18.620), and the survivor
-# created the surface once at 07:50:19.669 and was handed it once. Requiring one hand-off per instance
-# called that correct launch a failure. What must never happen is the other direction: run 48492630816
-# was handed three surfaces across two instances and fails here.
-sc_handoff_ok() { [ "${1:-0}" -ge 1 ] && [ "${1:-0}" -le "${2:-0}" ]; }
+# The surface must not move while the app sits there. That is the property the hand-off count is for, and
+# it is asserted over the settled window only: the count at the start of the idle period against the count
+# at the end. What happens during the launch is reported, not asserted, because it is not the app's to
+# control and every per-instance rule tried here has failed a correct build:
+#   48493788088 counted a system Contacts line as a second instance;
+#   48498488055 built two instances 11 ms apart and the first died before it had a window, so one hand-off
+#     across two instances was correct;
+#   48501463542 was handed a surface a second time 726 ms after the first, during its own first paint,
+#     with no second surfaceCreated - a geometry change, not a second instance.
+# A hand-off that keeps happening is the defect: that is a surface rebuilt on a timer, which drops frames
+# and, on a build without the EGL rebuild, stops presenting.
+sc_handoff_still() { [ "${1:-0}" = "${2:-0}" ]; }
 # A frame number that exists and is above the one before it.
 sc_frame_rose() { [ -n "$1" ] && [ "$1" -gt "$2" ]; }
 # One application at least, and never more than there were instances to apply it for.
@@ -148,7 +152,8 @@ assert_surface_stable() { # label, seconds
   done
   as_check "$label: the app logged a surface churn line" "$label: the app never logged a surface churn line, so no surface was accounted for" [ -n "$c" ]
   d=$(sc_churn_destroyed); f0=$(sc_frames)
-  sc_say "$label: steady state for $secs s, starting at created $c destroyed $d frame ${f0:-none}"
+  ho0=$(sc_handoffs)
+  sc_say "$label: steady state for $secs s, starting at created $c destroyed $d frame ${f0:-none}, gfx hand-offs $ho0"
   sleep "$secs"
   c=$(sc_churn_created); d=$(sc_churn_destroyed); f1=$(sc_frames)
   disp=$(sc_log | grep -c 'insets dispatch #')
@@ -157,7 +162,7 @@ assert_surface_stable() { # label, seconds
   # every dispatch line.
   nzdisp=$(sc_log | grep 'insets dispatch #' | grep -cvE ' l=0 t=0 r=0 b=0 ')
   applied=$(sc_log | grep -c 'insets applied #')
-  sc_say "$label: after $secs s: created $c destroyed $d frame ${f1:-none}, inset dispatches $disp ($nzdisp with a non-zero inset), applied $applied"
+  sc_say "$label: after $secs s: created $c destroyed $d frame ${f1:-none}, gfx hand-offs $(sc_handoffs), inset dispatches $disp ($nzdisp with a non-zero inset), applied $applied"
   as_check "$label: the surface is created once" "$label: the surface was created $c times in $secs s of steady state; a steady-state launch creates it once. A surface rebuilt on a timer drops frames, burns battery, and on a build that cannot bring EGL up again after a hand-off it stops presenting entirely" [ "$c" = "1" ]
   as_check "$label: the surface is never destroyed" "$label: the surface was destroyed $d times in $secs s of steady state; nothing may take it away while the app is only running" [ "$d" = "0" ]
   # An idle canvas app presents nothing: with no input and nothing animating there is no frame to
@@ -167,7 +172,7 @@ assert_surface_stable() { # label, seconds
   # frame - and the two steps are asserted separately, because run 48470340082 showed a tap that
   # never reached the app at all (no touch line in the device log) being reported as an app that did
   # not draw. A tap that did not arrive is not evidence about the program.
-  local t0 t1
+  local t0 t1 ho0
   t0=$(sc_log | grep -c 'touch: window raw=')
   as_check "$label: the tap reaches the app's window" "$label: four taps at ${SC_TAP_X:-540},${SC_TAP_Y:-300} never reached the app (touch lines $t0 -> $(sc_log | grep -c 'touch: window raw=')), so the input never got to the window and nothing about drawing was tested" sc_tap "${SC_TAP_X:-540}" "${SC_TAP_Y:-300}"
   t1=$(sc_log | grep -c 'touch: window raw=')
@@ -197,13 +202,7 @@ assert_surface_stable() { # label, seconds
   # per instance at most, and an application whenever a dispatch arrived.
   as_check "$label: the padding is applied once per instance that was dispatched, and never more" "$label: the insets padding was applied $applied times across $instances activity instances ($disp dispatches, $nzdisp of them with a non-zero inset); it must be applied once per instance, before the surface exists, with the rest counted and ignored; only dispatches carrying a non-zero inset require an application, since a full-bleed dispatch applies nothing" sc_insets_ok "$applied" "$instances" "$nzdisp"
   ho=$(sc_handoffs)
-  # One per activity instance, not one per launch. This device's cold start sometimes builds two
-  # instances (run 48483523863: onCreate at 06:01:17.304 and 06:01:18.767 in one pid), and each of them
-  # gets its own window and therefore its own surface: run 48492630816 was handed three surfaces across
-  # two instances and was failed for it, while the padding assertion beside this one already counted per
-  # instance for exactly that reason. What must never happen is a surface handed over without a new
-  # instance, which is the hand-off a build without the EGL rebuild cannot survive.
-  as_check "$label: no surface is handed over without a new instance" "$label: the gfx layer was handed a surface $ho times across $instances activity instance(s) in a launch nobody touched; a hand-off without a new instance is the event a build without the EGL rebuild cannot survive and the event that resets the presented-frame count under the beat, and an instance that died before it had a window owes none" sc_handoff_ok "$ho" "$instances"
+  as_check "$label: the surface does not move while the app sits there" "$label: the gfx layer was handed a surface $ho0 times when the idle window began and $ho times when it ended ($instances activity instance(s) in this launch, ${disp} inset dispatches); a hand-off during the idle window is a surface rebuilt with nobody touching the app, which drops frames, burns battery, and on a build without the EGL rebuild stops presenting" sc_handoff_still "$ho0" "$ho"
   # And the padding the app fixed has to be the padding its window actually reports. This is the case
   # the order in run 48483523863 did not test: the dying instance latched first with b=0 and the
   # survivor second with b=66. Reverse that order and the survivor could fix b=0 while the window
