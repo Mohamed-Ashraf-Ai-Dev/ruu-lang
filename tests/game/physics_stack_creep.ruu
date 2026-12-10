@@ -123,5 +123,21 @@ fn main() {
     glmath::abs(d19) > 0.05 && glmath::abs(d19) > glmath::abs(d9) && glmath::abs(d9) > glmath::abs(d0),
     "bottom " + to_string(d0) + ", tenth " + to_string(d9) + ", top " + to_string(d19));
 
+  // THE BOUND, written before the fix and red on purpose. The acceptance bar for the drift is that
+  // after twenty 1x1 levels every box is still within one per cent of a width (0.01 units) of where it
+  // started; 0.01 units is 0.6 px at the 60 px/unit the game draws at, so a passing box has not visibly
+  // moved. The assertion above records that the drift EXISTS and is large; it cannot tell better from
+  // worse, because a solver that made the drift twenty times larger would still satisfy it. This one can.
+  // Today it fails at 0.111336 on the top box, which is 11 per cent of a width, and that is the point.
+  var worst = 0.0;
+  var j: int64 = 0;
+  while j < 20 {
+    let dj = glmath::abs(physics::x(&w, ids[j as uint64]));
+    if dj > worst { worst = dj; }
+    j += 1;
+  }
+  fails += check("every box in the stack stays within one per cent of a width of where it started",
+    worst <= 0.01, "worst |dx| " + to_string(worst));
+
   print("FAILS " + to_string(fails) + "\n");
 }
