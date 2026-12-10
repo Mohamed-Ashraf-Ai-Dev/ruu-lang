@@ -335,9 +335,12 @@ check_one_program() { # $1 = label, $2 = highest frame number before the recreat
   # And the launch cover this instance put up has to come down on that frame. Run 48459712976
   # showed the failure this asserts against: the cover went up again on every recreation and was
   # never released, so the program drew behind a launch colour that stayed forever.
+  # Waited, not read once: the release line is written by the UI thread the moment the counter says a
+  # frame exists, and a single read microseconds after the frame arrived made run 48472367914 report
+  # "releases 1 -> 1" for an instance whose cover the log shows coming down.
+  wait_count 'splash: first frame presented, launch cover released' $((RELEASES_BEFORE + 1)) 20 \
+    || fail "$label: the launch cover was not released on the frame the recreated surface presented (releases $RELEASES_BEFORE -> $(count_of 'splash: first frame presented, launch cover released') after 20 s). The app would be drawing behind its own cover"
   released=$(count_of 'splash: first frame presented, launch cover released')
-  [ "$released" -gt "$RELEASES_BEFORE" ] \
-    || fail "$label: the launch cover was not released on the frame the recreated surface presented (releases $RELEASES_BEFORE -> $released). The app would be drawing behind its own cover"
   # And the beat has to come down once a frame exists. Waited, not sampled: the beat legitimately
   # says "no frame yet" for the new surface until that surface presents one, and a single read at
   # the wrong moment would call a working beat a broken one.
