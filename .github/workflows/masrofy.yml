@@ -72,6 +72,15 @@ on:
           memo ms at n=10, on the home screen and on the stats screen with the chart, at this head and
           at 0855e36 in the same job so the two numbers come off one machine by one method.
         default: "false"
+      probe:
+        description: >-
+          "true" also builds the shadow probe as its own debug APK (package
+          com.moashraf.masrofy.probe), installs it on the emulator after the screen walk, runs it,
+          reads its lines from logcat and uninstalls it. The Android env is its own C body for the
+          gfx functions the host shim also defines, so the device copy of the row composite needs the
+          same byte comparison the host copy has. It proves one of the 54 functions that exist twice,
+          not the device env.
+        default: "false"
       build_ref:
         description: commit to build instead of the dispatched ref (the harness still comes from the dispatched ref)
         required: false
@@ -267,6 +276,21 @@ jobs:
             sha256sum "$apk"
           } | tee -a out/build.log
           echo "APK=$apk" >> "$GITHUB_ENV"
+
+      # The shadow probe, as its own app with its own package, so installing it cannot touch his app.
+      # Debug-signed on purpose: it never installs over anything and the keystore is not in this
+      # question. It runs after the screen walk on the same emulator.
+      - name: Build the shadow probe APK
+        if: ${{ inputs.probe == 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p out-probe
+          node bin/ruu.js build android examples/masrofy/shadowprobe.ruu --package=com.moashraf.masrofy.probe \
+            --name="Shadow probe" --type=debug-apk --out=out-probe 2>&1 | tee out-probe/build.log
+          apk=$(ls out-probe/*.apk | head -1)
+          [ -n "$apk" ] || { echo "::error::the shadow probe built no APK"; exit 1; }
+          echo "probe APK: $apk"
+          echo "PROBE_APK=$apk" >> "$GITHUB_ENV"
 
       # The statement the drive is asked to support is about the bytes on his phone, not about a fresh
       # build of the same source. Fetching the artifact from the run that produced it removes the
