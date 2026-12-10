@@ -3838,6 +3838,15 @@ function auditFreestanding(zig, rt, dir) {
         // line, because an invariant that only runs when someone remembers to ask is the same
         // silence; and it fails the build rather than printing, because a number nobody reads is a
         // number that is allowed to be wrong.
+        //
+        // WHAT THIS PROVES, AND WHAT IT DOES NOT. It proves the flush accounts for itself: every walk
+        // ended in a free or in a named reason. It says nothing about a program that SHOULD free and
+        // never does - measured 2026-12-10 over the 224 conformance programs, 39 emit at least one
+        // free and 185 emit none, and the invariant has nothing to say about those 185. A leak that
+        // is a free never emitted at all is invisible here by construction, which is why the
+        // per-iteration slope fixtures exist: growth catches the frees that should have happened and
+        // did not, this catches the walks that happened and were not recorded. Two instruments, two
+        // questions.
         if (FREE_CANDIDATES + EXIT_WALKS !== FREES_EMITTED + skipTotal) {
           throw new Error(`FREE ACCOUNTING BROKEN - walks ${FREE_CANDIDATES + EXIT_WALKS} (block-end ${FREE_CANDIDATES} + exit ${EXIT_WALKS}) != freed ${FREES_EMITTED} + skipped ${skipTotal}${skips ? ' (' + skips + ')' : ''}`);
         }
