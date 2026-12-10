@@ -206,7 +206,7 @@ export function manifestViolations(spec) {
 
   // A program that reaches the network without INTERNET gets a SecurityException on the first call.
   if (spec.network && !has('android.permission.INTERNET')) {
-    bad.push('the program calls net:: or android::http but the manifest has no android.permission.INTERNET');
+    bad.push('the program reaches the network (net::, android::http, android::https or android::ws_*) but the manifest has no android.permission.INTERNET');
   }
   return bad;
 }

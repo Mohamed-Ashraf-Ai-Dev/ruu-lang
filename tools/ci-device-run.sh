@@ -336,7 +336,7 @@ echo "== the app's files/ right after launch"
 
 ran=0
 failed=0
-for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh; do
+for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-net.sh; do
   if [ ! -f "$s" ]; then
     echo "SKIP $s (not in this tree)"
     echo "skipped $s: not in this tree" >> "$out/scripts.txt"
@@ -364,6 +364,7 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/devi
     device-tests-camera-loop.sh) script_example="examples/camera-loop"; script_timeout=1500 ;;
     device-tests-splash.sh) script_example="examples/splash-demo" ;;
     device-tests-callwatch.sh) script_example="examples/call-watch" ;;
+    device-tests-net.sh) script_example="examples/android-net" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"

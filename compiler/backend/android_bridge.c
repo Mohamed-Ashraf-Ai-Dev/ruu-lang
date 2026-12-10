@@ -341,21 +341,81 @@ static char *bridge_err(const char *line) {
   return bridge_dup(line, (int64_t)strlen(line));
 }
 
-// A UTF-8 4-byte lead byte means a character outside the BMP: modified UTF-8 cannot carry it.
-static int bridge_has_astral(const char *s, int64_t n) {
-  for (int64_t i = 0; i < n; i++) {
+// A UTF-8 character outside the BMP (four bytes) is a surrogate pair in JNI's modified UTF-8, and
+// a surrogate pair in an answer is four bytes of UTF-8 again. Both directions are converted rather
+// than refused: an emoji in a chat message, in a WebSocket frame or in an HTTP body is ordinary text
+// now that the wrapper carries network traffic, and a bridge that answered "unsupported" to it
+// would be a bridge no chat client can use. A malformed sequence is passed through byte for byte and
+// left to the JVM to judge, exactly as before.
+static char *bridge_to_modified_utf8(const char *s, int64_t n, int64_t *out_n) {
+  char *out = (char *)malloc((size_t)(n * 2 + 1));
+  if (out == 0) return 0;
+  int64_t o = 0;
+  int64_t i = 0;
+  while (i < n) {
     unsigned char c = (unsigned char)s[i];
-    if (c >= 0xF0 && c <= 0xF7) return 1;
+    if (c < 0x80) { out[o++] = s[i]; i += 1; continue; }
+    if ((c & 0xE0) == 0xC0 && i + 1 < n) { out[o++] = s[i]; out[o++] = s[i + 1]; i += 2; continue; }
+    if ((c & 0xF0) == 0xE0 && i + 2 < n) { out[o++] = s[i]; out[o++] = s[i + 1]; out[o++] = s[i + 2]; i += 3; continue; }
+    if ((c & 0xF8) == 0xF0 && i + 3 < n) {
+      int64_t cp = ((int64_t)(c & 0x07) << 18) | ((int64_t)((unsigned char)s[i + 1] & 0x3F) << 12)
+                 | ((int64_t)((unsigned char)s[i + 2] & 0x3F) << 6) | (int64_t)((unsigned char)s[i + 3] & 0x3F);
+      int64_t v = cp - 0x10000;
+      int64_t hi = 0xD800 + (v >> 10);
+      int64_t lo = 0xDC00 + (v & 0x3FF);
+      out[o++] = (char)(0xE0 | (hi >> 12));
+      out[o++] = (char)(0x80 | ((hi >> 6) & 0x3F));
+      out[o++] = (char)(0x80 | (hi & 0x3F));
+      out[o++] = (char)(0xE0 | (lo >> 12));
+      out[o++] = (char)(0x80 | ((lo >> 6) & 0x3F));
+      out[o++] = (char)(0x80 | (lo & 0x3F));
+      i += 4;
+      continue;
+    }
+    out[o++] = s[i];
+    i += 1;
   }
-  return 0;
+  out[o] = 0;
+  *out_n = o;
+  return out;
 }
 
-// Modified UTF-8 encodes a supplementary character as two 3-byte surrogates: ED A0..BF xx ED B0..BF yy.
-static int bridge_has_surrogate_utf(const char *s) {
-  for (const char *p = s; *p; p++) {
-    if ((unsigned char)p[0] == 0xED && p[1] != 0 && ((unsigned char)p[1] & 0xE0) == 0xA0) return 1;
+// The inverse, for an answer: a surrogate pair back to one four-byte UTF-8 sequence. A U+0000 comes
+// back as the two bytes C0 80 in this format and is written out as a real NUL here, which the caller
+// refuses: the answer is a C string on the Ruu side and a NUL in it would silently cut the text.
+static char *bridge_from_modified_utf8(const char *s, int64_t n, int64_t *out_n) {
+  char *out = (char *)malloc((size_t)(n + 1));
+  if (out == 0) return 0;
+  int64_t o = 0;
+  int64_t i = 0;
+  while (i < n) {
+    unsigned char c = (unsigned char)s[i];
+    if (c == 0xC0 && i + 1 < n && (unsigned char)s[i + 1] == 0x80) {
+      out[o++] = 0;
+      i += 2;
+      continue;
+    }
+    if (c == 0xED && i + 5 < n && ((unsigned char)s[i + 1] & 0xF0) == 0xA0
+        && (unsigned char)s[i + 3] == 0xED && ((unsigned char)s[i + 4] & 0xF0) == 0xB0) {
+      // A 3-byte sequence ED A0..BF xx holds the low 12 bits of the value: the ED carries the top
+      // four (0xD), not a base to add to. Reading it as "0xD800 + the rest" produces a code point
+      // that is not a surrogate at all, which is a string that prints as replacement characters.
+      int64_t hi = 0xD000 | ((((int64_t)((unsigned char)s[i + 1] & 0x3F)) << 6) | (int64_t)((unsigned char)s[i + 2] & 0x3F));
+      int64_t lo = 0xD000 | ((((int64_t)((unsigned char)s[i + 4] & 0x3F)) << 6) | (int64_t)((unsigned char)s[i + 5] & 0x3F));
+      int64_t cp = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
+      out[o++] = (char)(0xF0 | (cp >> 18));
+      out[o++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+      out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+      out[o++] = (char)(0x80 | (cp & 0x3F));
+      i += 6;
+      continue;
+    }
+    out[o++] = s[i];
+    i += 1;
   }
-  return 0;
+  out[o] = 0;
+  *out_n = o;
+  return out;
 }
 
 // Called by the JVM when the library is loaded, on a Java thread, so FindClass sees app classes.
@@ -398,7 +458,6 @@ char *ruu_bridge_call(const char *req, int64_t len) {
   if (g_vm == 0) return bridge_err("error internal no_vm");
   if (g_direct == 0) return bridge_err("error internal no_bridge");
   if (req == 0 || len < 0) return bridge_err("error bad_op empty_request");
-  if (bridge_has_astral(req, len)) return bridge_err("error unsupported_type non_bmp_request");
 
   JNIHandle env = 0;
   if (((fn_GetEnv)((*g_vm)->m_GetEnv))(g_vm, (void **)&env, RUU_JNI_VERSION_1_6) != 0 || env == 0) {
@@ -409,7 +468,8 @@ char *ruu_bridge_call(const char *req, int64_t len) {
     }
   }
 
-  char *z = bridge_dup(req, len);
+  int64_t zlen = 0;
+  char *z = bridge_to_modified_utf8(req, len, &zlen);
   if (z == 0) return bridge_err("error internal out_of_memory");
   jstring js = (jstring)((fn_NewStringUTF)((*env)->m_NewStringUTF))(env, z);
   free(z);
@@ -437,10 +497,22 @@ char *ruu_bridge_call(const char *req, int64_t len) {
     const char *u = ((fn_GetStringUTFChars)((*env)->m_GetStringUTFChars))(env, rs, 0);
     if (u == 0) {
       out = bridge_err("error internal bad_answer_text");
-    } else if (bridge_has_surrogate_utf(u)) {
-      out = bridge_err("error unsupported_type non_bmp_answer");
     } else {
-      out = bridge_dup(u, (int64_t)strlen(u));
+      int64_t ulen = 0;
+      char *plain = bridge_from_modified_utf8(u, (int64_t)strlen(u), &ulen);
+      int has_nul = 0;
+      if (plain != 0) {
+        for (int64_t k = 0; k < ulen; k++) if (plain[k] == 0) { has_nul = 1; break; }
+      }
+      if (plain == 0) {
+        out = bridge_err("error internal out_of_memory");
+      } else if (has_nul) {
+        // A NUL inside the answer: the answer is a C string on the Ruu side, so it would be cut.
+        free(plain);
+        out = bridge_err("error unsupported_type nul_in_answer");
+      } else {
+        out = plain;
+      }
     }
     if (u != 0) ((fn_ReleaseStringUTFChars)((*env)->m_ReleaseStringUTFChars))(env, rs, u);
     ((fn_DeleteLocalRef)((*env)->m_DeleteLocalRef))(env, rs);

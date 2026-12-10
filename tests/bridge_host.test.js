@@ -19,6 +19,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const bridgeJava = join(root, 'compiler/backend/apk/wrapper/dev/ruu/app0/Bridge.java');
+// Bridge.direct dispatches the network ops to Net, so the two compile together: a build of one
+// without the other does not compile, which is what the wrapper's dex build does too.
+const netJava = join(root, 'compiler/backend/apk/wrapper/dev/ruu/app0/Net.java');
 const bridgeC = join(root, 'compiler/backend/android_bridge.c');
 const jvmhostC = join(root, 'tests/bridge_host/jvmhost.c');
 const program = join(root, 'tests/bridge_host/direct.ruu');
@@ -45,7 +48,7 @@ test('the direct bridge answers a batch from Ruu in one in-process call', { time
     const classes = join(out, 'classes');
     const buildJava = spawnSync(jc.cmd, [
       ...jc.args, '-source', '1.8', '-target', '1.8', '-encoding', 'UTF-8', '-nowarn',
-      '-d', classes, bridgeJava,
+      '-d', classes, bridgeJava, netJava,
     ], { encoding: 'utf8' });
     assert.equal(buildJava.status, 0, `compiling Bridge.java failed:\n${buildJava.stdout}${buildJava.stderr}`);
 
@@ -101,8 +104,10 @@ test('the direct bridge answers a batch from Ruu in one in-process call', { time
     // The signature op, which is what a program uses when it does not know the overloads.
     assert.match(log, /^signatures=n=1 \*toHexString\(int\):java\.lang\.String$/m);
 
-    // A character outside the BMP cannot cross modified UTF-8: refused, not mangled.
-    assert.match(log, /^non_bmp r!androidapi::unsupported_type:non_bmp_request$/m);
+    // A character outside the BMP crosses both ways: modified UTF-8 carries it as a surrogate pair
+    // and the bridge converts on each side, so an emoji in a chat message is text and not a refusal.
+    assert.match(log, /^non_bmp r=128512$/m);
+    assert.match(log, /^non_bmp_back=x\u{1F600}y$/mu);
 
     // N calls, and the per-call number this test exists to report. The value is printed, not
     // asserted: it depends on the machine.
@@ -131,7 +136,7 @@ test('a listener burst and posted UI answers share one ring buffer, in order and
     const sink = join(root, 'tests/bridge_host/fixture/Sink.java');
     const buildJava = spawnSync(jc.cmd, [
       ...jc.args, '-source', '1.8', '-target', '1.8', '-encoding', 'UTF-8', '-nowarn',
-      '-d', classes, bridgeJava, sink,
+      '-d', classes, bridgeJava, netJava, sink,
     ], { encoding: 'utf8' });
     assert.equal(buildJava.status, 0, `compiling the bridge and the fixture failed:\n${buildJava.stdout}${buildJava.stderr}`);
 

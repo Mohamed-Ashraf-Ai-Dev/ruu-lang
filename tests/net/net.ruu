@@ -1,0 +1,237 @@
+// The network primitive from Ruu, through the whole path a phone uses: the Ruu text, the extern, the
+// real compiler/backend/android_bridge.c, JNI, Bridge.direct, Net.java, and a real socket. The JVM is
+// a desktop one and the server is tests/net/server.mjs, but nothing in between is a stand-in.
+//
+// This is the half the JVM harness (tests/net/NetHarness.java) cannot reach: the C bridge's string
+// convention, the escape table on both sides of it, and the module's own answer parsing. The emoji
+// check is here because the bridge converts between UTF-8 and JNI's modified UTF-8, and that
+// conversion is C code that only this path runs.
+//
+// Built and run by tests/net_bridge.test.js. Host only: a desktop JVM, not a phone.
+import android;
+import androidapi;
+
+var pass: int64 = 0;
+var fail: int64 = 0;
+
+fn check(name: string, good: bool, detail: string) {
+  if good {
+    pass += 1;
+    print("PASS  " + name);
+  } else {
+    fail += 1;
+    print("FAIL  " + name + " -- " + detail);
+  }
+}
+
+fn header(reply: android::Reply, name: string) -> string {
+  let lines = string::split(reply.headers, "\n");
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let p = string::split(lines[i], ": ");
+    if p.len() >= 2 && p[0] == name { return p[1]; }
+    i += 1;
+  }
+  return "";
+}
+
+fn code_of(r: Result<android::Reply>) -> string {
+  match r {
+    Ok(v) => { return ""; }
+    Err(e) => { return core::error_code(e); }
+  }
+}
+
+fn main() {
+  let args = os::args();
+  if args.len() < 4 {
+    print("usage: net <https-base> <untrusted-base> <wss-base> <ws-base>");
+    return;
+  }
+  let https = args[0];
+  let untrusted = args[1];
+  let wss = args[2];
+  let ws = args[3];
+
+  print("transport=" + androidapi::transport());
+
+  // ---- HTTPS ----------------------------------------------------------------------------------
+
+  match android::https("GET", https + "/get", "", "") {
+    Ok(r) => {
+      check("https get 200", r.status == 200, to_string(r.status));
+      check("https get header", header(r, "x-ruu-test") == "get", header(r, "x-ruu-test"));
+      check("https get body", (string::find(r.body, "\"method\":\"GET\"") ?? 99) != 99, r.body);
+    }
+    Err(e) => { check("https get 200", false, core::error_code(e) + ":" + core::error_message(e)); }
+  }
+
+  match android::https("POST", https + "/post", "Content-Type: text/plain", "hello post") {
+    Ok(r) => {
+      check("https post 201", r.status == 201, to_string(r.status));
+      check("https post echo", r.body == "hello post", r.body);
+      check("https post content type", header(r, "content-type") == "text/plain", header(r, "content-type"));
+    }
+    Err(e) => { check("https post 201", false, core::error_code(e) + ":" + core::error_message(e)); }
+  }
+
+  match android::https("GET", https + "/get", "Authorization: Bearer tok123", "") {
+    Ok(r) => { check("https request header", (string::find(r.body, "tok123") ?? 99) != 99, r.body); }
+    Err(e) => { check("https request header", false, core::error_code(e)); }
+  }
+
+  // A 404 is a reply with a status, not an error.
+  match android::https("GET", https + "/status/404", "", "") {
+    Ok(r) => {
+      check("https 404 status", r.status == 404, to_string(r.status));
+      check("https 404 body", r.body == "status 404", r.body);
+    }
+    Err(e) => { check("https 404 status", false, core::error_code(e)); }
+  }
+
+  match android::https("GET", https + "/big", "", "") {
+    Ok(r) => { check("https 100 KB body", string::char_len(r.body) == 100000, to_string(string::char_len(r.body))); }
+    Err(e) => { check("https 100 KB body", false, core::error_code(e)); }
+  }
+
+  // Arabic and a character outside the BMP: the bridge's UTF-8 <-> modified UTF-8 conversion.
+  match android::https("GET", https + "/arabic", "", "") {
+    Ok(r) => {
+      let arabic = (string::find(r.body, "مرحبا") ?? 99) != 99;
+      let emoji = (string::find(r.body, "\u{1F600}") ?? 99) != 99;
+      check("https utf8 body", arabic && emoji, r.body);
+    }
+    Err(e) => { check("https utf8 body", false, core::error_code(e)); }
+  }
+
+  // An untrusted certificate is refused: verification is on.
+  check("https untrusted refused", code_of(android::https("GET", untrusted + "/get", "", "")) == "android::net_tls", code_of(android::https("GET", untrusted + "/get", "", "")));
+  check("https bad url", code_of(android::https("GET", "ftp://example.com/x", "", "")) == "android::net_url", "");
+  check("https bad method", code_of(android::https("FROB", https + "/get", "", "")) == "android::net_method", "");
+  check("https read timeout", code_of(android::https_with_timeout("GET", https + "/slow", "", "", 400)) == "android::net_timeout", "");
+
+  // ---- WebSocket ------------------------------------------------------------------------------
+
+  match android::ws_open(wss + "/echo") {
+    Ok(id) => {
+      match android::ws_send(id, "hello world") {
+        Ok(_) => { }
+        Err(e) => { check("ws send", false, core::error_code(e)); }
+      }
+      match android::ws_recv(id, 3000) {
+        Ok(m) => { check("ws echo text", m.kind == "text" && m.text == "hello world", m.kind + ":" + m.text); }
+        Err(e) => { check("ws echo text", false, core::error_code(e)); }
+      }
+      // Spaces, a percent, a newline, a tab, Arabic and an emoji, through the escape table twice and
+      // through the C string conversion once.
+      let tricky = "a b%c\nd\te محمد \u{1F600}";
+      match android::ws_send(id, tricky) {
+        Ok(_) => { }
+        Err(e) => { check("ws send escapes", false, core::error_code(e)); }
+      }
+      match android::ws_recv(id, 3000) {
+        Ok(m) => { check("ws echo escapes", m.kind == "text" && m.text == tricky, m.kind + ":" + m.text); }
+        Err(e) => { check("ws echo escapes", false, core::error_code(e)); }
+      }
+      // Bytes that are not text at all.
+      match android::ws_send_bytes(id, "AAEC+vv8") {
+        Ok(_) => { }
+        Err(e) => { check("ws send binary", false, core::error_code(e)); }
+      }
+      match android::ws_recv(id, 3000) {
+        Ok(m) => { check("ws echo binary", m.kind == "binary" && m.text == "AAEC+vv8", m.kind + ":" + m.text); }
+        Err(e) => { check("ws echo binary", false, core::error_code(e)); }
+      }
+      match android::ws_close(id) {
+        Ok(v) => { check("ws close", v, "false"); }
+        Err(e) => { check("ws close", false, core::error_code(e)); }
+      }
+      check("ws send after close", code_of_bool(android::ws_send(id, "x")) == "android::bad_handle", "");
+    }
+    Err(e) => { check("ws open", false, core::error_code(e) + ":" + core::error_message(e)); }
+  }
+
+  // Fragments reassembled, a 200 KB frame, a server close code and a timeout.
+  match android::ws_open(wss + "/frag") {
+    Ok(id) => {
+      match android::ws_recv(id, 3000) {
+        Ok(m) => { check("ws fragments", m.kind == "text" && m.text == "onetwothree", m.text); }
+        Err(e) => { check("ws fragments", false, core::error_code(e)); }
+      }
+      android::ws_close(id);
+    }
+    Err(e) => { check("ws fragments", false, core::error_code(e)); }
+  }
+
+  match android::ws_open(wss + "/big") {
+    Ok(id) => {
+      match android::ws_recv(id, 10000) {
+        Ok(m) => { check("ws 200 KB from server", string::char_len(m.text) == 200000, to_string(string::char_len(m.text))); }
+        Err(e) => { check("ws 200 KB from server", false, core::error_code(e)); }
+      }
+      android::ws_close(id);
+    }
+    Err(e) => { check("ws 200 KB from server", false, core::error_code(e)); }
+  }
+
+  match android::ws_open(wss + "/close") {
+    Ok(id) => {
+      match android::ws_recv(id, 3000) {
+        Ok(m) => { check("ws close code", m.kind == "close" && m.code == 4001, m.kind + ":" + to_string(m.code)); }
+        Err(e) => { check("ws close code", false, core::error_code(e)); }
+      }
+      android::ws_close(id);
+    }
+    Err(e) => { check("ws close code", false, core::error_code(e)); }
+  }
+
+  match android::ws_open(wss + "/ping") {
+    Ok(id) => {
+      match android::ws_recv(id, 400) {
+        Ok(m) => { check("ws ping is silent", m.kind == "timeout", m.kind); }
+        Err(e) => { check("ws ping is silent", false, core::error_code(e)); }
+      }
+      android::ws_close(id);
+    }
+    Err(e) => { check("ws ping is silent", false, core::error_code(e)); }
+  }
+
+  check("ws bad handle", code_of_msg(android::ws_recv(999, 10)) == "android::bad_handle", "");
+  check("ws bad scheme", code_of_handle(android::ws_open("https://127.0.0.1/x")) == "android::net_url", "");
+
+  // Cleartext ws:// where the platform allows it.
+  match android::ws_open(ws + "/echo") {
+    Ok(id) => {
+      android::ws_send(id, "plain");
+      match android::ws_recv(id, 3000) {
+        Ok(m) => { check("ws cleartext echo", m.kind == "text" && m.text == "plain", m.text); }
+        Err(e) => { check("ws cleartext echo", false, core::error_code(e)); }
+      }
+      android::ws_close(id);
+    }
+    Err(e) => { check("ws cleartext echo", false, core::error_code(e)); }
+  }
+
+  print("pass=" + to_string(pass) + " fail=" + to_string(fail));
+}
+
+fn code_of_msg(r: Result<android::Msg>) -> string {
+  match r {
+    Ok(v) => { return ""; }
+    Err(e) => { return core::error_code(e); }
+  }
+}
+
+fn code_of_bool(r: Result<bool>) -> string {
+  match r {
+    Ok(v) => { return ""; }
+    Err(e) => { return core::error_code(e); }
+  }
+}
+
+fn code_of_handle(r: Result<int64>) -> string {
+  match r {
+    Ok(v) => { return ""; }
+    Err(e) => { return core::error_code(e); }
+  }
+}

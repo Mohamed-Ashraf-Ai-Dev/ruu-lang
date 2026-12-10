@@ -29,6 +29,7 @@ const harness = join(root, 'tests/bridge/CallWatchHarness.java');
 
 const sources = [
   join(javaDir, 'Bridge.java'),
+  join(javaDir, 'Net.java'),
   join(javaDir, 'ClassCallbackHost.java'),
   join(javaDir, 'CallWatch.java'),
   join(javaDir, 'CallStateWatch.java'),

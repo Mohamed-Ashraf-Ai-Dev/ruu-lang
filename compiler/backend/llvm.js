@@ -39,6 +39,9 @@ import { show as showType } from '../types/types.js';
 // JNI function pointers is exactly the kind of thing that has to be generated from a real jni.h
 // and run against a real JVM (tests/bridge_host.test.js) rather than retyped by hand.
 const ANDROID_BRIDGE_C = readFileSync(new URL('./android_bridge.c', import.meta.url), 'utf8');
+// Weak stand-ins for the two bridge entry points, for a build that has no bridge to link (see the
+// file for why the link would otherwise fail on a program that only imports androidapi).
+const BRIDGE_STUB_C = readFileSync(new URL('./bridge_stub.c', import.meta.url), 'utf8');
 
 // Integers the backend represents in one 64-bit word. Wider types need a multi-word
 // representation this version does not have, so they are refused instead of truncated.
@@ -3566,7 +3569,7 @@ function auditFreestanding(zig, rt, dir) {
       const instrSites = !!process.env.RUU_SITE_INSTR;
       writeFileSync(join(dir, 'program.ll'), (instrSites ? instrumentSites(ll) : ll) + fsRootGlobals(opts));
       if (instrSites) writeFileSync(join(dir, 'ruu_sites.c'), SITES_RT_C);
-      const rtC = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(null, ll) + RUU_RT_C;
+      const rtC = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(null, ll) + RUU_RT_C + BRIDGE_STUB_C;
       const rtSrc = Buffer.from(rtC, 'utf8');
       auditFreestanding(zig, rtC, dir);
       const run = (args) => {
@@ -4362,6 +4365,10 @@ function crossEmit(zig, ll, target, opts, prof) {
     const cflags = ['-target', target.triple, '-Wno-override-module', '-fPIC', ...rtInc, ...(target.kind === 'exe' && !target.windows ? macSafe(prof.cflags) : []), ...(target.kind === 'android' ? ['-ffreestanding'] : [])];
     writeFileSync(join(dir, 'program.ll'), ll + fsRootGlobals(opts));
     let rt = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(target, ll) + RUU_RT_C;
+    // A target with no bridge to link gets the weak stand-ins: a host program that imports androidapi
+    // carries the module's bridge externs and nothing to satisfy them, and the link used to fail on a
+    // program that only wanted a sound.
+    if (target.kind !== 'android') rt += "\n" + BRIDGE_STUB_C;
     if (target.kind === 'android') {
       const cls = opts.jniClass ?? 'dev.ruu.Program';
       if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(cls)) throw new UnsupportedByBackend('llvm', null, `--jni-class '${cls}' is not a Java class name`);

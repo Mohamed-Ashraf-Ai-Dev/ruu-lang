@@ -53,12 +53,32 @@ __attribute__((constructor)) static void start_jvm(void) {
   }
   static char opt[4096];
   snprintf(opt, sizeof opt, "-Djava.class.path=%s", cp ? cp : ".");
-  JavaVMOption options[1];
-  options[0].optionString = opt;
-  options[0].extraInfo = 0;
+  // Extra options for the fixture's own JVM, space separated: the network test needs a trust store
+  // for the certificate its local server serves, and that is a JVM property, not an app one.
+  static char extra[8192];
+  extra[0] = 0;
+  const char *opts = getenv("RUU_JVM_OPTS");
+  if (opts) snprintf(extra, sizeof extra, "%s", opts);
+  JavaVMOption options[64];
+  int nopt = 0;
+  options[nopt].optionString = opt;
+  options[nopt].extraInfo = 0;
+  nopt++;
+  if (extra[0]) {
+    char *p = extra;
+    while (*p && nopt < 64) {
+      while (*p == ' ') p++;
+      if (!*p) break;
+      options[nopt].optionString = p;
+      options[nopt].extraInfo = 0;
+      nopt++;
+      while (*p && *p != ' ') p++;
+      if (*p) { *p = 0; p++; }
+    }
+  }
   JavaVMInitArgs ia;
   ia.version = 0x00010008; // JNI_VERSION_1_8
-  ia.nOptions = 1;
+  ia.nOptions = nopt;
   ia.options = options;
   ia.ignoreUnrecognized = 1;
   JavaVMP vm = 0;

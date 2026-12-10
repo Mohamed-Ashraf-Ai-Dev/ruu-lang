@@ -22,6 +22,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const javaDir = join(root, 'compiler/backend/apk/wrapper/dev/ruu/app0');
 const sources = [
   join(javaDir, 'Bridge.java'),
+  join(javaDir, 'Net.java'),
   join(javaDir, 'ClassCallbackHost.java'),
   join(root, 'tests/bridge/CallbackHostHarness.java'),
 ];

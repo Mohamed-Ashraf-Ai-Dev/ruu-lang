@@ -1,0 +1,59 @@
+// android-net: the device app for the two things no host test can prove - that a TLS connection made
+// from inside an Android build completes a handshake and carries a page back over it, and that the
+// foreground hold really starts the wrapper's service, so a socket can outlive the screen.
+//
+// It writes a fact per line into files/net.txt and saves the reply body beside it in
+// files/net_body.txt. tools/device-tests-net.sh asserts on those facts and on the body, never on a
+// log line, and prints its pass/fail count to logcat as well as to the job's output:
+//
+//   started
+//   hold running            the foreground service answered that it is running
+//   hold_err <code> <message>   ...or it did not start, with the wrapper's own answer in the message
+//   https status=<n> bytes=<n> headers=<n>   the request came back through the platform's TLS
+//   https_err <code> <msg>  ...or it did not
+//   release stopped         the hold was released again
+//   release_err <code> <message>
+//   done
+//
+// The page check is in the script, on the saved body: a build whose TLS quietly degraded, or one
+// that returned an error page, fails there and not here.
+import android;
+
+fn say(path: string, line: string) {
+  match fs::append_text(path, line + "\n") { Ok(_) => { } Err(e) => { } }
+}
+
+fn main() {
+  let dir = os::env("GFX_DIR") ?? ".";
+  let out = dir + "/net.txt";
+  match fs::write_text(out, "started\n") { Ok(_) => { } Err(e) => { } }
+
+  // The hold comes first: the service has to be running before a socket is opened, and the answer is
+  // the only proof that it started, since a failed start is silent on Android.
+  match android::net_hold("net", "connected") {
+    Ok(on) => {
+      if on { say(out, "hold running"); } else { say(out, "hold stopped"); }
+    }
+    // The message is the wrapper's own answer, and it is the only string that separates a refused
+    // lock from a start that threw from a service that never reported running. Dropping it leaves
+    // a reader with the code, which is the same code for all three.
+    Err(e) => { say(out, "hold_err " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+
+  match android::https("GET", "https://example.com/", "", "") {
+    Ok(r) => {
+      match fs::write_text(dir + "/net_body.txt", r.body) { Ok(_) => { } Err(e) => { } }
+      say(out, "https status=" + to_string(r.status) + " bytes=" + to_string(string::byte_len(r.body)) + " headers=" + to_string(string::char_len(r.headers)));
+    }
+    Err(e) => { say(out, "https_err " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+
+  match android::net_release() {
+    Ok(off) => {
+      if off { say(out, "release stopped"); } else { say(out, "release running"); }
+    }
+    Err(e) => { say(out, "release_err " + core::error_code(e) + " " + core::error_message(e)); }
+  }
+
+  say(out, "done");
+}
