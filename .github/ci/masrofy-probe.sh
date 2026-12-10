@@ -44,6 +44,15 @@ grep -q 'shadowprobe summary fixtures=[0-9]* controls=1 mismatch=0' "$SHOTS/prob
   || fail "the device row composite does not land the cell composite's pixels, or the probe printed no summary"
 grep -qE 'shadowprobe summary fixtures=[0-9]* controls=1 mismatch=0 control_diff=[1-9]' "$SHOTS/probe.txt" \
   || fail "the device probe's control reported no difference, so a green on the device means nothing was compared"
+# A capture that greps for one prefix decides what the evidence is, and it decided wrong once: the probe
+# measured the size question and the artifact kept only the shadow lines, so the run looked like it had never
+# measured. When the probe in this tree prints a size measurement, its lines have to be in the capture, and a
+# missing one fails here instead of leaving a clean artifact with nothing in it.
+if grep -q 'scaleprobe ' examples/masrofy/shadowprobe.ruu 2>/dev/null; then
+  grep -q '^scaleprobe full ' "$SHOTS/probe.txt" || fail "the probe prints a size measurement and the capture has no scaleprobe full line"
+  grep -q '^scaleprobe half ' "$SHOTS/probe.txt" || fail "the probe prints a size measurement and the capture has no scaleprobe half line"
+  grep -q '^scaleprobe ratio ' "$SHOTS/probe.txt" || fail "the capture has no scaleprobe ratio line, so the two sizes were not compared"
+fi
 awk '/^shadowprobe / && !/summary/ && !/control/ {
     for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
     if (v["rect_cell"] != 0) { print "the cell path made " v["rect_cell"] " rect calls on " $2; bad = 1 }
