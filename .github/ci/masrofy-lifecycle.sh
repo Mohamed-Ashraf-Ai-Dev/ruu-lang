@@ -143,25 +143,52 @@ surface_origin() {
 }
 # A tap that has to change the app: the event must reach the program's surface, and the screen must
 # stop being what it was. Both, or this drive fails.
-tap_proof() { # label, x, y, what it should do
-  local label=$1 x=$2 y=$3 what=$4 t0 before i
-  shot "lc_tap_${label}_before"
+# The screen is settled when two screenshots two seconds apart are identical: that is the app saying
+# it has finished drawing, and it is also what stops a toast (which comes and goes) from passing for
+# the app acting.
+settle_shot() { # name
+  local name=$1 i=0 prev cur
+  shot "$name"
+  prev=$(sum_of "$name")
+  while [ "$i" -lt 12 ]; do
+    sleep 2
+    shot "${name}_probe"
+    cur=$(sum_of "${name}_probe")
+    if [ "$cur" = "$prev" ]; then rm -f "$SHOTS/${name}_probe.png"; return 0; fi
+    mv "$SHOTS/${name}_probe.png" "$SHOTS/$name.png"
+    prev=$cur; i=$((i+1))
+  done
+  rm -f "$SHOTS/${name}_probe.png"
+  echo "::warning::$name never settled; the screen kept changing"
+}
+# A tap that has to change the app. The event must reach the program's surface, the screen must go
+# from settled A to a new state, and that new state has to hold: the first version of this check
+# passed on the app's own toast appearing over an unchanged welcome screen.
+tap_proof() { # label, logical x, logical y, what it should do
+  local label=$1 x=$2 y=$3 what=$4 t0 before i cur
+  settle_shot "lc_tap_${label}_before"
   before=$(sum_of "lc_tap_${label}_before")
   t0=$(count_of 'touch: surface got action=0')
+  say "$label: tapping logical ($x,$y) $what"
   tap_logical "$x" "$y"
   wait_count 'touch: surface got action=0' $((t0 + 1)) 15 \
     || fail "$label: the tap at logical ($x,$y) never reached the app's surface (no 'touch: surface got action=0' line)"
   i=0
-  while [ "$i" -lt 15 ]; do
-    sleep 1
+  while [ "$i" -lt 20 ]; do
+    sleep 2
     shot "lc_tap_${label}_after"
-    if [ "$(sum_of "lc_tap_${label}_after")" != "$before" ]; then
-      say "$label: a tap at logical ($x,$y) $what, and the screen changed"
-      return 0
+    cur=$(sum_of "lc_tap_${label}_after")
+    if [ "$cur" != "$before" ]; then
+      sleep 3
+      shot "lc_tap_${label}_settled"
+      if [ "$(sum_of "lc_tap_${label}_settled")" = "$cur" ]; then
+        say "$label: the tap at logical ($x,$y) $what, and the new screen held"
+        return 0
+      fi
     fi
     i=$((i+1))
   done
-  fail "$label: the tap at logical ($x,$y) reached the surface but changed nothing on screen in 15 s. The program is not acting on touch after the recreation: $SHOTS/lc_tap_${label}_before.png and _after.png are identical"
+  fail "$label: the tap at logical ($x,$y) reached the surface but the screen never settled on a new state within 40 s. The program is not acting on touch after the recreation: $SHOTS/lc_tap_${label}_before.png against _after.png and _settled.png"
 }
 
 say "install $APK"
@@ -290,12 +317,19 @@ recreate one
 check_one_program "after recreation one" "$FRAMES"
 FRAMES=$FRAMES_NEW
 shot lc_after_recreation_one
+# The canvas height changes with the surface (the insets flip between two states), and the welcome
+# layout scales with it, so the coordinate is recomputed at the moment of the tap: the launch-time
+# value put the seed tap about 40 logical pixels below the button.
+LH_NOW=$(logical_h); [ -n "$LH_NOW" ] && LH=$LH_NOW
+SEED_Y=$(( 540 * (LH * 1000 / 780) / 1000 + 31 ))
 tap_proof one "$SEED_X" "$SEED_Y" "opened the home screen (the seed button on the welcome screen)"
 
 recreate two
 check_one_program "after recreation two" "$FRAMES"
 FRAMES=$FRAMES_NEW
 shot lc_after_recreation_two
+LH_NOW=$(logical_h); [ -n "$LH_NOW" ] && LH=$LH_NOW
+FAB_Y=$(( LH - 112 ))
 tap_proof two "$FAB_X" "$FAB_Y" "opened the entry screen (the floating add button)"
 
 # The same thread has to still be the one drawing. A dead thread would leave one entry until it is
