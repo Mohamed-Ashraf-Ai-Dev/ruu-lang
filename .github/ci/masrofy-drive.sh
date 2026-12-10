@@ -363,6 +363,23 @@ dwell_touch_after=$(touch_lines)
 got=$(app_screen)
 [ "$got" = "1" ] || fail "the month chevrons left the stats screen: it is on screen $got, not 1"
 echo "stats dwell: touch lines $dwell_touches -> $dwell_touch_after, frames on screen 1 $dwell_before -> $dwell_after ($dwell_frames painted while the months changed)"
+# The number he is owed, from the app's own perf line: paint is the app drawing into the canvas and blit
+# is getting it on the screen, so the two are reported apart and never added together silently. The
+# FIRST screen-1 line is the first frame after the tab tap, because the app cannot print screen 1 before
+# it is on screen 1. This is the screen he named, so its first frame is measured, not inferred from a
+# launch on another screen.
+first_line=$(adb logcat -d | tr -d '\r' | grep 'masrofy perf .* screen 1$' | head -1)
+[ -n "$first_line" ] || fail "no perf line on the chart screen, so its first frame was never drawn and the screen he complained about was not measured"
+first_paint=$(echo "$first_line" | sed -n 's/.* paint \([0-9]*\) blit.*/\1/p')
+first_blit=$(echo "$first_line" | sed -n 's/.* blit \([0-9]*\) .*/\1/p')
+paints=$(adb logcat -d | tr -d '\r' | grep 'masrofy perf .* screen 1$' | sed -n 's/.* paint \([0-9]*\) blit.*/\1/p' | sort -n)
+p_n=$(echo "$paints" | grep -c . || true)
+[ "$p_n" -ge 8 ] || fail "only $p_n frames were recorded on the chart screen, so there is no distribution to report"
+p_min=$(echo "$paints" | head -1)
+p_max=$(echo "$paints" | tail -1)
+p_med=$(echo "$paints" | awk -v n="$p_n" 'NR==int((n+1)/2){print; exit}')
+echo "stats first frame: paint $first_paint ms + blit $first_blit ms = $(( first_paint + first_blit )) ms from the tab tap to the chart on the screen (emulator, his build on an emulator image, his phone unmeasured)"
+echo "stats frames on the chart screen: n=$p_n paint min $p_min median $p_med max $p_max ms (emulator, drawing only; blit separate and about 18 ms a frame)"
 # The month on screen is one value shared by every screen: the home list, its totals and the stats bars
 # are all filtered by it, so the dwell left the app on a month eight back and the home list below has no
 # rows in it. Run 48521219765 failed the row tap for exactly that: home drew the empty-state card, the
