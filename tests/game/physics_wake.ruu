@@ -102,5 +102,54 @@ fn main() {
     " (bound 1e-14, and 600/4 exactly 0.0)");
   if !wd_ok { fails += 1; }
 
+  // (we) A sleeping pair must not accumulate a support impulse. integrate_forces gives a sleeping body the
+  // step's gravity on purpose - that is what makes a body woken mid-step not short of forces - so the contact
+  // solve must not then keep computing and storing the impulse to cancel a gravity that nothing can apply.
+  // Before this case existed a crate asleep on a floor stored pn 118.4222321445227 after one step and
+  // 200.92610873382853 after a hundred, growing exactly +0.8333 a step and never clamped, because ten base
+  // iterations each added the same correction to a body that could not move. The stored impulse is asserted
+  // exactly 0.0 at both ends, and the crate must not have woken or moved while that was true.
+  var q = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut q, 1.0 / 60.0);
+  physics::set_iterations(&mut q, 10, 4);
+  let qfloor = physics::add_static_box(&mut q, 0.0, 100.0, 400.0, 20.0);
+  let qbox = physics::add_box(&mut q, 0.0, 89.0, 10.0, 10.0, 1.0);
+  i = 0;
+  while i < 120 { physics::step(&mut q, 1.0 / 60.0); i += 1; }
+  let q_slept = physics::is_sleeping(&q, qbox);
+  let qy0 = physics::y(&q, qbox);
+  let qpi = physics::pair_index(&q, qfloor, qbox);
+  let pn_a0 = physics::pair_normal_impulse(&q, qpi, 0);
+  let pn_a1 = physics::pair_normal_impulse(&q, qpi, 1);
+  i = 0;
+  while i < 60 { physics::step(&mut q, 1.0 / 60.0); i += 1; }
+  let pn_b0 = physics::pair_normal_impulse(&q, qpi, 0);
+  let pn_b1 = physics::pair_normal_impulse(&q, qpi, 1);
+  let qy1 = physics::y(&q, qbox);
+  let q_still = physics::is_sleeping(&q, qbox);
+  let we_ok = q_slept && q_still && pn_a0 == 0.0 && pn_a1 == 0.0 && pn_b0 == 0.0 && pn_b1 == 0.0 && qy1 == qy0;
+  print((if we_ok { "PASS " } else { "FAIL " }) + "(we) a sleeping pair stores no support impulse: asleep " +
+    to_string(q_slept) + " then " + to_string(q_still) + ", pn after 0 steps " + to_string(pn_a0) + "/" +
+    to_string(pn_a1) + ", after 60 more " + to_string(pn_b0) + "/" + to_string(pn_b1) +
+    " - both exactly 0.0, and y " + to_string(qy0) + " unchanged");
+  if !we_ok { fails += 1; }
+
+  // (wf) And the waking step is unchanged by that clearing: a body that slept with a cleared impulse must not
+  // move when it is woken and must still be at rest thirty steps later. This is the case that would go red if
+  // the clearing above ever turned into "do not solve a pair the body has just left".
+  let qy2 = physics::y(&q, qbox);
+  let qwoke = physics::wake(&mut q, qbox);
+  physics::step(&mut q, 1.0 / 60.0);
+  let qv1 = fmath::abs(physics::velocity_y(&q, qbox)) + fmath::abs(physics::velocity_x(&q, qbox));
+  let qdy1 = physics::y(&q, qbox) - qy2;
+  i = 0;
+  while i < 30 { physics::step(&mut q, 1.0 / 60.0); i += 1; }
+  let qdy30 = physics::y(&q, qbox) - qy2;
+  let wf_ok = fmath::abs(qv1) <= 1.0e-9 && fmath::abs(qdy1) <= 1.0e-12 && fmath::abs(qdy30) <= 1.0e-12;
+  print((if wf_ok { "PASS " } else { "FAIL " }) + "(wf) the waking step after a cleared impulse: speed " +
+    to_string(qv1) + " (bound 1e-9), y moved " + to_string(qdy1) + " on that step and " + to_string(qdy30) +
+    " over the next 30 (bound 1e-12)");
+  if !wf_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
