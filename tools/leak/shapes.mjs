@@ -14,6 +14,15 @@ export const SHAPES = [
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
   { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
+  // THE BYTES RESULTS THE CALLER NOW OWNS. binary::concat, binary::repeat and binary::zero each build
+  // their own block (bin_new) on every return path, so the block nobody else holds belongs to the
+  // caller's binding. They were outside FRESH_BYTES_NATIVES because the derivation could not see a
+  // block built in a local and returned; the helper-return rule sees it, and these three rows are what
+  // proves the free actually lands. The input is built once, outside the loop, so the slope is the
+  // shape's own allocation.
+  { shape: 'bytes-concat', expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-concat', String(k)], what: 'binary::concat of a 4-byte block, result read and released' },
+  { shape: 'bytes-repeat', expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-repeat', String(k)], what: 'binary::repeat of a 4-byte block, result read and released' },
+  { shape: 'bytes-zero', expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-zero', String(k)], what: 'binary::zero(4), result read and released' },
   // A DECLARED LEAK HAS A KIND, because a floor on a per-iteration rate is a claim that the growth
   // is linear in iterations and nothing used to say which rows that is true of. Two kinds:
   //   shape: 'linear'  - the cost grows with the loop. The row asserts a per-iteration floor
