@@ -3056,6 +3056,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (insBlackoutMs > 0) {
       insBlackoutUntil = android.os.SystemClock.elapsedRealtime() + insBlackoutMs;
       step("test hook: every inset dispatch is suppressed for " + insBlackoutMs + " ms");
+      // The framework does not dispatch again by itself once the listener has answered, so the end of
+      // the suppression has to ask for the insets the way any view would: requestApplyInsets.
+      handler.postDelayed(() -> {
+        step("test hook: the suppression ended; asking the window for its insets");
+        if (root != null) root.requestApplyInsets();
+      }, insBlackoutMs + 50);
     }
     setupInsets(root, sv);
     step("content view set");
@@ -3362,7 +3368,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     sv.addOnLayoutChangeListener((v, a, b2, c, d, e, f, g, h) -> publishScreen(root, sv, bleed));
     root.requestApplyInsets();
     // A window that never dispatches an inset still has to show the surface.
-    handler.postDelayed(() -> latchInsets("no inset dispatch arrived"), INSET_FALLBACK_MS);
+    handler.postDelayed(() -> latchInsets(insDispatch == 0 ? "no inset dispatch arrived" : "the backstop timer"), INSET_FALLBACK_MS);
   }
 
   // Applies the padding once and lets the deferred surface be added. Called from the settle timer,
