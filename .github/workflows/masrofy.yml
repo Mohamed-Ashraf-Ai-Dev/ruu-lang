@@ -84,6 +84,13 @@ on:
         description: sha256 the APK driven by this run must have (empty = do not assert)
         required: false
         default: ""
+      ab:
+        description: >-
+          "true" runs only the two-build A/B and no screen walk (needs second_apk_run_id). Both APKs
+          are installed and driven through the same taps in the order A B B A and the medians printed.
+          A build older than the walk's instrumentation can be measured for its frames this way
+          without relaxing a single assertion in the walk.
+        default: "false"
       second_apk_run_id:
         description: >-
           Run id whose APK is driven beside the one this run builds, in the same run and on the same
@@ -347,6 +354,7 @@ jobs:
         if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' && inputs.control != 'true' && inputs.stale != 'true' }}
         env:
           EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072 -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072' }}
+          AB_ONLY: ${{ inputs.ab == 'true' && '1' || '' }}
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-drive.sh
