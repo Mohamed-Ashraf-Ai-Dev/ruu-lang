@@ -640,7 +640,7 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: [test-lanes, workflows]
+    needs: [test-lanes, workflows, leak-gate]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -678,15 +678,17 @@ jobs:
           set -uo pipefail
           lanes='${{ needs['test-lanes'].result }}'
           lint='${{ needs['workflows'].result }}'
+          leaks='${{ needs['leak-gate'].result }}'
           union='${{ steps.union.outcome }}'
           {
             echo "| what | outcome |"
             echo "| --- | --- |"
             echo "| lane jobs | $lanes |"
             echo "| workflow lint | $lint |"
+            echo "| leak gate | $leaks |"
             echo "| lane union check | $union |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes lint=$lint union=$union"
+          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union"
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
@@ -694,6 +696,10 @@ jobs:
           fi
           if [ "$lint" != success ]; then
             echo "::error::the workflow lint job did not succeed (needs.workflows = $lint), so this is not a pass"
+            bad=1
+          fi
+          if [ "$leaks" != success ]; then
+            echo "::error::the leak gate did not succeed (needs.leak-gate = $leaks), so this is not a pass"
             bad=1
           fi
           if [ "$union" != success ]; then
