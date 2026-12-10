@@ -124,6 +124,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # An input that is silently ignored is a green that ran nothing: bench=1 instead of bench=true
+      # skipped this job and measured nothing, and a short sha as base_ref made checkout retry and
+      # fail. Both are cheap to check here, so the job refuses them instead of skipping or half-running.
+      - name: Refuse an input the job cannot honour
+        run: |
+          set -euo pipefail
+          fail=0
+          for v in "${{ inputs.base_ref }}" "${{ inputs.build_ref }}"; do
+            [ -z "$v" ] && continue
+            if ! printf '%s' "$v" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "::error::'$v' is not a full 40-hex commit sha; checkout treats a short sha as a branch name and fails"
+              fail=1
+            fi
+          done
+          for v in "${{ inputs.bench }}" "${{ inputs.lifecycle }}"; do
+            case "$v" in true|false) ;; *) echo "::error::'$v' is not true or false"; fail=1;; esac
+          done
+          [ "$fail" = "0" ] || exit 1
+          echo "inputs are well formed"
       - name: Check out this head
         uses: actions/checkout@v4
         with:
