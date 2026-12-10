@@ -1,0 +1,2292 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A platformer character that is not allowed to hand-roll anything: every move is move_circle, and
+// the grounded check is a downward cast with a tolerance. Three things are asserted with numbers:
+// walking across a seam between two floor pieces stays grounded on every frame, a single frame whose
+// move is longer than the wall is thick stops at the wall instead of tunnelling through it, and a
+// diagonal run into a corner slides along both faces and prints where it ends up.
+// Measured on the release tree (v1.0.1, a3e278b): 8 PASS, 0 FAIL, FAILS 0, byte for byte the same on the
+// interpreter, js, llvm and wasm. On the physics lane (a3e278b plus the raycast, character, filter,
+// contact-event, query, compound-body, save, trigger, joint, spring and slot work): 63 PASS, 0 FAIL, FAILS 0 on the interpreter, of which
+// 52 at b60c523, the three compound-body cases at dc3e419, the swept-part case at 99958c4, the save
+// case at 5ed23dd, the breakable-joint case (bb) at c4b62ec and the quiet-joint case (bc) at 8c443df.
+// The header moves with the case
+// count, not with the tolerances: every number a case asserts is re-measured when a commit moves it.
+// Two rules learned the hard way, and they apply to every contact case in this file:
+//
+//   * A contact case's verdict is the body's DISTANCE FROM THE SURFACE, not its progress along the axis
+//     it was launched down. A coordinate cannot tell riding a face from passing through it: a circle
+//     driven at a tilted wall ends with an x well past the wall's centre and is still touching its face,
+//     and a case that read only x called that a penetration and was wrong.
+//   * A control that shares an unstated assumption with the case it controls is not a control. An
+//     axis-aligned wall stops a circle dead, and generalising from that to "a tilted one should too"
+//     inherits the very assumption the control was supposed to test.
+import fmath;
+import physics;
+
+struct Char {
+  x: float64,
+  y: float64,
+  r: float64,
+  vy: float64,
+  grounded: bool,
+}
+
+// The grounded check: a downward cast with a small tolerance, not an exact contact test. A disc
+// resting on a surface reports a hit at fraction 0, so the tolerance is what makes a frame where
+// the character is exactly touching count as grounded.
+fn grounded_lim(w: &physics::World, x: float64, y: float64, r: float64, min_ny: float64) -> bool {
+  let h = physics::cast_circle(w, x, y, r, 0.0, 0.05) ?? physics::no_ray();
+  return h.fraction <= 1.0 && h.ny <= min_ny;
+}
+
+fn grounded(w: &physics::World, x: float64, y: float64, r: float64) -> bool {
+  return grounded_lim(w, x, y, r, -0.9);
+}
+
+// One frame: gravity as a downward move, then the walk. Both are move_circle, so a character that
+// is pushed into a wall slides along it and a character that is dropped lands on the floor.
+//
+// min_ny is the slope limit: a surface whose normal is flatter than this cannot be stood on, so the
+// fall is not stopped by it and the move is deflected along it instead - that is the difference
+// between walking up a ramp and sliding down it. -0.9 is a floor; -0.75 is about a 41-degree slope.
+fn frame_lim(w: &physics::World, c: &mut Char, vx: float64, dt: float64, g: float64, min_ny: float64) {
+  // The probe comes first, and that is the whole trick: a grounded character is not moved down at
+  // all. Moving it down by gravity and then zeroing the velocity looks equivalent and is not, because
+  // the slide has already displaced it along the surface - which on any slope means downhill, and the
+  // character walks up the ramp and slides down it at the same time.
+  c.grounded = grounded_lim(w, c.x, c.y, c.r, min_ny);
+  // A grounded character with upward velocity has just jumped, and this frame has to move it: zeroing
+  // the velocity here, or skipping the move because the probe still sees the floor under it, is a
+  // jump that never leaves the ground. Only downward velocity is cancelled.
+  if c.grounded && c.vy >= 0.0 {
+    c.vy = 0.0;
+  } else {
+    c.vy = c.vy + g * dt;
+    let fall = physics::move_circle(w, c.x, c.y, c.r, 0.0, c.vy * dt, 2);
+    c.x = fall.x;
+    c.y = fall.y;
+    if fall.hits > 0 && (fall.ny <= min_ny || (c.vy < 0.0 && fall.ny > 0.0)) { c.vy = 0.0; }
+  }
+  let walk = physics::move_circle(w, c.x, c.y, c.r, vx * dt, 0.0, 2);
+  c.x = walk.x;
+  c.y = walk.y;
+  c.grounded = grounded_lim(w, c.x, c.y, c.r, min_ny);
+}
+
+fn frame(w: &physics::World, c: &mut Char, vx: float64, dt: float64, g: float64) {
+  frame_lim(w, c, vx, dt, g, -0.9);
+}
+
+// A 1x1 box as the vertex list add_polygon and add_part take it: full extents, centred on the point
+// they are added at.
+fn unit_box() -> Vec<float64> {
+  var v: Vec<float64> = Vec::new();
+  v.push(-0.5); v.push(-0.5); v.push(0.5); v.push(-0.5); v.push(0.5); v.push(0.5); v.push(-0.5); v.push(0.5);
+  return v;
+}
+
+fn yn(b: bool) -> string {
+  if b { return "yes"; }
+  return "no";
+}
+
+fn sqrtf(v: float64) -> float64 { return fmath::sqrt(v); }
+
+// One step of a body launched at a 0.1-thick wall at x 8.45..8.55, returning where it ends up. Used by
+// (af) to find the speed at which the swept contact fails, if it does.
+fn tunnel_x(speed: float64, bullet: bool) -> float64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 8.5, 0.0, 0.1, 20.0);
+  let b = physics::add_circle(&mut w, 4.0, 0.0, 0.4, 1.0);
+  if bullet { physics::set_bullet(&mut w, b, true); }
+  physics::set_velocity(&mut w, b, speed, 0.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  return physics::x(&w, b);
+}
+
+// (ag) One shape at a time: a body launched at a static wall, one step at 1/60 s, returning the
+// distance from the wall's face plane. Everything except the parameter under test is held still, so a
+// difference between two calls is caused by that parameter and nothing else.
+fn wall_dist(speed: float64, thick: float64, radius: float64, ang: float64, sx: float64, half_h: float64) -> float64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 8.5, 0.0, thick, half_h * 2.0);
+  let b = physics::add_circle(&mut w, sx, 0.0, radius, 1.0);
+  physics::set_velocity(&mut w, b, speed * (1.0 - ang * ang * 0.5), speed * (ang - ang * ang * ang / 6.0));
+  physics::step(&mut w, 1.0 / 60.0);
+  return (8.5 - thick * 0.5) - physics::x(&w, b);
+}
+
+// The same one-step launch, reporting the world's substep count and its capped-body count instead of
+// the body's position. These are what set_bullet actually moves.
+fn tunnel_substeps(speed: float64, bullet: bool) -> int64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 8.5, 0.0, 0.1, 20.0);
+  let b = physics::add_circle(&mut w, 4.0, 0.0, 0.4, 1.0);
+  if bullet { physics::set_bullet(&mut w, b, true); }
+  physics::set_velocity(&mut w, b, speed, 0.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  return physics::substeps(&w);
+}
+
+fn tunnel_capped(speed: float64, bullet: bool) -> int64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 8.5, 0.0, 0.1, 20.0);
+  let b = physics::add_circle(&mut w, 4.0, 0.0, 0.4, 1.0);
+  if bullet { physics::set_bullet(&mut w, b, true); }
+  physics::set_velocity(&mut w, b, speed, 0.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  return physics::capped_steps(&w);
+}
+
+// (ah) Sleep/wake is transparent when the world takes four substeps and not when it takes one, and the
+// difference is conditional rather than fixed - so the case records all three regimes with the count
+// beside each. A crate rests on a floor for 180 steps; a ball then arrives from the left at the given
+// speed. The control is the same crate with sleep disabled, so it never sleeps.
+//
+//   ball  60 units/s, 1 substep    gap -3.552713678800501e-15 (one ulp)
+//   ball 600 units/s, 4 substeps   gap  0.0 exactly
+//   ball 6000 units/s, 1 substep   gap  0.0 (capped: the sweep stops the ball, the substep count stays
+//                                  at one)
+// These are the numbers after the wake fix that integrated forces for sleeping bodies (5da9242): before
+// it the record was -0.011341984490542245, 0.0 and -0.02190552150318581, and the one-substep regimes
+// were a modelling error - a woken body was short of the step's gravity. What is left at 60 units/s is
+// one ulp of floating-point associativity between two orders of the same arithmetic, not a convergence
+// and not a modelling error, and it is pinned as such so nobody later "fixes" it by loosening something
+// else. The four-substep regime was already 0.0 and had to stay 0.0.
+// Forcing the count at a single impact, 60 units/s, was -0.011341984490542245 at one substep,
+// -0.010448227743081517 at two, -0.010313193656337205 at three and 0.0 at four before the fix: flat
+// within 9 per cent and then gone, which was a threshold at four substeps rather than a convergence.
+struct Nap { pub x1: float64, pub sub: int64 }
+
+fn nap_track(allow_sleep: bool, speed: float64) -> Nap {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 0.0, 100.0, 400.0, 20.0);
+  let crate = physics::add_box(&mut w, 0.0, 89.0, 10.0, 10.0, 1.0);
+  if !allow_sleep { physics::set_allow_sleep(&mut w, crate, false); }
+  var i: int64 = 0;
+  while i < 120 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let ball = physics::add_circle(&mut w, -30.0, 89.0, 2.0, 1.0);
+  physics::set_velocity(&mut w, ball, speed, 0.0);
+  var top: int64 = 0;
+  i = 0;
+  while i < 60 {
+    physics::step(&mut w, 1.0 / 60.0);
+    if physics::substeps(&w) > top { top = physics::substeps(&w); }
+    i += 1;
+  }
+  return Nap { x1: physics::x(&w, crate), sub: top };
+}
+
+fn near(a: float64, b: float64, tol: float64) -> bool {
+  return if a > b { a - b <= tol } else { b - a <= tol };
+}
+
+// (ai) Collision filtering. One shape for every arm: a 10x10 crate dropped from y 60 onto a floor
+// whose top face is y 90, 240 steps at 1/60 s. What changes between arms is only the layer and mask
+// pair, so a difference in where the crate ends up can only be the filter.
+//
+//   mode 0  control, no filter anywhere
+//   mode 1  crate layer 2 mask 1, floor default: admitted by both sides, so it must land exactly
+//           where the control lands - a mask that admits is not a no-op
+//   mode 2  crate layer 2 mask 1, floor layer 4: refused by the CRATE's mask alone (the floor's mask
+//           is all bits, so it admits everything)
+//   mode 3  crate layer 2 mask all, floor layer 4 mask 1: refused by the FLOOR's mask alone (the
+//           crate's mask is all bits), which is the reciprocal direction of the same test
+//   mode 4  mode 3 with the floor's mask set to 2 after 20 steps: the pair appears and it lands
+struct Fall { pub y: float64, pub pairs: int64 }
+
+fn fall(mode: int64) -> Fall {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  let floor = physics::add_static_box(&mut w, 0.0, 100.0, 400.0, 20.0);
+  let crate = physics::add_box(&mut w, 0.0, 60.0, 10.0, 10.0, 1.0);
+  if mode == 1 { physics::set_collision(&mut w, crate, 2, 1); }
+  if mode == 2 { physics::set_collision(&mut w, crate, 2, 1); physics::set_collision(&mut w, floor, 4, 0 - 1); }
+  if mode >= 3 { physics::set_collision(&mut w, crate, 2, 0 - 1); physics::set_collision(&mut w, floor, 4, 1); }
+  var i: int64 = 0;
+  var pairs: int64 = 0;
+  while i < 240 {
+    if mode == 4 && i == 20 { physics::set_collision(&mut w, floor, 4, 2); }
+    physics::step(&mut w, 1.0 / 60.0);
+    if physics::pair_count(&w) > pairs { pairs = physics::pair_count(&w); }
+    i += 1;
+  }
+  return Fall { y: physics::y(&w, crate), pairs: pairs };
+}
+
+// (al) Contact events with identity: which two bodies began touching on a step and which stopped, so a
+// game asking "which bullet hit which enemy" reads two ids instead of scanning the pair list and
+// diffing it against last frame. The scene is a crate resting on a floor and a radius-2 ball arriving
+// at 40 units/s; the arms differ only in the ball's layer and mask, so the control is the same hit.
+struct Hit {
+  pub ball: int64, pub begin_step: int64, pub begin_a: int64, pub begin_b: int64, pub begins: int64,
+  pub impulse: float64, pub end_step: int64, pub end_a: int64, pub end_b: int64, pub ends: int64,
+}
+
+fn hit_report(layer: int64, mask: int64) -> Hit {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 0.0, 100.0, 400.0, 20.0);
+  let crate = physics::add_box(&mut w, 0.0, 85.0, 10.0, 10.0, 1.0);
+  let ball = physics::add_circle(&mut w, -40.0, 85.0, 2.0, 1.0);
+  physics::set_velocity(&mut w, ball, 40.0, 0.0);
+  physics::set_collision(&mut w, ball, layer, mask);
+  var h = Hit { ball: ball, begin_step: -1, begin_a: -1, begin_b: -1, begins: 0, impulse: 0.0,
+                end_step: -1, end_a: -1, end_b: -1, ends: 0 };
+  var i: int64 = 0;
+  while i < 150 {
+    physics::step(&mut w, 1.0 / 60.0);
+    let n = physics::begin_events(&w);
+    var j: int64 = 0;
+    while j < n {
+      let ba = physics::begin_a(&w, j);
+      let bb = physics::begin_b(&w, j);
+      if (ba == ball && bb == crate) || (ba == crate && bb == ball) {
+        let pi = physics::pair_index(&w, crate, ball);
+        var imp = 0.0;
+        if pi >= 0 { imp = physics::pair_normal_impulse(&w, pi, 0); }
+        h.begin_step = i;
+        h.begin_a = ba;
+        h.begin_b = bb;
+        h.begins = n;
+        h.impulse = imp;
+      }
+      j += 1;
+    }
+    i += 1;
+  }
+  // Take the ball out of the world: the pair it was in has to end, with its ids, on the next step.
+  physics::remove(&mut w, ball);
+  physics::step(&mut w, 1.0 / 60.0);
+  h.ends = physics::end_events(&w);
+  var m: int64 = 0;
+  while m < h.ends {
+    let ea = physics::end_a(&w, m);
+    let eb = physics::end_b(&w, m);
+    if ea == ball || eb == ball { h.end_step = 0; h.end_a = ea; h.end_b = eb; }
+    m += 1;
+  }
+  return h;
+}
+
+// (ap) The step-up height at both ends of its range. A disc of radius 0.5 rests on a floor whose top
+// face is y 0 and walks 3 units at a kerb of height h at x 4..6, so it ends ON the kerb, with a
+// step-up budget s. It climbs
+// when s >= h and is stopped at the kerb when s < h, and the point of the two pairs is that the budget
+// is a distance in world units rather than a number that happens to work at 10.
+struct Step { pub x: float64, pub y: float64, pub hits: int64 }
+
+fn step_case(h: float64, s: float64) -> Step {
+  var w = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w, 20.0, 0.5, 200.0, 1.0);
+  physics::add_static_box(&mut w, 5.0, 0.0 - h * 0.5, 2.0, h);
+  let m = physics::move_circle_step(&w, 2.0, -0.5, 0.5, 3.0, 0.0, 4, s);
+  return Step { x: m.x, y: m.y, hits: m.hits };
+}
+
+// (aq) The slope threshold bracketed rather than sampled. The controller counts a surface as ground
+// when its normal's y is at most c.slope, so with the default -0.75 the boundary is |angle| = 0.7227
+// rad. Four angles straddle it by 0.002 either side, and a second pair does the same at a threshold of
+// -0.95, which is the arm that says the number is a threshold and not a tuned constant that happens to
+// fit one ramp. The character is placed exactly on the surface - a box of half-height 10 rotated by t
+// puts its top face at (10 sin t, -10 cos t), so a disc of radius r sits at (15 sin t, -15 cos t) - and
+// stepped once from 0.2 above the surface - far enough out that the probe is not a cast starting inside
+// the box, which returns none - so the answer is the probe's and not the result of sliding or of where
+// the rounding put the disc.
+fn ramp_grounded(angle: float64, slope: float64) -> int64 {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box_rot(&mut w, 0.0, 0.0, 400.0, 20.0, angle);
+  let c = fmath::cos(angle);
+  let sn = fmath::sin(angle);
+  var hc = physics::character(15.2 * sn, -15.2 * c, 5.0);
+  hc.slope = slope;
+  physics::step_character(&mut w, &mut hc, 0.0, 1.0 / 60.0, false, false);
+  return if hc.grounded { 1 } else { 0 };
+}
+
+// (ar) The controller at both ends of the radius range: 0.05, the 17 the platformer uses, and 200. Each
+// starts exactly on a floor whose top face is y 0, walks right at 3 units/s for 120 frames, and has to
+// stay grounded on every frame, advance by the distance it walked and hold its height. The radius is
+// the one number in the controller that scales the ground probe, so a range that only works near 17 is
+// the same shape of gap as a step-up that only works at 10.
+struct Walk { pub grounded: int64, pub x: float64, pub y: float64, pub drift: float64 }
+
+fn radius_walk(r: float64) -> Walk {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 500.0, 0.5, 4000.0, 1.0);
+  var hc = physics::character(0.0, 0.0 - r, r);
+  var n: int64 = 0;
+  var grounded: int64 = 0;
+  var worst = 0.0;
+  while n < 120 {
+    physics::step_character(&mut w, &mut hc, 3.0, 1.0 / 60.0, false, false);
+    if hc.grounded { grounded += 1; }
+    let d = hc.y + r;
+    if d < 0.0 - worst || d > worst { worst = if d < 0.0 { 0.0 - d } else { d }; }
+    n += 1;
+  }
+  return Walk { grounded: grounded, x: hc.x, y: hc.y, drift: worst };
+}
+
+// (as) Restitution between 0 and 1, and the mixing rule that decides the pair's value. A ball of radius
+// 0.5 dropped from y -10 onto a floor whose top face is y 0, 300 steps at 1/60 s; the number is the
+// highest point it reaches after the first contact, so the bounce is measured rather than inferred.
+// The pair takes the LARGER of the two bodies' restitution (p.e = max), not their product, so a ball at
+// 0.5 on a floor at 0 and a ball at 0 on a floor at 0.5 are the same collision and must bounce to the
+// same height - that equality is the rule, and the 0.0 and 1.0 arms are the ends of the range.
+struct Bounce { pub apex: float64, pub contact: float64, pub rest: float64 }
+
+fn bounce(ball_e: float64, floor_e: float64) -> Bounce {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  let fl = physics::add_static_box(&mut w, 0.0, 0.5, 400.0, 1.0);
+  physics::set_restitution(&mut w, fl, floor_e);
+  let b = physics::add_circle(&mut w, 0.0, -10.0, 0.5, 1.0);
+  physics::set_restitution(&mut w, b, ball_e);
+  // The instrument is the sign of the vertical velocity, not the contact list and not a height
+  // threshold: a bounce can begin and end between two samples of either, and an instrument that misses
+  // the contact reports a bounce of zero. Fall until vy flips from down to up, that is the contact, then
+  // follow the ball to the top of its arc.
+  var n: int64 = 0;
+  var prev = physics::vy(&w, b);
+  var hit: int64 = 0;
+  var contact = 0.0;
+  while n < 400 && hit == 0 {
+    physics::step(&mut w, 1.0 / 60.0);
+    let vy = physics::vy(&w, b);
+    if prev > 0.0 && vy < 0.0 { hit = 1; contact = physics::y(&w, b); }
+    prev = vy;
+    n += 1;
+  }
+  var apex = contact;
+  var top: int64 = 0;
+  while n < 400 && top == 0 {
+    physics::step(&mut w, 1.0 / 60.0);
+    let vy = physics::vy(&w, b);
+    let y = physics::y(&w, b);
+    if y < apex { apex = y; }
+    if vy >= 0.0 { top = 1; }
+    n += 1;
+  }
+  return Bounce { apex: apex, contact: contact, rest: physics::y(&w, b) };
+}
+
+// (at) Friction mixing as a rule rather than a number. The pair's friction is the geometric mean of the
+// two bodies' (p.mu = sqrt(fa * fb)), so 0.9 against 0.1 and 0.3 against 0.3 are the same surface and a
+// box sliding on each must stop in the same distance - that is the claim, and 0.9 against 0.9 is the
+// control that has to stop sooner. A box at 10 units/s on a floor, gravity on, 600 steps.
+fn slide(fa: float64, fb: float64) -> float64 {
+  var w = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  let fl = physics::add_static_box(&mut w, 0.0, 0.5, 2000.0, 1.0);
+  physics::set_friction(&mut w, fl, fb);
+  let bx = physics::add_box(&mut w, 0.0, -0.5, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w, bx, fa);
+  physics::set_velocity(&mut w, bx, 10.0, 0.0);
+  var n: int64 = 0;
+  while n < 240 {
+    physics::step(&mut w, 1.0 / 60.0);
+    n += 1;
+  }
+  return physics::x(&w, bx);
+}
+
+// (au) A non-default sleep threshold. The world's default is 0.05 units/s; set to 0.5, a body moving at
+// 0.3 has to fall asleep where under the default it never would. No gravity and no friction, so the
+// only thing that can stop it is the threshold.
+fn nap_count(lin: float64) -> int64 {
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::set_sleep(&mut w, true, lin, 0.05, 0.2);
+  let b = physics::add_circle(&mut w, 0.0, 0.0, 0.5, 1.0);
+  physics::set_velocity(&mut w, b, 0.3, 0.0);
+  var n: int64 = 0;
+  while n < 120 {
+    physics::step(&mut w, 1.0 / 60.0);
+    n += 1;
+  }
+  return physics::sleeping_bodies(&w);
+}
+
+// A crate on a belt that is already at speed v slips while friction brings it up to that speed. Friction
+// can change its speed by mu*g per second and no faster, so the slip is v^2/(2*mu*g): the crate keeps up
+// only while that slip is shorter than the room it has left on the platform. These helpers measure that,
+// so the boundary is a number a level designer can use rather than a claim that carrying works.
+//
+// The interpreter runs about 170 physics steps a second, so every loop here is sized to what the claim
+// needs and not a frame more: the crate starts on the face instead of falling to it, and the run stops
+// once the slip is complete.
+fn belt_slip(mu: float64, gy: float64, v: float64) -> float64 {
+  var w = physics::new(0.0, gy);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let p = physics::add_kinematic_box(&mut w, 0.0, 0.0, 60.0, 1.0);
+  let c = physics::add_box(&mut w, 0.0, -0.76, 0.5, 0.5, 1.0);
+  physics::set_friction(&mut w, p, mu);
+  physics::set_friction(&mut w, c, mu);
+  var i: int64 = 0;
+  while i < 15 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let px0 = physics::x(&w, p);
+  let cx0 = physics::x(&w, c);
+  physics::set_platform_velocity(&mut w, p, v, 0.0);
+  i = 0;
+  while i < 150 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  return (physics::x(&w, p) - px0) - (physics::x(&w, c) - cx0);
+}
+
+// Does a crate stay on a `len`-long belt at speed v? The crate starts at the platform's centre, so it has
+// len/2 - half of relative travel before its centre passes the edge and it tips off. 150 frames is past
+// the point where the slip is complete at every speed the bracket visits.
+fn belt_holds(mu: float64, gy: float64, len: float64, half: float64, v: float64, h: float64) -> bool {
+  var w = physics::new(0.0, gy);
+  physics::set_fixed_dt(&mut w, h);
+  let p = physics::add_kinematic_box(&mut w, 0.0, 0.0, len, 1.0);
+  let c = physics::add_box(&mut w, 0.0, -0.76, half * 2.0, half * 2.0, 1.0);
+  physics::set_friction(&mut w, p, mu);
+  physics::set_friction(&mut w, c, mu);
+  var i: int64 = 0;
+  while i < 15 { physics::step(&mut w, h); i += 1; }
+  physics::set_platform_velocity(&mut w, p, v, 0.0);
+  i = 0;
+  let run: int64 = (if h < 0.0125 { 300 } else if h < 0.025 { 150 } else { 75 });
+  while i < run {
+    physics::step(&mut w, h);
+    // Below the platform's top face is fallen off: the platform's top is y -0.5 and nothing standing on
+    // it can be at y 0.5.
+    if physics::y(&w, c) > 0.5 { return false; }
+    i += 1;
+  }
+  return true;
+}
+
+// The belt speed at which the crate stops keeping up, by bisection. Nine halvings of a 40 unit bracket is
+// 0.08 units/s, inside the 4% the case allows for the tipping geometry the formula does not model.
+fn belt_limit(mu: float64, gy: float64, len: float64, half: float64, h: float64, rounds: int64) -> float64 {
+  var lo = 0.0;
+  var hi = 40.0;
+  var it: int64 = 0;
+  while it < rounds {
+    let mid = 0.5 * (lo + hi);
+    if belt_holds(mu, gy, len, half, mid, h) { lo = mid; } else { hi = mid; }
+    it += 1;
+  }
+  return lo;
+}
+
+// A lift carries by the normal push, not by friction, so its limit is not mu*g: it is the speed at which
+// the platform moves so far in one step that the contact no longer exists to push with. The crate has to
+// rise by the whole distance the lift travelled to count as carried.
+fn lift_holds(gy: float64, v: float64, h: float64) -> bool {
+  var w = physics::new(0.0, gy);
+  physics::set_fixed_dt(&mut w, h);
+  let p = physics::add_kinematic_box(&mut w, 0.0, 0.0, 4.0, 1.0);
+  let c = physics::add_box(&mut w, 0.0, -0.76, 0.5, 0.5, 1.0);
+  var i: int64 = 0;
+  while i < 15 { physics::step(&mut w, h); i += 1; }
+  let y0 = physics::y(&w, c);
+  physics::set_platform_velocity(&mut w, p, 0.0, -v);
+  let frames: int64 = (if h < 0.0125 { 120 } else if h < 0.025 { 60 } else { 30 });
+  i = 0;
+  while i < frames { physics::step(&mut w, h); i += 1; }
+  // One second of travel at this step size.
+  let travelled = v * h * (frames as float64);
+  return fmath::abs((physics::y(&w, c) - y0) + travelled) < 0.2;
+}
+
+fn lift_limit(gy: float64, h: float64, rounds: int64) -> float64 {
+  var lo = 0.0;
+  var hi = 2000.0;
+  var it: int64 = 0;
+  while it < rounds {
+    let mid = 0.5 * (lo + hi);
+    if lift_holds(gy, mid, h) { lo = mid; } else { hi = mid; }
+    it += 1;
+  }
+  return lo;
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (a) Two floor pieces with a 0.02 gap at x 10, tops at y 9.5, and a radius-0.4 character
+  // walking right across the seam for 240 frames at 1/60 s and 3 units/s.
+  var w = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w, 4.995, 10.0, 9.99, 1.0);
+  physics::add_static_box(&mut w, 15.005, 10.0, 9.99, 1.0);
+  var c = Char { x: 2.0, y: 9.1, r: 0.4, vy: 0.0, grounded: false };
+  var i: int64 = 0;
+  var grounded_frames: int64 = 0;
+  var min_y = 100.0;
+  var max_y = -100.0;
+  while i < 240 {
+    frame(&w, &mut c, 3.0, 1.0 / 60.0, 9.81);
+    if c.grounded { grounded_frames += 1; }
+    if c.y < min_y { min_y = c.y; }
+    if c.y > max_y { max_y = c.y; }
+    i += 1;
+  }
+  print((if grounded_frames == 240 && c.x > 10.0 && min_y > 9.09 && max_y < 9.11 { "PASS " } else { "FAIL " }) +
+    "a walk across a seam stays grounded on every frame grounded " + to_string(grounded_frames) + " of 240 x " +
+    to_string(c.x) + " y " + to_string(c.y) + " lowest " + to_string(min_y) + " highest " + to_string(max_y));
+  if !(grounded_frames == 240 && c.x > 10.0 && min_y > 9.09 && max_y < 9.11) { fails += 1; }
+
+  // (b) A wall 1 unit thick at x 8..9, and one frame whose move is 30 units long. A controller that
+  // moves by the delta and then asks what it overlaps passes through the wall; the swept cast stops
+  // the character at the wall's face.
+  var w2 = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w2, 4.0, 10.0, 8.0, 1.0);
+  let wall = physics::add_static_box(&mut w2, 8.5, 7.0, 1.0, 6.0);
+  let tunnel = physics::move_circle(&w2, 5.0, 9.1, 0.4, 30.0, 0.0, 2);
+  print((if tunnel.hits == 1 && tunnel.body == wall && tunnel.x < 8.0 && tunnel.x > 7.5 { "PASS " } else { "FAIL " }) +
+    "a frame longer than the wall is thick stops at the wall x " + to_string(tunnel.x) + " hits " +
+    to_string(tunnel.hits) + " body " + to_string(tunnel.body) + " normal " + to_string(tunnel.nx) + "," + to_string(tunnel.ny));
+  if !(tunnel.hits == 1 && tunnel.body == wall && tunnel.x < 8.0 && tunnel.x > 7.5) { fails += 1; }
+
+  // (c) A corridor that ends in a corner: a floor with its top at y 9.5 and a wall whose face is at
+  // x 12, run into diagonally from (8.0, 8.0) with a delta of (10, 10). The floor comes first - the
+  // disc's centre reaches y 9.1 at 0.11 of the move, the wall's face at 0.36 - so the character lands
+  // on the floor, slides along it into the wall and stops there: 2 hits, ending at (11.5999, 9.0999).
+  var w3 = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut w3, 4.0, 10.0, 20.0, 1.0);
+  physics::add_static_box(&mut w3, 12.5, 2.0, 1.0, 24.0);
+  let run = physics::move_circle(&w3, 8.0, 8.0, 0.4, 10.0, 10.0, 3);
+  print((if run.hits == 2 && near(run.x, 11.5999, 1.0e-3) && near(run.y, 9.0999, 1.0e-3) { "PASS " } else { "FAIL " }) +
+    "a diagonal run into a corner ends at x " + to_string(run.x) + " y " + to_string(run.y) + " hits " +
+    to_string(run.hits) + " normal " + to_string(run.nx) + "," + to_string(run.ny));
+  if !(run.hits == 2 && near(run.x, 11.5999, 1.0e-3) && near(run.y, 9.0999, 1.0e-3)) { fails += 1; }
+
+  // (d) A gentle ramp: a 220 x 20 box at (300,380) rotated -0.35 rad, so its surface normal is
+  // (-sin 0.35, -cos 0.35) = (-0.3429, -0.9394). A radius-12 disc walks right along it for 180
+  // frames at 3 units/s: the grounded cast reports the tilted normal and the character climbs.
+  var w4 = physics::new(0.0, 0.0);
+  physics::add_static_box_rot(&mut w4, 300.0, 380.0, 220.0, 20.0, -0.35);
+  var c4 = Char { x: 212.0, y: 340.0, r: 12.0, vy: 0.0, grounded: false };
+  var i4: int64 = 0;
+  var start_y = 0.0;
+  var on_ramp: int64 = 0;
+  var on_ramp_grounded: int64 = 0;
+  var ramp_nx = 0.0;
+  var ramp_ny = 0.0;
+  while i4 < 180 {
+    frame(&w4, &mut c4, 3.0, 1.0 / 60.0, 1400.0);
+    let g4 = physics::cast_circle(&w4, c4.x, c4.y, c4.r, 0.0, 0.5) ?? physics::no_ray();
+    if i4 == 20 { start_y = c4.y; }
+    if i4 > 20 && g4.fraction <= 1.0 {
+      on_ramp += 1;
+      if c4.grounded { on_ramp_grounded += 1; }
+      ramp_nx = g4.nx;
+      ramp_ny = g4.ny;
+    }
+    i4 += 1;
+  }
+  let climbed = start_y - c4.y;
+  print((if climbed > 2.5 && near(ramp_nx, -0.342898, 1.0e-3) && near(ramp_ny, -0.939373, 1.0e-3) && on_ramp_grounded == on_ramp { "PASS " } else { "FAIL " }) +
+    "a gentle ramp is walked up with a tilted ground normal climbed " + to_string(climbed) + " units, normal " +
+    to_string(ramp_nx) + "," + to_string(ramp_ny) + ", grounded on " + to_string(on_ramp_grounded) + " of " +
+    to_string(on_ramp) + " frames on it, ending at " + to_string(c4.x) + "," + to_string(c4.y));
+  if !(climbed > 2.5 && near(ramp_nx, -0.342898, 1.0e-3) && near(ramp_ny, -0.939373, 1.0e-3) && on_ramp_grounded == on_ramp) { fails += 1; }
+
+  // (e) A steep ramp: the same box rotated -1.0 rad, so the surface normal is (-0.8415, -0.5403) and
+  // the surface runs up-and-right at 57 degrees. That is flatter than the -0.75 slope limit, so the
+  // character cannot stand on it: the same walk that climbs the gentle ramp slides down this one.
+  // The start point is on the surface, worked out from the body's frame: the ramp's top surface at
+  // its centre is (300 - 8.415, 380 - 5.403) = (291.585, 374.597); the disc centre sits 12 units out
+  // along the normal at (281.5, 368.094), so it starts just above that: 368.0, not inside the ramp.
+  var w5 = physics::new(0.0, 0.0);
+  physics::add_static_box_rot(&mut w5, 300.0, 380.0, 220.0, 20.0, -1.0);
+  var c5 = Char { x: 281.5, y: 368.0, r: 12.0, vy: 0.0, grounded: false };
+  var i5: int64 = 0;
+  var y5 = 0.0;
+  var steep_nx = 0.0;
+  var steep_ny = 0.0;
+  var stood: bool = true;
+  while i5 < 20 {
+    frame(&w5, &mut c5, 3.0, 1.0 / 60.0, 1400.0);
+    if i5 == 2 { y5 = c5.y; }
+    if i5 == 5 {
+      let g5 = physics::cast_circle(&w5, c5.x, c5.y, c5.r, 0.0, 0.5) ?? physics::no_ray();
+      steep_nx = g5.nx;
+      steep_ny = g5.ny;
+      if c5.grounded { stood = true; } else { stood = false; }
+    }
+    i5 += 1;
+  }
+  let slid = c5.y - y5;
+  print((if slid > 1.0 && !stood && near(steep_nx, -0.841471, 1.0e-3) && near(steep_ny, -0.540302, 1.0e-3) { "PASS " } else { "FAIL " }) +
+    "a steep ramp is slid down instead of walked up slid " + to_string(slid) + " units downhill in 18 frames, normal " +
+    to_string(steep_nx) + "," + to_string(steep_ny) + ", held " + yn(stood) + ", ending at " + to_string(c5.x) + "," + to_string(c5.y));
+  if !(slid > 1.0 && !stood && near(steep_nx, -0.841471, 1.0e-3) && near(steep_ny, -0.540302, 1.0e-3)) { fails += 1; }
+
+  // (f) "Did I just enter this trigger": two sensor circles at (5,0) and (8,0), radius 0.5, and a
+  // radius-0.5 disc walking right at 0.5 units per frame from x 0. The centres overlap while they are
+  // 1.0 apart or closer, so the first enters at frame 8 (x 4.0), leaves at 13 (x 6.5), the second
+  // enters at 14 (x 7.0) and leaves at 19 (x 9.5). A game that diffs the overlap list by hand writes
+  // this; the module now does it.
+  var w6 = physics::new(0.0, 0.0);
+  let sa = physics::add_static_circle(&mut w6, 5.0, 0.0, 0.5);
+  let sb = physics::add_static_circle(&mut w6, 8.0, 0.0, 0.5);
+  physics::set_sensor(&mut w6, sa, true);
+  physics::set_sensor(&mut w6, sb, true);
+  var prev: Vec<int64> = Vec::new();
+  var enter_a: int64 = -1;
+  var exit_a: int64 = -1;
+  var enter_b: int64 = -1;
+  var exit_b: int64 = -1;
+  var repeats: int64 = 0;
+  var i6: int64 = 0;
+  while i6 < 40 {
+    let now = physics::overlaps_circle(&w6, (i6 as float64) * 0.5, 0.0, 0.5);
+    let enter = physics::entered(&prev, &now);
+    let leave = physics::exited(&prev, &now);
+    let again = physics::entered(&now, &now);
+    if again.len() > 0 { repeats += 1; }
+    var k: uint64 = 0;
+    while k < enter.len() {
+      if enter[k] == sa && enter_a < 0 { enter_a = i6; }
+      if enter[k] == sb && enter_b < 0 { enter_b = i6; }
+      k += 1;
+    }
+    k = 0;
+    while k < leave.len() {
+      if leave[k] == sa && exit_a < 0 { exit_a = i6; }
+      if leave[k] == sb && exit_b < 0 { exit_b = i6; }
+      k += 1;
+    }
+    prev = now;
+    i6 += 1;
+  }
+  print((if enter_a == 8 && exit_a == 13 && enter_b == 14 && exit_b == 19 && repeats == 0 { "PASS " } else { "FAIL " }) +
+    "a sensor is entered and left once, on the frames the geometry says sensor " + to_string(sa) + " entered " +
+    to_string(enter_a) + " left " + to_string(exit_a) + ", sensor " + to_string(sb) + " entered " + to_string(enter_b) +
+    " left " + to_string(exit_b) + ", repeats " + to_string(repeats));
+  if !(enter_a == 8 && exit_a == 13 && enter_b == 14 && exit_b == 19 && repeats == 0) { fails += 1; }
+
+  // (g) A sensor in the way: a checkpoint has to be walked through, a wall has to stop the character.
+  // The same radius-0.5 disc at (0,0) moving 10 units right at a sensor circle of radius 0.5 at (5,0):
+  // move_circle stops at its edge, x 3.9999, and move_circle_solid walks straight past it to x 10.
+  var w7 = physics::new(0.0, 0.0);
+  let gate = physics::add_static_circle(&mut w7, 5.0, 0.0, 0.5);
+  physics::set_sensor(&mut w7, gate, true);
+  let blocked = physics::move_circle(&w7, 0.0, 0.0, 0.5, 10.0, 0.0, 2);
+  let through = physics::move_circle_solid(&w7, 0.0, 0.0, 0.5, 10.0, 0.0, 2);
+  let cast_blocked = physics::cast_circle(&w7, 0.0, 0.0, 0.5, 10.0, 0.0) ?? physics::no_ray();
+  let cast_solid = physics::cast_circle_solid(&w7, 0.0, 0.0, 0.5, 10.0, 0.0) ?? physics::no_ray();
+  print((if blocked.hits == 1 && near(blocked.x, 3.9999, 1.0e-3) && through.hits == 0 && near(through.x, 10.0, 1.0e-12) &&
+      cast_blocked.body == gate && near(cast_blocked.x, 3.9999, 1.0e-3) && cast_solid.fraction > 1.0 { "PASS " } else { "FAIL " }) +
+    "a sensor is walked through but still seen by the query moved to " + to_string(blocked.x) + " and " + to_string(through.x) +
+    " cast body " + to_string(cast_blocked.body) + " and " + to_string(cast_solid.body) + " fraction " + to_string(cast_solid.fraction));
+  if !(blocked.hits == 1 && near(blocked.x, 3.9999, 1.0e-3) && through.hits == 0 && near(through.x, 10.0, 1.0e-12) &&
+      cast_blocked.body == gate && near(cast_blocked.x, 3.9999, 1.0e-3) && cast_solid.fraction > 1.0) { fails += 1; }
+
+  // (h) A level from a grid: 8 columns by 4 rows of 10-unit tiles, a ceiling, two walls, a two-tile
+  // platform in the middle and a floor. There are 22 solid cells - 8 + 2 + 4 + 8. Merging is per
+  // rectangle, so identical runs in consecutive rows become one taller box and the 22 cells are 5
+  // bodies: the ceiling, two walls two tiles tall (y 10..30), the middle platform at (40, 25)
+  // spanning x 30..50 and y 20..30, and the floor. Every solid cell is then point-queried, because a
+  // builder that loses a cell still returns the right body count.
+  var cells: Vec<int32> = Vec::new();
+  var row: [int32; 8] = [1, 1, 1, 1, 1, 1, 1, 1];
+  var k: int64 = 0;
+  while k < 8 { cells.push(row[k as uint64]); k += 1; }
+  row = [1, 0, 0, 0, 0, 0, 0, 1];
+  k = 0;
+  while k < 8 { cells.push(row[k as uint64]); k += 1; }
+  row = [1, 0, 0, 1, 1, 0, 0, 1];
+  k = 0;
+  while k < 8 { cells.push(row[k as uint64]); k += 1; }
+  row = [1, 1, 1, 1, 1, 1, 1, 1];
+  k = 0;
+  while k < 8 { cells.push(row[k as uint64]); k += 1; }
+  var w8 = physics::new(0.0, 0.0);
+  let ids = physics::add_tiles(&mut w8, &cells, 8, 10.0, 0.0, 0.0);
+  let mid = physics::overlaps_point(&w8, 40.0, 25.0) ?? -1;
+  let above = physics::overlaps_point(&w8, 40.0, 19.9) ?? -1;
+  let left_of = physics::overlaps_point(&w8, 29.9, 25.0) ?? -1;
+  let floor_pt = physics::overlaps_point(&w8, 5.0, 35.0) ?? -1;
+  let midb = physics::bounds(&w8, ids[3]);
+  let wallb = physics::bounds(&w8, ids[1]);
+  var solid_cells: int64 = 0;
+  var uncovered: int64 = 0;
+  var rr: int64 = 0;
+  while rr < 4 {
+    var cc: int64 = 0;
+    while cc < 8 {
+      if cells[(rr * 8 + cc) as uint64] != 0 {
+        solid_cells += 1;
+        let hit = physics::overlaps_point(&w8, (cc as float64) * 10.0 + 5.0, (rr as float64) * 10.0 + 5.0) ?? -1;
+        if hit < 0 { uncovered += 1; }
+      }
+      cc += 1;
+    }
+    rr += 1;
+  }
+  print((if ids.len() == 5 && physics::count(&w8) == 5 && solid_cells == 22 && uncovered == 0 && ids[3] == mid && near(physics::x(&w8, ids[3]), 40.0, 1.0e-12) &&
+      near(physics::y(&w8, ids[3]), 25.0, 1.0e-12) && midb[0] == 30.0 && midb[1] == 20.0 && midb[2] == 50.0 && midb[3] == 30.0 &&
+      wallb[0] == 0.0 && wallb[1] == 10.0 && wallb[2] == 10.0 && wallb[3] == 30.0 &&
+      above == -1 && left_of == -1 && floor_pt == ids[4] { "PASS " } else { "FAIL " }) +
+    "a grid merges into rectangles bodies " + to_string(ids.len()) + " solids " + to_string(physics::count(&w8)) +
+    " middle " + to_string(mid) + " at " + to_string(physics::x(&w8, ids[3])) + "," + to_string(physics::y(&w8, ids[3])) +
+    " span " + to_string(midb[0]) + ".." + to_string(midb[2]) + " x " + to_string(midb[1]) + ".." + to_string(midb[3]) +
+    " wall y " + to_string(wallb[1]) + ".." + to_string(wallb[3]) +
+    " above " + to_string(above) + " left " + to_string(left_of) + " floor " + to_string(floor_pt) +
+    " solid cells " + to_string(solid_cells) + " uncovered " + to_string(uncovered));
+  if !(ids.len() == 5 && physics::count(&w8) == 5 && solid_cells == 22 && uncovered == 0 && ids[3] == mid && near(physics::x(&w8, ids[3]), 40.0, 1.0e-12) &&
+      near(physics::y(&w8, ids[3]), 25.0, 1.0e-12) && midb[0] == 30.0 && midb[1] == 20.0 && midb[2] == 50.0 && midb[3] == 30.0 &&
+      wallb[0] == 0.0 && wallb[1] == 10.0 && wallb[2] == 10.0 && wallb[3] == 30.0 &&
+      above == -1 && left_of == -1 && floor_pt == ids[4]) { fails += 1; }
+
+  // (i) A room shell the way a level editor would draw it: 34 columns by 23 rows of 20-unit tiles,
+  // a ceiling row, a floor row and a wall one tile thick at each side. 782 cells, 110 of them solid.
+  // One box per cell is 110 bodies, one box per row-run is 44, and merging identical runs downward
+  // makes it 4 - the same four boxes the demo used to place by hand, from one grid call.
+  var room: Vec<int32> = Vec::new();
+  var ry: int64 = 0;
+  while ry < 23 {
+    var rx: int64 = 0;
+    while rx < 34 {
+      let solid = ry == 0 || ry == 22 || rx == 0 || rx == 33;
+      room.push((if solid { 1 } else { 0 }));
+      rx += 1;
+    }
+    ry += 1;
+  }
+  var wr = physics::new(0.0, 0.0);
+  let rids = physics::add_tiles(&mut wr, &room, 34, 20.0, 20.0, 10.0);
+  let ceilb = physics::bounds(&wr, rids[0]);
+  let wallb2 = physics::bounds(&wr, rids[1]);
+  let floorb = physics::bounds(&wr, rids[3]);
+  print((if rids.len() == 4 && physics::count(&wr) == 4 && ceilb[0] == 20.0 && ceilb[1] == 10.0 && ceilb[2] == 700.0 && ceilb[3] == 30.0 &&
+      wallb2[0] == 20.0 && wallb2[1] == 30.0 && wallb2[2] == 40.0 && wallb2[3] == 450.0 &&
+      floorb[1] == 450.0 && floorb[3] == 470.0 { "PASS " } else { "FAIL " }) +
+    "a room shell from one grid bodies " + to_string(rids.len()) + " solids " + to_string(physics::count(&wr)) +
+    " ceiling " + to_string(ceilb[0]) + ".." + to_string(ceilb[2]) + " x " + to_string(ceilb[1]) + ".." + to_string(ceilb[3]) +
+    " wall " + to_string(wallb2[0]) + ".." + to_string(wallb2[2]) + " x " + to_string(wallb2[1]) + ".." + to_string(wallb2[3]) +
+    " floor top " + to_string(floorb[1]) + " bottom " + to_string(floorb[3]));
+  if !(rids.len() == 4 && physics::count(&wr) == 4 && ceilb[0] == 20.0 && ceilb[1] == 10.0 && ceilb[2] == 700.0 && ceilb[3] == 30.0 &&
+      wallb2[0] == 20.0 && wallb2[1] == 30.0 && wallb2[2] == 40.0 && wallb2[3] == 450.0 &&
+      floorb[1] == 450.0 && floorb[3] == 470.0) { fails += 1; }
+
+  // (j) A one-way platform: a box at (50, 40), 40 x 10, so its top face is y 35 and its bottom 45.
+  // A disc jumps up through it, lands on it, walks through it sideways, and falls through it when the
+  // game asks for that instead - the drop-through key, which is where hand-rolled versions break.
+  var wo = physics::new(0.0, 0.0);
+  let ow = physics::add_oneway_box(&mut wo, 50.0, 40.0, 40.0, 10.0);
+  let jump = physics::move_circle_solid(&wo, 50.0, 60.0, 2.0, 0.0, -30.0, 2);
+  let land = physics::move_circle_solid(&wo, 50.0, 20.0, 2.0, 0.0, 30.0, 2);
+  let side = physics::move_circle_solid(&wo, 10.0, 40.0, 2.0, 60.0, 0.0, 2);
+  let drop = physics::move_circle_through(&wo, 50.0, 32.9999, 2.0, 0.0, 20.0, 2);
+  let probe = physics::cast_circle_solid(&wo, 50.0, 30.0, 2.0, 0.0, 10.0) ?? physics::no_ray();
+  let probe_up = physics::cast_circle_solid(&wo, 50.0, 60.0, 2.0, 0.0, -30.0) ?? physics::no_ray();
+  let ray_dn = physics::raycast(&wo, 50.0, 10.0, 0.0, 60.0) ?? physics::no_ray();
+  let ray_up = physics::raycast(&wo, 50.0, 60.0, 0.0, -40.0) ?? physics::no_ray();
+  print((if ow >= 0 && physics::is_one_way(&wo, ow) && near(jump.y, 30.0, 1.0e-12) && jump.hits == 0 &&
+      near(land.y, 32.9999, 1.0e-12) && land.hits == 1 && land.ny == -1.0 &&
+      near(side.x, 70.0, 1.0e-12) && side.hits == 0 &&
+      near(drop.y, 52.9999, 1.0e-12) && drop.hits == 0 &&
+      near(probe.fraction, 0.3, 1.0e-12) && probe.body == ow && probe_up.fraction > 1.0 &&
+      near(ray_dn.fraction, 25.0 / 60.0, 1.0e-12) && ray_up.fraction > 1.0 { "PASS " } else { "FAIL " }) +
+    "a one-way platform up y " + to_string(jump.y) + " hits " + to_string(jump.hits) +
+    " land y " + to_string(land.y) + " hits " + to_string(land.hits) +
+    " side x " + to_string(side.x) + " hits " + to_string(side.hits) +
+    " drop y " + to_string(drop.y) + " hits " + to_string(drop.hits) +
+    " probe " + to_string(probe.fraction) + " probe up " + to_string(probe_up.fraction) +
+    " ray down " + to_string(ray_dn.fraction) + " ray up " + to_string(ray_up.fraction));
+  if !(ow >= 0 && physics::is_one_way(&wo, ow) && near(jump.y, 30.0, 1.0e-12) && jump.hits == 0 &&
+      near(land.y, 32.9999, 1.0e-12) && land.hits == 1 && land.ny == -1.0 &&
+      near(side.x, 70.0, 1.0e-12) && side.hits == 0 &&
+      near(drop.y, 52.9999, 1.0e-12) && drop.hits == 0 &&
+      near(probe.fraction, 0.3, 1.0e-12) && probe.body == ow && probe_up.fraction > 1.0 &&
+      near(ray_dn.fraction, 25.0 / 60.0, 1.0e-12) && ray_up.fraction > 1.0) { fails += 1; }
+
+  // (k) A cast going up sees what is above it. The swept box used to be built by adding the motion to
+  // the start point only, so a disc casting upward matched nothing at any length: a character jumped
+  // through a ceiling and the one-way platform's "jump through from below" passed for the wrong
+  // reason. A solid box at (50, 40), 40 x 10, bottom face y 45: a 30-unit upward cast from y 60 hits at
+  // fraction 0.4333 (13 units of travel) and a 60-unit one at 0.2166, and the move stops at y 47.0001.
+  var wc = physics::new(0.0, 0.0);
+  let cb = physics::add_static_box(&mut wc, 50.0, 40.0, 40.0, 10.0);
+  let up30 = physics::cast_circle_solid(&wc, 50.0, 60.0, 2.0, 0.0, -30.0) ?? physics::no_ray();
+  let up60 = physics::cast_circle_solid(&wc, 50.0, 60.0, 2.0, 0.0, -60.0) ?? physics::no_ray();
+  let left = physics::cast_circle_solid(&wc, 90.0, 40.0, 2.0, -60.0, 0.0) ?? physics::no_ray();
+  let mvup = physics::move_circle_solid(&wc, 50.0, 60.0, 2.0, 0.0, -30.0, 2);
+  print((if cb >= 0 && near(up30.fraction, 13.0 / 30.0, 1.0e-12) && up30.body == cb && up30.ny == 1.0 &&
+      near(up60.fraction, 13.0 / 60.0, 1.0e-12) && near(left.fraction, 18.0 / 60.0, 1.0e-12) &&
+      near(mvup.y, 47.0001, 1.0e-12) && mvup.hits == 1 { "PASS " } else { "FAIL " }) +
+    "a cast upward sees the ceiling up30 " + to_string(up30.fraction) + " body " + to_string(up30.body) +
+    " up60 " + to_string(up60.fraction) + " left " + to_string(left.fraction) +
+    " move up y " + to_string(mvup.y) + " hits " + to_string(mvup.hits) + " ny " + to_string(up30.ny));
+  if !(cb >= 0 && near(up30.fraction, 13.0 / 30.0, 1.0e-12) && up30.body == cb && up30.ny == 1.0 &&
+      near(up60.fraction, 13.0 / 60.0, 1.0e-12) && near(left.fraction, 18.0 / 60.0, 1.0e-12) &&
+      near(mvup.y, 47.0001, 1.0e-12) && mvup.hits == 1) { fails += 1; }
+
+  // (l) A disc resting exactly on the floor can move away from it. The cast reported a contact at
+  // fraction 0 with the floor's normal, and a contact is only a hit if the sweep is moving into the
+  // face - without that rule the character's own upward move was blocked by the surface it stood on,
+  // so a jump from the ground never left the ground. Floor box at (0, 10), 40 x 20, top face y 0, disc
+  // radius 2 resting at y -2 exactly.
+  var wr2 = physics::new(0.0, 0.0);
+  let fb = physics::add_static_box(&mut wr2, 0.0, 10.0, 40.0, 20.0);
+  let away = physics::move_circle_solid(&wr2, 0.0, -2.0, 2.0, 0.0, -5.0, 2);
+  let into = physics::move_circle_solid(&wr2, 0.0, -2.0, 2.0, 0.0, 5.0, 2);
+  let castup = physics::cast_circle_solid(&wr2, 0.0, -2.0, 2.0, 0.0, -5.0) ?? physics::no_ray();
+  let castdn = physics::cast_circle_solid(&wr2, 0.0, -2.0, 2.0, 0.0, 5.0) ?? physics::no_ray();
+  print((if fb >= 0 && near(away.y, -7.0, 1.0e-12) && away.hits == 0 &&
+      near(into.y, -2.0001, 1.0e-12) && into.hits == 1 && into.ny == -1.0 &&
+      castup.fraction > 1.0 && near(castdn.fraction, 0.0, 1.0e-12) && castdn.ny == -1.0 { "PASS " } else { "FAIL " }) +
+    "a disc resting on the floor can move away away y " + to_string(away.y) + " hits " + to_string(away.hits) +
+    " into y " + to_string(into.y) + " hits " + to_string(into.hits) +
+    " cast up " + to_string(castup.fraction) + " cast down " + to_string(castdn.fraction));
+  if !(fb >= 0 && near(away.y, -7.0, 1.0e-12) && away.hits == 0 &&
+      near(into.y, -2.0001, 1.0e-12) && into.hits == 1 && into.ny == -1.0 &&
+      castup.fraction > 1.0 && near(castdn.fraction, 0.0, 1.0e-12) && castdn.ny == -1.0) { fails += 1; }
+
+  // (m) A moving platform: ground_body names what a disc stands on, and move_platform shifts it. A
+  // platform 40 x 10 at the origin has its top face at y -5, and a radius-2 disc resting at (0, -7) is
+  // on it. Moving the platform 30 units right leaves the disc behind, which is the point: the module
+  // gives the id and the delta, and the caller carries the character by the same delta.
+  var wmv = physics::new(0.0, 0.0);
+  let plat = physics::add_static_box(&mut wmv, 0.0, 0.0, 40.0, 10.0);
+  let under = physics::ground_body(&wmv, 0.0, -7.0, 2.0, 0.5, -0.9);
+  let moved = physics::move_platform(&mut wmv, plat, 30.0, 0.0);
+  let after = physics::ground_body(&wmv, 0.0, -7.0, 2.0, 0.5, -0.9);
+  let carried = physics::ground_body(&wmv, 30.0, -7.0, 2.0, 0.5, -0.9);
+  let pb = physics::bounds(&wmv, plat);
+  print((if plat >= 0 && under == plat && moved && after == -1 && carried == plat &&
+      near(physics::x(&wmv, plat), 30.0, 1.0e-12) && pb[0] == 10.0 && pb[2] == 50.0 { "PASS " } else { "FAIL " }) +
+    "a moving platform stands-on " + to_string(under) + " moved " + yn(moved) +
+    " left behind " + to_string(after) + " carried " + to_string(carried) +
+    " at x " + to_string(physics::x(&wmv, plat)) + " spans " + to_string(pb[0]) + ".." + to_string(pb[2]));
+  if !(plat >= 0 && under == plat && moved && after == -1 && carried == plat &&
+      near(physics::x(&wmv, plat), 30.0, 1.0e-12) && pb[0] == 10.0 && pb[2] == 50.0) { fails += 1; }
+
+  // (n) A step a character walks up. Floor 40 x 20 at (20, 10) with its top at y 0, and a step box
+  // 60 x 6 at (70, -3) whose top is at y -6, so the face the disc meets is 6 units tall. A radius-2 disc
+  // at (0, -2) walking 40 units right is stopped at x 37.9999 by that face; with step 8 the same walk
+  // rises over it and lands on the step at y -8.0001, and with step 4 it is refused and the blocked
+  // result comes back unchanged - the control that shows the number is the height, not the call.
+  var wst = physics::new(0.0, 0.0);
+  physics::add_static_box(&mut wst, 20.0, 10.0, 40.0, 20.0);
+  let lip = physics::add_static_box(&mut wst, 70.0, -3.0, 60.0, 6.0);
+  let nostep = physics::move_circle_solid(&wst, 0.0, -2.0, 2.0, 40.0, 0.0, 2);
+  let upstep = physics::move_circle_step(&wst, 0.0, -2.0, 2.0, 40.0, 0.0, 2, 8.0);
+  let small = physics::move_circle_step(&wst, 0.0, -2.0, 2.0, 40.0, 0.0, 2, 4.0);
+  let onlip = physics::ground_body(&wst, upstep.x, upstep.y, 2.0, 0.5, -0.9);
+  print((if lip >= 0 && near(nostep.x, 37.9999, 1.0e-3) && nostep.hits == 1 &&
+      near(upstep.x, 40.0, 1.0e-3) && near(upstep.y, -8.0001, 1.0e-3) && upstep.hits == 2 &&
+      onlip == lip && near(small.x, 37.9999, 1.0e-3) && near(small.y, -2.0, 1.0e-12) { "PASS " } else { "FAIL " }) +
+    "a step walked up blocked at x " + to_string(nostep.x) + " hits " + to_string(nostep.hits) +
+    " stepped to x " + to_string(upstep.x) + " y " + to_string(upstep.y) + " standing on " + to_string(onlip) +
+    " too tall refused x " + to_string(small.x) + " y " + to_string(small.y));
+  if !(lip >= 0 && near(nostep.x, 37.9999, 1.0e-3) && nostep.hits == 1 &&
+      near(upstep.x, 40.0, 1.0e-3) && near(upstep.y, -8.0001, 1.0e-3) && upstep.hits == 2 &&
+      onlip == lip && near(small.x, 37.9999, 1.0e-3) && near(small.y, -2.0, 1.0e-12)) { fails += 1; }
+
+  // (o) What a body is touching. A 6 x 6 box at (0, -3) rests on a static floor 40 x 20 at (0, 10),
+  // so the pair list holds one pair and each body names the other. A third static box at (200, 0) is
+  // far away and touches nothing - the control that the answer is the contact list and not the world.
+  var wco = physics::new(0.0, 300.0);
+  let cfloor = physics::add_static_box(&mut wco, 0.0, 10.0, 40.0, 20.0);
+  let cbox = physics::add_box(&mut wco, 0.0, -3.0, 6.0, 6.0, 1.0);
+  let cfar = physics::add_static_box(&mut wco, 200.0, 0.0, 10.0, 10.0);
+  var cs: int64 = 0;
+  while cs < 30 { physics::step(&mut wco, 1.0 / 60.0); cs += 1; }
+  let tb = physics::contacts_of(&wco, cbox);
+  let tf = physics::contacts_of(&wco, cfloor);
+  let tz = physics::contacts_of(&wco, cfar);
+  let tn = physics::contact_normal_y(&wco, cfloor, cbox);
+  print((if physics::pair_count(&wco) == 1 && tb.len() == 1 && tb[0] == cfloor &&
+      tf.len() == 1 && tf[0] == cbox && tz.len() == 0 && near(tn, -1.0, 1.0e-9) { "PASS " } else { "FAIL " }) +
+    "contacts of the box " + to_string(tb.len()) + " -> " + (if tb.len() > 0 { to_string(tb[0]) } else { "none" }) +
+    " of the floor " + to_string(tf.len()) + " -> " + (if tf.len() > 0 { to_string(tf[0]) } else { "none" }) +
+    " of the far box " + to_string(tz.len()) + " normal y " + to_string(tn));
+  if !(physics::pair_count(&wco) == 1 && tb.len() == 1 && tb[0] == cfloor &&
+      tf.len() == 1 && tf[0] == cbox && tz.len() == 0 && near(tn, -1.0, 1.0e-9)) { fails += 1; }
+
+  // (p) A crate riding a lift at 0.5 units per frame - 30 units/s. A kinematic box 40 x 10 at the
+  // origin has its top face at y -5 and a 6 x 6 crate at (0, -8) rests on it; 300 steps put the crate
+  // to sleep. The lift then rises 60 frames and the crate must still be on it: centre at -38.0, gap
+  // 0.0, and awake. Nothing in this case calls wake - the sweep in move_platform is what makes the
+  // flag follow the motion, and deleting the sweep makes the case fail on the gap and the flag both.
+  var wsw = physics::new(0.0, 300.0);
+  let swlift = physics::add_kinematic_box(&mut wsw, 0.0, 0.0, 40.0, 10.0);
+  let swcrate = physics::add_box(&mut wsw, 0.0, -8.0, 6.0, 6.0, 1.0);
+  var sws: int64 = 0;
+  while sws < 200 { physics::step(&mut wsw, 1.0 / 60.0); sws += 1; }
+  let sw_slept = physics::is_sleeping(&wsw, swcrate);
+  var swf: int64 = 0;
+  while swf < 60 {
+    physics::move_platform(&mut wsw, swlift, 0.0, -0.5);
+    physics::step(&mut wsw, 1.0 / 60.0);
+    swf += 1;
+  }
+  let sw_cy = physics::y(&wsw, swcrate);
+  let sw_gap = (sw_cy + 3.0) - (physics::y(&wsw, swlift) - 5.0);
+  let sw_awake = !physics::is_sleeping(&wsw, swcrate);
+  print((if swlift >= 0 && swcrate >= 0 && sw_slept && near(sw_cy, -38.0, 1.0e-3) &&
+      near(sw_gap, 0.0, 1.0e-3) && sw_awake && physics::pair_count(&wsw) > 0 { "PASS " } else { "FAIL " }) +
+    "a crate rides a lift at 30 units/s slept " + yn(sw_slept) + " crate y " + to_string(sw_cy) +
+    " gap " + to_string(sw_gap) + " awake " + yn(sw_awake));
+  if !(swlift >= 0 && swcrate >= 0 && sw_slept && near(sw_cy, -38.0, 1.0e-3) &&
+      near(sw_gap, 0.0, 1.0e-3) && sw_awake && physics::pair_count(&wsw) > 0) { fails += 1; }
+
+  // (q) The same lift at 1 unit per frame - 60 units/s, the speed at which the old teleport left the
+  // crate behind asleep and the wake alone lost it 113.85 units below the platform. The sweep carries
+  // it at any speed because it displaces the crate by the overlap instead of letting penetration
+  // correction pick a face: centre -68.0, gap 0.0, awake.
+  var wf = physics::new(0.0, 300.0);
+  let flift = physics::add_kinematic_box(&mut wf, 0.0, 0.0, 40.0, 10.0);
+  let fcrate = physics::add_box(&mut wf, 0.0, -8.0, 6.0, 6.0, 1.0);
+  var fs: int64 = 0;
+  while fs < 200 { physics::step(&mut wf, 1.0 / 60.0); fs += 1; }
+  var ff: int64 = 0;
+  while ff < 60 {
+    physics::move_platform(&mut wf, flift, 0.0, -1.0);
+    physics::step(&mut wf, 1.0 / 60.0);
+    ff += 1;
+  }
+  let fcy = physics::y(&wf, fcrate);
+  let fgap = (fcy + 3.0) - (physics::y(&wf, flift) - 5.0);
+  let fawake = !physics::is_sleeping(&wf, fcrate);
+  print((if flift >= 0 && fcrate >= 0 && near(fcy, -68.0, 1.0e-3) && near(fgap, 0.0, 1.0e-3) &&
+      fawake && physics::pair_count(&wf) > 0 { "PASS " } else { "FAIL " }) +
+    "a crate rides a lift at 60 units/s crate y " + to_string(fcy) + " gap " + to_string(fgap) +
+    " awake " + yn(fawake));
+  if !(flift >= 0 && fcrate >= 0 && near(fcy, -68.0, 1.0e-3) && near(fgap, 0.0, 1.0e-3) &&
+      fawake && physics::pair_count(&wf) > 0) { fails += 1; }
+
+  // (r) The control for both: a crate standing on the floor 50 units to the right of a lift that rises
+  // the same 60 frames. The sweep moves what was resting on the face it moves into and nothing else,
+  // so this crate must not move at all and must stay asleep - a sweep that woke or nudged the world
+  // would pass (p) and (q) and fail here.
+  var wctl = physics::new(0.0, 300.0);
+  physics::add_static_box(&mut wctl, 30.0, 10.0, 60.0, 20.0);
+  let ctl_lift = physics::add_kinematic_box(&mut wctl, -40.0, 0.0, 40.0, 10.0);
+  let ctl_crate = physics::add_box(&mut wctl, 30.0, -3.0, 6.0, 6.0, 1.0);
+  var cts: int64 = 0;
+  while cts < 200 { physics::step(&mut wctl, 1.0 / 60.0); cts += 1; }
+  let c_before = physics::y(&wctl, ctl_crate);
+  var ctf: int64 = 0;
+  while ctf < 60 {
+    physics::move_platform(&mut wctl, ctl_lift, 0.0, -1.0);
+    physics::step(&mut wctl, 1.0 / 60.0);
+    ctf += 1;
+  }
+  let c_after = physics::y(&wctl, ctl_crate);
+  print((if ctl_lift >= 0 && ctl_crate >= 0 && near(c_after, c_before, 1.0e-6) &&
+      physics::is_sleeping(&wctl, ctl_crate) { "PASS " } else { "FAIL " }) +
+    "a crate beside a rising lift stays put before y " + to_string(c_before) + " after y " + to_string(c_after) +
+    " asleep " + yn(physics::is_sleeping(&wctl, ctl_crate)) + " lift y " + to_string(physics::y(&wctl, ctl_lift)));
+  if !(ctl_lift >= 0 && ctl_crate >= 0 && near(c_after, c_before, 1.0e-6) &&
+      physics::is_sleeping(&wctl, ctl_crate)) { fails += 1; }
+
+  // (s) A step assist on a kerb BELOW the origin, the orientation a game that builds its world
+  // downward actually has. Floor 60 x 20 at (0, 20) with its top at y 10; a disc R 3 rests at y 7.
+  // A kerb 40 x 4 at (30, 8) has its top at y 6, four above the floor, and its left face at x 10.
+  // Walking right in 1-unit steps with a step up of 6 must climb it; the same walk with a step up of
+  // 0 must stop at the face. The second is the control: a step assist that never refuses to climb
+  // would pass the first and fail here.
+  var wk = physics::new(0.0, 300.0);
+  physics::add_static_box(&mut wk, 0.0, 20.0, 60.0, 20.0);
+  physics::add_static_box(&mut wk, 30.0, 8.0, 40.0, 4.0);
+  var kx = 0.0;
+  var ky = 7.0;
+  var kf: int64 = 0;
+  var khits: int64 = 0;
+  while kf < 40 {
+    let m = physics::move_circle_step(&wk, kx, ky, 3.0, 1.0, 0.0, 2, 6.0);
+    kx = m.x; ky = m.y; khits = khits + m.hits;
+    kf += 1;
+  }
+  print((if near(ky, 3.0, 0.1) && kx > 20.0 { "PASS " } else { "FAIL " }) +
+    "a disc below the origin climbs a kerb it walks into x " + to_string(kx) + " y " + to_string(ky) +
+    " hits " + to_string(khits));
+  if !(near(ky, 3.0, 0.1) && kx > 20.0) { fails += 1; }
+
+  // (t) The control for (s): the same kerb, the same walk, no step up. The disc must stop at the
+  // kerb face and stay on the floor.
+  var wct = physics::new(0.0, 300.0);
+  physics::add_static_box(&mut wct, 0.0, 20.0, 60.0, 20.0);
+  physics::add_static_box(&mut wct, 30.0, 8.0, 40.0, 4.0);
+  var cx2 = 0.0;
+  var cy2 = 7.0;
+  var cf: int64 = 0;
+  while cf < 40 {
+    let m2 = physics::move_circle_step(&wct, cx2, cy2, 3.0, 1.0, 0.0, 2, 0.0);
+    cx2 = m2.x; cy2 = m2.y;
+    cf += 1;
+  }
+  print((if near(cy2, 7.0, 1.0e-3) && cx2 < 10.0 { "PASS " } else { "FAIL " }) +
+    "the control: with no step up the same disc stops at the kerb x " + to_string(cx2) + " y " + to_string(cy2));
+  if !(near(cy2, 7.0, 1.0e-3) && cx2 < 10.0) { fails += 1; }
+
+  // (u) A revolute joint holds a bar to a pivot. A static post 10 x 10 at (0, 0) and a bar 8 x 40 at
+  // (0, 30), hinged at the pivot (0, 0) - the bar's top end. After 180 frames the bar still hangs with
+  // its centre 30.0 from the pivot. The control is the same bar with no joint: it falls, and its
+  // distance from the pivot passes 1300. A joint that never constrained anything would pass the first
+  // only if the bar never moved at all, which the control rules out.
+  var wj = physics::new(0.0, 300.0);
+  let post = physics::add_static_box(&mut wj, 0.0, 0.0, 10.0, 10.0);
+  let arm = physics::add_box(&mut wj, 0.0, 30.0, 8.0, 40.0, 1.0);
+  let rj = physics::add_revolute_joint(&mut wj, post, arm, 0.0, 0.0);
+  var jf: int64 = 0;
+  while jf < 180 { physics::step(&mut wj, 1.0 / 60.0); jf += 1; }
+  let hx = physics::x(&wj, arm);
+  let hy = physics::y(&wj, arm);
+  let hold = sqrtf(hx * hx + hy * hy);
+  var wjn = physics::new(0.0, 300.0);
+  physics::add_static_box(&mut wjn, 0.0, 0.0, 10.0, 10.0);
+  let arm_n = physics::add_box(&mut wjn, 0.0, 30.0, 8.0, 40.0, 1.0);
+  jf = 0;
+  while jf < 180 { physics::step(&mut wjn, 1.0 / 60.0); jf += 1; }
+  let nx2 = physics::x(&wjn, arm_n);
+  let ny2 = physics::y(&wjn, arm_n);
+  let fell = sqrtf(nx2 * nx2 + ny2 * ny2);
+  print((if rj >= 0 && near(hold, 30.0, 0.01) && fell > 1300.0 { "PASS " } else { "FAIL " }) +
+    "a revolute joint holds a bar at its pivot distance " + to_string(hold) +
+    " control with no joint " + to_string(fell));
+  if !(rj >= 0 && near(hold, 30.0, 0.01) && fell > 1300.0) { fails += 1; }
+
+  // (v) A distance joint holds two bodies 46 apart. A static hook circle R 4 at (0, 0) and a link
+  // circle R 10 at (0, 46), joined at length 46. After 180 frames the link is still 46.0 from the hook.
+  // The control drops the link with no joint and it passes 1300 from the hook.
+  var wd = physics::new(0.0, 300.0);
+  let hook = physics::add_static_circle(&mut wd, 0.0, 0.0, 4.0);
+  let link = physics::add_circle(&mut wd, 0.0, 46.0, 10.0, 1.0);
+  let dj = physics::add_distance_joint(&mut wd, hook, link, 0.0, 0.0, 0.0, 46.0, 46.0);
+  jf = 0;
+  while jf < 180 { physics::step(&mut wd, 1.0 / 60.0); jf += 1; }
+  let lx = physics::x(&wd, link);
+  let ly = physics::y(&wd, link);
+  let kept = sqrtf(lx * lx + ly * ly);
+  var wdn = physics::new(0.0, 300.0);
+  physics::add_static_circle(&mut wdn, 0.0, 0.0, 4.0);
+  let link_n = physics::add_circle(&mut wdn, 0.0, 46.0, 10.0, 1.0);
+  jf = 0;
+  while jf < 180 { physics::step(&mut wdn, 1.0 / 60.0); jf += 1; }
+  let nlx = physics::x(&wdn, link_n);
+  let nly = physics::y(&wdn, link_n);
+  let dropped = sqrtf(nlx * nlx + nly * nly);
+  print((if dj >= 0 && near(kept, 46.0, 0.01) && dropped > 1300.0 { "PASS " } else { "FAIL " }) +
+    "a distance joint holds two bodies at its length " + to_string(kept) +
+    " control with no joint " + to_string(dropped));
+  if !(dj >= 0 && near(kept, 46.0, 0.01) && dropped > 1300.0) { fails += 1; }
+
+  // (w) A character standing on a rising platform is carried, which is the one line the module asks a
+  // game to write: ground_body names the platform before the move, and the same delta the platform
+  // moves by is added to the character. A kinematic box 100 x 10 at (0, 0) rises 1 unit per frame for
+  // 60 frames with a disc R 17 resting on its top face. Carried, the disc ends with a gap of 0.0 to the
+  // face; without the carry it is left behind and the gap is -650.0.
+  var wcw = physics::new(0.0, 1200.0);
+  let cplat = physics::add_kinematic_box(&mut wcw, 0.0, 0.0, 100.0, 10.0);
+  var ccx = 0.0;
+  var ccy = -5.0 - 17.0;
+  var cvy = 0.0;
+  var cwf: int64 = 0;
+  while cwf < 60 {
+    let cg = physics::ground_body(&wcw, ccx, ccy, 17.0, 17.15, -0.75);
+    if cg >= 0 && cvy >= 0.0 { cvy = 0.0; }
+    else {
+      cvy = cvy + 1200.0 * (1.0 / 60.0);
+      let cfall = physics::move_circle_solid(&wcw, ccx, ccy, 17.0, 0.0, cvy * (1.0 / 60.0), 2);
+      ccx = cfall.x; ccy = cfall.y;
+      if cfall.hits > 0 && (cfall.ny <= -0.75 || (cvy < 0.0 && cfall.ny > 0.0)) { cvy = 0.0; }
+    }
+    physics::move_platform(&mut wcw, cplat, 0.0, -1.0);
+    if cg == cplat { ccy = ccy - 1.0; }
+    physics::step(&mut wcw, 1.0 / 60.0);
+    cwf += 1;
+  }
+  let cgap = (physics::y(&wcw, cplat) - 5.0) - (ccy + 17.0);
+  // the control: the same frame, the same platform, no carry
+  var wnc = physics::new(0.0, 1200.0);
+  let nplat = physics::add_kinematic_box(&mut wnc, 0.0, 0.0, 100.0, 10.0);
+  var ncx = 0.0;
+  var ncy = -5.0 - 17.0;
+  var nvy = 0.0;
+  cwf = 0;
+  while cwf < 60 {
+    let ng = physics::ground_body(&wnc, ncx, ncy, 17.0, 17.15, -0.75);
+    if ng >= 0 && nvy >= 0.0 { nvy = 0.0; }
+    else {
+      nvy = nvy + 1200.0 * (1.0 / 60.0);
+      let nfall = physics::move_circle_solid(&wnc, ncx, ncy, 17.0, 0.0, nvy * (1.0 / 60.0), 2);
+      ncx = nfall.x; ncy = nfall.y;
+      if nfall.hits > 0 && (nfall.ny <= -0.75 || (nvy < 0.0 && nfall.ny > 0.0)) { nvy = 0.0; }
+    }
+    physics::move_platform(&mut wnc, nplat, 0.0, -1.0);
+    physics::step(&mut wnc, 1.0 / 60.0);
+    cwf += 1;
+  }
+  let ngap = (physics::y(&wnc, nplat) - 5.0) - (ncy + 17.0);
+  print((if near(cgap, 0.0, 0.01) && ngap < -600.0 { "PASS " } else { "FAIL " }) +
+    "a character on a rising platform is carried by ground_body plus the same delta gap " + to_string(cgap) +
+    " control with no carry gap " + to_string(ngap));
+  if !(near(cgap, 0.0, 0.01) && ngap < -600.0) { fails += 1; }
+
+  // (x) The character's carry depends on the order of two calls, and the module owns the rule. A
+  // kinematic box 100 x 10 at (0, 0) rises 1 unit per frame under a character R 17 started half a unit
+  // above its face. Stepping the character first and moving the platform second, which is the order
+  // step_character documents, the character rides: the gap to the face stays at -0.5 for all 60 frames.
+  // Moving the platform first and stepping the character second loses the delta before it can be
+  // applied - the platform has already risen into the character, the cast starts inside a shape and
+  // finds nothing - and the character falls to a gap of -669.5.
+  var wch = physics::new(0.0, 1200.0);
+  let hplat = physics::add_kinematic_box(&mut wch, 0.0, 0.0, 100.0, 10.0);
+  var hc = physics::character(0.0, -5.0 - 17.0 - 0.5, 17.0);
+  var hf: int64 = 0;
+  while hf < 60 {
+    physics::step_character(&mut wch, &mut hc, 0.0, 1.0 / 60.0, false, false);
+    physics::move_platform(&mut wch, hplat, 0.0, -1.0);
+    physics::step(&mut wch, 1.0 / 60.0);
+    hf += 1;
+  }
+  let hgap = (physics::y(&wch, hplat) - 5.0) - (hc.y + 17.0);
+  var wbr = physics::new(0.0, 1200.0);
+  let bplat = physics::add_kinematic_box(&mut wbr, 0.0, 0.0, 100.0, 10.0);
+  var bc = physics::character(0.0, -5.0 - 17.0 - 0.5, 17.0);
+  hf = 0;
+  while hf < 60 {
+    physics::move_platform(&mut wbr, bplat, 0.0, -1.0);
+    physics::step_character(&mut wbr, &mut bc, 0.0, 1.0 / 60.0, false, false);
+    physics::step(&mut wbr, 1.0 / 60.0);
+    hf += 1;
+  }
+  let bgap = (physics::y(&wbr, bplat) - 5.0) - (bc.y + 17.0);
+  print((if near(hgap, -0.5, 0.1) && bgap < -600.0 { "PASS " } else { "FAIL " }) +
+    "a character rides a platform when it steps first gap " + to_string(hgap) +
+    " and falls behind when the platform moves first gap " + to_string(bgap));
+  if !(near(hgap, -0.5, 0.1) && bgap < -600.0) { fails += 1; }
+
+  // (y) The drop key routes the probe and the fall through the through-variants, and the module owns
+  // that routing. A one-way box 200 x 10 at (0, 0) with a character R 17 resting on its face at y -22.5:
+  // with drop held for 30 frames it falls through to y 132.5, and with drop up it stays at -22.5. A
+  // controller that took the solid path with the key held would stay on the face and fail here.
+  var wdr = physics::new(0.0, 1200.0);
+  physics::add_oneway_box(&mut wdr, 0.0, 0.0, 200.0, 10.0);
+  var dc = physics::character(0.0, -5.0 - 17.0 - 0.5, 17.0);
+  hf = 0;
+  while hf < 30 {
+    physics::step_character(&mut wdr, &mut dc, 0.0, 1.0 / 60.0, true, false);
+    physics::step(&mut wdr, 1.0 / 60.0);
+    hf += 1;
+  }
+  var wdn2 = physics::new(0.0, 1200.0);
+  physics::add_oneway_box(&mut wdn2, 0.0, 0.0, 200.0, 10.0);
+  var uc = physics::character(0.0, -5.0 - 17.0 - 0.5, 17.0);
+  hf = 0;
+  while hf < 30 {
+    physics::step_character(&mut wdn2, &mut uc, 0.0, 1.0 / 60.0, false, false);
+    physics::step(&mut wdn2, 1.0 / 60.0);
+    hf += 1;
+  }
+  print((if dc.y > 100.0 && near(uc.y, -22.5, 0.1) && uc.grounded { "PASS " } else { "FAIL " }) +
+    "the drop key falls through a one-way face y " + to_string(dc.y) +
+    " and without it the character stays y " + to_string(uc.y) + " grounded " + to_string(uc.grounded));
+  if !(dc.y > 100.0 && near(uc.y, -22.5, 0.1) && uc.grounded) { fails += 1; }
+
+  // (z) The ground reach is measured from the disc's edge, so it must be a slop and not the radius.
+  // A floor with its top at y 456 and a kerb 220 wide, 8 tall, top face y 448. A character R 17 starts
+  // on the floor at y 439 and walks right at 240 units/s for 120 frames: it climbs the kerb to y 430.81
+  // and, once past its right edge at x 420, falls back to the floor at y 438.9999. The control sets
+  // ground_reach to the radius plus the slop, 18.15, and the same walk leaves the character hovering 8
+  // units above the floor for the rest of the run - which is what a reach measured from the centre
+  // looks like from the outside.
+  var wgr = physics::new(0.0, 1200.0);
+  physics::add_static_box(&mut wgr, 360.0, 468.0, 720.0, 24.0);
+  physics::add_static_box(&mut wgr, 320.0, 452.0, 200.0, 8.0);
+  var gc = physics::character(150.0, 439.0, 17.0);
+  var gf: int64 = 0;
+  while gf < 120 {
+    physics::step_character(&mut wgr, &mut gc, 240.0, 1.0 / 60.0, false, false);
+    physics::step(&mut wgr, 1.0 / 60.0);
+    gf += 1;
+  }
+  var wgc = physics::new(0.0, 1200.0);
+  physics::add_static_box(&mut wgc, 360.0, 468.0, 720.0, 24.0);
+  physics::add_static_box(&mut wgc, 320.0, 452.0, 200.0, 8.0);
+  var gc2 = physics::character(150.0, 439.0, 17.0);
+  gc2.ground_reach = 18.15;
+  gf = 0;
+  while gf < 120 {
+    physics::step_character(&mut wgc, &mut gc2, 240.0, 1.0 / 60.0, false, false);
+    physics::step(&mut wgc, 1.0 / 60.0);
+    gf += 1;
+  }
+  print((if near(gc.y, 439.0, 0.01) && gc.x > 420.0 && gc2.y < 435.0 { "PASS " } else { "FAIL " }) +
+    "a character falls back to the floor after a kerb x " + to_string(gc.x) + " y " + to_string(gc.y) +
+    " control with the reach set to the radius y " + to_string(gc2.y));
+  if !(near(gc.y, 439.0, 0.01) && gc.x > 420.0 && gc2.y < 435.0) { fails += 1; }
+
+  // (aa) What a step assist is actually for. A disc R 17 walking right at 4 units per frame climbs a
+  // lip by the slide alone while the lip's top is below its centre: an 8-unit kerb ends at x 621.92,
+  // y 430.86 with no step up at all, and a 15-unit kerb at x 594.68, y 423.81. So the demo's 8-unit
+  // kerb cannot measure the assist - the character rolls over it. A 20-unit lip, taller than the
+  // radius, is the first kind the slide cannot take: with no step up it stops dead at x 202.9999, and
+  // with a step up of 24 the same walk climbs it to x 608.07, y 418.82. That pair is the assist.
+  var wsr = physics::new(0.0, 1200.0);
+  physics::add_static_box(&mut wsr, 360.0, 468.0, 720.0, 24.0);
+  physics::add_static_box(&mut wsr, 320.0, 452.0, 200.0, 8.0);
+  var sx2 = 150.0;
+  var sy2 = 439.0;
+  var sf: int64 = 0;
+  while sf < 120 {
+    let sm = physics::move_circle_step(&wsr, sx2, sy2, 17.0, 4.0, 0.0, 2, 0.0);
+    sx2 = sm.x; sy2 = sm.y;
+    sf += 1;
+  }
+  var w20 = physics::new(0.0, 1200.0);
+  physics::add_static_box(&mut w20, 360.0, 468.0, 720.0, 24.0);
+  physics::add_static_box(&mut w20, 320.0, 446.0, 200.0, 20.0);
+  var t0x = 150.0;
+  var t0y = 439.0;
+  sf = 0;
+  while sf < 120 {
+    let tm = physics::move_circle_step(&w20, t0x, t0y, 17.0, 4.0, 0.0, 2, 0.0);
+    t0x = tm.x; t0y = tm.y;
+    sf += 1;
+  }
+  var t24x = 150.0;
+  var t24y = 439.0;
+  sf = 0;
+  while sf < 120 {
+    let tm2 = physics::move_circle_step(&w20, t24x, t24y, 17.0, 4.0, 0.0, 2, 24.0);
+    t24x = tm2.x; t24y = tm2.y;
+    sf += 1;
+  }
+  print((if sx2 > 600.0 && near(sy2, 430.86, 0.1) && near(t0x, 202.9999, 0.01) &&
+      t24x > 600.0 && near(t24y, 418.82, 0.1) { "PASS " } else { "FAIL " }) +
+    "a disc rolls over a lip below its centre (x " + to_string(sx2) + " y " + to_string(sy2) +
+    ") and needs the assist for one above it: no step x " + to_string(t0x) + " step 24 x " + to_string(t24x) + " y " + to_string(t24y));
+  if !(sx2 > 600.0 && near(sy2, 430.86, 0.1) && near(t0x, 202.9999, 0.01) &&
+      t24x > 600.0 && near(t24y, 418.82, 0.1)) { fails += 1; }
+
+  // (ab) A revolute joint created at an anchor that is not the obvious pin. Both bodies' local anchors
+  // come from the same world point, so the constraint starts satisfied and the bar stays exactly where
+  // it was spawned: the distance from the post's centre to the bar's centre is 54 units whatever anchor
+  // is used. That is why this case cannot, on its own, tell a solver that corrects position from one
+  // that only cancels relative velocity - it prints the same 54 either way. It is here because the
+  // anchor offset was the first thing tried as a red and it did not move, and the reason has to be in
+  // the record rather than in someone's memory.
+  var qwo = physics::new(0.0, 0.0);
+  physics::set_iterations(&mut qwo, 10, 4);
+  let qpost_o = physics::add_static_box(&mut qwo, 96.0, 96.0, 16.0, 16.0);
+  let qbar_o = physics::add_box(&mut qwo, 96.0, 150.0, 14.0, 108.0, 1.0);
+  physics::add_revolute_joint(&mut qwo, qpost_o, qbar_o, 96.0, 120.0);
+  var qof: int64 = 0;
+  while qof < 60 { physics::step(&mut qwo, 1.0 / 60.0); qof += 1; }
+  let qodx = physics::x(&qwo, qbar_o) - physics::x(&qwo, qpost_o);
+  let qody = physics::y(&qwo, qbar_o) - physics::y(&qwo, qpost_o);
+  let qodist = fmath::sqrt(qodx * qodx + qody * qody);
+  print((if fmath::abs(qodist - 54.0) < 0.5 { "PASS " } else { "FAIL " }) +
+    "a joint at an offset anchor leaves the bar where it was spawned: anchor (96,120) post-bar distance " +
+    to_string(qodist) + " after 60 frames (54 units is the spawn configuration, whatever the anchor)");
+  if !(fmath::abs(qodist - 54.0) < 0.5) { fails += 1; }
+
+  // (ac) The one that discriminates: the joint is created at the right anchor, then the bar is
+  // teleported 40 units down with set_position, and the solver is asked to put it back. A solver that
+  // only cancels relative velocity leaves the bar 40 units low forever, because the constraint it
+  // maintains was already satisfied when the two anchors were coincident. A solver that corrects
+  // relative position at each step pulls the bar back onto the constraint.
+  var qwj = physics::new(0.0, 0.0);
+  physics::set_iterations(&mut qwj, 10, 4);
+  let qpost_j = physics::add_static_box(&mut qwj, 96.0, 96.0, 16.0, 16.0);
+  let qbar_j = physics::add_box(&mut qwj, 96.0, 150.0, 14.0, 108.0, 1.0);
+  physics::add_revolute_joint(&mut qwj, qpost_j, qbar_j, 96.0, 96.0);
+  physics::set_position(&mut qwj, qbar_j, 96.0, 190.0);
+  var qjf: int64 = 0;
+  while qjf < 60 { physics::step(&mut qwj, 1.0 / 60.0); qjf += 1; }
+  let qjdx = physics::x(&qwj, qbar_j) - physics::x(&qwj, qpost_j);
+  let qjdy = physics::y(&qwj, qbar_j) - physics::y(&qwj, qpost_j);
+  let qjdist = fmath::sqrt(qjdx * qjdx + qjdy * qjdy);
+  print((if fmath::abs(qjdist - 54.0) < 0.5 { "PASS " } else { "FAIL " }) +
+    "a revolute joint pulls a teleported bar back onto its constraint: 40 units below, distance " +
+    to_string(qjdist) + " after 60 frames (54 units is the constraint)");
+  if !(fmath::abs(qjdist - 54.0) < 0.5) { fails += 1; }
+
+  // (ad) A joint motor drives a target RELATIVE ANGULAR VELOCITY, not a target angle. With gravity
+  // off, a motor set to 1.0 rad/s has to advance the joint by 1.0 rad in a second: the angle at 0.5 s
+  // and at 1.0 s differ by 0.5 rad. A motor that is stored and never solved leaves the angle at 0.0 for
+  // the whole second.
+  //
+  // The band is the MEASURED rate 0.98144636 plus or minus 0.005, not "within 5 per cent of 1.0". The
+  // motor runs 1.9 per cent low and reads the same on interp, js and llvm, so that is the solver's
+  // tolerance and a property of the integrator rather than a bug. Pinning the measured number means a
+  // change that moves it to 5 per cent fails loudly here instead of quietly getting worse.
+  var q2w = physics::new(0.0, 0.0);
+  physics::set_iterations(&mut q2w, 10, 4);
+  let q2post = physics::add_static_box(&mut q2w, 0.0, 0.0, 16.0, 16.0);
+  let q2bar = physics::add_box(&mut q2w, 0.0, 54.0, 14.0, 108.0, 1.0);
+  let q2j = physics::add_revolute_joint(&mut q2w, q2post, q2bar, 0.0, 0.0);
+  physics::set_joint_motor(&mut q2w, q2j, 1.0, 1000.0);
+  var q2f: int64 = 0;
+  while q2f < 30 { physics::step(&mut q2w, 1.0 / 60.0); q2f += 1; }
+  let q2a1 = physics::joint_angle(&q2w, q2j);
+  while q2f < 60 { physics::step(&mut q2w, 1.0 / 60.0); q2f += 1; }
+  let q2a2 = physics::joint_angle(&q2w, q2j);
+  let q2rate = (q2a2 - q2a1) / 0.5;
+  print((if fmath::abs(q2rate - 0.98144636) <= 0.005 { "PASS " } else { "FAIL " }) +
+    "a joint motor holds its target speed: angle " + to_string(q2a1) + " at 0.5 s, " + to_string(q2a2) +
+    " at 1.0 s, rate " + to_string(q2rate) + " rad/s against a motor set to 1.0");
+  if !(fmath::abs(q2rate - 0.98144636) <= 0.005) { fails += 1; }
+
+  // (ae) A joint limit stops a driven joint at the angle it names. The same motor keeps pushing for
+  // two seconds, so an unbounded joint keeps turning; a joint limited to [0, 0.8] has to stop at 0.8
+  // and stay there. Without the limit call this case reads 1.4301 after the same two seconds and
+  // fails - measured, not the 2.0 the motor speed would suggest, because max_impulse caps how fast the
+  // bar can be brought up to speed. That number is this case's red.
+  var q3w = physics::new(0.0, 0.0);
+  physics::set_iterations(&mut q3w, 10, 4);
+  let q3post = physics::add_static_box(&mut q3w, 0.0, 0.0, 16.0, 16.0);
+  let q3bar = physics::add_box(&mut q3w, 0.0, 54.0, 14.0, 108.0, 1.0);
+  let q3j = physics::add_revolute_joint(&mut q3w, q3post, q3bar, 0.0, 0.0);
+  physics::set_joint_motor(&mut q3w, q3j, 1.0, 1000.0);
+  physics::set_joint_limits(&mut q3w, q3j, 0.0, 0.8);
+  var q3f: int64 = 0;
+  while q3f < 120 { physics::step(&mut q3w, 1.0 / 60.0); q3f += 1; }
+  let q3a = physics::joint_angle(&q3w, q3j);
+  print((if fmath::abs(q3a - 0.8) <= 0.05 { "PASS " } else { "FAIL " }) +
+    "a joint limit stops a driven joint at its upper bound: angle " + to_string(q3a) +
+    " after 2 s of a 1.0 rad/s motor, limit 0.8 (unbounded, the same run reads 1.4301)");
+  if !(fmath::abs(q3a - 0.8) <= 0.05) { fails += 1; }
+
+  // (af) The swept contact is unconditional, and set_bullet does nothing. A radius-0.4 circle is
+  // launched at a 0.1-thick wall from x 4 with one step at speeds from 1,000 to 8,192,000 units per
+  // second - at the top speed that is 136,533 units in one step, 341,000 times the body's diameter. It
+  // stops at x 8.05 every time, which is the wall's face at 8.45 less the 0.4 radius, and the flag
+  // changes none of it: the two columns are identical at all fourteen speeds. The second half is the
+  // point. set_bullet is a public function that validates its argument, stores the flag and is read
+  // nowhere in the module, so a developer who reaches for it because they are worried about tunnelling
+  // gets silence. The fixture records the no-op with numbers instead of leaving it to a comment.
+  // The verdict is the DISTANCE from the wall's face plane, not the body's x. For an axis-aligned wall
+  // and a horizontal launch the two agree, because y cannot move - but a coordinate only means what it
+  // means while the geometry holds still, and a case that reads x alone cannot tell riding a face from
+  // passing through it. The wall's face is at 8.45 and the body's radius is 0.4, so a body resting
+  // against it has its centre 0.4 from the plane and a body that got through is negative.
+  var q4s = 1000.0;
+  var q4min = 100000000.0;
+  var q4max = -100000000.0;
+  var q4diff: int64 = 0;
+  var q4n: int64 = 0;
+  while q4s <= 8192000.0 {
+    let q4plain = 8.45 - tunnel_x(q4s, false);
+    let q4bullet = 8.45 - tunnel_x(q4s, true);
+    if q4plain < q4min { q4min = q4plain; }
+    if q4plain > q4max { q4max = q4plain; }
+    if !(fmath::abs(q4bullet - q4plain) < 0.0000001) { q4diff += 1; }
+    q4n += 1;
+    q4s = q4s * 2.0;
+  }
+  print((if fmath::abs(q4max - 0.4) < 0.0000001 && fmath::abs(q4min - 0.4) < 0.0000001 && q4diff == 0 { "PASS " } else { "FAIL " }) +
+    "the swept contact stops a body at a 0.1-thick wall at every speed tested, and set_bullet does not move it: " +
+    to_string(q4n) + " speeds from 1000 to 8192000 units/s, distance from the wall's face plane " +
+    to_string(q4min) + ".." + to_string(q4max) + " where the radius is 0.4, " + to_string(q4diff) +
+    " speeds where the flag changed the answer");
+  if !(fmath::abs(q4max - 0.4) < 0.0000001 && fmath::abs(q4min - 0.4) < 0.0000001 && q4diff == 0) { fails += 1; }
+
+  // What the flag does move: a body above the 7-extent cap is left out of the world's substep ratio by
+  // design, so one extreme body cannot make every other body take eight substeps. set_bullet puts this
+  // body back into that count - the owner pays for the whole world, and nobody else's trajectory
+  // changes unless they chose it. At 8,192,000 units/s the body is 341,000 extents per step, deep in
+  // the capped class, so the two counters separate cleanly.
+  let q8sub_off = tunnel_substeps(8192000.0, false);
+  let q8sub_on = tunnel_substeps(8192000.0, true);
+  let q8cap_off = tunnel_capped(8192000.0, false);
+  let q8cap_on = tunnel_capped(8192000.0, true);
+  print((if q8sub_off == 1 && q8sub_on == 4 && q8cap_off == 1 && q8cap_on == 0 { "PASS " } else { "FAIL " }) +
+    "set_bullet counts a capped body in the world's substep ratio: substeps " + to_string(q8sub_off) +
+    " clear against " + to_string(q8sub_on) + " set, capped bodies " + to_string(q8cap_off) + " clear against " +
+    to_string(q8cap_on) + " set, at 8192000 units/s");
+  if !(q8sub_off == 1 && q8sub_on == 4 && q8cap_off == 1 && q8cap_on == 0) { fails += 1; }
+
+  // (ag) Four shapes the sweep has not been shown, each against a control that differs in exactly one
+  // thing at the same speeds: a wall thinner than the body's diameter (0.01 against 0.1), a body
+  // smaller than the wall is thick (radius 0.05 against 0.4), a diagonal launch (0.05 rad against 0),
+  // and a body that starts inside the wall (no launch at all). The verdict everywhere is
+  // the distance from the face plane, and the radius is the distance a body resting on it reports.
+  // Which face the last case measures matters: an assertion against the near face would have read
+  // -0.495 and passed for the wrong reason, because the body left through the far one. That is the
+  // same class of check as a bench that samples two pixels - it passes for a reason unrelated to the
+  // thing it claims to check - and it is worth more than the number it prints.
+  // The diagonal pair shares a wall a million units tall on purpose: the wall's y extent cannot change
+  // a sweep along x, and without it a body at 60,000 units/s has left the wall's edge in one step and
+  // the case would be measuring a miss, which is not the claim.
+  var q5s = 1000.0;
+  var q5n: int64 = 0;
+  var thin_min = 100000000.0;
+  var thin_max = -100000000.0;
+  var ctl_min = 100000000.0;
+  var ctl_max = -100000000.0;
+  var small_min = 100000000.0;
+  var small_max = -100000000.0;
+  var diag_min = 100000000.0;
+  var diag_max = -100000000.0;
+  var flat_min = 100000000.0;
+  var flat_max = -100000000.0;
+  while q5s <= 8192000.0 {
+    let d_thin = wall_dist(q5s, 0.01, 0.4, 0.0, 4.0, 20.0);
+    let d_ctl = wall_dist(q5s, 0.1, 0.4, 0.0, 4.0, 20.0);
+    let d_small = wall_dist(q5s, 0.1, 0.05, 0.0, 4.0, 20.0);
+    let d_diag = wall_dist(q5s, 0.1, 0.4, 0.05, 4.0, 1000000.0);
+    let d_flat = wall_dist(q5s, 0.1, 0.4, 0.0, 4.0, 1000000.0);
+    if d_thin < thin_min { thin_min = d_thin; }
+    if d_thin > thin_max { thin_max = d_thin; }
+    if d_ctl < ctl_min { ctl_min = d_ctl; }
+    if d_ctl > ctl_max { ctl_max = d_ctl; }
+    if d_small < small_min { small_min = d_small; }
+    if d_small > small_max { small_max = d_small; }
+    if d_diag < diag_min { diag_min = d_diag; }
+    if d_diag > diag_max { diag_max = d_diag; }
+    if d_flat < flat_min { flat_min = d_flat; }
+    if d_flat > flat_max { flat_max = d_flat; }
+    q5n += 1;
+    q5s = q5s * 2.0;
+  }
+  print((if near(thin_min, 0.4, 1.0e-6) && near(thin_max, 0.4, 1.0e-6) { "PASS " } else { "FAIL " }) +
+    "a wall 0.01 thick, a quarter of the body's diameter, stops it at every speed: " + to_string(q5n) +
+    " speeds from 1000 to 8192000 units/s, distance from the face plane " + to_string(thin_min) + ".." +
+    to_string(thin_max) + " where the radius is 0.4 (control, the same wall at 0.1 thick: " +
+    to_string(ctl_min) + ".." + to_string(ctl_max) + ")");
+  if !(near(thin_min, 0.4, 1.0e-6) && near(thin_max, 0.4, 1.0e-6)) { fails += 1; }
+
+  print((if near(small_min, 0.05, 1.0e-6) && near(small_max, 0.05, 1.0e-6) { "PASS " } else { "FAIL " }) +
+    "a body of radius 0.05, half the wall's thickness, stops at every speed: " + to_string(q5n) +
+    " speeds, distance from the face plane " + to_string(small_min) + ".." + to_string(small_max) +
+    " where the radius is 0.05 (control, radius 0.4 against the same wall: " + to_string(ctl_min) + ".." +
+    to_string(ctl_max) + ")");
+  if !(near(small_min, 0.05, 1.0e-6) && near(small_max, 0.05, 1.0e-6)) { fails += 1; }
+
+  print((if near(diag_min, 0.4, 1.0e-6) && near(diag_max, 0.4, 1.0e-6) { "PASS " } else { "FAIL " }) +
+    "a launch 0.05 rad off the wall's normal stops at every speed: " + to_string(q5n) + " speeds, distance " +
+    to_string(diag_min) + ".." + to_string(diag_max) + " (control, the same launch at 0 rad: " +
+    to_string(flat_min) + ".." + to_string(flat_max) + ")");
+  if !(near(diag_min, 0.4, 1.0e-6) && near(diag_max, 0.4, 1.0e-6)) { fails += 1; }
+
+  // A body that starts INSIDE the wall: its centre on the wall's centre line, 0.45 past the face, no
+  // velocity. There is no crossing for a sweep to find, so this is a question about the resting solver
+  // alone: it must push the body out of the wall and hold it out.
+  var wov = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut wov, 1.0 / 60.0);
+  physics::set_iterations(&mut wov, 10, 4);
+  physics::add_static_box(&mut wov, 8.5, 0.0, 0.1, 40.0);
+  let ovb = physics::add_circle(&mut wov, 8.5, 0.0, 0.4, 1.0);
+  physics::step(&mut wov, 1.0 / 60.0);
+  let ov1 = 8.45 - physics::x(&wov, ovb);
+  var q6: int64 = 0;
+  while q6 < 59 {
+    physics::step(&mut wov, 1.0 / 60.0);
+    q6 += 1;
+  }
+  let ov60 = 8.45 - physics::x(&wov, ovb);
+  // Which face it comes out of is not the claim, so the verdict is the distance from the face it is
+  // actually on: the near one if it was pushed back, the far one if it was pushed through.
+  let ov_out = if ov60 > 0.0 { ov60 } else { physics::x(&wov, ovb) - 8.55 };
+  // The claim is the radius less the solver's own slop, not the radius. physics::SLOP is the depth a
+  // resting contact is allowed to keep - the positional pass corrects only what is deeper - so a body
+  // held 0.005 inside the face is the engine working as designed, and the constant is named here so
+  // nobody later reads 0.395 as a tolerance that happened to pass.
+  print((if near(ov_out, 0.4 - physics::SLOP, 1.0e-9) { "PASS " } else { "FAIL " }) +
+    "a body that starts 0.05 inside the wall's centre line is pushed out and stays out: distance from the " +
+    "near face " + to_string(ov1) + " after one step and " + to_string(ov60) + " after 60, which is " +
+    to_string(ov_out) + " from the face it came out of, the radius 0.4 less physics::SLOP " +
+    to_string(physics::SLOP));
+  if !(near(ov_out, 0.4 - physics::SLOP, 1.0e-9)) { fails += 1; }
+
+  // (ah) Three regimes, one threshold. The control is the same crate with sleep disabled.
+  let n60 = nap_track(true, 60.0);
+  let c60 = nap_track(false, 60.0);
+  let n600 = nap_track(true, 600.0);
+  let c600 = nap_track(false, 600.0);
+  let n6k = nap_track(true, 6000.0);
+  let c6k = nap_track(false, 6000.0);
+  let g60 = n60.x1 - c60.x1;
+  let g600 = n600.x1 - c600.x1;
+  let g6k = n6k.x1 - c6k.x1;
+  let ah_ok = fmath::abs(g60) <= 1.0e-14 && g600 == 0.0 && fmath::abs(g6k) <= 1.0e-14 && n60.sub == 1 && n600.sub == 4 && n6k.sub == 1;
+  print((if ah_ok { "PASS " } else { "FAIL " }) +
+    "sleep/wake is transparent at every substep count, within one ulp: 60 units/s gap " +
+    to_string(g60) + " at " + to_string(n60.sub) + " substeps, 600 gap " + to_string(g600) + " at " +
+    to_string(n600.sub) + ", 6000 gap " + to_string(g6k) + " at " + to_string(n6k.sub));
+  if !ah_ok { fails += 1; }
+
+  // (ai) The pair filter, both directions, against a control that has to land identically.
+  let f0 = fall(0);
+  let f1 = fall(1);
+  let f2 = fall(2);
+  let f3 = fall(3);
+  let f4 = fall(4);
+  let ai_ok = f1.y == f0.y && f0.pairs > 0 && f2.y > 90.0 && f2.pairs == 0 && f3.y > 90.0 && f3.pairs == 0 && near(f4.y, f0.y, 0.02) && f4.pairs > 0;
+  print((if ai_ok { "PASS " } else { "FAIL " }) +
+    "a layer and mask pair decide which bodies collide, and both directions are tested: control y " +
+    to_string(f0.y) + " (" + to_string(f0.pairs) + " pairs), admitted by the crate's mask y " +
+    to_string(f1.y) + " (" + to_string(f1.pairs) + " pairs, equal to the control), refused by the crate's " +
+    "mask y " + to_string(f2.y) + " (" + to_string(f2.pairs) + " pairs), refused by the floor's mask y " +
+    to_string(f3.y) + " (" + to_string(f3.pairs) + " pairs), floor's mask restored after 20 steps y " +
+    to_string(f4.y) + " (" + to_string(f4.pairs) + " pairs)");
+  if !ai_ok { fails += 1; }
+
+  var cfw = physics::new(0.0, 0.0);
+  let cfb = physics::add_box(&mut cfw, 0.0, 0.0, 2.0, 2.0, 1.0);
+  let dl = physics::layer_of(&cfw, cfb);
+  let dm = physics::mask_of(&cfw, cfb);
+  let ok_set = physics::set_collision(&mut cfw, cfb, 2, 1);
+  let sl = physics::layer_of(&cfw, cfb);
+  let sm = physics::mask_of(&cfw, cfb);
+  let ai2_ok = dl == 1 && dm == 0 - 1 && ok_set && sl == 2 && sm == 1;
+  print((if ai2_ok { "PASS " } else { "FAIL " }) +
+    "a body is on layer 1 with every bit in its mask until it is told otherwise: default layer " +
+    to_string(dl) + " mask " + to_string(dm) + ", after set_collision(2, 1) layer " + to_string(sl) +
+    " mask " + to_string(sm));
+  if !ai2_ok { fails += 1; }
+
+  // (aj) Every query honours the mask, not only the pair filter: a filter that stops a contact and is
+  // ignored by a raycast is worse than no filter, because the game cannot tell which it got. Three
+  // static boxes 2 wide on layers 1, 2 and 4 at x 10, 20 and 30, and a ray from the origin along +x
+  // 60 long, so the nearest face of each sits at 9, 19 and 29.
+  var wq = physics::new(0.0, 0.0);
+  let q1 = physics::add_static_box(&mut wq, 10.0, 0.0, 2.0, 2.0);
+  let q2 = physics::add_static_box(&mut wq, 20.0, 0.0, 2.0, 2.0);
+  let q4 = physics::add_static_box(&mut wq, 30.0, 0.0, 2.0, 2.0);
+  physics::set_collision(&mut wq, q2, 2, 0 - 1);
+  physics::set_collision(&mut wq, q4, 4, 0 - 1);
+  let h_all = physics::raycast(&wq, 0.0, 0.0, 60.0, 0.0) ?? physics::no_ray();
+  let h1 = physics::raycast_mask(&wq, 0.0, 0.0, 60.0, 0.0, 1) ?? physics::no_ray();
+  let h2 = physics::raycast_mask(&wq, 0.0, 0.0, 60.0, 0.0, 2) ?? physics::no_ray();
+  let h4 = physics::raycast_mask(&wq, 0.0, 0.0, 60.0, 0.0, 4) ?? physics::no_ray();
+  let h8 = physics::raycast_mask(&wq, 0.0, 0.0, 60.0, 0.0, 8) ?? physics::no_ray();
+  let cc4 = physics::cast_circle_mask(&wq, 0.0, 0.0, 0.5, 60.0, 0.0, 4) ?? physics::no_ray();
+  let oc4 = physics::overlaps_circle_mask(&wq, 20.0, 0.0, 3.0, 4);
+  let oc2 = physics::overlaps_circle_mask(&wq, 20.0, 0.0, 3.0, 2);
+  let oc_all = physics::overlaps_circle(&wq, 20.0, 0.0, 3.0);
+  let oa4 = physics::overlaps_aabb_mask(&wq, -5.0, -5.0, 40.0, 5.0, 4);
+  let op1 = physics::overlaps_point_mask(&wq, 10.0, 0.0, 1) ?? (0 - 1);
+  let op2 = physics::overlaps_point_mask(&wq, 10.0, 0.0, 2) ?? (0 - 1);
+  let aj_ok = near(h_all.x, 9.0, 1.0e-12) && near(h1.x, 9.0, 1.0e-12) && near(h2.x, 19.0, 1.0e-12) &&
+    near(h4.x, 29.0, 1.0e-12) && h8.fraction == 2.0 && near(cc4.x, 28.5, 1.0e-12) &&
+    oc4.len() == 0 && oc2.len() == 1 && oc_all.len() == 1 && oa4.len() == 1 && op1 == q1 && op2 == 0 - 1;
+  print((if aj_ok { "PASS " } else { "FAIL " }) +
+    "every query honours the mask: raycast nearest of all x " + to_string(h_all.x) + ", mask 1 x " +
+    to_string(h1.x) + ", mask 2 x " + to_string(h2.x) + ", mask 4 x " + to_string(h4.x) +
+    ", mask 8 no hit fraction " + to_string(h8.fraction) + ", cast_circle mask 4 x " + to_string(cc4.x) +
+    ", overlaps_circle mask 4 count " + to_string(oc4.len() as int64) + " mask 2 count " +
+    to_string(oc2.len() as int64) + " unmasked count " + to_string(oc_all.len() as int64) +
+    ", overlaps_aabb mask 4 count " + to_string(oa4.len() as int64) + ", overlaps_point mask 1 id " +
+    to_string(op1) + " mask 2 id " + to_string(op2) + " (ids " + to_string(q1) + ", " + to_string(q2) +
+    ", " + to_string(q4) + ")");
+  if !aj_ok { fails += 1; }
+
+  // (ak) A trigger is a sensor plus a filter, and the two together are the whole sentence "overlaps
+  // but never pushes". A radius-0.4 player walks right at 3 units/s for 160 steps at 1/60 s at a 2x2
+  // box whose left face is x 4, so it ends at x 8 - past the box's far face at 6 and past its own
+  // radius again, which is what makes the exit observable. Trigger arm: the box is a sensor on layer
+  // 8 with mask 1. Control arm: the same box with the sensor flag off, which stops the player at the
+  // face less the radius, exactly: a cast stops at the face and there is no slop in it.
+  var wt = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut wt, 1.0 / 60.0);
+  physics::set_iterations(&mut wt, 10, 4);
+  let tbox = physics::add_static_box(&mut wt, 5.0, 0.0, 2.0, 2.0);
+  physics::set_sensor(&mut wt, tbox, true);
+  physics::set_collision(&mut wt, tbox, 8, 1);
+  let tp = physics::add_circle(&mut wt, 0.0, 0.0, 0.4, 1.0);
+  physics::set_velocity(&mut wt, tp, 3.0, 0.0);
+  var cfprev: Vec<int64> = Vec::new();
+  var entered_n: int64 = 0;
+  var exited_n: int64 = 0;
+  var inside_max: int64 = 0;
+  var t_pairs: int64 = 0;
+  var t_y: float64 = 0.0;
+  var kk: int64 = 0;
+  while kk < 160 {
+    physics::step(&mut wt, 1.0 / 60.0);
+    let now = physics::overlaps_circle_mask(&wt, physics::x(&wt, tp), physics::y(&wt, tp), 0.5, 8);
+    entered_n += physics::entered(&cfprev, &now).len() as int64;
+    exited_n += physics::exited(&cfprev, &now).len() as int64;
+    if now.len() as int64 > inside_max { inside_max = now.len() as int64; }
+    if physics::pair_count(&wt) > t_pairs { t_pairs = physics::pair_count(&wt); }
+    cfprev = now;
+    t_y = physics::y(&wt, tp);
+    kk += 1;
+  }
+  let t_x = physics::x(&wt, tp);
+  // Control: the same box, not a sensor.
+  var wu = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut wu, 1.0 / 60.0);
+  physics::set_iterations(&mut wu, 10, 4);
+  physics::add_static_box(&mut wu, 5.0, 0.0, 2.0, 2.0);
+  let up = physics::add_circle(&mut wu, 0.0, 0.0, 0.4, 1.0);
+  physics::set_velocity(&mut wu, up, 3.0, 0.0);
+  var u_pairs: int64 = 0;
+  kk = 0;
+  while kk < 160 {
+    physics::step(&mut wu, 1.0 / 60.0);
+    if physics::pair_count(&wu) > u_pairs { u_pairs = physics::pair_count(&wu); }
+    kk += 1;
+  }
+  let u_x = physics::x(&wu, up);
+  let ak_ok = t_pairs == 0 && inside_max == 1 && entered_n == 1 && exited_n == 1 && t_x > 6.5 &&
+    t_y == 0.0 && u_pairs > 0 && near(u_x, 4.0 - 0.4, 1.0e-9);
+  print((if ak_ok { "PASS " } else { "FAIL " }) +
+    "a trigger is a sensor plus a filter: the player ends at x " + to_string(t_x) + " y " + to_string(t_y) +
+    " through a sensor on layer 8, pairs " + to_string(t_pairs) + ", found by overlaps_circle_mask " +
+    to_string(inside_max) + " at a time, entered " + to_string(entered_n) + " exited " +
+    to_string(exited_n) + "; the control, the same box not a sensor, stops it at x " + to_string(u_x) +
+    " which is the box face at 4.0 less the radius 0.4 with pairs " + to_string(u_pairs));
+  if !ak_ok { fails += 1; }
+
+  // (al) Contact events carry identity, and the control is the same hit filtered out.
+  let hit = hit_report(1, 0 - 1);
+  let miss = hit_report(4, 4);
+  let al_ok = hit.begin_step >= 0 && hit.begins >= 1 && hit.impulse > 0.0 &&
+    hit.end_a >= 0 && (hit.end_a == hit.ball || hit.end_b == hit.ball) &&
+    miss.begin_step < 0 && miss.begins == 0;
+  print((if al_ok { "PASS " } else { "FAIL " }) +
+    "a contact event names both bodies and the impulse: the ball and the crate began touching on step " +
+    to_string(hit.begin_step) + " with " + to_string(hit.begins) + " begins that step, ids " +
+    to_string(hit.begin_a) + " and " + to_string(hit.begin_b) + ", normal impulse " +
+    to_string(hit.impulse) + "; taking the ball out ended the pair with " + to_string(hit.ends) +
+    " end events naming " + to_string(hit.end_a) + " and " + to_string(hit.end_b) +
+    "; the control, the same ball filtered out by its own mask, has no begin event at all (begins " +
+    to_string(miss.begins) + ")"); 
+  if !al_ok { fails += 1; }
+
+  // (am) Every hit along a ray, nearest first - a shotgun pellet, a laser through two enemies, a line of
+  // sight with several candidates. Same scene as (aj): three static boxes on layers 1, 2 and 4 at x 10,
+  // 20 and 30, and a ray from the origin along +x 60 long, so their near faces are at 9, 19 and 29.
+  let hall = physics::raycast_all(&wq, 0.0, 0.0, 60.0, 0.0);
+  let hall4 = physics::raycast_all_mask(&wq, 0.0, 0.0, 60.0, 0.0, 4);
+  let hfirst = physics::raycast(&wq, 0.0, 0.0, 60.0, 0.0) ?? physics::no_ray();
+  let am_ok = hall.len() == 3 && hall4.len() == 1 &&
+    hall[0 as uint64].body == hfirst.body &&
+    hall[0 as uint64].x < hall[1 as uint64].x && hall[1 as uint64].x < hall[2 as uint64].x &&
+    near(hall[0 as uint64].x, 9.0, 1.0e-12) && near(hall[2 as uint64].x, 29.0, 1.0e-12) &&
+    near(hall4[0 as uint64].x, 29.0, 1.0e-12);
+  print((if am_ok { "PASS " } else { "FAIL " }) +
+    "every hit along a ray, nearest first: " + to_string(hall.len() as int64) + " hits at x " +
+    to_string(hall[0 as uint64].x) + ", " + to_string(hall[1 as uint64].x) + ", " +
+    to_string(hall[2 as uint64].x) + " with bodies " + to_string(hall[0 as uint64].body) + ", " +
+    to_string(hall[1 as uint64].body) + ", " + to_string(hall[2 as uint64].body) +
+    "; the first of them is what raycast returns (" + to_string(hfirst.body) + "); mask 4 gives " +
+    to_string(hall4.len() as int64) + " hit at x " + to_string(hall4[0 as uint64].x));
+  if !am_ok { fails += 1; }
+
+  // (an) A tie is defined rather than undefined: two boxes with their near faces at the same x are hit
+  // at the same fraction, and the list keeps body order, so the lower body id comes first. The sort is
+  // an insertion sort and its comparison is strict, which is what makes that true - flip it to >= and
+  // the pair swaps, which is the red this case exists for.
+  var wtie = physics::new(0.0, 0.0);
+  let t1 = physics::add_static_box(&mut wtie, 10.0, 0.0, 2.0, 2.0);
+  let t2 = physics::add_static_box(&mut wtie, 10.0, 0.0, 2.0, 2.0);
+  let ties = physics::raycast_all(&wtie, 0.0, 0.0, 60.0, 0.0);
+  let an_ok = ties.len() == 2 && near(ties[0 as uint64].x, 9.0, 1.0e-12) &&
+    ties[0 as uint64].x == ties[1 as uint64].x &&
+    ties[0 as uint64].body == t1 && ties[1 as uint64].body == t2;
+  print((if an_ok { "PASS " } else { "FAIL " }) +
+    "a tie between two coincident faces keeps body order: " + to_string(ties.len() as int64) +
+    " hits both at x " + to_string(ties[0 as uint64].x) + ", bodies " + to_string(ties[0 as uint64].body) +
+    " then " + to_string(ties[1 as uint64].body) + " (ids " + to_string(t1) + " and " + to_string(t2) + ")");
+  if !an_ok { fails += 1; }
+
+  // (ao) MAX_POLY at its ceiling, both halves. Above 8 a polygon is refused rather than truncated, and
+  // at 8 it is a real body: it collides with a floor and a raycast finds it. "8 is accepted" is worth
+  // nothing on its own, so the second half is the one with physics in it. The refusal is proven by the
+  // id the next body gets, not by the return value alone: a body that was quietly created would have
+  // taken the id pb landed on.
+  var wp = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut wp, 1.0 / 60.0);
+  physics::set_iterations(&mut wp, 10, 4);
+  let mpa = physics::add_circle(&mut wp, 50.0, 0.0, 1.0, 1.0);
+  var v9m: Vec<float64> = Vec::new();
+  var k9m: int64 = 0;
+  while k9m < 9 {
+    let a9 = (k9m as float64) * 2.0 * 3.141592653589793 / 9.0;
+    v9m.push(2.0 * fmath::cos(a9));
+    v9m.push(2.0 * fmath::sin(a9));
+    k9m += 1;
+  }
+  let mref = physics::add_polygon(&mut wp, 0.0, -40.0, &v9m, 1.0);
+  let mpb = physics::add_circle(&mut wp, 60.0, 0.0, 1.0, 1.0);
+  let mpf = physics::add_static_box(&mut wp, 0.0, 30.0, 200.0, 20.0);
+  var v8m: Vec<float64> = Vec::new();
+  var k8m: int64 = 0;
+  while k8m < 8 {
+    let a8 = (k8m as float64) * 2.0 * 3.141592653589793 / 8.0;
+    v8m.push(2.0 * fmath::cos(a8));
+    v8m.push(2.0 * fmath::sin(a8));
+    k8m += 1;
+  }
+  let moct = physics::add_polygon(&mut wp, 0.0, 0.0, &v8m, 1.0);
+  var s8m: int64 = 0;
+  while s8m < 120 {
+    physics::step(&mut wp, 1.0 / 60.0);
+    s8m += 1;
+  }
+  let mocty = physics::y(&wp, moct);
+  let mohit = physics::raycast(&wp, 0.0, -20.0, 0.0, 60.0) ?? physics::no_ray();
+  let ao_ok = mref == -1 && mpb == mpa + 1 && moct >= 0 && mocty < 20.0 && mocty > 15.0 &&
+    mohit.fraction <= 1.0 && mohit.body == moct && physics::touching(&wp, moct, mpf);
+  print((if ao_ok { "PASS " } else { "FAIL " }) +
+    "MAX_POLY at its ceiling: a 9-vertex polygon returns " + to_string(mref) +
+    " and the next body takes id " + to_string(mpb) + " (the one after " + to_string(mpa) +
+    ", so nothing was created); an 8-vertex polygon is body " + to_string(moct) +
+    ", falls onto the floor and rests at y " + to_string(mocty) + " below the top face at 20, a ray " +
+    "finds it at fraction " + to_string(mohit.fraction) + " as body " + to_string(mohit.body) +
+    ", and it is touching the floor: " + yn(physics::touching(&wp, moct, mpf)));
+  if !ao_ok { fails += 1; }
+
+  // (ap) Step-up at both ends of its range: the same kerb climbed with a budget just above it and
+  // refused with one just below, at 1.5 units and at 150.
+  let sp_small = step_case(1.5, 2.0);
+  let sp_small_no = step_case(1.5, 0.5);
+  let sp_big = step_case(150.0, 200.0);
+  let sp_big_no = step_case(150.0, 100.0);
+  let ap_ok = near(sp_small.x, 5.0, 1.0e-3) && near(sp_small.y, -2.0, 1.0e-3) &&
+    near(sp_small_no.x, 3.5, 1.0e-3) && near(sp_small_no.y, -0.5, 1.0e-3) &&
+    near(sp_big.x, 5.0, 1.0e-3) && near(sp_big.y, -150.5, 1.0e-3) &&
+    near(sp_big_no.x, 3.5, 1.0e-3) && near(sp_big_no.y, -0.5, 1.0e-3);
+  print((if ap_ok { "PASS " } else { "FAIL " }) +
+    "a step-up budget is a distance at both ends: a 1.5 kerb with budget 2 ends at x " +
+    to_string(sp_small.x) + " y " + to_string(sp_small.y) + ", the same kerb with budget 0.5 stops at x " +
+    to_string(sp_small_no.x) + " y " + to_string(sp_small_no.y) + "; a 150 kerb with budget 200 ends at x " +
+    to_string(sp_big.x) + " y " + to_string(sp_big.y) + ", and with budget 100 stops at x " +
+    to_string(sp_big_no.x) + " y " + to_string(sp_big_no.y));
+  if !ap_ok { fails += 1; }
+
+  // (aq) The slope threshold at the boundary, at the default -0.75 and at -0.95.
+  let g70 = ramp_grounded(-0.70, -0.75);
+  let g72 = ramp_grounded(-0.72, -0.75);
+  let g74 = ramp_grounded(-0.74, -0.75);
+  let g78 = ramp_grounded(-0.78, -0.75);
+  let h30 = ramp_grounded(-0.30, -0.95);
+  let h40 = ramp_grounded(-0.40, -0.95);
+  let aq_ok = g70 == 1 && g72 == 1 && g74 == 0 && g78 == 0 && h30 == 1 && h40 == 0;
+  print((if aq_ok { "PASS " } else { "FAIL " }) +
+    "the slope threshold is a boundary and not a fit: at -0.75 a ramp at 0.70 rad grounds " +
+    to_string(g70) + ", 0.72 grounds " + to_string(g72) + " (normal y " + to_string(0.0 - fmath::cos(0.72)) +
+    "), 0.74 does not " + to_string(g74) + " (normal y " + to_string(0.0 - fmath::cos(0.74)) + "), 0.78 does not " +
+    to_string(g78) + "; at -0.95 a ramp at 0.30 grounds " + to_string(h30) + " and 0.40 does not " + to_string(h40));
+  if !aq_ok { fails += 1; }
+
+  // (ar) The character radius at both ends of its range.
+  let w_tiny = radius_walk(0.05);
+  let w_norm = radius_walk(17.0);
+  let w_huge = radius_walk(200.0);
+  let ar_ok = w_tiny.grounded == 120 && w_norm.grounded == 120 && w_huge.grounded == 120 &&
+    near(w_tiny.x, 6.0, 1.0e-3) && near(w_norm.x, 6.0, 1.0e-3) && near(w_huge.x, 6.0, 1.0e-3) &&
+    near(w_tiny.y, -0.05, 1.0e-3) && near(w_norm.y, -17.0, 1.0e-3) && near(w_huge.y, -200.0, 1.0e-3) &&
+    w_tiny.drift < 1.0e-3 && w_norm.drift < 1.0e-3 && w_huge.drift < 1.0e-3;
+  print((if ar_ok { "PASS " } else { "FAIL " }) +
+    "the character radius works at both ends: 0.05 grounded " + to_string(w_tiny.grounded) +
+    " of 120 ending x " + to_string(w_tiny.x) + " y " + to_string(w_tiny.y) + " drift " + to_string(w_tiny.drift) +
+    "; 17 grounded " + to_string(w_norm.grounded) + " ending x " + to_string(w_norm.x) + " y " + to_string(w_norm.y) +
+    " drift " + to_string(w_norm.drift) + "; 200 grounded " + to_string(w_huge.grounded) + " ending x " +
+    to_string(w_huge.x) + " y " + to_string(w_huge.y) + " drift " + to_string(w_huge.drift));
+  if !ar_ok { fails += 1; }
+
+  // (as) Restitution across its range, and the max mixing rule as an equality. The rebound height is
+  // (e * v_impact)^2 / (2g), so a ball that lands at about 13.6 units/s must come back 2.36 units at
+  // e 0.5 and 9.4 at e 1.0; the number printed is the apex above the contact point.
+  let bo0 = bounce(0.0, 0.0);
+  let bo_half_ball = bounce(0.5, 0.0);
+  let bo_half_floor = bounce(0.0, 0.5);
+  let bo1 = bounce(1.0, 0.0);
+  let rise0 = bo0.contact - bo0.apex;
+  let rise_half = bo_half_ball.contact - bo_half_ball.apex;
+  let rise_half_f = bo_half_floor.contact - bo_half_floor.apex;
+  let rise1 = bo1.contact - bo1.apex;
+  let as_ok = rise0 < 0.05 && rise_half > 2.0 && rise_half < 2.7 && rise_half == rise_half_f &&
+    rise1 > 8.5 && rise1 < 9.6;
+  print((if as_ok { "PASS " } else { "FAIL " }) +
+    "restitution across its range and the pair taking the larger value: e 0 rises " + to_string(rise0) +
+    ", e 0.5 on the ball rises " + to_string(rise_half) + " from contact y " + to_string(bo_half_ball.contact) +
+    ", e 0.5 on the floor rises " + to_string(rise_half_f) + " (the same collision), e 1.0 rises " + to_string(rise1) +
+    " and is still moving at " + to_string(bo1.rest));
+  if !as_ok { fails += 1; }
+
+  // (at) Friction mixing as a rule, pinned to the prediction rather than to an equality between two
+  // pairs. Two pairs that mix to the same mean also have the same product, because the mean IS the
+  // square root of the product, so "0.9 against 0.1 stops where 0.3 against 0.3 stops" is satisfied by
+  // both rules and distinguishes neither. The number that does distinguish them is the distance itself:
+  // a box at 10 units/s on a surface of friction mu stops in v^2 / (2 * mu * g), which is 16.99 for
+  // mu 0.3 (the geometric mean of 0.9 and 0.1) and 56.62 for mu 0.09 (their product).
+  let sl_mix = slide(0.9, 0.1);
+  let sl_same = slide(0.3, 0.3);
+  let sl_grip = slide(0.9, 0.9);
+  let pred_mix = 100.0 / (2.0 * 9.81 * fmath::sqrt(0.9 * 0.1));
+  let pred_grip = 100.0 / (2.0 * 9.81 * 0.9);
+  let at_ok = near(sl_mix, pred_mix, 0.2) && near(sl_grip, pred_grip, 0.2) && near(sl_mix, sl_same, 1.0e-9);
+  print((if at_ok { "PASS " } else { "FAIL " }) +
+    "friction mixes as the geometric mean of the pair: 0.9 against 0.1 stops at x " + to_string(sl_mix) +
+    " where v^2/(2*mu*g) predicts " + to_string(pred_mix) + " for mu " + to_string(fmath::sqrt(0.9 * 0.1)) +
+    " (the product would be 0.09 and predict " + to_string(100.0 / (2.0 * 9.81 * 0.09)) + "), 0.3 against 0.3 at x " +
+    to_string(sl_same) + ", and 0.9 against 0.9 at x " + to_string(sl_grip) + " against its own prediction " +
+    to_string(pred_grip));
+  if !at_ok { fails += 1; }
+
+  // (au) A sleep threshold that is not the default.
+  let nap_default = nap_count(0.05);
+  let nap_loose = nap_count(0.5);
+  let au_ok = nap_default == 0 && nap_loose == 1;
+  print((if au_ok { "PASS " } else { "FAIL " }) +
+    "a non-default sleep threshold decides sleep: a body at 0.3 units/s sleeps " + to_string(nap_loose) +
+    " of 1 with the threshold at 0.5 and " + to_string(nap_default) + " with the default 0.05");
+  if !au_ok { fails += 1; }
+
+
+  // (av) A body is carried by a shape that is not its own. The primary box is 1x1 on the body's
+  // centre; a part box 1x1 hangs one unit below it, so the body's lowest surface is the part's. The
+  // verdict is where the body comes to rest: 2.0 is the part's bottom on the floor's top at 0.5, and
+  // 1.0 is where the same body rests with no part, which is the control.
+  var wcm = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wcm, 1.0 / 60.0);
+  let flrc = physics::add_static_box(&mut wcm, 0.0, 0.0, 40.0, 1.0);
+  let carc = physics::add_box(&mut wcm, 0.0, 6.0, 1.0, 1.0, 1.0);
+  let skirtc = physics::add_part(&mut wcm, carc, &unit_box(), 0.0, -1.0, 0.0);
+  var kkc: int64 = 0;
+  while kkc < 120 { physics::step(&mut wcm, 1.0 / 60.0); kkc += 1; }
+  let cyc = physics::y(&wcm, carc);
+  let cpc = physics::pair_count(&wcm);
+  let cct = physics::contacts_of(&wcm, carc);
+  let ccn = cct.len() as int64;
+  var wnm = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wnm, 1.0 / 60.0);
+  physics::add_static_box(&mut wnm, 0.0, 0.0, 40.0, 1.0);
+  let barec = physics::add_box(&mut wnm, 0.0, 6.0, 1.0, 1.0, 1.0);
+  kkc = 0;
+  while kkc < 120 { physics::step(&mut wnm, 1.0 / 60.0); kkc += 1; }
+  let nyc = physics::y(&wnm, barec);
+  // One pair, and one contact: the part is a surface of the body, not a body of its own, so the body
+  // and the floor are the only pair in the world and the floor is the only body it touches.
+  let av_ok = near(cyc, 2.0, 2.0e-2) && near(nyc, 1.0, 2.0e-2) &&
+    cpc == 1 && ccn == 1 && cct[0 as uint64] == flrc && skirtc == carc &&
+    physics::shape_count(&wcm, carc) == 2;
+  print((if av_ok { "PASS " } else { "FAIL " }) +
+    "a body stands on a part that is not its own: it rests at y " + to_string(cyc) +
+    " carried by a part one unit below its centre, the same body with no part rests at y " + to_string(nyc) +
+    ", pairs " + to_string(cpc) + " and contacts_of says " + to_string(ccn) + " body, " +
+    to_string(cct[0 as uint64]) + " which is the floor " + to_string(flrc) + ", shapes " +
+    to_string(physics::shape_count(&wcm, carc)) + " (add_part returns the owner " + to_string(skirtc) + ")");
+  if !av_ok { fails += 1; }
+
+  // (aw) Every query names the body, once. A static body 1x1 at the origin with a circle part of
+  // radius 1 at x 3: a ray along +x at y 0.8 passes over the box and hits the circle's face at
+  // x = 3 - sqrt(1 - 0.64) = 2.4.
+  var wqm = physics::new(0.0, 0.0);
+  let qb = physics::add_box(&mut wqm, 0.0, 0.0, 1.0, 1.0, 0.0);
+  let qp = physics::add_part_circle(&mut wqm, qb, 1.0, 3.0, 0.0);
+  let rhm = physics::raycast(&wqm, -6.0, 0.8, 12.0, 0.0) ?? physics::no_ray();
+  let hpm = physics::overlaps_point(&wqm, 3.0, 0.0) ?? -99;
+  let bothm = physics::overlaps_circle(&wqm, 1.5, 0.0, 3.0);
+  let skipm = physics::overlaps_circle_except(&wqm, 1.5, 0.0, 3.0, qb);
+  let castm = physics::cast_circle(&wqm, 3.0, 3.0, 0.2, 0.0, -6.0) ?? physics::no_ray();
+  let aw_ok = rhm.body == qb && near(rhm.x, 2.4, 1.0e-6) && hpm == qb && qp == qb &&
+    bothm.len() as int64 == 1 && bothm[0 as uint64] == qb && skipm.len() as int64 == 0 &&
+    castm.body == qb && near(castm.y, 1.2, 1.0e-6);
+  print((if aw_ok { "PASS " } else { "FAIL " }) +
+    "queries name the body: the ray hits the circle part at x " + to_string(rhm.x) + " and reports " +
+    to_string(rhm.body) + ", the point query inside the part reports " + to_string(hpm) + ", a downward " +
+    "cast stops at y " + to_string(castm.y) + " on body " + to_string(castm.body) + ", a circle covering " +
+    "both shapes lists " + to_string(bothm.len() as int64) + " body (" + to_string(bothm[0 as uint64]) +
+    ") and the same query skipping the owner lists " + to_string(skipm.len() as int64));
+  if !aw_ok { fails += 1; }
+
+  // (ax) A body on two feet: both parts reach the floor, one pair, two contact points, one begin
+  // event, and the body stays level because both feet carry it.
+  var wem = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wem, 1.0 / 60.0);
+  physics::set_sleep(&mut wem, false, 0.05, 0.05, 0.5);
+  physics::add_static_box(&mut wem, 0.0, 0.0, 40.0, 1.0);
+  let ebm = physics::add_box(&mut wem, 0.0, 4.0, 1.0, 1.0, 1.0);
+  physics::add_part(&mut wem, ebm, &unit_box(), -1.0, -1.0, 0.0);
+  physics::add_part(&mut wem, ebm, &unit_box(), 1.0, -1.0, 0.0);
+  var kke: int64 = 0;
+  var mpm: int64 = 0;
+  var pbm: int64 = 0;
+  var tbm: int64 = 0;
+  while kke < 240 {
+    physics::step(&mut wem, 1.0 / 60.0);
+    if physics::pair_count(&wem) > mpm { mpm = physics::pair_count(&wem); }
+    let nbm = physics::begin_events(&wem);
+    if nbm > pbm { tbm += nbm - pbm; pbm = nbm; }
+    kke += 1;
+  }
+  let ecm = physics::contacts_of(&wem, ebm);
+  let eym = physics::y(&wem, ebm);
+  let eangm = physics::angle(&wem, ebm);
+  // Sleeping is off in this world so the pose asserted is the converged one. With sleeping on the body
+  // froze at y 1.9949999999999999 and 3.4976462779923175e-16 rad, which reads as perfect balance and is
+  // only where the jitter left it; converged it sits 2.63e-4 lower and leans 5.3e-4 rad.
+  let ax_ok = mpm == 1 && ecm.len() as int64 == 1 && near(eym, 1.9947369041499146, 1.0e-9) &&
+    near(eangm, 0.000525900184056341, 1.0e-9) && tbm == 1;
+  print((if ax_ok { "PASS " } else { "FAIL " }) +
+    "a body on two feet rests at y " + to_string(eym) + " at angle " + to_string(eangm) + " with pairs " +
+    to_string(mpm) + ", contacts_of says " + to_string(ecm.len() as int64) + " body and the whole landing " +
+    "is " + to_string(tbm) + " begin event");
+  if !ax_ok { fails += 1; }
+
+
+  // (ay) A part is covered by the swept contact. A body whose own shape is a 0.1 circle, carrying a
+  // 0.2 by 0.2 part four units ahead, at 60 units per second at a wall 0.1 thick: one step is a whole
+  // unit, ten times the part's extent and ten times the wall's thickness, so this is the row where a
+  // tile map would fall through. The control is the same body with no part.
+  var way = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut way, 1.0 / 60.0);
+  physics::add_static_box(&mut way, 6.0, 0.0, 0.1, 40.0);
+  let ayb = physics::add_circle(&mut way, 0.0, 0.0, 0.1, 1.0);
+  var ayv: Vec<float64> = Vec::new();
+  ayv.push(-0.1); ayv.push(-0.1); ayv.push(0.1); ayv.push(-0.1);
+  ayv.push(0.1); ayv.push(0.1); ayv.push(-0.1); ayv.push(0.1);
+  physics::add_part(&mut way, ayb, &ayv, 4.0, 0.0, 0.0);
+  physics::set_velocity(&mut way, ayb, 60.0, 0.0);
+  var ayn: int64 = 0;
+  while ayn < 60 { physics::step(&mut way, 1.0 / 60.0); ayn += 1; }
+  let ayx = physics::x(&mut way, ayb);
+  var way2 = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut way2, 1.0 / 60.0);
+  physics::add_static_box(&mut way2, 6.0, 0.0, 0.1, 40.0);
+  let ayc = physics::add_circle(&mut way2, 0.0, 0.0, 0.1, 1.0);
+  physics::set_velocity(&mut way2, ayc, 60.0, 0.0);
+  ayn = 0;
+  while ayn < 60 { physics::step(&mut way2, 1.0 / 60.0); ayn += 1; }
+  let ayx2 = physics::x(&mut way2, ayc);
+  // The part's outer face is at body x + 4.1, so 1.8454497493925546 puts it at 5.945 against the wall's
+  // face at 5.95. The control stops its own radius at 5.85.
+  let ay_ok = near(ayx, 1.8454497493925546, 2.0e-3) && near(ayx2, 5.8500000000000005, 2.0e-3);
+  print((if ay_ok { "PASS " } else { "FAIL " }) +
+    "a part four units out is stopped by a wall 0.1 thick at 60 units per second, one unit per step: the " +
+    "body ends at x " + to_string(ayx) + " with the part's face at " + to_string(ayx + 4.1) +
+    " against the wall face at 5.95, and the control, the same body with no part, ends at x " + to_string(ayx2));
+  if !ay_ok { fails += 1; }
+
+
+  // (az) A save restores the world the next step would have taken, not a world that is merely close. The
+  // scene is mid-collision when the save is taken - a ball on a box on a floor, and a pendulum on a
+  // revolute joint - and the two runs are compared bit for bit after forty more steps, because "close"
+  // is the failure mode that looks like success.
+  var wsv = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wsv, 1.0 / 60.0);
+  physics::add_static_box(&mut wsv, 0.0, 0.0, 40.0, 1.0);
+  let svball = physics::add_circle(&mut wsv, 0.0, 6.0, 0.5, 1.0);
+  let svbox = physics::add_box(&mut wsv, 0.4, 8.0, 1.0, 1.0, 1.0);
+  let svpivot = physics::add_static_box(&mut wsv, 4.0, 6.0, 0.2, 0.2);
+  let svpend = physics::add_box(&mut wsv, 5.0, 6.0, 1.0, 0.4, 1.0);
+  physics::add_revolute_joint(&mut wsv, svpivot, svpend, 4.0, 6.0);
+  // A hundred steps first, so the save is taken in steady contact with real accumulated impulses:
+  // saving on a step where a pair has just been built saves zeroes, and then the warm-start fields
+  // prove nothing about whether they were captured.
+  var svk: int64 = 0;
+  while svk < 100 { physics::step(&mut wsv, 1.0 / 60.0); svk += 1; }
+  let svdata = physics::save(&wsv);
+  let svn = svdata.len() as int64;
+  // The first step after the save is where the warm-start impulses and the touch flags show: a solve
+  // that starts from zero impulses lands on the same answer only if it has enough iterations to
+  // forget them, and this world runs the default count. So the comparison is taken twice, after one
+  // step and after forty.
+  physics::step(&mut wsv, 1.0 / 60.0);
+  let sv_o1 = physics::y(&wsv, svball);
+  let sv_o2 = physics::y(&wsv, svbox);
+  let sv_o3 = physics::angle(&wsv, svpend);
+  svk = 1;
+  while svk < 40 { physics::step(&mut wsv, 1.0 / 60.0); svk += 1; }
+  let sv_y1 = physics::y(&wsv, svball);
+  let sv_y2 = physics::y(&wsv, svbox);
+  let sv_a3 = physics::angle(&wsv, svpend);
+  var wsv2 = physics::new(0.0, 0.0);
+  let svok = physics::load(&mut wsv2, &svdata);
+  physics::step(&mut wsv2, 1.0 / 60.0);
+  let sv_p1 = physics::y(&wsv2, svball);
+  let sv_p2 = physics::y(&wsv2, svbox);
+  let sv_p3 = physics::angle(&wsv2, svpend);
+  svk = 1;
+  while svk < 40 { physics::step(&mut wsv2, 1.0 / 60.0); svk += 1; }
+  let sv_z1 = physics::y(&wsv2, svball);
+  let sv_z2 = physics::y(&wsv2, svbox);
+  let sv_b3 = physics::angle(&wsv2, svpend);
+  // Bit for bit, not near: an exact == on six values that have been through contact, friction, warm
+  // starting and a joint, once after a single step and once after forty.
+  let az_ok = svok && svn > 0 && sv_o1 == sv_p1 && sv_o2 == sv_p2 && sv_o3 == sv_p3 &&
+    sv_y1 == sv_z1 && sv_y2 == sv_z2 && sv_a3 == sv_b3 &&
+    physics::pair_count(&wsv2) == physics::pair_count(&wsv);
+  // The second half, where the pair state is load bearing rather than merely captured: a four-box
+  // stack with ONE velocity iteration, so the support each box gets on a step is almost entirely the
+  // impulse carried over from the step before. A save that loses those impulses restores a stack that
+  // falls through itself on the first step.
+  var wstack = physics::new(0.0, -9.81);
+  physics::set_fixed_dt(&mut wstack, 1.0 / 60.0);
+  physics::set_iterations(&mut wstack, 1, 1);
+  physics::add_static_box(&mut wstack, 0.0, 0.0, 40.0, 1.0);
+  let sk1 = physics::add_box(&mut wstack, 0.0, 4.0, 1.0, 1.0, 1.0);
+  let sk2 = physics::add_box(&mut wstack, 0.02, 3.0, 1.0, 1.0, 1.0);
+  let sk3 = physics::add_box(&mut wstack, -0.03, 2.0, 1.0, 1.0, 1.0);
+  let sk4 = physics::add_box(&mut wstack, 0.01, 1.0, 1.0, 1.0, 1.0);
+  svk = 0;
+  while svk < 80 { physics::step(&mut wstack, 1.0 / 60.0); svk += 1; }
+  let skdata = physics::save(&wstack);
+  physics::step(&mut wstack, 1.0 / 60.0);
+  let sk_o = physics::y(&wstack, sk4);
+  var wstack2 = physics::new(0.0, 0.0);
+  let skok = physics::load(&mut wstack2, &skdata);
+  physics::step(&mut wstack2, 1.0 / 60.0);
+  let sk_p = physics::y(&wstack2, sk4);
+  svk = 1;
+  while svk < 20 { physics::step(&mut wstack, 1.0 / 60.0); svk += 1; }
+  svk = 1;
+  while svk < 20 { physics::step(&mut wstack2, 1.0 / 60.0); svk += 1; }
+  let sk_o2 = physics::y(&wstack, sk1);
+  let sk_p2 = physics::y(&wstack2, sk1);
+  let az2_ok = skok && sk_o == sk_p && sk_o2 == sk_p2 && sk1 != sk2;
+  print((if az2_ok { "PASS " } else { "FAIL " }) +
+    "a save carries the warm-start impulses a stack lives on: four boxes with one velocity iteration, " +
+    "the top box at y " + to_string(sk_p) + " one step after the restore against " + to_string(sk_o) +
+    " in the run that was never interrupted, the bottom box at y " + to_string(sk_p2) + " against " +
+    to_string(sk_o2) + " twenty steps later, load " + yn(skok));
+  if !az2_ok { fails += 1; }
+
+  print((if az_ok { "PASS " } else { "FAIL " }) +
+    "a save restores the run it interrupted: " + to_string(svn) + " values, one step later the ball is " +
+    "at y " + to_string(sv_p1) + " against " + to_string(sv_o1) + ", forty steps later at y " +
+    to_string(sv_z1) + " against " + to_string(sv_y1) + ", the box at y " + to_string(sv_z2) + " against " +
+    to_string(sv_y2) + ", the pendulum at " + to_string(sv_b3) + " rad against " + to_string(sv_a3) +
+    ", pairs " + to_string(physics::pair_count(&wsv2)) + " against " + to_string(physics::pair_count(&wsv)) +
+    ", load " + yn(svok));
+  if !az_ok { fails += 1; }
+
+
+  // (ca) A save written before a body carried a conveyor still loads. The values below were written by commit
+  // cfe6b85, this branch before conv_speed existed: format version 1, 198 values, a static floor and one moving
+  // box. Loading it has to give the world back with the conveyor at its defaults, and saving that world again
+  // has to say version 2 - a format that grows silently is how someone's save is lost months later.
+  var ca_v1: Vec<float64> = Vec::new();
+  ca_v1.push(1.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(9.81);
+  ca_v1.push(10.0);
+  ca_v1.push(4.0);
+  ca_v1.push(50.0);
+  ca_v1.push(10.0);
+  ca_v1.push(-1.0);
+  ca_v1.push(0.05);
+  ca_v1.push(0.05);
+  ca_v1.push(0.016666666666666666);
+  ca_v1.push(0.0);
+  ca_v1.push(8.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.05);
+  ca_v1.push(0.05);
+  ca_v1.push(0.5);
+  ca_v1.push(10.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(2.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(-1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.5);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.4);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(-10.0);
+  ca_v1.push(0.0);
+  ca_v1.push(10.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.5);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(-1.0);
+  ca_v1.push(1.0);
+  ca_v1.push(1.5000000000000004);
+  ca_v1.push(-0.850125);
+  ca_v1.push(0.0);
+  ca_v1.push(3.0);
+  ca_v1.push(1.635);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(2.0);
+  ca_v1.push(0.5);
+  ca_v1.push(0.3333333333333333);
+  ca_v1.push(3.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.4);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0000000000000004);
+  ca_v1.push(-1.350125);
+  ca_v1.push(2.0000000000000004);
+  ca_v1.push(-0.350125);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.4500000000000004);
+  ca_v1.push(-0.877375);
+  ca_v1.push(0.0);
+  ca_v1.push(2.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(4.0);
+  ca_v1.push(-10.0);
+  ca_v1.push(10.0);
+  ca_v1.push(10.0);
+  ca_v1.push(-10.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(-0.5);
+  ca_v1.push(-0.5);
+  ca_v1.push(0.5);
+  ca_v1.push(0.5);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(-1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(-1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(10.012492197250394);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(4.0);
+  ca_v1.push(-0.5);
+  ca_v1.push(0.5);
+  ca_v1.push(0.5);
+  ca_v1.push(-0.5);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(-0.5);
+  ca_v1.push(-0.5);
+  ca_v1.push(0.5);
+  ca_v1.push(0.5);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(-1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(-1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.7071067811865476);
+  ca_v1.push(0.0);
+  ca_v1.push(0.0);
+  ca_v1.push(1.0);
+  ca_v1.push(0.0);
+  ca_v1.push(0.25);
+  var wca = physics::new(0.0, 0.0);
+  let ca_loaded = physics::load(&mut wca, &ca_v1);
+  let ca_x = physics::x(&wca, 1);
+  let ca_y = physics::y(&wca, 1);
+  let ca_speed = physics::conveyor(&wca, 1);
+  let ca_dirx = physics::conveyor_dir_x(&wca, 1);
+  let ca_diry = physics::conveyor_dir_y(&wca, 1);
+  let ca_again = physics::save(&wca);
+  let ca_ver = ca_again[0 as uint64];
+  let ca_ok = ca_loaded && fmath::abs(ca_x - 1.5000000000000004) < 1.0e-12 && fmath::abs(ca_y + 0.850125) < 1.0e-12 &&
+    ca_speed == 0.0 && ca_dirx == 1.0 && ca_diry == 0.0 && ca_ver == 2.0;
+  print((if ca_ok { "PASS " } else { "FAIL " }) +
+    "a version 1 save loads and saves again as version 2: load " + yn(ca_loaded) + ", the box came back at (" +
+    to_string(ca_x) + ", " + to_string(ca_y) + "), its conveyor is " + to_string(ca_speed) + " along (" +
+    to_string(ca_dirx) + ", " + to_string(ca_diry) + "), and the save written back says version " + to_string(ca_ver));
+  if !ca_ok { fails += 1; }
+
+  print("FAILS " + to_string(fails));
+}

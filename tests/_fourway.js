@@ -27,9 +27,23 @@ export const clean = (d) => rmSync(d, { recursive: true, force: true });
 
 const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 180000, cwd: ROOT, ...opts });
 
+// One reader, one rule. A fixture that prints a line starting UNRESOLVED has a case that could not
+// reach its claim, and that is a failure wherever the output is read - not only in the gate. The rule
+// is stated once, in tools/webharness/fixture-gate.mjs; these helpers apply it so that a test
+// asserting `FAILS 0` cannot pass over an UNRESOLVED line that the fixture printed beside it. The
+// check throws rather than returning a flag, because a flag is something a test can forget to look
+// at, and forgetting is the whole failure mode.
+export const refuseUnresolved = (out) => {
+  const line = (out.match(/^UNRESOLVED.*$/m) || [])[0];
+  if (line) {
+    throw new Error(`a case in this fixture could not reach its claim, so the run proves nothing about it:\n  ${line}`);
+  }
+  return out;
+};
+
 export function interp(file) {
   const r = sh(process.execPath, [RUU, 'run', file]);
-  return { out: r.stdout, err: r.stderr, status: r.status };
+  return { out: refuseUnresolved(r.stdout), err: r.stderr, status: r.status };
 }
 
 // backend is 'js', 'llvm' or 'wasm'; `dir` is a scratch directory.
@@ -41,7 +55,7 @@ export function built(file, backend, dir, timeout = 180000) {
   const b = sh(process.execPath, [RUU, 'build', `--backend=${backend}`, `--out=${out}`, file], { timeout });
   if (b.status !== 0) return { out: '', err: b.stderr, status: b.status, buildFailed: true };
   const r = backend === 'llvm' ? sh(join(out, 'program'), [], { timeout }) : sh(process.execPath, [join(out, 'program.mjs')], { timeout });
-  return { out: r.stdout, err: r.stderr, status: r.status };
+  return { out: refuseUnresolved(r.stdout), err: r.stderr, status: r.status };
 }
 
 function hash(s) { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0; return h; }
