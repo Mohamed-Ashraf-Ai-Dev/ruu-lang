@@ -31,8 +31,11 @@ cd "$ROOT" || exit 1
 
 [ -f examples/masrofy/framebench.ruu ] || { echo "::error::$label: no examples/masrofy/framebench.ruu in $ROOT, so this head cannot be benched with this method"; exit 1; }
 
-SHIM=$(node --input-type=module -e "import {hostShim} from './tests/_shim.js'; const s=hostShim(); if(!s) process.exit(3); console.log(s)" 2>/dev/null)
-[ -n "${SHIM:-}" ] || { echo "::error::$label: no host shim: zig is not on this runner, so nothing was measured"; exit 1; }
+# The shim's own error used to go to /dev/null, so a failure here read as "zig is not on this runner"
+# whatever the real cause was. It is kept and printed: a build that cannot be built has to say why.
+shim_err=/tmp/shim-build-$label.log
+SHIM=$(node --input-type=module -e "import {hostShim} from './tests/_shim.js'; const s=hostShim(); if(!s) process.exit(3); console.log(s)" 2>"$shim_err")
+[ -n "${SHIM:-}" ] || { echo "::error::$label: no host shim (RUU_ZIG=${RUU_ZIG:-unset} RUU_SHIMENV=${RUU_SHIMENV:-unset}); the shim build said:"; tail -20 "$shim_err" 2>/dev/null; exit 1; }
 echo "== $label ($(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)) root $ROOT shim $SHIM"
 
 cc -shared -fPIC -O2 -o /tmp/mtrack_live.so tools/leak/mtrack_live.c -ldl \
