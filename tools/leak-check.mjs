@@ -188,12 +188,12 @@ const SHAPES = [
 ];
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-leakcheck-'));
-const build = (backend, out, from = src) => {
+const build = (backend, out, from = src, extra = []) => {
   const full = from.startsWith('/') ? from : join(process.env.LEAK_FIXTURE_ROOT || root, from);
   const text = readFileSync(full, 'utf8');
   const needsProbe = text.includes('ruu_probe_phase') || text.includes('ruu_die');
   const link = needsProbe && !probeErr ? [`--link=${probeLib}`] : [];
-  const r = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', full, `--backend=${backend}`, `--out=${out}`, '--cap=args', ...link], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', full, `--backend=${backend}`, `--out=${out}`, '--cap=args', ...link, ...extra], { encoding: 'utf8' });
   return r.status === 0 ? null : (r.stdout + r.stderr).trim().split('\n').slice(-3).join(' | ');
 };
 // One program per (backend, fixture): the ten shapes share leakcheck.ruu, the declared-leak rows
@@ -425,6 +425,71 @@ function runMutation(m) {
   return { id: m.id, what: m.what, ok, results, why: after ? `the tree was dirty AFTER the run:\n${after}` : null };
 }
 
+
+
+// SITE ATTRIBUTION: the same live set, split by the program frames that asked for each block.
+// The instrument walks the stack with backtrace() (no frame pointer needed - the frames are the APP's),
+// hashes from bt[3] so the key is the program's own frames, and prints raw base-relative offsets that
+// are resolved afterwards with addr2line. Two assertions are made here and they are different:
+//   (1) the site totals equal mtrack_live's totals for the SAME run, and the offsets are identical
+//       across two runs of the same binary - attribution, provable with no symbols at all;
+//   (2) at least one offset resolves to a line in the fixture that caused the allocation - attribution
+//       to the right place. (2) is RED today on every fixture tried: the generated module carries no
+//       DILocation, so the deepest named frame is the runtime helper that performs the allocation.
+const siteShape = argOf('site', '');
+if (siteShape) {
+  const s = SHAPES.find((x) => x.shape === siteShape);
+  if (!s) { console.error(`no shape named ${siteShape}`); process.exit(2); }
+  const siteSrc = process.env.LEAK_SITE_SRC || join(root, 'tools/leak/mtrack_site.c');
+  const siteSo = join(work, 'site.so');
+  const bs = spawnSync(process.env.CC || 'cc', ['-shared', '-fPIC', '-O2', '-o', siteSo, siteSrc, '-ldl', '-lpthread'], { encoding: 'utf8' });
+  if (bs.status !== 0) { console.error(`could not build mtrack_site.c: ${(bs.stderr || '').trim().split('\n').pop()}`); process.exit(1); }
+  // --mode=debug for THIS build only: addr2line needs a line table, and one row's evidence does not
+  // change what any other row measures.
+  const out = join(work, 'site-debug');
+  const err = build('llvm', out, s.src || src, ['--mode=debug']);
+  if (err) { console.error(`could not build the fixture with --mode=debug: ${err}`); process.exit(1); }
+  const cmd = join(out, 'program');
+  const args = s.args ? s.args(n) : [s.shape, String(n)];
+  const siteEnv = { ...process.env, LD_PRELOAD: siteSo, MTRK_LO: '1', MTRK_HI: '4096' };
+  const parseSites = (txt) => [...txt.matchAll(/SITE cnt=(\d+) bytes=(\d+) bt=([^\n]*)/g)]
+    .map((m) => ({ cnt: Number(m[1]), bytes: Number(m[2]), bt: m[3].trim() }));
+  const r1 = spawnSync(cmd, args, { encoding: 'utf8', env: siteEnv });
+  const r2 = spawnSync(cmd, args, { encoding: 'utf8', env: siteEnv });
+  const live = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: mtrackSo } });
+  const sites = parseSites(r1.stderr || ''), sites2 = parseSites(r2.stderr || '');
+  const mt = /LIVE total=(\d+) bytes=(\d+)/.exec(live.stderr || '');
+  if (!mt || sites.length === 0) {
+    console.log(`site ${siteShape} at n=${n}: COULD NOT ATTRIBUTE (${sites.length} sites, counter ${mt ? 'reported' : 'printed no total'})`);
+    process.exit(1);
+  }
+  const sb = sites.reduce((a, x) => a + x.cnt, 0), sy = sites.reduce((a, x) => a + x.bytes, 0);
+  const sumsMatch = sb === Number(mt[1]) && sy === Number(mt[2]);
+  // bt[0..2] are the shim's own frames and are mapped at a different address every run (ASLR), so
+  // the comparison starts at bt[3] - the first program frame, and the first frame the site hash uses.
+  // A program frame prints as its base-relative offset; any other frame carries a leading '~' (the
+  // shim's own frames and libc's move with ASLR every run, and comparing them made a stable
+  // attribution read as an unstable one). The comparison uses the program frames only.
+  const progFrames = (x) => x.bt.split('<').filter((f) => f && !f.startsWith('~')).join('<');
+  const stable = sites.length === sites2.length && sites.every((x, i) => progFrames(x) === progFrames(sites2[i]));
+  console.log(`site ${siteShape} at n=${n} (${shimTag}, ${siteSrc.endsWith('mtrack_site.c') ? 'mtrack_site.c' : siteSrc}, --mode=debug build)`);
+  console.log(`  ${sites.length} sites: ${sb} blocks / ${sy} B, counter ${mt[1]} blocks / ${mt[2]} B -> ${sumsMatch ? 'MATCH' : 'DISAGREE'}`);
+  console.log(`  program-frame offsets identical across two runs (shim and libc frames are marked '~' and excluded): ${stable ? 'YES' : 'NO'}`);
+  // Resolution pass, after the run and outside the allocator.
+  const files = new Map();
+  for (const x of sites) {
+    for (const off of x.bt.split('<').filter((f) => f && !f.startsWith('~'))) {
+      const r = spawnSync('addr2line', ['-f', '-C', '-e', cmd, `0x${off}`], { encoding: 'utf8' });
+      const [fn, loc] = (r.stdout || '').trim().split('\n');
+      const file = (loc || '').replace(/:\d+.*$/, '');
+      files.set(file, (files.get(file) || 0) + 1);
+    }
+  }
+  const inFixture = [...files].filter(([f]) => f.endsWith('.ruu'));
+  console.log(`  resolved frames: ${[...files].map(([f, c]) => `${f || '(none)'} x${c}`).join(', ') || 'none'}`);
+  console.log(`  attribution to the fixture: ${inFixture.length} file(s) - ${inFixture.length ? 'GREEN' : 'RED: no frame names a line in the program; the generated module carries no DILocation, so the deepest named frame is the runtime helper'}`);
+  process.exit(sumsMatch && stable ? 0 : 1);
+}
 
 // CROSS-INSTRUMENT: one fixture, both shims, live totals must agree EXACTLY. mtrack_live keeps the
 // count in a header in front of each block; dfree.c keeps an open-addressed live SET and no header at
