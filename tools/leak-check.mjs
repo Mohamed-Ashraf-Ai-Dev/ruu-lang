@@ -85,8 +85,10 @@ const threshold = 8; // RSS backstop, bytes per iteration a freed shape may stil
 // floor and, for a while, a chosen ceiling; both were numbers nothing derived, and the ceiling was
 // blind where a regression would land: 2 blocks x 1.5 lands exactly on 3, so a shape declaring two
 // blocks regressing to three read 3.0 and passed. So:
-//   - BLOCKS ARE EXACT. declBlocks is what the counter reads on the named tree, and any drift in
-//     either direction is a red: down is LEAK MISSING, up is LEAK GREW. Block counts have no noise.
+//   - BLOCKS ARE EXACT, COMPARED AS AN INTEGER OVER THE WHOLE RUN: the difference between the 2n and n
+//     runs must equal declBlocks * n. Comparing the per-iteration float is what made a 2.00001 read red
+//     under a mutation that moved exactly one block in a hundred thousand iterations - a real red, but
+//     reported as a fraction, which invites rounding it away.
 //   - BYTES ARE THE MEASUREMENT PLUS ONE ALLOCATION QUANTUM (16 B, the smallest growth the allocator
 //     can express), and the measured spread across sizes is recorded with the value. 2x was chosen to
 //     dodge a false alarm; the cure for a false alarm is a true declared number, not a looser factor.
@@ -97,14 +99,14 @@ const QUANTUM = 16;
 // sensitive measure. A declared-leak row asserts its measured slope instead (floor, floorBlocks).
 
 const SHAPES = [
-  { shape: 'vecint', expect: 'freed', what: 'Vec<int32> local, 8 pushes, dropped' },
-  { shape: 'vecgrow', expect: 'freed', what: 'Vec<int32> grown to 64, old buffers dropped' },
-  { shape: 'string', expect: 'freed', what: 'concat string compared right away' },
-  { shape: 'vecstring', expect: 'freed', what: 'Vec<string> with one push' },
-  { shape: 'structstring', expect: 'freed', what: 'struct holding a string' },
-  { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
-  { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
-  { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
+  { shape: 'vecint', declAllocs: 2, expect: 'freed', what: 'Vec<int32> local, 8 pushes, dropped' },
+  { shape: 'vecgrow', declAllocs: 5, expect: 'freed', what: 'Vec<int32> grown to 64, old buffers dropped' },
+  { shape: 'string', declAllocs: 2, expect: 'freed', what: 'concat string compared right away' },
+  { shape: 'vecstring', declAllocs: 2, expect: 'freed', what: 'Vec<string> with one push' },
+  { shape: 'structstring', declAllocs: 1, expect: 'freed', what: 'struct holding a string' },
+  { shape: 'closurevec', declAllocs: 5, expect: 'freed', what: 'closure capturing a Vec' },
+  { shape: 'movevec', declAllocs: 7, expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
+  { shape: 'vecvec', declAllocs: 4, expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
   // DECLARED LEAK, AND IT WAS HIDING. This row concatenated two literals until 6f569aaf, so the concat
   // folded before codegen and the row allocated 13 blocks for a whole n=20,000 run - green, and proving
   // nothing. Built from a runtime value it allocates 40,013 and leaks one block per CALL:
@@ -119,8 +121,8 @@ const SHAPES = [
   // AT THE INSTRUMENT'S RESOLUTION LIMIT: 8 B per iteration is exactly the RSS backstop's bar, so this
   // is the first row where the exact counter is the only reader that can see the defect and the backstop
   // is marginal at best. It is the concrete case for carrying both readers, not the hypothetical one.
-  { shape: 'stringarg', expect: 'leak', declBlocks: 1, declBytes: 8, src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg', String(k)], what: 'a string passed to a function (measured 1 block / 8 B per call, todo-01M9GX7G5QR6R2A5N7532KPBCD)' },
-  { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
+  { shape: 'stringarg', declAllocs: 2, expect: 'leak', declBlocks: 1, declBytes: 8, src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg', String(k)], what: 'a string passed to a function (measured 1 block / 8 B per call, todo-01M9GX7G5QR6R2A5N7532KPBCD)' },
+  { shape: 'veccallback', declAllocs: 3, expect: 'freed', what: 'a Vec passed to a closure' },
   // DECLARED LEAKS. These are the shapes that produced every leak number this project quotes, with
   // the number they produce printed on the row. They are red on purpose: a red line that states what
   // is still leaking is worth more than a green line that hides it. Each flips to expect: 'freed' on
@@ -132,18 +134,18 @@ const SHAPES = [
   // 98.49 at 100,000, 101.11 at 20,000 - spread 4.72 B, which is why bytes carry a 16 B quantum).
   // declBlocks is exact and declBytes carries +/- QUANTUM, so a shape that stops leaking reds as LEAK
   // MISSING and one that leaks more reds as LEAK GREW.
-  { shape: 'holders-source-first', expect: 'leak', declBlocks: 1, declBytes: 32, src: 'examples/leak/holders.ruu', args: (k) => ['source-first', String(k)], what: 'a Vec<Tag> whose source string outlives the push (measured 1 block / 32 B per iteration)' },
-  { shape: 'holders-copy-first', expect: 'leak', declBlocks: 1, declBytes: 32, src: 'examples/leak/holders.ruu', args: (k) => ['copy-first', String(k)], what: 'the same, with the copy holder dying first (measured 1 block / 32 B per iteration)' },
+  { shape: 'holders-source-first', declAllocs: 8, expect: 'leak', declBlocks: 1, declBytes: 32, src: 'examples/leak/holders.ruu', args: (k) => ['source-first', String(k)], what: 'a Vec<Tag> whose source string outlives the push (measured 1 block / 32 B per iteration)' },
+  { shape: 'holders-copy-first', declAllocs: 8, expect: 'leak', declBlocks: 1, declBytes: 32, src: 'examples/leak/holders.ruu', args: (k) => ['copy-first', String(k)], what: 'the same, with the copy holder dying first (measured 1 block / 32 B per iteration)' },
   // mixed_push reads 4 bytes lower at both sizes on 7ee7631f than on 76ec78ee - a CONSTANT offset
   // with an identical slope (160,000 B over 5,000 iterations on both trees). A constant that moves
   // while the slope does not is not a leak change and not a fix, and it is written here so nobody
   // later reads it as progress.
-  { shape: 'mixed-push', expect: 'leak', declBlocks: 1, declBytes: 32, src: 'examples/leak/mixed_push.ruu', args: (k) => ['x', String(k)], what: 'a mixed holder shape (measured 1 block / 32 B per iteration)' },
-  { shape: 'copy-count-shared', expect: 'leak', declBlocks: 1, declBytes: 32, src: 'examples/leak/copy_count.ruu', args: (k) => ['shared', String(k), '1'], what: 'a shared holder counted per read (measured 1 block / 32 B per iteration)' },
+  { shape: 'mixed-push', declAllocs: 6, expect: 'leak', declBlocks: 1, declBytes: 32, src: 'examples/leak/mixed_push.ruu', args: (k) => ['x', String(k)], what: 'a mixed holder shape (measured 1 block / 32 B per iteration)' },
+  { shape: 'copy-count-shared', declAllocs: 8, expect: 'leak', declBlocks: 1, declBytes: 32, src: 'examples/leak/copy_count.ruu', args: (k) => ['shared', String(k), '1'], what: 'a shared holder counted per read (measured 1 block / 32 B per iteration)' },
   // rebind_push leaks at TWICE the slope of the others - 2 blocks and 64 B per iteration - and that
   // is the expected signature rather than an anomaly: it is the shape that rebinds the source after
   // the push, so it touches two payloads per iteration. Both trees agree to the byte.
-  { shape: 'rebind-push', expect: 'leak', declBlocks: 2, declBytes: 64, src: 'examples/leak/rebind_push.ruu', args: (k) => [String(k)], what: 'a holder that rebinds the source after the push (measured 2 blocks / 64 B per iteration)' },
+  { shape: 'rebind-push', declAllocs: 6, expect: 'leak', declBlocks: 2, declBytes: 64, src: 'examples/leak/rebind_push.ruu', args: (k) => [String(k)], what: 'a holder that rebinds the source after the push (measured 2 blocks / 64 B per iteration)' },
   // A FREED MODE INSIDE A LEAKING FIXTURE, kept on purpose: holders.ruu's literal mode hands the
   // Vec a literal, so nothing is retained and the pair is identical at n and 2n (8 blocks / 4,238
   // bytes at both sizes). It arrived by accident and it is the proof that pair equality is the right
@@ -166,7 +168,7 @@ const SHAPES = [
   // row at 2.00 blocks / 88.00 B (measured), so its slope is not the outer Vec's retention. It is the
   // inner Vec's buffer plus one more allocation in the same iteration whose identity is not established
   // here. Any earlier statement that this row is "2 blocks / 96 B of retained outer Vec" is superseded.
-  { shape: 'retain-vec-exit', expect: 'retained', endsByExit: true, declBlocks: 2, declBytes: 101.11, src: 'examples/leak/retain_vec_exit.ruu', args: (k) => [String(k)], what: 'a Vec<Vec<int32>> still alive at _exit (measured 2 blocks / 96-101 B per iteration; NOT the control)' },
+  { shape: 'retain-vec-exit', declAllocs: 2, expect: 'retained', endsByExit: true, declBlocks: 2, declBytes: 101.11, src: 'examples/leak/retain_vec_exit.ruu', args: (k) => [String(k)], what: 'a Vec<Vec<int32>> still alive at _exit (measured 2 blocks / 96-101 B per iteration; NOT the control)' },
   // THE OPTIONAL SHAPE, and the reason this gate was green while every program that returns an
   // optional leaked. A function that returns ?T allocates a box and nothing frees it on the path that
   // consumes it, so each returned optional leaves a live block behind. Both rows are expect: 'freed'
@@ -175,13 +177,13 @@ const SHAPES = [
   // on the box existing. Measured on llvm at n=1,000 and n=2,000, baseline at n=0 subtracted:
   // ?float64 unwrapped with ?? leaves 1 block of 8 B per iteration; ?H read through ?.a ?? 0 leaves
   // 3 blocks (one 48 B struct and two 8 B boxes) and 64 B per iteration. RED TODAY, ON PURPOSE.
-  { shape: 'opt-unwrap-float', expect: 'freed', src: 'examples/leak/opt_unwrap.ruu', args: (k) => ['float-plain', String(k)], what: 'a ?float64 returned and unwrapped with ?? (measured 1 block / 8 B per iteration, unfixed)' },
-  { shape: 'opt-unwrap-struct', expect: 'freed', src: 'examples/leak/opt_unwrap.ruu', args: (k) => ['struct-chain', String(k)], what: 'a ?H returned and read through ?. (measured 3 blocks / 64 B per iteration, unfixed)' },
+  { shape: 'opt-unwrap-float', declAllocs: 1, expect: 'freed', src: 'examples/leak/opt_unwrap.ruu', args: (k) => ['float-plain', String(k)], what: 'a ?float64 returned and unwrapped with ?? (measured 1 block / 8 B per iteration, unfixed)' },
+  { shape: 'opt-unwrap-struct', declAllocs: 3, expect: 'freed', src: 'examples/leak/opt_unwrap.ruu', args: (k) => ['struct-chain', String(k)], what: 'a ?H returned and read through ?. (measured 3 blocks / 64 B per iteration, unfixed)' },
   // THE RETENTION CONTROL THAT IS ACTUALLY A CONTROL: one 64-byte allocation per iteration made by
   // examples/leak/exit_probe.c's ruu_leak_c(), never freed, process ends through _exit(0). The compiler
   // cannot fix this leak, so the control cannot be invalidated by a fix.
-  { shape: 'control-c-retain', expect: 'retained', endsByExit: true, declBlocks: 1, declBytes: 64, src: 'examples/leak/control_c_retain.ruu', args: (k) => [String(k)], what: 'a 64-byte C allocation per iteration, never freed, alive at _exit (the retention control)' },
-  { shape: 'holders-literal', expect: 'freed', src: 'examples/leak/holders.ruu', args: (k) => ['literal', String(k)], what: 'the same fixture with a literal source: retains nothing, identical pair at n and 2n' },
+  { shape: 'control-c-retain', declAllocs: 1, expect: 'retained', endsByExit: true, declBlocks: 1, declBytes: 64, src: 'examples/leak/control_c_retain.ruu', args: (k) => [String(k)], what: 'a 64-byte C allocation per iteration, never freed, alive at _exit (the retention control)' },
+  { shape: 'holders-literal', declAllocs: 6, expect: 'freed', src: 'examples/leak/holders.ruu', args: (k) => ['literal', String(k)], what: 'the same fixture with a literal source: retains nothing, identical pair at n and 2n' },
 ];
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-leakcheck-'));
@@ -341,7 +343,7 @@ for (const b of BACKENDS) {
     }
     const perIter = (c - a) / n;
     // The exact pair, native rows only: on node it counts node's heap, which is not the program's.
-    let blocksPer = null, bytesPer = null, allocs = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
+    let blocksPer = null, bytesPer = null, allocs = null, blocksDelta = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
     if (b.name === 'llvm') {
       const e1 = exact(cmd, [...pre, ...argsFor(n)], n, !!s.endsByExit);
       const e2 = exact(cmd, [...pre, ...argsFor(n * 2)], n * 2, !!s.endsByExit);
@@ -352,15 +354,20 @@ for (const b of BACKENDS) {
       // - the runtime's own startup, nothing per iteration. Those two rows were passing as evidence
       // that strings free correctly while exercising nothing, and the runtime's 13 is exactly why a
       // "zero allocations" test would have missed them.
-      const floorAllocs = n * (s.declBlocks ?? 1);
+      // THE FLOOR IS THE SHAPE'S OWN ALLOCATION COUNT, measured, not a single block: a freed shape
+      // allocates a buffer AND a header, so a floor of 1*n let vecint pass after its inner loop was
+      // made to run zero times (measured: 20,013 allocations, green, 0.00 blocks) - the floor could not
+      // tell "allocated its buffer" from "allocated only its header". Each row carries the count the
+      // counter reads on the named tree at the default n.
+      const floorAllocs = n * (s.declAllocs ?? s.declBlocks ?? 1);
       if (e1.err || e2.err) exactErr = e1.err || e2.err;
       else if (e1.allocs < floorAllocs) exactErr = `the shape allocated only ${e1.allocs} blocks over ${n} iterations (floor ${floorAllocs}), so it did not run the shape it is named for`;
       else {
-        blocksPer = (e2.blocks - e1.blocks) / n; bytesPer = (e2.bytes - e1.bytes) / n; allocs = e1.allocs;
+        blocksDelta = e2.blocks - e1.blocks; blocksPer = blocksDelta / n; bytesPer = (e2.bytes - e1.bytes) / n; allocs = e1.allocs;
         baselineBlocks = e1.blocks; ran = e1.ran && e2.ran; tail = e1.out;
       }
     }
-    rows.push({ backend: b.name, ...s, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, allocs, exactErr, baselineBlocks, ran, tail });
+    rows.push({ backend: b.name, ...s, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, allocs, blocksDelta, exactErr, baselineBlocks, ran, tail });
   }
 }
 
@@ -417,10 +424,10 @@ if (json) {
           : !rssFreed ? 'DISAGREEMENT: the counter says freed and the process grew - find out which of the two is lying'
           : 'zero')
       : (r.expect === 'leak' || r.expect === 'retained')
-        ? (r.blocksPer !== r.declBlocks
-          ? (r.blocksPer < r.declBlocks
-            ? (r.expect === 'leak' ? `LEAK MISSING (${r.blocksPer} blocks, declared ${r.declBlocks})` : `RETENTION LOST (${r.blocksPer} blocks, declared ${r.declBlocks})`)
-            : (r.expect === 'leak' ? `LEAK GREW (${r.blocksPer} blocks, declared ${r.declBlocks})` : `RETENTION GREW (${r.blocksPer} blocks, declared ${r.declBlocks})`))
+        ? (r.blocksDelta !== r.declBlocks * n
+          ? (r.blocksDelta < r.declBlocks * n
+            ? (r.expect === 'leak' ? `LEAK MISSING (${r.blocksDelta} blocks over n, declared ${r.declBlocks * n})` : `RETENTION LOST (${r.blocksDelta} blocks over n, declared ${r.declBlocks * n})`)
+            : (r.expect === 'leak' ? `LEAK GREW (${r.blocksDelta} blocks over n, declared ${r.declBlocks * n})` : `RETENTION GREW (${r.blocksDelta} blocks over n, declared ${r.declBlocks * n})`))
           : r.bytesPer < r.declBytes - QUANTUM
             ? (r.expect === 'leak' ? `LEAK MISSING (${r.bytesPer.toFixed(2)} B under ${r.declBytes} - ${QUANTUM})` : `RETENTION LOST (${r.bytesPer.toFixed(2)} B under ${r.declBytes} - ${QUANTUM})`)
             : r.bytesPer > r.declBytes + QUANTUM
@@ -437,7 +444,7 @@ const native = rows.filter((r) => !r.error && r.backend === 'llvm');
 const programRed = native.filter((r) => r.expect === 'freed'
   ? (!r.exactErr && (r.blocksPer === null || r.blocksPer !== 0 || r.bytesPer !== 0))
   : ((r.expect === 'leak' || r.expect === 'retained') && !r.exactErr && r.blocksPer !== null
-    && (r.blocksPer > r.declBlocks || (r.blocksPer === r.declBlocks && r.bytesPer > r.declBytes + QUANTUM))));
+    && (r.blocksDelta > r.declBlocks * n || (r.blocksDelta === r.declBlocks * n && r.bytesPer > r.declBytes + QUANTUM))));
 // A row the counter refused to judge is counted on its own, whichever expectation it carries: a
 // leak row that could not be measured is not a leak and not a clean shape either.
 const saturated = native.filter((r) => r.exactErr && /side table is full/.test(r.exactErr));
@@ -448,7 +455,7 @@ const instrumentRed = native.filter((r) => r.expect === 'freed' && !r.exactErr &
 // The other direction of vacuity: a shape declared to leak (or to retain) that stopped showing its
 // number. Without this, the fixture can quietly stop exercising what it was written for and every
 // line still reads green.
-const vacuous = native.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.blocksPer !== null && r.blocksPer < r.declBlocks);
+const vacuous = native.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.blocksDelta !== null && r.blocksDelta < r.declBlocks * n);
 // A row that did not run is neither a leak nor a clean shape: it is a fixture that stopped
 // exercising anything, and it is the one failure mode that looks exactly like a fix.
 const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false && !r.endsByExit));
