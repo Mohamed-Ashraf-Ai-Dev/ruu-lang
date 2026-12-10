@@ -11,7 +11,7 @@ import fmath;
 // A repaint is what the user feels, so the cost is measured by painting the same screen with one
 // class of drawing switched off and taking the difference. Counters say how many runs a screen
 // draws, which is what makes the milliseconds per call mean something.
-//   bit 1 text, bit 2 cards and their shadows, bit 4 the glow, bit 8 panels
+//   bit 1 text, bit 2 cards and their shadows, bit 4 the glow, bit 8 panels, bit 16 the chart's bars
 //
 // PROF is false, so none of this is in the draw path of a release build: the counter and the
 // switch-off test both sit behind it. That matters twice over. The counters are module-level, and
@@ -29,6 +29,7 @@ var pf_txt_n: int64 = 0;
 var pf_card_n: int64 = 0;
 var pf_glow_n: int64 = 0;
 var pf_panel_n: int64 = 0;
+var pf_chart_n: int64 = 0;
 
 // has_rtl is asked about every run drawn and every run measured, and the answer for a string never
 // changes. The scan converts the string to a byte buffer (binary::from_utf8) and that allocated on
@@ -40,11 +41,26 @@ const RTL_MEMO: int64 = 96;
 var rtl_memo_s: Vec<string> = Vec::new();
 var rtl_memo_v: Vec<int64> = Vec::new();
 pub fn pf_set(off: int64) { if PROF { pf_off = off; } }
+// A fixture that means to measure the switches has to know they are compiled in: with PROF false
+// every pf_set above is a no-op and the split comes out as four identical numbers, which is the
+// failure this accessor exists to let a bench refuse instead of print.
+pub fn pf_on() -> bool { return PROF; }
+// Bit 16's two hooks. A screen lives in another module and cannot see this module's switches, so it
+// asks: in a release build the first returns false and the second does nothing, which is the same
+// drawing the build did before this bit existed.
+pub fn pf_chart_off() -> bool { return PROF && (pf_off & 16) != 0; }
+// The counts as numbers, so a fixture can put them on its own line without parsing the string above.
+pub fn pf_txt() -> int64 { return pf_txt_n; }
+pub fn pf_card() -> int64 { return pf_card_n; }
+pub fn pf_glow() -> int64 { return pf_glow_n; }
+pub fn pf_panel() -> int64 { return pf_panel_n; }
+pub fn pf_chart() -> int64 { return pf_chart_n; }
+pub fn pf_chart_run() { if PROF && (pf_off & 16) == 0 { pf_chart_n += 1; } }
 pub fn pf_reset() {
-  if PROF { pf_txt_n = 0; pf_card_n = 0; pf_glow_n = 0; pf_panel_n = 0; }
+  if PROF { pf_txt_n = 0; pf_card_n = 0; pf_glow_n = 0; pf_panel_n = 0; pf_chart_n = 0; }
 }
 pub fn pf_counts() -> string {
-  return "txt " + to_string(pf_txt_n) + " card " + to_string(pf_card_n) + " glow " + to_string(pf_glow_n) + " panel " + to_string(pf_panel_n);
+  return "txt " + to_string(pf_txt_n) + " card " + to_string(pf_card_n) + " glow " + to_string(pf_glow_n) + " panel " + to_string(pf_panel_n) + " chart " + to_string(pf_chart_n);
 }
 
 // True when the string has a strong right-to-left letter. Digits, Arabic-Indic digits and
@@ -103,8 +119,8 @@ pub fn line_h(f: &ttf::Font, px: int64) -> int32 { return ttf::line_px(f, px) as
 pub fn txt(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, x: int32, y: int32, px: int64, col: uint32, align: int64) {
   if string::byte_len(s) == 0 { return; }
   if PROF {
-    pf_txt_n += 1;
     if pf_off & 1 != 0 { return; }
+    pf_txt_n += 1;
   }
   let base = ((y + ascent(f, px)) as int64) * 256;
   // The width is measured only when the anchor is not already the edge the run starts from. An RTL
@@ -163,8 +179,8 @@ pub fn txt_mid(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, x: int3
 
 pub fn panel(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int32, r: int32, col: uint32) {
   if PROF {
-    pf_panel_n += 1;
     if pf_off & 8 != 0 { return; }
+    pf_panel_n += 1;
   }
   gfx::fill_round_rect(c, x + dx, y, w, h, r, col);
 }
@@ -176,8 +192,8 @@ pub fn panel_stroke(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32
 // A card with a soft drop shadow under it.
 pub fn card(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int32, r: int32, col: uint32, shadow: uint32) {
   if PROF {
-    pf_card_n += 1;
     if pf_off & 2 != 0 { return; }
+    pf_card_n += 1;
   }
   gfx::shadow_round_rect(c, x + dx, y + 2, w, h, r, 10, shadow);
   gfx::fill_round_rect(c, x + dx, y, w, h, r, col);
@@ -187,8 +203,8 @@ pub fn card(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int
 // and it stays inside the card because the clip is set by the caller.
 pub fn glow(c: &mut gfx::Canvas, cx: int32, cy: int32, radius: int32, col: uint32, peak: int32) {
   if PROF {
-    pf_glow_n += 1;
     if pf_off & 4 != 0 { return; }
+    pf_glow_n += 1;
   }
   if radius <= 0 || peak <= 0 { return; }
   // One pass over the disc with a smooth quadratic falloff. The alpha is an integer, so along a
