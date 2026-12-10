@@ -337,6 +337,54 @@ function isFreshVecNewInit(init) {
 // fresh Vec::new() expression, or a local declared in the same block with a fresh Vec init that
 // nothing else moves. An index read or get() would hand out an inner block the program could
 // keep, and a for loop would walk it, so both stay out, as does anything that could leave the block.
+// A Vec<string> whose every element is a string this block built and nobody else holds, freed
+// element by element at the end of the block. The runtime walker already exists
+// (ruu_rt_vec_free_elems frees each 8-byte slot as a flat block); what was missing was the proof
+// that the elements are this Vec's to free. Two things make it true and both are checked here:
+// every push argument is a string the callee built (freshStringValue - to_string, a concat, a
+// string::new result) and not a borrowed or static one, and every other mention of the local is a
+// read-only method call, so no element can be reachable from anywhere else when the walk runs.
+// A literal is refused on purpose: `"alpha"` is a static pointer and freeing it would be a crash in
+// the program, not a leak fixed.
+function onlyVecOwnedStringSafe(g, name, nodes) {
+  let mentions = 0, allowed = 0, ok = true;
+  const seen = new Set();
+  const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (n.type === 'Closure') { ok = false; return; }
+    if (VEC_DENY.has(n.type)) { ok = false; return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) &&
+        (n.callee.name === 'push' || n.callee.name === 'len' || n.callee.name === 'is_empty')) {
+      mentions++; allowed++;
+      if (n.callee.name === 'push') {
+        const a = (n.args ?? [])[0];
+        // The pushed string has to be one this block built. freshStringValue answers exactly that
+        // and nothing else: a literal, a parameter, a field read or a borrow all come back false.
+        // A Path argument is a local the block may keep elsewhere; freshStringValue's Path branch
+        // also reads fnDecl.body, so a null declaration crashes it. Refuse the form outright and
+        // call freshStringValue only for expressions that build a block here.
+        if (!a || a.type === 'Path' || !freshStringValue(g, null, a, 0)) { ok = false; return; }
+        walk(a);
+        return;
+      }
+      for (const x of n.args ?? []) walk(x);
+      return;
+    }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && (n.callee.segments ?? []).length === 1 &&
+        n.callee.segments[0] === 'len' && (n.args ?? []).length === 1 && isV(n.args[0])) { mentions++; allowed++; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') { if (v === name) mentions++; }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  return { ok: ok && mentions === allowed };
+}
+
 function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null, gen = null) {
   let mentions = 0, allowed = 0, ok = true;
   const pushed = [];
@@ -6731,6 +6779,14 @@ class FnGen {
       }
       // A Vec<S> of scalar-only structs whose every push is a struct literal: each element is a
       // fresh private block, so the elements are freed one by one before the buffer and header.
+      // A Vec<string>: the header and the buffer were always freed, the element strings were not.
+      // The element kind is what was missing, so the proof is about the elements (onlyVecOwnedStringSafe)
+      // and the free it selects is ruu_rt_vec_free_elems, which walks the slots.
+      const stringElem = st.ty && st.ty.type === 'NamedType' && st.ty.name === 'Vec' && Array.isArray(st.ty.args) &&
+        st.ty.args.length === 1 && st.ty.args[0] && st.ty.args[0].name === 'string';
+      if (stringElem && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+        st.freeVecStringElemsAtEnd = onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok;
+      }
       const elemName = vecOfScalarStructName(this.g, st.ty);
       if (elemName && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
         st.freeVecElemsAtEnd = onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemName, true).ok;
@@ -7557,6 +7613,7 @@ class FnGen {
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
         // The element free also beats the shallow one, for the same reason as the deep one: a
         // Vec<S> that qualifies for the header-only free would leave every element block behind.
+        else if (s.freeVecStringElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
         else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
         else if (s.freeVecElemFieldsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elemFields: s.freeVecElemFieldsAtEnd });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
