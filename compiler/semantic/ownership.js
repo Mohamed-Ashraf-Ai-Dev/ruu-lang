@@ -157,6 +157,9 @@ export class Ownership {
       this.locals.set(p.name, { ty: p.ty ?? p.tyResolved, isRef: isRefNode(p), isParam: true });
     }
     this.state = { moved: new Map(), borrows: [], refs: new Map(), tuples: new Map(), targets:new Map(), dangling: new Map(), placeRefs: new Map(), danglingPlaces: new Map() };
+    // Bindings that name the referent of a reference parameter: the parameters themselves, and any
+    // local that copied one. A method that writes through one of these stores into the caller.
+    this.referentAliases = new Set();
     this.refValues = new WeakMap();
     // A block expression whose value is a reference to a value the block declared: `{ let b = ...; &b }`.
     this.danglingValues = new WeakMap();
@@ -224,6 +227,40 @@ export class Ownership {
       if (!arg || arg.type !== 'Borrow') continue;
       const root = arg.operand?.type === 'Path' && arg.operand.segments.length === 1 ? arg.operand.segments[0] : null;
       if (root && this.declaredInThisBlock(root)) return root;
+    }
+    return null;
+  }
+
+  // The binding a receiver names when the receiver is a place reached through a reference
+  // parameter: the parameter itself, a field or element of it, `*p`, or a local that copied it.
+  paramReached(e) {
+    let root = e;
+    for (;;) {
+      if (!root) return null;
+      if (root.type === 'Paren') { root = root.expr; continue; }
+      if (root.type === 'Field' || root.type === 'Index') { root = root.object; continue; }
+      if (root.type === 'Unary' && root.op === '*') { root = root.operand; continue; }
+      break;
+    }
+    if (root.type !== 'Path' || root.segments.length !== 1) return null;
+    const binding = this.locals.get(root.segments[0]);
+    if (!binding) return null;
+    if (binding.isParam && binding.isRef) return root.segments[0];
+    return this.referentAliases.has(binding) ? root.segments[0] : null;
+  }
+
+  // The origin of a reference argument that borrows this frame - a local, a by-value parameter or a
+  // temporary - or null when the argument is not a reference or points outside the frame.
+  frameBorrow(arg) {
+    const isRefArg = arg.type === 'Borrow' || arg.ty?.k === 'ref'
+      || (arg.type === 'Path' && arg.segments.length === 1 && this.locals.get(arg.segments[0])?.isRef);
+    if (!isRefArg) return null;
+    // The argument has not been visited yet, so a borrow literal has no recorded origins here.
+    const origins = arg.type === 'Borrow' ? this.borrowOrigins(arg.operand, arg) : this.argOrigins(arg);
+    for (const origin of origins) {
+      if (origin.temporary) return origin;
+      const binding = origin.place ? this.locals.get(origin.place.split('.')[0]) : null;
+      if (binding && !binding.isGlobal) return origin;
     }
     return null;
   }
@@ -564,6 +601,13 @@ export class Ownership {
         }
         const binding = { ty: t, isRef: t?.k === 'ref', isParam: false };
         this.locals.set(s.name, binding);
+        // `let w = out` on a reference parameter names the same referent, so a value stored through
+        // `w` outlives the call exactly as one stored through `out` does. Remember the alias; the
+        // receiver check in call() asks for it.
+        if (s.init?.type === 'Path' && s.init.segments.length === 1) {
+          const src = this.locals.get(s.init.segments[0]);
+          if (src && (src.isParam && src.isRef || this.referentAliases.has(src))) this.referentAliases.add(binding);
+        }
         // `let r = &x` keeps x borrowed until r's last use. Marked after the binding exists, so the
         // borrow records the binding itself: a shadowing declaration is then a different owner, and
         // the end of the block can tell which borrows die with it.
@@ -1187,6 +1231,18 @@ export class Ownership {
     }
     if (c.type === 'Field') {
       const mode = e.method?.mode ?? 'ref';
+      // A method that writes through a reference parameter stores its argument in memory the
+      // caller still owns, so an argument that borrows this frame dies before the value is read:
+      // `out.push(&p)` on `fn keep(p: P, out: &mut Vec<&P>)`. The two refusals the pass already
+      // states for this - returning a reference to a local, and a module var holding one - are the
+      // same rule about a different destination; this is the container route.
+      const reached = this.paramReached(c.object);
+      if (mode === 'refmut' && reached) {
+        for (const a of e.args) {
+          const origin = this.frameBorrow(a);
+          if (origin) this.report('E0703', `cannot store a borrow of '${origin.place}' through '${reached}': the borrow belongs to this call and the place it is stored in outlives the call`, a);
+        }
+      }
       if (mode === 'value') this.expr(c.object, true);
       else {
         this.expr(c.object, false);

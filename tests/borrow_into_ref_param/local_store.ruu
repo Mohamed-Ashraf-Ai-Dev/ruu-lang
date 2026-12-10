@@ -1,0 +1,14 @@
+// The same hole with a local instead of a parameter: the borrowed value dies at the end of this
+// frame, the container is the caller's.
+struct P { n: int64, xs: [float64; 8] }
+fn keep(out: &mut Vec<&P>) {
+  var q: P = P { n: 9, xs: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] };
+  out.push(&q);
+}
+fn main() -> Result<()> {
+  var v: Vec<&P> = Vec::new();
+  keep(&mut v);
+  let r = v[0];
+  print("read back {r.n} {r.xs[3]}");
+  return core::ok(());
+}
