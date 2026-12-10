@@ -22,6 +22,29 @@ Two measured instances, both on 10 Dec 2026:
   absence of coverage that reads as coverage. The operator set is one list now, `TRAP_DIV_OPS` in
   gen.mjs.
 
+## The third rule: an agreement is evidence only if what was agreed on is recorded
+
+**Two runs that both print nothing are identical, and a native binary exiting 0 in a millisecond
+having printed nothing is a harness that did not run the program.**
+
+The first version of tools/indep/sweep.mjs compared a run to a second run of the same artifact and
+called a pair clean when the bytes matched. It recorded neither the line count nor whether that count
+was the one the model expects, so the emptiest possible run passed. Every row now carries both, and a
+mismatch fails the sweep.
+
+The three rules are one object seen three ways: the instrument must be able to tell you what it
+looked at, not only that it was satisfied. The differential whose oracle is the generator measures
+the generator. The marker that encodes the failing condition reddens for the search. The sweep that
+records only agreement cannot tell agreement about output from agreement about nothing.
+
+## Arguments
+
+Every flag works as `--name=value` and as `--name value`, because both spellings are parsed, not
+because one is tolerated. An argument the tool does not recognise is an error: the first version
+ignored `--units=a,b` and swept all 52 units while the output looked like a completed run of the
+three that were asked for, and a tool that proceeds on an argument it did not parse reports on a run
+nobody requested.
+
 ## The second rule: a marker locates, it never decides
 
 **A gate that reddens for the wrong reason is worse than no gate, because it reads as coverage in
