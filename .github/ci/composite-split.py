@@ -1,117 +1,190 @@
 #!/usr/bin/env python3
-"""Split the shadow composite's cost into the Ruu walk and the seam calls, or refuse to.
+"""Price the shadow composite in three parts - the Ruu walk, the seam calls, the native blend - or refuse.
 
     python3 .github/ci/composite-split.py <label> <compositeprobe output file>
 
-The fixture paints the chart screen with the composite in both forms gfx already has: mode 1, one
-blend_rect per run of equal cells, which ships, and mode 0, one seam call per cell per device row, which
-is the reference the run path was proved against. Both walk the cached mask in Ruu and read every cell in
-the same order, so
+The composite was 43% of a steady stats frame with its mask cached, and the question that decides the next
+fix is which part of it costs: the Ruu walk over the cached buffer, the calls it makes into native code,
+or the native blend itself. One subtraction of the row path from the per-cell path cannot answer that - it
+has two unknowns in it and assumes the two seam entries cost the same - so the probe measures the parts:
 
-    T_run  = W + N_run  * c
-    T_cell = W + N_cell * c
+  - the seam entries are CALIBRATED: a million blend_rect calls at one pixel and at sixteen, the same for
+    blend_span. One pixel is what a call costs from Ruu; the difference over fifteen pixels is the native
+    per-pixel cost, per entry, because the row path calls blend_rect and the per-cell path blend_span and
+    they are not the same entry;
+  - the walk is MEASURED by drawing the same box with a mask that is transparent: same function, same
+    cache, same loop, no seam call;
+  - the native blend is what is left of the box's real time after its walk and its calls, and divided by
+    the calibrated per-pixel cost it gives the pixels actually blended, which has to fit inside the box's
+    own cell count.
 
-with W the walk and c one seam call. Two equations, two unknowns, and the counts come from the fixture
-rather than from a guess, so both are solved rather than assumed. That matters because the two answers
-point at different fixes: a walk-dominated composite is fixed by one native call for the whole buffer,
-which removes the walk; a call-dominated one is fixed by the same call, which is one instead of thousands.
-Either way the fix is in the language, and the split says how much of the 43% of the frame it can return.
+The per-cell path is then PREDICTED from the calibrated numbers. A model that cannot predict a path it
+was not fitted to is not a model, so a prediction outside its limit refuses the whole split rather than
+printing three parts that happen to add up.
 
-Every refusal here is a case where the arithmetic would still produce two numbers that look like a
-measurement:
-  - a missing run;
-  - the switches compiled out (prof_on not 1);
-  - a mode that drew nothing: run with no blend_rect calls or cell with no span calls means the composite
-    never ran on that screen, and two times would be the cost of nothing;
-  - the two modes on the same line (mode numbers swapped): the subtraction would compare a path with
-    itself;
-  - cell no slower than run with more calls than run: impossible if the paths do the same work, so the
-    numbers are not describing what the labels say;
-  - a negative walk or a walk larger than the whole frame: the difference is not attributable to the seam
-    calls, so the two unknowns are not solvable from this pair;
-  - a repeat that moved more than 10%: the numbers are the runner's mood. The limit is 10% because the
-    configurations are interleaved round by round, the same design the class split uses.
+Refusals, each one a case where arithmetic would still produce three numbers that look like a measurement:
+  - a missing line of any section; prof_on not 1 (the counters are not kept); k not 1, so a span count is
+    not a cell count;
+  - a calibration where sixteen pixels are not slower than one: the per-pixel cost would be zero or
+    negative and every share computed from it would be nonsense;
+  - a transparent box that costs more than the real one, or a real box cheaper than its own walk plus its
+    own calls: the parts do not fit;
+  - a coverage over 100% of the box's cells: the native share is larger than the box can hold;
+  - the per-cell path off the calibrated prediction by more than 25%;
+  - a repeat past 10%, for the box and for the frame: the numbers are the runner's mood.
 
 tests/composite-split.sh drives each of those through this file and has to see it refuse.
 """
 import re
 import sys
 
-LINE = re.compile(
-    r"masrofy composite (\w+) mode (\d+) frames (\d+) ms (\d+) us_per_frame (\d+) "
-    r"span (\d+) brect (\d+)")
 HEAD = re.compile(r"masrofy compositeprobe prof_on (\d+)")
-NEED = ["run", "cell", "run_again"]
+KLINE = re.compile(r"masrofy compositeprobe canvas k (\d+)")
+CAL = re.compile(r"masrofy calcost (rect|span) calls (\d+) (?:side|len) (\d+) ms (\d+)")
+BOX = re.compile(r"masrofy compositebox (\w+) mode (\d+) iters (\d+) ms (\d+) us_per_box (\d+) "
+                 r"span (\d+) brect (\d+)")
+FRAME = re.compile(r"masrofy composite (\w+) mode (\d+) frames (\d+) ms (\d+) us_per_frame (\d+) "
+                   r"span (\d+) brect (\d+)")
+BOX_NEED = ["zero", "real", "cell", "zero_again"]
+FRAME_NEED = ["run", "cell", "run_again"]
 DRIFT_LIMIT = 10
+PREDICT_LIMIT = 25
 
 
 def read(path):
-    runs, prof = {}, None
+    prof, k = None, None
+    cal, box, frame = {}, {}, {}
     with open(path, errors="replace") as f:
         for line in f:
             h = HEAD.search(line)
             if h:
                 prof = int(h.group(1))
-            m = LINE.search(line)
+            m = KLINE.search(line)
             if m:
-                runs[m.group(1)] = dict(mode=int(m.group(2)), frames=int(m.group(3)),
-                                        us=int(m.group(5)), span=int(m.group(6)),
-                                        brect=int(m.group(7)))
-    return runs, prof
+                k = int(m.group(1))
+            m = CAL.search(line)
+            if m:
+                # A rect line gives the side of a square, a span line gives a length; both are stored by
+                # the pixel count they blend, so the two entries are compared at the same work per call.
+                n = int(m.group(3))
+                pixels = n * n if m.group(1) == "rect" else n
+                cal[(m.group(1), pixels)] = dict(calls=int(m.group(2)), ms=int(m.group(4)))
+            m = BOX.search(line)
+            if m:
+                box[m.group(1)] = dict(mode=int(m.group(2)), iters=int(m.group(3)),
+                                       us=int(m.group(5)), span=int(m.group(6)), brect=int(m.group(7)))
+            m = FRAME.search(line)
+            if m:
+                frame[m.group(1)] = dict(mode=int(m.group(2)), frames=int(m.group(3)),
+                                         us=int(m.group(5)), span=int(m.group(6)), brect=int(m.group(7)))
+    return prof, k, cal, box, frame
+
+
+def per_call_us(entry):
+    return entry["ms"] * 1000.0 / entry["calls"]
+
+
+def per_pixel_us(one, sixteen):
+    return (sixteen["ms"] - one["ms"]) * 1000.0 / (one["calls"] * 15.0)
 
 
 def main(argv):
     if len(argv) != 3:
         sys.exit("usage: composite-split.py <label> <compositeprobe output file>")
     label, path = argv[1], argv[2]
-    runs, prof = read(path)
-    missing = [n for n in NEED if n not in runs]
-    if missing:
-        sys.exit(f"::error::{label}: the composite probe printed no line for {', '.join(missing)}")
+    prof, k, cal, box, frame = read(path)
+
     if prof != 1:
         sys.exit(f"::error::{label}: the composite probe ran with prof_on={prof}, so the counters it "
-                 "prints are not being kept and its call counts mean nothing")
-    run, cell, again = runs["run"], runs["cell"], runs["run_again"]
-    if run["mode"] != 1 or cell["mode"] != 0:
-        sys.exit(f"::error::{label}: the run line says mode {run['mode']} and the cell line mode "
-                 f"{cell['mode']}; the subtraction only means something with the row path on one side "
-                 "and the per-cell path on the other")
-    if run["brect"] == 0:
-        sys.exit(f"::error::{label}: the row path made no blend_rect call, so the composite never ran on "
-                 "that screen and its time is the cost of nothing")
-    if cell["span"] == 0:
-        sys.exit(f"::error::{label}: the per-cell path made no span call, so mode 0 drew nothing and its "
-                 "time is the cost of nothing")
-    t1, t0 = run["us"], cell["us"]
-    n1, n0 = run["brect"], cell["span"]
-    if n0 <= n1:
-        sys.exit(f"::error::{label}: the per-cell path made {n0} calls and the row path {n1}; without "
-                 "more calls on one side there is nothing to solve the per-call cost from")
-    if t0 < t1:
-        sys.exit(f"::error::{label}: the per-cell path ({t0} us) came out faster than the row path "
-                 f"({t1} us) with {n0} calls against {n1}, which cannot be a cost of the calls")
-    drift = abs(again["us"] - t1) * 100 // max(t1, 1)
+                 "prints are not kept and its call counts mean nothing")
+    if k != 1:
+        sys.exit(f"::error::{label}: the probe drew at k={k}, so a span count is not a cell count and "
+                 "the per-cell path's numbers cannot be read as cells")
+    for name in ("rect", "span"):
+        for n in (1, 16):
+            if (name, n) not in cal:
+                sys.exit(f"::error::{label}: the calibration printed no line for {name} at {n} "
+                         f"pixel(s), so the cost of a {name} call was never measured")
+    for need, table, what in ((BOX_NEED, box, "box"), (FRAME_NEED, frame, "frame")):
+        missing = [n for n in need if n not in table]
+        if missing:
+            sys.exit(f"::error::{label}: the composite probe printed no {what} line for "
+                     f"{', '.join(missing)}")
+
+    o_rect = per_call_us(cal[("rect", 1)])
+    o_span = per_call_us(cal[("span", 1)])
+    px_rect = per_pixel_us(cal[("rect", 1)], cal[("rect", 16)])
+    px_span = per_pixel_us(cal[("span", 1)], cal[("span", 16)])
+    if px_rect <= 0 or px_span <= 0:
+        sys.exit(f"::error::{label}: sixteen pixels came out no slower than one ({px_rect:.3f} us and "
+                 f"{px_span:.3f} us a pixel), so the calibration did not measure a pixel and every share "
+                 "computed from it would be nonsense")
+
+    walk = box["zero"]["us"]
+    real = box["real"]["us"]
+    cell = box["cell"]["us"]
+    again = box["zero_again"]["us"]
+    cells = box["cell"]["span"]
+    calls = box["real"]["brect"]
+    if cells == 0 or calls == 0:
+        sys.exit(f"::error::{label}: the box made {cells} span calls and {calls} blend_rect calls, so one "
+                 "of its two paths never ran and the parts cannot be attributed")
+    if walk >= real:
+        sys.exit(f"::error::{label}: the transparent box cost {walk} us and the real one {real} us, so "
+                 "there is no work for the native blend to do and the subtraction means nothing")
+    drift_box = abs(again - walk) * 100 // max(walk, 1)
+    if drift_box > DRIFT_LIMIT:
+        sys.exit(f"::error::{label}: the repeat of the transparent box moved {drift_box}% "
+                 f"({walk} us -> {again} us), so these numbers are the runner's mood")
+    calls_us = calls * o_rect
+    native = real - walk - calls_us
+    if native <= 0:
+        sys.exit(f"::error::{label}: the box's own calls cost {calls_us:.0f} us of its {real} us and its "
+                 f"walk {walk} us, which leaves {native:.0f} us for the native blend: the parts do not fit")
+    pixels = native / px_rect
+    coverage = pixels * 1000.0 / cells
+    if coverage > 1100:
+        sys.exit(f"::error::{label}: the native share comes out at {coverage:.0f} permille of the box's "
+                 f"{cells} cells, more than the box can hold, so the calibrated pixel cost is too low for "
+                 "the blend this box does")
+    predicted = walk + cells * o_span + pixels * px_span
+    off = abs(predicted - cell) * 100.0 / max(cell, 1)
+    if off > PREDICT_LIMIT:
+        sys.exit(f"::error::{label}: the calibrated numbers predict the per-cell path at {predicted:.0f} us "
+                 f"and it took {cell} us, {off:.0f}% away, so the model does not describe the path it was "
+                 "not fitted to and its three parts cannot be trusted")
+
+    run = frame["run"]["us"]
+    fcell = frame["cell"]["us"]
+    fagain = frame["run_again"]["us"]
+    fcells = frame["cell"]["span"]
+    fcalls = frame["run"]["brect"]
+    if fcells == 0 or fcalls == 0:
+        sys.exit(f"::error::{label}: the frame made {fcells} span calls and {fcalls} blend_rect calls, so "
+                 "one of the two paths never ran on the screen")
+    drift = abs(fagain - run) * 100 // max(run, 1)
     if drift > DRIFT_LIMIT:
-        sys.exit(f"::error::{label}: the repeat of the row path moved {drift}% ({t1} us -> "
-                 f"{again['us']} us), so these numbers are the runner's mood and not the composite")
-    c_us = (t0 - t1) / (n0 - n1)
-    walk = t1 - n1 * c_us
-    if walk < 0:
-        sys.exit(f"::error::{label}: the solved walk is negative ({walk:.0f} us): the difference between "
-                 f"{t0} and {t1} us over {n0 - n1} calls puts one call at {c_us:.3f} us, more than the "
-                 "row path spends in total, so the two paths are not doing the same work and the labels "
-                 "do not describe them")
-    if walk > t1:
-        sys.exit(f"::error::{label}: the solved walk ({walk:.0f} us) is larger than the row path's whole "
-                 f"frame ({t1} us), so the difference is not attributable to the seam calls")
-    per_call_ns = c_us * 1000.0
-    walk_us = int(round(walk))
-    permille = int(round(walk * 1000.0 / max(t1, 1)))
-    print(f"masrofy composite summary run_us={t1} cell_us={t0} calls_run={n1} calls_cell={n0} "
-          f"per_call_ns={per_call_ns:.1f} walk_us={walk_us} walk_permille={permille} "
-          f"again_us={again['us']} drift_pct={drift}")
-    print(f"::notice::{label}: shadow composite {t1} us a frame: Ruu walk {walk_us} us "
-          f"({permille} permille), {n1} seam calls at {per_call_ns:.1f} ns")
+        sys.exit(f"::error::{label}: the repeat of the row path moved {drift}% ({run} us -> {fagain} us), "
+                 "so the frame's numbers are the runner's mood")
+    walk_per_cell = walk / cells
+    f_walk = fcells * walk_per_cell
+    f_calls = fcalls * o_rect
+    f_native = fcells * (coverage / 1000.0) * px_rect
+    f_other = run - f_walk - f_calls - f_native
+    if f_other < 0:
+        sys.exit(f"::error::{label}: the box's rates put {f_walk + f_calls + f_native:.0f} us inside a "
+                 f"{run} us frame, more than the composite costs, so scaling the box to the frame does not "
+                 "hold and no share of the frame can be stated")
+
+    print(f"masrofy composite summary box_us={real} box_walk_us={walk} box_calls_us={int(round(calls_us))} "
+          f"box_native_us={int(round(native))} cells={cells} calls={calls} "
+          f"coverage_permille={coverage:.0f} call_ns={o_rect * 1000:.1f} pixel_ns={px_rect * 1000:.2f} "
+          f"predicted_cell_us={predicted:.0f} cell_us={cell} "
+          f"frame_us={run} frame_walk_us={int(round(f_walk))} frame_calls_us={int(round(f_calls))} "
+          f"frame_native_us={int(round(f_native))} frame_other_us={int(round(f_other))} "
+          f"frame_cells={fcells} frame_calls={fcalls} again_us={fagain} drift_pct={drift}")
+    print(f"::notice::{label}: shadow composite {run} us a frame; the box prices its parts at "
+          f"{walk} us walk, {calls_us:.0f} us calls, {native:.0f} us native blend over {cells} cells")
     return 0
 
 

@@ -1,31 +1,38 @@
-// compositeprobe - what the shadow composite costs, split into the walk and the seam calls.
+// compositeprobe - what the shadow composite costs, split into the walk, the seam calls and the native blend.
 //
-// The split put the shadow composite at 43% of a steady stats frame, the largest class by a wide margin,
-// and the masks are cached there: `builds` stays at 7 while `hits` climb, so the per-frame cost is the
-// composite and not a rebuild. The composite exists in two forms in gfx, already proved to land the same
-// pixels by shadowprobe:
-//   run  mode 1, one blend_rect per run of equal cells, which is what ships
-//   cell mode 0, one seam call per cell per device row, which is the reference path
-// Both walk the cached buffer in Ruu and read every cell in the same order. They differ in how many seam
-// calls they make, so timing both on the same frame separates the two halves of the cost:
-//   T_run  = W + N_run  * c
-//   T_cell = W + N_cell * c
-// where W is the Ruu walk and c is one seam call. Two equations, two unknowns: the parser solves for both
-// and reports the walk and the per-call cost, so the next question - is the fix a native whole-buffer
-// blend, which removes the walk AND the calls - has a number behind it instead of an argument.
+// The class split (run 48609543532) put the shadow composite at 854 us of a 1981 us steady stats frame,
+// 43%, the largest class, and the mask cache is working there: builds stay at 7 while hits climb. So the
+// per-frame cost is the composite over a cached buffer, and the reason it is Ruu work at all is that
+// extern "C" cannot take a bytes buffer, so a Vec<uint32> cannot reach native code in one call.
 //
-// The assumption this rests on is stated in the output: the two paths read the same cells in the same
-// order, so the difference is the seam calls. If the difference is not attributable that way the numbers
-// come out impossible (a negative walk, or a per-call cost that does not fit) and the parser REFUSES
-// rather than printing a plausible split.
+// THREE PARTS OF THAT COST, measured separately instead of solved from one subtraction:
 //
-// The configurations are interleaved round by round with the run path repeated last, exactly like the
-// class split: the runner drifts about 3% a minute, and a comparison of two blocks run one after the
-// other measures the runner. The repeat is the drift control and the parser's limit is 10%.
+// 1. THE SEAM CALLS, calibrated directly. One blend_rect from Ruu and one blend_span from Ruu, each at one
+//    pixel and at sixteen, a million times: the difference over fifteen pixels is the native per-pixel
+//    cost and the one-pixel time is what one call costs. Calibrated rather than assumed because the row
+//    path calls blend_rect and the per-cell path calls blend_span, two different entries, and a model
+//    that assumes they cost the same would attribute the difference between them to the walk.
 //
-// One n is not a frame number: the warm-up frames are outside the timed loops and the number to read is
-// us_per_frame. The counts on each line are one frame's, taken with that mode set, so they describe the
-// configuration rather than the loop.
+// 2. THE WALK, measured by drawing a real box with a mask that is entirely transparent. Same function,
+//    same cache, same loop, same cell reads; the only difference is that `alpha(v) != 0` is never true, so
+//    the loop runs and makes no seam call. This is the real path with nothing to blend, not a fixture that
+//    imitates it - and its caveat is stated: with every cell equal, the run detection finishes each row in
+//    one step, so it under-measures the walk by the comparisons the real runs need.
+//
+// 3. THE NATIVE BLEND, what is left: the box's real time minus its walk minus its calls. Divided by the
+//    calibrated per-pixel cost it gives the pixels actually blended, which is checked against the box's
+//    own cell count - a coverage over 100% would mean the model is wrong, and the parser refuses.
+//
+// Then the same box is drawn through the per-cell path (mode 0), and the parser checks that the calibrated
+// numbers PREDICT its time. A model that cannot predict a path it was not fitted to is not a model, so that
+// check either passes or the whole split is refused.
+//
+// The frame section prices the real screen the same way: mode 1 against mode 0 on the app's own shadows,
+// with the box's per-cell walk and per-pixel blend rates applied to the frame's own cell count. Those two
+// frame numbers are scaled from the box and are labelled as scaled; the box's three parts are measured.
+//
+// Everything is interleaved round by round with the first configuration repeated last as the drift
+// control, the design that let the class split price the chart at 64 us instead of minus 140.
 import gfx;
 import shape;
 import state;
@@ -38,16 +45,60 @@ extern "C" fn ruu_gfx_fb_cx_enable(on: int64);
 extern "C" fn ruu_gfx_fb_cx_reset();
 extern "C" fn ruu_gfx_fb_cx(which: int64) -> int64;
 
-fn warm(mode: int64, a: &state::App, fo: &app::Fonts, c: &mut gfx::Canvas) {
-  gfx::shadow_comp_mode(mode);
+const BOX_X: int32 = 20;
+const BOX_Y: int32 = 300;
+const BOX_W: int32 = 320;
+const BOX_H: int32 = 96;
+const BOX_R: int32 = 18;
+const BOX_BLUR: int32 = 14;
+const BOX_ON: uint32 = 0x10203060;
+const BOX_OFF: uint32 = 0x10203000;
+
+fn cal_rect(c: &mut gfx::Canvas, n: int64, side: int32, col: uint32) -> int64 {
+  let t0 = time::now_millis();
   var i: int64 = 0;
-  while i < 5 {
-    app::frame(c, fo, a, 360, 780);
+  while i < n {
+    gfx::blend_rect(c, 1, 1, side, side, col);
     i += 1;
   }
+  return time::now_millis() - t0;
 }
 
-fn step(mode: int64, a: &state::App, fo: &app::Fonts, frames: int64, c: &mut gfx::Canvas) -> int64 {
+fn cal_span(c: &mut gfx::Canvas, n: int64, len: int32, col: uint32) -> int64 {
+  let t0 = time::now_millis();
+  var i: int64 = 0;
+  while i < n {
+    gfx::blend_span(c, 1, 1, len, col);
+    i += 1;
+  }
+  return time::now_millis() - t0;
+}
+
+fn box_step(mode: int64, iters: int64, col: uint32, c: &mut gfx::Canvas) -> int64 {
+  gfx::shadow_comp_mode(mode);
+  let t0 = time::now_millis();
+  var i: int64 = 0;
+  while i < iters {
+    gfx::shadow_round_rect(c, BOX_X, BOX_Y, BOX_W, BOX_H, BOX_R, BOX_BLUR, col);
+    i += 1;
+  }
+  return time::now_millis() - t0;
+}
+
+// One line per box configuration: the time over the whole interleaved run, and the seam calls of ONE box
+// draw with that mode and colour, so the counts describe the configuration rather than the loop.
+fn box_report(name: string, mode: int64, col: uint32, ms: int64, iters: int64, c: &mut gfx::Canvas) {
+  gfx::shadow_comp_mode(mode);
+  unsafe { ruu_gfx_fb_cx_reset(); }
+  gfx::shadow_round_rect(c, BOX_X, BOX_Y, BOX_W, BOX_H, BOX_R, BOX_BLUR, col);
+  let span = unsafe { ruu_gfx_fb_cx(3) };
+  let brect = unsafe { ruu_gfx_fb_cx(4) };
+  print("masrofy compositebox " + name + " mode " + to_string(mode) + " iters " + to_string(iters)
+    + " ms " + to_string(ms) + " us_per_box " + to_string(ms * 1000 / iters)
+    + " span " + to_string(span) + " brect " + to_string(brect));
+}
+
+fn frame_step(mode: int64, a: &state::App, fo: &app::Fonts, frames: int64, c: &mut gfx::Canvas) -> int64 {
   gfx::shadow_comp_mode(mode);
   let t0 = time::now_millis();
   var i: int64 = 0;
@@ -58,10 +109,7 @@ fn step(mode: int64, a: &state::App, fo: &app::Fonts, frames: int64, c: &mut gfx
   return time::now_millis() - t0;
 }
 
-// One line per configuration: the time over the whole interleaved run, and one frame's seam calls with
-// that mode set. span is the per-cell seam call and brect the row composite's, the same numbers on the
-// host and the device.
-fn report(name: string, mode: int64, ms: int64, frames: int64, a: &state::App, fo: &app::Fonts, c: &mut gfx::Canvas) {
+fn frame_report(name: string, mode: int64, ms: int64, frames: int64, a: &state::App, fo: &app::Fonts, c: &mut gfx::Canvas) {
   gfx::shadow_comp_mode(mode);
   unsafe { ruu_gfx_fb_cx_reset(); }
   app::frame(c, fo, a, 360, 780);
@@ -73,13 +121,50 @@ fn report(name: string, mode: int64, ms: int64, frames: int64, a: &state::App, f
 }
 
 fn main() {
+  let cal_n: int64 = 1000000;
+  let box_iters: int64 = 500;
   let frames: int64 = 200;
-  let rounds: int64 = 5;
+  let rounds: int64 = 3;
   let fo = app::load_font();
   var on: int64 = 0;
   if ui::pf_on() { on = 1; }
   print("masrofy compositeprobe prof_on " + to_string(on) + " font_ok " + to_string(fo.ok)
-    + " rounds " + to_string(rounds) + " frames_per_round " + to_string(frames));
+    + " rounds " + to_string(rounds) + " box_iters " + to_string(box_iters)
+    + " cal_calls " + to_string(cal_n) + " frames_per_round " + to_string(frames));
+
+  // The canvas the seam calls are calibrated on, and the k the composite uses, which has to be 1 for a
+  // span count to be a cell count. The parser refuses a k it cannot interpret.
+  var cc = gfx::new_canvas(64, 64);
+  var bc = gfx::new_canvas(360, 780);
+  print("masrofy compositeprobe canvas k " + to_string(bc.s));
+  print("masrofy calcost rect calls " + to_string(cal_n) + " side 1 ms " + to_string(cal_rect(&mut cc, cal_n, 1, 0x20304080)));
+  print("masrofy calcost rect calls " + to_string(cal_n) + " side 4 ms " + to_string(cal_rect(&mut cc, cal_n, 4, 0x20304080)));
+  print("masrofy calcost span calls " + to_string(cal_n) + " len 1 ms " + to_string(cal_span(&mut cc, cal_n, 1, 0x20304080)));
+  print("masrofy calcost span calls " + to_string(cal_n) + " len 16 ms " + to_string(cal_span(&mut cc, cal_n, 16, 0x20304080)));
+
+  // Warm the box's masks into the cache, so the timed loops composite and never build.
+  box_step(1, 4, BOX_ON, &mut bc);
+  box_step(1, 4, BOX_OFF, &mut bc);
+  box_step(0, 4, BOX_ON, &mut bc);
+  var ms_zero: int64 = 0;
+  var ms_real: int64 = 0;
+  var ms_cell: int64 = 0;
+  var ms_zero2: int64 = 0;
+  var r: int64 = 0;
+  while r < rounds {
+    ms_zero += box_step(1, box_iters, BOX_OFF, &mut bc);
+    ms_real += box_step(1, box_iters, BOX_ON, &mut bc);
+    ms_cell += box_step(0, box_iters, BOX_ON, &mut bc);
+    ms_zero2 += box_step(1, box_iters, BOX_OFF, &mut bc);
+    r += 1;
+  }
+  let box_total = rounds * box_iters;
+  box_report("zero", 1, BOX_OFF, ms_zero, box_total, &mut bc);
+  box_report("real", 1, BOX_ON, ms_real, box_total, &mut bc);
+  box_report("cell", 0, BOX_ON, ms_cell, box_total, &mut bc);
+  box_report("zero_again", 1, BOX_OFF, ms_zero2, box_total, &mut bc);
+
+  // The frame: the app's own stats screen, priced the same way.
   var a = state::new_app();
   a.today = 20261209;
   a.mk = 202612;
@@ -92,21 +177,21 @@ fn main() {
   a.from = 0;
   a.screen = 1;
   var c = gfx::new_canvas(360, 780);
-  warm(1, &a, &fo, &mut c);
-  warm(0, &a, &fo, &mut c);
-  warm(1, &a, &fo, &mut c);
+  frame_step(1, &a, &fo, 5, &mut c);
+  frame_step(0, &a, &fo, 5, &mut c);
+  frame_step(1, &a, &fo, 5, &mut c);
   var ms_run: int64 = 0;
-  var ms_cell: int64 = 0;
+  var ms_fcell: int64 = 0;
   var ms_again: int64 = 0;
-  var r: int64 = 0;
+  r = 0;
   while r < rounds {
-    ms_run += step(1, &a, &fo, frames, &mut c);
-    ms_cell += step(0, &a, &fo, frames, &mut c);
-    ms_again += step(1, &a, &fo, frames, &mut c);
+    ms_run += frame_step(1, &a, &fo, frames, &mut c);
+    ms_fcell += frame_step(0, &a, &fo, frames, &mut c);
+    ms_again += frame_step(1, &a, &fo, frames, &mut c);
     r += 1;
   }
-  let total = rounds * frames;
-  report("run", 1, ms_run, total, &a, &fo, &mut c);
-  report("cell", 0, ms_cell, total, &a, &fo, &mut c);
-  report("run_again", 1, ms_again, total, &a, &fo, &mut c);
+  let ftotal = rounds * frames;
+  frame_report("run", 1, ms_run, ftotal, &a, &fo, &mut c);
+  frame_report("cell", 0, ms_fcell, ftotal, &a, &fo, &mut c);
+  frame_report("run_again", 1, ms_again, ftotal, &a, &fo, &mut c);
 }

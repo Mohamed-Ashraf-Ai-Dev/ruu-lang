@@ -332,12 +332,14 @@ run_split() {
 }
 run_split || exit 1
 
-# The composite probe: the shadow composite's cost split into the Ruu walk over the cached mask and the
-# seam calls it makes. The class split put the composite at 43% of a steady frame and the mask is cached
-# there, so the question is not the build but what the per-frame composite costs and why - and the answer
-# decides whether the next fix is a native whole-buffer blend. Mode 1 (row runs) and mode 0 (per cell)
-# both walk the same cells in the same order and are already proved to land identical pixels by
-# shadowprobe, so the difference between their times is the seam calls and the two unknowns solve.
+# The composite probe: the shadow composite's cost in three parts - the Ruu walk over the cached mask, the
+# seam calls it makes, and the native blend itself. The class split put the composite at 43% of a steady
+# frame and the mask is cached there, so the question is not the build but what the per-frame composite
+# costs and why - and the answer decides whether a native whole-buffer blend returns much or little.
+# The parts are measured, not solved from one subtraction: each seam entry is calibrated at one pixel and
+# sixteen, the walk is a real box drawn with a transparent mask (same function, same cache, same loop, no
+# call), and the native share is what is left, checked against the box's own cell count. The per-cell path
+# is then predicted from those numbers, and a prediction outside its limit refuses the whole split.
 run_composite() {
   local d=/tmp/cp-$label tree=/tmp/compositetree-$label
   if [ ! -f examples/masrofy/compositeprobe.ruu ]; then
