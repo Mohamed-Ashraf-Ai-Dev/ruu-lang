@@ -378,7 +378,11 @@ fn main() {
             let libe = stamp_of("launch_lib_end.txt");
             let runs = stamp_of("launch_run_start.txt");
             if at > 0 && libs >= at && libe >= libs && runs >= libe && b0 >= runs {
-              print("masrofy premain wrapper_ms " + to_string(libs - at) + " lib_ms " + to_string(libe - libs) + " thread_ms " + to_string(runs - libe) + " entry_ms " + to_string(b0 - runs) + " total_ms " + to_string(b0 - at));
+              // open_ms and rest_ms ride on the same line: total_ms must equal the four parts AND sit
+              // inside open_ms, with the remainder being the program's own drawing work up to the first
+              // swap. A negative remainder means the two clocks have different origins, which is named
+              // here as a negative number rather than rounded away.
+              print("masrofy premain wrapper_ms " + to_string(libs - at) + " lib_ms " + to_string(libe - libs) + " thread_ms " + to_string(runs - libe) + " entry_ms " + to_string(b0 - runs) + " total_ms " + to_string(b0 - at) + " open_ms " + to_string(state::open_ms) + " rest_ms " + to_string(state::open_ms - (b0 - at)));
             } else {
               print("masrofy premain unavailable launch_at " + to_string(at) + " lib_start " + to_string(libs) + " lib_end " + to_string(libe) + " run_start " + to_string(runs) + " first " + to_string(b0));
             }

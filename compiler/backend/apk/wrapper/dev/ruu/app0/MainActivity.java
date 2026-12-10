@@ -3194,6 +3194,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // failures with their causes so the screen names the real reason.
     try { new File(dir, "trap.txt").delete(); } catch (Throwable ignored) { }
     libStartAt = android.os.SystemClock.elapsedRealtime();
+    // A test hook, off by default. The drive sets ruu_pad_before_load_ms to prove this window's START
+    // boundary is where its label says it is: work inserted here must land in lib_ms and nowhere else.
+    // Without it, four stamps that add up to the total prove only that no stamp is missing - a boundary
+    // drawn in the wrong place moves time out of one segment into its neighbour and the sum is identical.
+    final int padBefore = intExtra("ruu_pad_before_load_ms");
+    if (padBefore > 0) { try { Thread.sleep(padBefore); } catch (Throwable ignored) { } }
     try {
       System.loadLibrary("program");
       libLoadedFrom = "installer lib dir";
@@ -3220,6 +3226,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       }
     }
     libEndAt = android.os.SystemClock.elapsedRealtime();
+    // The same proof for this window's END boundary: work inserted after the load returns must land in
+    // the segment after it (thread_ms), never in lib_ms.
+    final int padAfter = intExtra("ruu_pad_after_load_ms");
+    if (padAfter > 0) { try { Thread.sleep(padAfter); } catch (Throwable ignored) { } }
   }
 
   private void startLibraryOnly() {

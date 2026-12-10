@@ -276,7 +276,7 @@ echo "seed tap landed: the app painted screen 0 after ${i}s"
 # launches, 3,442 ms on the 16 KB image), and until now it was one number with nothing inside it. The
 # wrapper now stamps three points on its own clock and the app subtracts them; the four segments must
 # add up to the total the app reports, or the split does not account for the block it claims to split.
-pm=$(adb logcat -d | tr -d '\r' | grep -o 'masrofy premain wrapper_ms [0-9]* lib_ms [0-9]* thread_ms [0-9]* entry_ms [0-9]* total_ms [0-9]*' | head -1)
+pm=$(adb logcat -d | tr -d '\r' | grep -o 'masrofy premain wrapper_ms [0-9]* lib_ms [0-9]* thread_ms [0-9]* entry_ms [0-9]* total_ms [0-9]* open_ms [0-9]* rest_ms -\?[0-9]*' | head -1)
 if [ -z "$pm" ]; then
   bad=$(adb logcat -d | tr -d '\r' | grep -o 'masrofy premain unavailable.*' | head -1)
   fail "the app printed no pre-main split${bad:+ (it said: $bad)}: without it the largest block of the first frame is a single number again"
@@ -287,9 +287,13 @@ pm_l=$(echo "$pm" | sed -n 's/.*lib_ms \([0-9]*\).*/\1/p')
 pm_t=$(echo "$pm" | sed -n 's/.*thread_ms \([0-9]*\).*/\1/p')
 pm_e=$(echo "$pm" | sed -n 's/.*entry_ms \([0-9]*\).*/\1/p')
 pm_all=$(echo "$pm" | sed -n 's/.*total_ms \([0-9]*\).*/\1/p')
+pm_open=$(echo "$pm" | sed -n 's/.*open_ms \([0-9]*\).*/\1/p')
+pm_rest=$(echo "$pm" | sed -n 's/.*rest_ms \(-\?[0-9]*\).*/\1/p')
 pm_sum=$(( pm_w + pm_l + pm_t + pm_e ))
 [ "$pm_sum" = "$pm_all" ] || fail "the pre-main segments add up to ${pm_sum} ms but the app reports the block as ${pm_all} ms: the split does not account for the block it claims to split"
-echo "PASS pre-main: wrapper ${pm_w} ms + library load ${pm_l} ms + thread ${pm_t} ms + entry ${pm_e} ms = ${pm_all} ms, the whole block before the program's first statement"
+[ "${pm_rest:--1}" -ge 0 ] || fail "open_ms ${pm_open} minus the pre-main block ${pm_all} is ${pm_rest} ms: a negative remainder means the wrapper's clock and the app's first swap are not on the same origin, so the split and open_ms are not measuring the same launch"
+[ "${pm_rest:--1}" -le 30000 ] || fail "open_ms ${pm_open} minus the pre-main block ${pm_all} leaves ${pm_rest} ms between the program's first statement and its first frame, which is not a plausible amount of drawing work; one of the two numbers is not what it claims"
+echo "PASS pre-main: wrapper ${pm_w} ms + library load ${pm_l} ms + thread ${pm_t} ms + entry ${pm_e} ms = ${pm_all} ms of the ${pm_open} ms open_ms, leaving ${pm_rest} ms of the program's own work to the first frame"
 
 shot 02_home
 
@@ -567,4 +571,47 @@ echo "taps the system did not deliver and the drive resent: $RETRIED_TAPS"
 [ "$RETRIED_TAPS" -le 6 ] || fail "the drive resent $RETRIED_TAPS taps: past that the emulator's input is not delivering reliably enough for this run to be evidence about the app"
 grep -q 'masrofy font_ok true' "$SHOTS/app-log.txt" || fail "the Amiri font did not load in the app"
 grep -q 'masrofy surface_hash' "$SHOTS/app-log.txt" || fail "the app never read back its own surface"
+# A segment that has never been seen to move is a label with a number attached. The sum above proves no
+# stamp is missing; it cannot see a boundary drawn in the wrong place, because time moved out of one
+# segment and into its neighbour leaves the total identical. So the two boundaries of lib_ms are tested
+# by inserting work on each side of it inside the wrapper and checking which segment the work lands in:
+# a pad before the load must land in lib_ms, a pad after the load must land in thread_ms, and neither
+# may move the wrapper segment. Two warm launches that differ only in where the pad sits, so this is
+# not a cold launch compared against a warm one.
+PAD_MS=400
+probe_w=0; probe_l=0; probe_t=0; probe_e=0
+premain_probe() { # extra key, pad ms; sets probe_w/l/t/e
+  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  sleep 2
+  local before line i n
+  before=$(adb logcat -d 2>/dev/null | tr -d '\r' | grep -c 'masrofy premain ')
+  adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER --ei "$1" "$2" 1 >/dev/null 2>&1 || true
+  line=""
+  i=0
+  while [ "$i" -lt 40 ]; do
+    n=$(adb logcat -d 2>/dev/null | tr -d '\r' | grep -c 'masrofy premain ')
+    if [ "$n" -gt "$before" ]; then
+      line=$(adb logcat -d 2>/dev/null | tr -d '\r' | grep -o 'masrofy premain wrapper_ms [0-9]* lib_ms [0-9]* thread_ms [0-9]* entry_ms [0-9]*' | tail -1)
+      [ -n "$line" ] && break
+    fi
+    i=$(( i + 1 ))
+    sleep 1
+  done
+  [ -n "$line" ] || fail "the launch with $1=$2 printed no pre-main line within 40 s, so the boundary of that segment could not be tested"
+  echo "probe $1=$2: $line"
+  probe_w=$(echo "$line" | sed -n 's/.*wrapper_ms \([0-9]*\).*/\1/p')
+  probe_l=$(echo "$line" | sed -n 's/.*lib_ms \([0-9]*\).*/\1/p')
+  probe_t=$(echo "$line" | sed -n 's/.*thread_ms \([0-9]*\).*/\1/p')
+  probe_e=$(echo "$line" | sed -n 's/.*entry_ms \([0-9]*\).*/\1/p')
+}
+premain_probe ruu_pad_before_load_ms "$PAD_MS"
+aw=$probe_w; al=$probe_l; at=$probe_t; ae=$probe_e
+premain_probe ruu_pad_after_load_ms "$PAD_MS"
+bw=$probe_w; bl=$probe_l; bt=$probe_t; be=$probe_e
+[ "$(( al - bl ))" -ge "$(( PAD_MS - 150 ))" ] || fail "a ${PAD_MS} ms pad inside the library-load window moved lib_ms from ${bl} to ${al}: this segment is not measuring the window its label names"
+[ "$(( bt - at ))" -ge "$(( PAD_MS - 150 ))" ] || fail "a ${PAD_MS} ms pad after the load returned moved thread_ms from ${at} to ${bt}, so the end boundary of the load window is in the wrong place"
+wdiff=$(( aw > bw ? aw - bw : bw - aw ))
+[ "$wdiff" -le 250 ] || fail "the wrapper segment moved ${wdiff} ms between two launches that differ only in where a pad sits, so the pad is leaking into a segment that should not see it (${aw} -> ${bw})"
+echo "PASS pre-main boundaries: a ${PAD_MS} ms pad before the load moved lib_ms ${bl} -> ${al} and a pad after it moved thread_ms ${at} -> ${bt}, while the wrapper segment stayed ${aw} -> ${bw} and the entry segment ${ae} -> ${be}"
+
 echo "masrofy ran and drew every screen (taps the system did not deliver and the drive resent: $RETRIED_TAPS)"
