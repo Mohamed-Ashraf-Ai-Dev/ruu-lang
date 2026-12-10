@@ -11,7 +11,8 @@ Every refusal here is a case where the arithmetic would still produce three numb
 measurement and are not one:
   - a missing run: nothing to subtract;
   - the switches compiled out (prof_on not 1) or a counter that saw nothing: five identical numbers;
-  - bit 1 set and text still drawn: the text number is not text;
+  - bit 1 set and text still drawn, or bit 16 set and the chart still drawn: the number is not that
+    thing; the counters count what was drawn, not what was asked for, which is why this can be said;
   - a negative difference: switching a thing off made the frame slower, which is not a cost of it;
   - a repeat that moved more than its limit: the numbers are the machine's mood, not the scene.
 tests/split-summary.sh drives each of those through this file and has to see it refuse.
@@ -50,6 +51,9 @@ def main(argv):
     if runs["all_on"]["txt"] == 0 or runs["all_on"]["chart"] == 0:
         sys.exit(f"::error::{label}: the all-on run drew {runs['all_on']['txt']} text runs and "
                  f"{runs['all_on']['chart']} charts, so the counters are not seeing the screen")
+    if runs["chart_off"]["chart"] != 0:
+        sys.exit(f"::error::{label}: bit 16 was set and {runs['chart_off']['chart']} charts were still "
+                 "drawn, so the chart switch does not switch the chart")
     if runs["text_off"]["txt"] != 0:
         sys.exit(f"::error::{label}: bit 1 was set and {runs['text_off']['txt']} text runs were still "
                  "drawn, so the text switch does not switch text")

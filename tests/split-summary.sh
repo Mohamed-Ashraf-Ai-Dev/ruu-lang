@@ -107,12 +107,22 @@ case_ "a negative cost is refused" "$D/negative.txt" refuse \
 case_ "a repeat that moved 40% is refused" "$D/drift.txt" refuse \
   'machine.s mood'
 
-# 7. the prof_on line missing entirely is the bench's own grep, not this parser, but an output with no
+# 7. the chart switch did not switch the chart
+{ line all_on 0 1 6000 412 1
+  line text_off 1 1 4200 0 1
+  line chart_off 16 1 5400 412 1
+  line shadow_off 0 3 3000 412 1
+  line all_on_again 0 1 6000 412 1
+} > "$D/nochart.txt"
+case_ "the chart still drawn with bit 16 set is refused" "$D/nochart.txt" refuse \
+  'does not switch the chart'
+
+# 8. the prof_on line missing entirely is the bench's own grep, not this parser, but an output with no
 #    split lines at all still has to be refused here rather than crash.
 echo "masrofy splitframe prof_on 0 font_ok 1" > "$D/empty.txt"
 case_ "an output with no runs at all is refused" "$D/empty.txt" refuse \
   'printed no line for all_on'
 
 echo
-echo "split-summary: $ran ran, expected 7, $failed failed"
+echo "split-summary: $ran ran, expected 8, $failed failed"
 [ "$failed" -eq 0 ] || exit 1
