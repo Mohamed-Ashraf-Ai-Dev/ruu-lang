@@ -30,7 +30,8 @@
 //
 // The worktree is removed on the way out, including when a mutation throws.
 import { spawnSync } from 'node:child_process';
-import { writeFileSync, readFileSync, mkdtempSync, rmSync, mkdirSync, copyFileSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdtempSync, rmSync, mkdirSync, copyFileSync, readdirSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -87,6 +88,13 @@ const MUTATIONS = [
     expect: 'one:js',
   },
   {
+    label: 'llvm: i64 add is emitted as sub',
+    file: 'compiler/backend/llvm.js',
+    from: "{'+':'add','-':'sub','*':'mul'}[op]",
+    to: "{'+':'sub','-':'sub','*':'mul'}[op]",
+    expect: 'one:llvm',
+  },
+  {
     label: 'parser: * binds like +',
     file: 'compiler/parser/parser.js',
     from: "'+': 10, '-': 10, '*': 11, '/': 11, '%': 11,",
@@ -123,8 +131,22 @@ if (SWEEP) {
           run = built.run;
         }
         const d = vsModel(run, p.expected);
-        rows.push(d ? { unit, backend: be, ok: false, cls: d.cls, detail: d.detail }
-          : { unit, backend: be, ok: true });
+        // The artefact itself, so a red can be tied to a changed output rather than assumed from it.
+        // A test that reddens for an unrelated reason is a false witness, and that is easiest to
+        // mistake on the backends whose output is a binary: the hashes and sizes are the record.
+        let artefact = null;
+        if (built?.ok && built.out) {
+          try {
+            artefact = readdirSync(built.out).sort().map((name) => {
+              const buf = readFileSync(join(built.out, name));
+              const entry = { name, bytes: buf.length, sha: createHash('sha256').update(buf).digest('hex').slice(0, 16) };
+              if (/\.(mjs|js|ll|wat|txt)$/.test(name) && buf.length < 300 * 1024) entry.text = buf.toString('utf8');
+              return entry;
+            });
+          } catch { artefact = null; }
+        }
+        rows.push(d ? { unit, backend: be, ok: false, cls: d.cls, detail: d.detail, artefact }
+          : { unit, backend: be, ok: true, artefact });
       }
     }
   } finally {
@@ -221,6 +243,25 @@ try {
     console.log(`  expected ${m.expect}; saw ${backendsThatSaw.length ? backendsThatSaw.join('+') : 'nothing'}`);
     console.log(`  blast radius: ${reds.length} of ${baseGreen.size} green pairs, by backend ${BACKENDS.map((be) => `${be} ${perBackend[be]}/${witnessable[be]}`).join(', ')}`);
     for (const r of reds) console.log(`    red ${r.unit}/${r.backend}: ${r.cls} ${r.detail}`);
+    // The artefact diff for every red, printed before the red is counted anywhere. A binary is
+    // recorded as sha256 and size; a text artefact as its first differing line.
+    for (const r of reds) {
+      const before = base.rows.find((x) => x.unit === r.unit && x.backend === r.backend)?.artefact;
+      const after = r.artefact;
+      if (!before || !after) { console.log(`    artefact ${r.unit}/${r.backend}: not captured, so this red has no output evidence`); continue; }
+      const b0 = before.map((f) => `${f.name}:${f.sha}:${f.bytes}`).join(' ');
+      const a0 = after.map((f) => `${f.name}:${f.sha}:${f.bytes}`).join(' ');
+      if (b0 === a0) { console.log(`    artefact ${r.unit}/${r.backend}: UNCHANGED (${b0}) - a red with an unchanged artefact is a false witness`); continue; }
+      const f0 = before.find((f) => f.text) , f1 = after.find((f) => f.text);
+      let line = '';
+      if (f0?.text && f1?.text) {
+        const L0 = f0.text.split('\n'), L1 = f1.text.split('\n');
+        for (let i = 0; i < Math.max(L0.length, L1.length); i++) {
+          if (L0[i] !== L1[i]) { line = ` first differing line ${i + 1}: ${JSON.stringify(L0[i] ?? null)} -> ${JSON.stringify(L1[i] ?? null)}`; break; }
+        }
+      }
+      console.log(`    artefact ${r.unit}/${r.backend}: changed ${b0} -> ${a0}${line}`);
+    }
     // A hang is a weaker witness than a wrong number: it cannot be told apart from a slow machine,
     // so the two are counted apart and never summed into one "red" figure.
     const byHang = reds.filter((r) => r.cls === 'hang').length;
