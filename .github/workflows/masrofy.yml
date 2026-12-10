@@ -315,6 +315,20 @@ jobs:
           echo "probe APK: $apk"
           echo "PROBE_APK=$apk" >> "$GITHUB_ENV"
 
+      # The rate probe: the cost of one call of each drawing class, measured on the device, so the app's
+      # paint can be divided between the classes it counts. Own package, so it cannot touch his app.
+      - name: Build the rate probe APK
+        if: ${{ inputs.probe == 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p out-rate
+          node bin/ruu.js build android examples/masrofy/rateprobe.ruu --package=com.moashraf.masrofy.rateprobe \
+            --name="Rate probe" --type=release-apk --out=out-rate 2>&1 | tee out-rate/build.log
+          apk=$(ls out-rate/*.apk | head -1)
+          [ -n "$apk" ] || { echo "::error::the rate probe built no APK"; exit 1; }
+          echo "rate probe APK: $apk"
+          echo "RATE_APK=$apk" >> "$GITHUB_ENV"
+
       # The statement the drive is asked to support is about the bytes on his phone, not about a fresh
       # build of the same source. Fetching the artifact from the run that produced it removes the
       # signing key from the question entirely: no keygen, no cache, no branch scope.
@@ -415,6 +429,16 @@ jobs:
           SHOTS: shots
         run: |
           bash .github/ci/masrofy-probe.sh
+
+      # The paint split: the rate probe on the device, then the app's own frame line divided by class.
+      # Separate from the shadow probe because it answers a different question, and because a failure
+      # here is a finding about the split rather than about the row composite.
+      - name: Divide the paint between the drawing classes on the device
+        if: ${{ always() && inputs.probe == 'true' }}
+        env:
+          SHOTS: shots
+        run: |
+          bash .github/ci/masrofy-rate-probe.sh
 
       # The lifecycle proof is a separate drive because it destroys and recreates the activity on
       # purpose, which the screen walk must never do: a screen walk that recreates the activity is
