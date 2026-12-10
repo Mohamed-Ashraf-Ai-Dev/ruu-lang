@@ -350,6 +350,32 @@ function onlyVecOwnedStringSafe(g, name, nodes) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
   const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  // A string local this body built, handed to this Vec exactly once and never mentioned again, is
+  // the Vec's to free: the block that bound it does not drop a value a Vec keeps, so if the Vec does
+  // not free it nobody does. "One mention, and it is this push" is the whole safety condition - a
+  // read, a return, a second push or an alias each make it two mentions and refuse the shape.
+  const freshLets = new Set();
+  const pathMentions = new Map();
+  const boundInits = new Set();
+  const scan = (n, seenScan) => {
+    if (!n || typeof n !== 'object') return;
+    if (seenScan.has(n)) return;
+    seenScan.add(n);
+    if (Array.isArray(n)) { for (const x of n) scan(x, seenScan); return; }
+    if (n.type === 'Let' && typeof n.name === 'string' && n.init && n.init.type !== 'Path' &&
+        freshStringValue(g, null, n.init, 0)) freshLets.add(n.name);
+    if (n.type === 'Path' && n.segments && n.segments.length === 1) {
+      const k = n.segments[0];
+      pathMentions.set(k, (pathMentions.get(k) ?? 0) + 1);
+    }
+    if ((n.type === 'Let' || n.type === 'Assign') && n.init && typeof n.init === 'object') boundInits.add(n.init);
+    if (n.type === 'Assign' && n.value && typeof n.value === 'object') boundInits.add(n.value);
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') scan(v, seenScan);
+    }
+  };
+  scan(nodes, new Set());
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
@@ -366,6 +392,8 @@ function onlyVecOwnedStringSafe(g, name, nodes) {
         // A Path argument is a local the block may keep elsewhere; freshStringValue's Path branch
         // also reads fnDecl.body, so a null declaration crashes it. Refuse the form outright and
         // call freshStringValue only for expressions that build a block here.
+        if (a && a.type === 'Path' && a.segments && a.segments.length === 1 &&
+            freshLets.has(a.segments[0]) && pathMentions.get(a.segments[0]) === 1) { walk(a); return; }
         if (!a || a.type === 'Path' || !freshStringValue(g, null, a, 0)) { ok = false; return; }
         walk(a);
         return;
@@ -375,6 +403,14 @@ function onlyVecOwnedStringSafe(g, name, nodes) {
     }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && (n.callee.segments ?? []).length === 1 &&
         n.callee.segments[0] === 'len' && (n.args ?? []).length === 1 && isV(n.args[0])) { mentions++; allowed++; return; }
+    // v[i]: an element read. The Vec frees its slots at its own block end, after this read, so the
+    // read is safe as long as its value is not kept - a read bound to a name is in boundInits.
+    if (n.type === 'Index' && isV(n.object)) {
+      if (boundInits.has(n)) { ok = false; return; }
+      mentions++; allowed++;
+      if (n.index) walk(n.index);
+      return;
+    }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (typeof v === 'string') { if (v === name) mentions++; }
