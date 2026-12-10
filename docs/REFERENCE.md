@@ -250,6 +250,40 @@ fn main() {
 3:5: runtime error [overflow] integer overflow: 128 does not fit in int8
 ```
 
+Division and remainder by zero trap with `[divzero]` at the operator's own position, on every
+backend, and the message names the operator that failed: `division by zero` for `/` and
+`remainder by zero` for `%`. The check belongs to the operator rather than to a library call, so
+it happens before a value exists and nothing after the expression runs. The division forms in
+section 15 return `Result` and do not trap: `math::div_trunc(1, 0)` is `Err(std::div_zero)`.
+
+```ruu-fail
+fn main() {
+  let a: int64 = 1;
+  let b: int64 = 0;
+  print("before");
+  print(to_string(a / b));
+  print("after");
+}
+```
+
+```text
+5:21: runtime error [divzero] division by zero
+```
+
+```ruu-fail
+fn main() {
+  let a: int64 = 7;
+  let b: int64 = 0;
+  print("before");
+  print(to_string(a % b));
+  print("after");
+}
+```
+
+```text
+5:21: runtime error [divzero] remainder by zero
+```
+
 `int128` and `uint128` hold their full range on every backend. The `llvm` and `wasm` backends
 keep a 128-bit value in a 16-byte cell the aggregate owns, and refuse only a `Vec` or a fixed
 array of them (section 16, and `docs/BACKENDS.md`).
