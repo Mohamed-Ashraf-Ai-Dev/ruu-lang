@@ -1,0 +1,5 @@
+fn main() {
+  print("before");
+  verify 1 == 2;
+  print("after");
+}
