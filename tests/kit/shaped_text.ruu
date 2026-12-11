@@ -7,11 +7,12 @@
 import kit;
 import kittext;
 import kitfont;
+import kitfaces;
 
 fn metrics() -> kittext::Metrics {
   var empty = kit::box_col(0, kit::pad(0));
   let no_titles: Vec<string> = Vec::new();
-  let fk = kitfont::build(&empty, &no_titles, 16, 16, 20, 20);
+  let fk = kitfaces::build(&empty, &no_titles, 16, 16, 20, 20);
   return fk.m;
 }
 

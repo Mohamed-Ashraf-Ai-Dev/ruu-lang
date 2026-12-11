@@ -10,6 +10,7 @@ import kitfont;
 import ttf;
 import shape;
 import gfx;
+import kitfaces;
 
 fn ink_in(c: &gfx::Canvas, x0: int64, y0: int64, x1: int64, y1: int64) -> int64 {
   var n: int64 = 0;
@@ -30,7 +31,7 @@ fn main() {
   var root = kit::box_col(4, kit::pad(0));
   kit::add(&mut root, kit::leaf("x", kit::hug(), kit::hug()));
   let titles: Vec<string> = Vec::new();
-  var fk = kitfont::build(&root, &titles, 20, 20, 26, 26);
+  var fk = kitfaces::build(&root, &titles, 20, 20, 26, 26);
   if !fk.ok { print("INK-FAIL font load"); return; }
   if !fk.ok_rtl { print("INK-FAIL rtl font load"); return; }
   var c = gfx::new_canvas(400, 120);

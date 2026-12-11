@@ -4,6 +4,7 @@ import kittext;
 import kitfont;
 import shape;
 import bidi;
+import kitfaces;
 
 fn chip(label: string) -> kit::Box {
   var row = kit::box_row(0, kit::pad2(36, 0));
@@ -26,7 +27,7 @@ fn main() {
   kit::add(&mut root, chip(two));
   kit::add(&mut root, chip(two2));
   let no_titles: Vec<string> = Vec::new();
-  var fk = kitfont::build(&root, &no_titles, 75, 54, 84, 63);
+  var fk = kitfaces::build(&root, &no_titles, 75, 54, 84, 63);
   print("ok=" + to_string(fk.ok) + " body_px=" + to_string(fk.ty_body));
   print("chars=" + to_string(string::char_len(two) as int64) + " old_8px=" + to_string((string::char_len(two) as int64) * 8));
   var pxs: Vec<int64> = Vec::new();
