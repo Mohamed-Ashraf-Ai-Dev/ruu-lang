@@ -216,6 +216,33 @@ case_ "the blit split is printed with the rate it ran at" "$D/split.txt" ok \
 } > "$D/nosplit.txt"
 case_ "a frame with no blit split prints no rate" "$D/nosplit.txt" ok 'regens 1 '
 
+# 17. a surface that comes back at the size the canvas already has: the change charges no canvas call,
+#     the first frame after it paints nothing because it presents the frame already in the buffer, and
+#     the frame after that is the repaint. The summary has to price that shape instead of refusing it.
+keep() { # gen dims logical
+  printf '12-10 08:32:58.661  2069  2194 I ruu     : masrofy surface_regen %s %s logical %s canvas_call_ms 0 canvas kept\n' \
+    "$1" "$2" "$3"
+}
+{ baseline
+  keep 5 1080x2138 712
+  frame 103 0 138 429 45 377
+  frame 104 116 16 429 45 377
+  frame 105 116 16 429 45 377
+} > "$D/keep.txt"
+case_ "a change that kept the canvas is priced as a present, not a rebuild" "$D/keep.txt" ok \
+  'canvas_call_ms 0 canvas kept .*first_paint 0 first_blit 138'
+
+# 18. and the pair has to agree: a line that says the canvas was kept while charging for the call is
+#     two fields contradicting each other, which is the shape of every instrument defect this lane has
+#     found, so it is refused rather than priced.
+{ baseline
+  printf '12-10 08:32:58.661  2069  2194 I ruu     : masrofy surface_regen 5 1080x2138 logical 712 canvas_call_ms 41 canvas kept\n'
+  frame 103 0 138 429 45 377
+  frame 104 116 16 429 45 377
+} > "$D/keeplie.txt"
+case_ "a change that says kept while charging a canvas call is refused" "$D/keeplie.txt" refuse \
+  'says the canvas was kept and charges 41 ms'
+
 echo
-echo "regen-summary: $ran ran, expected 16, $failed failed"
+echo "regen-summary: $ran ran, expected 18, $failed failed"
 [ "$failed" -eq 0 ] || exit 1

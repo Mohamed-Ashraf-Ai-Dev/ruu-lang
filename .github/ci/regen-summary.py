@@ -58,7 +58,8 @@ import re
 import sys
 
 REGEN = re.compile(
-    r"masrofy surface_regen (\d+) (\d+x\d+) logical (\d+) canvas_call_ms (\d+)")
+    r"masrofy surface_regen (\d+) (\d+x\d+) logical (\d+) canvas_call_ms (\d+)"
+    r"(?: canvas (kept|rebuilt))?")
 PERF = re.compile(
     r"masrofy perf input (\d+) paint (\d+) blit (\d+) frame (\d+) t (\d+) "
     r"shadow hits=(\d+) builds=(\d+) entries=(\d+) build_ms=(\d+) mask_ms=(\d+) blur_ms=(\d+)")
@@ -92,8 +93,20 @@ def main(argv):
     for line in lines:
         m = REGEN.search(line)
         if m:
+            # A line that says the canvas was kept and still charges a canvas call is a contradiction,
+            # and a line that says it was rebuilt and charges nothing is the same one the other way
+            # round. Either way the field and the word disagree, and a summary built on the pair would
+            # report a rebuild that did not happen or a present that cost the canvas. Refused by name.
+            marker = m.group(5)
+            canvas_ms = int(m.group(4))
+            if marker == "kept" and canvas_ms != 0:
+                sys.exit(f"::error::{label}: the change line says the canvas was kept and charges "
+                         f"{canvas_ms} ms for a canvas call, so the two fields contradict each other")
+            if marker == "rebuilt" and canvas_ms == 0:
+                sys.exit(f"::error::{label}: the change line says the canvas was rebuilt and charges "
+                         "0 ms for the call, so the two fields contradict each other")
             regens.append(dict(gen=int(m.group(1)), dims=m.group(2), logical=int(m.group(3)),
-                               canvas_ms=int(m.group(4))))
+                               canvas_ms=canvas_ms, canvas=marker))
             segs.append([])
             continue
         p = PERF.search(line)
@@ -169,6 +182,7 @@ def main(argv):
     ratio = first["paint"] * 1000 // baseline
     print(f"masrofy regen {label} regens {len(regens)} gen {regens[0]['gen']} dims {regens[0]['dims']} "
           f"logical {regens[0]['logical']} canvas_call_ms {regens[0]['canvas_ms']} "
+          f"canvas {regens[0]['canvas'] or 'unstated'} "
           f"baseline_paint {baseline} frames_after {len(post)} "
           f"first_paint {first['paint']} first_blit {first['blit']} "
           f"build_delta_ms {first['build_ms'] - last_pre['build_ms']} "
