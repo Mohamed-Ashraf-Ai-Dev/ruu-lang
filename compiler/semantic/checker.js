@@ -1949,7 +1949,9 @@ class Checker {
     const ret = this.ctx.ret;
     if (ret.k !== 'opt') {
       if (ret.k !== 'err' && ret.k !== 'never') {
-        this.err('E0501', `'?' needs the enclosing function to return an optional, but it returns ${ty.show(ret)}`, e);
+        // The rule alone does not help: the reader has an optional in hand and needs its value
+        // now. Name what to type, the way the Result case names '-> Result<()>'.
+        this.err('E0501', `'?' needs the enclosing function to return an optional, but it returns ${ty.show(ret)}; to read the optional here, use '?? <fallback>' or a 'match'`, e);
       }
       return t.inner;
     }
