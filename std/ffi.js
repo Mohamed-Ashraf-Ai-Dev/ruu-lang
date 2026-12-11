@@ -34,3 +34,9 @@ export function register(reg) {
     reg.define(name, arity, safe(() => err('ffi::unsupported_backend', REFUSED)));
   }
 }
+
+// The functions this module cannot serve on the interpreter or the js backend, and why. ONE
+// place for the sentence: the run-time trap and the build refusal both read this list, so the
+// two cannot drift apart.
+export const UNAVAILABLE_REASON = "a shared library is loaded at run time, which only the native llvm targets can do";
+export const UNAVAILABLE = ['ffi::open', 'ffi::sym', 'ffi::close', 'ffi::call_i64', 'ffi::call_f64'];

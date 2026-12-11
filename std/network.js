@@ -224,3 +224,9 @@ export function register(reg) {
   reg.define('net::ws_recv_text', 1, safe(native('net::ws_recv_text')));
   reg.define('net::ws_close', 1, safe(native('net::ws_close')));
 }
+
+// The functions this module cannot serve on the interpreter or the js backend, and why. ONE
+// place for the sentence: the run-time trap and the build refusal both read this list, so the
+// two cannot drift apart.
+export const UNAVAILABLE_REASON = "interactive sockets are native to the llvm backend; the interpreter and the js backend have only one-shot http";
+export const UNAVAILABLE = ['net::dns_resolve', 'net::tcp_connect', 'net::tcp_send', 'net::tcp_recv', 'net::tcp_close', 'net::ws_connect', 'net::ws_send_text', 'net::ws_send', 'net::ws_recv', 'net::ws_recv_text', 'net::ws_close'];
