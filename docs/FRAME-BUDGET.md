@@ -74,10 +74,17 @@ Two rules follow, and they are the bar for everything else on this page:
 
 A second pair makes the same point with a commit that changed no code at all: two runs of the code
 after the fix, differing only by a docs commit (5f96671 against 3a68e3d), moved project
-1052 -> 902 ms, splash 1249 -> 977 ms, perf 2106 -> 1604 ms and perf-splash 2264 -> 1796 ms. The
-docs commit touched one markdown file and moved the perf median by 502 ms. Across the four runs of
-these four apps so far, the medians span 902-1234 ms on project, 977-1762 on splash, 1604-2345 on
-perf and 1796-2581 on perf-splash.
+1052 -> 902 ms, splash 1249 -> 977 ms, perf 2106 -> 1604 ms and perf-splash 2264 -> 1796 ms. A
+commit that changed no code moved the perf median by 502 ms: it touched one markdown file, so there
+is no reading of that number other than the instrument. Across the four runs of these four apps so
+far, the medians span 902-1234 ms on project, 977-1762 on splash, 1604-2345 on perf and 1796-2581 on
+perf-splash.
+
+The noise floor is a bar, then, and it is the one that governs every startup claim: with 502 ms of
+movement on a 2106 ms measurement, nothing under about half a second on this instrument is a result.
+A startup improvement has to beat the noise floor or be measured a different way - otherwise the
+next person to land one quotes a 200 ms win that is inside the spread, and the page that was written
+to prevent that becomes the page that certifies it.
 
 ### What that does to the claims already on this page
 
