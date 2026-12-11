@@ -23,6 +23,7 @@ var msr: int64 = 0;  // text measuring and shaping
 var tdr: int64 = 0;  // text drawing, which is the glyph replay plus the bake
 var shd: int64 = 0;  // the shadow call, hit or build
 var fil: int64 = 0;  // card and panel fills
+var chr: int64 = 0;  // the chart's own draw calls: its bars, its axis line, its category bars
 
 pub fn on() -> bool { return ON; }
 pub fn now() -> int64 { return unsafe { ruu_now_us() }; }
@@ -31,9 +32,10 @@ pub fn add(kind: int64, d: int64) {
   else if kind == 2 { tdr += d; }
   else if kind == 3 { shd += d; }
   else if kind == 4 { fil += d; }
+  else if kind == 5 { chr += d; }
 }
 var last_screen: int64 = 0 - 1;
-fn clear() { fr = 0; tot = 0; msr = 0; tdr = 0; shd = 0; fil = 0; }
+fn clear() { fr = 0; tot = 0; msr = 0; tdr = 0; shd = 0; fil = 0; chr = 0; }
 // The counts start again when the screen changes: a report that mixed the home screen's frames with
 // the chart's would describe neither, and those are the two the reader wants apart. The clear happens
 // in begin(), which a frame calls BEFORE it draws - clearing in frame() would wipe the very regions
@@ -51,17 +53,17 @@ pub fn frames_on_screen() -> int64 { return fr; }
 // The same pairs of absolutes, labelled as the screen's first frame so a reader cannot mistake one
 // frame's cost for the average of sixty.
 pub fn entry_report(scr: int64) -> string {
-  let rest = tot - msr - tdr - shd - fil;
+  let rest = tot - msr - tdr - shd - fil - chr;
   // Microseconds for every field, because the regions are microseconds and a millisecond total
   // rounds a frame that is one millisecond of work into a residual of zero or a negative one. The
   // total is timed with the same clock as the regions, around the same call, so the residual is the
   // work no region covers rather than a difference of two clocks.
-  return "masrofy stamps_entry screen=" + to_string(scr) + " frames=" + to_string(fr) + " total_us=" + to_string(tot) + " measure_us=" + to_string(msr) + " textdraw_us=" + to_string(tdr) + " shadow_us=" + to_string(shd) + " fill_us=" + to_string(fil) + " remainder_us=" + to_string(rest);
+  return "masrofy stamps_entry screen=" + to_string(scr) + " frames=" + to_string(fr) + " total_us=" + to_string(tot) + " measure_us=" + to_string(msr) + " textdraw_us=" + to_string(tdr) + " shadow_us=" + to_string(shd) + " fill_us=" + to_string(fil) + " chart_us=" + to_string(chr) + " remainder_us=" + to_string(rest);
 }
 
 // Pairs of absolutes, not percentages: the reader gets the frame total and each region's own total
 // over the same frames, so the remainder is theirs to compute and check.
 pub fn report(scr: int64) -> string {
-  let rest = tot - msr - tdr - shd - fil;
-  return "masrofy stamps screen=" + to_string(scr) + " frames=" + to_string(fr) + " total_us=" + to_string(tot) + " measure_us=" + to_string(msr) + " textdraw_us=" + to_string(tdr) + " shadow_us=" + to_string(shd) + " fill_us=" + to_string(fil) + " remainder_us=" + to_string(rest);
+  let rest = tot - msr - tdr - shd - fil - chr;
+  return "masrofy stamps screen=" + to_string(scr) + " frames=" + to_string(fr) + " total_us=" + to_string(tot) + " measure_us=" + to_string(msr) + " textdraw_us=" + to_string(tdr) + " shadow_us=" + to_string(shd) + " fill_us=" + to_string(fil) + " chart_us=" + to_string(chr) + " remainder_us=" + to_string(rest);
 }
