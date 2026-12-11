@@ -82,7 +82,16 @@ adbt shell "head -1 $CFG" > "$SHOTS/heap-cfg-read.txt" 2>&1
 grep -q 'buffers' "$SHOTS/heap-cfg-read.txt" \
   || { cat "$SHOTS/heap-cfg-read.txt"; fail "the device could not read the perfetto config at $CFG, so perfetto would refuse to start and its refusal would look like an empty profile"; }
 echo "heap-trace: profiling $PKG for $PROFILE_MS ms at a $SAMPLING_BYTES byte sampling interval"
-adbt shell "perfetto --txt -c $CFG -o $OUT" > "$SHOTS/heap-perfetto-run.txt" 2>&1
+# Who perfetto will be, and what the file looks like from the device's side, before it runs: run 48806154561 failed
+# with "Could not open ... (errno: 13, Permission denied)" twice, and a chmod that cannot be seen to have happened is
+# not a fix. These lines are the evidence for the next attempt either way.
+{ echo "id: $(adbt shell id 2>&1 | tr -d '\r')"
+  echo "getenforce: $(adbt shell getenforce 2>&1 | tr -d '\r')"
+  echo "ls: $(adbt shell ls -lZ "$CFG" 2>&1 | tr -d '\r')"; } | tee "$SHOTS/heap-perm.txt"
+# The config goes in on stdin as well as being on disk. `-c -` takes it from the process's own standard input, so a
+# file the profiler is not allowed to open cannot stop the profile; the file stays for the case where stdin is not
+# read and for a reader who wants to see exactly what was asked for.
+adbt shell "perfetto --txt -c - -o $OUT" < "$SHOTS/heap.cfg" > "$SHOTS/heap-perfetto-run.txt" 2>&1
 rc=$?
 tail -20 "$SHOTS/heap-perfetto-run.txt"
 [ "$rc" = "0" ] || fail "perfetto exited $rc, so no profile was written; its output is in the step log above"
