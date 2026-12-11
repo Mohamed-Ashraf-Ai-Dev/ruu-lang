@@ -4309,10 +4309,15 @@ static const char *ruus_rt_name[RUUS_RT_POINTS] = { "concat", "dup", "append" };
 //                              from a missing free - a partial release, or a release recorded against
 //                              another block - and it is invisible if only the live column is read.
 //   freed>0 and live flat       the site allocates and releases, which is what a working site looks like.
-// The push_slot allocator needs one more caveat: its blocks are slot storage, and a Vec's buffer release
-// comes through the wrapped free against the buffer rather than against each slot, so a push_slot row
-// with freed>0 and live climbing is expected until someone shows otherwise. Every other allocator is
-// individually freed, so the same shape there is a finding.
+// push_slot IS NOT AN ALLOCATION, and this is settled from the code rather than left as a caveat.
+// ruu_rt_vec_push_slot (the runtime's own C below) does vec_grow, then returns vec_data(v) + len*8: an
+// address INSIDE the vector's element buffer, not a new block. So a push_slot entry is an interior
+// pointer that no free can ever match, its live count rises forever by construction, and its rows say
+// nothing about retention. Read a push_slot row as a count of appends, never as blocks.
+// The consequence for every total taken from this table: 594.00 of the 1,344.45 allocations a frame the
+// drawing probe reports are push_slot appends, so the frame's real allocation count is 750.45 a frame
+// (428.01 ruu_rt_alloc, 310.00 vec_new, 12.44 concat). And the buffer a push_slot appends into is grown
+// by ruu_rt_alloc inside vec_grow, in C, which this table never sees at all.
 // Per allocation site: how many of its blocks a free site released, and the last free site that did.
 // last_by is the LAST one, not the only one, and it is printed under that name so nobody reads it as
 // a set: a site freed by four different places shows one of them, and a site freed by nobody shows none
