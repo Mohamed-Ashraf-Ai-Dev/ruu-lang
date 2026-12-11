@@ -144,6 +144,15 @@ const SHAPES = [
   { shape: 'own-read', declAllocs: 2, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['ctl-read', String(k)], what: 'a string passed to a callee that only reads it (measured 1 block / 11.9 B per call)' },
   { shape: 'own-field', declAllocs: 3, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['field', String(k)], what: 'a string stored in a callee-built struct: the copy is freed and the caller block is not (measured 1 block / 11.9 B per call)' },
   { shape: 'own-vec', declAllocs: 4, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['vec', String(k)], what: 'a string pushed into a callee Vec: the copy is freed and the caller block is not (measured 1 block / 11.9 B per call)' },
+  // THE THREE POSITIONS THAT CARRY MORE THAN THE CALLER'S BLOCK, and each has its own owner because a
+  // row names one owner. The closure's cell holds the caller's pointer and its environment declares it
+  // owns no cells (flags bit 1 clear, ruu_rt.c ruu_rt_closure_free reads it), so the closure must own a
+  // COPY of what it captures before anything may free: that is the closure-owns-its-captures item.
+  // The returned slot and the combined row carry the returned struct's block as well, which is the
+  // returned-struct item. Neither position is freed on today's lifetimes and both stay declared leaks.
+  { shape: 'own-closure', declAllocs: 5, expect: 'leak', declBlocks: 2, declBytes: 20, tracks: 'todo-01M999KJ6BK25FT67N35CT2CSD', src: 'examples/leak/ownership.ruu', args: (k) => ['closure', String(k)], what: 'a callee captures its string parameter and calls the closure: the cell holds the caller block and the env owns no cells (measured 2 blocks / 19.9 B per call)' },
+  { shape: 'own-return', declAllocs: 5, expect: 'leak', declBlocks: 3, declBytes: 28, tracks: 'todo-01M9H9W362D7FKJ0TVKPS4C88Y', src: 'examples/leak/ownership.ruu', args: (k) => ['return', String(k)], what: 'a callee returns a struct holding the caller string pointer, the caller binds it fresh (measured 3 blocks / 27.9 B per call)' },
+  { shape: 'own-combined', declAllocs: 7, expect: 'leak', declBlocks: 3, declBytes: 28, tracks: 'todo-01M9H9W362D7FKJ0TVKPS4C88Y', src: 'examples/leak/ownership.ruu', args: (k) => ['combined', String(k)], what: 'build, pass, store in a struct, use the struct after the call, and compare the stored bytes digit for digit (measured 3 blocks / 27.9 B per call; its bytes are CORRECT, so what is missing is the free)' },
   // THE FRAME-SCOPE ROWS, from examples/leak/frame_scope.ruu. The pair is the whole point: the same
   // three lines in a callee leak one block an iteration when the body ends in `return`, and are flat
   // when the body ends in a tail expression, so the tail row is the control that this fixture can see
