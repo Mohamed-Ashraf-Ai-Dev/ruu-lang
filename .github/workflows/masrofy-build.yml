@@ -1,0 +1,80 @@
+name: masrofy build
+
+# WHY THIS EXISTS BESIDE masrofy.yml, WHICH HAS NO PUSH TRIGGER ON PURPOSE.
+#
+# masrofy.yml says, in its own words, "Deliberately no push trigger: a commit to this branch does not
+# start a run... so app commits do not compete with the language's gate queue for runners." That is
+# right about the emulator run: an emulator job is a runner for 90 minutes and there is no reason a
+# commit should start one.
+#
+# It is wrong about one thing, and it cost a run on 11 Dec: nothing checked that the branch could
+# BUILD its APK before someone dispatched a device run against it. masrofy-leakchain did not build at
+# all (run 48837844013, step "Build the release APK": `ruu build android: isFreshVecNewInit is not
+# defined` - two functions called by commits on the branch whose definitions were not on it, and the
+# host path never reaches either call, so every host run was green). The emulator run then spent a
+# dispatch and a queue slot to produce four reds and no evidence.
+#
+# So this job does the one thing that would have caught it, and nothing else: it builds the release
+# APK the way the emulator job builds it, and prints its sha256. No emulator, no device, no probes.
+# It is minutes, not hours, and it is red before anyone dispatches.
+#
+# The paths filter is the other half of the same rationale: a doc-only or test-only commit on a
+# masrofy branch does not cost a runner, because it cannot break the APK.
+on:
+  push:
+    branches:
+      - 'masrofy-*'
+    paths:
+      - 'compiler/**'
+      - 'std/**'
+      - 'engine/**'
+      - 'bin/**'
+      - 'examples/**'
+      - '.github/actions/android-toolchain/**'
+      - '.github/workflows/masrofy-build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: masrofy-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build the release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: ./.github/actions/android-toolchain
+
+      # The same cache the emulator job uses, so a build here and a build there sign with one key.
+      - name: Cache the release keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-masrofy-keystore-v1
+
+      # Lifted from masrofy.yml's emulator job, unchanged on purpose: a build gate that builds
+      # differently from the thing it gates is a gate that passes while the emulator reds.
+      - name: Build the release APK
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          # keygen refuses to replace an existing alias (an app signed with the old key could no
+          # longer be updated), so on a warm cache it exits 1 and that is success here.
+          node bin/ruu.js keygen --alias=release --cn="Mohamed Ashraf" 2>&1 | tee out/keygen.log \
+            || echo "keystore already holds the release key; keeping it"
+          node bin/ruu.js build android examples/masrofy/main.ruu --type=release-apk --out=out 2>&1 | tee out/build.log
+          apk=$(ls out/*.apk)
+          {
+            echo "APK: $apk"
+            stat -c 'size: %s bytes' "$apk"
+            sha256sum "$apk"
+          } | tee -a out/build.log
