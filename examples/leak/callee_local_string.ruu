@@ -7,6 +7,11 @@
 // This is the class the allocation-site counter cannot see at all: the character buffer is
 // allocated by the runtime, not through ruu_rt_alloc, so its site count is flat at 0 while the
 // malloc counter sees the buffer.
+//
+// TWO CAUSES, and the shape is both of them on purpose: the local is REASSIGNED (the assignment
+// into an existing local registers nothing for the block end) and the value is READ through
+// string::byte_len. It goes flat only when #139, the byte_len whitelist and #88 land together; the
+// assignment half is what this program still measures after the reader is fixed.
 fn callee_string(i: int32) -> int32 {
   var s: string = "x";
   s = to_string(100000 + (i % 900000));
