@@ -65,6 +65,14 @@ on:
       app_name:
         description: App label of the built APK (the launcher name, not the package).
         default: Ruu Kit
+      require_kitface:
+        description: >-
+          "true" makes the app stage require that the app built a device font chain and that it
+          resolved a face: it fails when the app printed no kitface line at all (it never reached the
+          kit path) and when the line says ok=false (a platform with /system/fonts had no reason to
+          fall back). Set this for an app that draws with kitfont::build_device. Left "false" for the
+          demos that never touch kitfont, which would have nothing to assert.
+        default: "false"
   # Nightly, alongside the rest of the battery: a 27/27 from a manual dispatch is a number from
   # a day nobody recorded. This is the ubuntu x86_64 run, which records the ABIs and whether the
   # arm64-only APK installs through translation.
@@ -347,6 +355,7 @@ jobs:
           # Empty means "no app was requested": the app stage is skipped and the demo stages run as
           # they always did. Set, it is the package the app stage installs and screenshots.
           RUU_APP_PACKAGE: ${{ steps.app.outputs.requested }}
+          RUU_REQUIRE_KITFACE: ${{ inputs.require_kitface }}
           # Seconds between launch and capture. The app stage fails if no usable PNG comes back.
           RUU_APP_WAIT: "8"
         run: |
