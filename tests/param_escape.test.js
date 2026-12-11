@@ -25,11 +25,18 @@
 // with a comment on it, and all five tests stayed green. A mutation only counts when the run that
 // follows it goes red; running it is how that was found out.
 
+// STAGE 1.5'S CONTROLS, run the same way:
+//   A. the call-site class patched to BORROW_READ for every resolved callee - a resolution that stopped
+//      being an analysis. Tests 1, 2, 7 and 9 go red (pass 5, fail 4).
+//   B. the residue dropped instead of counted: a call whose module is not in the tree skipped at the
+//      call site. Tests 5, 6 and 8 go red (pass 6, fail 3). A residue that is not counted is a call
+//      site the analysis claims does not exist.
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parse } from '../compiler/parser/parser.js';
-import { classifyFile, BORROW_READ, BORROW_STORE, ESCAPE, UNKNOWN } from '../compiler/analysis/param_escape.js';
+import { classifyFile, classifyProgram, BORROW_READ, BORROW_STORE, ESCAPE, UNKNOWN } from '../compiler/analysis/param_escape.js';
 
 const classify = (src) => {
   const r = classifyFile(parse(src));
@@ -122,6 +129,53 @@ fn main() -> Result<()> {
   assert.equal(byCallee.get('wrap'), UNKNOWN, 'a generic instantiated with a string is unknown');
   assert.equal(byCallee.get('keep'), UNKNOWN, 'a generic that stores into a field of type T is unknown');
   assert.equal(r.calls.length, 6, 'both generic call sites are counted, not dropped');
+});
+
+// STAGE 1.5: a module-qualified call resolves into the module when that module is part of the program.
+const LIB = `
+pub fn reads(s: string) -> int64 { return len(s) as int64; }
+pub fn wrap(s: string) -> Box { return Box { s: s }; }
+`;
+const APP = `
+struct Box { s: string }
+fn main() -> Result<()> {
+  let a = to_string(1) + "-x";
+  let n = lib::reads(a);
+  let b = lib::wrap(a);
+  let c = string::pad_left(a, 3, " ");
+  let d = nowhere::reads(a);
+  print("{n} {c}");
+  return core::ok(());
+}
+`;
+
+test('resolution changes the answer where the callee is in the program', () => {
+  const alone = classifyFile(parse(APP), 'app');
+  const aloneReads = alone.calls.find((c) => c.callee === 'lib::reads');
+  assert.equal(aloneReads.cls, UNKNOWN, 'on its own, a module-qualified call is unknown');
+  assert.equal(aloneReads.reason, 'module-not-in-tree', 'and it says why');
+  const prog = classifyProgram([{ name: 'app', ast: parse(APP) }, { name: 'lib', ast: parse(LIB) }]);
+  const reads = prog.calls.find((c) => c.callee === 'lib::reads');
+  assert.equal(reads.cls, BORROW_READ, 'resolved, it is a borrow: the module was the whole problem');
+});
+
+test('resolution never turns an escaping callee into a borrow', () => {
+  // THE CONTROL FOR THE RESOLUTION ITSELF. A resolution that classified everything borrow would be a
+  // resolution that stopped being an analysis; this row is what goes red if it ever does.
+  const prog = classifyProgram([{ name: 'app', ast: parse(APP) }, { name: 'lib', ast: parse(LIB) }]);
+  const wrap = prog.calls.find((c) => c.callee === 'lib::wrap');
+  assert.equal(wrap.cls, ESCAPE, 'lib::wrap returns a struct holding the pointer: escapes, resolved or not');
+});
+
+test('a module that is not in the tree stays unknown, counted under its own reason', () => {
+  const prog = classifyProgram([{ name: 'app', ast: parse(APP) }, { name: 'lib', ast: parse(LIB) }]);
+  const pad = prog.calls.find((c) => c.callee === 'string::pad_left');
+  assert.equal(pad.cls, UNKNOWN, 'a builtin module is not resolved, so it stays unknown');
+  assert.equal(pad.reason, 'module-not-in-tree', 'and it is counted as a residue, not folded into the mass');
+  const nowhere = prog.calls.find((c) => c.callee === 'nowhere::reads');
+  assert.equal(nowhere.cls, UNKNOWN, 'an imported package that is not here is unknown too');
+  assert.equal(nowhere.reason, 'module-not-in-tree', 'with the same reason');
+  assert.ok(prog.reasons.get('module-not-in-tree') >= 2, 'the residue is counted separately');
 });
 
 test('the ownership fixture classifies the way its measured table says', () => {
