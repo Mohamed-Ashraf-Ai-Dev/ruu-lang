@@ -43,6 +43,19 @@ void *calloc(size_t a, size_t b) { if (!ready) init(); void *p = rcalloc(a, b); 
 void *realloc(void *q, size_t n) { if (!ready) init(); del(q); void *p = rrealloc(q, n); put(p, (unsigned)n); return p; }
 void free(void *p) { if (!ready) init(); del(p); rfree(p); }
 
+// WHAT THIS COUNTER ANSWERS, AND WHAT IT CANNOT SEE. The report below runs as a destructor: it is
+// read once, at process exit, after the program's own frees have run. So the number it prints is what
+// outlived teardown - blocks the program leaked past its own cleanup - and nothing else. It cannot see
+// memory that is retained during a run and released before the process exits, because by the time it
+// looks, that memory is gone. Two readings at two frame counts differ by what leaks per frame; they do
+// not say what is resident at the last frame, and a gate built on this counter can read zero while
+// resident memory climbs. That is a property of this instrument, not of any number it has produced,
+// and it is written here rather than in a document because the next person to read a green will be
+// looking at this file.
+//
+// A positive control for it has to be a real leak: a block the ownership model cannot free before
+// exit. Retaining into a local that main's own teardown frees shows no change here, correctly, and
+// proves nothing about whether the counter can see retention at all.
 __attribute__((destructor)) static void report(void) {
   static unsigned long long cnt[258], byt[258];
   unsigned long long tot = 0, totb = 0;
