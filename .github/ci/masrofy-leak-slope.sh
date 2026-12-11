@@ -25,10 +25,15 @@
 # allocations or a buffer the graphics driver holds for it, and on the device that decides what the fix
 # even is. So the probe is sampled beside it - never inside it - at the same moment as its own resident
 # figure, and the growth is split into the mappings it sits in: [heap] and the allocator's own regions are
-# memory the program asked for; named driver mappings (kgsl, mali, gralloc, dma, ion) are the surface
-# path; everything else is reported with its own name and a remainder. The reading rule, fixed here
-# before any number exists: growth in [heap] or the allocator's regions is in the C heap and a fix is in
-# the language's reach; growth in driver mappings is the surface path and is not; growth in plain
+# memory the program asked for; java (the ART heap: [anon:dalvik..., [anon:art...) is memory allocated on
+# the Java side of the wrapper; named driver mappings (kgsl, mali, gralloc, dma, ion) are the surface
+# path; everything else is reported with its own name and a remainder. A category is decided by the
+# mapping name on token boundaries, never by a substring: the first version matched "ion" inside
+# "regION space" and reported 93 per cent of a run's growth in the graphics driver when no driver
+# mapping had grown. The classifier carries a fixture in pss-split.py, run below before any number is
+# printed. The reading rule, fixed here before any number exists: growth in [heap] or the allocator's
+# regions is in the C heap and a fix is in the language's reach; growth in java is Java objects and a fix
+# is fewer of them per frame; growth in driver mappings is the surface path and is not; growth in plain
 # anonymous memory cannot be told apart on an emulator whose GPU is software, because SwiftShader's
 # buffers are anonymous pages of the app process itself - and the split says exactly that instead of
 # guessing which one it is.
@@ -47,6 +52,11 @@ SLOPE_APK=${SLOPE_APK:-}
 SLOPE_CTL_APK=${SLOPE_CTL_APK:-}
 mkdir -p "$SHOTS"
 fail() { echo "::error::$1"; exit 1; }
+# The classifier that names every mapping below proves itself first. A share of the wrong thing reads
+# exactly like a share of the right thing, so the fixture runs before the device does: if a mapping name
+# classifies against its declaration, this prints a PASS line, and if any token ever matches something it
+# should not - "ion" inside "region space" was the first - this step is red before it can print a number.
+python3 .github/ci/pss-split.py --selftest || fail "the mapping classifier's own fixture failed, so every share this step prints would be a share of the wrong thing"
 [ -n "$SLOPE_APK" ] || fail "no drawing-run APK was built, so nothing was run on the device"
 [ -f "$SLOPE_APK" ] || fail "the drawing-run APK is not at $SLOPE_APK"
 [ -n "$SLOPE_CTL_APK" ] || fail "no no-draw control APK was built, so the baseline this step subtracts would be missing"
@@ -107,6 +117,20 @@ sample_loop() {
     st=$(adb shell cat "/proc/$pid/statm" 2>/dev/null | tr -d '\r')
     if [ -z "$st" ]; then sleep 1; continue; fi
     n=$((n + 1))
+    # The device's own clock, so a sample can be placed in the probe's frame window by time instead of by its
+    # resident figure: pairing by resident pages cannot work when the probe's own resident is flat, which is
+    # exactly the no-draw control's case, because every sample then maps to the ends of the table. It is read
+    # BEFORE the dump, not after it. Read after, the clock is the moment the dump ended, and a dump takes
+    # seconds on this emulator while the app keeps drawing: a sample started just before the probe printed
+    # its last frame was then stamped a fraction of a second after it, so its clock fell outside the probe's
+    # own stamped range and its frame could only have been placed by a clamp. The bracket below - statm
+    # either side of the dump - is what covers the time the dump takes; the clock is what places the sample.
+    up=$(adb shell cat /proc/uptime 2>/dev/null | tr -d '\r' | awk '{print $1}')
+    up_ms=$(printf '%s' "$up" | awk '{ if ($1 ~ /^[0-9]+(\.[0-9]+)?$/) printf "%d", $1 * 1000; else printf "" }')
+    if [ -z "$up_ms" ]; then
+      echo "leak-slope: a split sample was skipped, the device clock could not be read (/proc/uptime gave '$up')"
+      sleep 1; continue
+    fi
     if [ "$SPLIT_INSTRUMENT" = smaps ]; then
       adb shell "cat /proc/$pid/smaps 2>/dev/null | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" 2>/dev/null \
         | tr -d '\r' | sed 's/^/M /' > "$tmp"
@@ -117,16 +141,6 @@ sample_loop() {
           | tr -d '\r' | sed 's/^/M /' > "$tmp"
         h=$(grep -c '^M [0-9a-f]' "$tmp" || true)
         r=$(grep -c '^M Rss:' "$tmp" || true)
-      fi
-      # The device's own clock, so a sample can be placed in the probe's frame window by time instead of by
-      # its resident figure. Pairing by resident pages cannot work when the probe's own resident is flat,
-      # which is exactly the no-draw control's case: every sample then maps to the ends of the table and
-      # the "growth" is whatever the sampler happened to catch at startup.
-      up=$(adb shell cat /proc/uptime 2>/dev/null | tr -d '\r' | awk '{print $1}')
-      up_ms=$(printf '%s' "$up" | awk '{ if ($1 ~ /^[0-9]+(\.[0-9]+)?$/) printf "%d", $1 * 1000; else printf "" }')
-      if [ -z "$up_ms" ]; then
-        echo "leak-slope: a split sample was skipped, the device clock could not be read (/proc/uptime gave '$up')"
-        sleep 1; continue
       fi
       if [ "$h" = "$r" ] && [ "$r" -gt 0 ]; then
         # The statm reading above was taken before the smaps dump started, and the dump takes seconds on
