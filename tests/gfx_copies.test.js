@@ -37,6 +37,9 @@ const PER_FILE = {
     'fill_rect', 'round_rect_dist', 'fill_round_rect', 'stroke_round_rect',
     'charset', 'font', 'blur_region', 'shadow_round_rect',
     'rr_scan', 'inside_round_rect', 'fill_round_rect_buf', 'blur_buf', 'shadow_build',
+    // present_rect and present_rect_nearest only mean something where there is a surface to
+    // present to, which is this seam and no other copy.
+    'present_rect', 'present_rect_nearest',
   ]),
   'examples/demo/kitweb/gfx.canvas.ruu': new Set(['blur_region', 'shadow_round_rect']),
   'examples/gfx/gfx_fb.ruu': new Set(['draw_ui']),

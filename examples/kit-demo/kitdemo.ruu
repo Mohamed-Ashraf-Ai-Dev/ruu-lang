@@ -351,7 +351,7 @@ fn run_ui() {
     }
     unsafe {
       // The canvas is a fixed 360x640 logical screen; present it scaled to the real surface
-      // (an integer NEAREST upscale, so glyph edges stay crisp), centred, aspect preserved.
+      // (an integer upscale, filtered: NEAREST turned every 1px ramp into a k-pixel block), centred, aspect preserved.
       if sw < 360 { sw = 360; }
       if sh < 640 { sh = 640; }
       var k = sw / 360;
@@ -362,7 +362,7 @@ fn run_ui() {
       let dh = 640 * k;
       let bgk = th.bg;
       ruu_gfx_clear((bgk / 65536) % 256, (bgk / 256) % 256, bgk % 256);
-      ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+      gfx::present_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
       ruu_gfx_swap();
       ruu_gfx_sleep(16);
     }
