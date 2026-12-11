@@ -122,6 +122,7 @@ jobs:
             compiler/backend/vendor/sqlite/*.a
             compiler/backend/vendor/stb/*.a
             compiler/backend/vendor/miniz/*.a
+            compiler/backend/vendor/pcre2/*.a
           key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       - name: Build the vendored C libraries
@@ -136,7 +137,7 @@ jobs:
           export RUU_ZIG="$RUNNER_TEMP/zig/zig"
           cd compiler/backend/vendor
           ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libbearssl-host.a )
-          for d in freetype harfbuzz sheenbidi text sqlite miniz; do
+          for d in freetype harfbuzz sheenbidi text sqlite miniz pcre2; do
             echo "== $d"
             ( cd "$d" && sh build.sh )
           done
@@ -434,6 +435,7 @@ jobs:
             compiler/backend/vendor/sqlite/*.a
             compiler/backend/vendor/stb/*.a
             compiler/backend/vendor/miniz/*.a
+            compiler/backend/vendor/pcre2/*.a
           key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       - name: Build the vendored C libraries
@@ -448,7 +450,7 @@ jobs:
           export RUU_ZIG="$RUNNER_TEMP/zig/zig"
           cd compiler/backend/vendor
           ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libbearssl-host.a )
-          for d in freetype harfbuzz sheenbidi text sqlite miniz; do
+          for d in freetype harfbuzz sheenbidi text sqlite miniz pcre2; do
             echo "== $d"
             ( cd "$d" && sh build.sh )
           done
@@ -500,13 +502,15 @@ jobs:
               && sh build.sh "$RUU_ZIG" arm-linux-musleabihf libstb-armv7-linux.a \
               && sh build.sh "$RUU_ZIG" x86_64-macos libstb-x86_64-macos.a \
               && sh build.sh "$RUU_ZIG" aarch64-macos libstb-aarch64-macos.a )
-          # miniz is what zip:: links, and its no-argument build is the one to call: it writes the
-          # host archive and the two Android ABIs with -ffreestanding -isystem shim, and the wasm
-          # archive the host-vs-wasm compressed-bytes test links. Its one-target form takes
-          # <name> <triple> and does not pass the freestanding flags, so a device archive built that
-          # way fails on assert.h. The host loop above builds only libminiz-host.a.
+          # miniz is what zip:: links and pcre2 is what regex:: links. Both have a no-argument build
+          # that writes the host archive, the two Android ABIs (with -ffreestanding -isystem shim) and
+          # the wasm32-wasi archive the host-vs-wasm tests link, so that is the form called here: the
+          # host loop above builds only the host archive, and a device archive needs all four. Their
+          # one-target form is <zig> <triple> <out.a> and picks the freestanding flags from the
+          # triple; it writes the path it is given, which is how the compiler builds one into a cache.
           ( cd miniz && sh build.sh )
-          ls -l bearssl/*.a stb/*.a miniz/*.a
+          ( cd pcre2 && sh build.sh )
+          ls -l bearssl/*.a stb/*.a miniz/*.a pcre2/*.a
 
 
       # The font and widget suites link a host shim, fb/shim_env.c, that gives them a surface to
@@ -858,6 +862,7 @@ jobs:
             compiler/backend/vendor/sqlite/*.a
             compiler/backend/vendor/stb/*.a
             compiler/backend/vendor/miniz/*.a
+            compiler/backend/vendor/pcre2/*.a
           key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       - name: Build the vendored C libraries
@@ -869,7 +874,7 @@ jobs:
           export RUU_ZIG="$RUNNER_TEMP/zig/zig"
           cd compiler/backend/vendor
           ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libbearssl-host.a )
-          for d in freetype harfbuzz sheenbidi text sqlite miniz; do
+          for d in freetype harfbuzz sheenbidi text sqlite miniz pcre2; do
             echo "== $d"
             ( cd "$d" && sh build.sh )
           done
