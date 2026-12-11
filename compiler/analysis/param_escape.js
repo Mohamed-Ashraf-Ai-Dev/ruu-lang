@@ -287,77 +287,102 @@ function collectCalls(n, out) {
   return out;
 }
 
-// Build the classification for a parsed file. `moduleName` is used only in the printed report.
-export function classifyFile(ast) {
-  const fns = new Map();
-  for (const it of ast.items ?? []) if (it && it.type === 'Fn' && it.name) fns.set(it.name, it);
+// Build the classification for a PROGRAM: one or more parsed files, each named by its module name (the
+// file's basename without .ruu). A module-qualified call `mod::fn` resolves into the module when that
+// module is part of the program, and stays unknown - with the reason recorded as a residue - when it is
+// not: an imported package, a builtin module, a file outside the compiled set.
+export function classifyProgram(units) {
+  const modules = new Map(); // module name -> Map(fn name -> decl)
+  for (const u of units) {
+    const fns = new Map();
+    for (const it of u.ast.items ?? []) if (it && it.type === 'Fn' && it.name) fns.set(it.name, it);
+    modules.set(u.name, fns);
+  }
+  return classifyWith(modules);
+}
 
-  // Visible callee -> its declaration, or null when the callee is not visible here.
-  const resolve = (call) => {
+// One file, its own module name. Kept because most readers want one file and nothing else.
+export function classifyFile(ast, moduleName = 'main') {
+  return classifyProgram([{ name: moduleName, ast }]);
+}
+
+function classifyWith(modules) {
+  const resolve = (call, here) => {
     const c = call && call.callee;
-    if (!c || c.type !== 'Path' || !Array.isArray(c.segments)) return null;   // function value, field call
-    if (c.segments.length !== 1) return null;                                  // module::fn, method
-    const f = fns.get(c.segments[0]);
-    if (!f) return null;
-    if (f.extern || f.isAsync || f.isRule || (f.requires ?? []).length || (f.ensures ?? []).length) return null;
-    if (!f.body) return null;
-    return f;
+    if (!c || c.type !== 'Path' || !Array.isArray(c.segments)) return { fn: null, why: 'callee-not-a-path' };
+    const segs = c.segments;
+    if (segs.length === 1) {
+      const f = modules.get(here)?.get(segs[0]);
+      return f ? { fn: f, why: null } : { fn: null, why: 'unresolved-name' };
+    }
+    if (segs.length === 2) {
+      const mod = modules.get(segs[0]);
+      if (!mod) return { fn: null, why: 'module-not-in-tree' };   // the honest floor
+      const f = mod.get(segs[1]);
+      return f ? { fn: f, why: null } : { fn: null, why: 'module-in-tree-fn-missing' };
+    }
+    return { fn: null, why: 'nested-module' };
   };
+  const visible = (f) => !(f.extern || f.isAsync || f.isRule || (f.requires ?? []).length || (f.ensures ?? []).length || !f.body);
 
-  FN_TABLE = fns;
-  CLOSURES.clear();
   const memo = new Map();
-  // What fn f does with the value passed at index i. Depth-capped; a cycle answers itself.
-  const classOf = (f, i, depth = 0, seen = new Set()) => {
-    const key = `${f.name}:${i}`;
+  const classOf = (f, here, i, depth = 0, seen = new Set()) => {
+    const key = `${here}::${f.name}:${i}`;
     if (memo.has(key)) return memo.get(key);
     if (depth > 6) return ESCAPE;
-    if (seen.has(key)) return BORROW_READ; // the same question again: the answer cannot depend on it
+    if (seen.has(key)) return BORROW_READ;
     seen.add(key);
     const p = (f.params ?? [])[i];
-    if (!p || paramTypeName(p) !== 'string') { const r = BORROW_READ; memo.set(key, r); return r; }
+    if (!p || paramTypeName(p) !== 'string') { memo.set(key, BORROW_READ); return BORROW_READ; }
+    FN_TABLE = modules.get(here) ?? null;
+    CLOSURES.clear();
     const info = escapeInfo(f, p.name, (call) => {
-      const target = resolve(call);
-      if (!target) return UNKNOWN;
+      const r = resolve(call, here);
+      if (!r.fn || !visible(r.fn)) return UNKNOWN;
       const at = (call.args ?? []).findIndex((a) => mentionsName(a, p.name));
-      return at < 0 ? BORROW_READ : classOf(target, at, depth + 1, seen);
+      return at < 0 ? BORROW_READ : classOf(r.fn, here, at, depth + 1, seen);
     });
-    const r = info.escapes ? ESCAPE : (info.storedInside ? BORROW_STORE : BORROW_READ);
-    memo.set(key, r);
-    return r;
+    const out = info.escapes ? ESCAPE : (info.storedInside ? BORROW_STORE : BORROW_READ);
+    memo.set(key, out);
+    return out;
   };
 
-  // Every call site in the file, classified. TOTAL: nothing is dropped.
   const calls = [];
-  const visit = (n, inFn) => {
+  const visit = (n, here, inFn) => {
     if (!n || typeof n !== 'object') return;
-    if (Array.isArray(n)) { for (const x of n) visit(x, inFn); return; }
+    if (Array.isArray(n)) { for (const x of n) visit(x, here, inFn); return; }
     if (n.type === 'Call') {
-      const target = resolve(n);
+      const r = resolve(n, here);
+      const target = r.fn && visible(r.fn) ? r.fn : null;
       for (let i = 0; i < (n.args ?? []).length; i++) {
         const a = n.args[i];
-        const aRoot = rootName(a);
-        // A parameter typed by the fn's own type parameter is a string at some instantiation and not at
-        // others. Stage 1 does not instantiate, so the call site is KEPT and classified unknown - it is
-        // not dropped, because a dropped call site is the analysis claiming there is nothing to see.
         const genericParam = target ? isTypeParam(target, i) : false;
         const isStringArg = target ? (paramTypeName((target.params ?? [])[i]) === 'string' || genericParam) : true;
         if (!isStringArg) continue;
-        const calleeName = (n.callee && n.callee.type === 'Path' ? (n.callee.segments ?? []).join('::') : '');
-        const cls = target ? (genericParam ? UNKNOWN : classOf(target, i)) : (READING_BUILTINS.has(calleeName) ? BORROW_READ : UNKNOWN);
-        calls.push({ fn: inFn, line: n.line, col: n.col, callee: calleeText(n), argIndex: i, cls, argRoot: aRoot });
+        const calleeName = n.callee && n.callee.type === 'Path' ? (n.callee.segments ?? []).join('::') : calleeText(n);
+        let cls, reason = null;
+        if (!target) {
+          if (READING_BUILTINS.has(calleeName)) { cls = BORROW_READ; }
+          else { cls = UNKNOWN; reason = r.why ?? (r.fn ? 'callee-not-visible' : 'unresolved'); }
+        } else if (genericParam) { cls = UNKNOWN; reason = 'type-parameter'; }
+        else cls = classOf(target, here, i);
+        calls.push({ fn: inFn, module: here, line: n.line, col: n.col, callee: calleeName, argIndex: i, cls, reason, argRoot: rootName(a) });
       }
     }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'loc' || k === 'line' || k === 'col' || k === 'resolved') continue;
-      if (typeof v === 'object') visit(v, inFn);
+      if (typeof v === 'object') visit(v, here, inFn);
     }
   };
-  for (const [name, f] of fns) visit(f.body, name);
+  for (const [mod, fns] of modules) for (const [, f] of fns) visit(f.body, mod, f.name);
 
   const totals = { [BORROW_READ]: 0, [BORROW_STORE]: 0, [ESCAPE]: 0, [UNKNOWN]: 0 };
-  for (const c of calls) totals[c.cls]++;
-  return { calls, totals, fns: [...fns.keys()] };
+  const reasons = new Map();
+  for (const c of calls) {
+    totals[c.cls]++;
+    if (c.cls === UNKNOWN) reasons.set(c.reason, (reasons.get(c.reason) ?? 0) + 1);
+  }
+  return { calls, totals, reasons, modules: [...modules.keys()] };
 }
 
 function mentionsName(n, name) {
