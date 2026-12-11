@@ -6,6 +6,19 @@ extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
 extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
+extern "C" fn ruu_gfx_blit_rect_filtered(x: int64, y: int64, w: int64, h: int64, linear: int64) -> int64;
+
+// Show the canvas on the surface, scaled into the rect and filtered. This is what a program that
+// draws a logical-size canvas and presents it at the surface size wants: NEAREST turns every 1px
+// anti-aliased ramp into a block k pixels wide, which undoes the drawing. present_rect_nearest is
+// here for pixel art that means its blocks.
+pub fn present_rect(x: int64, y: int64, w: int64, h: int64) {
+  unsafe { ruu_gfx_blit_rect_filtered(x, y, w, h, 1); }
+}
+
+pub fn present_rect_nearest(x: int64, y: int64, w: int64, h: int64) {
+  unsafe { ruu_gfx_blit_rect_filtered(x, y, w, h, 0); }
+}
 
 // gfx (android seam): same drawing code as gfx_fb.ruu; only the pixel seam differs.
 // only new_canvas, px_get, px_set, px_fill_rect, plot, checksum and ppm differ. Not for the js backend.
