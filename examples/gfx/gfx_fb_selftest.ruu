@@ -22,7 +22,13 @@ fn main() -> int32 {
   bad += check("rgba packs 0xRRGGBBAA", gfx_fb::rgba(1, 2, 3, 4) == 16909060);
   bad += check("channels", gfx_fb::red(16909060) == 1 && gfx_fb::green(16909060) == 2 && gfx_fb::blue(16909060) == 3 && gfx_fb::alpha(16909060) == 4);
   bad += check("blend opaque", gfx_fb::blend(white, red, 255) == red);
-  bad += check("blend half", gfx_fb::blend(gfx_fb::rgb(0, 0, 0), gfx_fb::rgb(200, 100, 50), 128) == gfx_fb::rgb(100, 50, 25));
+  // Coverage is a fraction of AREA, and area is light: half coverage of white over #121212 is
+  // 188, not 136. The numbers this check used to hold (rgb(100,50,25)) are what a blend of the
+  // encoded values gives, and they are 40 to 50 levels dark on every AA edge in every app. This
+  // file is the fb copy of gfx_selftest.ruu and it was left on the old numbers when the blend
+  // moved, so the llvm and wasm lanes reported FAIL blend half on a tree that was right.
+  bad += check("blend half", gfx_fb::blend(gfx_fb::rgb(0, 0, 0), gfx_fb::rgb(200, 100, 50), 128) == gfx_fb::rgb(147, 72, 34));
+  bad += check("blend half in light", gfx_fb::red(gfx_fb::blend(gfx_fb::rgb(18, 18, 18), gfx_fb::rgb(255, 255, 255), 128)) == 188);
   bad += check("blend none", gfx_fb::blend(white, red, 0) == white);
 
   // buffer and fill_rect
