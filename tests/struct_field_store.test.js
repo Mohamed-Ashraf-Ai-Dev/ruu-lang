@@ -1,5 +1,5 @@
 // A struct field written after the struct was built. `var b: Box = Box { s: "x" }; b.s = make();`
-// is a shape people write, and it used to cost 2.00 blocks / 48.00 B an iteration: the 32 B buffer
+// is a shape people write, and it used to cost 2.00 blocks / 48.00 B an iteration: the buffer
 // make() returns, and the 16 B struct block, which stopped being freed the moment a field was
 // assigned at all. The assignment vetoed the struct's own free, and the exit-free list was built
 // from the literal's fields, so a field the literal gave a string literal to was never owned.
@@ -115,26 +115,37 @@ function perIteration(src, so) {
 test('a field the block filled is freed at the block end, and the undecidable shapes keep the leak', { timeout: 600000 }, () => {
   requireToolchain();
   const so = shim();
+  // THE BUFFER SIZES ARE THE CELL'S, NOT A CAPACITY CLASS. db0b6a35fe0a49a195a9fc1edf5e51872ae0584c
+  // makes the frame cell take the fresh value (ruu_rt_local_take), so ruu_rt_append_local_take
+  // appends in place and doubles the cap from len+1 rather than taking the branch that allocates
+  // max(len+nb+1, 32). Every row that retains a string buffer therefore retains 6 B where it
+  // retained 32 B, and the block counts did not move on any row: measured with one counter at 100
+  // and 200 iterations on both trees, twice 80 -> 28, read_out 48 -> 22, returned_out 64 -> 38,
+  // carried_out 48 -> 22, nested_path 56 -> 30, nested_early_exit 56 -> 30, and once_len, borrowed
+  // and fresh_vec unchanged. A row whose prose describes a different program than the one it
+  // measures is the defect this file exists to catch, one layer up.
   const expected = {
-    // the fix: 32 B returned buffer and 16 B struct block, both freed, was 2.00 / 48.00
+    // the fix: the returned buffer and the 16 B struct block, both freed, was 2.00 / 48.00
     once_len: { blocks: 0, bytes: 0, out: 'acc 6000\n' },
-    // written twice: the first buffer is orphaned. 16 B struct + 2 x 32 B buffers.
-    twice: { blocks: 3, bytes: 80, out: 'acc 6000\n' },
-    // read out through a let: the block cannot free what another binding holds.
-    read_out: { blocks: 2, bytes: 48, out: 'acc 6000\n' },
+    // written twice: the first buffer is orphaned. 16 B struct + 2 x 6 B buffers.
+    twice: { blocks: 3, bytes: 28, out: 'acc 6000\n' },
+    // read out through a let: the block cannot free what another binding holds. 16 B struct + the
+    // 6 B buffer the other binding holds.
+    read_out: { blocks: 2, bytes: 22, out: 'acc 6000\n' },
     // a borrowed value is not this block's buffer: 16 B struct + the 2 B to_string(7) local.
     borrowed: { blocks: 2, bytes: 18, out: 'acc 2000\n' },
     // a fresh Vec keeps its own free path: 16 B struct, the literal's Vec, the assigned Vec.
     fresh_vec: { blocks: 4, bytes: 120, out: 'acc 2000\n' },
-    // the crash direction: the block hands the struct on and must not free it.
-    returned_out: { blocks: 3, bytes: 64, out: 'acc 6000\n' },
-    carried_out: { blocks: 2, bytes: 48, out: 'acc 6000\n' },
-    // Refused: the predicate matches `name.field`, not `name.inner.field`. 3.00 blocks / 56.00 B
+    // the crash direction: the block hands the struct on and must not free it. Two 16 B struct
+    // blocks, the callee's and the caller's, plus the one 6 B buffer.
+    returned_out: { blocks: 3, bytes: 38, out: 'acc 6000\n' },
+    carried_out: { blocks: 2, bytes: 22, out: 'acc 6000\n' },
+    // Refused: the predicate matches `name.field`, not `name.inner.field`. 3.00 blocks / 30.00 B
     // per iteration, measured rather than derived, and unchanged by the exitPath propagation
-    // because nothing on this shape is freed yet.
-    nested_path: { blocks: 3, bytes: 56, out: 'acc 6000\n' },
+    // because nothing on this shape is freed yet. 8 B inner struct + 16 B outer + the 6 B buffer.
+    nested_path: { blocks: 3, bytes: 30, out: 'acc 6000\n' },
     // the first iteration `continue`s before the write, so one fewer 3 B read: 1999 x 3
-    nested_early_exit: { blocks: 3, bytes: 56, out: 'acc 5997\n' },
+    nested_early_exit: { blocks: 3, bytes: 30, out: 'acc 5997\n' },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(shapes[name], so);
