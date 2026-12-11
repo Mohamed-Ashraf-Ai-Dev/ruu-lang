@@ -81,23 +81,60 @@ int main(void) {
   next_window(); swap_ok = 0;
   for (int i = 0; i < 10; i++) ruu_gfx_sleep(0);
   printf("swapfail blit=%d swap=%d logs=%d shown=%lld\\n", blit_calls, swap_calls, log_lines, (long long)g_gfx_shown_gen);
+
+  /* 5. the surface has not been attached yet: the frame is held, nothing is attempted, nothing is
+     given up on - and the moment the window exists the held frame is presented, once. This is the
+     startup race a program that draws exactly once used to lose: blit and swap both ran before
+     surfaceCreated, both failed, and the frame was gone for good. */
+  next_window(); g_gfx_win = 0;
+  for (int i = 0; i < 10; i++) ruu_gfx_sleep(0);
+  printf("nowindow blit=%d swap=%d bringup=%d logs=%d\\n", blit_calls, swap_calls, bringup_calls, log_lines);
+  g_gfx_win = (void*)1;
+  ruu_gfx_sleep(0);
+  printf("windowup blit=%d swap=%d logs=%d shown=%lld gen=%lld\\n", blit_calls, swap_calls, log_lines, (long long)g_gfx_shown_gen, (long long)g_gfx_gen);
+  ruu_gfx_sleep(0);
+  printf("afterfirst blit=%d swap=%d\\n", blit_calls, swap_calls);
+
+  /* 6. a second Surface arrives - the rotation case: the held canvas is presented on the new window
+     too, because it is the same call that rescues a frame drawn before the first Surface */
+  next_window();
+  ruu_gfx_sleep(0);
+  printf("rotation blit=%d swap=%d shown=%lld gen=%lld\\n", blit_calls, swap_calls, (long long)g_gfx_shown_gen, (long long)g_gfx_gen);
   return 0;
 }
 `;
 
-test('a failed repaint retries a bounded number of times, then says so and stops', () => {
+// A Surface that never arrives: the hold must not be a silent wait. Compiled with a 1 ms bound so
+// the test reaches it without waiting, which is the only thing the bound's value changes.
+const MAIN_NOSURFACE = `
+int main(void) {
+  g_gfx_win = 0;
+  for (int i = 0; i < 3; i++) ruu_gfx_sleep(1);
+  printf("waiting logs=%d blit=%d swap=%d bringup=%d\\n", log_lines, blit_calls, swap_calls, bringup_calls);
+  g_gfx_win = (void*)1;
+  ruu_gfx_sleep(0);
+  printf("arrived blit=%d swap=%d shown=%lld gen=%lld\\n", blit_calls, swap_calls, (long long)g_gfx_shown_gen, (long long)g_gfx_gen);
+  return 0;
+}
+`;
+
+// _POSIX_C_SOURCE is what gives the harness struct timespec and nanosleep: the block calls them.
+function runHarness(mainSrc, defines = []) {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-repaint-'));
   const c = join(dir, 'harness.c');
   const exe = join(dir, 'harness');
-  writeFileSync(c, PREAMBLE + repaintBlock() + MAIN);
-  // _POSIX_C_SOURCE is what gives the harness struct timespec and nanosleep: the block calls them.
-  execFileSync('cc', ['-std=c99', '-D_POSIX_C_SOURCE=200809L', '-O0', '-o', exe, c], { stdio: 'pipe' });
+  writeFileSync(c, PREAMBLE + repaintBlock() + mainSrc);
+  execFileSync('cc', ['-std=c99', '-D_POSIX_C_SOURCE=200809L', ...defines, '-O0', '-o', exe, c], { stdio: 'pipe' });
   const out = execFileSync(exe, { encoding: 'utf8' });
-  const line = (name) => {
+  return (name) => {
     const l = out.split('\n').find((x) => x.startsWith(`${name} `));
     assert.ok(l, `no ${name} line in:\n${out}`);
     return Object.fromEntries(l.split(' ').slice(1).map((kv) => kv.split('=')));
   };
+}
+
+test('a failed repaint retries a bounded number of times, then says so and stops', () => {
+  const line = runHarness(MAIN);
 
   const blitfail = line('blitfail');
   assert.equal(blitfail.blit, '3', 'ten sleeps with a failing blit must attempt three times, not ten');
@@ -122,4 +159,38 @@ test('a failed repaint retries a bounded number of times, then says so and stops
   assert.equal(swapfail.swap, '3', 'three attempts means three swap attempts');
   assert.equal(swapfail.logs, '1', 'a failing swap must log the give-up exactly once');
   assert.equal(swapfail.shown, '0', 'a swap that did not display must not mark the window shown');
+
+  const nowindow = line('nowindow');
+  assert.equal(nowindow.blit, '0', 'no window yet is not a failure: nothing to blit into');
+  assert.equal(nowindow.swap, '0', 'no window yet means nothing can present');
+  assert.equal(nowindow.bringup, '0', 'no window yet must not spend an EGL bring-up attempt');
+  assert.equal(nowindow.logs, '0', 'waiting for the surface must never log a give-up');
+
+  const windowup = line('windowup');
+  assert.equal(windowup.blit, '1', 'the held frame must blit once the window exists');
+  assert.equal(windowup.swap, '1', 'the held frame must present once the window exists');
+  assert.equal(windowup.logs, '0', 'presenting a held frame is not a give-up');
+  assert.equal(windowup.shown, windowup.gen, 'the held frame must mark the window shown');
+
+  const afterfirst = line('afterfirst');
+  assert.equal(afterfirst.blit, windowup.blit, 'a presented frame is not presented again on every sleep');
+  assert.equal(afterfirst.swap, windowup.swap, 'a presented frame is not swapped again on every sleep');
+
+  const rotation = line('rotation');
+  assert.equal(rotation.blit, '1', 'a new Surface must get the held canvas again');
+  assert.equal(rotation.swap, '1', 'a new Surface must present the held canvas again');
+  assert.equal(rotation.shown, rotation.gen, 'the repaint on the new Surface must mark it shown');
+});
+
+test('a Surface that never arrives is said once, and the frame is still presented if one comes', () => {
+  const line = runHarness(MAIN_NOSURFACE, ['-DRUU_GFX_NO_SURFACE_MS=1']);
+  const waiting = line('waiting');
+  assert.equal(waiting.logs, '1', 'a wait that passes the bound must say so, exactly once');
+  assert.equal(waiting.blit, '0', 'no window yet: still nothing to blit into');
+  assert.equal(waiting.swap, '0', 'no window yet: still nothing can present');
+  assert.equal(waiting.bringup, '0', 'no window yet: still no EGL attempt spent');
+  const arrived = line('arrived');
+  assert.equal(arrived.blit, '1', 'a Surface that arrives after the line must still get the held frame');
+  assert.equal(arrived.swap, '1', 'a Surface that arrives after the line must still present it');
+  assert.equal(arrived.shown, arrived.gen, 'and must mark that window shown');
 });
