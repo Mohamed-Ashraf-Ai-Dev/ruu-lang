@@ -1833,6 +1833,13 @@ function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared, pr
       out.push({ index, kind: 'struct' });
       return;
     }
+    // A tuple field is a block of its own. In this builder the value came from a call the freshness
+    // proof already cleared, so the field is the block's owner and frees it with the struct.
+    if (t && t.k === 'tuple' && Array.isArray(t.elems) && t.elems.length
+      && t.elems.every((e) => e && (e.k === 'prim' || e.k === 'enum'))) {
+      out.push({ index, kind: 'tuple' });
+      return;
+    }
     // The same predicate as the literal builder and the veto: a string field this block filled.
     if (rendered === 'string' && assignedOwnedStringField(g, tyName, name, field.name, nodes)) {
       out.push({ index, kind: 'string' });
@@ -2711,6 +2718,24 @@ function freshFieldValue(g, v, depth) {
       return !!freshStructReturn(g, g.fnByName?.get(qkey(g, v.callee.segments)), depth + 1);
     }
     case 'Path': {
+      // A local this body bound once to a TUPLE it built: a tuple literal, or a call whose result the
+      // return proof clears. The Path node's own `ty` is unresolved in this pass, which is why this
+      // keys off the binding's declaration and not off the path's type - keying on the path matched
+      // nothing and looked exactly like this case being unreachable.
+      {
+        const ctxT = g._ctx?.[g._ctx.length - 1];
+        const fdT = ctxT ? g.fnByName?.get(ctxT) : null;
+        const nm = v.segments && v.segments.length === 1 ? v.segments[0] : null;
+        const declT = fdT && fdT.body && nm
+          ? (fdT.body.stmts ?? []).find((x) => x.type === 'Let' && !x.pattern && x.name === nm && x.init) : null;
+        const initIsTuple = !!declT && (declT.init.type === 'TupleLit' || (declT.init.ty && declT.init.ty.k === 'tuple'));
+        if (declT && ((v.ty && v.ty.k === 'tuple') || initIsTuple)) {
+          // Refused when this body frees the local at the end of its block: then the field and the
+          // binding would both own one block.
+          if (declT.freeTupleAtEnd || declT.freeAtEnd || declT.freeStructAtEnd) return false;
+          return true;
+        }
+      }
       // A local this body bound once to a call that returns a string: the callee handed back a
       // block the caller owns (the same rule the Let path applies to a fresh string binding), and
       // the local is moved into the returned literal. Refused when the body frees that local at the
