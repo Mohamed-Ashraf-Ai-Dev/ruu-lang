@@ -1,0 +1,116 @@
+name: android-startup
+
+# Cold start: process start to the first frame the user can see, and the stages in between.
+#
+# Three apps on one emulator, because "how long does an app take to open" has three answers that
+# have to be told apart, and one number for all of them would be a number about nothing:
+#
+#   dev.ruu.project  the smallest app the project ships: one canvas, one line, no font, no splash
+#   dev.ruu.splash   the same source with a launch colour declared - what a real app ships
+#   dev.ruu.perf     the frame-budget harness: kit, the embedded font, a 719-row list
+#
+# The driver (tools/emu-startup.sh) takes no new clock in the app: every stage boundary is a
+# line the wrapper or the runtime already prints, and the process start is the platform's own
+# am_proc_start event, so each number in the table can be traced to a line in the logcat the
+# run uploads.
+#
+# This is an emulator and every number it produces is an emulator number. SwiftShader
+# software-rasterises the surface, so the composite inside these numbers is the emulator's cost
+# and not the app's. A phone run is what confirms a phone number; nothing here is one.
+
+on:
+  push:
+    branches:
+      - 'perf/cold-start**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emu-startup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cold-start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Cache the debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-debug-keystore-v1
+
+      - name: Build the three APKs
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          node bin/ruu.js build android examples/android-project/main.ruu --out=out
+          node bin/ruu.js build android examples/android-splash/main.ruu --out=out
+          node bin/ruu.js build android examples/android-perf/main.ruu \
+            --package=dev.ruu.perf --name="Ruu Perf" --version-code=1 --cap=env --out=out
+          ls -l out
+          sha256sum out/*.apk
+
+      - name: Create the AVD
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(find "$ANDROID_HOME"/cmdline-tools -maxdepth 3 -path '*/bin/sdkmanager' 2>/dev/null | sort | sed -n '1p')"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          IMAGE="system-images;android-30;google_apis;x86_64"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n test -k "$IMAGE" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
+          "$ANDROID_HOME/emulator/emulator" -list-avds
+
+      - name: Boot the emulator
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+        run: bash .github/ci/emu-boot.sh
+
+      - name: Cold start - the smallest app, no splash
+        run: SHOTS=shots/project bash tools/emu-startup.sh out/dev.ruu.project-debug.apk dev.ruu.project
+
+      - name: Cold start - the same app with a launch colour
+        run: SHOTS=shots/splash bash tools/emu-startup.sh out/dev.ruu.splash-debug.apk dev.ruu.splash
+
+      - name: Cold start - the frame-budget harness (kit + font + 719 rows)
+        run: SHOTS=shots/perf bash tools/emu-startup.sh out/dev.ruu.perf-debug.apk dev.ruu.perf
+
+      - name: The panel and the device
+        if: always()
+        run: |
+          set -uo pipefail
+          mkdir -p shots
+          adb shell getprop > shots/getprop.txt 2>&1 || true
+          adb shell dumpsys display > shots/display.txt 2>&1 || true
+          adb shell dumpsys SurfaceFlinger --latency 2>/dev/null | head -40 > shots/sf-latency.txt || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-startup
+          path: |
+            shots
+            out/*.apk
+            /tmp/emulator.log
+          if-no-files-found: warn
