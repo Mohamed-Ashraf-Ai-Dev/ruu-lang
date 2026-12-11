@@ -212,7 +212,7 @@ fn paint_once(a: &mut app::App, sw: int64, sh: int64) {
   app::draw(a, &mut c);
   unsafe {
     ruu_gfx_clear(18, 18, 18);
-    ruu_gfx_blit_rect(0, 0, sw, sh);
+    gfx::present_rect(0, 0, sw, sh);
     ruu_gfx_swap();
   }
 }
@@ -246,7 +246,7 @@ fn run(a: &mut app::App, sw0: int64, sh0: int64) {
     app::draw(a, &mut canvas);
     unsafe {
       ruu_gfx_clear(18, 18, 18);
-      ruu_gfx_blit_rect(0, 0, sw, sh);
+      gfx::present_rect(0, 0, sw, sh);
       ruu_gfx_swap();
       ruu_gfx_sleep(16);
     }

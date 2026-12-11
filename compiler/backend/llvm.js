@@ -17581,6 +17581,7 @@ static int g_fb_dirty = 0;
 void ruu_gfx_auto_present(void);
 int64_t ruu_gfx_blit(int64_t x, int64_t y);
 int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh);
+int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear);
 // First-frame diagnostics. A black screen has two very different causes -- no EGL surface at
 // all, or a frame that reached the buffer and never reached the display -- and the device log
 // has to tell them apart without another rebuild. One line per process, on the render thread.
@@ -17766,6 +17767,7 @@ void ruu_gfx_triangle(int64_t x1, int64_t y1, int64_t x2, int64_t y2, int64_t x3
 #define RUU_GL_TEXTURE_WRAP_S 0x2802
 #define RUU_GL_TEXTURE_WRAP_T 0x2803
 #define RUU_GL_NEAREST 0x2600
+#define RUU_GL_LINEAR 0x2601
 #define RUU_GL_CLAMP_TO_EDGE 0x812F
 #define RUU_GL_UNPACK_ALIGNMENT 0x0CF5
 static unsigned char* g_fb = 0;
@@ -17885,7 +17887,7 @@ static int blit_prog_up(void) {
 // screen instead of covering a corner of it. The texture filter is NEAREST, so an integer
 // upscale is pixel-exact: every source pixel becomes an SxS block, no blurring, no resampling
 // of glyph edges. ruu_gfx_blit(x, y) is the 1:1 case (dest size = canvas size).
-int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
+static int64_t ruu_gfx_blit_rect_impl(int64_t x, int64_t y, int64_t dw, int64_t dh, int linear) {
   ruu_gfx_sync();
   if (!g_gfx_surf && !ruu_gfx_egl_up()) return 0; // same lazy bring-up as swap
   g_blit_last_ok = 1; g_blit_last_x = x; g_blit_last_y = y; g_blit_last_w = dw; g_blit_last_h = dh;
@@ -17906,8 +17908,12 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
     g_fb_tex_h = g_fb_h;
   }
   glTexSubImage2D(RUU_GL_TEXTURE_2D, 0, 0, 0, (int)g_fb_w, (int)g_fb_h, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, g_fb);
-  glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MIN_FILTER, RUU_GL_NEAREST);
-  glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MAG_FILTER, RUU_GL_NEAREST);
+  // The filter is the whole question for a present: a logical-size canvas shown at another
+  // size is either a picture (LINEAR) or a grid of blocks (NEAREST). Both are wanted, so the
+  // caller says which; ruu_gfx_blit_rect keeps NEAREST because that is what it always did.
+  const unsigned int filter = linear ? (unsigned int)RUU_GL_LINEAR : (unsigned int)RUU_GL_NEAREST;
+  glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MIN_FILTER, (int)filter);
+  glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MAG_FILTER, (int)filter);
   glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_WRAP_S, RUU_GL_CLAMP_TO_EDGE);
   glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_WRAP_T, RUU_GL_CLAMP_TO_EDGE);
   glUseProgram(g_blit_prog);
@@ -17921,6 +17927,15 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   glDisableVertexAttribArray((unsigned int)g_blit_loc_c);
   glBindTexture(RUU_GL_TEXTURE_2D, 0);
   return 1;
+}
+int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
+  return ruu_gfx_blit_rect_impl(x, y, dw, dh, 0);
+}
+// The same present with a LINEAR filter: the canvas is a picture scaled to the surface, not a
+// grid of blocks. Anything that draws a logical-size canvas and presents it at another size
+// wants this; NEAREST stays available by name for pixel art that means its blocks.
+int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear) {
+  return ruu_gfx_blit_rect_impl(x, y, dw, dh, (int)linear);
 }
 int64_t ruu_gfx_blit(int64_t x, int64_t y) { return ruu_gfx_blit_rect(x, y, g_fb_w, g_fb_h); }
 // A repaint that fails must not mark the window as shown. The window is still blank, and a
@@ -17986,7 +18001,6 @@ void ruu_gfx_sleep(int64_t ms) {
 #define RUU_GL_FRAMEBUFFER 0x8D40
 #define RUU_GL_COLOR_ATTACHMENT0 0x8CE0
 #define RUU_GL_FRAMEBUFFER_COMPLETE 0x8CD5
-#define RUU_GL_LINEAR 0x2601
 void glBlendFunc(unsigned int, unsigned int);
 void glGenFramebuffers(int, unsigned int*);
 void glBindFramebuffer(unsigned int, unsigned int);
