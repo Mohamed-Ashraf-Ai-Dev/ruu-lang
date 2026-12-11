@@ -44,7 +44,15 @@ Entry frame, one frame: total 47182 us = textdraw 14079 + shadow 32719 + fill 93
 The chart including its labels is 10.6 per cent of a steady frame. The chart is not the cost of this
 screen.
 
-## Emulator, APK a80dddef..., run 48706397025, half grid
+## Emulator, the stamps probe built from tree 5311cb66, run 48706397025, half grid
+
+Note on this heading: it used to read "Emulator, APK a80dddef..., run 48706397025, half grid", which reads as a
+measurement of that APK's own process. It is not one. `stamps_entry` is printed by `examples/masrofy/stamps.ruu`,
+a separate probe program that renders the app's own frame function, and a80dddef was the release APK built from
+the same tree in the same run. The app itself prints no such line: a run that drove APK 43c752de19fd97c0e71450
+999757f8513bd6e6d09a6f8f55e46b1fe5e470e8ad directly, run 48736036370, captured 17,719 log lines and not one of
+them is a stamps_entry. Every figure below is the probe's process running the app's frame function, at half grid,
+on the same tree as the APK named.
 
 Entry frame on the statistics screen: 252397 us, shadow 149278 of it, 59.1 per cent, the largest single
 region. Three shadow builds, about 50 ms each including the composite.
@@ -60,6 +68,50 @@ one is the entry frame**.
 Every device "remainder" quoted before `99b4f3fb` includes the upload and must not be read as drawing
 work. Host harness remainders are unaffected: there is no blit in that harness, so the 12.6 per cent
 above and the home figure below are app drawing.
+
+### Correction, 2026-12-11: the device slope has no control, not a zero control
+
+The memory-slope step subtracts a no-draw baseline and reported it as 0 bytes a frame. That zero is not a
+baseline. `nodraw.ruu` runs 600 iterations with no frame call in it at all, and on run 48735432439 its whole
+capture carries one device clock: `mem start` at bt 466740, `mem canvas` and frames 100 to 600 and `mem done`
+all at bt 466750. It finished inside a millisecond, so its "0" is the growth of a program that had already
+finished before the sampler could take one reading inside its window.
+
+So "the draw path adds 13,987 bytes a frame over the no-draw baseline" has no baseline behind it, and the
+earlier reading of the same subtraction, that the Android draw path allocates about 12 KB a frame where the
+host allocates 219 bytes, is a device figure with a broken control on the device side. The host side is
+unaffected. The replacement is `examples/masrofy/nopaint.ruu`: the same 600 iterations, the same canvas, the
+frame request and the present kept (`ruu_gfx_blit_rect` then `ruu_gfx_swap`, exactly as `main.ruu` presents),
+and only `app::frame` removed, so the difference between it and `memprobe` is the drawing and nothing else.
+Until a run of it exists, the device figure has no control rather than a zero control.
+
+### The per-frame growth is the ART Java heap, and no trim collects it
+
+The memory split, with a classifier that matches a mapping name on token boundaries rather than as a
+substring, puts the growth in the ART Java heap at every canvas scale. Run 48727809542, APK
+ed927b0a6f0eb94a759813d760db5eb35131bb899746bda76007be07bd2af33d: java 92.2 per cent of the growth at scale 1,
+93.2 at scale 2, 95.6 at scale 3, the native allocator 4.1 to 6.8 per cent, and no graphics driver mapping
+growing at all. Run 48735432439, APK 7c4ec6b8807b5b0ecb638c661dc6c26b249fc349b0d99aff2705b6efb731e501: 78.6,
+92.5 and 94.5 per cent, the allocator 4.7 to 8.0, the driver zero again. The mapping sum and the process's own
+resident agreed on the growth in every one of those runs.
+
+An earlier reading of the same data said "driver 93.2 per cent", and that was wrong: the classifier matched
+"ion" inside "regION space" and filed the Java heap as graphics-driver memory. The classifier now carries a
+fixture of sixteen mapping names, including real driver mappings, and runs it before it prints a share.
+
+Whether that heap is retention was then asked directly, with the trim probe: sample the region space at frame
+200 and frame 600, send `am send-trim-memory MODERATE`, and `COMPLETE` if MODERATE collects nothing, then draw
+200 more frames. On run 48735432439 neither level produced a collection in that process. Region space went
+2,352 kB at frame 200 to 6,840 kB at frame 600, 11.2 kB a frame, and no trim moved it. So ART will not collect
+under any pressure this app can apply, and "leak" here means the heap only grows until the system reclaims it.
+
+### The site table was a burst of log writes, not a slow dump
+
+The device site attribution printed 328 SITELIVE lines between 07:36:11.713 and 07:36:11.715 on run 48735432439,
+stopped at site 534, and never printed its terminator; the program thread printed nothing again while the
+process stayed alive, and the wrapper reported "no frame after 20 s". About 500 logcat writes inside two
+milliseconds stop landing, so waiting longer cannot help. The fix is to write the table to a file the harness
+reads as root and keep a short summary plus the terminator in the log.
 
 ## The rule this screen cost us
 
