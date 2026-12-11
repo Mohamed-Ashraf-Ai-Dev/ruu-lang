@@ -79,6 +79,24 @@ SHIM=$(node --input-type=module -e "import {hostShim} from './tests/_shim.js'; c
 # starts matching part of a longer name is caught on every dispatch and not only on a probe run. "ion"
 # inside "region space" filed the ART Java heap as graphics-driver memory on run 48727809542 and the split
 # reported 93 per cent of the growth in a mapping that had not grown.
+# An instrument must be compiled for every target it will run on, or its first device run is its first compile.
+# On 2026-12-11 the site instrument's file write did not compile for aarch64-linux-android - getenv, snprintf,
+# fopen and fclose are undeclared in that translation unit - and the host build had proved nothing about it,
+# because the host unit includes stdio.h and stdlib.h and the Android one includes neither. This compiles the
+# block for aarch64 with no libc headers at all, which is the property that was missing, and it reds on exactly
+# that defect: the pre-fix block fails here with "call to undeclared function 'getenv'".
+if [ -f tools/site-instrument-c.mjs ] && [ -n "${RUU_ZIG:-}" ]; then
+  tmpd=${RUNNER_TEMP:-/tmp}
+  node tools/site-instrument-c.mjs > "$tmpd/ruu_sites_check.c" \
+    || { echo "::error::$label: the site instrument's C could not be extracted, so the device-target compile checked nothing"; exit 1; }
+  "$RUU_ZIG" cc -target aarch64-linux-gnu -ffreestanding -S -o "$tmpd/ruu_sites_check.s" "$tmpd/ruu_sites_check.c" \
+    || { echo "::error::$label: the site instrument does not compile for the aarch64 device target, so its first device run would be its first compile"; exit 1; }
+  echo "PASS device-target compile: the site instrument compiles for aarch64 with no libc headers"
+elif [ "$probe" = "require" ]; then
+  echo "::error::$label: head tree, and it has no tools/site-instrument-c.mjs, so the instrument was never compiled for the device target"
+  exit 1
+fi
+
 # The adb cap is a guard here rather than a note in a script: a step that calls adb without it stalls for
 # half an hour when the device stops answering, which is what two steps did on 2026-12-11.
 if [ -f tools/ci/check-adb-capped.sh ]; then
