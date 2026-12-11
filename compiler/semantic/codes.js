@@ -71,6 +71,7 @@ export const CODES = {
   E0232: 'wrong number of type arguments',
   E0233: 'too many generic instantiations (a generic type may be instantiating itself)',
   E0234: 'impl with type parameters must target a generic struct or enum',
+  E0235: 'the Result from testing::check or testing::fail is discarded, so the assertion cannot fail',
 
   E0300: 'cannot mutate or borrow through a shared reference',
   E0301: "values containing 'secret' cannot be compared with '=='",

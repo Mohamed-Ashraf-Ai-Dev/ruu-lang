@@ -187,6 +187,21 @@ test('a statement that cannot do anything is reported', () => {
   assert.deepEqual(warns('fn f() -> int32 { return 1; }\nfn main() { f(); }'), []);
 });
 
+test('a discarded testing::check is an error, because the assertion cannot fail', () => {
+  const errs = (src) => checkSource(src).diagnostics.filter((d) => d.severity === 'error');
+  const bare = errs('fn main() { testing::check(true, "held"); }');
+  assert.equal(bare.length, 1, JSON.stringify(bare));
+  assert.equal(bare[0].code, 'E0235');
+  assert.match(bare[0].message, /cannot fail/);
+  const failed = errs('fn main() { testing::fail("boom"); }');
+  assert.equal(failed.length, 1, JSON.stringify(failed));
+  assert.equal(failed[0].code, 'E0235');
+  // A Result that is required, printed or bound is used, so there is nothing to report.
+  assert.deepEqual(errs('fn main() { testing::require(testing::check(true, "held"), "main"); }'), []);
+  assert.deepEqual(errs('fn main() { print(to_string(testing::check(false, "printed"))); }'), []);
+  assert.deepEqual(errs('fn main() { let r = testing::fail("bound"); print(testing::describe(r)); }'), []);
+});
+
 test('no warning is reported while the program has an error', () => {
   const ds = checkSource('fn main() { let a = 1; x == 2; print(y); }', { warnings: true }).diagnostics;
   assert.ok(ds.length > 0);
