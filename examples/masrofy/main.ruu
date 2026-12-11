@@ -529,7 +529,7 @@ fn main() {
           + " upload " + to_string(unsafe { ruu_gfx_blit_upload_us() })
           + " draw " + to_string(unsafe { ruu_gfx_blit_draw_us() })
           + " swap " + to_string(unsafe { ruu_gfx_blit_swap_us() })
-          + " ndsrc " + ndsrc + " ev " + to_string(ev_n)
+          + " ndsrc " + ndsrc + " ev " + to_string(ev_n) + " why " + to_string(a.need_why)
           + " mk " + to_string(a.mk) + " screen " + to_string(a.screen));
         // The frame's own cost, split by region, from the instrument that stamps the shipped draw
         // path: one clock pair per region per call, no class switched off, nothing warmed by an
