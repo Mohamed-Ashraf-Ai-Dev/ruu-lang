@@ -67,6 +67,8 @@ pub fn is_mark(cp: int64) -> bool {
   if cp >= 1759 && cp <= 1764 { return true; }   // (06DF-06E4)
   if cp == 1767 || cp == 1768 { return true; }   // (06E7-06E8)
   if cp >= 1770 && cp <= 1773 { return true; }   // (06EA-06ED)
+  if cp >= 2259 && cp <= 2273 { return true; }   // Arabic Extended-A (08D3-08E1)
+  if cp >= 2275 && cp <= 2303 { return true; }   // (08E3-08FF); 08E2 is Cf, not a mark
   return false;
 }
 
@@ -83,20 +85,28 @@ pub struct Shaped {
 // Shape one Arabic run: cps[a..b] are Arabic letters and marks. Marks stay in the
 // stream right after their base letter, flagged as marks.
 
-// The embedded Amiri subset (examples/kit-demo-ar/amiri_subset.ttf) has 4324 glyphs at 1000
-// units per em, and liga_data is keyed by ITS glyph ids, so that table applies only when the
-// face IS that subset. For any other font the standard Latin ligatures are resolved through the
-// font's own cmap (U+FB00..FB04) - a wrong-font gid must never substitute a glyph. Positions
-// need no such test: they come from each font's own GPOS.
-// The baked Latin ligature table is keyed by glyph id, so it is valid only for the exact font that
-// produced it. The identity is recorded beside the table (glyph count plus two cmap lookups) and
-// checked here. A count on its own is not an identity: it moves whenever coverage changes, and when
-// this guard was `num_glyphs == 4168` a subset widened by four codepoints turned every Latin
-// ligature off in this path while the font's own GSUB still produced them.
+// The mismatch is said once, and it names which of the four signals disagreed with the table
+// and both numbers. A message that only says the face is not the subset sends the next person
+// to write the program that reads the four values, which is the work this line saves.
+var amiri_said: bool = false;
+
 fn amiri(f: &ttf::Font) -> bool {
-  return f.upe == 1000 && f.num_glyphs == liga_data::font_glyphs()
-      && ttf::glyph_id(f, 102) == liga_data::gid_f()
-      && ttf::glyph_id(f, 0x627) == liga_data::gid_alef();
+  let upem_ok = f.upe == 1000;
+  let count_ok = f.num_glyphs == liga_data::font_glyphs();
+  let gidf_ok = ttf::glyph_id(f, 102) == liga_data::gid_f();
+  let gida_ok = ttf::glyph_id(f, 0x627) == liga_data::gid_alef();
+  if upem_ok && count_ok && gidf_ok && gida_ok { return true; }
+  if !amiri_said {
+    amiri_said = true;
+    var why = "";
+    if !upem_ok { why = why + " upem " + to_string(f.upe) + " against table 1000;"; }
+    if !count_ok { why = why + " glyph count " + to_string(f.num_glyphs) + " against table " + to_string(liga_data::font_glyphs()) + ";"; }
+    if !gidf_ok { why = why + " cmap gid_f " + to_string(ttf::glyph_id(f, 102)) + " against table " + to_string(liga_data::gid_f()) + ";"; }
+    if !gida_ok { why = why + " cmap gid_alef " + to_string(ttf::glyph_id(f, 0x627)) + " against table " + to_string(liga_data::gid_alef()) + ";"; }
+    io::eprint_line("stdruu: the face is not the one the baked Latin ligature table was built from:" + why
+      + " table-keyed glyph ids are NOT used; Latin ligatures fall back to the font's own cmap.");
+  }
+  return false;
 }
 
 fn lig2_cp(c1: int64, c2: int64) -> int64 {
@@ -277,64 +287,103 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
     runs.push(i); runs.push(j); runs.push(rtl);
     i = j;
   }
-  // One glyph sequence for the whole line, in run order, so the font positions the line and not
-  // each run in isolation: a lookup may look across a run boundary, and the one cumulative pass
-  // the positions are built from must not restart mid-line. Only the placement of an LTR run
-  // inside the line differs (below), because inside it the glyphs run left to right.
-  var gl: Vec<int64> = Vec::new();
-  var rst: Vec<int64> = Vec::new();   // where each run starts in gl
-  var ren: Vec<int64> = Vec::new();   // and where it ends
-  var rrtl: Vec<int64> = Vec::new();
+  // One glyph sequence for the whole line, in logical order, shaped by ONE GSUB pass. A lookup may
+  // state its context across a run boundary, and Amiri's ayah-number rule does: it is a chain
+  // context whose backtrack is U+06DD and whose input is the digits that follow it, while the bidi
+  // pass puts those digits in their own (LTR) run. Shaping run by run never showed that rule its
+  // context, so the number kept plain digit glyphs at full advance and landed beside the ring
+  // instead of inside it. The run each position belongs to rides in its feature mask
+  // (gsub::mask_of), so the shaped buffer still says where one run ends and the next begins.
+  var gl: Vec<int64> = Vec::new();        // starting glyph id per buffer position
+  var line_cps: Vec<int64> = Vec::new();  // the codepoint each position came from
+  var gcp: Vec<int64> = Vec::new();       // position -> index in line_cps
+  var gsrc: Vec<int64> = Vec::new();      // position -> run index
   var r: int64 = 0;
   while r < runs.len() as int64 {
     let a = runs[r as uint64]; let b = runs[(r + 1) as uint64]; let rtl = runs[(r + 2) as uint64];
-    rst.push(gl.len() as int64);
+    var sub: Vec<int64> = Vec::new();
+    var k = a;
+    while k < b { sub.push(mc[k as uint64]); k += 1; }
     if rtl == 1 {
-      // Arabic run: shape through the GSUB port, then drop the hidden glyphs (no ink, no advance)
-      var sub: Vec<int64> = Vec::new();
-      var k = a;
-      while k < b { sub.push(mc[k as uint64]); k += 1; }
-      let shaped = gsub::shape_arabic(f.data, gs, gd, f, sub, lang);
+      // Arabic run: the shaper's own mark order, then one glyph per codepoint. Hidden codepoints
+      // stay in the buffer (they guide joining) and are dropped after shaping.
+      let ord = gsub::order_marks_of(sub);
       k = 0;
-      while k < shaped.len() as int64 {
-        let gid = shaped[k as uint64];
-        var hidden = false;
-        var h: uint64 = 0;
-        while h < hidg.len() { if gid == hidg[h] { hidden = true; } h += 1; }
-        if !hidden { gl.push(gid); }
+      while k < ord.len() as int64 {
+        line_cps.push(ord[k as uint64]);
+        gcp.push((line_cps.len() as int64) - 1);
+        gsrc.push(r / 3);
+        gl.push(ttf::glyph_id(f, ord[k as uint64]));
         k += 1;
       }
     } else {
       // LTR run: ligature resolution, the same walk layout_ltr uses
-      var k = a;
-      while k < b {
-        let cp = mc[k as uint64];
+      k = 0;
+      while k < sub.len() as int64 {
+        let cp = sub[k as uint64];
         if bidi::bidi_hidden(cp) { k += 1; }
         else {
           var g: int64 = 0 - 1;
           var used: int64 = 1;
-          if k + 2 < b {
-            let g3 = lig3_gid(f, mc[k as uint64], mc[(k + 1) as uint64], mc[(k + 2) as uint64]);
+          if k + 2 < sub.len() as int64 {
+            let g3 = lig3_gid(f, cp, sub[(k + 1) as uint64], sub[(k + 2) as uint64]);
             if g3 > 0 && g3 < f.num_glyphs { g = g3; used = 3; }
           }
-          if g < 0 && k + 1 < b {
-            let g2 = lig2_gid(f, mc[k as uint64], mc[(k + 1) as uint64]);
+          if g < 0 && k + 1 < sub.len() as int64 {
+            let g2 = lig2_gid(f, cp, sub[(k + 1) as uint64]);
             if g2 > 0 && g2 < f.num_glyphs { g = g2; used = 2; }
           }
           if g < 0 { g = ttf::glyph_id(f, cp); }
+          line_cps.push(cp);
+          gcp.push((line_cps.len() as int64) - 1);
+          gsrc.push(r / 3);
           gl.push(g);
           k += used;
         }
       }
     }
-    ren.push(gl.len() as int64);
-    rrtl.push(rtl);
     r += 3;
   }
-  let lay = ttf::gpos_place(f, &gl, px, true);
+  let acts = gsub::join_actions(&line_cps);
+  var masks: Vec<int64> = Vec::new();
+  i = 0;
+  while i < gl.len() as int64 {
+    masks.push(gsub::mask_of(acts[gcp[i as uint64] as uint64], gsrc[i as uint64]));
+    i += 1;
+  }
+  let buf = gsub::shape_buffer(f.data, gs, gd, gl, masks, lang);
+  // Drop the hidden glyphs (no ink, no advance) and keep the run each surviving glyph belongs to.
+  var shaped: Vec<int64> = Vec::new();
+  var srun: Vec<int64> = Vec::new();
+  var k2: int64 = 0;
+  while k2 < buf.g.len() as int64 {
+    let gid = buf.g[k2 as uint64];
+    var hidden = false;
+    var h: uint64 = 0;
+    while h < hidg.len() { if gid == hidg[h] { hidden = true; } h += 1; }
+    if !hidden {
+      shaped.push(gid);
+      srun.push(gsub::run_of_mask(buf.m[k2 as uint64]));
+    }
+    k2 += 1;
+  }
+  let gl2 = shaped;
+  // Where each run starts and ends in the shaped sequence.
+  var rst: Vec<int64> = Vec::new();
+  var ren: Vec<int64> = Vec::new();
+  var rrtl: Vec<int64> = Vec::new();
+  k2 = 0;
+  while k2 < srun.len() as int64 {
+    let r0 = srun[k2 as uint64];
+    var e = k2 + 1;
+    while e < srun.len() as int64 && srun[e as uint64] == r0 { e += 1; }
+    rst.push(k2); ren.push(e); rrtl.push(runs[(3 * r0 + 2) as uint64]);
+    k2 = e;
+  }
+  let lay = ttf::gpos_place(f, &gl2, px, true);
   var gx: Vec<int64> = Vec::new();   // placed x per glyph, so a mark can find its base
   i = 0;
-  while i < gl.len() as int64 { gx.push(0); i += 1; }
+  while i < gl2.len() as int64 { gx.push(0); i += 1; }
   var xr = x_right;
   r = 0;
   while r < rst.len() as int64 {
@@ -347,7 +396,7 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
       k = a;
       while k < b {
         gx[k as uint64] = x_right + lay.x[k as uint64];
-        out.push(gl[k as uint64]); out.push(gx[k as uint64]); out.push(y_base + lay.y[k as uint64]);
+        out.push(gl2[k as uint64]); out.push(gx[k as uint64]); out.push(y_base + lay.y[k as uint64]);
         k += 1;
       }
     } else {
@@ -361,7 +410,7 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
         if bb >= 0 { gxp = gx[bb as uint64] + lay.adx[k as uint64]; }
         else { gxp = pen + lay.xpl[k as uint64]; }
         gx[k as uint64] = gxp;
-        out.push(gl[k as uint64]); out.push(gxp); out.push(y_base + lay.y[k as uint64]);
+        out.push(gl2[k as uint64]); out.push(gxp); out.push(y_base + lay.y[k as uint64]);
         pen += lay.adv[k as uint64];
         k += 1;
       }

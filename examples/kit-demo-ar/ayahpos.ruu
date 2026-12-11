@@ -1,0 +1,56 @@
+// ayahpos: the ayah-marker strings and their Ruu layout, for tests/arabic_ayah.test.js.
+// Prints one line per string: "A <i> <gid>:<x>:<y> ..." from shape::layout_rtl at 64 px, the path
+// the kit draws with (bidi::is_rtl sends U+06DD through the RTL layout). Positions are 1/256 px.
+// tools/gen_ayah_ref.py generates HarfBuzz's answer for the same strings from the same font.
+//
+// What the strings are for: U+06DD END OF AYAH followed by the ayah number. The number must come
+// out as Amiri's zero-advance ayah-number forms placed inside the ring: glyph ids from GSUB lookup
+// 29 (ChainContextSubst format 3, U+06DD backtrack, SingleSubst 25) and x offsets from GPOS lookup
+// 2 (ChainContextPos format 2, -493/-786/-1079 units inside the 1279-unit ring).
+import ttf;
+import shape;
+import font_data;
+
+const PX: int64 = 64;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+// The strings. One list: every one is drawn through layout_rtl, which is what the kit does.
+fn strings() -> Vec<string> {
+  var v: Vec<string> = Vec::new();
+  v.push("۝١");
+  v.push("۝١٢٣");
+  v.push("۝١٢٣٤٥٦٧٨٩");
+  v.push("۝٤٥");
+  v.push("ب۝١");
+  v.push("ب۝١٢٣");
+  v.push("وَالْعَصْرِ ۝١");
+  v.push("خُسْرٍ ۝٢");
+  v.push("وَالْعَصْرِ ۝١ خُسْرٍ ۝٢");
+  return v;
+}
+
+fn main() {
+  let f = load(font_data::font_b64());
+  let a = strings();
+  var i: uint64 = 0;
+  while i < a.len() {
+    let lay = shape::layout_rtl(&f, a[i], 0, 0, PX);
+    var line = "A " + to_string(i as int64);
+    var k: uint64 = 0;
+    while k + 2 < lay.len() + 1 && k < lay.len() {
+      line = line + " " + to_string(lay[k]) + ":" + to_string(lay[k + 1]) + ":" + to_string(lay[k + 2]);
+      k += 3;
+    }
+    print(line);
+    i += 1;
+  }
+}
