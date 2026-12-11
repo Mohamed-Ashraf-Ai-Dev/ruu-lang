@@ -164,7 +164,7 @@ const mtrackBuild = (() => {
 function exact(cmd, args) {
   if (mtrackBuild) return { err: mtrackBuild };
   const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: mtrackSo } });
-  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr || '');
+  const m = /LIVE total=(\d+) bytes=(\d+) load=([\d.]+) lost_insert=(\d+) lost_chain=(\d+)/.exec(r.stderr || '');
   if (r.status !== 0 || !m) {
     const why = ((r.stderr || '') + (r.stdout || '')).trim().split('\n').slice(-2).join(' | ');
     return { err: `exit ${r.status} under the counter: ${why}` };
@@ -177,7 +177,15 @@ function exact(cmd, args) {
   const out = r.stdout || '';
   const lastArg = String(args[args.length - 1]);
   const ran = /(^|\n)done /.test(out) && out.includes(lastArg);
-  return { blocks: Number(m[1]), bytes: Number(m[2]), ran, out: out.trim().split('\n').slice(-1)[0] || '' };
+  // THE NUMBER'S HEALTH, not only the number. The counter counts the insertions it dropped and the
+  // probe chains it truncated, so a saturated reading is a fact rather than a plausible figure: at
+  // its ceiling it used to report 0.10 blocks per iteration for a shape that produces 2.00.
+  const lostInsert = Number(m[4]), lostChain = Number(m[5]);
+  const saturated = /LIVE SATURATED/.test(r.stderr || '');
+  return {
+    blocks: Number(m[1]), bytes: Number(m[2]), load: Number(m[3]), lostInsert, lostChain, saturated,
+    ran, out: out.trim().split('\n').slice(-1)[0] || '',
+  };
 }
 
 const rows = [];
@@ -193,23 +201,43 @@ for (const b of BACKENDS) {
       pre = b.name === 'interpreter' ? [join(root, 'bin/ruu.js'), 'run', s.src.startsWith('/') ? s.src : join(root, s.src), '--cap=args', '--'] : [];
       cmd = b.name === 'interpreter' ? process.execPath : p.cmd;
     }
+    // A ROW'S OWN n. A row whose live set would exceed the counter's capacity at the run's n is
+    // measured at its own, and its line says which - a row asserted above the ceiling is a row
+    // whose reading is the instrument, which is exactly what happened at n=1e6 to rebind-push.
+    const rowN = s.n ? Math.min(n, s.n) : n;
     const argsFor = (k) => (s.args ? s.args(k) : [s.shape, String(k)]);
-    const a = peak(cmd, [...pre, ...argsFor(n)]);
-    const c = peak(cmd, [...pre, ...argsFor(n * 2)]);
+    const a = peak(cmd, [...pre, ...argsFor(rowN)]);
+    const c = peak(cmd, [...pre, ...argsFor(rowN * 2)]);
     if (typeof a !== 'number' || typeof c !== 'number') {
       rows.push({ backend: b.name, ...s, error: (a.err || c.err || 'run failed') });
       continue;
     }
-    const perIter = (c - a) / n;
+    const perIter = (c - a) / rowN;
     // The exact pair, native rows only: on node it counts node's heap, which is not the program's.
     let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
+    let boundedBytes = null, boundedAt = null, exactLoad = null, exactLive = null;
+    if (b.name === 'llvm' && s.kind === 'bounded') {
+      // A bounded row is not a rate: it asserts a total at a named n, because its per-iteration
+      // rate falls with n and a rate floor would be a claim about n that nobody made.
+      const atN = s.atN || rowN;
+      const e = exact(cmd, [...pre, ...argsFor(atN)]);
+      if (e.err) exactErr = e.err;
+      else if (e.saturated || e.lostInsert || e.lostChain) exactErr = `COUNTER SATURATED at n=${atN}: every number here is void`;
+      else { boundedBytes = e.bytes; boundedAt = atN; ran = e.ran; tail = e.out; exactLoad = e.load; exactLive = e.blocks; }
+    }
     if (b.name === 'llvm') {
-      const e1 = exact(cmd, [...pre, ...argsFor(n)]);
-      const e2 = exact(cmd, [...pre, ...argsFor(n * 2)]);
+      const e1 = exact(cmd, [...pre, ...argsFor(rowN)]);
+      const e2 = exact(cmd, [...pre, ...argsFor(rowN * 2)]);
       if (e1.err || e2.err) exactErr = e1.err || e2.err;
-      else {
-        blocksPer = (e2.blocks - e1.blocks) / n; bytesPer = (e2.bytes - e1.bytes) / n;
+      else if (e1.saturated || e2.saturated || e1.lostInsert || e2.lostInsert || e1.lostChain || e2.lostChain) {
+        // NOT A MEASUREMENT. The counter knows it lost blocks, so the number is void and the tool
+        // refuses rather than printing a figure somebody could compare against a floor.
+        exactErr = `COUNTER SATURATED at n=${rowN} (load ${e1.load}, lost_insert ${e1.lostInsert}, lost_chain ${e1.lostChain}) or n=${rowN * 2} (load ${e2.load}, lost_insert ${e2.lostInsert}, lost_chain ${e2.lostChain}): this row's live set is above the counter's capacity, so every number here is void`;
+        exactLoad = e1.load;
+      } else {
+        blocksPer = (e2.blocks - e1.blocks) / rowN; bytesPer = (e2.bytes - e1.bytes) / rowN;
         baselineBlocks = e1.blocks; ran = e1.ran && e2.ran; tail = e1.out;
+        exactLoad = e1.load; exactLive = e1.blocks;
       }
     }
     // ONE ROW, ONE INSTRUMENT. The exact counter judges every row it can reach, which is every llvm
@@ -217,7 +245,7 @@ for (const b of BACKENDS) {
     // row the counter cannot reach (the node-hosted ones, where it counts node's heap and is an upper
     // bound). Which instrument judged a row is in the log, per row, so nobody has to infer it.
     const instrument = b.name !== 'llvm' ? 'peak RSS (node heap)' : exactErr ? 'none' : 'exact counter';
-    rows.push({ backend: b.name, ...s, instrument, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactErr, baselineBlocks, ran, tail });
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, boundedBytes, boundedAt, exactErr, baselineBlocks, ran, tail });
   }
 }
 
@@ -233,10 +261,10 @@ if (json) {
   console.log(`shapes (${SHAPES.length}):`);
   for (const s of SHAPES) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
   console.log('');
-  console.log('backend      shape          expect  instrument        peak(n)  peak(2n)  RSS B/it  blocks/it  B/it  result');
+  console.log('backend      shape          expect         n      live  load  instrument        peak(n)  peak(2n)  RSS B/it  blocks/it  B/it  result');
   for (const r of rows) {
     if (r.error) {
-      console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${'none'.padEnd(17)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(8)}  ${''.padStart(9)} ${''.padStart(6)}  SKIPPED: ${r.error}`);
+      console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${''.padStart(9)} ${''.padStart(5)} ${'none'.padEnd(17)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(8)}  ${''.padStart(9)} ${''.padStart(6)}  SKIPPED: ${r.error}`);
       continue;
     }
     // Only the native backend measures the program's own allocator; on node the number belongs to
@@ -248,22 +276,28 @@ if (json) {
     // per-iteration term survives. There is no number to derive and no threshold to move.
     const exactFreed = exact && r.blocksPer === 0 && r.bytesPer === 0;
     const rssGrew = r.perIter > threshold;
-    const result = !exact ? 'upper bound (node GC)'
+    const result = !exact ? (r.backend === 'llvm' ? `NOT A MEASUREMENT: ${String(r.exactErr || 'no exact reading').slice(0, 160)}` : 'upper bound (node GC)')
       : r.exactErr ? `COULD NOT MEASURE EXACTLY: ${r.exactErr}`
       : r.ran === false ? `THE SHAPE DID NOT RUN (its last line was "${r.tail}")`
-      : (r.expect === 'leak' && r.baselineBlocks !== null && r.baselineBlocks < n * 0.5)
+      : (r.expect === 'leak' && r.kind !== 'bounded' && r.baselineBlocks !== null && r.baselineBlocks < (r.rowN || n) * 0.5)
         ? `THE SHAPE DID NOT RUN (only ${r.baselineBlocks} blocks live at n=${n}: a shape leaking 1 block per iteration holds about n)`
       : r.expect === 'freed'
         ? (!exactFreed ? 'LEAK (exact counter)'
           : rssGrew ? 'zero (RSS grew - witness only, see the note below)'
           : 'zero')
+      : r.kind === 'bounded'
+        ? (r.boundedBytes === null ? 'COULD NOT MEASURE EXACTLY'
+          : r.boundedBytes > r.capBytes ? `LEAK OVER ITS CAP (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`
+          : `bounded, declared (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`)
       : (r.expect === 'leak' || r.expect === 'retained')
         ? (r.bytesPer < r.floor || r.blocksPer < r.floorBlocks
           ? (r.expect === 'leak' ? `LEAK MISSING (under its ${r.floor} floor)` : `RETENTION LOST (under its ${r.floor} floor)`)
           : (r.expect === 'leak' ? `leak, declared (floor ${r.floor})` : `retained, declared (floor ${r.floor})`))
       : 'unknown expectation';
     const ex = (v) => (v === null || v === undefined ? '       n/a' : v.toFixed(2).padStart(10));
-    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}`);
+    const live = typeof r.exactLive === 'number' ? String(r.exactLive) : '-';
+    const load = typeof r.exactLoad === 'number' ? r.exactLoad.toFixed(3) : '-';
+    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}`);
   }
 }
 const native = rows.filter((r) => !r.error && r.backend === 'llvm');
@@ -271,31 +305,42 @@ const native = rows.filter((r) => !r.error && r.backend === 'llvm');
 // vacuous, not as both vacuous and a program red.
 const programRed = native.filter((r) => r.expect === 'freed'
   ? (r.exactErr || r.blocksPer === null || r.blocksPer !== 0 || r.bytesPer !== 0)
-  : false);
+  : r.kind === 'bounded' ? (r.boundedBytes === null || r.boundedBytes > r.capBytes) : false);
 // A freed row whose exact pair is zero and whose peak RSS still grew is NOT a second verdict: peak
 // RSS is not the instrument for an llvm row, and turning it into one would give a row two judges.
 // It is printed as a note, because it is the only visible sign that the counter may have stopped
 // interposing - and the declared-leak rows are the real check for that, since a counter that
 // measures nothing reports zero for them too and they fall under their floors.
 const instrumentRed = [];
-const rssWitness = native.filter((r) => r.expect === 'freed' && !r.exactErr && r.blocksPer === 0 && r.bytesPer === 0 && r.perIter > threshold);
+// THE RATIO, not the zero. A row reading 3.10 B against peak RSS's 94 B is not a row where the
+// counter read flat - it is a row where the two instruments disagree about the magnitude, which is
+// the same defect as disagreeing about the direction and is invisible to a "read flat" rule. Ten is
+// the line because a shape's own counted bytes should account for most of the process's growth; an
+// order of magnitude between them is the two instruments describing different programs.
+const WITNESS_RATIO = 10;
+const rssWitness = native.filter((r) => !r.exactErr && typeof r.bytesPer === 'number' && typeof r.perIter === 'number'
+  && r.perIter > WITNESS_RATIO * Math.max(r.bytesPer, 0) && r.perIter > threshold);
 // The other direction of vacuity: a shape declared to leak (or to retain) that stopped showing its
 // number. Without this, the fixture can quietly stop exercising what it was written for and every
 // line still reads green.
-const vacuous = native.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.blocksPer !== null && r.blocksPer < r.floorBlocks);
+const vacuous = native.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.kind !== 'bounded' && r.blocksPer !== null && r.blocksPer < r.floorBlocks);
 // A row that did not run is neither a leak nor a clean shape: it is a fixture that stopped
 // exercising anything, and it is the one failure mode that looks exactly like a fix.
 const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false
-  || (r.expect === 'leak' && r.baselineBlocks !== null && r.baselineBlocks < n * 0.5)));
+  || (r.expect === 'leak' && r.kind !== 'bounded' && r.baselineBlocks !== null && r.baselineBlocks < (r.rowN || n) * 0.5)));
 // A row this gate could not measure is not a green: a missing toolchain, a broken build or a
 // missing fixture all read as "nothing to report" otherwise, which is how a gate measures nothing
 // and still passes. Node-hosted rows are exempt only because they are never judged.
 const skipped = rows.filter((r) => r.error && r.backend === 'llvm');
+// A row the counter refused to measure is neither a red nor a green: it is a run that proved
+// nothing, and it must fail. Without this bucket a saturated row on a declared-leak row fell through
+// every other filter and the tool exited 0 on a number it had already called void.
+const refused = rows.filter((r) => r.backend === 'llvm' && !r.error && r.exactErr);
 for (const r of rssWitness) {
-  const note = `${r.shape}: the counter says freed and peak RSS grew ${r.perIter.toFixed(1)} B/iteration - the counter is the verdict for this row; find out which instrument is lying`;
+  const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${didNotRun.length} did not run, ${skipped.length} skipped`;
+const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
-process.exit(programRed.length || vacuous.length || didNotRun.length || skipped.length ? 1 : 0);
+process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skipped.length ? 1 : 0);

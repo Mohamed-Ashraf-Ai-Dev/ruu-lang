@@ -133,8 +133,17 @@ if (doc) {
   const verdictOf = (r) => {
     if (r.error) return `SKIPPED: ${String(r.error).slice(0, 160)}`;
     if (r.backend !== 'llvm') return 'upper bound (node GC), not a verdict';
-    if (r.instrument !== 'exact counter' || typeof r.blocksPer !== 'number') return 'NOT JUDGED: no exact measurement';
+    if (r.instrument !== 'exact counter' || typeof r.blocksPer !== 'number') {
+      // A saturated counter is not a missing measurement, it is a measurement that says it is void.
+      // The tool refuses it; this line repeats the reason rather than calling it "no measurement".
+      return r.exactErr ? `NOT JUDGED: ${String(r.exactErr).slice(0, 200)}` : 'NOT JUDGED: no exact measurement';
+    }
     if (r.expect === 'freed') return r.blocksPer === 0 && r.bytesPer === 0 ? 'zero' : 'LEAK (exact counter)';
+    if (r.kind === 'bounded') {
+      return typeof r.boundedBytes === 'number' && r.boundedBytes <= r.capBytes
+        ? `bounded, declared (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`
+        : `LEAK OVER ITS CAP (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`;
+    }
     const row = ROW_OF.get(r.shape) || {};
     const over = r.bytesPer >= (row.floor ?? 0) && r.blocksPer >= (row.floorBlocks ?? 0);
     return over ? `leak, declared (floor ${row.floor} B)` : 'DECLARATION STALE (under its floor, so the leak is gone: a human moves the row)';
@@ -193,12 +202,15 @@ if (doc) {
     const unjudged = nativeRows.filter((r) => r.instrument !== 'exact counter' || typeof r.blocksPer !== 'number');
     const freedLeaks = nativeRows.filter((r) => r.expect === 'freed' && typeof r.blocksPer === 'number'
       && !(r.blocksPer === 0 && r.bytesPer === 0));
-    const staleDecl = nativeRows.filter((r) => r.expect === 'leak' && typeof r.blocksPer === 'number' && (() => {
+    const overCap = nativeRows.filter((r) => r.kind === 'bounded' && typeof r.boundedBytes === 'number' && r.boundedBytes > r.capBytes);
+    const staleDecl = nativeRows.filter((r) => r.expect === 'leak' && r.kind !== 'bounded' && typeof r.blocksPer === 'number' && (() => {
       const row = ROW_OF.get(r.shape) || {};
       return !(r.bytesPer >= (row.floor ?? 0) && r.blocksPer >= (row.floorBlocks ?? 0));
     })());
     if (!unjudged.length) ok('every row judged by the exact counter', `${nativeRows.length} llvm rows, one instrument each`);
     else fail('every row judged by the exact counter', `not judged: ${unjudged.map((r) => r.shape).join(', ')} - a row the counter could not measure is not a green`);
+    if (!overCap.length) ok('no bounded row over its cap', 'every bounded row is at or under the total it declares');
+    else fail('no bounded row over its cap', `over the total they declare: ${overCap.map((r) => `${r.shape} ${r.boundedBytes} B at n=${r.boundedAt} against cap ${r.capBytes} B`).join(', ')}`);
     if (!freedLeaks.length) ok('no program red', 'every row the table says frees reports the same [blocks, bytes] at n and 2n');
     else fail('no program red', `leaking where the table says freed: ${freedLeaks.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration`).join(', ')}`);
     if (!staleDecl.length) ok('no stale declaration', 'every declared-leak row is at or above its floor');
