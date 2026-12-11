@@ -49,10 +49,17 @@ screen.
 Entry frame on the statistics screen: 252397 us, shadow 149278 of it, 59.1 per cent, the largest single
 region. Three shadow builds, about 50 ms each including the composite.
 
-Steady: 2812970 us over a 60-frame report that still included the entry frame. Corrected, entry frame
-excluded: (2812970 - 252397) / 59 = 43399 us a frame, of which the shadow region is 22 per cent. The
-classes of that report cannot be separated after the fact because measure was counted inside textdraw;
-the device table with separated classes comes from the run on the fixed instrument.
+Steady: the stamps reports from the device before `99b4f3fb` are not a split of the paint at all. The
+frame clock was read after the blit and the swap, so the total was paint plus upload while every region
+was paint only, and the difference printed as an "unnamed remainder". On this screen that was 17 ms of
+upload in a 38.7 ms average: the 49 per cent remainder was mostly the upload, not unnamed drawing. The
+same run's own frame line, read by the fixed summariser, gives the honest shape of a steady statistics
+frame on the emulator: **paint p50 19 ms, blit about 17 ms, 218 frames, one frame over 100 ms and that
+one is the entry frame**.
+
+Every device "remainder" quoted before `99b4f3fb` includes the upload and must not be read as drawing
+work. Host harness remainders are unaffected: there is no blit in that harness, so the 12.6 per cent
+above and the home figure below are app drawing.
 
 ## What the frames are doing
 
@@ -61,10 +68,16 @@ the device table with separated classes comes from the run on the fixed instrume
   The loop paints only on `need_draw` or `present_only`, and `tick()` clamps every animation to its end
   value. **Open:** which of the two asks for the frame. Each frame line now prints `ndsrc` and `ev`.
 - The shadow region is a composite of cached masks, not a rebuild: `hits=180 builds=3` over 60 frames,
-  5163 blended spans a frame, 209075 pixels a frame. **Open:** whether one span per run of equal mask
-  cells instead of one per cell is worth taking; it changes no pixel.
-- Home screen steady remainder is 93566 of 172474 us, **54.2 per cent unnamed**. This is the largest
-  unmeasured share in the app and it is the least understood screen. Open, not chased.
+  5163 blended spans a frame, 209075 pixels a frame. Priced and not built: `spanmerge.ruu` merges runs
+  of equal cells, 36104 blended spans to 3588 and 182 ms to 127 ms on one card with differing=0, a 10.1
+  to 1 call reduction for 30 per cent of the composite. It waits behind the question below.
+- **The upload is an engine cost with its own owner, not app work.** About 17 ms a frame on the
+  emulator, paid because a frame was requested at all. If nothing requested frames while the screen is
+  still, there would be no paint to optimise and no upload to pay for.
+- Home screen steady remainder is 93566 of 172474 us, **54.2 per cent unnamed**, on the host harness,
+  where there is no blit, so it is app drawing and not upload. This is the largest unmeasured share in
+  the app and the least understood screen. Open, not chased. Its device figure has never been measured
+  with a frame clock that stops at the paint, so the device number does not exist yet.
 - Two options that change the picture are prepared and not built: fewer blur taps, and a quarter grid.
   Both need a side-by-side on the statistics screen, dark and light, with the milliseconds beside each,
   and both wait for the user.
