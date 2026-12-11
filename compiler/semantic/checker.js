@@ -134,6 +134,11 @@ export class Checker {
     // Warnings are opt-in: with the flag off, the checker produces exactly what it always has.
     this.warnings = !!opts.warnings;
     this.quiet = [];              // warnings held back until the check ends without errors
+    // Warnings that do not wait for --warn, because the program they describe fails without
+    // saying so. Only E0235 (a dropped Result) is one: the whole point of failures being
+    // values is that a failure cannot disappear, and a statement that throws the value away
+    // is the one place where it does.
+    this.always = [];
     this.structs = new Map(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].map(name=>[name,{node:null,fields:new Map()}]));
     this.enums = new Map();
     this.aliases = new Map();
@@ -408,9 +413,16 @@ export class Checker {
     // Warnings are about code that is legal but probably wrong, so they are only worth
     // reading when nothing above failed: a half-checked body makes "never used" untrue.
     // Generic instances check the same body more than once, so identical warnings collapse.
-    if (this.warnings && !this.diags.some((d) => d.severity === 'error')) {
+    // `always` holds the ones that do not wait for --warn; they take the same gate.
+    if (!this.diags.some((d) => d.severity === 'error')) {
       const seen = new Set();
-      for (const w of this.quiet) {
+      for (const w of this.warnings ? this.quiet : []) {
+        const key = `${w.code}|${w.file ?? ''}|${w.line}|${w.col}|${w.message}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        this.diags.push(w);
+      }
+      for (const w of this.always) {
         const key = `${w.code}|${w.file ?? ''}|${w.line}|${w.col}|${w.message}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -1645,7 +1657,20 @@ export class Checker {
         break;
       }
       case 'ExprStmt': {
-        this.expr(s.expr, null);
+        const it = this.expr(s.expr, null);
+        // `fs::write_text(path, text);` on a line of its own throws away the failure it can
+        // return, so the program carries on as if the write had worked. Failures in Ruu are
+        // values and nothing throws, which makes this the only way a Ruu program fails
+        // silently; say so even when --warn is off, because a beginner never turns it on.
+        const info = it.k === 'named' ? this.instanceInfo.get(it.name) : null;
+        if (info?.base === 'Result' && info.args[0]?.k === 'unit') {
+          this.always.push({
+            severity: 'warning', code: 'E0235',
+            message: `this call returns ${ty.show(it)} and the value is thrown away, so a failure here would be silent; handle it with '?' or 'match', or discard it on purpose with 'let _ ='`,
+            line: (s.expr.callee ?? s.expr).line ?? s.line ?? 0, col: (s.expr.callee ?? s.expr).col ?? s.col ?? 0,
+            ...((s.expr.file ?? this.file) ? { file: s.expr.file ?? this.file } : {}),
+          });
+        }
         if (this.warnings) this.noEffect(s.expr);
         break;
       }

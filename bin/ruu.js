@@ -531,6 +531,10 @@ try {
       for (const d of r.diagnostics) if (d.severity === 'error') console.error(render(file, d));
       process.exit(1);
     }
+    // A warning that survives the check is printed before the program runs, so it sits above
+    // the output it is about instead of being lost in it. E0235 (a dropped Result) is here
+    // because the program it describes can fail without saying so.
+    for (const d of r.diagnostics) if (d.severity === 'warning') console.error(render(file, d));
     if (cmd === 'test') {
       const positive = (flag, fallback) => {
         const raw = flagValue(flag);
@@ -726,6 +730,9 @@ try {
     for (const note of preloaded.notes ?? []) console.error(`ruu: ${note}`);
     const buildCaps = await capabilityErrors(file, preloaded.modules);
     if (buildCaps.length) { for (const l of buildCaps) console.error(l); process.exit(1); }
+    // The same warning the run path prints, so a program that can fail silently does not ship
+    // quietly: the artifact would carry the dropped failure into whatever runs it.
+    for (const d of preloaded.diagnostics) if (d.severity === 'warning') console.error(render(file, d));
     const { optimized } = compileFileToIr(file, buildCtx);
     // A build produces something meant to run, so it needs an entry point. Without this the
     // js backend emitted `R.runMain(undefined)` and the artifact died with a ReferenceError
