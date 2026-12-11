@@ -17304,8 +17304,13 @@ static int64_t g_frames_presented = 0;
 // Read by the wrapper through Program.framesPresented(): the one fact that says whether the launch
 // screen has been covered by the program's own frame yet.
 int64_t ruu_gfx_frames_presented(void) { return g_frames_presented; }
+// The last canvas the program asked to show, and the frame it is owed to. Recorded when blit is
+// called, not when it succeeds: a blit that runs before the Surface is attached is a frame the
+// program issued, and the runtime's job is to get it on the screen once there is one. See
+// ruu_gfx_present_pending.
 static int g_blit_last_ok = 0;
 static int64_t g_blit_last_x = 0, g_blit_last_y = 0, g_blit_last_w = 0, g_blit_last_h = 0;
+static void ruu_gfx_present_pending(void);
 static void ruu_gfx_lock(void) { while (__atomic_exchange_n(&g_gfx_lock, 1, __ATOMIC_ACQUIRE)) { } }
 static void ruu_gfx_unlock(void) { __atomic_store_n(&g_gfx_lock, 0, __ATOMIC_RELEASE); }
 void ruu_gfx_set_surface(void* env, void* surf) {
@@ -17329,6 +17334,11 @@ static void ruu_gfx_sync(void) {
   if (g_gfx_surf) { eglMakeCurrent(g_gfx_dpy, 0, 0, 0); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; }
   if (g_gfx_win) { ANativeWindow_release(g_gfx_win); g_gfx_win = 0; }
   g_gfx_win = nw;
+  // The window a held frame was waiting for is here, so present it now: a program that draws once
+  // and then sleeps should not wait for its next sleep to be seen, and one that draws once at
+  // startup used to lose the frame entirely. This runs on the render thread (every caller of sync
+  // is), which is the only thread allowed to touch EGL.
+  if (nw) ruu_gfx_present_pending();
 }
 static int g_gfx_vsync = 1;
 // ruu_gfx_vsync(0) turns vsync pacing off (benchmarks: measures submit cost); 1 is the default.
@@ -17767,10 +17777,14 @@ static int blit_prog_up(void) {
 // of glyph edges. ruu_gfx_blit(x, y) is the 1:1 case (dest size = canvas size).
 int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   ruu_gfx_sync();
-  if (!g_gfx_surf && !ruu_gfx_egl_up()) return 0; // same lazy bring-up as swap
-  g_blit_last_ok = 1; g_blit_last_x = x; g_blit_last_y = y; g_blit_last_w = dw; g_blit_last_h = dh;
   if (!g_fb || g_fb_w <= 0 || g_fb_h <= 0) return 0;
   if (dw <= 0 || dh <= 0) return 0;
+  // Recorded before the window is needed, because this call is the program's request to show this
+  // canvas: a blit that finds no Surface yet returns 0 and used to leave nothing behind, so a
+  // program that draws exactly once never got a second chance and showed a blank screen with no
+  // error anywhere. The canvas lives in g_fb, so the frame is still there to present later.
+  g_blit_last_ok = 1; g_blit_last_x = x; g_blit_last_y = y; g_blit_last_w = dw; g_blit_last_h = dh;
+  if (!g_gfx_surf && !ruu_gfx_egl_up()) return 0; // same lazy bring-up as swap
   if (!blit_prog_up()) return 0;
   ruu_gfx_bind_draw();
   if (!g_fb_tex) glGenTextures(1, &g_fb_tex);
@@ -17814,6 +17828,18 @@ int64_t ruu_gfx_blit(int64_t x, int64_t y) { return ruu_gfx_blit_rect(x, y, g_fb
 static int64_t g_repaint_gen = -1;
 static int g_repaint_tries = 0;
 static int g_repaint_gave_up = 0;
+// A hold must not be a silent wait. A program that draws once before the Surface exists is owed its
+// frame for as long as it is running - a surface that arrives late is still presented - but a program
+// whose surface never arrives must not wait forever with nothing in the log, because a blank screen
+// and a quiet log is the defect this whole path removes. So the wait is counted (the time the program
+// asked to sleep while a frame was owed and no window existed) and after this much of it the runtime
+// says so once. Longer than the wrapper's own 20 s "nothing ever drew" alarm so the two lines cannot
+// be mistaken for each other. Overridable so a test can reach the bound without waiting for it.
+#ifndef RUU_GFX_NO_SURFACE_MS
+#define RUU_GFX_NO_SURFACE_MS 30000
+#endif
+static long long g_no_surface_wait_ms = 0;
+static int g_no_surface_said = 0;
 static void ruu_gfx_repaint_give_up(const char* why) {
   if (g_repaint_gave_up) return;
   g_repaint_gave_up = 1;
@@ -17821,30 +17847,57 @@ static void ruu_gfx_repaint_give_up(const char* why) {
   snprintf(b, sizeof b, "gfx repaint: gave up after %d attempts on this window (%s); it stays as it was until the surface changes", RUU_GFX_REPAINT_TRIES, why);
   __android_log_write(4, "ruu", b);
 }
+// The frame the program asked for, presented as soon as the window it belongs to exists. Called
+// from every sleep (the loop of a program that paints on change), and from ruu_gfx_sync the moment
+// a Surface is installed, so a draw issued before surfaceCreated reaches the screen without the
+// program having to draw again.
+//
+// Waiting for a Surface is not a failure and does not spend the retry budget: the wrapper starts the
+// render thread in surfaceCreated and only then hands the Surface over in surfaceChanged, so the
+// first blit of a fast-starting program legitimately finds no window. The budget is for the other
+// case - a window that exists and will not come up - and it still gives up once, loudly, rather than
+// spinning.
+static void ruu_gfx_present_pending(void) {
+  if (!g_blit_last_ok || g_gfx_gen == g_gfx_shown_gen) return;
+  if (!g_gfx_win && !g_gfx_surf) {
+    // No window yet: hold the frame, do not drop it. The wait itself is bounded in what it says,
+    // not in what it holds: one line once the program has waited long enough, and the frame is
+    // still presented if a surface arrives after it.
+    if (!g_no_surface_said && g_no_surface_wait_ms >= RUU_GFX_NO_SURFACE_MS) {
+      g_no_surface_said = 1;
+      char b[192];
+      snprintf(b, sizeof b, "gfx: no Surface after %lld ms of waiting; the frame the program drew is held and will be presented if a surface arrives", g_no_surface_wait_ms);
+      __android_log_write(4, "ruu", b);
+    }
+    return;
+  }
+  g_no_surface_wait_ms = 0; // a window exists: the wait is over
+  if (g_repaint_gen != g_gfx_gen) { g_repaint_gen = g_gfx_gen; g_repaint_tries = 0; g_repaint_gave_up = 0; }
+  if (g_repaint_gave_up) return;
+  g_repaint_tries++;
+  if (!ruu_gfx_egl_up()) {
+    // The EGL code itself is logged by ruu_gfx_egl_fail; this line only says the retries ran out.
+    if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) ruu_gfx_repaint_give_up("the EGL surface would not come up");
+  } else if (ruu_gfx_blit_rect(g_blit_last_x, g_blit_last_y, g_blit_last_w, g_blit_last_h)) {
+    // ruu_gfx_swap sets g_gfx_shown_gen only when the frame was displayed, so a swap that fails
+    // leaves the generation unshown and the next attempt retries it, under the same budget.
+    ruu_gfx_swap();
+    if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES && g_gfx_gen != g_gfx_shown_gen) {
+      ruu_gfx_repaint_give_up("the frame would not present");
+    }
+  } else if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) {
+    ruu_gfx_repaint_give_up("the last canvas would not blit");
+  }
+}
 void ruu_gfx_sleep(int64_t ms) {
   // A program that paints only when something changes would show a blank or stale screen after
   // the app is left and reopened: the new window has no picture. Every program that waits calls
-  // sleep, so repaint the last blitted canvas here once per surface change, on the render thread.
+  // sleep, so the last canvas is presented here once per surface change, on the render thread.
   ruu_gfx_sync();
-  if (g_blit_last_ok && g_gfx_gen != g_gfx_shown_gen && (g_gfx_win || g_gfx_surf)) {
-    if (g_repaint_gen != g_gfx_gen) { g_repaint_gen = g_gfx_gen; g_repaint_tries = 0; g_repaint_gave_up = 0; }
-    if (!g_repaint_gave_up) {
-      g_repaint_tries++;
-      if (!ruu_gfx_egl_up()) {
-        // The EGL code itself is logged by ruu_gfx_egl_fail; this line only says the retries ran out.
-        if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) ruu_gfx_repaint_give_up("the EGL surface would not come up");
-      } else if (ruu_gfx_blit_rect(g_blit_last_x, g_blit_last_y, g_blit_last_w, g_blit_last_h)) {
-        // ruu_gfx_swap sets g_gfx_shown_gen only when the frame was displayed, so a swap that fails
-        // leaves the generation unshown and the next sleep retries it, under the same budget.
-        ruu_gfx_swap();
-        if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES && g_gfx_gen != g_gfx_shown_gen) {
-          ruu_gfx_repaint_give_up("the frame would not present");
-        }
-      } else if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) {
-        ruu_gfx_repaint_give_up("the last canvas would not blit");
-      }
-    }
-  }
+  // A frame is owed and there is no window to show it in: this sleep is time the program spent
+  // waiting for the Surface, and it is what the no-surface line counts.
+  if (ms > 0 && g_blit_last_ok && g_gfx_gen != g_gfx_shown_gen && !g_gfx_win && !g_gfx_surf) g_no_surface_wait_ms += ms;
+  ruu_gfx_present_pending();
   if (ms <= 0) return;
   struct timespec ts; ts.tv_sec = ms / 1000; ts.tv_nsec = (ms % 1000) * 1000000L;
   nanosleep(&ts, 0);
