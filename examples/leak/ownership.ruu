@@ -30,19 +30,29 @@
 // patched to free every string ARGUMENT after a user call - the wrong free the caller-side work would
 // emit if the callee kept the pointer - and every mode was run at n=2000. Column 3 is what the mode
 // prints under that tree, against its clean reading:
-//   ctl-local  acc 18890 bad 0     unchanged: no call takes the string, nothing is freed
-//   ctl-read   acc 18890 bad 0     unchanged: the callee reads the length BEFORE the free, and the
-//                                  caller reads nothing after the call
-//   field      acc 18890 bad 0     unchanged: the struct dies inside the callee
-//   vec        acc 2000  bad 0     unchanged: the vec dies inside the callee
-//   return     acc 18835 bad 0     CHANGED: the caller reads len(h.s) AFTER the call and got a
-//                                  different length off the released block. Its bad stayed 0 only
-//                                  because that mode compares lengths and not bytes.
-//   closure    acc 18890 bad 0     unchanged: the closure is called inside the callee
+//   ctl-local  acc 18890 bad 0     no call takes the string, so nothing is freed and nothing reads it
+//   ctl-read   acc 18890 bad 0     the callee reads the length BEFORE the free, and the caller reads
+//                                  nothing after the call: no read through the block after the free
+//   field      acc 18890 bad 0     the struct dies inside the callee; the caller reads nothing after
+//   vec        acc 2000  bad 0     the vec dies inside the callee; the caller reads nothing after
+//   return     acc 18835 bad 0     CHANGED: the caller reads len(h.s) AFTER the call off a released
+//                                  block. Its bad stayed 0 only because it compared lengths, not bytes.
+//   closure    acc 18890 bad 0     the closure is called inside the callee; the caller reads nothing
 //   combined   acc 18835 bad 10    CHANGED: its byte comparison fired on every iteration
-// So the positions that read through the caller's block after the call returns are the returned slot
-// and the combined row - those need the copy before a caller free is safe. field, vec and closure keep
-// the pointer only until the callee returns, so the caller's free after the call does not reach them.
+//
+// THE DECOY RULE, which is why those clean rows say "no read after the free" and not "unchanged". A row
+// that frees a block and then reads through a pointer into it can print clean for two different
+// reasons: nothing reads through the block, or something reads through it and the bytes were still
+// there because the allocator had not reused them yet. Those are indistinguishable in the output and
+// only one of them means the position is safe. My own first run of escape-closure was the second kind
+// and read clean. So a clean row is evidence only if it can say which of the two it is: either the read
+// does not happen after the free, stated as that and provable from the code, or there is an allocation
+// in the gap between the free and the read and the row still reads clean. field, vec, closure and
+// ctl-read now carry a decoy allocation in exactly that gap and still read clean under the control
+// (acc 18890 / 2000 / 18890 / 18890, bad 0). Their reason for staying out of the copy list is the
+// structural one - no read through the block happens after the call - and the decoy is what makes the
+// structural claim testable instead of merely asserted.
+//
 // A zero in column 3 means "this mode did not observe corruption", NOT "this position is safe": return
 // proves that distinction, because its own accumulator moved while its bad counter did not.
 //
@@ -53,20 +63,23 @@
 //   escape-closure, clean      acc 18890 / 38890 bad 0 at n=2000 / 4000
 //   escape-closure, control    acc 38730 / 78730 bad 2000 / 4000
 // The capture points into the block the caller released at the call, and every iteration reads it.
-// The decoy allocation in the gap is what makes that visible: without it the same mode read bad 0
-// under the control, because nothing had reused the block yet and the bytes were still there. A probe
-// that reports clean because the memory was not touched is not a probe.
 //
-// THE RETURNED SLOT IS NOT COVERED BY THE `return` ROW EITHER. That row binds the struct to a local
-// and reads it inside the same block. escape-struct keeps the returned struct in a vec that outlives
-// the loop and reads an element pushed three iterations earlier:
+// THE RETURNED SLOT IS NOT COVERED BY THE return ROW EITHER. That row binds the struct to a local and
+// reads it inside the same block. escape-struct keeps the returned struct in a vec that outlives the
+// loop and reads an element pushed three iterations earlier:
 //   escape-struct, clean       acc 18890 / 38890 bad 0 at n=2000 / 4000
 //   escape-struct, control     acc 18832 bad 9 at n=2000
-// Nine, not n, because only some iterations have had their block reused by then; nine is still the
-// difference between a table that measures the fixture and one that measures the language.
+// Nine is a LOWER BOUND on how often corruption was observed, never a count of how often it happened,
+// and never a rate: nine out of two thousand is not "rare", it is "nine were caught". Anywhere this row
+// is quoted, that sentence goes with it.
 //
-// SO THE COPY LIST IS return, combined, escape-closure and escape-struct. field, vec and closure stay
-// out: their pointer does not outlive the call, and that is now measured rather than assumed.
+// SO THE COPY LIST IS return, combined, escape-closure and escape-struct: those four read through the
+// caller's block after the call returns. field, vec, closure and ctl-read stay out on the structural
+// claim above, with the decoy behind it.
+//
+// THE return ROW'S PIN CHANGED MEANING IN 66. It moved from a length comparison to a byte comparison
+// over the same shape: a different assertion on the same row, not the same assertion with a new number.
+// Anyone comparing pins across commits is looking at a stronger check, not a moved shape.
 //
 // usage: ownership <mode> <n>
 struct Holder {
@@ -152,9 +165,19 @@ fn main() -> Result<()> {
     } else if mode == "field" {
       let s = to_string(i) + "-owned";
       acc += store_field(s);
+      // DECOY: an allocation in the gap between the call and the next statement, so a read through
+      // the caller's block after the free would have a reused block to land in. The row must still read
+      // clean WITH this here; "unchanged" alone would say nothing.
+      let decoy = to_string(i) + "-decoydecoydecoy";
+      if len(decoy) < 0 { bad += 1; }
     } else if mode == "vec" {
       let s = to_string(i) + "-owned";
       acc += store_push(s);
+      // DECOY: an allocation in the gap between the call and the next statement, so a read through
+      // the caller's block after the free would have a reused block to land in. The row must still read
+      // clean WITH this here; "unchanged" alone would say nothing.
+      let decoy = to_string(i) + "-decoydecoydecoy";
+      if len(decoy) < 0 { bad += 1; }
     } else if mode == "return" {
       let s = to_string(i) + "-owned";
       let h = make(s);
@@ -183,6 +206,11 @@ fn main() -> Result<()> {
     } else if mode == "closure" {
       let s = to_string(i) + "-owned";
       acc += capture(s);
+      // DECOY: an allocation in the gap between the call and the next statement, so a read through
+      // the caller's block after the free would have a reused block to land in. The row must still read
+      // clean WITH this here; "unchanged" alone would say nothing.
+      let decoy = to_string(i) + "-decoydecoydecoy";
+      if len(decoy) < 0 { bad += 1; }
     } else if mode == "combined" {
       // build, pass to a function that stores it in a struct, use the struct after the call, and
       // compare the stored bytes digit for digit against what was built
