@@ -69,7 +69,7 @@ case "$emu" in
     exit 1
     ;;
   failure|cancelled)
-    echo "::error::the emulator job ended [$emu]"
+    echo "::error::the emulator job ended [$emu] - this red is that job's status, not an independent finding"
     exit 1
     ;;
   *)

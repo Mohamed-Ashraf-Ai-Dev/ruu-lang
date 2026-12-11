@@ -88,6 +88,14 @@ on:
           same byte comparison the host copy has. It proves one of the 54 functions that exist twice,
           not the device env.
         default: "false"
+      publish:
+        description: >-
+          "true" means this dispatch intends to hand an APK to the phone. That is the ONLY shape that
+          asserts the delivery certificate, that must be benched, and that runs the delivery gate. Every
+          other dispatch is evidence: it measures the app and produces no deliverable. The default is
+          false on purpose - a forgotten input can then only ever produce a run that does not publish,
+          and never one that puts an APK on a phone.
+        default: "false"
       longrun:
         description: >-
           "true" builds the scale-3 probe for 2,000 frames and runs it alone, reading resident
@@ -163,7 +171,11 @@ jobs:
     # A delivery is an APK someone will install, so the bench runs for every run that builds one, not only
     # when someone remembers to ask for it. build_ref is honoured by the checkout below, so the bench
     # measures the tree the APK was built from and not whatever the dispatch ref happens to be.
-    if: ${{ inputs.bench == 'true' || inputs.build_ref != '' }}
+    # DELIVERY RULES ON THE EVIDENCE PATH ARE A DEFECT CLASS - found three times on 11 Dec. The three
+    # guards that share this shape are the bench job, the delivery gate and the certificate assertion,
+    # and all three read the same expression: inputs.publish == 'true'. A fourth guard belongs with
+    # them, not with a condition of its own.
+    if: ${{ inputs.bench == 'true' || inputs.build_ref != '' || inputs.publish == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -583,7 +595,8 @@ jobs:
       # of failing: on 11 Dec a cache miss turned one signing failure into twelve "adb: no devices"
       # lines and produced no evidence at all.
       - name: Assert the delivery signing certificate
-        if: steps.keystore.outputs.cache-hit == 'true'
+        # delivery_shape: inputs.publish == 'true' - see the note on the bench job above.
+        if: ${{ inputs.publish == 'true' && steps.keystore.outputs.cache-hit == 'true' }}
         env:
           CERT_SHA256: 15406c06f797236a2e754b26ea246b078d23948cd7c3730e2f73049a09f9f06e
         run: python3 .github/ci/apk-cert.py "$APK" "$CERT_SHA256"
@@ -601,6 +614,20 @@ jobs:
             echo "The keystore cache missed, so the APK was signed with a key generated on this runner."
             echo "It cannot install over the copy on the phone. The measurements below are still valid"
             echo "because the emulator is wiped for every run."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The other direction of the same sentence: a probe run says it is evidence and not a deliverable,
+      # and a run that publishes nothing says so too. Whichever shape a dispatch has, it says which one.
+      - name: Say that this run produced no deliverable
+        if: ${{ inputs.publish != 'true' }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### This run produced no deliverable"
+            echo ""
+            echo "It is an evidence run: it measured the app on an emulator and published nothing to a"
+            echo "phone. The delivery certificate was not asserted and the delivery gate did not run,"
+            echo "because neither applies to a run that hands nothing over."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # A run that measures nothing must say so. Run 48851678346 was dispatched without probe=true,
@@ -913,8 +940,9 @@ jobs:
       # The APK is the delivery, so it does not get published unless the bench on the same tree passed. The
       # bench is the job this pipeline already has; this waits for its conclusion rather than re-running it,
       # and refuses the artifact when the bench was skipped, failed, or never concluded.
+      # delivery_shape: inputs.publish == 'true' - see the note on the bench job above.
       - name: Refuse to publish an APK whose tree has not been benched
-        if: ${{ inputs.apk_run_id == '' }}
+        if: ${{ inputs.apk_run_id == '' && inputs.publish == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         # The read and the decision live in .github/ci/delivery-gate.sh so they can be tested against a
