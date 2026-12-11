@@ -122,16 +122,21 @@ fn main() {
   let pn_a0 = physics::pair_normal_impulse(&q, qpi, 0);
   let pn_a1 = physics::pair_normal_impulse(&q, qpi, 1);
   i = 0;
-  while i < 60 { physics::step(&mut q, 1.0 / 60.0); i += 1; }
+  while i < 50 { physics::step(&mut q, 1.0 / 60.0); i += 1; }
+  let pn_m0 = physics::pair_normal_impulse(&q, qpi, 0);
+  let pn_m1 = physics::pair_normal_impulse(&q, qpi, 1);
+  while i < 100 { physics::step(&mut q, 1.0 / 60.0); i += 1; }
   let pn_b0 = physics::pair_normal_impulse(&q, qpi, 0);
   let pn_b1 = physics::pair_normal_impulse(&q, qpi, 1);
   let qy1 = physics::y(&q, qbox);
   let q_still = physics::is_sleeping(&q, qbox);
-  let we_ok = q_slept && q_still && pn_a0 == 0.0 && pn_a1 == 0.0 && pn_b0 == 0.0 && pn_b1 == 0.0 && qy1 == qy0;
+  let we_ok = q_slept && q_still && pn_a0 == 0.0 && pn_a1 == 0.0 && pn_m0 == 0.0 && pn_m1 == 0.0 &&
+    pn_b0 == 0.0 && pn_b1 == 0.0 && qy1 == qy0;
   print((if we_ok { "PASS " } else { "FAIL " }) + "(we) a sleeping pair stores no support impulse: asleep " +
     to_string(q_slept) + " then " + to_string(q_still) + ", pn after 0 steps " + to_string(pn_a0) + "/" +
-    to_string(pn_a1) + ", after 60 more " + to_string(pn_b0) + "/" + to_string(pn_b1) +
-    " - both exactly 0.0, and y " + to_string(qy0) + " unchanged");
+    to_string(pn_a1) + ", after 50 more " + to_string(pn_m0) + "/" + to_string(pn_m1) +
+    ", after 100 more " + to_string(pn_b0) + "/" + to_string(pn_b1) +
+    " (every reading must be exactly 0.0, and y " + to_string(qy0) + " unchanged)");
   if !we_ok { fails += 1; }
 
   // (wf) And the waking step is unchanged by that clearing: a body that slept with a cleared impulse must not
@@ -142,14 +147,49 @@ fn main() {
   physics::step(&mut q, 1.0 / 60.0);
   let qv1 = fmath::abs(physics::velocity_y(&q, qbox)) + fmath::abs(physics::velocity_x(&q, qbox));
   let qdy1 = physics::y(&q, qbox) - qy2;
+  // The solve resumes on the step the body wakes: the pair now stores the support impulse for one step of
+  // this body's weight, mass * g * dt, within 1%. That bound is the physics rather than a fit - the step's
+  // whole job is to cancel exactly that much gravity - and a pair cleared for good would read 0.0 here.
+  let pn_w0 = physics::pair_normal_impulse(&q, qpi, 0);
+  let pn_w1 = physics::pair_normal_impulse(&q, qpi, 1);
+  let weight = physics::mass(&q, qbox) * 9.81 / 60.0;
+  let pn_w = pn_w0 + pn_w1;
+  let wf_ok = qwoke && fmath::abs(qv1) <= 1.0e-9 && fmath::abs(qdy1) <= 1.0e-12 &&
+    pn_w0 > 0.0 && pn_w1 > 0.0 && fmath::abs(pn_w - weight) <= 0.01 * weight;
   i = 0;
   while i < 30 { physics::step(&mut q, 1.0 / 60.0); i += 1; }
   let qdy30 = physics::y(&q, qbox) - qy2;
-  let wf_ok = fmath::abs(qv1) <= 1.0e-9 && fmath::abs(qdy1) <= 1.0e-12 && fmath::abs(qdy30) <= 1.0e-12;
-  print((if wf_ok { "PASS " } else { "FAIL " }) + "(wf) the waking step after a cleared impulse: speed " +
+  let wf_still = fmath::abs(qdy30) <= 1.0e-12;
+  print((if wf_ok && wf_still { "PASS " } else { "FAIL " }) + "(wf) the waking step after a cleared impulse: speed " +
     to_string(qv1) + " (bound 1e-9), y moved " + to_string(qdy1) + " on that step and " + to_string(qdy30) +
-    " over the next 30 (bound 1e-12)");
-  if !wf_ok { fails += 1; }
+    " over the next 30 (bound 1e-12), pn on the waking step " + to_string(pn_w0) + "/" + to_string(pn_w1) +
+    " = " + to_string(pn_w) + " against one step of weight " + to_string(weight) + " (within 1%)");
+  if !(wf_ok && wf_still) { fails += 1; }
+
+  // (wg) The always-awake control, so the 0.0 above cannot be read as "the solve stopped running": the same
+  // scene with sleep disabled stores the support impulse every step - one step of the box's weight,
+  // mass * g * dt, within 1% - and it is the same number at step 50 and at step 100, not a growing one. If
+  // the clearing ever widened into "skip any pair that has ever slept", this arm would keep reading its
+  // impulse while (we) still read 0.0, which is what makes the pair of them evidence rather than one number.
+  var s = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut s, 1.0 / 60.0);
+  physics::set_iterations(&mut s, 10, 4);
+  let sfloor = physics::add_static_box(&mut s, 0.0, 100.0, 400.0, 20.0);
+  let sbox = physics::add_box(&mut s, 0.0, 89.0, 10.0, 10.0, 1.0);
+  physics::set_allow_sleep(&mut s, sbox, false);
+  i = 0;
+  while i < 50 { physics::step(&mut s, 1.0 / 60.0); i += 1; }
+  let spi = physics::pair_index(&s, sfloor, sbox);
+  let spn50 = physics::pair_normal_impulse(&s, spi, 0) + physics::pair_normal_impulse(&s, spi, 1);
+  while i < 100 { physics::step(&mut s, 1.0 / 60.0); i += 1; }
+  let spn100 = physics::pair_normal_impulse(&s, spi, 0) + physics::pair_normal_impulse(&s, spi, 1);
+  let sweight = physics::mass(&s, sbox) * 9.81 / 60.0;
+  let wg_ok = fmath::abs(spn50 - sweight) <= 0.01 * sweight &&
+    fmath::abs(spn100 - sweight) <= 0.01 * sweight && fmath::abs(spn100 - spn50) <= 1.0e-9;
+  print((if wg_ok { "PASS " } else { "FAIL " }) + "(wg) always-awake control: a crate that never sleeps stores pn " +
+    to_string(spn50) + " at step 50 and " + to_string(spn100) + " at step 100, against one step of weight " +
+    to_string(sweight) + " (within 1%), the two the same to 1e-9");
+  if !wg_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
