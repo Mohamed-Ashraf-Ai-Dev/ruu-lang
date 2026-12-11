@@ -1,0 +1,24 @@
+// A callee that returns a struct LITERAL holding a tuple taken from a binding. The other tuple
+// fixture, tuple_field_escape, returns a local, which sends the proof down proveReturnedLocal into
+// the FromType builder; this one sends it down the StructLit arm, where the caller's free list is
+// built by the literal builder. The two arms are one proof and were fixed one at a time: this shape
+// read 1.00 block / 16 B per iteration after the other arm was fixed.
+struct TRet { t: (int64, float64), n: int64 }
+
+fn pair(a: int64) -> (int64, float64) { return (a, a as float64 * 0.5); }
+
+fn tbuild(a: int64) -> TRet {
+  let t = pair(a);
+  return TRet { t: t, n: a };
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let c = tbuild(i);
+    acc = acc + c.n + c.t.0;
+    i += 1;
+  }
+  print(to_string(acc));
+}
