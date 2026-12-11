@@ -671,6 +671,30 @@ jobs:
           fi
           echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
 
+      # WHAT RAN, NOT WHAT PASSED. A probe run that skips its measurements and a probe run that takes
+      # them both report the drive steps green; the difference is invisible at a glance unless the run
+      # says it. This lists the ten measurement steps and their outcomes in the job summary, so a
+      # reader can see an absent row as absent rather than inferring it from 27 step states.
+      - name: Say which measurements ran
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Measurement steps"
+            echo ""
+            echo "| step | outcome |"
+            echo "| --- | --- |"
+            echo "| row composite | ${{ steps.m_row.outcome || 'did not run' }} |"
+            echo "| paint split | ${{ steps.m_paint.outcome || 'did not run' }} |"
+            echo "| switch split | ${{ steps.m_switch.outcome || 'did not run' }} |"
+            echo "| memory slope | ${{ steps.m_slope.outcome || 'did not run' }} |"
+            echo "| trim | ${{ steps.m_trim.outcome || 'did not run' }} |"
+            echo "| site attribution | ${{ steps.m_site.outcome || 'did not run' }} |"
+            echo "| loop profile | ${{ steps.m_prof.outcome || 'did not run' }} |"
+            echo "| alloc rate | ${{ steps.m_rate.outcome || 'did not run' }} |"
+            echo "| loop site attribution | ${{ steps.m_loopsite.outcome || 'did not run' }} |"
+            echo "| sleep A/B | ${{ steps.m_sleep.outcome || 'did not run' }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Install the APK and drive every screen
         if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' && inputs.control != 'true' && inputs.stale != 'true' }}
         env:
@@ -684,6 +708,7 @@ jobs:
       # resize cases are flaky on this emulator, and a flake in front of the probe meant the device
       # proof never ran (two dispatches, zero probe lines). The probe does not depend on the walk.
       - name: Prove the row composite on the device
+        id: m_row
         if: ${{ always() && inputs.probe == 'true' }}
         env:
           SHOTS: shots
@@ -705,6 +730,7 @@ jobs:
       # fraction it declares. Rebuilt on a model that proves it is dividing something that draws, or
       # deleted, by 2026-12-18: a muted job that nobody dates is a deleted job that still costs a slot.
       - name: Divide the paint between the drawing classes on the device
+        id: m_paint
         if: ${{ always() && inputs.probe == 'true' }}
         continue-on-error: true
         env:
@@ -728,6 +754,7 @@ jobs:
       # the class split is muted, not retired, and a mute without a date is how a model that has been
       # wrong four runs running becomes furniture.
       - name: Divide the frame by switching the drawing classes off
+        id: m_switch
         if: ${{ always() && inputs.probe == 'true' }}
         continue-on-error: true
         env:
@@ -748,6 +775,7 @@ jobs:
       # Muted is not retired: this row is rebuilt or deleted by 2026-12-18, and if it is rebuilt it is the
       # instrument that changes, not the allowance.
       - name: Measure the frame loop's memory slope on the device
+        id: m_slope
         if: ${{ always() && inputs.probe == 'true' }}
         continue-on-error: true
         env:
@@ -762,6 +790,7 @@ jobs:
       # frames so the third sample can say whether it climbs again. Red if the trim cannot be shown to have
       # collected, because then a heap that did not fall cannot be read as retention.
       - name: Measure whether a trim takes the per-frame growth back, on the device
+        id: m_trim
         if: ${{ always() && inputs.probe == 'true' }}
         env:
           SHOTS: shots
@@ -774,6 +803,7 @@ jobs:
       # because the field it reads is total, not live: live is a survivor count that moves with the
       # addresses a run is handed, and an Android app cannot disable ASLR.
       - name: Attribute the per-frame allocations to sites on the device
+        id: m_site
         if: ${{ always() && inputs.probe == 'true' }}
         env:
           SHOTS: shots
@@ -791,6 +821,7 @@ jobs:
       # is a timer, a stack in the present path is a per-frame cost. masrofy-rate-owner.sh stays in the tree with its
       # controls, but it is not run: three refusals is the instrument being the wrong shape, not bad luck.
       - name: Profile the presenting loop's allocations, on the device
+        id: m_prof
         if: ${{ always() && inputs.probe == 'true' }}
         continue-on-error: true
         env:
@@ -806,6 +837,7 @@ jobs:
       # only ever rises, so a collection cannot hide anything, and two frame periods separate a timer
       # from a per-frame cost. Both outcomes are answers and the step prints whichever it got.
       - name: Measure which path allocates the presenting loop's heap, at two frame periods
+        id: m_rate
         if: ${{ always() && inputs.probe == 'true' }}
         continue-on-error: true
         env:
@@ -816,6 +848,7 @@ jobs:
           bash .github/ci/masrofy-alloc-rate.sh
 
       - name: Attribute the per-frame allocations to sites in the presenting loop, on the device
+        id: m_loopsite
         if: ${{ always() && inputs.probe == 'true' }}
         continue-on-error: true
         env:
@@ -853,6 +886,7 @@ jobs:
       # watched rather than assumed, and it comes off as soon as a run prints a comparison. Rebuilt or deleted
       # by 2026-12-18.
       - name: Compare the frame loop's sleep, fixed against the remainder, in one session
+        id: m_sleep
         if: ${{ always() && inputs.probe == 'true' }}
         continue-on-error: true
         env:
