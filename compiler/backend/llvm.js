@@ -17786,6 +17786,14 @@ int open(const char*, int, ...);
 long read(int, void*, unsigned long);
 int close(int);
 long sysconf(int);
+// A microsecond monotonic clock for the app's own frame stamps, on the same clock the launch stamps
+// use so a stamp from here subtracts from them directly. time::now_millis is whole milliseconds and
+// every region of a frame that matters here is a fraction of one.
+int64_t ruu_now_us(void) {
+  struct timespec ts;
+  if (clock_gettime(RUU_CLOCK_BOOTTIME, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000000 + (int64_t)(ts.tv_nsec / 1000);
+}
 int64_t ruu_gfx_proc_start_ms(void) {
   struct timespec ts;
   if (clock_gettime(RUU_CLOCK_BOOTTIME, &ts) != 0) return 0;
