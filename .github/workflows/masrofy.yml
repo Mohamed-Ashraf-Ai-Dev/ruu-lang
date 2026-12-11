@@ -357,7 +357,7 @@ jobs:
           # and tee opens the file first, so the log of the one build this run exists for was never written and the
           # step died on a pipe with set -o pipefail.
           mkdir -p out-slope out-slope-ctl out-nopaint out-slope-s1 out-slope-s2 out-site-200 out-site-400 out-ir-200 out-trim \
-            out-loop-200 out-loop-400 out-ir-loop-200
+            out-loop-200 out-loop-400 out-ir-loop-200 out-rate-fast out-rate-slow
           node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.memprobe \
             --name="Leak slope probe" --type=release-apk --out=out-slope 2>&1 | tee out-slope/build.log
           ls out-slope/*.apk >/dev/null 2>&1 || { echo "::error::the leak-slope probe built no APK"; exit 1; }
