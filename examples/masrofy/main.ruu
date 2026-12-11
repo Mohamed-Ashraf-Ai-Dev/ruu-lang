@@ -303,6 +303,11 @@ fn main() {
   var prev_paint: int64 = 0;
   var prev_blit: int64 = 0;
   var prev_wait: int64 = 0;
+  // Which sleep the loop takes. 0 is the fixed 16 ms this shipped with; 1 is the remainder of the
+  // interval with a 1 ms floor. It is a constant so two APKs can be built from one tree differing in
+  // this line alone (tools/pace-variant.mjs), which is what lets one emulator session alternate the two
+  // and compare them on the same machine in the same minutes. Shipped as 1.
+  var pace_mode: int64 = 1;
   while true {
     let iter0 = time::now_millis();
     let loop_ms: int64 = if prev_iter0 > 0 { iter0 - prev_iter0 } else { 0 };
@@ -601,10 +606,12 @@ fn main() {
     else {
       let pace_ms: int64 = 16;
       let work_ms: int64 = t_sleep - iter0;
-      var nap: int64 = pace_ms - work_ms;
-      if nap < 1 { nap = 1; }
+      // Mode 0 is the sleep this shipped with before the change: a fixed 16 ms on top of the work, with
+      // no floor to report because it never reaches one.
+      var nap: int64 = if pace_mode == 0 { pace_ms } else { pace_ms - work_ms };
+      if pace_mode != 0 && nap < 1 { nap = 1; }
       unsafe { ruu_gfx_sleep(nap); }
-      if work_ms >= pace_ms {
+      if pace_mode != 0 && work_ms >= pace_ms {
         print("masrofy pace floor work_ms " + to_string(work_ms) + " asked_ms " + to_string(nap)
           + " slept_ms " + to_string(time::now_millis() - t_sleep) + " screen " + to_string(a.screen));
       }

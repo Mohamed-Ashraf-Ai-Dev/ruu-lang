@@ -619,6 +619,28 @@ jobs:
         run: |
           bash .github/ci/masrofy-site-attr.sh
 
+      # The frame-loop sleep, A against B, inside ONE emulator boot. Two APKs from this tree differ in one
+      # line - the sleep a frame takes after its work - and they are installed alternately, because a
+      # difference between two sessions on this emulator has been 85 per cent in the draw path on the same
+      # source, which is the machine and not the change. This answers whether the shorter period is real
+      # and whether a tap still answers as fast, and it is a probe build: not for the phone.
+      - name: Compare the frame loop's sleep, fixed against the remainder, in one session
+        if: ${{ always() && inputs.probe == 'true' }}
+        env:
+          SHOTS: shots
+        run: |
+          set -euo pipefail
+          mkdir -p out-pace0 out-pace1
+          node tools/pace-variant.mjs 0 examples/masrofy/pace0.ruu
+          node tools/pace-variant.mjs 1 examples/masrofy/pace1.ruu
+          node bin/ruu.js build android examples/masrofy/pace0.ruu --package=com.moashraf.masrofy.pace0 \
+            --name="Pace probe A" --type=release-apk --out=out-pace0 2>&1 | tail -3
+          node bin/ruu.js build android examples/masrofy/pace1.ruu --package=com.moashraf.masrofy.pace1 \
+            --name="Pace probe B" --type=release-apk --out=out-pace1 2>&1 | tail -3
+          ls out-pace0/*.apk out-pace1/*.apk >/dev/null 2>&1 || { echo "::error::the pace A/B APKs did not both build"; exit 1; }
+          PACE_APK_0=$(ls out-pace0/*.apk | head -1) PACE_APK_1=$(ls out-pace1/*.apk | head -1) \
+            bash .github/ci/masrofy-pace-ab.sh
+
       # The lifecycle proof is a separate drive because it destroys and recreates the activity on
       # purpose, which the screen walk must never do: a screen walk that recreates the activity is
       # measuring something else. Run 48456575956 is the record it exists for.
