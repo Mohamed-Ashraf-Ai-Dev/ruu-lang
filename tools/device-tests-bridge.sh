@@ -255,6 +255,36 @@ obstruction_shown() { # obstruction_shown <reference.png> <picture.png>: 0 when 
   return 0
 }
 
+# The obstruction's picture has to be taken after the obstruction exists. On run 48813310568 the dump
+# named documentsui - the SAF dialog really was in front - and the capture was the pre-content frame,
+# byte-identical to the reference taken before the request, because the system drew the dialog later
+# than the stage looked. The next picture in the same stage shows the picker with the file name typed,
+# so the window was never missing; the photograph was early. A single capture at a fixed moment
+# therefore cannot tell "a dialog this stage cannot see" from "a photograph taken too early", so this
+# polls until the frame differs from the reference, bounded by a stated count and a stated total. An
+# exhausted bound is a red that names the count, never a skip: a picture that proves nothing is not
+# evidence, and neither is a wait that gave up.
+OBSTRUCTION_POLLS=20
+OBSTRUCTION_POLL_SECONDS=1
+wait_for_obstruction() { # wait_for_obstruction <reference.png>: 0 when a poll differs, 1 when the bound runs out
+  local ref="$1" i=0
+  OBSTRUCTION_POLLS_USED=0
+  mkdir -p "$OUT/ref"
+  while [ "$i" -lt "$OBSTRUCTION_POLLS" ]; do
+    i=$((i+1))
+    "$ADB" exec-out screencap -p > "$OUT/ref/.poll-$i.png" 2>/dev/null || true
+    if obstruction_shown "$ref" "$OUT/ref/.poll-$i.png"; then
+      OBSTRUCTION_POLLS_USED=$i
+      rm -f "$OUT"/ref/.poll-*.png
+      return 0
+    fi
+    sleep "$OBSTRUCTION_POLL_SECONDS"
+  done
+  OBSTRUCTION_POLLS_USED=$i
+  rm -f "$OUT"/ref/.poll-*.png
+  return 1
+}
+
 # A stage's screenshot is only evidence of that stage once the stage has said something about itself
 # and the screen has actually moved. Both halves, in that order: the line proves the stage happened,
 # the picture proves what it looked like. shot() keeps its own compare against the previous file as
@@ -731,7 +761,10 @@ if want_check save_document; then
       fi ;;
     *) fail "save_document: launch (wanted 'ok launched', got '$a')" ;;
   esac
-  sleep 2
+  # The dialog is the system's to draw and it draws after the reply, so wait for it, bounded, before
+  # photographing it. The count is carried into the verdict below, so an exhausted wait says how long
+  # it waited instead of reading like a picture this stage simply could not see.
+  wait_for_obstruction "$save_ref" || true
   # Plain shot(), not shot_when(), and the ordering is real: this picture is the input to the next
   # assertion. The node lookup for Save runs on the dialog in this image, so the dialog has to be
   # photographed while it is open and before anything is asserted about it. The compare against the
@@ -757,9 +790,9 @@ if want_check save_document; then
     _pf=$("$ADB" shell dumpsys activity activities 2>/dev/null  || true)
     if grep -qi "documentsui" <<<"$_pf"; then
       if obstruction_shown "$save_ref" "$save_shot"; then
-        skip "save_document: the SAF dialog is in front (the dump names documentsui and $save_shot differs from our own screen at $save_ref) but carries no node labelled Save: this API level lays the dialog out differently, and the save itself is untested here"
+        skip "save_document: the SAF dialog is in front (the dump names documentsui and $save_shot differs from our own screen at $save_ref after ${OBSTRUCTION_POLLS_USED} poll(s)) but carries no node labelled Save: this API level lays the dialog out differently, and the save itself is untested here"
       else
-        fail_no_screen "save_document: the dump names documentsui, but $save_shot is byte-identical to the app's own screen taken before the request ($save_ref), so nothing new was drawn and the dialog claim has no evidence behind it - a skip here would report an obstruction this stage cannot show"
+        fail_no_screen "save_document: the dump names documentsui, but $save_shot is byte-identical to the app's own screen taken before the request ($save_ref) after ${OBSTRUCTION_POLLS_USED} polls over $((OBSTRUCTION_POLLS_USED * OBSTRUCTION_POLL_SECONDS)) s, so nothing new was drawn and the dialog claim has no evidence behind it - a skip here would report an obstruction this stage cannot show"
       fi
     else
       if obstruction_shown "$save_ref" "$save_shot"; then

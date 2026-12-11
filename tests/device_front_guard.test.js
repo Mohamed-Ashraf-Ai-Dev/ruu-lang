@@ -190,3 +190,66 @@ test('save_document cannot skip on a dialog it did not photograph', () => {
   assert.doesNotMatch(script, /skip "save_document: the SAF dialog is in front but carries no node labelled Save/,
     'the ungated skip is gone');
 });
+
+// THE WAIT, AND WHY IT HAS TO BE ABLE TO GIVE UP.
+//
+// On run 48813310568 the dump named documentsui and the capture was the pre-content frame, byte
+// identical to the reference taken before the request: the dialog was in front, the system drew it
+// after the stage looked, and the single capture could not tell that from a dialog this stage cannot
+// see. wait_for_obstruction polls until the frame differs, bounded. Both halves are tested here: it
+// stops at the first poll that differs, and it reports the bound when none does - a wait that never
+// gives up would hang the row, and a wait that gave up silently would be the skip this guard exists
+// to prevent.
+function pollHarness({ differAt, polls, seconds }) {
+  const d = mkdtempSync(join(dir, 'p-'));
+  const out = join(d, 'out');
+  mkdirSync(join(out, 'ref'), { recursive: true });
+  const counter = join(d, 'n');
+  const stub = join(d, 'adb');
+  writeFileSync(stub, [
+    '#!/bin/bash',
+    `case "$*" in *"screencap"*)`,
+    `  n=$(cat ${JSON.stringify(counter)} 2>/dev/null || echo 0); n=$((n+1)); printf '%s' "$n" > ${JSON.stringify(counter)}`,
+    `  if [ "$n" -ge ${differAt} ]; then printf 'dialog-%s' "$n"; else printf 'same-frame'; fi ;;`,
+    'esac',
+    'exit 0',
+  ].join('\n'));
+  chmodSync(stub, 0o755);
+  const ref = join(out, 'ref', 'save-dialog-before.png');
+  writeFileSync(ref, 'same-frame');
+  const file = join(d, 't.sh');
+  writeFileSync(file, [
+    'set -uo pipefail',
+    `ADB=${stub}`,
+    `OUT=${out}`,
+    `OBSTRUCTION_POLLS=${polls}`,
+    `OBSTRUCTION_POLL_SECONDS=${seconds}`,
+    extract('obstruction_shown'),
+    extract('wait_for_obstruction'),
+    `wait_for_obstruction ${JSON.stringify(ref)}; echo "RC=$? USED=$OBSTRUCTION_POLLS_USED"`,
+  ].join('\n'));
+  const r = spawnSync('bash', [file], { encoding: 'utf8' });
+  return String(r.stdout) + String(r.stderr);
+}
+
+test('the wait stops at the first poll whose frame differs, and says which poll that was', () => {
+  const out = pollHarness({ differAt: 3, polls: 20, seconds: 0 });
+  assert.match(out, /RC=0 USED=3/, out);
+});
+
+test('the wait gives up at the bound and reports the count instead of waiting forever', () => {
+  const out = pollHarness({ differAt: 999, polls: 4, seconds: 0 });
+  assert.match(out, /RC=1 USED=4/, out);
+});
+
+test('the stage waits before it photographs the dialog, and the verdict carries the poll count', () => {
+  // Read from the script rather than from a copy, so removing the wait or dropping the count from
+  // the verdict is a change to this test.
+  const stage = script.slice(script.indexOf('if want_check save_document; then'));
+  const wait = stage.indexOf('wait_for_obstruction "$save_ref"');
+  const shot = stage.indexOf('shot save-dialog');
+  assert.ok(wait >= 0, 'the save_document stage must wait for the obstruction before photographing it');
+  assert.ok(shot > wait, 'the wait must come before the capture it is waiting for');
+  assert.match(stage, /after \$\{OBSTRUCTION_POLLS_USED\} polls over \$\(\(OBSTRUCTION_POLLS_USED \* OBSTRUCTION_POLL_SECONDS\)\) s/,
+    'the byte-identical verdict must name the polls and the seconds it waited');
+});
