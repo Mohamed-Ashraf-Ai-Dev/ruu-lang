@@ -165,8 +165,12 @@ fn main() {
     m += 1;
   }
   let h12 = physics::raycast(&w10, 0.0, 6.0, 0.0, 5.0) ?? physics::no_ray();
+  //    The hit point is geometry: the ground is a 20 x 1 box centred at y 10, so its face is 9.5, the box
+  //    comes to rest with its centre at 9.0, and its upper face - the one a ray from above meets - is at
+  //    exactly 8.5. Pinned at 1e-6; the 8.50494499771036 this read before the face manifold is the old
+  //    resting height, not a measurement of the cast.
   fails += check("a sleeping body is still hittable",
-    physics::is_sleeping(&w10, b10) && h12.body == b10 && near(h12.ny, -1.0, 1.0e-6),
+    physics::is_sleeping(&w10, b10) && h12.body == b10 && near(h12.y, 8.5, 1.0e-6) && near(h12.ny, -1.0, 1.0e-6),
     "asleep " + to_string(physics::is_sleeping(&w10, b10)) + " body " + to_string(h12.body) +
     " of " + to_string(b10) + " y " + to_string(h12.y) + " normal " + to_string(h12.ny) +
     " (ground " + to_string(g10) + ")");
