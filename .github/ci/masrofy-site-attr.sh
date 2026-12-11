@@ -71,18 +71,11 @@ run_site() {
   # so the run's own output is the whole buffer. Each step already saved its own capture, so nothing an
   # earlier step printed is lost by it.
   adbt logcat -c >/dev/null 2>&1 || true
-  # The clear is asserted, not assumed. On run 48755360208 it did not take, the next run's capture opened with the
-  # previous run's table-path line, and the step read another program's directory as this run's table. Two tries,
-  # then a named failure: a buffer that still holds another run's lines cannot say what this run printed.
-  for i in 1 2; do
-    n=$(adbt logcat -d 2>/dev/null | wc -l | tr -d ' ')
-    [ "$n" = "0" ] && break
-    adbt logcat -c >/dev/null 2>&1 || true
-    sleep 1
-  done
-  n=$(adbt logcat -d 2>/dev/null | wc -l | tr -d ' ')
-  [ "$n" = "0" ] \
-    || fail "the log buffer still held $n line(s) after two clears, so a line from an earlier run could be read as this run's and the $tag capture cannot be trusted"
+  # The clear is hygiene, not the guard. A first version of this asserted an EMPTY buffer after two clears and
+  # reddened both site pairs on run 48760680204 with "still held 101 line(s)": the device writes to logcat
+  # continuously, so an empty buffer is not a state this can reach. What has to be true instead is that the table
+  # this run is read from is the one ITS process wrote, which the path check below establishes.
+  adbt logcat -c >/dev/null 2>&1 || true
   adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adbt shell am start -n "$pkg/dev.ruu.app0.MainActivity" > "$SHOTS/site-$tag-start.txt" 2>&1 \
     || { cat "$SHOTS/site-$tag-start.txt"; fail "the $tag probe did not start"; }
@@ -94,9 +87,12 @@ run_site() {
   # so waiting for the one that carries lost= is waiting for the table to be complete.
   # Bounded by the clock, not by a count of polls: a device that stops answering makes every poll expensive,
   # and a loop that counts iterations then runs for hours instead of the four minutes it declares.
+  # The wait is for THIS run's own table path and terminator, not for any SITEINSTR line: on run 48755360208 a
+  # line left in the buffer from the previous run satisfied the wait and the table was read from the wrong
+  # directory. The package name in the path is what makes the line this run's.
   deadline=$(( $(date +%s) + 240 ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    adbt logcat -d 2>/dev/null | grep -q 'SITEINSTR lost=' && break
+    adbt logcat -d 2>/dev/null | grep -qE "SITEINSTR table rows=[0-9]+ path=.*/$pkg/" && break
     sleep 1
   done
   sleep 2
@@ -132,7 +128,7 @@ run_site() {
   else
     grep -oE 'SITELIVE [0-9]+ total=[0-9]+ live=[0-9]+' "$SHOTS/site-$tag-log.txt" | sort -u > "$SHOTS/site-$tag-sites.txt" || true
   fi
-  if ! grep -q 'SITEINSTR lost=' "$SHOTS/site-$tag-log.txt"; then
+  if ! grep -qE "SITEINSTR table rows=[0-9]+ path=.*/$pkg/" "$SHOTS/site-$tag-log.txt"; then
     echo "site-attr: the $tag run printed no SITEINSTR lost= line in 240 s. The device log it did leave, last 30 lines:"
     tail -30 "$SHOTS/site-$tag-log.txt"
     echo "site-attr: the process after the wait was '$(adbt shell pidof "$pkg" 2>/dev/null | tr -d '\r' | tr '\n' ' ')' and the log carried $(wc -l < "$SHOTS/site-$tag-log.txt") lines"
