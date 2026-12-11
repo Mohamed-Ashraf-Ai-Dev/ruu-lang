@@ -10,7 +10,8 @@
 //   node tests/run-tests.mjs tests/backend-wasm.test.js -- --test-reporter=tap
 //
 // Exit 0 only for a complete, fully passing run.
-import { spawn } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
+import { verdict } from '../tools/test-run-verdict.mjs';
 
 const argv = process.argv.slice(2);
 const split = argv.indexOf('--');
@@ -35,31 +36,32 @@ const TEST_TIMEOUT_MS = 1869000;
 if (!nodeFlags.some((f) => f.startsWith('--test-timeout'))) {
   nodeFlags.push(`--test-timeout=${TEST_TIMEOUT_MS}`);
 }
+// ONE FILE PER PROCESS, because a single child that is asked for 78 files and reports results for
+// none of them used to print "COMPLETE - 0 tests, 0 fail, 78 files asked": a batch that started and
+// reported nothing read as a pass. The count of files that reported their own summary now has to
+// match the count of files asked, and a batch with no results at all is red by name.
 console.log(`RUU-RUN: ${files.length} files asked, ceiling ${TEST_TIMEOUT_MS / 1000}s per test`);
-for (const f of files) console.log(`RUU-RUN: start ${f}`);
-
-const child = spawn(process.execPath, ['--test', '--test-concurrency=1', ...nodeFlags, ...files], {
-  stdio: ['inherit', 'pipe', 'inherit'],
-  env,
-});
-let tail = '';
-child.stdout.on('data', (chunk) => {
-  process.stdout.write(chunk);
-  tail = (tail + chunk.toString()).slice(-16384);
-});
-child.on('close', (code, signal) => {
-  const tests = tail.match(/^# tests (\d+)$/m);
-  const fails = tail.match(/^# fail (\d+)$/m);
-  const complete = code === 0 && tests !== null && fails !== null && fails[1] === '0';
-  if (complete) {
-    process.stdout.write(`RUU-RUN: COMPLETE - ${tests[1]} tests, 0 fail, ${files.length} files asked\n`);
-    process.exit(0);
-  }
-  const why = signal ? `killed by ${signal}` : `exit ${code}`;
-  process.stdout.write(
-    `RUU-RUN: INCOMPLETE - ${why}; ${tests ? `${tests[1]} tests` : 'no summary line'}, ` +
-      `${fails ? `${fails[1]} fail` : 'no fail line'}, ${files.length} files asked. ` +
-      `Nothing above this line is a pass.\n`,
-  );
-  process.exit(1);
-});
+const results = [];
+for (const f of files) {
+  console.log(`RUU-RUN: start ${f}`);
+  const r = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...nodeFlags, f], {
+    encoding: 'utf8', env, timeout: TEST_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024,
+  });
+  const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  process.stdout.write(r.stdout ?? '');
+  if (r.stderr) process.stderr.write(r.stderr);
+  const t = out.match(/^# tests (\d+)$/m);
+  const fa = out.match(/^# fail (\d+)$/m);
+  results.push(t && fa ? { file: f, reported: true, tests: Number(t[1]), fail: Number(fa[1]) } : { file: f, reported: false });
+}
+const v = verdict(files.length, results);
+if (v.complete) {
+  const zero = v.empty.length ? ` (${v.empty.length} file(s) reported 0 tests: ${v.empty.join(', ')})` : '';
+  process.stdout.write(`RUU-RUN: COMPLETE - ${v.tests} tests, 0 fail, ${files.length} files asked${zero}\n`);
+  process.exit(0);
+}
+process.stdout.write(
+  `RUU-RUN: INCOMPLETE - ${v.why.join('; ')}; ${v.tests} tests, ${files.length} files asked. ` +
+    `Nothing above this line is a pass.\n`,
+);
+process.exit(1);
