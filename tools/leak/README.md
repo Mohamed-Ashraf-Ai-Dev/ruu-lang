@@ -3,6 +3,9 @@
 Two LD_PRELOAD shims. They are the only things that produced the block counts quoted for the
 kitweb page work; without them a block number cannot be reproduced, so they live here.
 
+`INSTRUMENTS.md` says which of them sees which class of allocation, and why a reading that
+names one counter is a partial result rather than a verdict on a shape.
+
 ## mtrack_live.c - live blocks and bytes
 
     cc -shared -fPIC -O2 -o mtrack_live.so mtrack_live.c -ldl
