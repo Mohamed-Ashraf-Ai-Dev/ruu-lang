@@ -563,7 +563,8 @@ jobs:
       # measurement of this app and none of its numbers are quoted anywhere. continue-on-error keeps the
       # job list meaning something while the model is re-derived; the step still runs and still prints
       # its own refusal, so nothing is hidden. Un-mute only when the model reconciles inside the
-      # fraction it declares.
+      # fraction it declares. Rebuilt on a model that proves it is dividing something that draws, or
+      # deleted, by 2026-12-18: a muted job that nobody dates is a deleted job that still costs a slot.
       - name: Divide the paint between the drawing classes on the device
         if: ${{ always() && inputs.probe == 'true' }}
         continue-on-error: true
@@ -584,7 +585,9 @@ jobs:
       # slack the script declares before it runs. Deltas that exceed the whole saving are not measuring
       # what they claim, so the split is not reported and none of its numbers are quoted. The step still
       # runs and still prints its own refusal. Un-mute only when the deltas reconcile with the all-off
-      # saving inside that slack.
+      # saving inside that slack. Rebuilt or deleted by 2026-12-18 for the same reason as the step above:
+      # the class split is muted, not retired, and a mute without a date is how a model that has been
+      # wrong four runs running becomes furniture.
       - name: Divide the frame by switching the drawing classes off
         if: ${{ always() && inputs.probe == 'true' }}
         continue-on-error: true
