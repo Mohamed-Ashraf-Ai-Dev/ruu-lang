@@ -336,7 +336,7 @@ echo "leak-slope: nopaint control $NOPAINT_APK, the same 600 iterations with the
 run_one "$NOPAINT_APK" ctl "$PKG_CTL" yes
 require_lines ctl
 split_of ctl
-grep -q '^mem mode nopaint$' "$SHOTS/slope-ctl.txt" \
+grep -q '^mem mode nopaint frames 600$' "$SHOTS/slope-ctl.txt" \
   || fail "the control run's mode line does not read nopaint, so the run that was supposed to present without drawing is not that program"
 # The control has to have run frames. The control it replaces (nodraw) ran its 600 iterations inside one
 # millisecond, and its zero was the growth of a program that finished before the sampler could read it. A
