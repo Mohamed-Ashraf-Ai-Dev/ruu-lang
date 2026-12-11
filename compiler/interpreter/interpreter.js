@@ -783,8 +783,13 @@ export class Interp {
       case 'OptionalPattern': return v !== null && this.matches(p.elems[0], v, own);
       case 'VariantPattern':
         return v.tag === p.path[p.path.length - 1] && p.elems.every((sp, i) => this.matches(sp, v.vals[i], own));
+      // A pattern kind the interpreter does not know used to answer "does not match", which is an
+      // answer about the value when the truth is that nobody asked the pattern. The arm then falls
+      // through to another arm, or to the non-exhaustive trap, and the program reports a value the
+      // author never wrote. Stop instead: the kinds are closed in the parser.
+      default:
+        throw new Trap('match', `the interpreter has no case for a '${p?.type}' pattern: add one, because a pattern nobody evaluates answers "does not match" for every value`, p);
     }
-    return false;
   }
 
   unary(e) {
