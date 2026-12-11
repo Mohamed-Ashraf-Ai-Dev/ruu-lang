@@ -1,0 +1,26 @@
+// A method that STORES its string parameter in its own field must not have that argument freed by the
+// caller: the analysis has to call it escapes, and the stored bytes must still be right after the call.
+struct Holder {
+  pad: int32,
+  kept: string,
+}
+
+impl Holder {
+  fn keep(&mut self, s: string) {
+    self.kept = s;
+  }
+  fn len_of(&self, s: string) -> int32 {
+    return len(s) as int32;
+  }
+}
+
+fn main() {
+  var h = Holder { pad: 3, kept: "none" };
+  var i: int32 = 0;
+  while i < 5 {
+    h.keep("value-" + to_string(i));
+    print(h.kept);
+    print(to_string(h.len_of("abc" + to_string(i))));
+    i += 1;
+  }
+}
