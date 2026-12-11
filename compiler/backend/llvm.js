@@ -3386,6 +3386,13 @@ const SITES_RT_C = String.raw`
 #define RUUS_SITES 8192
 static struct { void *p; int id; } ruus_tab[RUUS_CAP];
 static unsigned long long ruus_cnt[RUUS_SITES], ruus_live[RUUS_SITES];
+// A block the table could not record. The table is a registry, not an accumulator: a block that is not
+// in it is invisible to the live walk, so the live column under-counts and says nothing about it. That
+// is the second way this instrument answered confidently and wrongly, after the doubling, and the
+// answer is the same as everywhere else in this tree - say it out loud rather than return a number
+// that looks fine. The count is printed with the table, and a reader that sees it must refuse the
+// live column rather than use it.
+static unsigned long long ruus_lost;
 void ruu_site_drop(void *p);
 void ruu_site_note(void *p, long long id) {
   if (!p || id < 0 || id >= RUUS_SITES) return;
@@ -3396,6 +3403,7 @@ void ruu_site_note(void *p, long long id) {
     if (ruus_tab[j].p == p) return;
     if (!ruus_tab[j].p) { ruus_tab[j].p = p; ruus_tab[j].id = (int)id; return; }
   }
+  ruus_lost++;
 }
 // The runtime frees blocks inside its own C (a Vec that grows frees its old buffer), so the IR
 // alone cannot see every free. free() is defined here to drop the block first: the executable's
@@ -3442,6 +3450,12 @@ void ruu_site_dump(void) {
     snprintf(line, sizeof line, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
     RUUS_EMIT(line);
   }
+  // Printed last, and printed whether or not anything was lost, so a reader can tell a clean table
+  // from a truncated one without knowing what the count should have been. A non-zero value means the
+  // live column is a lower bound and no share may be taken from it.
+  snprintf(line, sizeof line, "SITEINSTR lost=%llu cap=%u%s\n", ruus_lost, (unsigned)RUUS_CAP,
+           ruus_lost ? " UNRELIABLE: the survivor table was full, so the live column under-counts" : "");
+  RUUS_EMIT(line);
 }
 
 __attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump(); }
