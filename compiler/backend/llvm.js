@@ -22,6 +22,7 @@
 // a user enum and the rest of the list in docs/BACKENDS.md) are refused with a located error.
 
 import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee } from '../../tools/leak/owned_returns.mjs';
+import { classifyParamNode, BORROW_READ, BORROW_STORE } from '../analysis/param_escape.js';
 import { profile, ModeError } from './modes.js';
 import { writeFileSync, readFileSync, copyFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -990,6 +991,23 @@ function withCtx(g, name, f) {
   (g._ctx ??= []).push(name);
   try { return f(); } finally { g._ctx.pop(); }
 }
+// Does this call site's callee merely BORROW the string at argument i? The proof is the parameter
+// analysis over the callee's own body (compiler/analysis/param_escape.js): a callee that returns the
+// pointer, stores it where it outlives the call, captures it in a closure that leaves, or hands it to
+// something the analysis cannot see is not a borrow, and an invisible callee is never a borrow.
+function stringBorrowArg(g, callNode, i) {
+  const c = callNode && callNode.callee;
+  if (!c || c.type !== 'Path' || !Array.isArray(c.segments)) return false;
+  const decl = g.fnByName?.get(qkey(g, c.segments));
+  if (!decl || !decl.body) return false;
+  const cls = classifyParamNode(decl, i, (call) => {
+    const cc = call && call.callee;
+    if (!cc || cc.type !== 'Path' || !Array.isArray(cc.segments)) return null;
+    return g.fnByName?.get(qkey(g, cc.segments)) ?? null;
+  });
+  return cls === BORROW_READ || cls === BORROW_STORE;
+}
+
 function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null) {
   return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField));
 }
@@ -7282,6 +7300,13 @@ class FnGen {
       append = this.reg();
       this.ins(`  ${append} = alloca [4 x i64], align 8`); // the state cell lives in the frame (hoisted to entry): no heap block per let
       this.ins(`  store ptr null, ptr ${append}`);
+      // THE FRAME CELL TAKES THE VALUE, exactly as the promoted cell above does. Without this the
+      // record never owned anything on this path: the release at the cell's end freed nothing, so a
+      // binding of a computed string had no owner at all and leaked one block per iteration with no
+      // call in sight. The invariant is the one already written for the promoted path: the record owns
+      // a fresh value, any read that hands the pointer out clears the record (share_local), and the
+      // release frees only what the record still owns.
+      if (v.fresh) this.ins(`  call void @ruu_rt_local_take(ptr ${append}, ptr ${v.text})`);
     }
     this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false, varOwnFields: v.varOwnFields ?? null });
   }
@@ -10139,7 +10164,11 @@ FnGen.prototype.call = function (e) {
     }
     if (sig.cabi) return this.cCall(sig, e);
     const args = sig.params.map((p, i) => {
+      const argNode = e.args[i];
+      const prevBorrow = this.nonRetainingRead;
+      if (argNode && argNode.type === 'Path' && stringBorrowArg(this.g, e, i)) this.nonRetainingRead = true;
       let v = this.expr(e.args[i]);
+      this.nonRetainingRead = prevBorrow;
       // Passing a plain value where the parameter is ?T wraps it as some; a concrete
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
