@@ -180,7 +180,7 @@ if [ -n "${D1:-}" ] && [ -n "${D2:-}" ]; then
   else
     echo "leak-slope: canvas cut, scale 3 and scale 1 do separate on medians ($M3 against $M1)"
     if [ -n "${M2:-}" ]; then
-      awk -v g1="$M1" -v g2="$M2" -v g3="$M3" -v lim="$CANVAS_LINE_RESIDUAL" 'BEGIN {
+      awk -v g1="$M1" -v g2="$M2" -v g3="$M3" -v lim="$CANVAS_LINE_RESIDUAL" -v n="$REPEATS" 'BEGIN {
         pred = g1 + (g3 - g1) * 3.0 / 8.0;
         res = g2 - pred;
         frac = (g3 > 0) ? res / g3 : 0;
@@ -191,7 +191,7 @@ if [ -n "${D1:-}" ] && [ -n "${D2:-}" ]; then
         } else {
           b = (g3 - g1) / 8.0;
           a = g1 - b;
-          printf "leak-slope: canvas cut, growth is a + b times area within the declared %.0f%%: about %.0f bytes a frame that does not move with the canvas and about %.0f that does at scale 3, both from medians of %d runs\n", lim * 100, a, b * 9, REPEATS;
+          printf "leak-slope: canvas cut, growth is a + b times area within the declared %.0f%%: about %.0f bytes a frame that does not move with the canvas and about %.0f that does at scale 3, both from medians of %d runs\n", lim * 100, a, b * 9, n;
         }
       }'
     fi
