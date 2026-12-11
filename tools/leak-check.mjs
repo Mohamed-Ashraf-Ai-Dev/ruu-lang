@@ -143,6 +143,8 @@ const SHAPES = [
   // is the first row where the exact counter is the only reader that can see the defect and the backstop
   // is marginal at best. It is the concrete case for carrying both readers, not the hypothetical one.
   { shape: 'stringarg', declAllocs: 2, expect: 'freed', declBlocks: 0, declBytes: 0, src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg', String(k)], what: 'a string passed to a function (freed: the caller releases a fresh argument the callee only borrows; was 1 block / 8 B per call before that free was armed)' },
+  { shape: 'stringarg-method', declAllocs: 2, expect: 'freed', declBlocks: 0, declBytes: 0, src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg-method', String(k)], what: 'a string built in the argument position and passed to a METHOD (the caller releases it: the method is a named callee, so its body proves the borrow)' },
+  { shape: 'stringarg-fnvalue', declAllocs: 2, expect: 'freed', declBlocks: 0, declBytes: 0, src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg-fnvalue', String(k)], what: 'RED ON PURPOSE: a string built in the argument position and passed through a FUNCTION VALUE - nothing names the callee at the call site, so no borrow can be proved and the caller releases nothing' },
   { shape: 'veccallback', declAllocs: 3, expect: 'freed', what: 'a Vec passed to a closure' },
   // THE OWNERSHIP ROWS. The rule they test is in examples/leak/ownership.ruu's header with the measured
   // table: the caller owns and frees the block it passed, and a callee that keeps the argument copies it

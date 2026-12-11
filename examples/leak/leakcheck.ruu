@@ -9,6 +9,7 @@
 //
 // usage: leakcheck <shape> <n>          (needs --cap=args)
 // shapes: vecint string vecstring structstring closurevec movevec vecgrow vecvec stringarg veccallback
+//         stringarg-method stringarg-fnvalue
 //         bytes-concat bytes-repeat bytes-zero bytes-copy
 
 struct Point {
@@ -104,6 +105,30 @@ fn veccallback(n: int32) {
   if take(v) == 0 { print("never"); }
 }
 
+// A string built in the ARGUMENT POSITION and passed to a METHOD. The method is a named callee, so its
+// body can prove whether it borrows the parameter; this shape exists so the method emitter's own
+// argument loop is measured instead of assumed.
+struct ArgTaker {
+  pad: int32,
+}
+
+impl ArgTaker {
+  fn len_of(&self, s: string) -> int32 { return len(s) as int32; }
+}
+
+fn stringargmethod(n: int32) {
+  let t = ArgTaker { pad: n };
+  if t.len_of("a" + to_string(n)) == 0 { print("never"); }
+}
+
+// A string built in the ARGUMENT POSITION and passed through a FUNCTION VALUE. Nothing names the callee
+// at the call site, so no borrow can be proved for it and the caller releases nothing: this row is red
+// on purpose and its declaration says so in one sentence.
+fn stringargfnvalue(n: int32) {
+  let take = |s: string| { return len(s) as int32; };
+  if take("a" + to_string(n)) == 0 { print("never"); }
+}
+
 // THE BYTES NATIVES WHOSE EVERY RETURN PATH BUILDS A NEW BLOCK: binary::concat, binary::repeat and
 // binary::zero each allocate their own block (bin_new) and copy into it, so the caller's binding owns
 // what comes back. They were outside FRESH_BYTES_NATIVES because the derivation could not see a block
@@ -163,6 +188,10 @@ fn main() -> Result<()> {
     while i < n { stringarg(i); i += 1; }
   } else if shape == "veccallback" {
     while i < n { veccallback(i); i += 1; }
+  } else if shape == "stringarg-method" {
+    while i < n { stringargmethod(i); i += 1; }
+  } else if shape == "stringarg-fnvalue" {
+    while i < n { stringargfnvalue(i); i += 1; }
   } else if shape == "bytes-concat" {
     while i < n { bytesconcat(src, i); i += 1; }
   } else if shape == "bytes-repeat" {
