@@ -1,0 +1,16 @@
+// A string local declared in a callee's base block, whose value the return does not name: the
+// return hands back the LENGTH, so `s` is dead at the ret and nothing else has seen it.
+// The local the return names is a different case and must stay unfreed - retparam.ruu, under
+// tests/base-scope-return, pins that one.
+fn g(n: int64) -> int64 {
+  let s = to_string(n);
+  return (len(s) as int64);
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 { acc = acc + g(i); i = i + 1; }
+  // The work guard: a folded loop would measure nothing and read zero on both sides.
+  print(to_string(acc));
+}

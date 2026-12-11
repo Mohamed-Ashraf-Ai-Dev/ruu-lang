@@ -1,0 +1,14 @@
+// The control: the same work with no call in it, so the free is already emitted by the block's
+// own scope-end path. It must read 0.00 on every tree, or the change reached into a path that
+// already worked.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let a = to_string(i);
+    let b = a + ":";
+    acc = acc + (len(b) as int64);
+    i = i + 1;
+  }
+  print(to_string(acc));
+}
