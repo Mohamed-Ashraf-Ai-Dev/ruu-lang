@@ -1,0 +1,106 @@
+// tickprobe: does a settled screen still ask for a frame?
+//
+// The emulator says the statistics screen paints about 190 frames with no input arriving, and the frame
+// line says the request comes from tick() rather than from an event. tick() has seven branches that set
+// need_draw and every one of them clamps to its end value, so on a settled screen all seven should be
+// false. This probe runs the real tick() on a settled app with a steady clock and prints, every tick,
+// which branch asked and what the animated values are. A branch that is still asking after a second of
+// ticks is the defect, named.
+import state;
+import core;
+
+fn main() {
+  let h: int32 = 780;
+  var a = state::new_app();
+  a.today = 20261209;
+  a.mk = 202612;
+  core::seed(&mut a.st, a.today);
+  a.st.seen = true;
+  a.screen = 1;
+  a.from = 1;
+  // Settled: every animation at its end value, nothing pending.
+  a.trans = 1000;
+  a.toast_ms = 0;
+  a.ring_t = 1000;
+  a.bars_t = 1000;
+  a.theme_t = if a.st.dark { 1000 } else { 0 };
+  a.digits_t = if a.st.arabic { 1000 } else { 0 };
+  a.scroll_v = 0;
+  a.need_draw = false;
+  a.need_why = 0;
+  var t: int64 = 1000000;
+  var asking: int64 = 0;
+  var first_why: int64 = 0;
+  var i: int64 = 0;
+  let n: int64 = 240;   // 240 ticks at 16 ms is 3.8 seconds of a still screen
+  while i < n {
+    t += 16;
+    a.need_draw = false;
+    a.need_why = 0;
+    state::tick(&mut a, t, h);
+    if a.need_draw {
+      asking += 1;
+      if first_why == 0 { first_why = a.need_why; }
+    }
+    i += 1;
+  }
+  print("tickprobe ticks=" + to_string(n) + " asked=" + to_string(asking) + " first_why=" + to_string(first_why)
+        + " trans=" + to_string(a.trans) + " toast_ms=" + to_string(a.toast_ms) + " ring_t=" + to_string(a.ring_t)
+        + " bars_t=" + to_string(a.bars_t) + " theme_t=" + to_string(a.theme_t) + " digits_t=" + to_string(a.digits_t)
+        + " scroll_v=" + to_string(a.scroll_v) + " dark=" + to_string(if a.st.dark { 1 } else { 0 })
+        + " arabic=" + to_string(if a.st.arabic { 1 } else { 0 }));
+  if asking == 0 {
+    print("tickprobe PASS a settled statistics screen asks for no frame");
+  } else {
+    print("tickprobe FAIL a settled statistics screen asked for a frame on " + to_string(asking) + " of " + to_string(n) + " ticks, branch " + to_string(first_why));
+  }
+
+  // Every animation, started from the middle, has to end. An animation whose termination depends on the
+  // clock advancing is a latent version of the same bug: the next caller that passes a zero delta leaves
+  // it asking for a frame forever. Each case starts one animation mid-flight, ticks with a real 55 ms
+  // delta, and counts the ticks until nothing is asking.
+  var branch: int64 = 1;
+  var failures: int64 = 0;
+  while branch <= 7 {
+    var b = state::new_app();
+    b.today = 20261209;
+    b.mk = 202612;
+    core::seed(&mut b.st, b.today);
+    b.st.seen = true;
+    b.screen = 1;
+    b.from = 1;
+    b.trans = 1000; b.toast_ms = 0; b.ring_t = 1000; b.bars_t = 1000;
+    b.theme_t = if b.st.dark { 1000 } else { 0 };
+    b.digits_t = if b.st.arabic { 1000 } else { 0 };
+    b.scroll_v = 0;
+    if branch == 1 { b.trans = 0; }
+    if branch == 2 { b.toast_ms = 1800; }
+    if branch == 3 { b.ring_t = 0; b.screen = 0; }
+    if branch == 4 { b.bars_t = 0; }
+    if branch == 5 { b.theme_t = if b.st.dark { 0 } else { 1000 }; }
+    if branch == 6 { b.digits_t = if b.st.arabic { 0 } else { 1000 }; }
+    if branch == 7 { b.scroll_v = 4000; }
+    var tt: int64 = 2000000;
+    var settled_at: int64 = 0 - 1;
+    var k: int64 = 0;
+    while k < 400 {
+      tt += 55;
+      b.need_draw = false;
+      state::tick(&mut b, tt, h);
+      if !b.need_draw { settled_at = k + 1; k = 400; }
+      k += 1;
+    }
+    if settled_at < 0 {
+      print("tickprobe FAIL branch " + to_string(branch) + " never settled in 400 ticks of 55 ms");
+      failures += 1;
+    } else {
+      print("tickprobe branch " + to_string(branch) + " settled after " + to_string(settled_at) + " ticks");
+    }
+    branch += 1;
+  }
+  if failures == 0 {
+    print("tickprobe PASS every animation ends when the clock advances");
+  } else {
+    print("tickprobe FAIL " + to_string(failures) + " animation(s) never end");
+  }
+}
