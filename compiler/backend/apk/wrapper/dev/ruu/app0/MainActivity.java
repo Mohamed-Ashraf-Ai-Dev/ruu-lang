@@ -519,6 +519,55 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }, "ruu-sfxq").start();
   }
 
+  // Allocation sampler, off unless files/alloc-sample.txt exists.
+  //
+  // WHY A COUNTER AND NOT A PROFILER. A heap SIZE cannot answer "what allocates": at 137 ms a frame a
+  // 600-frame window is 85 seconds, ART collects inside it, and the collection removes more than the
+  // growth adds - three comparisons of heap sizes refused for that reason. A heap profiler would count
+  // allocations instead, but heapprofd cannot attach to this app: a release APK is deliberately not
+  // debuggable and carries no <profileable>. Debug.getGlobalAllocSize() is the total bytes the Java
+  // heap has allocated since process start, so it only ever rises and no collection can hide anything.
+  //
+  // WHAT TWO RUNS OF IT SETTLE. The same loop at two frame periods: bytes a SECOND flat across them is
+  // a Java timer on a wall-clock cadence, bytes a FRAME flat is the frame's own path. Both outcomes are
+  // answers, and the first one means the "kB a frame" this probe has read all day is a rate divided by
+  // a frame count rather than a frame cost.
+  //
+  // IT MEASURES ITSELF TOO. Every sample builds a string, and that allocation lands in the same
+  // counter. Each line carries the bytes and objects its own message cost, read before the log call,
+  // so the sampler's share can be subtracted instead of assumed small. Log.i itself writes to a native
+  // ring buffer and is not in that figure. Both clocks are printed so a sample can be placed against
+  // the probe's own bt stamps: t is elapsedRealtime, the clock the probes print.
+  // It is on for the two rate probe packages (com.moashraf.masrofy.ratefast and .rateslow, the no-paint
+  // loop at two frame periods) and for any build that carries files/alloc-sample.txt, and for nothing
+  // else: the shipped package name ends in neither suffix, so a delivered APK never starts this thread
+  // and never pays for it. The package name is the reliable of the two - a file written into another
+  // uid's directory as root may not be visible to the app under SELinux.
+  private void startAllocSampler() {
+    String pn = getPackageName();
+    boolean byName = pn != null && (pn.endsWith(".ratefast") || pn.endsWith(".rateslow"));
+    // The flag file is looked for defensively: a probe that crashed here because the files directory
+    // was not there yet would be a probe that changed what it measures.
+    boolean byFile = false;
+    try { byFile = new File(getFilesDir(), "alloc-sample.txt").exists(); } catch (Throwable ignored) { }
+    if (!byName && !byFile) return;
+    Thread t = new Thread(() -> {
+      for (;;) {
+        long a0 = android.os.Debug.getGlobalAllocSize();
+        long c0 = android.os.Debug.getGlobalAllocCount();
+        long el = android.os.SystemClock.elapsedRealtime();
+        long up = android.os.SystemClock.uptimeMillis();
+        String s = "alloc t " + el + " up " + up + " bytes " + a0 + " count " + c0;
+        long a1 = android.os.Debug.getGlobalAllocSize();
+        long c1 = android.os.Debug.getGlobalAllocCount();
+        android.util.Log.i("ruu", s + " self " + (a1 - a0) + " selfc " + (c1 - c0));
+        try { Thread.sleep(100); } catch (Throwable ignored) { return; }
+      }
+    }, "ruu-alloc");
+    t.setDaemon(true);
+    t.start();
+  }
+
   private void drainSfxQueue() {
     java.io.File dir = getFilesDir();
     java.io.File[] fs = dir.listFiles((d, n) -> n.startsWith("sfx_q_") && n.endsWith(".txt"));
@@ -3167,6 +3216,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       return true;
     });
     startSfxQueue();
+    startAllocSampler();
     handler.postDelayed(new Runnable() {
       public void run() {
         // Each handler is caught on its own. A service that throws used to take the whole loop with

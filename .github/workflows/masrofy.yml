@@ -722,6 +722,21 @@ jobs:
         run: |
           bash .github/ci/masrofy-heap-trace.sh
 
+      # The allocation counter, which is the instrument that replaces the profiler rather than another
+      # attempt at it. A heap SIZE cannot answer "what allocates" (three refusals), and heapprofd cannot
+      # attach to a release APK that carries no <profileable> (three more). Debug.getGlobalAllocSize()
+      # only ever rises, so a collection cannot hide anything, and two frame periods separate a timer
+      # from a per-frame cost. Both outcomes are answers and the step prints whichever it got.
+      - name: Measure which path allocates the presenting loop's heap, at two frame periods
+        if: ${{ always() && inputs.probe == 'true' }}
+        continue-on-error: true
+        env:
+          SHOTS: shots
+          ALLOC_APK_FAST: ${{ env.RATE_APK_FAST }}
+          ALLOC_APK_SLOW: ${{ env.RATE_APK_SLOW }}
+        run: |
+          bash .github/ci/masrofy-alloc-rate.sh
+
       - name: Attribute the per-frame allocations to sites in the presenting loop, on the device
         if: ${{ always() && inputs.probe == 'true' }}
         continue-on-error: true
