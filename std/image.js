@@ -30,3 +30,9 @@ export function register(reg) {
   reg.define('img::blit_rect_scaled', 11, safe(native));
   reg.define('img::free', 1, safe(native));
 }
+
+// The functions this module cannot serve on the interpreter or the js backend, and why. ONE
+// place for the sentence: the run-time trap and the build refusal both read this list, so the
+// two cannot drift apart.
+export const UNAVAILABLE_REASON = "stb_image is native to the llvm backend";
+export const UNAVAILABLE = ['img::blit', 'img::blit_rect', 'img::blit_rect_scaled', 'img::decode', 'img::free', 'img::height', 'img::px', 'img::width'];
