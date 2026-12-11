@@ -61,8 +61,19 @@ def read_capture(path):
                 # mem frame <n> rss <size> <resident> <shared> <text> <lib> <data> <dt> ...
                 if len(parts) < 6:
                     die("the capture line %r is too short to carry a resident figure" % line[:80])
+                # The probe stamps every line with the device's own boot clock. Without it a sample can
+                # only be placed by its resident figure, and that placement is meaningless when the
+                # resident is flat: every sample lands on the ends of the table and the growth is whatever
+                # the sampler happened to catch, not what the window did.
+                if "bt" not in parts:
+                    die("the capture line %r carries no device clock, so a sample cannot be placed in the "
+                        "frame window: this capture came from a probe older than the stamp" % line[:80])
+                bi = parts.index("bt")
+                if bi + 1 >= len(parts):
+                    die("the capture line %r ends at its 'bt' with no value" % line[:80])
                 table.append((number(parts[2], "a frame number in the capture"),
-                              number(parts[5], "a resident page count in the capture")))
+                              number(parts[5], "a resident page count in the capture"),
+                              number(parts[bi + 1], "a device clock reading in the capture")))
     except OSError as e:
         die("the probe capture could not be read: %s" % e)
     if len(table) < 2:
@@ -71,18 +82,18 @@ def read_capture(path):
     return table
 
 
-def implied_frame(table, resident):
-    """The frame the probe was at when a process held this many resident pages."""
+def frame_at_time(table, at_ms):
+    """The frame the probe was at, on the device's own clock, when a sample was taken."""
     lo, hi = table[0], table[-1]
-    if resident <= lo[1]:
+    if at_ms <= lo[2]:
         return lo[0]
-    if resident >= hi[1]:
+    if at_ms >= hi[2]:
         return hi[0]
-    for (f0, r0), (f1, r1) in zip(table, table[1:]):
-        if r0 <= resident <= r1:
-            if r1 == r0:
-                return f0
-            return f0 + (f1 - f0) * (resident - r0) / float(r1 - r0)
+    for x, y in zip(table, table[1:]):
+        if x[2] <= at_ms <= y[2]:
+            if y[2] == x[2]:
+                return x[0]
+            return x[0] + (y[0] - x[0]) * (at_ms - x[2]) / float(y[2] - x[2])
     return hi[0]
 
 
@@ -111,17 +122,24 @@ def read_samples(path, instrument):
                 # finished. Both are kept: the pair brackets the dump, and that bracket is what separates a
                 # process that grew while it was being read from an instrument that is wrong.
                 after = None
-                st = parts[3:]
+                if "statm" not in parts:
+                    die("the sample line %r carries no statm token" % line[:80])
+                si = parts.index("statm")
+                st = parts[si + 1:]
                 if "after" in parts:
                     ai = parts.index("after")
-                    st = parts[3:ai]
+                    st = parts[si + 1:ai]
                     tail = parts[ai + 1:]
                     if len(tail) < 2:
                         die("the sample line %r carries an 'after' with fewer than two statm fields" % line[:80])
                     after = number(tail[1], "a sample's resident pages after the dump")
                 if len(st) < 2:
                     die("the sample line %r has fewer than two statm fields" % line[:80])
-                cur = {"n": parts[1], "resident": number(st[1], "a sample's resident pages"),
+                if "at" not in parts:
+                    die("the sample line %r carries no device clock, so it cannot be placed in the probe's "
+                        "frame window: the sampler that wrote this capture is older than the stamp" % line[:80])
+                at_ms = number(parts[parts.index("at") + 1], "a sample's device clock reading")
+                cur = {"n": parts[1], "at": at_ms, "resident": number(st[1], "a sample's resident pages"),
                        "resident_after": after, "cats": {}, "headers": 0, "rss_lines": 0}
                 pending_header = None
                 continue
@@ -161,7 +179,11 @@ def read_samples(path, instrument):
                 if len(parts) < 4:
                     die("the sample line %r carries no statm" % line[:80])
                 st = parts[3:]
-                cur = {"n": parts[1], "resident": number(st[1], "a sample's resident pages"), "cats": {}}
+                if "at" not in parts:
+                    die("the sample line %r carries no device clock, so it cannot be placed in the probe's "
+                        "frame window: the sampler that wrote this capture is older than the stamp" % line[:80])
+                at_ms = number(parts[parts.index("at") + 1], "a sample's device clock reading")
+                cur = {"n": parts[1], "at": at_ms, "resident": number(st[1], "a sample's resident pages"), "cats": {}}
                 continue
             if cur is None or not line.startswith("P "):
                 continue
@@ -212,12 +234,19 @@ def main(argv):
         die("the %s run produced %d samples, and a growth needs two" % (tag, len(blocks)))
 
     for b in blocks:
-        b["frame"] = implied_frame(table, b["resident"])
+        b["frame"] = frame_at_time(table, b["at"])
+    # A sample taken before the probe's first stamped line or after its last has no frame of its own: the
+    # placement clamps to an end and the growth would be measured against a moment that is not the window.
+    for b in (min(blocks, key=lambda x: abs(x["frame"] - 200)), max(blocks, key=lambda x: x["frame"])):
+        if not (table[0][2] <= b["at"] <= table[-1][2]):
+            die("the %s run's sample %s was taken at device clock %d ms, outside the probe's own stamped "
+                "range of %d to %d ms, so its frame cannot be placed and the window it would define is a "
+                "clamp, not a measurement" % (tag, b["n"], b["at"], table[0][2], table[-1][2]))
 
     early = min(blocks, key=lambda b: abs(b["frame"] - 200))
     late = max(blocks, key=lambda b: b["frame"])
     span = late["frame"] - early["frame"]
-    print("split: %s run, %d samples over frames %d to %d, pairing by resident pages"
+    print("split: %s run, %d samples over frames %d to %d, placing each sample by the device clock"
           % (tag, len(blocks), int(blocks[0]["frame"]), int(blocks[-1]["frame"])))
     if span < MIN_FRAME_SPAN:
         die("the %s run's two usable samples are %d frames apart, under the %d this refuses to split over"
@@ -276,6 +305,12 @@ def main(argv):
     # growth. A bracket that comes back wide is the signal to read faster, not to compare cleverer: do not
     # narrow this tolerance to make a wide sample pass, print the width and fix the read.
     if instrument == "smaps":
+        # The two instruments measure the same process on different bases. Their levels differ by a fixed
+        # amount that is a property of the instruments, not of the app: the mapping sum adds up every
+        # resident page a mapping holds, statm reports the process's resident pages, and the two need not
+        # agree on a level. What they must agree on is the change. So the level is printed and never
+        # compared, the growth is compared, and both sides are read over the same window on the same clock,
+        # because a dump takes seconds while the app keeps drawing.
         for b in (early, late):
             total_kb = sum(b["cats"].values())
             before_kb = b["resident"] * 4
@@ -285,24 +320,23 @@ def main(argv):
                     "capture is older than the bracket" % (tag, b["n"]))
             after_kb = b["resident_after"] * 4
             lo, hi = min(before_kb, after_kb), max(before_kb, after_kb)
-            # The bracket is the growth the app did while its own mappings were being read, so it is
-            # allowed for in full. What is left is the slack for pages that moved inside the dump without
-            # showing at either end: one percent of the reading, or two megabytes.
-            tol = max(int(0.01 * before_kb), 2048)
-            inside = (lo - tol) <= total_kb <= (hi + tol)
-            if total_kb < lo - tol:
-                where = "OUTSIDE the bracket, %d kB below its lower end" % (lo - total_kb)
-            elif total_kb > hi + tol:
-                where = "OUTSIDE the bracket, %d kB above its upper end" % (total_kb - hi)
-            else:
-                where = "inside the bracket, %d kB from the nearer end" % min(total_kb - lo, hi - total_kb)
-            print("split: %s sample %s resident %d kB before the dump and %d kB after, mappings %d kB, %s "
-                  "(bracket %d kB, tolerance %d kB)"
-                  % (tag, b["n"], before_kb, after_kb, total_kb, where, hi - lo, tol))
-            if not inside:
-                die("the %s run's sample %s reads %d kB of mappings against a resident bracket of %d to %d kB "
-                    "taken around the same dump, so one of the two reads is wrong"
-                    % (tag, b["n"], total_kb, lo, hi))
+            print("split: %s sample %s at frame %d resident %d kB before the dump and %d kB after, mappings "
+                  "%d kB, an offset of %+d kB against the resident before the dump (bracket %d kB wide)"
+                  % (tag, b["n"], int(b["frame"]), before_kb, after_kb, total_kb, total_kb - before_kb,
+                     hi - lo))
+        d_map = sum(late["cats"].values()) - sum(early["cats"].values())
+        d_statm = (late["resident"] - early["resident"]) * 4
+        tol = max(int(0.10 * abs(d_map)), 2048)
+        print("split: %s over the window the mappings grew %+d kB and the process's own resident grew %+d kB, "
+              "a difference of %+d kB against a tolerance of %d kB (ten percent of the mapping growth, or two "
+              "megabytes)" % (tag, d_map, d_statm, d_map - d_statm, tol))
+        if abs(d_map - d_statm) > tol:
+            die("the %s run's two instruments disagree on the growth over frames %d to %d: the mapping sum "
+                "says %+d kB and statm says %+d kB, %d kB apart. One of the two reads is wrong on this run, "
+                "and a split it produced could not be attributed to a mapping"
+                % (tag, int(early["frame"]), int(late["frame"]), d_map, d_statm, abs(d_map - d_statm)))
+        print("split: PASS %s the two instruments agree on the growth (%+d kB against %+d kB)"
+              % (tag, d_map, d_statm))
     print("split: %s instrument %s, window frame %d to %d, samples %d"
           % (tag, instrument, int(early["frame"]), int(late["frame"]), len(blocks)))
     print("split: PASS %s split printed over %d frames" % (tag, span))

@@ -84,9 +84,9 @@ fn main() {
     }
   }
   print("mem mode " + mode + " frames " + to_string(frames) + " scale " + to_string(scale));
-  print("mem start " + rss_raw());
+  print("mem start " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
   var c = gfx::new_canvas_scaled(360, 687, scale as int32);
-  print("mem canvas " + rss_raw());
+  print("mem canvas " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
   var i: int64 = 0;
   while i < frames {
     app::frame(&mut c, &fo, &a, 360, 687);
@@ -95,12 +95,12 @@ fn main() {
     // frame counts, and a probe that prints memory once cannot be subtracted from anything. The
     // cache counters ride along because a rise that is the glyph-mask or shadow cache filling is not
     // a leak, and the line has to say which one it is.
-    if i % 100 == 0 { print("mem frame " + to_string(i) + " rss " + rss_raw() + " shadow " + gfx::shadow_stats() + " mask " + shapedraw::mask_stats() + " memo " + shape::memo_stats()); }
+    if i % 100 == 0 { print("mem frame " + to_string(i) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms()) + " shadow " + gfx::shadow_stats() + " mask " + shapedraw::mask_stats() + " memo " + shape::memo_stats()); }
   }
   // The site table is printed by a destructor, and on Android the process does not end when main
   // returns: the activity keeps it alive until it is killed, and a killed process runs no
   // destructors. Exiting here is what makes the table exist at all on a device.
-  print("mem done " + rss_raw());
+  print("mem done " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
   // Ask the allocation-site instrument for its table. An Android app cannot exit, so a destructor
   // never runs there; this line is how the table gets printed on a device. In a build without the
   // instrument it does nothing.
