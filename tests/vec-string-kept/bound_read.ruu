@@ -1,0 +1,10 @@
+// Control 1: the element read is BOUND to a name, so the value can outlive the read and the Vec
+// must not free its slots. A rule that allowed every element read would free the slot under `t`.
+fn main() -> Result<()> {
+  var v: Vec<string> = Vec::new();
+  var s = to_string(7);
+  v.push(s);
+  var t = v[0];
+  print("t=" + t);
+  return core::ok(());
+}

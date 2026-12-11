@@ -1,0 +1,26 @@
+// The dangerous shape of the same widening: the argument is a call result whose block is a LOCAL's
+// block, moved into the passthrough and handed back. The callee frees it. The caller must not free
+// it a second time at the end of the block, and must not read it.
+//
+// This is the row that can fail: if the caller also frees the moved local, the detector reports a
+// double free and the run aborts under MALLOC_CHECK_=3.
+fn total(r: &Vec<int64>) -> int64 {
+  var n: int64 = 0;
+  var k: uint64 = 0;
+  while k < r.len() { n = n + r[k]; k += 1; }
+  return n;
+}
+fn cps_of(v: Vec<int64>) -> Vec<int64> { return v; }
+fn show(v: Vec<int64>) -> int64 { return total(&v); }
+fn mk() -> Vec<int64> { return Vec::from([1, 2, 3]); }
+fn main() -> Result<()> {
+  var acc: float64 = 0.0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let x = mk();
+    acc = acc + (show(cps_of(x)) as float64);
+    i += 1;
+  }
+  print("acc {acc}");
+  return core::ok(());
+}

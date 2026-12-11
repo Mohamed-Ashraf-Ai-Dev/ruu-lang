@@ -1,0 +1,12 @@
+// The same, with the stored value coming back from a call rather than straight from a native: the
+// freshness is the callee's return, not the shape of the expression at the store.
+fn f(n: int64) -> string { return to_string(n); }
+fn main() {
+  var i: int64 = 0;
+  var s = "";
+  while (i < 2000) {
+    s = f(i);
+    i = i + 1;
+  }
+  print(s);
+}

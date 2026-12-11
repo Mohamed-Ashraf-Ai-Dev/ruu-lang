@@ -1,0 +1,10 @@
+Sweep 2026-12-10: 224 conformance programs, base 48c8ce1e vs fix/struct-param-free-borrowed 214230eb
+Built and run on both trees under tools/leak/mtrack_df.c. Zero double frees, zero frees of an
+unknown pointer, zero exit-code mismatches, zero stdout mismatches.
+
+TOTAL  blocks 1459957 -> 1459957   bytes 43939553 -> 43939549   frees 13137 -> 13137
+
+One program differed: 65_fs_edges, 4 bytes, same block count and same free count. It is a path
+string: the two output directories are /tmp/sw/strbase/... and /tmp/sw/lk2/..., four characters
+apart. Re-run from two fresh directories of equal name length, both binaries report 95 blocks /
+5621 bytes and identical stdout.

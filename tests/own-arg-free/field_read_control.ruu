@@ -1,0 +1,16 @@
+// The control that must not change: the same binding, the same element copy, read by its fields
+// and never handed to a callee. Nothing frees the binding's block but the binding, so this row was
+// already clean and has to stay at zero blocks per iteration.
+struct Proxy { pub minx: float64, pub maxx: float64, pub miny: float64, pub maxy: float64, pub id: int64 }
+fn main() {
+  var v: Vec<Proxy> = Vec::new();
+  v.push(Proxy { minx: 1.0, maxx: 2.0, miny: 1.0, maxy: 2.0, id: 3 });
+  var i = 0;
+  var acc: int64 = 0;
+  while (i < 2000) {
+    let pa = v[0];
+    acc = acc + pa.id;
+    i = i + 1;
+  }
+  print("{acc}");
+}

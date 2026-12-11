@@ -1,0 +1,14 @@
+// The control for the other side: a literal argument is built by this statement and nobody else
+// holds it, so the callee may take it and free it. If the fix copies here too, this row grows a
+// block per iteration and the fix has reached past the binding it was aimed at.
+struct Proxy { pub minx: float64, pub maxx: float64, pub miny: float64, pub maxy: float64, pub id: int64 }
+fn less(a: Proxy, b: Proxy) -> bool { return a.minx < b.minx; }
+fn main() {
+  var i = 0;
+  var acc = 0;
+  while (i < 2000) {
+    if less(Proxy { minx: 1.0, maxx: 2.0, miny: 1.0, maxy: 2.0, id: 3 }, Proxy { minx: 1.5, maxx: 2.5, miny: 1.0, maxy: 2.0, id: 4 }) { acc = acc + 1; } else { acc = acc + 2; }
+    i = i + 1;
+  }
+  print("{acc}");
+}

@@ -1,0 +1,6 @@
+var KEEP: Vec<string> = Vec::new();
+
+fn main() {
+  KEEP.push("a" + to_string(7));
+  print(to_string(KEEP.len()));
+}

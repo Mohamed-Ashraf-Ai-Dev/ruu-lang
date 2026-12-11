@@ -1,0 +1,10 @@
+var gcount: int64 = 0;
+fn spin(n: int64) -> int64 {
+  var i: int64 = 0;
+  while i < n { gcount = gcount + 1; i += 1; }
+  return gcount;
+}
+fn main() {
+  print(to_string(spin(2000)));
+  print(to_string(gcount));
+}

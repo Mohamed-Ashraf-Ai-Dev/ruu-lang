@@ -1,0 +1,15 @@
+// A Vec<string> that goes out of scope: the header and the buffer are freed, the element strings
+// are not. Two owned strings per iteration, built at runtime so nothing is a static literal.
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 2000 {
+    var v: Vec<string> = Vec::new();
+    v.push(to_string(i));
+    v.push(to_string(i + 1));
+    acc = acc + (v.len() as int64);
+    i += 1;
+  }
+  print("{acc}");
+  return core::ok(());
+}
