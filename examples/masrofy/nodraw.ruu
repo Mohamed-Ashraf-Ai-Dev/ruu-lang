@@ -25,13 +25,16 @@ fn rss_raw() -> string {
 
 fn main() {
   print("mem mode nodraw");
-  print("mem start " + rss_raw());
+  // Every line carries the device's own clock, because the split places a sample in the probe's frame
+  // window by time and this program is the baseline that split is measured against: without the stamp the
+  // control's split could never compute, and a baseline nobody can split is a baseline nobody can check.
+  print("mem start " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
   var c = gfx::new_canvas_scaled(360, 687, 3);
-  print("mem canvas " + rss_raw());
+  print("mem canvas " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
   var i: int64 = 0;
   while i < 600 {
     i += 1;
-    if i % 100 == 0 { print("mem frame " + to_string(i) + " rss " + rss_raw()); }
+    if i % 100 == 0 { print("mem frame " + to_string(i) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms())); }
   }
-  print("mem done " + rss_raw());
+  print("mem done " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
 }
