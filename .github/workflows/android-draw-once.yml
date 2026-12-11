@@ -1,0 +1,182 @@
+name: android-draw-once
+
+# The draw-once race, made deterministic, as an A/B inside one job.
+#
+# examples/android-project draws exactly one frame and then sleeps. On a slow device the render
+# thread's first blit can run before surfaceChanged has handed the Surface over; before the fix the
+# runtime polled, got no window, and the frame was gone - a blank screen with nothing in the log.
+#
+# The race is timing, so this workflow creates it on purpose: a TEST-ONLY patch to the wrapper sleeps
+# 400 ms in surfaceChanged, after surfaceCreated has started the render thread and before the Surface
+# is handed to native code, so the first blit is guaranteed to find no window. Then it builds the
+# same app twice from the same tree - once with the fixed runtime, once with compiler/backend/llvm.js
+# from the commit before the fix - and runs each three times. One file differs between the two APKs.
+#
+# Expected: the broken build polls, never swaps and screenshots an empty surface; the fixed build
+# polls, gets the window, presents the held frame and screenshots the line the app drew.
+#
+# Everything here is an emulator (API 30 google_apis x86_64, SwiftShader).
+
+on:
+  push:
+    branches:
+      - 'gfx/draw-once-race**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emu-draw-once-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # Full history: the broken arm checks out compiler/backend/llvm.js from the commit before the
+      # fix, and a depth-1 checkout does not have that commit (the first attempt failed on
+      # "invalid reference: 200126b0~1").
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Cache the debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-debug-keystore-v1
+
+      - name: Hold the Surface back (test-only wrapper patch)
+        run: |
+          set -euo pipefail
+          python3 .github/ci/patch-wrapper-surface-delay.py
+          git diff --stat
+
+      - name: Build the fixed APK
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          node bin/ruu.js build android examples/android-project/main.ruu \
+            --package=dev.ruu.race.fixed --name="Race Fixed" --version-code=1 --out=out/fixed
+          find out/fixed -name '*.apk' -exec sha256sum {} \;
+
+      - name: Build the same app with the runtime from before the fix
+        run: |
+          set -euo pipefail
+          git log --oneline -1
+          git checkout 200126b0~1 -- compiler/backend/llvm.js
+          grep -c 'ruu_gfx_present_pending' compiler/backend/llvm.js || echo "present_pending absent, as expected"
+          node bin/ruu.js build android examples/android-project/main.ruu \
+            --package=dev.ruu.race.broken --name="Race Broken" --version-code=1 --out=out/broken
+          find out/broken -name '*.apk' -exec sha256sum {} \;
+          git checkout HEAD -- compiler/backend/llvm.js
+
+      - name: Create the AVD
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(find "$ANDROID_HOME"/cmdline-tools -maxdepth 3 -path '*/bin/sdkmanager' 2>/dev/null | sort | sed -n '1p')"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          IMAGE="system-images;android-30;google_apis;x86_64"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n test -k "$IMAGE" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
+          "$ANDROID_HOME/emulator/emulator" -list-avds
+
+      - name: Boot the emulator
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+        run: bash .github/ci/emu-boot.sh
+
+      - name: Run both, three times each
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          mkdir -p shots
+          adb shell getprop > shots/getprop.txt 2>&1 || true
+          F=$(find out/fixed -name '*.apk' | head -1)
+          B=$(find out/broken -name '*.apk' | head -1)
+          adb install -r "$F" | tee shots/install-fixed.txt
+          adb install -r "$B" | tee shots/install-broken.txt
+          sleep 60
+          for v in fixed broken; do
+            for i in 0 1 2; do
+              adb logcat -c || true
+              adb shell am force-stop dev.ruu.race.$v || true
+              adb shell am start -W -n dev.ruu.race.$v/dev.ruu.app0.MainActivity > shots/$v-$i-start.txt 2>&1 || true
+              sleep 10
+              adb exec-out screencap -p > shots/$v-$i.png
+              adb logcat -d > shots/$v-$i-logcat.txt || true
+              adb shell am force-stop dev.ruu.race.$v || true
+              sleep 3
+            done
+          done
+          # A verdict per run, from the log the runtime wrote AND from the pixels, so the artifact
+          # says it without anyone re-reading a PNG by eye. A broken run only counts as valid when
+          # it actually reached the failure the old code had - two polls and no swap - otherwise it
+          # drew anyway, proves nothing, and is counted as invalid rather than as a pass.
+          python3 -m pip install --quiet --user pillow >/dev/null 2>&1 || true
+          python3 - <<'PY' | tee shots/verdict.txt
+          import glob, os
+          try:
+              from PIL import Image
+          except Exception:
+              Image = None
+          def pixels(path):
+              if Image is None: return None
+              im = Image.open(path).convert('RGB')
+              w, h = im.size
+              px = im.load()
+              counts = {}
+              for y in range(0, h, 4):
+                  for x in range(0, w, 4):
+                      c = px[x, y]
+                      counts[c] = counts.get(c, 0) + 1
+              total = sum(counts.values())
+              bg, n = max(counts.items(), key=lambda kv: kv[1])
+              lum = sum((0.299*r + 0.587*g + 0.114*b) * v for (r, g, b), v in counts.items()) / total
+              return dict(bg=bg, nonbg=round(1 - n / total, 5), mean_lum=round(lum, 2), size=f'{w}x{h}')
+          for f in sorted(glob.glob('shots/*-logcat.txt')):
+              base = f[:-len('-logcat.txt')]
+              log = open(f, errors='replace').read()
+              polls = log.count('gfx: poll')
+              replaced = log.count('gfx: surface replaced')
+              swaps = log.count('gfx: first swap ok=1')
+              nosurf = log.count('no Surface after')
+              gaveup = log.count('repaint: gave up')
+              arm = os.path.basename(base).split('-')[0]
+              p = pixels(base + '.png')
+              nonbg = p['nonbg'] if p else None
+              if arm == 'broken':
+                  valid = polls >= 2 and swaps == 0
+              else:
+                  valid = swaps >= 1 and (nonbg is None or nonbg > 0.0005)
+              print(f"{os.path.basename(base)} arm={arm} polls={polls} replaced={replaced} swaps={swaps} nosurface={nosurf} gaveup={gaveup} px={p} VALID={valid}")
+          PY
+          ls -l shots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-draw-once
+          path: |
+            shots
+            out
+          if-no-files-found: warn
