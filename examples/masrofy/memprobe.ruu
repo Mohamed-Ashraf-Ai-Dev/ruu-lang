@@ -153,7 +153,9 @@ fn main() {
   // drew, the canvas scale, the iterations it ran, the frames it put on the display and the wall clock.
   // A reader can check that the thing measured is the thing named without opening this file, which is how
   // a draw call reported as a frame would have been caught the first time.
-  print("mem did mode " + mode + " screen " + to_string(scr) + " scale " + to_string(scale) + " iterations " + to_string(frames) + " presented " + to_string(presented) + " swap_fail " + to_string(swap_fail) + " wall_ms " + to_string(gfx::boottime_ms() - t_did));
+  // The iteration count is the one that actually ran, not the one the program was asked for: mode "t" runs its
+  // frames, holds, then runs 200 more, and a did line that printed the requested count would understate it.
+  print("mem did mode " + mode + " screen " + to_string(scr) + " scale " + to_string(scale) + " iterations " + to_string(presented + swap_fail) + " asked " + to_string(frames) + " presented " + to_string(presented) + " swap_fail " + to_string(swap_fail) + " wall_ms " + to_string(gfx::boottime_ms() - t_did));
   // Ask the allocation-site instrument for its table. An Android app cannot exit, so a destructor
   // never runs there; this line is how the table gets printed on a device. In a build without the
   // instrument it does nothing.

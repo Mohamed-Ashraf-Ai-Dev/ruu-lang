@@ -194,6 +194,21 @@ C_FRAME=$SAMPLE_FRAME; C_REGION=$SAMPLE_REGION
 [ "$C_FRAME" -gt "$B_FRAME" ] \
   || fail "the app is at frame $C_FRAME after the trim, no further than the $B_FRAME it was at before it, so nothing was drawn after the trim"
 log_of "$pid" | grep -E 'mem (trim )?(frame|end) ' > "$SHOTS/trim-log.txt" || true
+# What the run actually did, on its own line, and a refusal if it did not present the 800 frames it ran: a
+# probe that never presented is not a frame loop, and its heap growth would be the growth of a draw call.
+log_of "$pid" | grep -E 'mem did ' | tail -1 > "$SHOTS/trim-did.txt" || true
+did=$(cat "$SHOTS/trim-did.txt")
+[ -n "$did" ] \
+  || fail "the trim probe printed no 'mem did' line, so nothing in this capture says what the run actually did"
+echo "trim: $did"
+presented=$(printf '%s' "$did" | sed -nE 's/.* presented ([0-9]+).*/\1/p')
+iterations=$(printf '%s' "$did" | sed -nE 's/.* iterations ([0-9]+).*/\1/p')
+[ -n "$presented" ] || fail "the trim probe's did line carries no presented count"
+[ "$iterations" = "800" ] \
+  || fail "the trim probe's did line says it ran $iterations iterations, not the 800 this step needs (600 before the trim and 200 after)"
+[ "$presented" = "800" ] \
+  || fail "the trim probe presented $presented of its 800 iterations, so most of them never reached the display"
+
 
 python3 - "$A0_FRAME" "$A0_REGION" "$A_FRAME" "$A_REGION" "$B_FRAME" "$B_REGION" "$C_FRAME" "$C_REGION" \
   "$FELL_KB" "$FELL_FRACTION" "$CLIMB_FRACTION" "$GC_SEEN" "$LEVEL" <<'PYEOF' || fail "the trim readings could not be reduced to an answer"
