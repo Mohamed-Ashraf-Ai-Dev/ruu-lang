@@ -281,7 +281,10 @@ if (declarationProblems.length) {
 // stale the moment one is renamed. What the reader still has to check is the thing this cannot say -
 // that every shape printed here actually RAN, and that nothing ran that is not printed here.
 if (process.argv.includes('--list-shapes')) {
-  for (const s of SHAPES) console.log(`${s.shape}\t${s.expect}`);
+  // Three fields, because two were not enough: a reader that wants to run a declared shape needs to
+  // know WHICH PROGRAM it lives in, and without that it either hardcodes a list of shapes it can run
+  // or skips the rest in silence. A shape with no `src` lives in the shared leakcheck.ruu.
+  for (const s of SHAPES) console.log(`${s.shape}\t${s.expect}\t${s.src || 'examples/leak/leakcheck.ruu'}`);
   process.exit(0);
 }
 

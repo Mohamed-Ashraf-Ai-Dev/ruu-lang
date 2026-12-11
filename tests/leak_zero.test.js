@@ -43,8 +43,8 @@ const DECLARED = (() => {
   const r = spawnSync(process.execPath, [join(root, 'tools/leak-check.mjs'), '--list-shapes'], { encoding: 'utf8' });
   assert.equal(r.status, 0, `the tool did not declare its shapes: ${(r.stderr || '').trim().slice(-200)}`);
   const rows = (r.stdout || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
-    const [shape, expect] = l.split('\t');
-    return { shape, expect };
+    const [shape, expect, src] = l.split('\t');
+    return { shape, expect, src };
   });
   // An empty or partial derivation would make every assertion below vacuous, so it refuses first.
   assert.ok(rows.length > 1, 'the tool declared no shapes, or one');
@@ -52,6 +52,11 @@ const DECLARED = (() => {
 })();
 const SHAPES0 = DECLARED.filter((d) => d.expect === 'freed').map((d) => d.shape);
 const LEAKS0 = DECLARED.filter((d) => d.expect === 'leak').map((d) => d.shape);
+// A declared leak that lives in the shared fixture can be run from the program this test builds; one
+// with its own src cannot, and is named rather than skipped silently.
+const SHARED_SRC = 'examples/leak/leakcheck.ruu';
+const LEAKS_SHARED = DECLARED.filter((d) => d.expect === 'leak' && d.src === SHARED_SRC).map((d) => d.shape);
+const LEAKS_OWN_FIXTURE = DECLARED.filter((d) => d.expect === 'leak' && d.src !== SHARED_SRC).map((d) => d.shape);
 assert.ok(SHAPES0.length && LEAKS0.length, `the declarations split into ${SHAPES0.length} freed and ${LEAKS0.length} leaking shapes`);
 
 // The verdict as a pure function, so the control below can put a lie in front of it without running a
@@ -178,13 +183,23 @@ test('every declared leak grows on the native backend', { skip: !zig || !have('p
   const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', src, '--backend=llvm', '--out='+out, '--cap=args'], { encoding: 'utf8' });
   assert.equal(b.status, 0, b.stdout + b.stderr);
   const [smallN, bigN, span] = [1000000, 4000000, 3000000];
-  for (const shape of LEAKS0) {
-    // Shapes with their own fixture take their own arguments; this loop only covers the shared one.
-    if (!['stringarg', 'veccallback'].includes(shape) && !SHAPES0.includes(shape)) continue;
+  // NO CARVE-OUT, AND A COUNT. The first version of this loop carried a hardcoded list of shapes it
+  // could run and skipped the rest in silence - a declared leak added later would get no assertion and
+  // the test would pass having tested one shape fewer than it claims. Now every declared leak is
+  // either run here or named as living in its own fixture, and the two sets have to add up to the
+  // declaration exactly, so nothing can be dropped by omission.
+  const ran = [];
+  for (const shape of LEAKS_SHARED) {
     const small = rss(join(out, 'program'), [shape, String(smallN)]);
     const big = rss(join(out, 'program'), [shape, String(bigN)]);
     const verdict = growthVerdict(shape, 'leak', small, big, span);
     assert.equal(verdict, null, verdict || '');
+    ran.push(shape);
   }
+  assert.ok(ran.length >= 1, 'no declared leak was run from the shared fixture: this test would prove nothing');
+  const covered = [...ran, ...LEAKS_OWN_FIXTURE].sort();
+  assert.deepEqual(covered, [...LEAKS0].sort(),
+    `declared leaks ${LEAKS0.join(', ')} but this test ran ${ran.join(', ') || 'none'} and named ${LEAKS_OWN_FIXTURE.join(', ') || 'none'} as having their own fixture - the difference is a declared leak with no assertion`);
+  if (LEAKS_OWN_FIXTURE.length) console.log(`not run here, own fixture: ${LEAKS_OWN_FIXTURE.join(', ')}`);
   rmSync(d, { recursive: true, force: true });
 });
