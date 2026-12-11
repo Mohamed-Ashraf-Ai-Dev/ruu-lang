@@ -1,0 +1,14 @@
+// The negative control for the widened gate: the element is a string LITERAL, which is a static
+// pointer and not something the tuple owns. A gate that frees it corrupts the data segment, so this
+// fixture must stay flat and keep printing the right answer at every head.
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 2000 {
+    let t = ("abc", i);
+    acc = acc + (len(t.0) as int64) + t.1;
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}

@@ -1,0 +1,12 @@
+// `let (n, y) = f()`: the parts are copied out of the tuple the callee built, and the block they
+// came from was never freed, so every destructuring let leaked one block. This is the shape that
+// made fmath's cos and sin leak 16 B per call through `let (n, y) = rem_pio2(x)`, which was the
+// whole of the physics step's per-joint per-iteration charge.
+fn pair(a: float64) -> (int64, float64) { return (a as int64, a + 1.0); }
+
+fn main() {
+  var acc: float64 = 0.0;
+  var i: int64 = 0;
+  while i < 2000 { let (n, y) = pair(acc); acc = y + 1.0; i += 1; }
+  print(to_string(acc as int64));
+}
