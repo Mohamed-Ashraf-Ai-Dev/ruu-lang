@@ -8,6 +8,7 @@ import kittext;
 import kitfont;
 import comp;
 import shape;
+import kitfaces;
 
 fn chip(label: string) -> kit::Box {
   var row = kit::box_row(0, kit::pad2(36, 0));
@@ -91,7 +92,7 @@ fn main() {
   kit::add(&mut root, tr);
 
   let no_titles: Vec<string> = Vec::new();
-  var fk = kitfont::build(&root, &no_titles, 75, 54, 84, 63);
+  var fk = kitfaces::build(&root, &no_titles, 75, 54, 84, 63);
   kittext::apply(&mut root, &fk.m);
   kit::layout(&mut root, 1080, 1200);
 

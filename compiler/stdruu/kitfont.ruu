@@ -26,8 +26,6 @@ import shapedraw;
 import ttf;
 import shape;
 import gfx;
-import font_plex;
-import font_data;
 import itemize;
 import arabic;
 
@@ -317,43 +315,15 @@ fn is_title(k: &FontKit, t: string) -> bool {
   return false;
 }
 
-fn load_font(chunks: Vec<string>) -> ttf::Font {
-  var s = "";
-  var i: uint64 = 0;
-  while i < chunks.len() { s = s + chunks[i]; i += 1; }
-  match binary::base64_decode(s) {
-    Ok(d) => { return ttf::parse(d); }
-    Err(e) => { return ttf::parse(binary::zero(0)); }
-  }
-}
 
-// Loads the fonts and builds the metrics: the faces, the body and title sizes, and the title
-// texts. Every width the kit needs is measured by the shaper when it is needed.
-pub fn build(root: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> FontKit {
-  var k = FontKit { f: ttf::parse(binary::zero(0)), fr: ttf::parse(binary::zero(0)),
-    chain: Vec::new(), app_count: 0,
-    m: kittext::shaped_metrics(ttf::parse(binary::zero(0)), ttf::parse(binary::zero(0)), ty_body, lh_body),
-    ok: false, ok_rtl: false,
-    ty_title: ty_title, ty_body: ty_body, titles: Vec::new() };
-  var i: uint64 = 0;
-  while i < title_texts.len() { k.titles.push(title_texts[i]); i += 1; }
-  k.f = load_font(font_plex::font_b64());
-  if !k.f.ok { return k; }
-  k.fr = load_font(font_data::font_b64());
-  k.ok_rtl = k.fr.ok;
-  // The same two faces in the same order this module has always used, now written down as data.
-  k.chain.push(k.f);
-  k.app_count = 1;
-  if k.ok_rtl { k.chain.push(k.fr); k.app_count = 2; }
-  // The metrics are the faces. measure() asks the shaper for each string at its own size, so
-  // there is no per-glyph table to fill and no per-string width to record. A line height of 0 or
-  // less means the font's own, which is what a caller without type tokens (the gpu demo) needs:
-  // without it text was laid out at height -1 and every line stacked on the last.
-  k.m = kittext::shaped_metrics(k.f, k.fr, ty_body, lh_body);
-  if k.m.line_h <= 0 { k.m.line_h = ttf::ascent_px(&k.f, ty_body) + ttf::descent_px(&k.f, ty_body); }
-  kittext::set_title_size(&mut k.m, ty_title, lh_title, &k.titles);
-  k.ok = true;
-  return k;
+
+// The phone's own faces, and nothing else: this is what an app that ships no font calls. The chain
+// is sysfont's, read with outlines because these faces are drawn from, not just measured. A host
+// with no /system/fonts gives an empty chain, and an empty chain is ok=false - the same state
+// build_over reports - so a caller that never gets a face finds out instead of drawing nothing.
+pub fn build_device(title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> FontKit {
+  let ch = sysfont::open_chain(8388608);
+  return build_over(ch, title_texts, ty_title, ty_body, lh_title, lh_body);
 }
 
 // Build over a chain the CALLER supplies: chain[0] is the primary face, and the first face in the
@@ -398,12 +368,6 @@ pub fn build_over(chain: Vec<ttf::Font>, title_texts: &Vec<string>, ty_title: in
   return k;
 }
 
-// build() over two trees (chrome + content), so one metrics table serves both.
-pub fn build2(root1: &kit::Box, root2: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> FontKit {
-  var k = build(root1, title_texts, ty_title, ty_body, lh_title, lh_body);
-  // Nothing to fill: the metrics are the faces.
-  return k;
-}
 
 fn pack(rgb: int64) -> uint32 {
   return gfx::rgba(((rgb / 65536) % 256) as uint32, ((rgb / 256) % 256) as uint32, (rgb % 256) as uint32, 255);

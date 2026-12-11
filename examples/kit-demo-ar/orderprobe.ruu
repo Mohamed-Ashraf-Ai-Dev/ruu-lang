@@ -6,6 +6,7 @@ import kit;
 import kittext;
 import kitfont;
 import shapedraw;
+import kitfaces;
 
 fn hash(c: &gfx::Canvas) -> string {
   var h: int64 = 0;
@@ -57,7 +58,7 @@ fn frame(fk: &kitfont::FontKit, runs: &Vec<kittext::Run>, ar_first: bool) -> str
 fn main() {
   var root = build();
   let no_titles: Vec<string> = Vec::new();
-  var fk = kitfont::build(&root, &no_titles, 75, 18, 84, 24);
+  var fk = kitfaces::build(&root, &no_titles, 75, 18, 84, 24);
   print("ok=" + to_string(fk.ok) + " ok_rtl=" + to_string(fk.ok_rtl));
   kittext::apply(&mut root, &fk.m);
   kit::layout(&mut root, 400, 120);

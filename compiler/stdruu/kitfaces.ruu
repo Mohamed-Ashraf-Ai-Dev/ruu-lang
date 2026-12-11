@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// kitfaces: the faces an APP ships, asked for explicitly. kitfont imports no font module, so the
+// language does not force a face on a program: an app that wants the bundled IBM Plex Sans Latin
+// subset (font_plex; OFL 1.1, docs/fonts/OFL-ibm-plex.txt) and the bundled Amiri subset (font_data)
+// calls build() here, and an app that draws with the phone's own faces calls
+// kitfont::build_device instead and carries no font bytes at all.
+//
+// The two modules below are resolved from the app's own module roots, which is why importing this
+// file is the app saying "I ship a face".
+import kit;
+import ttf;
+import kitfont;
+import font_plex;
+import font_data;
+
+fn load_font(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+// [primary, RTL] exactly as kitfont has always handed them over: the bundled Latin face first, the
+// bundled Arabic face second. Both are returned whether or not they parse, so a broken primary is a
+// face that reports ok=false out of kitfont::build_over rather than being quietly dropped in favour
+// of the Arabic face.
+pub fn bundled() -> Vec<ttf::Font> {
+  var v: Vec<ttf::Font> = Vec::new();
+  v.push(load_font(font_plex::font_b64()));
+  v.push(load_font(font_data::font_b64()));
+  return v;
+}
+
+// build() and build2() are the old kitfont entry points, unchanged in name and signature, over the
+// bundled chain: every app that called them keeps drawing the same faces.
+pub fn build(root: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> kitfont::FontKit {
+  return kitfont::build_over(bundled(), title_texts, ty_title, ty_body, lh_title, lh_body);
+}
+
+// build() over two trees (chrome + content), so one metrics table serves both.
+pub fn build2(root1: &kit::Box, root2: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> kitfont::FontKit {
+  var k = build(root1, title_texts, ty_title, ty_body, lh_title, lh_body);
+  // Nothing to fill: the metrics are the faces.
+  return k;
+}
