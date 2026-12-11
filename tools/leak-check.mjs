@@ -25,6 +25,7 @@ import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SHAPES } from './leak/shapes.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const src = join(root, 'examples/leak/leakcheck.ruu');
@@ -37,18 +38,6 @@ const n = Number(argOf('n', '100000'));
 const only = argOf('backend', '');
 const threshold = 8; // bytes per iteration a freed shape may still show
 
-const SHAPES = [
-  { shape: 'vecint', expect: 'freed', what: 'Vec<int32> local, 8 pushes, dropped' },
-  { shape: 'vecgrow', expect: 'freed', what: 'Vec<int32> grown to 64, old buffers dropped' },
-  { shape: 'string', expect: 'freed', what: 'concat string compared right away' },
-  { shape: 'vecstring', expect: 'freed', what: 'Vec<string> with one push' },
-  { shape: 'structstring', expect: 'freed', what: 'struct holding a string' },
-  { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
-  { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
-  { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
-  { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
-  { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
-];
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-leakcheck-'));
 const build = (backend, out) => {
