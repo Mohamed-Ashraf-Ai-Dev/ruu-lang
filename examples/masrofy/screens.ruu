@@ -256,10 +256,15 @@ pub fn stats(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: in
     // instead of a chart with holes in it
     if bh < 4 { gfx::fill_round_rect(c, bx + dx + 2, base - 4, 18, 4, 2, gfx::with_alpha(col, 70)); }
     if cst { stamps::add(5, stamps::now() - ct0); }
+    // The chart's text is a sub-share of the textdraw region, not a fifth class: it is stamped so the
+    // share can be named, and it is never added to the regions, which already contain it.
+    let tst = stamps::on();
+    let tt0 = if tst { stamps::now() } else { 0 as int64 };
     ui::txt_mid(c, f, dx, labels[i], bx + 11, base + 16, 10, p.muted, 2);
     if vals[i] > 0 {
       ui::txt_mid(c, f, dx, money(a, vals[i]), bx + 11, base - bh - 10, 10, p.text, 2);
     }
+    if tst { stamps::add(6, stamps::now() - tt0); }
     i += 1;
   }
   let hst = stamps::on();

@@ -1,0 +1,25 @@
+// stampcost: what one clock pair costs, so the instrument's own weight can be named.
+//
+// The stamps instrument takes one clock pair around every stamped call, and the region it times
+// includes the second read of that pair. So every region is a little larger than the work it names,
+// and the frame's residual is a little smaller than the work no region covers. On the frame with the
+// most stamps per pixel - a screen's first frame - that shows up as a residual that can go negative.
+// This probe measures the pair itself so the overhead can be multiplied by the pairs a frame took,
+// which the stamps report prints as pairs=.
+//
+// A pair is two ruu_now_us reads and a subtraction. The loop is warmed first, and the accumulator is
+// printed so the reads cannot be dropped.
+import stamps;
+
+fn main() {
+  let n: int64 = 2000000;
+  var sink: int64 = 0;
+  var i: int64 = 0;
+  while i < 100000 { let a = stamps::now(); let b = stamps::now(); sink += b - a; i += 1; }
+  let t0 = time::now_millis();
+  i = 0;
+  while i < n { let a = stamps::now(); let b = stamps::now(); sink += b - a; i += 1; }
+  let ms = time::now_millis() - t0;
+  let ns_per_pair: int64 = if n > 0 { ms * 1000000 / n } else { 0 - 1 };
+  print("stampcost pairs=" + to_string(n) + " ms=" + to_string(ms) + " ns_per_pair=" + to_string(ns_per_pair) + " sink7=" + to_string(sink % 7));
+}
