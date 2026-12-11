@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // The leak gate's reader: run tools/leak-check.mjs on one backend and decide whether it measured
-// the ten shapes, on top of what the tool's own exit code already says.
+// the shapes the tool's own table declares, on top of what the tool's exit code says.
 //
 // Why this is a file and not a heredoc inside ci.yml: an inline reader cannot be run or broken
 // locally. This one was run against a clean tree and then against eight broken inputs, and each of
@@ -16,12 +16,13 @@
 //   1. the tool must exit 0. Exit 1 is a regression; exit 2 is the reader refusing to answer. Both
 //      are red, and a refusal a pipeline treats as a skip is a green that measured nothing.
 //   2. no row may be SKIPPED.
-//   3. the shape list must be exactly the ten below, once each, on the backend this run asked for.
+//   3. the shape list must be exactly the tool's table, once each, with the expectation the table
+//      gives each row, on the backend this run asked for.
 //   4. every freed row must be at or under the 8 B/iteration bar, read from the log rather than
 //      inferred from the exit code, so the gate does not depend on the tool's own comparison.
 //   5. the log's n and threshold must be the ones this run asked for. The bar belongs to the reader
 //      that produced the number: the same page-granularity noise that is a few bytes an iteration at
-//      n=100000 reads as tens of bytes at n=1000, where five of ten shapes are over the bar on a
+//      n=100000 reads as tens of bytes at n=1000, where five of the shapes are over the bar on a
 //      clean tree.
 //
 // --informational prints the same table and refuses nothing. It is for the js and wasm rows in the
@@ -29,8 +30,12 @@
 // that cannot go red is not evidence. Those rows are worth having as information under a heading
 // that says they are not gated; the same rows inside a green gate would be a lie by adjacency.
 //
-// The ten names are a deliberate second copy of the tool's SHAPES list. Importing it would make a
-// deleted shape disappear from the gate too, which is exactly what refusal 3 exists to catch.
+// The expected set is derived from the tool's own table (tools/leak/shapes.mjs), not typed here. A
+// count written beside the thing it counts goes stale the moment the table grows, and the stale copy
+// then calls a correctly measured new row "unexpected" - a gate that reds the wrong tree.
+// The names that must never vanish are a second copy on purpose, but a PRESENCE check and never an
+// equality: a shape deleted from the table still reds the gate, because it drops out of the table
+// and out of MUST_HAVE's presence check, while a shape added to the table needs no edit here.
 //
 // usage:
 //   node tools/leak-gate.mjs --backend=llvm --n=100000                 # gating
@@ -40,12 +45,17 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SHAPES } from './leak/shapes.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const EXPECTED = [
+// The shapes that must never disappear from the tool's table. Presence only: this is what catches a
+// deletion, and it is deliberately not the expected set.
+const MUST_HAVE = [
   'vecint', 'vecgrow', 'string', 'vecstring', 'structstring',
   'closurevec', 'movevec', 'vecvec', 'stringarg', 'veccallback',
 ];
+const EXPECTED = SHAPES.map((s) => s.shape);
+const EXPECT_OF = new Map(SHAPES.map((s) => [s.shape, s.expect]));
 const BAR = 8;
 
 const argOf = (name, dflt) => {
@@ -130,21 +140,27 @@ if (doc) {
     if (skipped.length === 0) ok('no skipped shape', `${rows.length} rows all measured`);
     else fail('no skipped shape', `${skipped.length} of ${rows.length} did not measure: ${skipped.map((r) => `${r.shape} (${String(r.error).slice(0, 120)})`).join('; ')}`);
 
-    // 3. exactly the ten, once each, on the backend this run asked for
+    // 3. exactly the tool's table, once each, with the table's expectation, on this backend. The
+    // expected set is the table's, so its size is whatever the table says today.
     const got = rows.map((r) => r.shape);
     const dupes = got.filter((s, i) => got.indexOf(s) !== i);
+    const vanished = MUST_HAVE.filter((s) => !EXPECTED.includes(s));
     const missing = EXPECTED.filter((s) => !got.includes(s));
     const extra = got.filter((s) => !EXPECTED.includes(s));
     const wrongBackend = rows.filter((r) => r.backend !== backend).map((r) => `${r.shape} on ${r.backend}`);
-    if (!dupes.length && !missing.length && !extra.length && !wrongBackend.length && got.length === EXPECTED.length) {
-      ok('shape list', `the ten expected shapes, once each, on ${backend}`);
+    const wrongExpect = rows.filter((r) => EXPECT_OF.has(r.shape) && r.expect !== EXPECT_OF.get(r.shape))
+      .map((r) => `${r.shape} ${r.expect} but the table says ${EXPECT_OF.get(r.shape)}`);
+    if (!dupes.length && !missing.length && !extra.length && !wrongBackend.length && !wrongExpect.length && !vanished.length) {
+      ok('shape list', `all ${EXPECTED.length} shapes in the tool's table, once each, on ${backend}`);
     } else {
       fail('shape list', [
+        vanished.length ? `gone from the tool's table: ${vanished.join(', ')}` : '',
         missing.length ? `missing ${missing.join(', ')}` : '',
         extra.length ? `unexpected ${extra.join(', ')}` : '',
         dupes.length ? `duplicated ${[...new Set(dupes)].join(', ')}` : '',
         wrongBackend.length ? `wrong backend ${wrongBackend.join(', ')}` : '',
-        `got ${got.length} rows, expected ${EXPECTED.length}`,
+        wrongExpect.length ? `expectation disagrees with the table: ${wrongExpect.join(', ')}` : '',
+        `${got.length} rows against a table of ${EXPECTED.length}`,
       ].filter(Boolean).join('; '));
     }
 
