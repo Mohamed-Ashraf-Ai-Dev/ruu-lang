@@ -38,7 +38,8 @@ MIN_WINDOW_MS = 1000
 MAX_SELF_SHARE = 0.10
 
 SAMPLE = re.compile(
-    r"alloc t (\d+) up (\d+) bytes (\d+) count (\d+) self (-?\d+) selfc (-?\d+)")
+    r"alloc t (\d+) up (\d+) bytes (\d+) count (\d+) gcbytes (\S*) gcobjs (\S*) "
+    r"self (-?\d+) selfc (-?\d+)")
 START = re.compile(r"mem start .*?bt (\d+)")
 DONE = re.compile(r"mem done .*?bt (\d+)")
 DID = re.compile(
@@ -58,7 +59,10 @@ def parse(path, tag):
     except OSError as e:
         fail(f"the {tag} capture could not be read: {e}")
     samples = [{"t": int(m.group(1)), "up": int(m.group(2)), "bytes": int(m.group(3)),
-                "count": int(m.group(4)), "self": int(m.group(5)), "selfc": int(m.group(6))}
+                "count": int(m.group(4)),
+                "gcbytes": int(m.group(5)) if m.group(5).isdigit() else None,
+                "gcobjs": int(m.group(6)) if m.group(6).isdigit() else None,
+                "self": int(m.group(7)), "selfc": int(m.group(8))}
                for m in SAMPLE.finditer(text)]
     start = START.search(text)
     done = DONE.search(text)
@@ -86,11 +90,32 @@ def measure(run):
         fail(f"the {run['tag']} capture has no sample at or before the probe's start ({run['t0']} ms)")
     if not after:
         fail(f"the {run['tag']} capture has no sample at or after the probe's end ({run['t1']} ms)")
+    # WHICH COUNTER. art.gc.bytes-allocated is ART's own GC statistic and is kept whether or not
+    # allocation counting has been switched on; Debug.getGlobalAllocSize() is empty unless it has, and
+    # switching it on puts a counter on every allocation in the app. The first that moves is used, the
+    # reader is told which, and a capture where neither moves is refused - a dead counter and a loop
+    # that allocates nothing look identical, and only one of them is a finding.
+    def moved(key):
+        vals = [x[key] for x in s]
+        if any(v is None for v in vals):
+            return False
+        return max(vals) - min(vals) > 0
+
+    if moved("gcbytes"):
+        key, name = "gcbytes", "art.gc.bytes-allocated"
+    elif moved("bytes"):
+        key, name = "bytes", "Debug.getGlobalAllocSize"
+    else:
+        gcv = sorted({x["gcbytes"] for x in s})
+        gv = sorted({x["bytes"] for x in s})
+        fail(f"the {run['tag']} capture has {len(s)} samples and neither counter moved: "
+             f"art.gc.bytes-allocated read {gcv[:3]} and Debug.getGlobalAllocSize read {gv[:3]}. "
+             f"A counter that never moves cannot separate a rate from a per-frame cost")
     a, b = before[-1], after[0]
     dt = b["t"] - a["t"]
     if dt < MIN_WINDOW_MS:
         fail(f"the {run['tag']} window is {dt} ms, under the {MIN_WINDOW_MS} ms this needs")
-    gross = b["bytes"] - a["bytes"]
+    gross = b[key] - a[key]
     # The sampler's own messages: every sample strictly inside the window, plus the two endpoints'
     # own cost. Reading `self` before the log call means this is the message's cost and not the
     # ring buffer's.
@@ -108,6 +133,7 @@ def measure(run):
              f"{run['presented']}, so its growth belongs to a loop that did not run")
     frames = run["iterations"]
     return {"tag": run["tag"], "dt": dt, "frames": frames, "gross": gross, "self": selfb,
+            "counter": name,
             "net": net, "self_share": selfb / gross if gross else 0.0,
             "bytes_per_frame": net / frames, "bytes_per_second": net * 1000.0 / dt,
             "period_ms": dt / frames, "samples": len(inside) + 2, "sleep": run["sleep"]}
@@ -153,7 +179,7 @@ def selftest():
         lines = []
         for (t, by, se) in samples:
             lines.append(f"12-11 00:00:00.000  1 1 I ruu     : alloc t {t} up {t} bytes {by} "
-                         f"count 0 self {se} selfc 2")
+                         f"count 0 gcbytes {by} gcobjs 0 self {se} selfc 2")
         lines.append(f"12-11 00:00:00.000  1 1 I ruu     : mem start 100 100 100 1 1 1 1 bt {t0}")
         lines.append(f"12-11 00:00:00.000  1 1 I ruu     : mem done 100 100 100 1 1 1 1 bt {t1}")
         lines.append(f"12-11 00:00:00.000  1 1 I ruu     : mem did mode {mode} screen none scale 3 "
@@ -229,6 +255,17 @@ def selftest():
         ok = True
     check("a run that did not present every iteration is refused", ok)
 
+    # 7b. neither counter moving is refused, with the reason: a dead counter and a loop that allocates
+    # nothing read the same, and run 48823195557 produced exactly this - 269 samples, every one of them
+    # reading 0 - because Debug.getGlobalAllocSize() is empty until allocation counting is switched on.
+    dead = capture([(1000 + i * 100, 0, 0) for i in range(30)], 1000, 3800)
+    try:
+        measure(parse(dead, "dead"))
+        ok = False
+    except SystemExit:
+        ok = True
+    check("a capture where neither counter moves is refused", ok)
+
     # 7. the sampler's own bytes are subtracted, and a share over the declared tenth is visible.
     run = parse(capture(series(1000, 2000, 100000 / 1000, step=100), 1000, 2000), "selfy")
     m = measure(run)
@@ -236,8 +273,8 @@ def selftest():
 
     for p in [x for x in []]:
         pass
-    print(f"alloc-rate tests: {ran} ran, expected 7, {7 - ran} missing")
-    return 0 if ran == 7 else 1
+    print(f"alloc-rate tests: {ran} ran, expected 8, {8 - ran} missing")
+    return 0 if ran == 8 else 1
 
 
 def main(argv):
@@ -249,9 +286,9 @@ def main(argv):
     b = measure(parse(argv[3], argv[4]))
     for m in (a, b):
         print(f"alloc-rate: {m['tag']} {m['frames']} frames in {m['dt']} ms, a period of "
-              f"{m['period_ms']:.1f} ms (sleep {m['sleep']} ms), {m['samples']} samples; growth "
-              f"{m['gross']} bytes gross, {m['self']} of it the sampler's own messages "
-              f"({m['self_share'] * 100:.1f} per cent), {m['net']} net")
+              f"{m['period_ms']:.1f} ms (sleep {m['sleep']} ms), {m['samples']} samples, counter "
+              f"{m['counter']}; growth {m['gross']} bytes gross, {m['self']} of it the sampler's own "
+              f"messages ({m['self_share'] * 100:.1f} per cent), {m['net']} net")
         print(f"alloc-rate: {m['tag']} {m['bytes_per_frame']:.0f} bytes a frame, "
               f"{m['bytes_per_second']:.0f} bytes a second")
         if m["self_share"] > MAX_SELF_SHARE:

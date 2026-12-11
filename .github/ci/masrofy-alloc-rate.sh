@@ -58,7 +58,7 @@ adbt wait-for-device >/dev/null 2>&1 || true
 sleep 2
 echo "alloc-rate: device $(adbt shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r') api, $(adbt shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r') abi, $(adbt shell getprop ro.build.type 2>/dev/null | tr -d '\r') image"
 
-# One run of one APK: install, ask the wrapper for the sampler, start, wait for the probe's own done line,
+# One run of one APK: install, ask the wrapper for the sampler, start, wait for the probe's own did line,
 # then take the slice of logcat this run produced. The wait is bounded by the wall clock, never by a count
 # of polls, and it says how long it waited.
 run_one() {
@@ -72,7 +72,13 @@ run_one() {
   adbt shell "mkdir -p /data/user/0/$pkg/files" >/dev/null 2>&1 || true
   adbt shell "echo 1 > /data/user/0/$pkg/files/alloc-sample.txt" >/dev/null 2>&1 || true
   echo "alloc-rate: $tag flag file is $(adbt shell "ls -lZ /data/user/0/$pkg/files/alloc-sample.txt" 2>&1 | tr -d '\r')"
-  adbt logcat -c >/dev/null 2>&1 || true
+  # A MARK, not a clear. `logcat -c` silently fails on this image (its refusal is swallowed by the
+  # `|| true` that used to be here), and run 48823195557's slow run then read the FAST run's own done
+  # line, broke out of its wait in zero seconds and captured nineteen lines of the wrong run. The mark
+  # is a line count of the buffer taken before the app starts, and every read after it starts from there.
+  local mark
+  mark=$(adbt logcat -d 2>/dev/null | wc -l | tr -d ' \r')
+  echo "alloc-rate: $tag logcat mark $mark"
   adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adbt shell am start -n "$pkg/dev.ruu.app0.MainActivity" > "$SHOTS/alloc-$tag-start.txt" 2>&1 \
     || { cat "$SHOTS/alloc-$tag-start.txt"; fail "the $tag probe did not start"; }
@@ -83,8 +89,8 @@ run_one() {
   # and takes logcat with it, so under pipefail a run that HAD finished would read as unfinished and the
   # wait would sit out its whole cap.
   while [ $(( $(date +%s) - t0 )) -lt 180 ]; do
-    adbt logcat -d 2>/dev/null | tr -d '\r' > "$full" || true
-    if grep -q 'mem done' "$full"; then break; fi
+    adbt logcat -d 2>/dev/null | tr -d '\r' | tail -n +"$((mark + 1))" > "$full" || true
+    if grep -q 'mem did ' "$full"; then break; fi
     sleep 2
   done
   elapsed=$(( $(date +%s) - t0 ))
@@ -95,7 +101,7 @@ run_one() {
   allocs=$(grep -c 'alloc t ' "$cap" || true)
   echo "alloc-rate: $tag waited ${elapsed}s for the probe, captured $(wc -l < "$cap" | tr -d ' ') line(s), $allocs of them samples"
   [ "$allocs" -ge 3 ] || { cat "$cap"; fail "the $tag run produced $allocs sampler line(s): the wrapper did not start the sampler, so there is nothing to compare and an empty capture must not read as no growth"; }
-  grep -q 'mem done' "$cap" || { cat "$cap"; fail "the $tag run never reached the probe's done line within ${elapsed}s, so its window is not closed"; }
+  grep -q 'mem did ' "$cap" || { cat "$cap"; fail "the $tag run never printed the line that says what it did, within ${elapsed}s, so its window is not closed and its frame count is unknown"; }
 }
 
 src=$(git rev-parse HEAD 2>/dev/null || echo unknown)
@@ -107,6 +113,10 @@ for f in "$SHOTS/alloc-fast.txt" "$SHOTS/alloc-slow.txt"; do
 done
 echo "$hdr"
 
+for f in "$SHOTS/alloc-fast.txt" "$SHOTS/alloc-slow.txt"; do
+  echo "alloc-rate: $(basename "$f") first sample: $(grep -m1 'alloc t ' "$f" | sed 's/.*alloc /alloc /')"
+  echo "alloc-rate: $(basename "$f") last sample:  $(grep 'alloc t ' "$f" | tail -1 | sed 's/.*alloc /alloc /')"
+done
 python3 tools/alloc-rate.py "$SHOTS/alloc-fast.txt" fast "$SHOTS/alloc-slow.txt" slow \
   || fail "the allocation rate could not be decided from the two captures; their lines are above and they are kept as shots/alloc-fast.txt and shots/alloc-slow.txt (fast APK sha256 $fast_sha, slow APK sha256 $slow_sha)"
 echo "PASS alloc-rate: two periods from one tree, the sampler's own bytes subtracted, from APK sha256 $fast_sha and $slow_sha on source $src"

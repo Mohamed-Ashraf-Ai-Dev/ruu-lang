@@ -553,11 +553,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (!byName && !byFile) return;
     Thread t = new Thread(() -> {
       for (;;) {
-        long a0 = android.os.Debug.getGlobalAllocSize();
-        long c0 = android.os.Debug.getGlobalAllocCount();
         long el = android.os.SystemClock.elapsedRealtime();
         long up = android.os.SystemClock.uptimeMillis();
-        String s = "alloc t " + el + " up " + up + " bytes " + a0 + " count " + c0;
+        long a0 = android.os.Debug.getGlobalAllocSize();
+        long c0 = android.os.Debug.getGlobalAllocCount();
+        // TWO COUNTERS, because the first one is empty unless allocation counting has been switched on
+        // and switching it on puts a counter on every allocation in the app. ART's own GC statistics are
+        // always kept: art.gc.bytes-allocated and art.gc.objects-allocated rise for the life of the
+        // process and a collection cannot take them back. Both are printed, the reader is told which one
+        // the figure came from, and a run where neither moves is refused rather than read as no growth.
+        String gb = "";
+        String go = "";
+        try { gb = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated"); } catch (Throwable ignored) { }
+        try { go = android.os.Debug.getRuntimeStat("art.gc.objects-allocated"); } catch (Throwable ignored) { }
+        if (gb == null) gb = "";
+        if (go == null) go = "";
+        String s = "alloc t " + el + " up " + up + " bytes " + a0 + " count " + c0
+            + " gcbytes " + gb + " gcobjs " + go;
         long a1 = android.os.Debug.getGlobalAllocSize();
         long c1 = android.os.Debug.getGlobalAllocCount();
         android.util.Log.i("ruu", s + " self " + (a1 - a0) + " selfc " + (c1 - c0));
