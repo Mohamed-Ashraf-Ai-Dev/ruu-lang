@@ -142,7 +142,7 @@ const SHAPES = [
   // AT THE INSTRUMENT'S RESOLUTION LIMIT: 8 B per iteration is exactly the RSS backstop's bar, so this
   // is the first row where the exact counter is the only reader that can see the defect and the backstop
   // is marginal at best. It is the concrete case for carrying both readers, not the hypothetical one.
-  { shape: 'stringarg', declAllocs: 2, expect: 'leak', declBlocks: 1, declBytes: 8, tracks: 'todo-01M9GX7G5QR6R2A5N7532KPBCD', src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg', String(k)], what: 'a string passed to a function (measured 1 block / 8 B per call)' },
+  { shape: 'stringarg', declAllocs: 2, expect: 'freed', declBlocks: 0, declBytes: 0, src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg', String(k)], what: 'a string passed to a function (freed: the caller releases a fresh argument the callee only borrows; was 1 block / 8 B per call before that free was armed)' },
   { shape: 'veccallback', declAllocs: 3, expect: 'freed', what: 'a Vec passed to a closure' },
   // THE OWNERSHIP ROWS. The rule they test is in examples/leak/ownership.ruu's header with the measured
   // table: the caller owns and frees the block it passed, and a callee that keeps the argument copies it
