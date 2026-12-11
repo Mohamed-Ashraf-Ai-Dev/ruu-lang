@@ -158,6 +158,22 @@ Three rules keep that from becoming a place to hide:
   cleanup. A human moves the declaration, and the reason names the commit that changed the
   behaviour. The gate never moves it, and nothing about a red here is clearable by editing a number
   to fit.
+- **A declared leak says which kind it is.** `kind: 'linear'` asserts a per-iteration floor, and
+  that is a claim the growth is linear in iterations: it may be measured at any n above the counter's
+  capacity, because the rate does not depend on n. `kind: 'bounded'` asserts a total bytes cap at a
+  named n, for a shape whose per-iteration rate falls as n grows (a one-time allocation, a structure
+  that reallocates like log n). A row that does not say which kind it is can be asserted at the wrong
+  n forever, and one did: `rebind-push` was measured at 100,000 and asserted at 1,000,000, where the
+  counter could not count it.
+- **A row is measured at an n the counter can count, and its line says which.** A row may carry its
+  own `n`; the tool uses the smaller of it and the run's `--n`, and prints the live block count and
+  the counter's load factor on the row. The counter counts the insertions it dropped and the probe
+  chains it truncated, and a non-zero of either makes the row `NOT A MEASUREMENT` and fails the run:
+  at its capacity the counter reported 0.10 blocks per iteration for a shape that produces 2.00.
+- **The witness is a ratio, not a zero.** A row whose peak RSS grew by more than ten times the bytes
+  the counter counted is printed in the witness line even though the counter's reading is not flat:
+  two instruments disagreeing about the magnitude is the same defect as disagreeing about the
+  direction. The line never fails a run.
 - **Every row is judged by one instrument, and the row prints which one.** The exact counter
   (`tools/leak/mtrack_live.c`, LD_PRELOADed) is the verdict for every llvm row: a freed row must
   report the same `[blocks, bytes]` at n and 2n, a declared-leak row must be at or above its floor.

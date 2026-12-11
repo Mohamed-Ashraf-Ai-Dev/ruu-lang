@@ -14,6 +14,16 @@ export const SHAPES = [
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
   { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
+  // A DECLARED LEAK HAS A KIND, because a floor on a per-iteration rate is a claim that the growth
+  // is linear in iterations and nothing used to say which rows that is true of. Two kinds:
+  //   shape: 'linear'  - the cost grows with the loop. The row asserts a per-iteration floor
+  //                      (floorBlocks blocks, floor bytes) and may be measured at any n above the
+  //                      counter's ceiling, because the rate does not depend on n.
+  //   shape: 'bounded' - the cost is a one-time allocation, or grows like log n. Its per-iteration
+  //                      rate FALLS as n grows, so a rate floor would be a lie told at the wrong n.
+  //                      The row asserts a TOTAL bytes cap at a named n instead: capBytes at atN.
+  // A row that does not say which kind it is can be asserted at the wrong n forever.
+  //
   // DECLARED LEAKS. These rows are the shapes that produced every leak number this project quotes,
   // and they are red on purpose: a red line that states what is still leaking is worth more than a
   // green line that hides it. Each one flips to expect: 'freed' on the day its fix lands, and its
@@ -24,14 +34,14 @@ export const SHAPES = [
   // so ordinary jitter cannot flake the row, and a shape that stops leaking falls through it and
   // goes red as LEAK MISSING, which is the point: a leak that disappears is a semantic change that
   // a human declares, with the commit that did it named in the reason.
-  { shape: 'holders-source-first', expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/holders.ruu', args: (k) => ['source-first', String(k)], what: 'a Vec<Tag> whose source string outlives the push (measured 1 block / 32 B per iteration)' },
-  { shape: 'holders-copy-first', expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/holders.ruu', args: (k) => ['copy-first', String(k)], what: 'the same, with the copy holder dying first (measured 1 block / 32 B per iteration)' },
-  { shape: 'mixed-push', expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/mixed_push.ruu', args: (k) => ['x', String(k)], what: 'a mixed holder shape (measured 1 block / 32 B per iteration)' },
-  { shape: 'copy-count-shared', expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/copy_count.ruu', args: (k) => ['shared', String(k), '1'], what: 'a shared holder counted per read (measured 1 block / 32 B per iteration)' },
+  { shape: 'holders-source-first', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/holders.ruu', args: (k) => ['source-first', String(k)], what: 'a Vec<Tag> whose source string outlives the push (measured 1 block / 32 B per iteration)' },
+  { shape: 'holders-copy-first', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/holders.ruu', args: (k) => ['copy-first', String(k)], what: 'the same, with the copy holder dying first (measured 1 block / 32 B per iteration)' },
+  { shape: 'mixed-push', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/mixed_push.ruu', args: (k) => ['x', String(k)], what: 'a mixed holder shape (measured 1 block / 32 B per iteration)' },
+  { shape: 'copy-count-shared', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/copy_count.ruu', args: (k) => ['shared', String(k), '1'], what: 'a shared holder counted per read (measured 1 block / 32 B per iteration)' },
   // rebind_push leaks at TWICE the slope of the others, 2 blocks and 64 B per iteration, and that is
   // the expected signature rather than an anomaly: it is the shape that rebinds the source after the
   // push, so it touches two payloads per iteration.
-  { shape: 'rebind-push', expect: 'leak', floorBlocks: 1.8, floor: 60, src: 'examples/leak/rebind_push.ruu', args: (k) => [String(k)], what: 'a holder that rebinds the source after the push (measured 2 blocks / 64 B per iteration)' },
+  { shape: 'rebind-push', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 1.8, floor: 60, src: 'examples/leak/rebind_push.ruu', args: (k) => [String(k)], what: 'a holder that rebinds the source after the push (measured 2 blocks / 64 B per iteration)' },
   // A FREED MODE INSIDE A LEAKING FIXTURE, kept on purpose: holders.ruu's literal mode hands the Vec
   // a literal, so nothing is retained and the pair is identical at n and 2n. It is the proof that
   // pair equality is the right assertion: a shape that retains nothing gives the same pair twice.
