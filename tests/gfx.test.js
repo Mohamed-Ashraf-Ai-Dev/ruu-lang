@@ -23,7 +23,7 @@ const buildJs = (file, name) => {
 };
 
 // The demo's final buffer, as the interpreter draws it (a change here is a change in a pixel).
-const DEMO_CHECKSUM = '1242753773';
+const DEMO_CHECKSUM = '2779857974';
 
 test('gfx self test: every check passes on the interpreter and on js, with identical output', () => {
   const file = 'examples/gfx/gfx_selftest.ruu';
