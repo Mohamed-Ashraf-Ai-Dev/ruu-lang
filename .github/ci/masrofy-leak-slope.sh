@@ -49,7 +49,7 @@ ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 SHOTS=${SHOTS:-shots}
 SLOPE_APK=${SLOPE_APK:-}
-SLOPE_CTL_APK=${SLOPE_CTL_APK:-}
+NOPAINT_APK=${NOPAINT_APK:-}
 mkdir -p "$SHOTS"
 fail() { echo "::error::$1"; exit 1; }
 # The classifier that names every mapping below proves itself first. A share of the wrong thing reads
@@ -59,11 +59,11 @@ fail() { echo "::error::$1"; exit 1; }
 python3 .github/ci/pss-split.py --selftest || fail "the mapping classifier's own fixture failed, so every share this step prints would be a share of the wrong thing"
 [ -n "$SLOPE_APK" ] || fail "no drawing-run APK was built, so nothing was run on the device"
 [ -f "$SLOPE_APK" ] || fail "the drawing-run APK is not at $SLOPE_APK"
-[ -n "$SLOPE_CTL_APK" ] || fail "no no-draw control APK was built, so the baseline this step subtracts would be missing"
-[ -f "$SLOPE_CTL_APK" ] || fail "the no-draw control APK is not at $SLOPE_CTL_APK"
+[ -n "$NOPAINT_APK" ] || fail "no nopaint control APK was built, so the baseline this step subtracts would be missing"
+[ -f "$NOPAINT_APK" ] || fail "the nopaint control APK is not at $NOPAINT_APK"
 
 PKG_DRAW=com.moashraf.masrofy.memprobe
-PKG_CTL=com.moashraf.masrofy.nodraw
+PKG_CTL=com.moashraf.masrofy.nopaint
 PKG_S1=com.moashraf.masrofy.memprobes1
 PKG_S2=com.moashraf.masrofy.memprobes2
 SPLIT_FAIL=0
@@ -285,12 +285,18 @@ run_scale() {
   echo "$vals"
 }
 
-echo "leak-slope: no-draw control $SLOPE_CTL_APK"
-run_one "$SLOPE_CTL_APK" ctl "$PKG_CTL" yes
+echo "leak-slope: nopaint control $NOPAINT_APK, the same 600 iterations with the frame request kept and the drawing removed"
+run_one "$NOPAINT_APK" ctl "$PKG_CTL" yes
 require_lines ctl
 split_of ctl
-grep -q '^mem mode nodraw$' "$SHOTS/slope-ctl.txt" \
-  || fail "the control run's mode line does not read nodraw, so the run that was supposed to draw nothing is not the program that cannot draw"
+grep -q '^mem mode nopaint$' "$SHOTS/slope-ctl.txt" \
+  || fail "the control run's mode line does not read nopaint, so the run that was supposed to present without drawing is not that program"
+# The control has to have run frames. The control it replaces (nodraw) ran its 600 iterations inside one
+# millisecond, and its zero was the growth of a program that finished before the sampler could read it. A
+# control whose whole capture is one device clock is not a baseline, so that is a red step here.
+ctl_stamps=$(grep -oE ' bt [0-9]+' "$SHOTS/slope-ctl.txt" | awk '{print $2}' | sort -u | wc -l | tr -d ' ')
+[ "$ctl_stamps" -ge 2 ] \
+  || fail "the control's 600 iterations all carry one device clock ($ctl_stamps distinct stamps), so it finished before a sample could be placed and its zero is not a baseline"
 slope_of ctl CTL
 echo "leak-slope: no-draw control, one run, $CTL_SLOPE bytes a frame (it has read zero in every job so far, so it is not repeated)"
 

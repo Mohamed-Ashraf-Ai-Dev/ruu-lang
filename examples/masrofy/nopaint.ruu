@@ -1,0 +1,48 @@
+// nopaint - the frame loop with the drawing taken out: the same 600 iterations, each one uploading the
+// canvas and swapping, and nothing drawn into it.
+//
+// The control this replaces (nodraw.ruu) ran 600 iterations with no frame call in it at all, and it
+// finished inside one millisecond: on run 48735432439 every one of its lines, from mem start at bt 466740
+// to mem done at bt 466750, carries the same device clock. So its "0 bytes a frame" was the growth of a
+// program that had already finished before the sampler could take a single reading inside its window, not
+// the growth of a frame loop that draws nothing. A zero control is the strongest evidence a slope can
+// have, and that one was never a control.
+//
+// This one asks for the frame and presents it, which is what the app's loop does: blit_rect uploads the
+// canvas and ruu_gfx_swap puts it up and blocks on the next vsync. The one thing missing is app::frame, so
+// the difference between this program and memprobe is the drawing and only the drawing.
+import gfx;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+// /proc/self/statm, trimmed: the file ends with a newline and a printed newline splits one probe line into
+// two logcat lines, which is how every field after this one was asked for on every frame and never read.
+fn rss_raw() -> string {
+  match fs::read_text("/proc/self/statm") {
+    Ok(t) => { return string::trim(t); }
+    Err(e) => { return "unreadable"; }
+  }
+}
+
+fn main() {
+  print("mem mode nopaint");
+  print("mem start " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  let sw: int64 = unsafe { ruu_gfx_width() };
+  let sh: int64 = unsafe { ruu_gfx_height() };
+  print("mem canvas " + rss_raw() + " bt " + to_string(gfx::boottime_ms()) + " surface " + to_string(sw) + "x" + to_string(sh));
+  var i: int64 = 0;
+  while i < 600 {
+    unsafe {
+      ruu_gfx_blit_rect(0, 0, sw, sh);
+      ruu_gfx_swap();
+    }
+    i += 1;
+    if i % 100 == 0 { print("mem frame " + to_string(i) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms())); }
+  }
+  print("mem done " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
+  print("site dump");
+}
