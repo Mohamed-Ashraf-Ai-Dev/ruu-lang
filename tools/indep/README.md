@@ -5,6 +5,15 @@ runner that compares the model, the interpreter and the three compiled backends 
 program. The measurements live in COVERAGE.md. This page states the one rule that keeps the lane
 honest, because the next person to widen the generator will otherwise build the same shape.
 
+## One duplicate commit, on purpose
+
+`3268fec3` in this branch is the same change as `1f465557` in the self-contained contract set: the
+interpreter's `callFn` name resolution and the llvm contract site, four lines in two files. It stays
+here until that set lands, because the contract fixtures in this branch are red without it, and a
+branch whose own tests are red at its own head is not one to queue. Once the set is in, this commit
+replays as empty and drops out by itself at the next re-cut. Do not "fix" the duplicate by deleting
+either side before then.
+
 ## The rule
 
 **A differential that compares generated programs against the generator's own declaration tests the
