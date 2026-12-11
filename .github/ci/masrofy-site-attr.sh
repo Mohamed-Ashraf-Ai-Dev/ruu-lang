@@ -71,6 +71,18 @@ run_site() {
   # so the run's own output is the whole buffer. Each step already saved its own capture, so nothing an
   # earlier step printed is lost by it.
   adbt logcat -c >/dev/null 2>&1 || true
+  # The clear is asserted, not assumed. On run 48755360208 it did not take, the next run's capture opened with the
+  # previous run's table-path line, and the step read another program's directory as this run's table. Two tries,
+  # then a named failure: a buffer that still holds another run's lines cannot say what this run printed.
+  for i in 1 2; do
+    n=$(adbt logcat -d 2>/dev/null | wc -l | tr -d ' ')
+    [ "$n" = "0" ] && break
+    adbt logcat -c >/dev/null 2>&1 || true
+    sleep 1
+  done
+  n=$(adbt logcat -d 2>/dev/null | wc -l | tr -d ' ')
+  [ "$n" = "0" ] \
+    || fail "the log buffer still held $n line(s) after two clears, so a line from an earlier run could be read as this run's and the $tag capture cannot be trusted"
   adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adbt shell am start -n "$pkg/dev.ruu.app0.MainActivity" > "$SHOTS/site-$tag-start.txt" 2>&1 \
     || { cat "$SHOTS/site-$tag-start.txt"; fail "the $tag probe did not start"; }
@@ -96,7 +108,18 @@ run_site() {
   # 2 ms and the rest never landed, so the instrument now writes the table into the app's own directory and
   # prints one line naming it. That line is read here and the file is pulled with root; the log is the
   # fallback for a build that predates the file.
-  tpath=$(grep -oE 'SITEINSTR table rows=[0-9]+ path=[^ ]+' "$SHOTS/site-$tag-log.txt" | sed -E 's/.* path=//' | head -1)
+  # The last matching line, and it has to name this run's own package directory. On run 48755360208 the loop400
+  # run found a table path belonging to loop200 - a line left in the buffer from the run before it, because the
+  # clear before the run did not take - and read 0 lines from a directory its own process could not have written.
+  # A path is evidence about a run only if it is inside that run's own data directory.
+  tpath=$(grep -oE 'SITEINSTR table rows=[0-9]+ path=[^ ]+' "$SHOTS/site-$tag-log.txt" | sed -E 's/.* path=//' | tail -1)
+  if [ -n "$tpath" ]; then
+    case "$tpath" in
+      */"$pkg"/*) ;;
+      *) echo "site-attr: the $tag run's table path '$tpath' is not inside $pkg's own directory, so that line came from another run and this one printed none"
+         fail "the $tag run's site table path '$tpath' does not belong to $pkg, so the table it names is another run's and cannot be subtracted from this one" ;;
+    esac
+  fi
   if [ -n "$tpath" ]; then
     adbt shell cat "$tpath" 2>/dev/null | tr -d '\r' > "$SHOTS/site-$tag-table.txt"
     echo "site-attr: $tag table read from $tpath, $(wc -l < "$SHOTS/site-$tag-table.txt") lines"

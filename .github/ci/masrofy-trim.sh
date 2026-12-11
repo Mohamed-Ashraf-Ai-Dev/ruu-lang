@@ -209,6 +209,14 @@ C_FRAME=$SAMPLE_FRAME; C_REGION=$SAMPLE_REGION
 log_of "$pid" | grep -E 'mem (trim )?(frame|end) ' > "$SHOTS/trim-log.txt" || true
 # What the run actually did, on its own line, and a refusal if it did not present the 800 frames it ran: a
 # probe that never presented is not a frame loop, and its heap growth would be the growth of a draw call.
+# The did line now comes after the tail the probe presents so the third sample is of a running loop, so it is
+# waited for rather than read at once: on run 48755360208 the step read the log the moment the third sample was
+# taken and reported "the trim probe printed no 'mem did' line" about a probe that was still drawing.
+deadline=$(( $(date +%s) + 90 ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
+  log_of "$pid" | grep -q 'mem did ' && break
+  sleep 1
+done
 log_of "$pid" | grep -E 'mem did ' | tail -1 > "$SHOTS/trim-did.txt" || true
 did=$(cat "$SHOTS/trim-did.txt")
 [ -n "$did" ] \
