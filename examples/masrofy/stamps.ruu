@@ -51,9 +51,14 @@ fn clear() { fr = 0; tot = 0; msr = 0; tdr = 0; shd = 0; fil = 0; chr = 0; cht =
 // the chart's would describe neither, and those are the two the reader wants apart. The clear happens
 // in begin(), which a frame calls BEFORE it draws - clearing in frame() would wipe the very regions
 // that frame just stamped, which is what a zeroed entry report looks like.
+var need_entry: bool = true;
 pub fn begin(scr: int64) {
-  if scr != last_screen { clear(); last_screen = scr; }
+  if scr != last_screen { clear(); last_screen = scr; need_entry = true; }
 }
+// The entry report is printed once per visit, and the counters are cleared again when a burst ends, so
+// "frames == 1" is no longer the way to know a visit has just started: the flag is.
+pub fn entry_pending() -> bool { return need_entry; }
+pub fn entry_done() { need_entry = false; }
 // The steady report has to describe steady frames and nothing else. The frame that opened the screen
 // pays for every cold cache, and it is ten to seventy times the frames after it, so a report that
 // counted it would describe neither the entry frame nor the steady one. Called once, right after the

@@ -585,6 +585,27 @@ pub fn tick(a: &mut App, now: int64, h: int32) {
   if dt > 100 { dt = 100; }
   a.last_ms = now;
   a.last_dt = dt;
+  if dt <= 0 {
+    // A frame with no time cannot advance an animation, and asking again would repeat it for as long as
+    // the clock stands still. The only state that cannot ask again is the finished one, so every
+    // animation snaps to its target and the app asks for ONE frame to show it. why 8 marks that frame in
+    // the log, so a snap can be seen rather than inferred from a jump in the picture.
+    //
+    // The ask is conditional on something having been moving: a snap on an already settled app changes
+    // nothing, and asking there would be the same defect one level down - tickprobe's zero_delta case
+    // caught exactly that in the first version of this block, which asked on every zero-delta tick
+    // forever because it set need_draw without checking that anything had changed.
+    let tgt_theme: int64 = if a.st.dark { 1000 } else { 0 };
+    let tgt_digits: int64 = if a.st.arabic { 1000 } else { 0 };
+    if a.trans != 1000 || a.toast_ms != 0 || a.ring_t != 1000 || a.bars_t != 1000 || a.theme_t != tgt_theme || a.digits_t != tgt_digits || a.scroll_v != 0 {
+      a.trans = 1000; a.toast_ms = 0; a.ring_t = 1000; a.bars_t = 1000;
+      a.theme_t = tgt_theme;
+      a.digits_t = tgt_digits;
+      a.scroll_v = 0;
+      a.need_draw = true; a.need_why = 8;
+    }
+    return;
+  }
 
   if a.trans < 1000 {
     a.trans += dt * 1000 / 240;

@@ -103,4 +103,48 @@ fn main() {
   } else {
     print("tickprobe FAIL " + to_string(failures) + " animation(s) never end");
   }
+
+  // A tick with no time. Every animation is started mid-flight, then ticked with the same timestamp a
+  // hundred times: the first of those ticks may ask once, to show the state it snapped to, and no tick
+  // after it may ask at all. This is the case that would catch a branch re-asking forever on a clock that
+  // does not move, which is the one shape of that bug a real device cannot produce on demand.
+  var z = state::new_app();
+  z.today = 20261209;
+  z.mk = 202612;
+  core::seed(&mut z.st, z.today);
+  z.st.seen = true;
+  z.screen = 1;
+  z.from = 1;
+  z.trans = 300; z.toast_ms = 900; z.ring_t = 400; z.bars_t = 500;
+  z.theme_t = if z.st.dark { 200 } else { 800 };
+  z.digits_t = if z.st.arabic { 200 } else { 800 };
+  z.scroll_v = 3000;
+  let zt: int64 = 3000000;
+  state::tick(&mut z, zt, h);            // a real tick, so last_ms is set
+  z.need_draw = false; z.need_why = 0;
+  state::tick(&mut z, zt, h);            // dt = 0: the snap
+  let snap_asked = if z.need_draw { 1 } else { 0 };
+  let snap_why = z.need_why;
+  var later: int64 = 0;
+  var k2: int64 = 0;
+  while k2 < 100 {
+    z.need_draw = false; z.need_why = 0;
+    state::tick(&mut z, zt, h);
+    if z.need_draw { later += 1; }
+    k2 += 1;
+  }
+  let settled = if z.trans == 1000 && z.toast_ms == 0 && z.ring_t == 1000 && z.bars_t == 1000 && z.scroll_v == 0 { 1 } else { 0 };
+  print("tickprobe zero_delta asked=" + to_string(snap_asked) + " why=" + to_string(snap_why) + " later=" + to_string(later)
+        + " trans=" + to_string(z.trans) + " toast_ms=" + to_string(z.toast_ms) + " ring_t=" + to_string(z.ring_t)
+        + " bars_t=" + to_string(z.bars_t) + " scroll_v=" + to_string(z.scroll_v));
+  var zd_fail: int64 = 0;
+  if snap_asked != 1 { print("tickprobe FAIL a tick with no time asked " + to_string(snap_asked) + " times, and it has to ask once to show the state it snapped to"); zd_fail += 1; }
+  if snap_why != 8 { print("tickprobe FAIL the snap frame carries why " + to_string(snap_why) + ", not 8, so it cannot be told from an animation frame in the log"); zd_fail += 1; }
+  if later != 0 { print("tickprobe FAIL a tick with no time asked again on " + to_string(later) + " of 100 later ticks"); zd_fail += 1; }
+  if settled != 1 { print("tickprobe FAIL the snap left an animation off its end value"); zd_fail += 1; }
+  if zd_fail == 0 { print("tickprobe PASS a tick with no time ends every animation and asks once"); }
+  let checks = 3;
+  let failed = if failures == 0 && zd_fail == 0 && asking == 0 { 0 } else { 1 };
+  print("tickprobe: " + to_string(checks - failed) + " ran, expected " + to_string(checks) + ", " + to_string(failed) + " failed");
+  if failed != 0 { os::exit(1); }
 }

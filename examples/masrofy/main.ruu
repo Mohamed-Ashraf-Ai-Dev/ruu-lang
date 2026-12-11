@@ -292,7 +292,21 @@ fn main() {
   // and the tick after that repaints unconditionally, so a change made while the app was away is
   // drawn on the very next frame rather than depending on the app proving nothing changed.
   var present_only: bool = false;
+  // Where a frame's wall-clock period goes. Paint and blit are timed where they happen, but neither is
+  // the period: between two frames the loop also sleeps 16 ms and does work neither of them covers. The
+  // bars animation advances in twelve frames at 54 ms apart, which is 18 a second, and the question the
+  // reader asks of that number is whether the app is busy for 54 ms or waiting in it. These four carry
+  // the previous frame's parts so the period can be compared with them instead of with the current
+  // frame's, and unaccounted_ms is what none of input, paint, blit or the sleep explains.
+  var prev_iter0: int64 = 0;
+  var prev_input: int64 = 0;
+  var prev_paint: int64 = 0;
+  var prev_blit: int64 = 0;
+  var prev_wait: int64 = 0;
   while true {
+    let iter0 = time::now_millis();
+    let loop_ms: int64 = if prev_iter0 > 0 { iter0 - prev_iter0 } else { 0 };
+    prev_iter0 = iter0;
     // A new surface: resume, an inset change, a resize. The old EGL surface is gone and the window
     // is empty, so bring EGL up on the new one, re-read the size, and then either present the frame
     // the canvas still holds or rebuild the canvas when the size really changed.
@@ -362,7 +376,8 @@ fn main() {
     // answer is in the log instead of in an argument about the code.
     let ndsrc = if a.need_draw { if nd_before_tick { "state" } else { "tick" } } else { "none" };
     var slow: bool = false;
-    if a.need_draw || present_only {
+    let will_paint = a.need_draw || present_only;
+    if will_paint {
       a.need_draw = false;
       let t_paint = time::now_millis();
       // The drawing's own split, counted from here: every seam call the canvas makes lands in one class
@@ -530,14 +545,19 @@ fn main() {
           + " draw " + to_string(unsafe { ruu_gfx_blit_draw_us() })
           + " swap " + to_string(unsafe { ruu_gfx_blit_swap_us() })
           + " ndsrc " + ndsrc + " ev " + to_string(ev_n) + " why " + to_string(a.need_why) + " whyval " + to_string(state::why_value(&a)) + " dtms " + to_string(a.last_dt)
+          + " loop_ms " + to_string(loop_ms) + " wait_ms " + to_string(prev_wait)
+          + " unaccounted_ms " + to_string(loop_ms - prev_input - prev_paint - prev_blit - prev_wait)
           + " mk " + to_string(a.mk) + " screen " + to_string(a.screen));
+        prev_input = t_paint - t_in;
+        prev_paint = t_pre_blit - t_paint;
+        prev_blit = t_blit - t_pre_blit;
         // The frame's own cost, split by region, from the instrument that stamps the shipped draw
         // path: one clock pair per region per call, no class switched off, nothing warmed by an
         // earlier variant. The screen's first frame is reported on its own, because that is the frame
         // that opens a screen and every frame after it inherits the caches it built.
         stamps::frame(t_paint_end_us - t_paint_us, a.screen);
-        if stamps::frames_on_screen() == 1 { print(stamps::entry_report(a.screen)); stamps::steady_begin(); }
-        else if stamps::frames_on_screen() % 60 == 0 { print(stamps::report(a.screen)); }
+        if stamps::entry_pending() { print(stamps::entry_report(a.screen)); stamps::steady_begin(); stamps::entry_done(); }
+        else if stamps::frames_on_screen() % 30 == 0 { print(stamps::report(a.screen)); }
         if frames == 1 {
           print("masrofy first_frame swapped");
           print("masrofy stage present_ms " + to_string(time::now_millis() - t0));
@@ -548,6 +568,15 @@ fn main() {
         }
       }
     }
+    // A burst ends on the first pass that paints nothing, and that is the only moment the loop knows the
+    // screen has settled. A fixed cadence cannot report the statistics screen at all: a burst there is
+    // twelve frames, so every 60th frame never arrives and every 30th does not either. The window is
+    // printed here instead, with its frame count in it, because eleven frames is a small window and the
+    // reader has to be able to see that rather than take an average of eleven frames for a steady frame.
+    if !will_paint && stamps::frames_on_screen() > 1 {
+      print(stamps::report(a.screen));
+      stamps::steady_begin();
+    }
     if frames % 10 == 0 {
       let bc = back_count();
       if bc > back_seen {
@@ -556,7 +585,12 @@ fn main() {
         a.need_draw = true;
       }
     }
+    // The sleep is measured, not assumed: it is the one part of the period the app chose to spend, and
+    // a period that is mostly this is a loop that sleeps through its own frame rather than a frame that
+    // costs 54 ms. It is printed as wait_ms on the next painted frame's line.
+    let t_sleep = time::now_millis();
     if slow { unsafe { ruu_gfx_sleep(100); } }
     else { unsafe { ruu_gfx_sleep(16); } }
+    prev_wait = time::now_millis() - t_sleep;
   }
 }
