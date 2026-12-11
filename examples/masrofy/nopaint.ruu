@@ -12,6 +12,7 @@
 // canvas and ruu_gfx_swap puts it up and blocks on the next vsync. The one thing missing is app::frame, so
 // the difference between this program and memprobe is the drawing and only the drawing.
 import gfx;
+import android;
 
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
@@ -29,11 +30,18 @@ fn rss_raw() -> string {
 
 fn main() {
   var baked_frames: int64 = 600;
+  // The sleep after each swap, baked in for the same reason as the frame count. It exists for one question: a
+  // loop that draws nothing grows ART's region space about 16 kB a frame, and the answer decides the owner -
+  // a Java timer in the wrapper grows per SECOND and a per-frame path grows per FRAME. Two builds of this probe
+  // that differ only in this number tell the two apart without needing the magnitude to be stable, which on this
+  // emulator it is not.
+  var baked_sleep_ms: int64 = 0;
   // The frame count is baked in, like memprobe's: a device build has no environment and no readable file, so a
   // run asked for 200 frames would draw 600 and the site table's two frame counts would be the same run twice.
   // It rides in the mode line because the site capture keeps only the mode and done lines, and a frame count
   // that is not in the capture cannot prove which of the two runs a table came from.
   print("mem mode nopaint frames " + to_string(baked_frames));
+  print("mem sleep " + to_string(baked_sleep_ms));
   print("mem start " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
   var c = gfx::new_canvas_scaled(360, 687, 3);
   let sw0: int64 = unsafe { ruu_gfx_width() };
@@ -73,6 +81,7 @@ fn main() {
       ok = ruu_gfx_swap();
     }
     if ok == 1 { presented += 1; } else { swap_fail += 1; }
+    if baked_sleep_ms > 0 { android::sleep_ms(baked_sleep_ms); }
     i += 1;
     if i % 100 == 0 { print("mem frame " + to_string(i) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms())); }
   }
@@ -80,6 +89,6 @@ fn main() {
   // What this run actually did, beside the numbers it produced: nothing drawn, the iterations it ran, the frames
   // it put on the display and the wall clock. If this line says presented 0, the run measured a program that
   // never presented and its zero is not a baseline for a frame loop.
-  print("mem did mode nopaint screen none scale 3 iterations " + to_string(baked_frames) + " presented " + to_string(presented) + " swap_fail " + to_string(swap_fail) + " wall_ms " + to_string(gfx::boottime_ms() - t_did) + " upload " + to_string(uw) + "x" + to_string(uh) + " zero_uploads " + to_string(zero_uploads) + " wait_swaps " + to_string(wait_swaps));
+  print("mem did mode nopaint screen none scale 3 iterations " + to_string(baked_frames) + " presented " + to_string(presented) + " swap_fail " + to_string(swap_fail) + " wall_ms " + to_string(gfx::boottime_ms() - t_did) + " sleep " + to_string(baked_sleep_ms) + " upload " + to_string(uw) + "x" + to_string(uh) + " zero_uploads " + to_string(zero_uploads) + " wait_swaps " + to_string(wait_swaps));
   print("site dump");
 }
