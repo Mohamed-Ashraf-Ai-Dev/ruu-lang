@@ -81,6 +81,11 @@
 // over the same shape: a different assertion on the same row, not the same assertion with a new number.
 // Anyone comparing pins across commits is looking at a stronger check, not a moved shape.
 //
+// THE TWO CALL SITES THIS FIXTURE LEAVES UNCLASSIFIED, named because a count with no names is a
+// rumour: store_push:131:9 is `v.push(s)` inside store_push, and main:161:16 is `keep.push(h)` inside
+// escape-struct. Both are method calls on a container, which stage 1 does not resolve - so both are
+// unknown, and unknown is escapes. Every other call site in this file is classified.
+//
 // THE ACCEPTANCE FOR THE CORRECTED FREE, in two halves that must be reported separately. The free
 // refuses to free a name a second binding aliases, so on the alias shape it does not free: the shape
 // still LEAKS and still prints correct bytes. That combination is the PASS - correct bytes with the
