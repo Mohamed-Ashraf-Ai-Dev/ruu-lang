@@ -4393,7 +4393,15 @@ function crossEmit(zig, ll, target, opts, prof) {
     const macSafe = (fl) => (target.macos ? fl.filter((x) => x !== '-fstack-clash-protection' && !x.startsWith('-fcf-protection')) : fl);
     const rtInc = target.kind === 'android' ? ANDROID_RUNTIME_INCLUDES : RUNTIME_INCLUDES;
     const cflags = ['-target', target.triple, '-Wno-override-module', '-fPIC', ...rtInc, ...(target.kind === 'exe' && !target.windows ? macSafe(prof.cflags) : []), ...(target.kind === 'android' ? ['-ffreestanding'] : [])];
-    writeFileSync(join(dir, 'program.ll'), ll + fsRootGlobals(opts));
+    // RUU_SITE_INSTR on a target build. The host path honours it and this one returned before it ever
+    // read it, so every Android build of the site probe carried no instrument at all and printed no
+    // SITEINSTR line: the device attribution was not "not yet measured", it was unmeasurable, and the
+    // run that found it said "a defect in the probe, not an absent table". The flag is read here, the
+    // IR is instrumented here, and ruu_sites.o is compiled and linked below - all of it only when the
+    // flag is set, so a build without it is the build it was.
+    const instrSitesX = !!process.env.RUU_SITE_INSTR;
+    writeFileSync(join(dir, 'program.ll'), (instrSitesX ? instrumentSites(ll) : ll) + fsRootGlobals(opts));
+    if (instrSitesX) writeFileSync(join(dir, 'ruu_sites.c'), SITES_RT_C);
     let rt = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(target, ll) + RUU_RT_C;
     if (target.kind === 'android') {
       const cls = opts.jniClass ?? 'dev.ruu.Program';
@@ -4466,6 +4474,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       ? (target.abi === 'x86_64' || process.env.RUU_TEST_FORCE_EMUTLS ? ['-femulated-tls'] : ['-fno-emulated-tls'])
       : [];
     run(['cc', ...cflags, ...tlsFlags, ...macSafe(prof.irFlags), '-c', 'program.ll', '-o', 'program.o']);
+    if (instrSitesX) run(['cc', ...cflags, ...tlsFlags, prof.optFlag, '-c', 'ruu_sites.c', '-o', 'ruu_sites.o']);
     const rtDirX = rtCacheDir(zig, ['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrcX, includeRoots(target.kind === 'android' ? ANDROID_RUNTIME_INCLUDE_ROOTS : RUNTIME_INCLUDE_ROOTS));
     const rtObjX = join(rtDirX, 'ruu_rt.o');
     const rtTmpX = join(rtDirX, `ruu_rt.${process.pid}.o`);
@@ -4508,7 +4517,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       // names text:: does not carry FreeType and HarfBuzz.
       const textLibs = textLink(target, ll);
       try {
-        run([textLibs.length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibs, ...sqlLibs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
+        run([textLibs.length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', rtObjX, ...(instrSitesX ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibs, ...sqlLibs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
           // with real NDK stubs every reference must resolve at link time; --no-undefined makes
           // an unexported bionic symbol a build error instead of a dlopen failure on the phone
           ...(strictLink ? ['-Wl,--no-undefined'] : []),
