@@ -1,0 +1,20 @@
+// A USE-AFTER-FREE GUARD, NOT A LEAK ROW. The callee stores the string parameter into a tuple and
+// hands the tuple back, so the block is reachable after the call. The caller then allocates 2000
+// strings of the same size class and only then reads the string through the tuple. Under
+// MALLOC_PERTURB_ a freed block comes back poisoned, so a caller that freed a block the tuple still
+// holds prints garbage instead of the value it stored, and MALLOC_CHECK_ turns a second free into an
+// abort. If the ownership rule ever flips the wrong way, this prints something other than 987654321.
+fn keep(s: string) -> (string, int64) {
+  let t = (s, 7 as int64);
+  return t;
+}
+fn main() {
+  let src = to_string(987654321);
+  let k = keep(src);
+  var i: int64 = 0;
+  var junk: string = "";
+  while i < 2000 { junk = to_string(i); i += 1; }
+  print(k.0);
+  print(to_string(k.1));
+  print(junk);
+}

@@ -118,9 +118,11 @@ test('a struct field built by the callee costs what the record says per iteratio
     // which is not the 24 B Vec header and is recorded as its own open residual rather than folded
     // into the Vec story.
     keep_return: { blocks: 1, bytes: 16 },
-    // The same call with a string field: no rule frees a string field, so this stays at the
-    // documented 2.00 / 48.00. It is here so a change to the string rule has a row that moves.
-    keep_return_str: { blocks: 2, bytes: 48 },
+    // The same call with a string field: the 16 B struct block plus the one string buffer, which is
+    // the value's own size now rather than the 32 B capacity minimum the append used to allocate
+    // (db0b6a35fe0a49a195a9fc1edf5e51872ae0584c, the frame cell takes the value). It is here so a
+    // change to the string rule has a row that moves.
+    keep_return_str: { blocks: 2, bytes: 40 },
     // A Vec of structs whose element has a nested owned field. The element walk frees the outer Vec's
     // block and not what the element owns, so the row is 4.00 blocks / 112.00 B per element with the
     // element's inner Vec holding two entries, and 3.00 / 48.00 with it empty: the block count
@@ -131,8 +133,10 @@ test('a struct field built by the callee costs what the record says per iteratio
     vec_nested_owned: { blocks: 4, bytes: 112 },
     // The same shape with a string field built at runtime: the element's string buffer, which the
     // element walk does not free. Whether the element or the local owns that buffer is the ownership
-    // question share.ruu keeps open, so this is a pin and not a target.
-    vec_string_field: { blocks: 1, bytes: 32 },
+    // question share.ruu keeps open, so this is a pin and not a target. The buffer is the value's own
+    // size, 24 B, not the 32 B capacity minimum: db0b6a35fe0a49a195a9fc1edf5e51872ae0584c made the
+    // frame cell take the value, so the append grows it from len+1 instead of starting at 32.
+    vec_string_field: { blocks: 1, bytes: 24 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);

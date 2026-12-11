@@ -83,27 +83,50 @@ test('a tuple block is freed, local and returned, and the struct path does not m
   }
 });
 
-// A string PARAMETER stored into a tuple literal is the shape that would free the caller's block if
-// the move were not real. The rows above hold one number for blocks and bytes, which only fits a
-// fixture that frees everything or nothing, so this pair is asserted on both numbers: the tuple's
-// record is freed (0 blocks) and the parameter's own block is not (1 block of 5 bytes per
-// iteration), because the free lands on the callee's return - an early exit - where string slots
-// are skipped on purpose, since the block may still hold the string it was built with. No double
-// free, and the leak is the safe direction.
+// A string PARAMETER stored into a tuple literal is the shape that would double free if the move
+// were not real, so this pair is asserted on both numbers. THE RULE, not the current outcome: a
+// fresh argument belongs to the caller's frame cell, and the cell hands it over exactly when the
+// callee takes it; the tuple owns the string when the tuple outlives the call, and the caller keeps
+// and releases it when the tuple dies inside the call. Here the tuple does not escape, so the cell
+// releases the buffer and the row reads 0.00 / 0.00. db0b6a35fe0a49a195a9fc1edf5e51872ae0584c is
+// where the hand-over landed, and before it the cell orphaned its copy instead - 1.00 / 4.00, the
+// leak this row used to declare. The row below is the other side of the same rule: when the tuple
+// does escape, the caller must not free, and it does not.
 test('a string parameter stored into a tuple does not free the caller\'s block', { timeout: 900000 }, () => {
   assert.ok(zigOk, 'zig is missing: this test is the only regression guard for the tuple free and must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const so = shim();
   // The control's pin moved when the borrow rule landed: its callee only reads the parameter, so the
-  // CALLER frees the block now and the row is 0.00 where it was 1.00 / 5.00. The fixture above it
-  // stores the parameter into a tuple, so that callee keeps it and the caller still leaks - 1.00 /
-  // 5.00 - which is the row that proves the rule is not freeing everything in sight.
+  // CALLER frees the block and the row is 0.00 where it was 1.00 / 5.00. The fixture above it stores
+  // the parameter into a tuple that dies inside the call, so the caller's cell hands the buffer over
+  // and releases nothing: 0.00 / 0.00, where it was 1.00 / 4.00 before db0b6a35 made the cell take
+  // the value. The escaping shape below is the other half of the rule and the one that would catch a
+  // wrong answer, because there the tuple keeps the string past the call.
   const answers = { tuple_string_param: '8012890', tuple_string_param_control: '16014890' };
-  const want = { tuple_string_param: [1, 5], tuple_string_param_control: [0, 0] };
+  const want = { tuple_string_param: [0, 0], tuple_string_param_control: [0, 0] };
   for (const [name, out] of Object.entries(answers)) {
     const got = perIteration(name, so);
     assert.equal(got.blocks.toFixed(2), want[name][0].toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want[name][0]}`);
     assert.equal(got.bytes.toFixed(2), want[name][1].toFixed(2), `${name}: bytes per iteration ${got.bytes} want ${want[name][1]}`);
     assert.equal(got.out, out, `${name}: the loop did not run: printed ${got.out}, want ${out}`);
   }
+});
+
+// THE OTHER HALF OF THE RULE, AS A GUARD RATHER THAN A LEAK ROW. Here the callee stores the parameter
+// into a tuple and hands the tuple back, so the block is reachable after the call: the caller must
+// not free it. A leak count cannot see the difference between "the caller kept it" and "the caller
+// freed it and nothing had reused the bytes yet", so this reads the value back after 2000
+// allocations of the same size class, under MALLOC_PERTURB_ so a freed block comes back poisoned,
+// and under MALLOC_CHECK_ so a second free aborts. It fails if the string is anything but what was
+// stored, which is what a flipped ownership rule looks like from outside.
+test('a parameter the callee kept in a returned tuple is not freed by the caller', { timeout: 600000 }, () => {
+  assert.ok(zigOk, 'zig is missing: this is the only guard against the caller freeing what a tuple kept');
+  assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
+  const so = shim();
+  const d = tempDir();
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, 'tuple_string_param_escapes.ruu'), '--backend=llvm', `--out=${join(d, 'out')}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, `${b.stdout}${b.stderr}`);
+  const r = spawnSync(join(d, 'out/program'), [], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so, MALLOC_PERTURB_: '165', MALLOC_CHECK_: '3' } });
+  assert.equal(r.status, 0, `exited ${r.status}: a block that was still owned was freed: ${r.stdout}${r.stderr}`);
+  assert.equal(r.stdout, '987654321\n7\n1999\n', `the string read back through the tuple is not what was stored: ${JSON.stringify(r.stdout)}`);
 });
