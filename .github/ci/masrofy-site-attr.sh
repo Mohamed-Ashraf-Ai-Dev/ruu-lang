@@ -21,11 +21,23 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+# Every adb call gets a hard cap. `adb logcat -d` and friends block on "- waiting for device -" forever when the
+# device is not answering, and on 2026-12-11 an uncapped adb root followed by adb wait-for-device stalled two runs
+# in the trim and site steps for more than half an hour each, with no log until they were cancelled. A device that
+# has stopped answering is a loud failure here, never a stall.
+TO() {
+  if command -v timeout >/dev/null 2>&1; then timeout "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"
+  else local _t="$1"; shift; "$@"
+  fi
+}
+adbt() { TO 60 adb "$@"; }
+
 SHOTS=${SHOTS:-shots}
 # The table lives in the app's own directory, which needs root to read. Without it this step could see the
 # summary line and not the table, so it asks for root the way the slope step does and says so.
-adb root >/dev/null 2>&1 || true
-adb wait-for-device >/dev/null 2>&1 || true
+adbt root >/dev/null 2>&1 || true
+adbt wait-for-device >/dev/null 2>&1 || true
 sleep 2
 A200=${SITE_APK_200:-}
 A400=${SITE_APK_400:-}
@@ -41,16 +53,16 @@ fail() { echo "::error::$1"; exit 1; }
 # process exit so the instrument's destructor prints the table, and take every line the run printed.
 run_site() {
   local apk=$1 tag=$2 pkg=$3 want=$4 mark i
-  adb install -r "$apk" > "$SHOTS/site-$tag-install.txt" 2>&1 \
+  adbt install -r "$apk" > "$SHOTS/site-$tag-install.txt" 2>&1 \
     || { cat "$SHOTS/site-$tag-install.txt"; fail "the $tag APK did not install"; }
   # The buffer is cleared rather than marked. A mark is an offset into a ring buffer, and once the ring is
   # full the line count stops growing and every line after the mark is invisible: a capture that reads as
   # "the instrument printed nothing" while the device printed a table. Clearing removes the offset entirely,
   # so the run's own output is the whole buffer. Each step already saved its own capture, so nothing an
   # earlier step printed is lost by it.
-  adb logcat -c >/dev/null 2>&1 || true
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" > "$SHOTS/site-$tag-start.txt" 2>&1 \
+  adbt logcat -c >/dev/null 2>&1 || true
+  adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  adbt shell am start -n "$pkg/dev.ruu.app0.MainActivity" > "$SHOTS/site-$tag-start.txt" 2>&1 \
     || { cat "$SHOTS/site-$tag-start.txt"; fail "the $tag probe did not start"; }
   # The wait is for the dump's own terminator, not for "mem done" and then a fixed five seconds. The
   # table is up to a thousand lines and the emulator prints them one logcat call at a time: on run
@@ -58,23 +70,25 @@ run_site() {
   # at site 637 with 415 of the 488 sites the 200-frame run had - a prefix of it, which is the signature
   # of a snapshot taken mid-dump and not of a site lost. SITEINSTR is printed after the last site line,
   # so waiting for the one that carries lost= is waiting for the table to be complete.
-  i=0
-  while [ "$i" -lt 240 ]; do
-    adb logcat -d 2>/dev/null | grep -q 'SITEINSTR lost=' && break
-    i=$((i+1)); sleep 1
+  # Bounded by the clock, not by a count of polls: a device that stops answering makes every poll expensive,
+  # and a loop that counts iterations then runs for hours instead of the four minutes it declares.
+  deadline=$(( $(date +%s) + 240 ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    adbt logcat -d 2>/dev/null | grep -q 'SITEINSTR lost=' && break
+    sleep 1
   done
   sleep 2
   # The capture is saved before anything is decided about it. A step that discards its own logcat when it
   # fails guarantees that the next investigation starts from nothing: on run 48727809542 this step went red
   # and kept no evidence at all, so whether the app ran, crashed, or printed a partial table was unknowable.
-  adb logcat -d 2>/dev/null | tr -d '\r' > "$SHOTS/site-$tag-log.txt"
+  adbt logcat -d 2>/dev/null | tr -d '\r' > "$SHOTS/site-$tag-log.txt"
   # The table itself comes from a file, not from the log. On run 48735432439 the dump wrote 328 lines inside
   # 2 ms and the rest never landed, so the instrument now writes the table into the app's own directory and
   # prints one line naming it. That line is read here and the file is pulled with root; the log is the
   # fallback for a build that predates the file.
   tpath=$(grep -oE 'SITEINSTR table rows=[0-9]+ path=[^ ]+' "$SHOTS/site-$tag-log.txt" | sed -E 's/.* path=//' | head -1)
   if [ -n "$tpath" ]; then
-    adb shell cat "$tpath" 2>/dev/null | tr -d '\r' > "$SHOTS/site-$tag-table.txt"
+    adbt shell cat "$tpath" 2>/dev/null | tr -d '\r' > "$SHOTS/site-$tag-table.txt"
     echo "site-attr: $tag table read from $tpath, $(wc -l < "$SHOTS/site-$tag-table.txt") lines"
   else
     : > "$SHOTS/site-$tag-table.txt"
@@ -88,12 +102,12 @@ run_site() {
   if ! grep -q 'SITEINSTR lost=' "$SHOTS/site-$tag-log.txt"; then
     echo "site-attr: the $tag run printed no SITEINSTR lost= line in 240 s. The device log it did leave, last 30 lines:"
     tail -30 "$SHOTS/site-$tag-log.txt"
-    echo "site-attr: the process after the wait was '$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r' | tr '\n' ' ')' and the log carried $(wc -l < "$SHOTS/site-$tag-log.txt") lines"
+    echo "site-attr: the process after the wait was '$(adbt shell pidof "$pkg" 2>/dev/null | tr -d '\r' | tr '\n' ' ')' and the log carried $(wc -l < "$SHOTS/site-$tag-log.txt") lines"
     fail "the $tag run printed no SITEINSTR lost= line within 240 s, so its site table was never finished printing and a snapshot of it would be a prefix, not a table"
   fi
   sed -E 's/.*(mem (mode|done) .*)$/\1/' "$SHOTS/site-$tag-log.txt" | grep -E '^mem (mode|done) ' > "$SHOTS/site-$tag.txt" || true
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  adb uninstall "$pkg" > "$SHOTS/site-$tag-uninstall.txt" 2>&1 || true
+  adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  adbt uninstall "$pkg" > "$SHOTS/site-$tag-uninstall.txt" 2>&1 || true
   echo "site-attr: $tag run printed $(wc -l < "$SHOTS/site-$tag-sites.txt") site lines"
 }
 
