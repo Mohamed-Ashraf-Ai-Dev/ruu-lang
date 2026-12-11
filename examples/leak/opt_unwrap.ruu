@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The optional-value shape: a function returns ?H, the caller unwraps it, and nothing frees the box
+// the return built. No imports and no physics: the leak is the same for every T.
+struct H { a: int32, b: int32, c: int32, d: int32, e: int32, f: int32 }
+
+fn mk(x: int32) -> ?H {
+  if x < 0 { return none; }
+  return H { a: x, b: 2, c: 3, d: 4, e: 5, f: 6 };
+}
+
+fn mkf(x: float64) -> ?float64 {
+  if x < 0.0 { return none; }
+  return x;
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  let mode = args[0];
+  let n = string::parse_int(args[1])?;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    if mode == "struct-chain" {
+      acc += (mk(1)?.a ?? 0) as int64;
+    } else if mode == "struct-plain" {
+      let h = mk(1);
+      let v = h ?? H { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0 };
+      acc += v.a as int64;
+    } else if mode == "float-plain" {
+      let f = mkf(1.5);
+      let g = f ?? 0.0;
+      if g > 0.0 { acc += 1; }
+    } else {
+      let g = mkf(1.5) ?? 0.0;
+      if g > 0.0 { acc += 1; }
+    }
+    i += 1;
+  }
+  print("done {mode} {n} {acc}");
+  return core::ok(());
+}

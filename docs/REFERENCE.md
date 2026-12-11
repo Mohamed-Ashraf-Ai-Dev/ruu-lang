@@ -152,7 +152,7 @@ and the only way to get one is that check, so a function that takes a `verified`
 signature, and gives `none` for a malformed one. Signing is deterministic, so equal inputs give equal
 proofs. A proof is public data: anyone can read its payload, and it proves who signed it, not that
 the payload is secret. It does not replay-protect by itself: put a nonce or a time in the payload or
-the context. The browser build has no Ed25519, so `prove` and `verify_proof` refuse there. All of it
+the context. The browser build has no Ed25519, so `prove` and `verify_proof` refuse there. The rest
 runs the same on the interpreter, `js`, `llvm` and `wasm`.
 
 ```ruu
@@ -303,6 +303,10 @@ true
 abc-3
 ```
 
+`to_string` of a float prints its shortest round-tripping decimal, with `.0` on an integral
+value: `1.5` is `1.5`, `1.0` is `1.0`, `1e21` is `1e+21`, and zero is `0.0` (negative zero prints
+`0.0` as well). The interpreter, `llvm` and `wasm` print the same text.
+
 `float32` and `float64` are IEEE binary floats and are not exact: `0.1 + 0.2` prints
 `0.30000000000000004`. That is why money is a separate type. All three backends run them:
 `llvm` and `wasm` lower the type as IEEE-754 doubles with the interpreter's semantics, which
@@ -409,6 +413,10 @@ outside the array is a compile error (E0218) while a run-time index is checked a
 `[bounds]`. An array can be iterated by value, which copies it, or by reference. There is no
 `[value; count]` repeat syntax.
 
+A `[bounds]` trap's message is `index <i> out of bounds for length <n>`, the same text on the
+interpreter, `llvm` and `wasm`: on a `Vec` of length 2, `v[9]` reports `index 9 out of bounds for
+length 2` at the index expression, and `v.remove(9)` reports the same wording at the call.
+
 ```ruu
 fn main() {
   let xs: [int32; 3] = [10, 20, 30];
@@ -432,7 +440,9 @@ fn main() {
 
 ### Vec
 
-`Vec<T>` is a growable vector, the one standard type that owns a buffer. `Vec::new()` needs the
+`Vec<T>` is a growable vector, the one standard type that owns a buffer. `to_string` of one writes
+its elements in brackets, separated by a comma and a space: `to_string(Vec::from([1, 2]))` is
+`[1, 2]`, the same on the interpreter, `llvm` and `wasm`. `Vec::new()` needs the
 element type from context, `Vec::from([a, b, c])` takes it from an array. Methods are
 `push`, `pop` (which returns `?T`), `len`, `is_empty`, `get` (which returns `?T`), `set`,
 `insert(i, x)` (shifts the tail right; `i == len` appends), `remove(i)` (returns the element and
@@ -1446,7 +1456,7 @@ The checker runs after type checking and before anything executes. Its codes are
 | E0704 | moving out of a borrowed place |
 | E0705 | assigning to a place while it is borrowed |
 | E0706 | reading a value that may not have been assigned yet |
-| E0707 | a reference that outlives the value it borrows |
+| E0707 | a reference, or a closure's capture, that outlives the value it borrows |
 
 A borrow ends at the last use of the reference, so a temporary borrow lasts one statement. A
 move inside a branch is visible after the branch, unless that branch ends in `return` (the

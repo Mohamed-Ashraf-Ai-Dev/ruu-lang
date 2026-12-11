@@ -6,13 +6,38 @@ kitweb page work; without them a block number cannot be reproduced, so they live
 ## mtrack_live.c - live blocks and bytes
 
     cc -shared -fPIC -O2 -o mtrack_live.so mtrack_live.c -ldl
-    LD_PRELOAD=$PWD/mtrack_live.so ./program
+    node tools/leak/measure.mjs --preload=$PWD/mtrack_live.so --expect=<iterations> -- ./program <args>
+
+Run it through measure.mjs, not through LD_PRELOAD by hand. The shim counts blocks; it cannot tell
+whether the program ran, and a fixture that traps at startup reports a flat pair that is
+indistinguishable from a clean shape. That has already happened once, to the person who wrote the
+gate. measure.mjs refuses to print a number unless the program exited 0, the counter printed a total,
+and the program echoed the iteration count it was given, so it prints
+
+    blocks=<n> bytes=<n> exit=0 last="done <n> <acc>"
+
+or
+
+    REFUSED: <why>
+
+and exits 1. A refusal is not a zero.
 
 Interposes malloc, calloc, realloc and free. Every live region at exit is counted and summed by
-requested size, printed on stderr as
+requested size, printed on stderr by the shim as
 
     LIVE total=<blocks> bytes=<bytes>
     LIVE size=<bucket> count=<n> bytes=<n>
+    LIVE SATURATED lost=<n> cap=<n>      (only when the side table filled)
+
+A saturated line means the table had no room to record an allocation and the pair is not trustworthy
+at that size: raise the size of the run down, or CAP in the shim. The gate turns it into COULD NOT
+MEASURE EXACTLY rather than reading the pair.
+
+READ THE `LIVE total=` LINE, NOT THE SUM OF EVERY LINE THAT CARRIES THOSE FIELDS. The histogram
+repeats `count=` and `bytes=` per bucket, so a script that adds every line reporting them counts the
+total twice. Measured: a shape leaking 1 block and 6 B a call at n=2000/4000 was read as 12 B a call
+that way, and the doubled figure went into a report before anyone checked which line it came from.
+The slope is (total at 2n - total at n) / n, and the total is the one line that starts `LIVE total=`.
 
 A block is one allocation: one malloc/calloc/realloc result that has not been freed. Bytes are the
 requested size, not the usable size. The size histogram buckets by 16 bytes under 4 KiB.
@@ -45,6 +70,22 @@ allocated; a shape at 2 / 4,100 has one live block of its own, 4 bytes over the 
 difference is the measurement: subtract the floor before calling anything a residual, and say the
 floor out loud in the same sentence as the number, so the next reader does not spend an hour
 chasing a 4,096-byte leak that belongs to the runtime.
+
+## An assertion must compare against a source of truth the code under test cannot mutate
+
+Two views of the same block are one view. A row that frees a block and then checks that two names
+still agree about it is checking that both names point at the same released memory, and it reads
+clean while the memory is gone. That has happened twice here, in two different rows, and both times
+the number that moved was the accumulator rather than the bad counter.
+
+An assertion compares against something the code under test cannot change: the string literal, the
+bytes that should be there, a checksum of them, the iteration count the caller passed in. Another
+name for the same pointer is not that. `u != s` reads clean on a released block; `s != "7-owned"`
+does not.
+
+Write the assertion that way first, then ask what would make it red, then make that thing happen -
+the decoy allocation, the wrong free, the broken tree. A row whose bad counter cannot be turned red
+by the defect it is standing in front of is a row that has not been written yet.
 
 ## A green line is not a run: the five shapes to look for
 

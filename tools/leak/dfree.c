@@ -32,33 +32,40 @@ static void *(*rr)(void *, size_t);
 
 #define DFREE_SLOTS (1u << 21)
 static uintptr_t tab[DFREE_SLOTS];
+static size_t sz[DFREE_SLOTS];
 static unsigned long fires;
+/* THE LIVE TOTAL, so this instrument can be compared with mtrack_live's. It is a different structure
+ * answering the same question - an open-addressed live SET rather than a header on every block - which
+ * is the point: two instruments that agree on a real program are evidence, where one instrument and its
+ * own fixture only prove it can count something nobody frees. */
+static unsigned long long live_blocks, live_bytes;
 
 static inline uintptr_t hsh(uintptr_t p) { return (p >> 4) % DFREE_SLOTS; }
 
 /* Open addressing. A deleted slot keeps a tombstone (1) so a probe chain never ends early; a real
  * pointer is never 0 or 1. */
-static void ins(uintptr_t p) {
+static void ins(uintptr_t p, size_t n) {
   uintptr_t h = hsh(p);
   for (int i = 0; i < 64; i++) {
-    uintptr_t *s = &tab[(h + i) % DFREE_SLOTS];
-    if (*s == 0 || *s == 1) { *s = p; return; }
+    unsigned k = (unsigned)((h + i) % DFREE_SLOTS);
+    if (tab[k] == 0 || tab[k] == 1) { tab[k] = p; sz[k] = n; live_blocks++; live_bytes += n; return; }
   }
 }
 
 static int del(uintptr_t p) {
   uintptr_t h = hsh(p);
   for (int i = 0; i < 64; i++) {
-    uintptr_t *s = &tab[(h + i) % DFREE_SLOTS];
+    unsigned k = (unsigned)((h + i) % DFREE_SLOTS);
+    uintptr_t *s = &tab[k];
     if (*s == 0) return 0;
-    if (*s == p) { *s = 1; return 1; }
+    if (*s == p) { live_blocks--; live_bytes -= sz[k]; *s = 1; return 1; }
   }
   return 0;
 }
 
-void *malloc(size_t n) { if (!rm) rm = dlsym(RTLD_NEXT, "malloc"); void *p = rm(n); if (p) ins((uintptr_t)p); return p; }
-void *calloc(size_t a, size_t b) { if (!rc) rc = dlsym(RTLD_NEXT, "calloc"); void *p = rc(a, b); if (p) ins((uintptr_t)p); return p; }
-void *realloc(void *q, size_t n) { if (!rr) rr = dlsym(RTLD_NEXT, "realloc"); if (q) del((uintptr_t)q); void *p = rr(q, n); if (p) ins((uintptr_t)p); return p; }
+void *malloc(size_t n) { if (!rm) rm = dlsym(RTLD_NEXT, "malloc"); void *p = rm(n); if (p) ins((uintptr_t)p, n); return p; }
+void *calloc(size_t a, size_t b) { if (!rc) rc = dlsym(RTLD_NEXT, "calloc"); void *p = rc(a, b); if (p) ins((uintptr_t)p, a * b); return p; }
+void *realloc(void *q, size_t n) { if (!rr) rr = dlsym(RTLD_NEXT, "realloc"); if (q) del((uintptr_t)q); void *p = rr(q, n); if (p) ins((uintptr_t)p, n); return p; }
 
 void free(void *p) {
   if (!rf) rf = dlsym(RTLD_NEXT, "free");
@@ -69,4 +76,4 @@ void free(void *p) {
   rf(p);
 }
 
-__attribute__((destructor)) static void report(void) { fprintf(stderr, "DFREE fires=%lu\n", fires); }
+__attribute__((destructor)) static void report(void) { fprintf(stderr, "DFREE fires=%lu live=%llu bytes=%llu\n", fires, live_blocks, live_bytes); }

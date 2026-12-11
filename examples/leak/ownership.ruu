@@ -1,0 +1,272 @@
+// OWNERSHIP PROBE. The rule: a parameter is BORROWED - the caller owns and frees the block it passed -
+// and a callee that keeps the argument COPIES it at the store, the copy being a real allocation the
+// owning container is then responsible for.
+//
+// Every position mode builds the string in MAIN's loop and passes it to one callee, so the caller's
+// block is the same block in every row and the rows differ only in what the callee does with it. That
+// is not cosmetic: a string local built INSIDE a callee leaks one block per call all by itself with no
+// call in the function at all (measured, and it is its own todo), so a fixture that built the string in
+// the callee would charge that defect to every row and prove nothing about the argument.
+//
+// MEASURED on 24efd44f, host x86_64, llvm, exact counter (tools/leak/mtrack_live.c), blocks and bytes
+// alive at exit at n=2000 / 4000 / 100000, and allocations per iteration:
+//   ctl-local  0 blocks,  0.00 B/iter, 2 allocs/iter   FLAT at all three sizes - the control
+//   ctl-read   1 block,  11.0 B/iter, 2 allocs/iter
+//   field      1 block,  11.0 B/iter, 3 allocs/iter    (the extra alloc is the copy; the copy is freed)
+//   vec        1 block,  11.0 B/iter, 4 allocs/iter
+//   return     3 blocks, 27.0 B/iter, 5 allocs/iter
+//   closure    2 blocks, 19.0 B/iter, 5 allocs/iter
+//   combined   3 blocks, 27.0 B/iter, 7 allocs/iter    (its stored bytes are CORRECT: the row's
+//                                                       comparison passes every iteration, so what is
+//                                                       missing is the free, not the copy)
+//   escape-closure 3 blocks, 29 B/iter (gate measure)  the closure is RETURNED and called after the call
+//   escape-struct  3 blocks, 29 B/iter (gate measure)  the returned struct is kept past the loop
+// The caller's block survives every one of them: one block per call, which is
+// todo-01M9FV058H2V83WPJPYPXKC5VV. The returned, captured and combined rows carry one or two blocks
+// MORE than that, and those belong to a second owner; they are measured here and gated when that owner
+// is settled, not before.
+//
+// THE CALL-SITE CONTROL, and what it says about each position. A scratch copy of the compiler was
+// patched to free every string ARGUMENT after a user call - the wrong free the caller-side work would
+// emit if the callee kept the pointer - and every mode was run at n=2000. Column 3 is what the mode
+// prints under that tree, against its clean reading:
+//   ctl-local  acc 18890 bad 0     no call takes the string, so nothing is freed and nothing reads it
+//   ctl-read   acc 18890 bad 0     the callee reads the length BEFORE the free, and the caller reads
+//                                  nothing after the call: no read through the block after the free
+//   field      acc 18890 bad 0     the struct dies inside the callee; the caller reads nothing after
+//   vec        acc 2000  bad 0     the vec dies inside the callee; the caller reads nothing after
+//   return     acc 18835 bad 0     CHANGED: the caller reads len(h.s) AFTER the call off a released
+//                                  block. Its bad stayed 0 only because it compared lengths, not bytes.
+//   closure    acc 18890 bad 0     the closure is called inside the callee; the caller reads nothing
+//   combined   acc 18835 bad 10    CHANGED: its byte comparison fired on every iteration
+//
+// THE DECOY RULE, which is why those clean rows say "no read after the free" and not "unchanged". A row
+// that frees a block and then reads through a pointer into it can print clean for two different
+// reasons: nothing reads through the block, or something reads through it and the bytes were still
+// there because the allocator had not reused them yet. Those are indistinguishable in the output and
+// only one of them means the position is safe. My own first run of escape-closure was the second kind
+// and read clean. So a clean row is evidence only if it can say which of the two it is: either the read
+// does not happen after the free, stated as that and provable from the code, or there is an allocation
+// in the gap between the free and the read and the row still reads clean. field, vec, closure and
+// ctl-read now carry a decoy allocation in exactly that gap and still read clean under the control
+// (acc 18890 / 2000 / 18890 / 18890, bad 0). Their reason for staying out of the copy list is the
+// structural one - no read through the block happens after the call - and the decoy is what makes the
+// structural claim testable instead of merely asserted.
+//
+// A zero in column 3 means "this mode did not observe corruption", NOT "this position is safe": return
+// proves that distinction, because its own accumulator moved while its bad counter did not.
+//
+// THE CLOSURE POSITION IS NOT SAFE, and the row above was measuring the fixture rather than the
+// language. There the closure was called inside the callee, so the pointer never left. The language
+// accepts the other shape - a callee that builds a closure over its string parameter and returns it
+// compiles, E0707 does not fire - so the fixture now has it:
+//   escape-closure, clean      acc 18890 / 38890 bad 0 at n=2000 / 4000
+//   escape-closure, control    acc 38730 / 78730 bad 2000 / 4000
+// The capture points into the block the caller released at the call, and every iteration reads it.
+//
+// THE RETURNED SLOT IS NOT COVERED BY THE return ROW EITHER. That row binds the struct to a local and
+// reads it inside the same block. escape-struct keeps the returned struct in a vec that outlives the
+// loop and reads an element pushed three iterations earlier:
+//   escape-struct, clean       acc 18890 / 38890 bad 0 at n=2000 / 4000
+//   escape-struct, control     acc 18832 bad 9 at n=2000
+// Nine is a LOWER BOUND on how often corruption was observed, never a count of how often it happened,
+// and never a rate: nine out of two thousand is not "rare", it is "nine were caught". Anywhere this row
+// is quoted, that sentence goes with it.
+//
+// SO THE COPY LIST IS return, combined, escape-closure and escape-struct: those four read through the
+// caller's block after the call returns. field, vec, closure and ctl-read stay out on the structural
+// claim above, with the decoy behind it.
+//
+// THE return ROW'S PIN CHANGED MEANING IN 66. It moved from a length comparison to a byte comparison
+// over the same shape: a different assertion on the same row, not the same assertion with a new number.
+// Anyone comparing pins across commits is looking at a stronger check, not a moved shape.
+//
+// THE TWO CALL SITES THIS FIXTURE LEAVES UNCLASSIFIED, named because a count with no names is a
+// rumour: store_push:131:9 is `v.push(s)` inside store_push, and main:161:16 is `keep.push(h)` inside
+// escape-struct. Both are method calls on a container, which stage 1 does not resolve - so both are
+// unknown, and unknown is escapes. Every other call site in this file is classified.
+//
+// THE ACCEPTANCE FOR THE CORRECTED FREE, in two halves that must be reported separately. The free
+// refuses to free a name a second binding aliases, so on the alias shape it does not free: the shape
+// still LEAKS and still prints correct bytes. That combination is the PASS - correct bytes with the
+// block still retained. If the alias case comes back green on the leak counter as well, the free fired
+// on an aliased name, and that is the one outcome that should stop a patch rather than please it. A row
+// that says only "green" cannot tell which happened, so both numbers are printed and both are pinned.
+//   alias mode, base compiler   acc 37780 / 77780  bad 0 / 0   blocks 2008 / 4008   PASS shape
+//   alias mode, call-site free  acc 57620 / 117620 bad 2000 / 4000   blocks 8 / 8     the free fired
+// The second row is the failure the criterion exists for: the leak is gone and the program is reading
+// released memory. Its assertion is on the BYTES of the original name against what the string should
+// say, because with the block released the two names still compare equal to each other.
+//
+// AND THE FINDING THAT SHAPES THE NEXT PATCH: the share record cannot authorize this free. Reading a
+// local - including passing it as an argument - publishes the pointer, and the compiler emits
+// ruu_rt_share_local BEFORE the load that reads it (base IR, caller of escape_closure:
+// share_local, then load, then call). So by the time a free after the call could consult the record,
+// the record has already been cleared for that very read, and the answer is always "not owned". The
+// free needs a decision taken before the read plus a proof about the callee, not the record alone.
+
+// usage: ownership <mode> <n>
+struct Holder {
+  s: string,
+}
+
+// 8. ESCAPING CLOSURE: the callee builds a closure over its parameter and RETURNS it, so the capture
+//    outlives the call. This is the shape the closure row above does not cover: there the closure was
+//    called inside the callee and the pointer never left.
+fn escape_closure(s: string) -> fn() -> int64 {
+  let f = move || { return len(s) as int64; };
+  return f;
+}
+
+fn len_of(h: Holder) -> int64 { return len(h.s) as int64; }
+
+// CONTROL B: the callee only reads its parameter. Nothing is stored, so nothing may be copied, and the
+// caller's block must still be freed.
+fn read_only(s: string) -> int64 { return len(s) as int64; }
+
+// 1. STRUCT FIELD: the callee builds a struct around its parameter and drops it before returning.
+fn store_field(s: string) -> int64 {
+  let h = Holder { s: s };
+  return len_of(h);
+}
+
+// 2. VEC PUSH: the callee pushes its parameter and drops the vec before returning.
+fn store_push(s: string) -> int64 {
+  var v: Vec<string> = Vec::new();
+  v.push(s);
+  return v.len() as int64;
+}
+
+// 3. RETURNED SLOT: the callee hands the struct back and the caller uses it after the call.
+fn make(s: string) -> Holder {
+  return Holder { s: s };
+}
+
+// 4. CLOSURE CAPTURE: the callee captures its parameter in a closure it calls before returning.
+fn capture(s: string) -> int64 {
+  let f = move || { return len(s) as int64; };
+  return f();
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let mode = a[0];
+  let n = string::parse_int(a[1])?;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  var bad: int64 = 0;
+  // ESCAPING STRUCT: the returned struct is kept in a vec that outlives the loop, and an element
+  // pushed three iterations earlier is read back after later calls. Runs before the shared loop so it
+  // adds no allocation to any other row.
+  if mode == "escape-struct" {
+    var keep: Vec<Holder> = Vec::new();
+    while i < n {
+      let s = to_string(i) + "-owned";
+      let h = make(s);
+      keep.push(h);
+      if keep.len() > 4 {
+        let prev = keep[keep.len() - 4];
+        let want = to_string(i - 3) + "-owned";
+        if prev.s != want { bad += 1; }
+      }
+      acc += len_of(h);
+      i += 1;
+    }
+    print("acc {acc} bad {bad}");
+    print("done {mode} {n} bad {bad}");
+    return core::ok(());
+  }
+  while i < n {
+    if mode == "ctl-local" {
+      // CONTROL, and it has to be INLINE HERE. The same three lines inside a callee leak one block an
+      // iteration with no call in the function at all, which is a separate defect and would contaminate
+      // every row below it.
+      let s = to_string(i) + "-owned";
+      acc += len(s) as int64;
+    } else if mode == "ctl-read" {
+      let s = to_string(i) + "-owned";
+      acc += read_only(s);
+    } else if mode == "field" {
+      let s = to_string(i) + "-owned";
+      acc += store_field(s);
+      // DECOY: an allocation in the gap between the call and the next statement, so a read through
+      // the caller's block after the free would have a reused block to land in. The row must still read
+      // clean WITH this here; "unchanged" alone would say nothing.
+      let decoy = to_string(i) + "-decoydecoydecoy";
+      if len(decoy) < 0 { bad += 1; }
+    } else if mode == "vec" {
+      let s = to_string(i) + "-owned";
+      acc += store_push(s);
+      // DECOY: an allocation in the gap between the call and the next statement, so a read through
+      // the caller's block after the free would have a reused block to land in. The row must still read
+      // clean WITH this here; "unchanged" alone would say nothing.
+      let decoy = to_string(i) + "-decoydecoydecoy";
+      if len(decoy) < 0 { bad += 1; }
+    } else if mode == "return" {
+      let s = to_string(i) + "-owned";
+      let h = make(s);
+      // ASSERT, not just count. A length comparison was this row's only check, and the call-site
+      // control showed why that is not enough: with the argument freed after the call, the caller's
+      // len(h.s) read a different length off a released block while bad stayed 0. The bytes are the
+      // assertion, so a wrong free turns this row red instead of sliding past it.
+      let want = to_string(i) + "-owned";
+      if h.s != want { bad += 1; }
+      acc += len_of(h);
+    } else if mode == "alias" {
+      // THE ACCEPTANCE SHAPE for the corrected free. A second binding aliases the string, the alias is
+      // read out through a call, and the original is read again afterwards. The free must REFUSE here:
+      // the pass is correct bytes WITH the block still retained. Bytes correct and the leak gone
+      // together means the free fired on an aliased name, which is the failure that looks like success.
+      let s = to_string(i) + "-owned";
+      let u = s;
+      acc += read_only(u);
+      // DECOY, per the decoy rule: a free of the aliased block would leave s pointing at released
+      // memory, and without an allocation in the gap the bytes would still be there and the row would
+      // read clean. With it, a free that fired on the alias shows up as a wrong byte count.
+      let decoy = to_string(i) + "-decoydecoydecoy";
+      if len(decoy) < 0 { bad += 1; }
+      acc += len(s) as int64;
+      // BYTES, not identity: with the block released, u and s still compare equal because both point
+      // at the same released memory. The assertion has to be against what the string should say.
+      let want = to_string(i) + "-owned";
+      if s != want { bad += 1; }
+    } else if mode == "escape-closure" {
+      // the closure is called AFTER the call that took the string has returned
+      let s = to_string(i) + "-owned";
+      let want = to_string(i) + "-owned";
+      let f = escape_closure(s);
+      // A DECOY between the call and the call through the closure. Without it this mode reports clean
+      // under the call-site control for a reason that has nothing to do with ownership: the released
+      // block is still holding its bytes, because nothing has reused it yet. The decoy gives the
+      // allocator a block to hand out in that gap, so a capture that points into released memory is
+      // made to show it.
+      let decoy = to_string(i) + "-decoydecoydecoy";
+      if len(decoy) < 0 { bad += 1; }
+      let got = f();
+      if got != len(want) as int64 { bad += 1; }
+      acc += got;
+    } else if mode == "closure" {
+      let s = to_string(i) + "-owned";
+      acc += capture(s);
+      // DECOY: an allocation in the gap between the call and the next statement, so a read through
+      // the caller's block after the free would have a reused block to land in. The row must still read
+      // clean WITH this here; "unchanged" alone would say nothing.
+      let decoy = to_string(i) + "-decoydecoydecoy";
+      if len(decoy) < 0 { bad += 1; }
+    } else if mode == "combined" {
+      // build, pass to a function that stores it in a struct, use the struct after the call, and
+      // compare the stored bytes digit for digit against what was built
+      let s = to_string(i) + "-owned";
+      let h = make(s);
+      let want = to_string(i) + "-owned";
+      if h.s != want { bad += 1; }
+      acc += len_of(h);
+    } else {
+      bad += 1;
+    }
+    i += 1;
+  }
+  print("acc {acc} bad {bad}");
+  print("done {mode} {n} bad {bad}");
+  return core::ok(());
+}

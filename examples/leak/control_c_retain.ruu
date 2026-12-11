@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE RETENTION CONTROL: memory that is still outstanding when the process ends, and that no compiler
+// change can free, because the compiler never owned it. Each iteration asks the C allocator for 64
+// bytes through examples/leak/exit_probe.c's ruu_leak_c() and drops the pointer; the program then
+// leaves through _exit(0) so the runtime's cleanup never runs either.
+//
+// The previous control (retain_vec_exit.ruu) did not control this: removing its keep.push() left the
+// row at the same 2 blocks per iteration, so its slope was never the outer Vec's retention. This one
+// has one allocation per iteration, made outside the language, which is what a control has to be.
+// The row's mutation is to stop leaking (free the block in exit_probe.c): the row must then read zero,
+// and that is the check that it is measuring the C allocation and nothing else. Mutation A - removing
+// the counter's free accounting - is NOT the right mutation here and proves nothing: this path has no
+// frees, so a mutation that only changes how frees are counted cannot move it.
+extern "C" fn ruu_leak_c();
+extern "C" fn ruu_die();
+fn main() -> Result<()> {
+  let n = string::parse_int(os::args()[0])?;
+  var i: int64 = 0;
+  while i < n { unsafe { ruu_leak_c(); } i += 1; }
+  print("done c-retain {n}");
+  unsafe { ruu_die(); }
+  return core::ok(());
+}

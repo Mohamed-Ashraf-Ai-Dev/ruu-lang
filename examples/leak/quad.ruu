@@ -1,0 +1,85 @@
+// THE 2x2: named local versus temporary, crossed with return versus tail, plus the alias shape.
+// All four 2x2 functions return a string and the caller is identical, so each pair differs in exactly
+// one thing.
+//
+// MEASURED on 99068bfa, host x86_64, llvm, exact counter, blocks alive at exit at n=2000 / 4000:
+//   named-return    let t = ...; return t         0 blocks/iter   FLAT
+//   named-tail      let t = ...; t                1 block/iter    LEAKS
+//   temp-return     return <fresh>                0 blocks/iter   FLAT
+//   temp-tail       <fresh>                       1 block/iter    LEAKS
+//   alias-return    let t = ...; let u = t; return u   1 block/iter  LEAKS
+//   alias-tail      let t = ...; let u = t; u          1 block/iter  LEAKS
+//   local-then-int  let t = ...; return len(t)    1 block/iter    LEAKS   (not part of the 2x2)
+//
+// WHAT IT SAYS: named versus temporary is NOT a dimension - both cells in a column agree - and the
+// path is. Put together with frame_scope.ruu, where the callee keeps the string and returns an int,
+// the four cells are:
+//   the value HANDED OUT, through `return`   -> caller frees it    FLAT
+//   the value HANDED OUT, as the body's tail -> nobody frees it    LEAKS
+//   the value KEPT, through `return`         -> nobody frees it    LEAKS
+//   the value KEPT, as the body's tail       -> callee frees it    FLAT
+// so each path frees one of the two and not the other: `return` frees what leaves and forgets what
+// stays, a tail frees what stays and forgets what leaves. One defect with two faces, and the axis is
+// handed-out-versus-kept, not named-versus-temporary.
+//
+// usage: quad <mode> <n>
+fn named_return(n: int64) -> string { let t = to_string(n) + "-x"; return t; }
+fn named_tail(n: int64) -> string { let t = to_string(n) + "-x"; t }
+fn temp_return(n: int64) -> string { return to_string(n) + "-x"; }
+fn temp_tail(n: int64) -> string { to_string(n) + "-x" }
+// the alias shape, for the double-free question: is `let u = t` a move or an alias?
+fn alias_return(n: int64) -> string { let t = to_string(n) + "-x"; let u = t; return u; }
+fn alias_tail(n: int64) -> string { let t = to_string(n) + "-x"; let u = t; u }
+// not part of the 2x2: the callee builds a named local and returns something else entirely.
+fn local_then_int(n: int64) -> int64 { let t = to_string(n) + "-x"; return len(t) as int64; }
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let mode = a[0];
+  let n = string::parse_int(a[1])?;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  var bad: int64 = 0;
+  while i < n {
+    if mode == "named-return" {
+      let s = named_return(i);
+      acc += len(s) as int64;
+    } else if mode == "named-tail" {
+      let s = named_tail(i);
+      acc += len(s) as int64;
+    } else if mode == "temp-return" {
+      let s = temp_return(i);
+      acc += len(s) as int64;
+    } else if mode == "temp-tail" {
+      let s = temp_tail(i);
+      acc += len(s) as int64;
+    } else if mode == "alias-return" {
+      let s = alias_return(i);
+      acc += len(s) as int64;
+    } else if mode == "alias-tail" {
+      let s = alias_tail(i);
+      acc += len(s) as int64;
+    } else if mode == "alias-check" {
+      // THE ASSERTION THE NEGATIVE CONTROL MUST BREAK: the returned bytes, compared digit for digit
+      // after the call, so a block freed on the name alone cannot pass by reading stale-but-intact
+      // memory for a short string.
+      let s = alias_return(i);
+      let want = to_string(i) + "-x";
+      if s != want { bad += 1; }
+      acc += len(s) as int64;
+    } else if mode == "named-check" {
+      let s = named_return(i);
+      let want = to_string(i) + "-x";
+      if s != want { bad += 1; }
+      acc += len(s) as int64;
+    } else if mode == "local-then-int" {
+      acc += local_then_int(i);
+    } else {
+      acc += 1;
+    }
+    i += 1;
+  }
+  print("acc {acc} bad {bad}");
+  print("done {mode} {n}");
+  return core::ok(());
+}

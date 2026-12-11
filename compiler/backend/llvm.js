@@ -22,6 +22,7 @@
 // a user enum and the rest of the list in docs/BACKENDS.md) are refused with a located error.
 
 import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee } from '../../tools/leak/owned_returns.mjs';
+import { classifyParamNode, BORROW_READ, BORROW_STORE } from '../analysis/param_escape.js';
 import { profile, ModeError } from './modes.js';
 import { writeFileSync, readFileSync, copyFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -990,6 +991,54 @@ function withCtx(g, name, f) {
   (g._ctx ??= []).push(name);
   try { return f(); } finally { g._ctx.pop(); }
 }
+// Does this call site's callee merely BORROW the string at argument i? The proof is the parameter
+// analysis over the callee's own body (compiler/analysis/param_escape.js): a callee that returns the
+// pointer, stores it where it outlives the call, captures it in a closure that leaves, or hands it to
+// something the analysis cannot see is not a borrow, and an invisible callee is never a borrow.
+function stringBorrowArg(g, callNode, i) {
+  const c = callNode && callNode.callee;
+  if (!c || c.type !== 'Path' || !Array.isArray(c.segments)) return false;
+  return stringBorrowArgForDecl(g, g.fnByName?.get(qkey(g, c.segments)), i);
+}
+// The same proof when the callee is known as a declaration rather than as a path - a method, whose
+// call site names it through a field. `i` is the DECLARATION's parameter index, so a method's first
+// non-self argument is 1.
+function stringBorrowArgForDecl(g, decl, i) {
+  if (!decl || !decl.body) return false;
+  const cls = classifyParamNode(decl, i, (call) => {
+    const cc = call && call.callee;
+    if (!cc || cc.type !== 'Path' || !Array.isArray(cc.segments)) return null;
+    return g.fnByName?.get(qkey(g, cc.segments)) ?? null;
+  });
+  return cls === BORROW_READ || cls === BORROW_STORE;
+}
+
+// THE PER-ARGUMENT OWNERSHIP DECISION, IN ONE PLACE. Two emitters build a user call's arguments -
+// the direct call in call() and the indirect one through a function value - and both used to decide
+// per argument, in their own loop, whether the callee borrows the value. A free armed in one of those
+// loops and not the other is armed for some call shapes and not others with nothing in the numbers to
+// say which, so the decision lives here and both loops ask it.
+//
+// `vals` is one entry per argument, in call order: { i, v, fresh } where `fresh` was read BEFORE
+// coerceForTarget/maybeClone, because both return new values and drop the mark. It returns the texts
+// whose block the caller releases after the call returns.
+//
+// An argument is released here only when all three hold, and each one is a proof rather than a guess:
+// the value was FRESH at the argument expression (the caller built it, nobody else can reach it), it is
+// a ptr string, and the callee's parameter is proved a borrow by stringBorrowArg - so the callee does not
+// keep it and does not free it. Anything else is left alone: an argument the callee may store, or one a
+// local still names, is not ours to release. Duplicates are dropped so one block is never freed twice.
+function argFreesAfterCall(g, callNode, vals, borrowOf = null) {
+  const out = [];
+  for (const { i, v, fresh } of vals) {
+    if (!fresh || !v || !v.text || v.lty !== 'ptr' || typeName(v.ty) !== 'string') continue;
+    if (out.includes(v.text)) continue;
+    if (!(borrowOf ? borrowOf(i) : stringBorrowArg(g, callNode, i))) continue;
+    out.push(v.text);
+  }
+  return out;
+}
+
 function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null) {
   return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField));
 }
@@ -2745,6 +2794,10 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
   return ok && seen > 0;
 }
 
+// Natives that read a bytes block and hand back a value: they cannot carry a pointer out of the block,
+// so a local read only through them may still be freed at scope end.
+const BYTES_PLAIN_READS = new Set(['binary::len', 'binary::get', 'binary::compare', 'binary::equal_ct']);
+
 function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
@@ -2761,6 +2814,12 @@ function onlyPlainReads(name, nodes, argOk = null) {
       // still owns the block, so the mention is a plain read and the scope-end free stays.
       n.args.forEach((a, i) => { if (isS(a) && argOk(n.callee.segments[0], i)) allowed++; });
     }
+    // The bytes readers that hand back a VALUE and keep no pointer into the block: len returns the
+    // length, get returns one byte's value (std_ok_i64, not a view), compare and equal_ct return an
+    // ordering or a bool. A reader that returned a pointer into the block would be a different case and
+    // is not on this list.
+    else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+      && BYTES_PLAIN_READS.has(n.callee.segments.join('::')) && n.args && n.args.length >= 1 && isS(n.args[0])) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
     else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
@@ -2929,15 +2988,12 @@ export function parseShownType(name, isStruct = () => false, isEnum = () => fals
 // source itself (RUU_RT_C below): every `char*` function whose every `return` is `std_res(...)`,
 // `std_ok_*(...)` or `std_err*(...)`. Regenerate with compiler/backend/fresh-result-natives.mjs;
 // a native that is not on this list keeps its leak, which is the safe direction.
+// Every name here is a native a Ruu call can actually name (STD_NATIVES routes to it) AND a function
+// whose every return path builds a new Result block. Both halves are checked by
+// compiler/backend/fresh-result-natives.mjs; the 28 names that failed the first half - helpers and
+// macros like std_err, std_ok_ptr and fs_getcwd, which no native maps to - were removed rather than
+// left in as claims nothing could ever consult.
 const FRESH_RESULT_NATIVES = new Set([
-  'ffi_err2',
-  'fs_errv',
-  'fs_getcwd',
-  'fs_unit',
-  'js_stringify',
-  'js_wrong',
-  'net_err',
-  'process_err2',
   'ruu_std_abs_int',
   'ruu_std_bin_b64_decode',
   'ruu_std_bin_get',
@@ -2948,14 +3004,6 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_bin_u64_from_be',
   'ruu_std_bin_xor',
   'ruu_std_clamp_int',
-  'ruu_std_core_bad_arg',
-  'ruu_std_core_err',
-  'ruu_std_core_ok_f',
-  'ruu_std_core_ok_f_i',
-  'ruu_std_core_ok_f_u',
-  'ruu_std_core_ok_i64',
-  'ruu_std_core_to_int_f',
-  'ruu_std_core_to_int_u',
   'ruu_std_dec_trunc',
   'ruu_std_div_rem',
   'ruu_std_ffi_call_f64',
@@ -2980,21 +3028,44 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_testing_fail',
   'ruu_std_time_add_millis',
   'ruu_std_time_days_in_month',
+  'ruu_std_rand_int_in',
+  'ruu_std_rand_pick',
+  'ruu_std_str_insert',
+  'ruu_std_str_remove',
   'ruu_std_vec_get',
   'ruu_std_vec_slice',
   'ruu_std_vec_sum_int',
-  'std_bad_mode',
-  'std_div_q',
-  'std_div_r',
-  'std_err',
-  'std_err_fmt',
-  'std_ok_i64',
-  'std_ok_pair',
-  'std_ok_ptr',
-  't_bad_format',
-  't_range_err',
-  'tst_fail',
-  'tst_ok',
+]);
+// The same rule for a bytes block: a `char*` native whose EVERY return builds a new block
+// (bin_from / bin_new / crypto_block / ruu_rt_alloc) hands its caller a block nobody else holds, so the
+// caller's binding may free it at scope end. Derived by compiler/backend/fresh-result-natives.mjs,
+// which diffs this table against the runtime source and reports every difference by name.
+//
+// Eight entries, and the table is still a subset of what allocates on purpose. The derivation now
+// follows a block built in a local and returned (`char* o = bin_new(n); ... return o;`) and a helper's
+// block, so bin_concat, bin_repeat, bin_zero and sql::column_bytes are proved and listed. The other
+// 71 functions it proves are natives whose Ruu return is not `bytes`, so this table never sees them.
+//
+// What is outside it and must stay outside:
+//   binary::copy   returns its own ARGUMENT - `{ return (char*)a; }` - while the interpreter's
+//                  binary::copy is `bytesOf(b).slice()`. Marking it fresh would free the caller's
+//                  buffer under it, and the two backends also disagree about whether a copy is a copy.
+//   hex_encode, base64_encode   return `string`, not bytes: OWNED_STRING_RETURNS covers them.
+//   bin_xor, base64_decode      return `Result<bytes>`: the result block is FRESH_RESULT_NATIVES' job.
+// An unmarked fresh native leaks; a wrongly marked one is freed twice, and that asymmetry is why the
+// derivation refuses an alias rather than guessing at it.
+const FRESH_BYTES_NATIVES = new Set([
+  'ruu_std_bin_concat',
+  'ruu_std_bin_concat0',
+  'ruu_std_bin_from_utf8',
+  'ruu_std_bin_repeat',
+  'ruu_std_bin_u32_be',
+  'ruu_std_bin_u64_be',
+  'ruu_std_bin_u8',
+  'ruu_std_bin_zero',
+  'ruu_std_crypto_proof_to_bytes',
+  'ruu_std_crypto_verified_payload',
+  'ruu_std_sql_column_bytes',
 ]);
 
 const STD_NATIVES = {
@@ -3492,6 +3563,11 @@ const SITES_RT_C = String.raw`
 #define RUUS_CAP (1u<<21)
 #define RUUS_SITES 8192
 static struct { void *p; int id; } ruus_tab[RUUS_CAP];
+// A deleted slot is a TOMBSTONE, not an empty one. Clearing it outright breaks the probe chain: a block
+// inserted after the cleared slot sits past the hole, and a later lookup that stops at the first empty
+// slot never reaches it, so that block is never dropped and its site's live count is too high. The
+// holes a run leaves depend on the addresses it was given, so the survivor count moved with ASLR.
+#define RUUS_TOMB ((void *)(unsigned long)1)
 static unsigned long long ruus_cnt[RUUS_SITES], ruus_live[RUUS_SITES];
 void ruu_site_drop(void *p);
 void ruu_site_note(void *p, long long id) {
@@ -3501,7 +3577,9 @@ void ruu_site_note(void *p, long long id) {
   for (unsigned i = 0; i < 4096; i++) {
     unsigned j = (h + i) & (RUUS_CAP - 1);
     if (ruus_tab[j].p == p) return;
-    if (!ruus_tab[j].p) { ruus_tab[j].p = p; ruus_tab[j].id = (int)id; return; }
+    // A tombstone may be reused: nothing after it in this chain can be this pointer, because the
+    // pointer was not in the table when the tombstone was made.
+    if (!ruus_tab[j].p || ruus_tab[j].p == RUUS_TOMB) { ruus_tab[j].p = p; ruus_tab[j].id = (int)id; return; }
   }
 }
 // The runtime frees blocks inside its own C (a Vec that grows frees its old buffer), so the IR
@@ -3512,20 +3590,59 @@ extern void *__real_realloc(void *, unsigned long);
 void __wrap_free(void *p) { ruu_site_drop(p); __real_free(p); }
 void *__wrap_realloc(void *p, unsigned long n) { ruu_site_drop(p); return __real_realloc(p, n); }
 
+// A deleted slot is a TOMBSTONE, not an empty one. Clearing it outright breaks the probe chain: a
+// block inserted after the cleared slot sits past the hole, and a later lookup that stops at the first
+// empty slot never reaches it, so that block is never dropped and its site's live count is too high.
+// The holes a run leaves depend on the addresses it was given, so the survivor count used to move with
+// ASLR: five runs at a fixed frame count with ASLR off were byte-identical, and with ASLR on two of
+// five differed, in live counts only, never in totals. The device cannot turn ASLR off, so the count
+// that matters there has to be layout-independent.
 void ruu_site_drop(void *p) {
   if (!p) return;
   unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
   for (unsigned i = 0; i < 4096; i++) {
     unsigned j = (h + i) & (RUUS_CAP - 1);
-    if (ruus_tab[j].p == p) { ruus_tab[j].p = 0; return; }
+    if (ruus_tab[j].p == p) { ruus_tab[j].p = RUUS_TOMB; return; }
     if (!ruus_tab[j].p) return;
   }
 }
-__attribute__((destructor)) static void ruu_site_report(void) {
-  for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p) ruus_live[ruus_tab[i].id]++;
-  for (int i = 0; i < RUUS_SITES; i++)
-    if (ruus_cnt[i] || ruus_live[i]) fprintf(stderr, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
+// Where the table goes. An Android app has no stderr: the process's fd 2 is not the log, so a line
+// written there on a device is discarded and the run looks like an instrument that printed nothing.
+// RUU_ANDROID builds go through the same call the runtime's own print uses, so the table lands in
+// logcat beside the program's lines.
+#ifdef RUU_ANDROID
+extern int __android_log_write(int prio, const char* tag, const char* text);
+#define RUUS_EMIT(line) __android_log_write(4, "ruu", (line))
+#else
+#define RUUS_EMIT(line) fputs((line), stderr)
+#endif
+
+// The table is a function, not only a destructor. An Android app is a library inside an activity and
+// cannot exit, so on a device the destructor never runs and the table would never print: the run
+// would read as an instrument that found no sites. The runtime calls this when the program asks for
+// it, through a weak symbol the runtime answers with 0 in a build without the instrument.
+//
+// It returns 1 when it printed the table. The return is what lets the plain build's stub coexist with
+// the program's own line: a stub that printed nothing and reported nothing would swallow a program
+// that prints "site dump" as text, which is what the site test pins.
+//
+// A deleted slot is a TOMBSTONE, not an empty one, so the survivor count skips them: an entry behind
+// a tombstone is still live and must still be counted.
+int ruu_site_dump(void) {
+  char line[128];
+  // Counting is recomputed from the table on every call, not accumulated: the dump is a function a
+  // program may call more than once (and the destructor calls it again), and an accumulating count
+  // would double every live figure on the second call.
+  for (int i = 0; i < RUUS_SITES; i++) ruus_live[i] = 0;
+  for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p && ruus_tab[i].p != RUUS_TOMB) ruus_live[ruus_tab[i].id]++;
+  for (int i = 0; i < RUUS_SITES; i++) if (ruus_cnt[i] || ruus_live[i]) {
+    snprintf(line, sizeof line, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
+    RUUS_EMIT(line);
+  }
+  return 1; // the table printed: the caller must not also print the line as text
 }
+
+__attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump(); }
 `;
 
 function instrumentSites(ll) {
@@ -7355,6 +7472,13 @@ class FnGen {
       append = this.reg();
       this.ins(`  ${append} = alloca [4 x i64], align 8`); // the state cell lives in the frame (hoisted to entry): no heap block per let
       this.ins(`  store ptr null, ptr ${append}`);
+      // THE FRAME CELL TAKES THE VALUE, exactly as the promoted cell above does. Without this the
+      // record never owned anything on this path: the release at the cell's end freed nothing, so a
+      // binding of a computed string had no owner at all and leaked one block per iteration with no
+      // call in sight. The invariant is the one already written for the promoted path: the record owns
+      // a fresh value, any read that hands the pointer out clears the record (share_local), and the
+      // release frees only what the record still owns.
+      if (v.fresh) this.ins(`  call void @ruu_rt_local_take(ptr ${append}, ptr ${v.text})`);
     }
     this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false, varOwnFields: v.varOwnFields ?? null });
   }
@@ -7483,7 +7607,9 @@ class FnGen {
         // that string too, and the field frees run before the block, the same order the struct path
         // uses, so a skipped free can only ever leak.
         if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
-        if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
+        // A bytes local from a fresh-returning native is freed exactly like a fresh string local: the
+        // block is the binding's, and the reads-only proof (markFreeLets) already ran for it.
+        if (s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
         // unreachable - 112 bytes an iteration that only leak_zero's vecvec case can see. The
@@ -7501,7 +7627,7 @@ class FnGen {
         // itself is freed at the end, which is the same block by another route.
         {
           const cell = this.scope.get(s.name);
-          const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield);
+          const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield);
           // A promoted local's record is inside its cell, and the cell may outlive this frame (that
           // is what promotion is for), so the release belongs to whoever frees the cell, not here.
           if (cell && cell.append && !slotFree && !this.promote?.has(s.name)) this.frees().push({ name: s.name, appendCell: true });
@@ -10153,19 +10279,35 @@ FnGen.prototype.call = function (e) {
     } else {
       recv = this.maybeClone(this.expr(e.callee.object)).text; // by-value self is a copy
     }
+    const mArgVals = [];
     const rest = sig.params.slice(1).map((p, i) => {
       let v = this.expr(e.args[i]);
+      const argFresh = !!v.fresh;
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       v = this.maybeClone(v);
+      mArgVals.push({ i, v, fresh: argFresh });
       return `${p.lty} ${v.text}`;
     });
     const args = [`${selfP.lty} ${recv}`, ...rest].join(', ');
+    // A method's call site names it through a field, so the path-based proof cannot see it; the
+    // declaration can. Its parameter 0 is the receiver, so argument i is parameter i + 1.
+    // A method is keyed by its bare name, so the qualified key is tried first and the bare one is
+    // accepted only when the declaration says it is a method OF THIS OWNER. A free function that
+    // happens to share the name must never stand in for the method whose arguments we are judging.
+    let mDecl = this.g.fnByName?.get(`${t.owner}::${t.name}`);
+    if (!mDecl) {
+      const bare = this.g.fnByName?.get(t.name);
+      if (bare && bare.kind === 'method' && bare.owner === t.owner) mDecl = bare;
+    }
+    const mBorrowOf = (i) => stringBorrowArgForDecl(this.g, mDecl, i + 1);
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      for (const ft of argFreesAfterCall(this.g, e, mArgVals, mBorrowOf)) this.ins(`  call void @ruu_rt_free(ptr ${ft})`);
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    for (const ft of argFreesAfterCall(this.g, e, mArgVals, mBorrowOf)) this.ins(`  call void @ruu_rt_free(ptr ${ft})`);
     return new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
   }
   if (t.fn && (t.fn.startsWith('core::') || t.fn.startsWith('reflect::')) && !this.g.fnTypes.get(t.fn) && CORE_LOWERED.has(t.fn)) return this.coreCall(e, t.fn);
@@ -10231,6 +10373,11 @@ FnGen.prototype.call = function (e) {
     // A string the native built belongs to this expression: the consumers that keep no pointer
     // (concatenation, comparison, print, len, a let whose only uses are plain reads) release it.
     // A native the table does not call fresh is handed on unmarked, which leaks rather than frees.
+    // A bytes block the native built belongs to this expression too: every return path of the natives
+    // in FRESH_BYTES_NATIVES allocates a new bin block, so the caller's binding may free it at scope
+    // end. A native outside that table is handed on unmarked, which leaks rather than frees - the safe
+    // direction, and the one the table's own comment says is deliberate.
+    if (n.ret === 'ptr' && typeName(e.ty) === 'bytes' && FRESH_BYTES_NATIVES.has(n.c)) return fresh(rv);
     return n.ret === 'ptr' && typeName(e.ty) === 'string' && ownedStringReturn(t.fn) ? fresh(rv) : rv;
   }
   if (t.native) throw new UnsupportedByBackend('llvm', e, `native '${t.native}' is not in the llvm backend yet`);
@@ -10249,13 +10396,20 @@ FnGen.prototype.call = function (e) {
       throw new UnsupportedByBackend('llvm', e, `no function is compiled for '${t.fn}' (a Vec constructor or a std call this backend does not handle)`);
     }
     if (sig.cabi) return this.cCall(sig, e);
+    const argVals = [];
     const args = sig.params.map((p, i) => {
+      const argNode = e.args[i];
+      const prevBorrow = this.nonRetainingRead;
+      if (argNode && argNode.type === 'Path' && stringBorrowArg(this.g, e, i)) this.nonRetainingRead = true;
       let v = this.expr(e.args[i]);
+      const argFresh = !!v.fresh;
+      this.nonRetainingRead = prevBorrow;
       // Passing a plain value where the parameter is ?T wraps it as some; a concrete
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       const aliasedArg = !!v.aliased;
       v = this.maybeClone(v); // by-value arguments are copies
+      argVals.push({ i, v, fresh: argFresh });
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
         // only use: a Vec::new()/from() expression, or a local made by one (or by an S0 copy) that is never
@@ -10276,10 +10430,12 @@ FnGen.prototype.call = function (e) {
     }).join(', ');
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      for (const t of argFreesAfterCall(this.g, e, argVals)) this.ins(`  call void @ruu_rt_free(ptr ${t})`);
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    for (const t of argFreesAfterCall(this.g, e, argVals)) this.ins(`  call void @ruu_rt_free(ptr ${t})`);
     const rv = new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
     // A string this callee built belongs to the caller: every return in its body hands out a block
     // the callee built and nobody else holds (freshStringReturn), so the consumers that keep no
@@ -10866,8 +11022,10 @@ FnGen.prototype.callFnValue = function (e) {
   const cname0 = e.callee && e.callee.type === 'Path' && e.callee.segments && e.callee.segments.length === 1 ? e.callee.segments[0] : null;
   const cent0 = cname0 ? this.scope.get(cname0) : null;
   const cdrop = cent0 && cent0.closureDrop;
+  const fArgVals = [];
   const args = fnty.params.map((pt, i) => {
     let v = this.expr(e.args[i]);
+    const argFresh = !!v.fresh;
     if (pt && pt.k === 'opt') v = this.wrapOpt(v, e.args[i], pt);
     if (cdrop && cdrop.has(i) && isVecTy(v.ty)) {
       // The closure frees this Vec. Pass the block itself only when it is provably ours: a fresh
@@ -10886,14 +11044,22 @@ FnGen.prototype.callFnValue = function (e) {
       return `${paramLtys[i]} ${v.text}`;
     }
     v = this.maybeClone(v); // by-value arguments are copies
+    fArgVals.push({ i, v, fresh: argFresh });
     return `${paramLtys[i]} ${v.text}`;
   });
+  // The callee here is known only by its fn type: a closure or a fn parameter, with no body in hand at
+  // the call site. Nothing about that type says whether it keeps the pointer, so no borrow can be
+  // proved and the caller releases nothing. The proof is `false` on purpose, not an omission, and the
+  // stringarg-fnvalue row stays red until a fn type can carry that promise.
+  const fNoBorrowProof = () => false;
   if (retLty === 'void') {
     this.ins(`  call void ${fp}(ptr ${cv.text}${args.length ? ', ' : ''}${args.join(', ')})`);
+    for (const ft of argFreesAfterCall(this.g, e, fArgVals, fNoBorrowProof)) this.ins(`  call void @ruu_rt_free(ptr ${ft})`);
     return new V('void', 'void', null, null);
   }
   const r = this.reg();
   this.ins(`  ${r} = call ${retLty} ${fp}(ptr ${cv.text}${args.length ? ', ' : ''}${args.join(', ')})`);
+  for (const ft of argFreesAfterCall(this.g, e, fArgVals, fNoBorrowProof)) this.ins(`  call void @ruu_rt_free(ptr ${ft})`);
   const rv = new V(retLty, r, typeName(fnty.ret), fnty.ret);
   // A closure whose body builds the string it returns hands the caller that block, exactly as a named
   // function does: the consumers that keep no pointer release it.
@@ -11762,8 +11928,13 @@ void ruu_rt_trap(const char* file, int32_t line, int32_t col, const char* kind, 
 extern int main(int, char**);
 // Weak: the definition lives in the gfx block below, which is only compiled when the program
 // uses the graphics engine. A program without gfx (a plain JNI app, a cross-compiled one) then
-// links with the symbol unresolved instead of failing on an undefined-symbol error.
+// links with the symbol unresolved instead of failing on an undefined-symbol error. Plain weak
+// only does that on ELF; Mach-O needs weak_import, so both spellings are here.
+#if defined(__APPLE__)
+void ruu_gfx_auto_present(void) __attribute__((weak_import));
+#else
 void ruu_gfx_auto_present(void) __attribute__((weak));
+#endif
 #if defined(RUU_ANDROID)
 // The wrapper's Java side sets GFX_DIR with android.system.Os.setenv, which is a hidden API:
 // modern Android blocks the call, the wrapper's catch swallows the exception, and the program
@@ -12609,7 +12780,35 @@ void ruu_rt_flush(void) {
 #endif
 }
 
+// RUU_SITE_INSTR links its dump beside the runtime. A build without the instrument has no table, so
+// the runtime asks a weak symbol and the ANSWER decides: the dump returns 1 when it printed a table,
+// the stub below returns 0, and 0 sends the print down the ordinary path so that a program printing
+// "site dump" in a build with no instrument still prints the text.
+//
+// The stub is a weak DEFINITION, not only a weak declaration. A weak declaration leaves an UND entry
+// in the dynamic symbol table, and an Android library may not carry an UND symbol that bionic does
+// not export: the device fails at load time with "cannot locate symbol", which is what
+// libprogram.so did for ruu_site_dump. A weak definition is a provider - the linker lets the
+// instrument's strong definition override it - so the reference stops being UND and a build without
+// the instrument pays one call that returns 0. On Mach-O a weak definition is not overridden the
+// same way and an undefined symbol needs weak_import, so on Apple the call is compiled only when
+// the instrument is on (see ruu_rt_print) and there is no stub.
+#if defined(__APPLE__)
+__attribute__((weak_import)) int ruu_site_dump(void);
+#else
+__attribute__((weak)) int ruu_site_dump(void) { return 0; }
+#endif
+
 void ruu_rt_print(const char* s) {
+#if defined(__APPLE__) && !defined(RUU_SITE_INSTR)
+  // Mach-O will not leave a weak reference undefined at link time: ld64 and zig's lld want
+  // -undefined dynamic_lookup, and that flag loosens EVERY undefined symbol in the link, not just
+  // this one. A build without the instrument has nothing to call here, so on Apple the call is not
+  // compiled at all and there is no reference to resolve. With the instrument on it is compiled,
+  // and the definition is linked beside the runtime.
+#else
+  if (strcmp(s, "site dump") == 0 && ruu_site_dump && ruu_site_dump()) return;
+#endif
 #if defined(RUU_ANDROID)
   __android_log_write(4, "ruu", s); // an app has no stdout; logcat is where print goes
 #else
@@ -15677,7 +15876,17 @@ char* ruu_std_core_to_int_f(double v) {
   return std_ok_i64((int64_t)t);
 }
 char* ruu_std_core_err(const char* c, const char* m) { return std_err(c, m); }
-char* ruu_std_bin_concat0(const char* a) { return (char*)a; }
+// A COPY COPIES. This returned its own argument, so on llvm a copy was a view of the original while the
+// interpreter's binary::copy is bytesOf(b).slice() - the same program printed one thing on the
+// reference and another here, and freeing the copy would have freed the caller's block. Every backend
+// copies now; a zero-copy read, if it is ever wanted, needs its own documented name.
+char* ruu_std_bin_concat0(const char* a) {
+  int64_t n = crypto_len(a);
+  char* o = bin_new(n);
+  if (n) memcpy(o + 8, a + 8, (size_t)n);
+  o[8 + n] = 0;
+  return o;
+}
 char* ruu_std_bin_get(const char* b, int64_t i) {
   if ((uint64_t)i > 9007199254740991ULL) return std_err("std::out_of_range", "index is too large");
   int64_t n = crypto_len(b);
@@ -17089,8 +17298,24 @@ char* ruu_std_crypto_verify_proof(const char* pub, const char* ctx, const char* 
   memcpy(box, &pay, 8);
   return box;
 }
-char* ruu_std_crypto_verified_payload(const char* v) { return (char*)v; }
-char* ruu_std_crypto_proof_to_bytes(const char* v) { return (char*)v; }
+// Same rule as binary::copy: the interpreter's is ([v]) => v.slice(), so this copies too. The docs
+// say "reads the bytes back" and never say borrow or view; a payload's bytes outlive the verified
+// handle on every other backend, and they do here now as well.
+char* ruu_std_crypto_verified_payload(const char* v) {
+  int64_t n = crypto_len(v);
+  char* o = crypto_block(n);
+  if (n) memcpy(o + 8, v + 8, (size_t)n);
+  o[8 + n] = 0;
+  return o;
+}
+// And the same for a proof's bytes: the interpreter copies, so this copies.
+char* ruu_std_crypto_proof_to_bytes(const char* v) {
+  int64_t n = crypto_len(v);
+  char* o = crypto_block(n);
+  if (n) memcpy(o + 8, v + 8, (size_t)n);
+  o[8 + n] = 0;
+  return o;
+}
 char* ruu_std_crypto_proof_from_bytes(const char* b) {
   int64_t cl = 0, ps = 0;
   if (!proof_parse(b, &cl, &ps)) return NULL;
@@ -20539,7 +20764,11 @@ int64_t ruu_std_img_blit_rect_scaled(const char* v, int64_t w, int64_t h, int64_
 }
 #else
 #if !(defined(RUU_ANDROID) && defined(RUU_GFX))
+#if defined(__APPLE__)
+extern void ruu_gfx_fb_blend_row(int64_t, int64_t, int64_t, const unsigned char*) __attribute__((weak_import));
+#else
 extern void ruu_gfx_fb_blend_row(int64_t, int64_t, int64_t, const unsigned char*) __attribute__((weak));
+#endif
 #endif
 int64_t ruu_std_img_blit(int64_t hd, int64_t dx, int64_t dy, int64_t dw, int64_t dh) {
   if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px || dw <= 0 || dh <= 0 || dw > 8192 || dh > 8192) return 0;
