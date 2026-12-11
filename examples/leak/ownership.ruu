@@ -1,0 +1,108 @@
+// OWNERSHIP PROBE. The rule: a parameter is BORROWED - the caller owns and frees the block it passed -
+// and a callee that keeps the argument COPIES it at the store, the copy being a real allocation the
+// owning container is then responsible for.
+//
+// Every position mode builds the string in MAIN's loop and passes it to one callee, so the caller's
+// block is the same block in every row and the rows differ only in what the callee does with it. That
+// is not cosmetic: a string local built INSIDE a callee leaks one block per call all by itself with no
+// call in the function at all (measured, and it is its own todo), so a fixture that built the string in
+// the callee would charge that defect to every row and prove nothing about the argument.
+//
+// MEASURED on 24efd44f, host x86_64, llvm, exact counter (tools/leak/mtrack_live.c), blocks and bytes
+// alive at exit at n=2000 / 4000 / 100000, and allocations per iteration:
+//   ctl-local  0 blocks,  0.00 B/iter, 2 allocs/iter   FLAT at all three sizes - the control
+//   ctl-read   1 block,  11.0 B/iter, 2 allocs/iter
+//   field      1 block,  11.0 B/iter, 3 allocs/iter    (the extra alloc is the copy; the copy is freed)
+//   vec        1 block,  11.0 B/iter, 4 allocs/iter
+//   return     3 blocks, 27.0 B/iter, 5 allocs/iter
+//   closure    2 blocks, 19.0 B/iter, 5 allocs/iter
+//   combined   3 blocks, 27.0 B/iter, 7 allocs/iter    (its stored bytes are CORRECT: the row's
+//                                                       comparison passes every iteration, so what is
+//                                                       missing is the free, not the copy)
+// The caller's block survives every one of them: one block per call, which is
+// todo-01M9FV058H2V83WPJPYPXKC5VV. The returned, captured and combined rows carry one or two blocks
+// MORE than that, and those belong to a second owner; they are measured here and gated when that owner
+// is settled, not before.
+//
+// usage: ownership <mode> <n>
+struct Holder {
+  s: string,
+}
+
+fn len_of(h: Holder) -> int64 { return len(h.s) as int64; }
+
+// CONTROL B: the callee only reads its parameter. Nothing is stored, so nothing may be copied, and the
+// caller's block must still be freed.
+fn read_only(s: string) -> int64 { return len(s) as int64; }
+
+// 1. STRUCT FIELD: the callee builds a struct around its parameter and drops it before returning.
+fn store_field(s: string) -> int64 {
+  let h = Holder { s: s };
+  return len_of(h);
+}
+
+// 2. VEC PUSH: the callee pushes its parameter and drops the vec before returning.
+fn store_push(s: string) -> int64 {
+  var v: Vec<string> = Vec::new();
+  v.push(s);
+  return v.len() as int64;
+}
+
+// 3. RETURNED SLOT: the callee hands the struct back and the caller uses it after the call.
+fn make(s: string) -> Holder {
+  return Holder { s: s };
+}
+
+// 4. CLOSURE CAPTURE: the callee captures its parameter in a closure it calls before returning.
+fn capture(s: string) -> int64 {
+  let f = move || { return len(s) as int64; };
+  return f();
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let mode = a[0];
+  let n = string::parse_int(a[1])?;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  var bad: int64 = 0;
+  while i < n {
+    if mode == "ctl-local" {
+      // CONTROL, and it has to be INLINE HERE. The same three lines inside a callee leak one block an
+      // iteration with no call in the function at all, which is a separate defect and would contaminate
+      // every row below it.
+      let s = to_string(i) + "-owned";
+      acc += len(s) as int64;
+    } else if mode == "ctl-read" {
+      let s = to_string(i) + "-owned";
+      acc += read_only(s);
+    } else if mode == "field" {
+      let s = to_string(i) + "-owned";
+      acc += store_field(s);
+    } else if mode == "vec" {
+      let s = to_string(i) + "-owned";
+      acc += store_push(s);
+    } else if mode == "return" {
+      let s = to_string(i) + "-owned";
+      let h = make(s);
+      acc += len_of(h);
+    } else if mode == "closure" {
+      let s = to_string(i) + "-owned";
+      acc += capture(s);
+    } else if mode == "combined" {
+      // build, pass to a function that stores it in a struct, use the struct after the call, and
+      // compare the stored bytes digit for digit against what was built
+      let s = to_string(i) + "-owned";
+      let h = make(s);
+      let want = to_string(i) + "-owned";
+      if h.s != want { bad += 1; }
+      acc += len_of(h);
+    } else {
+      bad += 1;
+    }
+    i += 1;
+  }
+  print("acc {acc} bad {bad}");
+  print("done {mode} {n}");
+  return core::ok(());
+}
