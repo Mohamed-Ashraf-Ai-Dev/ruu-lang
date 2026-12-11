@@ -1,0 +1,73 @@
+// clsprobe - which shape of "a string built and handed on" leaks?
+//   mode 1: let s = core::day_label(...)  then read s   (a local, nested block)
+//   mode 2: pass core::day_label(...) straight into a call (a temporary argument)
+//   mode 3: let s = "a" + to_string(i)   (a concatenation temporary in a local)
+// One shape per run, two frame counts, so the subtraction is per call and nothing else.
+import app;
+import core;
+
+fn frames_n() -> int64 {
+  var frames: int64 = 200;
+  let raw = os::env("FB_FRAMES") ?? "";
+  if string::char_len(raw) > 0 {
+    match string::parse_int(raw) {
+      Ok(n) => { if n > 0 { frames = n; } }
+      Err(e) => { }
+    }
+  }
+  return frames;
+}
+
+fn mode_n() -> int64 {
+  var m: int64 = 1;
+  let raw = os::env("CLS") ?? "";
+  if string::char_len(raw) > 0 {
+    match string::parse_int(raw) {
+      Ok(n) => { if n > 0 { m = n; } }
+      Err(e) => { }
+    }
+  }
+  return m;
+}
+
+fn loop_local(frames: int64) -> int64 {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < frames {
+    let s = core::day_label(20261208, false);
+    acc = acc + (string::char_len(s) as int64);
+    i += 1;
+  }
+  return acc;
+}
+
+fn loop_temp(frames: int64) -> int64 {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < frames {
+    acc = acc + (string::char_len(core::day_label(20261208, false)) as int64);
+    i += 1;
+  }
+  return acc;
+}
+
+fn loop_concat(frames: int64) -> int64 {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < frames {
+    let s = "a" + to_string(i);
+    acc = acc + (string::char_len(s) as int64);
+    i += 1;
+  }
+  return acc;
+}
+
+fn main() {
+  let frames = frames_n();
+  let m = mode_n();
+  var acc: int64 = 0;
+  if m == 1 { acc = loop_local(frames); }
+  if m == 2 { acc = loop_temp(frames); }
+  if m == 3 { acc = loop_concat(frames); }
+  print("clsprobe mode " + to_string(m) + " acc " + to_string(acc) + " frames " + to_string(frames));
+}
