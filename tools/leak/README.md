@@ -65,6 +65,22 @@ difference is the measurement: subtract the floor before calling anything a resi
 floor out loud in the same sentence as the number, so the next reader does not spend an hour
 chasing a 4,096-byte leak that belongs to the runtime.
 
+## An assertion must compare against a source of truth the code under test cannot mutate
+
+Two views of the same block are one view. A row that frees a block and then checks that two names
+still agree about it is checking that both names point at the same released memory, and it reads
+clean while the memory is gone. That has happened twice here, in two different rows, and both times
+the number that moved was the accumulator rather than the bad counter.
+
+An assertion compares against something the code under test cannot change: the string literal, the
+bytes that should be there, a checksum of them, the iteration count the caller passed in. Another
+name for the same pointer is not that. `u != s` reads clean on a released block; `s != "7-owned"`
+does not.
+
+Write the assertion that way first, then ask what would make it red, then make that thing happen -
+the decoy allocation, the wrong free, the broken tree. A row whose bad counter cannot be turned red
+by the defect it is standing in front of is a row that has not been written yet.
+
 ## A green line is not a run: the five shapes to look for
 
 Everything on this page is a number a person has to trust. The failure mode that cost this project
