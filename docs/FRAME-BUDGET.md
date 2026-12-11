@@ -19,13 +19,23 @@ The frame budget is the panel's interval, read off the device (`dumpsys display`
 p95, not the average: one 30 ms frame in 600 is not something a person sees, and an average hides
 the tail that is. The run prints p50, p95, p99, max, and how many frames went over the budget.
 
-Cold start is split because the emulator is not a phone. On the emulator a bare Ruu app that draws
-one line cold-starts in roughly three quarters of a second to a second (measured: 747 / 899 / 981 ms
-min / median / max over three runs, 30% spread inside one run), and most of that is the platform:
-process start, ART, native library load, and a software-rasterised first frame. A one-second verdict
-on the emulator would therefore be a verdict on the emulator. So the run records both the platform's
-own `am start -W` TotalTime and the app's own share (`main()` entry to the first presented frame,
-the app's `perf build` line), and the emulator verdict is on the share.
+Cold start is split because the emulator is not a phone: process start, ART, native library load
+and a software-rasterised first frame are the platform's, and a verdict on the whole of it would be
+a verdict on the emulator. So the run records both the platform's own `am start -W` TotalTime and
+the app's own share (`main()` entry to the first presented frame, the app's `perf build` line), and
+the emulator verdict is on the share.
+
+This page used to carry a cold-start figure here (747 / 899 / 981 ms min / median / max over three
+runs, for an app it described as "a bare Ruu app that draws one line" while the harness it measured
+is a 719-row list). It is gone, and the reason is the one this page already states: a number copied
+into a document stops being a measurement and becomes a claim. That figure carried neither the
+image nor a settle time nor a run count, and two runs of the same image with the same APK differed
+by 2x - 1898-3374 ms for a 700-byte app measured while Google Play services was still indexing
+after boot, 1048-1270 ms for the same app after a 90 s settle. A cold start is now measured by
+`tools/emu-startup.sh` (workflow `android-startup`), which records the whole path from the
+platform's own `am_proc_start` to the first frame the app presents, in stages, on four apps, and
+writes every number to the run's artifact with the logcat it came from. Its rule: no emulator
+cold-start number without its settle time and its run count beside it.
 
 ## What runs
 
