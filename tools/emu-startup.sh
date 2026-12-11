@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# emu-startup: a cold start, from process start to the first frame the user can see, split into
+# the stages between them.
+#
+#   tools/emu-startup.sh <apk> <package> [runs]
+#
+# Why this and not a new clock in the app: every boundary below is a line the wrapper or the
+# runtime already prints (logcat tag "ruu"), and the process start is the platform's own
+# am_proc_start event. The script only reads those timestamps and subtracts, so nothing here is
+# a number the app reports about itself, and any line in the table can be traced back to the
+# logcat file the run left behind.
+#
+# The stages, in the order they happen:
+#
+#   proc        am_proc_start: zygote fork, ART bring-up, class load, activity creation
+#   onCreate    the wrapper's onCreate entry (init() sets its own clock here)
+#   content     setContentView returned: view tree, files dir, run marker, theme, insets
+#   lib         System.loadLibrary returned: dlopen + relocations + JNI_OnLoad
+#   surface     surfaceCreated: the SurfaceView's buffer queue exists and the render thread starts
+#   run         the render thread is inside Program.run (native ruu_run entry)
+#   gfx         EGL up: display, config, context, window surface, makeCurrent
+#   swap        the first eglSwapBuffers that returned 1 - the first frame the app has drawn
+#   visible     the wrapper's launch cover came down, or (no splash declared) the same as swap
+#
+# The sum of the stages is (visible - proc). The script checks that and fails when it does not
+# add up, because a breakdown that does not sum is a story, not a measurement.
+#
+# What it is not: a phone. The emulator software-rasterises (SwiftShader), so the composite in
+# these numbers is the emulator's cost. Label every number from here "emulator".
+
+set -uo pipefail
+
+SHOTS=${SHOTS:-shots}
+APK=${1:-}
+PKG=${2:-}
+RUNS=${3:-${RUNS:-3}}
+ACT=${ACT:-dev.ruu.app0.MainActivity}
+mkdir -p "$SHOTS"
+LOG="$SHOTS/startup.txt"
+: > "$LOG"
+
+say() { echo "$@" | tee -a "$LOG"; }
+die() { echo "::error::$*" | tee -a "$LOG"; exit 1; }
+
+[ -n "$APK" ] || die "usage: tools/emu-startup.sh <apk> <package> [runs]"
+[ -f "$APK" ] || die "no APK at $APK"
+[ -n "$PKG" ] || die "no package given"
+adb get-state >/dev/null 2>&1 || die "adb has no device; boot the emulator first"
+
+adb shell getprop ro.build.version.release | tr -d '\r' | sed 's/^/android_release=/' | tee -a "$LOG"
+adb shell getprop ro.product.cpu.abilist | tr -d '\r' | sed 's/^/abilist=/' | tee -a "$LOG"
+fps=$(adb shell dumpsys display 2>/dev/null | tr -d '\r' | grep -oE 'fps=[0-9.]+' | head -1 | cut -d= -f2)
+say "display fps=${fps:-unknown} (the emulator's, not a panel)"
+
+adb install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { sed -n 1,20p "$SHOTS/install.txt" | tee -a "$LOG"; die "the APK did not install"; }
+say "installed $(basename "$APK") $(sha256sum "$APK" | cut -c1-16) package=$PKG"
+
+i=0
+while [ "$i" -lt "$RUNS" ]; do
+  adb shell am force-stop "$PKG" >/dev/null 2>&1
+  # Every buffer, so a line from the previous run cannot be read as this one's.
+  adb logcat -b all -c >/dev/null 2>&1
+  sleep 1
+  adb shell am start -W -n "$PKG/$ACT" > "$SHOTS/start-$i.txt" 2>&1
+  # The app must have got as far as presenting a frame before the log is read; the wrapper's own
+  # first-frame line is the signal, and the bound is the wrapper's own 20 s first-frame bound.
+  tries=0
+  while [ "$tries" -lt 100 ]; do
+    if adb logcat -d -s ruu:I 2>/dev/null | grep -qE 'gfx: first swap|first frame presented'; then break; fi
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+  adb logcat -d -v threadtime > "$SHOTS/main-$i.txt" 2>&1
+  adb logcat -d -b events -v threadtime > "$SHOTS/events-$i.txt" 2>&1
+  python3 tools/emu-startup-parse.py "$SHOTS/main-$i.txt" "$SHOTS/events-$i.txt" "$SHOTS/start-$i.txt" "$PKG" "$i" | tee -a "$LOG"
+  i=$((i + 1))
+done
+
+say "artifacts: $LOG $SHOTS/main-*.txt $SHOTS/events-*.txt $SHOTS/start-*.txt"
