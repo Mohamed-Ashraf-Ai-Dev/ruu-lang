@@ -25,6 +25,15 @@
 # The sum of the stages is (visible - proc). The parser says so when it does not add up, because
 # a breakdown that does not sum is a story, not a measurement.
 #
+# Two things this driver learned the hard way on its first run, both of which produced numbers
+# that looked fine and were not:
+#   * logcat -b all -c does not reliably empty the buffers on this image, so a stale line from
+#     the previous app can end the wait early and the dump then holds the wrong launch. Every
+#     wait below is filtered to the pid of THIS launch, taken from its own am_proc_start.
+#   * the first minutes after boot belong to Google Play services (indexing, emoji sync,
+#     wallpaper updates). Measuring through that is measuring the emulator's housekeeping: the
+#     driver settles first, and says how long it waited.
+#
 # What it is not: a phone. The emulator software-rasterises (SwiftShader), so the composite in
 # these numbers is the emulator's cost. Label every number from here "emulator".
 
@@ -43,7 +52,8 @@ ADB="$ANDROID_HOME/platform-tools/adb"
 SHOTS=${SHOTS:-shots}
 APK=${1:-}
 PKG=${2:-}
-RUNS=${3:-${RUNS:-3}}
+RUNS=${3:-${RUNS:-5}}
+SETTLE=${SETTLE:-90}
 ACT=${ACT:-dev.ruu.app0.MainActivity}
 mkdir -p "$SHOTS"
 LOG="$SHOTS/startup.txt"
@@ -66,25 +76,53 @@ say "display fps=${fps:-unknown} (the emulator's, not a panel)"
 "$ADB" install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { sed -n 1,20p "$SHOTS/install.txt" | tee -a "$LOG"; die "the APK did not install"; }
 say "installed $(basename "$APK") $(sha256sum "$APK" | cut -c1-16) package=$PKG"
 
+# The system's own background work would otherwise be inside the measurement.
+say "settling ${SETTLE}s after install before the first cold run"
+sleep "$SETTLE"
+
+proc_count() { "$ADB" logcat -d -b events 2>/dev/null | grep -c "am_proc_start.*$PKG"; }
+
 i=0
 while [ "$i" -lt "$RUNS" ]; do
   "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
-  # Every buffer, so a line from the previous run cannot be read as this one's.
-  "$ADB" logcat -b all -c >/dev/null 2>&1
+  before=$(proc_count)
+  "$ADB" logcat -c >/dev/null 2>&1
+  "$ADB" logcat -b events -c >/dev/null 2>&1
   sleep 1
   "$ADB" shell am start -W -n "$PKG/$ACT" > "$SHOTS/start-$i.txt" 2>&1
-  # The app must have got as far as presenting a frame before the log is read; the wrapper's own
-  # first-frame line is the signal, and the bound is the wrapper's own 20 s first-frame bound.
+
+  # This launch's pid, from its own am_proc_start: the events buffer is not reliably cleared, so
+  # "the newest line for this package" is the only safe identification.
+  pid=""
   tries=0
-  while [ "$tries" -lt 100 ]; do
-    if "$ADB" logcat -d -s ruu:I 2>/dev/null | grep -qE 'gfx: first swap|first frame presented'; then break; fi
+  while [ "$tries" -lt 150 ]; do
+    now=$(proc_count)
+    if [ "$now" -gt "$before" ]; then
+      pid=$("$ADB" logcat -d -b events 2>/dev/null | grep "am_proc_start.*$PKG" | tail -1 | sed -E 's/.*am_proc_start: \[[0-9]+,([0-9]+),.*/\1/')
+      break
+    fi
     sleep 0.2
     tries=$((tries + 1))
   done
+  if [ -z "$pid" ]; then
+    say "startup run=$i FAILED: no am_proc_start for $PKG after am start; see $SHOTS/start-$i.txt"
+    i=$((i + 1))
+    continue
+  fi
+
+  # Wait for THIS pid to present a frame (or bring the cover down), bounded at 60 s.
+  tries=0
+  while [ "$tries" -lt 300 ]; do
+    if "$ADB" logcat -d -v threadtime 2>/dev/null | awk -v p="$pid" '$3==p' | grep -qE 'gfx: first swap|first frame presented'; then break; fi
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+
   "$ADB" logcat -d -v threadtime > "$SHOTS/main-$i.txt" 2>&1
   "$ADB" logcat -d -b events -v threadtime > "$SHOTS/events-$i.txt" 2>&1
-  python3 tools/emu-startup-parse.py "$SHOTS/main-$i.txt" "$SHOTS/events-$i.txt" "$SHOTS/start-$i.txt" "$PKG" "$i" | tee -a "$LOG"
+  python3 tools/emu-startup-parse.py "$SHOTS/main-$i.txt" "$SHOTS/events-$i.txt" "$SHOTS/start-$i.txt" "$PKG" "$i" "$pid" | tee -a "$LOG"
   i=$((i + 1))
 done
 
+python3 tools/emu-startup-parse.py --summary "$LOG" "$PKG" | tee -a "$LOG"
 say "artifacts: $LOG $SHOTS/main-*.txt $SHOTS/events-*.txt $SHOTS/start-*.txt"
