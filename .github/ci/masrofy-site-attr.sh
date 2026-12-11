@@ -140,7 +140,14 @@ run_site() {
   # trustworthy on a device" could not be answered from the log of the run that answered it. lost counts
   # inserts the table could not record, so a non-zero lost makes every live figure a lower bound of
   # unknown size, and the column is refused rather than printed with a caveat.
-  rel=$(grep -oE 'SITEINSTR lost=[0-9]+ cap=[0-9]+ used=[0-9]+ grows=[0-9]+ tab_bytes=[0-9]+ drop_missed=[0-9]+' "$SHOTS/site-$tag-log.txt" | tail -1)
+  # The reliability line's fields GROW: free_sites was added beside drop_missed, and a regex that names
+  # the fields in order stopped matching the line it was written to read. Run 48833046374 refused with
+  # "the 200 run printed no SITEINSTR lost= line" for a line that was printed - the instrument emits it
+  # to the table file AND to the log, which is what this reads - and the only thing wrong was that the
+  # pattern expected tab_bytes= to be followed by drop_missed=. A reader of a line with fields appended
+  # has to accept fields it does not know: match the two that must be there, then any number of
+  # name=number pairs.
+  rel=$(grep -oE 'SITEINSTR lost=[0-9]+( [a-z_]+=[0-9]+)+( UNRELIABLE[^\n]*)?' "$SHOTS/site-$tag-log.txt" | tail -1)
   echo "site-attr: $tag instrument reliability: ${rel:-no SITEINSTR lost= line}"
   [ -n "$rel" ] || fail "the $tag run printed no SITEINSTR reliability line, so the table it left cannot be trusted"
   lost=$(printf '%s' "$rel" | sed -E 's/.*lost=([0-9]+).*/\1/')
