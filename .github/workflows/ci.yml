@@ -1968,6 +1968,20 @@ jobs:
         with:
           node-version: 22
 
+      # THE INSTRUMENT PROVES ITS REFUSALS BEFORE IT IS TRUSTED TO PRODUCE A NUMBER. Three cases - an
+      # unclean allocator history, a child that dies on SIGSEGV, a child that dies on SIGABRT - must
+      # each produce no number at all, and the check exits 1 if any of them is judged instead of
+      # refused. It runs before the zig install and before the measurement, because it costs a few
+      # seconds, needs no zig, and a broken instrument should fail before the expensive part rather
+      # than after it.
+      #
+      # WHAT THIS PROVES AND WHAT IT DOES NOT: it proves the refusals pass on the tree being gated.
+      # It does not prove they can fail. That was demonstrated by deleting the unclean-history
+      # refusal, seeing this exit 1 with `selftest: FAILED for an unclean allocator history`, and
+      # restoring it - locally, on this same tree, with the mutation left out of the branch.
+      - name: The instrument still refuses
+        run: node tools/leak-check.mjs --selftest
+
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail

@@ -1,0 +1,31 @@
+// The row that is missing from the other three: a holder that REBINDS the source after the push.
+//
+// source-first and copy-first only vary which holder dies first; neither rebinds. A fix that moves
+// the string into the Vec and also frees the old payload on rebind frees one block twice, and a fix
+// that shares the payload without counting holders lets the rebind take the survivor's bytes with
+// it. Both shapes print the same thing as a correct fix right up until the survivor is read, which
+// is why the read has to happen after the source's scope has ended.
+extern "C" fn ruu_probe_phase(phase: int64);
+struct Tag { n: int32, s: string }
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])?;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  unsafe { ruu_probe_phase(11); }
+  while i < n {
+    var outer: Vec<Tag> = Vec::new();
+    {
+      var s: string = to_string(12);
+      s = s + "xxxxxxxxxxxxxxxx";
+      outer.push(Tag { n: 1, s: s });
+      s = s + "y";
+      if s == "12xxxxxxxxxxxxxxxxy" { acc += 1; }
+    };
+    if outer[0].s == "12xxxxxxxxxxxxxxxx" { acc += 1; }
+    i += 1;
+  }
+  unsafe { ruu_probe_phase(12); }
+  print("done rebind {n} {acc}");
+  return core::ok(());
+}

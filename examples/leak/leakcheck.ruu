@@ -9,6 +9,7 @@
 //
 // usage: leakcheck <shape> <n>          (needs --cap=args)
 // shapes: vecint string vecstring structstring closurevec movevec vecgrow vecvec stringarg veccallback
+//         bytes-concat bytes-repeat bytes-zero bytes-copy
 
 struct Point {
   label: string,
@@ -25,8 +26,12 @@ fn vecint(n: int32) {
 
 // Freed: a string built by a concat and compared right away.
 fn string(n: int32) {
-  let s = "left" + "right";
-  if s == "leftright" { }
+  // THE INPUT COMES FROM A RUNTIME VALUE ON PURPOSE. With two literals the concat was folded before
+  // codegen and the shape allocated NOTHING per iteration - measured: 13 allocations for a whole
+  // n=20,000 run, the runtime's own startup, which made this row a green that proved nothing. n is
+  // read from argv, so the concat cannot be folded and the row now exercises what it names.
+  let s = to_string(n) + "right";
+  if s == "0right" { }
 }
 
 // Freed: the old buffer each time a Vec<int32> grows.
@@ -82,7 +87,8 @@ fn takes_string(s: string) -> int32 {
 }
 
 fn stringarg(n: int32) {
-  if takes_string("a" + "b") == 0 { print("never"); }
+  // Same reason as string(): a literal concat folds away, so the argument is built from a runtime value.
+  if takes_string("a" + to_string(n)) == 0 { print("never"); }
 }
 
 // Unmeasured: a Vec passed to a callback.
@@ -91,6 +97,35 @@ fn veccallback(n: int32) {
   var v: Vec<int32> = Vec::new();
   v.push(n);
   if take(v) == 0 { print("never"); }
+}
+
+// THE BYTES NATIVES WHOSE EVERY RETURN PATH BUILDS A NEW BLOCK: binary::concat, binary::repeat and
+// binary::zero each allocate their own block (bin_new) and copy into it, so the caller's binding owns
+// what comes back. They were outside FRESH_BYTES_NATIVES because the derivation could not see a block
+// built in a local and returned, so every call leaked it. The input is built ONCE, before the loop, so
+// the only per-iteration allocation in these rows is the one the row names.
+fn bytesconcat(src: bytes, n: int32) {
+  let c = binary::concat(src, src);
+  if binary::len(c) == 0 { print("never"); }
+}
+
+fn bytesrepeat(src: bytes, n: int32) {
+  let c = binary::repeat(src, 3 as uint32);
+  if binary::len(c) == 0 { print("never"); }
+}
+
+// A COPY MUST COST AN ALLOCATION. binary::copy returns its own argument on llvm and a real copy on
+// the interpreter, js and wasm, so the block count is the only thing that can tell the two apart from
+// inside the language: this row declares TWO allocations an iteration, one for from_utf8 and one for
+// the copy, and the floor reds while copy hands the argument back.
+fn bytescopy(src: bytes, n: int32) {
+  let c = binary::copy(src);
+  if binary::len(c) != 4 { print("never"); }
+}
+
+fn byteszero(n: int32) {
+  let c = binary::zero(4 as uint64);
+  if binary::len(c) == 0 { print("never"); }
 }
 
 fn main() -> Result<()> {
@@ -102,6 +137,7 @@ fn main() -> Result<()> {
   let shape = args[0];
   let n = string::parse_int(args[1])? as int32;
   var i: int32 = 0;
+  let src = binary::from_utf8("abcd");
   if shape == "vecint" {
     while i < n { vecint(i); i += 1; }
   } else if shape == "string" {
@@ -122,6 +158,14 @@ fn main() -> Result<()> {
     while i < n { stringarg(i); i += 1; }
   } else if shape == "veccallback" {
     while i < n { veccallback(i); i += 1; }
+  } else if shape == "bytes-concat" {
+    while i < n { bytesconcat(src, i); i += 1; }
+  } else if shape == "bytes-repeat" {
+    while i < n { bytesrepeat(src, i); i += 1; }
+  } else if shape == "bytes-copy" {
+    while i < n { bytescopy(src, i); i += 1; }
+  } else if shape == "bytes-zero" {
+    while i < n { byteszero(i); i += 1; }
   } else {
     print("unknown shape {shape}");
     return core::err("shape", "unknown shape");

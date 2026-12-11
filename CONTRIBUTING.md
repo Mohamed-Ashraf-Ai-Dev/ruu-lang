@@ -63,6 +63,14 @@ Add a test with every behaviour change. For a compiler bug, the test should fail
 code before your fix. `tests/` is the only place that may import from `compiler/` directly;
 everything else goes through the CLI.
 
+A measured number in a comment - bytes per iteration, blocks at exit, a ratio, a timing - must
+either be asserted by something in the same file, so drift goes red, or carry the tree and date it
+was measured on and say in words that nothing watches it. A number with neither is not allowed in a
+new comment: it reads as a current fact to everyone who comes after, and it decays silently and in
+the direction that reassures. `tools/leak-check.mjs` is the model - its row labels print measured
+slopes that its own rows assert - and the 10 Dec census found 202 comment lines describing a
+measurement that nothing in the file asserts, so this is not a hypothetical.
+
 ## Style
 
 - ES modules, two-space indent, single quotes, semicolons.

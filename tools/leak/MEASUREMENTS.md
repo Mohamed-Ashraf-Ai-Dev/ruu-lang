@@ -105,11 +105,15 @@ page. Both are committed, so no generation step is needed to reproduce these num
     node bin/ruu.js build tools/leak/programs/kitdemo_ar_15.ruu -o /tmp/kad15 --backend=llvm --module-root=examples/demo/kitweb
     node bin/ruu.js build tools/leak/programs/kitdemo_ar_45.ruu -o /tmp/kad45 --backend=llvm --module-root=examples/demo/kitweb
 
-Run each one and keep the `LIVE total=` line:
+Run each one through the measuring wrapper, which withholds the number unless the program exited 0
+and the counter printed a total - a flat pair from a program that trapped reads exactly like a clean
+shape otherwise. These harnesses echo a frame count rather than an iteration count, so no --expect is
+passed and the exit status plus the counter's own line are the two witnesses:
 
     for n in kw15 kw45 ka15 ka45 kad15 kad45; do
       printf '%-6s ' $n
-      ( cd /tmp/$n && setarch $(uname -m) -R env LD_PRELOAD=/tmp/mtrack_live.so MALLOC_PERTURB_=165 GFX_DIR=. ./program 2>&1 | grep '^LIVE total' )
+      ( cd /tmp/$n && node /path/to/repo/tools/leak/measure.mjs --preload=/tmp/mtrack_live.so -- \
+          env setarch $(uname -m) -R MALLOC_PERTURB_=165 GFX_DIR=. ./program )
     done
 
 For the split in section 2, rebuild with symbols and run under the site tracker. The site tracker
@@ -223,3 +227,31 @@ grows inside `make()`, and each growth frees the buffer it replaces, so the live
 falling before the drop. The create and call points are therefore only meaningful on a fixture whose
 captured value does not allocate during the call; the drop point and the exit total are the numbers
 that answer the question, and the reader's `never freed` is what it printed before the fix.
+
+## What the counter cannot see: a use-after-free that frees each block exactly once
+
+Measured while landing the bytes scope-end free, and stated here because it is a limit of every number
+in this file rather than a footnote to one of them.
+
+`examples/leak/bytesescape.ruu` frees nothing on its three escape cases, and that is correct: the block
+escapes into a struct field, into a Vec, and through a return, so freeing it at scope end would leave
+those holders pointing at freed memory. The fixture asserts 1 block a call stays live, and the control
+case asserts 0.
+
+The mutation that bypasses the reads-only proof - free a bytes binding whatever the reads are - produces
+this:
+
+    field / push / return   1 block a call -> 0 blocks a call
+    program exit            0
+    counter                 unknown_free=0 double_free=0
+
+A silent use-after-free. The block is freed while a struct field, a Vec element and a caller's local
+still point at it; nothing crashes, and the counter has nothing to say because each block is freed
+exactly once - which is what a correct free looks like from the allocator's side. `double_free` counts a
+free of a block that is already free, not a free of a block that is still in use, and no allocation
+counter can tell those apart without a proof of ownership.
+
+So the escaping cases are covered by a test and not by the counter: `tests/leak_bytes_scope.test.js`
+asserts the withheld free as a count, and it is the only thing in this tree that would catch that
+mutation. Every "clean" number in this file means "nothing leaked and nothing was double freed"; it does
+not mean "nothing was freed while still in use", and it never will.

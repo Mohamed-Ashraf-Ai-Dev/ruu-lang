@@ -2669,6 +2669,10 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
   return ok && seen > 0;
 }
 
+// Natives that read a bytes block and hand back a value: they cannot carry a pointer out of the block,
+// so a local read only through them may still be freed at scope end.
+const BYTES_PLAIN_READS = new Set(['binary::len', 'binary::get', 'binary::compare', 'binary::equal_ct']);
+
 function onlyPlainReads(name, nodes) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
@@ -2680,6 +2684,12 @@ function onlyPlainReads(name, nodes) {
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    // The bytes readers that hand back a VALUE and keep no pointer into the block: len returns the
+    // length, get returns one byte's value (std_ok_i64, not a view), compare and equal_ct return an
+    // ordering or a bool. A reader that returned a pointer into the block would be a different case and
+    // is not on this list.
+    else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+      && BYTES_PLAIN_READS.has(n.callee.segments.join('::')) && n.args && n.args.length >= 1 && isS(n.args[0])) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
     else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
@@ -2848,15 +2858,12 @@ export function parseShownType(name, isStruct = () => false, isEnum = () => fals
 // source itself (RUU_RT_C below): every `char*` function whose every `return` is `std_res(...)`,
 // `std_ok_*(...)` or `std_err*(...)`. Regenerate with compiler/backend/fresh-result-natives.mjs;
 // a native that is not on this list keeps its leak, which is the safe direction.
+// Every name here is a native a Ruu call can actually name (STD_NATIVES routes to it) AND a function
+// whose every return path builds a new Result block. Both halves are checked by
+// compiler/backend/fresh-result-natives.mjs; the 28 names that failed the first half - helpers and
+// macros like std_err, std_ok_ptr and fs_getcwd, which no native maps to - were removed rather than
+// left in as claims nothing could ever consult.
 const FRESH_RESULT_NATIVES = new Set([
-  'ffi_err2',
-  'fs_errv',
-  'fs_getcwd',
-  'fs_unit',
-  'js_stringify',
-  'js_wrong',
-  'net_err',
-  'process_err2',
   'ruu_std_abs_int',
   'ruu_std_bin_b64_decode',
   'ruu_std_bin_get',
@@ -2867,14 +2874,6 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_bin_u64_from_be',
   'ruu_std_bin_xor',
   'ruu_std_clamp_int',
-  'ruu_std_core_bad_arg',
-  'ruu_std_core_err',
-  'ruu_std_core_ok_f',
-  'ruu_std_core_ok_f_i',
-  'ruu_std_core_ok_f_u',
-  'ruu_std_core_ok_i64',
-  'ruu_std_core_to_int_f',
-  'ruu_std_core_to_int_u',
   'ruu_std_dec_trunc',
   'ruu_std_div_rem',
   'ruu_std_ffi_call_f64',
@@ -2899,21 +2898,44 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_testing_fail',
   'ruu_std_time_add_millis',
   'ruu_std_time_days_in_month',
+  'ruu_std_rand_int_in',
+  'ruu_std_rand_pick',
+  'ruu_std_str_insert',
+  'ruu_std_str_remove',
   'ruu_std_vec_get',
   'ruu_std_vec_slice',
   'ruu_std_vec_sum_int',
-  'std_bad_mode',
-  'std_div_q',
-  'std_div_r',
-  'std_err',
-  'std_err_fmt',
-  'std_ok_i64',
-  'std_ok_pair',
-  'std_ok_ptr',
-  't_bad_format',
-  't_range_err',
-  'tst_fail',
-  'tst_ok',
+]);
+// The same rule for a bytes block: a `char*` native whose EVERY return builds a new block
+// (bin_from / bin_new / crypto_block / ruu_rt_alloc) hands its caller a block nobody else holds, so the
+// caller's binding may free it at scope end. Derived by compiler/backend/fresh-result-natives.mjs,
+// which diffs this table against the runtime source and reports every difference by name.
+//
+// Eight entries, and the table is still a subset of what allocates on purpose. The derivation now
+// follows a block built in a local and returned (`char* o = bin_new(n); ... return o;`) and a helper's
+// block, so bin_concat, bin_repeat, bin_zero and sql::column_bytes are proved and listed. The other
+// 71 functions it proves are natives whose Ruu return is not `bytes`, so this table never sees them.
+//
+// What is outside it and must stay outside:
+//   binary::copy   returns its own ARGUMENT - `{ return (char*)a; }` - while the interpreter's
+//                  binary::copy is `bytesOf(b).slice()`. Marking it fresh would free the caller's
+//                  buffer under it, and the two backends also disagree about whether a copy is a copy.
+//   hex_encode, base64_encode   return `string`, not bytes: OWNED_STRING_RETURNS covers them.
+//   bin_xor, base64_decode      return `Result<bytes>`: the result block is FRESH_RESULT_NATIVES' job.
+// An unmarked fresh native leaks; a wrongly marked one is freed twice, and that asymmetry is why the
+// derivation refuses an alias rather than guessing at it.
+const FRESH_BYTES_NATIVES = new Set([
+  'ruu_std_bin_concat',
+  'ruu_std_bin_concat0',
+  'ruu_std_bin_from_utf8',
+  'ruu_std_bin_repeat',
+  'ruu_std_bin_u32_be',
+  'ruu_std_bin_u64_be',
+  'ruu_std_bin_u8',
+  'ruu_std_bin_zero',
+  'ruu_std_crypto_proof_to_bytes',
+  'ruu_std_crypto_verified_payload',
+  'ruu_std_sql_column_bytes',
 ]);
 
 const STD_NATIVES = {
@@ -7332,7 +7354,9 @@ class FnGen {
           const bco = (cn, i) => borrowClearedAt(this.g, cn, i);
           this.frees().push({ name: s.name, structFields: ownedStructFieldFreesFromType(this.g, s.freeOwnedCopy, s.name, ownScope, bco), borrowCleared: true });
         }
-        if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
+        // A bytes local from a fresh-returning native is freed exactly like a fresh string local: the
+        // block is the binding's, and the reads-only proof (markFreeLets) already ran for it.
+        if (s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
         // unreachable - 112 bytes an iteration that only leak_zero's vecvec case can see. The
@@ -7350,7 +7374,7 @@ class FnGen {
         // itself is freed at the end, which is the same block by another route.
         {
           const cell = this.scope.get(s.name);
-          const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield);
+          const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield);
           // A promoted local's record is inside its cell, and the cell may outlive this frame (that
           // is what promotion is for), so the release belongs to whoever frees the cell, not here.
           if (cell && cell.append && !slotFree && !this.promote?.has(s.name)) this.frees().push({ name: s.name, appendCell: true });
@@ -10050,6 +10074,11 @@ FnGen.prototype.call = function (e) {
     // A string the native built belongs to this expression: the consumers that keep no pointer
     // (concatenation, comparison, print, len, a let whose only uses are plain reads) release it.
     // A native the table does not call fresh is handed on unmarked, which leaks rather than frees.
+    // A bytes block the native built belongs to this expression too: every return path of the natives
+    // in FRESH_BYTES_NATIVES allocates a new bin block, so the caller's binding may free it at scope
+    // end. A native outside that table is handed on unmarked, which leaks rather than frees - the safe
+    // direction, and the one the table's own comment says is deliberate.
+    if (n.ret === 'ptr' && typeName(e.ty) === 'bytes' && FRESH_BYTES_NATIVES.has(n.c)) return fresh(rv);
     return n.ret === 'ptr' && typeName(e.ty) === 'string' && ownedStringReturn(t.fn) ? fresh(rv) : rv;
   }
   if (t.native) throw new UnsupportedByBackend('llvm', e, `native '${t.native}' is not in the llvm backend yet`);
@@ -15485,7 +15514,17 @@ char* ruu_std_core_to_int_f(double v) {
   return std_ok_i64((int64_t)t);
 }
 char* ruu_std_core_err(const char* c, const char* m) { return std_err(c, m); }
-char* ruu_std_bin_concat0(const char* a) { return (char*)a; }
+// A COPY COPIES. This returned its own argument, so on llvm a copy was a view of the original while the
+// interpreter's binary::copy is bytesOf(b).slice() - the same program printed one thing on the
+// reference and another here, and freeing the copy would have freed the caller's block. Every backend
+// copies now; a zero-copy read, if it is ever wanted, needs its own documented name.
+char* ruu_std_bin_concat0(const char* a) {
+  int64_t n = crypto_len(a);
+  char* o = bin_new(n);
+  if (n) memcpy(o + 8, a + 8, (size_t)n);
+  o[8 + n] = 0;
+  return o;
+}
 char* ruu_std_bin_get(const char* b, int64_t i) {
   if ((uint64_t)i > 9007199254740991ULL) return std_err("std::out_of_range", "index is too large");
   int64_t n = crypto_len(b);
@@ -16897,8 +16936,24 @@ char* ruu_std_crypto_verify_proof(const char* pub, const char* ctx, const char* 
   memcpy(box, &pay, 8);
   return box;
 }
-char* ruu_std_crypto_verified_payload(const char* v) { return (char*)v; }
-char* ruu_std_crypto_proof_to_bytes(const char* v) { return (char*)v; }
+// Same rule as binary::copy: the interpreter's is ([v]) => v.slice(), so this copies too. The docs
+// say "reads the bytes back" and never say borrow or view; a payload's bytes outlive the verified
+// handle on every other backend, and they do here now as well.
+char* ruu_std_crypto_verified_payload(const char* v) {
+  int64_t n = crypto_len(v);
+  char* o = crypto_block(n);
+  if (n) memcpy(o + 8, v + 8, (size_t)n);
+  o[8 + n] = 0;
+  return o;
+}
+// And the same for a proof's bytes: the interpreter copies, so this copies.
+char* ruu_std_crypto_proof_to_bytes(const char* v) {
+  int64_t n = crypto_len(v);
+  char* o = crypto_block(n);
+  if (n) memcpy(o + 8, v + 8, (size_t)n);
+  o[8 + n] = 0;
+  return o;
+}
 char* ruu_std_crypto_proof_from_bytes(const char* b) {
   int64_t cl = 0, ps = 0;
   if (!proof_parse(b, &cl, &ps)) return NULL;
