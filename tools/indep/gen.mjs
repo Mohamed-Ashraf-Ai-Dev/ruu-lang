@@ -1228,6 +1228,88 @@ function unitOwnedField(rng, uid) {
   return { decls, body, lines };
 }
 
+// The two shapes the container leak reports name, and the generator could not reach: a struct whose
+// field is a tuple built from bindings, and a struct whose field is a Vec assigned from a call
+// result, both returned by a callee that builds the record. Before these, every unit that put an
+// owned field on a record either built the record inline in the caller or never returned it, so a
+// leak in the returned-record path was outside what any seed could draw. Values are what the
+// differential compares; the loop is what makes the shape an allocation per iteration, which is
+// the dimension a leak budget needs.
+function unitOwnedTupleField(rng, uid) {
+  const base = int(rng, 0, 40);
+  const name = `OT${uid}`;
+  const decls = [
+    `struct ${name} { t: (int32, string), n: int64 }`,
+    `fn mk${uid}(k: int64) -> ${name} {`,
+    `  let a${uid}: int32 = (k + 1) as int32;`,
+    `  let s${uid}: string = "u" + to_string(k);`,
+    `  return ${name} { t: (a${uid}, s${uid}), n: k };`,
+    `}`,
+  ];
+  const body = [
+    `var total${uid}: int64 = 0;`,
+    `var i${uid}: int64 = 0;`,
+    `while i${uid} < 3 {`,
+    `  let x${uid} = mk${uid}(${base} + i${uid});`,
+    `  total${uid} += x${uid}.t.0 as int64;`,
+    `  total${uid} += x${uid}.n;`,
+    `  i${uid} += 1;`,
+    `}`,
+    printInt(`total${uid}`),
+    `let y${uid} = mk${uid}(${base});`,
+    printInt(`y${uid}.t.0`),
+    printStr(`y${uid}.t.1`),
+    printInt(`y${uid}.n`),
+  ];
+  // sum over i of ((base+i+1) + (base+i)) = 6*base + 9
+  const lines = [
+    (6n * base + 9n).toString(),
+    (base + 1n).toString(),
+    `u${base}`,
+    base.toString(),
+  ];
+  return { decls, body, lines };
+}
+
+function unitOwnedVecField(rng, uid) {
+  const base = int(rng, 0, 40);
+  const name = `OV${uid}`;
+  const decls = [
+    `struct ${name} { v: Vec<int32>, n: int64 }`,
+    `fn mkv${uid}(k: int64) -> Vec<int32> {`,
+    `  return Vec::from([k as int32, (k + 1) as int32]);`,
+    `}`,
+    `fn build${uid}(k: int64) -> ${name} {`,
+    `  return ${name} { v: mkv${uid}(k), n: k };`,
+    `}`,
+  ];
+  const body = [
+    `let a${uid} = build${uid}(${base});`,
+    printInt(`a${uid}.v.len()`),
+    printInt(`a${uid}.v[0]`),
+    printInt(`a${uid}.v[1]`),
+    printInt(`a${uid}.n`),
+    `var t${uid}: int64 = 0;`,
+    `var j${uid}: int64 = 0;`,
+    `while j${uid} < 3 {`,
+    `  let b${uid} = build${uid}(${base} + j${uid});`,
+    `  t${uid} += b${uid}.v.len() as int64;`,
+    `  t${uid} += b${uid}.n;`,
+    `  j${uid} += 1;`,
+    `}`,
+    printInt(`t${uid}`),
+  ];
+  // sum over j of (2 + base + j) = 3*base + 9
+  const lines = [
+    '2',
+    base.toString(),
+    (base + 1n).toString(),
+    base.toString(),
+    (3n * base + 9n).toString(),
+  ];
+  return { decls, body, lines };
+}
+
 function unitVecOfStruct(rng, uid) {
   const a = int(rng, 1, 20);
   const b = int(rng, 21, 40);
@@ -1603,6 +1685,8 @@ const UNITS = [
   ['ifptr', unitIfPtr, 4],
   ['blocktail', unitBlockTail, 4],
   ['ownedfield', unitOwnedField, 4],
+  ['ownedtuplefield', unitOwnedTupleField, 4],
+  ['ownedvecfield', unitOwnedVecField, 4],
   ['vecofstruct', unitVecOfStruct, 4],
   ['closurecap', unitClosureCap, 4],
   ['leakcopy', unitLeakCopy, 3],

@@ -9,6 +9,15 @@ records the denominator next to the result. Every number below is out of **273 u
 out of 96 programs, because a program carries three units and the units are what the gate
 exercises.
 
+**Snapshot note, 11 Dec 2026.** Two units were added after this measurement: `ownedtuplefield` (a
+struct field holding a `(int32, string)` built from bindings, returned by a callee that builds the
+record) and `ownedvecfield` (a `Vec<int32>` field assigned from a call result, same returned-record
+shape). The generator now has 55 unit types with weights summing to 193, so the denominators in this
+file (53 types, 185) and every percentage below describe the 2026-12-09 corpus, not the current one.
+They are kept as measured history rather than recomputed: the tree they were measured on is the one
+they describe. The two new units have no counts in this file yet; they are exercised by the
+differential like any other unit, and the seeds that first draw them are in the run log.
+
 ## The result of that corpus
 
 96 programs, all clean: 0 findings, 0 REFUSED, 0 slow, 0 invalid, 0 units dropped while
