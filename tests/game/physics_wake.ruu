@@ -256,5 +256,36 @@ fn main() {
     to_string(vweight) + " (within 5%), vy on that step " + to_string(vy_wake));
   if !wi_ok { fails += 1; }
 
+  // (wj) A body woken by its island rather than by wake(): the zeroing pass at the end of a step is the only
+  // thing between the gravity a sleeping body is given and the first step it takes awake. Two boxes stacked
+  // asleep are one island; waking the lower one explicitly leaves the upper one to be woken by update_sleep,
+  // which clears its sleeping flag without zeroing its velocity. So on the step it wakes the upper box must
+  // read exactly 0.0 - not the 0.1635 a step of gravity leaves on it - and must not move on that step. This
+  // is the reader that makes that pass load-bearing: every other wake path in this file goes through wake()
+  // or collect_pairs, and both of those zero the velocity themselves.
+  var k = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut k, 1.0 / 60.0);
+  physics::set_iterations(&mut k, 10, 4);
+  physics::add_static_box(&mut k, 0.0, 100.0, 400.0, 20.0);
+  let klo = physics::add_box(&mut k, 0.0, 89.0, 10.0, 10.0, 1.0);
+  let khi = physics::add_box(&mut k, 0.0, 78.0, 10.0, 10.0, 1.0);
+  i = 0;
+  while i < 240 { physics::step(&mut k, 1.0 / 60.0); i += 1; }
+  let k_slept = physics::is_sleeping(&k, klo) && physics::is_sleeping(&k, khi);
+  let ky0 = physics::y(&k, khi);
+  let k_woke = physics::wake(&mut k, klo);
+  physics::step(&mut k, 1.0 / 60.0);
+  let k_awake = !physics::is_sleeping(&k, khi);
+  let k_v1 = physics::velocity_y(&k, khi);
+  let k_dy1 = physics::y(&k, khi) - ky0;
+  physics::step(&mut k, 1.0 / 60.0);
+  let k_v2 = physics::velocity_y(&k, khi);
+  let wj_ok = k_slept && k_woke && k_awake && k_v1 == 0.0 && k_dy1 == 0.0;
+  print((if wj_ok { "PASS " } else { "FAIL " }) + "(wj) a body woken by its island: both boxes asleep " +
+    to_string(k_slept) + ", lower woken " + to_string(k_woke) + ", upper awake on that step " +
+    to_string(k_awake) + " with vy " + to_string(k_v1) + " (must be exactly 0.0) and y moved " +
+    to_string(k_dy1) + ", its next step vy " + to_string(k_v2));
+  if !wj_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
