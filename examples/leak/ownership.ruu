@@ -19,6 +19,8 @@
 //   combined   3 blocks, 27.0 B/iter, 7 allocs/iter    (its stored bytes are CORRECT: the row's
 //                                                       comparison passes every iteration, so what is
 //                                                       missing is the free, not the copy)
+//   escape-closure 3 blocks, 29 B/iter (gate measure)  the closure is RETURNED and called after the call
+//   escape-struct  3 blocks, 29 B/iter (gate measure)  the returned struct is kept past the loop
 // The caller's block survives every one of them: one block per call, which is
 // todo-01M9FV058H2V83WPJPYPXKC5VV. The returned, captured and combined rows carry one or two blocks
 // MORE than that, and those belong to a second owner; they are measured here and gated when that owner
@@ -44,9 +46,39 @@
 // A zero in column 3 means "this mode did not observe corruption", NOT "this position is safe": return
 // proves that distinction, because its own accumulator moved while its bad counter did not.
 //
+// THE CLOSURE POSITION IS NOT SAFE, and the row above was measuring the fixture rather than the
+// language. There the closure was called inside the callee, so the pointer never left. The language
+// accepts the other shape - a callee that builds a closure over its string parameter and returns it
+// compiles, E0707 does not fire - so the fixture now has it:
+//   escape-closure, clean      acc 18890 / 38890 bad 0 at n=2000 / 4000
+//   escape-closure, control    acc 38730 / 78730 bad 2000 / 4000
+// The capture points into the block the caller released at the call, and every iteration reads it.
+// The decoy allocation in the gap is what makes that visible: without it the same mode read bad 0
+// under the control, because nothing had reused the block yet and the bytes were still there. A probe
+// that reports clean because the memory was not touched is not a probe.
+//
+// THE RETURNED SLOT IS NOT COVERED BY THE `return` ROW EITHER. That row binds the struct to a local
+// and reads it inside the same block. escape-struct keeps the returned struct in a vec that outlives
+// the loop and reads an element pushed three iterations earlier:
+//   escape-struct, clean       acc 18890 / 38890 bad 0 at n=2000 / 4000
+//   escape-struct, control     acc 18832 bad 9 at n=2000
+// Nine, not n, because only some iterations have had their block reused by then; nine is still the
+// difference between a table that measures the fixture and one that measures the language.
+//
+// SO THE COPY LIST IS return, combined, escape-closure and escape-struct. field, vec and closure stay
+// out: their pointer does not outlive the call, and that is now measured rather than assumed.
+//
 // usage: ownership <mode> <n>
 struct Holder {
   s: string,
+}
+
+// 8. ESCAPING CLOSURE: the callee builds a closure over its parameter and RETURNS it, so the capture
+//    outlives the call. This is the shape the closure row above does not cover: there the closure was
+//    called inside the callee and the pointer never left.
+fn escape_closure(s: string) -> fn() -> int64 {
+  let f = move || { return len(s) as int64; };
+  return f;
 }
 
 fn len_of(h: Holder) -> int64 { return len(h.s) as int64; }
@@ -86,6 +118,27 @@ fn main() -> Result<()> {
   var i: int64 = 0;
   var acc: int64 = 0;
   var bad: int64 = 0;
+  // ESCAPING STRUCT: the returned struct is kept in a vec that outlives the loop, and an element
+  // pushed three iterations earlier is read back after later calls. Runs before the shared loop so it
+  // adds no allocation to any other row.
+  if mode == "escape-struct" {
+    var keep: Vec<Holder> = Vec::new();
+    while i < n {
+      let s = to_string(i) + "-owned";
+      let h = make(s);
+      keep.push(h);
+      if keep.len() > 4 {
+        let prev = keep[keep.len() - 4];
+        let want = to_string(i - 3) + "-owned";
+        if prev.s != want { bad += 1; }
+      }
+      acc += len_of(h);
+      i += 1;
+    }
+    print("acc {acc} bad {bad}");
+    print("done {mode} {n} bad {bad}");
+    return core::ok(());
+  }
   while i < n {
     if mode == "ctl-local" {
       // CONTROL, and it has to be INLINE HERE. The same three lines inside a callee leak one block an
@@ -112,6 +165,21 @@ fn main() -> Result<()> {
       let want = to_string(i) + "-owned";
       if h.s != want { bad += 1; }
       acc += len_of(h);
+    } else if mode == "escape-closure" {
+      // the closure is called AFTER the call that took the string has returned
+      let s = to_string(i) + "-owned";
+      let want = to_string(i) + "-owned";
+      let f = escape_closure(s);
+      // A DECOY between the call and the call through the closure. Without it this mode reports clean
+      // under the call-site control for a reason that has nothing to do with ownership: the released
+      // block is still holding its bytes, because nothing has reused it yet. The decoy gives the
+      // allocator a block to hand out in that gap, so a capture that points into released memory is
+      // made to show it.
+      let decoy = to_string(i) + "-decoydecoydecoy";
+      if len(decoy) < 0 { bad += 1; }
+      let got = f();
+      if got != len(want) as int64 { bad += 1; }
+      acc += got;
     } else if mode == "closure" {
       let s = to_string(i) + "-owned";
       acc += capture(s);
