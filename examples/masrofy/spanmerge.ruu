@@ -1,0 +1,290 @@
+// spanmerge: what the shadow composite costs, and what it would cost with one span per run of equal
+// cells instead of one span per mask cell. A probe beside the app, never in it.
+//
+// The composite (gfx.llvm.ruu shadow_comp_buf_cell) walks every mask cell and issues one blended span
+// per cell per device row, even when the cell to its right holds the same colour. On the statistics
+// screen that is 5163 blended spans a frame for three cached masks. Adjacent cells with the same colour
+// are the same span drawn twice, so merging them changes no pixel: the probe composites the same mask
+// both ways over the same background and refuses to report a time if one pixel differs.
+//
+// The mask is the one the app builds for the statistics screen's card: a 328x196 logical rounded rect
+// with radius 20 and blur 10, on half the logical grid, so 164x98 cells plus the blur border. The
+// silhouette, the blur and the grid are the shipped ones.
+import gfx;
+
+fn imin(a: int32, b: int32) -> int32 { if a < b { return a; } return b; }
+fn imax(a: int32, b: int32) -> int32 { if a > b { return a; } return b; }
+fn iabs(a: int32) -> int32 { if a < 0 { return 0 - a; } return a; }
+fn red(c: uint32) -> uint32 { return (c >> 24) & 255; }
+fn green(c: uint32) -> uint32 { return (c >> 16) & 255; }
+fn blue(c: uint32) -> uint32 { return (c >> 8) & 255; }
+fn alpha(c: uint32) -> uint32 { return c & 255; }
+fn rgba(r: uint32, g: uint32, b: uint32, a: uint32) -> uint32 {
+  return ((r & 255) << 24) | ((g & 255) << 16) | ((b & 255) << 8) | (a & 255);
+}
+fn blur_clamp_fp(v: int64) -> uint32 {
+  var q = (v + 327680000000) / 655360000000;
+  if q > 255 { q = 255; }
+  return q as uint32;
+}
+fn blur_wt(k: int32) -> int64 {
+  let a = iabs(k);
+  if a == 0 { return 2993720; }
+  if a == 1 { return 2259780; }
+  if a == 2 { return 971920; }
+  if a == 3 { return 238180; }
+  return 33260;
+}
+
+fn inside_round_rect(px: float64, py: float64, x: int32, y: int32, w: int32, h: int32, rr: int32) -> bool {
+  let fx = x as float64; let fy = y as float64;
+  let fw = w as float64; let fh = h as float64;
+  let fr = rr as float64;
+  if px < fx || py < fy || px >= fx + fw || py >= fy + fh { return false; }
+  if fr <= 0.0 { return true; }
+  var cx = px; var cy = py;
+  if px < fx + fr { cx = fx + fr; } else { if px > fx + fw - fr { cx = fx + fw - fr; } }
+  if py < fy + fr { cy = fy + fr; } else { if py > fy + fh - fr { cy = fy + fh - fr; } }
+  let dx = px - cx; let dy = py - cy;
+  return dx * dx + dy * dy <= fr * fr;
+}
+
+// The silhouette the app rasterises before the blur: the rounded rect inset by the blur border, 4x4
+// supersampled, alpha carried in the colour like gfx::fill_round_rect_buf.
+fn silhouette(w: int32, h: int32, bw: int32, bh: int32, r: int32, a: int64) -> Vec<uint32> {
+  var v: Vec<uint32> = Vec::new();
+  var q: int64 = 0;
+  let n = (w as int64) * (h as int64);
+  while q < n { v.push(0); q += 1; }
+  let off = (w - bw) / 2;
+  let offy = (h - bh) / 2;
+  var py: int32 = 0;
+  while py < h {
+    var px: int32 = 0;
+    while px < w {
+      var cov: int64 = 0;
+      var sy: int32 = 0;
+      while sy < 4 {
+        var sx: int32 = 0;
+        while sx < 4 {
+          let fx = (px as float64) + ((sx as float64) + 0.5) / 4.0;
+          let fy = (py as float64) + ((sy as float64) + 0.5) / 4.0;
+          if inside_round_rect(fx, fy, off, offy, bw, bh, r) { cov += 1; }
+          sx += 1;
+        }
+        sy += 1;
+      }
+      if cov > 0 { v[(py * w + px) as uint64] = rgba(0, 0, 0, ((a * cov + 8) / 16) as uint32); }
+      px += 1;
+    }
+    py += 1;
+  }
+  return v;
+}
+
+// The shipped blur, tap for tap.
+fn blur(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32> {
+  var out: Vec<uint32> = Vec::new();
+  var tmp: Vec<uint32> = Vec::new();
+  let n = (w as int64) * (h as int64);
+  var q: int64 = 0;
+  while q < n { out.push(0); tmp.push(0); q += 1; }
+  let sp = ((radius as int64) * 65536) / 4;
+  var koff: Vec<int64> = Vec::new();
+  var kfr: Vec<int64> = Vec::new();
+  var kwt: Vec<int64> = Vec::new();
+  var kinv: Vec<int64> = Vec::new();
+  var kk0: int32 = 0 - 4;
+  while kk0 <= 4 {
+    let off0 = (kk0 as int64) * sp;
+    var i00 = off0 / 65536;
+    if off0 < 0 && off0 % 65536 != 0 { i00 -= 1; }
+    let fr0 = off0 - i00 * 65536;
+    koff.push(i00); kfr.push(fr0); kwt.push(blur_wt(kk0)); kinv.push(65536 - fr0);
+    kk0 += 1;
+  }
+  var yy: int32 = 0;
+  while yy < h {
+    var xx: int32 = 0;
+    while xx < w {
+      var ar: int64 = 0; var ag: int64 = 0; var ab: int64 = 0; var aa: int64 = 0;
+      var k: int32 = 0 - 4;
+      while k <= 4 {
+        let kk = (k + 4) as uint64;
+        let i0 = koff[kk]; let fr = kfr[kk];
+        let sx0 = imin(imax(xx + i0 as int32, 0), w - 1);
+        let sx1 = imin(imax(xx + i0 as int32 + 1, 0), w - 1);
+        let v0 = src[(yy * w + sx0) as uint64];
+        let v1 = src[(yy * w + sx1) as uint64];
+        let wt = kwt[kk]; let inv = kinv[kk];
+        ar += wt * (red(v0) as int64 * inv + red(v1) as int64 * fr);
+        ag += wt * (green(v0) as int64 * inv + green(v1) as int64 * fr);
+        ab += wt * (blue(v0) as int64 * inv + blue(v1) as int64 * fr);
+        aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
+        k += 1;
+      }
+      tmp[(yy * w + xx) as uint64] = rgba(blur_clamp_fp(ar), blur_clamp_fp(ag), blur_clamp_fp(ab), blur_clamp_fp(aa));
+      xx += 1;
+    }
+    yy += 1;
+  }
+  yy = 0;
+  while yy < h {
+    var xx: int32 = 0;
+    while xx < w {
+      var ar: int64 = 0; var ag: int64 = 0; var ab: int64 = 0; var aa: int64 = 0;
+      var k: int32 = 0 - 4;
+      while k <= 4 {
+        let kk = (k + 4) as uint64;
+        let i0 = koff[kk]; let fr = kfr[kk];
+        let sy0 = imin(imax(yy + i0 as int32, 0), h - 1);
+        let sy1 = imin(imax(yy + i0 as int32 + 1, 0), h - 1);
+        let v0 = tmp[(sy0 * w + xx) as uint64];
+        let v1 = tmp[(sy1 * w + xx) as uint64];
+        let wt = kwt[kk]; let inv = kinv[kk];
+        ar += wt * (red(v0) as int64 * inv + red(v1) as int64 * fr);
+        ag += wt * (green(v0) as int64 * inv + green(v1) as int64 * fr);
+        ab += wt * (blue(v0) as int64 * inv + blue(v1) as int64 * fr);
+        aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
+        k += 1;
+      }
+      out[(yy * w + xx) as uint64] = rgba(blur_clamp_fp(ar), blur_clamp_fp(ag), blur_clamp_fp(ab), blur_clamp_fp(aa));
+      xx += 1;
+    }
+    yy += 1;
+  }
+  return out;
+}
+
+// Source-over one span of k pixels, the way blend_span does: per pixel, integer, same colour.
+fn blend_span(dst: &mut Vec<uint32>, x: int32, y: int32, w: int32, v: uint32, cw: int32) {
+  if x < 0 || x + w > cw || y < 0 { return; }
+  let a = alpha(v) as int64;
+  if a == 0 { return; }
+  let ia = 255 - a;
+  let sr = red(v) as int64; let sg = green(v) as int64; let sb = blue(v) as int64;
+  var i: int32 = 0;
+  while i < w {
+    let o = (y * cw + x + i) as uint64;
+    let d = dst[o];
+    let r = (sr * a + red(d) as int64 * ia + 127) / 255;
+    let g = (sg * a + green(d) as int64 * ia + 127) / 255;
+    let b = (sb * a + blue(d) as int64 * ia + 127) / 255;
+    dst[o] = rgba(r as uint32, g as uint32, b as uint32, 255);
+    i += 1;
+  }
+}
+
+// One span per mask cell per device row: what ships.
+fn comp_cells(buf: &Vec<uint32>, sw: int32, sh: int32, k: int32, dst: &mut Vec<uint32>, cw: int32) -> int64 {
+  var calls: int64 = 0;
+  var yy: int32 = 0;
+  while yy < sh {
+    var xx: int32 = 0;
+    while xx < sw {
+      let v = buf[(yy * sw + xx) as uint64];
+      if alpha(v) != 0 {
+        var dy: int32 = 0;
+        while dy < k { blend_span(dst, xx * k, yy * k + dy, k, v, cw); calls += 1; dy += 1; }
+      }
+      xx += 1;
+    }
+    yy += 1;
+  }
+  return calls;
+}
+
+// One span per run of adjacent cells that hold the same colour: the candidate.
+fn comp_runs(buf: &Vec<uint32>, sw: int32, sh: int32, k: int32, dst: &mut Vec<uint32>, cw: int32) -> int64 {
+  var calls: int64 = 0;
+  var yy: int32 = 0;
+  while yy < sh {
+    var xx: int32 = 0;
+    while xx < sw {
+      let v = buf[(yy * sw + xx) as uint64];
+      var run: int32 = 1;
+      if alpha(v) != 0 {
+        while xx + run < sw && buf[(yy * sw + xx + run) as uint64] == v { run += 1; }
+        var dy: int32 = 0;
+        while dy < k { blend_span(dst, xx * k, yy * k + dy, run * k, v, cw); calls += 1; dy += 1; }
+      }
+      xx += run;
+    }
+    yy += 1;
+  }
+  return calls;
+}
+
+// The background, rewritten in place. Building it fresh inside the timed loop would charge both paths
+// for an allocation neither of them is being measured on.
+fn fill_bg(dst: &mut Vec<uint32>, n: int64) {
+  var q: int64 = 0;
+  while q < n { dst[q as uint64] = rgba(18, 20, 24, 255); q += 1; }
+}
+
+fn main() {
+  // The statistics screen's card, on half the logical grid.
+  let lw = 328; let lh = 196; let lr = 20; let lblr = 10;
+  let k = 2;
+  let bw = lw / k; let bh = lh / k;
+  let border = lblr / k;
+  let sw = bw + 2 * border; let sh = bh + 2 * border;
+  let cw = sw * k; let chh = sh * k;
+  print("spanmerge mask " + to_string(sw) + "x" + to_string(sh) + " cells k=" + to_string(k) + " canvas " + to_string(cw) + "x" + to_string(chh));
+  let sil = silhouette(sw, sh, bw, bh, lr / k, 40);
+  let mask = blur(&sil, sw, sh, imax(border, 1));
+  // A background to composite over: the dark page, so the blend is doing real work on real values.
+  var base: Vec<uint32> = Vec::new();
+  let _unused = 0;
+  var q: int64 = 0;
+  let n = (cw as int64) * (chh as int64);
+  while q < n { base.push(rgba(18, 20, 24, 255)); q += 1; }
+  let reps: int64 = 200;
+  var calls_a: int64 = 0;
+  var calls_b: int64 = 0;
+  var sink: int64 = 0;
+  // Warm both paths so the first call does not pay for the vector the second one finds already there.
+  var a1: Vec<uint32> = Vec::new();
+  var a2: Vec<uint32> = Vec::new();
+  var qq: int64 = 0;
+  while qq < n { a1.push(0); a2.push(0); qq += 1; }
+  calls_a = comp_cells(&mask, sw, sh, k, &mut a1, cw);
+  calls_b = comp_runs(&mask, sw, sh, k, &mut a2, cw);
+  let t0 = time::now_millis();
+  var r: int64 = 0;
+  var out_a: Vec<uint32> = Vec::new();
+  var qa: int64 = 0;
+  while qa < n { out_a.push(0); qa += 1; }
+  while r < reps { fill_bg(&mut out_a, n); calls_a = comp_cells(&mask, sw, sh, k, &mut out_a, cw); sink += out_a[0] as int64; r += 1; }
+  let cells_ms = time::now_millis() - t0;
+  let t1 = time::now_millis();
+  r = 0;
+  var out_b: Vec<uint32> = Vec::new();
+  var qb: int64 = 0;
+  while qb < n { out_b.push(0); qb += 1; }
+  while r < reps { fill_bg(&mut out_b, n); calls_b = comp_runs(&mask, sw, sh, k, &mut out_b, cw); sink += out_b[0] as int64; r += 1; }
+  let runs_ms = time::now_millis() - t1;
+  var differing: int64 = 0;
+  var maxd: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    let p = out_a[i as uint64];
+    let rq = out_b[i as uint64];
+    if p != rq {
+      differing += 1;
+      let dr = (red(p) as int64) - (red(rq) as int64);
+      let dg = (green(p) as int64) - (green(rq) as int64);
+      let db = (blue(p) as int64) - (blue(rq) as int64);
+      if dr < 0 { if 0 - dr > maxd { maxd = 0 - dr; } } else { if dr > maxd { maxd = dr; } }
+      if dg < 0 { if 0 - dg > maxd { maxd = 0 - dg; } } else { if dg > maxd { maxd = dg; } }
+      if db < 0 { if 0 - db > maxd { maxd = 0 - db; } } else { if db > maxd { maxd = db; } }
+    }
+    i += 1;
+  }
+  print("spanmerge cells_ms=" + to_string(cells_ms) + " runs_ms=" + to_string(runs_ms) + " reps=" + to_string(reps) + " cells_calls=" + to_string(calls_a) + " runs_calls=" + to_string(calls_b) + " pixels=" + to_string(n) + " differing=" + to_string(differing) + " maxd=" + to_string(maxd) + " sink7=" + to_string(sink % 7));
+  if differing != 0 {
+    print("spanmerge FAIL: the two composites did not produce the same pixels, so the second time is the price of a different picture and is not a saving");
+  } else {
+    print("spanmerge PASS: identical pixels, so the two times are the same composite done two ways");
+  }
+}
