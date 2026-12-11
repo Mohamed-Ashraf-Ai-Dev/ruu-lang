@@ -377,6 +377,30 @@ class Checker {
     return info ? this.suggest(name, info.fields.keys()) : '';
   }
 
+  // Nothing to suggest: say what the type does have, or where the operation actually lives.
+  // Two dead ends in the beginner programs produced this. `items.sort_by(...)` on a Vec of
+  // structs answered "has no method 'sort_by'" and stopped, when the useful fact is that Vec's
+  // methods are new, from, push, pop and the rest, and none of them sorts. `job.join()` on a
+  // join handle answered the same way, when the handles have no methods at all and joining is
+  // `concurrent::join_int64(job)`. A message that ends at "has no method" leaves nothing to
+  // type next, which is the whole axis.
+  noSuchMethodHint(typeName, name, e) {
+    const table = this.methods.get(typeName);
+    const own = table
+      ? [...table.keys()].filter((k) => !k.startsWith('$') && this.memberVisible(table.get(k).node, e))
+      : [];
+    if (own.length) {
+      const shown = own.slice(0, 8).join(', ');
+      return `; '${typeName}' has ${own.length} method${own.length === 1 ? '' : 's'}: ${shown}${own.length > 8 ? ', ...' : ''}`;
+    }
+    // The concurrency handles have no methods: each operation is a free function named for the
+    // verb plus the value it carries (`join` -> `concurrent::join_int64`). CONCURRENT_NAMES is
+    // the suggestion copy of the dispatch table; see its comment above.
+    const op = CONCURRENT_NAMES.filter((n) => n === name || n.startsWith(name + '_'));
+    if (op.length) return `; '${typeName}' is an opaque handle with no methods: use ${op.slice(0, 2).map((n) => `concurrent::${n}(...)`).join(' or ')}`;
+    return `; '${typeName}' has no methods`;
+  }
+
   didYouMeanMethod(typeName, name) {
     const cands = new Set();
     for (const k of this.methods.get(typeName)?.keys() ?? []) cands.add(k);
@@ -2619,7 +2643,9 @@ class Checker {
           .sort((a, b) => editDistance(a, c.name) - editDistance(b, c.name) || a.localeCompare(b))[0];
         if (best) hint = `; ${base.name === 'string' ? 'strings' : base.name} use the library function ${pref}${best}(${base.name === 'string' ? 's' : 'value'}, ...)`;
       }
-      return this.err('E0225', `type '${base.name}' has no method '${c.name}'${hint}${this.didYouMeanMethod(base.name, c.name)}`, e);
+      const near = this.didYouMeanMethod(base.name, c.name);
+      if (!hint && !near) hint = this.noSuchMethodHint(base.name, c.name, e);
+      return this.err('E0225', `type '${base.name}' has no method '${c.name}'${hint}${near}`, e);
     }
     if (!this.memberVisible(m.node, e)) {
       untyped();
