@@ -152,6 +152,10 @@ test('every fixture this census owns runs on js and reports FAILS 0', { timeout:
   for (const r of results) {
     if (r.code !== 0) { bad.push(`${r.name} (${r.stage}): exited ${r.code}\n${r.out || ''}\n${r.err || ''}`); continue; }
     if (!/^FAILS 0$/m.test(r.out)) { bad.push(`${r.name}: no FAILS 0 line\n${r.out}`); continue; }
+    // The gate's second rule, applied here too: FAILS 0 with no verdict above it is a fixture that
+    // asserted nothing, and it reads as green from every direction until the count of verdicts is part
+    // of the decision. A fixture whose cases were deleted prints exactly this.
+    if (!/^PASS /m.test(r.out)) { bad.push(`${r.name}: FAILS 0 and not one PASS line, so it asserted nothing\n${r.out}`); continue; }
     if (/^FAIL /m.test(r.out)) { bad.push(`${r.name}: failing cases\n${r.out}`); }
     if (/^UNRESOLVED /m.test(r.out)) { bad.push(`${r.name}: UNRESOLVED case\n${r.out}`); }
   }
