@@ -22,6 +22,7 @@ import state;
 import app;
 import core;
 import shapedraw;
+import stamps;
 
 fn main() {
   // FB_FRAMES overrides the constant so one binary can be run at two frame counts. The per-frame
@@ -84,14 +85,25 @@ fn main() {
   // a person waits for when a screen opens, and the loop deliberately leaves it OUTSIDE the average, so
   // the chart's shadow build and every fill crossing of the chart land here and nowhere else.
   let ff0 = time::now_millis();
+  stamps::begin(screen);
+  let ffu = stamps::now();
   app::frame(&mut c, &fo, &a, 360, 780);
+  let first_us = stamps::now() - ffu;
   let first_ms = time::now_millis() - ff0;
+  // The entry frame's own split, from the instrument that stamps the shipped draw path: measure,
+  // text drawing, the shadow call and the fills, each timed with one clock pair per call, and the
+  // remainder printed rather than distributed.
+  stamps::frame(first_us, screen);
+  print(stamps::entry_report(screen));
   let t0 = time::now_millis();
   var i: int64 = 0;
   while i < frames {
+    let fi0 = stamps::now();
     app::frame(&mut c, &fo, &a, 360, 780);
+    stamps::frame(stamps::now() - fi0, screen);
     i += 1;
   }
   let ms = time::now_millis() - t0;
+  print(stamps::report(screen));
   print("masrofy framebench frames=" + to_string(frames) + " ms=" + to_string(ms) + " ms_per_frame=" + to_string(ms * 1000 / frames) + " " + shapedraw::lay_stats() + " " + shapedraw::mask_stats() + " memo " + shape::memo_stats() + " shadow " + gfx::shadow_stats() + " first_frame_ms=" + to_string(first_ms));
 }
