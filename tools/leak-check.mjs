@@ -51,6 +51,11 @@ const SHAPES = [
   { shape: 'tuplefield', expect: 'freed', what: 'a tuple literal in a struct field and a tuple field from a binding' },
   { shape: 'vecfield', expect: 'freed', what: 'a Vec bound to a call and stored in a struct field' },
   { shape: 'retstruct', expect: 'freed', what: 'a struct returned with an owned field: string, Vec and tuple' },
+  // A DECLARED LEAK: known, unfixed, and here so the shape cannot vanish. floor is the least B per
+  // iteration this shape is allowed to read; below it the shape stopped leaking, which is a red whose
+  // fix is a human moving this declaration with a reason naming the commit - never a quiet edit.
+  { shape: 'aliasparam', expect: 'leak', floor: 600,
+    what: 'a tuple passed to a callee that returns the struct literal holding it, read after the call (esc5: a parameter is not fresh)' },
 ];
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-leakcheck-'));
@@ -129,12 +134,19 @@ if (json) {
     // node's heap, which grows lazily and is collected later, so it is an upper bound and never a
     // pass or a failure. The exact wasm figure is tests/wasm_leak.test.js, which reads the wasm heap.
     const exact = r.backend === 'llvm';
-    const bad = exact && r.expect === 'freed' && r.perIter > threshold;
+    const declared = r.expect === 'leak';
+    // A declared leak passes while it still leaks at or above its floor. Below the floor the shape
+    // stopped leaking: that is a red, and its fix is a human moving the declaration with a reason,
+    // because a silent pass would leave a floor standing for a leak that no longer exists.
+    const stopped = exact && declared && r.perIter < r.floor;
+    const bad = exact && !declared && r.perIter > threshold;
     const result = !exact ? 'upper bound (node GC)'
+      : declared ? (stopped ? `STOPPED LEAKING (< ${r.floor} floor): move the declaration` : `declared leak (floor ${r.floor})`)
       : bad ? 'LEAK (regression)'
       : r.perIter > threshold ? 'over the bar' : 'zero';
     console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(11)}  ${result}`);
   }
 }
-const regressions = rows.filter((r) => !r.error && r.backend === 'llvm' && r.expect === 'freed' && r.perIter > threshold);
+const regressions = rows.filter((r) => !r.error && r.backend === 'llvm' &&
+  (r.expect === 'freed' ? r.perIter > threshold : r.expect === 'leak' ? r.perIter < r.floor : false));
 process.exit(regressions.length ? 1 : 0);
