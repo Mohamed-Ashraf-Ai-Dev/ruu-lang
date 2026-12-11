@@ -81,7 +81,14 @@ const json = process.argv.includes('--json');
 const n = Number(argOf('n', '100000'));
 const only = argOf('backend', '');
 const shapeOnly = argOf('shape', ''); // one row, for a mutation pass; the default runs every shape
-const threshold = 8; // RSS backstop, bytes per iteration a freed shape may still show
+// THE RSS BACKSTOP, and what a green in this column means. It is a backstop for what the counter
+// cannot see (the runtime's own accounting missing a region, and the wasm backend), never the verdict
+// for a native row: peak RSS is page-committed, and the process already owns about 9.5 MB of heap
+// before the loop starts (measured: stringarg at 100k reads 9,632 kB and at 200k 9,656 kB while the
+// counter shows 1,493 kB - 693 kB = 800 kB of real leak added between them). So at the default n this
+// column can absorb up to that slack - roughly 9.5 MB over 100,000 iterations, about 95 B per
+// iteration - and still read flat. A row below that is not evidence of anything; the exact counter is.
+const threshold = 8; // RSS backstop: bytes per iteration a freed shape may still show, not a verdict
 // A DECLARED SLOPE IS A MEASUREMENT, AND ITS TWO EDGES ARE DERIVED FROM IT. The rows carried a chosen
 // floor and, for a while, a chosen ceiling; both were numbers nothing derived, and the ceiling was
 // blind where a regression would land: 2 blocks x 1.5 lands exactly on 3, so a shape declaring two
