@@ -1,0 +1,12 @@
+// The same hand-off where the temporary is a concatenation rather than a call result.
+fn take(s: string) -> int64 { return string::byte_len(s) as int64; }
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < NNNN {
+    acc = acc + take("x" + to_string(i));
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}
