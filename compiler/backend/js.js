@@ -21,6 +21,7 @@ import { htmlPage } from './html.js';
 import { readFileSync } from 'node:fs';
 import { VALUE_ONLY } from './value_only.js';
 import { dirname, resolve, relative } from 'node:path';
+import { refusalFor } from './std_refusals.js';
 import { UnsupportedByBackend } from './errors.js';
 import { takesValue, movesValue } from '../ir/takes.js';
 import { pipeGone } from './pipe_gone.js';
@@ -1463,9 +1464,20 @@ class Generator {
       if (String(t.fn).startsWith('os::')) return `R.osCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('fs::')) return `R.fsCall(${JSON.stringify(t.fn)}, [${args}])`;
       if (String(t.fn).startsWith('process::')) return `R.processCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
-      if (String(t.fn).startsWith('net::')) return `R.netCall(${JSON.stringify(t.fn)}, [${args}])`;
+      if (String(t.fn).startsWith('net::')) {
+        // A backend with no sockets refuses the call here rather than at run time. The sentence is
+        // the std module's, read through one table (std_refusals.js), so the build refusal and the
+        // interpreter's trap cannot say different things.
+        const why = refusalFor(String(t.fn));
+        if (why) throw new UnsupportedByBackend('js', e, `'${t.fn}' is not in this backend: ${why}`);
+        return `R.netCall(${JSON.stringify(t.fn)}, [${args}])`;
+      }
       if (String(t.fn).startsWith('time::')) return `R.timeCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
-      if (String(t.fn).startsWith('img::') || String(t.fn).startsWith('text::') || String(t.fn).startsWith('sql::') || String(t.fn).startsWith('ffi::')) return `R.nativeCall(${JSON.stringify(t.fn)}, ${this.where(e.callee)})`;
+      if (String(t.fn).startsWith('img::') || String(t.fn).startsWith('text::') || String(t.fn).startsWith('sql::') || String(t.fn).startsWith('ffi::')) {
+        const why = refusalFor(String(t.fn));
+        if (why) throw new UnsupportedByBackend('js', e, `'${t.fn}' is not in this backend: ${why}`);
+        return `R.nativeCall(${JSON.stringify(t.fn)}, ${this.where(e.callee)})`;
+      }
       if (String(t.fn).startsWith('testing::')) return `R.testingCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('string::')) return `R.strCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('float::')) return `R.floatCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
