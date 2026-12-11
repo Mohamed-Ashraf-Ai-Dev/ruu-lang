@@ -209,7 +209,12 @@ run_scale() {
       run_one "$apk" "$pre$i" "$pkg" no >&2
     fi
     require_lines "$pre$i"
-    if [ "$i" = 1 ]; then split_of "$pre$i"; fi
+    # split_of runs the memory split for this run and prints its report. That report belongs in the log,
+    # not in the value this function returns: without the redirect D3 came back holding the split's own
+    # words, the median picked "kB" out of them, the medians line printed "scale 3 kB", and the next
+    # arithmetic died with "kB: unbound variable" - a step red on every run for a reason that had nothing
+    # to do with memory.
+    if [ "$i" = 1 ]; then split_of "$pre$i" >&2; fi
     if [ "$want" != "-" ]; then
       grep -q "^mem mode 0 frames 600 scale $want\$" "$SHOTS/slope-$pre$i.txt" \
         || fail "the $pre repeat $i mode line does not say scale $want, so that run did not draw the canvas it was built for"
@@ -222,6 +227,12 @@ run_scale() {
     vals="$vals $v"
     i=$((i + 1))
   done
+  # The values are what the median and the spread read, so anything but whole numbers here is a step that
+  # has to fail now rather than print a summary of something else. The per-repeat check above catches a
+  # bad slope; this one catches a stray line that reached the list by another route.
+  if printf '%s' "$vals" | tr -d ' ' | grep -q '[^0-9-]'; then
+    fail "the $pre repeats produced '$vals', which is not a list of whole numbers, so no median is computed from it"
+  fi
   echo "$vals"
 }
 
