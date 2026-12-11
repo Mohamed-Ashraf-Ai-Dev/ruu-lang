@@ -37,6 +37,7 @@ fail() { echo "::error::$1"; printf '::error::%s\n' "$1" >&2; exit 1; }
 [ -n "$SLOW" ] || fail "no slow-rate probe APK was built, so there is no second rate"
 [ -f "$SLOW" ] || fail "the slow-rate probe APK is not at $SLOW"
 
+REGION_NAME=${REGION_NAME:-"region space"}
 PAGE_BYTES=$(adbt shell getconf PAGESIZE 2>/dev/null | tr -d '\r\n ')
 case "$PAGE_BYTES" in
   4096|16384|65536) ;;
@@ -65,12 +66,19 @@ run_rate() {
     sleep 1
   done
   [ -n "$pid_s" ] || fail "the $tag probe started and no process for $pkg appeared, so its memory cannot be sampled"
+  # The quantity is the region space, not the resident total. On run 48786460575 the slow run's resident FELL
+  # 12,664 kB across the window even measured as an upper envelope, because ART's own mappings - compiler metadata,
+  # JIT code, the boot image - move by megabytes in both directions over a run, and 16 kB a frame is 6,400 kB over
+  # the window: the same size as that noise. The region space is the Java heap and is what the 16 kB a frame was
+  # measured on, so it is what the ratio test has to use.
   (
     while [ -n "$(adbt shell pidof "$pkg" 2>/dev/null | tr -d '\r\n ')" ]; do
-      st=$(adbt shell cat "/proc/$pid_s/statm" 2>/dev/null | tr -d '\r')
       bt=$(adbt shell cat /proc/uptime 2>/dev/null | tr -d '\r' | awk '{print int($1*1000)}')
-      [ -n "$st" ] && [ -n "$bt" ] && echo "$bt $st" >> "$SHOTS/rate-$tag-samples.txt"
-      sleep 1
+      kb=$(adbt shell "cat /proc/$pid_s/smaps 2>/dev/null | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" 2>/dev/null \
+             | tr -d '\r' \
+             | awk -v s="$REGION_NAME" '/^[0-9a-f]+-[0-9a-f]+ /{ keep = (index($0, s) > 0); next } /^Rss:/{ if (keep) t += $2 } END{ printf "%d", t+0 }')
+      [ -n "$bt" ] && [ -n "$kb" ] && echo "$bt $kb" >> "$SHOTS/rate-$tag-samples.txt"
+      sleep 2
     done
   ) &
   sampler=$!
@@ -128,14 +136,14 @@ def envelope(path, frames, page):
     rows = []
     for line in open(path, errors="replace"):
         f = line.split()
-        if len(f) < 8:
+        if len(f) < 2:
             continue
         try:
-            rows.append((int(f[0]), int(f[2])))
+            rows.append((int(f[0]), int(f[1])))
         except ValueError:
             continue
     if len(rows) < 8:
-        sys.exit("::error::%s holds %d resident samples, too few for an envelope" % (path, len(rows)))
+        sys.exit("::error::%s holds %d resident samples, too few for an envelope, and this step needs both end windows" % (path, len(rows)))
     lo_bt, hi_bt = rows[0][0], rows[-1][0]
     if hi_bt <= lo_bt:
         sys.exit("::error::the sampler's clock in %s did not advance" % path)
@@ -144,11 +152,17 @@ def envelope(path, frames, page):
     # below it and does not move it, which two points cannot say.
     def frame_of(bt):
         return (bt - lo_bt) * frames / float(hi_bt - lo_bt)
-    head = [r for bt, r in rows if 100 <= frame_of(bt) <= 300]
-    tail = [r for bt, r in rows if 500 <= frame_of(bt) <= frames]
+    head = [(r, frame_of(bt)) for bt, r in rows if 100 <= frame_of(bt) <= 300]
+    tail = [(r, frame_of(bt)) for bt, r in rows if 500 <= frame_of(bt) <= frames]
     if not head or not tail:
         sys.exit("::error::%s has no samples in the head or the tail window" % path)
-    return max(head) * page / 1024.0, max(tail) * page / 1024.0, len(rows)
+    hr, hf = max(head)
+    tr, tf = max(tail)
+    if tf <= hf:
+        sys.exit("::error::%s places its tail peak at frame %.0f and its head peak at %.0f, so there is no window between them" % (path, tf, hf))
+    # The span is between the two peaks, not between the window edges: the maxima do not have to fall on the edges,
+    # and dividing by a span the growth did not cover is how a per-frame figure comes out too small.
+    return float(hr), float(tr), len(rows), tf - hf
 
 page = int(sys.argv[5]); frames = int(sys.argv[6])
 span = float(frames - 200)
@@ -158,12 +172,12 @@ for name, ppath, spath in (("fast", sys.argv[1], sys.argv[2]), ("slow", sys.argv
     dsec = (bt[frames] - bt[200]) / 1000.0
     if dsec <= 0:
         sys.exit("::error::the %s run's own clock did not advance between frames 200 and %d" % (name, frames))
-    h, t, n = envelope(spath, frames, page)
+    h, t, n, gap = envelope(spath, frames, page)
     dkb = t - h
-    out[name] = {"per_frame": dkb / span, "per_sec": dkb / dsec, "ms_per_frame": dsec * 1000.0 / span,
-                 "dkb": dkb, "samples": n}
-    print("rate-owner: %s, frames 200 to %d, %.2f s, %.1f ms a frame, envelope %d kB to %d kB, %d kB, %.2f kB a frame, %.1f kB a second, from %d samples"
-          % (name, frames, dsec, out[name]["ms_per_frame"], h, t, dkb, out[name]["per_frame"], out[name]["per_sec"], n))
+    out[name] = {"per_frame": dkb / gap, "per_sec": dkb / dsec, "ms_per_frame": dsec * 1000.0 / span,
+                 "dkb": dkb, "samples": n, "gap": gap}
+    print("rate-owner: %s, frames 200 to %d, %.2f s, %.1f ms a frame, region space %d kB to %d kB over %.0f frames, %d kB, %.2f kB a frame, %.1f kB a second, from %d samples"
+          % (name, frames, dsec, out[name]["ms_per_frame"], h, t, gap, dkb, out[name]["per_frame"], out[name]["per_sec"], n))
 f, s = out["fast"], out["slow"]
 sep = s["ms_per_frame"] / f["ms_per_frame"] if f["ms_per_frame"] else 0
 print("rate-owner: the slow run's frame is %.2f times the fast one's" % sep)
