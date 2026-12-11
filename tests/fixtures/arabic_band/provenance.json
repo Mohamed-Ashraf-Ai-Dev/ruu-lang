@@ -1,0 +1,23 @@
+{
+  "captured_head": "c8d608d47d24c96269d1d56f3cd94a6e03ed981a",
+  "device_run": 48290374093,
+  "device_png_sha256": "bea99d8b9f8bb64a4a0456a6550624dacf5ce79da469b121a9c866ce9bdf2fc5",
+  "device_png_sha256_note": "informational only, never asserted: the timing caption inside the frame differs between two runs at the same head (run 48290374093 says 'shaped median 40', the 58afec89 control says 30), so the file is not reproducible byte for byte. The shaped band below is what is pinned.",
+  "device_band_mask_sha256": "f6ed0f3315fdb1335d327480b1d39dbc8d485dc1794cb081f466fd3c87e28544",
+  "app_sha256": "e679d234f8f8f080f5e27a8b1acb7589d5e1d41c92b89dccea63b8dda15eda4d",
+  "font_sha256": "6ae4d13cd2c89b37ffa6f33c200146cccdb9d037438b5324601009bb48389bcc",
+  "host_png_sha256": "8c5d862960fbe83fa64c215a46f31c071764f732230614d10ee73df4e919e2d3",
+  "canvas": [1080, 1200],
+  "band": [0, 700],
+  "cell": 4,
+  "pair": {
+    "tolerance": 0,
+    "ceiling": 0,
+    "cells_diff": 0,
+    "max_cell_diff": 0,
+    "over_tolerance": 0,
+    "structural": 0,
+    "ink_host": 13073,
+    "ink_device": 13073
+  }
+}

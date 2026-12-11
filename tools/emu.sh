@@ -538,18 +538,25 @@ wrapper_log() { # <pkg>
   adb logcat -d -s ruu:I 2>/dev/null
 }
 
-# SHAPED ARABIC ON THE DEVICE, THROUGH THE ORDINARY TEXT CALL. The shaped path has been proven on a
-# host and in pixels on the kit's own surface; nothing has proven it reaches a screen on a device
-# through the call an app actually makes. examples/android-arabic draws one word with gfxtext::text
-# (the same call an app that never loads a font makes) and prints eleven lines, frozen in its source
-# as a contract: the shaped and bitmap canvas checksums, whether they differ, the shaped checksum
-# again on a fresh canvas, whether gfxtext::text equals shapedraw::draw_rtl at the same box and
-# anchor, and the per-draw cost of each path as batch averages.
+# SHAPED ARABIC ON THE DEVICE, AND THE DEVICE HALF OF A PIXEL COMPARISON. examples/android-arabic loads
+# the embedded font with gfxtext::load and then draws both paths: the shaped one through gfxtext::text,
+# the call an app makes (and which falls back to the bitmap font when nothing is loaded), and the same
+# word through shapedraw::draw_rtl, which is the reference. It prints its contract as ten lines, plus a
+# ratio when the bitmap path times above zero: the shaped and bitmap canvas checksums, whether they
+# differ, the shaped checksum again on a fresh canvas, whether gfxtext::text equals draw_rtl at the
+# same box and anchor, and the per-draw cost of each path as batch averages.
 #
 # This pass asserts the four things that would otherwise only be printed: both checksums are there,
 # they differ (or nothing was shaped and the run means nothing), the shaped checksum is stable across
 # two draws, and the dispatch is the shaper's own call. The timings are copied into the log rather
 # than asserted - they are a measurement, and a measurement is not a pass condition.
+#
+# The screencap below is neither decoration nor a smoke test: it is the device half of
+# tests/arabic_device_band.test.js, which compares this frame cell by cell with the host render of the
+# same app at the same head. What that comparison measured, the tolerance it uses, and the head this
+# capture came from live there and in tests/fixtures/arabic_band/provenance.json, not here - a number
+# repeated in two places drifts. Dropping the screenshot step leaves that comparison with no device
+# half.
 arabic_assertions() { # <assert log> - prints one line per assertion the capture fails
   local f=$1
   grep -qE '^shaped_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed shaped_checksum - nothing was shaped"
