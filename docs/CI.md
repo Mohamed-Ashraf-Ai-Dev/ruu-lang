@@ -118,7 +118,7 @@ as proof of something it never tested.
 
 The loop length is not a speed knob. The tool measures `peak(2n) - peak(n)` over `n`, so the noise
 it subtracts is an absolute amount set by page granularity: at n=1000 that reads as tens of bytes an
-iteration and five of the ten shapes are over the bar on a clean tree. n=1000 is also slower than
+iteration and five of the shapes are over the bar on a clean tree. n=1000 is also slower than
 n=100000, because the time is in building the llvm program rather than in the loop. A larger n only
 shrinks the noise per iteration, which is why the nightly leg uses 1000000 with the same 8
 B/iteration bar.
@@ -135,7 +135,8 @@ only rows with no error - so the exit code alone would call that run a pass. The
 
 - a non-zero exit from the tool, including exit 2, a reader that could not answer;
 - any row printed as `SKIPPED`;
-- a shape list that is not the ten expected, once each, on the backend the run asked for;
+- a shape list that is not the tool's own table, once each, with the table's expectation for each
+  row, on the backend the run asked for;
 - a per-iteration figure over the 8 B/iteration bar, read from the log rather than inferred from the
   exit code;
 - a log whose `n` or `threshold` is not the one the run asked for.
