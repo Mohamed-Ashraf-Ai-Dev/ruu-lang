@@ -4270,6 +4270,19 @@ extern int __android_log_write(int prio, const char *tag, const char *text);
 extern void *malloc(unsigned long);
 extern void free(void *);
 extern void _exit(int);
+// The device path writes the table to a file, so this unit needs the C library's file calls. They are declared
+// here rather than included, in the same style as malloc and free above, because the Android translation unit
+// this block lands in has no stdio.h or stdlib.h: the first version of the file write did not compile for
+// aarch64-linux-android - "call to undeclared function 'getenv'" and three more like it - and the whole probe
+// suite went red behind it with no APK built. A host build has both headers and takes its declarations from
+// them, which is why the same code compiled on the host and failed on the device target.
+#ifdef RUU_ANDROID
+extern char *getenv(const char *);
+extern int snprintf(char *, unsigned long, const char *, ...);
+extern void *fopen(const char *, const char *);
+extern unsigned long fwrite(const void *, unsigned long, unsigned long, void *);
+extern int fclose(void *);
+#endif
 
 #define RUUS_SITES 8192
 #define RUUS_INIT_CAP (1u<<16)
