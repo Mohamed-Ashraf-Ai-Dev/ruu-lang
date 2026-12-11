@@ -8,11 +8,13 @@ import kit;
 import kittext;
 import kitfont;
 import kitfaces;
+import font_plex;
+import font_data;
 
 fn metrics() -> kittext::Metrics {
   var empty = kit::box_col(0, kit::pad(0));
   let no_titles: Vec<string> = Vec::new();
-  let fk = kitfaces::build(&empty, &no_titles, 16, 16, 20, 20);
+  let fk = kitfaces::build(font_plex::font_b64(), font_data::font_b64(), &empty, &no_titles, 16, 16, 20, 20);
   return fk.m;
 }
 

@@ -17,6 +17,8 @@ import kit;
 import kittext;
 import kitfont;
 import kitfaces;
+import font_plex;
+import font_data;
 
 var ROWS: int64 = 1000;
 var DUP: bool = false;
@@ -45,7 +47,7 @@ fn main() {
     i = i + 1;
   }
   let no_titles: Vec<string> = Vec::new();
-  var fk = kitfaces::build(&root, &no_titles, 75, 54, 84, 63);
+  var fk = kitfaces::build(font_plex::font_b64(), font_data::font_b64(), &root, &no_titles, 75, 54, 84, 63);
   kittext::apply(&mut root, &fk.m);
   kit::layout(&mut root, 1080, 2400);
   let runs = kittext::collect_runs(&root);

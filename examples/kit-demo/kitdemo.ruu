@@ -26,6 +26,8 @@ import channel;
 import gfx;
 import comp;
 import kitfaces;
+import font_plex;
+import font_data;
 
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
@@ -182,7 +184,7 @@ fn selftest() {
   register_all(&mut st, &th);
   var chrome = make_chrome(&th, &tk);
   var content = make_content(&th, &tk);
-  var fk = kitfaces::build2(&chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
   var sc = kitscroll::new(0, header_h(), scr_w(), scr_h() - header_h() - footer_h());
   layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
 
@@ -218,7 +220,7 @@ fn selftest() {
   register_all(&mut st, &thd);
   chrome = make_chrome(&thd, &tk);
   content = make_content(&thd, &tk);
-  fk = kitfaces::build2(&chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
   layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
   kitbutton::apply(&mut chrome, &st);
   kitbutton::apply(&mut content, &st);
@@ -254,7 +256,7 @@ fn run_ui() {
   register_all(&mut st, &th);
   var chrome = make_chrome(&th, &tk);
   var content = make_content(&th, &tk);
-  var fk = kitfaces::build2(&chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
   var sc = kitscroll::new(0, header_h(), scr_w(), scr_h() - header_h() - footer_h());
   layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
   mark("layout done");
@@ -313,7 +315,7 @@ fn run_ui() {
       register_all(&mut st, &th);
       chrome = make_chrome(&th, &tk);
       content = make_content(&th, &tk);
-      fk = kitfaces::build2(&chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+      fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
       layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
     } else if tapped > 0 {
       last_tap = tapped;

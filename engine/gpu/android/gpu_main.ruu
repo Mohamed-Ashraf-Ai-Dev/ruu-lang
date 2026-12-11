@@ -36,6 +36,7 @@ import kittext_gpu;
 import kitfont;
 import kitscroll;
 import kitfaces;
+import font_plex;
 
 fn status(dir: string, stage: string, extra: string) {
   var line = "stage " + stage;
@@ -325,7 +326,7 @@ fn kit_card(sw: int64, sh: int64, f: float64) -> kit::Box {
   kit::add(&mut kroot, kcardbox);
   var ktitles: Vec<string> = Vec::new();
   ktitles.push("Ruu widgets");
-  let kfk = kitfaces::build(&kroot, &ktitles, tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  let kfk = kitfaces::build(font_plex::font_b64(), font_data::font_b64(), &kroot, &ktitles, tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
   let kh: int64 = (240.0 * f) as int64;
   kittext::layout(&mut kroot, kw, kh, &kfk.m);
   var rw2: int64 = (512.0 * f) as int64;
@@ -861,7 +862,7 @@ fn main() {
   // heading above still uses the atlas path (text_gpu) - it is a GPU text test, not UI text.
   var ktitles: Vec<string> = Vec::new();
   ktitles.push("Ruu widgets");
-  let kfk = kitfaces::build(&kroot, &ktitles, ktk.ty_title, ktk.ty_body, ktk.lh_title, ktk.lh_body);
+  let kfk = kitfaces::build(font_plex::font_b64(), font_data::font_b64(), &kroot, &ktitles, ktk.ty_title, ktk.ty_body, ktk.lh_title, ktk.lh_body);
   let kruns = kittext::collect_runs(&kroot);
   let ksaved = kittext::mute(&mut kroot);
   var kimgs: Vec<comp::Img> = Vec::new();

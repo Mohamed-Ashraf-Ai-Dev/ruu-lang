@@ -19,6 +19,8 @@ import touch;
 import shape;
 import ttfpath;
 import kitfaces;
+import font_plex;
+import font_data;
 
 // The kit has no transform, so a screen is laid out in the pixels it is drawn in. This app is
 // designed on a 360-wide grid and every metric goes through S(): on a 1080-wide phone the whole
@@ -353,7 +355,7 @@ pub fn new(h: int64) -> App {
   var cat = kit::box_col(S(0), P(0));
   kit::add(&mut cat, kit::leaf("Wg", kit::hug(), kit::hug()));
   let no_titles: Vec<string> = Vec::new();
-  let fk0 = kitfaces::build(&cat, &no_titles, S(25), S(18), S(28), S(21));
+  let fk0 = kitfaces::build(font_plex::font_b64(), font_data::font_b64(), &cat, &no_titles, S(25), S(18), S(28), S(21));
   return App {
     win_first: 0, win_last: 0 - 1,
     entries: Vec::new(), view: Vec::new(), sel: Vec::new(),
