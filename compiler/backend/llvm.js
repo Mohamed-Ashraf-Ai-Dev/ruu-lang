@@ -4285,12 +4285,20 @@ extern int fclose(void *);
 #endif
 
 #define RUUS_SITES 8192
+// The runtime's own C allocates the strings the app builds, and those allocations have no Ruu site:
+// ruu_rt_concat, dup_range and the local append each call malloc directly, and until now the table
+// saw only their frees, which counted as drop_missed. They get their own id range and their own name
+// table so the dump can print three populations a reader can tell apart: the instrumented Ruu sites,
+// the runtime's own string allocations, and the two loss counters.
+#define RUUS_RT_POINTS 3
+#define RUUS_ID_MAX (RUUS_SITES + RUUS_RT_POINTS)
 #define RUUS_INIT_CAP (1u<<16)
 typedef struct { void *p; int id; } ruus_ent;
 static ruus_ent *ruus_tab;
 static unsigned ruus_cap;
 static unsigned ruus_used, ruus_tombs;
-static unsigned long long ruus_cnt[RUUS_SITES], ruus_live[RUUS_SITES];
+static unsigned long long ruus_cnt[RUUS_ID_MAX], ruus_live[RUUS_ID_MAX];
+static const char *ruus_rt_name[RUUS_RT_POINTS] = { "concat", "dup", "append" };
 static unsigned long long ruus_lost, ruus_grows, ruus_tab_bytes, ruus_drop_missed;
 
 void ruu_site_drop(void *p);
@@ -4359,7 +4367,7 @@ static int ruus_grow(void) {
 }
 
 void ruu_site_note(void *p, long long id) {
-  if (!p || id < 0 || id >= RUUS_SITES) return;
+  if (!p || id < 0 || id >= RUUS_ID_MAX) return;
   if (!ruus_tab) ruus_grow();
   // Three quarters full, counting tombstones: above that the probe chains run long and the next
   // insert is the one that would have to fail. Growing here is what makes "the table was full" a
@@ -4415,12 +4423,21 @@ void ruu_site_drop(void *p) {
       e->id = -1;
       ruus_tombs++;
       ruus_used--;
-      if (id >= 0 && id < RUUS_SITES && ruus_live[id]) ruus_live[id]--;
+      if (id >= 0 && id < RUUS_ID_MAX && ruus_live[id]) ruus_live[id]--;
       return;
     }
     i = (i + 1) & (ruus_cap - 1);
   }
   ruus_drop_missed++;
+}
+
+// The runtime's own string allocations, reported into the same table under their own ids. The hook is
+// a pointer the instrument sets in its constructor, so a build without the instrument pays one null
+// check per string allocation and nothing else.
+extern void (*ruu_rt_note_hook)(void *, int);
+static void ruu_rt_note_impl(void *p, int what) {
+  if (what < 0 || what >= RUUS_RT_POINTS) return;
+  ruu_site_note(p, (long long)(RUUS_SITES + what));
 }
 
 // The table is a function, not only a destructor. An Android app is a library inside an activity and
@@ -4452,6 +4469,23 @@ void ruu_site_dump(void) {
     o = ruus_put_u64(o, ruus_cnt[i]);
     o = ruus_puts(o, " live=");
     o = ruus_put_u64(o, ruus_live[i]);
+    o = ruus_puts(o, "\n");
+    *o = 0;
+    if (fp) { fwrite(line, 1, (unsigned long)(o - line), fp); } else { RUUS_EMIT(line); }
+    rows++;
+  }
+  // The runtime's own string allocations, in their own population and under their own label. They are
+  // not Ruu sites and their ids are not comparable with SITELIVE ids: a reader who adds them to the
+  // SITELIVE totals is adding two different things.
+  for (int i = 0; i < RUUS_RT_POINTS; i++) {
+    int id = RUUS_SITES + i;
+    if (!ruus_cnt[id] && !ruus_live[id]) continue;
+    char *o = ruus_puts(line, "SITERT ");
+    o = ruus_puts(o, ruus_rt_name[i]);
+    o = ruus_puts(o, " total=");
+    o = ruus_put_u64(o, ruus_cnt[id]);
+    o = ruus_puts(o, " live=");
+    o = ruus_put_u64(o, ruus_live[id]);
     o = ruus_puts(o, "\n");
     *o = 0;
     if (fp) { fwrite(line, 1, (unsigned long)(o - line), fp); } else { RUUS_EMIT(line); }
@@ -4499,6 +4533,7 @@ extern void (*ruu_site_hook)(void);
 __attribute__((constructor)) static void ruu_site_install(void) {
   char line[160];
   ruu_site_hook = ruu_site_dump;
+  ruu_rt_note_hook = ruu_rt_note_impl;
   if (!ruus_tab) ruus_grow();
   // Say it is alive before it reports anything. Three device runs in a row produced a clean-looking
   // empty table - stderr not visible on Android, a destructor a killed app never runs, a weak symbol
@@ -12520,8 +12555,17 @@ int64_t ruu_rt_check_index(int64_t idx, int64_t len, const char* file, int32_t l
 // Strings are immutable, NUL-terminated UTF-8. A local append may reuse its private
 // buffer until a normal read publishes that pointer. Published snapshots never change.
 
+// Set by the site instrument's constructor; null in a build without it, so this costs one null check.
+// The ids live here, beside the runtime that passes them, and not in the instrument block: that block
+// is only emitted when the instrument is on, and a build without it still has to compile this.
+#define RUUS_RT_CONCAT 0
+#define RUUS_RT_DUP 1
+#define RUUS_RT_APPEND 2
+void (*ruu_rt_note_hook)(void *, int);
+
 static char* dup_range(const char* s, size_t n) {
   char* out = (char*)malloc(n + 1);
+  if (ruu_rt_note_hook) ruu_rt_note_hook(out, RUUS_RT_DUP);
   memcpy(out, s, n);
   out[n] = 0;
   return out;
@@ -12533,6 +12577,7 @@ void ruu_rt_free(void* p) { free(p); }
 char* ruu_rt_concat(const char* a, const char* b) {
   size_t na = strlen(a), nb = strlen(b);
   char* out = (char*)malloc(na + nb + 1);
+  if (ruu_rt_note_hook) ruu_rt_note_hook(out, RUUS_RT_CONCAT);
   memcpy(out, a, na);
   memcpy(out + na, b, nb + 1);
   return out;
@@ -12569,6 +12614,7 @@ char* ruu_rt_append_local(void* state, const char* before, const char* suffix) {
     s->cap = s->len + nb + 1;
     if (s->cap < 32) s->cap = 32;
     s->data = (char*)malloc(s->cap);
+    if (ruu_rt_note_hook) ruu_rt_note_hook(s->data, RUUS_RT_APPEND);
     memcpy(s->data, before, s->len + 1);
     if (stale) free(stale);
   }
@@ -12594,6 +12640,7 @@ char* ruu_rt_append_local_take(void* state, const char* before, const char* suff
     s->cap = s->len + nb + 1;
     if (s->cap < 32) s->cap = 32;
     s->data = (char*)malloc(s->cap);
+    if (ruu_rt_note_hook) ruu_rt_note_hook(s->data, RUUS_RT_APPEND);
     memcpy(s->data, before, s->len + 1);
     free((void*)before);
     if (stale) free(stale);
