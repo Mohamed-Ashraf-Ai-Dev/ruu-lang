@@ -1,0 +1,20 @@
+// The same row one level down: the returned struct's owned field is a nested struct that owns a
+// string. 5 blocks / 40 B per iteration before, because the refusal is on the returned struct and
+// takes everything under it with it.
+struct Inner { s: string }
+struct Outer { inner: Inner, n: int64 }
+
+fn mk(a: int64) -> string { return to_string(a); }
+
+fn build(a: int64) -> Outer { return Outer { inner: Inner { s: mk(a) }, n: a }; }
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let o = build(i);
+    acc = acc + o.n;
+    i += 1;
+  }
+  print(to_string(acc));
+}

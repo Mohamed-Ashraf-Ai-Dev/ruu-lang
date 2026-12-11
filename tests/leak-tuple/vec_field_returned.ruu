@@ -1,0 +1,19 @@
+// A returned struct whose owned field is a Vec. Same shape as the string row: the callee builds a
+// Vec in a call the caller owns, stores it in a literal it returns, and before this row the caller's
+// binding got no free list at all - 4 blocks / 32 B per iteration.
+struct VH { v: Vec<int64>, n: int64 }
+
+fn mkv(a: int64) -> Vec<int64> { var v: Vec<int64> = Vec::new(); v.push(a); return v; }
+
+fn build(a: int64) -> VH { return VH { v: mkv(a), n: a }; }
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let h = build(i);
+    acc = acc + h.v.len() as int64 + h.n;
+    i += 1;
+  }
+  print(to_string(acc));
+}
