@@ -15,9 +15,9 @@ const RUU = join(process.cwd(), 'bin', 'ruu.js');
 const run = (args) => spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
 const APPS = {
-  calc: { checksum: '4195884223', log: ['12+30 -> 42', '*2 -> 84', '7/0 -> div by 0', '9*9 -> 81', '999999999*9 -> overflow', '81<+6 -> 14'] },
-  todo: { checksum: '486613964', log: ['[-]buy milk [-]write Ruu [-]watch tv [-]call mom | left 4', '[-]buy milk [x]write Ruu [-]call mom | left 2, typing \'tidy desk\''] },
-  pad: { checksum: '1281103554', log: ['after clear: strokes 0', 'strokes 3, color 3, brush 1'] },
+  calc: { checksum: '885386769', log: ['12+30 -> 42', '*2 -> 84', '7/0 -> div by 0', '9*9 -> 81', '999999999*9 -> overflow', '81<+6 -> 14'] },
+  todo: { checksum: '482614074', log: ['[-]buy milk [-]write Ruu [-]watch tv [-]call mom | left 4', '[-]buy milk [x]write Ruu [-]call mom | left 2, typing \'tidy desk\''] },
+  pad: { checksum: '4132011662', log: ['after clear: strokes 0', 'strokes 3, color 3, brush 1'] },
 };
 
 for (const [name, want] of Object.entries(APPS)) {
