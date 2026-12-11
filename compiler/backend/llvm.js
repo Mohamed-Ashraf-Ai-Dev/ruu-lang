@@ -5308,6 +5308,7 @@ class Generator {
 
   decls() {
     return [
+      'declare ptr @llvm.threadlocal.address.p0(ptr)',
       'declare ptr @ruu_rt_alloc(i64)',
       'declare void @ruu_rt_closure_free(ptr)',
       'declare void @ruu_rt_set_args(i32, ptr)',
@@ -6556,6 +6557,20 @@ class FnGen {
   reg() { return this.g.reg(); }
   block(p) { return this.g.block(p); }
 
+  // The address of a module var for the current thread. A module var is a thread-local global, so
+  // every load or store written through the global's own address re-runs the TLS lookup; the
+  // address is resolved once per function (run() emits it in the entry block) and reused.
+  tlsAddr(ptr) {
+    if (!this.tlsCache) this.tlsCache = new Map();
+    let a = this.tlsCache.get(ptr);
+    if (!a) {
+      a = this.reg();
+      this.ins(`  ${a} = call ptr @llvm.threadlocal.address.p0(ptr ${ptr})`);
+      this.tlsCache.set(ptr, a);
+    }
+    return a;
+  }
+
   startBlock(label) {
     this.blocks.push(`${this.curLabel}:`);
     this.blocks.push(...this.cur);
@@ -6594,10 +6609,12 @@ class FnGen {
     // References can outlive a read of the binding. Keep their strings immutable.
     this.localAppend = true;
     this.borrowedLocals = new Set();
+    const tlsNames = new Set();
     const pending = [f.body];
     while (pending.length) {
       const n = pending.pop();
       if (!n || typeof n !== 'object') continue;
+      if (n.type === 'Path' && n.segments.length === 1 && this.g.globalVars.has(n.segments[0])) tlsNames.add(n.segments[0]);
       if (n.type === 'Borrow') {
         let root = n.operand;
         while (root && ['Paren', 'Field', 'Index'].includes(root.type)) root = root.expr ?? root.object;
@@ -6605,6 +6622,18 @@ class FnGen {
         else this.localAppend = false;
       }
       for (const [k, v] of Object.entries(n)) if (k !== 'ty') pending.push(v);
+    }
+    // Module vars read or written anywhere in the body: resolve their thread-local addresses once,
+    // here in the entry block, so a loop body does not pay a TLS lookup per iteration.
+    this.tlsCache = new Map();
+    for (const name of tlsNames) {
+      const v = this.g.globalVars.get(name);
+      this.tlsAddr(v.ptr);
+      // The initialization flag is read at every access, and its own address has to be resolved in
+      // the entry block too. Resolving it lazily put the call in whichever block saw the first
+      // access, so a loop body's store resolved it there and a read in a sibling block used it
+      // without being dominated by it ("Instruction does not dominate all uses!").
+      this.tlsAddr(v.ready);
     }
     const params = f.params.map((p, i) => `${this.sig.params[i].lty} %p_${p.name}`).join(', ');
     f.params.forEach((p, i) => {
@@ -7972,9 +8001,10 @@ class FnGen {
   // caller can re-check invariants after the write, as the interpreter does.
   place(t) {
     if (t.type === 'Path' && t.segments.length === 1) {
-      const slot = this.scope.get(t.segments[0])??this.g.globalVars.get(t.segments[0]);
+      const localSlot = this.scope.get(t.segments[0]);
+      const slot = localSlot??this.g.globalVars.get(t.segments[0]);
       if (!slot) throw new UnsupportedByBackend('llvm', t, `'${t.segments[0]}' is not a local here`);
-      return { addr: slot.ptr, lty: slot.lty, ty: slot.ty, struct: null };
+      return { addr: localSlot ? slot.ptr : this.tlsAddr(slot.ptr), lty: slot.lty, ty: slot.ty, struct: null };
     }
     if (t.type === 'Unary' && t.op === '*') {
       const v = this.expr(t.operand);
@@ -8759,7 +8789,7 @@ FnGen.prototype.exprInner = function (e) {
       // so an aggregate read from one is a live-place read like an element or a field.
       const liveName = !!slot && (!localSlot || localSlot.captured);
       if (slot) {
-        if(slot.ready){const ready=this.reg(),ok=this.block(),bad=this.block();this.ins(`  ${ready} = load i1, ptr ${slot.ready}`);this.ins(`  br i1 ${ready}, label %${ok}, label %${bad}`);this.terminated=true;this.startBlock(bad);this.ins(`  call void @ruu_rt_trap(ptr ${this.loc(e)}, ptr ${this.g.stringGlobal('init')}, ptr ${this.g.stringGlobal(`module var '${name}' read before initialization`)})`);this.ins('  unreachable');this.terminated=true;this.startBlock(ok);}
+        if(slot.ready){const ready=this.reg(),ok=this.block(),bad=this.block();this.ins(`  ${ready} = load i1, ptr ${localSlot ? slot.ready : this.tlsAddr(slot.ready)}`);this.ins(`  br i1 ${ready}, label %${ok}, label %${bad}`);this.terminated=true;this.startBlock(bad);this.ins(`  call void @ruu_rt_trap(ptr ${this.loc(e)}, ptr ${this.g.stringGlobal('init')}, ptr ${this.g.stringGlobal(`module var '${name}' read before initialization`)})`);this.ins('  unreachable');this.terminated=true;this.startBlock(ok);}
         if (slot.append) {
           // A read whose only consumer is a call proven to look at the bytes and keep nothing
           // (len, and the rest of the read-only set) does not hand the buffer out, so the cell
@@ -8772,7 +8802,7 @@ FnGen.prototype.exprInner = function (e) {
           this.ins(`  call void @ruu_rt_share_local(ptr ${slot.cellRec})`);
         }
         const r = this.reg();
-        this.ins(`  ${r} = load ${slot.lty}, ptr ${slot.ptr}`);
+        this.ins(`  ${r} = load ${slot.lty}, ptr ${localSlot ? slot.ptr : this.tlsAddr(slot.ptr)}`);
         const pv = new V(slot.lty, r, slot.ruuTy, slot.ty);
         // A last-use read of a local that owns a deep copy hands that ownership to the consumer (a
         // block's tail, a branch); every other read leaves the local owning it.
