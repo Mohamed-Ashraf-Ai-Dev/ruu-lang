@@ -44,24 +44,29 @@ fn vecgrow(n: int32) {
 
 // Leaks (docs/STABILITY.md): a Vec<string> with one fresh push.
 fn vecstring(n: int32) {
+  // RUNTIME-BUILT ON PURPOSE. `v.push("x")` pushed a literal, so the shape allocated nothing and its
+  // green row proved nothing. n is read from argv, so the push is a real allocation every call.
   var v: Vec<string> = Vec::new();
-  v.push("x");
+  v.push(to_string(n) + "x");
   if v.len() == 0 { print("never"); }
 }
 
 // Leaks: a struct holding a string.
 fn structstring(n: int32) {
-  let p = Point { label: "hello", n: 1 };
+  // RUNTIME-BUILT ON PURPOSE: a literal field allocated nothing, so the row named a shape it never
+  // built. The label is built from argv, so the struct holds a real block on every call.
+  let p = Point { label: to_string(n) + "hello", n: n };
   if p.n == 0 { print("never"); }
 }
 
 // Leaks: a closure capturing a Vec.
 fn closurevec(n: int32) {
-  var seen: int32 = 0;
-  let v: Vec<int32> = Vec::from([1, 2, 3]);
-  let cb = |x: int32| { seen += x; };
-  cb(v.len() as int32);
-  if seen == 0 { print("never"); }
+  // THE CLOSURE HAS TO CAPTURE THE VEC. It captured an int32 and only read v.len() as an argument,
+  // so the Vec was never captured and the shape was not exercised. This one captures v itself.
+  var v: Vec<int32> = Vec::new();
+  v.push(n);
+  let cb = || { return v.len(); };
+  if cb() == 0 { print("never"); }
 }
 
 // A `move` closure copies the Vec it captures; both the original and the copy must be freed.
