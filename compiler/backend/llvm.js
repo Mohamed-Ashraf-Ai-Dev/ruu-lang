@@ -17796,28 +17796,6 @@ void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) {
   unsigned char* p = g_fb + ((size_t)y * (size_t)g_fb_w + (size_t)x) * 4;
   p[0] = (unsigned char)((v >> 24) & 255); p[1] = (unsigned char)((v >> 16) & 255); p[2] = (unsigned char)((v >> 8) & 255); p[3] = (unsigned char)(v & 255);
 }
-void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
-  if (!g_fb || len <= 0 || y < 0 || y >= g_fb_h) return;
-  g_fb_dirty = 1;
-  if (x < 0) { len += x; x = 0; }
-  if (x + len > g_fb_w) len = g_fb_w - x;
-  if (len <= 0) return;
-  unsigned sa = (unsigned)(v & 255);
-  if (sa == 0) return;
-  unsigned sr = (unsigned)((v >> 24) & 255), sg = (unsigned)((v >> 16) & 255), sb = (unsigned)((v >> 8) & 255);
-  unsigned char* p = g_fb + ((size_t)y * (size_t)g_fb_w + (size_t)x) * 4;
-  if (sa >= 255) {
-    for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)sr; p[1] = (unsigned char)sg; p[2] = (unsigned char)sb; p[3] = 255; p += 4; }
-    return;
-  }
-  for (int64_t i = 0; i < len; i++) {
-    p[0] = (unsigned char)((sr * sa + p[0] * (255 - sa) + 127) / 255);
-    p[1] = (unsigned char)((sg * sa + p[1] * (255 - sa) + 127) / 255);
-    p[2] = (unsigned char)((sb * sa + p[2] * (255 - sa) + 127) / 255);
-    p[3] = 255;
-    p += 4;
-  }
-}
 // ruu_gfx_auto_present: called by ruu_run after main returns. If the program
 // drew to the canvas but never presented, present once and say so loudly on
 // logcat, so a black screen always comes with a reason.
@@ -17838,6 +17816,14 @@ int64_t ruu_gfx_fb_get(int64_t x, int64_t y) {
 ${FB_BLEND_ROW_SRC}
 void ruu_gfx_fb_blend_row(int64_t x, int64_t y, int64_t len, const unsigned char* src) {
   if (ruu_fb_blend_row_impl(g_fb, g_fb_w, g_fb_h, x, y, len, src)) g_fb_dirty = 1;
+}
+// One row of one colour at one coverage, through the one pixel blend in blend_row.h (spliced
+// above): the same arithmetic gfx::blend uses, so a translucent fill lands on the same pixels here,
+// on the host seam and in the Ruu reference.
+void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
+  if (!g_fb || len <= 0 || y < 0 || y >= g_fb_h) return;
+  g_fb_dirty = 1;
+  ruu_fb_blend_span_impl(g_fb, g_fb_w, g_fb_h, x, y, len, (unsigned)((v >> 24) & 255), (unsigned)((v >> 16) & 255), (unsigned)((v >> 8) & 255), (unsigned)(v & 255));
 }
 void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) {
   if (!g_fb || w <= 0 || h <= 0) return;

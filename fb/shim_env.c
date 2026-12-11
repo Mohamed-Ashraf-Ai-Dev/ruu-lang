@@ -68,7 +68,12 @@ int64_t ruu_gfx_fb_get(int64_t x, int64_t y) { if (!fb || x < 0 || y < 0 || x >=
 #include "../compiler/backend/fbrow/blend_row.h"
 void ruu_gfx_fb_blend_row(int64_t x, int64_t y, int64_t len, const unsigned char* src) { ruu_fb_blend_row_impl(fb, fw, fh, x, y, len, src); }
 void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) { if (!fb) return; if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; } if (x + w > fw) w = fw - x; if (y + h > fh) h = fh - y; if (w <= 0 || h <= 0) return; for (int64_t r = y; r < y + h; r++) { unsigned char* p = fb + (r * fw + x) * 4; for (int64_t i = 0; i < w; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } } }
-void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) { if (!fb || len <= 0 || y < 0 || y >= fh) return; if (x < 0) { len += x; x = 0; } if (x + len > fw) len = fw - x; if (len <= 0) return; unsigned sa = (unsigned)(v & 255); if (sa == 0) return; unsigned sr = (unsigned)((v >> 24) & 255), sg = (unsigned)((v >> 16) & 255), sb = (unsigned)((v >> 8) & 255); unsigned char* p = fb + (y * fw + x) * 4; if (sa >= 255) { for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)sr; p[1] = (unsigned char)sg; p[2] = (unsigned char)sb; p[3] = 255; p += 4; } return; } for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)((sr * sa + p[0] * (255 - sa) + 127) / 255); p[1] = (unsigned char)((sg * sa + p[1] * (255 - sa) + 127) / 255); p[2] = (unsigned char)((sb * sa + p[2] * (255 - sa) + 127) / 255); p[3] = 255; p += 4; } }
+// One row of one colour at one coverage, through the one pixel blend in blend_row.h: the
+// same arithmetic gfx::blend uses, so a translucent fill lands on the same pixels on the host,
+// on the device and in the Ruu reference.
+void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
+  ruu_fb_blend_span_impl(fb, fw, fh, x, y, len, (unsigned)((v >> 24) & 255), (unsigned)((v >> 16) & 255), (unsigned)((v >> 8) & 255), (unsigned)(v & 255));
+}
 int64_t ruu_gfx_blit(int64_t x, int64_t y) {
   (void)x; (void)y;
   if (fb && getenv("FB_DUMP")) { FILE* f = fopen("/tmp/fb_dump.ppm", "wb"); fprintf(f, "P6\n%lld %lld\n255\n", (long long)fw, (long long)fh); for (int64_t i = 0; i < fw * fh; i++) fwrite(fb + i * 4, 1, 3, f); fclose(f); }
@@ -77,7 +82,7 @@ int64_t ruu_gfx_blit(int64_t x, int64_t y) {
 // Scaled blit, mirroring the device path: the canvas (fw x fh) is nearest-neighbour scaled into
 // a SHIM_W x SHIM_H surface at (x, y) with size (dw, dh), and the dump is that surface, so a
 // host run at SHIM_W=1080 SHIM_H=2400 shows exactly the picture a phone of that size shows.
-int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
+static int64_t ruu_gfx_blit_rect_impl(int64_t x, int64_t y, int64_t dw, int64_t dh, int linear) {
   s_up = 1;
   if (!fb || fw <= 0 || fh <= 0 || dw <= 0 || dh <= 0) return 0;
   if (!s_surf || s_sw != fw * 0 + env_dim("SHIM_W", 512) || s_sh != env_dim("SHIM_H", 512)) {
@@ -96,11 +101,37 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
     for (int64_t c = 0; c < dw; c++) {
       int64_t dx = x + c;
       if (dx < 0 || dx >= s_sw) continue;
-      int64_t sx = (c * fw) / dw;
-      if (sx < 0 || sx >= fw) continue;
-      unsigned char* src = fb + (sy * fw + sx) * 4;
       unsigned char* dst = s_surf + (dy * s_sw + dx) * 4;
-      dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; dst[3] = 255;
+      if (!linear) {
+        int64_t sx = (c * fw) / dw;
+        if (sx < 0 || sx >= fw) continue;
+        unsigned char* src = fb + (sy * fw + sx) * 4;
+        dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; dst[3] = 255;
+        continue;
+      }
+      // LINEAR: sample at the destination pixel's centre and lerp the four neighbours, clamped at
+      // the edge - what GL_LINEAR with CLAMP_TO_EDGE does on the device. A host render of a present
+      // has to show the picture the phone shows; nearest here would answer a filtered present with
+      // the blocky one and nobody would see it in the dump.
+      double u = ((double)c + 0.5) * (double)fw / (double)dw - 0.5;
+      double vv = ((double)r + 0.5) * (double)fh / (double)dh - 0.5;
+      if (u < 0.0) u = 0.0;
+      if (vv < 0.0) vv = 0.0;
+      int64_t x0 = (int64_t)u; int64_t y0 = (int64_t)vv;
+      if (x0 > fw - 1) x0 = fw - 1;
+      if (y0 > fh - 1) y0 = fh - 1;
+      int64_t x1 = x0 + 1 < fw ? x0 + 1 : x0;
+      int64_t y1 = y0 + 1 < fh ? y0 + 1 : y0;
+      double wx = u - (double)x0, wy = vv - (double)y0;
+      const unsigned char* a00 = fb + (y0 * fw + x0) * 4;
+      const unsigned char* a10 = fb + (y0 * fw + x1) * 4;
+      const unsigned char* a01 = fb + (y1 * fw + x0) * 4;
+      const unsigned char* a11 = fb + (y1 * fw + x1) * 4;
+      for (int ch = 0; ch < 3; ch++) {
+        double t = (1 - wy) * ((1 - wx) * a00[ch] + wx * a10[ch]) + wy * ((1 - wx) * a01[ch] + wx * a11[ch]);
+        dst[ch] = (unsigned char)(t + 0.5);
+      }
+      dst[3] = 255;
     }
   }
   // Written to a temp file and renamed, so a dump is never half a file when the run is killed.
@@ -121,6 +152,18 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   }
   return 1;
 }
+// The present, nearest: what this seam has always done, kept by name because every existing host
+// render was taken through it and its pixels must not move.
+int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
+  return ruu_gfx_blit_rect_impl(x, y, dw, dh, 0);
+}
+// The same present with a LINEAR filter, the device's filtered present. It is a separate symbol
+// because the gfx seam asks for it by name (gfx::present_rect); without it a host llvm build that
+// imports gfx does not link at all, since present_rect is code in the module.
+int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear) {
+  return ruu_gfx_blit_rect_impl(x, y, dw, dh, (int)linear);
+}
+
 char* ruu_gfx_hash_rgb(int64_t x, int64_t y, int64_t w, int64_t h) {
   // Ruu adopts the returned pointer as the string and frees it at scope end,
   // so this MUST be a fresh allocation, never a static buffer.
