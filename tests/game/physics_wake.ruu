@@ -29,6 +29,50 @@ fn nap_x(allow_sleep: bool, speed: float64, mu: float64) -> float64 {
   return physics::x(&w, crate);
 }
 
+// (wi) One crate asleep on a floor, then a ball arrives at 5 units/s and wakes it mid-step. The step the
+// crate wakes on is found in one run, and the readings are taken in a second identical run stepped exactly
+// that far, so both are the same deterministic state and nothing is read from inside a stepping loop.
+// Returns the crate's sleep state before the ball, the step it woke on, the support impulse it stored on
+// that step, one step of its weight, and its vy on that step.
+fn wake_step() -> (bool, int64, float64, float64, float64) {
+  let h = 1.0 / 60.0;
+  var a = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut a, h);
+  physics::set_iterations(&mut a, 10, 4);
+  physics::add_static_box(&mut a, 0.0, 100.0, 400.0, 20.0);
+  let abox = physics::add_box(&mut a, 0.0, 89.0, 10.0, 10.0, 1.0);
+  var i: int64 = 0;
+  while i < 120 { physics::step(&mut a, h); i += 1; }
+  let slept = physics::is_sleeping(&a, abox);
+  let aball = physics::add_circle(&mut a, -30.0, 89.0, 2.0, 1.0);
+  physics::set_velocity(&mut a, aball, 5.0, 0.0);
+  var woke: int64 = 0;
+  var s: int64 = 0;
+  while s < 600 {
+    physics::step(&mut a, h);
+    s += 1;
+    let awake = !physics::is_sleeping(&a, abox);
+    if woke == 0 && awake { woke = s; }
+  }
+
+  var b = physics::new(0.0, 9.81);
+  physics::set_fixed_dt(&mut b, h);
+  physics::set_iterations(&mut b, 10, 4);
+  let bfl = physics::add_static_box(&mut b, 0.0, 100.0, 400.0, 20.0);
+  let bbx = physics::add_box(&mut b, 0.0, 89.0, 10.0, 10.0, 1.0);
+  var j: int64 = 0;
+  while j < 120 { physics::step(&mut b, h); j += 1; }
+  let bball = physics::add_circle(&mut b, -30.0, 89.0, 2.0, 1.0);
+  physics::set_velocity(&mut b, bball, 5.0, 0.0);
+  let pi = physics::pair_index(&mut b, bfl, bbx);
+  var t: int64 = 0;
+  while t < woke { physics::step(&mut b, h); t += 1; }
+  let pn = physics::pair_normal_impulse(&b, pi, 0) + physics::pair_normal_impulse(&b, pi, 1);
+  let vy = physics::velocity_y(&b, bbx);
+  let weight = physics::mass(&b, bbx) * 9.81 / 60.0;
+  return (slept, woke, pn, weight, vy);
+}
+
 fn main() {
   var fails: int64 = 0;
 
@@ -192,6 +236,25 @@ fn main() {
     to_string(spn50) + " at step 50 and " + to_string(spn100) + " at step 100, against one step of weight " +
     to_string(sweight) + " (within 1%), the two the same to 1e-9");
   if !wg_ok { fails += 1; }
+
+  // (wi) The waking step itself, which is the case this item is named for: a crate asleep on a floor, woken
+  // by a neighbour arriving mid-step. On that step the crate must earn the support impulse for its own
+  // weight - mass * g * dt, within 5% - because the fix gives a sleeping body that step's gravity. Before
+  // the fix the crate was woken by collect_pairs after integrate_forces had skipped it, so it entered the
+  // solve with no gravity to cancel and stored no support impulse at all: this arm reads 0.0 against the
+  // 0.1635 the step owes. The neighbour touches for the first time on that step and contributes a small
+  // impulse of its own, which is why the bound is 5% here and 1% in (wf) and (wg), where nothing is touching.
+  let w1 = wake_step();
+  let v_slept = w1.0;
+  let woke_at = w1.1;
+  let pn_wake = w1.2;
+  let vweight = w1.3;
+  let vy_wake = w1.4;
+  let wi_ok = v_slept && woke_at > 0 && fmath::abs(pn_wake - vweight) <= 0.05 * vweight;
+  print((if wi_ok { "PASS " } else { "FAIL " }) + "(wi) the step the crate is woken on: woke at step " +
+    to_string(woke_at) + " of 600, stored pn " + to_string(pn_wake) + " against one step of weight " +
+    to_string(vweight) + " (within 5%), vy on that step " + to_string(vy_wake));
+  if !wi_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
