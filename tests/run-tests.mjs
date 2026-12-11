@@ -11,6 +11,7 @@
 //
 // Exit 0 only for a complete, fully passing run.
 import { spawn } from 'node:child_process';
+import { accessSync, constants, statSync } from 'node:fs';
 
 const argv = process.argv.slice(2);
 const split = argv.indexOf('--');
@@ -18,6 +19,24 @@ const nodeFlags = split === -1 ? [] : argv.slice(split + 1);
 const files = split === -1 ? argv : argv.slice(0, split);
 if (files.length === 0) {
   console.error('usage: node tests/run-tests.mjs <test-file...> [-- <node --test flags>]');
+  process.exit(2);
+}
+
+// The lane records the paths it asked for, so refuse a path that Node would skip
+// before starting any tests. The aggregate still checks the union of both lists.
+const refused = files.flatMap((file) => {
+  try {
+    const stat = statSync(file, { throwIfNoEntry: false });
+    if (!stat) return [`${file} (missing)`];
+    if (!stat.isFile()) return [`${file} (not a file)`];
+    accessSync(file, constants.R_OK);
+    return [];
+  } catch (error) {
+    return [`${file} (unreadable: ${error.code})`];
+  }
+});
+if (refused.length) {
+  console.error(`RUU-RUN: INCOMPLETE - ${refused.length} of ${files.length} requested test paths refused: ${refused.join(', ')}`);
   process.exit(2);
 }
 
