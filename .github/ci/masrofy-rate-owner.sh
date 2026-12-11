@@ -46,13 +46,34 @@ echo "rate-owner: the device reports $PAGE_BYTES byte pages"
 
 # run_rate <apk> <tag> <pkg> <expected sleep>: install, run to the last frame, keep every line the probe printed
 run_rate() {
-  local apk=$1 tag=$2 pkg=$3 want_sleep=$4 deadline did presented
+  local apk=$1 tag=$2 pkg=$3 want_sleep=$4 deadline did presented pid_s sampler st bt
   adbt install -r "$apk" > "$SHOTS/rate-$tag-install.txt" 2>&1 \
     || { cat "$SHOTS/rate-$tag-install.txt"; fail "the $tag APK did not install"; }
   adbt logcat -c >/dev/null 2>&1 || true
   adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adbt shell am start -n "$pkg/dev.ruu.app0.MainActivity" > "$SHOTS/rate-$tag-start.txt" 2>&1 \
     || { cat "$SHOTS/rate-$tag-start.txt"; fail "the $tag probe did not start"; }
+  # Sample the process's own resident memory while it runs. Two points cannot survive a garbage collection inside
+  # the window: on run 48780404643 the slow run's resident FELL 10,508 kB between frames 200 and 600 while the fast
+  # run's rose 6,448, so the ratio between them was -1.63 and meant nothing. The samples let the window be measured
+  # as an upper envelope instead, which a collection dips below and does not move.
+  : > "$SHOTS/rate-$tag-samples.txt"
+  pid_s=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pid_s=$(adbt shell pidof "$pkg" 2>/dev/null | tr -d '\r\n ')
+    [ -n "$pid_s" ] && break
+    sleep 1
+  done
+  [ -n "$pid_s" ] || fail "the $tag probe started and no process for $pkg appeared, so its memory cannot be sampled"
+  (
+    while [ -n "$(adbt shell pidof "$pkg" 2>/dev/null | tr -d '\r\n ')" ]; do
+      st=$(adbt shell cat "/proc/$pid_s/statm" 2>/dev/null | tr -d '\r')
+      bt=$(adbt shell cat /proc/uptime 2>/dev/null | tr -d '\r' | awk '{print int($1*1000)}')
+      [ -n "$st" ] && [ -n "$bt" ] && echo "$bt $st" >> "$SHOTS/rate-$tag-samples.txt"
+      sleep 1
+    done
+  ) &
+  sampler=$!
   # Bounded by the wall clock. The slow run is $FRAMES frames at a period this step chose, so the bound is
   # generous and still finite: a probe that stops drawing is a red step, not a step that waits for the job timeout.
   # The wait keys on THIS run's own did line, which carries the sleep this build was given. A wait for any
@@ -66,8 +87,12 @@ run_rate() {
   done
   adbt logcat -d 2>/dev/null | tr -d '\r' \
     | sed -E 's/.*(mem (mode|sleep|frame|did) )/\1/' | grep -E '^mem (mode|sleep|frame|did) ' > "$SHOTS/rate-$tag.txt" || true
+  kill "$sampler" 2>/dev/null || true
+  wait "$sampler" 2>/dev/null || true
   adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adbt uninstall "$pkg" > "$SHOTS/rate-$tag-uninstall.txt" 2>&1 || true
+  [ -s "$SHOTS/rate-$tag-samples.txt" ] \
+    || fail "no resident sample was taken during the $tag run, so its growth cannot be measured as an envelope"
   grep -q "^mem sleep $want_sleep$" "$SHOTS/rate-$tag.txt" \
     || fail "the $tag run printed '$(grep '^mem sleep ' "$SHOTS/rate-$tag.txt" | head -1)' and this build was supposed to sleep $want_sleep ms, so the two runs do not differ the way this step thinks they do"
   grep -q "^mem frame $FRAMES " "$SHOTS/rate-$tag.txt" \
@@ -82,37 +107,63 @@ run_rate() {
 run_rate "$FAST" fast "$PKG_FAST" "$FAST_SLEEP"
 run_rate "$SLOW" slow "$PKG_SLOW" "$SLOW_SLEEP"
 
-python3 - "$SHOTS/rate-fast.txt" "$SHOTS/rate-slow.txt" "$PAGE_BYTES" "$FRAMES" <<'PYEOF' || fail "the two rates could not be reduced to an answer"
+python3 - "$SHOTS/rate-fast.txt" "$SHOTS/rate-fast-samples.txt" "$SHOTS/rate-slow.txt" "$SHOTS/rate-slow-samples.txt" "$PAGE_BYTES" "$FRAMES" <<'PYEOF' || fail "the two rates could not be reduced to an answer"
 import re, sys
 
-def window(path, frames):
+def probe(path, frames):
     bt, rss = {}, {}
     for line in open(path, errors="replace"):
         m = re.match(r"mem frame (\d+) rss \S+ (\d+) .* bt (\d+)", line)
         if not m:
             continue
         f = int(m.group(1))
-        rss[f] = int(m.group(2))   # statm: size pages, then resident pages
+        rss[f] = int(m.group(2))
         bt[f] = int(m.group(3))
     for f in (200, frames):
         if f not in bt:
             sys.exit("::error::%s has no frame %d line, so the window cannot be measured" % (path, f))
     return bt, rss
 
-page = int(sys.argv[3]); frames = int(sys.argv[4])
-bt_f, rss_f = window(sys.argv[1], frames)
-bt_s, rss_s = window(sys.argv[2], frames)
-span = frames - 200
+def envelope(path, frames, page):
+    rows = []
+    for line in open(path, errors="replace"):
+        f = line.split()
+        if len(f) < 8:
+            continue
+        try:
+            rows.append((int(f[0]), int(f[2])))
+        except ValueError:
+            continue
+    if len(rows) < 8:
+        sys.exit("::error::%s holds %d resident samples, too few for an envelope" % (path, len(rows)))
+    lo_bt, hi_bt = rows[0][0], rows[-1][0]
+    if hi_bt <= lo_bt:
+        sys.exit("::error::the sampler's clock in %s did not advance" % path)
+    # The sampler runs from the process appearing to it exiting, so a sample's position in the run is its clock
+    # position in that span. The envelope is the maximum resident in each end window: a garbage collection dips
+    # below it and does not move it, which two points cannot say.
+    def frame_of(bt):
+        return (bt - lo_bt) * frames / float(hi_bt - lo_bt)
+    head = [r for bt, r in rows if 100 <= frame_of(bt) <= 300]
+    tail = [r for bt, r in rows if 500 <= frame_of(bt) <= frames]
+    if not head or not tail:
+        sys.exit("::error::%s has no samples in the head or the tail window" % path)
+    return max(head) * page / 1024.0, max(tail) * page / 1024.0, len(rows)
+
+page = int(sys.argv[5]); frames = int(sys.argv[6])
+span = float(frames - 200)
 out = {}
-for name, bt, rss in (("fast", bt_f, rss_f), ("slow", bt_s, rss_s)):
-    dkb = (rss[frames] - rss[200]) * page / 1024.0
+for name, ppath, spath in (("fast", sys.argv[1], sys.argv[2]), ("slow", sys.argv[3], sys.argv[4])):
+    bt, rss = probe(ppath, frames)
     dsec = (bt[frames] - bt[200]) / 1000.0
     if dsec <= 0:
         sys.exit("::error::the %s run's own clock did not advance between frames 200 and %d" % (name, frames))
-    out[name] = {"dkb": dkb, "dsec": dsec, "per_frame": dkb / span, "per_sec": dkb / dsec,
-                 "ms_per_frame": dsec * 1000.0 / span}
-    print("rate-owner: %s, frames 200 to %d, %.2f s, %.1f ms a frame, %d kB, %.2f kB a frame, %.1f kB a second"
-          % (name, frames, dsec, out[name]["ms_per_frame"], dkb, out[name]["per_frame"], out[name]["per_sec"]))
+    h, t, n = envelope(spath, frames, page)
+    dkb = t - h
+    out[name] = {"per_frame": dkb / span, "per_sec": dkb / dsec, "ms_per_frame": dsec * 1000.0 / span,
+                 "dkb": dkb, "samples": n}
+    print("rate-owner: %s, frames 200 to %d, %.2f s, %.1f ms a frame, envelope %d kB to %d kB, %d kB, %.2f kB a frame, %.1f kB a second, from %d samples"
+          % (name, frames, dsec, out[name]["ms_per_frame"], h, t, dkb, out[name]["per_frame"], out[name]["per_sec"], n))
 f, s = out["fast"], out["slow"]
 sep = s["ms_per_frame"] / f["ms_per_frame"] if f["ms_per_frame"] else 0
 print("rate-owner: the slow run's frame is %.2f times the fast one's" % sep)
