@@ -317,6 +317,29 @@ fn is_title(k: &FontKit, t: string) -> bool {
 
 
 
+// ONE LINE, for apps that draw immediately instead of laying out a kit Box tree (physlab, todo-app).
+// y_top is the TOP of the line, not the baseline: the baseline comes from the face's own ascent, so
+// the same call lands the same way whatever face is behind it. The shaper works in 1/256 units, so
+// the multiply below is the whole conversion.
+pub fn draw_line(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x: int64, y_top: int64, px: int64, color: uint32) {
+  let base = y_top + ttf::ascent_px(f, px);
+  shapedraw::draw_ltr(c, f, s, x * 256, base * 256, px, color);
+}
+
+// Width of one line in canvas pixels, measured by the same layout draw_line uses, so the number and
+// the ink agree.
+pub fn measure_line(f: &ttf::Font, s: string, px: int64) -> int64 {
+  return shape::measure_ltr(f, s, px) / 256;
+}
+
+// A line centred in a box, cap-height centred vertically like the kit's own labels: what a caller of
+// gfx::draw_text_centered asked for, with a real face instead of the 5x7 bitmap.
+pub fn draw_line_centered(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x: int64, y: int64, w: int64, h: int64, px: int64, color: uint32) {
+  let tw = measure_line(f, s, px);
+  let cap = ttf::cap_px(f, px);
+  draw_line(c, f, s, x + (w - tw) / 2, y + (h - cap) / 2, px, color);
+}
+
 // The phone's own faces, and nothing else: this is what an app that ships no font calls. The chain
 // is sysfont's, read with outlines because these faces are drawn from, not just measured. A host
 // with no /system/fonts gives an empty chain, and an empty chain is ok=false - the same state

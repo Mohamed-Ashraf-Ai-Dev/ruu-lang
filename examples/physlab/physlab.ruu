@@ -5,6 +5,8 @@
 import gfx;
 import glmath;
 import physics;
+import kitfont;
+import ttf;
 
 const W: int32 = 360;
 // The layout was designed at 360x640. The phone's screen sets the live logical height (LH): the
@@ -501,8 +503,36 @@ fn scene_name(scene: int64) -> string {
   return "COLLISIONS";
 }
 
+// The face the app resolved from the phone, or a face that reports ok=false. Empty until the entry
+// file hands one over (set_face), which is why the fallback is the state a build without a face
+// starts in rather than something that has to be reached for.
+var FACE: ttf::Font = ttf::parse(binary::zero(0));
+
+pub fn set_face(f: ttf::Font) { FACE = f; }
+
+// The scale the call sites pass is the 5x7 bitmap font's, so it maps to a pixel size here instead of
+// changing every label. 11px is about the bitmap's 7px glyphs at scale 1, 20px about scale 2.
+fn face_px(scale: int32) -> int64 { if scale >= 2 { return 20; } return 11; }
+
+// THE FAILOVER, IN THE OPEN: a real outline face when the app resolved one, the bitmap font when it
+// did not. It is an if in the code, not a default hidden in a library.
 fn txt(c: &mut gfx::Canvas, s: string, x: int32, y: int32, scale: int32, color: uint32) {
+  // copied out of the global: a borrow of a module-level value is only allowed in a leaf function
+  let f = FACE;
+  if f.ok {
+    kitfont::draw_line(c, &f, s, x as int64, y as int64, face_px(scale), color);
+    return;
+  }
   gfx::draw_text(c, s, x, y, scale, color);
+}
+
+fn txtc(c: &mut gfx::Canvas, s: string, x: int32, y: int32, w: int32, h: int32, scale: int32, color: uint32) {
+  let f = FACE;
+  if f.ok {
+    kitfont::draw_line_centered(c, &f, s, x as int64, y as int64, w as int64, h as int64, face_px(scale), color);
+    return;
+  }
+  gfx::draw_text_centered(c, s, x, y, w, h, scale, color);
 }
 
 fn glow(c: &mut gfx::Canvas, x: float64, y: float64, r: int32, color: uint32) {
@@ -855,7 +885,7 @@ fn small_button(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, lab
   if down { fill = gfx::with_alpha(color, 120); }
   gfx::fill_round_rect(c, x, y, w, h, 9, fill);
   gfx::stroke_round_rect(c, x, y, w, h, 9, 2, color);
-  gfx::draw_text_centered(c, label, x, y, w, h, 2, col(240, 245, 255));
+  txtc(c, label, x, y, w, h, 2, col(240, 245, 255));
 }
 
 fn param_name(scene: int64, which: int64) -> string {
@@ -894,7 +924,7 @@ fn draw_controls(c: &mut gfx::Canvas, app: &App) {
     let idm = 10 + row * 2;
     small_button(c, 176, y, 44, 30, "-", a, app.down == idm);
     small_button(c, 288, y, 44, 30, "+", a, app.down == idm + 1);
-    gfx::draw_text_centered(c, param_value(app, row), 222, y, 66, 30, 2, a);
+    txtc(c, param_value(app, row), 222, y, 66, 30, 2, a);
     row += 1;
   }
   // action button on the stage
@@ -902,7 +932,7 @@ fn draw_controls(c: &mut gfx::Canvas, app: &App) {
   if app.down == 14 { fill = gfx::with_alpha(a, 150); }
   gfx::fill_round_rect(c, 252, 56, 96, 30, 15, fill);
   gfx::stroke_round_rect(c, 252, 56, 96, 30, 15, 2, a);
-  gfx::draw_text_centered(c, action_label(app.scene), 252, 56, 96, 30, 2, col(245, 248, 255));
+  txtc(c, action_label(app.scene), 252, 56, 96, 30, 2, col(245, 248, 255));
 }
 
 fn tab_icon(c: &mut gfx::Canvas, i: int64, cx: int32, cy: int32, color: uint32) {
@@ -951,7 +981,7 @@ fn draw_tabs(c: &mut gfx::Canvas, app: &App) {
     tab_icon(c, i, x + 36, tab_y() + 24, color);
     var nm = scene_name(i);
     if i == 4 { nm = "COLLIDE"; }
-    gfx::draw_text_centered(c, nm, x, tab_y() + 42, 72, 14, 1, color);
+    txtc(c, nm, x, tab_y() + 42, 72, 14, 1, color);
     i += 1;
   }
 }

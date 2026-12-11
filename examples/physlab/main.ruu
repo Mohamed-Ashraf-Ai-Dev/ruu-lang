@@ -5,6 +5,7 @@
 import gfx;
 import physlab;
 import touch;
+import kitfont;
 
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_ready() -> int64;
@@ -32,6 +33,13 @@ fn run_lab() {
   var lh: int64 = sh * 360 / sw;
   if lh < 640 { lh = 640; }
   physlab::set_logical_h(lh as int32);
+
+  // THE FACE, from the phone and from nowhere else: build_device takes the device chain, and this
+  // app bundles no font at all. On a host with no /system/fonts the chain is empty, ok is false, and
+  // physlab::txt draws the 5x7 bitmap font - the failover the code shows rather than a default.
+  var no_titles: Vec<string> = Vec::new();
+  let fk = kitfont::build_device(&no_titles, 0, 18, 0, 22);
+  physlab::set_face(fk.f);
 
   var app = physlab::new_app();
   var c = gfx::new_canvas(360, lh as int32);
