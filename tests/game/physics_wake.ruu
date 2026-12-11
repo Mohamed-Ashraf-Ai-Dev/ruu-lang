@@ -105,10 +105,12 @@ fn main() {
   // (we) A sleeping pair must not accumulate a support impulse. integrate_forces gives a sleeping body the
   // step's gravity on purpose - that is what makes a body woken mid-step not short of forces - so the contact
   // solve must not then keep computing and storing the impulse to cancel a gravity that nothing can apply.
-  // Before this case existed a crate asleep on a floor stored pn 118.4222321445227 after one step and
-  // 200.92610873382853 after a hundred, growing exactly +0.8333 a step and never clamped, because ten base
-  // iterations each added the same correction to a body that could not move. The stored impulse is asserted
-  // exactly 0.0 at both ends, and the crate must not have woken or moved while that was true.
+  // Before this case existed a crate asleep on a floor accumulated that impulse every step and was never
+  // clamped, because ten base iterations each added the same correction to a body that could not move. The
+  // growth is reproducible on demand rather than quoted here: remove the clear-and-skip at the head of
+  // solve_contacts_velocity and this case reds with its own readings in its own line. The stored impulse is
+  // asserted exactly 0.0 at 0, 50 and 100 steps, and the crate must not have woken or moved while that was
+  // true.
   var q = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut q, 1.0 / 60.0);
   physics::set_iterations(&mut q, 10, 4);
