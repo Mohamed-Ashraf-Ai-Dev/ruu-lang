@@ -174,6 +174,19 @@ Three rules keep that from becoming a place to hide:
   the counter counted is printed in the witness line even though the counter's reading is not flat:
   two instruments disagreeing about the magnitude is the same defect as disagreeing about the
   direction. The line never fails a run.
+### A rule for staging, learned twice
+
+1. **Stage by path, never by everything.** `git add -A` stages whatever is in the working tree,
+   including files a tool wrote while you were working and files that belong to another branch. Two
+   pull requests here have been contaminated by it ten days apart, in different lanes: the second was
+   9bd829ed, where a workflow file written for its own PR and a `leak-gate-llvm.json` from a local
+   run went into a leak-gate commit with `git add -A`, and that commit started a run named
+   arabic-device against a branch that has nothing to do with Arabic. Both files were removed in the
+   next commit, and the run they started could only confuse the contexts on that pull request.
+   Stage the paths you changed (`git add tools/leak-check.mjs tools/leak/shapes.mjs`), read
+   `git status` before committing, and treat an unexpected `??` line as a question, not as something
+   to sweep up.
+
 - **Every row is judged by one instrument, and the row prints which one.** The exact counter
   (`tools/leak/mtrack_live.c`, LD_PRELOADed) is the verdict for every llvm row: a freed row must
   report the same `[blocks, bytes]` at n and 2n, a declared-leak row must be at or above its floor.

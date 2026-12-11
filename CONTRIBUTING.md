@@ -86,3 +86,10 @@ on every push.
 Open a pull request that says what broke, what you changed and how you tested it. Paste the
 commands you ran. If a claim in the README is now wrong, fix the README in the same pull
 request; the documentation is part of the change.
+
+### Stage by path, never `git add -A`
+
+`git add -A` stages everything in the working tree: files a tool wrote while you were working, and
+files that belong to a branch you are not on. That has contaminated two pull requests here. Stage the
+paths you changed, and read `git status` before you commit. An unexpected untracked file is a
+question about where it came from, not something to sweep into the commit.
