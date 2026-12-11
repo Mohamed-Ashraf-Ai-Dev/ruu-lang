@@ -94,6 +94,10 @@ pub struct App {
   // Which tick branch last asked for a frame. A still screen that repaints every frame is a branch that
   // never settles, and this names it instead of leaving it to be argued about.
   pub need_why: int64,
+  // The delta tick() used, and the value of the branch that asked. A stuck branch holds one number for
+  // hundreds of frames; a branch that is re-armed every frame cycles through the same few. Those are two
+  // different bugs in two different places, and these two fields tell them apart in one run.
+  pub last_dt: int64,
 }
 
 pub fn new_app() -> App {
@@ -126,6 +130,7 @@ pub fn new_app() -> App {
     last_ms: 0,
     need_draw: true,
     need_why: 0,
+    last_dt: 0,
   };
 }
 
@@ -560,12 +565,26 @@ pub fn settings_tap(a: &mut App, x: int64, y: int64) {
 
 // ---- animation -----------------------------------------------------------------------
 
+// The animated value behind the branch that last asked for a frame, so a stuck branch and a re-armed one
+// can be told apart from the log instead of by argument.
+pub fn why_value(a: &App) -> int64 {
+  if a.need_why == 1 { return a.trans; }
+  if a.need_why == 2 { return a.toast_ms; }
+  if a.need_why == 3 { return a.ring_t; }
+  if a.need_why == 4 { return a.bars_t; }
+  if a.need_why == 5 { return a.theme_t; }
+  if a.need_why == 6 { return a.digits_t; }
+  if a.need_why == 7 { return a.scroll_v; }
+  return 0 - 1;
+}
+
 pub fn tick(a: &mut App, now: int64, h: int32) {
   var dt: int64 = 16;
   if a.last_ms > 0 { dt = now - a.last_ms; }
   if dt < 0 { dt = 0; }
   if dt > 100 { dt = 100; }
   a.last_ms = now;
+  a.last_dt = dt;
 
   if a.trans < 1000 {
     a.trans += dt * 1000 / 240;
