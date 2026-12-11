@@ -9,7 +9,8 @@
 //
 // The probe is built too: ruu_rt_str_dup is proved on its own (distinct block, same bytes, the
 // NUL, len+1 bytes each, nothing retained when the owner frees it), so the primitive cannot rot
-// while the store keeps working.
+// while the store keeps working. The probe links the runtime OBJECT the build emitted, kept beside
+// the output by RUU_KEEP_RT=1: the source recompiled with flags the test chose is not the artifact.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, existsSync } from 'node:fs';
@@ -28,8 +29,8 @@ function run(file) {
   return r.stdout.trim();
 }
 
-function build(file, out) {
-  const b = spawnSync(process.execPath, [resolve('bin/ruu.js'), 'build', file, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
+function build(file, out, env = {}) {
+  const b = spawnSync(process.execPath, [resolve('bin/ruu.js'), 'build', file, '--backend=llvm', `--out=${out}`], { encoding: 'utf8', env: { ...process.env, ...env } });
   assert.equal(b.status, 0, `build failed for ${file}: ${b.stderr || b.stdout}`);
   return out;
 }
@@ -70,18 +71,16 @@ test('both fixtures are safe under a checking allocator', { skip }, () => {
 });
 
 test('the copy primitive allocates len+1, copies the bytes and the NUL, and retains nothing', { skip }, () => {
-  // The probe links the runtime object the compiler itself emitted, so it exercises the same bytes
-  // a Ruu program does. Build one program first so the runtime cache holds a current ruu_rt.o.
-  const built = build(ONE, join(dir, 'warm'));
-  const rtRoot = join(homedir(), '.cache', 'ruu', 'rt');
-  assert.ok(existsSync(rtRoot), 'the runtime cache the compiler just used is missing');
-  const newest = readdirSync(rtRoot)
-    .map((d) => join(rtRoot, d, 'ruu_rt.c'))
-    .filter((p) => existsSync(p))
-    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
-  assert.ok(newest, 'no ruu_rt.c in the runtime cache');
+  // The probe links the runtime object the compiler itself emitted for this build, so it exercises
+  // the same bytes a Ruu program does - the object, not the source recompiled with flags the test
+  // picked. RUU_KEEP_RT=1 makes the compiler leave that object beside the output. There is no
+  // fallback: a probe that takes whatever runtime is newest in the cache can measure a flavour
+  // nobody built for this fixture, and an instrument that guesses is not an instrument.
+  const built = build(ONE, join(dir, 'warm'), { RUU_KEEP_RT: '1' });
+  const rtObj = join(built, 'ruu_rt.o');
+  assert.ok(existsSync(rtObj), `the build kept no runtime object at ${rtObj}: RUU_KEEP_RT did not reach the compiler, and this probe refuses to link a runtime it did not build`);
   const exe = join(dir, 'probe');
-  const cc = spawnSync(zig, ['cc', '-O1', resolve('tools/leak/str_dup_probe.c'), newest, '-o', exe], { encoding: 'utf8' });
+  const cc = spawnSync(zig, ['cc', '-O1', resolve('tools/leak/str_dup_probe.c'), rtObj, '-o', exe], { encoding: 'utf8' });
   assert.equal(cc.status, 0, `probe build failed: ${cc.stderr}`);
   const r = spawnSync(exe, [], { encoding: 'utf8', env: { ...process.env, MALLOC_CHECK_: '3', MALLOC_PERTURB_: '165' } });
   assert.equal(r.status, 0, r.stderr);

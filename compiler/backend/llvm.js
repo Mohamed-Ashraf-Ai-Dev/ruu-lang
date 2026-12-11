@@ -3810,6 +3810,12 @@ function auditFreestanding(zig, rt, dir) {
           { path: 'program.ll', contents: ll },
           { path: 'program.o', contents: readFileSync(join(dir, 'program.o')) },
           { path: 'program', contents: readFileSync(join(dir, 'program')), mode: 0o755 },
+          // RUU_KEEP_RT=1 keeps the runtime object this build linked, beside program.o and
+          // program.ll. A test that wants to exercise the runtime the compiler emitted has to link
+          // this object: the same source recompiled with flags of the test's own choosing is not
+          // the artifact, and allocation behaviour is exactly what those flags move. The source is
+          // deliberately not kept - it invites exactly that mistake.
+          ...(process.env.RUU_KEEP_RT ? [{ path: 'ruu_rt.o', contents: readFileSync(rtObj) }] : []),
           // The object built from a linked C source ships with the build, beside program.ll and
           // program.o, so what the flags produced can be read off the artifact instead of guessed
           // from the command line.
