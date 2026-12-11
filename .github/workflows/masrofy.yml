@@ -695,6 +695,38 @@ jobs:
             echo "| loop site attribution | ${{ steps.m_loopsite.outcome || 'did not run' }} |"
             echo "| sleep A/B | ${{ steps.m_sleep.outcome || 'did not run' }} |"
           } >> "$GITHUB_STEP_SUMMARY"
+          # AND THE BADGE MUST NOT LIE. Eight steps in this job carry continue-on-error so that one
+          # failure does not hide the rest of the measurements - that is the right intent - but a run
+          # that concluded SUCCESS while three of its measurement steps printed ::error and exited 1 is
+          # a green badge over red numbers. So on a probe run this step fails the job when any
+          # measurement did not pass. continue-on-error keeps its purpose: every row is still gathered
+          # and reported before this line runs.
+          if [ "${{ inputs.probe }}" != "true" ]; then
+            echo "not a probe run, so the measurements were not expected: this step does not fail the job"
+            exit 0
+          fi
+          bad=""
+          for pair in \
+            "row composite=${{ steps.m_row.outcome }}" \
+            "paint split=${{ steps.m_paint.outcome }}" \
+            "switch split=${{ steps.m_switch.outcome }}" \
+            "memory slope=${{ steps.m_slope.outcome }}" \
+            "trim=${{ steps.m_trim.outcome }}" \
+            "site attribution=${{ steps.m_site.outcome }}" \
+            "loop profile=${{ steps.m_prof.outcome }}" \
+            "alloc rate=${{ steps.m_rate.outcome }}" \
+            "loop site attribution=${{ steps.m_loopsite.outcome }}" \
+            "sleep A/B=${{ steps.m_sleep.outcome }}"; do
+            case "$pair" in
+              *"=success") ;;
+              *) bad="$bad  $pair" ;;
+            esac
+          done
+          if [ -n "$bad" ]; then
+            echo "::error::measurement steps that did not pass, so this run is not green:$bad"
+            exit 1
+          fi
+          echo "all ten measurement steps passed"
       - name: Install the APK and drive every screen
         if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' && inputs.control != 'true' && inputs.stale != 'true' }}
         env:
