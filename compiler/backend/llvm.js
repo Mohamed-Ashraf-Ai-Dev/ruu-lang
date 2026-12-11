@@ -1608,6 +1608,17 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       out.push({ index, kind: 'closure' });
       return;
     }
+    // A tuple is a block of its own, allocated where the literal that built it was written. A tuple
+    // LITERAL in the field is therefore this block's to free, and the struct's own free did not
+    // reach it: the fixture read 1.00 block / 16.00 B per iteration at edc66974. A tuple arriving
+    // as a path is a borrowed pointer into a block a binding still owns, so it is NOT freed here -
+    // that free belongs to the binding, and freeing it from both places is a double free.
+    if (t && t.k === 'tuple') {
+      if (!Array.isArray(t.elems) || !t.elems.length) return;
+      if (!t.elems.every((e) => e && (e.k === 'prim' || e.k === 'enum'))) return;
+      if (src.type === 'TupleLit') out.push({ index, kind: 'tuple' });
+      return;
+    }
     // A string field the block itself filled: one predicate decides both the veto above and this
     // free, so a field can never be freed by a rule that would not have allowed the write.
     if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string'
@@ -7101,6 +7112,10 @@ class FnGen {
         // today (the predicate matches `name.field`, never `name.inner.field`), so this changes no
         // behaviour - it keeps the rule true by construction rather than by that coincidence.
         if (f.sub && f.sub.length) this.emitStructFieldFrees(p, f.sub, exitPath);
+        this.ins(`  call void @ruu_rt_free(ptr ${p})`);
+      } else if (f.kind === 'tuple') {
+        // A tuple field is one block, allocated where its literal was built, so the plain free is
+        // the whole of it.
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else if (f.kind === 'closure') {
         // The environment is a block with a flags word, so the plain free would leave its header
