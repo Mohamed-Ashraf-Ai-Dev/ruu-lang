@@ -107,11 +107,22 @@ def read_samples(path, instrument):
                 if len(parts) < 4:
                     die("the sample line %r carries no statm" % line[:80])
                 # sample <n> statm <7 numbers>
+                # sample <n> statm <7 numbers> after <7 numbers>, the second reading taken when the dump
+                # finished. Both are kept: the pair brackets the dump, and that bracket is what separates a
+                # process that grew while it was being read from an instrument that is wrong.
+                after = None
                 st = parts[3:]
+                if "after" in parts:
+                    ai = parts.index("after")
+                    st = parts[3:ai]
+                    tail = parts[ai + 1:]
+                    if len(tail) < 2:
+                        die("the sample line %r carries an 'after' with fewer than two statm fields" % line[:80])
+                    after = number(tail[1], "a sample's resident pages after the dump")
                 if len(st) < 2:
                     die("the sample line %r has fewer than two statm fields" % line[:80])
                 cur = {"n": parts[1], "resident": number(st[1], "a sample's resident pages"),
-                       "cats": {}, "headers": 0, "rss_lines": 0}
+                       "resident_after": after, "cats": {}, "headers": 0, "rss_lines": 0}
                 pending_header = None
                 continue
             if cur is None:
@@ -264,17 +275,32 @@ def main(argv):
     # five percent and four megabytes, and the check is printed either way.
     if instrument == "smaps":
         for b in (early, late):
-            resident_kb = b["resident"] * 4
-            diff = resident_kb - sum(b["cats"].values())
-            tol = max(int(0.05 * resident_kb), 4096)
-            verdict = "agrees" if abs(diff) <= tol else "DISAGREES"
-            print("split: %s sample %s resident %d pages (%d kB) against mappings %d kB, %s by %d kB "
-                  "(tolerance %d kB)"
-                  % (tag, b["n"], b["resident"], resident_kb, sum(b["cats"].values()), verdict, diff, tol))
-            if abs(diff) > tol:
-                die("the %s run's sample %s reads %d kB resident from statm and %d kB from its mappings, "
-                    "which are the same pages, so one of the two reads is wrong"
-                    % (tag, b["n"], resident_kb, sum(b["cats"].values())))
+            total_kb = sum(b["cats"].values())
+            before_kb = b["resident"] * 4
+            if b.get("resident_after") is None:
+                die("the %s run's sample %s has no second statm reading, so the dump it came from is not "
+                    "bracketed and the two instruments cannot be compared: the sampler that wrote this "
+                    "capture is older than the bracket" % (tag, b["n"]))
+            after_kb = b["resident_after"] * 4
+            lo, hi = min(before_kb, after_kb), max(before_kb, after_kb)
+            # The bracket is the growth the app did while its own mappings were being read, so it is
+            # allowed for in full. What is left is the slack for pages that moved inside the dump without
+            # showing at either end: one percent of the reading, or two megabytes.
+            tol = max(int(0.01 * before_kb), 2048)
+            inside = (lo - tol) <= total_kb <= (hi + tol)
+            if total_kb < lo - tol:
+                where = "OUTSIDE the bracket, %d kB below its lower end" % (lo - total_kb)
+            elif total_kb > hi + tol:
+                where = "OUTSIDE the bracket, %d kB above its upper end" % (total_kb - hi)
+            else:
+                where = "inside the bracket, %d kB from the nearer end" % min(total_kb - lo, hi - total_kb)
+            print("split: %s sample %s resident %d kB before the dump and %d kB after, mappings %d kB, %s "
+                  "(bracket %d kB, tolerance %d kB)"
+                  % (tag, b["n"], before_kb, after_kb, total_kb, where, hi - lo, tol))
+            if not inside:
+                die("the %s run's sample %s reads %d kB of mappings against a resident bracket of %d to %d kB "
+                    "taken around the same dump, so one of the two reads is wrong"
+                    % (tag, b["n"], total_kb, lo, hi))
     print("split: %s instrument %s, window frame %d to %d, samples %d"
           % (tag, instrument, int(early["frame"]), int(late["frame"]), len(blocks)))
     print("split: PASS %s split printed over %d frames" % (tag, span))
