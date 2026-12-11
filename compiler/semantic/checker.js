@@ -127,7 +127,7 @@ const CHECKER_MENTIONS_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'Opt
 // purpose rather than by falling out of the switch.
 const CHECKER_SIGNATURE_KINDS = new Set(['Const', 'Enum', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
 
-class Checker {
+export class Checker {
   constructor(opts = {}) {
     this.file = opts.file ?? null;
     this.diags = [];
@@ -3011,6 +3011,13 @@ class Checker {
         if (irrefutable) info.variants.add(vname);
         return;
       }
+      // A pattern kind with no case here is not a pattern that matches nothing. `info` is what
+      // decides exhaustiveness and which names an arm binds, and leaving it untouched lets the
+      // arm be judged by answers it never earned - an unknown kind would read as a partial
+      // pattern whose bindings are missing. The pattern kinds are closed in the parser, so
+      // reaching this line means one was added and the checker was not told.
+      default:
+        throw new Error(`the checker has no case for a '${p?.type}' pattern at ${typeof this.file === 'string' ? this.file : (this.file?.path ?? '<unknown file>')}:${p?.line ?? 0}:${p?.col ?? 0}; add one, because an unchecked pattern is judged by the info it left behind`);
     }
   }
 
