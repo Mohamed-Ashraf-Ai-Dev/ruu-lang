@@ -46,8 +46,8 @@ SLOW_APK=${ALLOC_APK_SLOW:-}
 [ -n "$SLOW_APK" ] || fail "no slow-period probe APK was built, so there is no pair to compare"
 [ -f "$FAST_APK" ] || fail "the fast-period probe APK is not at $FAST_APK"
 [ -f "$SLOW_APK" ] || fail "the slow-period probe APK is not at $SLOW_APK"
-fast_sha=$(shasum "$FAST_APK" | cut -d' ' -f1)
-slow_sha=$(shasum "$SLOW_APK" | cut -d' ' -f1)
+fast_sha=$(sha256sum "$FAST_APK" | cut -d' ' -f1)
+slow_sha=$(sha256sum "$SLOW_APK" | cut -d' ' -f1)
 
 # The classifier first: a step that spends two minutes on the device and then cannot decide anything has
 # measured nothing, and the selftest is cheap.
@@ -105,7 +105,7 @@ run_one() {
 }
 
 src=$(git rev-parse HEAD 2>/dev/null || echo unknown)
-hdr="# alloc-rate harness=${GITHUB_SHA:-unknown} source=$src fast_apk=$fast_sha slow_apk=$slow_sha run=${GITHUB_RUN_ID:-local}"
+hdr="# alloc-rate harness=${GITHUB_SHA:-unknown} source=$src fast_apk=$fast_sha slow_apk=$slow_sha tool=sha256sum run=${GITHUB_RUN_ID:-local}"
 run_one fast "$FAST_APK" com.moashraf.masrofy.ratefast
 run_one slow "$SLOW_APK" com.moashraf.masrofy.rateslow
 for f in "$SHOTS/alloc-fast.txt" "$SHOTS/alloc-slow.txt"; do

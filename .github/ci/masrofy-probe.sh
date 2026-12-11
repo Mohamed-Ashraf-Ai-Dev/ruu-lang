@@ -45,7 +45,7 @@ adbt uninstall "$PROBE_PKG" > "$SHOTS/probe-uninstall.txt" 2>&1 || true
 # number with no tree at all.
 src=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 harness=${GITHUB_SHA:-unknown}
-{ echo "# probe harness=$harness source=$src probe_apk=$(shasum "$PROBE_APK" 2>/dev/null | cut -d' ' -f1) run=${GITHUB_RUN_ID:-local}"; cat "$SHOTS/probe.txt"; } > "$SHOTS/probe.txt.hdr" && mv "$SHOTS/probe.txt.hdr" "$SHOTS/probe.txt"
+{ echo "# probe harness=$harness source=$src probe_apk=$(sha256sum "$PROBE_APK" 2>/dev/null | cut -d' ' -f1) tool=sha256sum run=${GITHUB_RUN_ID:-local}"; cat "$SHOTS/probe.txt"; } > "$SHOTS/probe.txt.hdr" && mv "$SHOTS/probe.txt.hdr" "$SHOTS/probe.txt"
 cat "$SHOTS/probe.txt"
 grep -q 'shadowprobe summary fixtures=[0-9]* controls=1 mismatch=0' "$SHOTS/probe.txt" \
   || fail "the device row composite does not land the cell composite's pixels, or the probe printed no summary"

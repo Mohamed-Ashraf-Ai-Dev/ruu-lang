@@ -47,7 +47,7 @@ adbt shell am force-stop "$RATE_PKG" >/dev/null 2>&1 || true
 adbt uninstall "$RATE_PKG" > "$SHOTS/rate-uninstall.txt" 2>&1 || true
 src=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 harness=${GITHUB_SHA:-unknown}
-{ echo "# rate harness=$harness source=$src rate_apk=$(shasum "$RATE_APK" 2>/dev/null | cut -d' ' -f1) run=${GITHUB_RUN_ID:-local}"; cat "$SHOTS/rate-probe.txt"; } > "$SHOTS/rate-probe.txt.hdr" && mv "$SHOTS/rate-probe.txt.hdr" "$SHOTS/rate-probe.txt"
+{ echo "# rate harness=$harness source=$src rate_apk=$(sha256sum "$RATE_APK" 2>/dev/null | cut -d' ' -f1) tool=sha256sum run=${GITHUB_RUN_ID:-local}"; cat "$SHOTS/rate-probe.txt"; } > "$SHOTS/rate-probe.txt.hdr" && mv "$SHOTS/rate-probe.txt.hdr" "$SHOTS/rate-probe.txt"
 cat "$SHOTS/rate-probe.txt"
 grep -q 'rateprobe summary measurements=8 expected=8' "$SHOTS/rate-probe.txt" \
   || fail "the rate probe printed no complete summary, so a class was not measured"
