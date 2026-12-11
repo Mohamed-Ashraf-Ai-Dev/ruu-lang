@@ -1,0 +1,13 @@
+// A string this expression built, handed to a callee that only reads it, has no owner once the call
+// returns: the free belongs right after the call.
+fn take(s: string) -> int64 { return string::byte_len(s) as int64; }
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < NNNN {
+    acc = acc + take(to_string(i));
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}
