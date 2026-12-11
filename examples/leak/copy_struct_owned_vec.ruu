@@ -1,0 +1,28 @@
+// A RECORD COPIED OUT OF A VEC, WITH AN OWNED VEC FIELD. One shape call per iteration, n from argv.
+// The rule: a copy of a record owns its own copy of every owned field, and that copy is freed when
+// the copy dies. There is no string in this shape and no call: the owned field is a Vec<int32> of
+// three elements, so a leak here is the copy clone (sizeof(struct) per copy) plus the field never
+// being freed, and a call-position fix cannot reach either.
+//
+// TWO COUNTERS, TWO CLASSES, ON THIS ONE PROGRAM: the malloc shim (mtrack_live.c) counts the
+// character and buffer blocks it can see, and the allocation-site counter (RUU_SITE_INSTR) counts
+// the aggregate blocks that never go through malloc. On 9fd4f3a8 the site counter reads 2 live
+// aggregate blocks per iteration for this shape. Quote one counter's number with its class, never
+// across counters: a "9 blocks a call" from the shim and a "2 blocks" from the sites are the same
+// program measured twice, not a disagreement.
+struct Item { n: int64, xs: Vec<int32> }
+
+fn structcopy(n: int32) {
+  let items: Vec<Item> = Vec::from([Item { n: 1, xs: Vec::from([1 as int32, 2 as int32, 3 as int32]) }]);
+  let copy = items[0];
+  if copy.n == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0;
+  while i < n { structcopy(i); i += 1; }
+  print("done copy-struct-owned-vec {n}");
+  return core::ok(());
+}
