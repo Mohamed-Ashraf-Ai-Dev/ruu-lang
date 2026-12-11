@@ -385,6 +385,7 @@ if (invokedDirectly) {
   // ---- hand-written programs ----
   if (opts.programs.length) {
     let bad = 0;
+    let invalid = 0;
     const fired = new Set();
     const show = (r) => (r.status === 0 ? 'ok' : `exit ${r.status}${r.trap ? ` trap ${r.trap.message}` : ''}`);
     for (const prog of opts.programs) {
@@ -407,12 +408,19 @@ if (invokedDirectly) {
         if (entry) { fired.add(entry.id); console.log(`  KNOWN ${entry.id} [${f.target}]: ${f.detail}`); continue; }
         console.log(`  ${tag} ${f.cls}${f.target ? ` [${f.target}]` : ''}: ${f.detail}`);
         if (f.cls !== 'invalid') bad++;
+        else invalid++;
       }
       const d = join(opts.out, `program-${file.split('/').pop().replace(/\.ruu$/, '')}`);
       mkdirSync(d, { recursive: true });
       writeFileSync(join(d, 'meta.json'), JSON.stringify({ program: file, refused: res.refused, findings: res.findings, interp: res.ref ? { exit: res.ref.status, lines: linesOf(res.ref.stdout), trap: res.ref.trap } : null, backends: Object.fromEntries(Object.entries(res.backends ?? {}).map(([b, r]) => [b, { exit: r.status, lines: linesOf(r.stdout), trap: r.trap }])) }, null, 2));
     }
-    console.log(`\n${opts.programs.length} hand-written program(s) x backends ${opts.backends.join(',')}: ${bad ? `${bad} finding(s)` : 'no findings'}`);
+    console.log(`\n${opts.programs.length} hand-written program(s) x backends ${opts.backends.join(',')}: ${bad ? `${bad} finding(s)` : 'no findings'}${invalid ? `, ${invalid} refused by the front end` : ''}`);
+    // A program that is meant to be valid and is refused by the front end is a defect in the corpus
+    // or in the generator, not a divergence, and it tested nothing. It used to leave exit 0 behind.
+    if (invalid) {
+      console.log(`INVALID: ${invalid} program(s) were refused by the front end, so those slots tested nothing.`);
+      process.exit(2);
+    }
     process.exit(bad ? 1 : 0);
   }
   const seen = new Map();
@@ -503,6 +511,13 @@ if (invokedDirectly) {
   if (counts.dropped > 0) {
     for (const d of dropList.slice(0, 10)) console.log(`DROPPED seed ${d.seed}: ${d.name}: ${d.error}${d.stack ? ` [${d.stack}]` : ''}`);
     console.log(`DROPPED: ${counts.dropped} unit draw(s) threw while generating, so those constructs were never tested. Fix the generator; a run that drops units is not evidence about them.`);
+    process.exit(2);
+  }
+  // Same rule for a generated budget: an invalid program is a corpus defect and a slot that tested
+  // nothing, and the run that reported `clean 96 ... invalid 1` exited 0 over it. Exit 2 makes it
+  // the harness's fault, which is where the fix is.
+  if (counts.invalid > 0) {
+    console.log(`INVALID: ${counts.invalid} generated program(s) were refused by the front end, so those slots tested nothing. A generated program is meant to be valid; fix the generator.`);
     process.exit(2);
   }
   process.exit(counts.findings ? 1 : 0);

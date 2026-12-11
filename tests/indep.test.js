@@ -12,7 +12,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as M from '../tools/indep/model.mjs';
-import { genProgram, UNIT_NAMES } from '../tools/indep/gen.mjs';
+import { genProgram, assemble, UNIT_NAMES } from '../tools/indep/gen.mjs';
 import { CASES, runCases } from '../tools/indep/neg.mjs';
 import { vsModel, vsRef, vsRefusal, runInterp, check, parseTrap } from '../tools/indep/run.mjs';
 
@@ -185,4 +185,51 @@ test('the fast budget draws every unit type at least once', () => {
   }
   const missing = UNIT_NAMES.filter((n) => !seen.has(n));
   assert.deepEqual(missing, [], `the fast budget never drew ${missing.join(', ')}, so the run is not evidence about them`);
+});
+
+// A unit drawn twice used to emit its shared helper twice. Two copies of `fn opaque128` in one
+// program is a duplicate declaration: the front end refuses the whole program with E0102, so the
+// slot tested nothing - and the run still reported a clean corpus with `invalid 1` beside it.
+// Seed 5010 is the program that first showed it (i128#1 and i128#2, both emitting `opaque128`).
+//
+// The per-unit test above cannot see this: it draws one unit at a time, so the collision is only
+// reachable from a budget. Measured over seeds 5000..5999 on the unfixed tree: 205 of 1000
+// programs carried an identical duplicate declaration, and no program carried two declarations
+// that differed under the same name, so deduping the text is enough to close the class.
+test('generator: a unit drawn twice declares its shared helper once, and the program is accepted', () => {
+  const p = genProgram(5010, { units: 3 });
+  assert.deepEqual(p.units.map((u) => String(u.name).split('#')[0]), ['leakstr', 'i128', 'i128']);
+  const decls = p.source.split('\n').filter((l) => l.startsWith('fn opaque128('));
+  assert.equal(decls.length, 1, `the shared helper is declared once, not ${decls.length} times`);
+  const f = join(dir, 'dup-decl.ruu');
+  writeFileSync(f, p.source);
+  const c = check(f, 30000);
+  assert.equal(c.status, 0, `the program is accepted: ${c.stderr.split('\n')[0]}`);
+  const r = runInterp(f, dir, 30000);
+  assert.equal(vsModel(r, p.expected), null, 'and it prints exactly what the model says');
+});
+
+test('generator: assemble emits an identical declaration once, and keeps every distinct one', () => {
+  const shared = 'fn h() -> int64 { return 1; }';
+  const src = assemble([
+    { decls: ['import std::io;', shared], src: 'fn a() {}', call: '  a();' },
+    { decls: ['import std::io;', shared], src: 'fn b() {}', call: '  b();' },
+    { decls: ['fn h2() -> int64 { return 2; }'], src: 'fn c() {}', call: '  c();' },
+  ]);
+  assert.equal(src.split('fn h()').length - 1, 1, 'one copy of the shared declaration');
+  assert.equal(src.split('fn h2()').length - 1, 1, 'a distinct declaration is kept');
+  assert.equal(src.split('import std::io;').length - 1, 1, 'one copy of the import');
+  assert.ok(src.indexOf('import std::io;') < src.indexOf('fn h()'), 'imports come first');
+  // A unit's decls are line fragments. Two `}` lines inside one block are structure, and a dedupe
+  // that works on lines deletes the second one: that is exactly what a first attempt did, and it
+  // left 18 of 101 generated programs with a function that never closed.
+  const block = assemble([{
+    decls: ['fn f() -> int64 {', '  return 1;', '}', 'fn g() -> int64 {', '  return 2;', '}'],
+    src: 'fn a() {}',
+    call: '  a();',
+  }]);
+  assert.equal(block.split('\n').filter((l) => l === '}').length, 3, 'two block closers and main\'s');
+  const bf = join(dir, 'block.ruu');
+  writeFileSync(bf, block);
+  assert.equal(check(bf, 30000).status, 0, 'and the block is still accepted');
 });
