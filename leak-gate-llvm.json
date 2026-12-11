@@ -1,0 +1,96 @@
+{
+  "n": 100000,
+  "threshold": 8,
+  "rows": [
+    {
+      "backend": "llvm",
+      "shape": "vecint",
+      "expect": "freed",
+      "what": "Vec<int32> local, 8 pushes, dropped",
+      "peakN": 9826304,
+      "peak2N": 9781248,
+      "perIter": -0.45056
+    },
+    {
+      "backend": "llvm",
+      "shape": "vecgrow",
+      "expect": "freed",
+      "what": "Vec<int32> grown to 64, old buffers dropped",
+      "peakN": 9748480,
+      "peak2N": 9826304,
+      "perIter": 0.77824
+    },
+    {
+      "backend": "llvm",
+      "shape": "string",
+      "expect": "freed",
+      "what": "concat string compared right away",
+      "peakN": 9936896,
+      "peak2N": 9793536,
+      "perIter": -1.4336
+    },
+    {
+      "backend": "llvm",
+      "shape": "vecstring",
+      "expect": "freed",
+      "what": "Vec<string> with one push",
+      "peakN": 9748480,
+      "peak2N": 9715712,
+      "perIter": -0.32768
+    },
+    {
+      "backend": "llvm",
+      "shape": "structstring",
+      "expect": "freed",
+      "what": "struct holding a string",
+      "peakN": 9814016,
+      "peak2N": 9875456,
+      "perIter": 0.6144
+    },
+    {
+      "backend": "llvm",
+      "shape": "closurevec",
+      "expect": "freed",
+      "what": "closure capturing a Vec",
+      "peakN": 9781248,
+      "peak2N": 9797632,
+      "perIter": 0.16384
+    },
+    {
+      "backend": "llvm",
+      "shape": "movevec",
+      "expect": "freed",
+      "what": "move closure capturing a Vec (original and copy)",
+      "peakN": 9838592,
+      "peak2N": 9752576,
+      "perIter": -0.86016
+    },
+    {
+      "backend": "llvm",
+      "shape": "vecvec",
+      "expect": "freed",
+      "what": "Vec<Vec<int32>> holding one inner Vec",
+      "peakN": 9895936,
+      "peak2N": 9883648,
+      "perIter": -0.12288
+    },
+    {
+      "backend": "llvm",
+      "shape": "stringarg",
+      "expect": "freed",
+      "what": "a fresh concat string passed to a function",
+      "peakN": 9662464,
+      "peak2N": 9760768,
+      "perIter": 0.98304
+    },
+    {
+      "backend": "llvm",
+      "shape": "veccallback",
+      "expect": "freed",
+      "what": "a Vec passed to a closure",
+      "peakN": 9830400,
+      "peak2N": 9863168,
+      "perIter": 0.32768
+    }
+  ]
+}

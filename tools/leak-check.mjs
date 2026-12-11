@@ -42,8 +42,9 @@ const threshold = 8; // bytes per iteration a freed shape may still show
 // request: one pair at n and 2n, which resolves regressions above roughly 100 B/iteration and
 // reports everything below that as zero - a lower bound, not a claim. The slow tier is one large
 // pair, 500,000 against 1,000,000, on llvm only, for the shapes registered as freed; that is the
-// tier whose zero is a claim. Both directions were measured on the stringloop shape, which leaks
-// 27.2 B/iteration: zero in the fast tier, a failure in the slow tier.
+// tier whose zero is a claim. Both directions were measured on a shape that leaks 27.2 B/iteration
+// (`stringloop`, which lives in examples/leak/leakcheck.ruu and has no row in the table): zero in
+// the fast tier, a failure in the slow tier.
 const tier = argOf('tier', 'fast');
 const requireFreed = argOf('require-freed', '').split(',').filter(Boolean);
 if (tier === 'slow') { only = only || 'llvm'; n = Number(argOf('n', '500000')); }
