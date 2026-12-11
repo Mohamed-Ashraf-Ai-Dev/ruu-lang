@@ -24,6 +24,26 @@
 // MORE than that, and those belong to a second owner; they are measured here and gated when that owner
 // is settled, not before.
 //
+// THE CALL-SITE CONTROL, and what it says about each position. A scratch copy of the compiler was
+// patched to free every string ARGUMENT after a user call - the wrong free the caller-side work would
+// emit if the callee kept the pointer - and every mode was run at n=2000. Column 3 is what the mode
+// prints under that tree, against its clean reading:
+//   ctl-local  acc 18890 bad 0     unchanged: no call takes the string, nothing is freed
+//   ctl-read   acc 18890 bad 0     unchanged: the callee reads the length BEFORE the free, and the
+//                                  caller reads nothing after the call
+//   field      acc 18890 bad 0     unchanged: the struct dies inside the callee
+//   vec        acc 2000  bad 0     unchanged: the vec dies inside the callee
+//   return     acc 18835 bad 0     CHANGED: the caller reads len(h.s) AFTER the call and got a
+//                                  different length off the released block. Its bad stayed 0 only
+//                                  because that mode compares lengths and not bytes.
+//   closure    acc 18890 bad 0     unchanged: the closure is called inside the callee
+//   combined   acc 18835 bad 10    CHANGED: its byte comparison fired on every iteration
+// So the positions that read through the caller's block after the call returns are the returned slot
+// and the combined row - those need the copy before a caller free is safe. field, vec and closure keep
+// the pointer only until the callee returns, so the caller's free after the call does not reach them.
+// A zero in column 3 means "this mode did not observe corruption", NOT "this position is safe": return
+// proves that distinction, because its own accumulator moved while its bad counter did not.
+//
 // usage: ownership <mode> <n>
 struct Holder {
   s: string,
