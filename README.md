@@ -181,7 +181,8 @@ afterwards. docs/STDLIB.md has the full list, the error codes and the rounding r
 program lives in: `ruu run ~/apps/thing/main.ruu` from your home gives `fs::` your home, so a
 path next to the program is not found. That is deliberate - it is what a built artifact does,
 and it makes a program behave the same from source and from a shipped binary - but run it from
-the directory you want it to see. `--fs-root=<dir>` allows another directory
+the directory you want it to see (`--fs-root=program` asks for the program's own directory).
+`--fs-root=<dir>` allows another directory
 and `--fs-open` allows the whole filesystem. A built program is confined the same way,
 but to the working directory it is started in (or the `--fs-root` baked in at build time):
 `..` cannot climb out and an absolute path outside that root is refused.

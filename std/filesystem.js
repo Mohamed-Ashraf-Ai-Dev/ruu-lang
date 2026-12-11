@@ -88,10 +88,18 @@ export function register(reg) {
     return p;
   };
 
+  // Where the program is looking, for a message about a path that was not found. The path in
+  // the message is the one the program wrote, not the one that was tried, so a file sitting
+  // next to the source still reads as "does not exist" and the reader has no way to see why.
+  const rootNote = () => {
+    if (!reg.fsRoot) return '';
+    try { return ` (fs:: is rooted at ${resolve(reg.fsRoot)})`; } catch { return ''; }
+  };
+
   // Maps a Node error to one of the stable codes above.
   const ioErr = (e, path) => {
     const code = e && e.code;
-    if (code === 'ENOENT') return ['fs::not_found', `no such file or directory: ${path}`];
+    if (code === 'ENOENT') return ['fs::not_found', `no such file or directory: ${path}${rootNote()}`];
     if (code === 'EEXIST') return ['fs::exists', `already exists: ${path}`];
     if (code === 'ENOTDIR') return ['fs::not_a_dir', `not a directory: ${path}`];
     if (code === 'EISDIR' || code === 'ERR_FS_EISDIR') return ['fs::is_dir', `is a directory: ${path}`];
