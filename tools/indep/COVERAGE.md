@@ -642,6 +642,14 @@ sees before shipping, while js accepts it and dies inside its own runtime after 
 Ruu program dying with a message from the host language: no `runtime error [code]`, no position, no
 Ruu framing at all.
 
+The rule this lane holds every divergence to, and it applies to the next one before it is found: **a
+backend may not print an answer the interpreter did not print, and may not print a partial answer
+and then fail.** Failing is allowed - refusing at build, trapping, exiting non-zero - because a
+refusal the author sees is not the same defect as a wrong answer. Printing something the model and
+the interpreter do not agree with is never allowed, and printing a prefix of an answer before dying
+is the same defect wearing a partial answer. That property is the half of each pin that stays after
+a fix; the measured behaviour beside it is the half that turns over.
+
 Each is pinned twice. A property that stays true after the fix (js may never print an answer the
 interpreter did not, and may never print a partial answer and then fail) and the current measured
 behaviour, which is meant to be turned over by the fix. The first divergence is also in

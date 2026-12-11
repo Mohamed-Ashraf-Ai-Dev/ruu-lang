@@ -32,7 +32,17 @@ called a pair clean when the bytes matched. It recorded neither the line count n
 was the one the model expects, so the emptiest possible run passed. Every row now carries both, and a
 mismatch fails the sweep.
 
-The three rules are one object seen three ways: the instrument must be able to tell you what it
+## The fourth rule: a backend may not print an answer the interpreter did not
+
+**A compiled backend may refuse a program at build or trap at run; it may not print output the
+interpreter did not print, and it may not print a prefix of an answer and then fail.**
+
+Failing loudly is a defect of its own kind - it is visible to the author before they ship - but a
+wrong or partial answer is silent. This is the property half of every divergence pin in
+tests/js_divergences.test.js and tests/contract_name_matrix.test.js: the measured behaviour turns
+over when the fix lands, and this rule does not.
+
+The three rules below are one object seen three ways: the instrument must be able to tell you what it
 looked at, not only that it was satisfied. The differential whose oracle is the generator measures
 the generator. The marker that encodes the failing condition reddens for the search. The sweep that
 records only agreement cannot tell agreement about output from agreement about nothing.
