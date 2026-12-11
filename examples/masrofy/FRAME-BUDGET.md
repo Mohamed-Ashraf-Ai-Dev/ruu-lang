@@ -61,6 +61,16 @@ Every device "remainder" quoted before `99b4f3fb` includes the upload and must n
 work. Host harness remainders are unaffected: there is no blit in that harness, so the 12.6 per cent
 above and the home figure below are app drawing.
 
+## The rule this screen cost us
+
+**A frame request must be justified by a change.** `need_draw` set on a pass where nothing changed is a
+defect in every branch that sets it, not only in the one that showed it first. There are seven places in
+`tick()` that set it (transition, toast, ring, bars, theme, digits, scroll) and each of them now records
+which one it was in `need_why`, printed on every frame line. `tickprobe.ruu` is the standing check: a
+settled app must ask for no frame over 240 ticks, and every animation started from the middle must end
+when the clock advances. Both pass on the host today, which is what makes the emulator's 183 tick-driven
+frames a defect in the state or the delta rather than in the clamps.
+
 ## What the frames are doing
 
 - The statistics screen paints continuously with nothing happening: 191 frames back to back at 52 to
