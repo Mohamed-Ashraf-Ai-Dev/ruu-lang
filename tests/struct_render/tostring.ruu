@@ -1,0 +1,14 @@
+struct Inner { b: int64, s: string }
+struct Outer { a: int64, name: string, inner: Inner, flag: bool }
+
+fn main() {
+  let i: Inner = Inner { b: 2, s: "x" };
+  let o: Outer = Outer { a: 1, name: "Mona", inner: i, flag: true };
+  print(to_string(o));
+  print(to_string(i));
+  let o2: Outer = Outer { a: 1, name: "Mona", inner: Inner { b: 2, s: "x" }, flag: true };
+  print(to_string(o == o2));
+  var v: Vec<Inner> = Vec::new();
+  v.push(i);
+  print(to_string(v));
+}
