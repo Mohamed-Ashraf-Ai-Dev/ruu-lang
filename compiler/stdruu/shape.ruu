@@ -393,20 +393,24 @@ var mo_hit: int64 = 0;
 var mo_miss: int64 = 0;
 
 pub fn memo_stats() -> string {
-  return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_t.len() as int64);
+  return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_t.len() as int64) + " w_hits=" + to_string(mw_hit) + " w_misses=" + to_string(mw_miss) + " w_entries=" + to_string(mw_t.len() as int64);
 }
 
-fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Lay {
+// The memo slot for a layout, filling it on a miss; -1 when the string is too long for the memo or
+// the memo is full, and the caller then lays it out and keeps nothing.
+//
+// The hit path allocates nothing at all: the triples stay in mo_flat where the memo put them and a
+// caller reads them through the accessors below. The previous hit path built a fresh Vec and copied
+// every triple into it, which meant a cached frame paid for a miss minus the shaping - 115
+// allocations a frame on the probe's eight text runs, for a layout that had not changed since the
+// first frame. The copy bought nothing: the triples are already absolute and already there.
+fn lay_slot(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> int64 {
   let fp = ttf::face_identity(f.data, f.face);
   var i: uint64 = 0;
   while i < mo_t.len() {
     if mo_fp[i] == fp && mo_px[i] == px && mo_xr[i] == x_right && mo_yb[i] == y_base && mo_t[i] == s {
       mo_hit += 1;
-      var gg: Vec<int64> = Vec::new();
-      var k = mo_off[i];
-      let e = k + mo_len[i];
-      while k < e { gg.push(mo_flat[k as uint64]); k += 1; }
-      return Lay { g: gg, w: mo_w[i] };
+      return i as int64;
     }
     i += 1;
   }
@@ -419,8 +423,37 @@ fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -
     var j: uint64 = 0;
     while j < r.g.len() { mo_flat.push(r.g[j]); j += 1; }
     mo_w.push(r.w);
+    return (mo_t.len() as int64) - 1;
   }
-  return r;
+  return 0 - 1;
+}
+
+// A slot's triples, read where they are stored. slot < 0 answers 0, so a caller that could not be
+// cached draws nothing rather than indexing the memo.
+pub fn lay_count(slot: int64) -> int64 {
+  if slot < 0 { return 0; }
+  return mo_len[slot as uint64] / 3;
+}
+pub fn lay_gid(slot: int64, i: int64) -> int64 { return mo_flat[(mo_off[slot as uint64] + i * 3) as uint64]; }
+pub fn lay_dx(slot: int64, i: int64) -> int64 { return mo_flat[(mo_off[slot as uint64] + i * 3 + 1) as uint64]; }
+pub fn lay_dy(slot: int64, i: int64) -> int64 { return mo_flat[(mo_off[slot as uint64] + i * 3 + 2) as uint64]; }
+pub fn lay_slot_width(slot: int64) -> int64 {
+  if slot < 0 { return 0; }
+  return mo_w[slot as uint64];
+}
+
+// The layout as a Vec, for a caller that wants the triples to keep. This is the only path in this
+// file that builds one, and nothing on a frame calls it: a draw reads the slot through the
+// accessors instead.
+fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Lay {
+  let slot = lay_slot(f, s, x_right, y_base, px);
+  if slot < 0 { return lay_rtl_raw(f, s, x_right, y_base, px); }
+  let off = mo_off[slot as uint64];
+  let n = mo_len[slot as uint64];
+  var gg: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < n { gg.push(mo_flat[(off + i) as uint64]); i += 1; }
+  return Lay { g: gg, w: mo_w[slot as uint64] };
 }
 pub fn layout_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Vec<int64> {
   return lay_rtl(f, s, x_right, y_base, px).g;
@@ -465,17 +498,54 @@ pub fn layout_ltr(f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: in
 
 // Width (fp) of an RTL line: the same layout the draw uses, so the number and the ink agree.
 pub fn measure_rtl(f: &ttf::Font, s: string, px: int64) -> int64 {
-  return lay_rtl(f, s, 0, 0, px).w;
+  // It reads the width off the memo slot and copies nothing: a width is measured once per text run
+  // per frame, and the layout behind it is the same one the draw uses, so the answer is already in
+  // the memo after the first frame. Reading the field off a temporary, as this used to, drops the
+  // struct without freeing the Vec it owns.
+  let slot = lay_slot(f, s, 0, 0, px);
+  if slot >= 0 { return mo_w[slot as uint64]; }
+  // Not cacheable (too long, or the memo is full): lay it out, take the number, keep nothing.
+  let lay = lay_rtl_raw(f, s, 0, 0, px);
+  return lay.w;
 }
 
 // Width (fp) of an LTR line: the same layout draw_ltr places, so the number and the ink agree.
+// ---- the measured-width memo, left to right ----
+// A width is what every layout asks for before it draws: the kit measures a text run to place it,
+// and it measures the same run again on the next frame. The measure answered by building a code
+// point vector, a glyph vector and a positioning table, then throwing all three away for one
+// number - 603 allocations a frame on the probe's eight Latin runs. A width is pure for a (face,
+// px, string), so the number is kept, and a hit allocates nothing.
+//
+// It is a separate memo from the RTL layout memo on purpose: that one keeps glyphs, this one keeps
+// a number, and a width-only entry in the layout memo would answer a later layout query with no
+// glyphs at all.
+var mw_t: Vec<string> = Vec::new();
+var mw_fp: Vec<int64> = Vec::new();
+var mw_px: Vec<int64> = Vec::new();
+var mw_w: Vec<int64> = Vec::new();
+var mw_hit: int64 = 0;
+var mw_miss: int64 = 0;
+
 pub fn measure_ltr(f: &ttf::Font, s: string, px: int64) -> int64 {
+  let fp = ttf::face_identity(f.data, f.face);
+  var i: uint64 = 0;
+  while i < mw_t.len() {
+    if mw_fp[i] == fp && mw_px[i] == px && mw_t[i] == s {
+      mw_hit += 1;
+      return mw_w[i];
+    }
+    i += 1;
+  }
+  mw_miss += 1;
   // Both Vecs are built here and neither is handed out, so both are released at the end of this
-  // body. Before this they were not: a measure leaked the codepoint Vec and the glyph Vec on every
-  // call, which is 20.00 blocks / 1,412.00 B per measure on the host.
+  // body; they are built once per (face, px, string) now instead of once per frame.
   let cps = codepoints(s);
   let gl = ltr_glyphs(f, &cps);
   let w = ttf::gpos_place(f, &gl, px, false).w;
+  if mw_t.len() < MEMO_MAX as uint64 && string::char_len(s) as int64 <= MEMO_MAX_CHARS {
+    mw_t.push(s); mw_fp.push(fp); mw_px.push(px); mw_w.push(w);
+  }
   return w;
 }
 
