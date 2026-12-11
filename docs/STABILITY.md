@@ -111,8 +111,9 @@ as usable with a fallback, not as load-bearing.
   `--cap=env`, baked in at build time on `llvm` and `wasm` (docs/REFERENCE.md). Without the
   grant they trap with `os::denied`. This is an allow-list for the program's own calls, not a
   sandbox.
-- **Native and wasm free every allocation shape the leak check measures: ten shapes, zero on
-  both backends.** The `llvm` and `wasm` backends
+- **Native and wasm free every allocation shape the leak check registers as freed: ten of the
+  thirteen shapes it measures, zero on both backends.** The other three are registered as `leaks`
+  with their numbers in `tools/leak/shapes.mjs`, so the table states them instead of hiding them. The `llvm` and `wasm` backends
   share one lowering. They free plain string temporaries, and, for `Vec` of `int`, `uint`,
   `float` or `bool`: locals in function bodies and loop bodies, including on `return`,
   `break` and `continue` exits; the copies made when an aliased read is bound by `let`; and
@@ -155,8 +156,8 @@ as usable with a fallback, not as load-bearing.
   peak growth, so the claim that they are freed is asserted on every run and does not depend on a
   figure in this file. A string passed to a plain function measures nothing per iteration and leaves
   wasm memory flat too, so the figure this file used to quote for it was before the string fixes.
-  `tools/leak-check.mjs` now carries all ten shapes and fails on a freed one above 8 B per
-  iteration; `tests/leak_zero.test.js` runs the same shapes on both backends and fails on a single
+  `tools/leak-check.mjs` now carries every shape in `tools/leak/shapes.mjs` and fails on a freed
+  one above 8 B per iteration; `tests/leak_zero.test.js` runs the same shapes on both backends and fails on a single
   byte of wasm growth.
 
   **How a per-iteration rate is measured.** The rate is the difference between two large
