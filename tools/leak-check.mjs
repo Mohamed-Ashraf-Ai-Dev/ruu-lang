@@ -102,6 +102,14 @@ const threshold = 8; // RSS backstop: bytes per iteration a freed shape may stil
 //     dodge a false alarm; the cure for a false alarm is a true declared number, not a looser factor.
 // Measured on 7ee7631f, llvm, host x86_64 linux, at n=100,000 unless the row says otherwise.
 const QUANTUM = 16;
+
+// TWO READINGS, NOT ONE, WHEN A DECLARED LEAK MEASURES LESS THAN IT DECLARES. A declared leak below its
+// floor is not automatically a harness failure: it is either the instrument losing the block, or the
+// leak having been fixed, and the second one means the expectation has to move. The count alone cannot
+// say which, so the verdict says both out loud instead of naming only the first. Measured on a scratch
+// tree where the frame-cell take landed: three rows went from leak to flat and this message was the
+// only thing standing between that and a re-declaration that would have hidden it.
+const VACUOUS = ': either the instrument lost it, or the leak was fixed and THIS EXPECTATION MUST MOVE';
 // The exact counter's assertion is EQUALITY, not a bar: identical [blocks, bytes] at n and 2n. There
 // is no noise to clear and no threshold for anyone to move, which is the whole reason it is the
 // sensitive measure. A declared-leak row asserts its measured slope instead (floor, floorBlocks).
@@ -818,10 +826,10 @@ if (json) {
       : (r.expect === 'leak' || r.expect === 'retained')
         ? (r.blocksDelta !== r.declBlocks * n
           ? (r.blocksDelta < r.declBlocks * n
-            ? (r.expect === 'leak' ? `LEAK MISSING (${r.blocksDelta} blocks over n, declared ${r.declBlocks * n})` : `RETENTION LOST (${r.blocksDelta} blocks over n, declared ${r.declBlocks * n})`)
+            ? (r.expect === 'leak' ? `LEAK MISSING (${r.blocksDelta} blocks over n, declared ${r.declBlocks * n})${VACUOUS}` : `RETENTION LOST (${r.blocksDelta} blocks over n, declared ${r.declBlocks * n})${VACUOUS}`)
             : (r.expect === 'leak' ? `LEAK GREW (${r.blocksDelta} blocks over n, declared ${r.declBlocks * n})` : `RETENTION GREW (${r.blocksDelta} blocks over n, declared ${r.declBlocks * n})`))
           : r.bytesPer < r.declBytes - QUANTUM
-            ? (r.expect === 'leak' ? `LEAK MISSING (${r.bytesPer.toFixed(2)} B under ${r.declBytes} - ${QUANTUM})` : `RETENTION LOST (${r.bytesPer.toFixed(2)} B under ${r.declBytes} - ${QUANTUM})`)
+            ? (r.expect === 'leak' ? `LEAK MISSING (${r.bytesPer.toFixed(2)} B under ${r.declBytes} - ${QUANTUM})${VACUOUS}` : `RETENTION LOST (${r.bytesPer.toFixed(2)} B under ${r.declBytes} - ${QUANTUM})${VACUOUS}`)
             : r.bytesPer > r.declBytes + QUANTUM
               ? (r.expect === 'leak' ? `LEAK GREW (${r.bytesPer.toFixed(2)} B over ${r.declBytes} + ${QUANTUM})` : `RETENTION GREW (${r.bytesPer.toFixed(2)} B over ${r.declBytes} + ${QUANTUM})`)
               : (r.expect === 'leak' ? `leak, declared (${r.declBlocks} blocks, ${r.declBytes} B per iteration)` : `retained, declared (${r.declBlocks} blocks, ${r.declBytes} B per iteration)`))
