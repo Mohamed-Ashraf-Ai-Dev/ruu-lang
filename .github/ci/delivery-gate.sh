@@ -38,7 +38,33 @@ while [ "$i" -lt "$tries" ]; do
       case "$jid" in
         ""|null|*[!0-9]*) echo "::error::the bench job is green but its job id reads [$jid], so its verdict cannot be read and this APK is not a delivery"; exit 1;;
       esac
-      verdict=$(gh api "repos/$repo/actions/jobs/$jid/logs" 2>/dev/null | grep -o 'bench-verdict [^ ]* role=[a-z]* state=[A-Z]*' | grep 'role=require' | tail -1 || true)
+      # THE FOURTH BLINDNESS, and the first one where the gate blamed the bench for its own read.
+      # gh refuses to print a response body that carries terminal escape sequences unless it is asked
+      # to, and the bench job's log carries them: the workflow echoes each step's run block, colour
+      # codes included. This read piped gh's stdout into grep and threw its stderr away, so the refusal
+      # arrived as an empty string, fell into the refusal branch below, and refused a green bench job
+      # as "not role=require state=PASS" on run 48682863759 - the bench had printed its verdict and the
+      # gate never saw it. A read failure and a bad verdict are two different facts and the gate now
+      # says which one it hit.
+      log=$(mktemp); err=$(mktemp)
+      if ! gh api --allow-escape-sequences "repos/$repo/actions/jobs/$jid/logs" > "$log" 2> "$err"; then
+        # An older gh has no such flag. The plain read is tried once; if it also produces nothing, the
+        # gate reports the read as failed rather than as a verdict it did not like.
+        gh api "repos/$repo/actions/jobs/$jid/logs" > "$log" 2> "$err" || true
+      fi
+      if [ ! -s "$log" ]; then
+        echo "::error::the bench job $jid is green but its log could not be read, so its verdict cannot be read and this APK is not a delivery - this is the gate's read failing, not the bench failing"
+        echo "the read said: $(head -c 400 "$err" | tr '\n' ' ')"
+        rm -f "$log" "$err"
+        exit 1
+      fi
+      verdict=$(grep -o 'bench-verdict [^ ]* role=[a-z]* state=[A-Z]*' "$log" | grep 'role=require' | tail -1 || true)
+      if [ -z "$verdict" ]; then
+        echo "::error::the bench job $jid is green and its log was read ($(wc -l < "$log") lines) but carries no 'bench-verdict ... role=require' line, so this APK is not a delivery"
+        rm -f "$log" "$err"
+        exit 1
+      fi
+      rm -f "$log" "$err"
       case "$verdict" in
         *state=PASS)
           echo "bench on this tree: $st, and the head's own report reads [$verdict]"

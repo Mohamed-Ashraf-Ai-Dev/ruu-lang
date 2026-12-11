@@ -61,6 +61,15 @@ if [ -n "\${GATE_STUB_GARBAGE:-}" ]; then printf '%s\n' '\(.status):\(.conclusio
 case "\$*" in
   *api*logs*)
     if [ -n "\${GATE_STUB_NOLOG:-}" ]; then exit 1; fi
+    # The real gh refuses a body with terminal escape sequences unless --allow-escape-sequences is
+    # passed, and the bench log carries them. A stub that always answers cannot catch a gate that
+    # forgot the flag, which is how that defect reached a delivery run.
+    if [ -n "\${GATE_STUB_ESCAPE:-}" ]; then
+      case "\$*" in
+        *--allow-escape-sequences*) ;;
+        *) printf '%s\n' 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' >&2; exit 1;;
+      esac
+    fi
     printf '%s\n' "\${GATE_STUB_VERDICT:-bench-verdict 0855e3678d27 role=require state=PASS}"
     exit 0;;
 esac
@@ -96,6 +105,11 @@ gate_case() { # name, payload, expected exit
         *"not a state this gate knows"*) ;;
         *) echo "FAIL gate-run $name fell through instead of failing: $out"; failed=$((failed + 1));;
       esac;;
+    green-nolog)
+      case "$out" in
+        *"the gate's read failing, not the bench failing"*) ;;
+        *) echo "FAIL gate-run $name refused without naming the read as the failure: $out"; failed=$((failed + 1));;
+      esac;;
   esac
 }
 
@@ -106,6 +120,15 @@ gate_case green "$green" 0
 export GATE_STUB_VERDICT='bench-verdict 0855e3678d27 role=skip state=SKIPPED'
 gate_case green-skip "$green" 1
 unset GATE_STUB_VERDICT
+# The log carries escape sequences, as the bench job's does. The gate has to ask gh for the body, and a
+# gate that does not ask gets nothing and refuses a green bench. This case is the regression test for
+# run 48682863759, where exactly that happened and the gate reported it as a bad verdict.
+export GATE_STUB_ESCAPE=1
+gate_case green-escapes "$green" 0
+unset GATE_STUB_ESCAPE
+# A read that fails has to say so. It is a different fact from a verdict the gate did not like, and the
+# refusal has to name the read, because blaming the bench for the gate's own blindness is what made the
+# fourth one expensive.
 export GATE_STUB_NOLOG=1
 gate_case green-nolog "$green" 1
 unset GATE_STUB_NOLOG
