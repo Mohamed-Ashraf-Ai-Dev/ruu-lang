@@ -998,7 +998,12 @@ function withCtx(g, name, f) {
 function stringBorrowArg(g, callNode, i) {
   const c = callNode && callNode.callee;
   if (!c || c.type !== 'Path' || !Array.isArray(c.segments)) return false;
-  const decl = g.fnByName?.get(qkey(g, c.segments));
+  return stringBorrowArgForDecl(g, g.fnByName?.get(qkey(g, c.segments)), i);
+}
+// The same proof when the callee is known as a declaration rather than as a path - a method, whose
+// call site names it through a field. `i` is the DECLARATION's parameter index, so a method's first
+// non-self argument is 1.
+function stringBorrowArgForDecl(g, decl, i) {
   if (!decl || !decl.body) return false;
   const cls = classifyParamNode(decl, i, (call) => {
     const cc = call && call.callee;
@@ -1023,12 +1028,12 @@ function stringBorrowArg(g, callNode, i) {
 // a ptr string, and the callee's parameter is proved a borrow by stringBorrowArg - so the callee does not
 // keep it and does not free it. Anything else is left alone: an argument the callee may store, or one a
 // local still names, is not ours to release. Duplicates are dropped so one block is never freed twice.
-function argFreesAfterCall(g, callNode, vals) {
+function argFreesAfterCall(g, callNode, vals, borrowOf = null) {
   const out = [];
   for (const { i, v, fresh } of vals) {
     if (!fresh || !v || !v.text || v.lty !== 'ptr' || typeName(v.ty) !== 'string') continue;
     if (out.includes(v.text)) continue;
-    if (!stringBorrowArg(g, callNode, i)) continue;
+    if (!(borrowOf ? borrowOf(i) : stringBorrowArg(g, callNode, i))) continue;
     out.push(v.text);
   }
   return out;
@@ -10269,19 +10274,35 @@ FnGen.prototype.call = function (e) {
     } else {
       recv = this.maybeClone(this.expr(e.callee.object)).text; // by-value self is a copy
     }
+    const mArgVals = [];
     const rest = sig.params.slice(1).map((p, i) => {
       let v = this.expr(e.args[i]);
+      const argFresh = !!v.fresh;
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       v = this.maybeClone(v);
+      mArgVals.push({ i, v, fresh: argFresh });
       return `${p.lty} ${v.text}`;
     });
     const args = [`${selfP.lty} ${recv}`, ...rest].join(', ');
+    // A method's call site names it through a field, so the path-based proof cannot see it; the
+    // declaration can. Its parameter 0 is the receiver, so argument i is parameter i + 1.
+    // A method is keyed by its bare name, so the qualified key is tried first and the bare one is
+    // accepted only when the declaration says it is a method OF THIS OWNER. A free function that
+    // happens to share the name must never stand in for the method whose arguments we are judging.
+    let mDecl = this.g.fnByName?.get(`${t.owner}::${t.name}`);
+    if (!mDecl) {
+      const bare = this.g.fnByName?.get(t.name);
+      if (bare && bare.kind === 'method' && bare.owner === t.owner) mDecl = bare;
+    }
+    const mBorrowOf = (i) => stringBorrowArgForDecl(this.g, mDecl, i + 1);
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      for (const ft of argFreesAfterCall(this.g, e, mArgVals, mBorrowOf)) this.ins(`  call void @ruu_rt_free(ptr ${ft})`);
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    for (const ft of argFreesAfterCall(this.g, e, mArgVals, mBorrowOf)) this.ins(`  call void @ruu_rt_free(ptr ${ft})`);
     return new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
   }
   if (t.fn && (t.fn.startsWith('core::') || t.fn.startsWith('reflect::')) && !this.g.fnTypes.get(t.fn) && CORE_LOWERED.has(t.fn)) return this.coreCall(e, t.fn);
@@ -10996,8 +11017,10 @@ FnGen.prototype.callFnValue = function (e) {
   const cname0 = e.callee && e.callee.type === 'Path' && e.callee.segments && e.callee.segments.length === 1 ? e.callee.segments[0] : null;
   const cent0 = cname0 ? this.scope.get(cname0) : null;
   const cdrop = cent0 && cent0.closureDrop;
+  const fArgVals = [];
   const args = fnty.params.map((pt, i) => {
     let v = this.expr(e.args[i]);
+    const argFresh = !!v.fresh;
     if (pt && pt.k === 'opt') v = this.wrapOpt(v, e.args[i], pt);
     if (cdrop && cdrop.has(i) && isVecTy(v.ty)) {
       // The closure frees this Vec. Pass the block itself only when it is provably ours: a fresh
@@ -11016,14 +11039,22 @@ FnGen.prototype.callFnValue = function (e) {
       return `${paramLtys[i]} ${v.text}`;
     }
     v = this.maybeClone(v); // by-value arguments are copies
+    fArgVals.push({ i, v, fresh: argFresh });
     return `${paramLtys[i]} ${v.text}`;
   });
+  // The callee here is known only by its fn type: a closure or a fn parameter, with no body in hand at
+  // the call site. Nothing about that type says whether it keeps the pointer, so no borrow can be
+  // proved and the caller releases nothing. The proof is `false` on purpose, not an omission, and the
+  // stringarg-fnvalue row stays red until a fn type can carry that promise.
+  const fNoBorrowProof = () => false;
   if (retLty === 'void') {
     this.ins(`  call void ${fp}(ptr ${cv.text}${args.length ? ', ' : ''}${args.join(', ')})`);
+    for (const ft of argFreesAfterCall(this.g, e, fArgVals, fNoBorrowProof)) this.ins(`  call void @ruu_rt_free(ptr ${ft})`);
     return new V('void', 'void', null, null);
   }
   const r = this.reg();
   this.ins(`  ${r} = call ${retLty} ${fp}(ptr ${cv.text}${args.length ? ', ' : ''}${args.join(', ')})`);
+  for (const ft of argFreesAfterCall(this.g, e, fArgVals, fNoBorrowProof)) this.ins(`  call void @ruu_rt_free(ptr ${ft})`);
   const rv = new V(retLty, r, typeName(fnty.ret), fnty.ret);
   // A closure whose body builds the string it returns hands the caller that block, exactly as a named
   // function does: the consumers that keep no pointer release it.
