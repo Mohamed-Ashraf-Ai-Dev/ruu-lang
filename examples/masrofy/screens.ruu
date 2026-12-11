@@ -5,6 +5,7 @@ import gfx;
 import ttf;
 import core;
 import ui;
+import stamps;
 import state;
 
 fn money(a: &state::App, n: int64) -> string { return core::fmt_int(n, a.st.arabic); }
@@ -248,17 +249,23 @@ pub fn stats(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: in
     let bh = (vals[i] * 100 / maxv) as int32 * (a.bars_t as int32) / 1000;
     let bx = state::pad() + 24 + (5 - (i as int32)) * bw + (bw - 22) / 2;
     let col = if i == 5 { p.accent } else { p.accent2 };
+    let cst = stamps::on();
+    let ct0 = if cst { stamps::now() } else { 0 as int64 };
     gfx::fill_round_rect(c, bx + dx, base - bh, 22, bh, 8, gfx::with_alpha(col, if i == 5 { 255 } else { 120 }));
     // a month with nothing in it still gets a stub on the axis, so the six months read as a row
     // instead of a chart with holes in it
     if bh < 4 { gfx::fill_round_rect(c, bx + dx + 2, base - 4, 18, 4, 2, gfx::with_alpha(col, 70)); }
+    if cst { stamps::add(5, stamps::now() - ct0); }
     ui::txt_mid(c, f, dx, labels[i], bx + 11, base + 16, 10, p.muted, 2);
     if vals[i] > 0 {
       ui::txt_mid(c, f, dx, money(a, vals[i]), bx + 11, base - bh - 10, 10, p.text, 2);
     }
     i += 1;
   }
+  let hst = stamps::on();
+  let ht0 = if hst { stamps::now() } else { 0 as int64 };
   gfx::hline(c, state::pad() + 12 + dx, base, w - 2 * state::pad() - 24, p.line);
+  if hst { stamps::add(5, stamps::now() - ht0); }
 
   // category breakdown
   let by = cy + ch + 16;
@@ -274,7 +281,10 @@ pub fn stats(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: in
     ui::txt_mid(c, f, dx, money(a, amt), state::pad() + 16, ry + 12, 13, p.text, 0);
     var pc: int64 = 0;
     if total > 0 { pc = amt * 1000 / total; }
+    let bst = stamps::on();
+    let bt0 = if bst { stamps::now() } else { 0 as int64 };
     ui::bar(c, dx, state::pad() + 16, ry + 26, w - 2 * state::pad() - 32, 6, pc, p.track, core::cat_color(c2));
+    if bst { stamps::add(5, stamps::now() - bt0); }
     c2 += 1;
   }
 }

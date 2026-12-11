@@ -1199,12 +1199,35 @@ fn blur_buf(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32>
     kinv.push(65536 - fr0);
     kk0 += 1;
   }
+  // The clamps can only bite where a tap leaves the buffer. For an x whose nine taps all land inside
+  // [0, w-1] the clamp cannot change an index, so the interior of each row and column runs the same
+  // multiplies in the same order on unclamped indices, and the edges keep the clamped loop: identical
+  // pixels, fewer bounds checks in the part of the buffer that is almost all of it.
+  let lo = (0 - koff[0]) as int32;
+  let hi = (w - 2) - koff[8] as int32;
   // Pass 1: horizontal, src -> tmp.
   var yy: int32 = 0;
   while yy < h {
     var xx: int32 = 0;
     while xx < w {
       var ar: int64 = 0; var ag: int64 = 0; var ab: int64 = 0; var aa: int64 = 0;
+      if xx >= lo && xx <= hi {
+        var k: int32 = 0 - 4;
+        while k <= 4 {
+          let kk = (k + 4) as uint64;
+          let i0 = koff[kk] as int32;
+          let fr = kfr[kk];
+          let v0 = src[(yy * w + xx + i0) as uint64];
+          let v1 = src[(yy * w + xx + i0 + 1) as uint64];
+          let wt = kwt[kk];
+          let inv = kinv[kk];
+          ar += wt * (red(v0) as int64 * inv + red(v1) as int64 * fr);
+          ag += wt * (green(v0) as int64 * inv + green(v1) as int64 * fr);
+          ab += wt * (blue(v0) as int64 * inv + blue(v1) as int64 * fr);
+          aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
+          k += 1;
+        }
+      } else {
       var k: int32 = 0 - 4;
       while k <= 4 {
         let kk = (k + 4) as uint64;
@@ -1222,17 +1245,37 @@ fn blur_buf(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32>
         aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
         k += 1;
       }
+      }
       tmp[(yy * w + xx) as uint64] = rgba(blur_clamp_fp(ar), blur_clamp_fp(ag), blur_clamp_fp(ab), blur_clamp_fp(aa));
       xx += 1;
     }
     yy += 1;
   }
-  // Pass 2: vertical, tmp -> out.
+  // Pass 2: vertical, tmp -> out, with the same split on y.
+  let vlo = (0 - koff[0]) as int32;
+  let vhi = (h - 2) - koff[8] as int32;
   yy = 0;
   while yy < h {
     var xx: int32 = 0;
     while xx < w {
       var ar: int64 = 0; var ag: int64 = 0; var ab: int64 = 0; var aa: int64 = 0;
+      if yy >= vlo && yy <= vhi {
+        var k: int32 = 0 - 4;
+        while k <= 4 {
+          let kk = (k + 4) as uint64;
+          let i0 = koff[kk] as int32;
+          let fr = kfr[kk];
+          let v0 = tmp[((yy + i0) * w + xx) as uint64];
+          let v1 = tmp[((yy + i0 + 1) * w + xx) as uint64];
+          let wt = kwt[kk];
+          let inv = kinv[kk];
+          ar += wt * (red(v0) as int64 * inv + red(v1) as int64 * fr);
+          ag += wt * (green(v0) as int64 * inv + green(v1) as int64 * fr);
+          ab += wt * (blue(v0) as int64 * inv + blue(v1) as int64 * fr);
+          aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
+          k += 1;
+        }
+      } else {
       var k: int32 = 0 - 4;
       while k <= 4 {
         let kk = (k + 4) as uint64;
@@ -1249,6 +1292,7 @@ fn blur_buf(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32>
         ab += wt * (blue(v0) as int64 * inv + blue(v1) as int64 * fr);
         aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
         k += 1;
+      }
       }
       out[(yy * w + xx) as uint64] = rgba(blur_clamp_fp(ar), blur_clamp_fp(ag), blur_clamp_fp(ab), blur_clamp_fp(aa));
       xx += 1;
