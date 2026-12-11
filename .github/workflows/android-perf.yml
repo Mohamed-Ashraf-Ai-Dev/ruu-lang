@@ -4,6 +4,11 @@ name: android-perf
 # the time to rebuild the list after a filter change, all on the emulator with the method written
 # down in docs/FRAME-BUDGET.md.
 #
+# The swap and the composite in every number here are SwiftShader software rasterisation on the host
+# CPU: the emulator boots -gpu swiftshader_indirect. A frame time from this workflow is not a phone
+# frame time, and the swap part of a cold start is the emulator's cost rather than the app's. Quote
+# it with that sentence or not at all; docs/FRAME-BUDGET.md has the measured size of that share.
+#
 # This is its own workflow on purpose. The android-emulator workflow is the correctness gate and it
 # runs nightly; a timing run needs a quiet machine and a fixed surface, and its numbers are only
 # comparable against another run of this workflow on the same image. It never gates a merge.
