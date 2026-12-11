@@ -819,6 +819,25 @@ app_stage() {
     return 1
   fi
   echo "app.png is a usable frame of $pkg (pid $pid)" | tee -a "$SHOTS/taps.txt"
+
+  # DID THE KIT PATH DRAW? A screen with text on it cannot say. Both failures below are failures:
+  # the line ABSENT means the app never built a device chain at all (the state before a migration),
+  # and the line with ok=false means a platform that ships Roboto and Noto Arabic resolved no face.
+  # The line goes into taps.txt with the picture, so the number and the frame are one artefact.
+  if [ "${RUU_REQUIRE_KITFACE:-false}" = "true" ]; then
+    local kitline
+    kitline=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'kitface ok=[^ ]* chain=[^ ]* rtl=[^ ]* face=[^ ]* rtlface=[^ ]* px=[^ ]*' | tail -1)
+    if [ -z "$kitline" ]; then
+      echo "::error::$pkg printed no kitface line: it never built a device font chain, so the kit text path was not exercised" | tee -a "$SHOTS/taps.txt"
+      return 1
+    fi
+    echo "kitface: $kitline" | tee -a "$SHOTS/taps.txt"
+    case "$kitline" in
+      *"ok=true"*) ;;
+      *) echo "::error::$pkg resolved no device face ($kitline): this image ships faces, so a fallback here is a failed run" | tee -a "$SHOTS/taps.txt"
+         return 1 ;;
+    esac
+  fi
   return 0
 }
 
