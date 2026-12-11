@@ -1700,7 +1700,7 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
     if (t && t.k === 'tuple') {
       if (!Array.isArray(t.elems) || !t.elems.length) return;
       if (!t.elems.every((e) => e && (e.k === 'prim' || e.k === 'enum'))) return;
-      if (src.type === 'TupleLit') out.push({ index, kind: 'tuple' });
+      if (src.type === 'TupleLit' || src.type === 'Path' || src.type === 'Call') out.push({ index, kind: 'tuple' });
       return;
     }
     // A string field the block itself filled: one predicate decides both the veto above and this
