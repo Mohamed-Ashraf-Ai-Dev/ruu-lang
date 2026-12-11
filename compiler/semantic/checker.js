@@ -138,6 +138,7 @@ class Checker {
     this.enums = new Map();
     this.aliases = new Map();
     this.fns = new Map();
+    this.launderCache = new Map();
     this.consts = new Map();
     this.globals=new Map();
     this.traits = new Map();
@@ -368,6 +369,13 @@ class Checker {
     const cands = new Set(info ? info.variants.keys() : []);
     for (const k of this.methods.get(typeName)?.keys() ?? []) cands.add(k);
     return this.suggest(name, cands);
+  }
+
+  // The scope index that declares `name`, or -1 for a global, a parameter or an unknown name.
+  // Blocks are pushed as the checker enters them, so a deeper index is a block that ends earlier.
+  scopeDepth(name) {
+    for (let i = this.scopes.length - 1; i >= 0; i--) if (this.scopes[i].has(name)) return i;
+    return -1;
   }
 
   lookup(name) {
@@ -2703,6 +2711,70 @@ class Checker {
     return hit;
   }
 
+  // The parameter pairs through which a callee hands a borrow to the caller: (mut, ref) where the
+  // `&mut` parameter's referent is written with the `&` parameter's value, as in
+  // `fn store(out: &mut Vec<&int64>, v: &int64) { out.push(v); }`. The write is a call on the
+  // referent (`out.push(v)`, `out.set(0, v)`) or a field assignment (`h.r = r`). Nothing here
+  // reports; the call site decides, because only the caller knows how long the borrow lives.
+  launderPairs(sig) {
+    if (!sig?.node?.body) return [];
+    const cached = this.launderCache.get(sig.node);
+    if (cached) return cached;
+    const muts = [], refs = [];
+    sig.params.forEach((p, i) => {
+      if (p.ty?.k !== 'ref') return;
+      (p.ty.mut ? muts : refs).push({ name: p.name, i });
+    });
+    const pairs = [];
+    if (muts.length && refs.length) {
+      const rootName = (x) => {
+        let y = x;
+        while (y && ['Index', 'Field', 'Paren', 'Unary'].includes(y.type)) {
+          if (y.type === 'Unary' && y.op !== '*') return null;
+          y = y.object ?? y.expr ?? y.operand;
+        }
+        return y && y.type === 'Path' && y.segments?.length === 1 ? y.segments[0] : null;
+      };
+      // Only the reference itself, never a projection of it: `out.push(v)` stores the borrow,
+      // `totals[i].units += s.units` copies a field and stores nothing.
+      const wholeRef = (x) => {
+        let y = x;
+        while (y && (y.type === 'Paren' || y.type === 'Borrow' || (y.type === 'Unary' && y.op === '*'))) y = y.operand ?? y.expr;
+        return y && y.type === 'Path' && y.segments?.length === 1 ? y.segments[0] : null;
+      };
+      const seen = new Set();
+      const walk = (n) => {
+        if (!n || typeof n !== 'object' || seen.has(n)) return;
+        seen.add(n);
+        if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+        if (n.type === 'Fn') return;
+        if (n.type === 'Call') {
+          const target = rootName(n.callee);
+          const written = muts.find((m) => m.name === target);
+          if (written) {
+            for (const a of n.args ?? []) {
+              const r = refs.find((x) => x.name === wholeRef(a));
+              if (r && !pairs.some((q) => q.mut === written.i && q.ref === r.i)) pairs.push({ mut: written.i, ref: r.i, callee: sig.name });
+            }
+          }
+        }
+        if (n.type === 'Assign') {
+          const target = rootName(n.target);
+          const written = muts.find((m) => m.name === target);
+          const r = written ? refs.find((x) => x.name === wholeRef(n.value)) : null;
+          if (r && !pairs.some((q) => q.mut === written.i && q.ref === r.i)) pairs.push({ mut: written.i, ref: r.i, callee: sig.name });
+        }
+        for (const [k, v] of Object.entries(n)) {
+          if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
+          if (v && typeof v === 'object') walk(v);
+        }
+      };
+      walk(sig.node.body);
+    }
+    this.launderCache.set(sig.node, pairs);
+    return pairs;
+  }
+
   globalBorrowSafe(e){
     const c=e.callee;
     if(c.type==='Field')return !!e.method&&!!this.methods.get(e.method.owner)?.get(e.method.name)?.native;
@@ -2730,6 +2802,30 @@ class Checker {
       if (params[i].k === 'ref' && !params[i].mut && this.fits(t, params[i].inner)) return;
       if (!this.fits(t, params[i])) this.mismatch(params[i], t, a);
     });
+    // A borrow the callee stores into memory the caller owns outlives this call. The callee cannot
+    // see the caller's blocks and the caller cannot see the store, so the pair is refused here when
+    // the borrowed value's block is inside the block that owns the container it is stored in:
+    // `var keep` in an outer block and `var local` in an inner one means `keep` outlives `local`
+    // and the stored reference dangles. When the borrowed value outlives the container, the borrow
+    // genuinely ends first and the call stays legal.
+    {
+      const sig = e.callee?.type === 'Path' && Array.isArray(e.callee.segments) ? this.fns.get(e.callee.segments[0]) : null;
+      if (sig?.node?.body && sig.params?.length === e.args.length) {
+        for (const pair of this.launderPairs(sig)) {
+          const refArg = e.args[pair.ref], mutArg = e.args[pair.mut];
+          const refPlace = refArg?.type === 'Borrow' ? refArg.operand : refArg;
+          const mutPlace = mutArg?.type === 'Borrow' ? mutArg.operand : mutArg;
+          if (!refPlace || !mutPlace) continue;
+          const refRoot = this.placeRoot(refPlace), mutRoot = this.placeRoot(mutPlace);
+          if (refRoot?.kind !== 'var' || mutRoot?.kind !== 'var') continue;
+          const refDepth = this.scopeDepth(refRoot.name), mutDepth = this.scopeDepth(mutRoot.name);
+          // A parameter or a global has no block of its own here, so nothing of its dies at a brace.
+          if (refDepth < 0 || mutDepth < 0) continue;
+          if (refDepth <= mutDepth) continue;
+          this.err('E0707', `'${refRoot.name}' dies at the end of its block, but '${mutRoot.name}' outlives it and '${e.callee.segments.join('::')}' stores the borrow there: a reference cannot outlive the value it borrows. Move '${refRoot.name}' out of the block, or read it before the call`, e);
+        }
+      }
+    }
     if(this.hasReference(ret)||!this.globalBorrowSafe(e)){for(const arg of e.args){if(arg.type!=='Borrow'&&arg.ty?.k!=='ref')continue;const place=arg.type==='Borrow'?arg.operand:arg,root=this.placeRoot(place);if(root?.kind==='var'&&this.lookup(root.name)?.global)this.err('E0703','a global borrow requires a non-escaping leaf function with no closures or indirect calls',e);}}
     // A global place passed mutably is the object the callee's &mut parameter aliases, and E0703 has
     // already made that the only way to borrow a module var at all. So a callee that writes that same
