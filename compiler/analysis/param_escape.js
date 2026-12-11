@@ -1,0 +1,348 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// STAGE 1 OF THE PARAMETER-OWNERSHIP WORK: the analysis alone, used by nothing.
+//
+// One question about a call: what can the callee do with this string parameter?
+//
+//   borrow-read    it reads the parameter and nothing it builds from it outlives the call
+//   borrow-store   it stores the parameter into something that dies inside the call (a struct or
+//                  vec local it does not return, capture or hand on)
+//   escapes        it returns it, stores it into something that outlives the call, captures it in a
+//                  closure that leaves, or hands it to a callee that does any of those
+//   unknown        the callee is not visible here: a function value, an extern, a method, an async
+//                  fn, a fn with contracts, a name that does not resolve in this file
+//
+// THE SAFETY PROPERTY IS THE LAST LINE: unknown is ESCAPES. The analysis may fail to prove escape and
+// still be correct - the result is a leak, which is the behaviour we already have. It may never fail
+// to prove borrow, because a borrow licenses freeing the caller's block and marking the argument
+// unshared. So every shape that is not proved into one of the two borrow classes is escapes, and there
+// is no "probably reads" anywhere in here.
+//
+// A classification is TOTAL: every call site in the file gets exactly one answer, and the dump prints
+// the ones it could not see rather than omitting them.
+
+const ESCAPE = 'escapes';
+const UNKNOWN = 'unknown';
+const BORROW_READ = 'borrow-read';
+const BORROW_STORE = 'borrow-store';
+
+function isPath(n, name) {
+  return !!(n && n.type === 'Path' && Array.isArray(n.segments) && n.segments.length === 1 && n.segments[0] === name);
+}
+// The local an expression roots at, through parens, fields and indices.
+function rootName(n) {
+  let x = n;
+  while (x && ['Paren', 'Field', 'Index'].includes(x.type)) x = x.object ?? x.expr ?? (Array.isArray(x.segments) ? null : null);
+  return x && x.type === 'Path' && Array.isArray(x.segments) && x.segments.length === 1 ? x.segments[0] : null;
+}
+function paramTypeName(p) {
+  const t = p && p.ty;
+  if (!t) return null;
+  if (t.type === 'NamedType') return t.name;
+  if (t.type === 'RefType' || t.type === 'BorrowType') return paramTypeName({ ty: t.inner ?? t.innerTy });
+  return null;
+}
+
+// Every name a statement binds, so the taint pass knows what a local is.
+function boundNames(stmt, out = []) {
+  if (!stmt || typeof stmt !== 'object') return out;
+  if (Array.isArray(stmt)) { for (const s of stmt) boundNames(s, out); return out; }
+  if (stmt.type === 'Let' && stmt.name) out.push(stmt.name);
+  return out;
+}
+
+// THE TAINT PASS. `carries(x)` answers "is the value of x (or something inside it) the parameter's
+// pointer". `tainted` holds the locals that carry it. A use that puts a carrying value where it can
+// outlive the call is an escape; a store into a local container that does not leave is a borrow-store.
+//
+// Builtins with no body: a short list of the ones that only read a string. Anything not on it is
+// UNKNOWN, which the consumers treat as escapes. The list is a claim about these five functions, not a
+// general permission for bodyless callees.
+const READING_BUILTINS = new Set(['len', 'print', 'to_string', 'string::parse_int', 'core::ok', 'eprint', 'debug']);
+
+// The declared return type of the callee at a call, or null when it is not visible here.
+let FN_TABLE = null;
+const CLOSURES = new Map(); // a local bound to a closure, so a call through it knows its result type
+function returnTypeName(call) {
+  const c = call && call.callee;
+  if (!c || c.type !== 'Path' || !Array.isArray(c.segments) || c.segments.length !== 1) return null;
+  const f = FN_TABLE && FN_TABLE.get(c.segments[0]);
+  if (!f || !f.ret) return null;
+  if (f.ret.type === 'NamedType') return f.ret.name;
+  return null;
+}
+
+// The result type of a closure: its declared type, else the type of what it returns.
+function closureResultName(closure) {
+  if (!closure) return null;
+  if (closure.ret && closure.ret.type === 'NamedType') return closure.ret.name;
+  let out = null;
+  const walk = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Return' && n.value && n.value.type === 'Cast' && n.value.ty && n.value.ty.type === 'NamedType') out = n.value.ty.name;
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'loc' || k === 'line' || k === 'col' || k === 'resolved') continue;
+      if (typeof v === 'object') walk(v);
+    }
+  };
+  walk(closure.body);
+  return out;
+}
+
+function escapeInfo(fn, paramName, calleeClass) {
+  const tainted = new Set();       // locals that hold the pointer
+  const containers = new Set();    // tainted locals that are a struct/vec/closure built from it
+  const notes = [];
+  let storedInside = false;
+  let escapes = false;
+  const body = fn.body;
+  if (!body) return { escapes: true, storedInside: false, notes: ['no body'] };
+
+  const mentions = (n) => {
+    if (!n || typeof n !== 'object') return false;
+    if (Array.isArray(n)) return n.some(mentions);
+    if (isPath(n, paramName)) return true;
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'loc' || k === 'line' || k === 'col' || k === 'resolved') continue;
+      if (typeof v === 'object' && mentions(v)) return true;
+    }
+    return false;
+  };
+
+  const carries = (n) => {
+    if (!n || typeof n !== 'object') return false;
+    if (Array.isArray(n)) return n.some(carries);
+    switch (n.type) {
+      case 'Path': {
+        if (isPath(n, paramName)) return true;
+        const r = rootName(n);
+        return !!(r && tainted.has(r));
+      }
+      case 'Paren': return carries(n.expr ?? n.inner);
+      case 'StructLit': return (n.fields ?? []).some((f) => carries(f.value));
+      case 'VecLit': case 'Tuple': case 'ArrayLit': return (n.elems ?? n.items ?? []).some(carries);
+      case 'Field': case 'Index': {
+        // a field or element of a tainted local: the string inside it
+        const r = rootName(n);
+        return !!(r && tainted.has(r));
+      }
+      case 'Cast': {
+        // a cast to a scalar produces a scalar; a cast to a string or a container keeps the pointer
+        const t = n.ty && (n.ty.name ?? null);
+        return !!(t && (t === 'string' || t === 'Vec' || t === 'bytes')) && carries(n.expr);
+      }
+      case 'Call': {
+        // A call's result carries the pointer only if the result TYPE can hold one. len() returns an
+        // int and cannot; a struct or a string can. A callee with no visible declaration is treated as
+        // able to (the same rule as everywhere else: unproved is the unsafe direction).
+        const cl = n.callee && n.callee.type === 'Path' && n.callee.segments?.length === 1 ? CLOSURES.get(n.callee.segments[0]) : null;
+        const rt = cl ? closureResultName(cl) : returnTypeName(n);
+        if (rt === null) return true;
+        return (rt === 'string' || rt === 'bytes' || rt === 'Vec') && carriesArg(n);
+      }
+      default: return false;
+    }
+  };
+  // Does this call hand a carrying value to a callee that may keep it?
+  const carriesArg = (call) => (call.args ?? []).some(carries);
+
+  // Every local a statement binds, and every statement's own structure, walked in order.
+  const scan = (stmts) => {
+    for (const st of stmts ?? []) {
+      if (!st || typeof st !== 'object') continue;
+      if (st.type === 'Block') { scan(st.stmts); continue; }
+      if (st.type === 'If' || st.type === 'While' || st.type === 'For') {
+        // A loop can run the body any number of times; nothing here depends on that, so the same rules
+        // apply to the body and the branches.
+        scan(st.then ? [st.then] : st.body ? [st.body] : []);
+        if (st.else) scan([st.else]);
+        if (mentions(st.cond)) notes.push('compared');
+        continue;
+      }
+      if (st.type === 'Return') {
+        if (carries(st.value)) { escapes = true; notes.push('returned'); }
+        continue;
+      }
+      if (st.type === 'Let' || st.type === 'Assign') {
+        const init = st.init ?? st.value;
+        const name = st.name ?? (st.target && st.target.type === 'Path' ? st.target.segments?.[0] : null);
+        if (!init) continue;
+        if (!carries(init) && !mentions(init)) continue;
+        // A closure that mentions the parameter captures it. It leaves unless every use of the bound
+        // name in this body is a direct call - that is the "called inside the callee" shape.
+        if (init.type === 'Closure' && mentions(init)) {
+          if (name) CLOSURES.set(name, init);
+          const calledHere = name && name !== '__assign__' && closureIsOnlyCalled(body.stmts, name);
+          if (calledHere) { notes.push(`captured and called inside (${name})`); continue; }
+          escapes = true; notes.push(`captured by a closure that leaves (${name ?? '?'})`);
+          continue;
+        }
+        if (name) {
+          tainted.add(name);
+          if (['StructLit', 'VecLit', 'Tuple', 'ArrayLit'].includes(init.type)) { containers.add(name); storedInside = true; notes.push(`stored into ${name}`); }
+          else if (init.type === 'Call' && /\.new$|::new$/.test(calleeText({ callee: init.callee }))) { containers.add(name); notes.push(`container local ${name}`); }
+          else notes.push(`bound to ${name}`);
+        }
+        // A store through a field or index of something outside this frame escapes.
+        if (st.type === 'Assign' && st.target && (st.target.type === 'Field' || st.target.type === 'Index')) {
+          const r = rootName(st.target);
+          if (!r || !tainted.has(r)) { escapes = true; notes.push('stored through a target this analysis does not own'); }
+          else { storedInside = true; notes.push(`stored into ${r}`); }
+        }
+        continue;
+      }
+      // An expression statement: a call, a push, a print, a comparison.
+      const e = st.expr ?? st.value ?? st;
+      if (e && e.type === 'Call') {
+        const c = e.callee;
+        const argCarries = (e.args ?? []).some(carries);
+        if (c && c.type === 'Field') {
+          // v.push(x): a store into a local container, or a method on something else.
+          const r = rootName(c.object);
+          if (r && (tainted.has(r) || containers.has(r))) { storedInside = true; containers.add(r); notes.push(`stored into ${r}`); }
+          else if (argCarries) { escapes = true; notes.push('handed to a method this analysis does not own'); }
+          continue;
+        }
+        if (c && c.type === 'Path') {
+          const name = (c.segments ?? []).join('::');
+          if (!argCarries) continue;
+          const cls = calleeClass(e);
+          if (cls === ESCAPE || cls === UNKNOWN) {
+            if (READING_BUILTINS.has(name)) { notes.push(`read by builtin ${name}`); continue; }
+            escapes = true; notes.push(`handed to a ${cls} callee (${name})`);
+            continue;
+          }
+          notes.push(`read by a ${cls} callee (${name})`);
+          continue;
+        }
+        if (argCarries) { escapes = true; notes.push('handed to a callee this analysis does not own'); }
+        continue;
+      }
+      if (mentions(st)) { escapes = true; notes.push('used in a statement this analysis does not model'); }
+    }
+  };
+  scan(body.stmts);
+  // A container that received the pointer and then left would have been caught by the return, the
+  // closure or the call rule; a container still here is one that dies with the frame.
+  return { escapes, storedInside, notes };
+}
+
+// True when every mention of `name` in these statements is the callee of a direct call.
+function closureIsOnlyCalled(stmts, name) {
+  let ok = true;
+  let uses = 0;
+  const walk = (n, parentKey) => {
+    if (!ok || !n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) walk(x, parentKey); return; }
+    if (isPath(n, name)) {
+      if (parentKey === 'callee') uses++;
+      else ok = false;
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'loc' || k === 'line' || k === 'col' || k === 'resolved') continue;
+      if (typeof v === 'object') walk(v, k);
+    }
+  };
+  walk(stmts, null);
+  return ok && uses > 0;
+}
+
+function collectCalls(n, out) {
+  if (!n || typeof n !== 'object') return out;
+  if (Array.isArray(n)) { for (const x of n) collectCalls(x, out); return out; }
+  if (n.type === 'Call') out.push(n);
+  for (const [k, v] of Object.entries(n)) {
+    if (k === 'ty' || k === 'loc' || k === 'line' || k === 'col' || k === 'resolved') continue;
+    if (typeof v === 'object') collectCalls(v, out);
+  }
+  return out;
+}
+
+// Build the classification for a parsed file. `moduleName` is used only in the printed report.
+export function classifyFile(ast) {
+  const fns = new Map();
+  for (const it of ast.items ?? []) if (it && it.type === 'Fn' && it.name) fns.set(it.name, it);
+
+  // Visible callee -> its declaration, or null when the callee is not visible here.
+  const resolve = (call) => {
+    const c = call && call.callee;
+    if (!c || c.type !== 'Path' || !Array.isArray(c.segments)) return null;   // function value, field call
+    if (c.segments.length !== 1) return null;                                  // module::fn, method
+    const f = fns.get(c.segments[0]);
+    if (!f) return null;
+    if (f.extern || f.isAsync || f.isRule || (f.requires ?? []).length || (f.ensures ?? []).length) return null;
+    if (!f.body) return null;
+    return f;
+  };
+
+  FN_TABLE = fns;
+  CLOSURES.clear();
+  const memo = new Map();
+  // What fn f does with the value passed at index i. Depth-capped; a cycle answers itself.
+  const classOf = (f, i, depth = 0, seen = new Set()) => {
+    const key = `${f.name}:${i}`;
+    if (memo.has(key)) return memo.get(key);
+    if (depth > 6) return ESCAPE;
+    if (seen.has(key)) return BORROW_READ; // the same question again: the answer cannot depend on it
+    seen.add(key);
+    const p = (f.params ?? [])[i];
+    if (!p || paramTypeName(p) !== 'string') { const r = BORROW_READ; memo.set(key, r); return r; }
+    const info = escapeInfo(f, p.name, (call) => {
+      const target = resolve(call);
+      if (!target) return UNKNOWN;
+      const at = (call.args ?? []).findIndex((a) => mentionsName(a, p.name));
+      return at < 0 ? BORROW_READ : classOf(target, at, depth + 1, seen);
+    });
+    const r = info.escapes ? ESCAPE : (info.storedInside ? BORROW_STORE : BORROW_READ);
+    memo.set(key, r);
+    return r;
+  };
+
+  // Every call site in the file, classified. TOTAL: nothing is dropped.
+  const calls = [];
+  const visit = (n, inFn) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) visit(x, inFn); return; }
+    if (n.type === 'Call') {
+      const target = resolve(n);
+      for (let i = 0; i < (n.args ?? []).length; i++) {
+        const a = n.args[i];
+        const aRoot = rootName(a);
+        const isStringArg = target ? paramTypeName((target.params ?? [])[i]) === 'string' : true;
+        if (!isStringArg) continue;
+        const calleeName = (n.callee && n.callee.type === 'Path' ? (n.callee.segments ?? []).join('::') : '');
+        const cls = target ? classOf(target, i) : (READING_BUILTINS.has(calleeName) ? BORROW_READ : UNKNOWN);
+        calls.push({ fn: inFn, line: n.line, col: n.col, callee: calleeText(n), argIndex: i, cls, argRoot: aRoot });
+      }
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'loc' || k === 'line' || k === 'col' || k === 'resolved') continue;
+      if (typeof v === 'object') visit(v, inFn);
+    }
+  };
+  for (const [name, f] of fns) visit(f.body, name);
+
+  const totals = { [BORROW_READ]: 0, [BORROW_STORE]: 0, [ESCAPE]: 0, [UNKNOWN]: 0 };
+  for (const c of calls) totals[c.cls]++;
+  return { calls, totals, fns: [...fns.keys()] };
+}
+
+function mentionsName(n, name) {
+  if (!n || typeof n !== 'object') return false;
+  if (Array.isArray(n)) return n.some((x) => mentionsName(x, name));
+  if (isPath(n, name)) return true;
+  for (const [k, v] of Object.entries(n)) {
+    if (k === 'ty' || k === 'loc' || k === 'line' || k === 'col' || k === 'resolved') continue;
+    if (typeof v === 'object' && mentionsName(v, name)) return true;
+  }
+  return false;
+}
+function calleeText(call) {
+  const c = call && call.callee;
+  if (!c) return '?';
+  if (c.type === 'Path') return (c.segments ?? []).join('::');
+  if (c.type === 'Field') return `${calleeText({ callee: c.object })}.<fn>`;
+  return c.type;
+}
+export { BORROW_READ, BORROW_STORE, ESCAPE, UNKNOWN };
