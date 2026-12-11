@@ -15,6 +15,10 @@
 //   plain build, program prints "site dump"         -> no table, the literal text prints, exit 0
 //
 // The third one is the weak symbol: a build with no instrument must link and run, and pay nothing.
+// It is a weak DEFINITION that answers 0 ("nothing printed"), not a weak declaration that resolves to
+// null: a declaration leaves an UND entry in libprogram.so, and an Android library may not carry an
+// UND symbol bionic does not export. The 0 is what keeps the program's own line printing, since the
+// guard can no longer be "is the symbol null".
 //
 // NOT TESTED, recorded rather than implied: the RUU_ANDROID branch of RUUS_EMIT (__android_log_write)
 // and the no-destructor case on a device need an Android target, which this suite does not have. What
@@ -94,5 +98,5 @@ test('the site table is printed when asked, and costs nothing without the instru
 
   const plain = build('plain', ASK, false);
   assert.equal((plain.combined.match(/SITELIVE \d+/g) || []).length, 0, 'a build with no instrument printed a table');
-  assert.match(plain.combined, /^site dump$/m, "a build with no instrument swallowed the program's own line - the weak symbol was not null");
+  assert.match(plain.combined, /^site dump$/m, "a build with no instrument swallowed the program's own line - the runtime's stub did not answer 0");
 });
