@@ -57,7 +57,13 @@ export function equal(a, b) {
     case 'fn': return a.params.length === b.params.length && a.params.every((p, i) => equal(p, b.params[i])) && equal(a.ret, b.ret);
     case 'range': return equal(a.elem, b.elem);
     case 'dyn': return a.name === b.name;
-    default: return true; // unit, never
+    case 'unit': case 'never': return true;
+    // Every kind the type system builds has a case above. An unknown kind is not "equal to
+    // anything": answering `true` here makes two different types compare equal, and `assignable`
+    // then accepts a value of one as the other. Fail instead, so a new kind is a red test here
+    // rather than a silent widening of what the checker accepts.
+    default:
+      throw new Error(`type equality has no case for kind '${a?.k}': add one, because a verdict for an unknown kind makes different types compare equal`);
   }
 }
 
