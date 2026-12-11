@@ -4302,6 +4302,17 @@ static unsigned ruus_cap;
 static unsigned ruus_used, ruus_tombs;
 static unsigned long long ruus_cnt[RUUS_ID_MAX], ruus_live[RUUS_ID_MAX];
 static const char *ruus_rt_name[RUUS_RT_POINTS] = { "concat", "dup", "append" };
+// READ live AND freed TOGETHER, because each answers a different question and neither alone is the leak:
+//   freed=0 with live>0        nothing ever released one of this site's blocks. That is the leak this
+//                              instrument exists to name, and it is a missing free on that path.
+//   freed>0 with live climbing  some blocks were released and some were not. That is a DIFFERENT defect
+//                              from a missing free - a partial release, or a release recorded against
+//                              another block - and it is invisible if only the live column is read.
+//   freed>0 and live flat       the site allocates and releases, which is what a working site looks like.
+// The push_slot allocator needs one more caveat: its blocks are slot storage, and a Vec's buffer release
+// comes through the wrapped free against the buffer rather than against each slot, so a push_slot row
+// with freed>0 and live climbing is expected until someone shows otherwise. Every other allocator is
+// individually freed, so the same shape there is a finding.
 // Per allocation site: how many of its blocks a free site released, and the last free site that did.
 // last_by is the LAST one, not the only one, and it is printed under that name so nobody reads it as
 // a set: a site freed by four different places shows one of them, and a site freed by nobody shows none
