@@ -103,6 +103,16 @@ sample_loop() {
         h=$(grep -c '^M [0-9a-f]' "$tmp" || true)
         r=$(grep -c '^M Rss:' "$tmp" || true)
       fi
+      # The device's own clock, so a sample can be placed in the probe's frame window by time instead of by
+      # its resident figure. Pairing by resident pages cannot work when the probe's own resident is flat,
+      # which is exactly the no-draw control's case: every sample then maps to the ends of the table and
+      # the "growth" is whatever the sampler happened to catch at startup.
+      up=$(adb shell cat /proc/uptime 2>/dev/null | tr -d '\r' | awk '{print $1}')
+      up_ms=$(printf '%s' "$up" | awk '{ if ($1 ~ /^[0-9]+(\.[0-9]+)?$/) printf "%d", $1 * 1000; else printf "" }')
+      if [ -z "$up_ms" ]; then
+        echo "leak-slope: a split sample was skipped, the device clock could not be read (/proc/uptime gave '$up')"
+        sleep 1; continue
+      fi
       if [ "$h" = "$r" ] && [ "$r" -gt 0 ]; then
         # The statm reading above was taken before the smaps dump started, and the dump takes seconds on
         # this emulator while the app keeps drawing. Reading statm again at the end brackets the dump, so
@@ -114,7 +124,7 @@ sample_loop() {
         case "$st2" in
           ''|*[!0-9\ ]*) echo "leak-slope: a split sample was skipped, its statm could not be read again after the dump"; sleep 1; continue ;;
         esac
-        { echo "sample $n statm $st after $st2"; cat "$tmp"; } >> "$out"
+        { echo "sample $n at $up_ms statm $st after $st2"; cat "$tmp"; } >> "$out"
       else
         echo "leak-slope: a split sample was skipped, $h mapping headers against $r Rss lines"
       fi
