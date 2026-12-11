@@ -68,26 +68,23 @@ test('the postcondition old() feeds is one that can fail, and its message diverg
   // The same program with `old(self.n)` replaced by `self.n`: this is what a broken `old()` would
   // amount to, and it must trap. If this ever passes, the fixture above proves nothing.
   //
-  // It also found a live divergence, which is why this asserts per backend instead of against one
-  // message. Measured 2026-12-10, all four at prog.ruu:5:19 with code [contract]: the interpreter,
-  // llvm and wasm name the method `'bump'`; js names it `'Counter::bump'`. docs/REFERENCE.md:1769
-  // records the free-function form only (`postcondition failed in 'abs'`), so what a method prints
-  // is not stated anywhere in the reference: the wording is UNSPECIFIED as of 2026-12-10, and js
-  // disagrees with the other three. Not fixed here - reported. When js is fixed this assertion
-  // changes with it; it is pinned rather than excused so the divergence cannot go quiet.
+  // It also found a live divergence, and this assertion is where it was first seen: measured
+  // 2026-12-10, the interpreter, llvm and wasm named the method `'bump'` while js named it
+  // `'Counter::bump'`, all four at prog.ruu:5:19 with code [contract]. The ruling was that the
+  // qualified name is right, and on 2026-12-11 the other three moved to match js - so the assertion
+  // below changed with the fix rather than being deleted, which is the point of pinning a divergence
+  // instead of excusing it. docs/REFERENCE.md:1769 still records the free-function form only.
   const interp = runInterp(join(root, CONTROL), dir, 120000);
   assert.equal(interp.status, 1, 'the control must fail');
-  assert.match(interp.stderr, /\[contract\] postcondition failed in 'bump'/,
-    `interpreter names the method as measured: ${interp.stderr}`);
-  // The name each backend gives the method, as measured: the majority form, and js's form.
-  const NAME = { js: 'Counter::bump', llvm: 'bump', wasm: 'bump' };
+  assert.match(interp.stderr, /\[contract\] postcondition failed in 'Counter::bump'/,
+    `interpreter names the method as the other three do: ${interp.stderr}`);
   for (const backend of ['js', 'llvm', 'wasm']) {
     const b = build(join(root, CONTROL), backend, dir, 180000);
     assert.ok(b.ok, `${backend} build: ${b.build && b.build.stderr}`);
     assert.equal(b.run.status, 1, `${backend}: the control must fail`);
     assert.match(b.run.stderr, /prog\.ruu:5:19: runtime error \[contract\] postcondition failed in '/,
       `${backend}: same code and position as the interpreter: ${b.run.stderr}`);
-    assert.match(b.run.stderr, new RegExp(`postcondition failed in '${NAME[backend]}'`),
-      `${backend} names the method as measured: ${b.run.stderr}`);
+    assert.match(b.run.stderr, /postcondition failed in 'Counter::bump'/,
+      `${backend} names the method as the interpreter does: ${b.run.stderr}`);
   }
 });

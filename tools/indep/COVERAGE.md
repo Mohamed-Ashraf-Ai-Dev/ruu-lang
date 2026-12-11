@@ -610,17 +610,18 @@ asserted by `tests/contract_name_matrix.test.js`:
 | --- | --- | --- | --- | --- |
 | free function, postcondition | `'abs64'` | `'abs64'` | `'abs64'` | `'abs64'` |
 | free function, precondition | `'withdraw'` | `'withdraw'` | `'withdraw'` | `'withdraw'` |
-| method, postcondition | `'bump'` | `'Counter::bump'` | `'bump'` | `'bump'` |
-| method, precondition | `'withdraw'` | `'Account::withdraw'` | `'withdraw'` | `'withdraw'` |
+| method, postcondition | `'Counter::bump'` | `'Counter::bump'` | `'Counter::bump'` | `'Counter::bump'` |
+| method, precondition | `'Account::withdraw'` | `'Account::withdraw'` | `'Account::withdraw'` | `'Account::withdraw'` |
 | invariant broken by a method write | `invariant of 'Account' violated` | same | same | same |
 
 Two facts, and they are different facts. The reference states the free-function form (section 11's
 transcripts) and the invariant form (section 5), and those four agree; it states nothing about how a
-method's name is formed, so the method rows are measured, not derived. And the measurement shows js
-alone qualifying a method's name, in both contract kinds, at the same position and with the same
-code as the other three - so this is one defect in js's contract path, not two messages that drifted.
-
-The ruling on the direction is the qualified name, so js is the backend already matching the target
-and the other three are the ones to move. The test pins both measured forms rather than one, which
-means the fix turns those assertions over with it instead of leaving a test that silently describes
-the old behaviour.
+method's name is formed, so the method rows are measured, not derived. And the first measurement, on
+2026-12-10, showed js alone qualifying a method's name in both contract kinds, at the same position
+and with the same code as the other three - one defect in js's contract path, not two messages that
+drifted. On the ruling that the qualified name is right, the interpreter and llvm moved to it on
+2026-12-11 (compiler/interpreter/interpreter.js in `callFn`, compiler/backend/llvm.js at the two
+contract sites, reusing the expression that file already builds its keys from at 4651, 4749 and
+6371), and wasm followed with no edit of its own because it emits through llvm's `Generator` - a
+claim the fixtures confirm rather than the import graph. The table above is the state after that fix,
+and the free-function rows are the check that the fallback still prints the bare name.
