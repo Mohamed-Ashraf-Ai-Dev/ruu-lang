@@ -1888,7 +1888,7 @@ fn main() {
 ```
 
 ```text
-3:12: error[E0501]: '?' needs the enclosing function to return an optional, but it returns ()
+3:12: error[E0501]: '?' needs the enclosing function to return an optional, but it returns (); to read the optional here, use '?? <fallback>' or a 'match'
    |
  3 |   let y = x?;
    |            ^

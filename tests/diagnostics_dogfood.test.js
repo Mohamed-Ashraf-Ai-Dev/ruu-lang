@@ -21,6 +21,12 @@ test('an unknown std name suggests the near ones', () => {
 });
 // Exact messages, not phrases: when the checker's wording changes, this is the one place it
 // lands, and a loose phrase matcher is how the len() hint went stale without anything going red.
+test("'?' on an optional inside a function that is not optional says what to type", () => {
+  const d = errs('fn f() -> Result<()> { let x: ?int32 = none; let y = x?; return Result::Ok(()); } fn main() { }');
+  assert.equal(d[0].code, 'E0501');
+  assert.match(d[0].message, /use '\?\? <fallback>' or a 'match'/);
+});
+
 test('a method call on a string points at the library function', () => {
   assert.equal(errs('fn main() { let s = "abc"; print(to_string(s.len())); }')[0].message,
     "type 'string' has no method 'len'; use len(s) for bytes or string::char_len(s) for characters");
