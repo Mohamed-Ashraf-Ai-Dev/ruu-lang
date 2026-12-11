@@ -663,9 +663,11 @@ jobs:
       # never reached the statistics tab: the phase taps blind, three seconds after the surface appears,
       # while the app is still on the welcome screen, and the first tap is spent there. The summariser then
       # refused because it needs 20 painted frames on each screen. The drive does not have this defect
-      # because it seeds the app and then fails loudly if the screen did not change. The fix is the same
-      # seed-and-verify loop here; until it lands this step still runs and still prints its refusal, and
-      # none of its numbers are quoted. Rebuilt or deleted by 2026-12-18.
+      # because it seeds the app and then fails loudly if the screen did not change. The phase now does the
+      # same: it seeds the welcome screen, taps the statistics tab, and fails unless the app reports screen 1,
+      # retrying the tap twice with a small offset before it does. The mute stays for one run so the fix is
+      # watched rather than assumed, and it comes off as soon as a run prints a comparison. Rebuilt or deleted
+      # by 2026-12-18.
       - name: Compare the frame loop's sleep, fixed against the remainder, in one session
         if: ${{ always() && inputs.probe == 'true' }}
         continue-on-error: true

@@ -56,8 +56,24 @@ echo "pace-ab: surface offset ${OFFY}, canvas height ${LH}, scale ${S}"
 adb shell am force-stop "$PKG0" >/dev/null 2>&1 || true
 adb uninstall "$PKG0" >/dev/null 2>&1 || true
 
-# phase <mode> <apk> <pkg> <round>: install, start, four tab taps (each one resets the bars and starts a
-# burst), and keep every line the app printed in the window.
+# screen_now: the screen the app itself last reported on a perf line. Every tap is checked against this,
+# because a tap that misses its target paints a ripple and changes nothing, and a round that collects frames
+# from the wrong screen compares nothing. On run 48735432439 every round kept its frames on screen 0 and screen
+# 5 and none on screen 1: the phase tapped blind, three seconds after the surface appeared, while the app was
+# still on the welcome screen, so the taps never reached the statistics tab and the summariser refused on its
+# 20-frame minimum. This is the drive's pattern instead: seed the app, then verify every tap.
+screen_now() { adb logcat -d 2>/dev/null | tr -d '\r' | sed -n 's/.*masrofy perf .*screen \([0-9][0-9]*\).*/\1/p' | tail -1; }
+wait_screen() { # want seconds
+  local want=$1 secs=$2 k=0 got
+  while [ "$k" -lt "$secs" ]; do
+    got=$(screen_now)
+    [ "$got" = "$want" ] && return 0
+    k=$((k+1)); sleep 1
+  done
+  return 1
+}
+# phase <mode> <apk> <pkg> <round>: install, start, seed it like the drive does, then four checked taps to the
+# statistics tab, each one resetting the bars and starting a burst, and keep every line the app printed.
 phase() {
   local mode=$1 apk=$2 pkg=$3 round=$4 out="$SHOTS/pace-ab-$1-$4.log"
   adb install -r "$apk" >/dev/null 2>&1 || fail "the pace-mode $mode APK did not install in round $round"
@@ -69,16 +85,29 @@ phase() {
     adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'masrofy surface ' && break
     sleep 1; i=$((i+1))
   done
-  sleep 3
-  local b
+  # A fresh package has no state, so it opens on the welcome screen. The drive seeds it there before it touches
+  # a tab; this does the same, and it fails rather than measuring a welcome screen if the seed does not take.
+  if ! wait_screen 0 12; then
+    local seed_y=$(( 540 * (LH * 1000 / 780) / 1000 + 31 ))
+    adb shell input tap $(( 180 * S )) $(( seed_y * S + OFFY )) >/dev/null || true
+    wait_screen 0 20 || fail "the seed tap did not open the home screen in round $round mode $mode, so the run has nothing to tap through"
+  fi
+  local b try tapped
   for b in 1 2 3 4; do
-    adb shell input tap $(( 180 * S )) $(( TAB_Y * S + OFFY )) >/dev/null || true
-    sleep 6
+    tapped=0
+    for try in 1 2 3; do
+      adb shell input tap $(( 180 * S )) $(( TAB_Y * S + OFFY + (try - 1) * 12 )) >/dev/null || true
+      if wait_screen 1 10; then tapped=1; break; fi
+    done
+    [ "$tapped" = 1 ] || fail "the tap to the statistics tab did not change the screen in round $round mode $mode, so this round would compare the wrong screen"
+    sleep 4
+    adb shell input tap $(( 300 * S )) $(( TAB_Y * S + OFFY )) >/dev/null || true
+    wait_screen 0 10 || fail "the tap back to the home screen did not take in round $round mode $mode"
   done
   adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' > "$out"
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adb uninstall "$pkg" >/dev/null 2>&1 || true
-  echo "pace-ab: round $round mode $mode kept $(grep -c 'masrofy perf' "$out") perf lines"
+  echo "pace-ab: round $round mode $mode kept $(grep -c 'masrofy perf' "$out") perf lines, screen 1 frames $(grep 'masrofy perf' "$out" | grep -c 'screen 1')"
 }
 
 for round in $(seq 1 "$ROUNDS"); do
