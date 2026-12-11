@@ -144,6 +144,13 @@ const SHAPES = [
   { shape: 'own-read', declAllocs: 2, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['ctl-read', String(k)], what: 'a string passed to a callee that only reads it (measured 1 block / 11.9 B per call)' },
   { shape: 'own-field', declAllocs: 3, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['field', String(k)], what: 'a string stored in a callee-built struct: the copy is freed and the caller block is not (measured 1 block / 11.9 B per call)' },
   { shape: 'own-vec', declAllocs: 4, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['vec', String(k)], what: 'a string pushed into a callee Vec: the copy is freed and the caller block is not (measured 1 block / 11.9 B per call)' },
+  // THE FRAME-SCOPE ROWS, from examples/leak/frame_scope.ruu. The pair is the whole point: the same
+  // three lines in a callee leak one block an iteration when the body ends in `return`, and are flat
+  // when the body ends in a tail expression, so the tail row is the control that this fixture can see
+  // zero for this code. Strings only, and llvm and wasm only - a Vec and a struct of two scalars are
+  // freed in a callee, and the interpreter and js are flat on both rows.
+  { shape: 'frame-return', declAllocs: 2, expect: 'leak', declBlocks: 1, declBytes: 8, tracks: 'todo-01M9H9NMPFK3TCR7C3PW3BQP9Z', src: 'examples/leak/frame_scope.ruu', args: (k) => ['fn-string', String(k)], what: 'a string local built and dropped inside a callee that returns it through `return` (measured 1 block / 7.9 B per call)' },
+  { shape: 'frame-tail', declAllocs: 2, expect: 'freed', src: 'examples/leak/frame_scope.ruu', args: (k) => ['fn-string-tail', String(k)], what: 'the same three lines in a callee whose body ends in a tail expression (control: flat)' },
   // THE BYTES RESULTS THE CALLER NOW OWNS. binary::concat, binary::repeat and binary::zero each build
   // their own block (bin_new) on every return path, so the block nobody else holds belongs to the
   // caller's binding. They were outside FRESH_BYTES_NATIVES because the derivation could not see a
