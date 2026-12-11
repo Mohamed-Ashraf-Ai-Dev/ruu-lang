@@ -128,7 +128,11 @@ test('a struct field built by the callee costs what the record says per iteratio
     // and not a constant. The assertion is equality in both directions on purpose - if this ever
     // reads 0.00 the leak was fixed, and the row has to be replaced with the reason rather than
     // quietly deleted.
-    vec_nested_owned: { blocks: 4, bytes: 112 },
+    // MOVED DECLARATION: this read 4 blocks / 112 B until the element walk learned to recurse into
+    // a nested struct field (the descriptor constant now names a descriptor of its own for that
+    // field). The shape is fixed, so the row moves to zero rather than being deleted: the fixture
+    // stays and still fails if the recursion goes away.
+    vec_nested_owned: { blocks: 0, bytes: 0 },
     // The same shape with a string field built at runtime: the element's string buffer, which the
     // element walk does not free. Whether the element or the local owns that buffer is the ownership
     // question share.ruu keeps open, so this is a pin and not a target.

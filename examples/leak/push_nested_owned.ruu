@@ -1,0 +1,29 @@
+// AN ELEMENT PUSHED INTO A VEC WHOSE OWNED FIELD IS ONE STRUCT LEVEL DOWN. One push per iteration,
+// n from argv. The element block, the nested struct's block, that struct's Vec header and its buffer
+// are all the container's, and the element walk refused the nested field: three blocks an iteration
+// even with the inner Vec empty, four with it holding elements.
+//
+// The walk now recurses: a nested struct field names a descriptor of its own, so the field list is a
+// tree rather than one level. Flat here, and the same shape with the field empty and with no owned
+// field at all are flat too, which is what says the depth was the variable.
+struct Inner { xs: Vec<int32> }
+struct Outer { inner: Inner, n: int64 }
+
+fn pushnested(n: int32) {
+  var v: Vec<Outer> = Vec::new();
+  var i: int32 = 0;
+  while i < n {
+    var xs: Vec<int32> = Vec::new();
+    v.push(Outer { inner: Inner { xs: xs }, n: i as int64 });
+    i += 1;
+  }
+  if v.len() == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  pushnested(n);
+  print("done push-nested-owned {n}");
+  return core::ok(());
+}

@@ -252,10 +252,12 @@ function elemStructWithArrayFields(g, ty) {
   if (!e || e.type !== 'NamedType' || (e.args && e.args.length)) return null;
   const fields = ownedFieldsOfType(g, e.name);
   if (!fields || fields.length === 0) return null;
-  // A field this walker can free: one block of its own, or a Vec of scalars (its buffer and header).
-  // A nested struct field with owned fields of its own is still refused, because the walker would
-  // have to recurse and the const list describes one level.
-  for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec') || (f.sub && f.sub.length)) return null;
+  // A field this walker can free: one block of its own, a Vec of scalars (its buffer and header), or
+  // a nested struct block whose own fields are described by a descriptor of its own. The walker
+  // recurses through that descriptor, so a nested field costs one more level in the constant, not a
+  // refusal: refusing it left an element pushed into a Vec holding its nested struct, that struct's
+  // Vec header and that Vec's buffer, three blocks an iteration for a field with nothing in it.
+  for (const f of fields) if (f.kind !== 'struct' && f.kind !== 'vec') return null;
   return { name: e.name, fields };
 }
 // A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
@@ -7069,17 +7071,23 @@ class FnGen {
   elemFieldConst(fields) {
     const g = this.g;
     g.elemFieldConsts = g.elemFieldConsts || new Map();
-    // One pair per field: the slot's byte offset, then what the walker must do with the pointer it
-    // finds there. The kind travels with the offset because the free site cannot tell a Vec field
+    // Four words per field: the slot's byte offset, what the walker must do with the pointer it
+    // finds there, and - for a nested struct block - the descriptor of that block's own fields and
+    // its length. The kind travels with the offset because the free site cannot tell a Vec field
     // from a single block, and freeing a Vec header with the plain free leaks its buffer while
-    // freeing a single block as a Vec reads a header that is not there.
-    const kindOf = (f) => (f.kind === 'vec' ? 1 : 0);
-    const key = fields.map((f) => `${f.index}:${kindOf(f)}`).join(',');
+    // freeing a single block as a Vec reads a header that is not there. The two spare words are
+    // always written so the stride is constant whatever the kinds are.
+    const kindOf = (f) => (f.kind === 'vec' ? 1 : (f.kind === 'struct' && f.sub && f.sub.length) ? 2 : 0);
+    const key = fields.map((f) => `${f.index}:${kindOf(f)}:${kindOf(f) === 2 ? this.elemFieldConst(f.sub) : ''}`).join(',');
     const have = g.elemFieldConsts.get(key);
     if (have) return have;
     const name = `@.elemfields.${g.elemFieldConsts.size}`;
-    const vals = fields.map((f) => `i64 ${f.index * 8}, i64 ${kindOf(f)}`).join(', ');
-    g.globals.push(`${name} = private unnamed_addr constant [${fields.length * 2} x i64] [${vals}]`);
+    const vals = fields.map((f) => {
+      const k = kindOf(f);
+      const sub = k === 2 ? this.elemFieldConst(f.sub) : null;
+      return `i64 ${f.index * 8}, i64 ${k}, ${sub ? `i64 ptrtoint (ptr ${sub} to i64)` : 'i64 0'}, i64 ${sub ? f.sub.length : 0}`;
+    }).join(', ');
+    g.globals.push(`${name} = private unnamed_addr constant [${fields.length * 4} x i64] [${vals}]`);
     g.elemFieldConsts.set(key, name);
     return name;
   }
@@ -12699,6 +12707,8 @@ void ruu_rt_vec_free_elems(char* v) {
 // header. The order is the point - freeing the buffer before the elements would leave the walk over
 // freed memory, so a skipped element free has to show up as a leak and never as a read of freed
 // bytes. The offsets are the element struct's owned field slots, emitted as a constant per type.
+static void ruu_rt_free_field_list(char* e, const int64_t* offs, int64_t nf);
+
 void ruu_rt_vec_free_elems_fields(char* v, const int64_t* offs, int64_t nf) {
   if (!v) return;
   char* d = vec_data(v);
@@ -12706,21 +12716,34 @@ void ruu_rt_vec_free_elems_fields(char* v, const int64_t* offs, int64_t nf) {
   for (int64_t i = 0; i < n; i++) {
     char* e; memcpy(&e, d + i * 8, sizeof e);
     if (!e) continue;
-    for (int64_t f = 0; f < nf; f++) {
-      char* p; memcpy(&p, e + offs[2 * f], sizeof p);
-      int64_t k = offs[2 * f + 1];
-      if (!p) continue;
-      if (k == 0) { free(p); continue; }
-      if (k == 1) { free(vec_data(p)); free(p); continue; }
-      // A kind this walker does not know: free what it can and stop the fields of this element
-      // rather than read the slot as something it is not. A missed free is a leak; a wrong one is a
-      // crash in the caller's program.
-      break;
-    }
+    ruu_rt_free_field_list(e, offs, nf);
     free(e);
   }
   free(d);
   free(v);
+}
+
+// The fields one block owns, described by a constant list of four words per field: byte offset,
+// kind, and for a nested struct block the descriptor of that block's own fields and its length.
+// Fields before the block, the same order every other free site uses, and the recursion goes down
+// before the block it sits in is released.
+static void ruu_rt_free_field_list(char* e, const int64_t* offs, int64_t nf) {
+  for (int64_t f = 0; f < nf; f++) {
+    char* p; memcpy(&p, e + offs[4 * f], sizeof p);
+    int64_t k = offs[4 * f + 1];
+    if (!p) continue;
+    if (k == 0) { free(p); continue; }
+    if (k == 1) { free(vec_data(p)); free(p); continue; }
+    if (k == 2) {
+      ruu_rt_free_field_list(p, (const int64_t*)(intptr_t)offs[4 * f + 2], offs[4 * f + 3]);
+      free(p);
+      continue;
+    }
+    // A kind this walker does not know: free what it can and stop the fields of this block
+    // rather than read the slot as something it is not. A missed free is a leak; a wrong one is a
+    // crash in the caller's program.
+    break;
+  }
 }
 
 // A private copy of a Vec elements for a for loop that may change the Vec it walks.
