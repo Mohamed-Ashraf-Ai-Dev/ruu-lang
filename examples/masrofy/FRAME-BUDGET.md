@@ -67,16 +67,41 @@ above and the home figure below are app drawing.
 defect in every branch that sets it, not only in the one that showed it first. There are seven places in
 `tick()` that set it (transition, toast, ring, bars, theme, digits, scroll) and each of them now records
 which one it was in `need_why`, printed on every frame line. `tickprobe.ruu` is the standing check: a
-settled app must ask for no frame over 240 ticks, and every animation started from the middle must end
-when the clock advances. Both pass on the host today, which is what makes the emulator's 183 tick-driven
-frames a defect in the state or the delta rather than in the clamps.
+settled app must ask for no frame over 240 ticks, every animation started from the middle must end when
+the clock advances, and a tick with no time must end every animation and ask exactly once.
+
+**A tick with no time ends an animation rather than repeating it.** If `dt <= 0` the branches in
+`tick()` cannot advance anything, and asking for a frame there repeats the request for as long as the
+clock stands still. So a zero delta snaps every animation to its target and asks for one frame to show
+that, marked `why 8` on the frame line. The ask is conditional on something having been moving: the
+first version of that block asked on every zero-delta tick forever, and `tickprobe`'s `zero_delta` case
+went red on it, which is why that case exists.
+
+### Correction, 2026-12-11: the still screen was not repainting
+
+An earlier version of this note, and the commit messages around it, said the statistics screen paints
+continuously with nothing happening, and read the 183 of 203 tick-driven frames as a branch stuck or
+re-armed in `tick()`. That was wrong, and the field that was added to test it is what disproved it.
+
+`ndsrc` says where in the frame loop the request came from, not what started it. Run 48717852645, APK
+`b8254b61c9893bd0bf6f30686ed0a7022df351952ff1c9e4488da188187acb16`, screen 1: 207 frames in the whole
+drive, 17 of them carrying `ev > 0` and 190 tick frames, `dtms` never zero (min 16, median 54, max 100),
+and `whyval` reaching exactly 1000 on 17 frames. Every burst is one tap - the drive taps the statistics
+tab once and the month chevron eight times - resetting `bars_t` to 0, eleven or twelve frames climbing to
+1000, and then no frame at all until the next tap. The app does not repaint a still screen.
 
 ## What the frames are doing
 
-- The statistics screen paints continuously with nothing happening: 191 frames back to back at 52 to
-  63 ms intervals, identical work counters, one tap at the start and `input 0` on every frame after it.
-  The loop paints only on `need_draw` or `present_only`, and `tick()` clamps every animation to its end
-  value. **Open:** which of the two asks for the frame. Each frame line now prints `ndsrc` and `ev`.
+- The statistics screen paints in bursts, not continuously: one tap starts the bars animation and it
+  ends twelve frames later at `whyval 1000`, then the screen asks for nothing. Seventeen taps in the
+  drive, seventeen bursts, 207 frames. The `ndsrc`, `ev`, `why`, `whyval` and `dtms` fields on the frame
+  line are what settled this, and the correction above is what it settled.
+- **The frame period is not the paint, and it is the next question.** Frames arrive every 52 to 66 ms
+  while the bars animate (median 54), which is about 18 a second on this emulator, against 19 ms of
+  paint and 17 ms of blit. The frame line now carries `loop_ms` (the period between two iteration
+  starts), `wait_ms` (the sleep the loop chose, measured rather than assumed) and `unaccounted_ms`
+  (the previous period minus input, paint, blit and that sleep), so the difference is named rather than
+  guessed at. Emulator only: a phone may hold 60 fps and this instrument cannot say what his does.
 - The shadow region is a composite of cached masks, not a rebuild: `hits=180 builds=3` over 60 frames,
   5163 blended spans a frame, 209075 pixels a frame. Priced and not built: `spanmerge.ruu` merges runs
   of equal cells, 36104 blended spans to 3588 and 182 ms to 127 ms on one card with differing=0, a 10.1
