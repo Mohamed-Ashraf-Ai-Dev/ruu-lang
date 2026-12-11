@@ -51,6 +51,10 @@ fn main() {
   print("masrofy framebench frames " + to_string(frames) + " screen " + to_string(screen));
   let fo = app::load_font();
   print("masrofy framebench font_ok " + to_string(fo.ok));
+  // The app builds its shadows on half the logical grid (main.ruu sets shadow_scale(1) at startup), so
+  // the harness has to as well: at the default the mask has four times the cells and the blur covers
+  // four times the area, and a shadow number from here would be the cost of a grid the phone never uses.
+  gfx::shadow_scale(1);
   var a = state::new_app();
   a.today = 20261209;
   a.mk = 202612;
