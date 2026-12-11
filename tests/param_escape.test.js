@@ -1,0 +1,115 @@
+// STAGE 1 of the parameter-ownership work: the analysis alone, used by nothing yet.
+//
+// The safety property under test is one-directional. The analysis may fail to prove escape and still be
+// correct - the result is a leak, which is the behaviour we already have. It may never fail to prove
+// borrow, because a borrow licenses freeing the caller's block and marking the argument unshared. So
+// every shape that is not proved into a borrow class must come back escapes, and a callee the analysis
+// cannot see must come back unknown rather than being left out.
+//
+// THE CONTROL IS THE UNSOUND-BORROW DIRECTION, because that is the only direction that can hurt. Each
+// assertion below names a callee whose body puts the parameter somewhere it can outlive the call, and
+// fails if the analysis calls it a borrow. A weakened analysis that started guessing "probably reads"
+// turns these red; a strengthened one that proves more borrows has to keep them green while the
+// borrow rows stay borrows.
+// THE CONTROLS, RUN AND RECORDED HERE BECAUSE A TEST THAT CANNOT FAIL PROVES NOTHING.
+//   1. escapeInfo's final return patched to escapes: false - the analysis that claims borrow for every
+//      callee. Tests 2 and 5 go red (pass 3, fail 2): every escape shape is claimed as a borrow.
+//   2. The call-site class for an invisible callee patched from UNKNOWN to BORROW_READ. Test 3 goes red
+//      (pass 4, fail 1): the safety property "unknown is escapes" is gone and the file says so.
+// A THIRD MUTATION THAT PROVED NOTHING, kept here because it is the trap: the first attempt weakened
+// the branch that classifies a NESTED callee inside escapeInfo, and all five tests stayed green. The
+// path under test does not go through that branch - the call site's class comes from classOf, not from
+// that callback - so the mutation was not a control at all, it was a no-op with a comment on it. A
+// mutation only counts when the run that follows it goes red; running it is how that was found out.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { parse } from '../compiler/parser/parser.js';
+import { classifyFile, BORROW_READ, BORROW_STORE, ESCAPE, UNKNOWN } from '../compiler/analysis/param_escape.js';
+
+const classify = (src) => {
+  const r = classifyFile(parse(src));
+  const byCallee = new Map();
+  for (const c of r.calls) byCallee.set(c.callee, c.cls);
+  return { r, byCallee };
+};
+
+const SRC = `
+struct Holder { s: string }
+fn reads(s: string) -> int64 { return len(s) as int64; }
+fn stores_inside(s: string) -> int64 { let v: Vec<string> = Vec::new(); v.push(s); return v.len() as int64; }
+fn returns_it(s: string) -> string { return s; }
+fn wraps(s: string) -> Holder { return Holder { s: s }; }
+fn captures_and_returns(s: string) -> fn() -> int64 { let f = move || { return len(s) as int64; }; return f; }
+fn captures_and_calls(s: string) -> int64 { let f = move || { return len(s) as int64; }; return f(); }
+fn main() -> Result<()> {
+  let a = to_string(1) + "-x";
+  let n = reads(a);
+  let m = stores_inside(a);
+  let t = returns_it(a);
+  let h = wraps(a);
+  let g = captures_and_returns(a);
+  let k = captures_and_calls(a);
+  print("{n} {m} {t} {h.s} {k}");
+  return core::ok(());
+}
+`;
+
+test('the borrow classes are claimed only where the pointer cannot leave', () => {
+  const { byCallee } = classify(SRC);
+  assert.equal(byCallee.get('reads'), BORROW_READ, 'a callee that only reads is a borrow');
+  assert.equal(byCallee.get('stores_inside'), BORROW_STORE, 'a store into a local container is a borrow');
+  assert.equal(byCallee.get('captures_and_calls'), BORROW_READ, 'a closure called inside the callee is a borrow');
+});
+
+test('every shape that can carry the pointer out is escapes', () => {
+  const { byCallee } = classify(SRC);
+  assert.equal(byCallee.get('returns_it'), ESCAPE, 'returning the parameter is an escape');
+  assert.equal(byCallee.get('wraps'), ESCAPE, 'returning a struct that holds it is an escape');
+  assert.equal(byCallee.get('captures_and_returns'), ESCAPE, 'a closure that leaves is an escape');
+});
+
+test('a callee the analysis cannot see is unknown, never borrow', () => {
+  const src = `
+fn reads(s: string) -> int64 { return len(s) as int64; }
+fn main() -> Result<()> {
+  let a = to_string(1) + "-x";
+  let f = reads;
+  let n = f(a);
+  let m = read_and_maybe_keep(a);
+  print("{n} {m}");
+  return core::ok(());
+}
+`;
+  const { r, byCallee } = classify(src);
+  // a function value is not a Path callee: unknown
+  assert.equal(byCallee.get('f'), UNKNOWN, 'a call through a function value is unknown');
+  // a name with no declaration in this file is unknown too, not dropped and not borrow
+  assert.equal(byCallee.get('read_and_maybe_keep'), UNKNOWN, 'an unresolved name is unknown');
+  assert.ok(r.calls.length >= 3, 'no call site is dropped from the classification');
+});
+
+test('the classification is total: every call site has exactly one class', () => {
+  const { r } = classify(SRC);
+  const sum = Object.values(r.totals).reduce((a, b) => a + b, 0);
+  assert.equal(sum, r.calls.length, 'the totals account for every call site');
+  for (const c of r.calls) {
+    assert.ok([BORROW_READ, BORROW_STORE, ESCAPE, UNKNOWN].includes(c.cls), `${c.callee} has a class`);
+  }
+});
+
+test('the ownership fixture classifies the way its measured table says', () => {
+  const src = readFileSync(new URL('../examples/leak/ownership.ruu', import.meta.url), 'utf8');
+  const { r } = classify(src);
+  const calleeClasses = new Set(r.calls.map((c) => `${c.callee}:${c.cls}`));
+  // The four positions that read through the caller's block after the call (the copy list) must never
+  // be claimed as borrows: those are exactly the ones a wrong free corrupts.
+  assert.ok(calleeClasses.has('make:escapes'), 'make returns the struct: escapes');
+  assert.ok(calleeClasses.has('escape_closure:escapes'), 'escape_closure returns the closure: escapes');
+  assert.ok(calleeClasses.has('read_only:borrow-read'), 'read_only only reads');
+  assert.ok(calleeClasses.has('capture:borrow-read'), 'capture calls its closure inside');
+  assert.ok(calleeClasses.has('store_field:borrow-store'), 'store_field stores into a struct that dies inside');
+  assert.ok(calleeClasses.has('store_push:borrow-store'), 'store_push stores into a vec that dies inside');
+  assert.ok(r.totals.unknown <= 2, `only the two method calls on containers are unknown (got ${r.totals.unknown})`);
+});
