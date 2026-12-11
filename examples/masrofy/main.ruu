@@ -378,6 +378,12 @@ fn main() {
         // below uploads it to the new surface and the swap puts it up.
       } else if bad { draw_diag(&mut c, &fo, sw, sh, gen, tries, swap_fail, w, h); }
       else { app::frame(&mut c, &fo, &a, w, h); }
+      // The paint ends here. The blit and the swap come after it and are reported in their own fields,
+      // so the frame total handed to stamps::frame stops at this clock instead of being read after the
+      // blit: reading it later made the total paint plus blit while every region was paint only, and
+      // the difference landed in a printed "remainder" that was really the upload. On the emulator that
+      // was 17 ms of a 38 ms statistics frame.
+      let t_paint_end_us = stamps::now();
       if frames == 0 {
         print("masrofy first_frame painted, about to blit");
         print("masrofy stage paint_ms " + to_string(time::now_millis() - t0));
@@ -529,7 +535,7 @@ fn main() {
         // path: one clock pair per region per call, no class switched off, nothing warmed by an
         // earlier variant. The screen's first frame is reported on its own, because that is the frame
         // that opens a screen and every frame after it inherits the caches it built.
-        stamps::frame(stamps::now() - t_paint_us, a.screen);
+        stamps::frame(t_paint_end_us - t_paint_us, a.screen);
         if stamps::frames_on_screen() == 1 { print(stamps::entry_report(a.screen)); stamps::steady_begin(); }
         else if stamps::frames_on_screen() % 60 == 0 { print(stamps::report(a.screen)); }
         if frames == 1 {
