@@ -33,7 +33,35 @@ test('freed allocation shapes cost nothing per iteration on the native backend',
 // way tools/leak-check.mjs reads it. wasm runs under node, whose own baseline cancels in the subtraction.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-const SHAPES0 = ['vecint', 'vecgrow', 'string', 'vecstring', 'structstring', 'closurevec', 'movevec', 'stringarg', 'vecvec', 'veccallback'];
+// THE LISTS ARE DERIVED FROM THE DECLARATIONS, not written here. This file used to carry its own list
+// of shapes that must not grow, and the gate carried a different one: stringarg was declared a leak
+// there and asserted freed here, so the two tests could not both be satisfied while the defect
+// existed. The declarations are the tool's own (--list-shapes), and a declared leak is not exempt
+// from this file - it is asserted to GROW, which is what stops a declaration being used to dodge a
+// red: declaring a leak obliges the shape to demonstrate it.
+const DECLARED = (() => {
+  const r = spawnSync(process.execPath, [join(root, 'tools/leak-check.mjs'), '--list-shapes'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `the tool did not declare its shapes: ${(r.stderr || '').trim().slice(-200)}`);
+  const rows = (r.stdout || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+    const [shape, expect] = l.split('\t');
+    return { shape, expect };
+  });
+  // An empty or partial derivation would make every assertion below vacuous, so it refuses first.
+  assert.ok(rows.length > 1, 'the tool declared no shapes, or one');
+  return rows;
+})();
+const SHAPES0 = DECLARED.filter((d) => d.expect === 'freed').map((d) => d.shape);
+const LEAKS0 = DECLARED.filter((d) => d.expect === 'leak').map((d) => d.shape);
+assert.ok(SHAPES0.length && LEAKS0.length, `the declarations split into ${SHAPES0.length} freed and ${LEAKS0.length} leaking shapes`);
+
+// The verdict as a pure function, so the control below can put a lie in front of it without running a
+// program: growth is read as bytes per iteration across the span the caller measured.
+const growthVerdict = (shape, expect, smallKB, bigKB, span) => {
+  const perIter = ((bigKB - smallKB) * 1024) / span;
+  if (expect === 'freed') return perIter > 1 ? `${shape} is declared freed and grew ${perIter.toFixed(2)} B per iteration` : null;
+  if (expect === 'leak') return perIter >= 1 ? null : `${shape} is declared a leak and grew only ${perIter.toFixed(2)} B per iteration - the declaration is the liar`;
+  return null;
+};
 const RU = 'import resource,subprocess,sys\nr=subprocess.run(sys.argv[1:],capture_output=True)\nif r.returncode!=0: sys.exit(r.returncode)\nprint("maxrss",resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n';
 const rss = (cmd, args) => {
   const r = spawnSync('python3', ['-c', RU, cmd, ...args], { encoding: 'utf8' });
@@ -126,4 +154,37 @@ test('the wasm memory bar goes red on a program that retains memory', { skip: !z
   assert.ok(small.bytes !== null, `the small retention run must finish to give the bar a baseline: ${small.why}`);
   assert.ok(big.bytes === null || big.bytes > small.bytes,
     `a program that keeps 8 MiB of buffers reported the same ${big.bytes} bytes as one that keeps 2 MiB: the bar cannot see a leak`);
+});
+
+test('the derivation refuses a declaration that lies about a shape', () => {
+  // THE CONTROL. Without it the derivation above is a rewrite nobody has watched fail. A clean shape
+  // declared a leak must be reported as a liar, and a leaking shape declared freed must be reported
+  // as growth; both messages have to name the shape so the fix is obvious from the failure alone.
+  assert.match(growthVerdict('vecint', 'leak', 9000, 9000, 3000000) || '', /vecint is declared a leak and grew only 0\.00 B per iteration/,
+    'a shape declared a leak that does not grow was not caught');
+  assert.match(growthVerdict('vecint', 'freed', 9000, 13000, 3000000) || '', /vecint is declared freed and grew 1\.37 B per iteration/,
+    'a shape declared freed that grows was not caught');
+  assert.equal(growthVerdict('vecint', 'freed', 9000, 9000, 3000000), null, 'a clean freed shape was reported as growing');
+  assert.equal(growthVerdict('stringarg', 'leak', 33528, 127160, 3000000), null, 'the measured stringarg growth was not accepted as the leak it is');
+});
+
+test('every declared leak grows on the native backend', { skip: !zig || !have('python3'), timeout: 900000 }, () => {
+  // The other half of the same rule, run for real: a declared leak must show growth between 1M and
+  // 4M, or the declaration is hiding a shape that does nothing. Native only - the wasm heap is
+  // measured by tests/wasm_leak.test.js and is not what this file's slack-absorbing bar is for.
+  const d = mkdtempSync(join(tmpdir(), 'ruu-leak0-leaks-'));
+  const src = join(root, 'examples/leak/leakcheck.ruu');
+  const out = join(d, 'llvm');
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', src, '--backend=llvm', '--out='+out, '--cap=args'], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stdout + b.stderr);
+  const [smallN, bigN, span] = [1000000, 4000000, 3000000];
+  for (const shape of LEAKS0) {
+    // Shapes with their own fixture take their own arguments; this loop only covers the shared one.
+    if (!['stringarg', 'veccallback'].includes(shape) && !SHAPES0.includes(shape)) continue;
+    const small = rss(join(out, 'program'), [shape, String(smallN)]);
+    const big = rss(join(out, 'program'), [shape, String(bigN)]);
+    const verdict = growthVerdict(shape, 'leak', small, big, span);
+    assert.equal(verdict, null, verdict || '');
+  }
+  rmSync(d, { recursive: true, force: true });
 });
