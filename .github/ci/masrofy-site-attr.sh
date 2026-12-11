@@ -134,6 +134,21 @@ run_site() {
     echo "site-attr: the process after the wait was '$(adbt shell pidof "$pkg" 2>/dev/null | tr -d '\r' | tr '\n' ' ')' and the log carried $(wc -l < "$SHOTS/site-$tag-log.txt") lines"
     fail "the $tag run printed no SITEINSTR lost= line within 240 s, so its site table was never finished printing and a snapshot of it would be a prefix, not a table"
   fi
+  # THE RELIABILITY LINE, PRINTED AND CHECKED. The instrument prints lost=/cap=/used=/grows= with the
+  # table, and until now this step required the line to exist and never looked at it: every run since the
+  # growth fix carried lost=0 grows=4 in its artifact and no step log showed it, so "is the live column
+  # trustworthy on a device" could not be answered from the log of the run that answered it. lost counts
+  # inserts the table could not record, so a non-zero lost makes every live figure a lower bound of
+  # unknown size, and the column is refused rather than printed with a caveat.
+  rel=$(grep -oE 'SITEINSTR lost=[0-9]+ cap=[0-9]+ used=[0-9]+ grows=[0-9]+ tab_bytes=[0-9]+ drop_missed=[0-9]+' "$SHOTS/site-$tag-log.txt" | tail -1)
+  echo "site-attr: $tag instrument reliability: ${rel:-no SITEINSTR lost= line}"
+  [ -n "$rel" ] || fail "the $tag run printed no SITEINSTR reliability line, so the table it left cannot be trusted"
+  lost=$(printf '%s' "$rel" | sed -E 's/.*lost=([0-9]+).*/\1/')
+  grows=$(printf '%s' "$rel" | sed -E 's/.*grows=([0-9]+).*/\1/')
+  if [ "$lost" != "0" ]; then
+    fail "the $tag instrument lost $lost inserts (its table could not record them), so every live figure in this run is a lower bound of unknown size and the live column is refused; the table itself is kept as shots/site-$tag-table.txt"
+  fi
+  echo "site-attr: $tag lost=0 and the table grew $grows time(s), so the live column is a count rather than a lower bound on this run"
   sed -E 's/.*(mem (mode|done) .*)$/\1/' "$SHOTS/site-$tag-log.txt" | grep -E '^mem (mode|done) ' > "$SHOTS/site-$tag.txt" || true
   adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adbt uninstall "$pkg" > "$SHOTS/site-$tag-uninstall.txt" 2>&1 || true
