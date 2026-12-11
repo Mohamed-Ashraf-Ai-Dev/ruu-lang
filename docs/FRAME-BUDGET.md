@@ -72,6 +72,13 @@ Two rules follow, and they are the bar for everything else on this page:
   not two runs of the same workflow. Two runs of the same code can differ by 30%, which is larger
   than most changes anyone will propose.
 
+A second pair makes the same point with a commit that changed no code at all: two runs of the code
+after the fix, differing only by a docs commit (5f96671 against 3a68e3d), moved project
+1052 -> 902 ms, splash 1249 -> 977 ms, perf 2106 -> 1604 ms and perf-splash 2264 -> 1796 ms. The
+docs commit touched one markdown file and moved the perf median by 502 ms. Across the four runs of
+these four apps so far, the medians span 902-1234 ms on project, 977-1762 on splash, 1604-2345 on
+perf and 1796-2581 on perf-splash.
+
 ### What that does to the claims already on this page
 
 Read against the bar above, claim by claim:
