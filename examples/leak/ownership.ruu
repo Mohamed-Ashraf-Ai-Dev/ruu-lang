@@ -105,6 +105,12 @@ fn main() -> Result<()> {
     } else if mode == "return" {
       let s = to_string(i) + "-owned";
       let h = make(s);
+      // ASSERT, not just count. A length comparison was this row's only check, and the call-site
+      // control showed why that is not enough: with the argument freed after the call, the caller's
+      // len(h.s) read a different length off a released block while bad stayed 0. The bytes are the
+      // assertion, so a wrong free turns this row red instead of sliding past it.
+      let want = to_string(i) + "-owned";
+      if h.s != want { bad += 1; }
       acc += len_of(h);
     } else if mode == "closure" {
       let s = to_string(i) + "-owned";
