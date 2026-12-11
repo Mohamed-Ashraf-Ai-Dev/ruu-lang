@@ -99,3 +99,25 @@ export function nonRetainingCallee(name, table = OWNED_NON_RETAINING) {
   if (!row || !row.evidence) return null;
   return row;
 }
+
+// A native that only READS a string parameter: it walks the bytes and returns a count or a bool, or
+// compares two strings, and it stores no pointer to either argument and returns none of them. The
+// caller keeps ownership, so a caller-side free of that block is safe.
+//
+// This is the evidence a caller needs before it frees a string it handed to a native. Default is
+// deny: a native with no row is treated as one that may keep the pointer, so the block leaks rather
+// than being freed while the callee still holds it. Every row names the C function the emitter maps
+// the native to, so the claim can be checked against the implementation instead of the name.
+export const STRING_PARAM_READS = new Map([
+  ['print', { c: 'ruu_rt_print', why: 'fputs writes the bytes to stdout and keeps no reference to the argument' }],
+  ['len', { c: 'ruu_rt_len', why: 'walks the bytes and returns a count' }],
+  ['string::byte_len', { c: 'ruu_std_str_byte_len', why: 'strlen(s): reads the bytes, returns a count' }],
+  ['string::char_len', { c: 'ruu_rt_len', why: 'walks the bytes and returns a count' }],
+  ['string::compare', { c: 'ruu_std_str_compare', why: 'compares the bytes of both arguments and returns an int' }],
+]);
+
+// Whether this native only reads its string parameters. Null when there is no row, which every
+// caller treats as "may keep it".
+export function stringParamRead(name, table = STRING_PARAM_READS) {
+  return table.get(name) ?? null;
+}
