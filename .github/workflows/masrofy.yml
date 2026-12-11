@@ -706,15 +706,21 @@ jobs:
       # question the control raised: the control allocates about 15.5 kB a frame with nothing drawn, and this
       # says whether any of it is a Ruu allocation. A zero is the answer that moves the growth into the present
       # bridge, so this pair runs with SITE_EXPECT_ZERO=1 and its own tags, packages and captures.
-      # The two-rate test. One probe, two frame periods, and the question is which quantity is flat: the growth
-      # per second or the growth per frame. It names the owner - a Java timer in the wrapper or the present path
-      # itself - and it is a ratio between two runs in one job, so the emulator's swing does not enter it.
-      - name: Name the owner of the presenting loop's growth, by frame rate
+      # The heap profile, which replaces the two-rate comparison. The rate test refused three times because a heap
+      # SIZE cannot answer an allocation question: at 137 ms a frame the window is 85 seconds, ART collects inside
+      # it, and the collection removes more than the growth adds. heapprofd counts allocations as they happen and
+      # records their callstacks, so a collection cannot hide them and the stack names the thread: a Handler stack
+      # is a timer, a stack in the present path is a per-frame cost. masrofy-rate-owner.sh stays in the tree with its
+      # controls, but it is not run: three refusals is the instrument being the wrong shape, not bad luck.
+      - name: Profile the presenting loop's allocations, on the device
         if: ${{ always() && inputs.probe == 'true' }}
+        continue-on-error: true
         env:
           SHOTS: shots
+          HEAP_TRACE_APK: ${{ env.RATE_APK_FAST }}
+          HEAP_TRACE_PKG: com.moashraf.masrofy.ratefast
         run: |
-          bash .github/ci/masrofy-rate-owner.sh
+          bash .github/ci/masrofy-heap-trace.sh
 
       - name: Attribute the per-frame allocations to sites in the presenting loop, on the device
         if: ${{ always() && inputs.probe == 'true' }}
