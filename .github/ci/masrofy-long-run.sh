@@ -61,6 +61,11 @@ while [ "$i" -lt 600 ]; do
 done
 [ "$i" -lt 600 ] || fail "the long run never printed a line for frame $FRAMES within 600 seconds, so it did not reach the end and no step table is computed"
 
+# The done line is printed after the last frame line, so a capture taken the instant frame $FRAMES
+# appears can miss it and the step would then refuse a run that finished. Two seconds is more than
+# the gap between the two prints and far less than the cost of refusing a good run.
+sleep 2
+
 adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' \
   | sed -E 's/.*(mem (mode|start|canvas|frame|done) )/\1/' | grep -E '^mem (mode|start|canvas|frame|done) ' > "$CAP" || true
 adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
