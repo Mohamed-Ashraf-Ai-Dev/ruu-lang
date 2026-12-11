@@ -287,6 +287,22 @@ function collectCalls(n, out) {
   return out;
 }
 
+// The classification for one parameter of one declaration, for a caller that already has the AST node
+// (the llvm backend's function table is the same nodes this module parses). `resolve(callNode)` returns
+// the declaration of a callee or null; a null is unknown, which is escapes.
+export function classifyParamNode(fnDecl, paramIndex, resolve) {
+  const p = (fnDecl.params ?? [])[paramIndex];
+  if (!p || paramTypeName(p) !== 'string') return BORROW_READ;
+  CLOSURES.clear();
+  const info = escapeInfo(fnDecl, p.name, (call) => {
+    const target = resolve(call);
+    if (!target || target.extern || target.isAsync || target.isRule || (target.requires ?? []).length || (target.ensures ?? []).length || !target.body) return UNKNOWN;
+    const at = (call.args ?? []).findIndex((a) => mentionsName(a, p.name));
+    return at < 0 ? BORROW_READ : classifyParamNode(target, at, resolve);
+  });
+  return info.escapes ? ESCAPE : (info.storedInside ? BORROW_STORE : BORROW_READ);
+}
+
 // Build the classification for a PROGRAM: one or more parsed files, each named by its module name (the
 // file's basename without .ruu). A module-qualified call `mod::fn` resolves into the module when that
 // module is part of the program, and stays unknown - with the reason recorded as a residue - when it is
