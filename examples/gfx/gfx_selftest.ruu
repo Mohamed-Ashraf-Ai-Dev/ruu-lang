@@ -22,7 +22,11 @@ fn main() -> int32 {
   bad += check("rgba packs 0xRRGGBBAA", gfx::rgba(1, 2, 3, 4) == 16909060);
   bad += check("channels", gfx::red(16909060) == 1 && gfx::green(16909060) == 2 && gfx::blue(16909060) == 3 && gfx::alpha(16909060) == 4);
   bad += check("blend opaque", gfx::blend(white, red, 255) == red);
-  bad += check("blend half", gfx::blend(gfx::rgb(0, 0, 0), gfx::rgb(200, 100, 50), 128) == gfx::rgb(100, 50, 25));
+  // Coverage is a fraction of AREA, and area is light: half coverage of white over #121212 is
+  // 188, not 136. The numbers this check used to hold (rgb(100,50,25)) are what a blend of the
+  // encoded values gives, and they are 40 to 50 levels dark on every AA edge in every app.
+  bad += check("blend half", gfx::blend(gfx::rgb(0, 0, 0), gfx::rgb(200, 100, 50), 128) == gfx::rgb(147, 72, 34));
+  bad += check("blend half in light", gfx::red(gfx::blend(gfx::rgb(18, 18, 18), gfx::rgb(255, 255, 255), 128)) == 188);
   bad += check("blend none", gfx::blend(white, red, 0) == white);
 
   // buffer and fill_rect
