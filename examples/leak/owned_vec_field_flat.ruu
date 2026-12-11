@@ -1,0 +1,28 @@
+// THE STRUCT'S OWNED VEC FIELD, AND THE CONTAINER IT SITS IN. One shape call per iteration, n from
+// argv. What this measures is the field's buffer never being freed (2 blocks / 48 B per iteration)
+// plus the Vec<Item> container's own block (1 block / 16 B per iteration).
+//
+// THE COPY IS NOT THE MECHANISM, checked rather than assumed: the compiler lane ran this fixture
+// with `let copy = items[0];` removed and got byte-identical numbers, and this lane re-ran it at
+// n=100,000 and 200,000 under the same counter (300,007 blocks / 6,404,230 B at 100,000 either way). The copy stays in the program so it is the same program that was
+// measured, but a row named for it would be closed by a copy fix that changes nothing measurable here.
+//
+// TWO COUNTERS, TWO CLASSES: the malloc shim (mtrack_live.c) reads 3 blocks / 64 B per iteration;
+// the allocation-site counter (RUU_SITE_INSTR) reads 2 aggregate blocks per iteration, the blocks
+// that never go through malloc. Quote one counter's number with its class, never across counters.
+struct Item { n: int64, xs: Vec<int32> }
+
+fn structcopy(n: int32) {
+  let items: Vec<Item> = Vec::from([Item { n: 1, xs: Vec::from([1 as int32, 2 as int32, 3 as int32]) }]);
+  let copy = items[0];
+  if copy.n == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0;
+  while i < n { structcopy(i); i += 1; }
+  print("done copy-struct-owned-vec {n}");
+  return core::ok(());
+}

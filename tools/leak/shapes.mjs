@@ -46,4 +46,52 @@ export const SHAPES = [
   // a literal, so nothing is retained and the pair is identical at n and 2n. It is the proof that
   // pair equality is the right assertion: a shape that retains nothing gives the same pair twice.
   { shape: 'holders-literal', expect: 'freed', src: 'examples/leak/holders.ruu', args: (k) => ['literal', String(k)], what: 'the same fixture with a literal source: retains nothing, identical pair at n and 2n' },
+
+  // ONE MECHANISM PER ROW: the struct's owned Vec field, the element clone, and the callee-local
+  // string. The first two came in as two rows measured on whole programs; they are six here because
+  // a row that needs two fixes to close reads as failed after the first one lands, which is the same
+  // defect as a row declared against an owner that does not reach it.
+  //
+  // THE DECOMPOSITION, seven blocks across the two original programs, each block isolated by its own
+  // fixture and re-measured here at n=100,000 against 200,000 under the exact counter:
+  //
+  //   4 of 7  the struct's owned Vec<int32> field: its header and its payload, neither freed.
+  //           field-vec-three isolates it with no container and no copy, 2 blocks / 48 B, and
+  //           field-vec-empty-control, the same struct with an EMPTY field, is flat at 0.00, so both
+  //           blocks come from the field having elements. The nested fixture costs the same 2 / 48,
+  //           so the walk seeing through a struct level does not change the field's price.
+  //           OWNER todo-01M96DVY40AT647V5DQTCXNA4P.
+  //
+  //   3 of 7  the element clone: a struct value stored into a Vec is cloned and the clone is never
+  //           freed, one block per element and one more per nesting level. element-clone-two is
+  //           2 blocks / 32 B for two elements, element-clone-big is 1 block / 24 B for a 24-byte
+  //           element, element-clone-nested is 2 blocks / 32 B where the same size un-nested is one
+  //           block / 24 B. The IR names it: ruuh_dclone_struct at the element store.
+  //           OWNER todo-01M9HZGKE53H5HM8FQYCCVPNX4, whose item is wider than the `let p2 = p1`
+  //           fixture that opened it.
+  //
+  //   THE COPY IS NOT IN ANY OF THESE. Both original programs were re-run with the copy removed and
+  //   the numbers are byte-identical (300,007 blocks / 6,404,230 B at n=100,000 either way for the
+  //   flat one), so the copy contributes zero and a row named for it would be closed by a fix that
+  //   changes nothing measurable. It is recorded as checked and ruled out, not as a mechanism.
+  //
+  //   THE INTEGRATION ROWS keep the two original programs, one per nesting level, so the composition
+  //   is measured as well as its parts. They name BOTH owners and are not the rows a fix is credited
+  //   against: they close when both mechanisms do.
+  //
+  // TWO COUNTERS, TWO CLASSES, ONE PROGRAM. The shim counts what goes through malloc; the site
+  // counter counts the aggregate blocks that never do. On the integration programs the shim reads 3
+  // and 4 blocks and the sites read 2 and 3 aggregate blocks: the same program measured twice, not a
+  // disagreement, and a number quoted without its class is not quotable.
+  //
+  // n is 100,000 on every row: the block counter's load factor is at most 0.38 across the pair at
+  // that n, and above about half load it inflates the live count. The rates were checked at 2,000,
+  // 4,000, 100,000, 200,000 and 400,000 and do not move.
+  { shape: 'field-vec-three', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 1.8, floor: 46, tracks: 'todo-01M96DVY40AT647V5DQTCXNA4P', src: 'examples/leak/field_vec_three.ruu', args: (k) => [String(k)], what: 'the struct owned Vec<int32> field with three elements, no container and no copy: header and payload never freed (measured 2 blocks / 48 B per iteration; the empty-field control is flat at 0.00)' },
+  { shape: 'field-vec-three-nested', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 1.8, floor: 46, tracks: 'todo-01M96DVY40AT647V5DQTCXNA4P', src: 'examples/leak/field_vec_three_nested.ruu', args: (k) => [String(k)], what: 'the same field one struct level down, still no container and no copy (measured 2 blocks / 48 B per iteration, the same price as flat)' },
+  { shape: 'element-clone-two', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 1.8, floor: 30, tracks: 'todo-01M9HZGKE53H5HM8FQYCCVPNX4', src: 'examples/leak/element_clone_two.ruu', args: (k) => [String(k)], what: 'a struct value stored into a Vec is cloned and the clone is never freed: two elements, one block / 16 B each (measured 2 blocks / 32 B per iteration; the 24-byte element fixture reads 24 B, so the block is sizeof(element))' },
+  { shape: 'element-clone-nested', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 1.8, floor: 30, tracks: 'todo-01M9HZGKE53H5HM8FQYCCVPNX4', src: 'examples/leak/element_clone_nested.ruu', args: (k) => [String(k)], what: 'the same clone with the element one level deep: one more block per nesting level (measured 2 blocks / 32 B where the same size un-nested is one block / 24 B)' },
+  { shape: 'struct-vec-field-integration-flat', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 2.7, floor: 60, tracks: 'todo-01M96DVY40AT647V5DQTCXNA4P + todo-01M9HZGKE53H5HM8FQYCCVPNX4', src: 'examples/leak/owned_vec_field_flat.ruu', args: (k) => [String(k)], what: 'INTEGRATION, both mechanisms in one program: field 2 blocks / 48 B plus the container element clone 1 block / 16 B (measured 3 blocks / 64 B per iteration). Closes when both owners have landed, not before' },
+  { shape: 'struct-vec-field-integration-nested', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 3.6, floor: 68, tracks: 'todo-01M96DVY40AT647V5DQTCXNA4P + todo-01M9HZGKE53H5HM8FQYCCVPNX4', src: 'examples/leak/owned_vec_field_nested.ruu', args: (k) => [String(k)], what: 'INTEGRATION, both mechanisms one level down: field 2 blocks / 48 B plus the nested element clone 2 blocks / 24 B (measured 4 blocks / 72 B per iteration). Closes when both owners have landed, not before' },
+  { shape: 'callee-local-string', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 5, tracks: 'todo-01M9DP329TSR47774KTHMEH8XF', src: 'examples/leak/callee_local_string.ruu', args: (k) => [String(k)], what: 'a string local built and reassigned inside a callee, payload fixed at six digits (measured 1 block / 7 B per iteration; the site counter reads 0, so this is the class only the malloc counter can see)' },
 ];

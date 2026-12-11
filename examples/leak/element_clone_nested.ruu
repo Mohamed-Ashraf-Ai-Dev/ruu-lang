@@ -1,0 +1,15 @@
+// A Vec of a nested struct with no owned field: does the per-element cost scale with nesting?
+struct In2 { a: int64, b: int64 }
+struct Out2 { n: int64, i: In2 }
+fn f(n: int32) {
+  let items: Vec<Out2> = Vec::from([Out2 { n: 1, i: In2 { a: 2, b: 3 } }]);
+  if items[0].n == 0 { print("never"); }
+}
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0;
+  while i < n { f(i); i += 1; }
+  print("done ctn-nested {n}");
+  return core::ok(());
+}
