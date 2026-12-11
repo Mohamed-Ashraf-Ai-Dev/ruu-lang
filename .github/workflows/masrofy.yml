@@ -88,6 +88,16 @@ on:
           same byte comparison the host copy has. It proves one of the 54 functions that exist twice,
           not the device env.
         default: "false"
+      longrun:
+        description: >-
+          "true" builds the scale-3 probe for 2,000 frames and runs it alone, reading resident
+          memory every 100 frames. The canvas cut reads a slope over frames 200 to 600, and the
+          per-100 steps inside those runs decay at scale 1 and 2 and have not settled at scale 3 by
+          frame 600, so a slope over that window is an upper bound on a steady term rather than a
+          rate. Three windows decide it: 200 to 600, 600 to 1200, 1200 to 2000, against fractions
+          declared in the step before anything runs. Cheap next to the full probe suite: one APK,
+          one run.
+        default: "false"
       build_ref:
         description: commit to build instead of the dispatched ref (the harness still comes from the dispatched ref)
         required: false
@@ -398,6 +408,31 @@ jobs:
           echo "SITE_IR=$ir" >> "$GITHUB_ENV"
           echo "site IR: ${ir:-none kept}"
 
+      # The long run: is the per-frame growth a rate or a curve that settles? One APK, one run, and
+      # the answer is three slopes over three windows. Separate from the probe suite above so it can
+      # be asked on its own without building five other APKs.
+      - name: Build the 2,000-frame scale-3 probe
+        if: ${{ inputs.longrun == 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p out-long
+          node tools/memprobe-variant.mjs 0 3 2000 examples/masrofy/memprobe_long.ruu
+          node bin/ruu.js build android examples/masrofy/memprobe_long.ruu \
+            --package=com.moashraf.masrofy.memprobelong --name="Long run probe" \
+            --type=release-apk --out=out-long 2>&1 | tee out-long/build.log
+          ls out-long/*.apk >/dev/null 2>&1 || { echo "::error::the long-run probe built no APK"; exit 1; }
+          echo "LONG_APK=$(ls out-long/*.apk | head -1)" >> "$GITHUB_ENV"
+          echo "long-run APK: $(ls out-long/*.apk | head -1)"
+
+      - name: Long scale-3 run, 2,000 frames, resident every 100
+        if: ${{ always() && inputs.longrun == 'true' }}
+        env:
+          SHOTS: shots
+        run: |
+          set -uo pipefail
+          [ -n "${LONG_APK:-}" ] || { echo "::error::no long-run APK was built, so this step has nothing to run"; exit 1; }
+          bash .github/ci/masrofy-long-run.sh "$LONG_APK"
+
       # The statement the drive is asked to support is about the bytes on his phone, not about a fresh
       # build of the same source. Fetching the artifact from the run that produced it removes the
       # signing key from the question entirely: no keygen, no cache, no branch scope.
@@ -481,7 +516,7 @@ jobs:
           echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
 
       - name: Install the APK and drive every screen
-        if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' && inputs.control != 'true' && inputs.stale != 'true' }}
+        if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' && inputs.control != 'true' && inputs.stale != 'true' && inputs.longrun != 'true' }}
         env:
           EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072 -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072' }}
           AB_ONLY: ${{ inputs.ab == 'true' && '1' || '' }}
