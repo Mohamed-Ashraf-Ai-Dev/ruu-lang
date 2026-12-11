@@ -1,0 +1,25 @@
+// A slice range outside the string is an Err, never a trap. docs/REFERENCE.md says
+// string::slice returns Result<string>, and the code it returns for a bad range is
+// std::out_of_range, so this is the value dimension: the program runs to the end and exits 0.
+// Each match prints a distinct line, so a run that trapped is missing the line after it and a
+// run that returned Ok prints the Ok branch instead.
+fn main() {
+  print("before");
+  match string::slice("hello", 1, 9) {
+    Ok(p) => { print("past-end ok " + p); }
+    Err(e) => { print("past-end " + e.code + ": " + e.message); }
+  }
+  match string::slice("hello", 3, 1) {
+    Ok(p) => { print("reversed ok " + p); }
+    Err(e) => { print("reversed " + e.code + ": " + e.message); }
+  }
+  match string::slice("hello", 1, 5) {
+    Ok(p) => { print("edge " + p); }
+    Err(e) => { print("edge " + e.code); }
+  }
+  match string::slice("hello", 5, 5) {
+    Ok(p) => { print("empty [" + p + "]"); }
+    Err(e) => { print("empty " + e.code); }
+  }
+  print("after");
+}

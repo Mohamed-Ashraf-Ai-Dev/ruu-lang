@@ -250,6 +250,40 @@ fn main() {
 3:5: runtime error [overflow] integer overflow: 128 does not fit in int8
 ```
 
+Division and remainder by zero trap with `[divzero]` at the operator's own position, on every
+backend, and the message names the operator that failed: `division by zero` for `/` and
+`remainder by zero` for `%`. The check belongs to the operator rather than to a library call, so
+it happens before a value exists and nothing after the expression runs. The division forms in
+section 15 return `Result` and do not trap: `math::div_trunc(1, 0)` is `Err(std::div_zero)`.
+
+```ruu-fail
+fn main() {
+  let a: int64 = 1;
+  let b: int64 = 0;
+  print("before");
+  print(to_string(a / b));
+  print("after");
+}
+```
+
+```text
+5:21: runtime error [divzero] division by zero
+```
+
+```ruu-fail
+fn main() {
+  let a: int64 = 7;
+  let b: int64 = 0;
+  print("before");
+  print(to_string(a % b));
+  print("after");
+}
+```
+
+```text
+5:21: runtime error [divzero] remainder by zero
+```
+
 `int128` and `uint128` hold their full range on every backend. The `llvm` and `wasm` backends
 keep a 128-bit value in a 16-byte cell the aggregate owns, and refuse only a `Vec` or a fixed
 array of them (section 16, and `docs/BACKENDS.md`).
@@ -1210,9 +1244,12 @@ fn main() {
    | ^
 ```
 
-Trait objects run on the interpreter and on `js`: the program above prints the same four lines
-through `ruu run` and through a program built with `ruu build --backend=js`. `llvm` and `wasm`
-refuse a `&dyn` parameter, with `parameter 'animal' has a type this backend cannot represent`.
+Trait objects run on all four backends. The program above prints the same four lines through
+`ruu run` and through programs built with `ruu build --backend=js`, `--backend=llvm` and
+`--backend=wasm`, byte for byte. Dispatch through `&dyn` and `&mut dyn` reaches the implementor's
+own method on every one of them, including a default method that calls another method through
+the vtable and an override that replaces that default. This was measured on x86_64 Linux; real
+ARM64 has never been tested, so the claim rests on x86_64 and the CI device job.
 
 ## 8. Generics
 
@@ -1776,8 +1813,9 @@ fn main() { print(to_string(f(1))); }
 ```
 
 `assert cond, "message"` and `verify cond` are checked inside a body and trap the same way, with
-`[contract]` and a message. Both are statements, not expressions, and neither is caught by
-anything: a trap ends the process.
+`[contract]` at the statement's own position. The message is `assert failed: <message>` for an
+`assert` and `verify failed: condition is false` for a `verify`. Both are statements, not
+expressions, and neither is caught by anything: a trap ends the process.
 
 `rule` declares a function whose contract is the point of it: `rule name(params) -> T`, then
 `require` and `ensure` clauses, then the body. It is an ordinary function in every other way (it
@@ -2461,6 +2499,11 @@ empty piece: `split("", ",")` is `[""]` (one empty piece, like Python, JavaScrip
 `split("a,,b,", ",")` is `["a", "", "b", ""]`, and an empty `sep` splits into characters, so
 `split("", "")` is `[]`. `parse_float("-0")` is negative zero, which keeps its sign (`1.0 / x` is
 `-Infinity`) but prints as `0.0` like every other float zero.
+
+`string::slice` with a range outside the string returns `Err(std::out_of_range)` and does not trap:
+`slice("hello", 1, 9)` carries `end 9 is past the end of the string (5)` and `slice("hello", 3, 1)`
+carries `start 3 is after end 1`. The ends themselves are legal: `slice("hello", 1, 5)` is `ello`
+and `slice("hello", 5, 5)` is the empty string.
 
 ```ruu
 fn main() {

@@ -1,0 +1,12 @@
+struct Account {
+  owner: string,
+  balance: int64,
+  invariant balance >= 0
+}
+
+fn main() {
+  var a = Account { owner: "Mona", balance: 5 };
+  print("before");
+  a.balance = -1;
+  print(to_string(a.balance));
+}

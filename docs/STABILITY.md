@@ -131,31 +131,58 @@ as usable with a fallback, not as load-bearing.
   still holds it. What is left, and still assumed to leak: a `Vec` passed to a callback or a method the freeing
   rule does not cover, and the web page's own allocations on wasm.
   Re-measured on this tree (2026-12-05) with `node tools/leak-check.mjs --n=1000000
-  --backend=llvm`: every shape the tool covers now costs about nothing per iteration on native -
-  a `Vec<int>` local 0.11 B, a grown `Vec<int>` 0.07 B, a concat string 0.06 B, a `Vec<string>`
-  push 0.13 B, a struct holding a string 0.02 B, a closure capturing a `Vec` -0.02 B, a `move`
-  closure capturing a `Vec` -0.05 B (the last two are noise around zero; a 4 KiB page over
-  1,000,000 iterations is 0.004 B). On wasm the same seven shapes are byte-identical in the
-  instance's own memory - 33,619,968 B at 1,000,000, 4,000,000 and 16,000,000 iterations for
-  every one of them, measured by instantiating `program.wasm` directly and reading
-  `instance.exports.memory.buffer.byteLength` (`tests/leak_zero.test.js`, which fails on a single
-  byte of growth and is self-tested against `examples/leak/leakretain.ruu`, a program that
-  deliberately retains memory). So the three shapes this file used to list as leaking - a
+  --backend=llvm`: every shape the tool covers now costs about nothing per iteration on native, and
+  the small positive and negative readings it reports are noise around zero rather than a rate - a
+  4 KiB page over 1,000,000 iterations is 0.004 B - which is why the bar the tool enforces is 8 B per
+  iteration and not zero. The per-shape readings are not repeated here: they are a dated measurement
+  that nothing re-checks, and `tools/leak-check.mjs` enforces the same claim on every run. On wasm
+  the same seven shapes are byte-identical in the instance's own memory at 1,000,000, 4,000,000 and
+  16,000,000 iterations; the figure is the same at all three counts, and that invariance is the
+  claim rather than any particular number. `tests/leak_zero.test.js` fails on a single byte of
+  growth, measured by instantiating `program.wasm` directly and reading
+  `instance.exports.memory.buffer.byteLength`, and is self-tested against
+  `examples/leak/leakretain.ruu`, a program that deliberately retains memory. So the three shapes this file used to list as leaking - a
   `Vec<string>` with one fresh push (112 B per iteration on wasm), a struct with a string field
   (48 B, then 37.5 B after the native fix) and a closure capturing a `Vec` (158.6 B native, about
   210 B on wasm) - no longer reproduce: they are freed on both backends. The last two shapes were the
-  leaks this file used to assume: on the same tree before the fix (2026-12-05) a `Vec<Vec<int32>>`
-  holding one inner `Vec` cost 223 B per iteration on native (peak RSS 221,704 kB at 1,000,000 and
-  440,384 kB at 2,000,000) and grew wasm memory to 503,382,016 B at 1,000,000 iterations and
-  1,577,123,840 B at 4,000,000, and a `Vec` passed to a closure cost 112 B per iteration
-  (112,208 kB and 221,680 kB) and grew wasm memory to 234,946,560 B and 1,040,252,928 B. After
-  the fix both measure 0 B per iteration on native (11,464 kB against 11,436 kB, and 11,388 kB
-  against 11,280 kB, at 1,000,000 and 2,000,000) and leave wasm memory flat at 33,619,968 B at
-  1,000,000 and 4,000,000. A string passed to a plain function measures 0 B per iteration and
-  flat wasm memory too, so the 16 B figure this file used to quote was before the string fixes.
+  leaks this file used to assume: on the same tree before the fix (2026-12-05) both shapes grew on every iteration, on native and on
+  wasm; after the fix both measure nothing per iteration on native and leave wasm memory flat at
+  1,000,000 and 4,000,000 iterations. The after-fix readings are not quoted here, because they were
+  measured once and nothing re-checks them, and a number recorded once gets quoted later as if it
+  were current; the figures above stay because they are dated history on a tree that no longer
+  exists and cannot be re-measured. What is checked is `tests/leak_zero.test.js`: it runs the same shapes at 1,000,000 and
+  4,000,000 on both backends and fails on a single byte of wasm growth or more than 1 MiB of native
+  peak growth, so the claim that they are freed is asserted on every run and does not depend on a
+  figure in this file. A string passed to a plain function measures nothing per iteration and leaves
+  wasm memory flat too, so the figure this file used to quote for it was before the string fixes.
   `tools/leak-check.mjs` now carries all ten shapes and fails on a freed one above 8 B per
   iteration; `tests/leak_zero.test.js` runs the same shapes on both backends and fails on a single
-  byte of wasm growth. `tests/wasm_leak.test.js` still holds every wasm
+  byte of wasm growth.
+
+  **How a per-iteration rate is measured.** The rate is the difference between two large
+  iteration counts, not a reading at a small one. Page granularity dominates a small pair and
+  understates the rate, so a small-N number is a lower bound and not a measurement; the counts
+  that are used are the ones `tests/leak_zero.test.js` runs, 1,000,000 against 4,000,000, where a
+  leak of one byte per iteration would add 3 MiB and the test allows 1 MiB. The rate is derived
+  from those two peaks; this file does not quote a per-iteration figure of its own, because a
+  figure recorded once is quoted later as if it were current, and nothing re-checks it. The
+  control that works is
+  the same binary on a shape that frees everything, which measures within 8 B per iteration; the
+  interpreter cannot be the control for memory, because it runs on a garbage-collected host and
+  its peak-RSS delta swings across hundreds of bytes per iteration on shapes that free
+  everything. One limit on the method: a per-iteration allocation count cannot see a missing free
+  in a function's base scope, because a helper inlines into the caller's loop where the free does
+  run, and it reports a clean 0.00 on a real leak. The rate rule measures a per-call allocation
+  rate; it is not a substitute for checking a specific site.
+
+  **Why the tiers state a resolution.** The fast tier's pair cannot resolve a rate below about
+  100 B per iteration, so it prints no number at all for a shape in that range, because a number
+  with a caveat attached gets quoted without the caveat: a small reading in a log becomes "the
+  shape costs that much", and the real rate can be an order of magnitude higher. The slow tier
+  prints the number, because its pair can resolve it. The fast tier's half of that rule is
+  asserted by `tests/leak_report.test.js`, which requires every unresolvable row to print no figure
+  and requires at least one such row to exist, so the rule cannot pass by having nothing to check. The rule the harness's own checks follow - a check must be able to name the
+  thing it checked - is written at the top of `tools/indep/unitcheck.mjs`. `tests/wasm_leak.test.js` still holds every wasm
   boundary crossing under 4 KB per 100,000 crossings. Measured by the core and verifier agents (not by the release run): 1,000,000 early-return
   calls, 108 MB before and 9 MB after (native); 1,000,000 calls with 100 pushes each, 978 MB before
   and 9 MB after (native); 100,000 calls on wasm, 166 MB before and 67 MB after (node alone is about
