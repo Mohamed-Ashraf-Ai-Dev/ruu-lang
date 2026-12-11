@@ -72,29 +72,40 @@ run_one() {
   adbt shell "mkdir -p /data/user/0/$pkg/files" >/dev/null 2>&1 || true
   adbt shell "echo 1 > /data/user/0/$pkg/files/alloc-sample.txt" >/dev/null 2>&1 || true
   echo "alloc-rate: $tag flag file is $(adbt shell "ls -lZ /data/user/0/$pkg/files/alloc-sample.txt" 2>&1 | tr -d '\r')"
-  # A MARK, not a clear. `logcat -c` silently fails on this image (its refusal is swallowed by the
-  # `|| true` that used to be here), and run 48823195557's slow run then read the FAST run's own done
-  # line, broke out of its wait in zero seconds and captured nineteen lines of the wrong run. The mark
-  # is a line count of the buffer taken before the app starts, and every read after it starts from there.
-  local mark
-  mark=$(adbt logcat -d 2>/dev/null | wc -l | tr -d ' \r')
-  echo "alloc-rate: $tag logcat mark $mark"
+  # THE WINDOW IS THIS RUN'S OWN PROCESS, NOT A LINE COUNT. A line-count mark was the wrong key twice:
+  # run 48823195557's slow run read the FAST run's did line, and run 48828415305's slow run broke on a
+  # `mem did mode t ...` left in the buffer by the trim step, captured 17 s of a run that had not
+  # finished, and the step refused with "the slow capture has no 'mem done' line" - samples, no window,
+  # because the window it grabbed was a different program's. A count taken before the start is not a
+  # window at all: the ring buffer rotates underneath it, so the slice can begin earlier than the mark
+  # and expose an older run's lines. This asks the platform for the pid of the process it just started,
+  # waits for the did line FROM THAT PID, and keeps only that pid's lines, so another program's output
+  # cannot satisfy the wait or enter the capture.
   adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adbt shell am start -n "$pkg/dev.ruu.app0.MainActivity" > "$SHOTS/alloc-$tag-start.txt" 2>&1 \
     || { cat "$SHOTS/alloc-$tag-start.txt"; fail "the $tag probe did not start"; }
-  local t0 elapsed=0
+  local pid="" t0 elapsed=0
+  t0=$(date +%s)
+  while [ $(( $(date +%s) - t0 )) -lt 20 ]; do
+    pid=$(adbt shell pidof "$pkg" 2>/dev/null | tr -d '\r' | awk '{print $1}')
+    if [ -n "$pid" ]; then break; fi
+    sleep 1
+  done
+  [ -n "$pid" ] || fail "the $tag probe started but no pid came back for $pkg, so its lines cannot be told apart from another run's and an empty capture must not read as no growth"
+  echo "alloc-rate: $tag pid $pid"
   local full="$SHOTS/alloc-$tag-log.txt"
   t0=$(date +%s)
   # The dump goes to a file and the wait greps the file. `logcat -d | grep -q` exits at the first match
   # and takes logcat with it, so under pipefail a run that HAD finished would read as unfinished and the
   # wait would sit out its whole cap.
   while [ $(( $(date +%s) - t0 )) -lt 180 ]; do
-    adbt logcat -d 2>/dev/null | tr -d '\r' | tail -n +"$((mark + 1))" > "$full" || true
-    if grep -q 'mem did ' "$full"; then break; fi
+    adbt logcat -d 2>/dev/null | tr -d '\r' | grep -F " $pid " > "$full" || true
+    if grep -qE 'ruu *: mem did ' "$full"; then break; fi
     sleep 2
   done
   elapsed=$(( $(date +%s) - t0 ))
   grep -E 'ruu *: (alloc|mem) ' "$full" > "$cap" || true
+  grep -qE 'ruu *: mem did ' "$cap" || { cat "$cap"; fail "the $tag run's own process $pid never printed a did line within ${elapsed}s: the wait did not see another program's line and there is no window"; }
   adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adbt uninstall "$pkg" > "$SHOTS/alloc-$tag-uninstall.txt" 2>&1 || true
   local allocs
