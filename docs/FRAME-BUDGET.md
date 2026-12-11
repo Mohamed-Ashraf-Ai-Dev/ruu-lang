@@ -139,6 +139,45 @@ clip, but only the runs whose rect intersects the viewport. It says what a viewp
 before anyone writes one. A phase number without it cannot tell "the text is slow" apart from "the
 text is drawing rows nobody can see".
 
+## The app's own clock
+
+Since 0c068543 the runtime prints the app's own cold start: `startup app first frame ms=<n>` from the
+first instruction of `main` to the first frame the surface actually presented, and `startup app no
+frame ms=<n> (main returned without presenting)` when nothing ever presented. `tools/emu-startup-parse.py`
+carries it as `app_clock` per run and as `app_median_ms` / `app_min_ms` / `app_max_ms` in the summary.
+It exists because the platform's clock cannot tell a slow app from one that never drew: in run
+48836405899 the build that presented no frame launched faster by `am start -W` (985 / 945 / 869 ms
+against 1502 / 1009 / 968 ms for the same app with the hold).
+
+It answers a different question from the harness total, and both are needed:
+
+| question | number |
+| --- | --- |
+| did the app draw, and how long after our code started | `app_median_ms` |
+| how long from the tap to the screen, process start and ART included | `total_median_ms` |
+
+Two runs of the same head (0c068543), five cold runs per app, emulator:
+
+| app | run 1 total (range) | run 1 app (range) | run 2 total (range) | run 2 app (range) |
+| --- | --- | --- | --- | --- |
+| project | 1027 (860-1062) | 482 (358-865) | 939 (908-986) | 596 (338-735) |
+| splash | 1244 (927-1254) | 857 (420-906) | 1103 (979-1196) | 680 (439-730) |
+| perf | 1471 (1433-1677) | 1251 (1142-1427) | 1782 (1691-1837) | 1405 (1289-1466) |
+| perf-splash | 1892 (1654-1965) | 1277 (1165-1433) | 1931 (1839-2098) | 1422 (1360-1539) |
+
+The app's clock does not reduce the noise floor on this emulator: between the two runs the medians
+moved by 88 / 141 / 311 / 39 ms on the total and by 114 / 177 / 154 / 145 ms on the app clock - a mean
+absolute movement of 145 against 147 ms, which is no improvement at all. Within one run it is the
+same story: project's app clock spans 507 ms while its total spans 202. The floor is inside our own
+path - EGL bring-up and the first swap under SwiftShader, where the swap stage alone runs 284-1258 ms
+across these eight app-runs - and a clock that avoided it would have to stop timing the part that
+costs the time.
+
+What the clock does buy is honesty, not quiet: it measures the span it claims (the app median agrees
+with the same run's `run + gfx + swap + visible` stages within 14%, mostly within 5%), it moves
+between runs (482 -> 596, 857 -> 680, 1251 -> 1405, 1277 -> 1422) so it is neither truncated nor
+frozen, and an app that never presents reports `no frame` instead of a fast number.
+
 ## Limits, stated plainly
 
 - The emulator is not a phone. SwiftShader software-rasterises the surface, so the composite step
