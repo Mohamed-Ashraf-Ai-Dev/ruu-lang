@@ -24,7 +24,11 @@ A0=${PACE_APK_0:-}
 A1=${PACE_APK_1:-}
 ROUNDS=${PACE_ROUNDS:-3}
 mkdir -p "$SHOTS"
-fail() { echo "::error::$1"; exit 1; }
+# fail writes the annotation on stdout, where the workflow reads annotations, and the same line on stderr,
+# where a failure raised inside a command substitution survives: $(f) captures stdout, so a fail that only
+# wrote there was lost and the step ended as a bare "Process completed with exit code 1" with no reason in
+# the log. The cost is that a failure outside a substitution appears twice; a lost reason costs more.
+fail() { echo "::error::$1"; printf '::error::%s\n' "$1" >&2; exit 1; }
 [ -n "$A0" ] && [ -f "$A0" ] || fail "no fixed-16 ms APK (pace mode 0) was built, so there is nothing to compare against"
 [ -n "$A1" ] && [ -f "$A1" ] || fail "no remainder APK (pace mode 1) was built, so there is nothing to compare"
 

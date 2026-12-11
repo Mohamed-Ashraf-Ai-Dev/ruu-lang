@@ -32,8 +32,28 @@ sleep 2
 A200=${SITE_APK_200:-}
 A400=${SITE_APK_400:-}
 IR=${SITE_IR:-}
+# This step runs twice in one job: once on the drawing probe, where the table names where the drawing
+# allocates, and once on the no-paint control, where the question is whether the presenting loop allocates
+# through the Ruu allocator at all. The second run answers a different question and its zero is an answer,
+# not a failed measurement, so the pair is named from the environment rather than hard-coded.
+TAG_A=${SITE_TAG_A:-200}
+TAG_B=${SITE_TAG_B:-400}
+PKG_A=${SITE_PKG_A:-com.moashraf.masrofy.site200}
+PKG_B=${SITE_PKG_B:-com.moashraf.masrofy.site400}
+FRAMES_A=${SITE_FRAMES_A:-200}
+FRAMES_B=${SITE_FRAMES_B:-400}
+MODE_A=${SITE_MODE_A:-^mem mode 0 frames 200 }
+MODE_B=${SITE_MODE_B:-^mem mode 0 frames 400 }
+# A pair whose answer is expected to be zero: the no-paint control's loop. Zero then says the presenting
+# loop makes no allocation through the instrumented allocator, which is a finding about where the growth is
+# not, and the step reports it instead of reddening on a guard written for the drawing pair.
+EXPECT_ZERO=${SITE_EXPECT_ZERO:-0}
 mkdir -p "$SHOTS"
-fail() { echo "::error::$1"; exit 1; }
+# fail writes the annotation on stdout, where the workflow reads annotations, and the same line on stderr,
+# where a failure raised inside a command substitution survives: $(f) captures stdout, so a fail that only
+# wrote there was lost and the step ended as a bare "Process completed with exit code 1" with no reason in
+# the log. The cost is that a failure outside a substitution appears twice; a lost reason costs more.
+fail() { echo "::error::$1"; printf '::error::%s\n' "$1" >&2; exit 1; }
 [ -n "$A200" ] || fail "no 200-frame site probe APK was built, so nothing was run on the device"
 [ -f "$A200" ] || fail "the 200-frame site probe APK is not at $A200"
 [ -n "$A400" ] || fail "no 400-frame site probe APK was built, so there would be no second frame count to subtract"
@@ -103,21 +123,21 @@ run_site() {
 
 echo "site-attr: field total (allocations made at the site), not live (blocks still held at exit): total was exact across repeated runs and across ASLR on and off, live differed at 54 sites between them, and an Android app cannot disable ASLR"
 echo "site-attr: total counts allocations, not leaks; the resident-memory slope step is the leak number and this is not it"
-run_site "$A200" 200 com.moashraf.masrofy.site200 200
-run_site "$A400" 400 com.moashraf.masrofy.site400 400
-grep -q '^mem mode 0 frames 200 ' "$SHOTS/site-200.txt" || fail "the first run's mode line does not say 200 frames, so the two runs cannot be subtracted"
-grep -q '^mem mode 0 frames 400 ' "$SHOTS/site-400.txt" || fail "the second run's mode line does not say 400 frames, so the two runs cannot be subtracted"
-for tag in 200 400; do
+run_site "$A200" "$TAG_A" "$PKG_A" "$FRAMES_A"
+run_site "$A400" "$TAG_B" "$PKG_B" "$FRAMES_B"
+grep -q "$MODE_A" "$SHOTS/site-$TAG_A.txt" || fail "the first run's mode line does not say $FRAMES_A frames, so the two runs cannot be subtracted"
+grep -q "$MODE_B" "$SHOTS/site-$TAG_B.txt" || fail "the second run's mode line does not say $FRAMES_B frames, so the two runs cannot be subtracted"
+for tag in "$TAG_A" "$TAG_B"; do
   grep -q 'SITEINSTR installed' "$SHOTS/site-$tag-log.txt" \
     || fail "the $tag run printed no SITEINSTR line, so the instrument was not installed in that build or never reached the log: that is a defect in the probe, not an absent table"
 done
-[ -s "$SHOTS/site-200-sites.txt" ] || fail "the 200-frame run printed no site table: the instrument said it was installed and then reported nothing, so the dump was not called"
-[ -s "$SHOTS/site-400-sites.txt" ] || fail "the 400-frame run printed no site table, so there is no second frame count to subtract"
-for tag in 200 400; do
+[ -s "$SHOTS/site-$TAG_A-sites.txt" ] || fail "the 200-frame run printed no site table: the instrument said it was installed and then reported nothing, so the dump was not called"
+[ -s "$SHOTS/site-$TAG_B-sites.txt" ] || fail "the 400-frame run printed no site table, so there is no second frame count to subtract"
+for tag in "$TAG_A" "$TAG_B"; do
   grep -q 'SITEINSTR lost=0 ' "$SHOTS/site-$tag-log.txt" \
     || fail "the $tag run's SITEINSTR line does not say lost=0, so the instrument itself is reporting that its survivor table lost inserts: the live column under-counts and this table cannot be used as it stands"
 done
-for tag in 200 400; do
+for tag in "$TAG_A" "$TAG_B"; do
   dup=$(awk '{print $2}' "$SHOTS/site-$tag-sites.txt" | sort | uniq -d | head -1)
   [ -z "$dup" ] || fail "site $dup appears more than once in the $tag run's table, so that table is not one dump"
 done
@@ -129,7 +149,7 @@ done
 # Set equality is therefore the wrong test, and it failed a healthy instrument on that run (0 sites only
 # at 200 frames, 108 only at 400, which is 404 - 296). What a counter cannot do is lose a site or go
 # backwards, and those are the two things this checks.
-python3 - "$SHOTS/site-200-sites.txt" "$SHOTS/site-400-sites.txt" > /tmp/site-growth.txt <<'PYEOF' || fail "the two site tables could not be compared"
+python3 - "$SHOTS/site-$TAG_A-sites.txt" "$SHOTS/site-$TAG_B-sites.txt" "$((FRAMES_B - FRAMES_A))" "$FRAMES_A" "$FRAMES_B" > /tmp/site-growth.txt <<'PYEOF' || fail "the two site tables could not be compared"
 import sys
 
 def read(path):
@@ -162,10 +182,10 @@ if back:
              "cannot do" % (back[0], a[back[0]], b[back[0]]))
 late = sorted(set(b) - set(a))
 for site in sorted(set(a) | set(b)):
-    print("%d %.3f" % (site, (b.get(site, 0) - a.get(site, 0)) / 200.0))
-sys.stderr.write("site-attr: %d sites at 200 frames, %d at 400, %d of them first allocated between the two; "
+    print("%d %.3f" % (site, (b.get(site, 0) - a.get(site, 0)) / float(sys.argv[3])))
+sys.stderr.write("site-attr: %d sites at %s frames, %d at %s, %d of them first allocated between the two; "
                  "the 200-frame table is a subset of the 400-frame one and no total went backwards\n"
-                 % (len(a), len(b), len(late)))
+                 % (len(a), sys.argv[4], len(b), sys.argv[5], len(late)))
 if late:
     late_total = sum(b[i] for i in late)
     sys.stderr.write("site-attr: those %d late sites account for %d of the %d allocations the two runs "
@@ -174,7 +194,7 @@ PYEOF
 sort -k2,2gr /tmp/site-growth.txt > /tmp/site-growth-sorted.txt && mv /tmp/site-growth-sorted.txt /tmp/site-growth.txt
 total=$(awk '{s += $2} END { printf "%.3f", s }' /tmp/site-growth.txt)
 sites=$(wc -l < /tmp/site-growth.txt | tr -d ' ')
-echo "site-attr: $sites sites, $total allocations a frame between frame 200 and frame 400"
+echo "site-attr: $sites sites, $total allocations a frame between frame $FRAMES_A and frame $FRAMES_B"
 top=$(head -12 /tmp/site-growth.txt)
 ids=$(echo "$top" | awk '{print $1}' | tr '\n' ' ')
 names=""
@@ -184,7 +204,7 @@ if [ -n "$IR" ] && [ -f "$IR" ]; then
   # differently and name the wrong function, so the two site counts have to agree before any name is
   # printed: the IR says how many sites it has, the device says the highest id it saw.
   ir_sites=$(echo "$names" | sed -nE 's/^sites ([0-9]+) .*/\1/p' | head -1)
-  dev_max=$(cat "$SHOTS/site-200-sites.txt" "$SHOTS/site-400-sites.txt" | awk '{print $2}' | sort -n | tail -1)
+  dev_max=$(cat "$SHOTS/site-$TAG_A-sites.txt" "$SHOTS/site-$TAG_B-sites.txt" | awk '{print $2}' | sort -n | tail -1)
   [ -n "$ir_sites" ] || fail "the IR did not report a site count, so the ids cannot be checked against it"
   [ "$dev_max" -lt "$ir_sites" ] \
     || fail "the device reported site $dev_max and the IR has only $ir_sites, so this IR is not the program that ran and no id can be named from it"
@@ -199,8 +219,15 @@ fi
 toptotal=$(echo "$top" | awk '{s += $2} END { printf "%.3f", s }')
 rest=$(awk -v t="$total" -v h="$toptotal" 'BEGIN { printf "%.3f", t - h }')
 echo "site-attr: the 12 largest sites account for $toptotal allocations a frame, the other $((sites - 12)) for $rest"
-PASS_LINE="PASS site-attr: $sites sites attributed from total at 200 and 400 frames on the device, $total allocations a frame"
-[ "$(awk -v t="$total" 'BEGIN { print (t > 0) ? 1 : 0 }')" = "1" ] \
-  || fail "the site table sums to $total allocations a frame, which is not a positive growth, so the two frame counts did not measure a running loop"
+if [ "$EXPECT_ZERO" = "1" ]; then
+  # Both answers are findings for this pair: a positive total names what the loop allocates, and a zero says
+  # the growth is not in the Ruu allocator at all. Neither is a failed measurement, because the two frame
+  # counts are proved above by each run's own mode line.
+  PASS_LINE="PASS site-attr: $sites sites at total between frame $FRAMES_A and frame $FRAMES_B on the device, $total allocations a frame in the loop that presents without drawing"
+else
+  PASS_LINE="PASS site-attr: $sites sites attributed from total at $FRAMES_A and $FRAMES_B frames on the device, $total allocations a frame"
+  [ "$(awk -v t="$total" 'BEGIN { print (t > 0) ? 1 : 0 }')" = "1" ] \
+    || fail "the site table sums to $total allocations a frame, which is not a positive growth, so the two frame counts did not measure a running loop"
+fi
 echo "$PASS_LINE"
 echo "site-attr: 2 ran, expected 2"

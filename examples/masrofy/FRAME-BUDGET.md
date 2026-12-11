@@ -177,3 +177,26 @@ tab once and the month chevron eight times - resetting `bars_t` to 0, eleven or 
 - Two options that change the picture are prepared and not built: fewer blur taps, and a quarter grid.
   Both need a side-by-side on the statistics screen, dark and light, with the milliseconds beside each,
   and both wait for the user.
+
+## Rules this file learned the hard way
+
+**A per-frame number is only comparable with another job's if the probe binary is the same.** The same
+release APK, sha256 `7c4ec6b8807b5b0ecb638c661dc6c26b249fc349b0d99aff2705b6efb731e501`, has been measured at
+11.2 kB a frame on the trim probe and 26.5 on a later build of the same probe design, and the scale cut that
+read 6,359 / 7,802 / 13,987 on one job read 22,968 / 23,869 / 20,264 on another. The app did not change
+between those runs; the probe APK did. So a growth figure carries the probe APK's sha256 beside the app's, and
+a comparison across jobs is not made until the probe is built from a fixed tree and both builds run in one
+job. The probe's own numbers (its resident pages at two frame counts) are the instrument, and an instrument
+that changes between readings has not measured anything.
+
+**A control that has not been proved to have done the thing is not a control.** The no-draw control read zero
+for three runs because it finished inside one millisecond, before a sample could be placed. The control that
+replaced it read 15,544 bytes a frame - and its own canvas line said `surface 0x0`, so it had uploaded nothing
+for all 600 frames. Both were printed as evidence. The probe now reports what it actually did in its own
+`mem did` line - frames presented, upload size, zero uploads, wall clock, tail frames - and the step refuses a
+control whose uploads were of a zero-sized surface or whose frames all carry one device clock.
+
+**A verdict must be falsifiable by its own samples.** The trim step printed "the heap did not move" beside two
+samples 22,128 kB apart. Every verdict now names the numbers it rests on and refuses to speak when they
+disagree with it: a fall with no collection line and no proof the loop was running says neither "it collected"
+nor "it did not move".

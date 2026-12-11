@@ -28,20 +28,47 @@ fn rss_raw() -> string {
 }
 
 fn main() {
+  var baked_frames: int64 = 600;
   print("mem mode nopaint");
+  // The frame count is baked in, like memprobe's: a device build has no environment and no readable file, so a
+  // run asked for 200 frames would draw 600 and the site table's two frame counts would be the same run twice.
+  print("mem frames " + to_string(baked_frames));
   print("mem start " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
   var c = gfx::new_canvas_scaled(360, 687, 3);
-  let sw: int64 = unsafe { ruu_gfx_width() };
-  let sh: int64 = unsafe { ruu_gfx_height() };
-  print("mem canvas " + rss_raw() + " bt " + to_string(gfx::boottime_ms()) + " surface " + to_string(sw) + "x" + to_string(sh));
+  let sw0: int64 = unsafe { ruu_gfx_width() };
+  let sh0: int64 = unsafe { ruu_gfx_height() };
+  print("mem canvas " + rss_raw() + " bt " + to_string(gfx::boottime_ms()) + " surface " + to_string(sw0) + "x" + to_string(sh0));
+  // The window does not exist until a swap has put one up, so a probe that reads its size once, here, reads
+  // 0x0 and then uploads a 0x0 region on every one of its 600 frames. That is what this control did on run
+  // 48747040436: its own canvas line said surface 0x0, and it was a loop with no upload rather than a loop
+  // with the drawing taken out. So wait for a real surface first, bounded by the wall clock, and say how
+  // long it took; the measured loop then reads the size each frame and counts any upload of nothing.
+  let t_wait = gfx::boottime_ms();
+  var wait_swaps: int64 = 0;
+  var uw: int64 = unsafe { ruu_gfx_width() };
+  var uh: int64 = unsafe { ruu_gfx_height() };
+  var ready: int64 = 0;
+  if uw > 0 { if uh > 0 { ready = 1; } }
+  while ready == 0 && (gfx::boottime_ms() - t_wait) < 10000 {
+    unsafe { ruu_gfx_swap(); }
+    wait_swaps += 1;
+    uw = unsafe { ruu_gfx_width() };
+    uh = unsafe { ruu_gfx_height() };
+    if uw > 0 { if uh > 0 { ready = 1; } }
+  }
+  print("mem surface " + to_string(uw) + "x" + to_string(uh) + " ready " + to_string(ready) + " wait_swaps " + to_string(wait_swaps) + " wait_ms " + to_string(gfx::boottime_ms() - t_wait));
   let t_did = gfx::boottime_ms();
   var presented: int64 = 0;
   var swap_fail: int64 = 0;
+  var zero_uploads: int64 = 0;
   var i: int64 = 0;
-  while i < 600 {
+  while i < baked_frames {
     var ok: int64 = 0;
+    uw = unsafe { ruu_gfx_width() };
+    uh = unsafe { ruu_gfx_height() };
+    if uw == 0 { zero_uploads += 1; } else { if uh == 0 { zero_uploads += 1; } }
     unsafe {
-      ruu_gfx_blit_rect(0, 0, sw, sh);
+      ruu_gfx_blit_rect(0, 0, uw, uh);
       ok = ruu_gfx_swap();
     }
     if ok == 1 { presented += 1; } else { swap_fail += 1; }
@@ -52,6 +79,6 @@ fn main() {
   // What this run actually did, beside the numbers it produced: nothing drawn, the iterations it ran, the frames
   // it put on the display and the wall clock. If this line says presented 0, the run measured a program that
   // never presented and its zero is not a baseline for a frame loop.
-  print("mem did mode nopaint screen none scale 3 iterations 600 presented " + to_string(presented) + " swap_fail " + to_string(swap_fail) + " wall_ms " + to_string(gfx::boottime_ms() - t_did));
+  print("mem did mode nopaint screen none scale 3 iterations " + to_string(baked_frames) + " presented " + to_string(presented) + " swap_fail " + to_string(swap_fail) + " wall_ms " + to_string(gfx::boottime_ms() - t_did) + " upload " + to_string(uw) + "x" + to_string(uh) + " zero_uploads " + to_string(zero_uploads) + " wait_swaps " + to_string(wait_swaps));
   print("site dump");
 }
