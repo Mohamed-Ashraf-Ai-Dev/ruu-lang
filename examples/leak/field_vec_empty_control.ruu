@@ -1,0 +1,14 @@
+// A struct with an EMPTY Vec field: isolates the field's header from its buffer.
+struct Item { n: int64, xs: Vec<int32> }
+fn f(n: int32) {
+  let it = Item { n: 1, xs: Vec::new() };
+  if it.n == 0 { print("never"); }
+}
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0;
+  while i < n { f(i); i += 1; }
+  print("done fld-empty {n}");
+  return core::ok(());
+}
