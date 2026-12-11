@@ -1702,8 +1702,15 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
     }
     // A string field the block itself filled: one predicate decides both the veto above and this
     // free, so a field can never be freed by a rule that would not have allowed the write.
+    // A string field whose value is a CALL is a fresh block the callee handed back - the same rule
+    // the Let path applies when it marks a string binding freeable. assignedOwnedStringField only
+    // knows the assignment shape, so a literal with a call in the field had no string free and the
+    // characters leaked once per call.
+    // The field's declared type is the 'string' check below; the value being a call is enough,
+    // because a call whose result is not a string cannot typecheck into a string field.
+    const strCall = !!src && (src.type === 'Call' || src.type === 'Path');
     if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string'
-      && assignedOwnedStringField(g, tyName, name, field.name, nodes)) out.push({ index, kind: 'string' });
+      && (strCall || assignedOwnedStringField(g, tyName, name, field.name, nodes))) out.push({ index, kind: 'string' });
   });
   return out;
 }
@@ -2689,9 +2696,28 @@ function freshFieldValue(g, v, depth) {
     }
     case 'Call': {
       if (v.callee?.type !== 'Path' || !Array.isArray(v.callee.segments)) return false;
+      // A call that returns a string hands back a block the caller owns: the Let path already marks
+      // such a binding freeable (freshStringValue / the string free). A returned struct with a
+      // string field was refused by freshStructReturn because this case only knew the struct proof,
+      // so the caller got no free list at all and the struct and its string leaked once per call.
+      if (String(typeName(v.ty) ?? v.ty?.name ?? '') === 'string') return true;
       return !!freshStructReturn(g, g.fnByName?.get(qkey(g, v.callee.segments)), depth + 1);
     }
     case 'Path': {
+      // A local this body bound once to a call that returns a string: the callee handed back a
+      // block the caller owns (the same rule the Let path applies to a fresh string binding), and
+      // the local is moved into the returned literal. Refused when the body frees that local at the
+      // end of its block, because then the field and the block would both own one block.
+      if (String(typeName(v.ty) ?? v.ty?.name ?? '') === 'string') {
+        const ctx0 = g._ctx?.[g._ctx.length - 1];
+        const fd0 = ctx0 ? g.fnByName?.get(ctx0) : null;
+        if (!fd0 || !fd0.body) return false;
+        const decl0 = (fd0.body.stmts ?? []).find((x) => x.type === 'Let' && !x.pattern && x.name === v.segments[0] && x.init);
+        if (!decl0) return false;
+        if (decl0.freeAtEnd || decl0.freeStructAtEnd || decl0.freeVecAtEnd) return false;
+        if (decl0.init.type === 'StringLit') return true;
+        return decl0.init.type === 'Call';
+      }
       // A local Vec of scalars bound once to Vec::new() in this same body: the field gets either the
       // block itself (last use, moved) or a copy of it; both are private to the new struct.
       if (!v.segments || v.segments.length !== 1) return false;
