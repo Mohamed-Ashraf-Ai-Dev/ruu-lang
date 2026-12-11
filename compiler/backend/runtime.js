@@ -2972,10 +2972,17 @@ const textPath = (p, what) => {
   return p;
 };
 
+// Where the program is looking: a not-found message names the path the program wrote, and
+// without the root the reader cannot tell a missing file from a wrong working directory.
+const fsRootNote = () => {
+  if (!fsRoot) return '';
+  try { return ` (fs:: is rooted at ${fsRoot})`; } catch { return ''; }
+};
+
 // A Node error becomes one of the stable fs:: codes the library documents.
 const ioErr = (e, path) => {
   const code = e && e.code;
-  if (code === 'ENOENT') return ['fs::not_found', `no such file or directory: ${path}`];
+  if (code === 'ENOENT') return ['fs::not_found', `no such file or directory: ${path}${fsRootNote()}`];
   if (code === 'EEXIST') return ['fs::exists', `already exists: ${path}`];
   if (code === 'ENOTDIR') return ['fs::not_a_dir', `not a directory: ${path}`];
   if (code === 'EISDIR' || code === 'ERR_FS_EISDIR') return ['fs::is_dir', `is a directory: ${path}`];
