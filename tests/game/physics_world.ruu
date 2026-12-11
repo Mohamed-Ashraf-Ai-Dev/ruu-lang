@@ -126,7 +126,9 @@ fn main() {
   let poly = physics::add_polygon(&mut w8, 0.0, 3.0, &tri, 1.0);
   i = 0;
   while i < 300 { physics::step(&mut w8, 1.0 / 60.0); i += 1; }
-  fails += check("polygon rests on the floor", near(max_vertex_y(&w8, poly), 9.5, 0.03), "lowest vertex " + to_string(max_vertex_y(&w8, poly)));
+  //    Same floor face at y 9.5, and the polygon's lowest vertex comes to rest on it: 9.5 exactly, pinned at
+  //    1e-6 for the same reason as the ball above.
+  fails += check("polygon rests on the floor", near(max_vertex_y(&w8, poly), 9.5, 1.0e-6), "lowest vertex " + to_string(max_vertex_y(&w8, poly)));
 
   // 8. a stack of six boxes stays put and goes to sleep
   var w9 = physics::new(0.0, 10.0);
