@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -15,6 +15,20 @@ import { spawnSync } from 'node:child_process';
 const ZIG = process.env.RUU_ZIG;
 const dir = mkdtempSync(join(tmpdir(), 'ruu-kitfont-device-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
+
+// The host shim is RUU_SHIMENV: that is the name ci.yml exports to the test lanes (lines 165, 524,
+// 1218, 1844) and the name the sibling suites that link this shim already read. This guard used to
+// read RUU_SHIM, which no job sets, so the suite skipped in CI and the lane's skip gate failed the
+// lane - a check that could not run and did not say so. When the variable is unset the shim is
+// built from fb/shim_env.c with the same zig the llvm backend uses, so the suite runs wherever zig
+// does instead of skipping.
+function shimLib() {
+  if (process.env.RUU_SHIMENV && existsSync(process.env.RUU_SHIMENV)) return process.env.RUU_SHIMENV;
+  const o = join(dir, 'shim_env.o');
+  const r = spawnSync(ZIG, ['cc', '-O2', '-c', join(process.cwd(), 'fb', 'shim_env.c'), '-o', o], { encoding: 'utf8' });
+  assert.equal(r.status, 0, 'building fb/shim_env.c: ' + r.stderr);
+  return o;
+}
 const RUU = join(process.cwd(), 'bin', 'ruu.js');
 
 // The first literal chunk of each bundled face, from examples/apkraf/font_plex.ruu and font_data.ruu.
@@ -23,7 +37,7 @@ const AMIRI = 'XtYAAV7uAAFfDAABXyoAAV9CAAFfWAABX24';
 
 function build(entry, out) {
   const r = spawnSync(process.execPath, [RUU, 'build', entry, '--backend=llvm',
-    '--link=' + process.env.RUU_SHIM, '--cap=env',
+    '--link=' + shimLib(), '--cap=env',
     '--module-root=compiler/stdruu', '--module-root=examples/apkraf', '--module-root=engine/gpu',
     '--out=' + out], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   return r;
@@ -65,7 +79,7 @@ test('the APK that ships carries no font bytes either', (t) => {
 });
 
 test('an app that ships no face carries no font bytes, and one that does carries them', (t) => {
-  if (!ZIG || !process.env.RUU_SHIM) return t.skip('set RUU_ZIG and RUU_SHIM (fb/shim_env.o)');
+  if (!ZIG) return t.skip('set RUU_ZIG to a zig binary directory');
   const bare = join(dir, 'bare');
   const b = build('tests/kitfont_device/main.ruu', bare);
   assert.equal(b.status, 0, 'a program that imports kitfont only must build with no font module: ' + b.stdout + b.stderr);
