@@ -339,42 +339,6 @@ jobs:
           echo "rate probe APK: $apk"
           echo "RATE_APK=$apk" >> "$GITHUB_ENV"
 
-      # The class switch-off probe: the frame timed with one drawing class off at a time. It cannot be
-      # built from this checkout, because the switch is compiled out of a shipped build - ui.ruu carries
-      # `const PROF: bool = false`, and with it false ui::pf_set is a no-op, so a probe built from here
-      # would print a split while measuring nothing (its own comment says so). The flip happens in a COPY
-      # of the tree at a path outside the workspace, so the checkout the delivery gate builds from is
-      # never modified: there is no window in which a flipped tree could be built, and nothing to
-      # restore. That guarantee is structural, and it cannot be read out of the APK afterwards - which
-      # is why the three assertions below check the tree, the blob and the artifact rather than trusting
-      # the build. The third one exists because the first two prove the delivery tree is clean and say
-      # nothing about whether the diagnostic tree's output travelled.
-      - name: Build the class switch-off probe APK from a flipped copy of the tree
-        if: ${{ inputs.probe == 'true' }}
-        run: |
-          set -euo pipefail
-          mkdir -p out-switch
-          wt="$RUNNER_TEMP/switch-tree"
-          rm -rf "$wt"; mkdir -p "$wt"
-          cp -a "$GITHUB_WORKSPACE/." "$wt/"
-          sed -i 's/^const PROF: bool = false;$/const PROF: bool = true;/' "$wt/examples/masrofy/ui.ruu"
-          grep -q '^const PROF: bool = true;$' "$wt/examples/masrofy/ui.ruu" \
-            || { echo "::error::the PROF flip did not take in the diagnostic copy"; exit 1; }
-          ( cd "$wt" && node bin/ruu.js build android examples/masrofy/switchprobe.ruu \
-              --package=com.moashraf.masrofy.switchprobe --name="Switch-off probe" \
-              --type=release-apk --out="$GITHUB_WORKSPACE/out-switch" 2>&1 | tee "$GITHUB_WORKSPACE/out-switch/build.log" )
-          apk=$(ls out-switch/*.apk | head -1)
-          [ -n "$apk" ] || { echo "::error::the switch-off probe built no APK"; exit 1; }
-          test -z "$(git status --porcelain --untracked-files=no)" \
-            || { echo "::error::the delivery tree has tracked changes after the diagnostic build"; git status --porcelain --untracked-files=no; exit 1; }
-          test "$(git hash-object examples/masrofy/ui.ruu)" = "$(git rev-parse HEAD:examples/masrofy/ui.ruu)" \
-            || { echo "::error::examples/masrofy/ui.ruu in the delivery tree is not the committed blob"; exit 1; }
-          if unzip -p "$apk" 2>/dev/null | grep -aqF "$wt"; then
-            echo "::error::the APK carries the diagnostic tree's path ($wt), so that tree's output travelled"; exit 1
-          fi
-          echo "switch probe APK $apk built from a copy at $wt; delivery tree clean, its ui.ruu still the committed blob, and the diagnostic path is not in the artifact"
-          echo "SWITCH_APK=$apk" >> "$GITHUB_ENV"
-
       # The leak-slope probe: the app's frame loop, rendered flat on the device, printing resident
       # memory every 100 frames to 600 so the slope can be subtracted instead of sampled. Own
       # package, so installing it cannot touch his app.
@@ -447,6 +411,48 @@ jobs:
       # The statement the drive is asked to support is about the bytes on his phone, not about a fresh
       # build of the same source. Fetching the artifact from the run that produced it removes the
       # signing key from the question entirely: no keygen, no cache, no branch scope.
+      # The class switch-off probe: the frame timed with one drawing class off at a time. It cannot be
+      # built from this checkout, because the switch is compiled out of a shipped build - ui.ruu carries
+      # `const PROF: bool = false`, and with it false ui::pf_set is a no-op, so a probe built from here
+      # would print a split while measuring nothing (its own comment says so). The flip happens in a COPY
+      # of the tree at a path outside the workspace, so the checkout the delivery gate builds from is
+      # never modified: there is no window in which a flipped tree could be built, and nothing to
+      # restore. That guarantee is structural, and it cannot be read out of the APK afterwards - which
+      # is why the three assertions below check the tree, the blob and the artifact rather than trusting
+      # the build. The third one exists because the first two prove the delivery tree is clean and say
+      # nothing about whether the diagnostic tree's output travelled.
+      - name: Build the class switch-off probe APK from a flipped copy of the tree
+        if: ${{ inputs.probe == 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p out-switch
+          wt="$RUNNER_TEMP/switch-tree"
+          rm -rf "$wt"; mkdir -p "$wt"
+          cp -a "$GITHUB_WORKSPACE/." "$wt/"
+          sed -i 's/^const PROF: bool = false;$/const PROF: bool = true;/' "$wt/examples/masrofy/ui.ruu"
+          grep -q '^const PROF: bool = true;$' "$wt/examples/masrofy/ui.ruu" \
+            || { echo "::error::the PROF flip did not take in the diagnostic copy"; exit 1; }
+          ( cd "$wt" && node bin/ruu.js build android examples/masrofy/switchprobe.ruu \
+              --package=com.moashraf.masrofy.switchprobe --name="Switch-off probe" \
+              --type=release-apk --out="$GITHUB_WORKSPACE/out-switch" 2>&1 | tee "$GITHUB_WORKSPACE/out-switch/build.log" )
+          apk=$(ls out-switch/*.apk | head -1)
+          [ -n "$apk" ] || { echo "::error::the switch-off probe built no APK"; exit 1; }
+          # The wrapper's dex and its hash are tracked build products: any APK build rewrites them, and
+          # asserting a clean tree without allowing for them reds a correct build (it did, in run
+          # 48693032493). The assertion is therefore about every tracked path EXCEPT those two, which is
+          # what "no source changed" means here, and ui.ruu is checked by hash on the next line.
+          changed=$(git status --porcelain --untracked-files=no | awk '{print $2}' \
+            | grep -vE '^compiler/backend/apk/wrapper/classes\.dex(\.java-sha256)?$' || true)
+          [ -z "$changed" ] \
+            || { echo "::error::the delivery tree has tracked source changes after the diagnostic build: $changed"; exit 1; }
+          test "$(git hash-object examples/masrofy/ui.ruu)" = "$(git rev-parse HEAD:examples/masrofy/ui.ruu)" \
+            || { echo "::error::examples/masrofy/ui.ruu in the delivery tree is not the committed blob"; exit 1; }
+          if unzip -p "$apk" 2>/dev/null | grep -aqF "$wt"; then
+            echo "::error::the APK carries the diagnostic tree's path ($wt), so that tree's output travelled"; exit 1
+          fi
+          echo "switch probe APK $apk built from a copy at $wt; delivery tree clean, its ui.ruu still the committed blob, and the diagnostic path is not in the artifact"
+          echo "SWITCH_APK=$apk" >> "$GITHUB_ENV"
+
       - name: Fetch the APK from an earlier run instead of building one
         if: inputs.apk_run_id != ''
         env:
