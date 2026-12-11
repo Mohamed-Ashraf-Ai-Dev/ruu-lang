@@ -55,9 +55,13 @@ run_rate() {
     || { cat "$SHOTS/rate-$tag-start.txt"; fail "the $tag probe did not start"; }
   # Bounded by the wall clock. The slow run is $FRAMES frames at a period this step chose, so the bound is
   # generous and still finite: a probe that stops drawing is a red step, not a step that waits for the job timeout.
+  # The wait keys on THIS run's own did line, which carries the sleep this build was given. A wait for any
+  # "mem did " line was satisfied by the fast run's line still in the buffer, so the slow run was stopped before it
+  # printed anything and its capture was empty - the same stale-buffer defect that took the loop site pair's
+  # 400-frame table an hour earlier. The sleep in the line is what makes it this run's.
   deadline=$(( $(date +%s) + 420 ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    adbt logcat -d 2>/dev/null | grep -q 'mem did ' && break
+    adbt logcat -d 2>/dev/null | grep -qE "mem did .* sleep $want_sleep( |$)" && break
     sleep 2
   done
   adbt logcat -d 2>/dev/null | tr -d '\r' \
