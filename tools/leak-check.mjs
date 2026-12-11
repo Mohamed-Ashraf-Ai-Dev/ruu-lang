@@ -106,6 +106,11 @@ const QUANTUM = 16;
 // is no noise to clear and no threshold for anyone to move, which is the whole reason it is the
 // sensitive measure. A declared-leak row asserts its measured slope instead (floor, floorBlocks).
 
+// AN ASSERTION COMPARES AGAINST A SOURCE OF TRUTH THE CODE UNDER TEST CANNOT MUTATE. Two views of the
+// same block are one view: a row that frees a block and then checks two names for it still agree reads
+// clean on released memory. Assert against the literal, the expected bytes, the checksum, the iteration
+// count - never against another name for the same pointer. Then ask what would make the assertion red
+// and make that happen; a bad counter that no defect can turn red is a row that has not been written.
 const SHAPES = [
   { shape: 'vecint', declAllocs: 2, expect: 'freed', what: 'Vec<int32> local, 8 pushes, dropped' },
   { shape: 'vecgrow', declAllocs: 5, expect: 'freed', what: 'Vec<int32> grown to 64, old buffers dropped' },
