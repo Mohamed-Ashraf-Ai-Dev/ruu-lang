@@ -204,42 +204,49 @@ run_probe() {
 }
 run_probe || exit 1
 
-# The native blur against the Ruu blur, on the composited canvas. This is the gate for moving the shadow's
-# blur into C: until it prints mismatch=0 on every case, the Android side does not change a line.
+# The clamp-free blur against the shipped blur, on one buffer: the gate is that the two paths draw the
+# same pixels (differing=0) and that the probe says so and exits zero. This probe is a timing probe, not
+# a picture gate; the picture evidence for the clamp-free interior is the screen comparison in the
+# Android job, which is where a wrong blur would show.
+#
+# The gate has to be shown to go green on this tree before its red means anything, and shown to go red
+# when the picture really differs, in the same job. FB_BREAK=1 gives the clamp-free path one radius more
+# than the shipped path, so the same binary must then report differing>0, print FAIL and exit non-zero.
 run_blur_probe() {
   local d=/tmp/bp-$label
   if [ ! -f examples/masrofy/blurprobe.ruu ]; then
-    echo "== $label: no blurprobe.ruu in this tree, so the native blur was not compared with the Ruu blur"
+    echo "== $label: no blurprobe.ruu in this tree, so the clamp-free blur was not compared with the shipped blur"
     return 0
   fi
   rm -rf "$d"; mkdir -p "$d"
+  # --cap=env: the probe reads FB_W, FB_H, FB_RADIUS, FB_REPS and FB_BREAK through os::env. Built
+  # without the capability it traps at the first read, so this line is the difference between a probe
+  # that measures and one that has measured nothing for four runs.
   node bin/ruu.js build examples/masrofy/blurprobe.ruu --backend=llvm --module-root=engine/gpu \
-    --link="$SHIM" --fs-root=. --out="$d" > "$d/build.log" 2>&1 \
+    --link="$SHIM" --fs-root=. --cap=env --out="$d" > "$d/build.log" 2>&1 \
     || { tail -25 "$d/build.log"; echo "::error::$label: the blur probe did not build"; return 1; }
   "$d/program" > "$d/out.txt" 2> "$d/err.txt" \
-    || { tail -10 "$d/err.txt"; echo "::error::$label: the blur probe exited non-zero"; return 1; }
+    || { tail -10 "$d/out.txt" "$d/err.txt"; echo "::error::$label: the blur probe exited non-zero, so the two paths did not draw the same pixels or the probe did not run"; return 1; }
   cat "$d/out.txt"
-  grep -q 'blurprobe summary fixtures=' "$d/out.txt" || { echo "::error::$label: the blur probe printed no summary line"; return 1; }
-  grep -q 'blurprobe summary fixtures=[0-9]* controls=1 mismatch=0' "$d/out.txt" \
-    || { echo "::error::$label: the native blur does not draw the same canvas as the Ruu blur, or the control did not run"; return 1; }
-  # The gate has to be shown to go red, or a green means only that nothing was compared. The same
-  # fixture is rebuilt with every case given a native blur one radius larger than its reference, and
-  # the shipped comparison must report a non-zero mismatch on that build.
+  grep -qE 'blurprobe old_ms=[0-9]+ new_ms=[0-9]+ reps=[0-9]+ cells=[0-9]+ differing=0 maxd=0 ' "$d/out.txt" \
+    || { echo "::error::$label: the blur probe printed no timing line with differing=0 and maxd=0, so nothing was compared"; return 1; }
+  grep -q 'blurprobe PASS: identical pixels' "$d/out.txt" \
+    || { echo "::error::$label: the blur probe did not say the two paths drew the same pixels"; return 1; }
+  echo "::notice::$label: the clamp-free blur drew the shipped blur's pixels and the probe exited zero, so the gate is green on this tree"
+  # The control: the same binary, one radius more on the clamp-free path.
   local d2=/tmp/bp-ctl-$label
-  rm -rf "$d2"; mkdir -p "$d2"
-  sed 's/, 0, false);/, 1, false);/' examples/masrofy/blurprobe.ruu > examples/masrofy/blurprobe-ctl.ruu
-  grep -q ', 1, false);' examples/masrofy/blurprobe-ctl.ruu \
-    || { echo "::error::$label: the control rewrite did not apply, so the gate was not shown to go red"; rm -f examples/masrofy/blurprobe-ctl.ruu; return 1; }
-  node bin/ruu.js build examples/masrofy/blurprobe-ctl.ruu --backend=llvm --module-root=engine/gpu \
-    --link="$SHIM" --fs-root=. --out="$d2" > "$d2/build.log" 2>&1 \
-    || { tail -20 "$d2/build.log"; rm -f examples/masrofy/blurprobe-ctl.ruu; echo "::error::$label: the blur control did not build"; return 1; }
-  rm -f examples/masrofy/blurprobe-ctl.ruu
-  "$d2/program" > "$d2/out.txt" 2>&1 || true
-  grep -qE 'blurprobe summary fixtures=[0-9]* controls=1 mismatch=[1-9]' "$d2/out.txt" \
-    || { tail -8 "$d2/out.txt"; echo "::error::$label: a wrong native radius did not make the comparison fail, so the green above is a comparison that cannot catch a wrong blur"; return 1; }
-  grep -oE 'blurprobe summary fixtures=[0-9]* controls=1 mismatch=[0-9]*' "$d2/out.txt" | tail -1
-  echo "::notice::$label: the comparison goes red when the native blur is given the wrong radius, so the gate above can catch one"
-  echo "::notice::$label: the native blur matches the Ruu blur on the composited canvas in every case"
+  rm -rf "$d2"; mkdir -p "$d2"; cp "$d/program" "$d2/program"
+  if FB_BREAK=1 "$d2/program" > "$d2/out.txt" 2>&1; then
+    tail -8 "$d2/out.txt"
+    echo "::error::$label: with one radius too many on the clamp-free path the probe still exited zero, so the green above is a comparison that cannot catch a wrong blur"
+    return 1
+  fi
+  grep -qE 'differing=[1-9][0-9]*' "$d2/out.txt" \
+    || { tail -8 "$d2/out.txt"; echo "::error::$label: the control exited non-zero but reported no differing>0 line, so it failed for some other reason and proves nothing about the comparison"; return 1; }
+  grep -q 'blurprobe FAIL' "$d2/out.txt" \
+    || { tail -8 "$d2/out.txt"; echo "::error::$label: the control reported differing>0 without printing FAIL"; return 1; }
+  grep -oE 'differing=[0-9]+ maxd=[0-9]+' "$d2/out.txt" | tail -1
+  echo "::notice::$label: one radius too many makes the same binary report differing>0 and exit non-zero, so the gate above can catch a wrong blur"
 }
 run_blur_probe || exit 1
 
@@ -249,7 +256,11 @@ run_blur_probe || exit 1
 run_defer_probe() {
   local d=/tmp/dp-$label
   if [ ! -f examples/masrofy/deferprobe.ruu ]; then
+    # Muted in writing, not silently: the probe lives in another branch's history and not on this one,
+    # so this gate has never run here. A notice puts that in the job summary where a green cannot hide
+    # it - the rule in docs/CI.md is that a gate that did not run must say so in words.
     echo "== $label: no deferprobe.ruu in this tree, so the deferred shadow build was not compared with the one-frame build"
+    echo "::notice::$label: the deferred shadow build gate DID NOT RUN on this tree: examples/masrofy/deferprobe.ruu is not on this branch"
     return 0
   fi
   rm -rf "$d"; mkdir -p "$d"
