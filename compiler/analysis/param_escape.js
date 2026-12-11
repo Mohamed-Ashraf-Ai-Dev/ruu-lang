@@ -287,20 +287,114 @@ function collectCalls(n, out) {
   return out;
 }
 
+// A CALL CYCLE IS ORDINARY RUU, and it has to terminate on the call graph rather than on the stack.
+// `fn walk(b: &Box, out: &mut string) { walk(&b.children[i], out); }` is the shape this analysis exists
+// for, and the recursion that answers "what can the callee do with this parameter" follows the call
+// graph, so f calling f - or f and g calling each other - overflowed the stack and the compiler died
+// with its own internal error.
+//
+// A guard that stops on a revisit is not enough. Stopping early can return a MORE PERMISSIVE class than
+// the true one, and a more permissive class licenses a free, so a leak row could go green because the
+// analysis gave up rather than because the code is clean. The memo therefore keeps the previous pass's
+// answer for a pair already on the stack, and the passes repeat until nothing moves. The lattice is
+// borrow-read < borrow-store < escapes and the scan is monotone in the callee's class, so the iteration
+// reaches the LEAST fixed point in at most three passes: a string read all the way round a cycle stays
+// borrow-read, and one that escapes anywhere in the cycle escapes everywhere in it. Nothing is capped
+// by a depth, and nothing is guessed from where the stack happened to stop.
+//
+// An acyclic program never fires the marker, so it is computed in exactly one pass and gets exactly the
+// answer it got before this change.
+const CLASSIFIER_STATE = new WeakMap(); // resolve -> { prev, cur, stack, running, cycled, fnTable }
+
+function stateFor(resolve, fnTable) {
+  let st = CLASSIFIER_STATE.get(resolve);
+  if (!st) {
+    st = { prev: new Map(), cur: new Map(), stack: new Map(), running: false, cycled: false, fnTable };
+    CLASSIFIER_STATE.set(resolve, st);
+  }
+  return st;
+}
+function memoAt(map, decl, i) { const m = map.get(decl); return m ? m.get(i) : undefined; }
+function memoPut(map, decl, i, v) { let m = map.get(decl); if (!m) { m = new Map(); map.set(decl, m); } m.set(i, v); }
+function sameMemo(a, b) {
+  if (a.size !== b.size) return false;
+  for (const [d, m] of a) {
+    const n = b.get(d);
+    if (!n || n.size !== m.size) return false;
+    for (const [i, v] of m) if (n.get(i) !== v) return false;
+  }
+  return true;
+}
+
+function classifyOne(decl, i, resolve, st) {
+  const done = memoAt(st.cur, decl, i);
+  if (done !== undefined) return done;
+  let onStack = st.stack.get(decl);
+  if (onStack && onStack.has(i)) {
+    // A cycle. Answer with the previous pass's value for this pair; the passes settle it.
+    st.cycled = true;
+    return memoAt(st.prev, decl, i) ?? BORROW_READ;
+  }
+  if (!onStack) { onStack = new Set(); st.stack.set(decl, onStack); }
+  onStack.add(i);
+  const p = (decl.params ?? [])[i];
+  const savedTable = FN_TABLE;
+  const savedClosures = new Map(CLOSURES);
+  FN_TABLE = st.fnTable;
+  CLOSURES.clear();
+  let info;
+  try {
+    info = escapeInfo(decl, p.name, (call) => {
+      const target = resolve(call);
+      if (!target || target.extern || target.isAsync || target.isRule || (target.requires ?? []).length || (target.ensures ?? []).length || !target.body) return UNKNOWN;
+      const at = (call.args ?? []).findIndex((a) => mentionsName(a, p.name));
+      if (at < 0) return BORROW_READ;
+      // The nested classification owns CLOSURES and FN_TABLE while it runs; the outer scan's copies are
+      // restored on the way out, so a callee's locals never leak into the caller's analysis.
+      const innerTable = FN_TABLE;
+      const innerClosures = new Map(CLOSURES);
+      try {
+        return classifyParamNode(target, at, resolve);
+      } finally {
+        FN_TABLE = innerTable;
+        CLOSURES.clear();
+        for (const [k, v] of innerClosures) CLOSURES.set(k, v);
+      }
+    });
+  } finally {
+    onStack.delete(i);
+    FN_TABLE = savedTable;
+    CLOSURES.clear();
+    for (const [k, v] of savedClosures) CLOSURES.set(k, v);
+  }
+  const cls = info.escapes ? ESCAPE : (info.storedInside ? BORROW_STORE : BORROW_READ);
+  memoPut(st.cur, decl, i, cls);
+  return cls;
+}
+
 // The classification for one parameter of one declaration, for a caller that already has the AST node
 // (the llvm backend's function table is the same nodes this module parses). `resolve(callNode)` returns
-// the declaration of a callee or null; a null is unknown, which is escapes.
-export function classifyParamNode(fnDecl, paramIndex, resolve) {
+// the declaration of a callee or null; a null is unknown, which is escapes. `fnTable`, when the caller
+// has one, is the module's own function table, which escapeInfo uses to read a call's result type.
+export function classifyParamNode(fnDecl, paramIndex, resolve, fnTable = null) {
   const p = (fnDecl.params ?? [])[paramIndex];
   if (!p || paramTypeName(p) !== 'string') return BORROW_READ;
-  CLOSURES.clear();
-  const info = escapeInfo(fnDecl, p.name, (call) => {
-    const target = resolve(call);
-    if (!target || target.extern || target.isAsync || target.isRule || (target.requires ?? []).length || (target.ensures ?? []).length || !target.body) return UNKNOWN;
-    const at = (call.args ?? []).findIndex((a) => mentionsName(a, p.name));
-    return at < 0 ? BORROW_READ : classifyParamNode(target, at, resolve);
-  });
-  return info.escapes ? ESCAPE : (info.storedInside ? BORROW_STORE : BORROW_READ);
+  const st = stateFor(resolve, fnTable);
+  if (st.running) return classifyOne(fnDecl, paramIndex, resolve, st);
+  st.running = true;
+  try {
+    for (let pass = 0; pass < 4; pass++) {
+      st.cur = new Map();
+      st.cycled = false;
+      classifyOne(fnDecl, paramIndex, resolve, st);
+      const settled = sameMemo(st.cur, st.prev) || !st.cycled;
+      st.prev = st.cur;
+      if (settled) break;
+    }
+  } finally {
+    st.running = false;
+  }
+  return memoAt(st.prev, fnDecl, paramIndex) ?? BORROW_READ;
 }
 
 // Build the classification for a PROGRAM: one or more parsed files, each named by its module name (the
