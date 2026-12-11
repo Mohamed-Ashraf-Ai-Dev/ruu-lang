@@ -19,9 +19,13 @@ shift
 git rev-parse --verify "$rev^{commit}" >/dev/null 2>&1 || { echo "FAIL no such commit: $rev"; exit 1; }
 msg=$(git log -1 --format=%B "$rev")
 changed=$(git show --name-only --format= "$rev" | sed '/^$/d' | sort -u)
-named=$(printf '%s\n' "$msg" \
-  | grep -oE '[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+\.(ruu|js|mjs|py|sh|md|c|h|yml|json)' \
-  | sed 's/[.,;:)]*$//' || true)
+# The subject says what the commit does, so a path named there is a claim. A path named in the body is
+# usually evidence - "this is the file 3eae3df7 failed to change" - so it is printed and not enforced.
+subject=$(printf '%s\n' "$msg" | head -1)
+body=$(printf '%s\n' "$msg" | tail -n +2)
+pat='[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+\.(ruu|js|mjs|py|sh|md|c|h|yml|json)'
+named=$(printf '%s\n' "$subject" | grep -oE "$pat" | sed 's/[.,;:)]*$//' || true)
+mentioned=$(printf '%s\n' "$body" | grep -oE "$pat" | sed 's/[.,;:)]*$//' | sort -u || true)
 claims=$(printf '%s\n%s\n' "$named" "$*" | tr ' ' '\n' | sed '/^$/d' | sort -u)
 if [ -z "$changed" ]; then
   echo "FAIL $rev changes no file at all, so whatever its message says did not happen"
@@ -31,6 +35,9 @@ if [ -z "$claims" ]; then
   echo "PASS $rev changes $(printf '%s\n' "$changed" | wc -l) file(s) and claims no path, so there is nothing to contradict"
   exit 0
 fi
+for m in $mentioned; do
+  printf '%s\n' "$claims" | grep -qx -- "$m" || echo "  note    $m is named in the body, not claimed"
+done
 missing=0
 for c in $claims; do
   if printf '%s\n' "$changed" | grep -qx -- "$c"; then
