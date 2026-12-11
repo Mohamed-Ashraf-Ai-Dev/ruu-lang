@@ -141,18 +141,18 @@ const SHAPES = [
   // own-ctl-local is the control: the same built string read in main, no call taking it, flat at 2000,
   // 4000 and 100000. Without it a zero here would only mean this fixture cannot see a string at all.
   { shape: 'own-ctl-local', declAllocs: 2, expect: 'freed', src: 'examples/leak/ownership.ruu', args: (k) => ['ctl-local', String(k)], what: 'a built string read in main, no call takes it (control: flat)' },
-  { shape: 'own-read', declAllocs: 2, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['ctl-read', String(k)], what: 'a string passed to a callee that only reads it (measured 1 block / 11.9 B per call)' },
-  { shape: 'own-field', declAllocs: 3, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['field', String(k)], what: 'a string stored in a callee-built struct: the copy is freed and the caller block is not (measured 1 block / 11.9 B per call)' },
-  { shape: 'own-vec', declAllocs: 4, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['vec', String(k)], what: 'a string pushed into a callee Vec: the copy is freed and the caller block is not (measured 1 block / 11.9 B per call)' },
+  { shape: 'own-read', declAllocs: 2, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['ctl-read', String(k)], expectOut: (k) => `done ctl-read ${k} bad 0`, what: 'a string passed to a callee that only reads it (measured 1 block / 11.9 B per call)' },
+  { shape: 'own-field', declAllocs: 3, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['field', String(k)], expectOut: (k) => `done field ${k} bad 0`, what: 'a string stored in a callee-built struct: the copy is freed and the caller block is not (measured 1 block / 11.9 B per call)' },
+  { shape: 'own-vec', declAllocs: 4, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['vec', String(k)], expectOut: (k) => `done vec ${k} bad 0`, what: 'a string pushed into a callee Vec: the copy is freed and the caller block is not (measured 1 block / 11.9 B per call)' },
   // THE THREE POSITIONS THAT CARRY MORE THAN THE CALLER'S BLOCK, and each has its own owner because a
   // row names one owner. The closure's cell holds the caller's pointer and its environment declares it
   // owns no cells (flags bit 1 clear, ruu_rt.c ruu_rt_closure_free reads it), so the closure must own a
   // COPY of what it captures before anything may free: that is the closure-owns-its-captures item.
   // The returned slot and the combined row carry the returned struct's block as well, which is the
   // returned-struct item. Neither position is freed on today's lifetimes and both stay declared leaks.
-  { shape: 'own-closure', declAllocs: 5, expect: 'leak', declBlocks: 2, declBytes: 20, tracks: 'todo-01M999KJ6BK25FT67N35CT2CSD', src: 'examples/leak/ownership.ruu', args: (k) => ['closure', String(k)], what: 'a callee captures its string parameter and calls the closure: the cell holds the caller block and the env owns no cells (measured 2 blocks / 19.9 B per call)' },
-  { shape: 'own-return', declAllocs: 5, expect: 'leak', declBlocks: 3, declBytes: 28, tracks: 'todo-01M9H9W362D7FKJ0TVKPS4C88Y', src: 'examples/leak/ownership.ruu', args: (k) => ['return', String(k)], what: 'a callee returns a struct holding the caller string pointer, the caller binds it fresh (measured 3 blocks / 27.9 B per call)' },
-  { shape: 'own-combined', declAllocs: 7, expect: 'leak', declBlocks: 3, declBytes: 28, tracks: 'todo-01M9H9W362D7FKJ0TVKPS4C88Y', src: 'examples/leak/ownership.ruu', args: (k) => ['combined', String(k)], what: 'build, pass, store in a struct, use the struct after the call, and compare the stored bytes digit for digit (measured 3 blocks / 27.9 B per call; its bytes are CORRECT, so what is missing is the free)' },
+  { shape: 'own-closure', declAllocs: 5, expect: 'leak', declBlocks: 2, declBytes: 20, tracks: 'todo-01M999KJ6BK25FT67N35CT2CSD', src: 'examples/leak/ownership.ruu', args: (k) => ['closure', String(k)], expectOut: (k) => `done closure ${k} bad 0`, what: 'a callee captures its string parameter and calls the closure: the cell holds the caller block and the env owns no cells (measured 2 blocks / 19.9 B per call)' },
+  { shape: 'own-return', declAllocs: 5, expect: 'leak', declBlocks: 3, declBytes: 28, tracks: 'todo-01M9H9W362D7FKJ0TVKPS4C88Y', src: 'examples/leak/ownership.ruu', args: (k) => ['return', String(k)], expectOut: (k) => `done return ${k} bad 0`, what: 'a callee returns a struct holding the caller string pointer, the caller binds it fresh (measured 3 blocks / 27.9 B per call)' },
+  { shape: 'own-combined', declAllocs: 7, expect: 'leak', declBlocks: 3, declBytes: 28, tracks: 'todo-01M9H9W362D7FKJ0TVKPS4C88Y', src: 'examples/leak/ownership.ruu', args: (k) => ['combined', String(k)], expectOut: (k) => `done combined ${k} bad 0`, what: 'build, pass, store in a struct, use the struct after the call, and compare the stored bytes digit for digit (measured 3 blocks / 27.9 B per call; its bytes are CORRECT, so what is missing is the free)' },
   // THE FRAME-SCOPE ROWS, from examples/leak/frame_scope.ruu. The pair is the whole point: the same
   // three lines in a callee leak one block an iteration when the body ends in `return`, and are flat
   // when the body ends in a tail expression, so the tail row is the control that this fixture can see
@@ -788,7 +788,7 @@ if (json) {
     // per-iteration term survives. There is no number to derive and no threshold to move.
     const exactFreed = exact && r.blocksPer === 0 && r.bytesPer === 0;
     const rssFreed = r.perIter <= threshold;
-    const result = !exact ? 'upper bound (node GC)'
+    let result = !exact ? 'upper bound (node GC)'
       : r.exactErr ? `COULD NOT MEASURE EXACTLY: ${r.exactErr}`
       // A row that ends through _exit() cannot print: the runtime's flush never runs, so its stdout
       // is empty by design. For those the baseline is the proof it iterated - a shape holding two
@@ -816,6 +816,16 @@ if (json) {
               ? (r.expect === 'leak' ? `LEAK GREW (${r.bytesPer.toFixed(2)} B over ${r.declBytes} + ${QUANTUM})` : `RETENTION GREW (${r.bytesPer.toFixed(2)} B over ${r.declBytes} + ${QUANTUM})`)
               : (r.expect === 'leak' ? `leak, declared (${r.declBlocks} blocks, ${r.declBytes} B per iteration)` : `retained, declared (${r.declBlocks} blocks, ${r.declBytes} B per iteration)`))
       : 'unknown expectation';
+    // A FREE CAN MAKE A ROW LOOK CLEANER THAN IT IS, AND THE COUNTER CANNOT SEE IT. The counter measures
+    // what is still held, so a wrong free reds nothing here - at worst it turns a declared leak into
+    // LEAK MISSING, and the cheapest way to clear that is to re-declare. So a row whose program asserts
+    // something about its own bytes declares what it must print, and that is compared before any other
+    // verdict. Measured on a scratch tree where the return-path free fired on the name alone: the
+    // counter read a clean 8 blocks while every iteration of the program read a released block.
+    const wantOut = r.expectOut ? (typeof r.expectOut === 'function' ? r.expectOut(n) : r.expectOut) : null;
+    if (wantOut && r.tail !== wantOut) {
+      result = `OUTPUT CHANGED ("${r.tail}" against the pinned "${wantOut}") - a free that corrupts what the row reads cannot pass as clean`;
+    }
     const ex = (v) => (v === null || v === undefined ? '       n/a' : v.toFixed(2).padStart(10));
     const owner = (r.expect === 'leak' || r.expect === 'retained') ? (r.tracks ? ` [owed: ${r.tracks}]` : ' [control: no fix owed]') : '';
     console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)}       ${ex(r.bytesPer)}  ${String(r.allocs ?? 'n/a').padStart(8)}  ${result}${owner}`);
