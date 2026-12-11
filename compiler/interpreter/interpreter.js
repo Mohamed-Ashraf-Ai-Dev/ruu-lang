@@ -303,6 +303,12 @@ export class Interp {
   callFn(sig, args) {
     if (sig.native) return VEC_NATIVE[sig.native](this, args);
     const f = sig.node;
+    // A method's full name is `Type::method`, the expression the js backend prints and the llvm
+    // backend builds its keys from: a bare `bump` prints half the name and cannot say which
+    // type's contract failed. A free function's full name is its bare name, which is the
+    // fallback here - `kind` is absent on an AST node, so a path that never sees the IR takes
+    // the else branch rather than printing `undefined::name`.
+    const contractName = f.kind === 'method' ? `${f.owner}::${f.name}` : f.name;
     if(f.isAsync){const child=new Interp(this.program,this.env,this.out,{globals:this.globals});child.callDepth=this.callDepth;return lazyInt64(()=>child.callAsyncFn(sig,args));}
     if (f.extern && f.extern.abi === 'C') throw new Trap('extern', 'extern "C" functions need the native llvm backend; build with --backend=llvm --link=<library>', this.callNode ?? f);
     if (f.extern) throw new Trap('extern', 'extern JS functions require the JS backend; build with --backend=js', this.callNode ?? f);
@@ -323,7 +329,7 @@ export class Interp {
     try {
       f.params.forEach((p, i) => this.bind(p.name, args[i], p.mut));
       f.requires.forEach((r) => {
-        if (this.eval(r) !== true) throw new Trap('contract', `precondition failed in '${f.name}'`, r);
+        if (this.eval(r) !== true) throw new Trap('contract', `precondition failed in '${contractName}'`, r);
       });
       const olds = [];
       walkOld(f.ensures, olds);
@@ -334,7 +340,7 @@ export class Interp {
         this.scopes.push(new Map());
         if (sig.ret.k !== 'unit') this.bind('result', result, false);
         f.ensures.forEach((c) => {
-          if (this.eval(c) !== true) throw new Trap('contract', `postcondition failed in '${f.name}'`, c);
+          if (this.eval(c) !== true) throw new Trap('contract', `postcondition failed in '${contractName}'`, c);
         });
         this.scopes.pop();
       }

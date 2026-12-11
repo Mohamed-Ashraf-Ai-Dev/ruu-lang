@@ -1,0 +1,25 @@
+import iter;
+
+fn main() {
+  let s: int64 = iter::range(0, 10).filter(|n: int64| n % 3 != 0).map(|n: int64| n * n).fold(0, |a: int64, b: int64| a + b);
+  print(to_string(s));
+  print(to_string(iter::count_from(5).skip(2).take(3).count()));
+  var v1: Vec<int64> = Vec::new();
+  v1.push(7);
+  v1.push(8);
+  for p in iter::enumerate(iter::from_vec(&v1)) {
+    print(to_string(p.0));
+    print(to_string(p.1));
+  }
+  print(to_string(iter::zip(iter::range(0, 3), iter::repeat(4)).collect().len()));
+  print(to_string(iter::sum(iter::range(0, 5))));
+  print(to_string(iter::chars("héllo").count()));
+  print(to_string(core::unwrap(iter::range(0, 10).find(|n: int64| n > 4))));
+  var acc: int64 = 0;
+  for x in iter::range(0, 6) {
+    if x == 4 { break; }
+    if x == 1 { continue; }
+    acc = acc + x;
+  }
+  print(to_string(acc));
+}

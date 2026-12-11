@@ -1,0 +1,16 @@
+struct Account {
+  balance: int64,
+  invariant balance >= 0
+}
+
+impl Account {
+  fn take(&mut self, amount: int64) {
+    self.balance = self.balance - amount;
+  }
+}
+
+fn main() {
+  var a: Account = Account { balance: 10 };
+  a.take(20);
+  print(to_string(a.balance));
+}
