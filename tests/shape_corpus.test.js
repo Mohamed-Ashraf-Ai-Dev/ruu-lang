@@ -1,7 +1,7 @@
 // The pure shaper (shape.ruu, over ttf.ruu and bidi.ruu) against the HarfBuzz reference on every
 // backend, with no canvas anywhere in the program: tests/shape_corpus/prog.ruu prints the layout of
 // the 360-string arabic_hb corpus, and each backend's positions are held to the committed reference
-// (tests/arabic_hb/hb_reference_64px.txt, 0.5 px at 64 px, the arabic_hb rule) AND to each other.
+// (tests/arabic_hb/hb_reference_kitface.txt, 0.5 px at 64 px, the arabic_hb rule) AND to each other.
 //   js, wasm, llvm: all 360 strings, byte-identical output across the three.
 //   interpreter:    35 strings, named: every index that is a multiple of 12 (30 strings) plus 38 to 42
 //                   (the digit runs and the two LTR strings). The full corpus takes the interpreter
@@ -33,7 +33,7 @@ writeFileSync(join(sliceDir, 'prog.ruu'), src.replace('let slice = false;', 'let
 const SLICE = [];
 for (let i = 0; i < 360; i++) if (i % 12 === 0 || (i >= 38 && i <= 42)) SLICE.push(i);
 
-const refTxt = readFileSync(join(root, 'tests/arabic_hb/hb_reference_64px.txt'), 'utf8').split('\n');
+const refTxt = readFileSync(join(root, 'tests/arabic_hb/hb_reference_kitface.txt'), 'utf8').split('\n');
 const upem = Number(/upem (\d+)/.exec(refTxt[0])[1]);
 const refP = new Map();
 for (const l of refTxt) if (l.startsWith('P ')) { const p = l.split(' '); refP.set(Number(p[1]), p.slice(2).filter(Boolean).map((t) => t.split(':').map(Number))); }
