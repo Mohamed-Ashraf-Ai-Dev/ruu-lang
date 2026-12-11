@@ -38,7 +38,12 @@ run_site() {
   local apk=$1 tag=$2 pkg=$3 want=$4 mark i
   adb install -r "$apk" > "$SHOTS/site-$tag-install.txt" 2>&1 \
     || { cat "$SHOTS/site-$tag-install.txt"; fail "the $tag APK did not install"; }
-  mark=$(adb logcat -d 2>/dev/null | wc -l | tr -d ' \r')
+  # The buffer is cleared rather than marked. A mark is an offset into a ring buffer, and once the ring is
+  # full the line count stops growing and every line after the mark is invisible: a capture that reads as
+  # "the instrument printed nothing" while the device printed a table. Clearing removes the offset entirely,
+  # so the run's own output is the whole buffer. Each step already saved its own capture, so nothing an
+  # earlier step printed is lost by it.
+  adb logcat -c >/dev/null 2>&1 || true
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" > "$SHOTS/site-$tag-start.txt" 2>&1 \
     || { cat "$SHOTS/site-$tag-start.txt"; fail "the $tag probe did not start"; }
@@ -50,13 +55,20 @@ run_site() {
   # so waiting for the one that carries lost= is waiting for the table to be complete.
   i=0
   while [ "$i" -lt 240 ]; do
-    adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'SITEINSTR lost=' && break
+    adb logcat -d 2>/dev/null | grep -q 'SITEINSTR lost=' && break
     i=$((i+1)); sleep 1
   done
-  adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'SITEINSTR lost=' \
-    || fail "the $tag run printed no SITEINSTR lost= line within 240 s, so its site table was never finished printing and a snapshot of it would be a prefix, not a table"
   sleep 2
-  adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' > "$SHOTS/site-$tag-log.txt"
+  # The capture is saved before anything is decided about it. A step that discards its own logcat when it
+  # fails guarantees that the next investigation starts from nothing: on run 48727809542 this step went red
+  # and kept no evidence at all, so whether the app ran, crashed, or printed a partial table was unknowable.
+  adb logcat -d 2>/dev/null | tr -d '\r' > "$SHOTS/site-$tag-log.txt"
+  if ! grep -q 'SITEINSTR lost=' "$SHOTS/site-$tag-log.txt"; then
+    echo "site-attr: the $tag run printed no SITEINSTR lost= line in 240 s. The device log it did leave, last 30 lines:"
+    tail -30 "$SHOTS/site-$tag-log.txt"
+    echo "site-attr: the process after the wait was '$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r' | tr '\n' ' ')' and the log carried $(wc -l < "$SHOTS/site-$tag-log.txt") lines"
+    fail "the $tag run printed no SITEINSTR lost= line within 240 s, so its site table was never finished printing and a snapshot of it would be a prefix, not a table"
+  fi
   sed -E 's/.*(mem (mode|done) .*)$/\1/' "$SHOTS/site-$tag-log.txt" | grep -E '^mem (mode|done) ' > "$SHOTS/site-$tag.txt" || true
   grep -oE 'SITELIVE [0-9]+ total=[0-9]+ live=[0-9]+' "$SHOTS/site-$tag-log.txt" | sort -u > "$SHOTS/site-$tag-sites.txt" || true
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
