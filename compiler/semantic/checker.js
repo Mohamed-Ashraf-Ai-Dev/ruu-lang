@@ -2453,7 +2453,14 @@ class Checker {
       return integer;
     }
     for(const a of e.args)this.expr(a,null);
-    return this.err('E0800',`unknown concurrency operation '${name}'`,e);
+    // The natural next guess after `spawn_string` is `join_string`, and the answer used to be
+    // the bare name. The dispatch table is right here, so say which operations of that verb do
+    // exist: a worker's result is an int64, and `join_int64` is the only join there is.
+    const bare = name.startsWith('concurrent::') ? name.slice('concurrent::'.length) : name;
+    const verb = bare.split('_')[0];
+    const same = CONCURRENT_NAMES.filter((n) => n.startsWith(verb + '_'));
+    const near = this.suggest(bare, CONCURRENT_NAMES);
+    return this.err('E0800',`unknown concurrency operation '${name}'${near || (same.length ? `; the ${verb}_ operations are ${same.join(', ')}` : '')}`,e);
   }
 
   call(e, exp = null) {

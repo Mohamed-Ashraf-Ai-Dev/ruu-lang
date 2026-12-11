@@ -43,3 +43,10 @@ test('a string method miss keeps its own answer', () => {
   assert.match(message('fn main() { let s = "a"; print(to_string(s.len())); }'), /use len\(s\) for bytes/);
   assert.match(message('fn main() { let s = "a"; let p = s.split(","); }'), /string::split/);
 });
+
+test('an unknown concurrency operation names the ones that exist', () => {
+  const m = message(`fn work(x: int64) -> int64 { return x; }
+fn main() { let h = concurrent::spawn_int64(work, 1); print(to_string(concurrent::join_string(h))); }`);
+  assert.match(m, /unknown concurrency operation 'concurrent::join_string'/);
+  assert.match(m, /the join_ operations are join_int64/);
+});
