@@ -5,16 +5,14 @@
 // nothing in the section says how the name is formed when the contract belongs to a method. Section
 // 5 states the invariant message, and it names the type (`invariant of 'Account' violated`).
 //
-// So the method cases below are measured, not derived, and the measurement found a live divergence:
-// js qualifies a method's name (`Counter::bump`, `Account::withdraw`) where the interpreter, llvm
-// and wasm print the bare name (`bump`, `withdraw`). Free functions agree on all four, and so do
-// invariants. The divergence is pinned here as measured rather than excused, so the compiler lane's
-// fix changes these assertions with it and the divergence cannot go quiet.
-//
-// The ruling from the parent on which side is right: the qualified name wins, because a bare `bump`
-// stops distinguishing two types' contracts and the position cannot disambiguate a name across a
-// program. js is therefore the one backend already matching the target, and the other three are the
-// ones to move - which is why this file records both forms rather than asserting one.
+// So the method cases below are measured, not derived. When they were first measured they disagreed:
+// js qualified a method's name (`Counter::bump`, `Account::withdraw`) while the interpreter, llvm and
+// wasm printed the bare name (`bump`, `withdraw`), with the same position and code on all four. The
+// ruling was that the qualified name is right - a bare `bump` stops distinguishing two types'
+// contracts, and the position cannot disambiguate a name across a program - so js was already right
+// and the other three moved to match it on 2026-12-11. This file pinned both forms while they
+// differed and now asserts the one form, which is what "the fix turns the assertions over with it"
+// means; the free-function and invariant rows never differed and are unchanged.
 //
 // The position is not written down here: it is read from the interpreter's own message and the
 // three compiled backends are required to match it. A copied line and column would go stale on the
@@ -32,14 +30,15 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'ruu-names-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
-// `msg` is what the reference states, or what the interpreter prints where the reference is silent.
-// `js` is js's measured form. Everything else is measured per backend at run time.
+// `msg` is what the reference states, or what all four backends print where the reference is silent.
+// It is the same expectation for every backend now; while the divergence was live this table carried
+// js's form separately, and the git history of this file is the record of that.
 const CASES = [
-  { file: 'name_free_post.ruu', msg: "postcondition failed in 'abs64'", js: "postcondition failed in 'abs64'" },
-  { file: 'name_free_pre.ruu', msg: "precondition failed in 'withdraw'", js: "precondition failed in 'withdraw'" },
-  { file: 'name_meth_post.ruu', msg: "postcondition failed in 'bump'", js: "postcondition failed in 'Counter::bump'" },
-  { file: 'name_meth_pre.ruu', msg: "precondition failed in 'withdraw'", js: "precondition failed in 'Account::withdraw'" },
-  { file: 'name_meth_invariant.ruu', msg: "invariant of 'Account' violated", js: "invariant of 'Account' violated" },
+  { file: 'name_free_post.ruu', msg: "postcondition failed in 'abs64'" },
+  { file: 'name_free_pre.ruu', msg: "precondition failed in 'withdraw'" },
+  { file: 'name_meth_post.ruu', msg: "postcondition failed in 'Counter::bump'" },
+  { file: 'name_meth_pre.ruu', msg: "precondition failed in 'Account::withdraw'" },
+  { file: 'name_meth_invariant.ruu', msg: "invariant of 'Account' violated" },
 ];
 
 const firstLine = (r) => (r.stderr ?? '').trim().split('\n')[0];
@@ -62,9 +61,9 @@ for (const c of CASES) {
       assert.equal(b.run.status, 1, `${backend}: the fixture must fail`);
       assert.match(firstLine(b.run), literal(`prog.ruu:${at[1]}: runtime error [contract]`),
         `${backend}: same position and code as the interpreter: ${firstLine(b.run)}`);
-      // js's measured form is the one the ruling wants; the other two are what the fix must move.
-      const expected = backend === 'js' ? c.js : c.msg;
-      assert.match(firstLine(b.run), literal(expected), `${backend} names it as measured: ${firstLine(b.run)}`);
+      // One form on every backend: the qualified name for a method, the bare name for a free
+      // function. A backend that drifted back to the bare method name fails here.
+      assert.match(firstLine(b.run), literal(c.msg), `${backend} names it as the others do: ${firstLine(b.run)}`);
     }
   });
 }

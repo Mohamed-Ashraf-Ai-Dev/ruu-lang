@@ -6510,7 +6510,11 @@ class FnGen {
     // old() snapshots used by the ensures, captured before the body can mutate state.
     this.contractFn = (f.requires ?? []).length || (f.ensures ?? []).length ? f : null;
     this.oldSlots = null;
-    (f.requires ?? []).forEach((r) => this.contractCheck(this.expr(r), r, `precondition failed in '${f.name}'`));
+    // A method's full name is `Type::method`, the same expression this file uses for its other
+    // keys (4651, 4749, 6371): a bare `bump` prints half the name and cannot say which type's
+    // contract failed. A free function's full name is its bare name, which is the fallback.
+    this.contractName = f.kind === 'method' ? `${f.owner}::${f.name}` : f.name;
+    (f.requires ?? []).forEach((r) => this.contractCheck(this.expr(r), r, `precondition failed in '${this.contractName}'`));
     const oldNodes = [];
     walkOldNodes(f.ensures ?? [], oldNodes);
     if (oldNodes.length) {
@@ -7251,7 +7255,7 @@ class FnGen {
     const saved = this.scope;
     this.scope = new Map(saved);
     if (v && v.lty !== 'void') this.bindLocal('result', v);
-    f.ensures.forEach((c) => this.contractCheck(this.expr(c), c, `postcondition failed in '${f.name}'`));
+    f.ensures.forEach((c) => this.contractCheck(this.expr(c), c, `postcondition failed in '${this.contractName}'`));
     this.scope = saved;
   }
 
