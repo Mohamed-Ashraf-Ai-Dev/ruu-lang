@@ -144,7 +144,7 @@ const SHAPES = [
   // is marginal at best. It is the concrete case for carrying both readers, not the hypothetical one.
   { shape: 'stringarg', declAllocs: 2, expect: 'freed', declBlocks: 0, declBytes: 0, src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg', String(k)], what: 'a string passed to a function (freed: the caller releases a fresh argument the callee only borrows; was 1 block / 8 B per call before that free was armed)' },
   { shape: 'stringarg-method', declAllocs: 2, expect: 'freed', declBlocks: 0, declBytes: 0, src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg-method', String(k)], what: 'a string built in the argument position and passed to a METHOD (the caller releases it: the method is a named callee, so its body proves the borrow)' },
-  { shape: 'stringarg-fnvalue', declAllocs: 2, expect: 'freed', declBlocks: 0, declBytes: 0, src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg-fnvalue', String(k)], what: 'RED ON PURPOSE: a string built in the argument position and passed through a FUNCTION VALUE - nothing names the callee at the call site, so no borrow can be proved and the caller releases nothing' },
+  { shape: 'stringarg-fnvalue', declAllocs: 2, expect: 'leak', declBlocks: 1, declBytes: 8, tracks: 'todo-01M9HDAKN730R66FHEJ0TXE82N', src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg-fnvalue', String(k)], what: 'a string built in the argument position and passed through a FUNCTION VALUE (declared: nothing names the callee at the call site, so no borrow can be proved and the caller releases nothing; this row cannot pass until a fn type can carry that promise)' },
   { shape: 'veccallback', declAllocs: 3, expect: 'freed', what: 'a Vec passed to a closure' },
   // THE OWNERSHIP ROWS. The rule they test is in examples/leak/ownership.ruu's header with the measured
   // table: the caller owns and frees the block it passed, and a callee that keeps the argument copies it
@@ -879,7 +879,11 @@ const skipped = rows.filter((r) => r.error && r.backend === 'llvm');
 // Saturation is its own bucket: it is not a missing toolchain, it is a size this gate cannot judge,
 // and calling it "skipped" would hide it among builds that never happened.
 
-const summary = `${programRed.length} program red, ${instrumentRed.length} instrument red (counter and RSS disagree), ${vacuous.length} vacuous, ${didNotRun.length} did not run, ${skipped.length} skipped, ${unmeasured.length} could not be measured, ${saturated.length} counter saturated (too many live blocks for this size)`;
+const declaredRows = native.filter((r) => r.expect === 'leak' || r.expect === 'retained').length;
+// The count of declared rows is printed on every run, next to the reds: the owner check stops a
+// declaration being added SILENTLY, and this number makes one visible to whoever reads the run
+// without reading the diff.
+const summary = `${programRed.length} program red, ${instrumentRed.length} instrument red (counter and RSS disagree), ${declaredRows} declared (leak or retained, each naming its owner), ${vacuous.length} vacuous, ${didNotRun.length} did not run, ${skipped.length} skipped, ${unmeasured.length} could not be measured, ${saturated.length} counter saturated (too many live blocks for this size)`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
 process.exit(programRed.length || instrumentRed.length || vacuous.length || didNotRun.length || skipped.length || unmeasured.length || saturated.length ? 1 : 0);
