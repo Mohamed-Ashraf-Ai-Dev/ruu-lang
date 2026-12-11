@@ -103,6 +103,6 @@ fn main() -> Result<()> {
     i += 1;
   }
   print("acc {acc} bad {bad}");
-  print("done {mode} {n}");
+  print("done {mode} {n} bad {bad}");
   return core::ok(());
 }
