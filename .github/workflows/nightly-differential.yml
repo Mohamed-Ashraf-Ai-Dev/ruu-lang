@@ -1,0 +1,98 @@
+name: Independent differential (nightly)
+
+# The coverage floor in tools/indep/COVERAGE.md is a command with an exit code and nothing ran it.
+# This job runs it on a fresh corpus each night: 400 programs, three units each, every unit type
+# drawn at least twice, on the interpreter and the three compiled backends. A red here is a
+# divergence, a hang or a shortfall - the three things a fast push-time suite cannot see.
+
+on:
+  schedule:
+    - cron: '20 3 * * *'   # after ci.yml's 03:00 full suite, so the two do not compete for runners
+  workflow_dispatch:
+    inputs:
+      count:
+        description: programs to generate
+        required: false
+        default: '400'
+      seed:
+        description: first seed (empty means derive it from the day of the year)
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: indep-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ZIG_VERSION: 0.17.1
+  ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+
+jobs:
+  differential:
+    name: independent differential (400 programs, 4 runtimes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      # A runner without zig must not read as a clean night. The runner reports a missing backend as
+      # a build-failed finding and exits 1, and this step says so before the run starts rather than
+      # leaving a reader to work it out from four hundred identical findings.
+      - name: The toolchain is the one this job asked for
+        run: |
+          set -euo pipefail
+          zig version
+          test "$(zig version)" = "$ZIG_VERSION"
+
+      - name: Differential over a fresh corpus
+        id: diff
+        run: |
+          set -uo pipefail
+          count="${{ inputs.count }}"
+          count="${count:-400}"
+          seed="${{ inputs.seed }}"
+          if [ -z "$seed" ]; then seed=$(( 5000 + $(date -u +%-j) * count )); fi
+          echo "seed=$seed count=$count" | tee -a "$GITHUB_STEP_SUMMARY"
+          set +e
+          node tools/indep/run.mjs --seed "$seed" --count "$count" --units 3 \
+            --min-per-unit 2 --backends js,llvm,wasm 2>&1 | tee indep-nightly.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "exit=$rc" | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$rc" in
+            0) ;;
+            1) echo "::error::a finding: a divergence, a build failure, a hang, non-determinism or an invalid program. The FINDING lines above name the backend, the seed and both values." ;;
+            2) echo "::error::exit 2 is the harness, not the compiler: a coverage SHORTFALL, a STALE-KNOWN entry, or a unit dropped while generating. Read the SHORTFALL or STALE-KNOWN line." ;;
+            *) echo "::error::the runner did not finish: exit $rc" ;;
+          esac
+          exit "$rc"
+
+      - name: Keep the findings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: indep-nightly-${{ github.run_id }}
+          path: |
+            indep-nightly.log
+            indep-findings/
+          if-no-files-found: warn
