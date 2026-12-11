@@ -37,7 +37,12 @@ fn main() {
   let top_x = physics::x(&w, top);
   let bot_y = physics::y(&w, bot);
   let awake = physics::awake_bodies(&w);
-  let wa_ok = iters && fmath::abs(top_y - (-11.5)) < 0.02 && fmath::abs(top_x) < 0.05 &&
+  //    The twelve boxes are stacked at x 0.0 and nothing applies a horizontal force to them, so the top
+  //    box's x is exactly 0.0: the 0.007 it used to lean by was the manifold's lateral error, not a
+  //    measurement of anything. Pinned at 1e-6 for that reason. Note this is a position, not the relative
+  //    diff this fixture prints further down, which is that same lateral offset going to zero and would be
+  //    misread by any threshold applied to it.
+  let wa_ok = iters && fmath::abs(top_y - (-11.5)) < 0.02 && fmath::abs(top_x) <= 1.0e-6 &&
     fmath::abs(bot_y - (-0.5)) < 0.01 && awake == 0;
   print((if wa_ok { "PASS " } else { "FAIL " }) +
     "a twelve box stack at one iteration stands and sleeps: top y " + to_string(top_y) + " against the ideal -11.5, top x " +

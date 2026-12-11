@@ -41,8 +41,11 @@ fn main() {
   while ai < 165 { physics::step(&mut wc, 1.0 / 60.0); ai += 1; }
   let c_vx = physics::velocity_x(&wc, crate_c);
   let c_moved = physics::x(&wc, crate_c) - c_x0;
+  //    A belt whose surface speed is zero carries the crate nowhere: the control arm's travel is exactly
+  //    0.0 and is pinned at 1e-6, where it used to be allowed a centimetre. The driven arm above keeps its
+  //    2% bound on the surface speed, which is a measurement rather than geometry.
   let a_ok = a_set && fmath::abs(a_vx - 4.0) < 0.02 && a_moved > 7.0 && a_belt_still == 0.0 &&
-    fmath::abs(c_vx) < 1.0e-9 && fmath::abs(c_moved) < 0.01;
+    fmath::abs(c_vx) < 1.0e-9 && fmath::abs(c_moved) <= 1.0e-6;
   print((if a_ok { "PASS " } else { "FAIL " }) +
     "a static belt carries a crate at its surface speed: the crate reached " + to_string(a_vx) +
     " units/s and moved " + to_string(a_moved) + " units while the belt body itself stayed at x " +
