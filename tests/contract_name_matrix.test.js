@@ -25,6 +25,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build, runInterp } from '../tools/indep/run.mjs';
+import { makeInterp } from '../compiler/interpreter/interpreter.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'ruu-names-'));
@@ -67,3 +68,40 @@ for (const c of CASES) {
     }
   });
 }
+
+// The fallback, pinned rather than argued.
+//
+// The interpreter builds the contract name with `f.kind === 'method' ? `${f.owner}::${f.name}` : f.name`.
+// The free-function rows above exercise the else branch on a node where `kind` is present and is not
+// 'method', which is not the same thing as a node where `kind` is absent. `makeInterp` loads through
+// the front end and interprets the AST rather than the lowered IR, so the node it calls genuinely has
+// no `kind` and no `owner` - the case the fallback exists for. This test asserts that the node it
+// built really is missing them before asserting the message, so the case cannot silently become a
+// duplicate of the free-function row if the loader changes.
+test('a node with no kind falls back to the bare name, never undefined::name', () => {
+  const it = makeInterp(`struct C { n: int64 }
+
+impl C {
+  fn bump(&mut self) -> int64
+    ensure self.n == self.n + 1
+  {
+    self.n = self.n + 1;
+    return self.n;
+  }
+}
+
+fn main() {
+  var c: C = C { n: 1 };
+  c.bump();
+}`);
+  const sig = it.env.methods.get('C').get('bump');
+  assert.equal(sig.node.kind, undefined, 'the AST node carries no kind, which is the case under test');
+  assert.equal(sig.node.owner, undefined, 'the AST node carries no owner, which is the case under test');
+  let trapped = null;
+  try { it.callByName('main', []); } catch (e) { trapped = e; }
+  assert.ok(trapped, 'the fixture must trap');
+  assert.equal(trapped.kind, 'contract', `trapped: ${trapped && trapped.message}`);
+  assert.match(trapped.message, /postcondition failed in 'bump'$/,
+    `the fallback prints the bare name: ${trapped.message}`);
+  assert.doesNotMatch(trapped.message, /undefined/, `never undefined::name: ${trapped.message}`);
+});
