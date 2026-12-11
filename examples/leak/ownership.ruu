@@ -81,6 +81,25 @@
 // over the same shape: a different assertion on the same row, not the same assertion with a new number.
 // Anyone comparing pins across commits is looking at a stronger check, not a moved shape.
 //
+// THE ACCEPTANCE FOR THE CORRECTED FREE, in two halves that must be reported separately. The free
+// refuses to free a name a second binding aliases, so on the alias shape it does not free: the shape
+// still LEAKS and still prints correct bytes. That combination is the PASS - correct bytes with the
+// block still retained. If the alias case comes back green on the leak counter as well, the free fired
+// on an aliased name, and that is the one outcome that should stop a patch rather than please it. A row
+// that says only "green" cannot tell which happened, so both numbers are printed and both are pinned.
+//   alias mode, base compiler   acc 37780 / 77780  bad 0 / 0   blocks 2008 / 4008   PASS shape
+//   alias mode, call-site free  acc 57620 / 117620 bad 2000 / 4000   blocks 8 / 8     the free fired
+// The second row is the failure the criterion exists for: the leak is gone and the program is reading
+// released memory. Its assertion is on the BYTES of the original name against what the string should
+// say, because with the block released the two names still compare equal to each other.
+//
+// AND THE FINDING THAT SHAPES THE NEXT PATCH: the share record cannot authorize this free. Reading a
+// local - including passing it as an argument - publishes the pointer, and the compiler emits
+// ruu_rt_share_local BEFORE the load that reads it (base IR, caller of escape_closure:
+// share_local, then load, then call). So by the time a free after the call could consult the record,
+// the record has already been cleared for that very read, and the answer is always "not owned". The
+// free needs a decision taken before the read plus a proof about the callee, not the record alone.
+
 // usage: ownership <mode> <n>
 struct Holder {
   s: string,
@@ -188,6 +207,24 @@ fn main() -> Result<()> {
       let want = to_string(i) + "-owned";
       if h.s != want { bad += 1; }
       acc += len_of(h);
+    } else if mode == "alias" {
+      // THE ACCEPTANCE SHAPE for the corrected free. A second binding aliases the string, the alias is
+      // read out through a call, and the original is read again afterwards. The free must REFUSE here:
+      // the pass is correct bytes WITH the block still retained. Bytes correct and the leak gone
+      // together means the free fired on an aliased name, which is the failure that looks like success.
+      let s = to_string(i) + "-owned";
+      let u = s;
+      acc += read_only(u);
+      // DECOY, per the decoy rule: a free of the aliased block would leave s pointing at released
+      // memory, and without an allocation in the gap the bytes would still be there and the row would
+      // read clean. With it, a free that fired on the alias shows up as a wrong byte count.
+      let decoy = to_string(i) + "-decoydecoydecoy";
+      if len(decoy) < 0 { bad += 1; }
+      acc += len(s) as int64;
+      // BYTES, not identity: with the block released, u and s still compare equal because both point
+      // at the same released memory. The assertion has to be against what the string should say.
+      let want = to_string(i) + "-owned";
+      if s != want { bad += 1; }
     } else if mode == "escape-closure" {
       // the closure is called AFTER the call that took the string has returned
       let s = to_string(i) + "-owned";
