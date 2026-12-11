@@ -14,7 +14,8 @@
 // because of the flag and not because the runtime carries them anyway.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,13 +26,16 @@ const here = dirname(fileURLToPath(import.meta.url));
 const ruu = resolve(here, '../bin/ruu.js');
 const app = resolve(here, '../examples/csv_report.ruu');
 
-function crossBuild(siteInstr) {
+function crossBuild(siteInstr, keep = false) {
   const out = mkdtempSync(join(tmpdir(), 'ruu-sites-so-'));
   const env = { ...process.env, RUU_ZIG: ZIG };
   if (siteInstr) env.RUU_SITE_INSTR = '1'; else delete env.RUU_SITE_INSTR;
+  if (keep) env.RUU_KEEP_BUILD_DIR = '1'; else delete env.RUU_KEEP_BUILD_DIR;
   const r = spawnSync('node', [ruu, 'build', app, '--backend=llvm', '--target=aarch64-linux-android',
     '--module-root=engine/gpu', '--fs-root=.', '--cap=env', `--out=${out}`], { env, encoding: 'utf8', cwd: resolve(here, '..') });
-  return { status: r.status, log: (r.stdout ?? '') + (r.stderr ?? ''), so: join(out, 'libprogram.so'), ll: join(out, 'program.ll') };
+  const err = r.stderr ?? '';
+  const built = /kept the build directory at (\S+)/.exec(err)?.[1] ?? null;
+  return { status: r.status, log: (r.stdout ?? '') + err, so: join(out, 'libprogram.so'), ll: join(out, 'program.ll'), built, out };
 }
 
 test('RUU_SITE_INSTR compiles the site instrument into an Android library', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
@@ -72,4 +76,35 @@ test('without the flag the Android library carries no site instrument', { skip: 
   assert.ok(!so.includes('SITELIVE'), 'no site table without the flag');
   assert.ok(!so.includes('SITEINSTR'), 'no site startup line without the flag');
   assert.ok(!readFileSync(off.ll, 'utf8').includes('ruu_site_note'), 'no site calls in the IR without the flag');
+});
+
+// The artifact has to be the IR the compiler actually compiled, not merely a text that looks like it.
+// Proved by hash: the build keeps its own directory when asked, and the shipped program.ll must be
+// byte-identical to the program.ll in it. The control is the same build without the flag, whose
+// compiled text must differ - so the equality is not two copies of an uninstrumented file.
+const sha = (buf) => createHash('sha256').update(buf).digest('hex');
+
+test('the shipped program.ll is the IR the build compiled', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  const on = crossBuild(true, true);
+  const off = crossBuild(false, true);
+  try {
+    assert.equal(on.status, 0, on.log.slice(-600));
+    assert.ok(on.built, 'the build named the directory it compiled in');
+    const compiled = readFileSync(join(on.built, 'program.ll'));
+    const shipped = readFileSync(on.ll);
+    assert.match(compiled.toString(), /call void @ruu_site_note\(/, 'the compiled IR carries the instrument');
+    assert.equal(sha(shipped), sha(compiled),
+      `the artifact program.ll is byte-identical to the text that was compiled (${sha(shipped)} vs ${sha(compiled)})`);
+    assert.equal(off.status, 0, off.log.slice(-600));
+    const offShipped = readFileSync(off.ll);
+    assert.notEqual(sha(offShipped), sha(shipped), 'the flag changes the shipped text, so the equality above is not vacuous');
+    assert.ok(off.built, 'the control build named its directory too');
+    assert.equal(sha(offShipped), sha(readFileSync(join(off.built, 'program.ll'))),
+      'and the control ships its own compiled text');
+  } finally {
+    for (const d of [on, off]) {
+      if (d.built) rmSync(d.built, { recursive: true, force: true });
+      rmSync(d.out, { recursive: true, force: true });
+    }
+  }
 });

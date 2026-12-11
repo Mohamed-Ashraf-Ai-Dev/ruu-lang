@@ -3537,7 +3537,13 @@ function auditFreestanding(zig, rt, dir) {
         warnings: [textStackNote(null)].filter(Boolean),
       };
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      // RUU_KEEP_BUILD_DIR=1 leaves the build directory in place and names it on stderr, so a test can
+      // hash the IR that was actually compiled against the IR the build ships. Without it there is no
+      // way to compare the two, and "the artifact is the text that was compiled" is then only a
+      // reading of the code - which is how the artifact came to be the pre-instrument IR for a year of
+      // builds without anyone seeing it.
+      if (!process.env.RUU_KEEP_BUILD_DIR) rmSync(dir, { recursive: true, force: true });
+      else process.stderr.write(`ruu: kept the build directory at ${dir}\n`);
     }
   },
 };
@@ -4590,7 +4596,8 @@ function crossEmit(zig, ll, target, opts, prof) {
       : `${outName} is ${target.desc} for ${target.triple}; it was built here and cannot be run on this machine`;
     return { backend: 'llvm', files, entry: outName, native: false, crossTarget: target.triple, note: note + linkNote(opts), runHint: false, warnings: [textStackNote(target)].filter(Boolean) };
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    if (!process.env.RUU_KEEP_BUILD_DIR) rmSync(dir, { recursive: true, force: true });
+    else process.stderr.write(`ruu: kept the build directory at ${dir}\n`);
   }
 }
 
