@@ -533,6 +533,26 @@ jobs:
       # What this lane runs is computed, not written here: every tests/*.test.js with no job of its own,
       # partitioned by measured cost. A lane that quietly ran a different set is caught by `test`, which
       # compares the union of these lists against the tree it checks out.
+      # The copy-primitive probe row runs FIRST, on a runtime cache nothing has populated. Its
+      # verdict used to depend on which build wrote ~/.cache/ruu/rt last: the Android job in this
+      # workflow leaves an Android-flavoured runtime in the cache, and the probe took the newest
+      # entry whatever flavour it was, so this row was red or green by ordering - #130 and #132 were
+      # both red on it for that reason. It links the object its own build emitted now, and this step
+      # is the record that the row passes with nothing in the cache to pick from.
+      - name: The copy-primitive probe row, first, on a cold runtime cache
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -euo pipefail
+          cold="$RUNNER_TEMP/cold-home"
+          rm -rf "$cold"
+          mkdir -p "$cold"
+          # HOME, not a flag: the runtime cache is ~/.cache/ruu/rt and nothing overrides it, so an
+          # empty HOME is the only way to make it empty. zig's own cache goes cold with it, which is
+          # a few seconds for one fixture and the cost of the proof.
+          HOME="$cold" node --test tests/string_second_store.test.js
+          echo "runtime cache entries the row created: $(find "$cold/.cache/ruu/rt" -name ruu_rt.c | wc -l)"
+
       - name: What this lane runs
         id: lane
         run: |
