@@ -5090,7 +5090,7 @@ class LLFn {
   }
 }
 
-class Generator {
+export class Generator {
   constructor(env, gopts = {}) {
     this.env = env ?? null;
     this.android = !!gopts.android; // a library inside an app: os::exit would end the host process
@@ -5977,6 +5977,14 @@ class Generator {
           if (syn.ret) this.bindGenerics(subst, syn.ret, res.ret);
         }
         return;
+      // A `dyn Trait` names a trait, not a type parameter, so there is nothing to bind. This is
+      // the one kind that is deliberately answered rather than listed: the other six are the only
+      // syntax types that can carry a generic, and a seventh appearing here with no case would
+      // leave its parameters unbound in silence - the emitted code would then use a concrete type
+      // nobody wrote.
+      case 'DynType': return;
+      default:
+        throw new UnsupportedByBackend('llvm', syn, `generic binding has no case for a '${syn?.type}' type: add one, because a type parameter inside it is bound to nothing`);
     }
   }
 
