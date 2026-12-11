@@ -320,7 +320,7 @@ fn reduce_tau(a0: float64) -> float64 {
 // Splits `x` into `x = n * pi/2 + y` with |y| <= pi/4 and n a small integer: whole multiples of
 // 2*pi first (reduce_tau), then a two-term Cody-Waite step whose products are exact for the
 // small n left over. Accurate to about 1e-16 radians for every |x| below 9.2e18.
-fn rem_pio2(x: float64) -> (int64, float64) {
+fn rem_pio2(x: float64, y_out: &mut float64) -> int64 {
   var r = x;
   var guard: int64 = 0;
   while (r > 6.283185307179586 || r < -6.283185307179586) && guard < 4 {
@@ -331,7 +331,8 @@ fn rem_pio2(x: float64) -> (int64, float64) {
   let n = nf as int64;
   var y = r - nf * 1.57079632673412561417;
   y = y - nf * 6.07710050650619224932e-11;
-  return (n, y);
+  *y_out = y;
+  return n;
 }
 
 // The sine of `x` in radians. Exact for the signed zeros, NaN for NaN and for the infinities.
@@ -344,7 +345,8 @@ pub fn sin(x: float64) -> float64 {
   if x != x { return x; }
   if x == 0.0 { return x; }
   if x > 9.2e18 || x < -9.2e18 { return 0.0 / 0.0; }
-  let (n, y) = rem_pio2(x);
+  var y: float64 = 0.0;
+  let n = rem_pio2(x, &mut y);
   var m = n % 4;
   if m < 0 { m = m + 4; }
   if m == 0 { return k_sin(y); }
@@ -358,7 +360,8 @@ pub fn sin(x: float64) -> float64 {
 pub fn cos(x: float64) -> float64 {
   if x != x { return x; }
   if x > 9.2e18 || x < -9.2e18 { return 0.0 / 0.0; }
-  let (n, y) = rem_pio2(x);
+  var y: float64 = 0.0;
+  let n = rem_pio2(x, &mut y);
   var m = n % 4;
   if m < 0 { m = m + 4; }
   if m == 0 { return k_cos(y); }
