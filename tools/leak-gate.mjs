@@ -18,8 +18,11 @@
 //   2. no row may be SKIPPED.
 //   3. the shape list must be exactly the tool's table, once each, with the expectation the table
 //      gives each row, on the backend this run asked for.
-//   4. every freed row must be at or under the 8 B/iteration bar, read from the log rather than
-//      inferred from the exit code, so the gate does not depend on the tool's own comparison.
+//   4. every llvm row must be judged by the exact counter, and must produce the number the table
+//      says it should: a freed row reports the same [blocks, bytes] at n and 2n, and a declared-leak
+//      row is at or above its floor. The peak RSS bar is not the verdict for an llvm row and is not
+//      read as one here; it survives only for a row the counter cannot reach, and the table prints
+//      which instrument judged each row.
 //   5. the log's n and threshold must be the ones this run asked for. The bar belongs to the reader
 //      that produced the number: the same page-granularity noise that is a few bytes an iteration at
 //      n=100000 reads as tens of bytes at n=1000, where five of the shapes are over the bar on a
@@ -56,6 +59,10 @@ const MUST_HAVE = [
 ];
 const EXPECTED = SHAPES.map((s) => s.shape);
 const EXPECT_OF = new Map(SHAPES.map((s) => [s.shape, s.expect]));
+// A declared-leak row carries the slope it is expected to produce. The gate reads the floors from
+// the table for the same reason it reads the expectations there: a second copy is a second thing to
+// forget. A floor is a measurement, not a budget, and it is never widened to make a row green.
+const ROW_OF = new Map(SHAPES.map((s) => [s.shape, s]));
 const BAR = 8;
 
 const argOf = (name, dflt) => {
@@ -114,13 +121,26 @@ if (doc) {
   const rows = Array.isArray(doc.rows) ? doc.rows : [];
   const head = informational ? 'NOT GATED' : 'gated';
   console.log(`backend ${backend}, n = ${doc.n}, bar ${doc.threshold} B/iteration, ${rows.length} rows (${head})`);
-  console.log('backend      shape          expect  peak(n)  peak(2n)  B/iteration  result');
+  console.log('backend      shape          expect  instrument        blocks/it  B/it  result');
   const mb = (b) => (typeof b === 'number' ? (b / 1048576).toFixed(1) : '-').padStart(8);
+  const n2 = (v) => (typeof v === 'number' ? v.toFixed(2).padStart(9) : '      n/a');
+  // ONE ROW, ONE INSTRUMENT. Every llvm row is judged by the exact counter and by nothing else; peak
+  // RSS is not a second judge, so a row cannot be green on one instrument and red on the other. A row
+  // the counter cannot reach (a node-hosted one, where it would count node's heap) is an upper bound
+  // and never passes or fails. The instrument that judged the row is printed on the row.
+  const judged = (r) => (r.instrument === 'exact counter' ? 'exact counter'
+    : r.backend === 'llvm' ? 'NONE (the counter could not measure this row)' : String(r.instrument || 'peak RSS (node heap)'));
+  const verdictOf = (r) => {
+    if (r.error) return `SKIPPED: ${String(r.error).slice(0, 160)}`;
+    if (r.backend !== 'llvm') return 'upper bound (node GC), not a verdict';
+    if (r.instrument !== 'exact counter' || typeof r.blocksPer !== 'number') return 'NOT JUDGED: no exact measurement';
+    if (r.expect === 'freed') return r.blocksPer === 0 && r.bytesPer === 0 ? 'zero' : 'LEAK (exact counter)';
+    const row = ROW_OF.get(r.shape) || {};
+    const over = r.bytesPer >= (row.floor ?? 0) && r.blocksPer >= (row.floorBlocks ?? 0);
+    return over ? `leak, declared (floor ${row.floor} B)` : 'DECLARATION STALE (under its floor, so the leak is gone: a human moves the row)';
+  };
   for (const r of rows) {
-    const result = r.error ? `SKIPPED: ${String(r.error).slice(0, 160)}`
-      : r.backend !== 'llvm' ? 'upper bound (node GC)'
-        : r.expect === 'freed' && r.perIter > (doc.threshold ?? BAR) ? 'LEAK (regression)' : 'zero';
-    console.log(`${String(r.backend).padEnd(12)} ${String(r.shape).padEnd(14)} ${String(r.expect).padEnd(7)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${typeof r.perIter === 'number' ? r.perIter.toFixed(1).padStart(11) : ''.padStart(11)}  ${result}`);
+    console.log(`${String(r.backend).padEnd(12)} ${String(r.shape).padEnd(14)} ${String(r.expect).padEnd(7)} ${judged(r).padEnd(17)} ${n2(r.blocksPer)} ${n2(r.bytesPer)}  ${verdictOf(r)}`);
   }
 
   if (informational) {
@@ -164,18 +184,26 @@ if (doc) {
       ].filter(Boolean).join('; '));
     }
 
-    // 4. every freed shape at or under the bar, read from the log
-    const over = rows.filter((r) => r.expect === 'freed' && typeof r.perIter === 'number' && r.perIter > BAR);
-    const unmeasured = rows.filter((r) => r.expect === 'freed' && typeof r.perIter !== 'number');
-    if (!over.length && !unmeasured.length) {
-      const worst = rows.filter((r) => typeof r.perIter === 'number').sort((a, b) => b.perIter - a.perIter)[0];
-      ok('every shape under the bar', worst ? `worst ${worst.shape} ${worst.perIter.toFixed(1)} B/iteration` : 'no rows');
-    } else {
-      fail('every shape under the bar', [
-        over.length ? `over: ${over.map((r) => `${r.shape} ${r.perIter.toFixed(1)}`).join(', ')} B/iteration` : '',
-        unmeasured.length ? `no per-iteration figure: ${unmeasured.map((r) => r.shape).join(', ')}` : '',
-      ].filter(Boolean).join('; '));
-    }
+    // 4. every llvm row judged by the exact counter, and judged by the number the table says it
+    // should produce. Two verdicts come out of this, and they are different failures: a PROGRAM red
+    // is the program leaking where the table says it frees; a STALE DECLARATION is a row whose
+    // declared leak has gone away, which is a semantic change a human has to accept by moving the
+    // row and naming the commit that did it. Neither can be cleared by raising a number here.
+    const nativeRows = rows.filter((r) => r.backend === 'llvm' && !r.error);
+    const unjudged = nativeRows.filter((r) => r.instrument !== 'exact counter' || typeof r.blocksPer !== 'number');
+    const freedLeaks = nativeRows.filter((r) => r.expect === 'freed' && typeof r.blocksPer === 'number'
+      && !(r.blocksPer === 0 && r.bytesPer === 0));
+    const staleDecl = nativeRows.filter((r) => r.expect === 'leak' && typeof r.blocksPer === 'number' && (() => {
+      const row = ROW_OF.get(r.shape) || {};
+      return !(r.bytesPer >= (row.floor ?? 0) && r.blocksPer >= (row.floorBlocks ?? 0));
+    })());
+    if (!unjudged.length) ok('every row judged by the exact counter', `${nativeRows.length} llvm rows, one instrument each`);
+    else fail('every row judged by the exact counter', `not judged: ${unjudged.map((r) => r.shape).join(', ')} - a row the counter could not measure is not a green`);
+    if (!freedLeaks.length) ok('no program red', 'every row the table says frees reports the same [blocks, bytes] at n and 2n');
+    else fail('no program red', `leaking where the table says freed: ${freedLeaks.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration`).join(', ')}`);
+    if (!staleDecl.length) ok('no stale declaration', 'every declared-leak row is at or above its floor');
+    else fail('no stale declaration', `under its floor, so the leak it declares is gone: ${staleDecl.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against floor ${(ROW_OF.get(r.shape) || {}).floor} B`).join(', ')} - move the row in tools/leak/shapes.mjs with a reason that names the commit`);
+    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
   }
 }
 

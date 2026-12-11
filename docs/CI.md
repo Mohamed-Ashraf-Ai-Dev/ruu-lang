@@ -137,9 +137,43 @@ only rows with no error - so the exit code alone would call that run a pass. The
 - any row printed as `SKIPPED`;
 - a shape list that is not the tool's own table, once each, with the table's expectation for each
   row, on the backend the run asked for;
-- a per-iteration figure over the 8 B/iteration bar, read from the log rather than inferred from the
-  exit code;
+- a row not judged by the exact counter, where the counter could reach it, read from the log rather
+  than inferred from the exit code;
 - a log whose `n` or `threshold` is not the one the run asked for.
+
+### Declared leaks
+
+A row in `tools/leak/shapes.mjs` may say `expect: 'leak'` instead of `expect: 'freed'`. That is a
+leak this tree has today, written down with the number it produces, so the gate can be green on a
+tree that still leaks without pretending the leak is gone. Five rows say it today, and the number on
+each row is measured, not derived.
+
+Three rules keep that from becoming a place to hide:
+
+- **A floor is a measurement, not a budget.** It sits just under what the shape produces so jitter
+  cannot flake it. Widening a floor to make a row green is the same defect as raising the bar, and
+  the review question for any change to a floor is what measurement moved.
+- **A declared leak that stops leaking goes RED, not green.** The row reports `DECLARATION STALE`
+  under its floor, because a leak that disappears is a semantic change in the compiler, not a
+  cleanup. A human moves the declaration, and the reason names the commit that changed the
+  behaviour. The gate never moves it, and nothing about a red here is clearable by editing a number
+  to fit.
+- **Every row is judged by one instrument, and the row prints which one.** The exact counter
+  (`tools/leak/mtrack_live.c`, LD_PRELOADed) is the verdict for every llvm row: a freed row must
+  report the same `[blocks, bytes]` at n and 2n, a declared-leak row must be at or above its floor.
+  Peak RSS is printed beside it and judges nothing. It survives as the verdict only for a row the
+  counter cannot reach, which is the node-hosted rows, where it counts node's heap. A row with two
+  verdicts would be a half-picture, and the gate prints the instrument on every line so that cannot
+  happen quietly.
+
+### The C shim in examples/leak/
+
+Before this, the gate linked no C: every fixture was pure Ruu. Two of the declared-leak shapes have
+to call out to C (`ruu_probe_phase`) to keep a holder alive across the push, and an `extern "C"` a
+program declares has to have a definition at link time. `examples/leak/alloc_probe.c` is that
+definition. It allocates nothing and keeps no state, so it cannot move a count, and the numbers the
+fixtures produce are the same with and without it on the link line. The gate builds it with `cc` and
+passes `--link` only for a fixture whose source declares the symbol.
 
 Each of those five has been exercised against a broken input: a `SKIPPED` row, a missing shape, a
 shape at 50.0 B/iteration, a log at n=1000, a log with threshold 64, and stub tools exiting 2,
