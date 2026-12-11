@@ -434,28 +434,25 @@ function classifyWith(modules) {
     return { fn: null, why: 'nested-module' };
   };
   const visible = (f) => !(f.extern || f.isAsync || f.isRule || (f.requires ?? []).length || (f.ensures ?? []).length || !f.body);
-
-  const memo = new Map();
-  const classOf = (f, here, i, depth = 0, seen = new Set()) => {
-    const key = `${here}::${f.name}:${i}`;
-    if (memo.has(key)) return memo.get(key);
-    if (depth > 6) return ESCAPE;
-    if (seen.has(key)) return BORROW_READ;
-    seen.add(key);
-    const p = (f.params ?? [])[i];
-    if (!p || paramTypeName(p) !== 'string') { memo.set(key, BORROW_READ); return BORROW_READ; }
-    FN_TABLE = modules.get(here) ?? null;
-    CLOSURES.clear();
-    const info = escapeInfo(f, p.name, (call) => {
-      const r = resolve(call, here);
-      if (!r.fn || !visible(r.fn)) return UNKNOWN;
-      const at = (call.args ?? []).findIndex((a) => mentionsName(a, p.name));
-      return at < 0 ? BORROW_READ : classOf(r.fn, here, at, depth + 1, seen);
-    });
-    const out = info.escapes ? ESCAPE : (info.storedInside ? BORROW_STORE : BORROW_READ);
-    memo.set(key, out);
-    return out;
+  const resolvers = new Map();
+  const resolverFor = (here) => {
+    let r = resolvers.get(here);
+    if (!r) {
+      r = (call) => {
+        const x = resolve(call, here);
+        return x.fn && visible(x.fn) ? x.fn : null;
+      };
+      resolvers.set(here, r);
+    }
+    return r;
   };
+  // ONE ANALYSIS, ONE ANSWER. The call-site class comes from the same function the compiler's backend
+  // asks, so a cycle is the fixed point here as well rather than a revisit guess, and a deep chain is
+  // classified rather than capped at six. The guard this replaced - a per-chain `seen` set answering
+  // borrow-read on a revisit and a depth cap of 6 answering escapes - could disagree with the compiler
+  // about the same call site, and the census is what we quote when we say how many programs fall into
+  // which class, so a disagreement there is a published number that is the analysis's guess.
+  const classOf = (f, here, i) => classifyParamNode(f, i, resolverFor(here), modules.get(here) ?? null);
 
   const calls = [];
   const visit = (n, here, inFn) => {

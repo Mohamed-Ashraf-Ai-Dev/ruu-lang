@@ -22,7 +22,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from '../compiler/parser/parser.js';
-import { classifyParamNode, BORROW_READ, ESCAPE } from '../compiler/analysis/param_escape.js';
+import { classifyFile, classifyParamNode, BORROW_READ, ESCAPE } from '../compiler/analysis/param_escape.js';
 
 // The backend's shape: one resolver per program, keyed by name, so every function in a file is
 // classified against the same answers - which is what makes a cycle settle instead of oscillate.
@@ -55,4 +55,22 @@ test('a cycle with a real escape classifies as escapes, not as a borrow', () => 
   assert.equal(cls('sink'), ESCAPE, 'sink returns the parameter');
   assert.equal(cls('g'), ESCAPE, 'g hands it to sink');
   assert.equal(cls('f'), ESCAPE, 'f hands it to g, and the escape is in the cycle');
+});
+
+test('the census path and the compiler path give one answer on every cycle shape', () => {
+  // TWO PATHS, ONE ANSWER. classifyFile (the census and the dump) used to run its own guard - a per
+  // chain seen set answering borrow-read on a revisit, a depth cap of 6 answering escapes - so a cycle
+  // could be classified two ways depending on which path asked. It now asks the same function the
+  // backend asks. This is the assertion that keeps them from drifting apart again.
+  const cases = [
+    ['fn f(s: string) { f(s); }\nfn main() { f("x"); }\n', 'f', BORROW_READ],
+    ['fn f(s: string) { g(s); }\nfn g(s: string) { f(s); }\nfn main() { f("x"); }\n', 'f', BORROW_READ],
+    ['fn sink(s: string) -> string { return s; }\nfn f(s: string) { g(s); }\nfn g(s: string) { f(s); sink(s); }\nfn main() { f("x"); }\n', 'sink', ESCAPE],
+  ];
+  for (const [src, callee, want] of cases) {
+    const r = classifyFile(parse(src));
+    const site = r.calls.find((c) => c.callee === callee);
+    assert.ok(site, `the census found a call to ${callee}`);
+    assert.equal(site.cls, want, `census call site to ${callee}`);
+  }
 });
