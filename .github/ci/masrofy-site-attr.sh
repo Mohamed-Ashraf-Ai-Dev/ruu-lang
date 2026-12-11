@@ -22,6 +22,11 @@ fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 SHOTS=${SHOTS:-shots}
+# The table lives in the app's own directory, which needs root to read. Without it this step could see the
+# summary line and not the table, so it asks for root the way the slope step does and says so.
+adb root >/dev/null 2>&1 || true
+adb wait-for-device >/dev/null 2>&1 || true
+sleep 2
 A200=${SITE_APK_200:-}
 A400=${SITE_APK_400:-}
 IR=${SITE_IR:-}
@@ -63,6 +68,23 @@ run_site() {
   # fails guarantees that the next investigation starts from nothing: on run 48727809542 this step went red
   # and kept no evidence at all, so whether the app ran, crashed, or printed a partial table was unknowable.
   adb logcat -d 2>/dev/null | tr -d '\r' > "$SHOTS/site-$tag-log.txt"
+  # The table itself comes from a file, not from the log. On run 48735432439 the dump wrote 328 lines inside
+  # 2 ms and the rest never landed, so the instrument now writes the table into the app's own directory and
+  # prints one line naming it. That line is read here and the file is pulled with root; the log is the
+  # fallback for a build that predates the file.
+  tpath=$(grep -oE 'SITEINSTR table rows=[0-9]+ path=[^ ]+' "$SHOTS/site-$tag-log.txt" | sed -E 's/.* path=//' | head -1)
+  if [ -n "$tpath" ]; then
+    adb shell cat "$tpath" 2>/dev/null | tr -d '\r' > "$SHOTS/site-$tag-table.txt"
+    echo "site-attr: $tag table read from $tpath, $(wc -l < "$SHOTS/site-$tag-table.txt") lines"
+  else
+    : > "$SHOTS/site-$tag-table.txt"
+    echo "site-attr: $tag printed no table-path line, so the rows come from the log capture"
+  fi
+  if [ -s "$SHOTS/site-$tag-table.txt" ]; then
+    grep -oE 'SITELIVE [0-9]+ total=[0-9]+ live=[0-9]+' "$SHOTS/site-$tag-table.txt" | sort -u > "$SHOTS/site-$tag-sites.txt" || true
+  else
+    grep -oE 'SITELIVE [0-9]+ total=[0-9]+ live=[0-9]+' "$SHOTS/site-$tag-log.txt" | sort -u > "$SHOTS/site-$tag-sites.txt" || true
+  fi
   if ! grep -q 'SITEINSTR lost=' "$SHOTS/site-$tag-log.txt"; then
     echo "site-attr: the $tag run printed no SITEINSTR lost= line in 240 s. The device log it did leave, last 30 lines:"
     tail -30 "$SHOTS/site-$tag-log.txt"
@@ -70,7 +92,6 @@ run_site() {
     fail "the $tag run printed no SITEINSTR lost= line within 240 s, so its site table was never finished printing and a snapshot of it would be a prefix, not a table"
   fi
   sed -E 's/.*(mem (mode|done) .*)$/\1/' "$SHOTS/site-$tag-log.txt" | grep -E '^mem (mode|done) ' > "$SHOTS/site-$tag.txt" || true
-  grep -oE 'SITELIVE [0-9]+ total=[0-9]+ live=[0-9]+' "$SHOTS/site-$tag-log.txt" | sort -u > "$SHOTS/site-$tag-sites.txt" || true
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adb uninstall "$pkg" > "$SHOTS/site-$tag-uninstall.txt" 2>&1 || true
   echo "site-attr: $tag run printed $(wc -l < "$SHOTS/site-$tag-sites.txt") site lines"

@@ -4416,6 +4416,22 @@ void ruu_site_drop(void *p) {
 // it, through a weak symbol that is null in a build without the instrument.
 void ruu_site_dump(void) {
   char line[192];
+  // A device has to be told where to put a table of a thousand lines. A burst of logcat writes does not
+  // land: on run 48735432439 the dump wrote 328 lines inside 2 ms and the rest never appeared, so the
+  // terminator was never printed and the step could not tell a slow dump from a lost one. So on a device
+  // the table goes to a file in the app's own directory, which the harness reads as root, and the log gets
+  // a summary line naming that file and the terminator. The file is not a second copy: while it is open
+  // the per-line logcat writes are not made at all, so there is no burst to lose.
+  void *fp = 0;
+  char path[512];
+  path[0] = 0;
+  const char *d = getenv("GFX_DIR");
+  if (d) {
+    snprintf(path, sizeof path, "%s/site-table.txt", d);
+    fp = fopen(path, "w");
+    if (!fp) path[0] = 0;
+  }
+  unsigned long long rows = 0;
   for (int i = 0; i < RUUS_SITES; i++) if (ruus_cnt[i] || ruus_live[i]) {
     char *o = ruus_puts(line, "SITELIVE ");
     o = ruus_put_u64(o, (unsigned long long)i);
@@ -4425,7 +4441,8 @@ void ruu_site_dump(void) {
     o = ruus_put_u64(o, ruus_live[i]);
     o = ruus_puts(o, "\n");
     *o = 0;
-    RUUS_EMIT(line);
+    if (fp) { fwrite(line, 1, (unsigned long)(o - line), fp); } else { RUUS_EMIT(line); }
+    rows++;
   }
   // Printed last, and printed whether or not anything was lost, so a reader can tell a clean table
   // from a truncated one without knowing what the count should have been. cap, used, grows and
@@ -4446,7 +4463,18 @@ void ruu_site_dump(void) {
   o = ruus_puts(o, ruus_lost ? " UNRELIABLE: the survivor table lost inserts, so the live column under-counts" : "");
   o = ruus_puts(o, "\n");
   *o = 0;
+  if (fp) { fwrite(line, 1, (unsigned long)(o - line), fp); fclose(fp); }
   RUUS_EMIT(line);
+  // Where the table went and how many rows it has, so a reader of the log knows both without counting.
+  if (path[0]) {
+    char *q = ruus_puts(line, "SITEINSTR table rows=");
+    q = ruus_put_u64(q, rows);
+    q = ruus_puts(q, " path=");
+    q = ruus_puts(q, path);
+    q = ruus_puts(q, "\n");
+    *q = 0;
+    RUUS_EMIT(line);
+  }
 }
 
 __attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump(); }
