@@ -104,7 +104,17 @@ sample_loop() {
         r=$(grep -c '^M Rss:' "$tmp" || true)
       fi
       if [ "$h" = "$r" ] && [ "$r" -gt 0 ]; then
-        { echo "sample $n statm $st"; cat "$tmp"; } >> "$out"
+        # The statm reading above was taken before the smaps dump started, and the dump takes seconds on
+        # this emulator while the app keeps drawing. Reading statm again at the end brackets the dump, so
+        # the split can tell "the process grew between the two reads" from "the two reads disagree",
+        # which are different failures: the first is a sample that has to be read as a bracket, the
+        # second is an instrument that is wrong. Without the second reading the check called an 11 MB
+        # canvas allocation landing mid-dump "one of the two reads is wrong".
+        st2=$(adb shell cat "/proc/$pid/statm" 2>/dev/null | tr -d '\r')
+        case "$st2" in
+          ''|*[!0-9\ ]*) echo "leak-slope: a split sample was skipped, its statm could not be read again after the dump"; sleep 1; continue ;;
+        esac
+        { echo "sample $n statm $st after $st2"; cat "$tmp"; } >> "$out"
       else
         echo "leak-slope: a split sample was skipped, $h mapping headers against $r Rss lines"
       fi
