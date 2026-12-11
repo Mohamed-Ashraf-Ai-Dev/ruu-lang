@@ -125,7 +125,7 @@ const SHAPES = [
   { shape: 'string', declAllocs: 2, expect: 'freed', what: 'concat string compared right away' },
   { shape: 'vecstring', declAllocs: 2, expect: 'freed', what: 'Vec<string> with one push' },
   { shape: 'structstring', declAllocs: 1, expect: 'freed', what: 'struct holding a string' },
-  { shape: 'closurevec', declAllocs: 5, expect: 'freed', what: 'closure capturing a Vec' },
+  { shape: 'closurevec', declAllocs: 4, expect: 'freed', what: 'closure capturing a Vec' },
   { shape: 'movevec', declAllocs: 7, expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
   { shape: 'vecvec', declAllocs: 4, expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
   // DECLARED LEAK, AND IT WAS HIDING. This row concatenated two literals until 6f569aaf, so the concat
