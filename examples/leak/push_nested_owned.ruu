@@ -1,0 +1,35 @@
+// AN ELEMENT PUSHED INTO A VEC WHOSE OWNED FIELD IS ONE STRUCT LEVEL DOWN. One container and one push
+// per iteration, n from argv, and the container is scoped inside the loop so the live set is one
+// element whatever n is - which is what lets the peak-RSS reader say anything about this shape at
+// all. (With the container outside the loop the program holds n elements and peak RSS grows with n
+// by design, so a linear reading there measures the fixture, not the compiler.)
+//
+// The element block, the nested struct's block, that struct's Vec header and its buffer are all the
+// container's, and the element walk refused the nested field: four blocks an iteration with the
+// inner Vec holding two entries, three with it empty.
+//
+// The walk now recurses: a nested struct field names a descriptor of its own, so the field list is a
+// tree rather than one level. Flat here, flat with the field empty, and flat with no owned field at
+// all - which is what says the depth was the variable.
+struct Inner { xs: Vec<int32> }
+struct Outer { inner: Inner, n: int64 }
+
+fn pushnested(n: int32) {
+  var i: int32 = 0;
+  while i < n {
+    var v: Vec<Outer> = Vec::new();
+    var xs: Vec<int32> = Vec::new();
+    var k: int32 = 0;
+    while k < 2 { xs.push(k); k += 1; }
+    v.push(Outer { inner: Inner { xs: xs }, n: i as int64 });
+    i += 1;
+  }
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  pushnested(n);
+  print("done push-nested-owned {n}");
+  return core::ok(());
+}

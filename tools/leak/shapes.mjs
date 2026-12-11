@@ -14,6 +14,10 @@ export const SHAPES = [
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
   { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
+ // AN ELEMENT WHOSE OWNED FIELD IS ONE STRUCT LEVEL DOWN. The element walk described one level, so an
+ // element pushed into a Vec kept its nested struct's block, that struct's Vec header and its buffer:
+ // 4 blocks / 112 B per iteration. The field list is a tree now, and the runtime walker recurses.
+ { shape: 'push-nested-owned', expect: 'freed', src: 'examples/leak/push_nested_owned.ruu', args: (k) => [String(k)], what: 'an element pushed into a Vec whose owned field sits one struct level down: the element walk recurses, so the nested block and its Vec are freed too (was 4 blocks / 112 B per iteration)' },
   // A DECLARED LEAK HAS A KIND, because a floor on a per-iteration rate is a claim that the growth
   // is linear in iterations and nothing used to say which rows that is true of. Two kinds:
   //   shape: 'linear'  - the cost grows with the loop. The row asserts a per-iteration floor
