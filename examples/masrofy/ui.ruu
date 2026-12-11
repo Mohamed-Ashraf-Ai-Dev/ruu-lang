@@ -211,6 +211,7 @@ pub fn panel(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: in
 }
 
 pub fn panel_stroke(c: &mut gfx::Canvas, dx: int32, x: int32, y: int32, w: int32, h: int32, r: int32, t: int32, col: uint32) {
+  if pf_skip(128) { return; }
   gfx::stroke_round_rect(c, x + dx, y, w, h, r, t, col);
 }
 

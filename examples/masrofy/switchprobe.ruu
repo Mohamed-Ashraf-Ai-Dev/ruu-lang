@@ -165,6 +165,14 @@ fn main() {
   // width a constant: the same strings, the same number of draws, no shaping and no measure. It is
   // measured against the all-on frame rather than against mask 31, because with the text class off
   // almost nothing measures and the pair would be two frames that both do none of it.
+  // The screen's own work, cut by owner. 159 is mask 31 with bit 128 as well, which switches off every
+  // drawing primitive no class covers - the tab icons, the fab's disc and shadow, the tab bar, the accent
+  // bars, the row fade, the strokes - and leaves the layout and the strings running. So the difference
+  // between 31 and 159 is what this screen's own drawing costs, and what is left at 159 is the layout
+  // arithmetic and the strings: the part a screen pays whatever it draws.
+  let noprim = time_mask(&mut a, &fo, &mut c, 159);
+  delta("primitives", &noclr, &noprim);
+  print("switchprobe no_primitives on_us " + to_string(noclr.us) + " off_us " + to_string(noprim.us) + " delta_us " + to_string(noclr.us - noprim.us));
   let nomeas = time_mask(&mut a, &fo, &mut c, 64);
   delta("measure", &all, &nomeas);
   print("switchprobe no_measure on_us " + to_string(all.us) + " off_us " + to_string(nomeas.us) + " delta_us " + to_string(all.us - nomeas.us));

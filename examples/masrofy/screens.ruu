@@ -14,6 +14,11 @@ fn pct_text(a: &state::App, p: int64) -> string { return core::fmt_pct(p, a.st.a
 
 // The small tab bar icon: 0 = home, 1 = chart, 2 = settings.
 fn tab_icon(c: &mut gfx::Canvas, dx: int32, which: int64, cx: int32, cy: int32, col: uint32) {
+  // Bit 128 is the drawing that no class covers: the tab icons, the fab's disc and shadow, the tab bar,
+  // the accent bars, the row fade and the chevrons. Switching those off leaves the screen's layout and
+  // strings running, so the difference against the frame that still draws them is what this screen's
+  // own primitives cost - as opposed to the layout arithmetic around them, which every screen pays.
+  if ui::pf_skip(128) { return; }
   if which == 0 {
     gfx::line(c, cx + dx - 9, cy - 1, cx + dx, cy - 9, col);
     gfx::line(c, cx + dx, cy - 9, cx + dx + 9, cy - 1, col);
@@ -33,6 +38,7 @@ fn tab_icon(c: &mut gfx::Canvas, dx: int32, which: int64, cx: int32, cy: int32, 
 }
 
 pub fn fab(c: &mut gfx::Canvas, a: &state::App, p: &core::Pal, w: int32, h: int32, dx: int32) {
+  if ui::pf_skip(128) { return; }
   let fr = state::fab_rect(h);
   let cx = fr.0 + fr.2 / 2;
   let cy = fr.1 + fr.3 / 2;
@@ -59,8 +65,10 @@ pub fn chrome(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal,
 
   // tab bar
   let ty = state::tab_y(h);
-  gfx::fill_rect(c, dx, ty, w, state::tab_h(), p.card);
-  gfx::hline(c, ty + dx, ty, w, p.line);
+  if ui::pf_skip(128) == false {
+    gfx::fill_rect(c, dx, ty, w, state::tab_h(), p.card);
+    gfx::hline(c, ty + dx, ty, w, p.line);
+  }
   var i: int64 = 0;
   while i < 3 {
     let tr = state::tab_rect(i, h);
@@ -120,13 +128,13 @@ fn stat_cards(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal,
   // right card first: the count of moves
   let x1 = w - state::pad() - cw;
   ui::card(c, dx, x1, y, cw, state::stats_h(), 18, p.card, 40);
-  gfx::fill_round_rect(c, x1 + 12 + dx, y + 22, 4, 32, 2, p.accent2);
+  if ui::pf_skip(128) == false { gfx::fill_round_rect(c, x1 + 12 + dx, y + 22, 4, 32, 2, p.accent2); }
   ui::txt(c, f, dx, "عدد الحركات", x1 + cw - 14, y + 12, 11, p.muted, 1);
   ui::txt(c, f, dx, money(a, n), x1 + cw - 14, y + 34, 24, p.text, 1);
   // left card: the daily average
   let x2 = state::pad();
   ui::card(c, dx, x2, y, cw, state::stats_h(), 18, p.card, 40);
-  gfx::fill_round_rect(c, x2 + 12 + dx, y + 22, 4, 32, 2, p.accent);
+  if ui::pf_skip(128) == false { gfx::fill_round_rect(c, x2 + 12 + dx, y + 22, 4, 32, 2, p.accent); }
   ui::txt(c, f, dx, "المتوسط اليومي", x2 + cw - 14, y + 12, 11, p.muted, 1);
   ui::txt(c, f, dx, money(a, avg), x2 + cw - 14, y + 34, 24, p.text, 1);
 }
@@ -180,7 +188,7 @@ fn txn_rows(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w
   c.cx0 = cx0; c.cy0 = cy0; c.cx1 = cx1; c.cy1 = cy1;
   // fade the cut-off edge so a clipped row reads as scrollable
   if a.scroll < 0 + 1 && n * state::row_h() as int64 > vh as int64 {
-    gfx::fill_rect(c, vx + dx, vy + vh - 18, vw, 18, gfx::with_alpha(p.bg, 150));
+    if ui::pf_skip(128) == false { gfx::fill_rect(c, vx + dx, vy + vh - 18, vw, 18, gfx::with_alpha(p.bg, 150)); }
   }
 }
 
@@ -200,6 +208,7 @@ pub fn home(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, w: int32, h: int
 // The confirmation pill, painted after everything else so no list row covers it.
 pub fn toast(c: &mut gfx::Canvas, f: &ttf::Font, a: &state::App, p: &core::Pal, w: int32, h: int32, dx: int32) {
   if a.toast_ms <= 0 { return; }
+  if ui::pf_skip(128) { return; }
   let tw = ui::tw(f, a.toast, 13) + 44;
   let tx = (w - tw) / 2;
   let tyy = state::tab_y(h) - 132;
