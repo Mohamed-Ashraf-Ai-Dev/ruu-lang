@@ -90,6 +90,25 @@ test('the census sees fixtures, and every declaration names a real fixture with 
   assert.deepEqual(badNeeds, [], `declarations naming a need this runner cannot give: ${badNeeds.join(', ')}`);
 });
 
+// A fixture that prints no verdict must be DECLARED, whether or not a test names it. A name is a claim,
+// not an assertion: physics_bench.ruu was named by the bench test in tests/game_physics.test.js, so the
+// orphan check below passed it, and nothing in the tree said that it measures instead of asserting. The
+// scan reads the fixture's own source for a verdict literal, so a fixture whose cases are deleted
+// tomorrow cannot inherit a declaration it does not have.
+const VERDICT_LITERAL = /"(PASS|FAIL|FAILS) |UNRESOLVED/;
+const printsNoVerdict = (f) => !VERDICT_LITERAL.test(readFileSync(join(DIR, f), 'utf8'));
+
+test('every fixture that prints no verdict is declared, whether or not a test names it', () => {
+  const silent = fixtures.filter((f) => printsNoVerdict(f) && !kinds[f]);
+  assert.deepEqual(silent, [],
+    `${silent.length} of ${fixtures.length} fixtures under tests/game print no PASS, FAIL or FAILS line ` +
+    `and are not declared in fixture_kinds.json:\n  ${silent.join('\n  ')}\n` +
+    'Declare each one: kind bench with what it measures and what it costs, kind host with what it needs, ' +
+    'or kind handover with the lane whose test asserts its output. A fixture that nothing asserts and ' +
+    'nothing declares is a green that measured nothing, and being named by a test does not change that ' +
+    'if the test only runs it.');
+});
+
 test('every fixture under tests/game is claimed by a job that runs it', () => {
   const orphans = [];
   for (const f of fixtures) {

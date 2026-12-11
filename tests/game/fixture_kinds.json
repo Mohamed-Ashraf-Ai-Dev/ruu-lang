@@ -25,6 +25,12 @@
     "measures": "steps, bodies, non-finite count, escapes and max speed for a random 300 step run",
     "cost_s": 5.0
   },
+  "physics_bench.ruu": {
+    "kind": "bench",
+    "measures": "cost per step for a stack of bodies at the default 100 bodies and 30 steps, printing the pair and contact counts beside the checksum",
+    "cost_s": 2.6,
+    "needs": "--cap=args"
+  },
   "alloc_bindleak.ruu": {
     "kind": "handover",
     "lane": "the allocation leak lane (tools/leak and the owned_returns check)",
@@ -54,5 +60,92 @@
     "lane": "the browser-host lane (tests/game_webhost.test.js and the webharness)",
     "shape": "a webaudio node graph that is rebuilt every frame, measuring whether the host keeps the old nodes",
     "why": "needs a browser host with webaudio, which this runner does not give"
+  },
+  "collide_cases.ruu": {
+    "kind": "handover",
+    "lane": "the collide lane (tests/game_collide.test.js)",
+    "shape": "the case, hit, normal and depth for each AABB and swept query, printed as one line per case",
+    "why": "the fixture prints measurements and its assertion is a comparison of that stdout inside the lane's test, so a FAILS line here would be a second verdict nothing asked for"
+  },
+  "collide_huge.ruu": {
+    "kind": "handover",
+    "lane": "the collide lane (tests/game_collide.test.js)",
+    "shape": "hit and depth for coordinates far outside the float range a game would use",
+    "why": "the fixture prints measurements and its assertion is a comparison of that stdout inside the lane's test, so a FAILS line here would be a second verdict nothing asked for"
+  },
+  "collide_oracle.ruu": {
+    "kind": "handover",
+    "lane": "the collide lane (tests/game_collide.test.js)",
+    "shape": "hit and bad counts for box, circle and box-circle queries against a brute-force oracle",
+    "why": "the fixture prints measurements and its assertion is a comparison of that stdout inside the lane's test, so a FAILS line here would be a second verdict nothing asked for"
+  },
+  "glmath_edge.ruu": {
+    "kind": "handover",
+    "lane": "the math lane (tests/glmath_edge.test.js)",
+    "shape": "one line per edge case: signed zeros, infinities and NaN through each glmath function",
+    "why": "the fixture prints measurements and its assertion is a comparison of that stdout inside the lane's test, so a FAILS line here would be a second verdict nothing asked for"
+  },
+  "particles_basic.ruu": {
+    "kind": "handover",
+    "lane": "the particles lane (tests/game_particles.test.js)",
+    "shape": "emit, alive count, position, velocity and life fraction across a short run",
+    "why": "the fixture prints measurements and its assertion is a comparison of that stdout inside the lane's test, so a FAILS line here would be a second verdict nothing asked for"
+  },
+  "particles_tiny.ruu": {
+    "kind": "handover",
+    "lane": "the particles lane (tests/game_particles.test.js)",
+    "shape": "emit, update and burst counts on a one-particle system",
+    "why": "the fixture prints measurements and its assertion is a comparison of that stdout inside the lane's test, so a FAILS line here would be a second verdict nothing asked for"
+  },
+  "scene_basic.ruu": {
+    "kind": "handover",
+    "lane": "the scene lane (tests/game_scene.test.js)",
+    "shape": "point transforms, fresh count and validate() on a small scene",
+    "why": "the fixture prints measurements and its assertion is a comparison of that stdout inside the lane's test, so a FAILS line here would be a second verdict nothing asked for"
+  },
+  "scene_fuzz.ruu": {
+    "kind": "handover",
+    "lane": "the scene lane (tests/game_scene.test.js)",
+    "shape": "op, add, remove, reparent and live counts over a random operation stream",
+    "why": "the fixture prints measurements and its assertion is a comparison of that stdout inside the lane's test, so a FAILS line here would be a second verdict nothing asked for"
+  },
+  "scene_nonfinite.ruu": {
+    "kind": "handover",
+    "lane": "the scene lane (tests/game_scene.test.js)",
+    "shape": "what add and rotate do with NaN and infinite inputs",
+    "why": "the fixture prints measurements and its assertion is a comparison of that stdout inside the lane's test, so a FAILS line here would be a second verdict nothing asked for"
+  },
+  "tween_basic.ruu": {
+    "kind": "handover",
+    "lane": "the tween lane (tests/game_tween.test.js)",
+    "shape": "ease values at six points, clamping of out-of-range inputs, start and done",
+    "why": "the fixture prints measurements and its assertion is a comparison of that stdout inside the lane's test, so a FAILS line here would be a second verdict nothing asked for"
+  },
+  "tween_edge.ruu": {
+    "kind": "handover",
+    "lane": "the tween lane (tests/game_tween.test.js)",
+    "shape": "running state and value for overflowing delays and durations",
+    "why": "the fixture prints measurements and its assertion is a comparison of that stdout inside the lane's test, so a FAILS line here would be a second verdict nothing asked for"
+  },
+  "wasm_trap.ruu": {
+    "kind": "host",
+    "needs": "js_host",
+    "lane": "the wasm lane (tests/wasm_strip.test.js)",
+    "shape": "the lines printed before a trap, which the wasm runner compares against the interpreter",
+    "why": "the assertion is a comparison of this fixture's stdout inside that lane's test, and the host it needs is not one this runner gives"
+  },
+  "gamepad_test.ruu": {
+    "kind": "host",
+    "needs": "js_host",
+    "lane": "the browser-host lane (tests/game_webhost.test.js)",
+    "shape": "the pad index, id, mapping, axis and button counts a live host reports",
+    "why": "the assertion is a comparison of this fixture's stdout inside that lane's test, and the host it needs is not one this runner gives"
+  },
+  "webaudio_test.ruu": {
+    "kind": "host",
+    "needs": "js_host",
+    "lane": "the browser-host lane (tests/game_webhost.test.js)",
+    "shape": "available(), and ok or the error code and message for each webaudio call",
+    "why": "the assertion is a comparison of this fixture's stdout inside that lane's test, and the host it needs is not one this runner gives"
   }
 }
