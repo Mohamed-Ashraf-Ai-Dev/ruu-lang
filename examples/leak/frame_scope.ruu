@@ -1,0 +1,132 @@
+// FRAME SCOPE. A string local built and dropped inside a CALLEE is not freed when the function
+// returns through a `return` statement, while the same three lines inline in main's loop are flat and
+// the same body ending in a tail expression is flat too. This fixture is the table, not a fix: the
+// defect is todo-01M9H9NMPFK3TCR7C3PW3BQP9Z.
+//
+// MEASURED on 270cde73, host x86_64, exact counter, blocks and bytes alive at exit, n=2000 / 4000
+// (and 100000 for the two rows the gate carries):
+//   in-string        main inline                     0 blocks/iter   FLAT
+//   fn-string        callee, return len(s)           1 block/iter    7.0 B/iter
+//   fn-string-tail   callee, tail expression         0 blocks/iter   FLAT
+//   fn-string-cmp    callee, return r                1 block/iter    7.0 B/iter
+//   in-vec           main inline                     0              FLAT
+//   fn-vec           callee                          0              FLAT
+//   in-struct-string main inline                     1 block/iter    7.0 B/iter
+//   fn-struct-string callee                          1 block/iter    7.0 B/iter
+//   in-struct-scalar main inline                     0              FLAT
+//   fn-struct-scalar callee                          0              FLAT
+//   fn-nested        callee calls a callee that builds it   1 block/iter
+//
+// What the table says: it is STRINGS ONLY, and the discriminator is the RETURN PATH - fn-string and
+// fn-string-tail are the same three lines and differ only in `return len(s)` against a tail
+// expression, and only the return path leaks. A Vec<int32> and a struct of two scalars are freed in a
+// callee, so this is not "a callee's locals are not freed". A struct holding a heap-built string
+// leaks the same amount in main as in a callee, so that is the struct's string field and not this
+// defect. Every string mode contains runtime calls (to_string, concat, len), so the table cannot
+// separate "a call inside the function" from "the return path"; the return/tail pair isolates the
+// return path with everything else held equal.
+//
+// Backends, same fixture, peak RSS at 200k against 800k iterations: wasm leaks the same way
+// (fn-string 73,096 -> 93,856 kB, about 34 B/iter, while fn-string-tail is flat at 71,320 -> 71,332),
+// js is flat on both (76,932 -> 76,528 and 76,804 -> 76,576), and the interpreter is flat too
+// (fn-string 114,976 -> 115,320 kB, about 0.6 B/iter, inside node's own noise), so this is llvm and
+// wasm and it is not the interpreter or js.
+//
+// usage: frame_scope <mode> <n>
+struct Holder {
+  s: string,
+}
+struct P2 {
+  a: int64,
+  b: int64,
+}
+
+fn len_of(h: Holder) -> int64 { return len(h.s) as int64; }
+
+// --- string ---
+fn fn_string(n: int64) -> int64 {
+  let s = to_string(n) + "-x";
+  return len(s) as int64;
+}
+fn fn_string_tail(n: int64) -> int64 {
+  let s = to_string(n) + "-x";
+  len(s) as int64
+}
+fn fn_string_cmp(n: int64) -> int64 {
+  let s = to_string(n) + "-x";
+  var r: int64 = 0;
+  if s == "0-x" { r = 1; }
+  return r;
+}
+
+// --- Vec<int32> ---
+fn fn_vec(n: int64) -> int64 {
+  var v: Vec<int32> = Vec::new();
+  v.push(n as int32);
+  return v.len() as int64;
+}
+
+// --- struct with a string field, built inside the callee ---
+fn fn_struct_string(n: int64) -> int64 {
+  let s = to_string(n) + "-x";
+  let h = Holder { s: s };
+  return len_of(h);
+}
+
+// --- struct of two scalars ---
+fn fn_struct_scalar(n: int64) -> int64 {
+  let p = P2 { a: n, b: 1 };
+  return p.a + p.b;
+}
+
+// --- a callee that calls another callee which builds the string ---
+fn inner_string(n: int64) -> int64 {
+  let s = to_string(n) + "-x";
+  return len(s) as int64;
+}
+fn fn_nested(n: int64) -> int64 { return inner_string(n); }
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let mode = a[0];
+  let n = string::parse_int(a[1])?;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    if mode == "in-string" {
+      let s = to_string(i) + "-x";
+      acc += len(s) as int64;
+    } else if mode == "fn-string" {
+      acc += fn_string(i);
+    } else if mode == "fn-string-tail" {
+      acc += fn_string_tail(i);
+    } else if mode == "fn-string-cmp" {
+      acc += fn_string_cmp(i);
+    } else if mode == "in-vec" {
+      var v: Vec<int32> = Vec::new();
+      v.push(i as int32);
+      acc += v.len() as int64;
+    } else if mode == "fn-vec" {
+      acc += fn_vec(i);
+    } else if mode == "in-struct-string" {
+      let s = to_string(i) + "-x";
+      let h = Holder { s: s };
+      acc += len_of(h);
+    } else if mode == "fn-struct-string" {
+      acc += fn_struct_string(i);
+    } else if mode == "in-struct-scalar" {
+      let p = P2 { a: i, b: 1 };
+      acc += p.a + p.b;
+    } else if mode == "fn-struct-scalar" {
+      acc += fn_struct_scalar(i);
+    } else if mode == "fn-nested" {
+      acc += fn_nested(i);
+    } else {
+      acc += 1;
+    }
+    i += 1;
+  }
+  print("acc {acc}");
+  print("done {mode} {n}");
+  return core::ok(());
+}
