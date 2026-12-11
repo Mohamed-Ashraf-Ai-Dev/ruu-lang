@@ -104,6 +104,9 @@ if (args.includes('--selftest')) {
     ['declared metric-only with nothing measured', '', { metricOnly: true }, false],
     ['declared metric-only that failed anyway', 'FAIL arm0\nFAILS 1\n', { metricOnly: true }, false],
   ];
+  // The count is printed from the table, not written beside it: a case added here changes this
+  // line, and the test that reads it cannot go stale the way a pinned 4 did.
+  console.log(`selftest cases: ${cases.length}`);
   let bad = 0;
   for (const [name, text, opts, want] of cases) {
     const got = decide(text, opts).ok;
