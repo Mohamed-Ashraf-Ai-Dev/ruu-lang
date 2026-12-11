@@ -1,0 +1,14 @@
+// THE REMAINING HOLE, recorded rather than fixed: the borrow and the destination reach a helper
+// together, and the pass does not follow a store through another function's parameters. llvm
+// segfaults on this today; the test asserts the current answer so closing the hole updates it.
+struct P { n: int64, xs: [float64; 8] }
+fn stash(p: &P, o: &mut Vec<&P>) { o.push(p); }
+fn keep(p: P, out: &mut Vec<&P>) { stash(&p, out); }
+fn main() -> Result<()> {
+  var v: Vec<&P> = Vec::new();
+  let x = P { n: 7, xs: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] };
+  keep(x, &mut v);
+  let r = v[0];
+  print("read back {r.n} {r.xs[3]}");
+  return core::ok(());
+}

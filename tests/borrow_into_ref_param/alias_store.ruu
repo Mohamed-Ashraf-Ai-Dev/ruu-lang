@@ -1,0 +1,12 @@
+// A local that copies the reference parameter names the same referent, so storing through the
+// copy stores into the caller's Vec.
+struct P { n: int64, xs: [float64; 8] }
+fn keep(p: P, out: &mut Vec<&P>) { let w = out; w.push(&p); }
+fn main() -> Result<()> {
+  var v: Vec<&P> = Vec::new();
+  let x = P { n: 7, xs: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] };
+  keep(x, &mut v);
+  let r = v[0];
+  print("read back {r.n} {r.xs[3]}");
+  return core::ok(());
+}
