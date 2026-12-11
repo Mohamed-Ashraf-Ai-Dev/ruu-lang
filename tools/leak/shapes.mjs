@@ -46,4 +46,25 @@ export const SHAPES = [
   // a literal, so nothing is retained and the pair is identical at n and 2n. It is the proof that
   // pair equality is the right assertion: a shape that retains nothing gives the same pair twice.
   { shape: 'holders-literal', expect: 'freed', src: 'examples/leak/holders.ruu', args: (k) => ['literal', String(k)], what: 'the same fixture with a literal source: retains nothing, identical pair at n and 2n' },
+
+  // THE COPY CLONE AND THE CALLEE-LOCAL STRING. Three rows measured on 345a5ccc with both counters.
+  // Each is linear, each is invisible to one of the two readers, and none of them is a
+  // call-position defect, so no fix at a call site can reach any of them.
+  //
+  //   row                     exact counter (this table)        site counter (RUU_SITE_INSTR)
+  //   copy-struct-owned-vec   3 blocks / 64 B per iteration      2 aggregate blocks per iteration
+  //   copy-nested-owned-vec   4 blocks / 72 B per iteration      3 aggregate blocks per iteration
+  //   callee-local-string     1 block  /  7 B per iteration      0, flat
+  //
+  // TWO COUNTERS, TWO CLASSES, ONE PROGRAM. The shim counts what goes through malloc; the site
+  // counter counts the aggregate blocks that never do. "3 blocks" here and "2 blocks" from the
+  // sites are the same program measured twice, not a disagreement, and a number quoted without its
+  // class is not quotable. The string row is the case where the site counter sees nothing at all.
+  //
+  // n is 100,000 for all three: the block counter's load factor is 0.14 to 0.38 across the pair at
+  // that n, and above about half load it inflates the live count. The rates were checked at 2,000,
+  // 4,000, 100,000, 200,000 and 400,000 and do not move.
+  { shape: 'copy-struct-owned-vec', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 2.7, floor: 60, tracks: 'TBD', src: 'examples/leak/copy_struct_owned_vec.ruu', args: (k) => [String(k)], what: 'a record copied out of a Vec with an owned Vec<int32> field, no call and no string in the shape (measured 3 blocks / 64 B per iteration; the copy clone, owner to be named by the compiler lane)' },
+  { shape: 'copy-nested-owned-vec', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 3.6, floor: 68, tracks: 'TBD', src: 'examples/leak/copy_nested_owned_vec.ruu', args: (k) => [String(k)], what: 'the same copy with the owned field one level down inside another struct (measured 4 blocks / 72 B per iteration; one more struct level, not a deeper defect, owner to be named by the compiler lane)' },
+  { shape: 'callee-local-string', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 5, tracks: 'todo-01M9DP329TSR47774KTHMEH8XF', src: 'examples/leak/callee_local_string.ruu', args: (k) => [String(k)], what: 'a string local built and reassigned inside a callee, payload fixed at six digits (measured 1 block / 7 B per iteration; the site counter reads 0, so this is the class only the malloc counter can see)' },
 ];

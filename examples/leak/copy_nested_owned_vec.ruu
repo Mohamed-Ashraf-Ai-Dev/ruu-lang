@@ -1,0 +1,24 @@
+// THE SAME COPY WITH THE OWNED FIELD ONE LEVEL DOWN. One shape call per iteration, n from argv.
+// The rule is copy_struct_owned_vec's rule one level deeper: the free pass has to see through a
+// struct field to the owned value inside it. Its own fixture because a fix that covers the flat
+// copy need not cover this one, and this is the shape that says which.
+//
+// On 9fd4f3a8 the allocation-site counter reads 3 live aggregate blocks per iteration here and 2
+// for the flat copy: one more struct level, not a deeper defect.
+struct Inner { xs: Vec<int32> }
+struct Outer { n: int64, inner: Inner }
+
+fn nestedcopy(n: int32) {
+  let items: Vec<Outer> = Vec::from([Outer { n: 1, inner: Inner { xs: Vec::from([1 as int32, 2 as int32, 3 as int32]) } }]);
+  let copy = items[0].inner;
+  if copy.xs.len() == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0;
+  while i < n { nestedcopy(i); i += 1; }
+  print("done copy-nested-owned-vec {n}");
+  return core::ok(());
+}
