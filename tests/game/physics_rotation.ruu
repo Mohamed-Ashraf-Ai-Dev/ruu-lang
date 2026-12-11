@@ -32,7 +32,14 @@ fn main() {
   let th = 0.25;
   let a_px = a_x0 * fmath::cos(th) - a_y0 * fmath::sin(th);
   let a_py = a_x0 * fmath::sin(th) + a_y0 * fmath::cos(th);
-  let a_ok = a_set && ca.grounded && fmath::abs(ca.x - a_px) < 0.05 && fmath::abs(ca.y - a_py) < 0.05;
+  //    The prediction is a rigid rotation of the character about the pivot, and the character does not ride
+  //    the platform rigidly: it is carried through the controller's sweeps and grounding, so it lands 4.55e-3
+  //    in x and 1.04e-3 in y away from the prediction at this tree. A 1e-6 pin here would be a lie, and the
+  //    5e-2 this used to carry would pass a carry that had largely stopped following the platform - eleven
+  //    times today's error. 1e-2 is a bound derived from the geometry rather than a measurement of the run.
+  //    Stated plainly: no change on this tree reds it, so it is a regression guard and not evidence about
+  //    the face-manifold change, and it should not be counted as one.
+  let a_ok = a_set && ca.grounded && fmath::abs(ca.x - a_px) < 1.0e-2 && fmath::abs(ca.y - a_py) < 1.0e-2;
   print((if a_ok { "PASS " } else { "FAIL " }) +
     "a character on a spinning platform is carried around the pivot: it stood at (" + to_string(a_x0) + ", " +
     to_string(a_y0) + "), the platform turned 0.25 rad, and it is at (" + to_string(ca.x) + ", " + to_string(ca.y) +
