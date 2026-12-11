@@ -158,11 +158,13 @@ as usable with a fallback, not as load-bearing.
   byte of wasm growth.
 
   **How a per-iteration rate is measured.** The rate is the difference between two large
-  iteration counts, not a reading at a small one. Measured on the struct-copy shape (a struct
-  holding an `int64` and a three-element `Vec`, copied out of a `Vec` in a loop), the same
-  program cost 21.5 B per iteration between 10,000 and 100,000 and 95.97 B per iteration
-  between 100,000 and 1,000,000: page granularity dominates the small pair and understates the
-  rate by a factor of four, so a small-N number is a lower bound only. The control that works is
+  iteration counts, not a reading at a small one. Page granularity dominates a small pair and
+  understates the rate, so a small-N number is a lower bound and not a measurement; the counts
+  that are used are the ones `tests/leak_zero.test.js` runs, 1,000,000 against 4,000,000, where a
+  leak of one byte per iteration would add 3 MiB and the test allows 1 MiB. The rate is derived
+  from those two peaks; this file does not quote a per-iteration figure of its own, because a
+  figure recorded once is quoted later as if it were current, and nothing re-checks it. The
+  control that works is
   the same binary on a shape that frees everything, which measures within 8 B per iteration; the
   interpreter cannot be the control for memory, because it runs on a garbage-collected host and
   its peak-RSS delta swings across hundreds of bytes per iteration on shapes that free
