@@ -73,12 +73,21 @@ write_into_file: true
 EOF
 adbt push "$SHOTS/heap.cfg" "$CFG" > "$SHOTS/heap-push.txt" 2>&1 \
   || { cat "$SHOTS/heap-push.txt"; fail "the perfetto config could not be pushed to the device"; }
+# A push from a rooted adbd lands the file owned by root, and perfetto_cmd then reports "Could not open ... (errno:
+# 13, Permission denied)" - which is what run 48799279768 got. The config is made world-readable and the step proves
+# perfetto can read it before it asks perfetto to run, because a config it cannot open reads exactly like a
+# profiler that attached to nothing.
+adbt shell chmod 644 "$CFG" > /dev/null 2>&1 || true
+adbt shell "head -1 $CFG" > "$SHOTS/heap-cfg-read.txt" 2>&1
+grep -q 'buffers' "$SHOTS/heap-cfg-read.txt" \
+  || { cat "$SHOTS/heap-cfg-read.txt"; fail "the device could not read the perfetto config at $CFG, so perfetto would refuse to start and its refusal would look like an empty profile"; }
 echo "heap-trace: profiling $PKG for $PROFILE_MS ms at a $SAMPLING_BYTES byte sampling interval"
 adbt shell "perfetto --txt -c $CFG -o $OUT" > "$SHOTS/heap-perfetto-run.txt" 2>&1
 rc=$?
 tail -20 "$SHOTS/heap-perfetto-run.txt"
 [ "$rc" = "0" ] || fail "perfetto exited $rc, so no profile was written; its output is in the step log above"
 
+adbt shell chmod 644 "$OUT" > /dev/null 2>&1 || true
 adbt pull "$OUT" "$SHOTS/heap.pb" > "$SHOTS/heap-pull.txt" 2>&1 \
   || { cat "$SHOTS/heap-pull.txt"; fail "the profile was written on the device and could not be pulled"; }
 size=$(wc -c < "$SHOTS/heap.pb" | tr -d ' ')
