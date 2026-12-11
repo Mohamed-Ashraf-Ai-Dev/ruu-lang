@@ -23,7 +23,8 @@ name: android-emulator
 # has no launcher to ANR and cannot run arm64 code at all, so an APK that installs and draws there
 # is running the x86_64 library natively. android-emulator-arm64.yml remains the arm64 check.
 #
-# Artifacts: android-emulator-shots (kit.png, gpu.png, image.png, sound.png, per-button captures,
+# Artifacts: android-emulator-shots (kit.png, gpu.png, image.png, sound.png, app.png for a
+# requested app, per-button captures,
 # abilist.txt, install.txt, taps.txt, sound-media.txt, logcat and steps files).
 #
 # Speed: the zig and NDK downloads and the vendored C archives are cached, so a warm run
@@ -48,6 +49,22 @@ on:
       api_level:
         description: Android API level of the system image (google_atd exists for 30, 31 and 33).
         default: "30"
+      app_entry:
+        description: >-
+          Entry file of the app to run on the emulator, e.g. examples/physlab/main.ruu. The default is
+          the first entry of the demo set, which the build step below already builds, so a dispatch
+          with no inputs does exactly what it did before this input existed. Any other entry is built
+          here, installed, launched and screenshotted, and a missing entry, a failed build, an APK for
+          the wrong package or no usable screenshot FAILS the job.
+        default: examples/kit-demo/kitdemo.ruu
+      app_package:
+        description: >-
+          Android package of app_entry. It is the package the app stage installs and launches, so it
+          has to be the one the APK was built with.
+        default: dev.ruu.kitdemo
+      app_name:
+        description: App label of the built APK (the launcher name, not the package).
+        default: Ruu Kit
   # Nightly, alongside the rest of the battery: a 27/27 from a manual dispatch is a number from
   # a day nobody recorded. This is the ubuntu x86_64 run, which records the ABIs and whether the
   # arm64-only APK installs through translation.
@@ -140,6 +157,55 @@ jobs:
           node bin/ruu.js build android examples/android-arabic/main.ruu --out=out
           ls -l out out/nogate
           sha256sum out/*.apk out/nogate/*.apk
+
+      # THE REQUESTED APP. A dispatch that names any entry file and package builds it here; the app
+      # stage in tools/emu.sh then installs that APK, launches it and screenshots it. With no inputs
+      # this step does nothing, because app_entry/app_package default to the kit demo that the step
+      # above already built: a plain run is the run it was before this input existed.
+      #
+      # Every way this can go wrong is a failure and none of them is a skip. A run that reports
+      # success while the app it was asked about never got a picture is the defect this exists to
+      # prevent, so the APK has to be there and has to carry the requested package.
+      - name: Build the requested app
+        id: app
+        env:
+          APP_ENTRY: ${{ inputs.app_entry }}
+          APP_PACKAGE: ${{ inputs.app_package }}
+          APP_NAME: ${{ inputs.app_name }}
+        run: |
+          set -euo pipefail
+          if [ "$APP_ENTRY" = "examples/kit-demo/kitdemo.ruu" ] && [ "$APP_PACKAGE" = "dev.ruu.kitdemo" ]; then
+            echo "requested app is the demo set's first entry, already built above; nothing to build here"
+            echo "requested=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$APP_ENTRY" ] || [ -z "$APP_PACKAGE" ]; then
+            echo "::error::app_entry and app_package both have to be set: '$APP_ENTRY' / '$APP_PACKAGE'"
+            exit 1
+          fi
+          if [ ! -f "$APP_ENTRY" ]; then
+            echo "::error::app_entry '$APP_ENTRY' is not a file in this checkout, so there is nothing to build"
+            exit 1
+          fi
+          mkdir -p out/app
+          node bin/ruu.js build android "$APP_ENTRY" --package="$APP_PACKAGE" --name="$APP_NAME" \
+            --version-code=51 --type=debug-apk --out=out/app
+          # The APK that has to exist is the one for THIS package. A build that reports success and
+          # leaves an APK for something else installs the wrong app and screenshots it as if it were
+          # the answer, so the package is read out of the artifact's manifest, not out of its name.
+          found=0
+          for apk in out/app/*.apk; do
+            [ -f "$apk" ] || continue
+            if unzip -p "$apk" AndroidManifest.xml | strings | grep -qF "$APP_PACKAGE"; then
+              echo "built $apk for $APP_PACKAGE"; found=1
+            fi
+          done
+          if [ "$found" -ne 1 ]; then
+            echo "::error::no APK in out/app carries package $APP_PACKAGE: the build did not produce the artifact this run is about"
+            ls -l out/app || true
+            exit 1
+          fi
+          echo "requested=$APP_PACKAGE" >> "$GITHUB_OUTPUT"
 
       # The gate is opt-in, and that promise is checked here, where the APKs are actually made:
       # the gated demos must carry assets/ruu_gate, and a plain build must carry neither the asset
@@ -278,6 +344,11 @@ jobs:
           # EMU_OPTS said emulated - printed "alarmdemo camera launched=true" and
           # "alarmdemo camera_event=1 cam canceled" and the stage passed. One variable, four runs.
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated
+          # Empty means "no app was requested": the app stage is skipped and the demo stages run as
+          # they always did. Set, it is the package the app stage installs and screenshots.
+          RUU_APP_PACKAGE: ${{ steps.app.outputs.requested }}
+          # Seconds between launch and capture. The app stage fails if no usable PNG comes back.
+          RUU_APP_WAIT: "8"
         run: |
           bash .github/ci/emu-boot.sh
           bash tools/emu.sh

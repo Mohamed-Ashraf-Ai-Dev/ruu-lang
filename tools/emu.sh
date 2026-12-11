@@ -95,12 +95,15 @@ apk_package() {                    # apk_package <file> -> the package its manif
 
 apk_for() {                        # apk_for <package> -> path, or nothing
   local pkg=$1 apk a
-  for apk in "out/$pkg-debug.apk" "out/$pkg.apk" out/"$pkg"-*.apk; do
+  # out/app is where a REQUESTED app is built (the workflow builds it there so it cannot collide
+  # with a demo's APK), so it is searched with the same patterns as out/.
+  for apk in "out/$pkg-debug.apk" "out/$pkg.apk" out/"$pkg"-*.apk \
+             "out/app/$pkg-debug.apk" "out/app/$pkg.apk" out/app/"$pkg"-*.apk; do
     [ -f "$apk" ] && { printf '%s\n' "$apk"; return 0; }
   done
   # The build may name the file something this file cannot predict. Ask the APKs which package
   # they carry instead of trusting their names.
-  for a in out/*.apk; do
+  for a in out/*.apk out/app/*.apk; do
     [ -f "$a" ] || continue
     if [ "$(apk_package "$a")" = "$pkg" ]; then printf '%s\n' "$a"; return 0; fi
   done
@@ -778,6 +781,48 @@ alarm_stage() {
 }
 
 emu_stage alarm alarm_stage
+
+# THE REQUESTED APP. Every other stage in this file is about one named demo; this one is about
+# whatever app the workflow was asked for, which is the question "what does this app look like on a
+# device" that comes back every time a screen is called cheap. The package arrives as
+# RUU_APP_PACKAGE and empty means nothing was requested, in which case this stage does not run and
+# the run is the run it always was.
+#
+# IT FAILS LOUDLY AND IN THREE PLACES: no package, an app that is not running when the picture is
+# taken, and a picture that is not a usable PNG. The last one is tools/png_ok.py, which reads the
+# bytes - a zero-byte file and a frame of solid black both mean the app did not draw, and a check
+# that only looks for the path passes on both.
+app_stage() {
+  local pkg="${RUU_APP_PACKAGE:-}"
+  if [ -z "$pkg" ]; then
+    echo "::error::the app stage ran with no RUU_APP_PACKAGE, so there is no package to install"
+    return 1
+  fi
+  local apk
+  apk=$(apk_or_fail app "$pkg") || return 1
+  install_strict "$apk" "$pkg" || return 1
+  launch "$pkg"
+  local pid
+  pid=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')
+  if [ -z "$pid" ]; then
+    echo "::error::$pkg is not running after launch, so a screenshot would show the launcher and not the app" | tee -a "$SHOTS/taps.txt"
+    dump_state "$pkg" app
+    return 1
+  fi
+  # The frame has to be on the screen before the capture: an app that has not drawn yet screenshots
+  # as a blank surface.
+  sleep "${RUU_APP_WAIT:-8}"
+  shoot "$pkg" app.png 0
+  if ! python3 tools/png_ok.py "$SHOTS/app.png"; then
+    echo "::error::no usable screenshot of $pkg (package $pkg, pid $pid): $SHOTS/app.png is missing, empty, unreadable or a solid frame" | tee -a "$SHOTS/taps.txt"
+    dump_state "$pkg" app-fail
+    return 1
+  fi
+  echo "app.png is a usable frame of $pkg (pid $pid)" | tee -a "$SHOTS/taps.txt"
+  return 0
+}
+
+if [ -n "${RUU_APP_PACKAGE:-}" ]; then emu_stage app app_stage; fi
 
 cp -f "$SHOTS/kit-3-tapped.png" "$SHOTS/kit.png" 2>/dev/null || true
 cp -f "$SHOTS/gpu-3-tapped.png" "$SHOTS/gpu.png" 2>/dev/null || true
