@@ -1,0 +1,23 @@
+// A struct returned from a callee with a string field: the caller owns the struct's block and the
+// characters, and before this row it owned neither - freshStructReturn refused the whole struct
+// because the field's value (a call, or a local bound to one) was not a shape freshFieldValue knew.
+// The caller's binding got no free list at all: 3 blocks / 48 B per iteration.
+struct SH { s: string, n: int64 }
+
+fn mk(a: int64) -> string { return to_string(a); }
+
+fn build(a: int64) -> SH {
+  let s = mk(a);
+  return SH { s: s, n: a };
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let h = build(i);
+    acc = acc + h.n;
+    i += 1;
+  }
+  print(to_string(acc));
+}
