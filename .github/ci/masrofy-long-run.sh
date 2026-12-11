@@ -38,6 +38,13 @@ PKG=${LONG_PKG:-com.moashraf.masrofy.memprobelong}
 SHOTS=${SHOTS:-shots}
 mkdir -p "$SHOTS"
 
+# adb is not on the PATH of a workflow step by default: every device script here exports it itself, and
+# this one did not, so on run 48685987571 the long run found no adb at all and took the delivery run down
+# with it after the screen walk had already passed. The script carries its own toolchain path for the same
+# reason the others do.
+export PATH="${ANDROID_HOME:-/usr/lib/android-sdk}/platform-tools:${ANDROID_HOME:-/usr/lib/android-sdk}/emulator:$PATH"
+command -v adb >/dev/null 2>&1 || { echo "::error::long-run: no adb on PATH (ANDROID_HOME=${ANDROID_HOME:-unset}), so nothing can be installed or read"; exit 1; }
+
 fail() { echo "::error::long-run: $*"; exit 1; }
 
 CAP="$SHOTS/long-$SCALE-$FRAMES.txt"
