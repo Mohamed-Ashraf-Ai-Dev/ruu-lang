@@ -35,7 +35,13 @@
 # cannot read as a flat line, and the pre-trim and post-trim samples have to be at the same frame count.
 FELL_KB=1024
 FELL_FRACTION=0.05
+# The same thresholds as whole numbers, for the message that prints them: bash arithmetic cannot multiply a
+# decimal, and $((FELL_FRACTION * 100)) printed "0.05: arithmetic syntax error" on run 48747040436 and then
+# carried on, so the step passed without ever computing the percentage it declares. The fractions are still
+# what the reduction below uses; these are only for printing, and a test asserts they agree.
+FELL_PCT=5
 CLIMB_FRACTION=0.5
+CLIMB_PCT=50
 EXTRA_FRAMES=200
 REGION_NAME="dalvik-main space"
 set -uo pipefail
@@ -50,12 +56,16 @@ SHOTS=${SHOTS:-shots}
 TRIM_APK=${TRIM_APK:-}
 PKG=com.moashraf.masrofy.trimprobe
 mkdir -p "$SHOTS"
-fail() { echo "::error::$1"; exit 1; }
+# fail writes the annotation on stdout, where the workflow reads annotations, and the same line on stderr,
+# where a failure raised inside a command substitution survives: $(f) captures stdout, so a fail that only
+# wrote there was lost and the step ended as a bare "Process completed with exit code 1" with no reason in
+# the log. The cost is that a failure outside a substitution appears twice; a lost reason costs more.
+fail() { echo "::error::$1"; printf '::error::%s\n' "$1" >&2; exit 1; }
 [ -n "$TRIM_APK" ] || fail "no trim probe APK was built, so nothing was run on the device"
 [ -f "$TRIM_APK" ] || fail "the trim probe APK is not at $TRIM_APK"
 
 echo "trim: reading the ART heap before a trim, after one, and after 200 more frames"
-echo "trim: declared before the measurement: fell means a drop of at least $FELL_KB kB or $((FELL_FRACTION * 100)) per cent of the region space; climbed means at least $((CLIMB_FRACTION * 100)) per cent of the pre-trim rate per frame over the next $EXTRA_FRAMES frames"
+echo "trim: declared before the measurement: fell means a drop of at least $FELL_KB kB or $FELL_PCT per cent of the region space; climbed means at least $CLIMB_PCT per cent of the pre-trim rate per frame over the next $EXTRA_FRAMES frames"
 
 # smaps is root-only for an app's process, and the region space is only visible there. Without root this
 # step would measure something else and call it the heap.
@@ -211,10 +221,19 @@ iterations=$(printf '%s' "$did" | sed -nE 's/.* iterations ([0-9]+).*/\1/p')
   || fail "the trim probe's did line says it ran $iterations iterations, not the 800 this step needs (600 before the trim and 200 after)"
 [ "$presented" = "800" ] \
   || fail "the trim probe presented $presented of its 800 iterations, so most of them never reached the display"
+# The tail: frames the probe ran after "mem trim end" while the third sample was being taken. Without it the
+# third sample is of a process that has stopped drawing, and on run 48747040436 that sample read 564 kB against
+# 22,692 kB at the frame before it, which the step then could not attribute to the trim or to the exit.
+tail_presented=$(printf '%s' "$did" | sed -nE 's/.* tail_presented ([0-9]+).*/\1/p')
+[ -n "$tail_presented" ] \
+  || fail "the trim probe's did line carries no tail_presented count, so a third sample taken after the last measured frame cannot be told from one taken of a loop that had stopped drawing"
+[ "$tail_presented" -ge 20 ] \
+  || fail "the trim probe presented $tail_presented frames in its tail after the last measured frame, so the third sample was not taken of a running frame loop and a fall there cannot be attributed to the trim"
+LOOP_ALIVE=1
 
 
 python3 - "$A0_FRAME" "$A0_REGION" "$A_FRAME" "$A_REGION" "$B_FRAME" "$B_REGION" "$C_FRAME" "$C_REGION" \
-  "$FELL_KB" "$FELL_FRACTION" "$CLIMB_FRACTION" "$GC_SEEN" "$LEVEL" <<'PYEOF' || fail "the trim readings could not be reduced to an answer"
+  "$FELL_KB" "$FELL_FRACTION" "$CLIMB_FRACTION" "$GC_SEEN" "$LEVEL" "${LOOP_ALIVE:-0}" <<'PYEOF' || fail "the trim readings could not be reduced to an answer"
 import sys
 
 a0f, a0r, af, ar, bf, br, cf, cr = [int(x) for x in sys.argv[1:9]]
@@ -229,19 +248,41 @@ if span_before <= 0 or span_after <= 0:
     sys.exit(1)
 rate_before = (ar - a0r) / float(span_before)
 rate_after = (cr - br) / float(span_after)
-dropped = ar - br
+dropped = ar - br           # the trim's own window, at the same frame count either side
+late = br - cr              # the frames after it, while the loop was proved to be presenting
 need = max(fell_kb, fell_fraction * ar)
 fell = dropped >= need
+late_fell = late >= need
+loop_alive = int(sys.argv[14])
+
+
+def moved(v):
+    return ("rose %d kB" % -v) if v < 0 else ("fell %d kB" % v)
 print("trim: before the trim, frames %d to %d, region space %d kB to %d kB, %.1f kB a frame" % (a0f, af, a0r, ar, rate_before))
-print("trim: the trim dropped the region space %d kB (%d to %d) at frame %d, against the %d kB or %.0f per cent this step needs to call it a drop"
-      % (dropped, ar, br, bf, int(need), fell_fraction * 100))
-print("trim: after the trim, frames %d to %d, region space %d kB to %d kB, %.1f kB a frame" % (bf, cf, br, cr, rate_after))
-if not gc_seen and not fell:
-    print("trim: VERDICT no collection was available to test with. Neither MODERATE nor COMPLETE made ART collect in this process: the log carries no collection line and the heap did not move. So the growth can only be described as a heap that grows until the system reclaims it, and a free is not the fix, because the pressure that would run one is not available to this app.")
+print("trim: the trim window moved the region space %s (%d to %d) at frame %d, against the %d kB or %.0f per cent this step needs to call it a drop"
+      % (moved(dropped), ar, br, bf, int(need), fell_fraction * 100))
+print("trim: after the trim, frames %d to %d, region space %d kB to %d kB, %.1f kB a frame, %s"
+      % (bf, cf, br, cr, rate_after,
+         "the loop was presenting throughout the tail" if loop_alive else "the loop was NOT proved to be presenting"))
+print("trim: the frames after the trim moved the region space %s (%d to %d) over %d frames, against the same %d kB threshold"
+      % (moved(late), br, cr, span_after, int(need)))
+if not loop_alive:
+    print("::error::the third sample was not taken while the loop was presenting, so nothing measured after the trim can be attributed to the trim rather than to the process ending, and this step will not report either")
+    sys.exit(1)
+if not gc_seen and not fell and not late_fell:
+    print("trim: VERDICT no collection was available to test with. Neither MODERATE nor COMPLETE made ART collect in this process: the log carries no collection line and the region space did not come down, it %s across the trim and %s over the %d frames after it. So the growth can only be described as a heap that grows until the system reclaims it, and a free is not the fix, because the pressure that would run one is not available to this app."
+          % (moved(dropped), moved(late), span_after))
     print("PASS trim: the heap grows until the system reclaims it, measured from the region space across two trim levels that both failed to collect")
     sys.exit(0)
+if not gc_seen and late_fell and not fell:
+    if not loop_alive:
+        print("::error::the region space %s between frame %d and frame %d with no collection line in the log, and the loop was not proved to be presenting at that sample, so the fall could be the trim collecting or the process ending and this step cannot tell them apart"
+              % (moved(late), bf, cf))
+        sys.exit(1)
+    print("trim: the region space %s between frame %d and frame %d while the loop was still presenting, with no collection line in the log: the trim did take the growth back, late, and the log lost the line rather than the collection"
+          % (moved(late), bf, cf))
 if not gc_seen and fell:
-    print("trim: the heap fell %d kB with no collection line in the log, so a collection happened and the device did not report it: the drop is the evidence and the log line is missing, not the collection" % dropped)
+    print("trim: the heap fell %d kB across the trim with no collection line in the log, so a collection happened and the device did not report it: the drop is the evidence and the log line is missing, not the collection" % dropped)
 if gc_seen and not fell:
     print("trim: VERDICT retention. %s collected and the heap still did not fall, so the objects allocated per frame are reachable and a collection cannot take them: this is a real leak, not a heap waiting for a collection." % level)
     print("PASS trim: the growth is retention, measured from the region space before and after a %s trim that is proved to have collected" % level)
@@ -250,12 +291,12 @@ if rate_after >= climb_fraction * rate_before:
     how = ("%s produced a collection" % level) if gc_seen else "no collection line appeared, but the heap fell"
     print("trim: VERDICT collectable garbage produced per frame. %s, and the heap climbed again at %.0f per cent of its earlier rate (%.1f against %.1f kB a frame), so the growth is a cost per frame and not retention: the fix is fewer Java objects a frame, not a free."
           % (how, 100.0 * rate_after / rate_before if rate_before else 0.0, rate_after, rate_before))
-    print("PASS trim: the growth is collectable garbage produced per frame, measured from the region space across a %s trim and the frames after it" % level)
+    print("PASS trim: the growth is collectable garbage produced per frame, measured from the region space across the trim and the frames after it: %s" % how)
 else:
     how = ("%s produced a collection" % level) if gc_seen else "no collection line appeared, but the heap fell"
     print("trim: VERDICT collection policy. %s, and the heap stayed down over the next %d frames (%.1f kB a frame against %.1f before), so the growth was a heap nothing had collected: not a leak."
           % (how, span_after, rate_after, rate_before))
-    print("PASS trim: the growth is collection policy, measured from the region space across a %s trim and the frames after it" % level)
+    print("PASS trim: the growth is collection policy, measured from the region space across the trim and the frames after it: %s" % how)
 PYEOF
 
 echo "trim: 4 ran, expected 4"

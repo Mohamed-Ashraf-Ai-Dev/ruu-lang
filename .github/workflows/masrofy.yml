@@ -413,6 +413,22 @@ jobs:
             --name="Trim probe" --type=release-apk --out=out-trim 2>&1 | tee out-trim/build.log
           ls out-trim/*.apk >/dev/null 2>&1 || { echo "::error::the trim probe built no APK"; exit 1; }
           echo "TRIM_APK=$(ls out-trim/*.apk | head -1)" >> "$GITHUB_ENV"
+          # The same instrument on the no-paint control, at two frame counts. The control presents 600 frames and
+          # draws nothing, and it allocates about 15.5 kB a frame: this pair answers whether that growth is in the
+          # Ruu allocator at all. A zero here is the finding - it would put the growth in the present bridge and
+          # not in Ruu code - which is why the step that reads it treats zero as an answer rather than a red.
+          node tools/nopaint-variant.mjs 200 examples/masrofy/nopaint_site200.ruu
+          RUU_SITE_INSTR=1 RUU_KEEP_IR="$PWD/ir-loop-200" \
+            node bin/ruu.js build android examples/masrofy/nopaint_site200.ruu --package=com.moashraf.masrofy.loop200 \
+            --name="Loop site probe 200" --type=release-apk --out=out-loop-200 2>&1 | tee out-loop-200/build.log
+          ls out-loop-200/*.apk >/dev/null 2>&1 || { echo "::error::the 200-frame loop site probe built no APK"; exit 1; }
+          node tools/nopaint-variant.mjs 400 examples/masrofy/nopaint_site400.ruu
+          RUU_SITE_INSTR=1 RUU_KEEP_IR="$PWD/ir-loop-400" \
+            node bin/ruu.js build android examples/masrofy/nopaint_site400.ruu --package=com.moashraf.masrofy.loop400 \
+            --name="Loop site probe 400" --type=release-apk --out=out-loop-400 2>&1 | tee out-loop-400/build.log
+          ls out-loop-400/*.apk >/dev/null 2>&1 || { echo "::error::the 400-frame loop site probe built no APK"; exit 1; }
+          echo "LOOP_SITE_APK_200=$(ls out-loop-200/*.apk | head -1)" >> "$GITHUB_ENV"
+          echo "LOOP_SITE_APK_400=$(ls out-loop-400/*.apk | head -1)" >> "$GITHUB_ENV"
           # The ids the instrument prints are numbered in the order the IR is walked, so the IR is
           # what turns an id into a function. RUU_KEEP_IR only keeps the IR of a build that FAILS, so
           # the same variant is built for the host here and that program.ll is the one the ids are
@@ -426,6 +442,10 @@ jobs:
           [ -f out-ir-200/program.ll ] && ir=out-ir-200/program.ll
           echo "SITE_IR=$ir" >> "$GITHUB_ENV"
           echo "site IR: ${ir:-none kept}"
+          RUU_SITE_INSTR=1 node bin/ruu.js build examples/masrofy/nopaint_site200.ruu --backend=llvm \
+            --module-root=engine/gpu --link="$SHIM" --fs-root=. --cap=env --out=out-ir-loop-200 2>&1 | tee out-ir-loop-200/build.log
+          [ -f out-ir-loop-200/program.ll ] || { echo "::error::the host build for the loop site ids produced no IR, so no id could be named"; exit 1; }
+          echo "SITE_IR_LOOP=out-ir-loop-200/program.ll" >> "$GITHUB_ENV"
 
       # The statement the drive is asked to support is about the bytes on his phone, not about a fresh
       # build of the same source. Fetching the artifact from the run that produced it removes the
@@ -648,6 +668,30 @@ jobs:
         if: ${{ always() && inputs.probe == 'true' }}
         env:
           SHOTS: shots
+        run: |
+          bash .github/ci/masrofy-site-attr.sh
+
+      # The same attribution on the loop that presents without drawing. This is the step that answers the
+      # question the control raised: the control allocates about 15.5 kB a frame with nothing drawn, and this
+      # says whether any of it is a Ruu allocation. A zero is the answer that moves the growth into the present
+      # bridge, so this pair runs with SITE_EXPECT_ZERO=1 and its own tags, packages and captures.
+      - name: Attribute the per-frame allocations to sites in the presenting loop, on the device
+        if: ${{ always() && inputs.probe == 'true' }}
+        continue-on-error: true
+        env:
+          SHOTS: shots
+          SITE_APK_200: ${{ env.LOOP_SITE_APK_200 }}
+          SITE_APK_400: ${{ env.LOOP_SITE_APK_400 }}
+          SITE_IR: ${{ env.SITE_IR_LOOP }}
+          SITE_TAG_A: loop200
+          SITE_TAG_B: loop400
+          SITE_PKG_A: com.moashraf.masrofy.loop200
+          SITE_PKG_B: com.moashraf.masrofy.loop400
+          SITE_FRAMES_A: "200"
+          SITE_FRAMES_B: "400"
+          SITE_MODE_A: "^mem frames 200$"
+          SITE_MODE_B: "^mem frames 400$"
+          SITE_EXPECT_ZERO: "1"
         run: |
           bash .github/ci/masrofy-site-attr.sh
 

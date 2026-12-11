@@ -53,7 +53,11 @@ SHOTS=${SHOTS:-shots}
 SLOPE_APK=${SLOPE_APK:-}
 NOPAINT_APK=${NOPAINT_APK:-}
 mkdir -p "$SHOTS"
-fail() { echo "::error::$1"; exit 1; }
+# fail writes the annotation on stdout, where the workflow reads annotations, and the same line on stderr,
+# where a failure raised inside a command substitution survives: $(f) captures stdout, so a fail that only
+# wrote there was lost and the step ended as a bare "Process completed with exit code 1" with no reason in
+# the log. The cost is that a failure outside a substitution appears twice; a lost reason costs more.
+fail() { echo "::error::$1"; printf '::error::%s\n' "$1" >&2; exit 1; }
 # The classifier that names every mapping below proves itself first. A share of the wrong thing reads
 # exactly like a share of the right thing, so the fixture runs before the device does: if a mapping name
 # classifies against its declaration, this prints a PASS line, and if any token ever matches something it
@@ -291,13 +295,41 @@ run_scale() {
     vals="$vals $v"
     i=$((i + 1))
   done
-  # The values are what the median and the spread read, so anything but whole numbers here is a step that
-  # has to fail now rather than print a summary of something else. The per-repeat check above catches a
-  # bad slope; this one catches a stray line that reached the list by another route.
+  # The values do NOT travel on stdout. They did, and require_lines' own "leak-slope: d31 mem did ..." line
+  # travelled with them: on run 48747040436 D3 came back holding three capture lines and three slopes, the
+  # median of that text was the word "presented", and the next arithmetic died with "presented: unbound
+  # variable". The fix before that one moved the split's report to stderr and left this emitter alone, which
+  # is why it came back. So the values go to a file and the callers assert that stdout is empty.
+  assert_slopes "$pre" "$vals"
+  printf '%s' "$vals" > "$SHOTS/slope-values-$pre.txt"
+}
+
+# assert_slopes <tag> <values>: exactly REPEATS whole numbers, or a red step. A list with a word in it is
+# not a smaller answer, it is a parser that returned garbage.
+assert_slopes() { # tag values
+  local tag=$1 vals=$2 n
+  n=$(printf '%s' "$vals" | tr ' ' '\n' | grep -c '[^[:space:]]' || true)
+  [ "$n" = "$REPEATS" ] \
+    || fail "the $tag repeats produced $n value(s) ('$vals'), not the $REPEATS this step ran, so there is no median to take"
   if printf '%s' "$vals" | tr -d ' ' | grep -q '[^0-9-]'; then
-    fail "the $pre repeats produced '$vals', which is not a list of whole numbers, so no median is computed from it"
+    fail "the $tag repeats produced '$vals', which is not a list of whole numbers, so no median is computed from it"
   fi
-  echo "$vals"
+}
+
+# collect <apk> <prefix> <pkg> <scale>: run the repeats and hand the values back through a file, refusing a
+# stdout that is not empty. Any echo added inside run_scale later lands here as a red step rather than as a
+# median of the word "presented".
+collect() { # apk prefix pkg scale
+  local pre=$2 leaked rc=0
+  # A fail inside the substitution writes its ::error:: line to that substitution's stdout, which is the
+  # string being captured: the step then exits with no message at all, which is what run 48747040436 showed
+  # as a bare "Process completed with exit code 1". So the captured text is re-emitted on stderr before the
+  # step ends, and the annotation survives the capture.
+  leaked=$(run_scale "$1" "$2" "$3" "$4") || rc=$?
+  if [ "$rc" != 0 ]; then printf '%s\n' "$leaked" >&2; exit 1; fi
+  [ -z "$leaked" ] \
+    || fail "the $pre repeats printed '$leaked' on stdout, which is the channel a value would have come back on; the values are in $SHOTS/slope-values-$pre.txt"
+  cat "$SHOTS/slope-values-$pre.txt"
 }
 
 echo "leak-slope: nopaint control $NOPAINT_APK, the same 600 iterations with the frame request kept and the drawing removed"
@@ -312,18 +344,24 @@ grep -q '^mem mode nopaint$' "$SHOTS/slope-ctl.txt" \
 ctl_stamps=$(grep -oE ' bt [0-9]+' "$SHOTS/slope-ctl.txt" | awk '{print $2}' | sort -u | wc -l | tr -d ' ')
 [ "$ctl_stamps" -ge 2 ] \
   || fail "the control's 600 iterations all carry one device clock ($ctl_stamps distinct stamps), so it finished before a sample could be placed and its zero is not a baseline"
+ctl_did=$(grep '^mem did ' "$SHOTS/slope-ctl.txt" | tail -1)
+ctl_zero=$(printf '%s' "$ctl_did" | sed -nE 's/.* zero_uploads ([0-9]+).*/\1/p')
+[ -n "$ctl_zero" ] \
+  || fail "the control's did line does not say how many of its uploads were of a zero-sized surface, so a control that uploaded nothing cannot be told from one that uploaded the frame"
+[ "$ctl_zero" = "0" ] \
+  || fail "the control uploaded a 0x0 surface on $ctl_zero of its 600 frames: it read the surface before the window existed, so it is a loop with no upload and its growth is not the app's frame minus the drawing"
 slope_of ctl CTL
-echo "leak-slope: no-draw control, one run, $CTL_SLOPE bytes a frame (it has read zero in every job so far, so it is not repeated)"
+echo "leak-slope: no-paint control, one run, $CTL_SLOPE bytes a frame over 600 presented frames, and it is not repeated because the first reading is the one the drawing run is measured against"
 
 echo "leak-slope: drawing run $SLOPE_APK, $REPEATS repeats"
-D3=$(run_scale "$SLOPE_APK" d3 "$PKG_DRAW" 3)
+D3=$(collect "$SLOPE_APK" d3 "$PKG_DRAW" 3)
 M3=$(echo "$D3" | median); S3=$(echo "$D3" | spread)
 echo "leak-slope: canvas 3, bytes a frame:$D3, median $M3, range $S3"
 
 ran=$REPEATS
 if [ -n "${SLOPE_S1_APK:-}" ]; then
   echo "leak-slope: scale-1 run $SLOPE_S1_APK, $REPEATS repeats"
-  D1=$(run_scale "$SLOPE_S1_APK" d1 "$PKG_S1" 1)
+  D1=$(collect "$SLOPE_S1_APK" d1 "$PKG_S1" 1)
   M1=$(echo "$D1" | median); S1R=$(echo "$D1" | spread)
   echo "leak-slope: canvas 1, bytes a frame:$D1, median $M1, range $S1R"
   ran=$((ran + REPEATS))
@@ -332,7 +370,7 @@ else
 fi
 if [ -n "${SLOPE_S2_APK:-}" ]; then
   echo "leak-slope: scale-2 run $SLOPE_S2_APK, $REPEATS repeats"
-  D2=$(run_scale "$SLOPE_S2_APK" d2 "$PKG_S2" 2)
+  D2=$(collect "$SLOPE_S2_APK" d2 "$PKG_S2" 2)
   M2=$(echo "$D2" | median); S2R=$(echo "$D2" | spread)
   echo "leak-slope: canvas 2, bytes a frame:$D2, median $M2, range $S2R"
   ran=$((ran + REPEATS))

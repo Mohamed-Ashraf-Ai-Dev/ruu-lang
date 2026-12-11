@@ -134,6 +134,9 @@ fn main() {
   // offer: nothing can signal it and it cannot read a file the harness writes into its own directory without
   // root, so the window is fixed here and the step fails loudly if it misses it - a missing "mem trim hold"
   // line is a red step, never a flat line read as an answer.
+  // Frames the tail ran after "mem trim end", counted apart from the measured 800: see the tail below.
+  var tail: int64 = 0;
+  var tail_presented: int64 = 0;
   if mode == "t" {
     print("mem trim hold " + to_string(frames) + " bt " + to_string(gfx::boottime_ms()));
     android::sleep_ms(30000);
@@ -148,6 +151,20 @@ fn main() {
       }
     }
     print("mem trim end " + to_string(frames + 200) + " bt " + to_string(gfx::boottime_ms()));
+    // The third sample is taken after this line, and the harness used to take it after the last frame of the
+    // run: on run 48747040436 the region space read 22,692 kB at frame 600 and 564 kB at frame 800, and frame
+    // 800 was the run's last, so the fall could have been the trim collecting late or the process ending, and
+    // the step could not tell them apart. So the loop keeps presenting for a bounded tail while the harness
+    // reads, and the did line says how many frames it ran there: a sample taken in this window is a sample of
+    // a running frame loop, and a run whose tail is zero is refused by the step.
+    let t_tail = gfx::boottime_ms();
+    while (gfx::boottime_ms() - t_tail) < 12000 {
+      app::frame(&mut c, &fo, &a, 360, 687);
+      if present() == 1 { tail_presented += 1; } else { swap_fail += 1; }
+      tail += 1;
+      if tail % 100 == 0 { print("mem tail frame " + to_string(tail) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms())); }
+    }
+    print("mem tail done " + to_string(tail) + " presented " + to_string(tail_presented) + " bt " + to_string(gfx::boottime_ms()));
   }
   // What this run actually did, on its own line beside the numbers it produced: the mode, the screen it
   // drew, the canvas scale, the iterations it ran, the frames it put on the display and the wall clock.
@@ -155,7 +172,7 @@ fn main() {
   // a draw call reported as a frame would have been caught the first time.
   // The iteration count is the one that actually ran, not the one the program was asked for: mode "t" runs its
   // frames, holds, then runs 200 more, and a did line that printed the requested count would understate it.
-  print("mem did mode " + mode + " screen " + to_string(scr) + " scale " + to_string(scale) + " iterations " + to_string(presented + swap_fail) + " asked " + to_string(frames) + " presented " + to_string(presented) + " swap_fail " + to_string(swap_fail) + " wall_ms " + to_string(gfx::boottime_ms() - t_did));
+  print("mem did mode " + mode + " screen " + to_string(scr) + " scale " + to_string(scale) + " iterations " + to_string(presented + swap_fail) + " asked " + to_string(frames) + " presented " + to_string(presented) + " swap_fail " + to_string(swap_fail) + " tail_frames " + to_string(tail) + " tail_presented " + to_string(tail_presented) + " wall_ms " + to_string(gfx::boottime_ms() - t_did));
   // Ask the allocation-site instrument for its table. An Android app cannot exit, so a destructor
   // never runs there; this line is how the table gets printed on a device. In a build without the
   // instrument it does nothing.
