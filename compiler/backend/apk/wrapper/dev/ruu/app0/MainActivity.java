@@ -128,6 +128,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private long installedAt = 0;
   private long firstInstall = 0;
   private String markDropped = "";
+  // The activity the native first-frame hook reports to. Weak, because the hook holds nothing and
+  // a finished activity must not be kept alive by a static field.
+  private static volatile java.lang.ref.WeakReference<MainActivity> currentRef;
   private String prevSteps = "";
   private String prevLog = "";
   private String prevBeat = "";
@@ -2834,6 +2837,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
 
   @Override public void onCreate(Bundle b) {
+    // The trail starts at the top of onCreate. Without this line the first boundary anything could
+    // measure was inside init(), so "process init" and "the wrapper's own early work" were one
+    // number and nobody could tell which of the two a fix would move.
+    step("onCreate entry");
+    currentRef = new java.lang.ref.WeakReference<>(this);
     super.onCreate(b);
     // A scheduled job asks this to tell "the program is already running" from "nothing is running".
     Work.appLive = true;
@@ -3604,31 +3612,39 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private static final int FIRST_FRAME_BOUND_MS = 20000;
   private int frameWaitMs;
 
+  // The cover comes down on the frame itself now: the runtime calls Program.onFirstFrame from the
+  // swap that put the frame on the display, and that lands here. What used to be here was a poll -
+  // every 100 ms, ask the native counter whether a frame had arrived - which is a screen that is
+  // already drawn and up to 100 ms of the user still looking at the launch colour, plus a delay
+  // that depended on where in the 100 ms window the swap happened to land.
+  //
+  // This timer is only the "nothing ever drew" alarm: a program that never presents would
+  // otherwise sit on the launch colour with nothing said.
   private void watchFirstFrame() {
     frameWaitMs = 0;
     handler.postDelayed(new Runnable() {
       @Override public void run() {
-        long n;
-        try { n = Program.framesPresented(); }
-        catch (Throwable t) {
-          // An older native library with no such method: say so once and stop asking, rather than
-          // logging a failure every 100 ms for the life of the app.
-          try { android.util.Log.i("ruu", "splash: this build cannot count frames (" + t.getClass().getSimpleName() + ")"); } catch (Throwable ignored) { }
-          return;
-        }
-        if (n > 0) {
-          releaseSplashCover(n);
-          return;
-        }
-        frameWaitMs += 100;
-        if (frameWaitMs >= FIRST_FRAME_BOUND_MS) {
-          try { android.util.Log.i("ruu", "splash: no frame after " + FIRST_FRAME_BOUND_MS + " ms; the launch colour is still on the screen and the program has not drawn"); } catch (Throwable ignored) { }
-          showStatus("no frame after " + (FIRST_FRAME_BOUND_MS / 1000) + " s: the launch colour is still on the screen");
-          return;
-        }
-        handler.postDelayed(this, 100);
+        if (splashCover == null) return; // already released by the hook
+        long n = 0;
+        try { n = Program.framesPresented(); } catch (Throwable t) { return; }
+        if (n > 0) { releaseSplashCover(n); return; }
+        try { android.util.Log.i("ruu", "splash: no frame after " + FIRST_FRAME_BOUND_MS + " ms; the launch colour is still on the screen and the program has not drawn"); } catch (Throwable ignored) { }
+        showStatus("no frame after " + (FIRST_FRAME_BOUND_MS / 1000) + " s: the launch colour is still on the screen");
       }
-    }, 100);
+    }, FIRST_FRAME_BOUND_MS);
+  }
+
+  // Called from Program.onFirstFrame on the render thread, once, the moment a frame reaches the
+  // display. The hop to the UI thread is required: the cover is a view.
+  static void framePresented() {
+    java.lang.ref.WeakReference<MainActivity> r = currentRef;
+    final MainActivity a = r == null ? null : r.get();
+    if (a == null) return;
+    a.handler.post(() -> {
+      long n = 1;
+      try { n = Program.framesPresented(); } catch (Throwable ignored) { }
+      a.releaseSplashCover(n);
+    });
   }
 
   // The launch cover comes down on the frame the program actually presented, which is the counter

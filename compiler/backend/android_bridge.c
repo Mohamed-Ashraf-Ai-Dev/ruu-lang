@@ -318,6 +318,9 @@ typedef jobject (*fn_NewGlobalRef)(JNIHandle, jobject);
 typedef jmethodID (*fn_GetStaticMethodID)(JNIHandle, jclass, const char *, const char *);
 typedef jstring (*fn_NewStringUTF)(JNIHandle, const char *);
 typedef jobject (*fn_CallStaticObjectMethodA)(JNIHandle, jclass, jmethodID, const jvalue *);
+// Used for the one call the runtime makes INTO Java: the first frame. A static int rather than a
+// static void because the int variant's slot is already in the table below; the value is ignored.
+typedef jint (*fn_CallStaticIntMethod)(JNIHandle, jclass, jmethodID, ...);
 typedef const char *(*fn_GetStringUTFChars)(JNIHandle, jstring, unsigned char *);
 typedef void (*fn_ReleaseStringUTFChars)(JNIHandle, jstring, const char *);
 typedef unsigned char (*fn_ExceptionCheck)(JNIHandle);
@@ -328,6 +331,11 @@ typedef void (*fn_DeleteLocalRef)(JNIHandle, jobject);
 static JavaVMHandle g_vm = 0;
 static jclass g_bridge = 0;
 static jmethodID g_direct = 0;
+// The wrapper's Program class and its first-frame hook. Cached at load for the same reason the
+// Bridge class is: FindClass on a thread attached later looks in the system class loader and would
+// not see the app's own classes.
+static jclass g_program = 0;
+static jmethodID g_on_first_frame = 0;
 
 static char *bridge_dup(const char *s, int64_t n) {
   char *p = (char *)malloc((size_t)n + 1);
@@ -368,6 +376,22 @@ jint JNI_OnLoad(JavaVMHandle vm, void *reserved) {
   if (((fn_GetEnv)((*vm)->m_GetEnv))(vm, (void **)&env, RUU_JNI_VERSION_1_6) != 0 || env == 0) {
     return RUU_JNI_VERSION_1_6;
   }
+  // The first-frame hook first, and independently of the bridge: it is what the runtime calls when
+  // a frame reaches the display, and a build without it just keeps the old poll.
+  jclass pc = ((fn_FindClass)((*env)->m_FindClass))(env, "dev/ruu/app0/Program");
+  if (pc != 0) {
+    g_program = (jclass)((fn_NewGlobalRef)((*env)->m_NewGlobalRef))(env, pc);
+    if (g_program != 0) {
+      g_on_first_frame = ((fn_GetStaticMethodID)((*env)->m_GetStaticMethodID))(
+          env, g_program, "onFirstFrame", "()I");
+      if (g_on_first_frame == 0 && ((fn_ExceptionCheck)((*env)->m_ExceptionCheck))(env)) {
+        ((fn_ExceptionClear)((*env)->m_ExceptionClear))(env);
+      }
+    }
+  } else if (((fn_ExceptionCheck)((*env)->m_ExceptionCheck))(env)) {
+    ((fn_ExceptionClear)((*env)->m_ExceptionClear))(env);
+  }
+
   jclass c = ((fn_FindClass)((*env)->m_FindClass))(env, "dev/ruu/app0/Bridge");
   if (c == 0) {
     if (((fn_ExceptionCheck)((*env)->m_ExceptionCheck))(env)) ((fn_ExceptionClear)((*env)->m_ExceptionClear))(env);
@@ -381,6 +405,23 @@ jint JNI_OnLoad(JavaVMHandle vm, void *reserved) {
     ((fn_ExceptionClear)((*env)->m_ExceptionClear))(env);
   }
   return RUU_JNI_VERSION_1_6;
+}
+
+// Called by the runtime the moment a frame it drew has reached the display, on the render thread.
+// The wrapper's launch cover is what sits over the surface until then, and this is how it learns
+// the frame is there without asking every 100 ms. Silent when the class or the method is absent: a
+// program with no activity (a service, a widget) has nobody to tell, and that is not an error.
+__attribute__((used, visibility("default")))
+void ruu_bridge_first_frame(void) {
+  if (g_vm == 0 || g_program == 0 || g_on_first_frame == 0) return;
+  JNIHandle env = 0;
+  if (((fn_GetEnv)((*g_vm)->m_GetEnv))(g_vm, (void **)&env, RUU_JNI_VERSION_1_6) != 0 || env == 0) {
+    if (((fn_AttachCurrentThread)((*g_vm)->m_AttachCurrentThread))(g_vm, (void **)&env, 0) != 0 || env == 0) return;
+  }
+  ((fn_CallStaticIntMethod)((*env)->m_CallStaticIntMethod))(env, g_program, g_on_first_frame);
+  if (((fn_ExceptionCheck)((*env)->m_ExceptionCheck))(env)) {
+    ((fn_ExceptionClear)((*env)->m_ExceptionClear))(env);
+  }
 }
 
 // 1 when the direct path is usable: the VM was cached and the wrapper's dex has Bridge.direct. A

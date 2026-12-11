@@ -1,0 +1,20 @@
+{
+  "name": "ruu_perf_splash",
+  "package": "dev.ruu.perf.splash",
+  "version": "0.1.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "icon": "icon.png",
+  "permissions": [],
+  "fullscreen": true,
+  "orientation": "portrait",
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "modules": [
+    "../../engine/gpu"
+  ],
+  "splash": {
+    "color": "#FFFFFF"
+  }
+}

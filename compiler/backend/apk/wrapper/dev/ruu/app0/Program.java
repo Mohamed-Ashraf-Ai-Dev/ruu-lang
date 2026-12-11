@@ -11,4 +11,8 @@ public class Program {
   // goes above zero, and that is a fact the wrapper can ask for rather than infer from a surface
   // existing: a surface exists long before anything is drawn on it.
   public static native long framesPresented();
+  // Called by the native side, from the render thread, the moment a frame it drew has reached the
+  // display. The launch cover over the surface comes down on this instead of on a poll. int, not
+  // void, only because the bridge's JNI table already carries the int call; the value means nothing.
+  public static int onFirstFrame() { MainActivity.framePresented(); return 0; }
 }
