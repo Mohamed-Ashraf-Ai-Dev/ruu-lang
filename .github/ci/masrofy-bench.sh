@@ -24,6 +24,31 @@ set -uo pipefail
 
 label=${1:?usage: masrofy-bench.sh <label> [root] [probe]}
 probe=${3:-require}
+
+# Three comparison gates run in this script: the span fill, the clamp-free blur, and the deferred shadow
+# build. A gate whose probe is not in this tree returns 0 so the job does not fail for a branch that has
+# not got the probe yet, and that is exactly how a green can mean less than it looks. So the count of
+# gates that did not run goes in the job's step summary, in words, where a reader scanning the job list
+# will see it: a green with one dead gate has to read differently from a green with none.
+skipped_gates=""
+gate_skipped() { skipped_gates="${skipped_gates:+$skipped_gates,}$1"; }
+summarize() {
+  local n=0
+  if [ -n "$skipped_gates" ]; then n=$(printf '%s' "$skipped_gates" | tr ',' '\n' | grep -c .); fi
+  echo "bench-gates $label: $((3 - n)) of 3 comparison gates ran; skipped: ${skipped_gates:-none}"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+      echo "### masrofy bench, $label"
+      echo ""
+      echo "Comparison gates that ran: **$((3 - n)) of 3**. Skipped: ${skipped_gates:-none}."
+      if [ "$n" -gt 0 ]; then
+        echo ""
+        echo "A green job here covers only the gates that ran. The ones listed above did not run on this tree."
+      fi
+    } >> "$GITHUB_STEP_SUMMARY"
+  fi
+}
+trap summarize EXIT
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=${2:-$(cd "$HERE/../.." && pwd)}
 ROOT=$(cd "$ROOT" && pwd) || { echo "::error::$label: no such tree: $ROOT"; exit 1; }
@@ -260,7 +285,7 @@ run_defer_probe() {
     # so this gate has never run here. A notice puts that in the job summary where a green cannot hide
     # it - the rule in docs/CI.md is that a gate that did not run must say so in words.
     echo "== $label: no deferprobe.ruu in this tree, so the deferred shadow build was not compared with the one-frame build"
-    echo "::notice::$label: the deferred shadow build gate DID NOT RUN on this tree: examples/masrofy/deferprobe.ruu is not on this branch"
+    gate_skipped examples/masrofy/deferprobe.ruu
     return 0
   fi
   rm -rf "$d"; mkdir -p "$d"
