@@ -33,6 +33,14 @@ pub fn begin() -> Batch {
 pub fn flush(b: &mut Batch) {
   if b.quads == 0 { return; }
   gpu::tex_bind(b.tex);
+  // The blend behind this draw is GL's, and GL blends the ENCODED channel values unless the target
+  // is an sRGB framebuffer. The software path does not: gfx::blend, comp::blit_img and
+  // img::blit_rect all mix in linear light (coverage is a fraction of area, and area is light).
+  // So a translucent tint or a soft-edged texture drawn through sprite:: lands DARKER than the same
+  // thing drawn through comp::blit_img - up to ~52 levels at half alpha - and the two are NOT
+  // interchangeable: moving an image call from comp::blit_img to sprite:: changes the picture, with
+  // nothing to say so. Deleting this difference is a device question (an sRGB target on GLES3, or a
+  // shader that decodes and encodes), not a transcription.
   if gpu::tris_draw(b.tint) != 1 { b.failed += 1; }
   gpu::tris_clear();
   b.draws += 1;
