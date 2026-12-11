@@ -196,8 +196,17 @@ if (doc) {
     const over = rows.filter((r) => r.expect === 'freed' && typeof r.perIter === 'number' && r.perIter > BAR);
     const unmeasured = rows.filter((r) => r.expect === 'freed' && typeof r.perIter !== 'number');
     if (!over.length && !unmeasured.length) {
-      const worst = rows.filter((r) => typeof r.perIter === 'number').sort((a, b) => b.perIter - a.perIter)[0];
-      ok('every shape under the bar', worst ? `worst ${worst.shape} ${worst.perIter.toFixed(1)} B/iteration` : 'no rows');
+      // THE BAR IS THE RSS BACKSTOP'S, AND IT ONLY JUDGES THE FREED ROWS. A declared leak is judged on
+      // the exact counter's block count and its own declared bytes, both read from the log, so quoting
+      // a declared leak as the worst figure under this bar described a check the gate does not make -
+      // opt-unwrap-struct's 128 B is a leak this repo has accepted and tracked, not a row that slipped
+      // under a bar. The wording names which rows each reader judged so the two cannot be read as one.
+      const freed = rows.filter((r) => r.expect === 'freed' && typeof r.perIter === 'number');
+      const leaks = rows.filter((r) => r.expect === 'leak' || r.expect === 'retained');
+      const worst = freed.sort((a, b) => b.perIter - a.perIter)[0];
+      ok('every freed row under the RSS bar', worst
+        ? `worst freed row ${worst.shape} ${worst.perIter.toFixed(1)} B/iteration over ${freed.length} freed rows; ${leaks.length} declared leak/retained rows judged on the exact counter's blocks and bytes, not on this bar`
+        : 'no rows');
     } else {
       fail('every shape under the bar', [
         over.length ? `over: ${over.map((r) => `${r.shape} ${r.perIter.toFixed(1)}`).join(', ')} B/iteration` : '',
