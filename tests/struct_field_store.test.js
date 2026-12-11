@@ -72,6 +72,8 @@ const shapes = {
   borrowed: `${make}${box}fn main() { var i: int64 = 0; var acc: int64 = 0; while i < 2000 { var o: string = to_string(7); var b: Box = Box { s: "x", n: 0 }; b.s = o; acc = acc + (len(b.s) as int64); i += 1; } print("acc " + to_string(acc)); }`,
   fresh_vec: `struct VB { v: Vec<int64>, }
 fn main() { var i: int64 = 0; var acc: int64 = 0; while i < 2000 { var b: VB = VB { v: Vec::new() }; b.v = Vec::new(); b.v.push(1); acc = acc + (b.v.len() as int64); i += 1; } print("acc " + to_string(acc)); }`,
+  fresh_vec_alias: `struct VB { v: Vec<int64>, }
+fn main() { var i: int64 = 0; var acc: int64 = 0; while i < 2000 { var b: VB = VB { v: Vec::new() }; let k = b.v; b.v = Vec::new(); b.v.push(1); acc = acc + (k.len() as int64) * 100 + (b.v.len() as int64); i += 1; } print("acc " + to_string(acc)); }`,
   returned_out: `${make}${box}fn mk() -> Box { var b: Box = Box { s: "x", n: 0 }; b.s = make(); return b; } fn main() { var i: int64 = 0; var acc: int64 = 0; while i < 2000 { let r: Box = mk(); acc = acc + (len(r.s) as int64); i += 1; } print("acc " + to_string(acc)); }`,
   carried_out: `${make}${box}fn main() { var i: int64 = 0; var acc: int64 = 0; while i < 2000 { var b: Box = Box { s: "x", n: 0 }; b.s = make(); let c: Box = b; acc = acc + (len(c.s) as int64); i += 1; } print("acc " + to_string(acc)); }`,
   // The trap pins. A nested field is refused today because assignedOwnedStringField matches
@@ -124,8 +126,15 @@ test('a field the block filled is freed at the block end, and the undecidable sh
     read_out: { blocks: 2, bytes: 48, out: 'acc 6000\n' },
     // a borrowed value is not this block's buffer: 16 B struct + the 2 B to_string(7) local.
     borrowed: { blocks: 2, bytes: 18, out: 'acc 2000\n' },
-    // a fresh Vec keeps its own free path: 16 B struct, the literal's Vec, the assigned Vec.
-    fresh_vec: { blocks: 4, bytes: 120, out: 'acc 2000\n' },
+    // The field-store free. The pointer it frees is loaded from the field itself one instruction
+    // before the store overwrites that field, so it is the value the store replaced by construction,
+    // not one a heuristic picked: the literal's 24 B Vec header goes, the 8 B struct block does not.
+    // 3.00 / 96.00 was 4.00 / 120.00 before that free existed.
+    fresh_vec: { blocks: 3, bytes: 96, out: 'acc 2000\n' },
+    // The same store with a live alias of the field: `k` reads the list after the store, so the plan
+    // must not free it. No vec_free is emitted in this loop body, and the row reads the same at the
+    // commit that added the free and at its parent - that is the veto holding.
+    fresh_vec_alias: { blocks: 3, bytes: 96, out: 'acc 2000\n' },
     // the crash direction: the block hands the struct on and must not free it.
     returned_out: { blocks: 3, bytes: 64, out: 'acc 6000\n' },
     carried_out: { blocks: 2, bytes: 48, out: 'acc 6000\n' },

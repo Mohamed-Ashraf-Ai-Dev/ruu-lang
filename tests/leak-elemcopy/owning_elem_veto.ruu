@@ -1,0 +1,37 @@
+// Control: the element being stored into OWNS memory (a Vec<Inner> field, Inner holds a Vec), so the
+// veto must hold. This fixture must read exactly the same before and after the element-store fix,
+// must exit 0 (a free here would be a use-after-free, not a smaller number) and must print its own
+// answer. 54.00 blocks / 1,336.00 B per iteration is the leak the veto chooses on purpose.
+struct Inner { pub v: Vec<int64> }
+struct Holder { pub items: Vec<Inner>, pub k: int64 }
+struct W { pub hs: Vec<Holder>, pub acc: int64 }
+fn touch(w: &mut W) {
+  var i: uint64 = 0;
+  while i < w.hs.len() {
+    var h = w.hs[i];
+    var nv: Vec<int64> = Vec::new();
+    nv.push(7);
+    h.items[0] = Inner { v: nv };
+    w.acc += h.k;
+    i += 1;
+  }
+}
+fn main() {
+  var w = W { hs: Vec::new(), acc: 0 };
+  var i: int64 = 0;
+  while i < 2000 {
+    var hs: Vec<Holder> = Vec::new();
+    var k: int64 = 0;
+    while k < 4 {
+      var items: Vec<Inner> = Vec::new();
+      var z: Vec<int64> = Vec::new();
+      items.push(Inner { v: z });
+      hs.push(Holder { items: items, k: 1 });
+      k += 1;
+    }
+    w.hs = hs;
+    touch(&mut w);
+    i += 1;
+  }
+  print(to_string(w.acc));
+}

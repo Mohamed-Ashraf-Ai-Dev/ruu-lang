@@ -1,0 +1,14 @@
+struct W { pub pairs: Vec<int64>, pub n: int64 }
+fn rebuild(w: &mut W, n: int64) {
+  var np: Vec<int64> = Vec::new();
+  var k: int64 = 0;
+  while k < 4 { np.push(n); k += 1; }
+  w.pairs = np;
+  w.n = n;
+}
+fn main() {
+  var w = W { pairs: Vec::new(), n: 0 };
+  var i: int64 = 0;
+  while i < 2000 { rebuild(&mut w, i); i += 1; }
+  print(to_string(w.pairs.len()));
+}
