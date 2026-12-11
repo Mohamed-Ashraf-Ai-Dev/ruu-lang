@@ -5,7 +5,8 @@ module, updated as gaps close. The rule for this file: every line is either **cl
 commit that closed it, or **open** with what a program cannot do today. A module that is fine gets
 one line saying so, so the absence of a gap is as visible as the gap.
 
-Last inventory: 377 functions across 21 `std/` modules, plus the bundled Ruu modules below.
+Last inventory: 401 functions across 23 `std/` modules, plus the bundled Ruu modules below. The registry
+test in tests/stdlib_registry.test.js asserts this number, so it is a count and not an estimate.
 Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.ruu`.
 
 ## Closed since this work started
