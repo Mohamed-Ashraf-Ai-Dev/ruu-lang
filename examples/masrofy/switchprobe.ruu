@@ -1,0 +1,111 @@
+// switchprobe - the frame split in milliseconds, from switching one drawing class off at a time.
+//
+// WHY SWITCH-OFF AND NOT A RATE MODEL. A rate model measures one call of a class in another program and
+// multiplies by the counts this app drew; the product is only as good as that transfer, and its error
+// shows up as a residual nobody can aim a fix at. Switching a class off inside this app and timing the
+// same frame gives two absolutes - the frame with the class and the frame without it - and the
+// difference between two absolutes is that class's cost with nothing modelled in between. What is left
+// after every delta is subtracted is printed as a remainder with no class attached, because a split that
+// adds up by construction has hidden its own error in the scaling.
+//
+// THE SWITCH IS PROF-GATED. examples/masrofy/ui.ruu carries `const PROF: bool = false`, and with PROF
+// false ui::pf_set is a no-op, so a probe built from the shipped tree "prints numbers that look fine
+// while measuring nothing" - its own words. This file is therefore built only from a copy of ui.ruu with
+// PROF flipped to true, and the build refuses if the flip did not take.
+//
+// WHAT THE COUNTERS ARE NOT. They count the calls a frame asked for, and a mask does not zero them: the
+// first host run of this file read text 34.0 calls a frame with the text switched off, the same 34.0 as
+// with it on. So a counter at zero is not the test that a switch took. The tests that do hold are the
+// ones the host run showed: the per-frame call count says whether the screen draws the class at all
+// (panel is 0 calls a frame on the home screen, so its delta can only be noise, and it read -209 us);
+// a delta for a class the screen does not draw must sit inside the noise; and the four deltas must not
+// add to more than the all-off delta, because a frame cannot cost less than the work taken out of it.
+//
+// WHAT THE ABSOLUTES CARRY. A PROF build counts in the draw path, so every figure here includes the
+// profiler's own counter overhead. That overhead is in both halves of every pair and cancels out of each
+// delta; it does not cancel out of the all-on absolute, which is why the deltas and the remainder are
+// the numbers to read and the absolutes are printed beside them rather than instead of them.
+import gfx;
+import state;
+import app;
+import ui;
+import core;
+import shapedraw;
+import shape;
+
+// Batches run to a wall-clock floor, not for a fixed count: time::now_millis has 1 ms resolution, so a
+// frame measured once is a number with a millisecond of quantisation in it. Every figure below is a
+// frame time over at least this long, and each line prints the frames and the milliseconds it took so
+// the division can be checked.
+const FLOOR_MS: int64 = 2000;
+
+struct Run {
+  pub frames: int64,
+  pub us: int64,
+}
+
+// time_mask: five warm frames with the mask in place - so a first-frame atlas, glyph mask or shadow is
+// not in the measurement - then frames until the floor, timed as one span.
+fn time_mask(a: &mut state::App, fo: &app::Fonts, c: &mut gfx::Canvas, off: int64) -> Run {
+  ui::pf_set(off);
+  var warm: int64 = 0;
+  while warm < 5 {
+    app::frame(c, fo, a, 360, 687);
+    warm += 1;
+  }
+  ui::pf_reset();
+  let t0 = time::now_millis();
+  var n: int64 = 0;
+  while time::now_millis() - t0 < FLOOR_MS {
+    app::frame(c, fo, a, 360, 687);
+    n += 1;
+  }
+  let ms = time::now_millis() - t0;
+  if n <= 0 { n = 1; }
+  let us = ms * 1000 / n;
+  print("switchprobe mask " + to_string(off) + " frames " + to_string(n) + " ms " + to_string(ms) + " per_frame_us " + to_string(us) + " counts " + ui::pf_counts());
+  return Run { frames: n, us: us };
+}
+
+fn delta(name: string, on: &Run, off: &Run) {
+  print("switchprobe delta " + name + " on_us " + to_string(on.us) + " off_us " + to_string(off.us) + " delta_us " + to_string(on.us - off.us));
+}
+
+fn main() {
+  let fo = app::load_font();
+  var a = state::new_app();
+  a.today = 20261209;
+  a.mk = 202612;
+  core::seed(&mut a.st, a.today);
+  a.st.seen = true;
+  a.ring_t = 1000;
+  a.bars_t = 1000;
+  a.theme_t = 1000;
+  a.digits_t = 1000;
+  a.screen = 0;
+  a.from = 0;
+  a.trans = 1000;
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  print("switchprobe start screen 0 scale 3 floor_ms " + to_string(FLOOR_MS));
+  let all = time_mask(&mut a, &fo, &mut c, 0);
+  let txt = time_mask(&mut a, &fo, &mut c, 1);
+  let card = time_mask(&mut a, &fo, &mut c, 2);
+  let glow = time_mask(&mut a, &fo, &mut c, 4);
+  let panel = time_mask(&mut a, &fo, &mut c, 8);
+  let alloff = time_mask(&mut a, &fo, &mut c, 15);
+  delta("text", &all, &txt);
+  delta("card", &all, &card);
+  delta("glow", &all, &glow);
+  delta("panel", &all, &panel);
+  let sum = (all.us - txt.us) + (all.us - card.us) + (all.us - glow.us) + (all.us - panel.us);
+  let rem = all.us - sum;
+  print("switchprobe remainder on_us " + to_string(all.us) + " sum_deltas_us " + to_string(sum) + " remainder_us " + to_string(rem));
+  if rem < 0 {
+    print("switchprobe overlap the deltas add to " + to_string(sum) + " us against a frame of " + to_string(all.us) + " us, so the classes are not separable by this arithmetic");
+  }
+  // The full switch-off: every class off at once. It is not part of the split - a class switched off
+  // with the others is not the same measurement - it is the check that the four deltas are the right
+  // order of magnitude, because the frame cannot cost less than the work they took out of it.
+  print("switchprobe all_off on_us " + to_string(all.us) + " off_us " + to_string(alloff.us) + " delta_us " + to_string(all.us - alloff.us) + " sum_deltas_us " + to_string(sum));
+  print("switchprobe done");
+}
