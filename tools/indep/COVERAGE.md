@@ -600,3 +600,27 @@ not a claim of completeness: it lists what the reference describes and what the 
 The two entries worth acting on are the iterators, which are reachable and missing, and `old()`,
 whose value nothing asserts. The rest are unreachable for a stated reason, which is a different fact
 from being covered and is written here so it cannot be mistaken for either.
+
+## What a contract failure names, across the four backends
+
+Measured 2026-12-10 on the rebased tip, one fixture per case under `tests/contract/name_*.ruu`,
+asserted by `tests/contract_name_matrix.test.js`:
+
+| case | interpreter | js | llvm | wasm |
+| --- | --- | --- | --- | --- |
+| free function, postcondition | `'abs64'` | `'abs64'` | `'abs64'` | `'abs64'` |
+| free function, precondition | `'withdraw'` | `'withdraw'` | `'withdraw'` | `'withdraw'` |
+| method, postcondition | `'bump'` | `'Counter::bump'` | `'bump'` | `'bump'` |
+| method, precondition | `'withdraw'` | `'Account::withdraw'` | `'withdraw'` | `'withdraw'` |
+| invariant broken by a method write | `invariant of 'Account' violated` | same | same | same |
+
+Two facts, and they are different facts. The reference states the free-function form (section 11's
+transcripts) and the invariant form (section 5), and those four agree; it states nothing about how a
+method's name is formed, so the method rows are measured, not derived. And the measurement shows js
+alone qualifying a method's name, in both contract kinds, at the same position and with the same
+code as the other three - so this is one defect in js's contract path, not two messages that drifted.
+
+The ruling on the direction is the qualified name, so js is the backend already matching the target
+and the other three are the ones to move. The test pins both measured forms rather than one, which
+means the fix turns those assertions over with it instead of leaving a test that silently describes
+the old behaviour.

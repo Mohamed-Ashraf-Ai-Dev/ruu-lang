@@ -1,0 +1,9 @@
+fn abs64(n: int64) -> int64
+  ensure result >= 0
+{
+  return n;
+}
+
+fn main() {
+  print(to_string(abs64(-3)));
+}
