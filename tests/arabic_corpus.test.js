@@ -20,7 +20,20 @@ import { spawnSync } from 'node:child_process';
 // with any coverage change, so the lines shift with them. The layout was re-judged against HarfBuzz
 // first, at 12, 16, 24 and 64 px, 0 of 1821 positions differ (tools/arabic_hb_px.py), and the
 // reference was regenerated from HarfBuzz for the new font before the baseline moved.
-const GOLDEN_SHA256 = '091553e6f9b6da650c0af373314c8f993eac27f84562984975e8cb9f4124c111';
+// WHICH FACE THIS IS PINNED TO: the face inside examples/kit-demo-ar/font_data.ruu, sha256
+// 33df3455e8d1a3b75709715956b8a4d2c2079d0afe35a07e34faf589a9d76d88 - that is the face arabictest
+// loads, and it is NOT examples/kit-demo-ar/amiri_subset.ttf, which is a different face with a
+// different glyph id space. WHICH REFERENCE VERIFIED IT: tests/arabic_hb/hb_reference_kitface.txt,
+// generated from that same face by tools/gen_arabic_hb_ref.py (face path pointed at font_data.ruu's
+// face, everything else untouched). Our output agrees with it on 360 of 360 strings for glyph ids.
+// POSITIONS DO NOT ALL AGREE YET, and this digest is the shaping path (arabictest), so it is not
+// what that disagreement is about: on this face tests/arabic_hb.test.js reds one string of 360,
+// index 42, because the DRAW path emits one glyph per character there while the shaping path forms
+// the ligatures. The commit after this one makes the draw path use the font's GSUB, which closes it.
+// The digest was moved to the current output on 9 Dec only after that agreement, never on trust: it
+// had been pinned to output from before the nested-context, GDEF mark-set and calt fixes, so it was
+// red on the integration tree itself, before any of those commits.
+const GOLDEN_SHA256 = '570902a7183af8b3824b6901783aaeaaa91f8c447784df7c033e20c2a14eec6b';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
