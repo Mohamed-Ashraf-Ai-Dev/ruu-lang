@@ -4240,73 +4240,53 @@ function keepIrOnFailure(dir) {
   return kept.length ? `; RUU_KEEP_IR kept the IR at ${kept[0]}` : `; RUU_KEEP_IR kept nothing: ${dir} held no program.ll`;
 }
 
-const SITES_RT_C = String.raw`
-// Diagnostic only (RUU_SITE_INSTR): live blocks per emitted allocation site. Nothing allocates
+const SITES_RT_C = String.raw`// Diagnostic only (RUU_SITE_INSTR): live blocks per emitted allocation site. Nothing allocates
 // through here; the instrumented IR calls note() with the block a site just returned and drop()
 // before every free, so the exit dump is the survivor count per site - the number a sampler
 // cannot give, because a sample cannot tell an allocation that is later freed from one that is not.
-// Freestanding on Android: no header of any kind, the same configuration the runtime's own C
-// compiles in (auditFreestandingRun). <stdio.h> here was the whole reason this file had never been
-// compiled for the phone - the site instrument was built into host binaries only.
+//
+// THE TABLE GROWS AND THE LIVE COLUMN IS A SUM OF COUNTERS. Both are fixes to a table that answered
+// confidently and wrongly twice. First it had a fixed capacity and dropped every insert past it: on
+// the device it lost 617,061 blocks and printed a live column that under-counted without saying which
+// site it belonged to. Then live was recomputed by walking the survivor table on every dump, so one
+// dropped insert corrupted the whole column, and a program that asked for the table and then exited
+// printed the sum of two walks. Now:
+//   - open addressing with no fixed probe chain: a lookup walks until it finds the block or an empty
+//     slot, so capacity is the only limit and there is no chain length to fall off;
+//   - the table doubles when it is three quarters full and rehashes into the new one in place, so a
+//     running program cannot fill it;
+//   - live[] is a counter incremented on insert and decremented on drop, so a block the table could
+//     not record costs its own site one count and cannot move any other site's number;
+//   - the table's own memory is not the program's: it is malloc'd here, not through the instrumented
+//     allocator, and its resident cost is printed with the table so a reader can take it back out;
+//   - if it cannot grow, that is a named error and a non-zero exit, because from that moment every
+//     live number is a lower bound with no way to say which site it belongs to.
 #ifdef RUU_ANDROID
 extern int __android_log_write(int prio, const char *tag, const char *text);
 #else
 #include <stdio.h>
 #include <stdlib.h>
 #endif
-#define RUUS_CAP (1u<<21)
+extern void *malloc(unsigned long);
+extern void free(void *);
+extern void _exit(int);
+
 #define RUUS_SITES 8192
-static struct { void *p; int id; } ruus_tab[RUUS_CAP];
+#define RUUS_INIT_CAP (1u<<16)
+typedef struct { void *p; int id; } ruus_ent;
+static ruus_ent *ruus_tab;
+static unsigned ruus_cap;
+static unsigned ruus_used, ruus_tombs;
 static unsigned long long ruus_cnt[RUUS_SITES], ruus_live[RUUS_SITES];
-// A block the table could not record. The table is a registry, not an accumulator: a block that is not
-// in it is invisible to the live walk, so the live column under-counts and says nothing about it. That
-// is the second way this instrument answered confidently and wrongly, after the doubling, and the
-// answer is the same as everywhere else in this tree - say it out loud rather than return a number
-// that looks fine. The count is printed with the table, and a reader that sees it must refuse the
-// live column rather than use it.
-static unsigned long long ruus_lost;
+static unsigned long long ruus_lost, ruus_grows, ruus_tab_bytes, ruus_drop_missed;
+
 void ruu_site_drop(void *p);
-void ruu_site_note(void *p, long long id) {
-  if (!p || id < 0 || id >= RUUS_SITES) return;
-  ruus_cnt[id]++;
-  unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
-  for (unsigned i = 0; i < 4096; i++) {
-    unsigned j = (h + i) & (RUUS_CAP - 1);
-    if (ruus_tab[j].p == p) return;
-    if (!ruus_tab[j].p) { ruus_tab[j].p = p; ruus_tab[j].id = (int)id; return; }
-  }
-  ruus_lost++;
-}
-// The runtime frees blocks inside its own C (a Vec that grows frees its old buffer), so the IR
-// alone cannot see every free. free() is defined here to drop the block first: the executable's
-// symbol wins for every object in the link, so the runtime's own frees are counted too.
+// The table frees its own old buffer with the real free, not the wrapped one: the wrapped free reports
+// the block to ruu_site_drop, which would count the instrument's own table as a program block the
+// table never recorded. Three doublings read as three missed drops on the first run of the growth
+// test, which is how this was found.
 extern void __real_free(void *);
-extern void *__real_realloc(void *, unsigned long);
-void __wrap_free(void *p) { ruu_site_drop(p); __real_free(p); }
-void *__wrap_realloc(void *p, unsigned long n) { ruu_site_drop(p); return __real_realloc(p, n); }
 
-void ruu_site_drop(void *p) {
-  if (!p) return;
-  unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
-  for (unsigned i = 0; i < 4096; i++) {
-    unsigned j = (h + i) & (RUUS_CAP - 1);
-    if (ruus_tab[j].p == p) { ruus_tab[j].p = 0; return; }
-    if (!ruus_tab[j].p) return;
-  }
-}
-// Where the table goes. An Android app has no stderr: the process's fd 2 is not the log, so a line
-// written there on a device is discarded and the run looks like an instrument that printed nothing.
-// RUU_ANDROID builds go through the same call the runtime's own print uses, so the table lands in
-// logcat beside the program's lines.
-#ifdef RUU_ANDROID
-extern int __android_log_write(int prio, const char* tag, const char* text);
-#define RUUS_EMIT(line) __android_log_write(4, "ruu", (line))
-#else
-#define RUUS_EMIT(line) fputs((line), stderr)
-#endif
-
-// No snprintf on the Android side, because freestanding has no <stdio.h>: two integer printers
-// cover every field this table writes, and the same code builds the line on both targets.
 static char *ruus_puts(char *o, const char *s) { while (*s) *o++ = *s++; return o; }
 static char *ruus_put_u64(char *o, unsigned long long v) {
   char t[24]; int n = 0;
@@ -4315,19 +4295,127 @@ static char *ruus_put_u64(char *o, unsigned long long v) {
   return o;
 }
 
+// Where the table goes. An Android app has no stderr: the process's fd 2 is not the log, so a line
+// written there on a device is discarded and the run looks like an instrument that printed nothing.
+// RUU_ANDROID builds go through the same call the runtime's own print uses, so the table lands in
+// logcat beside the program's lines.
+#ifdef RUU_ANDROID
+#define RUUS_EMIT(line) __android_log_write(4, "ruu", (line))
+#else
+#define RUUS_EMIT(line) fputs((line), stderr)
+#endif
+
+static unsigned ruus_slot(void *p, unsigned cap) {
+  return (unsigned)(((unsigned long)p >> 4) * 2654435761u) & (cap - 1);
+}
+
+// A named error and a non-zero exit: the survivor table could not be grown, so every live number from
+// here on is a lower bound and no site can be pointed at. Printing a number anyway is the failure this
+// whole instrument exists to stop.
+static void ruus_cannot_grow(unsigned ncap) {
+  char line[160];
+  char *o = ruus_puts(line, "SITEINSTR grow-failed cap=");
+  o = ruus_put_u64(o, (unsigned long long)ncap);
+  o = ruus_puts(o, " entries=");
+  o = ruus_put_u64(o, (unsigned long long)ruus_used);
+  o = ruus_puts(o, ": the survivor table could not be grown, so the live column is a lower bound\n");
+  *o = 0;
+  RUUS_EMIT(line);
+  _exit(3);
+}
+
+static int ruus_grow(void) {
+  unsigned ncap = ruus_cap ? ruus_cap * 2 : RUUS_INIT_CAP;
+  if (ncap < ruus_cap || ncap == 0) ruus_cannot_grow(ncap);
+  ruus_ent *nt = (ruus_ent *)malloc((unsigned long)ncap * sizeof(ruus_ent));
+  if (!nt) ruus_cannot_grow(ncap);
+  for (unsigned i = 0; i < ncap; i++) { nt[i].p = 0; nt[i].id = 0; }
+  for (unsigned i = 0; i < ruus_cap; i++) if (ruus_tab[i].p) {
+    unsigned j = ruus_slot(ruus_tab[i].p, ncap);
+    while (nt[j].p) j = (j + 1) & (ncap - 1);
+    nt[j].p = ruus_tab[i].p;
+    nt[j].id = ruus_tab[i].id;
+  }
+  if (ruus_tab) __real_free(ruus_tab);
+  ruus_tab = nt;
+  ruus_cap = ncap;
+  ruus_tombs = 0;
+  ruus_grows++;
+  ruus_tab_bytes = (unsigned long long)ncap * sizeof(ruus_ent);
+  return 1;
+}
+
+void ruu_site_note(void *p, long long id) {
+  if (!p || id < 0 || id >= RUUS_SITES) return;
+  if (!ruus_tab) ruus_grow();
+  // Three quarters full, counting tombstones: above that the probe chains run long and the next
+  // insert is the one that would have to fail. Growing here is what makes "the table was full" a
+  // thing that cannot happen to a running program.
+  if ((ruus_used + ruus_tombs + 1) * 4 > ruus_cap * 3) ruus_grow();
+  ruus_cnt[id]++;
+  unsigned i = ruus_slot(p, ruus_cap), first_tomb = ~0u;
+  for (unsigned n = 0; n < ruus_cap; n++) {
+    ruus_ent *e = &ruus_tab[i];
+    if (!e->p) {
+      if (e->id == -1) {
+        if (first_tomb == ~0u) first_tomb = i;
+      } else {
+        unsigned at = (first_tomb != ~0u) ? first_tomb : i;
+        if (first_tomb != ~0u) ruus_tombs--;
+        ruus_tab[at].p = p;
+        ruus_tab[at].id = (int)id;
+        ruus_used++;
+        ruus_live[id]++;
+        return;
+      }
+    } else if (e->p == p) {
+      // The same block handed back twice without a drop: count the allocation, keep one survivor.
+      ruus_live[id]++;
+      return;
+    }
+    i = (i + 1) & (ruus_cap - 1);
+  }
+  ruus_lost++;
+}
+
+// The runtime frees blocks inside its own C (a Vec that grows frees its old buffer), so the IR alone
+// cannot see every free. free() is defined here to drop the block first: the executable's symbol wins
+// for every object in the link, so the runtime's own frees are counted too.
+extern void __real_free(void *);
+extern void *__real_realloc(void *, unsigned long);
+void __wrap_free(void *p) { ruu_site_drop(p); __real_free(p); }
+void *__wrap_realloc(void *p, unsigned long n) { ruu_site_drop(p); return __real_realloc(p, n); }
+
+void ruu_site_drop(void *p) {
+  if (!p || !ruus_tab) return;
+  unsigned i = ruus_slot(p, ruus_cap);
+  for (unsigned n = 0; n < ruus_cap; n++) {
+    ruus_ent *e = &ruus_tab[i];
+    if (!e->p) {
+      if (e->id == -1) { i = (i + 1) & (ruus_cap - 1); continue; }
+      ruus_drop_missed++;
+      return;
+    }
+    if (e->p == p) {
+      int id = e->id;
+      e->p = 0;
+      e->id = -1;
+      ruus_tombs++;
+      ruus_used--;
+      if (id >= 0 && id < RUUS_SITES && ruus_live[id]) ruus_live[id]--;
+      return;
+    }
+    i = (i + 1) & (ruus_cap - 1);
+  }
+  ruus_drop_missed++;
+}
+
 // The table is a function, not only a destructor. An Android app is a library inside an activity and
 // cannot exit, so on a device the destructor never runs and the table would never print: the run
 // would read as an instrument that found no sites. The runtime calls this when the program asks for
 // it, through a weak symbol that is null in a build without the instrument.
 void ruu_site_dump(void) {
-  char line[128];
-  // ruus_live is recomputed from the survivor table on every dump, so it has to be cleared first.
-  // It was not, and every dump ADDED to the previous one: a program that asks for the table and then
-  // exits - which is what memprobe does, because Android cannot run a destructor - printed the sum of
-  // two walks, the one before teardown and the one after. That is what made a site with an identical
-  // allocation count in two runs report a positive live delta between them: not a leak, two walks.
-  for (int i = 0; i < RUUS_SITES; i++) ruus_live[i] = 0;
-  for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p) ruus_live[ruus_tab[i].id]++;
+  char line[192];
   for (int i = 0; i < RUUS_SITES; i++) if (ruus_cnt[i] || ruus_live[i]) {
     char *o = ruus_puts(line, "SITELIVE ");
     o = ruus_put_u64(o, (unsigned long long)i);
@@ -4340,18 +4428,25 @@ void ruu_site_dump(void) {
     RUUS_EMIT(line);
   }
   // Printed last, and printed whether or not anything was lost, so a reader can tell a clean table
-  // from a truncated one without knowing what the count should have been. A non-zero value means the
-  // live column is a lower bound and no share may be taken from it.
-  {
-    char *o = ruus_puts(line, "SITEINSTR lost=");
-    o = ruus_put_u64(o, ruus_lost);
-    o = ruus_puts(o, " cap=");
-    o = ruus_put_u64(o, (unsigned long long)(unsigned)RUUS_CAP);
-    o = ruus_puts(o, ruus_lost ? " UNRELIABLE: the survivor table was full, so the live column under-counts" : "");
-    o = ruus_puts(o, "\n");
-    *o = 0;
-    RUUS_EMIT(line);
-  }
+  // from a truncated one without knowing what the count should have been. cap, used, grows and
+  // tab_bytes describe the table itself: its memory is the instrument's, not the program's, and it is
+  // stated here so a resident-memory reader can take it back out.
+  char *o = ruus_puts(line, "SITEINSTR lost=");
+  o = ruus_put_u64(o, ruus_lost);
+  o = ruus_puts(o, " cap=");
+  o = ruus_put_u64(o, (unsigned long long)ruus_cap);
+  o = ruus_puts(o, " used=");
+  o = ruus_put_u64(o, (unsigned long long)ruus_used);
+  o = ruus_puts(o, " grows=");
+  o = ruus_put_u64(o, ruus_grows);
+  o = ruus_puts(o, " tab_bytes=");
+  o = ruus_put_u64(o, ruus_tab_bytes);
+  o = ruus_puts(o, " drop_missed=");
+  o = ruus_put_u64(o, ruus_drop_missed);
+  o = ruus_puts(o, ruus_lost ? " UNRELIABLE: the survivor table lost inserts, so the live column under-counts" : "");
+  o = ruus_puts(o, "\n");
+  *o = 0;
+  RUUS_EMIT(line);
 }
 
 __attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump(); }
@@ -4361,22 +4456,22 @@ __attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump();
 // the Android link, and the device run asked for a table that nothing answered.
 extern void (*ruu_site_hook)(void);
 __attribute__((constructor)) static void ruu_site_install(void) {
-  char line[128];
+  char line[160];
   ruu_site_hook = ruu_site_dump;
+  if (!ruus_tab) ruus_grow();
   // Say it is alive before it reports anything. Three device runs in a row produced a clean-looking
   // empty table - stderr not visible on Android, a destructor a killed app never runs, a weak symbol
   // that resolved to null - and each took a dispatch to diagnose. One line at startup makes that a
   // glance.
-  {
-    char *o = ruus_puts(line, "SITEINSTR installed cap=");
-    o = ruus_put_u64(o, (unsigned long long)(unsigned)RUUS_CAP);
-    o = ruus_puts(o, " sites_max=");
-    o = ruus_put_u64(o, (unsigned long long)(unsigned)RUUS_SITES);
-    o = ruus_puts(o, "\n");
-    *o = 0;
-    RUUS_EMIT(line);
-  }
+  char *o = ruus_puts(line, "SITEINSTR installed cap=");
+  o = ruus_put_u64(o, (unsigned long long)ruus_cap);
+  o = ruus_puts(o, " sites_max=");
+  o = ruus_put_u64(o, (unsigned long long)RUUS_SITES);
+  o = ruus_puts(o, "\n");
+  *o = 0;
+  RUUS_EMIT(line);
 }
+
 `;
 
 function instrumentSites(ll) {
