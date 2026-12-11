@@ -232,7 +232,10 @@ require_lines() { # tag
   grep -q '^mem did ' "$SHOTS/slope-$tag.txt" \
     || fail "the $tag run printed no 'mem did' line, so nothing in this capture says what the run actually did"
   local did; did=$(grep '^mem did ' "$SHOTS/slope-$tag.txt" | tail -1)
-  echo "leak-slope: $tag $did"
+  # To stderr: this is the log, and run_scale's stdout is the channel the values come back on. On run 48755360208
+  # this one line was the last thing on stdout and collect() reddened on it, which is the guard working - it caught
+  # the emitter I had left behind when I moved the values into a file.
+  echo "leak-slope: $tag $did" >&2
   local presented; presented=$(printf '%s' "$did" | sed -nE 's/.* presented ([0-9]+).*/\1/p')
   [ -n "$presented" ] || fail "the $tag run's did line carries no presented count, so a frame that never reached the display cannot be told from one that did"
   [ "$presented" -ge 600 ] \
@@ -354,14 +357,14 @@ slope_of ctl CTL
 echo "leak-slope: no-paint control, one run, $CTL_SLOPE bytes a frame over 600 presented frames, and it is not repeated because the first reading is the one the drawing run is measured against"
 
 echo "leak-slope: drawing run $SLOPE_APK, $REPEATS repeats"
-D3=$(collect "$SLOPE_APK" d3 "$PKG_DRAW" 3)
+D3=$(collect "$SLOPE_APK" d3 "$PKG_DRAW" 3) || exit 1
 M3=$(echo "$D3" | median); S3=$(echo "$D3" | spread)
 echo "leak-slope: canvas 3, bytes a frame:$D3, median $M3, range $S3"
 
 ran=$REPEATS
 if [ -n "${SLOPE_S1_APK:-}" ]; then
   echo "leak-slope: scale-1 run $SLOPE_S1_APK, $REPEATS repeats"
-  D1=$(collect "$SLOPE_S1_APK" d1 "$PKG_S1" 1)
+  D1=$(collect "$SLOPE_S1_APK" d1 "$PKG_S1" 1) || exit 1
   M1=$(echo "$D1" | median); S1R=$(echo "$D1" | spread)
   echo "leak-slope: canvas 1, bytes a frame:$D1, median $M1, range $S1R"
   ran=$((ran + REPEATS))
@@ -370,7 +373,7 @@ else
 fi
 if [ -n "${SLOPE_S2_APK:-}" ]; then
   echo "leak-slope: scale-2 run $SLOPE_S2_APK, $REPEATS repeats"
-  D2=$(collect "$SLOPE_S2_APK" d2 "$PKG_S2" 2)
+  D2=$(collect "$SLOPE_S2_APK" d2 "$PKG_S2" 2) || exit 1
   M2=$(echo "$D2" | median); S2R=$(echo "$D2" | spread)
   echo "leak-slope: canvas 2, bytes a frame:$D2, median $M2, range $S2R"
   ran=$((ran + REPEATS))
