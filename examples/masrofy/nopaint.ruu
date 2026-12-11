@@ -29,10 +29,11 @@ fn rss_raw() -> string {
 
 fn main() {
   var baked_frames: int64 = 600;
-  print("mem mode nopaint");
   // The frame count is baked in, like memprobe's: a device build has no environment and no readable file, so a
   // run asked for 200 frames would draw 600 and the site table's two frame counts would be the same run twice.
-  print("mem frames " + to_string(baked_frames));
+  // It rides in the mode line because the site capture keeps only the mode and done lines, and a frame count
+  // that is not in the capture cannot prove which of the two runs a table came from.
+  print("mem mode nopaint frames " + to_string(baked_frames));
   print("mem start " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
   var c = gfx::new_canvas_scaled(360, 687, 3);
   let sw0: int64 = unsafe { ruu_gfx_width() };

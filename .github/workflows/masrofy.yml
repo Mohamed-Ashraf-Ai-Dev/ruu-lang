@@ -689,8 +689,8 @@ jobs:
           SITE_PKG_B: com.moashraf.masrofy.loop400
           SITE_FRAMES_A: "200"
           SITE_FRAMES_B: "400"
-          SITE_MODE_A: "^mem frames 200$"
-          SITE_MODE_B: "^mem frames 400$"
+          SITE_MODE_A: "^mem mode nopaint frames 200$"
+          SITE_MODE_B: "^mem mode nopaint frames 400$"
           SITE_EXPECT_ZERO: "1"
         run: |
           bash .github/ci/masrofy-site-attr.sh
