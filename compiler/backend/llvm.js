@@ -3620,11 +3620,15 @@ extern int __android_log_write(int prio, const char* tag, const char* text);
 // The table is a function, not only a destructor. An Android app is a library inside an activity and
 // cannot exit, so on a device the destructor never runs and the table would never print: the run
 // would read as an instrument that found no sites. The runtime calls this when the program asks for
-// it, through a weak symbol that is null in a build without the instrument.
+// it, through a weak symbol the runtime answers with 0 in a build without the instrument.
+//
+// It returns 1 when it printed the table. The return is what lets the plain build's stub coexist with
+// the program's own line: a stub that printed nothing and reported nothing would swallow a program
+// that prints "site dump" as text, which is what the site test pins.
 //
 // A deleted slot is a TOMBSTONE, not an empty one, so the survivor count skips them: an entry behind
 // a tombstone is still live and must still be counted.
-void ruu_site_dump(void) {
+int ruu_site_dump(void) {
   char line[128];
   // Counting is recomputed from the table on every call, not accumulated: the dump is a function a
   // program may call more than once (and the destructor calls it again), and an accumulating count
@@ -3635,6 +3639,7 @@ void ruu_site_dump(void) {
     snprintf(line, sizeof line, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
     RUUS_EMIT(line);
   }
+  return 1; // the table printed: the caller must not also print the line as text
 }
 
 __attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump(); }
@@ -12775,14 +12780,23 @@ void ruu_rt_flush(void) {
 #endif
 }
 
-// RUU_SITE_INSTR links its dump beside the runtime. A build without the instrument has no such
-// symbol, so this is a weak REFERENCE and resolves to null there; nothing is paid for it when it is
-// absent. On ELF that is weak; Mach-O has no such thing for an undefined symbol and needs
-// weak_import, or the link fails with "undefined symbol" on every non-ELF cross target.
+// RUU_SITE_INSTR links its dump beside the runtime. A build without the instrument has no table, so
+// the runtime asks a weak symbol and the ANSWER decides: the dump returns 1 when it printed a table,
+// the stub below returns 0, and 0 sends the print down the ordinary path so that a program printing
+// "site dump" in a build with no instrument still prints the text.
+//
+// The stub is a weak DEFINITION, not only a weak declaration. A weak declaration leaves an UND entry
+// in the dynamic symbol table, and an Android library may not carry an UND symbol that bionic does
+// not export: the device fails at load time with "cannot locate symbol", which is what
+// libprogram.so did for ruu_site_dump. A weak definition is a provider - the linker lets the
+// instrument's strong definition override it - so the reference stops being UND and a build without
+// the instrument pays one call that returns 0. On Mach-O a weak definition is not overridden the
+// same way and an undefined symbol needs weak_import, so on Apple the call is compiled only when
+// the instrument is on (see ruu_rt_print) and there is no stub.
 #if defined(__APPLE__)
-__attribute__((weak_import)) void ruu_site_dump(void);
+__attribute__((weak_import)) int ruu_site_dump(void);
 #else
-__attribute__((weak)) void ruu_site_dump(void);
+__attribute__((weak)) int ruu_site_dump(void) { return 0; }
 #endif
 
 void ruu_rt_print(const char* s) {
@@ -12793,7 +12807,7 @@ void ruu_rt_print(const char* s) {
   // compiled at all and there is no reference to resolve. With the instrument on it is compiled,
   // and the definition is linked beside the runtime.
 #else
-  if (ruu_site_dump && strcmp(s, "site dump") == 0) { ruu_site_dump(); return; }
+  if (strcmp(s, "site dump") == 0 && ruu_site_dump && ruu_site_dump()) return;
 #endif
 #if defined(RUU_ANDROID)
   __android_log_write(4, "ruu", s); // an app has no stdout; logcat is where print goes
