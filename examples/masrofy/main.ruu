@@ -409,7 +409,12 @@ fn main() {
         print("masrofy stage paint_ms " + to_string(time::now_millis() - t0));
         // What the first paint actually spent itself on: the masks it baked and the layouts it
         // cached. Warm, the same screen paints in tens of milliseconds, so the difference is here.
-        print("masrofy stage firstpaint masks " + shapedraw::mask_stats() + " memo " + shape::memo_stats() + " shadow " + gfx::shadow_stats());
+        // THE SCREEN IS ON THE LINE. Without it this stamp could not be joined to the frame it
+        // describes: the log has a "stats first frame: paint N ms + blit N ms" line carrying the screen
+        // and this line carrying the shadow's build, mask and blur, and the two were minutes apart in
+        // one session, so any share assembled from them was a share of two different frames. One field
+        // makes the shadow's share of a first frame a single line's arithmetic.
+        print("masrofy stage firstpaint screen " + to_string(a.screen) + " masks " + shapedraw::mask_stats() + " memo " + shape::memo_stats() + " shadow " + gfx::shadow_stats());
       }
       if frames == 0 {
         // The pixel seam's price on this device: 100k reads and 100k writes of the same pixel back
