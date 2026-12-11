@@ -282,6 +282,7 @@ jobs:
           echo "harness from: $head"
 
       - name: Cache the release keystore
+        id: keystore
         if: inputs.apk_run_id == ''
         uses: actions/cache@v4
         with:
@@ -574,10 +575,33 @@ jobs:
       # check and not a formality: the probe branches restore a different key and their APKs come
       # back with a different certificate. Reading the certificate out of the built APK is the only
       # answer that counts, so it runs here, on the bytes this job will hand over.
+      # THE ASSERTION IS ON THE DELIVERY PATH, NOT THE EVIDENCE PATH. A delivery certificate proves
+      # one thing: this APK installs over the copy already on his phone. An evidence run does not use
+      # that property - it installs on a wiped emulator, where any key installs, which is exactly why
+      # the emulator suite has signed with a throwaway key for weeks and never noticed. So the
+      # assertion runs when the delivery key was actually restored, and a cold cache says so instead
+      # of failing: on 11 Dec a cache miss turned one signing failure into twelve "adb: no devices"
+      # lines and produced no evidence at all.
       - name: Assert the delivery signing certificate
+        if: steps.keystore.outputs.cache-hit == 'true'
         env:
           CERT_SHA256: 15406c06f797236a2e754b26ea246b078d23948cd7c3730e2f73049a09f9f06e
         run: python3 .github/ci/apk-cert.py "$APK" "$CERT_SHA256"
+
+      # The caveat is written where the artifact and the summary are, so nobody reads a probe APK as
+      # the deliverable.
+      - name: Say that a throwaway key signed this APK
+        if: steps.keystore.outputs.cache-hit != 'true' && inputs.apk_run_id == ''
+        run: |
+          set -euo pipefail
+          echo "::notice::the keystore cache missed, so this APK is signed with a key generated on this runner: it cannot install over the copy on the phone, and it is evidence, not a deliverable"
+          {
+            echo "### This APK is evidence, not the deliverable"
+            echo ""
+            echo "The keystore cache missed, so the APK was signed with a key generated on this runner."
+            echo "It cannot install over the copy on the phone. The measurements below are still valid"
+            echo "because the emulator is wiped for every run."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create the AVD
         run: |
