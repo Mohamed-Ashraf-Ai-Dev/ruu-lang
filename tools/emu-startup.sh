@@ -85,10 +85,14 @@ proc_count() { "$ADB" logcat -d -b events 2>/dev/null | grep -c "am_proc_start.*
 i=0
 while [ "$i" -lt "$RUNS" ]; do
   "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
-  before=$(proc_count)
   "$ADB" logcat -c >/dev/null 2>&1
   "$ADB" logcat -b events -c >/dev/null 2>&1
   sleep 1
+  # Counted AFTER the clear, not before it: the clear is what makes the previous run's
+  # am_proc_start disappear, so a count taken before it can never be beaten and every run after
+  # the first waits 30 s for a process that already started. That is what happened on the run
+  # that produced one usable measurement per app instead of five.
+  before=$(proc_count)
   "$ADB" shell am start -W -n "$PKG/$ACT" > "$SHOTS/start-$i.txt" 2>&1
 
   # This launch's pid, from its own am_proc_start: the events buffer is not reliably cleared, so

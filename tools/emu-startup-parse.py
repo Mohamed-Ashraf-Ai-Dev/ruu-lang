@@ -46,16 +46,19 @@ def ts_ms(line):
 
 
 def read(path):
+    # (time, file order, pid, text): two lines in the same millisecond keep the order they were
+    # written in. Sorting on the timestamp alone reordered them alphabetically, which is how a
+    # stage table ends up naming the wrong call for a 0 ms step.
     rows = []
     try:
         with open(path, encoding='utf-8', errors='replace') as f:
-            for line in f:
+            for n, line in enumerate(f):
                 t = ts_ms(line)
                 if t is None:
                     continue
                 m = LINE.match(line)
                 pid = int(m.group(1)) if m else None
-                rows.append((t, pid, line.rstrip('\n')))
+                rows.append((t, n, pid, line.rstrip('\n')))
     except FileNotFoundError:
         pass
     return rows
@@ -104,7 +107,7 @@ event_rows = read(EVENTS)
 #    without one, the newest line for the package.
 proc_t = None
 pid = WANT_PID
-cands = [(t, text) for t, p, text in event_rows if 'am_proc_start:' in text and PKG in text]
+cands = [(t, text) for t, n, p, text in event_rows if 'am_proc_start:' in text and PKG in text]
 if pid is not None:
     for t, text in cands:
         if f',{pid},' in text:
@@ -124,7 +127,7 @@ if proc_t is None:
     sys.exit(1)
 
 # 2. the stages, from this process only. Another pid's line is another launch.
-app_rows = sorted(r for r in main_rows if r[1] == pid)
+app_rows = sorted((t, n, text) for t, n, p, text in main_rows if p == pid)
 
 STAGES = [
     ('onCreate', lambda s: 'onCreate start' in s),
@@ -139,7 +142,7 @@ STAGES = [
 
 found = {}
 for name, pred in STAGES:
-    for t, p, text in app_rows:
+    for t, n, text in app_rows:
         if t < proc_t:
             continue
         if pred(text):
@@ -181,8 +184,42 @@ try:
 except FileNotFoundError:
     pass
 
+# Inside the gfx stage the runtime already prints each EGL step, so the bring-up splits for free.
+# This is where an emulator number stops being about the app: eglMakeCurrent under SwiftShader
+# initialises the software pipeline, and that cost does not exist on a phone's driver.
+GFX_STEPS = [
+    ('poll', 'gfx: poll'),
+    ('egl_display', 'gfx: eglGetDisplay'),
+    ('egl_init', 'gfx: eglInitialize'),
+    ('display_up', 'gfx: display up'),
+    ('config', 'gfx: chooseConfig'),
+    ('window_surface', 'gfx: eglCreateWindowSurface'),
+    ('make_current', 'gfx: eglMakeCurrent'),
+    ('up', 'gfx: up'),
+]
+gfx_hits = []
+for t, n, text in app_rows:
+    for name, needle in GFX_STEPS:
+        if needle in text:
+            gfx_hits.append((t, name))
+            break
+
+gfx_parts = []
+prev = None
+for t, name in gfx_hits:
+    # A line is printed BEFORE the call it names, so the time from this line to the next one is
+    # the cost of THIS call. Label it with the earlier name, never the later one.
+    if prev is not None:
+        pt, pname = prev
+        if t >= pt:
+            gfx_parts.append(f"{pname}={t - pt}")
+    prev = (t, name)
+if gfx_parts:
+    print(f"startup run={RUN} gfx_steps " + ' '.join(gfx_parts) +
+          " (each is the cost of the EGL call logged before it; make_current is eglMakeCurrent itself)")
+
 build = ''
-for t, p, text in app_rows:
+for t, n, text in app_rows:
     if 'perf build' in text:
         build = text.split('perf build', 1)[1].strip()
         break
