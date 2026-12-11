@@ -268,15 +268,52 @@ function elemStructWithArrayFields(g, ty) {
 // A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
 // part of the proof fails. Same question as the push rule asks about an element, asked about a field:
 // who owns the block the slot is holding.
-function fieldVecStorePlan(g, stmts, idx, wName, asg) {
-  const wDecl = stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === wName && x.init);
-  if (!wDecl || wDecl.init.type !== 'StructLit') { return null; }
+function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
+  let wDecl = stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === wName && x.init);
+  // The binding may live in an ENCLOSING block: `var w = W { ... }` before a loop, with the store
+  // inside the loop body. That is the commonest shape there is, and looking only at the store's own
+  // block refused it, so the whole old list leaked every pass. The declaration is taken only when
+  // the name is bound exactly once in the function, so there is no shadowing to reason about, and
+  // the escape walk below then covers the whole function body rather than one block.
+  let outerDecl = false;
+  if (!wDecl && curFn && curFn.body) {
+    const found = [];
+    const scan = (n) => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+      if (n.type === 'Let' && !n.pattern && n.name === wName && n.init) found.push(n);
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object') scan(v);
+      }
+    };
+    scan(curFn.body);
+    if (found.length === 1) { wDecl = found[0]; outerDecl = true; }
+  }
+  // Who the store is writing through. A struct literal in this block was the only shape the first
+  // version could see, which left `w.pairs = np` - the commonest shape there is, a field of a `&mut`
+  // parameter - with no free at all. A `&mut` parameter is exclusive for the length of the call
+  // (the checker refuses an overlapping borrow), so the field it names is the only owner of the
+  // block the slot holds, exactly as a local's field is.
+  let structName = null;
+  if (wDecl) {
+    if (wDecl.init.type !== 'StructLit') { return null; }
+    structName = wDecl.init.ty?.name ?? null;
+  } else {
+    const prm = (curFn?.params ?? []).find((x) => x.name === wName);
+    const pt = prm?.ty;
+    if (!pt || pt.type !== 'RefType' || !pt.mut) { return null; }
+    let rt = null;
+    try { rt = g.resolveSyntax(pt.inner, null); } catch { return null; }
+    if (!rt || rt.k !== 'named' || rt.kind !== 'struct') { return null; }
+    structName = rt.name;
+  }
   // The target node carries no resolved type at this pass, so the field's type comes from the struct
-  // definition the literal names.
+  // definition the struct names.
   let fty = asg.target.ty;
-  if (!fty && wDecl.init.ty?.name) {
+  if (!fty && structName) {
     try {
-      const info = g.structInfo(wDecl.init.ty.name);
+      const info = g.structInfo(structName);
       const f = (info.fields ?? []).find((x) => x.name === asg.target.name);
       if (f) fty = f.ty;
     } catch { return null; }
@@ -289,24 +326,51 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg) {
     const fields = ownedFieldsOfType(g, inner);
     if (fields && fields.length && fields.every((f) => f.kind === 'struct' && !(f.sub && f.sub.length))) plan = { name: inner, fields };
   }
+  // A Vec of scalars holds its elements inside the element buffer, so the whole free is the buffer
+  // and the header: no element blocks, no field offsets. The plan above cannot express it, because
+  // ownedFieldsOfType has no struct to read for an element type like int64, and refusing it left the
+  // commonest Vec field store - `w.pairs = np` where pairs is a Vec<int64> - freeing nothing at all.
+  if (!plan && fty && /^Vec<.+>$/.test(String(fty.name ?? '')) && VEC_ELEM_SCALARS.has(String(fty.name).slice(4, -1).trim())) {
+    plan = { name: String(fty.name).slice(4, -1).trim(), fields: [], scalarElems: true };
+  }
   if (!plan) { return null; }
   // Nothing in the block may hand the struct out: a borrow or a bare mention that is not the object
   // of a field would let someone else keep the block this store is about to free.
+  //
+  // A `&mut` parameter is mentioned by every call that keeps working on the same struct, so for that
+  // shape a bare mention as a call argument is allowed when the callee's own parameter is a borrow
+  // that keeps nothing and replaces no aggregate field - nonRetainingBorrowParam, the proof the
+  // field-borrow rules already use. Any other call, a binding of the name, or a borrow of it still
+  // refuses, and the local-literal shape keeps the strict walk it has always had.
+  const viaParam = !wDecl;
   let escapes = false;
   const seen = new Set();
+  const allowedArgs = new Set();
   const walk = (n, asFieldBase) => {
     if (escapes || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) walk(x, false); return; }
-    if (n.type === 'Borrow') { escapes = true; return; }
-    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === wName) { if (!asFieldBase) escapes = true; return; }
+    // A borrow only matters when it roots at the struct being stored into: `&ba` of a local copy
+    // hands nothing out, `&mut w.pairs` hands out the field this store is about to free.
+    if (n.type === 'Borrow') { if (borrowRootName(n) === wName) { escapes = true; } return; }
+    if (n.type === 'Call' && viaParam && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+      const key = qkey(g, n.callee.segments);
+      (n.args ?? []).forEach((a, i) => {
+        if (!a || a.type !== 'Path' || a.segments?.length !== 1 || a.segments[0] !== wName) return;
+        let ok = false;
+        try { ok = nonRetainingBorrowParam(g, key, i, 0, new Set()); } catch { ok = false; }
+        if (ok) allowedArgs.add(a); else { escapes = true; }
+      });
+    }
+    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === wName) { if (!asFieldBase && !allowedArgs.has(n)) { escapes = true; } return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (typeof v === 'string') continue;
       walk(v, n.type === 'Field' && k === 'object');
     }
   };
-  for (const st2 of stmts) if (st2 !== stmts[idx]) walk(st2, false);
+  const walkOver = outerDecl ? [curFn.body] : stmts;
+  for (const st2 of walkOver) if (st2 !== stmts[idx]) walk(st2, false);
   if (escapes) { return null; }
   // The field may already have been moved out earlier in this block (`let v = s.pairs;`). The value
   // it held belongs to the binding that took it, so freeing it here would free a live block.
@@ -319,6 +383,29 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg) {
   for (let k = 0; k < idx; k++) {
     const st3 = stmts[k];
     if (st3.type === 'Let' && st3.init && movedOut(st3.init)) { return null; }
+  }
+  // An alias taken in an enclosing block before the store (`let keep = w.pairs;`) is live across the
+  // store, so the field it names is not this store's to free. The walk above cannot see that as an
+  // escape - it is a field read - so it is checked here by name.
+  if (outerDecl) {
+    const aliased = (n) => {
+      let x = n;
+      while (x && (x.type === 'Paren' || x.type === 'Cast')) x = x.expr;
+      return !!x && x.type === 'Field' && x.object?.type === 'Path' && x.object.segments?.length === 1
+        && x.object.segments[0] === wName && x.name === asg.target.name;
+    };
+    let hit = false;
+    const scan2 = (n) => {
+      if (hit || !n || typeof n !== 'object') return;
+      if (Array.isArray(n)) { for (const x of n) scan2(x); return; }
+      if (n.type === 'Let' && !n.pattern && n.init && aliased(n.init)) { hit = true; return; }
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object') scan2(v);
+      }
+    };
+    scan2(curFn.body);
+    if (hit) { return null; }
   }
   const rhs = asg.value;
   if (isFreshVecNewInit(rhs)) { return plan; }
@@ -1326,6 +1413,20 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // list decides it here, so the veto and the free can never disagree about one field.
         if (assignedOwnedStringField(g, tyName, name, ft.name, nodes)) { mentions++; allowed++; walk(n.value); return; }
         FIELD_VETO = 'assign-to-field ' + ft.name + ' (' + rendered + ')';
+      } else if (ft && ft.type === 'Index') {
+        // `p.arr[k] = v` on an owned copy: an element store into an ARRAY field of the block. The
+        // array's own block belongs to the copy and the store cannot orphan it, so a scalar (or
+        // enum) element is the same kind of mention as a scalar field write above. An element type
+        // that owns memory replaces a value the block held, so it keeps the veto, and so does an
+        // unresolved field type: a veto is a leak, and a leak is the safe direction.
+        let base = ft.object;
+        while (base && base.type === 'Paren') base = base.expr;
+        const bf = base && base.type === 'Field' && isP(base.object) ? info?.fields?.find((f) => f.name === base.name)?.ty : null;
+        const elem = bf && bf.k === 'array' ? bf.elem : (bf && bf.k === 'vec' ? bf.elem : null);
+        const erendered = String(typeName(elem) ?? elem?.name ?? '');
+        const escalar = !!elem && (elem.k === 'enum' || (elem.k === 'prim' && !/^(string|bytes)$/.test(erendered)));
+        if (escalar) { mentions++; allowed++; walk(n.value); walk(ft.index ?? ft.idx ?? null); return; }
+        FIELD_VETO = 'assign-to-elem ' + (base?.name ?? '?') + ' (' + erendered + ')';
       } else {
         FIELD_VETO = 'assign-to-local';
       }
@@ -6737,7 +6838,7 @@ class FnGen {
       if (asg && asg.op === '=' && asg.target?.type === 'Field' && asg.target.object?.type === 'Path'
         && asg.target.object.segments?.length === 1) {
         const wName = asg.target.object.segments[0];
-        const plan = fieldVecStorePlan(this.g, stmts, fi, wName, asg);
+        const plan = fieldVecStorePlan(this.g, stmts, fi, wName, asg, this.curFn);
         if (plan) asg.fieldVecFree = plan;
       }
     }
@@ -8232,8 +8333,13 @@ class FnGen {
       if (node.fieldVecFree) {
         const old = this.reg();
         this.ins(`  ${old} = load ptr, ptr ${p.addr}`);
-        const offs = this.elemFieldConst(node.fieldVecFree.fields);
-        this.ins(`  call void @ruu_rt_vec_free_elems_fields(ptr ${old}, ptr ${offs}, i64 ${node.fieldVecFree.fields.length})`);
+        if (node.fieldVecFree.scalarElems) {
+          // Scalar elements live inside the buffer, so the buffer and the header are the whole free.
+          this.ins(`  call void @ruu_rt_vec_free(ptr ${old})`);
+        } else {
+          const offs = this.elemFieldConst(node.fieldVecFree.fields);
+          this.ins(`  call void @ruu_rt_vec_free_elems_fields(ptr ${old}, ptr ${offs}, i64 ${node.fieldVecFree.fields.length})`);
+        }
       }
       // A plain value assigned to an optional place wraps as some; a concrete value
       // assigned to a trait-typed place becomes a fat block.
