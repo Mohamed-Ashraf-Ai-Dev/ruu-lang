@@ -809,6 +809,27 @@ context to record it against - the swap in that case already logs `gfx swap: no 
 is a contract, not an accident: a GL app must repaint when the generation changes, which is what
 `frame::begin` does for you (see below).
 
+### The guarantee is measured, not argued
+
+`android-draw-once` builds the same draw-once app twice from one tree - once with this runtime, once
+with `compiler/backend/llvm.js` from the commit before the hold - and holds the Surface back 400 ms
+in the wrapper (a test-only patch, never part of a fix) so the first blit is guaranteed to find no
+window. Run 48836405899, emulator API 30 google_apis x86_64, three cold runs per arm, every run
+identical within its arm:
+
+    broken   2 polls, 1 surface replaced, 0 swaps   screen: the window background, no text
+    fixed    3 polls, 1 surface replaced, 1 swap    screen: the app's canvas and the line it drew
+
+The first 200 ms are the same in both arms - the program draws, finds no window, and the frame is
+either dropped or held. The only difference is the line after the Surface arrives, where the held
+frame brings EGL up on the new window and presents it.
+
+One number from that run belongs next to this guarantee. The build that never presented a frame
+launched FASTER by the platform's own clock - `am start -W` TotalTime 985 / 945 / 869 ms against
+1502 / 1009 / 968 ms - because a build that never presents never pays for presenting. A cold-start
+comparison on `TotalTime` can therefore rank a blank app above a working one, and any cold-start
+figure quoted from it has to say which of the two it measured.
+
 A program that draws with GL (not a blitted canvas) has to repaint when the wrapper hands it a
 new surface: a resize or an inset change calls `nativeSurface` again, which destroys the EGL
 surface and leaves the new window empty. `ruu_gfx_ready()` cannot tell you that happened, because

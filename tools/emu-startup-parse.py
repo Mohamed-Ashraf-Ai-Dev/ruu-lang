@@ -71,10 +71,19 @@ def summary(path, pkg):
     """Median of each stage over every run in a startup.txt."""
     per = {}
     totals = []
+    app_ms = []
+    no_frame = 0
     for line in open(path, encoding='utf-8', errors='replace'):
         m = re.search(r'startup run=\d+ package=\S+ pid=\d+ total_ms=(\d+)', line)
         if m:
             totals.append(int(m.group(1)))
+            continue
+        m = re.search(r'startup run=\d+ app_clock ms=(\d+)', line)
+        if m:
+            app_ms.append(int(m.group(1)))
+            continue
+        if re.search(r'startup run=\d+ app_clock no_frame', line):
+            no_frame += 1
             continue
         m = re.search(r'startup run=\d+ stage (.*)$', line.strip())
         if m:
@@ -90,10 +99,16 @@ def summary(path, pkg):
     for k in ORDER:
         if k in per:
             parts.append(f"{k}={int(statistics.median(per[k]))}")
+    app_part = ''
+    if app_ms:
+        app_part = (f" app_median_ms={int(statistics.median(app_ms))} "
+                    f"app_min_ms={min(app_ms)} app_max_ms={max(app_ms)} app_runs={len(app_ms)}")
+    if no_frame:
+        app_part += f" app_no_frame={no_frame}"
     print(f"startup summary package={pkg} runs={len(totals)} "
           f"total_median_ms={int(statistics.median(totals))} "
           f"total_min_ms={min(totals)} total_max_ms={max(totals)} "
-          f"stage_medians " + ' '.join(parts))
+          f"stage_medians " + ' '.join(parts) + app_part)
 
 
 if sys.argv[1] == '--summary':
@@ -229,6 +244,22 @@ for t, n, text in app_rows:
     if 'perf build' in text:
         build = text.split('perf build', 1)[1].strip()
         break
+
+# The app's own number: first instruction of main to the first frame the surface presented, reported
+# by the runtime from inside the process. It is the one cold-start figure the harness does not take a
+# clock of its own for, and it has an outcome as well as a duration: an app that never presented says
+# no_frame rather than a small number, which is exactly what the platform's own TotalTime cannot say.
+app_clock = None
+for t, n, text in app_rows:
+    m = re.search(r'startup app first frame ms=(\d+)', text)
+    if m:
+        app_clock = int(m.group(1))
+        break
+    if 'startup app no frame' in text:
+        app_clock = 'no_frame'
+        break
+if app_clock is not None:
+    print(f"startup run={RUN} app_clock " + (f"ms={app_clock}" if isinstance(app_clock, int) else "no_frame"))
 
 print(f"startup run={RUN} package={PKG} pid={pid} "
       f"total_ms={total if presented else 'incomplete'} "

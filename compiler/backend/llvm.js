@@ -11810,6 +11810,38 @@ static void ruu_android_set_gfx_dir(void) {
   ruu_android_chdir_files(dir);
 }
 #endif
+// The app's own cold start, measured inside the process: the first instruction of main to the first
+// frame the surface actually presents. It exists because the platform's own clock cannot tell a slow
+// app from one that never drew: a build that presents nothing launches FASTER by am start -W
+// (985/945/869 ms against 1502/1009/968 ms, measured on the emulator), because it never pays for
+// presenting. So the outcome is part of the number - an app that never presents reports "no frame",
+// never a small millisecond value - and the number is the app's, not the harness's.
+#ifndef CLOCK_MONOTONIC
+#define CLOCK_MONOTONIC 1
+#endif
+static long long ruu_app_t0_ms = 0;
+static int ruu_app_frame_reported = 0;
+static long long ruu_app_now_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (long long)ts.tv_sec * 1000 + (long long)(ts.tv_nsec / 1000000);
+}
+// Called from the swap that first reaches the display, on the render thread.
+static void ruu_app_report_frame(void) {
+  if (ruu_app_frame_reported || !ruu_app_t0_ms) return;
+  ruu_app_frame_reported = 1;
+  char b[128];
+  snprintf(b, sizeof b, "startup app first frame ms=%lld", ruu_app_now_ms() - ruu_app_t0_ms);
+  __android_log_write(4, "ruu", b);
+}
+// Called when main returns: says "no frame" only if nothing was ever presented.
+static void ruu_app_report_no_frame(void) {
+  if (ruu_app_frame_reported || !ruu_app_t0_ms) return;
+  ruu_app_frame_reported = 1;
+  char b[160];
+  snprintf(b, sizeof b, "startup app no frame ms=%lld (main returned without presenting)", ruu_app_now_ms() - ruu_app_t0_ms);
+  __android_log_write(4, "ruu", b);
+}
 int ruu_run(void) {
 #if defined(RUU_ANDROID)
   ruu_android_set_gfx_dir();
@@ -11817,10 +11849,12 @@ int ruu_run(void) {
   if (_setjmp(ruu_jb)) { ruu_jb_armed = 0; return 1; }
   ruu_jb_armed = 1;
   ruu_step("run: main entered");
+  ruu_app_t0_ms = ruu_app_now_ms();
   main(0, 0);
   ruu_jb_armed = 0;
   ruu_step("run: main returned");
   if (ruu_gfx_auto_present) ruu_gfx_auto_present(); // no-op unless the program drew but never presented
+  ruu_app_report_no_frame();
   return 0;
 }
 #else
@@ -17526,6 +17560,8 @@ int64_t ruu_gfx_swap(void) {
   }
   if (ok) {
     g_fb_dirty = 0; g_gfx_shown_gen = g_gfx_gen; g_frames_presented += 1;
+    // The app's own cold start ends here, at the first frame that actually reached the display.
+    if (g_frames_presented == 1) ruu_app_report_frame();
     // The frame is on the display. Tell the wrapper from the swap itself, once: its launch cover is
     // the only thing between this frame and the user, and it used to learn about it by asking every
     // 100 ms, which is 0-100 ms of a screen that is already drawn. Weak, so a build without the
