@@ -603,6 +603,24 @@ jobs:
             echo "because the emulator is wiped for every run."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # A run that measures nothing must say so. Run 48851678346 was dispatched without probe=true,
+      # reported 29 PASS on the app-drive steps, and skipped every measurement step; at a glance it read
+      # as a run that passed. That is the same defect as a blank capture read as "no growth" - the run
+      # could not tell the reader what it did not do. One summary block fixes it.
+      - name: Say which kind of run this was
+        if: ${{ inputs.probe != 'true' }}
+        run: |
+          set -euo pipefail
+          echo "::notice::this was a delivery-shaped run: probe was not true, so the probe builds and every measurement step were skipped and no numbers were taken"
+          {
+            echo "### This was a delivery-shaped run: no measurements were taken"
+            echo ""
+            echo "probe was not 'true', so the probe APKs were not built and the measurement steps -"
+            echo "the row composite, the class split, the memory slope, the trim, the site attribution"
+            echo "and the presenting-loop attribution - were all skipped. The steps that ran drove the"
+            echo "app and took screenshots. Dispatch with probe=true to get numbers."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Create the AVD
         run: |
           set -euo pipefail
