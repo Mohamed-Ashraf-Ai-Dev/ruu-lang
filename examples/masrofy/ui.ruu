@@ -94,7 +94,16 @@ pub fn has_rtl(s: string) -> bool {
   }
   let v = scan_rtl(s);
   if n < RTL_MEMO as uint64 {
-    rtl_memo_s.push(s);
+    // THE MEMO OWNS ITS COPIES. Pushing `s` here stores the caller's pointer, and the caller's
+    // string is a temporary: every concat-built label on the home screen ends its life at this
+    // function, so the memo was keeping those blocks alive for the whole run. That is what made the
+    // four concat sites (core::day_label, core::fmt_pct, screens::chrome, screens::home) read
+    // freed=0 with live climbing - 7 blocks a frame, 420 a second at 60 frames a second, about 1.5
+    // million an hour on a screen redrawing the same thing. It is also why freeing at those call
+    // sites would have read freed memory on the next frame: the memo was still comparing against it.
+    // With the copy owned here, the caller's block belongs to the caller again and the compiler is
+    // free to release it. The cost is bounded: at most RTL_MEMO blocks, once, at startup.
+    rtl_memo_s.push(string::repeat(s, 1));
     rtl_memo_v.push(if v { 1 } else { 0 });
   }
   return v;
