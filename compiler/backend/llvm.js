@@ -3375,152 +3375,7 @@ export default {
 // own counter, bumped just before the call, and print the totals from a global destructor. It
 // answers "which allocation site runs four million times" from the IR itself, with no symbol
 // table, no sampler and no change to the runtime ABI - so it needs no android or wasm branch.
-const SITES_RT_C = String.raw`
-// Diagnostic only (RUU_SITE_INSTR): live blocks per emitted allocation site. Nothing allocates
-// through here; the instrumented IR calls note() with the block a site just returned and drop()
-// before every free, so the exit dump is the survivor count per site - the number a sampler
-// cannot give, because a sample cannot tell an allocation that is later freed from one that is not.
-#include <stdio.h>
-#include <stdlib.h>
-#define RUUS_CAP (1u<<21)
-#define RUUS_SITES 8192
-static struct { void *p; int id; } ruus_tab[RUUS_CAP];
-static unsigned long long ruus_cnt[RUUS_SITES], ruus_live[RUUS_SITES];
-// A block the table could not record. The table is a registry, not an accumulator: a block that is not
-// in it is invisible to the live walk, so the live column under-counts and says nothing about it. That
-// is the second way this instrument answered confidently and wrongly, after the doubling, and the
-// answer is the same as everywhere else in this tree - say it out loud rather than return a number
-// that looks fine. The count is printed with the table, and a reader that sees it must refuse the
-// live column rather than use it.
-static unsigned long long ruus_lost;
-void ruu_site_drop(void *p);
-void ruu_site_note(void *p, long long id) {
-  if (!p || id < 0 || id >= RUUS_SITES) return;
-  ruus_cnt[id]++;
-  unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
-  for (unsigned i = 0; i < 4096; i++) {
-    unsigned j = (h + i) & (RUUS_CAP - 1);
-    if (ruus_tab[j].p == p) return;
-    if (!ruus_tab[j].p) { ruus_tab[j].p = p; ruus_tab[j].id = (int)id; return; }
-  }
-  ruus_lost++;
-}
-// The runtime frees blocks inside its own C (a Vec that grows frees its old buffer), so the IR
-// alone cannot see every free. free() is defined here to drop the block first: the executable's
-// symbol wins for every object in the link, so the runtime's own frees are counted too.
-extern void __real_free(void *);
-extern void *__real_realloc(void *, unsigned long);
-void __wrap_free(void *p) { ruu_site_drop(p); __real_free(p); }
-void *__wrap_realloc(void *p, unsigned long n) { ruu_site_drop(p); return __real_realloc(p, n); }
 
-void ruu_site_drop(void *p) {
-  if (!p) return;
-  unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
-  for (unsigned i = 0; i < 4096; i++) {
-    unsigned j = (h + i) & (RUUS_CAP - 1);
-    if (ruus_tab[j].p == p) { ruus_tab[j].p = 0; return; }
-    if (!ruus_tab[j].p) return;
-  }
-}
-// Where the table goes. An Android app has no stderr: the process's fd 2 is not the log, so a line
-// written there on a device is discarded and the run looks like an instrument that printed nothing.
-// RUU_ANDROID builds go through the same call the runtime's own print uses, so the table lands in
-// logcat beside the program's lines.
-#ifdef RUU_ANDROID
-extern int __android_log_write(int prio, const char* tag, const char* text);
-#define RUUS_EMIT(line) __android_log_write(4, "ruu", (line))
-#else
-#define RUUS_EMIT(line) fputs((line), stderr)
-#endif
-
-// The table is a function, not only a destructor. An Android app is a library inside an activity and
-// cannot exit, so on a device the destructor never runs and the table would never print: the run
-// would read as an instrument that found no sites. The runtime calls this when the program asks for
-// it, through a weak symbol that is null in a build without the instrument.
-void ruu_site_dump(void) {
-  char line[128];
-  // ruus_live is recomputed from the survivor table on every dump, so it has to be cleared first.
-  // It was not, and every dump ADDED to the previous one: a program that asks for the table and then
-  // exits - which is what memprobe does, because Android cannot run a destructor - printed the sum of
-  // two walks, the one before teardown and the one after. That is what made a site with an identical
-  // allocation count in two runs report a positive live delta between them: not a leak, two walks.
-  for (int i = 0; i < RUUS_SITES; i++) ruus_live[i] = 0;
-  for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p) ruus_live[ruus_tab[i].id]++;
-  for (int i = 0; i < RUUS_SITES; i++) if (ruus_cnt[i] || ruus_live[i]) {
-    snprintf(line, sizeof line, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
-    RUUS_EMIT(line);
-  }
-  // Printed last, and printed whether or not anything was lost, so a reader can tell a clean table
-  // from a truncated one without knowing what the count should have been. A non-zero value means the
-  // live column is a lower bound and no share may be taken from it.
-  snprintf(line, sizeof line, "SITEINSTR lost=%llu cap=%u%s\n", ruus_lost, (unsigned)RUUS_CAP,
-           ruus_lost ? " UNRELIABLE: the survivor table was full, so the live column under-counts" : "");
-  RUUS_EMIT(line);
-}
-
-__attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump(); }
-
-// The runtime asks for the dump through this pointer. It is set here, in a constructor, because a
-// weak symbol reference is not reliable across every link this tree produces: it resolved to null on
-// the Android link, and the device run asked for a table that nothing answered.
-extern void (*ruu_site_hook)(void);
-__attribute__((constructor)) static void ruu_site_install(void) {
-  char line[128];
-  ruu_site_hook = ruu_site_dump;
-  // Say it is alive before it reports anything. Three device runs in a row produced a clean-looking
-  // empty table - stderr not visible on Android, a destructor a killed app never runs, a weak symbol
-  // that resolved to null - and each took a dispatch to diagnose. One line at startup makes that a
-  // glance.
-  snprintf(line, sizeof line, "SITEINSTR installed cap=%u sites_max=%u\n", (unsigned)RUUS_CAP, (unsigned)RUUS_SITES);
-  RUUS_EMIT(line);
-}
-`;
-
-function instrumentSites(ll) {
-  // Every runtime entry point that hands back a heap block, not just the raw allocator: a Vec
-  // buffer comes from vec_from, vec_new, concat and append_local, and those are exactly the
-  // per-frame buffers this tool exists to find.
-  const ALLOCATORS = ['ruu_rt_alloc', 'ruu_rt_vec_new', 'ruu_rt_vec_from', 'ruu_rt_vec_with_cap',
-    'ruu_rt_concat', 'ruu_rt_append_local', 'ruu_rt_vec_push_slot', 'ruu_rt_dyn_box', 'ruu_rt_string_from'];
-  const re = new RegExp(`call ptr @(${ALLOCATORS.join('|')})\\(`);
-  let n = 0;
-  for (const line of ll.split('\n')) if (!/^declare/.test(line) && re.test(line)) n++;
-  const gep = (id) => `getelementptr ([${n} x i64], ptr @ruu_site_counts, i64 0, i64 ${id})`;
-  const out = [];
-  let id = 0;
-  for (const line of ll.split('\n')) {
-    const m = /^\s*(%[-\w.$]+) = call ptr @(?:\w+)\(/.exec(line);
-    if (!/^declare/.test(line) && re.test(line)) {
-      out.push(`  %ruu_site_pre${id} = load i64, ptr ${gep(id)}`);
-      out.push(`  %ruu_site_inc${id} = add i64 %ruu_site_pre${id}, 1`);
-      out.push(`  store i64 %ruu_site_inc${id}, ptr ${gep(id)}`);
-      out.push(line);
-      if (m) out.push(`  call void @ruu_site_note(ptr ${m[1]}, i64 ${id})`);
-      id++;
-      continue;
-    }
-    const f = /call void @ruu_rt_free\(ptr (%[-\w.$]+)\)/.exec(line);
-    if (f && !/^declare/.test(line)) out.push(`  call void @ruu_site_drop(ptr ${f[1]})`);
-    out.push(line);
-  }
-  const dump = [];
-  for (let i = 0; i < n; i++) {
-    dump.push(`  %ruu_site_v${i} = load i64, ptr ${gep(i)}`);
-    dump.push(`  %ruu_site_p${i} = call i32 (ptr, ...) @printf(ptr @.ruu_site_fmt, i64 ${i}, i64 %ruu_site_v${i})`);
-  }
-  return out.join('\n') + `
-@ruu_site_counts = internal global [${n} x i64] zeroinitializer
-@.ruu_site_fmt = private unnamed_addr constant [13 x i8] c"S %lld %lld\\0A\\00"
-declare i32 @printf(ptr, ...)
-declare void @ruu_site_note(ptr, i64)
-declare void @ruu_site_drop(ptr)
-define internal void @ruu_dump_sites() {
-${dump.join('\n')}
-  ret void
-}
-@llvm.global_dtors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @ruu_dump_sites, ptr null }]
-`;
-}
 
 // The runtime C is one translation unit with two worlds: a hand-declared freestanding branch for
 // Android, which has no <time.h>, no <stdio.h> and no bionic header of any kind, and an #else that
@@ -3597,7 +3452,12 @@ function auditFreestanding(zig, rt, dir) {
     const dir = mkdtempSync(join(tmpdir(), 'ruu-llvm-'));
     try {
       const instrSites = !!process.env.RUU_SITE_INSTR;
-      writeFileSync(join(dir, 'program.ll'), (instrSites ? instrumentSites(ll) : ll) + fsRootGlobals(opts));
+      // One text, used for both the compile and the artifact: the file a build ships as program.ll has
+      // to be the IR that was compiled. It was not - the artifact carried the pre-instrument IR - so a
+      // reader checking the shipped IR for the instrument found none and concluded the instrument was
+      // absent from a build that had it.
+      const emittedLl = (instrSites ? instrumentSites(ll) : ll) + fsRootGlobals(opts);
+      writeFileSync(join(dir, 'program.ll'), emittedLl);
       if (instrSites) writeFileSync(join(dir, 'ruu_sites.c'), SITES_RT_C);
       const rtC = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(null, ll) + RUU_RT_C;
       const rtSrc = Buffer.from(rtC, 'utf8');
@@ -3663,7 +3523,7 @@ function auditFreestanding(zig, rt, dir) {
       return {
         backend: this.id,
         files: [
-          { path: 'program.ll', contents: ll },
+          { path: 'program.ll', contents: emittedLl },
           { path: 'program.o', contents: readFileSync(join(dir, 'program.o')) },
           { path: 'program', contents: readFileSync(join(dir, 'program')), mode: 0o755 },
           // The object built from a linked C source ships with the build, beside program.ll and
@@ -4374,6 +4234,191 @@ function keepIrOnFailure(dir) {
   return kept.length ? `; RUU_KEEP_IR kept the IR at ${kept[0]}` : `; RUU_KEEP_IR kept nothing: ${dir} held no program.ll`;
 }
 
+const SITES_RT_C = String.raw`
+// Diagnostic only (RUU_SITE_INSTR): live blocks per emitted allocation site. Nothing allocates
+// through here; the instrumented IR calls note() with the block a site just returned and drop()
+// before every free, so the exit dump is the survivor count per site - the number a sampler
+// cannot give, because a sample cannot tell an allocation that is later freed from one that is not.
+// Freestanding on Android: no header of any kind, the same configuration the runtime's own C
+// compiles in (auditFreestandingRun). <stdio.h> here was the whole reason this file had never been
+// compiled for the phone - the site instrument was built into host binaries only.
+#ifdef RUU_ANDROID
+extern int __android_log_write(int prio, const char *tag, const char *text);
+#else
+#include <stdio.h>
+#include <stdlib.h>
+#endif
+#define RUUS_CAP (1u<<21)
+#define RUUS_SITES 8192
+static struct { void *p; int id; } ruus_tab[RUUS_CAP];
+static unsigned long long ruus_cnt[RUUS_SITES], ruus_live[RUUS_SITES];
+// A block the table could not record. The table is a registry, not an accumulator: a block that is not
+// in it is invisible to the live walk, so the live column under-counts and says nothing about it. That
+// is the second way this instrument answered confidently and wrongly, after the doubling, and the
+// answer is the same as everywhere else in this tree - say it out loud rather than return a number
+// that looks fine. The count is printed with the table, and a reader that sees it must refuse the
+// live column rather than use it.
+static unsigned long long ruus_lost;
+void ruu_site_drop(void *p);
+void ruu_site_note(void *p, long long id) {
+  if (!p || id < 0 || id >= RUUS_SITES) return;
+  ruus_cnt[id]++;
+  unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
+  for (unsigned i = 0; i < 4096; i++) {
+    unsigned j = (h + i) & (RUUS_CAP - 1);
+    if (ruus_tab[j].p == p) return;
+    if (!ruus_tab[j].p) { ruus_tab[j].p = p; ruus_tab[j].id = (int)id; return; }
+  }
+  ruus_lost++;
+}
+// The runtime frees blocks inside its own C (a Vec that grows frees its old buffer), so the IR
+// alone cannot see every free. free() is defined here to drop the block first: the executable's
+// symbol wins for every object in the link, so the runtime's own frees are counted too.
+extern void __real_free(void *);
+extern void *__real_realloc(void *, unsigned long);
+void __wrap_free(void *p) { ruu_site_drop(p); __real_free(p); }
+void *__wrap_realloc(void *p, unsigned long n) { ruu_site_drop(p); return __real_realloc(p, n); }
+
+void ruu_site_drop(void *p) {
+  if (!p) return;
+  unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
+  for (unsigned i = 0; i < 4096; i++) {
+    unsigned j = (h + i) & (RUUS_CAP - 1);
+    if (ruus_tab[j].p == p) { ruus_tab[j].p = 0; return; }
+    if (!ruus_tab[j].p) return;
+  }
+}
+// Where the table goes. An Android app has no stderr: the process's fd 2 is not the log, so a line
+// written there on a device is discarded and the run looks like an instrument that printed nothing.
+// RUU_ANDROID builds go through the same call the runtime's own print uses, so the table lands in
+// logcat beside the program's lines.
+#ifdef RUU_ANDROID
+extern int __android_log_write(int prio, const char* tag, const char* text);
+#define RUUS_EMIT(line) __android_log_write(4, "ruu", (line))
+#else
+#define RUUS_EMIT(line) fputs((line), stderr)
+#endif
+
+// No snprintf on the Android side, because freestanding has no <stdio.h>: two integer printers
+// cover every field this table writes, and the same code builds the line on both targets.
+static char *ruus_puts(char *o, const char *s) { while (*s) *o++ = *s++; return o; }
+static char *ruus_put_u64(char *o, unsigned long long v) {
+  char t[24]; int n = 0;
+  do { t[n++] = (char)('0' + (int)(v % 10u)); v /= 10u; } while (v);
+  while (n) *o++ = t[--n];
+  return o;
+}
+
+// The table is a function, not only a destructor. An Android app is a library inside an activity and
+// cannot exit, so on a device the destructor never runs and the table would never print: the run
+// would read as an instrument that found no sites. The runtime calls this when the program asks for
+// it, through a weak symbol that is null in a build without the instrument.
+void ruu_site_dump(void) {
+  char line[128];
+  // ruus_live is recomputed from the survivor table on every dump, so it has to be cleared first.
+  // It was not, and every dump ADDED to the previous one: a program that asks for the table and then
+  // exits - which is what memprobe does, because Android cannot run a destructor - printed the sum of
+  // two walks, the one before teardown and the one after. That is what made a site with an identical
+  // allocation count in two runs report a positive live delta between them: not a leak, two walks.
+  for (int i = 0; i < RUUS_SITES; i++) ruus_live[i] = 0;
+  for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p) ruus_live[ruus_tab[i].id]++;
+  for (int i = 0; i < RUUS_SITES; i++) if (ruus_cnt[i] || ruus_live[i]) {
+    char *o = ruus_puts(line, "SITELIVE ");
+    o = ruus_put_u64(o, (unsigned long long)i);
+    o = ruus_puts(o, " total=");
+    o = ruus_put_u64(o, ruus_cnt[i]);
+    o = ruus_puts(o, " live=");
+    o = ruus_put_u64(o, ruus_live[i]);
+    o = ruus_puts(o, "\n");
+    *o = 0;
+    RUUS_EMIT(line);
+  }
+  // Printed last, and printed whether or not anything was lost, so a reader can tell a clean table
+  // from a truncated one without knowing what the count should have been. A non-zero value means the
+  // live column is a lower bound and no share may be taken from it.
+  {
+    char *o = ruus_puts(line, "SITEINSTR lost=");
+    o = ruus_put_u64(o, ruus_lost);
+    o = ruus_puts(o, " cap=");
+    o = ruus_put_u64(o, (unsigned long long)(unsigned)RUUS_CAP);
+    o = ruus_puts(o, ruus_lost ? " UNRELIABLE: the survivor table was full, so the live column under-counts" : "");
+    o = ruus_puts(o, "\n");
+    *o = 0;
+    RUUS_EMIT(line);
+  }
+}
+
+__attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump(); }
+
+// The runtime asks for the dump through this pointer. It is set here, in a constructor, because a
+// weak symbol reference is not reliable across every link this tree produces: it resolved to null on
+// the Android link, and the device run asked for a table that nothing answered.
+extern void (*ruu_site_hook)(void);
+__attribute__((constructor)) static void ruu_site_install(void) {
+  char line[128];
+  ruu_site_hook = ruu_site_dump;
+  // Say it is alive before it reports anything. Three device runs in a row produced a clean-looking
+  // empty table - stderr not visible on Android, a destructor a killed app never runs, a weak symbol
+  // that resolved to null - and each took a dispatch to diagnose. One line at startup makes that a
+  // glance.
+  {
+    char *o = ruus_puts(line, "SITEINSTR installed cap=");
+    o = ruus_put_u64(o, (unsigned long long)(unsigned)RUUS_CAP);
+    o = ruus_puts(o, " sites_max=");
+    o = ruus_put_u64(o, (unsigned long long)(unsigned)RUUS_SITES);
+    o = ruus_puts(o, "\n");
+    *o = 0;
+    RUUS_EMIT(line);
+  }
+}
+`;
+
+function instrumentSites(ll) {
+  // Every runtime entry point that hands back a heap block, not just the raw allocator: a Vec
+  // buffer comes from vec_from, vec_new, concat and append_local, and those are exactly the
+  // per-frame buffers this tool exists to find.
+  const ALLOCATORS = ['ruu_rt_alloc', 'ruu_rt_vec_new', 'ruu_rt_vec_from', 'ruu_rt_vec_with_cap',
+    'ruu_rt_concat', 'ruu_rt_append_local', 'ruu_rt_vec_push_slot', 'ruu_rt_dyn_box', 'ruu_rt_string_from'];
+  const re = new RegExp(`call ptr @(${ALLOCATORS.join('|')})\\(`);
+  let n = 0;
+  for (const line of ll.split('\n')) if (!/^declare/.test(line) && re.test(line)) n++;
+  const gep = (id) => `getelementptr ([${n} x i64], ptr @ruu_site_counts, i64 0, i64 ${id})`;
+  const out = [];
+  let id = 0;
+  for (const line of ll.split('\n')) {
+    const m = /^\s*(%[-\w.$]+) = call ptr @(?:\w+)\(/.exec(line);
+    if (!/^declare/.test(line) && re.test(line)) {
+      out.push(`  %ruu_site_pre${id} = load i64, ptr ${gep(id)}`);
+      out.push(`  %ruu_site_inc${id} = add i64 %ruu_site_pre${id}, 1`);
+      out.push(`  store i64 %ruu_site_inc${id}, ptr ${gep(id)}`);
+      out.push(line);
+      if (m) out.push(`  call void @ruu_site_note(ptr ${m[1]}, i64 ${id})`);
+      id++;
+      continue;
+    }
+    const f = /call void @ruu_rt_free\(ptr (%[-\w.$]+)\)/.exec(line);
+    if (f && !/^declare/.test(line)) out.push(`  call void @ruu_site_drop(ptr ${f[1]})`);
+    out.push(line);
+  }
+  const dump = [];
+  for (let i = 0; i < n; i++) {
+    dump.push(`  %ruu_site_v${i} = load i64, ptr ${gep(i)}`);
+    dump.push(`  %ruu_site_p${i} = call i32 (ptr, ...) @printf(ptr @.ruu_site_fmt, i64 ${i}, i64 %ruu_site_v${i})`);
+  }
+  return out.join('\n') + `
+@ruu_site_counts = internal global [${n} x i64] zeroinitializer
+@.ruu_site_fmt = private unnamed_addr constant [13 x i8] c"S %lld %lld\\0A\\00"
+declare i32 @printf(ptr, ...)
+declare void @ruu_site_note(ptr, i64)
+declare void @ruu_site_drop(ptr)
+define internal void @ruu_dump_sites() {
+${dump.join('\n')}
+  ret void
+}
+@llvm.global_dtors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @ruu_dump_sites, ptr null }]
+`;
+}
+
 function crossEmit(zig, ll, target, opts, prof) {
   if (prof.lto && (target.kind === 'android' || target.windows || target.macos)) throw new UnsupportedByBackend('llvm', null, `--lto is not supported for the ${target.name} target yet`);
   const dir = mkdtempSync(join(tmpdir(), 'ruu-cross-'));
@@ -4400,7 +4445,10 @@ function crossEmit(zig, ll, target, opts, prof) {
     // IR is instrumented here, and ruu_sites.o is compiled and linked below - all of it only when the
     // flag is set, so a build without it is the build it was.
     const instrSitesX = !!process.env.RUU_SITE_INSTR;
-    writeFileSync(join(dir, 'program.ll'), (instrSitesX ? instrumentSites(ll) : ll) + fsRootGlobals(opts));
+    // The artifact and the compile share one text, for the reason given on the host path: the shipped
+    // program.ll was the pre-instrument IR, so the instrument looked absent from a build that had it.
+    const emittedLlX = (instrSitesX ? instrumentSites(ll) : ll) + fsRootGlobals(opts);
+    writeFileSync(join(dir, 'program.ll'), emittedLlX);
     if (instrSitesX) writeFileSync(join(dir, 'ruu_sites.c'), SITES_RT_C);
     let rt = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(target, ll) + RUU_RT_C;
     if (target.kind === 'android') {
@@ -4474,7 +4522,10 @@ function crossEmit(zig, ll, target, opts, prof) {
       ? (target.abi === 'x86_64' || process.env.RUU_TEST_FORCE_EMUTLS ? ['-femulated-tls'] : ['-fno-emulated-tls'])
       : [];
     run(['cc', ...cflags, ...tlsFlags, ...macSafe(prof.irFlags), '-c', 'program.ll', '-o', 'program.o']);
-    if (instrSitesX) run(['cc', ...cflags, ...tlsFlags, prof.optFlag, '-c', 'ruu_sites.c', '-o', 'ruu_sites.o']);
+    // ...defs, because this translation unit now has a freestanding branch: without -DRUU_ANDROID it
+    // takes the host side, includes <stdio.h>, and the Android cross compile fails on that include -
+    // which is how the site instrument failed to build for the phone in the first place.
+    if (instrSitesX) run(['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', 'ruu_sites.c', '-o', 'ruu_sites.o']);
     const rtDirX = rtCacheDir(zig, ['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrcX, includeRoots(target.kind === 'android' ? ANDROID_RUNTIME_INCLUDE_ROOTS : RUNTIME_INCLUDE_ROOTS));
     const rtObjX = join(rtDirX, 'ruu_rt.o');
     const rtTmpX = join(rtDirX, `ruu_rt.${process.pid}.o`);
@@ -4531,7 +4582,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       run([textLibsX.length ? 'c++' : 'cc', '-target', target.triple, ...(target.windows ? [...(prof.strip ? ['-Wl,--strip-all'] : []), ...(prof.lto ? ['-flto'] : []), '-lws2_32', '-lbcrypt'] : [...prof.pie, ...prof.ldflags]), 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibsX, ...sqlLibs, '-o', outName]);
     }
     files = [
-      { path: 'program.ll', contents: ll },
+      { path: 'program.ll', contents: emittedLlX },
       { path: outName, contents: readFileSync(join(dir, outName)), mode: target.kind === 'exe' ? 0o755 : undefined },
     ];
     const note = target.kind === 'android'
