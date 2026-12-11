@@ -3431,6 +3431,12 @@ extern int __android_log_write(int prio, const char* tag, const char* text);
 // it, through a weak symbol that is null in a build without the instrument.
 void ruu_site_dump(void) {
   char line[128];
+  // ruus_live is recomputed from the survivor table on every dump, so it has to be cleared first.
+  // It was not, and every dump ADDED to the previous one: a program that asks for the table and then
+  // exits - which is what memprobe does, because Android cannot run a destructor - printed the sum of
+  // two walks, the one before teardown and the one after. That is what made a site with an identical
+  // allocation count in two runs report a positive live delta between them: not a leak, two walks.
+  for (int i = 0; i < RUUS_SITES; i++) ruus_live[i] = 0;
   for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p) ruus_live[ruus_tab[i].id]++;
   for (int i = 0; i < RUUS_SITES; i++) if (ruus_cnt[i] || ruus_live[i]) {
     snprintf(line, sizeof line, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
