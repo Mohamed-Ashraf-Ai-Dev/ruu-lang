@@ -8,6 +8,23 @@ import shape;
 import core;
 import android;
 
+// The present path, declared here exactly as main.ruu declares it: the app's frame does not end with the
+// paint. It uploads the canvas to the surface with blit_rect and then swaps, and both cross into the
+// platform. A probe that draws and never presents is not the app's frame loop, so the per-frame growth it
+// measured was the growth of a draw call and not of a frame.
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+// The frame the app actually presents: paint, upload, swap.
+fn present() {
+  unsafe {
+    ruu_gfx_blit_rect(0, 0, ruu_gfx_width(), ruu_gfx_height());
+    ruu_gfx_swap();
+  }
+}
+
 // /proc/self/statm: "size resident shared text lib data dt", in 4 KB pages. Printed raw and
 // parsed outside the app so the probe does not depend on a parser that may not exist.
 fn rss_raw() -> string {
@@ -95,6 +112,7 @@ fn main() {
   var i: int64 = 0;
   while i < frames {
     app::frame(&mut c, &fo, &a, 360, 687);
+    present();
     i += 1;
     // rss_raw() is on every line, not only at the start: the slope is the difference between two
     // frame counts, and a probe that prints memory once cannot be subtracted from anything. The
@@ -119,6 +137,7 @@ fn main() {
     var j: int64 = 0;
     while j < 200 {
       app::frame(&mut c, &fo, &a, 360, 687);
+      present();
       j += 1;
       if j % 100 == 0 {
         print("mem trim frame " + to_string(frames + j) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
