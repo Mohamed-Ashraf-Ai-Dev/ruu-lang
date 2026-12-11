@@ -48,6 +48,9 @@ const SHAPES = [
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
   { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
+  { shape: 'tuplefield', expect: 'freed', what: 'a tuple literal in a struct field and a tuple field from a binding' },
+  { shape: 'vecfield', expect: 'freed', what: 'a Vec bound to a call and stored in a struct field' },
+  { shape: 'retstruct', expect: 'freed', what: 'a struct returned with an owned field: string, Vec and tuple' },
 ];
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-leakcheck-'));
