@@ -802,7 +802,7 @@ const nc = nodeMods ? nodeMods[0] : unavailable('crypto', 'this crypto primitive
 const hostCp = IS_NODE ? await import('node:child_process') : null;
 const hostFs = nodeMods ? nodeMods[1] : unavailable('fs', 'there is no filesystem in the browser build');
 const hostPath = nodeMods ? nodeMods[2] : unavailable('fs', 'there is no filesystem in the browser build');
-const { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync } = hostFs;
+const { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, readlinkSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync } = hostFs;
 const { resolve, join, basename, dirname, sep, isAbsolute } = hostPath;
 
 const utf8Encoder = new TextEncoder();
@@ -2929,7 +2929,10 @@ const realInsideRoot = (abs, root) => {
     const rest = [];
     let cur = p;
     for (;;) {
-      try { return join(realpathSync(cur), ...rest.reverse()); } catch {
+      try { return join(realpathSync(cur), ...rest.reverse()); } catch (e) {
+        if (e && e.code === 'ELOOP') {
+          throw new BadArg('fs::io', `too many links while resolving: ${p} (a cyclic link, or a chain longer than 40)`);
+        }
         try { if (lstatSync(cur).isSymbolicLink()) return null; } catch { /* not there */ }
         const d = dirname(cur);
         if (d === cur) return p;
@@ -2950,6 +2953,18 @@ const fullPath = (p, what) => {
     throw new BadArg('fs::outside_root', `path escapes the filesystem root: ${raw}`);
   }
   return abs;
+};
+
+// The last component as it sits, with the parent confined: reporting a link is not following it,
+// so a link whose target is outside the root is still a link here and the refusal belongs to the
+// call that follows it.
+const finalPath = (p, what) => {
+  const raw = checkPath(p, what);
+  const cut = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf(sep));
+  const name = cut < 0 ? raw : raw.slice(cut + 1);
+  if (name === '' || name === '.' || name === '..') return fullPath(raw, what);
+  if (cut === 0) return fullPath(raw, what); // an absolute path keeps the whole-path rule
+  return resolve(fullPath(cut < 0 ? '.' : raw.slice(0, cut), what), name);
 };
 
 const textPath = (p, what) => {
@@ -3007,6 +3022,27 @@ const ioNatives = {
     stdinState.at = text.length;
     return okRes(rest ?? '');
   }),
+};
+
+// The temp directory inside the root, created on first use, with the one condition the doc states:
+// a path that exists and is not a directory is fs::not_a_dir, not a place that cannot hold a file.
+// One helper for all three temp natives, because three copies of this logic is how the js backend
+// came to answer fs::not_found from fs::temp_cleanup on a root that had not used the temp directory
+// yet while the interpreter and both native backends answered 0.
+const tempDirInsideRoot = () => {
+  const dir = fullPath('.ruu-tmp');
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch (e) {
+    if (!e || e.code !== 'EEXIST') throw e;
+  }
+  const st = lstatSync(dir);
+  if (!st.isDirectory()) {
+    const e = new Error('the temp path exists and is not a directory: .ruu-tmp');
+    e.code = 'ENOTDIR';
+    throw e;
+  }
+  return dir;
 };
 
 const fsNatives = {
@@ -3089,6 +3125,60 @@ const fsNatives = {
       return { $vec: names };
     });
   }),
+  // The parent is confined, the last component is not resolved through: a link is reported as a
+  // link even when its target is outside the root, and the refusal belongs to the call that
+  // follows it (std/filesystem.js has the same helper).
+  'fs::entry_kind': safeNative((p) => {
+    const path = finalPath(p);
+    return attempt(p, () => {
+      const st = lstatSync(path);
+      if (st.isSymbolicLink()) return 'link';
+      if (st.isDirectory()) return 'dir';
+      if (st.isFile()) return 'file';
+      return 'other';
+    });
+  }),
+  'fs::read_link': safeNative((p) => {
+    const path = finalPath(p);
+    return attempt(p, () => readlinkSync(path));
+  }),
+  // Inside the root, for the reason std/filesystem.js gives: one rule, no capability.
+  'fs::temp_dir': safeNative(() => attempt('.ruu-tmp', () => tempDirInsideRoot())),
+  'fs::temp_file': safeNative((prefix) => {
+    if (typeof prefix !== 'string') throw new BadArg('std::bad_arg', 'prefix must be a string');
+    if (prefix.length === 0) throw new BadArg('std::bad_arg', 'prefix must not be empty');
+    if (prefix === '.' || prefix === '..' || prefix.includes('/') || prefix.includes('\\') || prefix.includes('\0')) {
+      throw new BadArg('std::bad_arg', 'prefix must be a plain file name, with no slash');
+    }
+    return attempt(prefix, () => {
+      const dir = tempDirInsideRoot();
+      for (let n = 0; n < 1000; n++) {
+        const cand = `${dir}/${prefix}-${n}.tmp`;
+        try {
+          writeFileSync(cand, '', { flag: 'wx' });
+          return cand;
+        } catch (e) {
+          if (!e || e.code !== 'EEXIST') throw e;
+        }
+      }
+      throw new Error('no free temp name for this prefix');
+    });
+  }),
+  // Files and links only, for the reason std/filesystem.js gives: the helper removes what it made.
+  // It goes through the temp directory helper, so a root that has not used the temp directory yet
+  // answers 0 rather than fs::not_found: three backends already did, and a cleanup that answers a
+  // different thing on the fourth is the defect the differential sweep found.
+  'fs::temp_cleanup': safeNative(() => attempt('.ruu-tmp', () => {
+    const dir = tempDirInsideRoot();
+    let removed = 0;
+    for (const name of readdirSync(dir)) {
+      const p = `${dir}/${name}`;
+      if (lstatSync(p).isDirectory()) continue;
+      rmSync(p);
+      removed += 1;
+    }
+    return BigInt(removed);
+  })),
   'fs::create_dir': safeNative((p) => {
     const path = fullPath(p);
     return attempt(p, () => { mkdirSync(path); return undefined; });
@@ -3329,6 +3419,42 @@ const osNatives = {
     return undefined;
   }),
   'os::platform': safeNative(() => platformName()),
+  // The working directory a relative path resolves against. A browser build has none: the answer
+  // there is the error, not a guess.
+  'os::cwd': safeNative(() => {
+    const p = globalThis.process;
+    if (!p || typeof p.cwd !== 'function') return errRes('os::no_cwd', 'this build has no working directory');
+    try {
+      return okRes(p.cwd());
+    } catch (e) {
+      return errRes('os::no_cwd', `cannot read the working directory: ${e && e.message ? e.message : String(e)}`);
+    }
+  }),
+  // HOME, then USERPROFILE, then HOMEDRIVE + HOMEPATH: the same three variables the interpreter
+  // reads, and read here rather than through os::env so no capability is needed for a path.
+  'os::home_dir': safeNative(() => {
+    const e = globalThis.ruuHost ? (globalThis.ruuHost.env ?? {}) : (globalThis.process && globalThis.process.env) || {};
+    if (e.HOME) return String(e.HOME);
+    if (e.USERPROFILE) return String(e.USERPROFILE);
+    return e.HOMEDRIVE && e.HOMEPATH ? String(e.HOMEDRIVE) + String(e.HOMEPATH) : null;
+  }),
+  // What the host reports: the browser's hardwareConcurrency, else node's parallelism, else 1.
+  'os::cpu_count': safeNative(() => {
+    const nav = globalThis.navigator;
+    if (nav && typeof nav.hardwareConcurrency === 'number' && nav.hardwareConcurrency > 0) return BigInt(nav.hardwareConcurrency);
+    try {
+      const os = nodeRequire('node:os');
+      if (typeof os.availableParallelism === 'function') return BigInt(os.availableParallelism());
+      const c = os.cpus();
+      return BigInt(Array.isArray(c) && c.length ? c.length : 1);
+    } catch {
+      return 1n;
+    }
+  }),
+  'os::monotonic_ms': safeNative(() => {
+    const perf = globalThis.performance;
+    return BigInt(Math.floor(perf && typeof perf.now === 'function' ? perf.now() : Date.now()));
+  }),
 };
 
 export function osCall(name, args, where) {

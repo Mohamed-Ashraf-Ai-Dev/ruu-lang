@@ -518,3 +518,58 @@ Limits, stated plainly:
 - `-fcf-protection` leaves no `.note.gnu.property` in the final file (the linker drops it because `program.o` is built from IR), so the kernel will not enforce CET for the process. The landing pads are present in the code.
 - On the Android `.so` and the Windows `.exe` only the optimization level, `-g` and symbol stripping of a mode apply. The js backend ignores `--mode` and `--lto` and says so. The wasm backend takes `--mode=debug` (keep the debug sections and the name section) against every other mode (strip them), still applies none of a mode's other flags, and says so for `--lto` and for modes other than `debug` and `release`. The `audit` gate still runs for both.
 - Hardening makes exploitation harder. It does not stop someone reverse engineering a binary: a stripped native Ruu program can still be disassembled, and its strings are readable.
+
+### What `__wasi__` excludes, and what that cost
+
+The runtime C is one translation unit for every target, so the parts wasi cannot have are compiled
+out behind `#if !defined(__wasi__)`. There are twenty-one such sites, and the table below has one row for each: eleven platform
+differences, seven defences, and three that together made one hole, now fixed. The verdict for each
+is here so the next person does not re-litigate them one at a time, and the counts are written out
+so a reader's arithmetic closes without having to ask. **difference** is a legitimate platform
+difference with a sentence saying why; **defence** is code excluded because the generator already
+refuses that namespace on wasm, before the C is reached.
+
+| Site | What it guards | Verdict |
+|---|---|---|
+| `net_close_all` declaration | the socket cleanup routine | defence: `net::` is refused at build time on wasm |
+| `errno.h`/`signal.h`/`unistd.h` | the POSIX process surface | difference: wasi-libc has none of it, and nothing below needs what it drops |
+| `getentropy` declaration | the entropy source | difference: wasi has `getentropy`; `crypto::` is not weaker there |
+| `getentropy` call | crypto entropy | difference: same site, the use |
+| `SIGPIPE` ignored | the broken-pipe signal | difference: wasm has no signals, so there is nothing to ignore |
+| `os::sleep` | blocking for a while | difference: a module cannot block the host's clock, so it returns at once |
+| `os::platform` | the platform's name | difference: it answers `wasm`, which is the point of the function |
+| `os::cwd` | the working directory | difference: a module has no filesystem of its own, so it answers `Err(os::no_cwd)` |
+| `/sys` cpu parser | `os::cpu_count` on Linux | difference: it answers 1, because a module without shared memory runs on one core |
+| `os::cpu_count` | the processor count | difference: same rule, the answer |
+| `process::` | starting a child | defence: refused at build time, wasm has no processes |
+| `ffi::` | dynamic loading | defence: refused at build time, wasm has no `dlopen` |
+| `net::` | sockets and TLS | defence: refused at build time, wasm has no sockets |
+| `sqlite3.h` include | the SQLite engine | defence: `sql::` is refused at build time |
+| sqlite/net cleanup calls | closing handles at exit | defence: nothing to close |
+| sqlite statement cleanup | finalizing statements | defence: same |
+| `RUU_CWD` read, root | the sandbox root | difference: `node:wasi` has no working directory, so the loader passes one |
+| `RUU_CWD` read, second path | the root again, for a relative path | difference: same |
+| `fs_real` (POSIX realpath) | the link-aware resolver | **hole, fixed**: wasi has no realpath, so the resolver was not compiled at all |
+| `fs_real_inside` | the check that the resolved path stays in the root | **hole, fixed**: this is the guard that was absent |
+| the `fs_real_inside` call in `fs_abs` | the call that applied the check | **hole, fixed**: the call skipped the check on wasm |
+
+What the table encodes: a **defence** row is safe only because the generator refuses that namespace
+at build time, before the C is reached. The `#if` is a second line of defence standing where a
+first one should be; the refusal is the first. `tests/wasm_refusals.test.js` holds the two
+together by asserting each refusal's own message (its `E-BACKEND` code, the name it names and the
+reason it gives, never "the build failed"), so the day a refusal stops being emitted, the guard
+does not quietly become the only barrier.
+
+**The one hole, and the fix.** `fs_real_inside` and its one call site were compiled out under
+`__wasi__`, because `fs_real` is POSIX `realpath` and wasi has none. On wasm the sandbox root
+check was therefore textual only, and a symlink inside the root that pointed outside it was
+followed: `fs::read_text` read a file the sandbox said it could not reach, while the interpreter,
+the js backend and the native builds answered `fs::outside_root`. The fix is not a workaround for
+a missing guard, it is the resolver wasi never had: a component walk that `readlink`s each
+component, bounded at 40 hops (the number POSIX allows a symlink chain before it gives up with
+`ELOOP`), refusing with `fs::io` at the cap so a cyclic link is a refusal and not a hang. A cyclic
+link reads as `fs::io` on every backend, the native ones included. The cost is stated where it is
+paid: a wasm build walks the components of every path; the interpreter, the js backend and the
+native builds ask `realpath` and do not. Severity caveat, kept because it is true: with a single
+preopened directory the host refuses the read anyway, but under the loader this tree generates for
+`node:wasi` the read went through, so the module cannot leave this to the host.
