@@ -2695,6 +2695,15 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
   return ok && seen > 0;
 }
 
+// Natives that read a string and hand back a NUMBER: the block they read cannot leave the frame
+// through them, so a local read only through one of these may still be freed at scope end. This is a
+// list and not a wildcard on purpose - string::trim, string::to_upper, string::slice and their
+// relatives return a string, and freeing the source under one of them is a use-after-free waiting for
+// the day the result is a view rather than a copy. The two names here are the ones the same pass
+// already treats as reads at the READ_CALLS site, so the file does not hold two opinions about
+// string::byte_len.
+const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len']);
+
 function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
@@ -2711,6 +2720,8 @@ function onlyPlainReads(name, nodes, argOk = null) {
       // still owns the block, so the mention is a plain read and the scope-end free stays.
       n.args.forEach((a, i) => { if (isS(a) && argOk(n.callee.segments[0], i)) allowed++; });
     }
+    else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+      && STRING_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
     else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
