@@ -10330,6 +10330,10 @@ FnGen.prototype.call = function (e) {
       let v = this.expr(shared ? a.operand : a);
       // A reference held in a local or a parameter is the address of the slot that holds the Vec, Map,
       // StrMap or StrSet pointer; the native wants the pointer itself, so load it.
+      // A json getter takes `&JsonValue`, so the checker places a borrow for a place argument
+      // and an explicit `&doc` is a reference too. The native wants the boxed value itself, so
+      // read through the reference first, the way a &Vec argument is read through below.
+      if (n.args[i] === 'ptr' && t.fn.startsWith('json::')) while (v.ty?.k === 'ref') v = this.derefV(v, a);
       if (n.args[i] === 'ptr') {
         // &&Vec (a ref to a ref) is checked by auto-deref; peel every level down to the block.
         let core = v.ty; while (core?.k === 'ref') core = core.inner;
