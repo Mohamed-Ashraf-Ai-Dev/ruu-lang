@@ -1622,7 +1622,10 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // binding gave the block up and the field is the only owner left. A Vec copied into the field
       // is a different block and stays out of this rule, which is what freshFieldValue decides.
       const movedIn = src.type === 'Path';
-      if (!isFreshVecNewInit(src) && !proofBacked && !movedIn && !(src.type === 'Path' && freshFieldValue(g, src, 0))) return;
+      // A Vec field whose value is a call: the callee hands back a block and buffer the caller owns
+      // (freshVecReturn is the same proof the Let path asks), so the field frees them with the struct.
+      const callIn = src.type === 'Call' && !!freshVecReturn(g, g.fnByName?.get(qkey(g, src.callee?.segments ?? [])), 0);
+      if (!isFreshVecNewInit(src) && !proofBacked && !movedIn && !callIn && !(src.type === 'Path' && freshFieldValue(g, src, 0))) return;
       // A Vec of structs whose elements own array fields: the element block is not the whole value,
       // so the field needs the element-fields free. The proof has to be stronger than for a Vec of
       // scalars, because an element built somewhere else would have its fields freed here: the field
@@ -2701,6 +2704,10 @@ function freshFieldValue(g, v, depth) {
       // string field was refused by freshStructReturn because this case only knew the struct proof,
       // so the caller got no free list at all and the struct and its string leaked once per call.
       if (String(typeName(v.ty) ?? v.ty?.name ?? '') === 'string') return true;
+      // A call that returns a Vec the caller owns: freshVecReturn is the predicate the Let path
+      // already uses to mark a Vec binding freeable, so it is asked here rather than reimplemented.
+      if (/^Vec</.test(String(typeName(v.ty) ?? v.ty?.name ?? ''))
+        && freshVecReturn(g, g.fnByName?.get(qkey(g, v.callee.segments)), depth + 1)) return true;
       return !!freshStructReturn(g, g.fnByName?.get(qkey(g, v.callee.segments)), depth + 1);
     }
     case 'Path': {
