@@ -1,0 +1,25 @@
+// A STRING LOCAL BUILT AND REASSIGNED INSIDE A CALLEE. One shape call per iteration, n from argv.
+// The rule: an assignment to a string binding drops the value it replaces. The payload is FIXED at
+// six digits, so the byte figure is a per-call cost and not a function of the loop counter: an
+// earlier version used to_string(i) on the iteration index, whose length grows from 1 to 7 bytes
+// across the range, and a floor taken from that would pass or fail depending on where it was read.
+//
+// This is the class the allocation-site counter cannot see at all: the character buffer is
+// allocated by the runtime, not through ruu_rt_alloc, so its site count is flat at 0 while the
+// malloc counter sees the buffer.
+fn callee_string(i: int32) -> int32 {
+  var s: string = "x";
+  s = to_string(100000 + (i % 900000));
+  return string::byte_len(s) as int32;
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0;
+  var acc: int32 = 0;
+  while i < n { acc += callee_string(i); i += 1; }
+  if acc == 0 { print("never"); }
+  print("done callee-local-string {n}");
+  return core::ok(());
+}
