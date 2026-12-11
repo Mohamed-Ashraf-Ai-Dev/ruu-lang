@@ -2,8 +2,8 @@
 // fresh Vec per iteration, then the Vec and the element go out of scope. The element's inner Vec holds
 // two elements, so the count follows that buffer: 4.00 blocks / 112.00 B per iteration here, and 3.00
 // blocks / 48.00 B with the two pushes removed. The difference is what proves the counter is measuring
-// the element's storage rather than a constant. Open: the element walk frees the outer Vec's block and
-// not what the element itself owns.
+// the element's storage rather than a constant. FIXED: the element walk now recurses into a nested
+// struct field, so this reads flat; the numbers above are what it read before that change.
 struct In {
   v: Vec<uint32>,
 }
