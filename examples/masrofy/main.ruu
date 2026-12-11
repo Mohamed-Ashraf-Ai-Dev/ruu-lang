@@ -588,9 +588,27 @@ fn main() {
     // The sleep is measured, not assumed: it is the one part of the period the app chose to spend, and
     // a period that is mostly this is a loop that sleeps through its own frame rather than a frame that
     // costs 54 ms. It is printed as wait_ms on the next painted frame's line.
+    //
+    // The sleep is the REMAINDER of the frame interval, not a fixed 16 ms added on top of the work. A fixed
+    // sleep paces the loop at work plus 16, so a frame that costs 34 ms of work ran at 51 ms and could not
+    // have run faster than 50: the interval was being added to the frame instead of the frame being fitted
+    // into the interval. Sleeping max(0, 16 - work) targets one frame every 16 ms and never asks for a
+    // negative sleep. The floor of 1 ms stops a frame that overran the interval from spinning with no
+    // pause at all, and it is proved rather than asserted: a frame whose work reached the interval prints
+    // the sleep it actually took, next to the work, on the same line.
     let t_sleep = time::now_millis();
     if slow { unsafe { ruu_gfx_sleep(100); } }
-    else { unsafe { ruu_gfx_sleep(16); } }
+    else {
+      let pace_ms: int64 = 16;
+      let work_ms: int64 = t_sleep - iter0;
+      var nap: int64 = pace_ms - work_ms;
+      if nap < 1 { nap = 1; }
+      unsafe { ruu_gfx_sleep(nap); }
+      if work_ms >= pace_ms {
+        print("masrofy pace floor work_ms " + to_string(work_ms) + " asked_ms " + to_string(nap)
+          + " slept_ms " + to_string(time::now_millis() - t_sleep) + " screen " + to_string(a.screen));
+      }
+    }
     prev_wait = time::now_millis() - t_sleep;
   }
 }
