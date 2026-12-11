@@ -204,6 +204,14 @@ if (doc) {
     if (!staleDecl.length) ok('no stale declaration', 'every declared-leak row is at or above its floor');
     else fail('no stale declaration', `under its floor, so the leak it declares is gone: ${staleDecl.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against floor ${(ROW_OF.get(r.shape) || {}).floor} B`).join(', ')} - move the row in tools/leak/shapes.mjs with a reason that names the commit`);
     console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
+    // NOT A VERDICT, AND NOT NOTHING. Peak RSS growing by more than the row's own bytes, over the same
+    // window, while the exact counter read flat is the one thing the counter cannot report about
+    // itself: either it stopped seeing something real or it stopped interposing. It must not red - it
+    // would be a row with two judges - but it is printed on every run as a count, so the day it stops
+    // being zero the run says so in a sentence instead of in a red somebody deletes.
+    const witnesses = nativeRows.filter((r) => typeof r.blocksPer === 'number' && typeof r.perIter === 'number'
+      && r.bytesPer <= r.blocksPer * 0 && r.perIter > r.bytesPer + BAR);
+    console.log(`witness: ${witnesses.length} row${witnesses.length === 1 ? '' : 's'} where peak RSS grew more than the row's own bytes plus the ${BAR} B noise bar while the exact counter read flat${witnesses.length ? ` (${witnesses.map((r) => `${r.shape} +${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} counted`).join('; ')})` : ''}`);
   }
 }
 
