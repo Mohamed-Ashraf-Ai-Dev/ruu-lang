@@ -49,7 +49,15 @@ permissions:
 # stopped.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A superseded run is cancelled rather than queued behind. For a pull request that has always
+  # been true. For a dispatch it was not, and the cost was measured: two dispatches at the same
+  # ref serialised, so the second waited behind the first for as long as the first's slowest job
+  # (conformance, the test lanes, the emulator) and a dispatch at a newer head was unavailable
+  # for the whole of it. A completed job keeps its log when its run is cancelled, so the record
+  # at the older head survives; what is lost is the unfinished tail of a head that is already
+  # superseded, which is a result about a tree nobody will merge. A push is left alone: those
+  # are not superseded by anything, they are the record of what was pushed.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
 
 env:
   # One source of truth for the zig version: it appears in ZIG_URL, it is the version each job
