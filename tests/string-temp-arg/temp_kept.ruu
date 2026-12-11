@@ -1,0 +1,17 @@
+// The control: the callee stores the parameter pointer into a global Vec, so it keeps it. The caller
+// must NOT free, and this fixture is what would catch a rule that freed every temporary argument.
+var memo: Vec<string> = Vec::new();
+fn keep(s: string) -> int64 {
+  memo.push(s);
+  return string::byte_len(s) as int64;
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < NNNN {
+    acc = acc + keep(to_string(i));
+    i += 1;
+  }
+  print(to_string(acc) + " " + to_string(memo.len()));
+  return core::ok(());
+}
