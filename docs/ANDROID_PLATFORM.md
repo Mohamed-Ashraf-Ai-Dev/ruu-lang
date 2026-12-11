@@ -792,6 +792,23 @@ The first swap logs `gfx: first swap ok=<0|1> glerr=<n>` and, before it, `gfx fi
 <w>x<h> px4x4 nonblack=<n> sum=<s>` read back from the framebuffer, so a black screen can be
 told apart from a failed bring-up without another rebuild.
 
+A blit that finds no Surface yet is held, not dropped. The wrapper starts the render thread in
+`surfaceCreated` and only hands the Surface over in `surfaceChanged`, so a program that draws
+exactly once can reach its blit before the window exists. The runtime records the request (the
+canvas is still in memory), presents it the moment a Surface is installed - and on every sleep
+until then - and does not count that wait as a failed attempt. A Surface that never arrives is not
+a silent wait either: after 30 s of waiting the runtime logs one line saying the frame is held, and
+a Surface that arrives after that line still gets the frame. That is the guarantee: a draw the
+program issued reaches the screen. It is what makes a splash, a static screen or a single-page
+utility a legitimate Ruu app rather than a race, and it is the same call that repaints the held
+canvas after a rotation.
+
+A program that draws with GL instead of into a canvas has no such hold. An immediate-GL draw issued
+before a Surface exists is dropped and cannot be replayed, because there is no EGL surface or
+context to record it against - the swap in that case already logs `gfx swap: no EGL surface`. That
+is a contract, not an accident: a GL app must repaint when the generation changes, which is what
+`frame::begin` does for you (see below).
+
 A program that draws with GL (not a blitted canvas) has to repaint when the wrapper hands it a
 new surface: a resize or an inset change calls `nativeSurface` again, which destroys the EGL
 surface and leaves the new window empty. `ruu_gfx_ready()` cannot tell you that happened, because
