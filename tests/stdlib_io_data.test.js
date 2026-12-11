@@ -87,10 +87,13 @@ test('filesystem: write, read, append, list, size and remove, with clear errors'
     assert.equal(okVal(call('fs::rename', 'b.bin', 'c.bin')), undefined);
     assert.equal(call('fs::exists', 'b.bin'), false);
     // A failed rename names both ends: the destination is usually the half that
-    // is wrong, and a message carrying only the source cannot be acted on.
+    // is wrong, and a message carrying only the source cannot be acted on. It also names the
+    // root, because the paths in it are the ones the program wrote: a file that sits next to
+    // the source still reads as missing, and the root is the directory to look in.
     const badRename = call('fs::rename', 'c.bin', 'nope/d.bin');
     assert.equal(badRename.vals[0].f.code, 'fs::not_found');
-    assert.equal(badRename.vals[0].f.message, 'no such file or directory: c.bin -> nope/d.bin');
+    assert.equal(badRename.vals[0].f.message,
+      `no such file or directory: c.bin -> nope/d.bin (fs:: is rooted at ${root})`);
     assert.equal(okVal(call('fs::remove_file', 'c.bin')), undefined);
     assert.equal(errCode(call('fs::remove_file', 'c.bin')), 'fs::not_found');
     assert.equal(errCode(call('fs::remove_dir', 'sub')), 'fs::io', 'a non-empty directory is refused');

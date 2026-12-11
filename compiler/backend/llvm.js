@@ -10330,6 +10330,10 @@ FnGen.prototype.call = function (e) {
       let v = this.expr(shared ? a.operand : a);
       // A reference held in a local or a parameter is the address of the slot that holds the Vec, Map,
       // StrMap or StrSet pointer; the native wants the pointer itself, so load it.
+      // A json getter takes `&JsonValue`, so the checker places a borrow for a place argument
+      // and an explicit `&doc` is a reference too. The native wants the boxed value itself, so
+      // read through the reference first, the way a &Vec argument is read through below.
+      if (n.args[i] === 'ptr' && t.fn.startsWith('json::')) while (v.ty?.k === 'ref') v = this.derefV(v, a);
       if (n.args[i] === 'ptr') {
         // &&Vec (a ref to a ref) is checked by auto-deref; peel every level down to the block.
         let core = v.ty; while (core?.k === 'ref') core = core.inner;
@@ -21229,11 +21233,21 @@ extern const char* const ruu_fs_root_default;
 #endif
 static RUU_TLS const char* g_fs_ecode;
 static RUU_TLS char g_fs_emsg[1200];
+// The root the last path was resolved against, for the not-found message: the path in the
+// message is the one the program wrote, so without the root a file sitting next to the source
+// reads as missing and the reader cannot tell which directory the program was confined to.
+static RUU_TLS char g_fs_root_seen[4096];
+static RUU_TLS int g_fs_root_known;
 static char* fs_errv(const char* code, const char* fmt, const char* a) {
   snprintf(g_fs_emsg, sizeof g_fs_emsg, fmt, a);
   return std_err(code, g_fs_emsg);
 }
 static char* fs_errno(int en, const char* shown) {
+  if (en == ENOENT && g_fs_root_known) {
+    char buf[1100];
+    snprintf(buf, sizeof buf, "no such file or directory: %s (fs:: is rooted at %s)", shown, g_fs_root_seen);
+    return std_err("fs::not_found", buf);
+  }
   switch (en) {
     case ENOENT: return fs_errv("fs::not_found", "no such file or directory: %s", shown);
     case EEXIST: return fs_errv("fs::exists", "already exists: %s", shown);
@@ -21468,6 +21482,8 @@ static char* fs_abs(const char* raw, char** err) {
   char rootbuf[4096];
   if (root) { snprintf(rootbuf, sizeof rootbuf, "%s", root); for (char* c = rootbuf; *c; c++) if (*c == '\\') *c = '/'; root = rootbuf; }
 #endif
+  if (root && root[0]) { snprintf(g_fs_root_seen, sizeof g_fs_root_seen, "%s", root); g_fs_root_known = 1; }
+  else g_fs_root_known = 0;
   size_t jl = strlen(joined);
   char* out = (char*)malloc(jl + 2);
   size_t on = 0;

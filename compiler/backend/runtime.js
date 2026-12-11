@@ -2972,10 +2972,17 @@ const textPath = (p, what) => {
   return p;
 };
 
+// Where the program is looking: a not-found message names the path the program wrote, and
+// without the root the reader cannot tell a missing file from a wrong working directory.
+const fsRootNote = () => {
+  if (!fsRoot) return '';
+  try { return ` (fs:: is rooted at ${fsRoot})`; } catch { return ''; }
+};
+
 // A Node error becomes one of the stable fs:: codes the library documents.
 const ioErr = (e, path) => {
   const code = e && e.code;
-  if (code === 'ENOENT') return ['fs::not_found', `no such file or directory: ${path}`];
+  if (code === 'ENOENT') return ['fs::not_found', `no such file or directory: ${path}${fsRootNote()}`];
   if (code === 'EEXIST') return ['fs::exists', `already exists: ${path}`];
   if (code === 'ENOTDIR') return ['fs::not_a_dir', `not a directory: ${path}`];
   if (code === 'EISDIR' || code === 'ERR_FS_EISDIR') return ['fs::is_dir', `is a directory: ${path}`];
@@ -3402,11 +3409,11 @@ function platformName() {
 
 const osNatives = {
   'os::args': safeNative(() => {
-    if (!caps.includes('args')) throw new BadArg('os::denied', 'os::args needs the capability: run with --cap=args');
+    if (!caps.includes('args')) throw new BadArg('os::denied', 'os::args needs the capability: this program was built without the capability: rebuild with --cap=args');
     return { $vec: globalThis.ruuHost ? (globalThis.ruuHost.args ?? []).slice() : process.argv.slice(2) };
   }),
   'os::env': safeNative((name) => {
-    if (!caps.includes('env')) throw new BadArg('os::denied', 'os::env needs the capability: run with --cap=env');
+    if (!caps.includes('env')) throw new BadArg('os::denied', 'os::env needs the capability: this program was built without the capability: rebuild with --cap=env');
     checkStr(name, 'name');
     const v = globalThis.ruuHost ? (globalThis.ruuHost.env ?? {})[name] : process.env[name];
     return v === undefined ? null : String(v);
@@ -3491,7 +3498,7 @@ const procSignal = (name) => {
 };
 const processNatives = {
   'process::run': safeNative((argv) => {
-    if (!caps.includes('spawn')) throw new BadArg('process::denied', 'process::run needs the capability: run with --cap=spawn');
+    if (!caps.includes('spawn')) throw new BadArg('process::denied', 'process::run needs the capability: this program was built without the capability: rebuild with --cap=spawn');
     const a = procArgv(argv);
     const r = nodeRequire('node:child_process').spawnSync(a[0], a.slice(1), { stdio: 'inherit' });
     if (r.error) return procStartError(a[0], r.error);
@@ -3499,7 +3506,7 @@ const processNatives = {
     return okRes(BigInt(r.status === null ? 0 : r.status));
   }),
   'process::spawn': safeNative((argv) => {
-    if (!caps.includes('spawn')) throw new BadArg('process::denied', 'process::spawn needs the capability: run with --cap=spawn');
+    if (!caps.includes('spawn')) throw new BadArg('process::denied', 'process::spawn needs the capability: this program was built without the capability: rebuild with --cap=spawn');
     const a = procArgv(argv);
     const c = nodeRequire('node:child_process').spawn(a[0], a.slice(1), { stdio: 'inherit' });
     c.on('error', () => {});

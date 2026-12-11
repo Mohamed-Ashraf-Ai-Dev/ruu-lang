@@ -177,8 +177,12 @@ the error. Read-only collection functions take `&Vec<T>` and a place is borrowed
 `collections::len(&v)` and `collections::len(v)` both work and the vector is still usable
 afterwards. docs/STDLIB.md has the full list, the error codes and the rounding rules.
 
-`fs::` functions are confined to the directory of the program being run, so a program cannot
-read or write outside the place you ran it from. `--fs-root=<dir>` allows another directory
+`fs::` functions are confined to the directory you run the program from, not the directory the
+program lives in: `ruu run ~/apps/thing/main.ruu` from your home gives `fs::` your home, so a
+path next to the program is not found. That is deliberate - it is what a built artifact does,
+and it makes a program behave the same from source and from a shipped binary - but run it from
+the directory you want it to see (`--fs-root=program` asks for the program's own directory).
+`--fs-root=<dir>` allows another directory
 and `--fs-open` allows the whole filesystem. A built program is confined the same way,
 but to the working directory it is started in (or the `--fs-root` baked in at build time):
 `..` cannot climb out and an absolute path outside that root is refused.

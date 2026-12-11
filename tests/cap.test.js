@@ -19,6 +19,9 @@ const DENIED_ARGS = /a\.ruu:2:\d+: runtime error \[std\] os::args: os::args need
 // native binary says so instead of naming a command that would reproduce the same trap.
 const DENIED_ENV_BUILT = /e\.ruu:3:\d+: runtime error \[std\] os::env: os::env needs the capability: this binary was built without the capability: rebuild with --cap=env \(os::denied\)/;
 const DENIED_ARGS_BUILT = /a\.ruu:2:\d+: runtime error \[std\] os::args: os::args needs the capability: this binary was built without the capability: rebuild with --cap=args \(os::denied\)/;
+// A js artifact is a program, not a binary, so it says "this program" and means the same thing.
+const DENIED_ENV_BUILT_JS = /e\.ruu:3:\d+: runtime error \[std\] os::env: os::env needs the capability: this program was built without the capability: rebuild with --cap=env \(os::denied\)/;
+const DENIED_ARGS_BUILT_JS = /a\.ruu:2:\d+: runtime error \[std\] os::args: os::args needs the capability: this program was built without the capability: rebuild with --cap=args \(os::denied\)/;
 
 test('the interpreter denies by default and grants with --cap', () => {
   let r = run([RUU, 'run', ENV]);
@@ -43,10 +46,11 @@ for (const b of ['js', 'llvm', 'wasm']) {
       assert.equal(br.status, 0, br.stderr);
       return b === 'llvm' ? spawnSync(join(out, 'program'), { encoding: 'utf8', env: { ...process.env, RUU_CAP_T: 'set' } }) : run([join(out, 'program.mjs')]);
     };
-    // llvm prints a real executable's sentence: the fix for it is a rebuild, not a run flag.
-    const built = b === 'llvm' || b === 'wasm'; // wasm links the same C runtime, so it prints the same sentence
-    const envRe = built ? DENIED_ENV_BUILT : DENIED_ENV;
-    const argsRe = built ? DENIED_ARGS_BUILT : DENIED_ARGS;
+    // Every built artifact prints the rebuild sentence, not the run flag: only the interpreter
+    // can be granted a capability at run time. A js artifact says "this program" and a binary
+    // says "this binary"; wasm links the same C runtime as llvm, so it prints the same sentence.
+    const envRe = b === 'js' ? DENIED_ENV_BUILT_JS : DENIED_ENV_BUILT;
+    const argsRe = b === 'js' ? DENIED_ARGS_BUILT_JS : DENIED_ARGS_BUILT;
     let r = go(ENV, [], 'e0');
     assert.equal(r.status, 1); assert.equal(r.stdout, 'before\n'); assert.match(r.stderr, envRe);
     r = go(ARGS, [], 'a0'); assert.equal(r.status, 1); assert.match(r.stderr, argsRe);
