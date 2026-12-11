@@ -1,0 +1,180 @@
+// memprobe - render a screen in a loop and print resident memory, to find what grows per frame.
+import gfx;
+import state;
+import app;
+import ui;
+import shapedraw;
+import shape;
+import core;
+import android;
+
+// The present path, declared here exactly as main.ruu declares it: the app's frame does not end with the
+// paint. It uploads the canvas to the surface with blit_rect and then swaps, and both cross into the
+// platform. A probe that draws and never presents is not the app's frame loop, so the per-frame growth it
+// measured was the growth of a draw call and not of a frame.
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+// The frame the app actually presents: paint, upload, swap. The swap's own answer is returned, because a
+// frame that never reached the display is not a frame, and the count of those goes on the did line.
+fn present() -> int64 {
+  unsafe {
+    ruu_gfx_blit_rect(0, 0, ruu_gfx_width(), ruu_gfx_height());
+    return ruu_gfx_swap();
+  }
+}
+
+// /proc/self/statm: "size resident shared text lib data dt", in 4 KB pages. Printed raw and
+// parsed outside the app so the probe does not depend on a parser that may not exist.
+fn rss_raw() -> string {
+  match fs::read_text("/proc/self/statm") {
+    // Trimmed, because the file ends with a newline and a printed newline splits one probe line into
+    // two logcat lines: every field after rss_raw() - the device clock, the shadow, mask and memo
+    // counters - was landing on a continuation line that no capture kept, so those fields were asked
+    // for on every frame of every run and never once read.
+    Ok(t) => { return string::trim(t); }
+    Err(e) => { return "unreadable"; }
+  }
+}
+
+fn main() {
+  let fo = app::load_font();
+  var a = state::new_app();
+  a.today = 20261209;
+  a.mk = 202612;
+  core::seed(&mut a.st, a.today);
+  a.st.seen = true;
+  a.ring_t = 1000;
+  a.bars_t = 1000;
+  a.theme_t = 1000;
+  a.digits_t = 1000;
+  // dens.txt carries "<mode> <scale>": the mode picks the screen, the scale picks the canvas the frame
+  // is drawn on. The scale is there for the canvas-size cut - if a per-frame growth is a buffer sized
+  // to the canvas it moves with the scale, and if it is per-call overhead it does not. An Android app
+  // cannot be given an environment variable at launch, so both come from the assets on the device and
+  // from the environment on the host.
+  var mode: string = "0";
+  var scale: int64 = 3;
+  var baked_frames: int64 = 1600;
+  match fs::read_text("dens.txt") {
+    Ok(t) => {
+      let parts = string::split(t, " ");
+      if parts.len() > 0 { mode = parts[0]; }
+      if parts.len() > 1 {
+        match string::parse_int(parts[1]) {
+          Ok(n) => { if n > 0 { scale = n; } }
+          Err(e) => { }
+        }
+      }
+      if parts.len() > 2 {
+        match string::parse_int(parts[2]) {
+          Ok(n) => { if n > 0 { baked_frames = n; } }
+          Err(e) => { }
+        }
+      }
+    }
+    Err(e) => { }
+  }
+  let raws = os::env("FB_SCALE") ?? "";
+  if string::char_len(raws) > 0 {
+    match string::parse_int(raws) {
+      Ok(n) => { if n > 0 { scale = n; } }
+      Err(e) => { }
+    }
+  }
+  var scr: int64 = 0;
+  if mode == "0t" { ui::pf_set(1); }
+  if mode == "0c" { ui::pf_set(2); }
+  if mode == "0g" { ui::pf_set(4); }
+  if mode == "5" { scr = 5; }
+  if mode == "1" { scr = 1; }
+  if mode == "2" { scr = 2; }
+  a.screen = scr;
+  a.from = scr;
+  a.trans = 1000;
+  // The frame count comes from FB_FRAMES when the surface can hand one in, and from dens.txt
+  // ("<mode> <frames>") when it cannot - an Android app cannot be given an environment variable at
+  // launch, so the device build bakes the count into dens.txt and the host build passes it here.
+  var frames: int64 = 600;
+  if baked_frames > 0 { frames = baked_frames; }
+  let rawf = os::env("FB_FRAMES") ?? "";
+  if string::char_len(rawf) > 0 {
+    match string::parse_int(rawf) {
+      Ok(n) => { if n > 0 { frames = n; } }
+      Err(e) => { }
+    }
+  }
+  let t_did = gfx::boottime_ms();
+  var presented: int64 = 0;
+  var swap_fail: int64 = 0;
+  print("mem mode " + mode + " frames " + to_string(frames) + " scale " + to_string(scale));
+  print("mem start " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
+  var c = gfx::new_canvas_scaled(360, 687, scale as int32);
+  print("mem canvas " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
+  var i: int64 = 0;
+  while i < frames {
+    app::frame(&mut c, &fo, &a, 360, 687);
+    if present() == 1 { presented += 1; } else { swap_fail += 1; }
+    i += 1;
+    // rss_raw() is on every line, not only at the start: the slope is the difference between two
+    // frame counts, and a probe that prints memory once cannot be subtracted from anything. The
+    // cache counters ride along because a rise that is the glyph-mask or shadow cache filling is not
+    // a leak, and the line has to say which one it is.
+    if i % 100 == 0 { print("mem frame " + to_string(i) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms()) + " shadow " + gfx::shadow_stats() + " mask " + shapedraw::mask_stats() + " memo " + shape::memo_stats()); }
+  }
+  // The site table is printed by a destructor, and on Android the process does not end when main
+  // returns: the activity keeps it alive until it is killed, and a killed process runs no
+  // destructors. Exiting here is what makes the table exist at all on a device.
+  print("mem done " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
+  // The trim measurement, mode "t" only: after the loop, hold while the harness samples the Java heap, sends
+  // a memory trim and samples it again, then draw 200 more frames so a third sample can say whether the heap
+  // climbs again at the rate it climbed before. A hold with a declared length is what an Android app can
+  // offer: nothing can signal it and it cannot read a file the harness writes into its own directory without
+  // root, so the window is fixed here and the step fails loudly if it misses it - a missing "mem trim hold"
+  // line is a red step, never a flat line read as an answer.
+  // Frames the tail ran after "mem trim end", counted apart from the measured 800: see the tail below.
+  var tail: int64 = 0;
+  var tail_presented: int64 = 0;
+  if mode == "t" {
+    print("mem trim hold " + to_string(frames) + " bt " + to_string(gfx::boottime_ms()));
+    android::sleep_ms(30000);
+    print("mem trim held bt " + to_string(gfx::boottime_ms()));
+    var j: int64 = 0;
+    while j < 200 {
+      app::frame(&mut c, &fo, &a, 360, 687);
+      if present() == 1 { presented += 1; } else { swap_fail += 1; }
+      j += 1;
+      if j % 100 == 0 {
+        print("mem trim frame " + to_string(frames + j) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
+      }
+    }
+    print("mem trim end " + to_string(frames + 200) + " bt " + to_string(gfx::boottime_ms()));
+    // The third sample is taken after this line, and the harness used to take it after the last frame of the
+    // run: on run 48747040436 the region space read 22,692 kB at frame 600 and 564 kB at frame 800, and frame
+    // 800 was the run's last, so the fall could have been the trim collecting late or the process ending, and
+    // the step could not tell them apart. So the loop keeps presenting for a bounded tail while the harness
+    // reads, and the did line says how many frames it ran there: a sample taken in this window is a sample of
+    // a running frame loop, and a run whose tail is zero is refused by the step.
+    let t_tail = gfx::boottime_ms();
+    while (gfx::boottime_ms() - t_tail) < 12000 {
+      app::frame(&mut c, &fo, &a, 360, 687);
+      if present() == 1 { tail_presented += 1; } else { swap_fail += 1; }
+      tail += 1;
+      if tail % 100 == 0 { print("mem tail frame " + to_string(tail) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms())); }
+    }
+    print("mem tail done " + to_string(tail) + " presented " + to_string(tail_presented) + " bt " + to_string(gfx::boottime_ms()));
+  }
+  // What this run actually did, on its own line beside the numbers it produced: the mode, the screen it
+  // drew, the canvas scale, the iterations it ran, the frames it put on the display and the wall clock.
+  // A reader can check that the thing measured is the thing named without opening this file, which is how
+  // a draw call reported as a frame would have been caught the first time.
+  // The iteration count is the one that actually ran, not the one the program was asked for: mode "t" runs its
+  // frames, holds, then runs 200 more, and a did line that printed the requested count would understate it.
+  print("mem did mode " + mode + " screen " + to_string(scr) + " scale " + to_string(scale) + " iterations " + to_string(presented + swap_fail) + " asked " + to_string(frames) + " presented " + to_string(presented) + " swap_fail " + to_string(swap_fail) + " tail_frames " + to_string(tail) + " tail_presented " + to_string(tail_presented) + " wall_ms " + to_string(gfx::boottime_ms() - t_did));
+  // Ask the allocation-site instrument for its table. An Android app cannot exit, so a destructor
+  // never runs there; this line is how the table gets printed on a device. In a build without the
+  // instrument it does nothing.
+  print("site dump");
+}
