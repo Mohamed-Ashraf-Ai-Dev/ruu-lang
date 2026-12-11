@@ -14,8 +14,8 @@
 //                        To draw into another buffer (the wasm frame buffer, for example) change
 //                        these three and the Canvas struct; nothing below reads `px` directly.
 //   3. shapes            fill_rect, stroke_rect, hline, vline, line, fill_circle, ring,
-//                        fill_round_rect, stroke_round_rect (circles and rounded corners are
-//                        anti-aliased)
+//                        stroke_line, fill_round_rect, stroke_round_rect (lines, circles and
+//                        rounded corners are anti-aliased)
 //   4. text              a 5x7 bitmap font for ASCII 32..126 (X11 misc-fixed 5x7, public domain),
 //                        draw_text, text_width, any integer scale
 //   5. output            checksum, and ppm for looking at a buffer
@@ -201,36 +201,77 @@ pub fn stroke_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, t: in
   fill_rect(c, x + w - tt, y + tt, tt, h - 2 * tt, color);
 }
 
-// Bresenham, one pixel wide, both ends included.
-pub fn line(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, color: uint32) {
-  var x = x0;
-  var y = y0;
-  let dx = iabs(x1 - x0);
-  let dy = -iabs(y1 - y0);
-  var sx: int32 = 1;
-  if x0 > x1 { sx = -1; }
-  var sy: int32 = 1;
-  if y0 > y1 { sy = -1; }
-  var err = dx + dy;
-  var going = true;
-  while going {
-    plot(c, x, y, color, 255);
-    if x == x1 && y == y1 {
-      going = false;
-    } else {
-      let e2 = 2 * err;
-      if e2 >= dy {
-        err += dy;
-        x += sx;
+// Distance from a point to the segment (x0, y0) to (x1, y1), in pixels.
+fn seg_dist(px: float64, py: float64, x0: float64, y0: float64, x1: float64, y1: float64) -> float64 {
+  let dx = x1 - x0;
+  let dy = y1 - y0;
+  let len2 = dx * dx + dy * dy;
+  var t = 0.0;
+  if len2 > 0.0 {
+    t = ((px - x0) * dx + (py - y0) * dy) / len2;
+    if t < 0.0 { t = 0.0; }
+    if t > 1.0 { t = 1.0; }
+  }
+  let ex = px - (x0 + t * dx);
+  let ey = py - (y0 + t * dy);
+  return math::sqrt_float(ex * ex + ey * ey);
+}
+
+// One stroke t pixels wide, anti-aliased on both sides, round ends. A pixel gets the coverage the
+// stroke gives it (half + 0.5 - distance), so a diagonal is a ramp and not a staircase, and a thick
+// line is one stroke and not three hairlines. The band is walked along the longer axis and only as
+// wide as the stroke, so the cost is the length of the line, not the area of its bounding box.
+fn seg(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, t: int32, color: uint32) {
+  if t <= 0 { return; }
+  let half = (t as float64) / 2.0;
+  let ax = x0 as float64;
+  let ay = y0 as float64;
+  let bx = x1 as float64;
+  let by = y1 as float64;
+  let pad = (t / 2) + 1;
+  let dx = x1 - x0;
+  let dy = y1 - y0;
+  if iabs(dx) >= iabs(dy) {
+    var x = imin(x0, x1) - pad;
+    let xe = imax(x0, x1) + pad;
+    while x <= xe {
+      var yc = ay;
+      if dx != 0 { yc = ay + ((x as float64) - ax) * (dy as float64) / (dx as float64); }
+      var y = (yc as int32) - pad;
+      let ye = (yc as int32) + pad;
+      while y <= ye {
+        let k = unit(half + 0.5 - seg_dist(x as float64, y as float64, ax, ay, bx, by));
+        if k > 0.0 { plot(c, x, y, color, (k * 255.0 + 0.5) as uint32); }
+        y += 1;
       }
-      if e2 <= dx {
-        err += dx;
-        y += sy;
+      x += 1;
+    }
+  } else {
+    var y = imin(y0, y1) - pad;
+    let ye = imax(y0, y1) + pad;
+    while y <= ye {
+      var xc = ax;
+      if dy != 0 { xc = ax + ((y as float64) - ay) * (dx as float64) / (dy as float64); }
+      var x = (xc as int32) - pad;
+      let xe = (xc as int32) + pad;
+      while x <= xe {
+        let k = unit(half + 0.5 - seg_dist(x as float64, y as float64, ax, ay, bx, by));
+        if k > 0.0 { plot(c, x, y, color, (k * 255.0 + 0.5) as uint32); }
+        x += 1;
       }
-      // (a statement after the last `if` keeps llvm from reading it as a value)
-      going = true;
+      y += 1;
     }
   }
+}
+
+// A line from (x0, y0) to (x1, y1), one pixel wide, anti-aliased.
+pub fn line(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, color: uint32) {
+  seg(c, x0, y0, x1, y1, 1, color);
+}
+
+// A line t pixels wide, anti-aliased on both sides, with round ends.
+pub fn stroke_line(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, t: int32, color: uint32) {
+  seg(c, x0, y0, x1, y1, t, color);
 }
 
 fn unit(v: float64) -> float64 {

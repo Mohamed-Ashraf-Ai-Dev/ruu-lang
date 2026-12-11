@@ -15,7 +15,7 @@ const dir = mkdtempSync(join(tmpdir(), 'ruu-gfxb-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const RUU = join(process.cwd(), 'bin', 'ruu.js');
 const run = (args) => spawnSync(process.execPath, ['--no-warnings', ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-const DEMO_CHECKSUM = '1242753773';
+const DEMO_CHECKSUM = '2779857974';
 
 function build(file, backend, name) {
   const out = join(dir, `${name}-${backend}`);

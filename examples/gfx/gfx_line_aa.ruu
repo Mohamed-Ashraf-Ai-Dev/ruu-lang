@@ -1,0 +1,12 @@
+// A 1px diagonal and a 5px stroke, for tests/gfx_line_aa.test.js to measure.
+// Both are drawn on a black canvas so a pixel's brightness is its coverage.
+import gfx;
+import files;
+
+fn main() {
+  var c = gfx::new_canvas(200, 130);
+  gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+  gfx::line(&mut c, 10, 10, 190, 50, gfx::rgb(255, 255, 255));
+  files::write_atomic("line_aa.ppm", gfx::ppm(&c));
+  print("line_aa");
+}

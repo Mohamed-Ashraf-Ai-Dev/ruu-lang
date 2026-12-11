@@ -54,6 +54,36 @@ fn main() -> int32 {
   bad += check("vertical line backwards", gfx::px_get(&c, 3, 8) == blue && gfx::px_get(&c, 3, 3) == blue && gfx::px_get(&c, 3, 2) == white);
   bad += check("diagonal", gfx::px_get(&c, 10, 2) == red && gfx::px_get(&c, 12, 4) == red && gfx::px_get(&c, 15, 7) == red);
 
+  // a line is anti-aliased: the pixels beside it are partly covered, and a thick line is one stroke
+  gfx::clear(&mut c, white);
+  gfx::line(&mut c, 2, 2, 17, 8, red);
+  var blends = 0;
+  var yy = 0;
+  while yy < 20 {
+    var xx = 0;
+    while xx < 20 {
+      let v = gfx::px_get(&c, xx, yy);
+      if v != white && v != red && v != 0 { blends += 1; }
+      xx += 1;
+    }
+    yy += 1;
+  }
+  bad += check("a diagonal blends its edge", blends > 0);
+  gfx::clear(&mut c, white);
+  gfx::stroke_line(&mut c, 2, 12, 17, 4, 5, red);
+  blends = 0;
+  yy = 0;
+  while yy < 20 {
+    var xx2 = 0;
+    while xx2 < 20 {
+      let v = gfx::px_get(&c, xx2, yy);
+      if v != white && v != red && v != 0 { blends += 1; }
+      xx2 += 1;
+    }
+    yy += 1;
+  }
+  bad += check("a thick diagonal blends both sides", blends > 0);
+
   // circle: centre in, far corner out, edge pixel partly covered
   var d = gfx::new_canvas(41, 41);
   gfx::clear(&mut d, white);

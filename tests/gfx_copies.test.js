@@ -1,0 +1,145 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+
+// The rasterizer exists once per pixel seam: the pixel buffer, the wasm framebuffer, the GLES
+// framebuffer an APK builds against, and the web canvas. They are meant to be the same drawing
+// code behind four seams, and they were not: a line was anti-aliased in none of them, and while
+// fixing that it turned out the four had already drifted apart in functions that are not seams at
+// all. A test per copy cannot catch that, because three copies pass while the fourth is the one
+// the phone runs. This test compares the copies to each other.
+//
+// Three lists, and every function in every copy has to be in one of them, so a new function in a
+// new copy has to be classified by a person instead of drifting in unnoticed.
+
+// The pixel seam: this is the whole point of having four copies, so they are expected to differ.
+const SEAM = new Set([
+  'new_canvas', 'px_get', 'px_set', 'px_fill_rect', 'plot', 'checksum', 'ppm',
+  'blend_span', 'surface_probe',
+]);
+
+// Deliberate per-file differences: an optimised path or an older widget layer. Each one is a
+// decision someone made, so each one is named with the file it belongs to rather than skipped.
+//
+// WHAT THE EXCEPTIONS MEAN, in plain words, because the list can read as bookkeeping: the app's
+// rounded rectangles are a DIFFERENT IMPLEMENTATION from the one every test exercises. engine/gpu
+// carries its own fill_rect, round_rect_dist, fill_round_rect and stroke_round_rect plus six
+// fast-path helpers, and it is the copy an APK builds against (every examples/*/ruu.json declares
+// "modules": ["../../engine/gpu"]). So "the copies are identical" is true only of the functions
+// this test covers, not of the drawing code as a whole.
+//
+// How the list becomes empty: one copy is the source and the other three are GENERATED from it,
+// with only the pixel seam written by hand. That is the real answer, and it is a change with its
+// own performance question (it deletes engine/gpu's fast paths), so it is not done here.
+const PER_FILE = {
+  'engine/gpu/gfx.llvm.ruu': new Set([
+    'fill_rect', 'round_rect_dist', 'fill_round_rect', 'stroke_round_rect',
+    'charset', 'font', 'blur_region', 'shadow_round_rect',
+    'rr_scan', 'inside_round_rect', 'fill_round_rect_buf', 'blur_buf', 'shadow_build',
+  ]),
+  'examples/demo/kitweb/gfx.canvas.ruu': new Set(['blur_region', 'shadow_round_rect']),
+  'examples/gfx/gfx_fb.ruu': new Set(['draw_ui']),
+};
+
+// Functions a copy does not have at all. The fb copy predates the blur.
+const ABSENT = {
+  'examples/gfx/gfx_fb.ruu': new Set(['blur_clamp_fp', 'blur_wt', 'blur_region', 'shadow_round_rect']),
+};
+
+const ROOT = process.cwd();
+
+function canvasFiles(dir = ROOT, out = []) {
+  for (const name of readdirSync(dir)) {
+    if (name === '.git' || name === 'node_modules' || name === '.zig-cache') continue;
+    const p = join(dir, name);
+    const st = statSync(p);
+    if (st.isDirectory()) { canvasFiles(p, out); continue; }
+    if (!name.endsWith('.ruu')) continue;
+    if (readFileSync(p, 'utf8').includes('pub struct Canvas')) out.push(relative(ROOT, p));
+  }
+  return out.sort();
+}
+
+function functions(path) {
+  const out = new Map();
+  let cur = null;
+  let buf = [];
+  for (const line of readFileSync(join(ROOT, path), 'utf8').split('\n')) {
+    const m = /^(?:pub )?fn ([A-Za-z_0-9]+)/.exec(line);
+    if (m) {
+      if (cur) out.set(cur, buf.join('\n').replace(/\s+$/, ''));
+      cur = m[1];
+      buf = [line];
+    } else if (cur) {
+      buf.push(line);
+    }
+  }
+  if (cur) out.set(cur, buf.join('\n').replace(/\s+$/, ''));
+  return out;
+}
+
+const FILES = canvasFiles();
+const REF = 'examples/gfx/gfx.ruu';
+
+test('the rasterizer has exactly four copies, and a fifth one has to be a decision', () => {
+  assert.deepEqual(FILES, [
+    'engine/gpu/gfx.llvm.ruu',
+    'examples/demo/kitweb/gfx.canvas.ruu',
+    'examples/gfx/gfx.ruu',
+    'examples/gfx/gfx_fb.ruu',
+  ]);
+});
+
+test('every function in every copy is classified as a seam, a named exception, or shared', () => {
+  const ref = functions(REF);
+  for (const f of FILES) {
+    const per = PER_FILE[f] ?? new Set();
+    const mine = functions(f);
+    for (const [name, body] of mine) {
+      // the same code as the reference needs no classification: that is what "shared" means
+      const known = SEAM.has(name) || per.has(name) || ref.get(name) === body;
+      assert.ok(known,
+        `${f}: '${name}' is not a seam and not a named exception in tests/gfx_copies.test.js. ` +
+        'Either it is the same drawing code in every copy, in which case remove it from here and ' +
+        'make the bodies match, or it is a deliberate difference, in which case name it.');
+    }
+  }
+});
+
+test('the drawing code that is shared really is identical in every copy that has it', () => {
+  const ref = functions(REF);
+  const mismatched = [];
+  for (const f of FILES) {
+    if (f === REF) continue;
+    const per = PER_FILE[f] ?? new Set();
+    const absent = ABSENT[f] ?? new Set();
+    const mine = functions(f);
+    for (const [name, body] of mine) {
+      if (SEAM.has(name) || per.has(name)) continue;
+      if (!ref.has(name)) continue;
+      if (ref.get(name) !== body) mismatched.push(`${f}: ${name}`);
+    }
+    // and nothing a copy is supposed to have may go missing
+    for (const name of ref.keys()) {
+      if (SEAM.has(name) || per.has(name) || absent.has(name)) continue;
+      if (!mine.has(name)) mismatched.push(`${f}: ${name} is missing`);
+    }
+  }
+  assert.deepEqual(mismatched, [],
+    'the copies have drifted: ' + mismatched.join(', '));
+});
+
+test('a line and a stroke are the same code in all four copies', () => {
+  // The functions this test was written for, named so the failure reads as the defect and not as
+  // a list: a line fixed in one copy and not the others is exactly what happened.
+  for (const f of FILES) {
+    const fs = functions(f);
+    for (const name of ['line', 'stroke_line', 'seg', 'seg_dist', 'unit', 'cover_of']) {
+      assert.ok(fs.has(name), `${f} has no ${name}()`);
+    }
+    assert.match(fs.get('line'), /seg\(c, x0, y0, x1, y1, 1, color\)/, `${f}: line() must be the 1px stroke`);
+    assert.match(fs.get('stroke_line'), /seg\(c, x0, y0, x1, y1, t, color\)/, `${f}: stroke_line() must be the stroke at t`);
+    assert.ok(!/Bresenham/.test(fs.get('line')), `${f}: line() is back to Bresenham`);
+  }
+});
