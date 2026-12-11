@@ -37,6 +37,36 @@ platform's own `am_proc_start` to the first frame the app presents, in stages, o
 writes every number to the run's artifact with the logcat it came from. Its rule: no emulator
 cold-start number without its settle time and its run count beside it.
 
+## The spread of the number itself
+
+Unchanged code, two runs, same emulator: project moved 101 ms, splash 319 ms, perf 561 ms,
+perf-splash 391 ms. Both runs are the same four APKs built from the same tree on the same image
+(API 30 google_apis x86_64, SwiftShader), five cold runs each, 90 s settle after install, driven by
+`tools/emu-startup.sh`.
+
+| app | run 48825028476 | run 48827882453 | moved |
+| --- | --- | --- | --- |
+| project, draws once, no splash | 5 runs, median 1133 ms, range 953-1347 | 5 runs, median 1234 ms, range 1125-1372 | +101 ms (+9%) |
+| splash, same source with a launch colour | 3 valid runs of 5, median 1443 ms, range 1203-1673 | 5 runs, median 1762 ms, range 1471-1847 | +319 ms (+22%) |
+| perf, kit + font + 719 rows | 5 runs, median 1784 ms, range 1717-1982 | 5 runs, median 2345 ms, range 2146-2477 | +561 ms (+31%) |
+| perf + splash | 5 runs, median 2190 ms, range 2048-2412 | 5 runs, median 2581 ms, range 2310-2640 | +391 ms (+18%) |
+
+It is wide, and it is wider than most of what a cold-start change is worth. The two perf samples do
+not even overlap (1717-1982 against 2146-2477). Nothing in the code changed between them, so the
+difference is the machine: on perf, `onCreateEntry` moved 149 -> 290 ms and the first swap
+1292 -> 1492 ms, which is the host being slower, not the app being slower. The first sample's splash
+row is 3 valid runs of 5 for a different reason - two of those runs presented no frame at all, which
+is the draw-once bug fixed in the commit after it - so that row's median is over three runs, not
+five, and says so.
+
+Two rules follow, and they are the bar for everything else on this page:
+
+- a cold-start claim has to beat the spread for its app (561 ms on perf), or it is inside the noise
+  and is not a claim;
+- a comparison that matters is an A/B inside one run - both builds in the same job, interleaved -
+  not two runs of the same workflow. Two runs of the same code can differ by 30%, which is larger
+  than most changes anyone will propose.
+
 ## What runs
 
 `examples/android-perf` is the harness app: a package list of 719 rows, two text leaves per row
