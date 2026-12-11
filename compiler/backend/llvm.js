@@ -11923,8 +11923,13 @@ void ruu_rt_trap(const char* file, int32_t line, int32_t col, const char* kind, 
 extern int main(int, char**);
 // Weak: the definition lives in the gfx block below, which is only compiled when the program
 // uses the graphics engine. A program without gfx (a plain JNI app, a cross-compiled one) then
-// links with the symbol unresolved instead of failing on an undefined-symbol error.
+// links with the symbol unresolved instead of failing on an undefined-symbol error. Plain weak
+// only does that on ELF; Mach-O needs weak_import, so both spellings are here.
+#if defined(__APPLE__)
+void ruu_gfx_auto_present(void) __attribute__((weak_import));
+#else
 void ruu_gfx_auto_present(void) __attribute__((weak));
+#endif
 #if defined(RUU_ANDROID)
 // The wrapper's Java side sets GFX_DIR with android.system.Os.setenv, which is a hidden API:
 // modern Android blocks the call, the wrapper's catch swallows the exception, and the program
@@ -12771,11 +12776,25 @@ void ruu_rt_flush(void) {
 }
 
 // RUU_SITE_INSTR links its dump beside the runtime. A build without the instrument has no such
-// symbol, so this is weak and resolves to null there; nothing is paid for it when it is absent.
+// symbol, so this is a weak REFERENCE and resolves to null there; nothing is paid for it when it is
+// absent. On ELF that is weak; Mach-O has no such thing for an undefined symbol and needs
+// weak_import, or the link fails with "undefined symbol" on every non-ELF cross target.
+#if defined(__APPLE__)
+__attribute__((weak_import)) void ruu_site_dump(void);
+#else
 __attribute__((weak)) void ruu_site_dump(void);
+#endif
 
 void ruu_rt_print(const char* s) {
+#if defined(__APPLE__) && !defined(RUU_SITE_INSTR)
+  // Mach-O will not leave a weak reference undefined at link time: ld64 and zig's lld want
+  // -undefined dynamic_lookup, and that flag loosens EVERY undefined symbol in the link, not just
+  // this one. A build without the instrument has nothing to call here, so on Apple the call is not
+  // compiled at all and there is no reference to resolve. With the instrument on it is compiled,
+  // and the definition is linked beside the runtime.
+#else
   if (ruu_site_dump && strcmp(s, "site dump") == 0) { ruu_site_dump(); return; }
+#endif
 #if defined(RUU_ANDROID)
   __android_log_write(4, "ruu", s); // an app has no stdout; logcat is where print goes
 #else
@@ -20731,7 +20750,11 @@ int64_t ruu_std_img_blit_rect_scaled(const char* v, int64_t w, int64_t h, int64_
 }
 #else
 #if !(defined(RUU_ANDROID) && defined(RUU_GFX))
+#if defined(__APPLE__)
+extern void ruu_gfx_fb_blend_row(int64_t, int64_t, int64_t, const unsigned char*) __attribute__((weak_import));
+#else
 extern void ruu_gfx_fb_blend_row(int64_t, int64_t, int64_t, const unsigned char*) __attribute__((weak));
+#endif
 #endif
 int64_t ruu_std_img_blit(int64_t hd, int64_t dx, int64_t dy, int64_t dw, int64_t dh) {
   if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px || dw <= 0 || dh <= 0 || dw > 8192 || dh > 8192) return 0;
