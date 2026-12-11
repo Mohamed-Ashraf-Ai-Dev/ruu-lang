@@ -3419,6 +3419,18 @@ const STD_NATIVES = {
   'mz::add': { c: 'ruu_std_zip_add', args: ['i64', 'ptr', 'ptr'], ret: 'ptr' },
   'mz::finish': { c: 'ruu_std_zip_finish', args: ['i64'], ret: 'ptr' },
   'mz::abort': { c: 'ruu_std_zip_abort', args: ['i64'], ret: 'i64' },
+
+  // ---- rx:: regular expressions (vendored PCRE2; host, android and wasm) ----
+  // A compiled pattern is a handle; a match stores its spans on the handle and the group accessors
+  // read them. opts is a bitmask: 1 case-insensitive, 2 multiline, 4 dot matches newline,
+  // 8 extended (whitespace ignored). Spans are BYTE offsets into the subject.
+  'rx::compile': { c: 'ruu_std_rx_compile', args: ['ptr', 'i64'], ret: 'ptr' },
+  'rx::match': { c: 'ruu_std_rx_match', args: ['i64', 'ptr', 'i64'], ret: 'ptr' },
+  'rx::groups': { c: 'ruu_std_rx_groups', args: ['i64'], ret: 'i64' },
+  'rx::start': { c: 'ruu_std_rx_start', args: ['i64', 'i64'], ret: 'i64' },
+  'rx::end': { c: 'ruu_std_rx_end', args: ['i64', 'i64'], ret: 'i64' },
+  'rx::name_index': { c: 'ruu_std_rx_name_index', args: ['i64', 'ptr'], ret: 'i64' },
+  'rx::free': { c: 'ruu_std_rx_free', args: ['i64'], ret: 'i64' },
   'crypto::prove': { c: 'ruu_std_crypto_prove', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr', loc: true },
   'crypto::verify_proof': { c: 'ruu_std_crypto_verify_proof', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
   'crypto::verified_payload': { c: 'ruu_std_crypto_verified_payload', args: ['ptr'], ret: 'ptr' },
@@ -3730,7 +3742,7 @@ function auditFreestandingRun(zig, rt, dir) {
   // third one is not optional politeness: the zip glue is C the phone compiles, and without it in
   // the audit a miniz header the phone cannot find would only surface as a build failure on the
   // device build, which is the exact failure this audit exists to move to the host.
-  for (const defs of [['-DRUU_ANDROID'], ['-DRUU_ANDROID', '-DRUU_GFX'], ['-DRUU_ANDROID', '-DRUU_MINIZ']]) {
+  for (const defs of [['-DRUU_ANDROID'], ['-DRUU_ANDROID', '-DRUU_GFX'], ['-DRUU_ANDROID', '-DRUU_MINIZ'], ['-DRUU_ANDROID', '-DRUU_PCRE2']]) {
     // A throwaway object, not -fsyntax-only: zig's syntax-only mode still insists on providing a
     // libc for an Android target it has none of, while a plain -c compile with -ffreestanding
     // needs none and is the same translation unit.
@@ -3816,12 +3828,13 @@ function auditFreestanding(zig, rt, dir) {
       run(['cc', ...prof.irFlags, '-c', 'program.ll', '-o', 'program.o']);
       const sqlLibs = sqliteLink(null, ll);
       const minizLibs = minizLink(null, ll);
+      const pcre2Libs = pcre2Link(null, ll);
       // The C glue compiles only when the archive links: ruu_rt.o is one object, so its
       // sqlite3_* references would be undefined in a program that never calls sql::.
-      const rtDir = rtCacheDir(zig, ['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), ...(minizLibs.length ? ['-DRUU_MINIZ'] : []), '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrc, includeRoots(RUNTIME_INCLUDE_ROOTS));
+      const rtDir = rtCacheDir(zig, ['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), ...(minizLibs.length ? ['-DRUU_MINIZ'] : []), ...(pcre2Libs.length ? ['-DRUU_PCRE2'] : []), '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrc, includeRoots(RUNTIME_INCLUDE_ROOTS));
       const rtObj = join(rtDir, 'ruu_rt.o');
       const rtTmp = join(rtDir, `ruu_rt.${process.pid}.o`);
-      run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), ...(minizLibs.length ? ['-DRUU_MINIZ'] : []), '-c', join(rtDir, 'ruu_rt.c'), '-o', rtTmp]);
+      run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), ...(minizLibs.length ? ['-DRUU_MINIZ'] : []), ...(pcre2Libs.length ? ['-DRUU_PCRE2'] : []), '-c', join(rtDir, 'ruu_rt.c'), '-o', rtTmp]);
       renameSync(rtTmp, rtObj);
       // The object is in place, so this worker is done with the directory: drop the claim that kept
       // eviction away from it. A worker that dies before this line leaves a claim that the eviction
@@ -3846,7 +3859,7 @@ function auditFreestanding(zig, rt, dir) {
         linkedObjects.push(obj);
         return obj;
       });
-      const linkCmd = [textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', rtObj, ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...linkedInputs, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, ...minizLibs, '-o', 'program'];
+      const linkCmd = [textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', rtObj, ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...linkedInputs, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, ...minizLibs, ...pcre2Libs, '-o', 'program'];
       // Say what the flags became, but only for a build that links something: a plain build's link
       // line is the compiler's own business, and printing it on every build is noise that gets
       // filtered out and then stops being read at the moment it matters.
@@ -4467,14 +4480,22 @@ const SQLITE_INC = fileURLToPath(SQLITE_DIR);
 // Vendored miniz's headers, on the runtime's include path: the zip:: glue includes miniz.h.
 const MINIZ_DIR = new URL('./vendor/miniz/', import.meta.url);
 const MINIZ_INC = fileURLToPath(MINIZ_DIR);
-const RUNTIME_INCLUDE_ROOTS = [BEARSSL_INC, SQLITE_INC, MINIZ_INC];
-const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC, '-I', MINIZ_INC];
+// Vendored PCRE2 (rx:: regular expressions): the same shape as miniz - one archive per target,
+// linked only when the program names rx::, built on first use into the per-user cache when a
+// checkout has none. The build is PCRE2's documented no-autotools path, so there is no configure
+// step and no generated header: vendor/pcre2 holds config.h, pcre2.h and the character tables as
+// committed files.
+const PCRE2_DIR = new URL('./vendor/pcre2/', import.meta.url);
+const PCRE2_INC = fileURLToPath(PCRE2_DIR);
+const RUNTIME_INCLUDE_ROOTS = [BEARSSL_INC, SQLITE_INC, MINIZ_INC, PCRE2_INC];
+const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC, '-I', MINIZ_INC, '-I', PCRE2_INC];
 // miniz.h includes <assert.h>, <stdint.h>, <stdlib.h> and <string.h> itself, and an Android build
 // has no libc headers to give it (zig ships no bionic headers). shim/ declares the four by hand,
 // the same way vendor/sqlite/shim and vendor/bearssl/shim do for their libraries.
 const MINIZ_SHIM = fileURLToPath(new URL('./shim/', MINIZ_DIR));
-const ANDROID_RUNTIME_INCLUDE_ROOTS = [...RUNTIME_INCLUDE_ROOTS, BEARSSL_SHIM, MINIZ_SHIM];
-const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM, '-I', MINIZ_SHIM];
+const PCRE2_SHIM = fileURLToPath(new URL('./shim/', PCRE2_DIR));
+const ANDROID_RUNTIME_INCLUDE_ROOTS = [...RUNTIME_INCLUDE_ROOTS, BEARSSL_SHIM, MINIZ_SHIM, PCRE2_SHIM];
+const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM, '-I', MINIZ_SHIM, '-I', PCRE2_SHIM];
 // The audit compiles the runtime the phone compiles, so a warning in it is an emitter defect: a
 // char*/const char* mismatch that is only a warning here is the same mismatch that reads the wrong
 // bytes on the phone. Fatal in the audit, one list, so the set has one home like the includes.
@@ -4590,6 +4611,84 @@ function minizWasmArchive() {
   }
   return null;
 }
+const pcre2BuildTried = new Map();
+function pcre2Uses(ll) {
+  if (!ll) return true;
+  return /\bcall\b[^\n]*@ruu_std_rx_/.test(ll);
+}
+function pcre2CachedArchive(target) {
+  const suf = target ? vendorSuffix(target)[0] : 'host';
+  if (pcre2BuildTried.has(suf)) return pcre2BuildTried.get(suf);
+  pcre2BuildTried.set(suf, null);
+  let zig, zigVersion;
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  const name = `libpcre2-${suf}.a`;
+  const dirName = `pcre2-${zigVersion}-${pcre2SourceHash()}`;
+  const places = stbCacheDirs().map((d) => join(d, 'vendor', dirName));
+  for (const dir of places) {
+    const f = join(dir, name);
+    if (existsSync(f)) { pcre2BuildTried.set(suf, f); return f; }
+  }
+  const script = fileURLToPath(new URL('./build.sh', PCRE2_DIR));
+  for (const dir of places) {
+    const tmp = join(dir, `.${name}.${process.pid}.tmp`);
+    try {
+      mkdirSync(dir, { recursive: true });
+      execFileSync('sh', [script, zig, minizTriple(target), tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      renameSync(tmp, join(dir, name));
+      pcre2BuildTried.set(suf, join(dir, name));
+      return join(dir, name);
+    } catch {
+      try { unlinkSync(tmp); } catch { /* nothing to clean */ }
+    }
+  }
+  return null;
+}
+let pcre2Sources = null;
+function pcre2SourceHash() {
+  if (pcre2Sources) return pcre2Sources;
+  const root = fileURLToPath(PCRE2_DIR);
+  const h = createHash('sha256');
+  const names = readdirSync(root).filter((f) => f.endsWith('.c') || f.endsWith('.h') || f === 'build.sh').sort();
+  for (const f of names) h.update(f).update('\0').update(readFileSync(join(root, f)));
+  pcre2Sources = h.digest('hex').slice(0, 16);
+  return pcre2Sources;
+}
+function pcre2Link(target, ll) {
+  if (!pcre2Uses(ll)) return [];
+  const a = vendorArchive(PCRE2_DIR, 'libpcre2', target) ?? pcre2CachedArchive(target);
+  return a ? [a] : [];
+}
+function pcre2WasmArchive() {
+  const suf = 'wasm32-wasi';
+  if (pcre2BuildTried.has(suf)) return pcre2BuildTried.get(suf);
+  pcre2BuildTried.set(suf, null);
+  let zig, zigVersion;
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  const name = `libpcre2-${suf}.a`;
+  const packaged = join(fileURLToPath(PCRE2_DIR), name);
+  if (existsSync(packaged)) { pcre2BuildTried.set(suf, packaged); return packaged; }
+  const dirName = `pcre2-${zigVersion}-${pcre2SourceHash()}`;
+  const places = stbCacheDirs().map((d) => join(d, 'vendor', dirName));
+  for (const dir of places) {
+    const f = join(dir, name);
+    if (existsSync(f)) { pcre2BuildTried.set(suf, f); return f; }
+  }
+  const script = fileURLToPath(new URL('./build.sh', PCRE2_DIR));
+  for (const dir of places) {
+    const tmp = join(dir, `.${name}.${process.pid}.tmp`);
+    try {
+      mkdirSync(dir, { recursive: true });
+      execFileSync('sh', [script, zig, suf, tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      renameSync(tmp, join(dir, name));
+      pcre2BuildTried.set(suf, join(dir, name));
+      return join(dir, name);
+    } catch {
+      try { unlinkSync(tmp); } catch { /* nothing to clean */ }
+    }
+  }
+  return null;
+}
 function netDefines(opts, ll) {
   const hosts = (opts.netAllow ?? []).filter((h) => /^[a-z0-9.-]+$/.test(h));
   if (!hosts.length) return '';
@@ -4633,6 +4732,7 @@ function requireVendor(ll, opts, target) {
   // archive got "ld.lld: error: undefined symbol: br_ssl_client_init_full" instead of the sentence
   // that says which script builds the archive. Every need() below was affected, BearSSL included.
   const need = (feature, libs, how) => { throw new UnsupportedByBackend('llvm', null, vendorRefusal(feature, libs, how, target)); };
+  if (usesNative('rx::') && !pcre2Link(target, ll).length) need('regex:: (regular expressions)', 'PCRE2', 'compiler/backend/vendor/pcre2/build.sh');
   if (usesNative('mz::') && !minizLink(target, ll).length) need('zip:: (gzip, zlib and zip archives)', 'miniz', 'compiler/backend/vendor/miniz/build.sh');
   if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh');
   if (usesNative('text::') && !textArchives(target).libs.length) {
@@ -4741,6 +4841,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     // the runtime is compiled with __int128 spelled as that.
     const sqlLibs = sqliteLink(target, ll);
     const minizLibs = minizLink(target, ll);
+    const pcre2Libs = pcre2Link(target, ll);
     const defs = [
       // RUU_NO_FB follows the target, not whether a framebuffer seam is linked: a cross target
       // that links its own seam still compiles the stub branch, and its img:: calls then trap
@@ -4753,6 +4854,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       ...(target.int32 ? ['-std=gnu2x', '-D__int128=_BitInt(128)'] : []),
       ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []),
       ...(minizLibs.length ? ['-DRUU_MINIZ'] : []),
+      ...(pcre2Libs.length ? ['-DRUU_PCRE2'] : []),
     ];
     // Android's loader has no emutls runtime to resolve: a library lowered with emulated TLS carries
     // an undefined __emutls_get_address and dlopen refuses the whole .so on the device, so the app
@@ -4812,7 +4914,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       // names text:: does not carry FreeType and HarfBuzz.
       const textLibs = textLink(target, ll);
       try {
-        run([textLibs.length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibs, ...sqlLibs, ...minizLibs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
+        run([textLibs.length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibs, ...sqlLibs, ...minizLibs, ...pcre2Libs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
           // with real NDK stubs every reference must resolve at link time; --no-undefined makes
           // an unexported bionic symbol a build error instead of a dlopen failure on the phone
           ...(strictLink ? ['-Wl,--no-undefined'] : []),
@@ -4823,7 +4925,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     } else {
       outName = `program${target.ext ?? ''}`;
       const textLibsX = textLink(target, ll);
-      run([textLibsX.length ? 'c++' : 'cc', '-target', target.triple, ...(target.windows ? [...(prof.strip ? ['-Wl,--strip-all'] : []), ...(prof.lto ? ['-flto'] : []), '-lws2_32', '-lbcrypt'] : [...prof.pie, ...prof.ldflags]), 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibsX, ...sqlLibs, ...minizLibs, '-o', outName]);
+      run([textLibsX.length ? 'c++' : 'cc', '-target', target.triple, ...(target.windows ? [...(prof.strip ? ['-Wl,--strip-all'] : []), ...(prof.lto ? ['-flto'] : []), '-lws2_32', '-lbcrypt'] : [...prof.pie, ...prof.ldflags]), 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibsX, ...sqlLibs, ...minizLibs, ...pcre2Libs, '-o', outName]);
     }
     files = [
       { path: 'program.ll', contents: ll },
@@ -11471,7 +11573,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC };
+export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
@@ -21737,6 +21839,123 @@ int64_t ruu_std_zip_abort(int64_t h) {
   return 0;
 }
 #endif // RUU_MINIZ
+
+// ---- rx:: regular expressions (vendored PCRE2, 8-bit code units, Unicode on) ----
+// One archive per target in vendor/pcre2 (build.sh), linked when the program names rx::. The
+// build is PCRE2's own "without autotools" path: the distributed config.h/pcre2.h, the distributed
+// character tables, the source list from NON-AUTOTOOLS-BUILD, no CMake and no generated headers.
+//
+// PCRE2_UTF is passed on every compile and PCRE2_UCP is NOT: UTF makes a UTF-8 subject match as
+// characters, and leaving UCP off keeps \w, \d and \b ASCII, which is what the js backend's
+// RegExp does. Without that, \w would match Arabic letters here and not there, and a program would
+// be right on one backend and wrong on another with nothing to say so. \p{...} still works in both
+// (it is the explicit way to ask for a Unicode class).
+//
+// Spans are BYTE offsets into the subject: a pattern over UTF-8 gives byte positions, which is what
+// string slicing in Ruu takes.
+#ifdef RUU_PCRE2
+// The same two defines the archive is built with (vendor/pcre2/build.sh): PCRE2_CODE_UNIT_WIDTH
+// decides which of the three APIs the headers declare, so a translation unit that disagrees with the
+// archive about it calls a symbol that does not exist or calls the 16-bit one with an 8-bit buffer.
+#define PCRE2_CODE_UNIT_WIDTH 8
+#define PCRE2_STATIC 1
+#include "pcre2.h"
+#define RUU_RX_MAX 64
+typedef struct { pcre2_code* code; pcre2_match_data* md; } rx_slot;
+static rx_slot g_rx[RUU_RX_MAX];
+static int rx_ok(int64_t h) { return h > 0 && h < RUU_RX_MAX && g_rx[h].code != NULL; }
+char* ruu_std_rx_compile(const char* pattern, int64_t opts) {
+  uint32_t flags = PCRE2_UTF;
+  if (opts & 1) flags |= PCRE2_CASELESS;
+  if (opts & 2) flags |= PCRE2_MULTILINE;
+  if (opts & 4) flags |= PCRE2_DOTALL;
+  if (opts & 8) flags |= PCRE2_EXTENDED;
+  int err = 0;
+  PCRE2_SIZE off = 0;
+  pcre2_code* code = pcre2_compile((PCRE2_SPTR)pattern, PCRE2_ZERO_TERMINATED, flags, &err, &off, NULL);
+  if (!code) {
+    // The compiler's own message, with the offset: a program's author needs "missing closing
+    // parenthesis" and where, not "compile failed".
+    PCRE2_UCHAR buf[256];
+    pcre2_get_error_message(err, buf, sizeof buf);
+    char msg[320];
+    snprintf(msg, sizeof msg, "%s at byte %lu", (const char*)buf, (unsigned long)off);
+    return std_err("regex::bad_pattern", msg);
+  }
+  pcre2_match_data* md = pcre2_match_data_create_from_pattern(code, NULL);
+  if (!md) { pcre2_code_free(code); return std_err("regex::out_of_memory", "out of memory creating match data"); }
+  for (int i = 1; i < RUU_RX_MAX; i++) {
+    if (!g_rx[i].code) {
+      ruu_handles_arm();
+      g_rx[i].code = code;
+      g_rx[i].md = md;
+      return std_ok_i64(i);
+    }
+  }
+  pcre2_match_data_free(md);
+  pcre2_code_free(code);
+  return std_err("regex::too_many", "too many compiled patterns open at once (64)");
+}
+// Ok(start) of the leftmost match at or after byte 'from', Ok(-1) when there is none, Err on a bad
+// pattern use. The match's spans stay on the handle for the accessors below.
+char* ruu_std_rx_match(int64_t h, const char* subject, int64_t from) {
+  if (!rx_ok(h)) return std_err("regex::bad_handle", "not a compiled pattern");
+  int64_t n = (int64_t)strlen(subject);
+  if (from < 0) from = 0;
+  if (from > n) return std_ok_i64(-1);
+  // PCRE2's default match limit is 10 million backtracking steps; a pathological pattern returns
+  // PCRE2_ERROR_MATCHLIMIT instead of running forever, which is the behaviour a program wants from
+  // a library it did not audit.
+  int rc = pcre2_match(g_rx[h].code, (PCRE2_SPTR)subject, (size_t)n, (PCRE2_SIZE)from, 0, g_rx[h].md, NULL);
+  if (rc == PCRE2_ERROR_NOMATCH) return std_ok_i64(-1);
+  if (rc < 0) {
+    if (rc == PCRE2_ERROR_MATCHLIMIT) return std_err("regex::limit", "the pattern's backtracking passed PCRE2's match limit");
+    if (rc == PCRE2_ERROR_DEPTHLIMIT) return std_err("regex::limit", "the pattern nested deeper than PCRE2's depth limit");
+    return std_err("regex::failed", "the pattern could not be run against this subject (a bad UTF-8 sequence, or an internal PCRE2 error)");
+  }
+  PCRE2_SIZE* ov = pcre2_get_ovector_pointer(g_rx[h].md);
+  return std_ok_i64((int64_t)ov[0]);
+}
+int64_t ruu_std_rx_groups(int64_t h) {
+  if (!rx_ok(h)) return 0;
+  uint32_t n = 0;
+  if (pcre2_pattern_info(g_rx[h].code, PCRE2_INFO_CAPTURECOUNT, &n) != 0) return 0;
+  return (int64_t)n + 1; // group 0 is the whole match
+}
+int64_t ruu_std_rx_start(int64_t h, int64_t i) {
+  if (!rx_ok(h) || i < 0) return -1;
+  uint32_t n = 0;
+  pcre2_pattern_info(g_rx[h].code, PCRE2_INFO_CAPTURECOUNT, &n);
+  if (i > (int64_t)n) return -1;
+  PCRE2_SIZE* ov = pcre2_get_ovector_pointer(g_rx[h].md);
+  PCRE2_SIZE v = ov[i * 2];
+  return v == PCRE2_UNSET ? -1 : (int64_t)v;
+}
+int64_t ruu_std_rx_end(int64_t h, int64_t i) {
+  if (!rx_ok(h) || i < 0) return -1;
+  uint32_t n = 0;
+  pcre2_pattern_info(g_rx[h].code, PCRE2_INFO_CAPTURECOUNT, &n);
+  if (i > (int64_t)n) return -1;
+  PCRE2_SIZE* ov = pcre2_get_ovector_pointer(g_rx[h].md);
+  PCRE2_SIZE v = ov[i * 2 + 1];
+  return v == PCRE2_UNSET ? -1 : (int64_t)v;
+}
+// The number of the group with this name, or -1: the same lookup a program does to read
+// (?<year>...) by name instead of by counting parentheses.
+int64_t ruu_std_rx_name_index(int64_t h, const char* name) {
+  if (!rx_ok(h)) return -1;
+  int rc = pcre2_substring_number_from_name(g_rx[h].code, (PCRE2_SPTR)name);
+  return rc < 0 ? -1 : (int64_t)rc;
+}
+int64_t ruu_std_rx_free(int64_t h) {
+  if (!rx_ok(h)) return 1;
+  pcre2_match_data_free(g_rx[h].md);
+  pcre2_code_free(g_rx[h].code);
+  g_rx[h].md = NULL;
+  g_rx[h].code = NULL;
+  return 0;
+}
+#endif // RUU_PCRE2
 
 // Runs at process exit (atexit, armed on the first opened handle). Frees whatever the program
 // left open, in dependency order: statements before databases, glyph bitmaps before runs, runs
