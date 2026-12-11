@@ -137,6 +137,15 @@ if [ "$EARLY" -le 0 ]; then
   exit 0
 fi
 
+# A negative late slope is not a decay to zero and it is not warm-up: it is memory coming back, which is
+# a release inside the run, not a settling curve. The ratio below is meaningless for it - run 48689141725
+# produced a late slope of -18,974 bytes a frame and this step called it SETTLED at -127 per cent of the
+# early slope, which is a sentence that cannot be true. The classifier refuses that case now instead of
+# inventing a word for it.
+if [ "$LATE" -le 0 ]; then
+  echo "long-run: RELEASED - the late window's slope is $LATE bytes a frame, so this run released memory between frames 1200 and $FRAMES rather than settling. The early slope $EARLY bytes a frame is the rate while it was growing, and the releases are in the step table above; neither is a warm-up verdict and this step names neither."
+  exit 0
+fi
 PCT=$(( LATE * 100 / EARLY ))
 echo "long-run: the late slope is ${PCT}% of the early slope"
 
