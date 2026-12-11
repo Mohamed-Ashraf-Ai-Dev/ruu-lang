@@ -27,11 +27,12 @@ cases, which is where a compiler change usually shows up first. Everything else 
 All three workflows cancel a superseded run (`concurrency` with `cancel-in-progress`) and every
 job has a `timeout-minutes`, so a hung job cannot hold a queue slot for an hour.
 
-## Two rules a check has to obey
+## Three rules a check has to obey
 
-Both of these came out of run
+The first two came out of run
 [47645804063](https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang/actions/runs/47645804063) - the Ruu
-push job - and both are cheap to state and expensive to learn:
+push job - and the third out of a shift fixture in the independent lane. All three are cheap to
+state and expensive to learn:
 
 **A check must fail when the thing it checks is absent.** That run's AVD step ran `avdmanager
 create avd`, printed no "AVD created" line and no error, and reported success, because nothing in
@@ -47,6 +48,17 @@ the real bound was up to seventy minutes, and the job's own 45-minute timeout wo
 before the `if: always()` evidence upload ran. Bounds are written in seconds of wall clock
 (`$SECONDS`), the job timeout sits above the loop bound so the upload always runs, and any loop
 that waits on a process also checks that the process is still alive.
+
+**A mutation must change behaviour before a green counts against the test.** Breaking the thing a
+check checks is how you prove the check can fail, but only if the break changes what the program
+does. On 11 Dec 2026, proving `tests/shift_width.test.js` can red, a mutation removed the
+negative-bound check at `compiler/backend/runtime.js:285` and left the BigInt check at line 319 in
+place. It changed nothing: the four tests stayed green, and the green was a statement about the
+mutation, not about the fixture. The same mutation against both checks reds the fixture at once.
+Line 285 is not the path those types take. So: apply the mutation, confirm the behaviour actually
+changed with a direct run of the program rather than with the test, and only then read a green as a
+gap. A mutation that compiles to the same behaviour is the cheapest way to fool yourself, because it
+looks exactly like a test that cannot fail.
 
 `tools/ci-audit.sh` finds candidates for the first rule: it flags a step that downloads, extracts,
 installs, creates an AVD or backgrounds a process when nothing later in that step looks at the
