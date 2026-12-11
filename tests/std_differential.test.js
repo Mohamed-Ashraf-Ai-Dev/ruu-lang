@@ -52,7 +52,7 @@ const ROLE_LITS = {
 //   net::_                                       internal names (net::_fetch_raw is the transport
 //       behind compiler/stdruu/http.ruu), covered by tests/stdruu/http_parse.ruu and the http
 //       cases in tests/network.test.js. A generated call would open a socket.
-const SKIP = /^(time::now|os::sleep|crypto::|testing::|wasm::|net::_)/;
+const SKIP = /^(time::now|os::sleep|os::monotonic_ms|crypto::|testing::|wasm::|net::_)/;
 // ffi:: needs an `unsafe` block (the checker's E0310 gate, docs/C_ABI.md), so the generated
 // program wraps those calls instead of skipping them: the differential still covers them.
 const UNSAFE = /^ffi::(open|sym|close|call_i64|call_f64)$/;
@@ -76,6 +76,20 @@ const paramsOf = (n) => SIGNATURES[n].params.map(String);
 // otherwise; a parameter with neither has no generated case, and the coverage floor below counts
 // only the names every parameter of which has one.
 const litFor = (n, p, i) => (SIGNATURES[n].roles && ROLE_LITS[SIGNATURES[n].roles[i]]) || LITS[p];
+// Four functions answer with the scratch directory the run is in, or with a path built inside it:
+// fs::temp_dir, fs::temp_file, os::cwd, and fs::read_link, whose error text quotes the path it could
+// not read. The two sides get different scratch directories on purpose - identical contents,
+// different path - so comparing those answers byte for byte compares the directory names and can
+// never be equal. They are still swept: each side's own directory is replaced with <root> before the
+// comparison, so the answer is compared on shape, and everything else in it still has to match
+// exactly - the .ruu-tmp suffix, the temp file's name and index, the error code, the count.
+//
+// This is deliberately not a skip list, and the control at the bottom of this file is what keeps it
+// honest: a difference that is not the directory itself must still fail, or the normalisation would
+// have silenced the sweep instead of narrowing it.
+const OWN_ROOT = new Set(['fs::temp_dir', 'fs::temp_file', 'fs::read_link', 'os::cwd']);
+const normalize = (name, text, dir) => (OWN_ROOT.has(name) ? text.split(dir).join('<root>') : text);
+
 const reachable = Object.keys(SIGNATURES).filter((n) => !SKIP.test(n) && paramsOf(n).every((p, i) => litFor(n, p, i)));
 const names = reachable.filter((n) => !FILTER || FILTER.test(n));
 
@@ -135,7 +149,9 @@ test('interpreter and js agree on every generated std call', () => {
     for (const x of art.files) writeFileSync(join(od, x.path), x.contents);
     const b = spawnSync(process.execPath, [join(od, art.entry)], { encoding: 'utf8', timeout: 60000, cwd: bDir, input: stdin });
     const trap = (s) => (s.match(/:(\d+):(\d+): runtime error (.*)$/m) ?? []).slice(1).join(':');
-    if (a.stdout !== b.stdout || a.status !== b.status || trap(a.stderr) !== trap(b.stderr)) bad.push(n);
+    const ao = normalize(n, a.stdout, aDir);
+    const bo = normalize(n, b.stdout, bDir);
+    if (ao !== bo || a.status !== b.status || trap(a.stderr) !== trap(b.stderr)) bad.push(n);
   }
   assert.deepEqual(bad, []);
 });
@@ -189,4 +205,25 @@ test('the llvm lowering still accepts a program with no std call (control)', asy
   writeFileSync(f, 'fn main() {\n  let v: Vec<int64> = Vec::from([5, 2]);\n  print(to_string(len(v)));\n}\n');
   const { optimized } = compileFileToIr(f);
   new llvmInternals.Generator(optimized.env).program(optimized.program);
+});
+
+// The control for the normalisation above, in the same file so it cannot be left behind: two answers
+// that differ only by their own scratch directory are the same answer, and every other difference
+// still fails. Without this, replacing the directory with a token would be a way to make the sweep
+// pass by silencing it.
+test('the comparison is narrowed by the normalisation, not silenced by it', () => {
+  const one = '/tmp/diff-a';
+  const two = '/tmp/diff-b';
+  // The scratch directory is the one thing that may differ.
+  assert.equal(normalize('fs::temp_dir', `Result::Ok(${one}/.ruu-tmp)`, one), normalize('fs::temp_dir', `Result::Ok(${two}/.ruu-tmp)`, two));
+  assert.equal(normalize('os::cwd', `Result::Ok(${one})`, one), normalize('os::cwd', `Result::Ok(${two})`, two));
+  // Everything else must still match, and each of these is a difference the normaliser must not hide.
+  const differs = (name, x, y) => assert.notEqual(normalize(name, x, one), normalize(name, y, two), `${name} must still be compared`);
+  differs('fs::temp_dir', `Result::Ok(${one}/.ruu-tmp)`, `Result::Ok(${two}/.ruu-other)`);
+  differs('fs::temp_file', `Result::Ok(${one}/.ruu-tmp/x-0.tmp)`, `Result::Ok(${two}/.ruu-tmp/x-1.tmp)`);
+  differs('fs::temp_file', `Result::Ok(${one}/.ruu-tmp/x-0.tmp)`, `Result::Ok(${two}/.ruu-tmp/y-0.tmp)`);
+  differs('fs::read_link', `Result::Err(StdError { code: fs::io, message: readlink '${one}/a.txt' })`, `Result::Err(StdError { code: fs::not_found, message: readlink '${two}/a.txt' })`);
+  differs('fs::temp_cleanup', 'Result::Ok(0)', 'Result::Ok(1)');
+  // A name that is not on the list is compared byte for byte, so a path in its answer is a difference.
+  differs('fs::read_text', 'Result::Ok(hello)', 'Result::Ok(hellp)');
 });

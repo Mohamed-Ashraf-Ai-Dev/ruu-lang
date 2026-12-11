@@ -20,7 +20,7 @@
 // outside the root) is answered `false` rather than turned into an error a bool
 // position cannot carry; the functions that open the path report the reason.
 
-import { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, readlinkSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
 import { resolve, join, basename, dirname, sep, isAbsolute } from 'node:path';
 import { BadArg, safe, ok, int64 } from './values.js';
 
@@ -39,7 +39,12 @@ const realInsideRoot = (abs, root) => {
     const rest = [];
     let cur = p;
     for (;;) {
-      try { return join(realpathSync(cur), ...rest.reverse()); } catch {
+      try { return join(realpathSync(cur), ...rest.reverse()); } catch (e) {
+        // A link chain that never lands is fs::io on every backend, not an escape and not a hang:
+        // the native builds and wasm say the same, and the message names the loop.
+        if (e && e.code === 'ELOOP') {
+          throw new BadArg('fs::io', `too many links while resolving: ${p} (a cyclic link, or a chain longer than 40)`);
+        }
         try { if (lstatSync(cur).isSymbolicLink()) return null; } catch { /* not there */ }
         const d = dirname(cur);
         if (d === cur) return p;
@@ -186,6 +191,102 @@ export function register(reg) {
       return { $vec: names };
     });
   }));
+  // The last component as it sits: the parent is resolved and confined, the name itself is not
+  // resolved through. Reporting a link is not following it, so a link whose target is outside the
+  // root is still a link here; the refusal belongs to the call that follows it, which goes through
+  // full() like everything else.
+  const finalAbs = (p) => {
+    const raw = checkPath(p);
+    const cut = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf(sep));
+    const name = cut < 0 ? raw : raw.slice(cut + 1);
+    if (name === '' || name === '.' || name === '..') return full(raw);
+    if (cut === 0) return full(raw); // an absolute path keeps the whole-path rule
+    return join(full(cut < 0 ? '.' : raw.slice(0, cut)), name);
+  };
+  // What a path is, without following a link: "file", "dir", "link" or "other". One field and one
+  // question, so a listing can say an entry is a link and leave following to the caller.
+  reg.define('fs::entry_kind', 1, safe((p) => {
+    const path = finalAbs(p);
+    return attempt(p, () => {
+      const st = lstatSync(path);
+      if (st.isSymbolicLink()) return 'link';
+      if (st.isDirectory()) return 'dir';
+      if (st.isFile()) return 'file';
+      return 'other';
+    });
+  }));
+  // The target text of a link, as it is written, never resolved: the caller decides what to do
+  // with it, which is the whole point of reporting a link as a link.
+  reg.define('fs::read_link', 1, safe((p) => {
+    const path = finalAbs(p);
+    return attempt(p, () => readlinkSync(path));
+  }));
+  // The temp directory lives inside the root, not in the operating system's temp dir: it reaches
+  // nothing outside the root, so the confinement above already covers it and no capability is
+  // needed, which keeps one rule instead of two for one helper. On Android the root is the app's
+  // own files directory, so this is app-private storage with no new permission.
+  const TEMP = '.ruu-tmp';
+  const tempDir = () => {
+    const dir = full(TEMP);
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch (e) {
+      if (!e || e.code !== 'EEXIST') throw e;
+    }
+    // A path that exists and is not a directory is fs::not_a_dir, not a success: answering a path
+    // that cannot hold a file would move the failure to wherever the program writes next.
+    const st = lstatSync(dir);
+    if (!st.isDirectory()) {
+      const e = new Error(`the temp path exists and is not a directory: ${TEMP}`);
+      e.code = 'ENOTDIR';
+      throw e;
+    }
+    return dir;
+  };
+  const checkPrefix = (p) => {
+    if (typeof p !== 'string') throw new BadArg('std::bad_arg', 'prefix must be a string');
+    if (p.length === 0) throw new BadArg('std::bad_arg', 'prefix must not be empty');
+    if (p === '.' || p === '..' || p.includes('/') || p.includes('\\') || p.includes('\0')) {
+      throw new BadArg('std::bad_arg', 'prefix must be a plain file name, with no slash');
+    }
+    return p;
+  };
+  reg.define('fs::temp_dir', 0, safe(() => attempt(TEMP, () => tempDir())));
+  // A new empty file named <prefix>-<n>.tmp for the first n that is free, created exclusively so
+  // two runs cannot take the same name. The program removes it: nothing is deleted behind a
+  // program's back, because an exit hook that removes a file it still holds a path to is worse
+  // than a documented leak.
+  reg.define('fs::temp_file', 1, safe((prefix) => {
+    const p = checkPrefix(prefix);
+    return attempt(p, () => {
+      const dir = tempDir();
+      for (let n = 0; n < 1000; n++) {
+        const cand = `${dir}/${p}-${n}.tmp`;
+        try {
+          writeFileSync(cand, '', { flag: 'wx' });
+          return cand;
+        } catch (e) {
+          if (!e || e.code !== 'EEXIST') throw e;
+        }
+      }
+      throw new Error('no free temp name for this prefix');
+    });
+  }));
+  // Empties the temp directory and answers how many files it removed. Files and links only: a
+  // directory the program made there is the program's, and removing it would be the helper
+  // deleting something it did not create.
+  reg.define('fs::temp_cleanup', 0, safe(() => attempt(TEMP, () => {
+    const dir = tempDir();
+    let removed = 0;
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name);
+      const st = lstatSync(p);
+      if (st.isDirectory()) continue;
+      rmSync(p);
+      removed += 1;
+    }
+    return BigInt(removed);
+  })));
   reg.define('fs::create_dir', 1, safe((p) => {
     const path = full(p);
     return attempt(p, () => { mkdirSync(path); return undefined; });

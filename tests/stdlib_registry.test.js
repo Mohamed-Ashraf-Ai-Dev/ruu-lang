@@ -47,7 +47,7 @@ test('MODULES lists every module file and each one registers functions', () => {
   // it adds no native; its one native, net::_fetch_raw, is internal and counted apart above.
   // string::hash was the 369th: the FNV-1a content hash the RTL layout memo and the width cache key
   // on, documented in docs/STDLIB.md's string section, whose tally says string 46.
-  assert.equal(names.length, 369, `expected the 369 documented functions, got ${names.length}`);
+  assert.equal(names.length, 378, `expected the 378 documented functions, got ${names.length}`);
   for (const prefix of ['core::', 'collections::', 'math::', 'string::', 'io::', 'fs::', 'time::', 'json::', 'binary::', 'testing::', 'img::', 'text::', 'sql::', 'process::', 'ffi::', 'float::', 'path::', 'rand::']) {
     assert.ok(names.some((n) => n.startsWith(prefix)), `no functions registered for ${prefix}`);
   }

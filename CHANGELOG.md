@@ -2,6 +2,18 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## Unreleased (build 53)
+
+- **`os::` answers the four questions a program could not ask.** `os::cwd()` gives the directory
+  a relative path resolves against (`Err(os::no_cwd)` on wasm, which has no filesystem of its
+  own); `os::home_dir()` gives `?string` from `HOME`, `USERPROFILE` or `HOMEDRIVE` + `HOMEPATH`
+  and needs no capability, so a program can find its own config without `--cap=env`;
+  `os::cpu_count()` gives the machine's processors, at least 1 (1 on wasm, which has no
+  threads); and `os::monotonic_ms()` gives a clock that never goes backwards, for measuring an
+  interval where `time::now_millis` can jump. All four lower on the interpreter, the js backend,
+  the native builds and wasm, and `tests/os_platform.test.js` runs the same program on all four
+  and checks each answer against the process that produced it.
+
 ## Unreleased (branch `physics/raycast-rel`)
 
 - **Behaviour fix: the velocity pass stops on a pose test, not on a fixed residual.** An island's

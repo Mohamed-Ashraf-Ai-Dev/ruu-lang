@@ -3160,6 +3160,11 @@ const STD_NATIVES = {
   'fs::is_dir': { c: 'ruu_std_fs_is_dir', args: ['ptr'], ret: 'bool' },
   'fs::size': { c: 'ruu_std_fs_size', args: ['ptr'], ret: 'ptr' },
   'fs::list_dir': { c: 'ruu_std_fs_list_dir', args: ['ptr'], ret: 'ptr' },
+  'fs::entry_kind': { c: 'ruu_std_fs_entry_kind', args: ['ptr'], ret: 'ptr' },
+  'fs::read_link': { c: 'ruu_std_fs_read_link', args: ['ptr'], ret: 'ptr' },
+  'fs::temp_cleanup': { c: 'ruu_std_fs_temp_cleanup', args: [], ret: 'ptr' },
+  'fs::temp_dir': { c: 'ruu_std_fs_temp_dir', args: [], ret: 'ptr' },
+  'fs::temp_file': { c: 'ruu_std_fs_temp_file', args: ['ptr'], ret: 'ptr' },
   'fs::create_dir': { c: 'ruu_std_fs_create_dir', args: ['ptr'], ret: 'ptr' },
   'fs::create_dir_all': { c: 'ruu_std_fs_create_dir_all', args: ['ptr'], ret: 'ptr' },
   'fs::remove_file': { c: 'ruu_std_fs_remove_file', args: ['ptr'], ret: 'ptr' },
@@ -3439,6 +3444,10 @@ const STD_NATIVES = {
   'os::exit': { c: 'ruu_std_os_exit', args: ['i64'], ret: 'void' },
   'os::sleep': { c: 'ruu_std_os_sleep', args: ['i64'], ret: 'void' },
   'os::platform': { c: 'ruu_std_os_platform', args: [], ret: 'ptr' },
+  'os::cwd': { c: 'ruu_std_os_cwd', args: [], ret: 'ptr' },
+  'os::home_dir': { c: 'ruu_std_os_home_dir', args: [], ret: 'ptr' },
+  'os::cpu_count': { c: 'ruu_std_os_cpu_count', args: [], ret: 'i64' },
+  'os::monotonic_ms': { c: 'ruu_std_os_monotonic_ms', args: [], ret: 'i64' },
   'process::run': { c: 'ruu_std_process_run', args: ['ptr'], ret: 'ptr', loc: true },
   'process::spawn': { c: 'ruu_std_process_spawn', args: ['ptr'], ret: 'ptr', loc: true },
   'ffi::open': { c: 'ruu_std_ffi_open', args: ['ptr'], ret: 'ptr' },
@@ -11418,6 +11427,7 @@ int* __errno_location(void) { return __errno(); }
 #define EROFS 30
 #define ENOTEMPTY 39
 #define EINPROGRESS 115
+#define ELOOP 40 // a symlink chain that never lands: fs_real tells it apart from a dangling link
 char* strerror(int);
 // stdio is only needed to read /dev/urandom, which every Android version has: that keeps
 // the entropy floor below getrandom's API 28.
@@ -11441,6 +11451,7 @@ ssize_t read(int, void*, size_t);
 ssize_t write(int, const void*, size_t);
 int close(int);
 long lseek(int, long, int);
+ssize_t readlink(const char*, char*, size_t); // fs::read_link: the freestanding block has no unistd.h
 // crash reporting (ruu_crash_install below): bionic keeps signal and raise in libc.so and
 // dladdr in libdl.so. Dl_info is the same four fields on every libc. bionic exports no
 // backtrace() at API 24 (the link with -Wl,--no-undefined says so), so the fault address and
@@ -18765,6 +18776,115 @@ char* ruu_std_os_platform(void) {
   return dup_range("linux", 5);
 #endif
 }
+// ---- what the process is running in: working directory, home, processors, monotonic clock ----
+// Four answers a program needs before it can do anything else and could not get: fs:: resolves a
+// relative path against the working directory but never said what it was, and os::env needs the
+// env capability, so a program could not even find its own config directory without asking for
+// every secret in the environment.
+#if !defined(_WIN32) && !defined(CLOCK_MONOTONIC)
+#define CLOCK_MONOTONIC 1 // the same fallback the gfx frame clock uses, for a libc without the name
+#endif
+#if defined(_WIN32)
+static char* os_cwd_text(char* buf, size_t cap) {
+  // _wgetcwd and then UTF-8, the route fs_abs takes: mingw's narrow getcwd is the ANSI code page,
+  // and a path a program prints should be a path a program can open.
+  wchar_t* w = _wgetcwd(NULL, 0);
+  if (!w) return NULL;
+  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, buf, (int)cap, NULL, NULL);
+  free(w);
+  if (n <= 0) return NULL;
+  for (char* c = buf; *c; c++) if (*c == '\\') *c = '/';
+  return buf;
+}
+#else
+#define os_cwd_text(b, c) getcwd((b), (c))
+#endif
+char* ruu_std_os_cwd(void) {
+#if defined(__wasm__) || defined(__EMSCRIPTEN__) || defined(__wasi__)
+  // A wasm module has no filesystem of its own: the answer is the error, and a program that needs a
+  // directory gets it from its host.
+  return std_err("os::no_cwd", "a wasm build has no working directory: the module has no filesystem of its own");
+#else
+  char buf[4096];
+  if (os_cwd_text(buf, sizeof buf)) return std_ok_ptr(dup_range(buf, strlen(buf)));
+  char msg[256];
+  snprintf(msg, sizeof msg, "cannot read the working directory: %s", strerror(errno));
+  return std_err("os::no_cwd", msg);
+#endif
+}
+char* ruu_std_os_home_dir(void) {
+  const char* h = getenv("HOME");
+  if (h && *h) return std_opt_i64((int64_t)(uintptr_t)dup_range(h, strlen(h)));
+  h = getenv("USERPROFILE");
+  if (h && *h) return std_opt_i64((int64_t)(uintptr_t)dup_range(h, strlen(h)));
+  const char* d = getenv("HOMEDRIVE");
+  const char* p = getenv("HOMEPATH");
+  if (!d || !*d || !p) return NULL;
+  size_t nd = strlen(d), np = strlen(p);
+  char* j = (char*)ruu_rt_alloc(nd + np + 1);
+  memcpy(j, d, nd);
+  memcpy(j + nd, p, np);
+  j[nd + np] = 0;
+  return std_opt_i64((int64_t)(uintptr_t)j);
+}
+#if !defined(_WIN32) && !defined(__wasm__) && !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+static int fs_read_all(const char* a, unsigned char** buf, size_t* n, int* en); // with the fs helpers below
+// The processors the machine reports, from /sys/devices/system/cpu/online ("0-7", "0-3,5-7"): one
+// parser on every Linux and Android target, exercised by the host test. A container's cpu limit is
+// not in that file, so this is the machine's count and not the share this process is allowed.
+static int64_t os_cpu_online(void) {
+  unsigned char* b = NULL;
+  size_t n = 0;
+  int en = 0;
+  if (!fs_read_all("/sys/devices/system/cpu/online", &b, &n, &en) || !b) return 0;
+  int64_t total = 0;
+  size_t i = 0;
+  while (i < n) {
+    int64_t lo = 0, hi = 0;
+    int seen = 0;
+    while (i < n && b[i] >= '0' && b[i] <= '9') { lo = lo * 10 + (b[i] - '0'); i++; seen = 1; }
+    if (!seen) break;
+    hi = lo;
+    if (i < n && b[i] == '-') {
+      int seen2 = 0;
+      i++;
+      hi = 0;
+      while (i < n && b[i] >= '0' && b[i] <= '9') { hi = hi * 10 + (b[i] - '0'); i++; seen2 = 1; }
+      if (!seen2) break;
+    }
+    if (hi >= lo) total += hi - lo + 1;
+    while (i < n && (b[i] == ',' || b[i] == '\n' || b[i] == ' ')) i++;
+  }
+  free(b);
+  return total;
+}
+#endif
+int64_t ruu_std_os_cpu_count(void) {
+#if defined(_WIN32)
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  return si.dwNumberOfProcessors ? (int64_t)si.dwNumberOfProcessors : 1;
+#elif defined(__wasm__) || defined(__EMSCRIPTEN__) || defined(__wasi__)
+  return 1;
+#else
+  int64_t n = os_cpu_online();
+  if (n > 0) return n;
+#if !defined(RUU_ANDROID)
+  long s = sysconf(_SC_NPROCESSORS_ONLN); // no /sys (a macOS host, a chroot): ask the libc
+  if (s > 0) return (int64_t)s;
+#endif
+  return 1;
+#endif
+}
+int64_t ruu_std_os_monotonic_ms(void) {
+#if defined(_WIN32)
+  return (int64_t)GetTickCount64();
+#else
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+#endif
+}
 void ruu_std_io_flush(void) {
   fflush(stdout);
   fflush(stderr);
@@ -21206,8 +21326,11 @@ static int fs_real(const char* path, char* res, size_t cap) {
       free(tmp);
       return (w < 0 || (size_t)w >= cap) ? -1 : 0;
     }
+    int en = errno;
     struct stat ls;
-    if (lstat(tmp, &ls) == 0 && S_ISLNK(ls.st_mode)) { free(tmp); return -1; }
+    // -2 is the loop: a link chain that never lands, which every backend reports as fs::io so a
+    // cyclic link reads the same way wherever the program runs.
+    if (lstat(tmp, &ls) == 0 && S_ISLNK(ls.st_mode)) { free(tmp); return en == ELOOP ? -2 : -1; }
     char* sl = strrchr(tmp, '/');
     if (!sl) { free(tmp); return -1; }
     char piece[4096];
@@ -21217,10 +21340,75 @@ static int fs_real(const char* path, char* res, size_t cap) {
   }
 }
 #endif
-#if !defined(__wasi__)
+#if defined(__wasi__)
+// wasi has no realpath, so this is the resolver wasi never had, not a workaround for a missing
+// guard: walk the path component by component from the root, readlink each component that is a
+// link, and hand the caller the resolved path to compare against the root. Bounded by
+// FS_LINK_HOPS (40, the number POSIX allows a symlink chain before it gives up with ELOOP), and
+// the refusal at the cap names itself, so a cyclic link is a refusal and not a hang. This costs a
+// component walk per path; the interpreter, the js backend and the native builds do not pay it,
+// because they have a realpath to ask.
+#define FS_LINK_HOPS 40
+#define FS_WASI_PATH 4096
+static int fs_wasi_resolve(const char* path, char* out, size_t cap) {
+  char work[FS_WASI_PATH];
+  char cur[FS_WASI_PATH];
+  snprintf(work, sizeof work, "%s", path);
+  cur[0] = 0;
+  int hops = 0;
+  size_t at = 0;
+  for (;;) {
+    while (work[at] == '/') at++;
+    if (!work[at]) break;
+    char comp[512];
+    size_t cn = 0;
+    while (work[at] && work[at] != '/' && cn < sizeof comp - 1) comp[cn++] = work[at++];
+    comp[cn] = 0;
+    if (strcmp(comp, ".") == 0) continue;
+    if (strcmp(comp, "..") == 0) {
+      char* sl = strrchr(cur, '/');
+      if (!sl) cur[0] = 0;
+      else if (sl == cur) sl[1] = 0;
+      else *sl = 0;
+      continue;
+    }
+    size_t cl = strlen(cur);
+    if (cl + cn + 2 > cap) return -1;
+    if (cl == 0) snprintf(cur, cap, "/%s", comp);
+    else if (cl == 1 && cur[0] == '/') snprintf(cur + 1, cap - 1, "%s", comp);
+    else snprintf(cur + cl, cap - cl, "/%s", comp);
+    char target[FS_WASI_PATH];
+    ssize_t n = readlink(cur, target, sizeof target - 1);
+    if (n >= 0) {
+      target[n] = 0;
+      if (++hops > FS_LINK_HOPS) return -2;
+      char rest[FS_WASI_PATH];
+      snprintf(rest, sizeof rest, "%s", work + at);
+      if (target[0] == '/') cur[0] = 0; // an absolute target restarts at the root
+      if (snprintf(work, sizeof work, "%s%s%s", target, rest[0] ? "/" : "", rest) >= (int)sizeof work) return -1;
+      at = 0;
+    }
+  }
+  if (cur[0] == 0) snprintf(cur, cap, "/");
+  snprintf(out, cap, "%s", cur);
+  return 0;
+}
+// 1 inside the root, 0 outside, -1 unresolved (too many links, or a path too long to resolve).
+static int fs_real_inside(const char* abs, const char* root) {
+  char a[FS_WASI_PATH], r[FS_WASI_PATH];
+  if (fs_wasi_resolve(abs, a, sizeof a) != 0) return -1;
+  if (fs_wasi_resolve(root, r, sizeof r) != 0) return -1;
+  size_t rn = strlen(r);
+  return (strncmp(a, r, rn) == 0 && (a[rn] == 0 || a[rn] == '/' || (rn == 1 && r[0] == '/'))) ? 1 : 0;
+}
+#else
 static int fs_real_inside(const char* abs, const char* root) {
   char a[8192], r[8192];
-  if (fs_real(abs, a, sizeof a) != 0 || fs_real(root, r, sizeof r) != 0) return 0;
+  int ra = fs_real(abs, a, sizeof a);
+  if (ra == -2) return -1;
+  int rr = fs_real(root, r, sizeof r);
+  if (rr == -2) return -1;
+  if (ra != 0 || rr != 0) return 0;
   size_t rn = strlen(r);
   return strncmp(a, r, rn) == 0 && (a[rn] == 0 || a[rn] == '/' || (rn == 1 && r[0] == '/'));
 }
@@ -21304,9 +21492,16 @@ static char* fs_abs(const char* raw, char** err) {
   if (root) {
     size_t rn = strlen(root);
     int inside = strncmp(out, root, rn) == 0 && (out[rn] == 0 || out[rn] == '/' || (rn == 1 && root[0] == '/'));
-#if !defined(__wasi__)
-    if (inside && !fs_real_inside(out, root)) inside = 0;
+    int ri = fs_real_inside(out, root);
+    if (ri < 0) {
+      free(out);
+      *err = fs_errv("fs::io", "too many links while resolving: %s (a cyclic link, or a chain longer than 40)", raw);
+#if defined(_WIN32)
+      free(rawbuf);
 #endif
+      return NULL;
+    }
+    if (inside && ri == 0) inside = 0;
     if (!inside) { free(out); *err = fs_errv("fs::outside_root", "path escapes the filesystem root: %s", raw);
 #if defined(_WIN32)
       free(rawbuf);
@@ -21518,6 +21713,193 @@ char* ruu_std_fs_list_dir(const char* p) {
   closedir(d);
   return std_ok_ptr(ruu_std_vec_sort_string(v));
 #endif
+}
+// The last component as it sits: the parent is confined through fs_abs, the name itself is not
+// resolved through, so a link is reported as a link even when its target is outside the root. The
+// refusal belongs to the call that follows it.
+static char* fs_final_abs(const char* raw, char** err) {
+  const char* slash = strrchr(raw, '/');
+  const char* name = slash ? slash + 1 : raw;
+  if (!name[0] || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return fs_abs(raw, err);
+  if (slash == raw) return fs_abs(raw, err); // an absolute path keeps the whole-path rule
+  size_t dn = slash ? (size_t)(slash - raw) : 1;
+  char* dir = (char*)ruu_rt_alloc(dn + 2);
+  memcpy(dir, slash ? raw : ".", dn);
+  dir[dn] = 0;
+  char* a = fs_abs(dir, err);
+  free(dir);
+  if (!a) return NULL;
+  size_t an = strlen(a), bn = strlen(name);
+  char* out = (char*)ruu_rt_alloc(an + bn + 2);
+  memcpy(out, a, an);
+  out[an] = '/';
+  memcpy(out + an + 1, name, bn + 1);
+  free(a);
+  return out;
+}
+// S_ISLNK is POSIX. The freestanding block above defines it, and a hosted POSIX libc has it, but
+// mingw's <sys/stat.h> does not, and a macro the compiler has never heard of is an implicit function
+// declaration, which is an error: the x86_64-windows cross-build stopped on this line. On Windows the
+// fallback is 0, so a link is never reported as "link" by this test. That is a no-op and not a hole:
+// the Windows branch of ruu_std_fs_entry_kind below calls fs_stat, which follows a link, so a link
+// there answers as its target's kind, and what keeps a link out of the sandbox on Windows is the
+// resolver in fs_abs (CreateFileW then GetFinalPathNameByHandleW), which resolves the real path
+// before the root check. Where S_ISLNK exists it is used unchanged (tests/fs_link.test.js).
+#ifndef S_ISLNK
+#define S_ISLNK(m) 0
+#endif
+// What a path is, without following a link: one string, so a listing can say "link" and leave the
+// decision to the caller. Windows has no lstat, so a link there answers as its target's kind.
+char* ruu_std_fs_entry_kind(const char* p) {
+  char* err = NULL;
+  char* a = fs_final_abs(p, &err);
+  if (!a) return err;
+  fs_stat_t st;
+#if defined(_WIN32)
+  int r = fs_stat(a, &st);
+#else
+  int r = lstat(a, &st);
+#endif
+  int en = errno;
+  free(a);
+  if (r != 0) return fs_errno(en, p);
+  const char* k = "other";
+  if (S_ISLNK(st.st_mode)) k = "link";
+  else if (S_ISDIR(st.st_mode)) k = "dir";
+  else if (S_ISREG(st.st_mode)) k = "file";
+  return std_ok_ptr(dup_range(k, strlen(k)));
+}
+char* ruu_std_fs_read_link(const char* p) {
+  char* err = NULL;
+  char* a = fs_final_abs(p, &err);
+  if (!a) return err;
+#if defined(_WIN32)
+  free(a);
+  return std_err("fs::io", "reading a link target is not available on this platform");
+#else
+  char buf[4096];
+  ssize_t n = readlink(a, buf, sizeof buf - 1);
+  int en = errno;
+  free(a);
+  if (n < 0) return fs_errno(en, p);
+  return std_ok_ptr(dup_range(buf, (size_t)n));
+#endif
+}
+// The temp directory, inside the root: fs_abs resolves it the same way every other path is
+// resolved, so the confinement covers it and no capability is involved. Created on first use.
+static char* fs_temp_dir_abs(char** err) {
+  char* a = fs_abs(".ruu-tmp", err);
+  if (!a) return NULL;
+  if (fs_mkdir1(a) != 0 && errno != EEXIST) {
+    int en = errno;
+    free(a);
+    *err = fs_errno(en, ".ruu-tmp"); // a root that is not writable is fs::permission, never a panic
+    return NULL;
+  }
+  // A path that exists and is not a directory is fs::not_a_dir: 0170000 is S_IFMT and 0040000 is
+  // S_IFDIR, spelled as numbers because the freestanding block has no sys/stat.h to ask.
+  fs_stat_t st;
+  if (fs_stat(a, &st) != 0) {
+    int en = errno;
+    free(a);
+    *err = fs_errno(en, ".ruu-tmp");
+    return NULL;
+  }
+  if ((st.st_mode & 0170000) != 0040000) {
+    free(a);
+    *err = std_err("fs::not_a_dir", "the temp path exists and is not a directory: .ruu-tmp");
+    return NULL;
+  }
+  return a;
+}
+char* ruu_std_fs_temp_dir(void) {
+  char* err = NULL;
+  char* a = fs_temp_dir_abs(&err);
+  if (!a) return err;
+  char* out = std_ok_ptr(dup_range(a, strlen(a)));
+  free(a);
+  return out;
+}
+#if !defined(O_EXCL) && !defined(_WIN32)
+#define O_EXCL 0200 // the freestanding declaration block has no fcntl.h to ask
+#endif
+// One entry inside the temp directory: unlink it unless it is a directory. 1 if removed.
+static int fs_temp_remove_file(const char* dir, const char* name) {
+  size_t dn = strlen(dir), nn = strlen(name);
+  char* p = (char*)ruu_rt_alloc(dn + nn + 2);
+  memcpy(p, dir, dn);
+  p[dn] = '/';
+  memcpy(p + dn + 1, name, nn + 1);
+  fs_stat_t st;
+  int keep = 0;
+  if (fs_stat(p, &st) == 0 && (st.st_mode & 0170000) == 0040000) keep = 1;
+  int removed = 0;
+  if (!keep && fs_unlink1(p) == 0) removed = 1;
+  free(p);
+  return removed;
+}
+// Empties the temp directory: files and links only, because a directory the program made there
+// is the program's. Answers how many files it removed.
+char* ruu_std_fs_temp_cleanup(void) {
+  char* err = NULL;
+  char* dir = fs_temp_dir_abs(&err);
+  if (!dir) return err;
+  int64_t removed = 0;
+#if defined(_WIN32)
+  wchar_t* wp = win_widen(dir);
+  free(dir);
+  if (!wp) return fs_errv("fs::bad_path", "the temp path is not valid UTF-8: %s", ".ruu-tmp");
+  _WDIR* d = _wopendir(wp);
+  free(wp);
+  if (!d) return fs_errno(errno, ".ruu-tmp");
+  struct _wdirent* e;
+  while ((e = _wreaddir(d)) != NULL) {
+    if (wcscmp(e->d_name, L".") == 0 || wcscmp(e->d_name, L"..") == 0) continue;
+    char nb[1200];
+    if (WideCharToMultiByte(CP_UTF8, 0, e->d_name, -1, nb, sizeof nb, NULL, NULL) <= 0) continue;
+    if (fs_temp_remove_file(dir, nb)) removed++;
+  }
+  _wclosedir(d);
+#else
+  DIR* d = opendir(dir);
+  if (!d) { int en = errno; free(dir); return fs_errno(en, ".ruu-tmp"); }
+  struct dirent* e;
+  while ((e = readdir(d)) != NULL) {
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    if (fs_temp_remove_file(dir, e->d_name)) removed++;
+  }
+  closedir(d);
+#endif
+  free(dir);
+  int64_t z = removed;
+  return std_res(0, &z);
+}
+char* ruu_std_fs_temp_file(const char* prefix) {
+  if (!prefix || !prefix[0]) return std_err("std::bad_arg", "prefix must not be empty");
+  if (strchr(prefix, '/') || strchr(prefix, '\\') || strcmp(prefix, ".") == 0 || strcmp(prefix, "..") == 0) {
+    return std_err("std::bad_arg", "prefix must be a plain file name, with no slash");
+  }
+  char* err = NULL;
+  char* dir = fs_temp_dir_abs(&err);
+  if (!dir) return err;
+  for (int n = 0; n < 1000; n++) {
+    char name[1400];
+    snprintf(name, sizeof name, "%s/%s-%d.tmp", dir, prefix, n);
+    int fd = fs_open_flags(name, O_WRONLY | O_CREAT | O_EXCL | O_BINARY);
+    if (fd >= 0) {
+      close(fd);
+      char* out = std_ok_ptr(dup_range(name, strlen(name)));
+      free(dir);
+      return out;
+    }
+    if (errno != EEXIST) {
+      int en = errno;
+      free(dir);
+      return fs_errno(en, prefix);
+    }
+  }
+  free(dir);
+  return std_err("fs::io", "no free temp name for this prefix");
 }
 char* ruu_std_fs_create_dir(const char* p) {
   char* err = NULL; char* a = fs_abs(p, &err);

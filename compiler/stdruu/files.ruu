@@ -168,3 +168,71 @@ pub fn remove_tree(root: string) -> bool {
   match fs::remove_dir(root) { Ok(u) => {} Err(e) => {} }
   return !fs::exists(root);
 }
+
+// One entry of a directory listing: the name the directory gives it, what it is, and how many
+// bytes it holds.
+pub struct Entry { pub name: string, pub kind: string, pub size: uint64 }
+
+// The order this listing promises: byte-wise on the UTF-8 bytes of the name. string::compare is
+// not that order, and it is deliberately not: it is UTF-16 code-unit order on all four backends, so
+// sorting with it would be consistent and still wrong, because UTF-16 puts a surrogate pair
+// (U+10000 and up) before U+E000..U+FFFF while UTF-8 keeps code points in order. "z\ufffd.txt"
+// and "z\u{10000}.txt" sort one way in bytes and the other way in UTF-16, which is the pair the
+// test pins. binary::compare is memcmp: unsigned bytes, and a proper prefix sorts first.
+fn name_before(a: string, b: string) -> bool {
+  return binary::compare(binary::from_utf8(a), binary::from_utf8(b)) < 0;
+}
+
+fn kind_at(path: string) -> string {
+  return match fs::entry_kind(path) {
+    Ok(k) => { k }
+    Err(e) => { "other" }
+  };
+}
+
+fn size_at(path: string) -> uint64 {
+  return match fs::size(path) {
+    Ok(n) => { n }
+    Err(e) => { 0 as uint64 }
+  };
+}
+
+fn meta_of(root: string, follow: bool) -> Vec<Entry> {
+  let names = match fs::list_dir(root) {
+    Ok(v) => { v }
+    Err(e) => { let empty: Vec<Entry> = Vec::new(); return empty; }
+  };
+  let sorted = colls::sort_by(&names, |a: string, b: string| name_before(a, b));
+  var out: Vec<Entry> = Vec::new();
+  var i: uint64 = 0;
+  while i < sorted.len() {
+    let name = sorted[i];
+    let path = fs::join(root, name);
+    var kind = kind_at(path);
+    if follow && kind == "link" {
+      // Following asks the two questions that follow: a link whose target is a directory is a
+      // dir, one whose target is a regular file is a file, and a link that points nowhere, or at
+      // something that is neither, stays a link because that is what is there.
+      if fs::is_dir(path) { kind = "dir"; } else if fs::is_file(path) { kind = "file"; }
+    }
+    out.push(Entry { name: name, kind: kind, size: size_at(path) });
+    i = i + 1;
+  }
+  return out;
+}
+
+// Every entry of a directory, sorted by name, without following links: a link is reported as a
+// link even when its target is a directory. The name is the entry's own name, not a path, and the
+// directory itself is not in the list. size is fs::size: the byte size of a regular file, and
+// whatever the host reports for a directory, which is not portable, so do not assert on it.
+// A directory that is not there is no entries, not an error.
+pub fn list_meta(root: string) -> Vec<Entry> {
+  return meta_of(root, false);
+}
+
+// The same listing, with every link resolved to what it points at when that is a directory or a
+// regular file. A link that leaves the sandbox root stays a link: a listing answers what is in
+// this directory, and following a link out of the root is the business of the call that reads it.
+pub fn list_meta_follow(root: string) -> Vec<Entry> {
+  return meta_of(root, true);
+}
