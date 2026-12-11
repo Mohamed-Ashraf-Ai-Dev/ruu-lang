@@ -6,6 +6,7 @@ import ui;
 import shapedraw;
 import shape;
 import core;
+import android;
 
 // /proc/self/statm: "size resident shared text lib data dt", in 4 KB pages. Printed raw and
 // parsed outside the app so the probe does not depend on a parser that may not exist.
@@ -105,6 +106,26 @@ fn main() {
   // returns: the activity keeps it alive until it is killed, and a killed process runs no
   // destructors. Exiting here is what makes the table exist at all on a device.
   print("mem done " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
+  // The trim measurement, mode "t" only: after the loop, hold while the harness samples the Java heap, sends
+  // a memory trim and samples it again, then draw 200 more frames so a third sample can say whether the heap
+  // climbs again at the rate it climbed before. A hold with a declared length is what an Android app can
+  // offer: nothing can signal it and it cannot read a file the harness writes into its own directory without
+  // root, so the window is fixed here and the step fails loudly if it misses it - a missing "mem trim hold"
+  // line is a red step, never a flat line read as an answer.
+  if mode == "t" {
+    print("mem trim hold " + to_string(frames) + " bt " + to_string(gfx::boottime_ms()));
+    android::sleep_ms(30000);
+    print("mem trim held bt " + to_string(gfx::boottime_ms()));
+    var j: int64 = 0;
+    while j < 200 {
+      app::frame(&mut c, &fo, &a, 360, 687);
+      j += 1;
+      if j % 100 == 0 {
+        print("mem trim frame " + to_string(frames + j) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
+      }
+    }
+    print("mem trim end " + to_string(frames + 200) + " bt " + to_string(gfx::boottime_ms()));
+  }
   // Ask the allocation-site instrument for its table. An Android app cannot exit, so a destructor
   // never runs there; this line is how the table gets printed on a device. In a build without the
   // instrument it does nothing.

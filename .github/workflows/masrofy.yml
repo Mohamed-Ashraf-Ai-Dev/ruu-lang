@@ -352,7 +352,7 @@ jobs:
           # separate programs rather than one mode because a control that silently ran the drawing
           # path would make every slope this step reports meaningless, and a program with no draw
           # call in it cannot draw.
-          mkdir -p out-slope out-slope-ctl out-slope-s1 out-slope-s2 out-site-200 out-site-400 out-ir-200
+          mkdir -p out-slope out-slope-ctl out-slope-s1 out-slope-s2 out-site-200 out-site-400 out-ir-200 out-trim
           node bin/ruu.js build android examples/masrofy/memprobe.ruu --package=com.moashraf.masrofy.memprobe \
             --name="Leak slope probe" --type=release-apk --out=out-slope 2>&1 | tee out-slope/build.log
           ls out-slope/*.apk >/dev/null 2>&1 || { echo "::error::the leak-slope probe built no APK"; exit 1; }
@@ -394,6 +394,15 @@ jobs:
           ls out-site-400/*.apk >/dev/null 2>&1 || { echo "::error::the 400-frame site probe built no APK"; exit 1; }
           echo "SITE_APK_200=$(ls out-site-200/*.apk | head -1)" >> "$GITHUB_ENV"
           echo "SITE_APK_400=$(ls out-site-400/*.apk | head -1)" >> "$GITHUB_ENV"
+          # The trim probe: the same program with a hold at frame 600 and 200 frames after it, so the harness
+          # can sample the Java heap, send a memory trim, sample it again and then watch it climb or not. It
+          # is a separate APK so the slope runs above are untouched by it, and it is built from the same tree
+          # in the same job.
+          node tools/memprobe-variant.mjs t 3 600 examples/masrofy/memprobe_trim.ruu
+          node bin/ruu.js build android examples/masrofy/memprobe_trim.ruu --package=com.moashraf.masrofy.trimprobe \
+            --name="Trim probe" --type=release-apk --out=out-trim 2>&1 | tee out-trim/build.log
+          ls out-trim/*.apk >/dev/null 2>&1 || { echo "::error::the trim probe built no APK"; exit 1; }
+          echo "TRIM_APK=$(ls out-trim/*.apk | head -1)" >> "$GITHUB_ENV"
           # The ids the instrument prints are numbered in the order the IR is walked, so the IR is
           # what turns an id into a function. RUU_KEEP_IR only keeps the IR of a build that FAILS, so
           # the same variant is built for the host here and that program.ll is the one the ids are
@@ -606,6 +615,19 @@ jobs:
           SHOTS: shots
         run: |
           bash .github/ci/masrofy-leak-slope.sh
+
+      # The trim: is the per-frame growth retention or a heap nothing has collected? The slope step says how
+      # fast resident grows, the split says which mapping it is in (the ART Java heap, 92 to 96 per cent of it
+      # at every canvas scale on run 48727809542), and this says whether a collection can take it back. The
+      # probe holds at frame 600 while the heap is sampled, trimmed and sampled again, then draws 200 more
+      # frames so the third sample can say whether it climbs again. Red if the trim cannot be shown to have
+      # collected, because then a heap that did not fall cannot be read as retention.
+      - name: Measure whether a trim takes the per-frame growth back, on the device
+        if: ${{ always() && inputs.probe == 'true' }}
+        env:
+          SHOTS: shots
+        run: |
+          bash .github/ci/masrofy-trim.sh
 
       # The device attribution: which allocation site the per-frame allocations belong to, from the
       # instrument's exact allocation totals at two frame counts. Separate from the slope above
