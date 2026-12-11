@@ -1,0 +1,15 @@
+// A tuple literal stored in a struct field. The tuple is a block allocated where the literal is
+// built; the struct's own free releases the struct's block and, before this row, left the tuple's
+// block behind - 1 block / 16 B per iteration with the field never freed.
+struct H2 { t: (int64, float64), n: int64 }
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let h = H2 { t: (i, i as float64 * 0.5), n: i };
+    acc = acc + h.t.0 + (h.t.1 as int64) + h.n;
+    i += 1;
+  }
+  print(to_string(acc));
+}
