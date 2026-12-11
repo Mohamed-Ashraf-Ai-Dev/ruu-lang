@@ -423,11 +423,23 @@ jobs:
           # Ruu allocator at all. A zero here is the finding - it would put the growth in the present bridge and
           # not in Ruu code - which is why the step that reads it treats zero as an answer rather than a red.
           node tools/nopaint-variant.mjs 200 examples/masrofy/nopaint_site200.ruu
+          # The preconditions, asserted before anything expensive. A change to these scripts is a change to a test,
+          # so the step states what it needs rather than inheriting it: every directory a tee writes into exists,
+          # and the variant really carries the frame count the site pair will grep for. Run 48753679249 died on the
+          # first of these after building the APK, and its failure read as a device problem in five later steps.
+          for d in out-loop-200 out-loop-400 out-ir-loop-200 out-slope out-slope-ctl out-nopaint out-slope-s1 \
+                   out-slope-s2 out-site-200 out-site-400 out-ir-200 out-trim; do
+            [ -d "$d" ] || { echo "::error::the build step will tee a log into $d and that directory does not exist, so the pipe would kill the step after its work is done"; exit 1; }
+          done
+          grep -q 'var baked_frames: int64 = 200;' examples/masrofy/nopaint_site200.ruu \
+            || { echo "::error::the generated loop probe does not carry 200 frames, so the site pair would subtract two runs of the same length"; exit 1; }
           RUU_SITE_INSTR=1 RUU_KEEP_IR="$PWD/ir-loop-200" \
             node bin/ruu.js build android examples/masrofy/nopaint_site200.ruu --package=com.moashraf.masrofy.loop200 \
             --name="Loop site probe 200" --type=release-apk --out=out-loop-200 2>&1 | tee out-loop-200/build.log
           ls out-loop-200/*.apk >/dev/null 2>&1 || { echo "::error::the 200-frame loop site probe built no APK"; exit 1; }
           node tools/nopaint-variant.mjs 400 examples/masrofy/nopaint_site400.ruu
+          grep -q 'var baked_frames: int64 = 400;' examples/masrofy/nopaint_site400.ruu \
+            || { echo "::error::the generated loop probe does not carry 400 frames, so the site pair would subtract two runs of the same length"; exit 1; }
           RUU_SITE_INSTR=1 RUU_KEEP_IR="$PWD/ir-loop-400" \
             node bin/ruu.js build android examples/masrofy/nopaint_site400.ruu --package=com.moashraf.masrofy.loop400 \
             --name="Loop site probe 400" --type=release-apk --out=out-loop-400 2>&1 | tee out-loop-400/build.log
