@@ -1,0 +1,70 @@
+// SEPARATING THE RETURN-PATH NAMES. Four open items are candidates for one root: a fresh local
+// reassigned then returned, what a function returns never being freed, a string intermediate in a
+// function base block, and a fresh call result assigned into an existing local. This fixture puts one
+// mode on each shape so the count says which of them share a mechanism and which do not.
+//
+// MEASURED on 020c9b13, host x86_64, llvm, exact counter, blocks alive at exit at n=2000 / 4000:
+//   return-local       callee builds a string, `return len(s)`        1 block/iter   LEAKS
+//   mk-tail            callee `to_string(n) + "-x"` as its tail; the caller binds it and reads it
+//                                                                      1 block/iter   LEAKS
+//   mk-return          the same callee but `return to_string(n) + "-x"` 0 blocks/iter  FLAT
+//   reassigned-return  callee `var s = "a"; s = <fresh>; return s;`     1 block/iter   LEAKS
+//   assign-existing    main inline `var s = "a"; s = <fresh>`           1 block/iter   LEAKS
+//   assign-new         main inline `let s = <fresh>`                    0 blocks/iter  FLAT
+//
+// WHAT IT SEPARATES. `return` and a tail expression are not interchangeable for ownership: the same
+// callee body is flat with `return to_string(n) + "-x"` and leaks one block when the fresh value is
+// the body's tail. And assignment into an EXISTING local leaks while a fresh `let` is flat, in main
+// as well as in a callee, so that one is not a frame-scope defect at all.
+//
+// usage: return_paths <mode> <n>
+fn mk_tail(n: int64) -> string {
+  to_string(n) + "-x"
+}
+fn mk_return(n: int64) -> string {
+  return to_string(n) + "-x";
+}
+fn return_local(n: int64) -> int64 {
+  let s = to_string(n) + "-x";
+  return len(s) as int64;
+}
+fn return_reassigned(n: int64) -> string {
+  var s = "a";
+  s = to_string(n) + "-x";
+  return s;
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let mode = a[0];
+  let n = string::parse_int(a[1])?;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    if mode == "return-local" {
+      acc += return_local(i);
+    } else if mode == "mk-tail" {
+      let s = mk_tail(i);
+      acc += len(s) as int64;
+    } else if mode == "mk-return" {
+      let s = mk_return(i);
+      acc += len(s) as int64;
+    } else if mode == "reassigned-return" {
+      let s = return_reassigned(i);
+      acc += len(s) as int64;
+    } else if mode == "assign-existing" {
+      var s = "a";
+      s = to_string(i) + "-x";
+      acc += len(s) as int64;
+    } else if mode == "assign-new" {
+      let s = to_string(i) + "-x";
+      acc += len(s) as int64;
+    } else {
+      acc += 1;
+    }
+    i += 1;
+  }
+  print("acc {acc}");
+  print("done {mode} {n}");
+  return core::ok(());
+}
