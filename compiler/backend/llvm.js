@@ -4230,11 +4230,17 @@ function stbCachedArchive(target) {
   if (stbBuildTried.has(suf)) return stbBuildTried.get(suf);
   stbBuildTried.set(suf, null);
   const srcDir = fileURLToPath(STB_DIR);
+  const zig = findZig();
+  // The key carries the toolchain as well as the sources. An archive built by a zig that has since
+  // been replaced is not the archive this build would produce, and a key over the sources alone
+  // would serve the old one anyway: the same defect as a shape list carrying a count instead of the
+  // table. The cost of adding it is one rebuild per zig upgrade.
+  const zigVer = zig ? (() => { try { return execFileSync(zig, ['version'], { encoding: 'utf8' }).trim(); } catch { return 'unknown'; } })() : 'none';
   const h = createHash('sha256');
   for (const f of ['build.sh', 'stb_image_impl.c', 'stb_image.h']) h.update(readFileSync(join(srcDir, f)));
+  h.update(`zig ${zigVer}\n`);
   const key = h.digest('hex').slice(0, 12);
   const name = `libstb-${suf}.a`;
-  const zig = findZig();
   // target.triple, not a per-kind constant: an Android archive is per ABI, so the triple that
   // builds it has to be the target's own (aarch64-linux-android, x86_64-linux-android).
   const triple = !target ? 'native' : target.name === 'x86_64-linux' ? 'x86_64-linux-musl' : target.triple;
