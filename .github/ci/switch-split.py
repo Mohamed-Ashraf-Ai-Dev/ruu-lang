@@ -23,11 +23,13 @@ NOISE_US = 200          # floor for "a delta this small is noise" on a class the
 NOISE_FRACTION = 0.03   # and the floor is raised to this share of the frame, because a two-second
                         # batch on an emulator varies by more than 200 us between runs of the same mask
 SUM_SLACK_FRACTION = 0.02  # how far the four deltas may exceed the all-off delta, for measurement noise
-MASK = re.compile(r"switchprobe mask (\d+) frames (\d+) ms (\d+) per_frame_us (\d+) counts txt (\d+) card (\d+) glow (\d+) panel (\d+)")
+MASK = re.compile(r"switchprobe mask (\d+) frames (\d+) ms (\d+) per_frame_us (\d+)"
+                   r"(?: per_frame_ns (\d+))? counts txt (\d+) card (\d+) glow (\d+) panel (\d+)")
 DELTA = re.compile(r"switchprobe delta (\w+) on_us (\d+) off_us (\d+) delta_us (-?\d+)")
 REMAINDER = re.compile(r"switchprobe remainder on_us (\d+) sum_deltas_us (-?\d+) remainder_us (-?\d+)")
 ALL_OFF = re.compile(r"switchprobe all_off on_us (\d+) off_us (\d+) delta_us (-?\d+) sum_deltas_us (-?\d+)")
 NO_CLEAR = re.compile(r"switchprobe no_clear on_us (\d+) off_us (\d+) delta_us (-?\d+)")
+NO_SCREEN = re.compile(r"switchprobe no_screen on_us (\d+) off_us (\d+) delta_us (-?\d+)")
 
 CLASSES = [(1, "text"), (2, "card"), (4, "glow"), (8, "panel")]
 COUNT_FIELD = {"text": 5, "card": 6, "glow": 7, "panel": 8}
@@ -52,12 +54,16 @@ def main(argv):
     for m in MASK.finditer(text):
         off = int(m.group(1))
         frames, ms, us = int(m.group(2)), int(m.group(3)), int(m.group(4))
-        if frames <= 0 or ms <= 0 or us <= 0:
-            fail(f"the {tag} run printed mask {off} with frames {frames}, ms {ms}, per_frame_us {us}: "
-                 f"a figure with a zero in it is not a measurement")
-        masks[off] = {"frames": frames, "ms": ms, "us": us,
-                      "counts": {"text": int(m.group(5)), "card": int(m.group(6)),
-                                 "glow": int(m.group(7)), "panel": int(m.group(8))}}
+        ns = int(m.group(5)) if m.group(5) is not None else None
+        # A frame under a microsecond prints 0 in whole microseconds, which is a floor and not a failed
+        # measurement. Where the probe printed nanoseconds, a zero microsecond figure is allowed as long
+        # as the nanoseconds are positive; the class masks must still be positive in microseconds.
+        if frames <= 0 or ms <= 0 or us < 0 or (us == 0 and (ns is None or ns <= 0)):
+            fail(f"the {tag} run printed mask {off} with frames {frames}, ms {ms}, per_frame_us {us}, "
+                 f"per_frame_ns {ns}: a figure with a zero in it is not a measurement")
+        masks[off] = {"frames": frames, "ms": ms, "us": us, "ns": ns,
+                      "counts": {"text": int(m.group(6)), "card": int(m.group(7)),
+                                 "glow": int(m.group(8)), "panel": int(m.group(9))}}
     for need in (0, 1, 2, 4, 8, 15):
         if need not in masks:
             fail(f"the {tag} run has no line for mask {need}, so that class was not measured")
@@ -153,6 +159,40 @@ def main(argv):
             fail(f"the {tag} clear delta of {c_d} us is larger than the all-off frame's own {rem} us "
                  f"remainder by more than the {slack} us slack, so the two were not measured on the "
                  f"same frame")
+    # THE SCREEN'S OWN WORK, when the probe measured it. Mask 63 is the four classes and the clear off
+    # plus bit 32, which returns from the frame before the screen is drawn. The difference between the
+    # two is the layout, the strings and the primitives no class covers - the share the class split
+    # could only call a remainder - and what is left at 63 is the frame's floor.
+    ns = NO_SCREEN.search(text)
+    ds = printed.get("screen")
+    if ns is None or ds is None:
+        print(f"switch-split: {tag} this capture carries no screen mask, so what the screen's own code "
+              f"costs is not in it")
+    else:
+        s_on, s_off, s_d = int(ns.group(1)), int(ns.group(2)), int(ns.group(3))
+        if s_d != s_on - s_off:
+            fail(f"the {tag} screen delta reads {s_d} us and its own two absolutes differ by "
+                 f"{s_on - s_off} us, so the delta was not measured")
+        if ds[0] != s_on or ds[1] != s_off or ds[2] != s_d:
+            fail(f"the {tag} screen line and its delta disagree: the line says {s_on} to {s_off} "
+                 f"({s_d} us) and the delta says {ds[0]} to {ds[1]} ({ds[2]} us)")
+        if s_d < -max(NOISE_US, int(NOISE_FRACTION * all_us)):
+            fail(f"the {tag} screen's own code reads {s_d} us, negative beyond the noise: skipping it "
+                 f"cannot make the frame dearer")
+        print(f"switch-split: {tag} screen on {s_on} off {s_off} delta {s_d} us "
+              f"({100.0 * s_d / all_us:5.1f}% of the frame) - the layout, the strings and the drawing "
+              f"no class covers, with every class and the clear already off")
+        floor = s_off if s_off > 0 else (masks[63]["ns"] / 1000.0 if masks.get(63, {}).get("ns") else 0.0)
+        print(f"switch-split: {tag} the frame's floor with nothing drawn and no screen code is "
+              f"{floor:.2f} us ({100.0 * floor / all_us:.1f}% of the frame)")
+        # The screen delta is measured against mask 31 (the classes and the clear off), not against the
+        # all-off mask 15: the screen's own code is what is left once nothing is drawn at all.
+        if 31 not in masks:
+            fail(f"the {tag} capture has a screen delta but no mask 31 line, so the frame it was "
+                 f"measured against is not in the capture")
+        if s_on != masks[31]["us"]:
+            fail(f"the {tag} screen delta was printed against {s_on} us, not mask 31's "
+                 f"{masks[31]['us']} us")
     print(f"switch-split: PASS {tag} the frame is divided into four measured deltas and a remainder of "
           f"{rem} us, and the deltas fit inside the all-off cost of {a_d} us")
     return 0

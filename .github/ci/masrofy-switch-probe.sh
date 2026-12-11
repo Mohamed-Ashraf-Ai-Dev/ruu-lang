@@ -28,7 +28,9 @@ mkdir -p "$SHOTS"
 fail() { echo "::error::$1"; exit 1; }
 [ -n "$SWITCH_APK" ] || fail "no switch-off probe APK was built, so no class split was measured"
 [ -f "$SWITCH_APK" ] || fail "the switch-off probe APK is not at $SWITCH_APK"
-apk_sha=$(shasum "$SWITCH_APK" | cut -d' ' -f1)
+# sha256sum, not shasum: shasum with no argument is SHA-1, and this value is labelled apk_sha256
+# everywhere it is printed. A 40-hex value under a 64-hex label is a number a reader cannot check.
+apk_sha=$(sha256sum "$SWITCH_APK" | cut -d' ' -f1)
 
 PKG=com.moashraf.masrofy.switchprobe
 adbt install -r "$SWITCH_APK" > "$SHOTS/switch-install.txt" 2>&1 \
@@ -51,7 +53,7 @@ adbt shell uninstall "$PKG" > "$SHOTS/switch-uninstall.txt" 2>&1 || true
 # The artifact says which tree and which APK the numbers came from: a probe figure labelled with one
 # of the two trees in this job is as unlabelled as a number with no tree at all.
 src=$(git rev-parse HEAD 2>/dev/null || echo unknown)
-{ echo "# switch harness=${GITHUB_SHA:-unknown} source=$src apk_sha256=$apk_sha run=${GITHUB_RUN_ID:-local}"; cat "$SHOTS/switch-probe.txt"; } > "$SHOTS/switch-probe.txt.hdr" && mv "$SHOTS/switch-probe.txt.hdr" "$SHOTS/switch-probe.txt"
+{ echo "# switch harness=${GITHUB_SHA:-unknown} source=$src apk_sha256=$apk_sha tool=sha256sum run=${GITHUB_RUN_ID:-local}"; cat "$SHOTS/switch-probe.txt"; } > "$SHOTS/switch-probe.txt.hdr" && mv "$SHOTS/switch-probe.txt.hdr" "$SHOTS/switch-probe.txt"
 cat "$SHOTS/switch-probe.txt"
 grep -q 'switchprobe done' "$SHOTS/switch-probe.txt" \
   || fail "the switch-off probe never printed done, so no mask was measured and there is no split"

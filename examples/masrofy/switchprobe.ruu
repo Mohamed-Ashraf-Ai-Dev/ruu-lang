@@ -63,7 +63,10 @@ fn time_mask(a: &mut state::App, fo: &app::Fonts, c: &mut gfx::Canvas, off: int6
   let ms = time::now_millis() - t0;
   if n <= 0 { n = 1; }
   let us = ms * 1000 / n;
-  print("switchprobe mask " + to_string(off) + " frames " + to_string(n) + " ms " + to_string(ms) + " per_frame_us " + to_string(us) + " counts " + ui::pf_counts());
+  // per_frame_ns as well as per_frame_us: a frame with the screen skipped is under a microsecond, and an
+  // integer microsecond figure would print 0 for it and read as a measurement that failed rather than a
+  // floor that is negligible.
+  print("switchprobe mask " + to_string(off) + " frames " + to_string(n) + " ms " + to_string(ms) + " per_frame_us " + to_string(us) + " per_frame_ns " + to_string(ms * 1000000 / n) + " counts " + ui::pf_counts());
   return Run { frames: n, us: us };
 }
 
@@ -116,5 +119,13 @@ fn main() {
   let noclr = time_mask(&mut a, &fo, &mut c, 31);
   delta("clear", &alloff, &noclr);
   print("switchprobe no_clear on_us " + to_string(alloff.us) + " off_us " + to_string(noclr.us) + " delta_us " + to_string(alloff.us - noclr.us));
+  // The remainder, cut in two. 31 is the four classes and the clear off, so the frame still runs the
+  // screen's own code and draws nothing through a class. 63 adds bit 32, which returns from the frame
+  // before the screen is drawn at all. The difference is the screen's work that is neither a classed
+  // draw nor the clear - the layout, the strings, the primitives no class covers - and what is left at
+  // 63 is the frame's own floor: the palette, the clip reset, and the call.
+  let noscr = time_mask(&mut a, &fo, &mut c, 63);
+  delta("screen", &noclr, &noscr);
+  print("switchprobe no_screen on_us " + to_string(noclr.us) + " off_us " + to_string(noscr.us) + " delta_us " + to_string(noclr.us - noscr.us));
   print("switchprobe done");
 }

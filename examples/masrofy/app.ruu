@@ -50,6 +50,13 @@ pub fn frame(c: &mut gfx::Canvas, fo: &Fonts, a: &state::App, w: int32, h: int32
     gfx::clear(c, p.bg);
   }
   gfx::clear_clip(c);
+  // Bit 32 skips the screen's own code altogether, so the frame costs only what it takes to reach it.
+  // With the four classes and the clear also off (mask 63), the difference between that frame and the
+  // one that still runs the screen is everything the screen does that is neither a classed draw nor
+  // the clear: the layout, the strings, and the drawing primitives no class covers. That is the share
+  // the class split could only call a remainder, and it is the largest single bucket in the frame.
+  // PROF is false in a shipped build, so this is a dead branch there.
+  if ui::pf_skip(32) { return; }
   if a.trans < 1000 && a.from != a.screen {
     let e = ui::ease_out(a.trans);
     let dir: int64 = if a.trans_kind == 2 { 1 } else { -1 };
