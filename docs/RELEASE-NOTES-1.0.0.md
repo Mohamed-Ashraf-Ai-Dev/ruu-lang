@@ -1,5 +1,19 @@
 # Ruu 1.0.0 release notes
 
+> **Note, 10 December 2026.** The figures below were produced with the hand-run path this file
+> describes: `LD_PRELOAD` the shim, run the program, read the `LIVE` line. That path cannot tell
+> whether the program reached its own end, so a fixture that trapped at startup reads as a flat pair
+> and looks like a clean shape - it has already produced one false zero. The current invocation is
+> `tools/leak/measure.mjs`, documented in `tools/leak/README.md`; it withholds the number unless the
+> program exited 0, the counter printed a total, and the program echoed the work it was given. Nothing
+> below has been rewritten: these are the measurements as they were made.
+
+> Which figure that was is not known. The hand-run path recorded no exit status, so a zero in the
+> tables below cannot be told apart from a fixture that trapped before it ran: every 0.00 in these
+> files is unverified until it is re-measured with `tools/leak/measure.mjs`. Where a figure has been
+> re-measured and the correct value is known, the correction names it; where it has not, this note
+> says so rather than guessing.
+
 This file states what this release is and what it does not do. The bar it is
 written against is that the release has to be ready: not broken, and not missing something a reader
 would assume. A note that hides a limit fails that bar worse than the limit does, so the limits come
