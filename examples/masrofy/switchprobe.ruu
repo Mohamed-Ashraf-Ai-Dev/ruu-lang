@@ -107,5 +107,14 @@ fn main() {
   // with the others is not the same measurement - it is the check that the four deltas are the right
   // order of magnitude, because the frame cannot cost less than the work they took out of it.
   print("switchprobe all_off on_us " + to_string(all.us) + " off_us " + to_string(alloff.us) + " delta_us " + to_string(all.us - alloff.us) + " sum_deltas_us " + to_string(sum));
+  // The remainder split. Everything above names four drawing classes; what is left after them is the
+  // biggest share of the frame and it has no class attached. Bit 16 is the frame's own clear, and
+  // 31 is the four classes and the clear off together, so the clear's cost inside the all-off frame
+  // is the difference between those two absolutes - the same method, applied to work that is not a
+  // drawing class. It is printed as its own line as well as a delta so a reader can find it without
+  // knowing the mask numbers.
+  let noclr = time_mask(&mut a, &fo, &mut c, 31);
+  delta("clear", &alloff, &noclr);
+  print("switchprobe no_clear on_us " + to_string(alloff.us) + " off_us " + to_string(noclr.us) + " delta_us " + to_string(alloff.us - noclr.us));
   print("switchprobe done");
 }

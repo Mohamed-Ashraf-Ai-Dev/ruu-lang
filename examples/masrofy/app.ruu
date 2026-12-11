@@ -43,7 +43,12 @@ fn draw_one(c: &mut gfx::Canvas, fo: &Fonts, a: &state::App, which: int64, w: in
 // Paint one frame. `w` and `h` are the logical canvas size, not the surface.
 pub fn frame(c: &mut gfx::Canvas, fo: &Fonts, a: &state::App, w: int32, h: int32) {
   let p = state::pal_of(a);
-  gfx::clear(c, p.bg);
+  // The clear is not one of the four drawing classes, and it is the largest single item the class
+  // split leaves in its remainder: 1080x2061 pixels at scale 3. Bit 16 switches it off so the same
+  // switch-off method can name it. PROF is false in a shipped build, so this is a dead branch there.
+  if ui::pf_skip(16) == false {
+    gfx::clear(c, p.bg);
+  }
   gfx::clear_clip(c);
   if a.trans < 1000 && a.from != a.screen {
     let e = ui::ease_out(a.trans);
