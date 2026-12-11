@@ -134,11 +134,17 @@ const src = argOf('program', '') || fixture;
 const outDir = join(work, 'out');
 const buildArgs = [join(root, 'bin/ruu.js'), 'build', src, '--backend=llvm', `--out=${outDir}`];
 if (programArgs.length || process.argv.includes('--leaks')) buildArgs.push('--cap=args');
-const built = run(process.execPath, buildArgs);
+// RUU_KEEP_RT=1 has the build return the runtime object it linked, beside program.o, so this tool
+// links the object its own build used instead of guessing at the cache (see the comment below).
+const built = run(process.execPath, buildArgs, { env: { ...process.env, RUU_KEEP_RT: '1' } });
 if (built.status !== 0) cannotAnswer(`the llvm build of ${src} failed: ${built.out.trim().split('\n').slice(-3).join(' | ')}`);
 
-// The runtime object the build just used: the backend rewrites it into its cache on every build, so
-// the newest one is the one this program was linked against.
+// The runtime object the build just used. It is read from the build's own output directory, which is
+// the only place that object can be identified: the cache is keyed by target, capabilities and
+// flags, so "the newest ruu_rt.o in the cache" is whichever build ran last, and linking that one is
+// the exact hazard condition 1 below describes - a clean zero from a program that never ran. The
+// build is asked to keep its object (RUU_KEEP_RT=1) and there is no fallback: an object this tool
+// cannot identify from its own build is a cannotAnswer, not a guess.
 function newestFile(dirs, name) {
   let best = null;
   for (const d of dirs) {
@@ -150,10 +156,8 @@ function newestFile(dirs, name) {
   }
   return best ? best.p : null;
 }
-const rtDirs = [join(homedir(), '.cache/ruu/rt')];
-if (process.env.RUU_CACHE_DIR) rtDirs.push(join(process.env.RUU_CACHE_DIR, 'rt'));
-const rtObj = newestFile(rtDirs, 'ruu_rt.o');
-if (!rtObj) cannotAnswer('no ruu_rt.o in the runtime cache after a successful build, so the ASan relink has no runtime to link');
+const rtObj = join(outDir, 'ruu_rt.o');
+if (!existsSync(rtObj)) cannotAnswer(`the build kept no runtime object at ${rtObj}: RUU_KEEP_RT did not reach the compiler, and this tool will not link a runtime it cannot identify from its own build`);
 const stbDirs = [join(homedir(), '.cache/ruu/vendor')];
 if (process.env.RUU_CACHE_DIR) stbDirs.push(join(process.env.RUU_CACHE_DIR, 'vendor'));
 const stbLib = newestFile(stbDirs, 'libstb-host.a');
