@@ -21,6 +21,17 @@
 # that figure is not the renderer's. 1,024 is 4.7x the 219 bytes a frame the host measures for the
 # whole frame at 5030a67, and 5.8x below the 5,899 bytes a frame the leak this replaced measured at
 # fdea9741, so a return to that leak still fails here even with the baseline subtracted.
+# THE SPLIT IS DECLARED BEFORE IT RUNS. A resident total cannot say whether the pages are the app's own
+# allocations or a buffer the graphics driver holds for it, and on the device that decides what the fix
+# even is. So the probe is sampled beside it - never inside it - at the same moment as its own resident
+# figure, and the growth is split into the mappings it sits in: [heap] and the allocator's own regions are
+# memory the program asked for; named driver mappings (kgsl, mali, gralloc, dma, ion) are the surface
+# path; everything else is reported with its own name and a remainder. The reading rule, fixed here
+# before any number exists: growth in [heap] or the allocator's regions is in the C heap and a fix is in
+# the language's reach; growth in driver mappings is the surface path and is not; growth in plain
+# anonymous memory cannot be told apart on an emulator whose GPU is software, because SwiftShader's
+# buffers are anonymous pages of the app process itself - and the split says exactly that instead of
+# guessing which one it is.
 ALLOWANCE_ABOVE_CONTROL=1024
 # The window is frame 200 to frame 600 in each run: the first 200 frames are the warm-up (atlas,
 # glyph masks, shadow caches) and are not in the number. /proc/self/statm counts 4 KB pages, so one
@@ -45,6 +56,7 @@ PKG_DRAW=com.moashraf.masrofy.memprobe
 PKG_CTL=com.moashraf.masrofy.nodraw
 PKG_S1=com.moashraf.masrofy.memprobes1
 PKG_S2=com.moashraf.masrofy.memprobes2
+SPLIT_FAIL=0
 # The third canvas point. Two points fit a line by construction and cannot fail to, so they can only
 # say "between the two shapes". A third scale is what decides whether growth = a + b times area is even
 # the right form: the line through scale 1 and scale 3 predicts what scale 2 must read, and this
@@ -52,20 +64,93 @@ PKG_S2=com.moashraf.masrofy.memprobes2
 # before any number, and it is a check on the model rather than on the app.
 CANVAS_LINE_RESIDUAL=0.15
 
-# run_one <apk> <tag>: install, start, wait for frame 600, capture every mem line, uninstall.
+# Which instrument the split uses. Per-mapping Rss is the precise one and needs root, because an app's
+# smaps is not readable by the shell user; dumpsys meminfo's own categories are the fallback, and they are
+# PSS rather than the resident pages the slope reports, so the two bases are never mixed in one figure.
+SPLIT_INSTRUMENT=pss
+if adb root >/dev/null 2>&1; then
+  adb wait-for-device >/dev/null 2>&1 || true
+  sleep 2
+  SPLIT_INSTRUMENT=smaps
+fi
+echo "leak-slope: the memory split will read $SPLIT_INSTRUMENT"
+
+# sample_loop <pkg> <out>: beside the probe, every second, the probe's own resident figure and the
+# mappings that figure is made of. It records the whole statm line, so a sample is paired to a frame by
+# the same measurement the probe printed rather than by a clock. A read that comes back with a mapping
+# header and no Rss line, or with no Rss lines at all, is skipped and said so: a half-read table is not a
+# smaller measurement, it is not a measurement.
+sample_loop() {
+  local pkg=$1 out=$2 pid st tmp n=0 h r
+  tmp=$(mktemp)
+  while :; do
+    pid=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r' | awk '{print $1}')
+    if [ -z "$pid" ]; then
+      pid=$(adb shell ps -A 2>/dev/null | tr -d '\r' | awk -v p="$pkg" '$NF==p {print $2; exit}')
+    fi
+    if [ -z "$pid" ]; then sleep 1; continue; fi
+    st=$(adb shell cat "/proc/$pid/statm" 2>/dev/null | tr -d '\r')
+    if [ -z "$st" ]; then sleep 1; continue; fi
+    n=$((n + 1))
+    if [ "$SPLIT_INSTRUMENT" = smaps ]; then
+      adb shell "cat /proc/$pid/smaps 2>/dev/null | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" 2>/dev/null \
+        | tr -d '\r' | sed 's/^/M /' > "$tmp"
+      h=$(grep -c '^M [0-9a-f]' "$tmp" || true)
+      r=$(grep -c '^M Rss:' "$tmp" || true)
+      if [ "$h" != "$r" ] || [ "$r" -eq 0 ]; then
+        adb shell "cat /proc/$pid/smaps 2>/dev/null | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" 2>/dev/null \
+          | tr -d '\r' | sed 's/^/M /' > "$tmp"
+        h=$(grep -c '^M [0-9a-f]' "$tmp" || true)
+        r=$(grep -c '^M Rss:' "$tmp" || true)
+      fi
+      if [ "$h" = "$r" ] && [ "$r" -gt 0 ]; then
+        { echo "sample $n statm $st"; cat "$tmp"; } >> "$out"
+      else
+        echo "leak-slope: a split sample was skipped, $h mapping headers against $r Rss lines"
+      fi
+    else
+      { echo "sample $n statm $st"
+        adb shell dumpsys meminfo -d "$pkg" 2>/dev/null | tr -d '\r' \
+          | grep -E '^[[:space:]]+[A-Za-z][A-Za-z ]*: *[0-9]+' \
+          | sed -E 's/^[[:space:]]+//; s/[[:space:]]+/ /g' | sed 's/^/P /'
+      } >> "$out"
+    fi
+  done
+  rm -f "$tmp"
+}
+
+# split_of <tag>: print the split for one run, and remember a run whose split could not be computed so
+# the step goes red after its verdict rather than instead of it.
+split_of() {
+  python3 .github/ci/pss-split.py "$SHOTS/slope-$1-samples.txt" "$SHOTS/slope-$1.txt" "$1" "$SPLIT_INSTRUMENT" \
+    || { echo "::error::the memory split for the $1 run could not be computed from its samples"; SPLIT_FAIL=1; }
+}
+
+# run_one <apk> <tag> <pkg> <sample yes|no>: install, start, wait for frame 600, capture every mem line,
+# uninstall. <sample> is yes only for the runs whose split is reported: sampling every repeat would put
+# nine extra adb readers on the emulator to answer a question one pair of runs answers.
 run_one() {
-  local apk=$1 tag=$2 pkg=$3 mark i
+  local apk=$1 tag=$2 pkg=$3 sample=${4:-no} mark i sampler=0
   adb install -r "$apk" > "$SHOTS/slope-$tag-install.txt" 2>&1 \
     || { cat "$SHOTS/slope-$tag-install.txt"; fail "the $tag APK did not install"; }
   mark=$(adb logcat -d 2>/dev/null | wc -l | tr -d ' \r')
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" > "$SHOTS/slope-$tag-start.txt" 2>&1 \
     || { cat "$SHOTS/slope-$tag-start.txt"; fail "the $tag probe did not start"; }
+  : > "$SHOTS/slope-$tag-samples.txt"
+  if [ "$sample" = yes ]; then
+    sample_loop "$pkg" "$SHOTS/slope-$tag-samples.txt" &
+    sampler=$!
+  fi
   i=0
   while [ "$i" -lt 240 ]; do
     adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'mem frame 600 ' && break
     i=$((i+1)); sleep 1
   done
+  if [ "$sampler" -gt 0 ]; then
+    kill "$sampler" 2>/dev/null || true
+    wait "$sampler" 2>/dev/null || true
+  fi
   adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' \
     | sed -E 's/.*(mem (mode|start|canvas|frame|done) )/\1/' | grep -E '^mem (mode|start|canvas|frame|done) ' > "$SHOTS/slope-$tag.txt" || true
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
@@ -118,8 +203,13 @@ run_scale() {
     # substitution: the first version of this loop collected the mode line as if it were a slope and
     # the step reported a median of 7 bytes a frame as a PASS. The capture goes to stderr here, and
     # the values are checked to be whole numbers before anything is computed from them.
-    run_one "$apk" "$pre$i" "$pkg" >&2
+    if [ "$i" = 1 ]; then
+      run_one "$apk" "$pre$i" "$pkg" yes >&2
+    else
+      run_one "$apk" "$pre$i" "$pkg" no >&2
+    fi
     require_lines "$pre$i"
+    if [ "$i" = 1 ]; then split_of "$pre$i"; fi
     if [ "$want" != "-" ]; then
       grep -q "^mem mode 0 frames 600 scale $want\$" "$SHOTS/slope-$pre$i.txt" \
         || fail "the $pre repeat $i mode line does not say scale $want, so that run did not draw the canvas it was built for"
@@ -136,8 +226,9 @@ run_scale() {
 }
 
 echo "leak-slope: no-draw control $SLOPE_CTL_APK"
-run_one "$SLOPE_CTL_APK" ctl "$PKG_CTL"
+run_one "$SLOPE_CTL_APK" ctl "$PKG_CTL" yes
 require_lines ctl
+split_of ctl
 grep -q '^mem mode nodraw$' "$SHOTS/slope-ctl.txt" \
   || fail "the control run's mode line does not read nodraw, so the run that was supposed to draw nothing is not the program that cannot draw"
 slope_of ctl CTL
@@ -209,3 +300,7 @@ if [ "$excess" -gt "$ALLOWANCE_ABOVE_CONTROL" ]; then
 fi
 echo "PASS leak-slope: the draw path adds $excess bytes a frame over the measured no-draw baseline of $CTL_SLOPE, at or under the declared allowance of $ALLOWANCE_ABOVE_CONTROL"
 echo "leak-slope: $ran drawing runs and 1 control ran, expected $ran drawing runs and 1 control"
+# A split that could not be computed is a probe that did not answer, and it is said after the verdict so a
+# green on the slope cannot be read as a green on the split.
+[ "$SPLIT_FAIL" = 0 ] || fail "the memory split could not be computed for every run that was sampled, so which mappings the growth sits in is not known from this job"
+echo "PASS leak-slope split: every sampled run's growth was split into the mappings it sits in"
