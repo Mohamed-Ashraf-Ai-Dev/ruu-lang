@@ -1,0 +1,124 @@
+name: android-frames
+
+# A pair of frames from the same screen, one per present filter, on the emulator.
+#
+# kit-demo-ar draws a fixed 360x640 canvas and presents it scaled to the surface, which is 3x on a
+# 1080-wide screen. At 3x, a NEAREST present turns every 1px anti-aliased ramp into a 3x3 block, so
+# the anti-aliasing the engine spends its time on is thrown away at the last step; a LINEAR present
+# keeps the ramp. Both APKs are built from the same tree in the same job; the only difference is the
+# one call (gfx::present_rect against gfx::present_rect_nearest), so the two PNGs differ only in the
+# filter.
+#
+# Everything here is an emulator (API 30 google_apis x86_64, SwiftShader): it shows the filter, not
+# what a phone does with it.
+
+on:
+  push:
+    branches:
+      - 'gfx/frames**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emu-frames-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frames:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Cache the debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-debug-keystore-v1
+
+      - name: Build both APKs from the same tree
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          node bin/ruu.js build android examples/kit-demo-ar/kitdemo.ruu \
+            --package=dev.ruu.kitdemo.filtered --name="Kit Filtered" --version-code=1 --out=out/filtered
+          cp examples/kit-demo-ar/kitdemo.ruu /tmp/kitdemo.filtered.ruu
+          sed -i 's/gfx::present_rect(/gfx::present_rect_nearest(/' examples/kit-demo-ar/kitdemo.ruu
+          grep -n 'present_rect' examples/kit-demo-ar/kitdemo.ruu
+          node bin/ruu.js build android examples/kit-demo-ar/kitdemo.ruu \
+            --package=dev.ruu.kitdemo.nearest --name="Kit Nearest" --version-code=1 --out=out/nearest
+          cp /tmp/kitdemo.filtered.ruu examples/kit-demo-ar/kitdemo.ruu
+          git diff --stat
+          find out -name '*.apk' -exec ls -l {} \;
+          find out -name '*.apk' -exec sha256sum {} \;
+
+      - name: Create the AVD
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(find "$ANDROID_HOME"/cmdline-tools -maxdepth 3 -path '*/bin/sdkmanager' 2>/dev/null | sort | sed -n '1p')"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          IMAGE="system-images;android-30;google_apis;x86_64"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n test -k "$IMAGE" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
+          "$ANDROID_HOME/emulator/emulator" -list-avds
+
+      - name: Boot the emulator
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+        run: bash .github/ci/emu-boot.sh
+
+      - name: Capture the pair
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          mkdir -p shots
+          adb shell getprop > shots/getprop.txt 2>&1 || true
+          adb shell wm size >> shots/getprop.txt 2>&1 || true
+          F=$(find out/filtered -name '*.apk' | head -1)
+          N=$(find out/nearest -name '*.apk' | head -1)
+          adb install -r "$F" | tee shots/install-filtered.txt
+          adb install -r "$N" | tee shots/install-nearest.txt
+          # Let Google Play services finish its post-boot indexing before the first launch, the same
+          # reason emu-startup settles: a screenshot taken through it can photograph a half-drawn
+          # first frame.
+          sleep 60
+          for v in filtered nearest; do
+            adb logcat -c || true
+            adb shell am force-stop dev.ruu.kitdemo.$v || true
+            adb shell am start -W -n dev.ruu.kitdemo.$v/dev.ruu.app0.MainActivity | tee shots/$v-start.txt
+            sleep 15
+            adb exec-out screencap -p > shots/$v.png
+            adb logcat -d > shots/$v-logcat.txt || true
+            adb shell dumpsys window 2>/dev/null | grep -i -E 'mCurrentFocus|mFocusedApp' > shots/$v-focus.txt || true
+            adb shell am force-stop dev.ruu.kitdemo.$v || true
+            sleep 5
+          done
+          ls -l shots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-frames
+          path: |
+            shots
+            out
+          if-no-files-found: warn
