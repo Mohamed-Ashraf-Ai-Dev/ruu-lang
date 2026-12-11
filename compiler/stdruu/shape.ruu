@@ -454,7 +454,12 @@ fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -
   mo_miss += 1;
   mo_ms = mo_ms + (time::now_millis() - t_mo);
   if mo_t.len() < MEMO_MAX as uint64 && string::char_len(s) as int64 <= MEMO_MAX_CHARS {
-    mo_t.push(s); mo_h.push(hsh); mo_fp.push(fp); mo_px.push(px);
+    // THE MEMO OWNS ITS COPIES. This stored the caller's pointer, and the caller's string is usually a
+    // temporary: a label built by a concatenation and handed straight to a draw call dies at the end of
+    // that call, so the memo was keeping every distinct string a screen draws alive for the life of the
+    // process, and it is why the compiler could not free those temporaries - a free here would have been
+    // read back by the comparison above on the next frame.
+    mo_t.push(string::repeat(s, 1)); mo_h.push(hsh); mo_fp.push(fp); mo_px.push(px);
     mo_off.push(mo_flat.len() as int64);
     mo_len.push(r.g.len() as int64);
     var j: uint64 = 0;

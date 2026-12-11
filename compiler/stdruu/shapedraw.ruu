@@ -342,7 +342,9 @@ fn lay_put(face: int64, px: int64, s: string, lay: &Vec<int64>) {
     g.push(lay[i]); dx.push(lay[i + 1]); dy.push(lay[i + 2]);
     i += 3;
   }
-  lays.push(Lay { face: face, px: px, text: s, gids: g, dxs: dx, dys: dy });
+  // The same ownership rule as shape's memo: `text` is compared on every lookup, so it has to be a copy
+  // the cache owns rather than the caller's temporary. See the note in shape.ruu beside mo_t.push.
+  lays.push(Lay { face: face, px: px, text: string::repeat(s, 1), gids: g, dxs: dx, dys: dy });
 }
 
 fn draw_lay(c: &mut gfx::Canvas, f: &ttf::Font, idx: int64, x_left: int64, y_base: int64, px: int64, color: uint32) {
