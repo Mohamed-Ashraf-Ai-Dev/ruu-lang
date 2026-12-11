@@ -21,7 +21,7 @@
 // Shapes outside the subset (a Vec or array of int128, trait objects by value, Result of
 // a user enum and the rest of the list in docs/BACKENDS.md) are refused with a located error.
 
-import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee } from '../../tools/leak/owned_returns.mjs';
+import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee, stringParamRead } from '../../tools/leak/owned_returns.mjs';
 import { profile, ModeError } from './modes.js';
 import { writeFileSync, readFileSync, copyFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -2468,6 +2468,21 @@ function paramOnlyRead(g, fnDecl, name) {
 // is the side that must free it. This proof is what makes that free safe: if the callee stores the
 // parameter into an aggregate, returns it, captures it or passes it to a callee that keeps it, the
 // answer is no and the caller keeps leaking, which is the safe direction.
+// Does this callee KEEP the string it is handed as parameter `i`? One answer for both caller-side
+// rules that free a string: the scope-end free of a local (onlyPlainReads) and the free of a
+// temporary right after the call. print and len read and keep nothing; a native answers through
+// STRING_PARAM_READS, whose rows name the C function each was read from; a Ruu-bodied callee answers
+// through the borrowParams fixed point, the same walk of its body that stringParamNotKept performs.
+// Default is deny: a callee nobody has read keeps the pointer, so the caller leaks rather than
+// freeing a block the callee still holds.
+function stringParamBorrowed(g, callee, i) {
+  const key = Array.isArray(callee) ? callee.join('::') : String(callee ?? '');
+  if (key === 'print' || key === 'len') return true;
+  const body = g.fnByName?.get(key);
+  if (!body) return !!stringParamRead(key);
+  return !!g.fnTypes?.get(key)?.borrowParams?.has(i);
+}
+
 function stringParamNotKept(g, fnDecl, name) {
   let ok = true;
   const seen = new Set();
@@ -2479,13 +2494,13 @@ function stringParamNotKept(g, fnDecl, name) {
     if (n.type === 'Closure' || n.type === 'Fn') { ok = false; return; }
     if (n.type === 'Return') { if (isP(n.value)) { ok = false; return; } walk(n.value); return; }
     if (n.type === 'Borrow') { ok = false; return; }
-    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 && Array.isArray(n.args)) {
-      const cn = n.callee.segments[0];
-      const sig = g.fnTypes?.get(cn);
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments) && n.callee.segments.length && Array.isArray(n.args)) {
+      // A QUALIFIED name is judged too. Before this the walk refused every call whose callee had more
+      // than one segment - `string::byte_len(s)` included - so any helper that measured a string killed
+      // the whole chain and no caller above it ever freed anything.
       n.args.forEach((a, i) => {
         if (!isP(a)) return;
-        if (cn === 'print' || cn === 'len') return;
-        if (!(sig && sig.borrowParams && sig.borrowParams.has(i))) ok = false;
+        if (!stringParamBorrowed(g, n.callee.segments, i)) ok = false;
       });
       for (const [k, v] of Object.entries(n)) {
         if (k === 'callee' || k === 'ty' || k === 'resolved') continue;
@@ -2864,10 +2879,11 @@ function onlyPlainReads(name, nodes, argOk = null) {
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
-    else if (argOk && n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 && Array.isArray(n.args)) {
+    else if (argOk && n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments) && n.callee.segments.length && Array.isArray(n.args)) {
       // A string handed to a callee that does not keep it is a borrow, not a transfer: the caller
       // still owns the block, so the mention is a plain read and the scope-end free stays.
-      n.args.forEach((a, i) => { if (isS(a) && argOk(n.callee.segments[0], i)) allowed++; });
+      const key = n.callee.segments.join('::');
+      n.args.forEach((a, i) => { if (isS(a) && argOk(key, i)) allowed++; });
     }
     else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
       && STRING_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
@@ -6794,7 +6810,7 @@ class FnGen {
       if (st.type !== 'Let' || st.pattern || !st.init || st.shield || typeof st.name !== 'string') continue;
       (this.letNodes ??= new Map()).set(st.name, st);
       const rest = stmts.slice(i + 1);
-      st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest, (cn, i) => !!this.g.fnTypes?.get(cn)?.borrowParams?.has(i));
+      st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest, (cn, i) => stringParamBorrowed(this.g, cn, i));
       st.ownedVecLet = ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest);
       // The header is one allocation with no elements in it, so whether it may be freed has
       // nothing to do with the element type: a fresh Vec::new() that is only used through the
@@ -10383,6 +10399,11 @@ FnGen.prototype.call = function (e) {
       throw new UnsupportedByBackend('llvm', e, `no function is compiled for '${t.fn}' (a Vec constructor or a std call this backend does not handle)`);
     }
     if (sig.cabi) return this.cCall(sig, e);
+    // A string this expression BUILT and hands to a callee that provably does not keep it has no owner
+    // once the call returns: the temporary cannot be read again, so the free belongs right here. The
+    // proof is the same stringParamBorrowed answer the local rule uses; a callee that stores the
+    // pointer, returns it or captures it answers no, and the block leaks rather than dangling.
+    const freshArgTemps = [];
     const args = sig.params.map((p, i) => {
       let v = this.expr(e.args[i]);
       // Passing a plain value where the parameter is ?T wraps it as some; a concrete
@@ -10406,14 +10427,17 @@ FnGen.prototype.call = function (e) {
           v = new V('ptr', c, v.ruuTy, v.ty);
         }
       }
+      if (p.lty === 'ptr' && typeName(p.ty) === 'string' && v.fresh && !v.aliased && stringParamBorrowed(this.g, t.fn, i)) freshArgTemps.push(v.text);
       return `${p.lty} ${v.text}`;
     }).join(', ');
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      for (const tmp of freshArgTemps) this.ins(`  call void @ruu_rt_free(ptr ${tmp})`);
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    for (const tmp of freshArgTemps) this.ins(`  call void @ruu_rt_free(ptr ${tmp})`);
     const rv = new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
     // A string this callee built belongs to the caller: every return in its body hands out a block
     // the callee built and nobody else holds (freshStringReturn), so the consumers that keep no
