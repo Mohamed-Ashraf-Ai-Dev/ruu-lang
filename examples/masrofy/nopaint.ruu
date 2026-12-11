@@ -34,15 +34,24 @@ fn main() {
   let sw: int64 = unsafe { ruu_gfx_width() };
   let sh: int64 = unsafe { ruu_gfx_height() };
   print("mem canvas " + rss_raw() + " bt " + to_string(gfx::boottime_ms()) + " surface " + to_string(sw) + "x" + to_string(sh));
+  let t_did = gfx::boottime_ms();
+  var presented: int64 = 0;
+  var swap_fail: int64 = 0;
   var i: int64 = 0;
   while i < 600 {
+    var ok: int64 = 0;
     unsafe {
       ruu_gfx_blit_rect(0, 0, sw, sh);
-      ruu_gfx_swap();
+      ok = ruu_gfx_swap();
     }
+    if ok == 1 { presented += 1; } else { swap_fail += 1; }
     i += 1;
     if i % 100 == 0 { print("mem frame " + to_string(i) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms())); }
   }
   print("mem done " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
+  // What this run actually did, beside the numbers it produced: nothing drawn, the iterations it ran, the frames
+  // it put on the display and the wall clock. If this line says presented 0, the run measured a program that
+  // never presented and its zero is not a baseline for a frame loop.
+  print("mem did mode nopaint screen none scale 3 iterations 600 presented " + to_string(presented) + " swap_fail " + to_string(swap_fail) + " wall_ms " + to_string(gfx::boottime_ms() - t_did));
   print("site dump");
 }

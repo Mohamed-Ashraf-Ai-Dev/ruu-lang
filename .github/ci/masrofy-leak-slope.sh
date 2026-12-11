@@ -201,7 +201,7 @@ run_one() {
     wait "$sampler" 2>/dev/null || true
   fi
   adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' \
-    | sed -E 's/.*(mem (mode|start|canvas|frame|done) )/\1/' | grep -E '^mem (mode|start|canvas|frame|done) ' > "$SHOTS/slope-$tag.txt" || true
+    | sed -E 's/.*(mem (mode|start|canvas|frame|done|did) )/\1/' | grep -E '^mem (mode|start|canvas|frame|done|did) ' > "$SHOTS/slope-$tag.txt" || true
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adb uninstall "$pkg" > "$SHOTS/slope-$tag-uninstall.txt" 2>&1 || true
   cat "$SHOTS/slope-$tag.txt"
@@ -218,6 +218,17 @@ require_lines() { # tag
   done
   grep -q '^mem mode ' "$SHOTS/slope-$tag.txt" \
     || fail "the $tag run printed no mode line, so the capture cannot say whether it drew"
+  # Every probe prints what it actually did: mode, screen, scale, iterations, frames presented, wall clock.
+  # A reader can check that the thing measured is the thing named without opening the probe, and a run that
+  # presented nothing is refused here rather than reported as a slope.
+  grep -q '^mem did ' "$SHOTS/slope-$tag.txt" \
+    || fail "the $tag run printed no 'mem did' line, so nothing in this capture says what the run actually did"
+  local did; did=$(grep '^mem did ' "$SHOTS/slope-$tag.txt" | tail -1)
+  echo "leak-slope: $tag $did"
+  local presented; presented=$(printf '%s' "$did" | sed -nE 's/.* presented ([0-9]+).*/\1/p')
+  [ -n "$presented" ] || fail "the $tag run's did line carries no presented count, so a frame that never reached the display cannot be told from one that did"
+  [ "$presented" -ge 600 ] \
+    || fail "the $tag run presented $presented frames of the 600 it ran, so most of its iterations never reached the display and its slope is not a slope of frames"
 }
 
 resident() { # tag frame
