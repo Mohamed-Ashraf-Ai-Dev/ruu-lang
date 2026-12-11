@@ -27,6 +27,7 @@ MASK = re.compile(r"switchprobe mask (\d+) frames (\d+) ms (\d+) per_frame_us (\
 DELTA = re.compile(r"switchprobe delta (\w+) on_us (\d+) off_us (\d+) delta_us (-?\d+)")
 REMAINDER = re.compile(r"switchprobe remainder on_us (\d+) sum_deltas_us (-?\d+) remainder_us (-?\d+)")
 ALL_OFF = re.compile(r"switchprobe all_off on_us (\d+) off_us (\d+) delta_us (-?\d+) sum_deltas_us (-?\d+)")
+NO_CLEAR = re.compile(r"switchprobe no_clear on_us (\d+) off_us (\d+) delta_us (-?\d+)")
 
 CLASSES = [(1, "text"), (2, "card"), (4, "glow"), (8, "panel")]
 COUNT_FIELD = {"text": 5, "card": 6, "glow": 7, "panel": 8}
@@ -120,6 +121,38 @@ def main(argv):
     if total - a_d > slack:
         fail(f"the {tag} four deltas add to {total} us but switching every class off only saves {a_d} us, "
              f"so the deltas are not measuring what they claim")
+    # THE REMAINDER SPLIT, when the probe measured it. The clear is not a drawing class, so it is not
+    # one of the four deltas; it is the difference between the all-off frame and the same frame with the
+    # clear switched off as well (mask 31). Optional rather than required: a capture from a probe built
+    # before this existed still passes, and says so, instead of going red for a missing line.
+    nc = NO_CLEAR.search(text)
+    dc = printed.get("clear")
+    if nc is None or dc is None:
+        print(f"switch-split: {tag} this capture carries no clear mask, so the remainder of {rem} us "
+              f"stays unsplit")
+    else:
+        c_on, c_off, c_d = int(nc.group(1)), int(nc.group(2)), int(nc.group(3))
+        if c_on != a_off:
+            fail(f"the {tag} clear delta was printed against {c_on} us, not the all-off {a_off} us")
+        if c_d != c_on - c_off:
+            fail(f"the {tag} clear delta reads {c_d} us and its own two absolutes differ by "
+                 f"{c_on - c_off} us, so the delta was not measured")
+        if dc[0] != c_on or dc[1] != c_off or dc[2] != c_d:
+            fail(f"the {tag} clear line and its delta disagree: the line says {c_on} to {c_off} "
+                 f"({c_d} us) and the delta says {dc[0]} to {dc[1]} ({dc[2]} us)")
+        if c_d < -max(NOISE_US, int(NOISE_FRACTION * all_us)):
+            fail(f"the {tag} clear reads {c_d} us, which is negative beyond the noise: switching the "
+                 f"clear off cannot make the frame dearer")
+        rest = a_off - c_d
+        print(f"switch-split: {tag} clear  on {c_on} off {c_off} delta {c_d} us "
+              f"({100.0 * c_d / all_us:5.1f}% of the frame) - the frame's own clear, which is not a "
+              f"drawing class")
+        print(f"switch-split: {tag} the remainder of {rem} us divides as the clear {c_d} us and "
+              f"{rest} us with nothing attached at all ({100.0 * rest / all_us:.1f}% of the frame)")
+        if rest < -slack:
+            fail(f"the {tag} clear delta of {c_d} us is larger than the all-off frame's own {rem} us "
+                 f"remainder by more than the {slack} us slack, so the two were not measured on the "
+                 f"same frame")
     print(f"switch-split: PASS {tag} the frame is divided into four measured deltas and a remainder of "
           f"{rem} us, and the deltas fit inside the all-off cost of {a_d} us")
     return 0

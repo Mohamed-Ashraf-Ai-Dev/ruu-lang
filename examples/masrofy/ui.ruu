@@ -44,6 +44,15 @@ pub fn pf_set(off: int64) { if PROF { pf_off = off; } }
 pub fn pf_reset() {
   if PROF { pf_txt_n = 0; pf_card_n = 0; pf_glow_n = 0; pf_panel_n = 0; }
 }
+// A mask bit for work that is not one of the four drawing classes. Bit 16 is the frame's own clear:
+// on the home screen at scale 3 it is the largest single item the class split leaves in its remainder,
+// and the same switch-off method can name it. Like every other bit this does nothing unless PROF is
+// true, so a shipped build carries a dead branch and measures nothing with it.
+pub fn pf_skip(bit: int64) -> bool {
+  if PROF { return pf_off & bit != 0; }
+  return false;
+}
+
 pub fn pf_counts() -> string {
   return "txt " + to_string(pf_txt_n) + " card " + to_string(pf_card_n) + " glow " + to_string(pf_glow_n) + " panel " + to_string(pf_panel_n);
 }
