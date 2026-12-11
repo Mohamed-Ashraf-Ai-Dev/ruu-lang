@@ -35,6 +35,8 @@ import channel;
 import gfx;
 import comp;
 import kitfaces;
+import font_plex;
+import font_data;
 
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_ready() -> int64;
@@ -222,7 +224,7 @@ fn measure(sw: int64, sh: int64, paced: bool) {
   let th = kit::light();
   var chrome = make_chrome(&th, &tk, "719 packages");
   var content = make_list(&th, &tk, "");
-  var fk = kitfaces::build2(&chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
   let t_font = time::now_millis();
   kittext::layout(&mut chrome, sw, sh, &fk.m);
   let chrome_h = chrome.rect.h;

@@ -8,6 +8,8 @@ import kitfont;
 import shapedraw;
 import ttfpath;
 import kitfaces;
+import font_plex;
+import font_data;
 
 fn main() {
   var root = kit::box_col(6, kit::pad(10));
@@ -17,7 +19,7 @@ fn main() {
   var la = kit::leaf("Extract All", kit::hug(), kit::hug());
   kit::add(&mut root, la);
   let no_titles: Vec<string> = Vec::new();
-  var fk = kitfaces::build(&root, &no_titles, 75, 54, 84, 63);
+  var fk = kitfaces::build(font_plex::font_b64(), font_data::font_b64(), &root, &no_titles, 75, 54, 84, 63);
   print("faces ok=" + to_string(fk.ok) + " rtl=" + to_string(fk.ok_rtl));
   var shared: int64 = 0;
   var clash: int64 = 0;

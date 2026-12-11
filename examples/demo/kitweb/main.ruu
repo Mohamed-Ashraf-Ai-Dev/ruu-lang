@@ -30,6 +30,8 @@ import web;
 import js;
 import chartjs;
 import kitfaces;
+import font_plex;
+import font_data;
 
 const W: int32 = 390;
 const H: int32 = 580;
@@ -124,7 +126,7 @@ fn main() {
   let tk = kit::tokens();
   var count: int64 = 0;
   var root = build_tree(0);
-  var fk = kitfaces::build(&root, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  var fk = kitfaces::build(font_plex::font_b64(), font_data::font_b64(), &root, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
   kittext::layout(&mut root, W as int64, H as int64, &fk.m);
   let ctx = canvas::create(W, H);
   canvas::mount(ctx);
@@ -145,7 +147,7 @@ fn main() {
         if id >= 2 && id <= 4 {
           count += 1;
           root = build_tree(count);
-          fk = kitfaces::build(&root, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+          fk = kitfaces::build(font_plex::font_b64(), font_data::font_b64(), &root, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
           kittext::layout(&mut root, W as int64, H as int64, &fk.m);
           redraw(&mut root, &fk, ctx);
           status.set_text("taps: " + to_string(count));
