@@ -882,19 +882,48 @@ echo "PASS pre-main twice: both launches split the same way and add up, with the
 # either one-off work (builds on that frame only) or something on a timer (a fixed interval).
 python3 - "$SHOTS/logcat.txt" "$SHOTS/distribution.txt" <<'PYEOF'
 import re, sys
+text = open(sys.argv[1], errors="replace").read()
+# Field by field, in order, with anything allowed between them. The frame line has grown three times
+# (t and the shadow counters, then the work classes, then ndsrc) and a regex that assumed where its
+# fields sit stopped matching without saying so: run 48710252372's summariser printed "no per-frame
+# lines" and then "this build predates them" about a log carrying 411 of them, which is a positive
+# claim about what a build contains made from a parser that had silently stopped working.
+perf = re.compile(r"(\d\d:\d\d:\d\d\.\d+) .*?masrofy perf .*?\bpaint (\d+) blit (\d+) frame (\d+)\b(.*)$")
 seen, rows = set(), []
-for m in re.finditer(r"(\d\d:\d\d:\d\d\.\d+) .*?masrofy perf .*?paint (\d+) blit (\d+) frame (\d+)(?: t (\d+) shadow hits=(\d+) builds=(\d+) entries=(\d+) build_ms=(\d+))? screen (\d+)", open(sys.argv[1], errors="replace").read()):
-    key = (m.group(1), m.group(4), m.group(2), m.group(9))
+for line in text.splitlines():
+    m = perf.search(line)
+    if not m:
+        continue
+    tail = m.group(5)
+    def grab(pat, dflt=None):
+        mm = re.search(pat, tail)
+        return int(mm.group(1)) if mm else dflt
+    t = grab(r"\bt (\d+)")
+    hits = grab(r"shadow hits=(\d+)", 0)
+    builds = grab(r"builds=(\d+)", 0)
+    entries = grab(r"entries=(\d+)", 0)
+    bms = grab(r"build_ms=(\d+)", 0)
+    scr = grab(r"\bscreen (\d+)\s*$")
+    if scr is None:
+        continue          # a frame line that does not end in a screen number is not a frame line
+    key = (m.group(1), m.group(4), m.group(2), bms)
     if key in seen:
         continue          # the three logcat dumps overlap, so the same frame arrives more than once
     seen.add(key)
     rows.append(dict(paint=int(m.group(2)), blit=int(m.group(3)), frame=int(m.group(4)),
-                     t=int(m.group(5)) if m.group(5) else None,
-                     hits=int(m.group(6) or 0), builds=int(m.group(7) or 0),
-                     entries=int(m.group(8) or 0), bms=int(m.group(9) or 0), screen=int(m.group(10))))
+                     t=t, hits=hits, builds=builds, entries=entries, bms=bms, screen=scr))
 rows.sort(key=lambda r: (r["t"] is None, r["t"] or 0, r["frame"]))
 out = []
+perf_lines = len(re.findall(r"masrofy perf ", text))
 if not rows:
+    if perf_lines:
+        # A log that says "masrofy perf" and parses to nothing is a parser defect, not a clean run.
+        out.append("FAIL %d line(s) in this log say 'masrofy perf' and not one of them parsed as a frame: "
+                   "the parser and the log disagree, so this summary is of nothing and the run is not clean"
+                   % perf_lines)
+        print("\n".join(out))
+        open(sys.argv[2], "w").write("\n".join(out) + "\n")
+        sys.exit(1)
     out.append("no per-frame lines: nothing to summarise")
 def pct(v, q):
     v = sorted(v)
