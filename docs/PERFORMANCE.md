@@ -5,6 +5,16 @@ Node.js and C. Everything on this page is **host-verified** on one machine by
 `bench/run.mjs` (checksums cross-checked across all four implementations);
 nothing here is device-tested.
 
+**Read this before quoting a frame time from CI.** Every frame and cold-start number this repo
+produces on CI comes from an Android emulator booted with `-gpu swiftshader_indirect`, so the swap
+and the composite inside those numbers are software rasterisation on the host CPU, not a phone's GPU
+driver. That applies to `android-perf` (the `frames` and `perf build` lines), to `android-startup`
+(`total_ms`, the stage breakdown, and `app_median_ms`), and to anything copied out of those artifacts.
+It does not apply to the numbers on this page, which are host benchmarks with no surface. A CI frame
+time quoted without that sentence reads as the app's cost when part of it is the emulator's; see
+`docs/FRAME-BUDGET.md` for what the emulator's share measured, and `docs/DEVICE-FARM.md` for what a
+driver-backed run would take.
+
 ## How it is measured
 
 - Host: Linux x86_64, node v22.23.5, C baseline compiled with `gcc -O2`
