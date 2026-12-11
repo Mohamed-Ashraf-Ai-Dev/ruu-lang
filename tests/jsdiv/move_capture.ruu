@@ -1,0 +1,6 @@
+fn main() {
+  var acc: int64 = 10;
+  let f = move || { acc += 1; return acc; };
+  print(to_string(f()));
+  print(to_string(f()));
+}
