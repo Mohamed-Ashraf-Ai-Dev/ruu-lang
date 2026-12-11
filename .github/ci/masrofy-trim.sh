@@ -44,6 +44,18 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+# Every adb call gets a hard cap. `adb logcat -d` and friends block on "- waiting for device -" forever when the
+# device is not answering, and on 2026-12-11 an uncapped adb root followed by adb wait-for-device stalled two runs
+# in the trim and site steps for more than half an hour each, with no log until they were cancelled. A device that
+# has stopped answering is a loud failure here, never a stall.
+TO() {
+  if command -v timeout >/dev/null 2>&1; then timeout "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"
+  else local _t="$1"; shift; "$@"
+  fi
+}
+adbt() { TO 60 adb "$@"; }
+
 SHOTS=${SHOTS:-shots}
 TRIM_APK=${TRIM_APK:-}
 PKG=com.moashraf.masrofy.trimprobe
@@ -57,34 +69,35 @@ echo "trim: declared before the measurement: fell means a drop of at least $FELL
 
 # smaps is root-only for an app's process, and the region space is only visible there. Without root this
 # step would measure something else and call it the heap.
-adb root >/dev/null 2>&1 || true
-adb wait-for-device >/dev/null 2>&1 || true
+adbt root >/dev/null 2>&1 || true
+adbt wait-for-device >/dev/null 2>&1 || true
 sleep 2
-PAGE_BYTES=$(adb shell getconf PAGESIZE 2>/dev/null | tr -d '\r\n ')
+PAGE_BYTES=$(adbt shell getconf PAGESIZE 2>/dev/null | tr -d '\r\n ')
 case "$PAGE_BYTES" in
   4096|16384|65536) ;;
   *) fail "the device's page size read '$PAGE_BYTES' from getconf PAGESIZE, and the resident figures here are in bytes" ;;
 esac
 echo "trim: the device reports $PAGE_BYTES byte pages"
 
-adb install -r "$TRIM_APK" > "$SHOTS/trim-install.txt" 2>&1 \
+adbt install -r "$TRIM_APK" > "$SHOTS/trim-install.txt" 2>&1 \
   || { cat "$SHOTS/trim-install.txt"; fail "the trim probe APK did not install"; }
-adb logcat -c >/dev/null 2>&1 || true
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/trim-start.txt" 2>&1 \
+adbt logcat -c >/dev/null 2>&1 || true
+adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adbt shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/trim-start.txt" 2>&1 \
   || { cat "$SHOTS/trim-start.txt"; fail "the trim probe did not start"; }
 
-pid_of() { adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}'; }
-log_of() { adb logcat -d --pid="$1" 2>/dev/null | tr -d '\r'; }
+pid_of() { adbt shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}'; }
+log_of() { adbt logcat -d --pid="$1" 2>/dev/null | tr -d '\r'; }
 app_frame() { log_of "$1" | grep -oE 'mem (trim )?(frame|hold|end) [0-9]+' | tail -1 | grep -oE '[0-9]+$'; }
 gc_lines() { log_of "$1" | grep -cE 'GC freed' || true; }
 
 # wait_line <pid> <grep -E pattern> <seconds> <what>
 wait_line() {
-  local pid=$1 pat=$2 secs=$3 what=$4 i=0
-  while [ "$i" -lt "$secs" ]; do
+  local pid=$1 pat=$2 secs=$3 what=$4
+  local deadline=$(( $(date +%s) + secs ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
     if log_of "$pid" | grep -qE "$pat"; then return 0; fi
-    i=$((i+1)); sleep 1
+    sleep 1
   done
   return 1
 }
@@ -94,7 +107,7 @@ wait_line() {
 take_smaps() {
   local pid=$1 out=$2 h r try
   for try in 1 2 3; do
-    adb shell "cat /proc/$pid/smaps 2>/dev/null | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" 2>/dev/null | tr -d '\r' > "$out"
+    adbt shell "cat /proc/$pid/smaps 2>/dev/null | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" 2>/dev/null | tr -d '\r' > "$out"
     h=$(grep -c '^[0-9a-f]' "$out" || true)
     r=$(grep -c '^Rss:' "$out" || true)
     if [ "$h" = "$r" ] && [ "$r" -gt 0 ]; then return 0; fi
@@ -111,7 +124,7 @@ sample() {
   pid=$(pid_of)
   [ -n "$pid" ] || fail "the app is not running at the $tag sample, so the $tag reading would be a flat line from a dead process"
   take_smaps "$pid" "$SHOTS/trim-$tag.txt" || fail "the $tag sample could not be read from the device's smaps"
-  adb shell cat "/proc/$pid/statm" 2>/dev/null | tr -d '\r' > "$SHOTS/trim-$tag-statm.txt"
+  adbt shell cat "/proc/$pid/statm" 2>/dev/null | tr -d '\r' > "$SHOTS/trim-$tag-statm.txt"
   frame=$(app_frame "$pid")
   [ -n "$frame" ] || fail "the app printed no frame line before the $tag sample, so the sample cannot be tied to a frame count"
   SAMPLE_PID=$pid
@@ -125,11 +138,11 @@ sample() {
 
 # 1. frame 200, so the pre-trim rate comes from this run and not from another session.
 pid=""
-i=0
-while [ "$i" -lt 30 ]; do
+deadline=$(( $(date +%s) + 30 ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
   pid=$(pid_of)
   [ -n "$pid" ] && break
-  i=$((i+1)); sleep 1
+  sleep 1
 done
 [ -n "$pid" ] || fail "the trim probe was started and no process for $PKG appeared within 30 s"
 wait_line "$pid" 'mem frame 200 ' 240 "frame 200" \
@@ -146,21 +159,21 @@ GC_BEFORE=$(gc_lines "$pid")
 
 # 3. the trim, and the proof it collected. MODERATE first because it is the level an app is actually sent
 # in the field; COMPLETE only if MODERATE produces no collection in this process.
-adb shell am send-trim-memory "$pid" MODERATE > "$SHOTS/trim-send-moderate.txt" 2>&1 || true
+adbt shell am send-trim-memory "$pid" MODERATE > "$SHOTS/trim-send-moderate.txt" 2>&1 || true
 LEVEL=MODERATE
-i=0
-while [ "$i" -lt 8 ]; do
+deadline=$(( $(date +%s) + 8 ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
   if [ "$(gc_lines "$pid")" -gt "$GC_BEFORE" ]; then break; fi
-  i=$((i+1)); sleep 1
+  sleep 1
 done
 if [ "$(gc_lines "$pid")" -le "$GC_BEFORE" ]; then
   echo "trim: MODERATE produced no collection line in this process; sending COMPLETE"
-  adb shell am send-trim-memory "$pid" COMPLETE > "$SHOTS/trim-send-complete.txt" 2>&1 || true
+  adbt shell am send-trim-memory "$pid" COMPLETE > "$SHOTS/trim-send-complete.txt" 2>&1 || true
   LEVEL=COMPLETE
-  i=0
-  while [ "$i" -lt 8 ]; do
+  deadline=$(( $(date +%s) + 8 ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
     if [ "$(gc_lines "$pid")" -gt "$GC_BEFORE" ]; then break; fi
-    i=$((i+1)); sleep 1
+    sleep 1
   done
 fi
 GC_AFTER=$(gc_lines "$pid")

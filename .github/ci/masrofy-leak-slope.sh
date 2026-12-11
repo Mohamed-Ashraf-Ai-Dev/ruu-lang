@@ -47,6 +47,18 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+# Every adb call gets a hard cap. `adb logcat -d` and friends block on "- waiting for device -" forever when the
+# device is not answering, and on 2026-12-11 an uncapped adb root followed by adb wait-for-device stalled two runs
+# in the trim and site steps for more than half an hour each, with no log until they were cancelled. A device that
+# has stopped answering is a loud failure here, never a stall.
+TO() {
+  if command -v timeout >/dev/null 2>&1; then timeout "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"
+  else local _t="$1"; shift; "$@"
+  fi
+}
+adbt() { TO 60 adb "$@"; }
+
 SHOTS=${SHOTS:-shots}
 SLOPE_APK=${SLOPE_APK:-}
 NOPAINT_APK=${NOPAINT_APK:-}
@@ -78,8 +90,8 @@ CANVAS_LINE_RESIDUAL=0.15
 # smaps is not readable by the shell user; dumpsys meminfo's own categories are the fallback, and they are
 # PSS rather than the resident pages the slope reports, so the two bases are never mixed in one figure.
 SPLIT_INSTRUMENT=pss
-if adb root >/dev/null 2>&1; then
-  adb wait-for-device >/dev/null 2>&1 || true
+if adbt root >/dev/null 2>&1; then
+  adbt wait-for-device >/dev/null 2>&1 || true
   sleep 2
   SPLIT_INSTRUMENT=smaps
 fi
@@ -90,7 +102,7 @@ echo "leak-slope: the memory split will read $SPLIT_INSTRUMENT"
 # report every slope there four times too high - a number that answers confidently and wrongly, which is
 # worse than a step that fails. The value is checked against the page sizes Android ships, so a device that
 # reports something else fails here instead of being scaled by a guess.
-PAGE_BYTES=$(adb shell getconf PAGESIZE 2>/dev/null | tr -d '\r\n ')
+PAGE_BYTES=$(adbt shell getconf PAGESIZE 2>/dev/null | tr -d '\r\n ')
 case "$PAGE_BYTES" in
   4096|16384|65536) ;;
   *) fail "the device's page size read '$PAGE_BYTES' from getconf PAGESIZE, and every slope here is in bytes a frame: a page size that is not 4096, 16384 or 65536 cannot be scaled from" ;;
@@ -109,12 +121,12 @@ sample_loop() {
   local pkg=$1 out=$2 pid st tmp n=0 h r
   tmp=$(mktemp)
   while :; do
-    pid=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r' | awk '{print $1}')
+    pid=$(adbt shell pidof "$pkg" 2>/dev/null | tr -d '\r' | awk '{print $1}')
     if [ -z "$pid" ]; then
-      pid=$(adb shell ps -A 2>/dev/null | tr -d '\r' | awk -v p="$pkg" '$NF==p {print $2; exit}')
+      pid=$(adbt shell ps -A 2>/dev/null | tr -d '\r' | awk -v p="$pkg" '$NF==p {print $2; exit}')
     fi
     if [ -z "$pid" ]; then sleep 1; continue; fi
-    st=$(adb shell cat "/proc/$pid/statm" 2>/dev/null | tr -d '\r')
+    st=$(adbt shell cat "/proc/$pid/statm" 2>/dev/null | tr -d '\r')
     if [ -z "$st" ]; then sleep 1; continue; fi
     n=$((n + 1))
     # The device's own clock, so a sample can be placed in the probe's frame window by time instead of by its
@@ -125,19 +137,19 @@ sample_loop() {
     # its last frame was then stamped a fraction of a second after it, so its clock fell outside the probe's
     # own stamped range and its frame could only have been placed by a clamp. The bracket below - statm
     # either side of the dump - is what covers the time the dump takes; the clock is what places the sample.
-    up=$(adb shell cat /proc/uptime 2>/dev/null | tr -d '\r' | awk '{print $1}')
+    up=$(adbt shell cat /proc/uptime 2>/dev/null | tr -d '\r' | awk '{print $1}')
     up_ms=$(printf '%s' "$up" | awk '{ if ($1 ~ /^[0-9]+(\.[0-9]+)?$/) printf "%d", $1 * 1000; else printf "" }')
     if [ -z "$up_ms" ]; then
       echo "leak-slope: a split sample was skipped, the device clock could not be read (/proc/uptime gave '$up')"
       sleep 1; continue
     fi
     if [ "$SPLIT_INSTRUMENT" = smaps ]; then
-      adb shell "cat /proc/$pid/smaps 2>/dev/null | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" 2>/dev/null \
+      adbt shell "cat /proc/$pid/smaps 2>/dev/null | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" 2>/dev/null \
         | tr -d '\r' | sed 's/^/M /' > "$tmp"
       h=$(grep -c '^M [0-9a-f]' "$tmp" || true)
       r=$(grep -c '^M Rss:' "$tmp" || true)
       if [ "$h" != "$r" ] || [ "$r" -eq 0 ]; then
-        adb shell "cat /proc/$pid/smaps 2>/dev/null | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" 2>/dev/null \
+        adbt shell "cat /proc/$pid/smaps 2>/dev/null | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" 2>/dev/null \
           | tr -d '\r' | sed 's/^/M /' > "$tmp"
         h=$(grep -c '^M [0-9a-f]' "$tmp" || true)
         r=$(grep -c '^M Rss:' "$tmp" || true)
@@ -149,7 +161,7 @@ sample_loop() {
         # which are different failures: the first is a sample that has to be read as a bracket, the
         # second is an instrument that is wrong. Without the second reading the check called an 11 MB
         # canvas allocation landing mid-dump "one of the two reads is wrong".
-        st2=$(adb shell cat "/proc/$pid/statm" 2>/dev/null | tr -d '\r')
+        st2=$(adbt shell cat "/proc/$pid/statm" 2>/dev/null | tr -d '\r')
         case "$st2" in
           ''|*[!0-9\ ]*) echo "leak-slope: a split sample was skipped, its statm could not be read again after the dump"; sleep 1; continue ;;
         esac
@@ -159,7 +171,7 @@ sample_loop() {
       fi
     else
       { echo "sample $n statm $st"
-        adb shell dumpsys meminfo -d "$pkg" 2>/dev/null | tr -d '\r' \
+        adbt shell dumpsys meminfo -d "$pkg" 2>/dev/null | tr -d '\r' \
           | grep -E '^[[:space:]]+[A-Za-z][A-Za-z ]*: *[0-9]+' \
           | sed -E 's/^[[:space:]]+//; s/[[:space:]]+/ /g' | sed 's/^/P /'
       } >> "$out"
@@ -180,30 +192,32 @@ split_of() {
 # nine extra adb readers on the emulator to answer a question one pair of runs answers.
 run_one() {
   local apk=$1 tag=$2 pkg=$3 sample=${4:-no} mark i sampler=0
-  adb install -r "$apk" > "$SHOTS/slope-$tag-install.txt" 2>&1 \
+  adbt install -r "$apk" > "$SHOTS/slope-$tag-install.txt" 2>&1 \
     || { cat "$SHOTS/slope-$tag-install.txt"; fail "the $tag APK did not install"; }
-  mark=$(adb logcat -d 2>/dev/null | wc -l | tr -d ' \r')
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" > "$SHOTS/slope-$tag-start.txt" 2>&1 \
+  mark=$(adbt logcat -d 2>/dev/null | wc -l | tr -d ' \r')
+  adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  adbt shell am start -n "$pkg/dev.ruu.app0.MainActivity" > "$SHOTS/slope-$tag-start.txt" 2>&1 \
     || { cat "$SHOTS/slope-$tag-start.txt"; fail "the $tag probe did not start"; }
   : > "$SHOTS/slope-$tag-samples.txt"
   if [ "$sample" = yes ]; then
     sample_loop "$pkg" "$SHOTS/slope-$tag-samples.txt" &
     sampler=$!
   fi
-  i=0
-  while [ "$i" -lt 240 ]; do
-    adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'mem frame 600 ' && break
-    i=$((i+1)); sleep 1
+  # Bounded by the clock: a device that stops answering makes every poll expensive, and a loop that counts
+  # iterations then runs for hours instead of the four minutes it declares.
+  deadline=$(( $(date +%s) + 240 ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    adbt logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'mem frame 600 ' && break
+    sleep 1
   done
   if [ "$sampler" -gt 0 ]; then
     kill "$sampler" 2>/dev/null || true
     wait "$sampler" 2>/dev/null || true
   fi
-  adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' \
+  adbt logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' \
     | sed -E 's/.*(mem (mode|start|canvas|frame|done|did) )/\1/' | grep -E '^mem (mode|start|canvas|frame|done|did) ' > "$SHOTS/slope-$tag.txt" || true
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  adb uninstall "$pkg" > "$SHOTS/slope-$tag-uninstall.txt" 2>&1 || true
+  adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  adbt uninstall "$pkg" > "$SHOTS/slope-$tag-uninstall.txt" 2>&1 || true
   cat "$SHOTS/slope-$tag.txt"
 }
 
