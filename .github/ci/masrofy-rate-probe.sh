@@ -15,6 +15,7 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+. "$(dirname "${BASH_SOURCE[0]}")/adb-cap.sh"
 SHOTS=${SHOTS:-shots}
 RATE_APK=${RATE_APK:-}
 mkdir -p "$SHOTS"
@@ -27,23 +28,23 @@ bash tests/paint-split.sh .github/ci/paint-split.py \
 [ -f "$RATE_APK" ] || fail "the rate probe APK is not at $RATE_APK"
 
 RATE_PKG=com.moashraf.masrofy.rateprobe
-adb install -r "$RATE_APK" > "$SHOTS/rate-install.txt" 2>&1 \
+adbt install -r "$RATE_APK" > "$SHOTS/rate-install.txt" 2>&1 \
   || { cat "$SHOTS/rate-install.txt"; fail "the rate probe APK did not install"; }
-mark=$(adb logcat -d 2>/dev/null | wc -l | tr -d ' \r')
-adb shell am force-stop "$RATE_PKG" >/dev/null 2>&1 || true
-adb shell am start -n "$RATE_PKG/dev.ruu.app0.MainActivity" > "$SHOTS/rate-start.txt" 2>&1 \
+mark=$(adbt logcat -d 2>/dev/null | wc -l | tr -d ' \r')
+adbt shell am force-stop "$RATE_PKG" >/dev/null 2>&1 || true
+adbt shell am start -n "$RATE_PKG/dev.ruu.app0.MainActivity" > "$SHOTS/rate-start.txt" 2>&1 \
   || { cat "$SHOTS/rate-start.txt"; fail "the rate probe did not start"; }
 # Every measurement runs for a 400 ms floor and there are eight of them, so the run is a few seconds of
 # work; the wait is generous because a cold install is what it is actually waiting for.
 i=0
 while [ "$i" -lt 180 ]; do
-  adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'rateprobe summary' && break
+  adbt logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'rateprobe summary' && break
   i=$((i+1)); sleep 1
 done
-adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' | grep -E 'rateprobe' \
+adbt logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' | grep -E 'rateprobe' \
   | sed -E 's/.*(rateprobe) /\1 /' > "$SHOTS/rate-probe.txt" || true
-adb shell am force-stop "$RATE_PKG" >/dev/null 2>&1 || true
-adb uninstall "$RATE_PKG" > "$SHOTS/rate-uninstall.txt" 2>&1 || true
+adbt shell am force-stop "$RATE_PKG" >/dev/null 2>&1 || true
+adbt uninstall "$RATE_PKG" > "$SHOTS/rate-uninstall.txt" 2>&1 || true
 src=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 harness=${GITHUB_SHA:-unknown}
 { echo "# rate harness=$harness source=$src rate_apk=$(shasum "$RATE_APK" 2>/dev/null | cut -d' ' -f1) run=${GITHUB_RUN_ID:-local}"; cat "$SHOTS/rate-probe.txt"; } > "$SHOTS/rate-probe.txt.hdr" && mv "$SHOTS/rate-probe.txt.hdr" "$SHOTS/rate-probe.txt"

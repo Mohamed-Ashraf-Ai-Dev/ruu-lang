@@ -79,6 +79,16 @@ SHIM=$(node --input-type=module -e "import {hostShim} from './tests/_shim.js'; c
 # starts matching part of a longer name is caught on every dispatch and not only on a probe run. "ion"
 # inside "region space" filed the ART Java heap as graphics-driver memory on run 48727809542 and the split
 # reported 93 per cent of the growth in a mapping that had not grown.
+# The adb cap is a guard here rather than a note in a script: a step that calls adb without it stalls for
+# half an hour when the device stops answering, which is what two steps did on 2026-12-11.
+if [ -f tools/ci/check-adb-capped.sh ]; then
+  bash tools/ci/check-adb-capped.sh .github/ci \
+    || { echo "::error::$label: a CI step calls adb without the cap, so a device that stops answering would stall it"; exit 1; }
+elif [ "$probe" = "require" ]; then
+  echo "::error::$label: head tree, and it has no tools/ci/check-adb-capped.sh, so the adb cap was never checked"
+  exit 1
+fi
+
 if [ -f .github/ci/pss-split.py ]; then
   python3 .github/ci/pss-split.py --selftest \
     || { echo "::error::$label: the mapping classifier's fixture failed, so every memory share this tree prints would name the wrong mapping"; exit 1; }

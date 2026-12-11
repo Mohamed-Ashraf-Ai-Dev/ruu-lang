@@ -18,6 +18,7 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+. "$(dirname "${BASH_SOURCE[0]}")/adb-cap.sh"
 SHOTS=${SHOTS:-shots}
 A0=${PACE_APK_0:-}
 A1=${PACE_APK_1:-}
@@ -32,13 +33,13 @@ PKG1=com.moashraf.masrofy.pace1
 
 # One geometry for both phases, read from the app rather than assumed: the surface origin from the
 # app's own touch line and the canvas from its density line.
-adb install -r "$A0" >/dev/null 2>&1 || fail "the pace-mode-0 APK did not install"
-adb shell am force-stop "$PKG0" >/dev/null 2>&1 || true
-adb shell am start -n "$PKG0/dev.ruu.app0.MainActivity" >/dev/null 2>&1 || fail "the pace-mode-0 app did not start"
+adbt install -r "$A0" >/dev/null 2>&1 || fail "the pace-mode-0 APK did not install"
+adbt shell am force-stop "$PKG0" >/dev/null 2>&1 || true
+adbt shell am start -n "$PKG0/dev.ruu.app0.MainActivity" >/dev/null 2>&1 || fail "the pace-mode-0 app did not start"
 i=0; OFFY=
 while [ "$i" -lt 30 ]; do
-  adb shell input tap 540 300 >/dev/null || true
-  touchline=$(adb logcat -d 2>/dev/null | tr -d '\r' | grep -o 'rootOnScreen=[^|]*' | tail -1)
+  adbt shell input tap 540 300 >/dev/null || true
+  touchline=$(adbt logcat -d 2>/dev/null | tr -d '\r' | grep -o 'rootOnScreen=[^|]*' | tail -1)
   if [ -n "$touchline" ]; then
     OFFY=$(printf '%s' "$touchline" | sed -n 's/.*surfaceOnScreen=[0-9-]*, *\([0-9-][0-9-]*\).*/\1/p')
     [ -n "$OFFY" ] && break
@@ -46,15 +47,15 @@ while [ "$i" -lt 30 ]; do
   sleep 1; i=$((i+1))
 done
 [ -n "$OFFY" ] || fail "the app never logged where its surface sits, so no tap can be aimed"
-size=$(adb shell wm size | tr -d '\r' | sed -n 's/.*: \([0-9]*x[0-9]*\).*/\1/p' | tail -1)
+size=$(adbt shell wm size | tr -d '\r' | sed -n 's/.*: \([0-9]*x[0-9]*\).*/\1/p' | tail -1)
 [ -n "$size" ] || fail "the device did not report its screen size"
 SW=${size%x*}; S=$(( SW / 360 ))
-LH=$(adb logcat -d 2>/dev/null | tr -d '\r' | sed -n 's/.*masrofy surface [0-9]*x[0-9]* logical \([0-9][0-9]*\).*/\1/p' | tail -1)
+LH=$(adbt logcat -d 2>/dev/null | tr -d '\r' | sed -n 's/.*masrofy surface [0-9]*x[0-9]* logical \([0-9][0-9]*\).*/\1/p' | tail -1)
 [ -n "$LH" ] || fail "the app never logged its logical canvas height"
 TAB_Y=$(( LH - 34 ))
 echo "pace-ab: surface offset ${OFFY}, canvas height ${LH}, scale ${S}"
-adb shell am force-stop "$PKG0" >/dev/null 2>&1 || true
-adb uninstall "$PKG0" >/dev/null 2>&1 || true
+adbt shell am force-stop "$PKG0" >/dev/null 2>&1 || true
+adbt uninstall "$PKG0" >/dev/null 2>&1 || true
 
 # screen_now: the screen the app itself last reported on a perf line. Every tap is checked against this,
 # because a tap that misses its target paints a ripple and changes nothing, and a round that collects frames
@@ -62,7 +63,7 @@ adb uninstall "$PKG0" >/dev/null 2>&1 || true
 # 5 and none on screen 1: the phase tapped blind, three seconds after the surface appeared, while the app was
 # still on the welcome screen, so the taps never reached the statistics tab and the summariser refused on its
 # 20-frame minimum. This is the drive's pattern instead: seed the app, then verify every tap.
-screen_now() { adb logcat -d 2>/dev/null | tr -d '\r' | sed -n 's/.*masrofy perf .*screen \([0-9][0-9]*\).*/\1/p' | tail -1; }
+screen_now() { adbt logcat -d 2>/dev/null | tr -d '\r' | sed -n 's/.*masrofy perf .*screen \([0-9][0-9]*\).*/\1/p' | tail -1; }
 wait_screen() { # want seconds
   local want=$1 secs=$2 k=0 got
   while [ "$k" -lt "$secs" ]; do
@@ -76,37 +77,37 @@ wait_screen() { # want seconds
 # statistics tab, each one resetting the bars and starting a burst, and keep every line the app printed.
 phase() {
   local mode=$1 apk=$2 pkg=$3 round=$4 out="$SHOTS/pace-ab-$1-$4.log"
-  adb install -r "$apk" >/dev/null 2>&1 || fail "the pace-mode $mode APK did not install in round $round"
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  local mark; mark=$(adb logcat -d 2>/dev/null | wc -l | tr -d ' \r')
-  adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" >/dev/null 2>&1 || fail "the pace-mode $mode app did not start in round $round"
+  adbt install -r "$apk" >/dev/null 2>&1 || fail "the pace-mode $mode APK did not install in round $round"
+  adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  local mark; mark=$(adbt logcat -d 2>/dev/null | wc -l | tr -d ' \r')
+  adbt shell am start -n "$pkg/dev.ruu.app0.MainActivity" >/dev/null 2>&1 || fail "the pace-mode $mode app did not start in round $round"
   local i=0
   while [ "$i" -lt 40 ]; do
-    adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'masrofy surface ' && break
+    adbt logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'masrofy surface ' && break
     sleep 1; i=$((i+1))
   done
   # A fresh package has no state, so it opens on the welcome screen. The drive seeds it there before it touches
   # a tab; this does the same, and it fails rather than measuring a welcome screen if the seed does not take.
   if ! wait_screen 0 12; then
     local seed_y=$(( 540 * (LH * 1000 / 780) / 1000 + 31 ))
-    adb shell input tap $(( 180 * S )) $(( seed_y * S + OFFY )) >/dev/null || true
+    adbt shell input tap $(( 180 * S )) $(( seed_y * S + OFFY )) >/dev/null || true
     wait_screen 0 20 || fail "the seed tap did not open the home screen in round $round mode $mode, so the run has nothing to tap through"
   fi
   local b try tapped
   for b in 1 2 3 4; do
     tapped=0
     for try in 1 2 3; do
-      adb shell input tap $(( 180 * S )) $(( TAB_Y * S + OFFY + (try - 1) * 12 )) >/dev/null || true
+      adbt shell input tap $(( 180 * S )) $(( TAB_Y * S + OFFY + (try - 1) * 12 )) >/dev/null || true
       if wait_screen 1 10; then tapped=1; break; fi
     done
     [ "$tapped" = 1 ] || fail "the tap to the statistics tab did not change the screen in round $round mode $mode, so this round would compare the wrong screen"
     sleep 4
-    adb shell input tap $(( 300 * S )) $(( TAB_Y * S + OFFY )) >/dev/null || true
+    adbt shell input tap $(( 300 * S )) $(( TAB_Y * S + OFFY )) >/dev/null || true
     wait_screen 0 10 || fail "the tap back to the home screen did not take in round $round mode $mode"
   done
-  adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' > "$out"
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  adb uninstall "$pkg" >/dev/null 2>&1 || true
+  adbt logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' > "$out"
+  adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  adbt uninstall "$pkg" >/dev/null 2>&1 || true
   echo "pace-ab: round $round mode $mode kept $(grep -c 'masrofy perf' "$out") perf lines, screen 1 frames $(grep 'masrofy perf' "$out" | grep -c 'screen 1')"
 }
 

@@ -24,6 +24,7 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+. "$(dirname "${BASH_SOURCE[0]}")/adb-cap.sh"
 
 PKG=com.moashraf.masrofy
 SHOTS=${SHOTS:-shots}
@@ -33,7 +34,7 @@ mkdir -p "$SHOTS"
 
 fail() { echo "::error::$1"; exit 1; }
 
-command -v adb >/dev/null || fail "adb is not on PATH (ANDROID_HOME=$ANDROID_HOME)"
+command -v adbt >/dev/null || fail "adb is not on PATH (ANDROID_HOME=$ANDROID_HOME)"
 [ -n "$APK" ] && [ -f "$APK" ] || fail "APK is not set or does not exist: '$APK'"
 
 # Mean brightness of a screenshot, 0 (black) to 1 (white). Pillow, not ImageMagick: the runner has
@@ -51,11 +52,11 @@ print("%.4f" % (sum(px) / len(px) / 255.0))' "$1" 2>/dev/null || echo "n/a"
 # a half-drawn frame.
 settle() {
   local i=0 prev cur
-  adb exec-out screencap -p > /tmp/settle_a.png 2>/dev/null || true
+  adbt exec-out screencap -p > /tmp/settle_a.png 2>/dev/null || true
   prev=$(shasum /tmp/settle_a.png | cut -d" " -f1)
   while [ "$i" -lt 20 ]; do
     sleep 2
-    adb exec-out screencap -p > /tmp/settle_b.png 2>/dev/null || true
+    adbt exec-out screencap -p > /tmp/settle_b.png 2>/dev/null || true
     cur=$(shasum /tmp/settle_b.png | cut -d" " -f1)
     [ "$cur" = "$prev" ] && return 0
     prev="$cur"
@@ -64,42 +65,42 @@ settle() {
   return 0
 }
 
-frames() { adb logcat -d 2>/dev/null | tr -d '\r' | grep -c 'masrofy frame '; }
+frames() { adbt logcat -d 2>/dev/null | tr -d '\r' | grep -c 'masrofy frame '; }
 
 echo "=== $LABEL: $APK"
-adb install -r "$APK" > "$SHOTS/${LABEL}_install.txt" 2>&1 || { cat "$SHOTS/${LABEL}_install.txt"; fail "$LABEL did not install"; }
+adbt install -r "$APK" > "$SHOTS/${LABEL}_install.txt" 2>&1 || { cat "$SHOTS/${LABEL}_install.txt"; fail "$LABEL did not install"; }
 tail -2 "$SHOTS/${LABEL}_install.txt"
 
-adb logcat -c || true
-adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/${LABEL}_launch.txt" 2>&1 \
+adbt logcat -c || true
+adbt shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/${LABEL}_launch.txt" 2>&1 \
   || { cat "$SHOTS/${LABEL}_launch.txt"; fail "$LABEL could not be launched"; }
 
 i=0
-until adb logcat -d 2>/dev/null | grep -q 'masrofy frame 1'; do
+until adbt logcat -d 2>/dev/null | grep -q 'masrofy frame 1'; do
   i=$(( i + 1 ))
-  [ "$i" -ge 60 ] && { adb logcat -d > "$SHOTS/${LABEL}_logcat.txt" 2>&1 || true; fail "$LABEL never logged a frame"; }
+  [ "$i" -ge 60 ] && { adbt logcat -d > "$SHOTS/${LABEL}_logcat.txt" 2>&1 || true; fail "$LABEL never logged a frame"; }
   sleep 1
 done
 echo "$LABEL: first frame after ~${i}s"
 sleep 2
 settle
-adb exec-out screencap -p > "$SHOTS/${LABEL}_1_launch.png" 2>/dev/null || true
+adbt exec-out screencap -p > "$SHOTS/${LABEL}_1_launch.png" 2>/dev/null || true
 M1=$(mean "$SHOTS/${LABEL}_1_launch.png")
 F1=$(frames)
 echo "$LABEL: launch mean brightness $M1, frames logged $F1"
 
 # Leave the app and come back: this is the report from the phone.
-adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+adbt shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
 sleep 3
-adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/${LABEL}_relaunch.txt" 2>&1 || true
+adbt shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/${LABEL}_relaunch.txt" 2>&1 || true
 sleep 6
 settle
-adb exec-out screencap -p > "$SHOTS/${LABEL}_2_resumed.png" 2>/dev/null || true
+adbt exec-out screencap -p > "$SHOTS/${LABEL}_2_resumed.png" 2>/dev/null || true
 M2=$(mean "$SHOTS/${LABEL}_2_resumed.png")
 F2=$(frames)
 echo "$LABEL: resumed mean brightness $M2, frames logged $F2"
 
-adb logcat -d > "$SHOTS/${LABEL}_logcat.txt" 2>&1 || true
+adbt logcat -d > "$SHOTS/${LABEL}_logcat.txt" 2>&1 || true
 grep -i masrofy "$SHOTS/${LABEL}_logcat.txt" > "$SHOTS/${LABEL}_app-log.txt" || true
 grep -E 'surface_regen|waiting_surface|swap_fail|surface |gfx_ready|first_frame' "$SHOTS/${LABEL}_app-log.txt" | tail -20 || true
 

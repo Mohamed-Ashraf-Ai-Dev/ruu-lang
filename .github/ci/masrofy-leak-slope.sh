@@ -47,17 +47,7 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-# Every adb call gets a hard cap. `adb logcat -d` and friends block on "- waiting for device -" forever when the
-# device is not answering, and on 2026-12-11 an uncapped adb root followed by adb wait-for-device stalled two runs
-# in the trim and site steps for more than half an hour each, with no log until they were cancelled. A device that
-# has stopped answering is a loud failure here, never a stall.
-TO() {
-  if command -v timeout >/dev/null 2>&1; then timeout "$@"
-  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"
-  else local _t="$1"; shift; "$@"
-  fi
-}
-adbt() { TO 60 adb "$@"; }
+. "$(dirname "${BASH_SOURCE[0]}")/adb-cap.sh"
 
 SHOTS=${SHOTS:-shots}
 SLOPE_APK=${SLOPE_APK:-}

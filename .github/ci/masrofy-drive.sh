@@ -28,6 +28,7 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+. "$(dirname "${BASH_SOURCE[0]}")/adb-cap.sh"
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 # The surface is created once and never destroyed in steady state: shared with the lifecycle proof
@@ -47,16 +48,16 @@ fail() {
   # A failing run carries the resent-tap count too: the number says how much the emulator's input service
   # was dropping at the moment it failed, which is the first thing to rule out when a tap looks ignored.
   echo "taps the system did not deliver and the drive resent, at the point of failure: ${RETRIED_TAPS:-0}"
-  if [ -n "${SHOTS:-}" ] && command -v adb >/dev/null 2>&1; then
-    adb logcat -d > "$SHOTS/logcat-failure.txt" 2>&1 || true
+  if [ -n "${SHOTS:-}" ] && command -v adbt >/dev/null 2>&1; then
+    adbt logcat -d > "$SHOTS/logcat-failure.txt" 2>&1 || true
   fi
   exit 1
 }
 
-command -v adb >/dev/null || fail "adb is not on PATH (ANDROID_HOME=$ANDROID_HOME)"
+command -v adbt >/dev/null || fail "adb is not on PATH (ANDROID_HOME=$ANDROID_HOME)"
 [ -n "$APK" ] && [ -f "$APK" ] || fail "APK is not set or does not exist: '$APK'"
 
-size=$(adb shell wm size | tr -d '\r' | awk -F': ' '/Physical size/{print $2; exit}')
+size=$(adbt shell wm size | tr -d '\r' | awk -F': ' '/Physical size/{print $2; exit}')
 [ -n "$size" ] || fail "wm size printed nothing, so the tap scale is unknown"
 SW=${size%x*}
 S=$(( SW / 360 ))
@@ -64,15 +65,15 @@ S=$(( SW / 360 ))
 echo "surface $size: one logical pixel is $S surface pixels"
 
 sc_quiet_log
-adb install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { cat "$SHOTS/install.txt"; fail "the APK did not install"; }
+adbt install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { cat "$SHOTS/install.txt"; fail "the APK did not install"; }
 cat "$SHOTS/install.txt"
 
-adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/launch.txt" 2>&1 \
+adbt shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/launch.txt" 2>&1 \
   || { cat "$SHOTS/launch.txt"; fail "monkey could not launch $PKG"; }
 
 # Wait for the app's own first frame, not for a sleep: the log line is the proof it drew.
 i=0
-until adb logcat -d | grep -q 'masrofy frame 1'; do
+until adbt logcat -d | grep -q 'masrofy frame 1'; do
   i=$(( i + 1 ))
   [ "$i" -ge 45 ] && fail "the app never logged a frame"
   sleep 1
@@ -80,14 +81,14 @@ done
 echo "first frame after ~${i}s"
 
 # The logical canvas height the app chose for this surface, straight from its own log.
-LH=$(adb logcat -d | tr -d '\r' | sed -n 's/.*masrofy surface [0-9]*x[0-9]* logical \([0-9][0-9]*\).*/\1/p' | tail -1)
+LH=$(adbt logcat -d | tr -d '\r' | sed -n 's/.*masrofy surface [0-9]*x[0-9]* logical \([0-9][0-9]*\).*/\1/p' | tail -1)
 [ -n "$LH" ] || fail "the app did not print its logical canvas size"
 echo "logical canvas 360x${LH}"
 
 # Launch one of two. This is the install's first launch, so Android's dexopt for this APK runs
 # underneath it and its boot_proc_ms carries that window. The log is set aside here, before
 # anything else touches it, so the second launch is compared against its own record.
-adb logcat -d > "$SHOTS/logcat-launch1.txt" 2>&1 || true
+adbt logcat -d > "$SHOTS/logcat-launch1.txt" 2>&1 || true
 sleep 3
 
 # Steady state: sixty seconds untouched, created 1 destroyed 0, frames still rising, insets applied
@@ -117,10 +118,10 @@ assert_surface_stable "steady state" 60
 # print a surface origin.
 OFFY=
 for attempt in 1 2 3 4 5 6; do
-  adb shell input tap 540 300 >/dev/null || true
+  adbt shell input tap 540 300 >/dev/null || true
   look=0
   while [ "$look" -lt 10 ]; do
-    touchline=$(adb logcat -d | tr -d '\r' | grep -o 'rootOnScreen=[^|]*' | tail -1)
+    touchline=$(adbt logcat -d | tr -d '\r' | grep -o 'rootOnScreen=[^|]*' | tail -1)
     if [ -n "$touchline" ]; then
       OFFY=$(printf '%s' "$touchline" | sed -n 's/.*surfaceOnScreen=[0-9-]*, *\([0-9-][0-9-]*\).*/\1/p')
       if [ -z "$OFFY" ]; then
@@ -137,7 +138,7 @@ for attempt in 1 2 3 4 5 6; do
 done
 if [ -z "$OFFY" ]; then
   echo '--- last app lines ---'
-  adb logcat -d | tr -d '\r' | grep -i 'masrofy' | tail -20 || true
+  adbt logcat -d | tr -d '\r' | grep -i 'masrofy' | tail -20 || true
   fail "the app never logged where its surface sits on screen"
 fi
 echo "surface offset on screen: y=${OFFY}"
@@ -158,17 +159,17 @@ SAVE_Y=$(( LH - 156 ))                     # save_rect centre
 DELETE_Y=$(( LH - 72 ))                    # delete button centre
 SEED_Y=$(( 540 * (LH * 1000 / 780) / 1000 + 31 ))   # welcome(): the button scales with the canvas
 
-tap() { adb shell input tap $(( $1 * S )) $(( $2 * S + OFFY )) >/dev/null || true; sleep "${3:-2}"; }
+tap() { adbt shell input tap $(( $1 * S )) $(( $2 * S + OFFY )) >/dev/null || true; sleep "${3:-2}"; }
 # The app repaints at roughly 1.4s a frame on this emulator, so a fixed sleep either wastes
 # minutes or catches a screen mid-transition. Wait until two screencaps 2s apart are identical:
 # that is the app saying it has finished drawing.
 settle() {
   local i=0 prev cur
-  adb exec-out screencap -p > /tmp/settle_a.png 2>/dev/null || true
+  adbt exec-out screencap -p > /tmp/settle_a.png 2>/dev/null || true
   prev=$(shasum /tmp/settle_a.png | cut -d" " -f1)
   while [ "$i" -lt 20 ]; do
     sleep 2
-    adb exec-out screencap -p > /tmp/settle_b.png 2>/dev/null || true
+    adbt exec-out screencap -p > /tmp/settle_b.png 2>/dev/null || true
     cur=$(shasum /tmp/settle_b.png | cut -d" " -f1)
     [ "$cur" = "$prev" ] && { echo "settled after ~$(( (i + 1) * 2 ))s"; return 0; }
     prev=$cur
@@ -179,29 +180,29 @@ settle() {
 
 # The screen the app itself says it painted last, from its own perf line. This is the app's own answer,
 # not a proxy: a tap that acted changes it, and a tap that did not leaves it alone.
-touch_lines() { adb logcat -d 2>/dev/null | tr -d '\r' | grep -c 'touch: window raw='; }
+touch_lines() { adbt logcat -d 2>/dev/null | tr -d '\r' | grep -c 'touch: window raw='; }
 
 app_mk() {
-  adb logcat -d 2>/dev/null | tr -d '\r' | grep -o 'masrofy perf .* mk [0-9][0-9]*' | tail -1 | sed 's/.* mk //'
+  adbt logcat -d 2>/dev/null | tr -d '\r' | grep -o 'masrofy perf .* mk [0-9][0-9]*' | tail -1 | sed 's/.* mk //'
 }
 
 device_ym() {
-  adb shell date +%Y%m 2>/dev/null | tr -d '\r' | tr -d ' '
+  adbt shell date +%Y%m 2>/dev/null | tr -d '\r' | tr -d ' '
 }
 
 app_screen() {
-  adb logcat -d 2>/dev/null | tr -d '\r' | grep -o 'masrofy perf .* screen [0-9][0-9]*$' | tail -1 | sed 's/.* screen //'
+  adbt logcat -d 2>/dev/null | tr -d '\r' | grep -o 'masrofy perf .* screen [0-9][0-9]*$' | tail -1 | sed 's/.* screen //'
 }
 
 # The package holding the foreground window, or empty when the system will not say.
 foreground_pkg() {
-  adb shell dumpsys window 2>/dev/null | tr -d '\r' \
+  adbt shell dumpsys window 2>/dev/null | tr -d '\r' \
     | sed -n 's/.*mCurrentFocus=Window{[^}]* \([A-Za-z0-9._]*\)\/[^}]*}.*/\1/p' | head -1
 }
 
 # Resident memory of the app in kB, or empty.
 app_rss_kb() {
-  adb shell dumpsys meminfo "$PKG" 2>/dev/null | tr -d '\r' | awk '/TOTAL/ {print $2; exit}'
+  adbt shell dumpsys meminfo "$PKG" 2>/dev/null | tr -d '\r' | awk '/TOTAL/ {print $2; exit}'
 }
 
 # Two steps of the walk that produce the same picture: the later one proved nothing. Run 48491086872 is
@@ -257,7 +258,7 @@ shot() {
   # pictures are wrong, and the pictures are the evidence the whole run exists to produce.
   fg=$(foreground_pkg)
   [ "$fg" = "$PKG" ] || fail "screenshot $1 would capture '$fg', not $PKG: the app is not in the foreground"
-  adb exec-out screencap -p > "$SHOTS/$1.png" || true
+  adbt exec-out screencap -p > "$SHOTS/$1.png" || true
   bytes=$(wc -c < "$SHOTS/$1.png" 2>/dev/null || echo 0)
   [ "$bytes" -gt 20000 ] || fail "screenshot $1 is $bytes bytes: nothing was drawn"
   rss=$(app_rss_kb)
@@ -278,18 +279,18 @@ shot() {
 ab_two_builds() {
   local label apk
   ab_install() { # label, apk
-    adb uninstall "$PKG" >/dev/null 2>&1 || true
-    adb install -r "$2" > "$SHOTS/ab-install-$1.txt" 2>&1 \
+    adbt uninstall "$PKG" >/dev/null 2>&1 || true
+    adbt install -r "$2" > "$SHOTS/ab-install-$1.txt" 2>&1 \
       || fail "the A/B could not install $2 as $1: $(cat "$SHOTS/ab-install-$1.txt")"
   }
   ab_drive() { # label
     local lab=$1
-    adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-    adb logcat -c >/dev/null 2>&1 || true
-    adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/ab-start-$lab.txt" 2>&1 \
+    adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
+    adbt logcat -c >/dev/null 2>&1 || true
+    adbt shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/ab-start-$lab.txt" 2>&1 \
       || fail "the A/B could not launch $lab"
     i=0
-    until adb logcat -d | grep -q 'masrofy perf '; do
+    until adbt logcat -d | grep -q 'masrofy perf '; do
       i=$(( i + 1 ))
       [ "$i" -ge 40 ] && fail "the A/B launch of $lab drew no frame in 40 s"
       sleep 1
@@ -301,7 +302,7 @@ ab_two_builds() {
     sleep 6                    # a dwell long enough to take a median on one screen
     tap 180 "$TAB_Y" 12        # the chart
     sleep 6
-    adb logcat -d > "$SHOTS/ab-$lab.txt" 2>&1 || true
+    adbt logcat -d > "$SHOTS/ab-$lab.txt" 2>&1 || true
   }
   ab_install A "$APK";        ab_drive A
   ab_install B "$SECOND_APK"; ab_drive B
@@ -358,11 +359,11 @@ tap 180 "$SEED_Y" 12      # ابدأ ببيانات تجريبية: seed data an
 # because every later screenshot was simply the same screen again and only the scroll guard
 # noticed. A miss now names the coordinates it sent and prints what the app was doing.
 i=0
-until adb logcat -d | grep -q 'masrofy perf .* screen 0$'; do
+until adbt logcat -d | grep -q 'masrofy perf .* screen 0$'; do
   i=$(( i + 1 ))
   if [ "$i" -ge 10 ]; then
     echo "the seed tap missed: logical (180,${SEED_Y}) is raw ($(( 180 * S )),$(( SEED_Y * S + OFFY ))), surface offset ${OFFY}"
-    adb logcat -d | tr -d '\r' | grep -E 'ruu.*(touch: (window|surface)|masrofy perf|masrofy tap ms)' | tail -12 || true
+    adbt logcat -d | tr -d '\r' | grep -E 'ruu.*(touch: (window|surface)|masrofy perf|masrofy tap ms)' | tail -12 || true
     fail "the seed tap did not reach the button: no frame on screen 0 within 10s"
   fi
   sleep 1
@@ -374,9 +375,9 @@ echo "seed tap landed: the app painted screen 0 after ${i}s"
 # launches, 3,442 ms on the 16 KB image), and until now it was one number with nothing inside it. The
 # wrapper now stamps three points on its own clock and the app subtracts them; the four segments must
 # add up to the total the app reports, or the split does not account for the block it claims to split.
-pm=$(adb logcat -d | tr -d '\r' | grep -o 'masrofy premain wrapper_ms [0-9]* lib_ms [0-9]* thread_ms [0-9]* entry_ms [0-9]* total_ms [0-9]* open_ms [0-9]* rest_ms -\?[0-9]*' | head -1)
+pm=$(adbt logcat -d | tr -d '\r' | grep -o 'masrofy premain wrapper_ms [0-9]* lib_ms [0-9]* thread_ms [0-9]* entry_ms [0-9]* total_ms [0-9]* open_ms [0-9]* rest_ms -\?[0-9]*' | head -1)
 if [ -z "$pm" ]; then
-  bad=$(adb logcat -d | tr -d '\r' | grep -o 'masrofy premain unavailable.*' | head -1)
+  bad=$(adbt logcat -d | tr -d '\r' | grep -o 'masrofy premain unavailable.*' | head -1)
   fail "the app printed no pre-main split${bad:+ (it said: $bad)}: without it the largest block of the first frame is a single number again"
 fi
 echo "$pm"
@@ -400,9 +401,9 @@ shot 02_home
 # for, and the interval between such frames would name what is on a timer. This is what decides
 # whether a long frame is a hitch on a clock or one-off work on an event, so it is measured before
 # anything is tapped again.
-idle_before=$(adb logcat -d | tr -d '\r' | grep -c 'masrofy perf .* screen 0$')
+idle_before=$(adbt logcat -d | tr -d '\r' | grep -c 'masrofy perf .* screen 0$')
 sleep 20
-idle_after=$(adb logcat -d | tr -d '\r' | grep -c 'masrofy perf .* screen 0$')
+idle_after=$(adbt logcat -d | tr -d '\r' | grep -c 'masrofy perf .* screen 0$')
 idle_frames=$(( idle_after - idle_before ))
 echo "idle: ${idle_frames} frames on screen 0 in 20s with no input (${idle_before} -> ${idle_after})"
 [ "$idle_frames" -le 1 ] || fail "the app painted ${idle_frames} frames in 20s with no input: something is drawing on a timer, which is the first thing to rule out before blaming any single frame"
@@ -415,7 +416,7 @@ SWIPE_UP_FROM=$(( (LH - 200) * S + OFFY ))
 SWIPE_UP_TO=$(( 420 * S + OFFY ))
 k=0
 while [ "$k" -lt 5 ]; do
-  adb shell input swipe 540 "$SWIPE_UP_FROM" 540 "$SWIPE_UP_TO" 300 >/dev/null 2>&1 || true
+  adbt shell input swipe 540 "$SWIPE_UP_FROM" 540 "$SWIPE_UP_TO" 300 >/dev/null 2>&1 || true
   sleep 2
   k=$(( k + 1 ))
 done
@@ -426,7 +427,7 @@ fi
 # back to the top, so the taps below land on the widgets they name
 k=0
 while [ "$k" -lt 6 ]; do
-  adb shell input swipe 540 "$SWIPE_UP_TO" 540 "$SWIPE_UP_FROM" 300 >/dev/null 2>&1 || true
+  adbt shell input swipe 540 "$SWIPE_UP_TO" 540 "$SWIPE_UP_FROM" 300 >/dev/null 2>&1 || true
   sleep 2
   k=$(( k + 1 ))
 done
@@ -447,7 +448,7 @@ shot 05_stats
 # so walking back through the months is how to make it draw again without leaving the screen. Eight
 # changes give about fifty frames at the rate this app draws, which is a distribution rather than
 # one number, and every tap is checked to have stayed on screen 1.
-dwell_before=$(adb logcat -d | tr -d '\r' | grep -c 'masrofy perf .* screen 1$')
+dwell_before=$(adbt logcat -d | tr -d '\r' | grep -c 'masrofy perf .* screen 1$')
 dwell_touches=$(touch_lines)
 for _i in 1 2 3 4 5 6 7 8; do
   tap 314 100 0.9
@@ -455,7 +456,7 @@ done
 # The count comes from logcat itself, not from the concatenated file: that file is assembled at the end
 # of the run, so reading it here counted zero frames and reported a working dwell as an idle screen
 # (run 48518795624). A month change resets the bars animation, so every tap must repaint at least once.
-dwell_after=$(adb logcat -d | tr -d '\r' | grep -c 'masrofy perf .* screen 1$')
+dwell_after=$(adbt logcat -d | tr -d '\r' | grep -c 'masrofy perf .* screen 1$')
 dwell_frames=$(( dwell_after - dwell_before ))
 dwell_touch_after=$(touch_lines)
 got=$(app_screen)
@@ -466,11 +467,11 @@ echo "stats dwell: touch lines $dwell_touches -> $dwell_touch_after, frames on s
 # FIRST screen-1 line is the first frame after the tab tap, because the app cannot print screen 1 before
 # it is on screen 1. This is the screen he named, so its first frame is measured, not inferred from a
 # launch on another screen.
-first_line=$(adb logcat -d | tr -d '\r' | grep 'masrofy perf .* screen 1$' | head -1)
+first_line=$(adbt logcat -d | tr -d '\r' | grep 'masrofy perf .* screen 1$' | head -1)
 [ -n "$first_line" ] || fail "no perf line on the chart screen, so its first frame was never drawn and the screen he complained about was not measured"
 first_paint=$(echo "$first_line" | sed -n 's/.* paint \([0-9]*\) blit.*/\1/p')
 first_blit=$(echo "$first_line" | sed -n 's/.* blit \([0-9]*\) .*/\1/p')
-paints=$(adb logcat -d | tr -d '\r' | grep 'masrofy perf .* screen 1$' | sed -n 's/.* paint \([0-9]*\) blit.*/\1/p' | sort -n)
+paints=$(adbt logcat -d | tr -d '\r' | grep 'masrofy perf .* screen 1$' | sed -n 's/.* paint \([0-9]*\) blit.*/\1/p' | sort -n)
 p_n=$(echo "$paints" | grep -c . || true)
 [ "$p_n" -ge 8 ] || fail "only $p_n frames were recorded on the chart screen, so there is no distribution to report"
 p_min=$(echo "$paints" | head -1)
@@ -558,19 +559,19 @@ regen_index() { # stdin: a logcat dump; prints "<line> <generation> <WxH>" for e
     | sed -n 's/^\([0-9][0-9]*\):.*masrofy surface_regen \([0-9][0-9]*\) \([0-9][0-9]*x[0-9][0-9]*\) .*/\1 \2 \3/p'
 }
 regen_gen() { # the newest generation in the buffer, 0 when the app has not logged one
-  adb logcat -d 2>/dev/null | tr -d '\r' | regen_index | awk '{ if ($2 + 0 > g) g = $2 + 0 } END { print g + 0 }'
+  adbt logcat -d 2>/dev/null | tr -d '\r' | regen_index | awk '{ if ($2 + 0 > g) g = $2 + 0 } END { print g + 0 }'
 }
 gen_before_resume=$(regen_gen)
-adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+adbt shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
 sleep 4
-adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/resume.txt" 2>&1 \
+adbt shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/resume.txt" 2>&1 \
   || { cat "$SHOTS/resume.txt"; fail "monkey could not bring $PKG back"; }
 # A generation newer than the one logged before the app was backgrounded, not "any surface_regen line in
 # the buffer": the launch logged one, so the grep this replaces matched before the resume had happened and
 # every run reported the app back in the foreground after 0 s whatever it did.
 i=0
 while [ "$i" -lt 20 ]; do
-  if adb logcat -d 2>/dev/null | tr -d '\r' | regen_index | awk -v g="$gen_before_resume" '$2 + 0 > g + 0 { f = 1 } END { exit(f ? 0 : 1) }'; then
+  if adbt logcat -d 2>/dev/null | tr -d '\r' | regen_index | awk -v g="$gen_before_resume" '$2 + 0 > g + 0 { f = 1 } END { exit(f ? 0 : 1) }'; then
     break
   fi
   i=$(( i + 1 ))
@@ -589,14 +590,14 @@ shot 13_resume
 wait_surface() { # generation before, width, seconds, what to say when it never comes
   local g=$1 w=$2 lim=$3 what=$4 i=0
   while [ "$i" -lt "$lim" ]; do
-    if adb logcat -d 2>/dev/null | tr -d '\r' | regen_index \
+    if adbt logcat -d 2>/dev/null | tr -d '\r' | regen_index \
         | awk -v g="$g" -v w="$w" '$2 + 0 > g + 0 && index($3, w "x") == 1 { f = 1 } END { exit(f ? 0 : 1) }'; then
       return 0
     fi
     i=$(( i + 1 ))
     sleep 1
   done
-  fail "$what (the regenerations in the buffer: $(adb logcat -d 2>/dev/null | tr -d '\r' | regen_index | awk '{ printf "%s at %s ", $2, $3 }'))"
+  fail "$what (the regenerations in the buffer: $(adbt logcat -d 2>/dev/null | tr -d '\r' | regen_index | awk '{ printf "%s at %s ", $2, $3 }'))"
 }
 
 regen_case() { # name, newest generation before the case began, a surface width this case is about (or empty), a size it must not come back at (or empty)
@@ -608,7 +609,7 @@ regen_case() { # name, newest generation before the case began, a surface width 
   # anyway. Two seconds without a new frame means it has finished; ten is the ceiling.
   w=0; prev=-1; anchor=""; snap=""
   while [ "$w" -lt 12 ]; do
-    snap=$(adb logcat -d 2>/dev/null | tr -d '\r')
+    snap=$(adbt logcat -d 2>/dev/null | tr -d '\r')
     # THIS CASE'S change, found by generation and size: the first surface_regen line newer than the newest
     # generation logged before the case began, at the width this case is about when it names one.
     anchor=$(printf '%s\n' "$snap" | regen_index | awk -v g="$gen_before" -v w="$want_w" \
@@ -723,18 +724,18 @@ echo "PASS regen same size: the surface came back at $same_dims logical $same_lo
 # frames and gone idle: the change would have been priced against two frames. So the list is scrolled once
 # at the old size first, the same input the scroll guard above uses, which costs nothing but frames.
 gen_before_resize=$(regen_gen)
-adb shell input swipe 540 "$SWIPE_UP_FROM" 540 "$SWIPE_UP_TO" 300 >/dev/null 2>&1 || true
+adbt shell input swipe 540 "$SWIPE_UP_FROM" 540 "$SWIPE_UP_TO" 300 >/dev/null 2>&1 || true
 sleep 1
 resize_to=720x1600
 resize_w=${resize_to%x*}
-adb shell wm size "$resize_to" > "$SHOTS/wm-size.txt" 2>&1 || fail "wm size $resize_to was refused, so the different-size case could not be set up: $(cat "$SHOTS/wm-size.txt")"
+adbt shell wm size "$resize_to" > "$SHOTS/wm-size.txt" 2>&1 || fail "wm size $resize_to was refused, so the different-size case could not be set up: $(cat "$SHOTS/wm-size.txt")"
 # THE OVERRIDE HAS TO BE READ BACK, and the surface has to be looked for at the DISPLAY WIDTH, not at the
 # display size. Run 48625720113 waited for a surface_regen line containing 720x1600, which can never exist
 # because the app's surface is the display minus the system bars (720 wide, 1323 tall), timed out, and
 # then priced the previous case's regeneration as this one's. Two mistakes in one line, so both are
 # checked here: the display reads back the override, and the wait matches the width only.
-ovr=$(adb shell wm size 2>/dev/null | tr -d '\r' | sed -n 's/.*Override size: *\([0-9]*x[0-9]*\).*/\1/p')
-[ "$ovr" = "$resize_to" ] || fail "wm size $resize_to was accepted and the display reads back '$(adb shell wm size 2>/dev/null | tr -d '\r' | tr '\n' ' ')', so the override did not take and this case would price the previous case's numbers again"
+ovr=$(adbt shell wm size 2>/dev/null | tr -d '\r' | sed -n 's/.*Override size: *\([0-9]*x[0-9]*\).*/\1/p')
+[ "$ovr" = "$resize_to" ] || fail "wm size $resize_to was accepted and the display reads back '$(adbt shell wm size 2>/dev/null | tr -d '\r' | tr '\n' ' ')', so the override did not take and this case would price the previous case's numbers again"
 echo "display override reads back $ovr"
 regen_case "different size (display $resize_to)" "$gen_before_resize" "$resize_w" "$same_dims"
 resized_logical=$REGEN_LOGICAL
@@ -756,7 +757,7 @@ shot 13b_resized
 # (generation 8, 1.6 s after the first reset), so the wait was looking for a generation newer than the
 # one it was waiting for and timed out with both of them in the buffer.
 gen_before_back=$(regen_gen)
-adb shell wm size reset > "$SHOTS/wm-size-reset.txt" 2>&1 || fail "wm size reset was refused after the resize case: the rest of this drive would run at $resize_to"
+adbt shell wm size reset > "$SHOTS/wm-size-reset.txt" 2>&1 || fail "wm size reset was refused after the resize case: the rest of this drive would run at $resize_to"
 wait_surface "$gen_before_back" "${same_dims%x*}" 25 "wm size reset was accepted and the app never came back to a $same_dims surface within 25 s, so the drive would carry on at $resize_to"
 shot 13c_back_upright
 
@@ -768,12 +769,12 @@ shot 13c_back_upright
 # and leaves those two. Same shape as the other cases: frames at the old geometry first, then the
 # change, then the repaint.
 gen_before_tall=$(regen_gen)
-adb shell input swipe 540 "$SWIPE_UP_FROM" 540 "$SWIPE_UP_TO" 300 >/dev/null 2>&1 || true
+adbt shell input swipe 540 "$SWIPE_UP_FROM" 540 "$SWIPE_UP_TO" 300 >/dev/null 2>&1 || true
 sleep 1
 tall_to=1080x2400
-adb shell wm size "$tall_to" > "$SHOTS/wm-size-tall.txt" 2>&1 || fail "wm size $tall_to was refused, so the taller-display case could not be set up: $(cat "$SHOTS/wm-size-tall.txt")"
-ovr=$(adb shell wm size 2>/dev/null | tr -d '\r' | sed -n 's/.*Override size: *\([0-9]*x[0-9]*\).*/\1/p')
-[ "$ovr" = "$tall_to" ] || fail "wm size $tall_to was accepted and the display reads back '$(adb shell wm size 2>/dev/null | tr -d '\r' | tr '\n' ' ')', so this case would price the previous case's numbers"
+adbt shell wm size "$tall_to" > "$SHOTS/wm-size-tall.txt" 2>&1 || fail "wm size $tall_to was refused, so the taller-display case could not be set up: $(cat "$SHOTS/wm-size-tall.txt")"
+ovr=$(adbt shell wm size 2>/dev/null | tr -d '\r' | sed -n 's/.*Override size: *\([0-9]*x[0-9]*\).*/\1/p')
+[ "$ovr" = "$tall_to" ] || fail "wm size $tall_to was accepted and the display reads back '$(adbt shell wm size 2>/dev/null | tr -d '\r' | tr '\n' ' ')', so this case would price the previous case's numbers"
 echo "display override reads back $ovr"
 regen_case "taller display (display $tall_to)" "$gen_before_tall" "${same_dims%x*}" "$same_dims"
 tall_logical=$REGEN_LOGICAL
@@ -782,7 +783,7 @@ tall_logical=$REGEN_LOGICAL
 echo "PASS regen taller display: the width stayed ${same_dims%x*} so the density scale is still 3, and the logical canvas went $same_logical to $tall_logical, so this case changes the layout and not the density"
 shot 13d_taller
 gen_before_back2=$(regen_gen)
-adb shell wm size reset > "$SHOTS/wm-size-reset2.txt" 2>&1 || fail "wm size reset was refused after the taller-display case: the rest of this drive would run at $tall_to"
+adbt shell wm size reset > "$SHOTS/wm-size-reset2.txt" 2>&1 || fail "wm size reset was refused after the taller-display case: the rest of this drive would run at $tall_to"
 wait_surface "$gen_before_back2" "${same_dims%x*}" 25 "wm size reset was accepted and the app never came back to a $same_dims surface within 25 s after the taller-display case"
 shot 13e_back_after_taller
 
@@ -790,26 +791,26 @@ shot 13e_back_after_taller
 # so the gap between the two launches is the install-time compilation window measured rather than
 # argued, and it is also a second launch of the same APK, which is the closest this rig gets to the
 # background-and-resume path a canvas reuse would pay off on.
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
 sleep 2
 # Everything the run did up to here, taps included, is saved before the buffer is cleared for the
 # second launch. Without this the clear takes the whole drive's evidence with it.
-adb logcat -d > "$SHOTS/logcat-drive.txt" 2>&1 || true
-adb logcat -c >/dev/null 2>&1 || true
-adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/launch2.txt" 2>&1 \
+adbt logcat -d > "$SHOTS/logcat-drive.txt" 2>&1 || true
+adbt logcat -c >/dev/null 2>&1 || true
+adbt shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 > "$SHOTS/launch2.txt" 2>&1 \
   || { cat "$SHOTS/launch2.txt"; fail "monkey could not launch $PKG a second time"; }
 i=0
-until adb logcat -d | grep -q 'masrofy frame 1'; do
+until adbt logcat -d | grep -q 'masrofy frame 1'; do
   i=$(( i + 1 ))
   [ "$i" -ge 45 ] && fail "the app never logged a frame on its second launch"
   sleep 1
 done
 echo "second launch drew after ~${i}s"
 shot 12_relaunch
-adb logcat -d > "$SHOTS/logcat-launch2.txt" 2>&1 || true
+adbt logcat -d > "$SHOTS/logcat-launch2.txt" 2>&1 || true
 
-adb shell dumpsys package "$PKG" | tr -d '\r' | grep -E 'versionName|primaryCpuAbi|firstInstallTime' > "$SHOTS/package.txt" 2>&1 || true
-echo "abilist: $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')" >> "$SHOTS/package.txt"
+adbt shell dumpsys package "$PKG" | tr -d '\r' | grep -E 'versionName|primaryCpuAbi|firstInstallTime' > "$SHOTS/package.txt" 2>&1 || true
+echo "abilist: $(adbt shell getprop ro.product.cpu.abilist | tr -d '\r')" >> "$SHOTS/package.txt"
 cat "$SHOTS/logcat-launch1.txt" "$SHOTS/logcat-drive.txt" "$SHOTS/logcat-launch2.txt" > "$SHOTS/logcat.txt" 2>/dev/null || true
 grep -i masrofy "$SHOTS/logcat.txt" > "$SHOTS/app-log.txt" || true
 cat "$SHOTS/app-log.txt"
@@ -986,7 +987,7 @@ grep -q 'masrofy surface_hash' "$SHOTS/app-log.txt" || fail "the app never read 
 PAD_MS=400
 probe_w=0; probe_l=0; probe_t=0; probe_e=0
 premain_probe() { # extra key, pad ms; sets probe_w/l/t/e
-  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
   sleep 2
   local before line i n
   # monkey injects events; it is not a launch primitive. With the activity already on top it delivers
@@ -994,16 +995,16 @@ premain_probe() { # extra key, pad ms; sets probe_w/l/t/e
   # as "no line within 40 s" - the launch was what went wrong, not the segment. am start creates the
   # activity and carries the extra. The run that exposed this is 48524746190: the only pre-main line in
   # its logcat was wrapper_ms 18 lib_ms 5, so the 400 ms pad never reached the app either.
-  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-  before=$(adb logcat -d 2>/dev/null | tr -d '\r' | grep -c 'masrofy premain ')
-  adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" --ei "$1" "$2" >/dev/null 2>&1 \
+  adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  before=$(adbt logcat -d 2>/dev/null | tr -d '\r' | grep -c 'masrofy premain ')
+  adbt shell am start -n "$PKG/dev.ruu.app0.MainActivity" --ei "$1" "$2" >/dev/null 2>&1 \
     || fail "the system refused the launch with $1=$2, so the boundary of that segment could not be tested"
   line=""
   i=0
   while [ "$i" -lt 40 ]; do
-    n=$(adb logcat -d 2>/dev/null | tr -d '\r' | grep -c 'masrofy premain ')
+    n=$(adbt logcat -d 2>/dev/null | tr -d '\r' | grep -c 'masrofy premain ')
     if [ "$n" -gt "$before" ]; then
-      line=$(adb logcat -d 2>/dev/null | tr -d '\r' | grep -o 'masrofy premain wrapper_ms [0-9]* lib_ms [0-9]* thread_ms [0-9]* entry_ms [0-9]*' | tail -1)
+      line=$(adbt logcat -d 2>/dev/null | tr -d '\r' | grep -o 'masrofy premain wrapper_ms [0-9]* lib_ms [0-9]* thread_ms [0-9]* entry_ms [0-9]*' | tail -1)
       [ -n "$line" ] && break
     fi
     i=$(( i + 1 ))

@@ -14,6 +14,7 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+. "$(dirname "${BASH_SOURCE[0]}")/adb-cap.sh"
 SHOTS=${SHOTS:-shots}
 PROBE_APK=${PROBE_APK:-}
 mkdir -p "$SHOTS"
@@ -22,23 +23,23 @@ fail() { echo "::error::$1"; exit 1; }
 [ -f "$PROBE_APK" ] || fail "the probe APK is not at $PROBE_APK"
 
 PROBE_PKG=com.moashraf.masrofy.probe
-adb install -r "$PROBE_APK" > "$SHOTS/probe-install.txt" 2>&1 \
+adbt install -r "$PROBE_APK" > "$SHOTS/probe-install.txt" 2>&1 \
   || { cat "$SHOTS/probe-install.txt"; fail "the shadow probe APK did not install"; }
-pmark=$(adb logcat -d 2>/dev/null | wc -l | tr -d ' \r')
-adb shell am force-stop "$PROBE_PKG" >/dev/null 2>&1 || true
-adb shell am start -n "$PROBE_PKG/dev.ruu.app0.MainActivity" > "$SHOTS/probe-start.txt" 2>&1 \
+pmark=$(adbt logcat -d 2>/dev/null | wc -l | tr -d ' \r')
+adbt shell am force-stop "$PROBE_PKG" >/dev/null 2>&1 || true
+adbt shell am start -n "$PROBE_PKG/dev.ruu.app0.MainActivity" > "$SHOTS/probe-start.txt" 2>&1 \
   || { cat "$SHOTS/probe-start.txt"; fail "the shadow probe did not start"; }
 pi=0
 while [ "$pi" -lt 90 ]; do
-  adb logcat -d 2>/dev/null | tail -n +"$((pmark + 1))" | grep -q 'shadowprobe summary' && break
+  adbt logcat -d 2>/dev/null | tail -n +"$((pmark + 1))" | grep -q 'shadowprobe summary' && break
   pi=$((pi+1)); sleep 1
 done
 # shadowprobe and scaleprobe both, because the probe prints its size measurement under its own prefix and a
 # filter that keeps only one of them silently drops half of what the probe measured.
-adb logcat -d 2>/dev/null | tail -n +"$((pmark + 1))" | tr -d '\r' | grep -E 'shadowprobe|scaleprobe' \
+adbt logcat -d 2>/dev/null | tail -n +"$((pmark + 1))" | tr -d '\r' | grep -E 'shadowprobe|scaleprobe' \
   | sed -E 's/.*(shadowprobe|scaleprobe) /\1 /' > "$SHOTS/probe.txt" || true
-adb shell am force-stop "$PROBE_PKG" >/dev/null 2>&1 || true
-adb uninstall "$PROBE_PKG" > "$SHOTS/probe-uninstall.txt" 2>&1 || true
+adbt shell am force-stop "$PROBE_PKG" >/dev/null 2>&1 || true
+adbt uninstall "$PROBE_PKG" > "$SHOTS/probe-uninstall.txt" 2>&1 || true
 # The artifact has to say which trees it came from, because in this job there are two: the harness is the
 # dispatch ref and the source is build_ref. A probe figure labelled with one of them is as unlabelled as a
 # number with no tree at all.

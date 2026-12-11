@@ -24,6 +24,7 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+. "$(dirname "${BASH_SOURCE[0]}")/adb-cap.sh"
 
 PKG=com.moashraf.masrofy
 SHOTS=${SHOTS:-shots}
@@ -32,9 +33,9 @@ mkdir -p "$SHOTS"
 ASSERTED=0
 EXPECTED=0
 say() { echo "--- $*"; }
-fail() { echo "::error::$1"; echo "assertions: ${ASSERTED:-0} ran, ${EXPECTED:-0} expected, stopped at the failure above"; adb logcat -d > "$SHOTS/logcat-stale-failure.txt" 2>&1 || true; exit 1; }
+fail() { echo "::error::$1"; echo "assertions: ${ASSERTED:-0} ran, ${EXPECTED:-0} expected, stopped at the failure above"; adbt logcat -d > "$SHOTS/logcat-stale-failure.txt" 2>&1 || true; exit 1; }
 pass_line() { ASSERTED=$((ASSERTED+1)); echo "PASS $*"; }
-log() { adb logcat -d 2>/dev/null | tr -d '\r'; }
+log() { adbt logcat -d 2>/dev/null | tr -d '\r'; }
 count_of() { log | grep -cF -- "$1"; }
 # The current launch only: everything after the app's own most recent activity start. The buffer is
 # cleared before each launch, but run 48495495693 shows a leftover line survives that: the first
@@ -54,7 +55,7 @@ wait_frames_above() { local i=0 f; while [ "$i" -lt "$2" ]; do f=$(frames_max); 
 EVT=/data/data/$PKG/files/chan_evt.txt
 dump_evt() { # label
   local out
-  out=$(adb shell "cat $EVT" 2>&1 | tr -d '\r')
+  out=$(adbt shell "cat $EVT" 2>&1 | tr -d '\r')
   say "chan_evt.txt ($1): $(printf '%s' "$out" | wc -l) line(s)"
   printf '%s\n' "$out" | sed 's/^/    | /' | head -40
   printf '%s\n' "$out" > "$SHOTS/chan_evt_$1.txt"
@@ -97,7 +98,7 @@ assert_tap_acted() { # label frame_before
 tap() { # label -> the app's own touch line must appear
   local t0 i=0 t1
   t0=$(count_now 'touch: window raw=')
-  adb shell input tap 540 300 >/dev/null 2>&1 || true
+  adbt shell input tap 540 300 >/dev/null 2>&1 || true
   while [ "$i" -lt 10 ]; do
     t1=$(count_now 'touch: window raw=')
     [ "${t1:-0}" -gt "$t0" ] && { say "$1: the tap reached the app (touch lines $t0 -> $t1)"; return 0; }
@@ -113,16 +114,16 @@ wait_app_instance() { local i=0; while [ "$i" -lt "$1" ]; do [ "$(app_instances)
 
 arm() { # label - one cold launch of whatever is installed, then the two assertions
   local label=$1 F i=0
-  adb logcat -c || true
+  adbt logcat -c || true
   # The clear can fail silently - run 48495495693 left the first launch's lines in the buffer - so it is
   # repeated until the buffer holds no app activity start, and the count is said out loud either way.
   while [ "$i" -lt 5 ]; do
     [ "$(app_instances)" -eq 0 ] && break
-    adb logcat -c || true
+    adbt logcat -c || true
     sleep 1; i=$((i+1))
   done
   say "$label: the log buffer holds $(app_instances) app activity start(s) before this launch"
-  adb shell am start -W -n "$COMP" > "$SHOTS/stale-$label.txt" 2>&1 || fail "$label: the launch failed"
+  adbt shell am start -W -n "$COMP" > "$SHOTS/stale-$label.txt" 2>&1 || fail "$label: the launch failed"
   wait_app_instance 90 || fail "$label: the app never created an activity"
   wait_frames_above 0 90 || fail "$label: the launch never drew a frame"
   F=$(frames_now)
@@ -138,15 +139,15 @@ arm() { # label - one cold launch of whatever is installed, then the two asserti
 }
 
 [ -n "$APK" ] && [ -f "$APK" ] || fail "APK is not set or does not exist: '$APK'"
-adb root >/dev/null 2>&1 || true
+adbt root >/dev/null 2>&1 || true
 sleep 2
-adb shell "cat $EVT" >/dev/null 2>&1 || say "warning: the app's private files are not readable on this image; the dumps below will say so"
+adbt shell "cat $EVT" >/dev/null 2>&1 || say "warning: the app's private files are not readable on this image; the dumps below will say so"
 
 # A known starting point: no package, so no leftover files.
-adb uninstall "$PKG" >/dev/null 2>&1 || true
+adbt uninstall "$PKG" >/dev/null 2>&1 || true
 say "install $APK"
-adb install -r "$APK" > "$SHOTS/stale-install.txt" 2>&1 || { cat "$SHOTS/stale-install.txt"; fail "the APK did not install"; }
-COMP=$(adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$PKG" 2>/dev/null | tr -d '\r' | tail -1)
+adbt install -r "$APK" > "$SHOTS/stale-install.txt" 2>&1 || { cat "$SHOTS/stale-install.txt"; fail "the APK did not install"; }
+COMP=$(adbt shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$PKG" 2>/dev/null | tr -d '\r' | tail -1)
 case "$COMP" in */*) ;; *) fail "could not resolve the launch activity of $PKG (got '$COMP')" ;; esac
 
 # Baseline: a fresh install, so the first launch has no previous log to be confused by.
@@ -154,15 +155,15 @@ arm fresh-install
 
 # Arm one, the one his device takes: the new build installed over the old one, with the old build's log
 # still in files/, then one cold launch.
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
 sleep 1
-adb install -r "$APK" > "$SHOTS/stale-update.txt" 2>&1 || { cat "$SHOTS/stale-update.txt"; fail "the install over the top failed"; }
-say "after installing over the top: $(adb shell "ls -l /data/data/$PKG/files/" 2>&1 | tr -d '\r' | tr '\n' ' ')"
+adbt install -r "$APK" > "$SHOTS/stale-update.txt" 2>&1 || { cat "$SHOTS/stale-update.txt"; fail "the install over the top failed"; }
+say "after installing over the top: $(adbt shell "ls -l /data/data/$PKG/files/" 2>&1 | tr -d '\r' | tr '\n' ' ')"
 dump_evt before_update_launch
 arm update-first-launch
 
 # Arm two: the same install, opened, left and opened again in one session.
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
 sleep 2
 dump_evt before_second_launch
 arm second-launch
