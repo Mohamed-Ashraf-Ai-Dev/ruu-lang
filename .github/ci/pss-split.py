@@ -28,6 +28,7 @@ enough apart to have a growth to attribute, every mapping header has its Rss lin
 not add up to more than the measured total. Anything else is a failure with the reason printed, not
 a smaller number reported as if it were the answer.
 """
+import os
 import sys
 
 MIN_FRAME_SPAN = 200          # frames the two samples must be apart
@@ -224,10 +225,28 @@ def category(header):
     return "anon_plain"
 
 
+# The page size comes from the device, never from a constant: statm counts pages, and the ps16k image this
+# project also runs on has 16 KB pages, where a hard-coded 4 KB would put every statm figure at a quarter of
+# its real value and make the growth comparison meaningless. An unreadable value refuses.
+def page_kb():
+    raw = os.environ.get("PAGE_BYTES", "")
+    if raw == "":
+        die("PAGE_BYTES is not set, so a statm page cannot be turned into bytes: the sampler reads the "
+            "device's page size and this script will not assume one")
+    try:
+        n = int(raw)
+    except ValueError:
+        die("PAGE_BYTES is %r, which is not a number of bytes" % raw)
+    if n % 1024 != 0 or n <= 0:
+        die("PAGE_BYTES is %d, which is not a whole number of kilobytes" % n)
+    return n // 1024
+
+
 def main(argv):
     if len(argv) != 5:
         die("usage: pss-split.py <samples> <capture> <tag> <smaps|pss>")
     samples_path, capture_path, tag, instrument = argv[1:5]
+    pg = page_kb()
     table = read_capture(capture_path)
     blocks = read_samples(samples_path, instrument)
     if len(blocks) < 2:
@@ -313,19 +332,19 @@ def main(argv):
         # because a dump takes seconds while the app keeps drawing.
         for b in (early, late):
             total_kb = sum(b["cats"].values())
-            before_kb = b["resident"] * 4
+            before_kb = b["resident"] * pg
             if b.get("resident_after") is None:
                 die("the %s run's sample %s has no second statm reading, so the dump it came from is not "
                     "bracketed and the two instruments cannot be compared: the sampler that wrote this "
                     "capture is older than the bracket" % (tag, b["n"]))
-            after_kb = b["resident_after"] * 4
+            after_kb = b["resident_after"] * pg
             lo, hi = min(before_kb, after_kb), max(before_kb, after_kb)
             print("split: %s sample %s at frame %d resident %d kB before the dump and %d kB after, mappings "
                   "%d kB, an offset of %+d kB against the resident before the dump (bracket %d kB wide)"
                   % (tag, b["n"], int(b["frame"]), before_kb, after_kb, total_kb, total_kb - before_kb,
                      hi - lo))
         d_map = sum(late["cats"].values()) - sum(early["cats"].values())
-        d_statm = (late["resident"] - early["resident"]) * 4
+        d_statm = (late["resident"] - early["resident"]) * pg
         tol = max(int(0.10 * abs(d_map)), 2048)
         print("split: %s over the window the mappings grew %+d kB and the process's own resident grew %+d kB, "
               "a difference of %+d kB against a tolerance of %d kB (ten percent of the mapping growth, or two "
@@ -337,8 +356,8 @@ def main(argv):
                 % (tag, int(early["frame"]), int(late["frame"]), d_map, d_statm, abs(d_map - d_statm)))
         print("split: PASS %s the two instruments agree on the growth (%+d kB against %+d kB)"
               % (tag, d_map, d_statm))
-    print("split: %s instrument %s, window frame %d to %d, samples %d"
-          % (tag, instrument, int(early["frame"]), int(late["frame"]), len(blocks)))
+    print("split: %s instrument %s, window frame %d to %d, samples %d, %d kB a statm page as the device "
+          "reported it" % (tag, instrument, int(early["frame"]), int(late["frame"]), len(blocks), pg))
     print("split: PASS %s split printed over %d frames" % (tag, span))
     return 0
 
