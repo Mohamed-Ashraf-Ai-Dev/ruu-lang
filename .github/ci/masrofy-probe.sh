@@ -54,6 +54,9 @@ grep -qE 'shadowprobe summary fixtures=[0-9]* controls=1 mismatch=0 control_diff
 # measured the size question and the artifact kept only the shadow lines, so the run looked like it had never
 # measured. When the probe in this tree prints a size measurement, its lines have to be in the capture, and a
 # missing one fails here instead of leaving a clean artifact with nothing in it.
+# Asserts a shape shadowprobe does not print yet: it fires when the probe in this tree starts
+# printing scaleprobe lines, and until then it checks nothing. Left in on purpose, and labelled so
+# that nobody reads it as coverage today.
 if grep -q 'scaleprobe ' examples/masrofy/shadowprobe.ruu 2>/dev/null; then
   grep -q '^scaleprobe full ' "$SHOTS/probe.txt" || fail "the probe prints a size measurement and the capture has no scaleprobe full line"
   grep -q '^scaleprobe half ' "$SHOTS/probe.txt" || fail "the probe prints a size measurement and the capture has no scaleprobe half line"

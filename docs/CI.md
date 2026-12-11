@@ -66,7 +66,11 @@ job that says the gate did not run and why, so silence can never be read as heal
 workflows for a grep that asserts a line is present, and flags any whose literal text nothing in
 the tree prints. Its hits are for a human - a line printed by a running app, by the Android wrapper
 or by `/proc` is printed by something it does not execute - so a clean run shortens the list, it
-does not finish it. `--self-test` shows it flagging a ghost line and passing a real one.
+does not finish it. A tool that finds nothing is the easiest thing in the world to trust too much,
+and this one only reads greps it can parse: it cannot see a check written in a heredoc, one whose
+literal is assembled at runtime, or a gate that is wrong in the other direction. `--self-test`
+shows it flagging a ghost line and passing a real one, which is the least it owes before anyone
+reads a clean run as an answer.
 
 `tools/ci-audit.sh` finds candidates for the first rule: it flags a step that downloads, extracts,
 installs, creates an AVD or backgrounds a process when nothing later in that step looks at the
