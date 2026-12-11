@@ -27,11 +27,25 @@ writeFileSync(HONEST, [
   '',
 ].join('\n'));
 
-test('the gate: its own four canned verdicts, re-checked on every run', () => {
+// The count is the gate's own case table, read from the run: `--selftest` prints how many cases it
+// defines and one result per case, so adding a case cannot make this assertion stale. It did once -
+// this test pinned 4 while the gate ran 11, and the run printed eleven `ok` lines and one
+// ERR_ASSERTION, which reads as a wall of green to anyone glancing at it.
+test('the gate: its own canned verdicts, re-checked on every run', () => {
   const r = gate('--selftest');
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal((r.stdout.match(/^ok /gm) || []).length, 4, r.stdout);
+  const declared = Number((r.stdout.match(/^selftest cases: (\d+)$/m) || [])[1]);
+  assert.ok(Number.isInteger(declared) && declared > 0, `the gate did not say how many cases it defines:\n${r.stdout}`);
+  const printed = (r.stdout.match(/^ok /gm) || []).length;
+  assert.equal(printed, declared, `the gate defines ${declared} cases and printed ${printed} results:\n${r.stdout}`);
   assert.ok(!/^FAIL /m.test(r.stdout), r.stdout);
+  // The count means something only if the cases that matter are still among them: these three are
+  // the defects this file exists for, so a table that lost one of them fails here rather than
+  // passing on a smaller number.
+  for (const name of ['zero verdicts with FAILS 0', 'no FAILS line', 'declared metric-only with nothing measured']) {
+    const line = `ok   gate selftest: ${name} -> fail (wanted fail)`;
+    assert.ok(r.stdout.split('\n').includes(line), `the gate no longer checks "${name}":\n${r.stdout}`);
+  }
 });
 
 test('the gate: UNRESOLVED with FAILS 0 fails the run, and the reason is printed', () => {
