@@ -344,16 +344,23 @@ fn main() {
     let t_in = time::now_millis();
     var tap_t0: int64 = 0;
     let evs = touch::poll();
-    if evs.len() > 0 { tap_t0 = time::now_millis(); }
+    let ev_n = evs.len();
+    if ev_n > 0 { tap_t0 = time::now_millis(); }
     var i: uint64 = 0;
-    while i < evs.len() {
+    while i < ev_n {
       let e = evs[i];
       let lx = e.x * 360 / sw;
       let ly = e.y * lh / sh;
       state::on_event(&mut a, e.kind, lx, ly, h);
       i += 1;
     }
+    let nd_before_tick = a.need_draw;
     state::tick(&mut a, time::now_millis(), h);
+    // Why this frame was asked for. A screen that paints every frame with nothing happening has one of
+    // these true on every frame, and which one it is is the whole question: an event arriving from the
+    // touch channel, or tick deciding something is still animating. Printed with every frame, so the
+    // answer is in the log instead of in an argument about the code.
+    let ndsrc = if a.need_draw { if nd_before_tick { "state" } else { "tick" } } else { "none" };
     var slow: bool = false;
     if a.need_draw || present_only {
       a.need_draw = false;
@@ -516,6 +523,7 @@ fn main() {
           + " upload " + to_string(unsafe { ruu_gfx_blit_upload_us() })
           + " draw " + to_string(unsafe { ruu_gfx_blit_draw_us() })
           + " swap " + to_string(unsafe { ruu_gfx_blit_swap_us() })
+          + " ndsrc " + ndsrc + " ev " + to_string(ev_n)
           + " mk " + to_string(a.mk) + " screen " + to_string(a.screen));
         // The frame's own cost, split by region, from the instrument that stamps the shipped draw
         // path: one clock pair per region per call, no class switched off, nothing warmed by an
