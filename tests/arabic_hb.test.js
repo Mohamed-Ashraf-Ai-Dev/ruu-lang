@@ -1,6 +1,6 @@
 // Arabic shaping against a HarfBuzz reference. Unlike examples/kit-demo-ar/arabictest.ruu, which only
 // prints our glyph ids, this compares our output with reference output that is committed:
-// tests/arabic_hb/hb_reference_64px.txt, produced by tools/gen_arabic_hb_ref.py (HarfBuzz via
+// tests/arabic_hb/hb_reference_kitface.txt, produced by tools/gen_arabic_hb_ref.py (HarfBuzz via
 // uharfbuzz). The claim this test can make is NARROW and it is stated here on purpose:
 //   - 361 strings (examples/kit-demo-ar/corpus_data.ruu), nothing else. #361 is "من اليمين", the
 //     Arabic line the kit's widget pixel fixture draws, added so that picture's Arabic is held to an
@@ -35,7 +35,7 @@ if (!ZIG) {
 }
 const TOL_PX = 0.5, PX = 64;
 
-const refTxt = readFileSync(join(root, 'tests/arabic_hb/hb_reference_64px.txt'), 'utf8').split('\n');
+const refTxt = readFileSync(join(root, 'tests/arabic_hb/hb_reference_kitface.txt'), 'utf8').split('\n');
 const upem = Number(/upem (\d+)/.exec(refTxt[0])[1]);
 
 const refG = new Map(), refP = new Map();
