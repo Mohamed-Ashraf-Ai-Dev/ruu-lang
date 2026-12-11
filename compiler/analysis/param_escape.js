@@ -17,6 +17,26 @@
 // unshared. So every shape that is not proved into one of the two borrow classes is escapes, and there
 // is no "probably reads" anywhere in here.
 //
+// WHAT STAGE 1 DOES NOT DO, AND WHAT THAT COSTS. Measured on this tree (host x86_64, node 22), over
+// every .ruu file under examples/ and tests/: 442 files, 51,659 call sites.
+//   borrow-read 8,140 (15.8%)   borrow-store 6   escapes 1,306   unknown 42,207 (81.7%)
+//   examples/ 84.7% unknown, tests/ 79.8% unknown.
+// The unknown mass is mostly STRUCTURAL, not "cannot see":
+//   check 4,848          a test-fixture helper, so it lives in tests/ and not in a program
+//   v.<fn> 1,649         method calls on a value
+//   string::pad_left 951, string::replace 933, kit::add 650, fs::join 612, gfx::rgb 507, ... - calls
+//                        into ANOTHER MODULE, which stage 1 does not resolve because it reads one file
+// So the borrow side buys about a sixth of the call sites as it stands, and resolving module-qualified
+// calls is the single biggest lever on that number - bigger than any refinement of the taint pass. That
+// is a stage-1.5 question, stated here so nobody plans stage 2's value around 15.8% and nobody reads
+// 81.7% as "the analysis cannot see these programs".
+//
+// GENERICS: a call site whose parameter is the callee's own type parameter is KEPT and classified
+// unknown. Stage 1 does not instantiate, so `fn wrap<T>(x: T) -> Box<T>` called with a string is
+// unknown, not borrow - and a store into a field whose type is a type parameter therefore never comes
+// out borrow-store either. Instantiation-aware classification is a later stage; the call site is not
+// dropped, because a dropped call site is the analysis claiming there is nothing to see.
+//
 // A classification is TOTAL: every call site in the file gets exactly one answer, and the dump prints
 // the ones it could not see rather than omitting them.
 
@@ -58,6 +78,14 @@ function boundNames(stmt, out = []) {
 // UNKNOWN, which the consumers treat as escapes. The list is a claim about these five functions, not a
 // general permission for bodyless callees.
 const READING_BUILTINS = new Set(['len', 'print', 'to_string', 'string::parse_int', 'core::ok', 'eprint', 'debug']);
+
+// True when parameter i of f is typed by one of f's own type parameters.
+function isTypeParam(f, i) {
+  const t = (f.params ?? [])[i] && (f.params ?? [])[i].ty;
+  const nm = t && t.type === 'NamedType' ? t.name : null;
+  if (!nm) return false;
+  return (f.generics ?? []).some((g) => (typeof g === 'string' ? g : g.name) === nm);
+}
 
 // The declared return type of the callee at a call, or null when it is not visible here.
 let FN_TABLE = null;
@@ -309,10 +337,14 @@ export function classifyFile(ast) {
       for (let i = 0; i < (n.args ?? []).length; i++) {
         const a = n.args[i];
         const aRoot = rootName(a);
-        const isStringArg = target ? paramTypeName((target.params ?? [])[i]) === 'string' : true;
+        // A parameter typed by the fn's own type parameter is a string at some instantiation and not at
+        // others. Stage 1 does not instantiate, so the call site is KEPT and classified unknown - it is
+        // not dropped, because a dropped call site is the analysis claiming there is nothing to see.
+        const genericParam = target ? isTypeParam(target, i) : false;
+        const isStringArg = target ? (paramTypeName((target.params ?? [])[i]) === 'string' || genericParam) : true;
         if (!isStringArg) continue;
         const calleeName = (n.callee && n.callee.type === 'Path' ? (n.callee.segments ?? []).join('::') : '');
-        const cls = target ? classOf(target, i) : (READING_BUILTINS.has(calleeName) ? BORROW_READ : UNKNOWN);
+        const cls = target ? (genericParam ? UNKNOWN : classOf(target, i)) : (READING_BUILTINS.has(calleeName) ? BORROW_READ : UNKNOWN);
         calls.push({ fn: inFn, line: n.line, col: n.col, callee: calleeText(n), argIndex: i, cls, argRoot: aRoot });
       }
     }

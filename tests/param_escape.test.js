@@ -16,11 +16,14 @@
 //      callee. Tests 2 and 5 go red (pass 3, fail 2): every escape shape is claimed as a borrow.
 //   2. The call-site class for an invisible callee patched from UNKNOWN to BORROW_READ. Test 3 goes red
 //      (pass 4, fail 1): the safety property "unknown is escapes" is gone and the file says so.
-// A THIRD MUTATION THAT PROVED NOTHING, kept here because it is the trap: the first attempt weakened
-// the branch that classifies a NESTED callee inside escapeInfo, and all five tests stayed green. The
-// path under test does not go through that branch - the call site's class comes from classOf, not from
-// that callback - so the mutation was not a control at all, it was a no-op with a comment on it. A
-// mutation only counts when the run that follows it goes red; running it is how that was found out.
+// A THIRD MUTATION THAT PROVED NOTHING, kept here because it is the trap. The branch it was meant to
+// weaken is the one inside escapeInfo that handles an ExprStmt Call:
+//     if (cls === ESCAPE || cls === UNKNOWN) { escapes = true; ... }
+// That branch decides the class of a NESTED callee - a call made inside the callee's own body. The
+// call site these tests assert about is classified by classOf, which runs escapeInfo and reads its
+// return flags; it never passes through that branch. So the mutation was not a control, it was a no-op
+// with a comment on it, and all five tests stayed green. A mutation only counts when the run that
+// follows it goes red; running it is how that was found out.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -97,6 +100,28 @@ test('the classification is total: every call site has exactly one class', () =>
   for (const c of r.calls) {
     assert.ok([BORROW_READ, BORROW_STORE, ESCAPE, UNKNOWN].includes(c.cls), `${c.callee} has a class`);
   }
+});
+
+test('a generic instantiated with a string is unknown, not dropped', () => {
+  // Stage 1 does not instantiate, so the call site cannot be proved a borrow. It must still be COUNTED:
+  // a call site that vanishes from the table is the analysis claiming there was nothing to see, which
+  // is the one claim it is not allowed to make without proof.
+  const src = `
+struct Box<T> { v: T }
+fn wrap<T>(x: T) -> Box<T> { return Box { v: x }; }
+fn keep<T>(x: T) -> int64 { let b = Box { v: x }; return len(b.v) as int64; }
+fn main() -> Result<()> {
+  let s = to_string(1) + "-x";
+  let b = wrap(s);
+  let n = keep(s);
+  print("{n}");
+  return core::ok(());
+}
+`;
+  const { r, byCallee } = classify(src);
+  assert.equal(byCallee.get('wrap'), UNKNOWN, 'a generic instantiated with a string is unknown');
+  assert.equal(byCallee.get('keep'), UNKNOWN, 'a generic that stores into a field of type T is unknown');
+  assert.equal(r.calls.length, 6, 'both generic call sites are counted, not dropped');
 });
 
 test('the ownership fixture classifies the way its measured table says', () => {
