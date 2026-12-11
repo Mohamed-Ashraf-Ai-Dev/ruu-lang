@@ -286,9 +286,15 @@ fn main() {
   var gen: int64 = unsafe { ruu_gfx_surface_gen() };
   var swap_fail: int64 = 0;
   var frames: int64 = 0;
+  // A surface came back at the size the canvas already has: the surface changed and the pixels did
+  // not. The next frame presents the frame already in the framebuffer instead of painting it again,
+  // and the tick after that repaints unconditionally, so a change made while the app was away is
+  // drawn on the very next frame rather than depending on the app proving nothing changed.
+  var present_only: bool = false;
   while true {
     // A new surface: resume, an inset change, a resize. The old EGL surface is gone and the window
-    // is empty, so bring EGL up on the new one, re-read the size, rebuild the canvas and repaint.
+    // is empty, so bring EGL up on the new one, re-read the size, and then either present the frame
+    // the canvas still holds or rebuild the canvas when the size really changed.
     let g = unsafe { ruu_gfx_surface_gen() };
     if g != gen {
       gen = g;
@@ -311,17 +317,27 @@ fn main() {
       var ch: int64 = nh;
       if cw < 360 { cw = 360; }
       if ch < 640 { ch = 640; }
-      sw = cw;
-      sh = ch;
-      lh = logical_h(sw, sh);
-      h = lh as int32;
-      let t_regen = time::now_millis();
-      c = gfx::new_canvas(w, h);
-      a.need_draw = true;
-      // What rebuilding the canvas costs after a surface comes back. With the framebuffer kept at an
-      // unchanged size this is the call and nothing else; before that it was a fresh 8.9 MB
-      // allocation and fill, and the difference between the two is the whole point of the reuse.
-      print("masrofy surface_regen " + to_string(gen) + " " + to_string(sw) + "x" + to_string(sh) + " logical " + to_string(lh) + " canvas_call_ms " + to_string(time::now_millis() - t_regen));
+      // The canvas we hold is the pixels for the size it was built at. Same size means the window
+      // came back with nothing stale in it: the EGL surface is new, the framebuffer is not.
+      if frames > 0 && !bad && cw == sw && ch == sh {
+        present_only = true;
+        // One line per surface change, kept or rebuilt: the change is the same event either way, and
+        // what differs is whether the canvas behind it was thrown away. canvas_call_ms 0 with
+        // "canvas kept" says the frame the display gets next is the one already in the buffer.
+        print("masrofy surface_regen " + to_string(gen) + " " + to_string(sw) + "x" + to_string(sh) + " logical " + to_string(lh) + " canvas_call_ms 0 canvas kept");
+      } else {
+        sw = cw;
+        sh = ch;
+        lh = logical_h(sw, sh);
+        h = lh as int32;
+        let t_regen = time::now_millis();
+        c = gfx::new_canvas(w, h);
+        a.need_draw = true;
+        // What rebuilding the canvas costs after a surface comes back. With the framebuffer kept at an
+        // unchanged size this is the call and nothing else; before that it was a fresh 8.9 MB
+        // allocation and fill, and the difference between the two is the whole point of the reuse.
+        print("masrofy surface_regen " + to_string(gen) + " " + to_string(sw) + "x" + to_string(sh) + " logical " + to_string(lh) + " canvas_call_ms " + to_string(time::now_millis() - t_regen) + " canvas rebuilt");
+      }
     }
 
     let t_in = time::now_millis();
@@ -338,14 +354,19 @@ fn main() {
     }
     state::tick(&mut a, time::now_millis(), h);
     var slow: bool = false;
-    if a.need_draw {
+    if a.need_draw || present_only {
       a.need_draw = false;
       let t_paint = time::now_millis();
       // The drawing's own split, counted from here: every seam call the canvas makes lands in one class
       // (clear, rects, spans, blended rects, per-pixel sets and gets) and the classes do not overlap, so
-      // a share of the paint can be taken of them instead of guessed at from one number.
+      // a share of the paint can be taken of them instead of guessed at from one number. Reset on a
+      // present-only frame too, so its work line reads the zero it actually did rather than the
+      // previous frame's counts.
       gfx::work_reset();
-      if bad { draw_diag(&mut c, &fo, sw, sh, gen, tries, swap_fail, w, h); }
+      if present_only {
+        // The canvas already holds the frame the display should show. Nothing is drawn; the blit
+        // below uploads it to the new surface and the swap puts it up.
+      } else if bad { draw_diag(&mut c, &fo, sw, sh, gen, tries, swap_fail, w, h); }
       else { app::frame(&mut c, &fo, &a, w, h); }
       if frames == 0 {
         print("masrofy first_frame painted, about to blit");
@@ -448,6 +469,13 @@ fn main() {
         }
       } else {
         frames += 1;
+        // The frame is on the display. If it was the frame we already had, repaint on the next tick
+        // whatever the state says: one frame of latency for a change made while the app was away is
+        // the price of never showing a stale screen, and it is a frame, not a proof.
+        if present_only {
+          present_only = false;
+          a.need_draw = true;
+        }
         // Where a repaint's time goes, so a slow frame is measured rather than guessed: input is
         // event handling and tick(), paint is the app drawing into the canvas, blit is the engine's
         // upscale of that canvas to the surface plus the swap.

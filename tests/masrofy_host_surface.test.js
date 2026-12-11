@@ -79,6 +79,13 @@ const counter = (line, name) => {
   return m ? Number(m[1]) : null;
 };
 const frames = (log) => log.split('\n').filter((l) => l.includes('masrofy perf ')).length;
+// The frame that actually drew. After a same-size handover the app presents the frame already in the
+// framebuffer first, and that frame paints nothing - so a test about the work breakdown has to look
+// at a frame that painted, or it reads a present and calls it a paint.
+const lastPainted = (log) => {
+  const lines = log.split('\n').filter((l) => l.includes('masrofy perf ') && !/ paint 0 /.test(l));
+  return lines.length ? lines[lines.length - 1] : '';
+};
 
 test('one window handed over is one regeneration, on the host', { skip }, () => {
   const b = build();
@@ -108,7 +115,7 @@ test('the defect it exists for is visible: one window, two regenerations', { ski
 test('the drawing work is counted per frame, by class, on the frame line', { skip }, () => {
   const b = build();
   assert.equal(b.status, 0, b.stderr);
-  const last = lastFrame(run({ SHIM_SURF_AT: '1', SHIM_FRAMES: '2' }));
+  const last = lastPainted(run({ SHIM_SURF_AT: '1', SHIM_FRAMES: '3' }));
   assert.ok(last, 'the app drew no frame at all, so nothing here is a measurement');
   // The clear covers the whole canvas, so its pixel count is the canvas and not a guess: 1080x2400.
   assert.match(last, /work clear 1\/2592000\/\d+ rects \d+\/\d+ spans \d+\/\d+ brects \d+\/\d+ pxset \d+ pxget \d+/, `the frame line carries no work breakdown: ${last}`);
@@ -129,4 +136,26 @@ test('the counters are on the frame line before mk, so the tail readers keep wor
   const iSurf = last.indexOf('surfsets ');
   const iMk = last.indexOf(' mk ');
   assert.ok(iSurf > 0 && iMk > iSurf, `surfsets is missing from the frame line or sits after mk: ${last}`);
+});
+
+// The property the fix is for: a surface that comes back at the size the canvas already has is
+// presented from the buffer, not painted again. Three things have to be visible in the log or the
+// claim is a reading rather than a measurement: the change line says the canvas was kept and costs no
+// canvas call, the frame right after it paints nothing and asks the canvas to do nothing, and a frame
+// that does paint follows it, so a change made while the app was away is drawn and no stale screen
+// survives the resume.
+test('a same-size handover keeps the canvas and presents the frame it already has', { skip }, () => {
+  const b = build();
+  assert.equal(b.status, 0, b.stderr);
+  const log = run({ SHIM_SURF_AT: '1', SHIM_FRAMES: '4' });
+  const change = log.split('\n').filter((l) => l.includes('masrofy surface_regen'));
+  assert.equal(change.length, 1, `one window has to be one change line, and the log has ${change.length}`);
+  assert.match(change[0], /canvas_call_ms 0 canvas kept$/, `a handover at the size the canvas already has must keep it: ${change[0]}`);
+  const lines = log.split('\n').filter((l) => l.includes('masrofy perf '));
+  const present = lines.find((l) => / paint 0 /.test(l));
+  assert.ok(present, `no frame after the change painted nothing, so the frame in the buffer was painted again: ${lines.join(' | ')}`);
+  assert.match(present, /work clear 0\/0\/0 rects 0\/0 spans 0\/0 brects 0\/0 pxset 0 pxget 0/, `the present frame asked the canvas to draw something: ${present}`);
+  const painted = lastPainted(log);
+  assert.ok(painted, 'no frame painted after the change, so a state change made while the app was away would never be drawn');
+  assert.ok(lines.indexOf(painted) > lines.indexOf(present), 'the repaint has to come after the present, not before it');
 });
