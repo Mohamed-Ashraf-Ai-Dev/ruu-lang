@@ -131,6 +131,19 @@ const SHAPES = [
   // is marginal at best. It is the concrete case for carrying both readers, not the hypothetical one.
   { shape: 'stringarg', declAllocs: 2, expect: 'leak', declBlocks: 1, declBytes: 8, tracks: 'todo-01M9GX7G5QR6R2A5N7532KPBCD', src: 'examples/leak/leakcheck.ruu', args: (k) => ['stringarg', String(k)], what: 'a string passed to a function (measured 1 block / 8 B per call)' },
   { shape: 'veccallback', declAllocs: 3, expect: 'freed', what: 'a Vec passed to a closure' },
+  // THE OWNERSHIP ROWS. The rule they test is in examples/leak/ownership.ruu's header with the measured
+  // table: the caller owns and frees the block it passed, and a callee that keeps the argument copies it
+  // at the store. What these three measure today is the caller's half being missing - one block per
+  // call, wherever the argument came from and whatever the callee does with it. The fixture also
+  // measures the returned, captured and combined positions; those carry one or two blocks MORE than
+  // the caller's block and that extra belongs to a second owner, so they are gated when that owner is
+  // settled rather than charged to this one.
+  // own-ctl-local is the control: the same built string read in main, no call taking it, flat at 2000,
+  // 4000 and 100000. Without it a zero here would only mean this fixture cannot see a string at all.
+  { shape: 'own-ctl-local', declAllocs: 2, expect: 'freed', src: 'examples/leak/ownership.ruu', args: (k) => ['ctl-local', String(k)], what: 'a built string read in main, no call takes it (control: flat)' },
+  { shape: 'own-read', declAllocs: 2, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['ctl-read', String(k)], what: 'a string passed to a callee that only reads it (measured 1 block / 11.9 B per call)' },
+  { shape: 'own-field', declAllocs: 3, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['field', String(k)], what: 'a string stored in a callee-built struct: the copy is freed and the caller block is not (measured 1 block / 11.9 B per call)' },
+  { shape: 'own-vec', declAllocs: 4, expect: 'leak', declBlocks: 1, declBytes: 12, tracks: 'todo-01M9FV058H2V83WPJPYPXKC5VV', src: 'examples/leak/ownership.ruu', args: (k) => ['vec', String(k)], what: 'a string pushed into a callee Vec: the copy is freed and the caller block is not (measured 1 block / 11.9 B per call)' },
   // THE BYTES RESULTS THE CALLER NOW OWNS. binary::concat, binary::repeat and binary::zero each build
   // their own block (bin_new) on every return path, so the block nobody else holds belongs to the
   // caller's binding. They were outside FRESH_BYTES_NATIVES because the derivation could not see a
