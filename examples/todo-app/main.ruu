@@ -11,6 +11,8 @@
 import gfx;
 import touch;
 import channel;
+import kitfont;
+import ttf;
 
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
@@ -209,42 +211,64 @@ fn hit(x: int64, y: int64, bx: int32, by: int32, bw: int32, bh: int32) -> bool {
   return x >= bx as int64 && x < (bx + bw) as int64 && y >= by as int64 && y < (by + bh) as int64;
 }
 
+// The face the app resolved from the phone, or one that reports ok=false. Empty until run_ui hands
+// one over, which is why the bitmap font is the state a build without a face starts in.
+var FACE: ttf::Font = ttf::parse(binary::zero(0));
+
+fn set_face(f: ttf::Font) { FACE = f; }
+
+// The call sites pass the 5x7 bitmap font's scale, so it maps to a pixel size here instead of
+// changing every label: 11px is about scale 1, 20 about scale 2, 26 about scale 3.
+fn face_px(scale: int32) -> int64 { if scale >= 3 { return 26; } if scale >= 2 { return 20; } return 11; }
+
+// THE FAILOVER, IN THE OPEN: a real outline face when the app resolved one, the bitmap font when it
+// did not.
+fn txt(c: &mut gfx::Canvas, s: string, x: int32, y: int32, scale: int32, color: uint32) {
+  // copied out of the global: a borrow of a module-level value is only allowed in a leaf function
+  let f = FACE;
+  if f.ok {
+    kitfont::draw_line(c, &f, s, x as int64, y as int64, face_px(scale), color);
+    return;
+  }
+  gfx::draw_text(c, s, x, y, scale, color);
+}
+
 fn draw_button(c: &mut gfx::Canvas, label: string, y: int32, on: bool) {
   let col = if on { accent() } else { row_bg() };
   gfx::fill_rect(c, 24, y, scr_w() - 48, btn_h(), col);
-  gfx::draw_text(c, label, 40, y + 20, 2, ink());
+  txt(c, label, 40, y + 20, 2, ink());
 }
 
 fn draw_list(c: &mut gfx::Canvas, items: &Vec<Todo>) {
-  gfx::draw_text(c, "Tasks", 24, 24, 3, ink());
-  gfx::draw_text(c, counts(items), 24, 56, 2, muted());
+  txt(c, "Tasks", 24, 24, 3, ink());
+  txt(c, counts(items), 24, 56, 2, muted());
   var y: int32 = bar_h() + 8;
   var i: uint64 = 0;
   while i < items.len() && y < scr_h() - 200 {
     let t = items.get(i) ?? Todo { text: "", done: false };
     gfx::fill_rect(c, 16, y, scr_w() - 32, row_h() - 8, row_bg());
-    gfx::draw_text(c, line_for(&t), 32, y + 16, 2, if t.done { muted() } else { ink() });
+    txt(c, line_for(&t), 32, y + 16, 2, if t.done { muted() } else { ink() });
     y += row_h();
     i += 1;
   }
-  if items.len() == 0 { gfx::draw_text(c, "nothing yet - add one below", 32, bar_h() + 24, 2, muted()); }
+  if items.len() == 0 { txt(c, "nothing yet - add one below", 32, bar_h() + 24, 2, muted()); }
   draw_button(c, "Add a task", scr_h() - 2 * btn_h() - 32, true);
   draw_button(c, "Clear done", scr_h() - btn_h() - 16, false);
 }
 
 fn draw_add(c: &mut gfx::Canvas, typed: string) {
-  gfx::draw_text(c, "New task", 24, 24, 3, ink());
+  txt(c, "New task", 24, 24, 3, ink());
   gfx::fill_rect(c, 16, bar_h() + 8, scr_w() - 32, row_h(), row_bg());
-  if string::byte_len(typed) == 0 { gfx::draw_text(c, "type on the keyboard", 32, bar_h() + 26, 2, muted()); }
-  else { gfx::draw_text(c, typed, 32, bar_h() + 26, 2, ink()); }
-  gfx::draw_text(c, "Enter saves, Back cancels", 24, bar_h() + 80, 2, muted());
+  if string::byte_len(typed) == 0 { txt(c, "type on the keyboard", 32, bar_h() + 26, 2, muted()); }
+  else { txt(c, typed, 32, bar_h() + 26, 2, ink()); }
+  txt(c, "Enter saves, Back cancels", 24, bar_h() + 80, 2, muted());
   draw_button(c, "Back to the list", scr_h() - btn_h() - 16, false);
 }
 
 fn draw_about(c: &mut gfx::Canvas) {
-  gfx::draw_text(c, "About", 24, 24, 3, ink());
-  gfx::draw_text(c, "Ruu Todo: a worked example", 24, bar_h() + 8, 2, ink());
-  gfx::draw_text(c, "canvas + touch + files", 24, bar_h() + 40, 2, muted());
+  txt(c, "About", 24, 24, 3, ink());
+  txt(c, "Ruu Todo: a worked example", 24, bar_h() + 8, 2, ink());
+  txt(c, "canvas + touch + files", 24, bar_h() + 40, 2, muted());
   draw_button(c, "Back to the list", scr_h() - btn_h() - 16, true);
 }
 
@@ -272,6 +296,11 @@ fn keyboard_done(path: string) -> bool {
 }
 
 fn run_ui() {
+  // THE FACE, from the phone and from nowhere else: this app bundles no font. On a host the chain is
+  // empty and txt() draws the bitmap font, which is the selftest path.
+  var no_titles: Vec<string> = Vec::new();
+  let fk = kitfont::build_device(&no_titles, 0, 18, 0, 22);
+  set_face(fk.f);
   var items = load("todos.txt");
   var screen: int64 = 0;
   var typed = "";
@@ -339,7 +368,7 @@ fn run_ui() {
     if screen == 0 { draw_list(&mut c, &items); }
     else if screen == 1 { draw_add(&mut c, typed); }
     else { draw_about(&mut c); }
-    gfx::draw_text(&mut c, "tap the title for about", 24, scr_h() - 2 * btn_h() - 60, 1, muted());
+    txt(&mut c, "tap the title for about", 24, scr_h() - 2 * btn_h() - 60, 1, muted());
     unsafe {
       let dw = 360 * k;
       let dh = 640 * k;
