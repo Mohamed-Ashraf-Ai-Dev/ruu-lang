@@ -27,7 +27,7 @@ cases, which is where a compiler change usually shows up first. Everything else 
 All three workflows cancel a superseded run (`concurrency` with `cancel-in-progress`) and every
 job has a `timeout-minutes`, so a hung job cannot hold a queue slot for an hour.
 
-## Two rules a check has to obey
+## Rules a check has to obey
 
 Both of these came out of run
 [47645804063](https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang/actions/runs/47645804063) - the Ruu
@@ -47,6 +47,26 @@ the real bound was up to seventy minutes, and the job's own 45-minute timeout wo
 before the `if: always()` evidence upload ran. Bounds are written in seconds of wall clock
 (`$SECONDS`), the job timeout sits above the loop bound so the upload always runs, and any loop
 that waits on a process also checks that the process is still alive.
+
+**A gate must be shown green on a real tree before its red means anything.** The inverse of a
+vacuous green, and just as bad. `.github/ci/masrofy-bench.sh` grepped for `blurprobe summary
+fixtures=... controls=1 mismatch=0` while `examples/masrofy/blurprobe.ruu` printed
+`blurprobe old_ms=... differing=0` and never that line, so the blur gate could only ever report red,
+and for four runs (48710252372, 48712539724, 48715253899, 48717852645) red there looked like a
+failure rather than a broken check. A gate now runs the unbroken path first and shows it green in
+the same job, then shows its control going red, and the probe itself exits non-zero when it
+disagrees with its own comparison instead of printing a FAIL line and returning 0.
+
+**A job red on two consecutive runs is triaged before any other work, or muted in writing with the
+date and the reason.** A permanently red check is indistinguishable from a disabled one, except
+that it also destroys the signal for every other job in the same workflow. Muting is a line in the
+job that says the gate did not run and why, so silence can never be read as health.
+
+`tools/ci/gate-shape-audit.py` finds candidates for the third rule: it reads the CI scripts and
+workflows for a grep that asserts a line is present, and flags any whose literal text nothing in
+the tree prints. Its hits are for a human - a line printed by a running app, by the Android wrapper
+or by `/proc` is printed by something it does not execute - so a clean run shortens the list, it
+does not finish it. `--self-test` shows it flagging a ghost line and passing a real one.
 
 `tools/ci-audit.sh` finds candidates for the first rule: it flags a step that downloads, extracts,
 installs, creates an AVD or backgrounds a process when nothing later in that step looks at the

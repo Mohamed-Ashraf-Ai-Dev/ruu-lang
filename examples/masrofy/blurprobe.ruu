@@ -16,6 +16,8 @@
 // rather than report it.
 //
 // usage: FB_W=160 FB_H=110 FB_RADIUS=5 FB_REPS=20 program
+//   FB_BREAK=1 is the control and not a measurement: it gives the clamp-free path one radius more,
+//   so the run must print FAIL, report differing>0 and exit non-zero.
 //   the defaults are the statistics screen's card shadow at half grid: a 300x200 logical card whose
 //   mask is 150x100 cells plus the blur border, which is what the app builds when that screen opens.
 import gfx;
@@ -278,6 +280,11 @@ fn main() {
   let h = env_int("FB_H", 110);
   let radius = env_int("FB_RADIUS", 5);
   let reps = env_int("FB_REPS", 20);
+  // The control, and only a control: 1 gives the clamp-free path one radius more than the shipped
+  // path, so the two pictures must differ. A comparison that still reported identical pixels with
+  // this set would be comparing a buffer with itself, and the gate in the bench has to be able to
+  // see that. It is never set when the probe is measuring.
+  let brk = env_int("FB_BREAK", 0);
   print("blurprobe buffer " + to_string(w) + "x" + to_string(h) + " radius " + to_string(radius) + " reps " + to_string(reps));
   // A silhouette shaped like the one the app blurs: a rounded rect inset by the blur border, over
   // transparent. Nothing in the comparison depends on its shape, only that both passes see the same
@@ -312,7 +319,7 @@ fn main() {
   r = 0;
   var acc2: Vec<uint32> = Vec::new();
   while r < reps {
-    acc2 = blur_new(&src, w, h, radius);
+    acc2 = blur_new(&src, w, h, radius + brk);
     sink += acc2[0] as int64;
     r += 1;
   }
@@ -340,9 +347,11 @@ fn main() {
     i += 1;
   }
   print("blurprobe old_ms=" + to_string(old_ms) + " new_ms=" + to_string(new_ms) + " reps=" + to_string(reps) + " cells=" + to_string(n) + " differing=" + to_string(differing) + " maxd=" + to_string(maxd) + " sink7=" + to_string(sink % 7));
+  // The exit code carries the verdict as well as the line: a caller that only looked at the status
+  // would otherwise read a probe that drew two different pictures as a successful measurement.
   if differing != 0 {
     print("blurprobe FAIL: the two loops did not produce the same pixels, so the second time is the price of a different picture and is not a saving");
-  } else {
-    print("blurprobe PASS: identical pixels, so the two times are the same work done two ways");
+    os::exit(1);
   }
+  print("blurprobe PASS: identical pixels, so the two times are the same work done two ways");
 }
