@@ -44,7 +44,10 @@ env:
   NDK_URL: https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
 
 jobs:
-  arabic device stage:
+  # The job id cannot contain spaces (actionlint: "invalid job ID"), so the id is hyphenated and the
+  # display name - which is what a required status check matches - keeps the spaces.
+  arabic-device-stage:
+    name: arabic device stage
     runs-on: ubuntu-latest
     # A hung emulator fails in minutes instead of burning the default. If a run needs more than
     # this, that is a finding about the stage, not a reason to raise the number.
