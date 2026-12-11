@@ -30,6 +30,7 @@ REMAINDER = re.compile(r"switchprobe remainder on_us (\d+) sum_deltas_us (-?\d+)
 ALL_OFF = re.compile(r"switchprobe all_off on_us (\d+) off_us (\d+) delta_us (-?\d+) sum_deltas_us (-?\d+)")
 NO_CLEAR = re.compile(r"switchprobe no_clear on_us (\d+) off_us (\d+) delta_us (-?\d+)")
 NO_SCREEN = re.compile(r"switchprobe no_screen on_us (\d+) off_us (\d+) delta_us (-?\d+)")
+NO_PRIM = re.compile(r"switchprobe no_primitives on_us (\d+) off_us (\d+) delta_us (-?\d+)")
 NO_MEASURE = re.compile(r"switchprobe no_measure on_us (\d+) off_us (\d+) delta_us (-?\d+)")
 
 CLASSES = [(1, "text"), (2, "card"), (4, "glow"), (8, "panel")]
@@ -228,6 +229,27 @@ def main(argv):
         else:
             print(f"switch-split: {tag} measuring is {100.0 * m_d / all_us:.1f} per cent of the frame; "
                   f"the screen's own work is {100.0 * s_d / all_us:.1f} per cent of it")
+    # THE SCREEN'S OWN WORK BY OWNER. Mask 159 is mask 31 with bit 128, which switches off every drawing
+    # primitive no class covers. The difference is what this screen's own drawing costs; what is left is
+    # the layout and the strings, which a screen pays whatever it draws.
+    npr = NO_PRIM.search(text)
+    dp = printed.get("primitives")
+    if npr is None or dp is None:
+        print(f"switch-split: {tag} this capture carries no primitives mask, so the screen's drawing is "
+              f"not separated from its layout in it")
+    else:
+        p_on, p_off, p_d = int(npr.group(1)), int(npr.group(2)), int(npr.group(3))
+        if p_d != p_on - p_off:
+            fail(f"the {tag} primitives delta reads {p_d} us and its own two absolutes differ by "
+                 f"{p_on - p_off} us, so the delta was not measured")
+        if dp[0] != p_on or dp[1] != p_off or dp[2] != p_d:
+            fail(f"the {tag} primitives line and its delta disagree")
+        if p_d < -max(NOISE_US, int(NOISE_FRACTION * all_us)):
+            fail(f"the {tag} primitives read {p_d} us, negative beyond the noise")
+        print(f"switch-split: {tag} primitives on {p_on} off {p_off} delta {p_d} us "
+              f"({100.0 * p_d / all_us:5.1f}% of the frame) - this screen's own drawing, no class covers it")
+        print(f"switch-split: {tag} the screen's own work splits as {p_d} us of drawing and {p_off} us of "
+              f"layout and strings ({100.0 * p_off / all_us:.1f}% of the frame)")
     print(f"switch-split: PASS {tag} the frame is divided into four measured deltas and a remainder of "
           f"{rem} us, and the deltas fit inside the all-off cost of {a_d} us")
     return 0
