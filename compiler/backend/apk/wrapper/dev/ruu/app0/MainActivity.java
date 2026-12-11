@@ -3865,6 +3865,30 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     appendLog(s);
   }
 
+  // SURFACE CALLBACK TRACE. One line per callback, on the app's own log, carrying the callback's
+  // sequence number, what it carried, the identity of the Surface it handed over, and the gap since
+  // the callback before it. Run 48684653661 refused a change because the wrapper handed over two
+  // windows in two surface calls and the app regenerated once, and nothing in the evidence said
+  // whether that was the platform reconfiguring twice or this class answering twice. One line per
+  // callback answers it without reproducing a one-in-four, which is what a person who hits this next
+  // would otherwise have to do.
+  //
+  // It changes nothing the app does: no state, no order, no surface call. It is wrapped because a
+  // diagnostic that can throw on a destroyed holder would be a defect dressed as evidence.
+  private int surfSeq = 0;
+  private long surfPrevAt = 0;
+  private void surfTrace(String kind, SurfaceHolder h, int fmt, int w, int ht) {
+    try {
+      long now = android.os.SystemClock.elapsedRealtime();
+      String gap = (surfPrevAt == 0) ? "first" : (now - surfPrevAt) + " ms after the previous callback";
+      surfPrevAt = now;
+      int id = (h == null || h.getSurface() == null) ? 0 : System.identityHashCode(h.getSurface());
+      String valid = (h == null || h.getSurface() == null) ? "no surface" : ("valid " + h.getSurface().isValid());
+      step("surf-trace #" + (++surfSeq) + " " + kind + " " + w + "x" + ht + " fmt " + fmt
+           + " surface " + id + " " + valid + " at " + now + " ms, " + gap);
+    } catch (Throwable ignored) { }
+  }
+
   // A heartbeat every 400 ms: the stage, whether the render thread is alive, and both heaps.
   // A launch that dies with no crash log still leaves the last beat behind, and a native heap
   // that climbs frame after frame is a leak the frame count alone would not show.
@@ -4070,6 +4094,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
 
   @Override public void surfaceCreated(SurfaceHolder h) {
+    surfTrace("created", h, 0, h == null ? 0 : h.getSurfaceFrame().width(), h == null ? 0 : h.getSurfaceFrame().height());
     if (libLoadError != null) { showFatal("library load failed: " + libLoadError); return; }
     if (surfaceOnly) {
       showStatus("surface created ok (" + h.getSurfaceFrame().width() + "x" + h.getSurfaceFrame().height() + "); program not started (tap 3 to run it)");
@@ -4123,6 +4148,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     blockUiIfAsked();
   }
   @Override public void surfaceChanged(SurfaceHolder h, int fmt, int w, int ht) {
+    surfTrace("changed", h, fmt, w, ht);
     if (libLoadError != null) { showFatal("library load failed: " + libLoadError); return; }
     showStatus("surface " + w + "x" + ht + "; calling native from " + libLoadedFrom);
     step("surface " + w + "x" + ht);
@@ -4136,6 +4162,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
   }
   @Override public void surfaceDestroyed(SurfaceHolder h) {
+    surfTrace("destroyed", h, 0, 0, 0);
     if (libLoadError != null) return;
     // The render thread applies the null surface at its next gfx call, and Android frees this
     // window as soon as this method returns. Returning before that hand-off has been applied lets
