@@ -269,10 +269,12 @@ def main(argv):
     if remainder < -MAX_PART_OVER_TOTAL_KB:
         print("split: %s the listed rows overlap by %d %s, so their shares are a reading of the total and "
               "not a partition of it" % (tag, -remainder, unit))
-    # The two instruments measure the same process at the same moment on different bases, so the resident
-    # pages the probe reported and the sum of the mappings are compared here instead of being assumed to
-    # agree. They are read seconds apart while the app is still growing, so the tolerance is the larger of
-    # five percent and four megabytes, and the check is printed either way.
+    # The two instruments measure the same process on different bases, and they are not read at the same
+    # moment: the dump takes seconds while the app keeps drawing, so the mapping total is an average over
+    # that window and not an instant. The sampler therefore reads statm either side of the dump and the
+    # total is compared against the bracket those two readings make, with the whole bracket allowed as
+    # growth. A bracket that comes back wide is the signal to read faster, not to compare cleverer: do not
+    # narrow this tolerance to make a wide sample pass, print the width and fix the read.
     if instrument == "smaps":
         for b in (early, late):
             total_kb = sum(b["cats"].values())
