@@ -1016,10 +1016,22 @@ function stringBorrowArg(g, callNode, i) {
 //
 // `vals` is one entry per argument, in call order: { i, v, fresh } where `fresh` was read BEFORE
 // coerceForTarget/maybeClone, because both return new values and drop the mark. It returns the texts
-// whose block the caller releases after the call returns. Empty today: this commit only moves the
-// decision, it does not arm anything.
+// whose block the caller releases after the call returns.
+//
+// An argument is released here only when all three hold, and each one is a proof rather than a guess:
+// the value was FRESH at the argument expression (the caller built it, nobody else can reach it), it is
+// a ptr string, and the callee's parameter is proved a borrow by stringBorrowArg - so the callee does not
+// keep it and does not free it. Anything else is left alone: an argument the callee may store, or one a
+// local still names, is not ours to release. Duplicates are dropped so one block is never freed twice.
 function argFreesAfterCall(g, callNode, vals) {
-  return [];
+  const out = [];
+  for (const { i, v, fresh } of vals) {
+    if (!fresh || !v || !v.text || v.lty !== 'ptr' || typeName(v.ty) !== 'string') continue;
+    if (out.includes(v.text)) continue;
+    if (!stringBorrowArg(g, callNode, i)) continue;
+    out.push(v.text);
+  }
+  return out;
 }
 
 function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null) {
@@ -10266,12 +10278,10 @@ FnGen.prototype.call = function (e) {
     const args = [`${selfP.lty} ${recv}`, ...rest].join(', ');
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
-      for (const t of argFreesAfterCall(this.g, e, argVals)) this.ins(`  call void @ruu_rt_free(ptr ${t})`);
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
-    for (const t of argFreesAfterCall(this.g, e, argVals)) this.ins(`  call void @ruu_rt_free(ptr ${t})`);
     return new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
   }
   if (t.fn && (t.fn.startsWith('core::') || t.fn.startsWith('reflect::')) && !this.g.fnTypes.get(t.fn) && CORE_LOWERED.has(t.fn)) return this.coreCall(e, t.fn);
@@ -10394,10 +10404,12 @@ FnGen.prototype.call = function (e) {
     }).join(', ');
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      for (const t of argFreesAfterCall(this.g, e, argVals)) this.ins(`  call void @ruu_rt_free(ptr ${t})`);
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    for (const t of argFreesAfterCall(this.g, e, argVals)) this.ins(`  call void @ruu_rt_free(ptr ${t})`);
     const rv = new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
     // A string this callee built belongs to the caller: every return in its body hands out a block
     // the callee built and nobody else holds (freshStringReturn), so the consumers that keep no
