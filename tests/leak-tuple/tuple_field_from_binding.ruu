@@ -1,0 +1,19 @@
+// A tuple field taken from a binding. The tuple is a block the binding owns; the struct's field
+// holds a copy of the pointer, not a clone, so the binding is still the only owner that will ever
+// free it. Before the widened gate the binding's free was vetoed because the value was stored into
+// an aggregate, and the block leaked once per iteration.
+struct Holder { t: (int64, float64), n: int64 }
+
+fn pair(a: int64) -> (int64, float64) { return (a, a as float64 * 0.5); }
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let t = pair(i);
+    let h = Holder { t: t, n: i };
+    acc = acc + h.t.0 + (h.t.1 as int64) + h.n;
+    i += 1;
+  }
+  print(to_string(acc));
+}
