@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Turn one cold start's logcat into the stage table emu-startup.sh prints.
 
+    emu-startup-parse.py <main-log> <events-log> <am-start-out> <package> <run> [pid]
+    emu-startup-parse.py --summary <startup.txt> <package>
+
 Reads: the main logcat buffer (threadtime), the events buffer (threadtime), the `am start -W`
-output, the package name and the run index. Prints one `startup` line per stage with its start
-offset from the process start, plus the total, plus a check that the stages sum to it.
+output, the package name, the run index and (when the driver knows it) this launch's pid.
+Prints one `startup` line per stage with its duration, plus the total, plus the app's own
+first-frame split when it prints one.
 
 Nothing here invents a boundary. Each stage is a line that already exists in the log:
 
@@ -18,16 +22,19 @@ Nothing here invents a boundary. Each stage is a line that already exists in the
   visible   ruu: splash: first frame presented, launch cover released (frame N)
 
 A missing stage is reported as "missing", never as zero: an absent line means the run did not
-prove that stage, and a zero would read as "it was free".
+prove that stage, and a zero would read as "it was free". A run that never presented has no
+total either - it prints total_ms=incomplete, because the alternative is a number that looks
+like a cold start and is really "however far it got".
 """
 
 import re
+import statistics
 import sys
-
-MAIN, EVENTS, START, PKG, RUN = sys.argv[1:6]
 
 TS = re.compile(r'^(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d\d\d)')
 LINE = re.compile(r'^\d\d-\d\d \d\d:\d\d:\d\d\.\d\d\d\s+(\d+)\s+(\d+)\s+[VDIWEFA]\s+(.*)$')
+
+ORDER = ['onCreate', 'content', 'lib', 'surface', 'run', 'gfx', 'swap', 'visible']
 
 
 def ts_ms(line):
@@ -54,28 +61,71 @@ def read(path):
     return rows
 
 
+def summary(path, pkg):
+    """Median of each stage over every run in a startup.txt."""
+    per = {}
+    totals = []
+    for line in open(path, encoding='utf-8', errors='replace'):
+        m = re.search(r'startup run=\d+ package=\S+ pid=\d+ total_ms=(\d+)', line)
+        if m:
+            totals.append(int(m.group(1)))
+            continue
+        m = re.search(r'startup run=\d+ stage (.*)$', line.strip())
+        if m:
+            for kv in m.group(1).split():
+                if '=' in kv:
+                    k, v = kv.split('=', 1)
+                    if v.isdigit():
+                        per.setdefault(k, []).append(int(v))
+    if not totals:
+        print(f"startup summary package={pkg} FAILED: no complete run in {path}")
+        return
+    parts = []
+    for k in ORDER:
+        if k in per:
+            parts.append(f"{k}={int(statistics.median(per[k]))}")
+    print(f"startup summary package={pkg} runs={len(totals)} "
+          f"total_median_ms={int(statistics.median(totals))} "
+          f"total_min_ms={min(totals)} total_max_ms={max(totals)} "
+          f"stage_medians " + ' '.join(parts))
+
+
+if sys.argv[1] == '--summary':
+    summary(sys.argv[2], sys.argv[3])
+    sys.exit(0)
+
+MAIN, EVENTS, START, PKG, RUN = sys.argv[1:6]
+WANT_PID = int(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6].isdigit() else None
+
 main_rows = read(MAIN)
 event_rows = read(EVENTS)
 
-# 1. the process start, from the platform's own event for this package.
+# 1. the process start: this launch's own am_proc_start. With a pid, that is the line for it;
+#    without one, the newest line for the package.
 proc_t = None
-pid = None
-for t, p, text in event_rows:
-    if 'am_proc_start:' in text and PKG in text:
-        proc_t = t
-        inside = text.split('am_proc_start:', 1)[1].strip()
-        inside = inside.strip('[]')
-        fields = [f.strip() for f in inside.split(',')]
-        if len(fields) > 1 and fields[1].isdigit():
-            pid = int(fields[1])
-        break
+pid = WANT_PID
+cands = [(t, text) for t, p, text in event_rows if 'am_proc_start:' in text and PKG in text]
+if pid is not None:
+    for t, text in cands:
+        if f',{pid},' in text:
+            proc_t = t
+            break
+elif cands:
+    t, text = cands[-1]
+    proc_t = t
+    inside = text.split('am_proc_start:', 1)[1].strip().strip('[]')
+    fields = [f.strip() for f in inside.split(',')]
+    if len(fields) > 1 and fields[1].isdigit():
+        pid = int(fields[1])
 
 if proc_t is None:
-    print(f"startup run={RUN} FAILED: no am_proc_start event for {PKG} in the events buffer, "
-          f"so there is no process start and no number can be anchored")
+    print(f"startup run={RUN} package={PKG} pid={pid} FAILED: no am_proc_start for this launch "
+          f"in the events buffer, so there is no process start to anchor anything to")
     sys.exit(1)
 
-# 2. the stages. Only lines from this process count: another pid's line is another run.
+# 2. the stages, from this process only. Another pid's line is another launch.
+app_rows = sorted(r for r in main_rows if r[1] == pid)
+
 STAGES = [
     ('onCreate', lambda s: 'onCreate start' in s),
     ('content', lambda s: 'content view set' in s),
@@ -87,9 +137,6 @@ STAGES = [
     ('visible', lambda s: 'splash: first frame presented, launch cover released' in s),
 ]
 
-app_rows = [r for r in main_rows if r[1] == pid or r[1] is None]
-app_rows.sort()
-
 found = {}
 for name, pred in STAGES:
     for t, p, text in app_rows:
@@ -99,8 +146,6 @@ for name, pred in STAGES:
             found[name] = t
             break
 
-# No splash declared: the launch cover is never added, so the program's own first frame is what
-# the user sees and "visible" is the swap. Say which case it is instead of quietly reusing swap.
 note = ''
 if 'visible' not in found and 'swap' in found:
     has_cover = any('splash: launch cover up' in text for _, _, text in app_rows)
@@ -108,12 +153,11 @@ if 'visible' not in found and 'swap' in found:
         found['visible'] = found['swap']
         note = ' (no splash declared: the cover is never added, so visible = swap)'
 
-order = ['onCreate', 'content', 'lib', 'surface', 'run', 'gfx', 'swap', 'visible']
 prev = proc_t
 parts = []
 sum_ms = 0
 missing = []
-for name in order:
+for name in ORDER:
     if name in found:
         d = found[name] - prev
         sum_ms += d
@@ -122,11 +166,9 @@ for name in order:
     else:
         missing.append(name)
 
-total = (found.get('visible', prev) - proc_t)
+presented = 'visible' in found
+total = (found['visible'] - proc_t) if presented else None
 
-# am start -W: the platform's own view of the launch. TotalTime is when the activity was
-# displayed (the window's first frame - on a splash build that is the launch colour, not the
-# program's frame), WaitTime is what the caller waited for the start call itself.
 am_total = am_wait = None
 try:
     with open(START, encoding='utf-8', errors='replace') as f:
@@ -139,23 +181,25 @@ try:
 except FileNotFoundError:
     pass
 
-# The app's own first-frame split, when it prints one (examples/android-perf does).
 build = ''
 for t, p, text in app_rows:
     if 'perf build' in text:
         build = text.split('perf build', 1)[1].strip()
         break
 
-print(f"startup run={RUN} package={PKG} pid={pid} total_ms={total} stages_sum_ms={sum_ms} "
-      f"am_total_ms={am_total} am_wait_ms={am_wait}{note}")
+print(f"startup run={RUN} package={PKG} pid={pid} "
+      f"total_ms={total if presented else 'incomplete'} "
+      f"stages_sum_ms={sum_ms} am_total_ms={am_total} am_wait_ms={am_wait}{note}")
 print(f"startup run={RUN} stage " + ' '.join(parts) +
       (f" missing={','.join(missing)}" if missing else ''))
 if build:
     print(f"startup run={RUN} app_clock perf_build {build}")
 
 if missing:
-    print(f"startup run={RUN} WARNING: {len(missing)} stage(s) never printed: {','.join(missing)}. "
-          f"The total is real; the split is not complete.")
-if abs(sum_ms - total) > 1:
+    print(f"startup run={RUN} WARNING: {len(missing)} stage(s) never printed for pid {pid}: "
+          f"{','.join(missing)}. " +
+          ("The app never presented a frame, so there is no cold start here." if not presented
+           else "The total is real; the split is not complete."))
+if presented and abs(sum_ms - total) > 1:
     print(f"startup run={RUN} WARNING: the stages sum to {sum_ms} ms but the total is {total} ms")
 sys.exit(0)
