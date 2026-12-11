@@ -25,6 +25,7 @@ import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SHAPES } from './leak/shapes.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const src = join(root, 'examples/leak/leakcheck.ruu');
@@ -47,23 +48,6 @@ const tier = argOf('tier', 'fast');
 const requireFreed = argOf('require-freed', '').split(',').filter(Boolean);
 if (tier === 'slow') { only = only || 'llvm'; n = Number(argOf('n', '500000')); }
 
-const SHAPES = [
-  { shape: 'vecint', expect: 'freed', what: 'Vec<int32> local, 8 pushes, dropped' },
-  { shape: 'vecgrow', expect: 'freed', what: 'Vec<int32> grown to 64, old buffers dropped' },
-  { shape: 'string', expect: 'freed', what: 'concat string compared right away' },
-  { shape: 'vecstring', expect: 'freed', what: 'Vec<string> with one push' },
-  { shape: 'structstring', expect: 'freed', what: 'struct holding a string' },
-  { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
-  { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
-  { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
-  { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
-  { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
-  // These are expected to leak today, so they are registered as 'leaks': the number is printed and
-  // compared, and the run does not fail on it. A shape listed as 'freed' is enforced.
-  { shape: 'structcopy', expect: 'leaks', what: 'a struct holding an int64 and a 3-element Vec, copied out of a Vec in a loop' },
-  { shape: 'nestedcopy', expect: 'leaks', what: 'the same copy with the owned field one level down, inside another struct (383.8 B/iteration, 12 blocks a call)' },
-  { shape: 'stringloop', expect: 'leaks', what: 'a bare string created per call and reassigned in the base scope' },
-];
 
 const SHAPES_RUN = tier === 'slow'
   ? SHAPES.filter((s) => s.expect === 'freed' || requireFreed.includes(s.shape))
