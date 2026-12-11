@@ -411,6 +411,15 @@ jobs:
       # The statement the drive is asked to support is about the bytes on his phone, not about a fresh
       # build of the same source. Fetching the artifact from the run that produced it removes the
       # signing key from the question entirely: no keygen, no cache, no branch scope.
+      # The tree guard's own controls, before the guard is trusted: a guard nobody has watched refuse is
+      # decoration, and this one has already been the defect once (run 48693032493 reded a correct build).
+      # Four cases in a scratch repo, including the flip committed into the checkout so the status is
+      # clean - the case a HEAD-relative check would miss.
+      - name: Prove the tree guard still refuses
+        if: ${{ inputs.probe == 'true' }}
+        run: |
+          bash .github/ci/switch-tree-guard-test.sh
+
       # The class switch-off probe: the frame timed with one drawing class off at a time. It cannot be
       # built from this checkout, because the switch is compiled out of a shipped build - ui.ruu carries
       # `const PROF: bool = false`, and with it false ui::pf_set is a no-op, so a probe built from here
@@ -437,16 +446,7 @@ jobs:
               --type=release-apk --out="$GITHUB_WORKSPACE/out-switch" 2>&1 | tee "$GITHUB_WORKSPACE/out-switch/build.log" )
           apk=$(ls out-switch/*.apk | head -1)
           [ -n "$apk" ] || { echo "::error::the switch-off probe built no APK"; exit 1; }
-          # The wrapper's dex and its hash are tracked build products: any APK build rewrites them, and
-          # asserting a clean tree without allowing for them reds a correct build (it did, in run
-          # 48693032493). The assertion is therefore about every tracked path EXCEPT those two, which is
-          # what "no source changed" means here, and ui.ruu is checked by hash on the next line.
-          changed=$(git status --porcelain --untracked-files=no | awk '{print $2}' \
-            | grep -vE '^compiler/backend/apk/wrapper/classes\.dex(\.java-sha256)?$' || true)
-          [ -z "$changed" ] \
-            || { echo "::error::the delivery tree has tracked source changes after the diagnostic build: $changed"; exit 1; }
-          test "$(git hash-object examples/masrofy/ui.ruu)" = "$(git rev-parse HEAD:examples/masrofy/ui.ruu)" \
-            || { echo "::error::examples/masrofy/ui.ruu in the delivery tree is not the committed blob"; exit 1; }
+          bash .github/ci/switch-tree-guard.sh "$GITHUB_WORKSPACE" "$GITHUB_SHA"
           if unzip -p "$apk" 2>/dev/null | grep -aqF "$wt"; then
             echo "::error::the APK carries the diagnostic tree's path ($wt), so that tree's output travelled"; exit 1
           fi
