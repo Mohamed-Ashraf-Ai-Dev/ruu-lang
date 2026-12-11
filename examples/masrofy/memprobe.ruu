@@ -17,11 +17,12 @@ extern "C" fn ruu_gfx_swap() -> int64;
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
 
-// The frame the app actually presents: paint, upload, swap.
-fn present() {
+// The frame the app actually presents: paint, upload, swap. The swap's own answer is returned, because a
+// frame that never reached the display is not a frame, and the count of those goes on the did line.
+fn present() -> int64 {
   unsafe {
     ruu_gfx_blit_rect(0, 0, ruu_gfx_width(), ruu_gfx_height());
-    ruu_gfx_swap();
+    return ruu_gfx_swap();
   }
 }
 
@@ -105,6 +106,9 @@ fn main() {
       Err(e) => { }
     }
   }
+  let t_did = gfx::boottime_ms();
+  var presented: int64 = 0;
+  var swap_fail: int64 = 0;
   print("mem mode " + mode + " frames " + to_string(frames) + " scale " + to_string(scale));
   print("mem start " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
   var c = gfx::new_canvas_scaled(360, 687, scale as int32);
@@ -112,7 +116,7 @@ fn main() {
   var i: int64 = 0;
   while i < frames {
     app::frame(&mut c, &fo, &a, 360, 687);
-    present();
+    if present() == 1 { presented += 1; } else { swap_fail += 1; }
     i += 1;
     // rss_raw() is on every line, not only at the start: the slope is the difference between two
     // frame counts, and a probe that prints memory once cannot be subtracted from anything. The
@@ -137,7 +141,7 @@ fn main() {
     var j: int64 = 0;
     while j < 200 {
       app::frame(&mut c, &fo, &a, 360, 687);
-      present();
+      if present() == 1 { presented += 1; } else { swap_fail += 1; }
       j += 1;
       if j % 100 == 0 {
         print("mem trim frame " + to_string(frames + j) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
@@ -145,6 +149,11 @@ fn main() {
     }
     print("mem trim end " + to_string(frames + 200) + " bt " + to_string(gfx::boottime_ms()));
   }
+  // What this run actually did, on its own line beside the numbers it produced: the mode, the screen it
+  // drew, the canvas scale, the iterations it ran, the frames it put on the display and the wall clock.
+  // A reader can check that the thing measured is the thing named without opening this file, which is how
+  // a draw call reported as a frame would have been caught the first time.
+  print("mem did mode " + mode + " screen " + to_string(scr) + " scale " + to_string(scale) + " iterations " + to_string(frames) + " presented " + to_string(presented) + " swap_fail " + to_string(swap_fail) + " wall_ms " + to_string(gfx::boottime_ms() - t_did));
   // Ask the allocation-site instrument for its table. An Android app cannot exit, so a destructor
   // never runs there; this line is how the table gets printed on a device. In a build without the
   // instrument it does nothing.

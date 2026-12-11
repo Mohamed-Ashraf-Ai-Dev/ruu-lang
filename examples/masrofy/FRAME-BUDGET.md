@@ -44,15 +44,24 @@ Entry frame, one frame: total 47182 us = textdraw 14079 + shadow 32719 + fill 93
 The chart including its labels is 10.6 per cent of a steady frame. The chart is not the cost of this
 screen.
 
-## Emulator, the stamps probe built from tree 5311cb66, run 48706397025, half grid
+## Emulator, APK a80dddef..., run 48706397025, half grid, the app's own entry stamp
 
-Note on this heading: it used to read "Emulator, APK a80dddef..., run 48706397025, half grid", which reads as a
-measurement of that APK's own process. It is not one. `stamps_entry` is printed by `examples/masrofy/stamps.ruu`,
-a separate probe program that renders the app's own frame function, and a80dddef was the release APK built from
-the same tree in the same run. The app itself prints no such line: a run that drove APK 43c752de19fd97c0e71450
-999757f8513bd6e6d09a6f8f55e46b1fe5e470e8ad directly, run 48736036370, captured 17,719 log lines and not one of
-them is a stamps_entry. Every figure below is the probe's process running the app's frame function, at half grid,
-on the same tree as the APK named.
+Note on this heading, and on a wrong correction to it. The figures below are the app's own measurement: from tree
+5311cb66, which built APK a80dddefdaa6c866b087bab143d4639a7cfd72d12526607a1fd5fd53cb13b88c, `main.ruu` line 525
+prints `stamps::entry_report` on the first frame of every screen, and run 48706397025's log shows one process, pid
+3537, printing a `stamps_entry` line as the drive tapped through screens 5, 0, 3, 0, 1, 2, 0.
+
+An earlier version of this note said the opposite, that the line came from `examples/masrofy/stamps.ruu` as a
+separate probe program, and that was wrong. It came from a search for the string "masrofy stamps" in `main.ruu`,
+which found nothing because the string is built in the `stamps` module that `main.ruu` calls: a string search in
+one file used as evidence about a whole program.
+
+The one thing the APK in his hands cannot do: the commit that added the app's entry stamp is 5311cb66 itself,
+"masrofy: stamp the first frame of a screen, region by region", and it is not an ancestor of the delivered tree
+bea2789763ec920a219d2207e146ecdeb056ada6. APK 43c752de19fd97c0e71450999757f8513bd6e6d09a6f8f55e46b1fe5e470e8ad
+therefore has no entry-frame instrument at all: a run that drove it directly, run 48736036370, captured 17,719 log
+lines and none of them is a stamps_entry. So this number describes a build of the same app one instrument earlier,
+at the same half grid, and it cannot be measured on the delivered binary without rebuilding it.
 
 Entry frame on the statistics screen: 252397 us, shadow 149278 of it, 59.1 per cent, the largest single
 region. Three shadow builds, about 50 ms each including the composite.
