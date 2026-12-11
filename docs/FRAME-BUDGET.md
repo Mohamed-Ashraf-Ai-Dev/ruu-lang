@@ -16,6 +16,11 @@ measurement and becomes a claim.
 The frame budget is the panel's interval, read off the device (`dumpsys display`), never assumed. A
 120 Hz phone makes 8.33 ms the bar.
 
+The first-frame row is a target, not a measurement. Nothing on this page meets it, and a single
+emulator run cannot judge it: the run-to-run spread on the perf app is 561 ms, more than half the
+bar (see "The spread of the number itself"). It is a design intention, not a requirement to spend a
+week on, and one run either side of it says nothing about whether a change helped.
+
 p95, not the average: one 30 ms frame in 600 is not something a person sees, and an average hides
 the tail that is. The run prints p50, p95, p99, max, and how many frames went over the budget.
 
@@ -66,6 +71,22 @@ Two rules follow, and they are the bar for everything else on this page:
 - a comparison that matters is an A/B inside one run - both builds in the same job, interleaved -
   not two runs of the same workflow. Two runs of the same code can differ by 30%, which is larger
   than most changes anyone will propose.
+
+### What that does to the claims already on this page
+
+Read against the bar above, claim by claim:
+
+| claim on this page | against the spread |
+| --- | --- |
+| the first-frame bar, under 1000 ms on the app's own share | a target, not a measurement - and nothing on this page claims to meet it. It cannot be judged by one emulator run either: the spread on the nearest app (perf) is 561 ms, more than half the bar. |
+| the 747 / 899 / 981 ms figure | removed before this spread was measured, for the same reason it now measures: two runs of the same image and the same APK differed by 2x. Inside the spread, so it was never evidence. |
+| "two runs of the same image and the same APK differed by 2x" (1898-3374 against 1048-1270) | supported, and now quantified: the same code moved 30% on perf with no settle difference. This one is a statement about the instrument, not a cold-start claim. |
+| the scroll and filter bars (16.67 / 8.33 ms, p95 over a 10 s scroll, the mean of ten rebuilds) | not cold start, and no run-to-run spread has been measured for them - so they are unmeasured rather than supported, and nobody knows what a null result looks like on the two numbers a change to the draw path will actually be judged on. A two-run unchanged-code spread for those bars is worth more than any single improvement, for the same reason the cold-start spread above was - and the A/B-inside-one-run rule applies before anyone quotes a frame-time change. |
+| every number in the spread table above | a measurement of the instrument's noise, not a claim about a change. |
+
+Nothing else on this page is a cold-start claim. Anything that used to be here, and was smaller than
+its app's spread, is not evidence even when it was true when written - which is why the rule above
+is written as a bar rather than as advice.
 
 ## What runs
 
