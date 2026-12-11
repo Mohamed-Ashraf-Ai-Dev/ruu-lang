@@ -445,8 +445,10 @@ if (invokedDirectly) {
     if (Object.keys(res.slow).length) counts.slow++;
     if (!real.length) counts.clean++;
     for (const f of res.findings) {
-      if (f.known) { counts.known++; if (!opts.quiet) console.log(`KNOWN ${f.known}${f.target ? ` [${f.target}]` : ''} seed ${s}: ${f.detail}`); continue; }
+      if (f.known) { counts.known++; if (!opts.quiet) console.log(`KNOWN ${f.known}${f.target ? ` [${f.target}]` : ''} seed ${s} (${(res.units ?? []).join(', ')}): ${f.detail}`); continue; }
       counts.findings++;
+      // The line names the units this seed drew, because a reader diagnosing a red night at 3am
+      // should not have to open meta.json to learn which construct was being exercised.
       const sig = `${f.cls}|${f.target ?? '-'}|${(f.detail ?? '').slice(0, 120)}`;
       const dup = seen.get(sig);
       if (dup) { dup.seeds.push(s); continue; }
@@ -460,7 +462,7 @@ if (invokedDirectly) {
       mkdirSync(d, { recursive: true });
       writeFileSync(join(d, 'program.ruu'), rec.shrunk?.source ?? res.program.source);
       writeFileSync(join(d, 'meta.json'), JSON.stringify({ seed: s, class: f.cls, target: f.target ?? null, detail: f.detail, units: res.units, refused: res.refused, model: res.program.expected, got: { exit: res.ref?.status, lines: res.ref ? linesOf(res.ref.stdout) : null, backend: res.backends?.[f.target] ? linesOf(res.backends[f.target].stdout) : null }, repro: `node tools/indep/run.mjs --seed ${s} --count 1 --backends ${opts.backends.join(',')}` }, null, 2));
-      if (!opts.quiet) console.log(`FINDING ${f.cls}${f.target ? ` [${f.target}]` : ''} seed ${s}: ${f.detail}`);
+      if (!opts.quiet) console.log(`FINDING ${f.cls}${f.target ? ` [${f.target}]` : ''} seed ${s} (${(res.units ?? []).join(', ')}): ${f.detail}`);
     }
     if (!opts.quiet && !real.length && !Object.keys(res.refused).length) process.stdout.write(`seed ${s}: clean (${res.units.join(', ')})\n`);
     else if (!opts.quiet && !real.length) process.stdout.write(`seed ${s}: ${Object.keys(res.refused).map((b) => `${b}=REFUSED`).join(' ')}\n`);
