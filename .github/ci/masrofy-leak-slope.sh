@@ -114,7 +114,11 @@ spread() { tr ' ' '\n' | grep -v '^$' | sort -n | awk 'NR==1{min=$1} {max=$1} EN
 run_scale() {
   local apk=$1 pre=$2 pkg=$3 want=$4 i=1 v vals=""
   while [ "$i" -le "$REPEATS" ]; do
-    run_one "$apk" "$pre$i" "$pkg"
+    # run_one prints the capture it took, which is useful in the log and fatal in a command
+    # substitution: the first version of this loop collected the mode line as if it were a slope and
+    # the step reported a median of 7 bytes a frame as a PASS. The capture goes to stderr here, and
+    # the values are checked to be whole numbers before anything is computed from them.
+    run_one "$apk" "$pre$i" "$pkg" >&2
     require_lines "$pre$i"
     if [ "$want" != "-" ]; then
       grep -q "^mem mode 0 frames 600 scale $want\$" "$SHOTS/slope-$pre$i.txt" \
@@ -122,6 +126,9 @@ run_scale() {
     fi
     slope_of "$pre$i" "V$pre$i"
     eval "v=\$V${pre}${i}_SLOPE"
+    case "$v" in
+      ''|*[!0-9-]*) fail "the $pre repeat $i produced '$v', which is not a slope in bytes a frame, so the repeats cannot be summarised" ;;
+    esac
     vals="$vals $v"
     i=$((i + 1))
   done
