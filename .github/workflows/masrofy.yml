@@ -428,7 +428,7 @@ jobs:
           # and the variant really carries the frame count the site pair will grep for. Run 48753679249 died on the
           # first of these after building the APK, and its failure read as a device problem in five later steps.
           for d in out-loop-200 out-loop-400 out-ir-loop-200 out-slope out-slope-ctl out-nopaint out-slope-s1 \
-                   out-slope-s2 out-site-200 out-site-400 out-ir-200 out-trim; do
+                   out-slope-s2 out-site-200 out-site-400 out-ir-200 out-trim out-rate-fast out-rate-slow; do
             [ -d "$d" ] || { echo "::error::the build step will tee a log into $d and that directory does not exist, so the pipe would kill the step after its work is done"; exit 1; }
           done
           grep -q 'var baked_frames: int64 = 200;' examples/masrofy/nopaint_site200.ruu \
@@ -446,6 +446,20 @@ jobs:
           ls out-loop-400/*.apk >/dev/null 2>&1 || { echo "::error::the 400-frame loop site probe built no APK"; exit 1; }
           echo "LOOP_SITE_APK_200=$(ls out-loop-200/*.apk | head -1)" >> "$GITHUB_ENV"
           echo "LOOP_SITE_APK_400=$(ls out-loop-400/*.apk | head -1)" >> "$GITHUB_ENV"
+          # The two-rate pair: the same no-paint probe with only the post-swap sleep changed, so the two runs differ
+          # in frame period and in nothing else. That is what turns "the loop grows 16 kB a frame" into an owner:
+          # a wrapper timer grows per second, a present-path allocation grows per frame, and the ratio between two
+          # runs in one job is immune to the emulator's run-to-run swing.
+          node tools/nopaint-variant.mjs 600 0 examples/masrofy/rate_fast.ruu
+          node bin/ruu.js build android examples/masrofy/rate_fast.ruu --package=com.moashraf.masrofy.ratefast \
+            --name="Rate probe, no sleep" --type=release-apk --out=out-rate-fast 2>&1 | tee out-rate-fast/build.log
+          ls out-rate-fast/*.apk >/dev/null 2>&1 || { echo "::error::the fast-rate probe built no APK"; exit 1; }
+          node tools/nopaint-variant.mjs 600 120 examples/masrofy/rate_slow.ruu
+          node bin/ruu.js build android examples/masrofy/rate_slow.ruu --package=com.moashraf.masrofy.rateslow \
+            --name="Rate probe, 120 ms sleep" --type=release-apk --out=out-rate-slow 2>&1 | tee out-rate-slow/build.log
+          ls out-rate-slow/*.apk >/dev/null 2>&1 || { echo "::error::the slow-rate probe built no APK"; exit 1; }
+          echo "RATE_APK_FAST=$(ls out-rate-fast/*.apk | head -1)" >> "$GITHUB_ENV"
+          echo "RATE_APK_SLOW=$(ls out-rate-slow/*.apk | head -1)" >> "$GITHUB_ENV"
           # The ids the instrument prints are numbered in the order the IR is walked, so the IR is
           # what turns an id into a function. RUU_KEEP_IR only keeps the IR of a build that FAILS, so
           # the same variant is built for the host here and that program.ll is the one the ids are
@@ -692,6 +706,16 @@ jobs:
       # question the control raised: the control allocates about 15.5 kB a frame with nothing drawn, and this
       # says whether any of it is a Ruu allocation. A zero is the answer that moves the growth into the present
       # bridge, so this pair runs with SITE_EXPECT_ZERO=1 and its own tags, packages and captures.
+      # The two-rate test. One probe, two frame periods, and the question is which quantity is flat: the growth
+      # per second or the growth per frame. It names the owner - a Java timer in the wrapper or the present path
+      # itself - and it is a ratio between two runs in one job, so the emulator's swing does not enter it.
+      - name: Name the owner of the presenting loop's growth, by frame rate
+        if: ${{ always() && inputs.probe == 'true' }}
+        env:
+          SHOTS: shots
+        run: |
+          bash .github/ci/masrofy-rate-owner.sh
+
       - name: Attribute the per-frame allocations to sites in the presenting loop, on the device
         if: ${{ always() && inputs.probe == 'true' }}
         continue-on-error: true

@@ -200,3 +200,32 @@ control whose uploads were of a zero-sized surface or whose frames all carry one
 samples 22,128 kB apart. Every verdict now names the numbers it rests on and refuses to speak when they
 disagree with it: a fall with no collection line and no proof the loop was running says neither "it collected"
 nor "it did not move".
+
+## The frame loop's per-frame allocation: where it is and where it is not
+
+**The presenting loop allocates nothing through the Ruu allocator.** The no-paint control built with the site
+instrument at 200 and 400 frames reached 56 sites, none first allocated between the two, and the whole per-frame
+total was **0.050 allocations a frame** - ten allocations across 200 frames, at `ruuf_main` through
+`ruu_rt_concat`, which are the probe's own print strings. The drawing probe on the same job reached 507 sites and
+1,344.440 allocations a frame. So the loop's ~16 kB a frame of Java heap is not a Ruu allocation, and the drawing
+path's is.
+
+**The 12-a-frame deep clone of `core::Txn` is an index into a live container, not a dying one.** Eight
+`dclone_struct core::Txn` sites exist in the frame program; all eight load the element out of a `Vec` and clone it,
+and the per-frame one is `let t = a.st.txns[si as uint64];` in `screens::txn_rows`, which runs once per visible row
+per frame - twelve rows on the statistics screen. `a` is `&state::App`, so the container outlives the copy: this is
+not the place-liveness gap (a store that dies in the same block), it is an owned local copy of an element read out
+of a container that stays alive. `takes.js` tracks names, not places, so no rule in it can see this; whether
+`let t = v[i]` where `t` is only read can become a borrow is a separate rule. The other seven sites are the same
+shape, in `core::remove_at` twice, `core::month_desc`, `core::encode`, `state::idx_of_selected` twice and
+`screens::detail`.
+
+**M1's fixes, by function and allocator, 1,308.0 of the 1,344.44 a frame** (from the graphics lane, 11 Dec): the
+Latin width memo in `shape::measure_ltr` 723.0 (`ttf::gpos_apply` 453.0 plus `ttf::pair_rec` 120.0, which is called
+from inside it, plus `shape::codepoints` 27.0 and `shape::ltr_glyphs` 27.0); the memo hit path in `shape::lay_rtl`
+115.0; `rem_pio2` returning through a `&mut` instead of a tuple 370.0; and the glyph mask cache 100.0
+(`paths::new` 50.0 and `ttf::empty_pts` 50.0). What survives is 36.51 a frame and none of it is a language defect.
+**Site ids are not comparable across trees** - the instrument numbers sites in IR-walk order and the same program
+numbers differently (962 on the app tree, 640 on the main tree, 507 on this one) - so the check when M1 lands is
+whether any `gpos_apply`, `pair_rec`, `lay_rtl` or `rem_pio2` site still has a per-frame rate, never whether a
+particular id is gone.
