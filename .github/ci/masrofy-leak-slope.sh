@@ -75,9 +75,24 @@ if adb root >/dev/null 2>&1; then
 fi
 echo "leak-slope: the memory split will read $SPLIT_INSTRUMENT"
 
+# The page size is read from the device, not assumed. /proc/self/statm counts pages, this project also runs
+# on the ps16k image (16 KB pages, the class the owner's phone belongs to), and a hard-coded 4,096 would
+# report every slope there four times too high - a number that answers confidently and wrongly, which is
+# worse than a step that fails. The value is checked against the page sizes Android ships, so a device that
+# reports something else fails here instead of being scaled by a guess.
+PAGE_BYTES=$(adb shell getconf PAGESIZE 2>/dev/null | tr -d '\r\n ')
+case "$PAGE_BYTES" in
+  4096|16384|65536) ;;
+  *) fail "the device's page size read '$PAGE_BYTES' from getconf PAGESIZE, and every slope here is in bytes a frame: a page size that is not 4096, 16384 or 65536 cannot be scaled from" ;;
+esac
+export PAGE_BYTES
+echo "leak-slope: the device reports $PAGE_BYTES byte pages, so one statm page is $PAGE_BYTES bytes and the slope uses that, not a hard-coded 4096"
+
 # sample_loop <pkg> <out>: beside the probe, every second, the probe's own resident figure and the
-# mappings that figure is made of. It records the whole statm line, so a sample is paired to a frame by
-# the same measurement the probe printed rather than by a clock. A read that comes back with a mapping
+# mappings that figure is made of. It records the whole statm line and the device's own clock, and a sample
+# is placed in the probe's frame window by that clock: placing it by the resident figure was the defect that
+# turned a flat control into a 19.5 kB a frame slope, because on a flat resident every sample clamps to an
+# end of the probe's table. A read that comes back with a mapping
 # header and no Rss line, or with no Rss lines at all, is skipped and said so: a half-read table is not a
 # smaller measurement, it is not a measurement.
 sample_loop() {
@@ -204,7 +219,7 @@ slope_of() {
   case "$r200$r600" in *[!0-9]*) fail "the $tag run's resident figure is not a number (200='$r200' 600='$r600'), so no slope can be computed";; esac
   eval "${pre}_R200=$r200"
   eval "${pre}_R600=$r600"
-  eval "${pre}_SLOPE=$(( (r600 - r200) * 4096 / 400 ))"
+  eval "${pre}_SLOPE=$(( (r600 - r200) * PAGE_BYTES / 400 ))"
 }
 
 REPEATS=${SLOPE_REPEATS:-3}
