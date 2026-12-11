@@ -19,6 +19,8 @@ import { softInputMode, manifestViolations, hasPermission, packageProblem, CHANN
 import { resolve } from 'node:path';
 import { blank } from '../../audit/native-use.js';
 import { writeManifestPb, writeResourcesPb, bundleConfigPb } from './proto.js';
+import { printIr } from '../../ir/print.js';
+import { renderDiagnostic } from '../../semantic/snippet.js';
 import { jarSign } from './jar_sign.js';
 import { KNOWN_PERMISSIONS } from './platform-permissions.js';
 
@@ -324,6 +326,16 @@ function wrapperDex(log) {
   return readFileSync(dexUrl);
 }
 
+// What a --type produces, named as what it is. A bundle is not an APK: `--type=release-aab` used to
+// print "apk built: <path>.aab" and "apk: native libraries ...", so a reader who trusts the output
+// believes they got an APK. Every message on the build path names the artifact through these, so
+// the words cannot drift from the type again.
+export function artifactWord(type) { return type === 'release-aab' ? 'aab' : 'apk'; }
+export function artifactTitle(type) { return type === 'release-aab' ? 'AAB' : 'APK'; }
+// The two lines that name the artifact a build wrote, for the CLI's two call sites (a loose entry and
+// a project zip): one function, so neither can print a word the other does not.
+export function builtLine(r) { return `${artifactWord(r.type)} built: ${r.outPath}\nsha256 ${r.sha256}\n`; }
+
 // Capability policy of every Android build; the regression test builds a host binary with the same policy.
 export function androidEmitPolicy(extraCaps = [], netAllow = []) {
   return { androidGfx: true, fsRoot: undefined, fsOpen: true, netAllow, caps: [...new Set(['env', 'args', ...extraCaps])] };
@@ -360,6 +372,11 @@ export function androidBuildArgs(raw) {
     keyAlias: raw.keyAlias,
     passFile: raw.passFile,
     netAllow: raw.netAllow ?? [],
+    // Compiler output controls, not target facts: --warn and --emit-ir mean the same thing on an
+    // Android build as on any other, so they travel through the one assembly point with the rest.
+    // (--lto is refused before the build starts: the backend cannot do it for an android target.)
+    warn: !!raw.warn,
+    emitIr: raw.emitIr,
     gate: !!raw.gate,
     fullBleed: !!raw.fullBleed,
     link: raw.link ?? [],
@@ -615,7 +632,8 @@ export const ANDROID_ABIS = [
 
 // opts: { appFile, pkg, label, iconPath, permissions[], versionCode, versionName,
 //         type: 'debug-apk'|'release-apk'|'release-aab', keystorePath, keyAlias, passFile,
-//         outDir, compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, log }
+//         outDir, warn, emitIr: 'optimized'|'raw',
+//         compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, log }
 export async function buildAndroid(opts) {
   const {
     appFile, pkg, label, iconPath, permissions, versionCode = 1, versionName = '1.0',
@@ -623,6 +641,7 @@ export async function buildAndroid(opts) {
     compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow = [], link = [], gate = false, fullBleed = false, log,
     links = [], queries = [], allowBackup, largeHeap, windowSoftInputMode, splash = null,
     services: projectServices = [], receivers: projectReceivers = [],
+    warn = false, emitIr,
   } = opts;
   if (type !== 'debug-apk' && type !== 'release-apk' && type !== 'release-aab') throw new Error(`unknown --type '${type}' (known: debug-apk, release-apk, release-aab)`);
   // classes.dex is used verbatim (see axml.js): the wrapper keeps its own package, so
@@ -635,15 +654,36 @@ export async function buildAndroid(opts) {
   const pkgProblem = packageProblem(pkg);
   if (pkgProblem) throw new Error(`--package '${pkg}' ${pkgProblem}`);
 
+  // The backend check moved below the compile: --emit-ir=raw is a view of the compiler's output and
+  // must not need a toolchain to print, and a syntax or type error belongs in front of "zig not
+  // found" anyway. The emit itself still refuses to start without the backend.
+  const buildCtx = await projectFor(appFile);
+  const loaded = loadFile(appFile, { ...buildCtx, warnings: !!warn });
+  const programModules = loaded.modules;
+  // --warn: the checker computes its quiet diagnostics (an unused binding, a statement whose value
+  // is thrown away) on every load and reports them only when asked. A build that accepted --warn and
+  // printed nothing was a flag that did nothing.
+  if (warn) {
+    for (const d of loaded.diagnostics ?? []) {
+      if (d.severity !== 'warning') continue;
+      let src = null;
+      try { if (d.file && existsSync(d.file)) src = readFileSync(d.file, 'utf8'); } catch { src = null; }
+      log?.(renderDiagnostic(d.file ?? appFile, src, d));
+    }
+  }
+  const capErrs = await capabilityErrors(appFile, programModules);
+  if (capErrs.length) throw new Error(capErrs.join('\n'));
+  // --emit-ir prints the IR this build is about to compile; --emit-ir=raw prints it before
+  // optimization and stops, the contract `ruu run --emit-ir` has. Neither is Android-specific, and
+  // an Android build used to accept both and drop them.
+  const compiled = compileFileToIr(appFile, emitIr === 'raw' ? { ...buildCtx, raw: true } : buildCtx);
+  if (emitIr) log?.(printIr(emitIr === 'raw' ? compiled.unit.program : compiled.optimized.program));
+  if (emitIr === 'raw') return { irOnly: true, type };
+  const { optimized } = compiled;
+  if (!optimized.env.fns.has('main')) throw new Error('app has no main()');
   const backend = getBackend('llvm');
   const avail = backend.available();
   if (!avail.ok) throw new Error(`backend 'llvm' is not available here: ${avail.reason}`);
-  const buildCtx = await projectFor(appFile);
-  const programModules = loadFile(appFile, buildCtx).modules;
-  const capErrs = await capabilityErrors(appFile, programModules);
-  if (capErrs.length) throw new Error(capErrs.join('\n'));
-  const { optimized } = compileFileToIr(appFile, buildCtx);
-  if (!optimized.env.fns.has('main')) throw new Error('app has no main()');
   const soFiles = [];
   for (const { abi, target } of ANDROID_ABIS) {
     let artifact;
@@ -652,7 +692,7 @@ export async function buildAndroid(opts) {
         link, target, jniClass: `${WRAPPER_PKG}.Program`,
         ...androidEmitPolicy(capList(), netAllow),
         // Android: the OS app sandbox is the boundary, so os::env/os::args and absolute app-data paths work by default
-        mode: 'release', lto: false, title: pkg,
+        mode: 'release', title: pkg,
       });
     } catch (e) {
       // A checkout that has the arm64 vendored archives but not the x86_64 ones keeps building the
@@ -671,7 +711,7 @@ export async function buildAndroid(opts) {
       // arm64-only APK it got before, with the reason in the log.
       const crossLinkFailed = /cross-compiling for [a-z0-9_]+-linux-android failed/.test(String(e?.message ?? ''));
       if ((missingArchive || crossLinkFailed) && abi !== ANDROID_ABIS[0].abi) {
-        log?.(`apk: no ${abi} native library (${String(e.message).split('\n')[0]}); the APK carries ${soFiles.map((s) => s.abi).join(', ') || 'no ABI'} only`);
+        log?.(`${artifactWord(type)}: no ${abi} native library (${String(e.message).split('\n')[0]}); the ${artifactTitle(type)} carries ${soFiles.map((s) => s.abi).join(', ') || 'no ABI'} only`);
         continue;
       }
       throw e;
@@ -693,7 +733,7 @@ export async function buildAndroid(opts) {
     }
     soFiles.push({ abi, contents: soFile.contents });
   }
-  log?.(`apk: native libraries for ${soFiles.map((s) => s.abi).join(', ')}`);
+  log?.(`${artifactWord(type)}: native libraries for ${soFiles.map((s) => s.abi).join(', ')}`);
 
   const dex = wrapperDex(log);
 

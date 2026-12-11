@@ -3877,14 +3877,16 @@ function auditFreestanding(zig, rt, dir) {
 // only through Google's translation layer when the image ships one). The `abi` field is what the
 // vendored archives and the APK's lib/<abi>/ directory are keyed on; it is not part of the triple.
 const TARGETS = {
-  'aarch64-linux-android': { triple: 'aarch64-linux-android', kind: 'android', abi: 'arm64-v8a', desc: 'an Android arm64 shared object (.so) with a JNI entry point' },
-  'x86_64-linux-android': { triple: 'x86_64-linux-android', kind: 'android', abi: 'x86_64', desc: 'an Android x86_64 shared object (.so) with a JNI entry point' },
-  'x86_64-windows': { triple: 'x86_64-windows-gnu', kind: 'exe', ext: '.exe', windows: true, desc: 'a Windows x86-64 executable (PE32+)' },
-  'aarch64-linux': { triple: 'aarch64-linux-musl', kind: 'exe', desc: 'a static aarch64 Linux executable (Raspberry Pi class)' },
-  'armv7-linux': { triple: 'arm-linux-musleabihf', kind: 'exe', desc: 'a static 32-bit ARM Linux executable', int32: true },
-  'x86_64-linux': { triple: 'x86_64-linux-musl', kind: 'exe', desc: 'a static x86-64 Linux executable' },
-  'x86_64-macos': { triple: 'x86_64-macos', kind: 'exe', macos: true, desc: 'a macOS x86-64 executable (Mach-O, Intel)' },
-  'aarch64-macos': { triple: 'aarch64-macos', kind: 'exe', macos: true, desc: 'a macOS arm64 executable (Mach-O, Apple Silicon)' },
+  // os and arch are what the note about where an artifact runs compares against this machine; the
+  // triple is for the toolchain. A target without them could not answer "does this run here?".
+  'aarch64-linux-android': { triple: 'aarch64-linux-android', kind: 'android', abi: 'arm64-v8a', os: 'android', arch: 'aarch64', desc: 'an Android arm64 shared object (.so) with a JNI entry point' },
+  'x86_64-linux-android': { triple: 'x86_64-linux-android', kind: 'android', abi: 'x86_64', os: 'android', arch: 'x86_64', desc: 'an Android x86_64 shared object (.so) with a JNI entry point' },
+  'x86_64-windows': { triple: 'x86_64-windows-gnu', kind: 'exe', ext: '.exe', windows: true, os: 'windows', arch: 'x86_64', desc: 'a Windows x86-64 executable (PE32+)' },
+  'aarch64-linux': { triple: 'aarch64-linux-musl', kind: 'exe', os: 'linux', arch: 'aarch64', desc: 'a static aarch64 Linux executable (Raspberry Pi class)' },
+  'armv7-linux': { triple: 'arm-linux-musleabihf', kind: 'exe', os: 'linux', arch: 'arm', desc: 'a static 32-bit ARM Linux executable', int32: true },
+  'x86_64-linux': { triple: 'x86_64-linux-musl', kind: 'exe', os: 'linux', arch: 'x86_64', desc: 'a static x86-64 Linux executable' },
+  'x86_64-macos': { triple: 'x86_64-macos', kind: 'exe', macos: true, os: 'macos', arch: 'x86_64', desc: 'a macOS x86-64 executable (Mach-O, Intel)' },
+  'aarch64-macos': { triple: 'aarch64-macos', kind: 'exe', macos: true, os: 'macos', arch: 'aarch64', desc: 'a macOS arm64 executable (Mach-O, Apple Silicon)' },
 };
 const TARGET_ALIASES = {
   android: 'aarch64-linux-android', 'android-arm64': 'aarch64-linux-android', 'aarch64-android': 'aarch64-linux-android',
@@ -3897,6 +3899,39 @@ const TARGET_ALIASES = {
   'aarch64-darwin': 'aarch64-macos', 'arm64-macos': 'aarch64-macos', 'macos-arm64': 'aarch64-macos', 'macos-aarch64': 'aarch64-macos',
 };
 export const targetNames = () => Object.keys(TARGETS);
+
+// This machine, in the terms the target table uses, so "does the artifact run here?" is a comparison
+// of like with like instead of a guess from a triple string.
+const HOST_OS = { linux: 'linux', darwin: 'macos', win32: 'windows' }[process.platform] ?? process.platform;
+const HOST_ARCH = { x64: 'x86_64', arm64: 'aarch64', arm: 'arm' }[process.arch] ?? process.arch;
+const HOST = { os: HOST_OS, arch: HOST_ARCH };
+const OS_NAME = { linux: 'Linux', macos: 'macOS', windows: 'Windows', android: 'Android' };
+const hostDesc = (host) => `${host.arch} ${OS_NAME[host.os] ?? host.os}`;
+
+// Does an artifact built for `target` run on `host`? Three answers, because two of them are not "no":
+// the same platform and CPU runs outright; a 32-bit ARM Linux binary runs on a 64-bit ARM Linux host
+// through the kernel's compat layer, and an Intel macOS binary on Apple Silicon through Rosetta when
+// it is installed; anything else is a different machine.
+export function runsOnHost(target, host = HOST) {
+  if (!target) return 'yes';
+  if (target.os !== host.os) return 'no';
+  if (target.arch === host.arch) return 'yes';
+  if (target.os === 'linux' && target.arch === 'arm' && host.arch === 'aarch64') return 'compat';
+  if (target.os === 'macos' && target.arch === 'x86_64' && host.arch === 'aarch64') return 'compat';
+  return 'no';
+}
+
+// The sentence the build prints about where its artifact runs. It must never say a binary cannot run
+// when it can: `--target=x86_64-linux` on an x86_64 Linux host is this machine's own platform, and
+// the static binary it writes runs here, so the note says so instead of warning the reader off.
+export function targetNote(outName, target, host = HOST) {
+  const head = `${outName} is ${target.desc} for ${target.triple}`;
+  switch (runsOnHost(target, host)) {
+    case 'yes': return `${head}; this machine is ${hostDesc(host)}, so it runs here: ./${outName}`;
+    case 'compat': return `${head}; this machine is ${hostDesc(host)}, so it runs here through ${target.os === 'macos' ? 'Rosetta, when it is installed' : "the kernel's 32-bit compat layer"}`;
+    default: return `${head}; this machine is ${hostDesc(host)}, so it was cross-built for another platform: it needs an emulator, or a machine that matches`;
+  }
+}
 
 function resolveTarget(name) {
   if (!name || name === 'host' || name === 'native') return null;
@@ -4698,8 +4733,14 @@ function crossEmit(zig, ll, target, opts, prof) {
     ];
     const note = target.kind === 'android'
       ? `${outName} is ${target.desc} for ${target.triple}; System.loadLibrary("program") then call ${target.jni.cls}.run() (JNI symbol ${target.jni.sym}); print goes to logcat tag "ruu"; run() returns 0, or 1 after a trap`
-      : `${outName} is ${target.desc} for ${target.triple}; it was built here and cannot be run on this machine`;
-    return { backend: 'llvm', files, entry: outName, native: false, crossTarget: target.triple, note: note + linkNote(opts), runHint: false, warnings: [textStackNote(target)].filter(Boolean) };
+      : targetNote(outName, target);
+    // A target that is this machine's own platform is a binary the reader can run, so the build
+    // offers the command. A cross-built one is not, and saying "run it with" would be the same
+    // mistake in the other direction.
+    // native says the artifact is an executable, not that it runs on this machine (runHint says
+    // that): the CLI prefixes a non-native artifact with `node`, and a cross-built executable is
+    // still an executable. A shared object is neither, and gets no run hint at all.
+    return { backend: 'llvm', files, entry: outName, native: target.kind === 'exe', crossTarget: target.triple, note: note + linkNote(opts), runHint: target.kind === 'exe' && runsOnHost(target) === 'yes', warnings: [textStackNote(target)].filter(Boolean) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -11338,7 +11379,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef };
+export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, runsOnHost, targetNote, TARGETS, HOST };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend

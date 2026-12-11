@@ -10,7 +10,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -90,4 +90,37 @@ test('a flag that is not in any usage block is still refused by name', () => {
   const r = run('check', missing, '--alllow=io.stdout');
   assert.equal(r.status, 2);
   assert.match(r.stderr, /unknown option --alllow/);
+});
+
+// Two flags the parser accepts cannot take effect on an Android build: --cap (an app has no command
+// line, so os::args and os::env are always available to it, and process:: is not in the llvm backend
+// for the Android target) and --jni-class (the wrapper's dex calls one fixed class). Accepting them
+// would be a flag that does nothing, which the person building cannot tell apart from a grant, so
+// each is refused by name and says why. The other half is the native direction: both still work.
+test('a flag that does nothing on an Android build is refused by name, and still works natively', () => {
+  const refused = [
+    ['--cap=env', /--cap does nothing for an Android build/, /Drop it from an Android build/],
+    ['--cap=spawn', /--cap does nothing for an Android build/, /process:: is not available for the Android target/],
+    ['--jni-class=dev.ruu.app0.Other', /--jni-class does nothing for an Android build/, /dev\.ruu\.app0\.Program/],
+  ];
+  for (const [flag, why, detail] of refused) {
+    const r = run('build', 'android', missing, '--package=dev.ruu.app', flag);
+    assert.equal(r.status, 2, `${flag} on an Android build must be a usage error`);
+    assert.match(r.stderr, why, `${flag} must be refused by name`);
+    assert.match(r.stderr, detail, `${flag}'s refusal must say what the flag would have to do`);
+    assert.doesNotMatch(r.stderr, /backend 'llvm'/, `${flag} is refused before any build work starts`);
+  }
+  // --cap still applies to a build that can honour it, and an unknown capability is still refused.
+  const prog = join(dir, 'cap-native.ruu');
+  writeFileSync(prog, 'fn main() { print("hi"); }\n');
+  const out = join(dir, 'cap-native-out');
+  const ok = run('build', prog, '--backend=js', '--cap=env', `--out=${out}`);
+  assert.equal(ok.status, 0, `a native build must still take --cap=env: ${ok.stderr}`);
+  assert.ok(existsSync(join(out, 'program.mjs')), 'the native build must write its artifact');
+  const bogus = run('build', prog, '--backend=js', '--cap=bogus', `--out=${out}`);
+  assert.equal(bogus.status, 2, 'an unknown capability is still refused');
+  assert.match(bogus.stderr, /unknown capability 'bogus' in --cap/);
+  // --jni-class is an llvm flag: a non-Android llvm build is not refused by the Android rule.
+  const native = run('build', prog, '--backend=llvm', '--jni-class=dev.ruu.app0.Other', `--out=${out}`);
+  assert.doesNotMatch(native.stderr, /does nothing for an Android build/, '--jni-class must still reach an llvm build');
 });

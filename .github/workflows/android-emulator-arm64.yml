@@ -136,7 +136,7 @@ jobs:
           mkdir -p out
           # --report-gate adds the three-button report screen; a plain build opens straight into
           # the program. The demos are the harness, so they ask for the gate explicitly.
-          node bin/ruu.js build android examples/kit-demo/kitdemo.ruu --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=51 --cap=env --report-gate --out=out
+          node bin/ruu.js build android examples/kit-demo/kitdemo.ruu --package=dev.ruu.kitdemo --name="Ruu Kit" --version-code=51 --report-gate --out=out
           node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.gpu2 --name="Ruu GPU" --version-code=51 --report-gate --out=out
           # One APK built the way a real app is built: no --report-gate.
           node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.nogate --name="Ruu NoGate" --version-code=51 --out=out/nogate
