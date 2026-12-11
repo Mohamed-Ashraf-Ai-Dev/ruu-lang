@@ -665,3 +665,51 @@ behaviour, which is meant to be turned over by the fix. The first divergence is 
 `tools/indep/known.mjs` as `js-primitive-trait-object`, which is what keeps the generated corpus
 green while it is live; the fixture here is the hand-written witness for the same defect, and it
 carries the refusal's position derived from the fixture rather than copied.
+
+## Measured again at the current weights, 11 Dec 2026
+
+The snapshot at the top is the 2026-12-09 corpus: 53 types, weights summing to 185. The weights were
+raised after it, so the shortfall it describes is a claim about that corpus and not about this one.
+Measured on `test/indep-rebased`, same window and same three-unit budget:
+
+```
+RUU_ZIG=<zig> node tools/indep/run.mjs --seed 5000 --count 101 --units 3 --backends js --out <dir>
+```
+
+101 programs, **292 unit slots**, all **55 of 55** types drawn, 0 findings, 0 invalid, 0 units
+dropped, exit 0. One backend (js) plus the interpreter as the reference in every program; llvm and
+wasm were not in this run, so this file is not evidence about them.
+
+| unit | 2026-12-09 | now | | unit | 2026-12-09 | now |
+| --- | --- | --- | --- | --- | --- | --- |
+| contract | 1 (0.37%) | 12 (4.11%) | | closurecap | 6 (2.20%) | 6 (2.05%) |
+| money | 1 (0.37%) | 12 (4.11%) | | arith | 13 (4.76%) | 3 (1.03%) |
+| closure | 2 (0.73%) | 5 (1.71%) | | opt | 4 (1.47%) | 1 (0.34%) |
+| contractfail | 2 (0.73%) | 8 (2.74%) | | vec2 | 3 (1.10%) | 1 (0.34%) |
+
+The answer to the question this file asked - whether raising the weights closes the shortfall at the
+same corpus size - is yes for the constructs it named. The two units at one draw in 273 are now at
+twelve in 292, and the over-sampled `arith` fell from the top of the table to near the bottom. It is
+not yes for the tail as a whole: `opt` and `vec2` each draw once, so "55 of 55 appeared" is still
+one appearance for two of them, which is why the nightly keeps a floor (`--min-per-unit`) instead of
+reading this table as coverage.
+
+## What this measurement found: a declaration block emitted twice
+
+Seed 5010 draws `i128` twice, and both draws emit the shared helper `fn opaque128`. Two copies of it
+is a duplicate declaration, so the front end refused the whole program with E0102 and the slot tested
+nothing while the run still reported `clean 96 ... invalid 1`. Over seeds 5000..5999 on the tree
+before the fix, 205 of 1000 programs carried a block emitted twice, and none carried two blocks that
+differed under one name, so dropping the repeat closes the class.
+
+The fix dedupes a unit's whole declaration block, never a line. A first attempt deduped lines, which
+deleted the `}` that closes `twice2` in the `result` unit's block and made 18 of 101 programs
+invalid - the front end said `'fn' starts a declaration, which goes at the top level`. Declarations
+here are line fragments, and two identical `}` lines inside one block are structure.
+
+Both directions are pinned in `tests/indep.test.js`: seed 5010's program declares `opaque128` once
+and is accepted and prints the model's lines, and a block of two functions keeps both closers and is
+accepted. A generated program the front end refuses is now exit 2 in `tools/indep/run.mjs` rather
+than a count beside a clean run; with the block dedupe removed, `--seed 5010 --count 2` prints
+`INVALID: 1 generated program(s) were refused by the front end, so those slots tested nothing` and
+exits 2, and the same command on the fixed tree exits 0.
