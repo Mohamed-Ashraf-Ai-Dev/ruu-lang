@@ -129,7 +129,12 @@ export class Ownership {
         for (const fields of e.variants.values()) if (!fields.every((ft) => this.isCopy(ft, seen))) return false;
         return true;
       }
-      default: return true;
+      // A type kind this function does not know has no copy answer, and `true` is not a safe
+      // stand-in for one: a copy of a value that owns a block leaves two owners, and the second
+      // free is the one that crashes. The kinds are a closed set today, so reaching this line
+      // means a kind was added to the type system and nobody answered the question here.
+      default:
+        throw new Error(`ownership pass does not know whether a type of kind '${t?.k}' is a copy at ${this.file?.path ?? this.file ?? '<unknown file>'}: add a case for it, because a copy of an owner is a second owner`);
     }
   }
 
