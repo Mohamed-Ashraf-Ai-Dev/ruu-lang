@@ -33,6 +33,12 @@ A saturated line means the table had no room to record an allocation and the pai
 at that size: raise the size of the run down, or CAP in the shim. The gate turns it into COULD NOT
 MEASURE EXACTLY rather than reading the pair.
 
+READ THE `LIVE total=` LINE, NOT THE SUM OF EVERY LINE THAT CARRIES THOSE FIELDS. The histogram
+repeats `count=` and `bytes=` per bucket, so a script that adds every line reporting them counts the
+total twice. Measured: a shape leaking 1 block and 6 B a call at n=2000/4000 was read as 12 B a call
+that way, and the doubled figure went into a report before anyone checked which line it came from.
+The slope is (total at 2n - total at n) / n, and the total is the one line that starts `LIVE total=`.
+
 A block is one allocation: one malloc/calloc/realloc result that has not been freed. Bytes are the
 requested size, not the usable size. The size histogram buckets by 16 bytes under 4 KiB.
 
