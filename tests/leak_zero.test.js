@@ -55,6 +55,21 @@ const LEAKS0 = DECLARED.filter((d) => d.expect === 'leak').map((d) => d.shape);
 // A declared leak that lives in the shared fixture can be run from the program this test builds; one
 // with its own src cannot, and is named rather than skipped silently.
 const SHARED_SRC = 'examples/leak/leakcheck.ruu';
+// A FREED shape needs the same treatment, and for the same reason: this test used to build only the
+// shared fixture and run every freed shape from it, so a freed shape declared in another fixture ran
+// against the wrong program ("unknown shape", exit non-zero) - and it failed loudly, which is the only
+// reason it was cheap. Grouping by src keeps every freed shape running, against the program it lives
+// in, and the assertion below refuses to let the groups lose one.
+const FREED_BY_SRC = (() => {
+  const m = new Map();
+  for (const d of DECLARED.filter((x) => x.expect === 'freed')) {
+    if (!m.has(d.src)) m.set(d.src, []);
+    m.get(d.src).push(d.shape);
+  }
+  const total = [...m.values()].reduce((a, v) => a + v.length, 0);
+  assert.equal(total, SHAPES0.length, `the freed shapes grouped by fixture came to ${total}, the declaration says ${SHAPES0.length}`);
+  return m;
+})();
 const LEAKS_SHARED = DECLARED.filter((d) => d.expect === 'leak' && d.src === SHARED_SRC).map((d) => d.shape);
 const LEAKS_OWN_FIXTURE = DECLARED.filter((d) => d.expect === 'leak' && d.src !== SHARED_SRC).map((d) => d.shape);
 assert.ok(SHAPES0.length && LEAKS0.length, `the declarations split into ${SHAPES0.length} freed and ${LEAKS0.length} leaking shapes`);
@@ -119,9 +134,10 @@ const wasmMem = (dir, shape, n) => {
 test('freed shapes show no growth between 1M and 4M iterations, native and wasm', { skip: !zig || !have('python3'), timeout: 900000 }, (t) => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-leak0-'));
   t.after(() => rmSync(d, { recursive: true, force: true }));
-  const src = join(root, 'examples/leak/leakcheck.ruu');
   for (const be of ['llvm', 'wasm']) {
-    const out = join(d, be);
+  for (const [srcRel, shapes] of FREED_BY_SRC) {
+    const src = join(root, srcRel);
+    const out = join(d, be, srcRel.replace(/[^a-z0-9]/gi, '_'));
     const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', src, `--backend=${be}`, `--out=${out}`, '--cap=args'], { encoding: 'utf8' });
     assert.equal(b.status, 0, b.stdout + b.stderr);
     const [cmd, pre] = be === 'llvm' ? [join(out, 'program'), []] : [process.execPath, [join(out, 'program.mjs')]];
@@ -129,7 +145,7 @@ test('freed shapes show no growth between 1M and 4M iterations, native and wasm'
     // 4M against 16M so one-time warm-up cancels, exact bar.
     const [smallN, bigN, span] = be === 'wasm' ? ['4000000', '16000000', 12000000] : ['1000000', '4000000', 3000000];
     if (be === 'wasm') writeFileSync(join(out, 'mem.mjs'), MEM_HARNESS);
-    for (const shape of SHAPES0) {
+    for (const shape of shapes) {
       if (be === 'wasm') {
         const small = wasmMem(out, shape, smallN);
         const big = wasmMem(out, shape, bigN);
@@ -142,6 +158,7 @@ test('freed shapes show no growth between 1M and 4M iterations, native and wasm'
         assert.ok(big - small <= 1024, `${be} ${shape}: peak memory grew ${big - small} kB between ${smallN} and ${bigN} iterations (that is a leak of about ${((big - small) * 1024 / span).toFixed(2)} B per iteration)`);
       }
     }
+  }
   }
 });
 
