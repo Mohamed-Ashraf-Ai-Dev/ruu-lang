@@ -296,19 +296,21 @@ pub fn mask_stats() -> string {
 }
 
 fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
-  let opaque = gfx::alpha(color) == 255;
-  if opaque {
-    let phx = pmod(x_fp, 256);
-    let phy = pmod(y_base_fp, 256);
-    let key = mask_key(face_id(f), gid, px, phx, phy);
-    let bucket = bucket_of(gid, px, phx);
-    mask_lookups = mask_lookups + 1;
-    let hit = mask_find(bucket, key);
-    if hit >= 0 {
-      mask_hits = mask_hits + 1;
-      mask_replay(c, hit, x_fp, y_base_fp, color);
-      return;
-    }
+  // The coverage mask is the glyph's ink, not the glyph's colour: it is baked from the outline at a
+  // pen phase, and mask_replay paints any colour through it (the opaque case is the one that skips
+  // the blend). The cache used to be consulted only when alpha was 255, so every translucent label
+  // re-outlined its glyphs on every frame - 40 outlines and 40 point vectors a frame on the probe,
+  // for masks that were already in the table.
+  let phx = pmod(x_fp, 256);
+  let phy = pmod(y_base_fp, 256);
+  let key = mask_key(face_id(f), gid, px, phx, phy);
+  let bucket = bucket_of(gid, px, phx);
+  mask_lookups = mask_lookups + 1;
+  let hit = mask_find(bucket, key);
+  if hit >= 0 {
+    mask_hits = mask_hits + 1;
+    mask_replay(c, hit, x_fp, y_base_fp, color);
+    return;
   }
   var p = ttfpath::glyph_path(f, gid, px);
   if gid == 0 && p.xs.len() == 0 {
@@ -326,39 +328,113 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
     }
     return;
   }
-  if p.xs.len() == 0 { return; }
-  if opaque && mask_cells < mask_cap_cells {
+  if p.xs.len() == 0 {
+    // A space has no ink and no outline, and it is drawn on every frame of every line that has one:
+    // outlining it produced 40 paths and 40 point vectors a frame on the probe and drew nothing.
+    // An empty mask under the same key makes the next frame answer from the table instead.
+    if mask_cells < mask_cap_cells {
+      let m = Mask { key: key, sx: 0, sy: 0, w: 0, h: 0, cov: Vec::new(), next: 0 - 1 };
+      mask_insert(m, gid, px, phx);
+    }
+    return;
+  }
+  if mask_cells < mask_cap_cells {
     let phx = pmod(x_fp, 256);
     let phy = pmod(y_base_fp, 256);
     let key = mask_key(face_id(f), gid, px, phx, phy);
     let m = mask_bake(f, gid, px, phx, phy, key, &p);
     mask_bakes = mask_bakes + 1;
     mask_insert(m, gid, px, phx);
-    let hit = mask_find(bucket_of(gid, px, phx), key);
-    if hit >= 0 { mask_replay(c, hit, x_fp, y_base_fp, color); return; }
+    let hit2 = mask_find(bucket, key);
+    if hit2 >= 0 { mask_replay(c, hit2, x_fp, y_base_fp, color); return; }
   }
   translate(&mut p, x_fp, y_base_fp);
   paths::fill_nonzero(c, &p, color);
 }
 
 // Draw a right-anchored RTL line: layout_rtl + the CPU glyph draw.
-pub fn draw_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
-  let lay = shape::layout_rtl(f, s, x_right, y_base, px);
+
+// ---- the shaped layout cache ----
+// Placement is pure: the glyph ids and the pen offsets for a string at a size in a face are the
+// same next frame, and a UI draws the same labels every frame. Without this the draw laid the line
+// out again on every call - the code point vector, the glyph vector, the whole GPOS table and a
+// flat output - which is 380 allocations a frame on the probe's two labels before this cache
+// existed. Cached per (face, px, text) with the pen at the origin; the draw adds the origin, which
+// is an add per glyph and no allocation at all. The key compares the whole string, never a hash of
+// it: a collision here would move ink rather than cost time. At the cap it stops storing rather
+// than evicting: a full cache stays correct and keeps the entries it has.
+struct LayDraw {
+  face: int64,
+  px: int64,
+  text: string,
+  gids: Vec<int64>,
+  dxs: Vec<int64>,
+  dys: Vec<int64>,
+}
+var lays: Vec<LayDraw> = Vec::new();
+var lay_cap: int64 = 8192;
+
+fn lay_find(face: int64, px: int64, s: string) -> int64 {
+  var i: uint64 = 0;
+  while i < lays.len() {
+    if lays[i].face == face && lays[i].px == px && lays[i].text == s { return i as int64; }
+    i += 1;
+  }
+  return 0 - 1;
+}
+
+fn lay_put(face: int64, px: int64, s: string, lay: &Vec<int64>) {
+  if lays.len() as int64 >= lay_cap { return; }
+  var g: Vec<int64> = Vec::new();
+  var dx: Vec<int64> = Vec::new();
+  var dy: Vec<int64> = Vec::new();
   var i: uint64 = 0;
   while i < lay.len() {
-    draw_gid_at(c, f, lay[i], lay[i + 1], lay[i + 2], px, color);
+    g.push(lay[i]); dx.push(lay[i + 1]); dy.push(lay[i + 2]);
     i += 3;
+  }
+  lays.push(LayDraw { face: face, px: px, text: s, gids: g, dxs: dx, dys: dy });
+}
+
+fn draw_lay(c: &mut gfx::Canvas, f: &ttf::Font, idx: int64, ox: int64, oy: int64, px: int64, color: uint32) {
+  var i: uint64 = 0;
+  while i < lays[idx as uint64].gids.len() {
+    draw_gid_at(c, f, lays[idx as uint64].gids[i], ox + lays[idx as uint64].dxs[i], oy + lays[idx as uint64].dys[i], px, color);
+    i += 1;
   }
 }
 
-// Draw a left-anchored LTR line: layout_ltr + the CPU glyph draw.
-pub fn draw_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
-  let lay = shape::layout_ltr(f, s, x_left, y_base, px);
+pub fn lay_stats() -> string { return "lays=" + to_string(lays.len()) + " cap=" + to_string(lay_cap); }
+pub fn set_lay_cap(n: int64) { lay_cap = n; }
+pub fn lay_clear() { lays = Vec::new(); }
+
+// Draw a right-anchored RTL line: the cached layout plus the CPU glyph draw.
+pub fn draw_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
+  let fid = face_id(f);
+  let idx = lay_find(fid, px, s);
+  if idx >= 0 { draw_lay(c, f, idx, x_right, y_base, px, color); return; }
+  let lay = shape::layout_rtl(f, s, 0, 0, px);
   var i: uint64 = 0;
   while i < lay.len() {
-    draw_gid_at(c, f, lay[i], lay[i + 1], lay[i + 2], px, color);
+    draw_gid_at(c, f, lay[i], x_right + lay[i + 1], y_base + lay[i + 2], px, color);
     i += 3;
   }
+  lay_put(fid, px, s, &lay);
+}
+
+// Draw a left-anchored LTR line: layout_ltr + the CPU glyph draw.
+// Draw a left-anchored LTR line: the cached layout plus the CPU glyph draw.
+pub fn draw_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
+  let fid = face_id(f);
+  let idx = lay_find(fid, px, s);
+  if idx >= 0 { draw_lay(c, f, idx, x_left, y_base, px, color); return; }
+  let lay = shape::layout_ltr(f, s, 0, 0, px);
+  var i: uint64 = 0;
+  while i < lay.len() {
+    draw_gid_at(c, f, lay[i], x_left + lay[i + 1], y_base + lay[i + 2], px, color);
+    i += 3;
+  }
+  lay_put(fid, px, s, &lay);
 }
 
 // Draw a word-wrapped LTR paragraph, left-anchored; y_base is the first baseline.
