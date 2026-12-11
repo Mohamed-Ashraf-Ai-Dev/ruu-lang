@@ -65,6 +65,8 @@ jobs:
           node bin/ruu.js build android examples/android-splash/main.ruu --out=out
           node bin/ruu.js build android examples/android-perf/main.ruu \
             --package=dev.ruu.perf --name="Ruu Perf" --version-code=1 --cap=env --out=out
+          node bin/ruu.js build android examples/android-perf-splash/main.ruu \
+            --package=dev.ruu.perf.splash --name="Ruu Perf Splash" --version-code=1 --cap=env --out=out
           ls -l out
           sha256sum out/*.apk
 
@@ -95,6 +97,13 @@ jobs:
 
       - name: Cold start - the frame-budget harness (kit + font + 719 rows)
         run: SHOTS=shots/perf bash tools/emu-startup.sh out/dev.ruu.perf-debug.apk dev.ruu.perf
+
+      # The splash A/B on a real first screen, not on the 700-byte hello app: the same kit screen
+      # and the same font, with one line of ruu.json different. A splash that covers 700 ms of work
+      # is a different thing from one covering 1.4 s, and a colour over a slow first frame is a
+      # cover-up rather than a fix if the frame never gets faster.
+      - name: Cold start - the same harness with a launch colour
+        run: SHOTS=shots/perf-splash bash tools/emu-startup.sh out/dev.ruu.perf.splash-debug.apk dev.ruu.perf.splash
 
       - name: The panel and the device
         if: always()

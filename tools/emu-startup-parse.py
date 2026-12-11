@@ -34,7 +34,10 @@ import sys
 TS = re.compile(r'^(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d\d\d)')
 LINE = re.compile(r'^\d\d-\d\d \d\d:\d\d:\d\d\.\d\d\d\s+(\d+)\s+(\d+)\s+[VDIWEFA]\s+(.*)$')
 
-ORDER = ['onCreate', 'content', 'lib', 'surface', 'run', 'gfx', 'swap', 'visible']
+ORDER = ['onCreateEntry', 'onCreate', 'theme', 'cover', 'content', 'lib', 'surface', 'run', 'gfx', 'swap', 'visible']
+# Printed only when the app has them: a cover exists only when a splash colour is declared, and
+# "visible" is the swap when there is no cover. Their absence is not a broken run.
+OPTIONAL = {'cover', 'visible'}
 
 
 def ts_ms(line):
@@ -130,7 +133,10 @@ if proc_t is None:
 app_rows = sorted((t, n, text) for t, n, p, text in main_rows if p == pid)
 
 STAGES = [
+    ('onCreateEntry', lambda s: 'onCreate entry' in s),
     ('onCreate', lambda s: 'onCreate start' in s),
+    ('theme', lambda s: 'splash: window background' in s),
+    ('cover', lambda s: 'splash: launch cover up' in s),
     ('content', lambda s: 'content view set' in s),
     ('lib', lambda s: 'loaded installer lib dir' in s or re.search(r'loaded /data/', s) is not None),
     ('surface', lambda s: 'surface created; starting render thread' in s),
@@ -166,7 +172,7 @@ for name in ORDER:
         sum_ms += d
         parts.append(f"{name}={d}")
         prev = found[name]
-    else:
+    elif name not in OPTIONAL:
         missing.append(name)
 
 presented = 'visible' in found

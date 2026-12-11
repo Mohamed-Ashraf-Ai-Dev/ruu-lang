@@ -17485,6 +17485,9 @@ static void ruu_gfx_diag_sample(const char* what, int n) {
   snprintf(b, sizeof b, "gfx %s%s%d: %lldx%lld px4x4 nonblack=%d sum=%u", what, n ? " #" : "", n, (long long)g_gfx_w, (long long)g_gfx_h, nz, sum);
   __android_log_write(4, "ruu", b);
 }
+// From android_bridge.c: Program.onFirstFrame, called the moment a frame reaches the display. Weak
+// so a target with no bridge links without it.
+void ruu_bridge_first_frame(void) __attribute__((weak));
 int64_t ruu_gfx_swap(void) {
   // A program may present without ever calling ruu_gfx_ready (kit-demo calls only blit+swap):
   // bring EGL up here, so a first frame is never thrown away. Before this, swap returned 0,
@@ -17511,7 +17514,14 @@ int64_t ruu_gfx_swap(void) {
       __android_log_write(4, "ruu", b);
     }
   }
-  if (ok) { g_fb_dirty = 0; g_gfx_shown_gen = g_gfx_gen; g_frames_presented += 1; }
+  if (ok) {
+    g_fb_dirty = 0; g_gfx_shown_gen = g_gfx_gen; g_frames_presented += 1;
+    // The frame is on the display. Tell the wrapper from the swap itself, once: its launch cover is
+    // the only thing between this frame and the user, and it used to learn about it by asking every
+    // 100 ms, which is 0-100 ms of a screen that is already drawn. Weak, so a build without the
+    // bridge (host, wasm) links unchanged.
+    if (g_frames_presented == 1 && ruu_bridge_first_frame) ruu_bridge_first_frame();
+  }
   return ok;
 }
 
