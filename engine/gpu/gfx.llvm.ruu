@@ -78,8 +78,40 @@ pub fn with_alpha(c: uint32, a: uint32) -> uint32 {
   return (c & 4294967040) | (a & 255);
 }
 
+// sRGB, both directions, built once on first use. COVERAGE IS A FRACTION OF AREA, AND AREA IS
+// LIGHT: a half-covered pixel is half the light of the full colour, not half the encoded value.
+// Blending the encoded values directly (what this module used to do) puts white at half coverage
+// over #121212 at 136 where the light says 188 - 52 levels dark, on every partly covered pixel of
+// every shape and every glyph. Two tables keep the per-pixel cost at three lookups and no pow.
+var blend_tables_ready: bool = false;
+var lin_of: Vec<uint32> = Vec::new();   // encoded 0..255 -> linear light, 0..65535
+var enc_of: Vec<uint32> = Vec::new();   // linear light >> 4, 0..4095 -> encoded 0..255
+
+fn build_blend_tables() {
+  if blend_tables_ready { return; }
+  var i: uint32 = 0;
+  while i < 256 {
+    let v = (i as float64) / 255.0;
+    var l = v / 12.92;
+    if v > 0.04045 { l = math::pow_float((v + 0.055) / 1.055, 2.4); }
+    lin_of.push((l * 65535.0 + 0.5) as uint32);
+    i += 1;
+  }
+  var k: uint32 = 0;
+  while k < 4096 {
+    let l = (k as float64) / 4095.0;
+    var e = l * 12.92;
+    if l > 0.0031308 { e = 1.055 * math::pow_float(l, 1.0 / 2.4) - 0.055; }
+    enc_of.push((e * 255.0 + 0.5) as uint32);
+    k += 1;
+  }
+  blend_tables_ready = true;
+}
+
+// `a` is coverage 0..255. The two channels are mixed in linear light and the result is encoded.
 fn mix_channel(s: uint32, d: uint32, a: uint32) -> uint32 {
-  return (s * a + d * (255 - a) + 127) / 255;
+  let l = (lin_of[s] * a + lin_of[d] * (255 - a) + 127) / 255;
+  return enc_of[l >> 4];
 }
 
 // `src` over `dst`, with `a` (0..255) as the coverage on top of src's own alpha. The result
@@ -88,6 +120,7 @@ pub fn blend(dst: uint32, src: uint32, cover: uint32) -> uint32 {
   let a = (alpha(src) * cover + 127) / 255;
   if a >= 255 { return src | 255; }
   if a == 0 { return dst; }
+  build_blend_tables();
   return rgb(mix_channel(red(src), red(dst), a), mix_channel(green(src), green(dst), a), mix_channel(blue(src), blue(dst), a));
 }
 
