@@ -4269,6 +4269,9 @@ extern int __android_log_write(int prio, const char *tag, const char *text);
 #endif
 extern void *malloc(unsigned long);
 extern void free(void *);
+// How many free sites the program has, emitted by the IR pass that numbers them. Defined in the module
+// rather than here because only the pass knows the count.
+extern long long ruu_site_free_sites;
 extern void _exit(int);
 // The device path writes the table to a file, so this unit needs the C library's file calls. They are declared
 // here rather than included, in the same style as malloc and free above, because the Android translation unit
@@ -4299,6 +4302,13 @@ static unsigned ruus_cap;
 static unsigned ruus_used, ruus_tombs;
 static unsigned long long ruus_cnt[RUUS_ID_MAX], ruus_live[RUUS_ID_MAX];
 static const char *ruus_rt_name[RUUS_RT_POINTS] = { "concat", "dup", "append" };
+// Per allocation site: how many of its blocks a free site released, and the last free site that did.
+// last_by is the LAST one, not the only one, and it is printed under that name so nobody reads it as
+// a set: a site freed by four different places shows one of them, and a site freed by nobody shows none
+// with freed=0, which is the row this exists to produce.
+static unsigned long long ruus_freed[RUUS_ID_MAX];
+static int ruus_last_free[RUUS_ID_MAX];
+static unsigned long long ruus_free_sites;
 static unsigned long long ruus_lost, ruus_grows, ruus_tab_bytes, ruus_drop_missed;
 
 void ruu_site_drop(void *p);
@@ -4407,7 +4417,9 @@ extern void *__real_realloc(void *, unsigned long);
 void __wrap_free(void *p) { ruu_site_drop(p); __real_free(p); }
 void *__wrap_realloc(void *p, unsigned long n) { ruu_site_drop(p); return __real_realloc(p, n); }
 
-void ruu_site_drop(void *p) {
+// fid is the IR free site that released the block, or -1 when the free came from the wrapped free
+// (the runtime's own C) and has no site of its own.
+void ruu_site_drop_at(void *p, long long fid) {
   if (!p || !ruus_tab) return;
   unsigned i = ruus_slot(p, ruus_cap);
   for (unsigned n = 0; n < ruus_cap; n++) {
@@ -4423,7 +4435,11 @@ void ruu_site_drop(void *p) {
       e->id = -1;
       ruus_tombs++;
       ruus_used--;
-      if (id >= 0 && id < RUUS_ID_MAX && ruus_live[id]) ruus_live[id]--;
+      if (id >= 0 && id < RUUS_ID_MAX) {
+        if (ruus_live[id]) ruus_live[id]--;
+        ruus_freed[id]++;
+        ruus_last_free[id] = (fid >= 0 && fid < 2147483647LL) ? (int)fid : -1;
+      }
       return;
     }
     i = (i + 1) & (ruus_cap - 1);
@@ -4439,6 +4455,8 @@ static void ruu_rt_note_impl(void *p, int what) {
   if (what < 0 || what >= RUUS_RT_POINTS) return;
   ruu_site_note(p, (long long)(RUUS_SITES + what));
 }
+
+void ruu_site_drop(void *p) { ruu_site_drop_at(p, -1); }
 
 // The table is a function, not only a destructor. An Android app is a library inside an activity and
 // cannot exit, so on a device the destructor never runs and the table would never print: the run
@@ -4469,6 +4487,12 @@ void ruu_site_dump(void) {
     o = ruus_put_u64(o, ruus_cnt[i]);
     o = ruus_puts(o, " live=");
     o = ruus_put_u64(o, ruus_live[i]);
+    o = ruus_puts(o, " freed=");
+    o = ruus_put_u64(o, ruus_freed[i]);
+    o = ruus_puts(o, " last_by=");
+    if (ruus_freed[i] == 0) { o = ruus_puts(o, "none"); }
+    else if (ruus_last_free[i] < 0) { o = ruus_puts(o, "wrapped"); }
+    else { o = ruus_put_u64(o, (unsigned long long)ruus_last_free[i]); }
     o = ruus_puts(o, "\n");
     *o = 0;
     if (fp) { fwrite(line, 1, (unsigned long)(o - line), fp); } else { RUUS_EMIT(line); }
@@ -4505,6 +4529,8 @@ void ruu_site_dump(void) {
   o = ruus_put_u64(o, ruus_grows);
   o = ruus_puts(o, " tab_bytes=");
   o = ruus_put_u64(o, ruus_tab_bytes);
+  o = ruus_puts(o, " free_sites=");
+  o = ruus_put_u64(o, ruus_free_sites);
   o = ruus_puts(o, " drop_missed=");
   o = ruus_put_u64(o, ruus_drop_missed);
   o = ruus_puts(o, ruus_lost ? " UNRELIABLE: the survivor table lost inserts, so the live column under-counts" : "");
@@ -4534,6 +4560,7 @@ __attribute__((constructor)) static void ruu_site_install(void) {
   char line[160];
   ruu_site_hook = ruu_site_dump;
   ruu_rt_note_hook = ruu_rt_note_impl;
+  ruus_free_sites = (unsigned long long)ruu_site_free_sites;
   if (!ruus_tab) ruus_grow();
   // Say it is alive before it reports anything. Three device runs in a row produced a clean-looking
   // empty table - stderr not visible on Android, a destructor a killed app never runs, a weak symbol
@@ -4559,9 +4586,18 @@ function instrumentSites(ll) {
   const re = new RegExp(`call ptr @(${ALLOCATORS.join('|')})\\(`);
   let n = 0;
   for (const line of ll.split('\n')) if (!/^declare/.test(line) && re.test(line)) n++;
+  // The free sites get their own numbering, in the same walk, because the question a leak asks is
+  // which free released a block, not only how many blocks are live: a site whose live count equals its
+  // total is freed by nobody, and a site whose blocks are freed by site 41 is a missing free on a
+  // branch rather than a missing free everywhere.
+  let nf = 0;
+  for (const line of ll.split('\n')) {
+    if (!/^declare/.test(line) && /call void @ruu_rt_free\(ptr %[-\w.$]+\)/.test(line)) nf++;
+  }
   const gep = (id) => `getelementptr ([${n} x i64], ptr @ruu_site_counts, i64 0, i64 ${id})`;
   const out = [];
   let id = 0;
+  let fid = 0;
   for (const line of ll.split('\n')) {
     const m = /^\s*(%[-\w.$]+) = call ptr @(?:\w+)\(/.exec(line);
     if (!/^declare/.test(line) && re.test(line)) {
@@ -4574,7 +4610,12 @@ function instrumentSites(ll) {
       continue;
     }
     const f = /call void @ruu_rt_free\(ptr (%[-\w.$]+)\)/.exec(line);
-    if (f && !/^declare/.test(line)) out.push(`  call void @ruu_site_drop(ptr ${f[1]})`);
+    if (f && !/^declare/.test(line)) {
+      out.push(`  call void @ruu_site_drop_at(ptr ${f[1]}, i64 ${fid})`);
+      fid++;
+      out.push(line);
+      continue;
+    }
     out.push(line);
   }
   const dump = [];
@@ -4588,6 +4629,8 @@ function instrumentSites(ll) {
 declare i32 @printf(ptr, ...)
 declare void @ruu_site_note(ptr, i64)
 declare void @ruu_site_drop(ptr)
+declare void @ruu_site_drop_at(ptr, i64)
+@ruu_site_free_sites = global i64 ${nf}
 define internal void @ruu_dump_sites() {
 ${dump.join('\n')}
   ret void
@@ -12577,7 +12620,11 @@ void ruu_rt_free(void* p) { free(p); }
 char* ruu_rt_concat(const char* a, const char* b) {
   size_t na = strlen(a), nb = strlen(b);
   char* out = (char*)malloc(na + nb + 1);
-  if (ruu_rt_note_hook) ruu_rt_note_hook(out, RUUS_RT_CONCAT);
+  // NOT noted here. ruu_rt_concat is one of the entry points the IR instruments at its call sites, so a
+  // note here recorded the same block a second time under a second id: the table holds one id per block,
+  // the second note won, and the site's own live count was never decremented - every concat site read
+  // live == total and freed = 0, which is the one thing this instrument must not print by accident.
+  // The runtime hook exists for the allocations the IR cannot see, which is dup_range below.
   memcpy(out, a, na);
   memcpy(out + na, b, nb + 1);
   return out;
@@ -12614,7 +12661,6 @@ char* ruu_rt_append_local(void* state, const char* before, const char* suffix) {
     s->cap = s->len + nb + 1;
     if (s->cap < 32) s->cap = 32;
     s->data = (char*)malloc(s->cap);
-    if (ruu_rt_note_hook) ruu_rt_note_hook(s->data, RUUS_RT_APPEND);
     memcpy(s->data, before, s->len + 1);
     if (stale) free(stale);
   }
@@ -12640,7 +12686,6 @@ char* ruu_rt_append_local_take(void* state, const char* before, const char* suff
     s->cap = s->len + nb + 1;
     if (s->cap < 32) s->cap = 32;
     s->data = (char*)malloc(s->cap);
-    if (ruu_rt_note_hook) ruu_rt_note_hook(s->data, RUUS_RT_APPEND);
     memcpy(s->data, before, s->len + 1);
     free((void*)before);
     if (stale) free(stale);
