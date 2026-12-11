@@ -1,0 +1,11 @@
+// The local is read through string::byte_len, a native that returns a number, so the block cannot
+// leave the frame through it and the local must be freed before the ret.
+fn bl(n: int64) -> int64 {
+  let s = to_string(n);
+  return string::byte_len(s) as int64;
+}
+
+fn main() -> Result<()> {
+  print("<{bl(12345)}>");
+  return core::ok(());
+}
