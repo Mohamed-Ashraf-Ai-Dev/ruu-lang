@@ -76,15 +76,56 @@ for tag in 200 400; do
   [ -z "$dup" ] || fail "site $dup appears more than once in the $tag run's table, so that table is not one dump"
 done
 
-awk '{split($3,t,"="); print $2, t[2]}' "$SHOTS/site-200-sites.txt" | sort -k1,1n > /tmp/site200.txt
-awk '{split($3,t,"="); print $2, t[2]}' "$SHOTS/site-400-sites.txt" | sort -k1,1n > /tmp/site400.txt
-only200=$(join -v1 /tmp/site200.txt /tmp/site400.txt | wc -l | tr -d ' ')
-only400=$(join -v2 /tmp/site200.txt /tmp/site400.txt | wc -l | tr -d ' ')
-[ "$only200" = "0" ] && [ "$only400" = "0" ] \
-  || fail "the two runs do not share a site table ($only200 sites only at 200 frames, $only400 only at 400), so a per-site difference would be comparing different instruments"
-join /tmp/site200.txt /tmp/site400.txt | awk '{ if ($3 < $2) { print "::error::site " $1 " allocated fewer times at 400 frames than at 200, which a monotone counter cannot do"; bad=1 } printf "%s %.3f\n", $1, ($3 - $2) / 200 }' | sort -k2,2gr > /tmp/site-growth.txt
-grep -q '::error::' /tmp/site-growth.txt && { grep '::error::' /tmp/site-growth.txt; fail "the site table is not a monotone count, so it is not the instrument's output"; }
+# The two tables are compared as a UNION, with a site the 200-frame run never touched counted as zero
+# allocations at 200 frames. The instrument lists a site once it has allocated at least once, so a longer
+# run reaches code paths a shorter one never enters and its table is a superset: 296 sites at 200 frames
+# and 404 at 400 on the run of 2026-12-11, with all 296 present in both and every shared total monotone.
+# Set equality is therefore the wrong test, and it failed a healthy instrument on that run (0 sites only
+# at 200 frames, 108 only at 400, which is 404 - 296). What a counter cannot do is lose a site or go
+# backwards, and those are the two things this checks.
+python3 - "$SHOTS/site-200-sites.txt" "$SHOTS/site-400-sites.txt" > /tmp/site-growth.txt <<'PYEOF' || fail "the two site tables could not be compared"
+import sys
 
+def read(path):
+    out = {}
+    for line in open(path, errors="replace"):
+        f = line.split()
+        if len(f) < 3 or f[0] != "SITELIVE":
+            continue
+        try:
+            site = int(f[1])
+            total = int(f[2].split("=")[1])
+        except (ValueError, IndexError):
+            sys.exit("::error::the line %r is not a site reading" % line[:80])
+        if site in out:
+            sys.exit("::error::site %d appears twice in %s, so that table is not one dump" % (site, path))
+        out[site] = total
+    if not out:
+        sys.exit("::error::%s carries no site readings" % path)
+    return out
+
+a = read(sys.argv[1])
+b = read(sys.argv[2])
+lost = sorted(set(a) - set(b))
+if lost:
+    sys.exit("::error::site %d allocated at 200 frames and is absent at 400, which a monotone counter "
+             "cannot do: %d such sites" % (lost[0], len(lost)))
+back = sorted(i for i in a if b[i] < a[i])
+if back:
+    sys.exit("::error::site %d allocated %d times at 200 frames and %d at 400, which a monotone counter "
+             "cannot do" % (back[0], a[back[0]], b[back[0]]))
+late = sorted(set(b) - set(a))
+for site in sorted(set(a) | set(b)):
+    print("%d %.3f" % (site, (b.get(site, 0) - a.get(site, 0)) / 200.0))
+sys.stderr.write("site-attr: %d sites at 200 frames, %d at 400, %d of them first allocated between the two; "
+                 "the 200-frame table is a subset of the 400-frame one and no total went backwards\n"
+                 % (len(a), len(b), len(late)))
+if late:
+    late_total = sum(b[i] for i in late)
+    sys.stderr.write("site-attr: those %d late sites account for %d of the %d allocations the two runs "
+                     "differ by\n" % (len(late), late_total, sum(b.values()) - sum(a.values())))
+PYEOF
+sort -k2,2gr /tmp/site-growth.txt > /tmp/site-growth-sorted.txt && mv /tmp/site-growth-sorted.txt /tmp/site-growth.txt
 total=$(awk '{s += $2} END { printf "%.3f", s }' /tmp/site-growth.txt)
 sites=$(wc -l < /tmp/site-growth.txt | tr -d ' ')
 echo "site-attr: $sites sites, $total allocations a frame between frame 200 and frame 400"
@@ -97,7 +138,7 @@ if [ -n "$IR" ] && [ -f "$IR" ]; then
   # differently and name the wrong function, so the two site counts have to agree before any name is
   # printed: the IR says how many sites it has, the device says the highest id it saw.
   ir_sites=$(echo "$names" | sed -nE 's/^sites ([0-9]+) .*/\1/p' | head -1)
-  dev_max=$(awk '{print $2}' "$SHOTS/site-200-sites.txt" | sort -n | tail -1)
+  dev_max=$(cat "$SHOTS/site-200-sites.txt" "$SHOTS/site-400-sites.txt" | awk '{print $2}' | sort -n | tail -1)
   [ -n "$ir_sites" ] || fail "the IR did not report a site count, so the ids cannot be checked against it"
   [ "$dev_max" -lt "$ir_sites" ] \
     || fail "the device reported site $dev_max and the IR has only $ir_sites, so this IR is not the program that ran and no id can be named from it"
