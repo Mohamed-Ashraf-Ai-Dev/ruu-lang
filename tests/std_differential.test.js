@@ -144,7 +144,23 @@ test('interpreter and js agree on every generated std call', () => {
     const a = spawnSync(process.execPath, [join(ROOT, 'bin/ruu.js'), 'run', f], { encoding: 'utf8', timeout: 60000, cwd: aDir, input: stdin });
     if (a.status !== 0 && /error\[E/.test(a.stderr)) { bad.push(`${n}: generated program does not check: ${a.stderr.split('\n')[0]}`); continue; }
     const { optimized } = compileFileToIr(f);
-    const art = getBackend('js').emit(optimized);
+    // A TRAP-CLASS std call (img, text) is refused at BUILD time on js: a plain return type means
+    // the only outcome there is a trap, so the build says so instead of producing a program whose
+    // every run ends in one. The claim the sweep asserts for those is stronger than "js throws":
+    // js refuses with the std module's own sentence, AND the interpreter reaches the same call and
+    // traps on it with a located error. Both halves, so a guard that quietly widened to a class it
+    // should not cover would show up here.
+    let art;
+    try { art = getBackend('js').emit(optimized); }
+    catch (err) {
+      const m = /'([a-z_]+::[a-z_0-9]+)' is not in this backend: (.+)$/.exec(String(err && err.message));
+      if (!m) throw err;
+      const [, fn, reason] = m;
+      const trapped = a.status !== 0 && /:\d+:\d+: runtime error/.test(a.stderr) && a.stderr.includes(fn);
+      if (!trapped) bad.push(`${n}: js refuses '${fn}' at build and the interpreter did not trap on it (exit ${a.status}: ${a.stderr.split('\n')[0]})`);
+      else if (!reason || !reason.length) bad.push(`${n}: the refusal for '${fn}' carries no reason`);
+      continue;
+    }
     const od = mkdtempSync(join(dir, 'o-'));
     for (const x of art.files) writeFileSync(join(od, x.path), x.contents);
     const b = spawnSync(process.execPath, [join(od, art.entry)], { encoding: 'utf8', timeout: 60000, cwd: bDir, input: stdin });

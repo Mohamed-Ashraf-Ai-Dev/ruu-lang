@@ -1368,7 +1368,7 @@ class Generator {
       }
       if (t.native.startsWith('net::')) {
         const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
-        return `R.netCall(${JSON.stringify(t.native)}, ${args})`;
+        return `R.netCall(${JSON.stringify(t.native)}, ${args}, ${this.where(e.callee)})`;
       }
       if (t.native.startsWith('time::')) {
         const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
@@ -1470,7 +1470,7 @@ class Generator {
         // interpreter's trap cannot say different things.
         const why = refusalFor(String(t.fn));
         if (why) throw new UnsupportedByBackend('js', e, `'${t.fn}' is not in this backend: ${why}`);
-        return `R.netCall(${JSON.stringify(t.fn)}, [${args}])`;
+        return `R.netCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       }
       if (String(t.fn).startsWith('time::')) return `R.timeCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('img::') || String(t.fn).startsWith('text::') || String(t.fn).startsWith('sql::') || String(t.fn).startsWith('ffi::')) {

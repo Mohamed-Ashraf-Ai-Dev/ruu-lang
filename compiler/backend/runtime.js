@@ -3361,10 +3361,14 @@ const netNatives = {
   'net::ws_recv_text': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::ws_recv_text needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
   'net::ws_close': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::ws_close needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
 };
-export function netCall(name, args) {
+// The same valueOnly gate the other natives go through: a plain-returning net function (tcp_close,
+// ws_close - their signatures say int64) turns the Err into a located trap at the call site, exactly
+// as the interpreter does, instead of handing a Result into a slot that holds an int64. A
+// Result-returning one hands the Err back and the program can match it.
+export function netCall(name, args, where) {
   const fn = netNatives[name];
   if (!fn) throw new Error(`no implementation for ${name}`);
-  return fn(...args.map(deref));
+  return valueOnly(name, fn(...args.map(deref)), where);
 }
 
 export function ioCall(name, args) {
