@@ -792,6 +792,43 @@ The first swap logs `gfx: first swap ok=<0|1> glerr=<n>` and, before it, `gfx fi
 <w>x<h> px4x4 nonblack=<n> sum=<s>` read back from the framebuffer, so a black screen can be
 told apart from a failed bring-up without another rebuild.
 
+A blit that finds no Surface yet is held, not dropped. The wrapper starts the render thread in
+`surfaceCreated` and only hands the Surface over in `surfaceChanged`, so a program that draws
+exactly once can reach its blit before the window exists. The runtime records the request (the
+canvas is still in memory), presents it the moment a Surface is installed - and on every sleep
+until then - and does not count that wait as a failed attempt. A Surface that never arrives is not
+a silent wait either: after 30 s of waiting the runtime logs one line saying the frame is held, and
+a Surface that arrives after that line still gets the frame. That is the guarantee: a draw the
+program issued reaches the screen. It is what makes a splash, a static screen or a single-page
+utility a legitimate Ruu app rather than a race, and it is the same call that repaints the held
+canvas after a rotation.
+
+Two things happen in `ruu_gfx_sync` when a window arrives, and their order is the contract: the
+presented-frame count the wrapper reads is reset to zero first, because the new window has nothing
+on it and the launch cover belongs back over it, and only then is the held frame presented - which
+puts the count back up. The wrapper withdraws the cover on that count, so a reset after the
+presentation would leave zero over a screen that already shows the program, and the cover would stay
+down. A presentation in flight also answers `surfaceAck()` with 0, so a hand-off is never
+acknowledged while a swap is still running into the window the wrapper is about to free.
+`tests/gfx_surface_handover.test.js` drives both, and fails if either half of the order moves.
+
+A Surface notification that arrives while a handover is presenting is deferred, not consumed. The
+presentation calls `ruu_gfx_blit_rect`, whose first statement is `ruu_gfx_sync`, so the notification
+would otherwise be seen by a nested sync on the same thread: that nested call would release the
+window the outer handover is presenting into, install the next one and present into it, and clear the
+busy mark while the outer call was still swapping. A handover therefore defers the next notification
+- it stays pending, the acknowledgement keeps answering 0, and the next sync outside the handover
+installs it - and a handover also marks its generation unshown, because the window it just installed
+has nothing on it yet. Without that, a notification deferred during a handover leaves the runtime
+believing the frame is already up, so the next handover presents nothing and the launch cover comes
+back down over a window nothing was drawn on.
+
+A program that draws with GL instead of into a canvas has no such hold. An immediate-GL draw issued
+before a Surface exists is dropped and cannot be replayed, because there is no EGL surface or
+context to record it against - the swap in that case already logs `gfx swap: no EGL surface`. That
+is a contract, not an accident: a GL app must repaint when the generation changes, which is what
+`frame::begin` does for you (see below).
+
 A program that draws with GL (not a blitted canvas) has to repaint when the wrapper hands it a
 new surface: a resize or an inset change calls `nativeSurface` again, which destroys the EGL
 surface and leaves the new window empty. `ruu_gfx_ready()` cannot tell you that happened, because
