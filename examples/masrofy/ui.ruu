@@ -107,7 +107,9 @@ pub fn line_h(f: &ttf::Font, px: int64) -> int32 { return ttf::line_px(f, px) as
 pub fn txt(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, x: int32, y: int32, px: int64, col: uint32, align: int64) {
   let st = stamps::on();
   let t0 = if st { stamps::now() } else { 0 as int64 };
+  if st { stamps::draw_begin(); }
   txt_raw(c, f, dx, s, x, y, px, col, align);
+  if st { stamps::draw_end(); }
   if st { stamps::add(2, stamps::now() - t0); }
 }
 

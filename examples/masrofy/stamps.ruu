@@ -24,18 +24,29 @@ var tdr: int64 = 0;  // text drawing, which is the glyph replay plus the bake
 var shd: int64 = 0;  // the shadow call, hit or build
 var fil: int64 = 0;  // card and panel fills
 var chr: int64 = 0;  // the chart's own draw calls: its bars, its axis line, its category bars
+var cht: int64 = 0;  // the chart's text, CONTAINED IN tdr, never added to it
+var pairs: int64 = 0;  // clock pairs taken, which is the instrument's own cost per frame
+var nst: int64 = 0;  // measuring done INSIDE a text draw: contained in tdr, never added to it
+var depth: int64 = 0;  // >0 while a text draw's pair is open, so a nested measure can be told apart
 
 pub fn on() -> bool { return ON; }
 pub fn now() -> int64 { return unsafe { ruu_now_us() }; }
+// Opened and closed around a text draw, so a measure taken inside it counts once, as part of the draw.
+pub fn draw_begin() { depth += 1; }
+pub fn draw_end() { if depth > 0 { depth -= 1; } }
 pub fn add(kind: int64, d: int64) {
-  if kind == 1 { msr += d; }
+  pairs += 1;
+  // A draw measures the run it is about to place, so that measure happens inside the draw's own pair.
+  // Counting it again would charge the same microseconds twice and drive the residual negative.
+  if kind == 1 { if depth > 0 { nst += d; } else { msr += d; } }
   else if kind == 2 { tdr += d; }
   else if kind == 3 { shd += d; }
   else if kind == 4 { fil += d; }
   else if kind == 5 { chr += d; }
+  else if kind == 6 { cht += d; }
 }
 var last_screen: int64 = 0 - 1;
-fn clear() { fr = 0; tot = 0; msr = 0; tdr = 0; shd = 0; fil = 0; chr = 0; }
+fn clear() { fr = 0; tot = 0; msr = 0; tdr = 0; shd = 0; fil = 0; chr = 0; cht = 0; nst = 0; pairs = 0; }
 // The counts start again when the screen changes: a report that mixed the home screen's frames with
 // the chart's would describe neither, and those are the two the reader wants apart. The clear happens
 // in begin(), which a frame calls BEFORE it draws - clearing in frame() would wipe the very regions
@@ -43,6 +54,11 @@ fn clear() { fr = 0; tot = 0; msr = 0; tdr = 0; shd = 0; fil = 0; chr = 0; }
 pub fn begin(scr: int64) {
   if scr != last_screen { clear(); last_screen = scr; }
 }
+// The steady report has to describe steady frames and nothing else. The frame that opened the screen
+// pays for every cold cache, and it is ten to seventy times the frames after it, so a report that
+// counted it would describe neither the entry frame nor the steady one. Called once, right after the
+// entry report is printed: from then on fr, tot and every region describe the frames that follow.
+pub fn steady_begin() { clear(); }
 pub fn frame(t: int64, scr: int64) {
   fr += 1; tot += t;
 }
@@ -58,12 +74,12 @@ pub fn entry_report(scr: int64) -> string {
   // rounds a frame that is one millisecond of work into a residual of zero or a negative one. The
   // total is timed with the same clock as the regions, around the same call, so the residual is the
   // work no region covers rather than a difference of two clocks.
-  return "masrofy stamps_entry screen=" + to_string(scr) + " frames=" + to_string(fr) + " total_us=" + to_string(tot) + " measure_us=" + to_string(msr) + " textdraw_us=" + to_string(tdr) + " shadow_us=" + to_string(shd) + " fill_us=" + to_string(fil) + " chart_us=" + to_string(chr) + " remainder_us=" + to_string(rest);
+  return "masrofy stamps_entry screen=" + to_string(scr) + " frames=" + to_string(fr) + " total_us=" + to_string(tot) + " measure_us=" + to_string(msr) + " textdraw_us=" + to_string(tdr) + " shadow_us=" + to_string(shd) + " fill_us=" + to_string(fil) + " chart_us=" + to_string(chr) + " charttext_us=" + to_string(cht) + " measure_in_draw_us=" + to_string(nst) + " pairs=" + to_string(pairs) + " remainder_us=" + to_string(rest);
 }
 
 // Pairs of absolutes, not percentages: the reader gets the frame total and each region's own total
 // over the same frames, so the remainder is theirs to compute and check.
 pub fn report(scr: int64) -> string {
   let rest = tot - msr - tdr - shd - fil - chr;
-  return "masrofy stamps screen=" + to_string(scr) + " frames=" + to_string(fr) + " total_us=" + to_string(tot) + " measure_us=" + to_string(msr) + " textdraw_us=" + to_string(tdr) + " shadow_us=" + to_string(shd) + " fill_us=" + to_string(fil) + " chart_us=" + to_string(chr) + " remainder_us=" + to_string(rest);
+  return "masrofy stamps screen=" + to_string(scr) + " frames=" + to_string(fr) + " total_us=" + to_string(tot) + " measure_us=" + to_string(msr) + " textdraw_us=" + to_string(tdr) + " shadow_us=" + to_string(shd) + " fill_us=" + to_string(fil) + " chart_us=" + to_string(chr) + " charttext_us=" + to_string(cht) + " measure_in_draw_us=" + to_string(nst) + " pairs=" + to_string(pairs) + " remainder_us=" + to_string(rest);
 }

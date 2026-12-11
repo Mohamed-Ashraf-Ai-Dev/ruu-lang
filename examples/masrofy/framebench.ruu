@@ -95,6 +95,8 @@ fn main() {
   // remainder printed rather than distributed.
   stamps::frame(first_us, screen);
   print(stamps::entry_report(screen));
+  // From here the counters describe steady frames only: the entry frame is reported above, on its own.
+  stamps::steady_begin();
   let t0 = time::now_millis();
   var i: int64 = 0;
   while i < frames {
