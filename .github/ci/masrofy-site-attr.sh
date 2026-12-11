@@ -42,15 +42,20 @@ run_site() {
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" > "$SHOTS/site-$tag-start.txt" 2>&1 \
     || { cat "$SHOTS/site-$tag-start.txt"; fail "the $tag probe did not start"; }
+  # The wait is for the dump's own terminator, not for "mem done" and then a fixed five seconds. The
+  # table is up to a thousand lines and the emulator prints them one logcat call at a time: on run
+  # 48724112745 the 400-frame capture was taken while the dump was still printing, and its table stopped
+  # at site 637 with 415 of the 488 sites the 200-frame run had - a prefix of it, which is the signature
+  # of a snapshot taken mid-dump and not of a site lost. SITEINSTR is printed after the last site line,
+  # so waiting for the one that carries lost= is waiting for the table to be complete.
   i=0
   while [ "$i" -lt 240 ]; do
-    adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q "mem done " && break
+    adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'SITEINSTR lost=' && break
     i=$((i+1)); sleep 1
   done
-  # The wait is for the program's own last line, not for a frame line in the middle of the loop: the
-  # table is printed when the program asks for it after the loop, and a capture that stopped at a
-  # frame line would read like an instrument that printed nothing.
-  sleep 5
+  adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'SITEINSTR lost=' \
+    || fail "the $tag run printed no SITEINSTR lost= line within 240 s, so its site table was never finished printing and a snapshot of it would be a prefix, not a table"
+  sleep 2
   adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' > "$SHOTS/site-$tag-log.txt"
   sed -E 's/.*(mem (mode|done) .*)$/\1/' "$SHOTS/site-$tag-log.txt" | grep -E '^mem (mode|done) ' > "$SHOTS/site-$tag.txt" || true
   grep -oE 'SITELIVE [0-9]+ total=[0-9]+ live=[0-9]+' "$SHOTS/site-$tag-log.txt" | sort -u > "$SHOTS/site-$tag-sites.txt" || true
@@ -71,6 +76,10 @@ for tag in 200 400; do
 done
 [ -s "$SHOTS/site-200-sites.txt" ] || fail "the 200-frame run printed no site table: the instrument said it was installed and then reported nothing, so the dump was not called"
 [ -s "$SHOTS/site-400-sites.txt" ] || fail "the 400-frame run printed no site table, so there is no second frame count to subtract"
+for tag in 200 400; do
+  grep -q 'SITEINSTR lost=0 ' "$SHOTS/site-$tag-log.txt" \
+    || fail "the $tag run's SITEINSTR line does not say lost=0, so the instrument itself is reporting that its survivor table lost inserts: the live column under-counts and this table cannot be used as it stands"
+done
 for tag in 200 400; do
   dup=$(awk '{print $2}' "$SHOTS/site-$tag-sites.txt" | sort | uniq -d | head -1)
   [ -z "$dup" ] || fail "site $dup appears more than once in the $tag run's table, so that table is not one dump"

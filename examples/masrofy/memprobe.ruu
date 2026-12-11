@@ -11,7 +11,11 @@ import core;
 // parsed outside the app so the probe does not depend on a parser that may not exist.
 fn rss_raw() -> string {
   match fs::read_text("/proc/self/statm") {
-    Ok(t) => { return t; }
+    // Trimmed, because the file ends with a newline and a printed newline splits one probe line into
+    // two logcat lines: every field after rss_raw() - the device clock, the shadow, mask and memo
+    // counters - was landing on a continuation line that no capture kept, so those fields were asked
+    // for on every frame of every run and never once read.
+    Ok(t) => { return string::trim(t); }
     Err(e) => { return "unreadable"; }
   }
 }
