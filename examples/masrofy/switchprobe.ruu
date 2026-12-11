@@ -54,19 +54,53 @@ fn time_mask(a: &mut state::App, fo: &app::Fonts, c: &mut gfx::Canvas, off: int6
     warm += 1;
   }
   ui::pf_reset();
-  let t0 = time::now_millis();
-  var n: int64 = 0;
-  while time::now_millis() - t0 < FLOOR_MS {
-    app::frame(c, fo, a, 360, 687);
-    n += 1;
+  // THREE SPANS AND THE MEDIAN, not one. One span of this length on an emulator moves by a few hundred
+  // microseconds between identical masks, and the check that the four deltas fit inside the all-off cost
+  // compares sums of them against a slack of the same size: a single sample made that check a coin flip.
+  // Three spans cost six seconds a mask and the median is what the deltas are computed from; the three
+  // are printed beside it so the spread is visible rather than assumed small.
+  var u1: int64 = 0;
+  var u2: int64 = 0;
+  var u3: int64 = 0;
+  var n1: int64 = 1;
+  var n2: int64 = 1;
+  var n3: int64 = 1;
+  var m1: int64 = 0;
+  var m2: int64 = 0;
+  var m3: int64 = 0;
+  var r: int64 = 0;
+  while r < 3 {
+    let t0 = time::now_millis();
+    var n: int64 = 0;
+    while time::now_millis() - t0 < FLOOR_MS {
+      app::frame(c, fo, a, 360, 687);
+      n += 1;
+    }
+    let ms = time::now_millis() - t0;
+    if n <= 0 { n = 1; }
+    let u = ms * 1000 / n;
+    if r == 0 { u1 = u; n1 = n; m1 = ms; }
+    else if r == 1 { u2 = u; n2 = n; m2 = ms; }
+    else { u3 = u; n3 = n; m3 = ms; }
+    r += 1;
   }
-  let ms = time::now_millis() - t0;
-  if n <= 0 { n = 1; }
-  let us = ms * 1000 / n;
+  // The median of the three, carried with the frame count and the milliseconds of the span it came from.
+  var us = u1;
+  var n = n1;
+  var ms = m1;
+  if u1 >= u2 {
+    if u2 >= u3 { us = u2; n = n2; ms = m2; }
+    else if u1 >= u3 { us = u3; n = n3; ms = m3; }
+    else { us = u1; n = n1; ms = m1; }
+  } else {
+    if u1 >= u3 { us = u1; n = n1; ms = m1; }
+    else if u2 >= u3 { us = u3; n = n3; ms = m3; }
+    else { us = u2; n = n2; ms = m2; }
+  }
   // per_frame_ns as well as per_frame_us: a frame with the screen skipped is under a microsecond, and an
   // integer microsecond figure would print 0 for it and read as a measurement that failed rather than a
   // floor that is negligible.
-  print("switchprobe mask " + to_string(off) + " frames " + to_string(n) + " ms " + to_string(ms) + " per_frame_us " + to_string(us) + " per_frame_ns " + to_string(ms * 1000000 / n) + " counts " + ui::pf_counts());
+  print("switchprobe mask " + to_string(off) + " frames " + to_string(n) + " ms " + to_string(ms) + " per_frame_us " + to_string(us) + " per_frame_ns " + to_string(ms * 1000000 / n) + " counts " + ui::pf_counts() + " runs " + to_string(u1) + " " + to_string(u2) + " " + to_string(u3));
   return Run { frames: n, us: us };
 }
 
@@ -127,5 +161,12 @@ fn main() {
   let noscr = time_mask(&mut a, &fo, &mut c, 63);
   delta("screen", &noclr, &noscr);
   print("switchprobe no_screen on_us " + to_string(noclr.us) + " off_us " + to_string(noscr.us) + " delta_us " + to_string(noclr.us - noscr.us));
+  // Measuring against drawing. Mask 64 is the all-on frame with bit 64 as well, which makes every text
+  // width a constant: the same strings, the same number of draws, no shaping and no measure. It is
+  // measured against the all-on frame rather than against mask 31, because with the text class off
+  // almost nothing measures and the pair would be two frames that both do none of it.
+  let nomeas = time_mask(&mut a, &fo, &mut c, 64);
+  delta("measure", &all, &nomeas);
+  print("switchprobe no_measure on_us " + to_string(all.us) + " off_us " + to_string(nomeas.us) + " delta_us " + to_string(all.us - nomeas.us));
   print("switchprobe done");
 }

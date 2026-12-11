@@ -101,6 +101,11 @@ pub fn has_rtl(s: string) -> bool {
 }
 
 pub fn tw(f: &ttf::Font, s: string, px: int64) -> int32 {
+  // Bit 64 answers one question: how much of a frame is MEASURING rather than drawing. The width comes
+  // back as a constant for every run, so the same strings are still drawn the same number of times and
+  // only the shaping and measuring is gone. Without it, a frame with the text class switched off still
+  // measures the money strings, because money_end and money_center measure for themselves.
+  if PROF { if pf_off & 64 != 0 { return 40; } }
   let st = stamps::on();
   let t0 = if st { stamps::now() } else { 0 as int64 };
   let r = if has_rtl(s) { (shape::measure_rtl(f, s, px) / 256) as int32 } else { (shape::measure_ltr(f, s, px) / 256) as int32 };
@@ -149,6 +154,13 @@ fn txt_raw(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, x: int32, y
 
 // A figure with its currency word on the same baseline, the pair's right edge at x_right.
 pub fn money_end(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, cur: string, x_right: int32, y_mid: int32, px: int64, col: uint32, cur_col: uint32, cur_px: int64) {
+  // The text class covers these two, and until it did the class was a lie: a frame with text switched
+  // off still measured and drew every money string, because these functions go to shapedraw themselves
+  // instead of through txt. That is why the split's remainder was larger than the layout could explain.
+  if PROF {
+    pf_txt_n += 1;
+    if pf_off & 1 != 0 { return; }
+  }
   let lh = line_h(f, px);
   let top = y_mid - lh / 2;
   let base = top + ascent(f, px);
@@ -162,6 +174,10 @@ pub fn money_end(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, cur: 
 
 // The same pair centred on cx.
 pub fn money_center(c: &mut gfx::Canvas, f: &ttf::Font, dx: int32, s: string, cur: string, cx: int32, y_mid: int32, px: int64, col: uint32, cur_col: uint32, cur_px: int64) {
+  if PROF {
+    pf_txt_n += 1;
+    if pf_off & 1 != 0 { return; }
+  }
   let lh = line_h(f, px);
   let top = y_mid - lh / 2;
   let base = top + ascent(f, px);

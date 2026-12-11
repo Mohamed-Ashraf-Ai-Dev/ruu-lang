@@ -30,6 +30,7 @@ REMAINDER = re.compile(r"switchprobe remainder on_us (\d+) sum_deltas_us (-?\d+)
 ALL_OFF = re.compile(r"switchprobe all_off on_us (\d+) off_us (\d+) delta_us (-?\d+) sum_deltas_us (-?\d+)")
 NO_CLEAR = re.compile(r"switchprobe no_clear on_us (\d+) off_us (\d+) delta_us (-?\d+)")
 NO_SCREEN = re.compile(r"switchprobe no_screen on_us (\d+) off_us (\d+) delta_us (-?\d+)")
+NO_MEASURE = re.compile(r"switchprobe no_measure on_us (\d+) off_us (\d+) delta_us (-?\d+)")
 
 CLASSES = [(1, "text"), (2, "card"), (4, "glow"), (8, "panel")]
 COUNT_FIELD = {"text": 5, "card": 6, "glow": 7, "panel": 8}
@@ -163,6 +164,7 @@ def main(argv):
     # plus bit 32, which returns from the frame before the screen is drawn. The difference between the
     # two is the layout, the strings and the primitives no class covers - the share the class split
     # could only call a remainder - and what is left at 63 is the frame's floor.
+    s_d = None
     ns = NO_SCREEN.search(text)
     ds = printed.get("screen")
     if ns is None or ds is None:
@@ -193,6 +195,39 @@ def main(argv):
         if s_on != masks[31]["us"]:
             fail(f"the {tag} screen delta was printed against {s_on} us, not mask 31's "
                  f"{masks[31]['us']} us")
+    # MEASURING AGAINST DRAWING, when the probe measured it. Mask 95 is mask 31 with bit 64, which makes
+    # every text width a constant: the same strings and the same number of draws, with no shaping and no
+    # measure. What it takes out of the screen's own work is the part every Ruu app pays.
+    nm = NO_MEASURE.search(text)
+    dm = printed.get("measure")
+    if nm is None or dm is None:
+        print(f"switch-split: {tag} this capture carries no measure mask, so measuring is not separated "
+              f"from drawing in it")
+    else:
+        m_on, m_off, m_d = int(nm.group(1)), int(nm.group(2)), int(nm.group(3))
+        if m_d != m_on - m_off:
+            fail(f"the {tag} measure delta reads {m_d} us and its own two absolutes differ by "
+                 f"{m_on - m_off} us, so the delta was not measured")
+        if dm[0] != m_on or dm[1] != m_off or dm[2] != m_d:
+            fail(f"the {tag} measure line and its delta disagree: the line says {m_on} to {m_off} "
+                 f"({m_d} us) and the delta says {dm[0]} to {dm[1]} ({dm[2]} us)")
+        # Measured against the all-on frame: with the text class off almost nothing measures, so a pair
+        # of masks both above 31 would compare two frames that both do none of the work in question.
+        if m_on != all_us:
+            fail(f"the {tag} measure delta was printed against {m_on} us, not the all-on "
+                 f"{all_us} us")
+        if m_d < -max(NOISE_US, int(NOISE_FRACTION * all_us)):
+            fail(f"the {tag} measuring reads {m_d} us, negative beyond the noise: a constant width "
+                 f"cannot make the frame dearer")
+        print(f"switch-split: {tag} measure on {m_on} off {m_off} delta {m_d} us "
+              f"({100.0 * m_d / all_us:5.1f}% of the frame) - the shaping and measuring of every run, "
+              f"with the same strings drawn the same number of times")
+        if s_d is None:
+            print(f"switch-split: {tag} measuring is {m_d} us of the frame, but this capture has no "
+                  f"screen mask, so its share of the screen's own work is not in it")
+        else:
+            print(f"switch-split: {tag} measuring is {100.0 * m_d / all_us:.1f} per cent of the frame; "
+                  f"the screen's own work is {100.0 * s_d / all_us:.1f} per cent of it")
     print(f"switch-split: PASS {tag} the frame is divided into four measured deltas and a remainder of "
           f"{rem} us, and the deltas fit inside the all-off cost of {a_d} us")
     return 0
