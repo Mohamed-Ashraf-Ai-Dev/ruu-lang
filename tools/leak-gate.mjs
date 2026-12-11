@@ -53,7 +53,11 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const declared = (() => {
   const r = spawnSync(process.execPath, [join(root, 'tools/leak-check.mjs'), '--list-shapes'], { encoding: 'utf8', timeout: 60000 });
   const lines = (r.stdout || '').split('\n').map((l) => l.trim()).filter(Boolean);
-  const pairs = lines.map((l) => l.split(/\s+/)).filter((p) => p.length === 2 && p[0] !== '');
+  // Two fields were the format until the tool added the fixture a shape lives in; a reader that
+  // required exactly two then read zero shapes and refused - which is the refusal working, and it is
+  // how this line was caught. Read the first two fields and ignore what follows, so a further column
+  // cannot make the gate blind again.
+  const pairs = lines.map((l) => l.split(/\s+/)).filter((p) => p.length >= 2 && p[0] !== '').map((p) => [p[0], p[1]]);
   return { status: r.status, shapes: pairs.map((p) => p[0]), expect: new Map(pairs), error: (r.stderr || '').trim().split('\n').pop() };
 })();
 const BAR = 8;
