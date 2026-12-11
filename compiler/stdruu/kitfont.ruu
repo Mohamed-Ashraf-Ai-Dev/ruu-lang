@@ -356,6 +356,48 @@ pub fn build(root: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_bod
   return k;
 }
 
+// Build over a chain the CALLER supplies: chain[0] is the primary face, and the first face in the
+// chain that can shape Arabic becomes the RTL face. This is the function the order is testable
+// through, because it takes the faces as data instead of asking the platform for them.
+//
+// AN EMPTY CHAIN IS ok=false. It does not reach for an embedded face: "no face" has to be a state
+// the caller can see and handle, or the fallback is the silent one that lets a build report success
+// over a screen with no text on it.
+pub fn build_over(chain: Vec<ttf::Font>, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> FontKit {
+  var k = FontKit { f: ttf::parse(binary::zero(0)), fr: ttf::parse(binary::zero(0)),
+    chain: Vec::new(), app_count: 0,
+    m: kittext::shaped_metrics(ttf::parse(binary::zero(0)), ttf::parse(binary::zero(0)), ty_body, lh_body),
+    ok: false, ok_rtl: false,
+    ty_title: ty_title, ty_body: ty_body, titles: Vec::new() };
+  var i: uint64 = 0;
+  while i < title_texts.len() { k.titles.push(title_texts[i]); i += 1; }
+  // Every face the caller handed in is an app face: there is nothing else in this chain.
+  var j: uint64 = 0;
+  while j < chain.len() { k.chain.push(chain[j]); j += 1; }
+  k.app_count = chain.len() as int64;
+  if chain.len() == 0 { return k; }
+  k.f = chain[0];
+  if !k.f.ok { return k; }
+  // The RTL face is chosen BY CAPABILITY, not by position: the first face in the chain with a glyph
+  // for U+0627 (ARABIC LETTER ALEF). A chain whose first face has no Arabic still gets an RTL face
+  // from further down, and a chain with no Arabic at all reports ok_rtl=false.
+  var r: uint64 = 0;
+  while r < chain.len() {
+    if chain[r].ok && ttf::glyph_id(&chain[r], 1671) != 0 {
+      k.fr = chain[r];
+      k.ok_rtl = true;
+      r = chain.len();
+    } else {
+      r += 1;
+    }
+  }
+  k.m = kittext::shaped_metrics(k.f, k.fr, ty_body, lh_body);
+  if k.m.line_h <= 0 { k.m.line_h = ttf::ascent_px(&k.f, ty_body) + ttf::descent_px(&k.f, ty_body); }
+  kittext::set_title_size(&mut k.m, ty_title, lh_title, &k.titles);
+  k.ok = true;
+  return k;
+}
+
 // build() over two trees (chrome + content), so one metrics table serves both.
 pub fn build2(root1: &kit::Box, root2: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> FontKit {
   var k = build(root1, title_texts, ty_title, ty_body, lh_title, lh_body);
