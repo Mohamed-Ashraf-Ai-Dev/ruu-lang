@@ -1231,6 +1231,9 @@ pub fn inv_mass(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0
 pub fn inertia(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].inertia; }
 pub fn is_static(w: &World, id: int64) -> bool { if !valid(w, id) { return false; } return w.bodies[id as uint64].inv_mass == 0.0 && !w.bodies[id as uint64].kinematic; }
 pub fn is_kinematic(w: &World, id: int64) -> bool { if !valid(w, id) { return false; } return w.bodies[id as uint64].kinematic; }
+// The velocity and position iteration counts this world actually solves with, read back rather than
+// remembered, so a fixture can assert the budget its numbers were measured at.
+pub fn iterations(w: &World) -> (int64, int64) { return (w.vel_iters, w.pos_iters); }
 pub fn is_sleeping(w: &World, id: int64) -> bool { if !valid(w, id) { return false; } return w.bodies[id as uint64].sleeping; }
 pub fn shape_kind(w: &World, id: int64) -> int64 { if !valid(w, id) { return -1; } return w.shapes[w.bodies[id as uint64].shape as uint64].kind; }
 pub fn radius(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.shapes[w.bodies[id as uint64].shape as uint64].radius; }
