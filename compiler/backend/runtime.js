@@ -3350,18 +3350,25 @@ const netNatives = {
   'net::tcp_connect': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::tcp_connect needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
   'net::tcp_send': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::tcp_send needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
   'net::tcp_recv': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::tcp_recv needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
-  'net::tcp_close': () => 0,
+  // The same refusal as the rest of the socket surface: a close that cannot happen must not report
+  // that it did. (std/network.js carries the js backend's copy of this table; both are here until
+  // the single reason table replaces them.)
+  'net::tcp_close': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::tcp_close needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
   'net::ws_connect': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::ws_connect needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
   'net::ws_send_text': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::ws_send_text needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
   'net::ws_send': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::ws_send needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
   'net::ws_recv': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::ws_recv needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
   'net::ws_recv_text': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::ws_recv_text needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
-  'net::ws_close': () => 0,
+  'net::ws_close': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::ws_close needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
 };
-export function netCall(name, args) {
+// The same valueOnly gate the other natives go through: a plain-returning net function (tcp_close,
+// ws_close - their signatures say int64) turns the Err into a located trap at the call site, exactly
+// as the interpreter does, instead of handing a Result into a slot that holds an int64. A
+// Result-returning one hands the Err back and the program can match it.
+export function netCall(name, args, where) {
   const fn = netNatives[name];
   if (!fn) throw new Error(`no implementation for ${name}`);
-  return fn(...args.map(deref));
+  return valueOnly(name, fn(...args.map(deref)), where);
 }
 
 export function ioCall(name, args) {
