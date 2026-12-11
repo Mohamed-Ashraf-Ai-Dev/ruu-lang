@@ -1618,7 +1618,11 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // non-scalar element type), so it is asked here rather than reimplemented. Without it the
       // literal path refused every Vec field built by push and freed nothing at all: the same
       // struct with a call in the middle leaked 536 B an iteration less than this one.
-      if (!isFreshVecNewInit(src) && !proofBacked && !(src.type === 'Path' && freshFieldValue(g, src, 0))) return;
+      // A Vec MOVED into the field: the checker refuses any later read of the source (E0700), so the
+      // binding gave the block up and the field is the only owner left. A Vec copied into the field
+      // is a different block and stays out of this rule, which is what freshFieldValue decides.
+      const movedIn = src.type === 'Path';
+      if (!isFreshVecNewInit(src) && !proofBacked && !movedIn && !(src.type === 'Path' && freshFieldValue(g, src, 0))) return;
       // A Vec of structs whose elements own array fields: the element block is not the whole value,
       // so the field needs the element-fields free. The proof has to be stronger than for a Vec of
       // scalars, because an element built somewhere else would have its fields freed here: the field
