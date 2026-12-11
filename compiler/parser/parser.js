@@ -162,7 +162,10 @@ class Parser {
         }
         throw err;
       }
-      if (sub.tok.kind !== T.EOF) throw new ParseError(`unexpected ${sub.describe()} in this interpolation`, sub.tok);
+      // A `{` inside a string starts an interpolation hole, so a JSON document pasted into a
+      // program lands here, pointing at the `:` after the first key, with nothing said about
+      // the brace that caused it. Name the fix in the message.
+      if (sub.tok.kind !== T.EOF) throw new ParseError(`unexpected ${sub.describe()} in this interpolation (a '{' in a string starts an interpolation hole; write '{{' for a literal '{')`, sub.tok);
       return { kind: 'expr', expr: e };
     });
     return node('Interp', t, { parts });

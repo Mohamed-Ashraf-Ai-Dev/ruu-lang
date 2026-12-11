@@ -12,6 +12,22 @@ const LITERALS = new Set(['IntLit', 'FloatLit', 'DecimalLit', 'NoneLit']);
 const COMPARE = new Set(['<', '>', '<=', '>=']);
 // Names a reader reaches for when they want the length of a string, none of which is a method.
 const LENGTHISH = new Set(['len', 'length', 'lenght', 'size', 'char_count', 'len_chars', 'count_chars']);
+// The operations `concurrent::` accepts, as plain names, for the unknown-name suggestion only.
+// `concurrentCall` owns the real table; this copy can only ever cost a suggestion, never a
+// check, so a name added there and missing here makes the compiler quieter and never wrong.
+const CONCURRENT_NAMES = [
+  'spawn_int64', 'join_int64', 'spawn_sender_int64', 'spawn_receiver_int64', 'spawn_atomic_int64',
+  'spawn_mutex_int64', 'spawn_string', 'spawn_bytes', 'spawn_sender_string', 'spawn_receiver_string',
+  'spawn_sender_bytes', 'spawn_receiver_bytes', 'spawn_atomic_bool', 'channel_int64', 'send_int64',
+  'recv_int64', 'try_send_int64', 'try_recv_int64', 'close_sender', 'close_receiver', 'clone_sender',
+  'channel_string', 'send_string', 'recv_string', 'try_send_string', 'try_recv_string',
+  'close_sender_string', 'close_receiver_string', 'clone_sender_string', 'channel_bytes',
+  'send_bytes', 'recv_bytes', 'try_send_bytes', 'try_recv_bytes', 'close_sender_bytes',
+  'close_receiver_bytes', 'clone_sender_bytes', 'atomic_int64', 'atomic_bool', 'clone_atomic',
+  'clone_atomic_bool', 'atomic_load', 'atomic_store', 'atomic_add', 'atomic_load_bool',
+  'atomic_store_bool', 'atomic_swap_bool', 'atomic_compare_swap_bool', 'mutex_int64', 'clone_mutex',
+  'mutex_update', 'mutex_try_update', 'start_int64', 'task_result', 'cancel_task', 'sleep_int64',
+];
 const BITWISE = new Set(['&', '|', '^']);
 
 const isLiteralish = (e) =>
@@ -2046,9 +2062,28 @@ export class Checker {
       if (sig) return this.stdSignature(key, sig);
       if (segs[0] === 'crypto') return this.err('E0100', `unknown standard library function '${segs.join('::')}'`, e);
       const near = Object.keys(STD).filter((k) => k.startsWith(segs[0] + '::')).map((k) => k.slice(segs[0].length + 2))
-        .filter((n) => n.includes(segs[1]) || segs[1].includes(n) || editDistance(n, segs[1]) <= 2);
+        .filter((n) => nameNear(n, segs[1]))
+        .sort((a, b) => lcsLength(b, segs[1]) - lcsLength(a, segs[1]) || editDistance(a, segs[1]) - editDistance(b, segs[1]) || a.localeCompare(b));
       if (segs.length === 2 && near.length) {
         return this.err('E0100', `unknown name '${key}'; did you mean ${near.slice(0, 3).map((n) => `'${segs[0]}::${n}'`).join(', ')}?`, e);
+      }
+      // Only when the first segment is not a type in scope: `E::C` is a variant of an enum, not
+      // a module, and its own suggestion comes further down. A one-letter member is not a typo
+      // signal either - every short name in every module is one edit away.
+      if (segs.length === 2 && segs[1].length >= 3 && !this.structs.has(this.typeName(segs[0])) && !this.enums.has(this.typeName(segs[0])) && !this.genericTypes.has(this.typeName(segs[0])) && !this.aliases.has(this.typeName(segs[0])) && !this.traits.has(this.typeName(segs[0]))) {
+        // The module may be the mistake rather than the name inside it: a beginner writes
+        // `thread::spawn` and the thread functions live in `concurrent`. Only asked once the
+        // named module has nothing close, so a typo inside a real module still gets that
+        // module's own answer first, and the answer names the whole path.
+        const everywhere = [...Object.keys(STD), ...CONCURRENT_NAMES.map((n) => `concurrent::${n}`)];
+        const elsewhere = everywhere
+          .filter((k) => !k.startsWith(segs[0] + '::'))
+          .map((k) => ({ k, member: k.slice(k.indexOf('::') + 2) }))
+          .filter(({ member }) => nameNear(member, segs[1]))
+          .sort((a, b) => lcsLength(b.member, segs[1]) - lcsLength(a.member, segs[1]) || editDistance(a.member, segs[1]) - editDistance(b.member, segs[1]) || a.k.localeCompare(b.k));
+        if (elsewhere.length) {
+          return this.err('E0100', `unknown name '${key}'; did you mean ${elsewhere.slice(0, 3).map(({ k }) => `'${k}'`).join(', ')}?`, e);
+        }
       }
     }
     if (segs.length === 2) {
@@ -3061,6 +3096,40 @@ export class Checker {
 
 // Levenshtein with adjacent transposition (optimal string alignment): the commonest typo of
 // all, two letters swapped, costs 1 instead of 2.
+// Is `b` a name a reader could have meant by `a`? Edit distance alone misses the pairs that
+// actually get typed: `read_to_string` is five edits from `read_text`, but it is the same
+// opening word and the same intent, and no suggestion is worse than a wrong one. A shared
+// opening (four letters, or six and the same first word) or a shared `_`-separated word counts.
+function nameNear(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.includes(b) || b.includes(a)) return true;
+  const d = editDistance(a, b);
+  if (d <= 2) return true;
+  if (d <= Math.floor(Math.max(a.length, b.length) / 3)) return true;
+  let p = 0;
+  while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  const words = (s) => s.split('_').filter((w) => w.length > 2);
+  const wa = words(a), wb = words(b);
+  return (p >= 4 && wa.some((w) => wb.includes(w))) || (p >= 6 && wa[0] === wb[0]);
+}
+
+// Longest common subsequence, used only to rank suggestions: the candidate that keeps the most
+// of the name in order is the one the reader most likely meant (`read_text` over `read_link`
+// for `read_to_string`).
+function lcsLength(a, b) {
+  const row = new Array(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = 0;
+    for (let j = 1; j <= b.length; j++) {
+      const keep = row[j];
+      row[j] = a[i - 1] === b[j - 1] ? prev + 1 : Math.max(row[j], row[j - 1]);
+      prev = keep;
+    }
+  }
+  return row[b.length];
+}
+
 function editDistance(a, b) {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
   for (let j = 1; j <= b.length; j++) d[0][j] = j;
