@@ -2345,6 +2345,18 @@ function stringParamNotKept(g, fnDecl, name) {
     if (n.type === 'Closure' || n.type === 'Fn') { ok = false; return; }
     if (n.type === 'Return') { if (isP(n.value)) { ok = false; return; } walk(n.value); return; }
     if (n.type === 'Borrow') { ok = false; return; }
+    // A concatenation and a comparison READ their operands: the concat copies the bytes into a block of
+    // its own and the compare reads them, and neither keeps the pointer. Without this a helper that
+    // builds `s + ""` - the ordinary way to copy a string - answered "keeps it", and every caller above
+    // it leaked.
+    if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) {
+      for (const side of [n.left, n.right]) if (side && !isP(side)) walk(side);
+      return;
+    }
+    if (n.type === 'Interp' && Array.isArray(n.parts)) {
+      for (const part of n.parts) if (part && part.kind !== 'text' && !isP(part.expr)) walk(part.expr);
+      return;
+    }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments) && n.callee.segments.length && Array.isArray(n.args)) {
       // A QUALIFIED name is judged too. Before this the walk refused every call whose callee had more
       // than one segment - `string::byte_len(s)` included - so any helper that measured a string killed
