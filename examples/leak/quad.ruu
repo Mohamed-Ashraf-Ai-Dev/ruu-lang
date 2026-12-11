@@ -39,6 +39,7 @@ fn main() -> Result<()> {
   let n = string::parse_int(a[1])?;
   var i: int64 = 0;
   var acc: int64 = 0;
+  var bad: int64 = 0;
   while i < n {
     if mode == "named-return" {
       let s = named_return(i);
@@ -58,6 +59,19 @@ fn main() -> Result<()> {
     } else if mode == "alias-tail" {
       let s = alias_tail(i);
       acc += len(s) as int64;
+    } else if mode == "alias-check" {
+      // THE ASSERTION THE NEGATIVE CONTROL MUST BREAK: the returned bytes, compared digit for digit
+      // after the call, so a block freed on the name alone cannot pass by reading stale-but-intact
+      // memory for a short string.
+      let s = alias_return(i);
+      let want = to_string(i) + "-x";
+      if s != want { bad += 1; }
+      acc += len(s) as int64;
+    } else if mode == "named-check" {
+      let s = named_return(i);
+      let want = to_string(i) + "-x";
+      if s != want { bad += 1; }
+      acc += len(s) as int64;
     } else if mode == "local-then-int" {
       acc += local_then_int(i);
     } else {
@@ -65,7 +79,7 @@ fn main() -> Result<()> {
     }
     i += 1;
   }
-  print("acc {acc}");
+  print("acc {acc} bad {bad}");
   print("done {mode} {n}");
   return core::ok(());
 }
