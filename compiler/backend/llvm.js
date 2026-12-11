@@ -1273,6 +1273,11 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
     if (n.type === 'Field' && isP(n.object)) { mentions++; allowed++; return; }
+    // A destructuring let that takes this local as its source copies the parts out and keeps no
+    // pointer to the block, so it is a read of the whole value and the block is still this
+    // binding's to free. Without this a tuple whose only use is `let (x, y) = p` never got a free
+    // and leaked 1 block / 16 B per iteration.
+    if (n.type === 'Let' && n.pattern && n.pattern.type === 'TuplePattern' && isP(n.init)) { mentions++; allowed++; return; }
     if (n.type === 'Call' && Array.isArray(n.args)) {
       let took = false;
       const consumed = [];
@@ -2358,6 +2363,77 @@ function paramOnlyRead(g, fnDecl, name) {
   return ok;
 }
 
+// A string PARAMETER the callee never keeps: read through len, print, a comparison or a concat, or
+// handed to another callee that does not keep it either. The checker treats a string argument as a
+// borrow - a caller may read its own string after the call - so the caller still owns the block and
+// is the side that must free it. This proof is what makes that free safe: if the callee stores the
+// parameter into an aggregate, returns it, captures it or passes it to a callee that keeps it, the
+// answer is no and the caller keeps leaking, which is the safe direction.
+function stringParamNotKept(g, fnDecl, name) {
+  let ok = true;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') { ok = false; return; }
+    if (n.type === 'Return') { if (isP(n.value)) { ok = false; return; } walk(n.value); return; }
+    if (n.type === 'Borrow') { ok = false; return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 && Array.isArray(n.args)) {
+      const cn = n.callee.segments[0];
+      const sig = g.fnTypes?.get(cn);
+      n.args.forEach((a, i) => {
+        if (!isP(a)) return;
+        if (cn === 'print' || cn === 'len') return;
+        if (!(sig && sig.borrowParams && sig.borrowParams.has(i))) ok = false;
+      });
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'callee' || k === 'ty' || k === 'resolved') continue;
+        if (Array.isArray(v)) { for (const x of v) if (!isP(x)) walk(x); continue; } // the bare name was judged above
+        if (v && typeof v === 'object') walk(v);
+      }
+      return;
+    }
+    if (isP(n)) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  return ok;
+}
+
+// Every way out of the callee hands back a tuple block it built itself, so a binding that takes the
+// result can take that block instead of cloning it. Without this the callee's block is orphaned on
+// every call, and it is the second of the two blocks a returned tuple leaked: measured at 2 blocks
+// / 32 B per iteration, one from the callee and one from the clone at the binding.
+function freshTupleReturn(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return false;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's returns are its own
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  // A function whose last statement is its value has no Return node; the block's tail is the exit.
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
+  if (!rets.length) return false;
+  return rets.every((r) => !!r && r.type === 'TupleLit');
+}
+
 function freshStructReturn(g, fnDecl, depth = 0) {
   if (!fnDecl) return null;
   const r = withCtx(g, fnDecl.name, () => freshStructReturn0(g, fnDecl, depth));
@@ -2669,7 +2745,7 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
   return ok && seen > 0;
 }
 
-function onlyPlainReads(name, nodes) {
+function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
   const isS = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
@@ -2680,6 +2756,11 @@ function onlyPlainReads(name, nodes) {
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    else if (argOk && n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 && Array.isArray(n.args)) {
+      // A string handed to a callee that does not keep it is a borrow, not a transfer: the caller
+      // still owns the block, so the mention is a plain read and the scope-end free stays.
+      n.args.forEach((a, i) => { if (isS(a) && argOk(n.callee.segments[0], i)) allowed++; });
+    }
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
     else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
@@ -4638,6 +4719,16 @@ class Generator {
         if (!sig.dropStructParams || sig.dropStructParams.size !== dropStruct.size) changed = true;
         sig.dropStructParams = dropStruct;
       }
+      // A string parameter this callee never keeps: the caller owns the block and frees it at the end
+      // of its own body, so nothing here frees it. The set only grows, so the fixed point above
+      // reaches an answer.
+      const borrow = new Set(sig.borrowParams ?? []);
+      f.params.forEach((pm, i) => {
+        const t = sig.params[i]?.ty;
+        if (typeName(t) !== 'string') return;
+        if (stringParamNotKept(this, f, pm.name)) borrow.add(i);
+      });
+      if (!sig.borrowParams || sig.borrowParams.size !== borrow.size) { sig.borrowParams = borrow; changed = true; }
       if (drop.size) sig.dropParams = drop;
     }
     }
@@ -5162,6 +5253,7 @@ class Generator {
       'declare void @ruu_rt_share_local(ptr)',
       'declare void @ruu_rt_local_take(ptr, ptr)',
       'declare i32 @ruu_rt_streq(ptr, ptr)',
+      'declare ptr @ruu_rt_str_dup(ptr)',
       'declare i64 @ruu_rt_len(ptr)',
       'declare i64 @ruu_rt_check_index(i64, i64, ptr, i32, i32)',
       'declare i64 @ruu_rt_intop(i32, i64, i64, ptr, ptr, i32, i32)',
@@ -6366,6 +6458,7 @@ class FnGen {
   run(f, sigOverride = null) {
     this.file = f.file ?? 'main.ruu';
     this.curFn = f;
+    this.strStored = new Set(); // strings already stored into an aggregate in this body
     this.g._ctx = [f.name];
     this.enterCall(f);
     this.sig = sigOverride ?? this.g.fnTypes.get(f.kind === 'method' ? `${f.owner}::${f.name}` : f.name);
@@ -6572,7 +6665,7 @@ class FnGen {
       if (st.type !== 'Let' || st.pattern || !st.init || st.shield || typeof st.name !== 'string') continue;
       (this.letNodes ??= new Map()).set(st.name, st);
       const rest = stmts.slice(i + 1);
-      st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest);
+      st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest, (cn, i) => !!this.g.fnTypes?.get(cn)?.borrowParams?.has(i));
       st.ownedVecLet = ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest);
       // The header is one allocation with no elements in it, so whether it may be freed has
       // nothing to do with the element type: a fresh Vec::new() that is only used through the
@@ -6671,6 +6764,49 @@ class FnGen {
           st.freeStructFields = st.freeStructFields.filter((f) => !idxs.has(f.index));
         }
         if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, 'lit:' + (st.init.ty?.name ?? '-'), 'fields=' + JSON.stringify(st.freeStructFields));
+      }
+      // A tuple is a block as well: `let p = (a, b)` clones the value into a block of its own, and
+      // when every part is a copy that block is the whole value. Nothing freed it, so a tuple
+      // binding leaked its block every pass - measured at 1 block / 16 B per iteration for a local
+      // and 2 / 32 when the tuple comes back from a call, where the callee's block is the second.
+      {
+        const tt = st.init?.ty?.k === 'tuple' ? st.init.ty : null;
+        const primPart = (e) => !!e && e.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(e) ?? ''));
+        // A string part the tuple OWNS is freed with the record. It owns one when the element is a
+        // string this body built, or a local the store moved into the tuple - a store of a non-copy
+        // value is a move, so the checker has already refused any later read of that local (E0700).
+        // A string literal is a static pointer and never owned; a field or an index is not covered
+        // here and keeps the old behaviour, which is to leak rather than to free somebody's bytes.
+        // A Path is accepted here where assignedOwnedStringField rejects one for a struct field, and
+        // the difference is real rather than an oversight: a store into a tuple literal is a move, so
+        // the checker refuses any later read of the source (E0700), while an assignment into a struct
+        // field can leave the source still owning its string. A parameter that is stored the same way
+        // reaches the same case, and on an early exit its slot is skipped with every other string
+        // field free, because the block may still hold the string it was built with: measured on
+        // tuple_string_param, no double free and no free, so the permissive reading costs a leak and
+        // not the caller's block.
+        const stringPart = (el, ty) => {
+          if (typeName(ty) !== 'string' || !el) return null;
+          // A literal is static bytes: the record is still the binding's to free, the characters are
+          // not, so it counts as an acceptable part with nothing to release.
+          if (el.type === 'StringLit') return 'static';
+          if (el.type === 'Path' && el.segments && el.segments.length === 1) return 'owned';
+          return freshStringValue(this.g, this.curFn, el, 0) ? 'owned' : null;
+        };
+        if (tt && Array.isArray(tt.elems) && tt.elems.length
+            && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, null, null)) {
+          const elems = st.init.elems ?? [];
+          const slots = [];
+          let all = true;
+          tt.elems.forEach((e, i) => {
+            if (primPart(e)) return;
+            const sp = stringPart(elems[i], e);
+            if (sp === 'static') return;
+            if (sp === 'owned') { slots.push({ index: i, kind: 'string' }); return; }
+            all = false;
+          });
+          if (all) { st.freeTupleAtEnd = true; st.freeTupleStringSlots = slots; }
+        }
       }
       // A `var` whose value is replaced inside the block. markFreeLets refuses a local that is
       // assigned, so nothing ever frees what it held before: the value it replaced is leaked on
@@ -7248,7 +7384,16 @@ class FnGen {
             ? s.init.callee.segments.join('::') : null;
           const freshStructCall = !!callName && (
             (s.init.callee.segments.length === 1 && !!freshStructReturn(this.g, this.g.fnByName?.get(callName)))
-            || !!ownedAggReturn(callName, v0.ty, isAggType));
+            || !!ownedAggReturn(callName, v0.ty, isAggType)
+            // A callee that hands back a tuple block it built itself: the binding takes that block,
+            // because cloning it orphans the callee's and that orphan is half of the tuple leak.
+            || (s.init.callee.segments.length === 1 && freshTupleReturn(this.g, this.g.fnByName?.get(callName)))
+            // A call whose result is a tuple hands back a block the caller owns: the return path
+            // clones any aliased aggregate, so every tuple that leaves a callee is fresh. An
+            // indirect call cannot name its callee, and without this the binding clones the block
+            // the callee just built and orphans it - measured at 1 block / 16 B per call through a
+            // function value, and 2 blocks per joint per solver iteration in the physics step.
+            || !!(v0.ty && v0.ty.k === 'tuple'));
           // A field moved out of a local struct this block owns: the binding takes the block. The
           // checker has already decided this is a move (a read of the field afterwards is E0700), and
           // cloning here would leave the struct owning a block nobody frees while the binding owns a
@@ -7332,6 +7477,12 @@ class FnGen {
           const bco = (cn, i) => borrowClearedAt(this.g, cn, i);
           this.frees().push({ name: s.name, structFields: ownedStructFieldFreesFromType(this.g, s.freeOwnedCopy, s.name, ownScope, bco), borrowCleared: true });
         }
+        // A tuple whose parts are all copies owns nothing but its own block, so the block is the
+        // whole free. It is pushed before the string branch because a tuple is never a string.
+        // A tuple whose parts are copies owns only its block; one that holds an owned string owns
+        // that string too, and the field frees run before the block, the same order the struct path
+        // uses, so a skipped free can only ever leak.
+        if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
@@ -7489,6 +7640,14 @@ class FnGen {
       this.ins(`  ${val} = load ${lty}, ptr ${addr}`);
       this.bindLocal(el.name, this.maybeClone(placeRead(new V(lty, val, typeName(elTy), elTy)))); // the tuple may be a live place
     });
+    // The parts are copied out, so the block they came from is dead here. When the source is a
+    // block this statement built - a tuple literal, or a call whose result type is a tuple, which
+    // the return path always hands back fresh - nothing else holds it, and nothing freed it: every
+    // destructuring let leaked one block, which is what made fmath's cos and sin leak 16 B per call
+    // through `let (n, y) = rem_pio2(x)`. A source that is a live place is owned by its binding and
+    // keeps its free there.
+    const built = !!s.init && (s.init.type === 'TupleLit' || s.init.type === 'Call');
+    if (built && v.lty === 'ptr') this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
   }
 
   // `for i in lo..hi` mirrors the interpreter: an unchecked +1 step, so reaching the
@@ -8378,6 +8537,26 @@ FnGen.prototype.storeSlot = function (ptrText, index, v, node) {
   this.ins(`  store ${v.lty} ${v.text}, ptr ${addr}`);
 };
 
+// A string that goes into an aggregate for the SECOND time is copied, so each aggregate owns its
+// own block instead of two of them sharing one buffer with no owner between them. The first store
+// keeps the binding's own block: the string was built by the binding and moving it into the first
+// aggregate is what the ownership rule already does.
+// todo-01M9DNXXPFP9R7F84NXA54ZZPJ. Scope: tuple and array literals, the two places the emitter
+// stores an element into a fresh block. A string stored into a struct field or pushed into a Vec
+// is not covered here and the commit body says so.
+FnGen.prototype.storeElemCopy = function (el, v) {
+  if (!el || el.type !== 'Path' || !el.segments || el.segments.length !== 1) return v;
+  if (v.lty !== 'ptr' || v.ruuTy !== 'string') return v;
+  const name = el.segments[0];
+  // One name, one binding, per function body: a name reused in a nested block is read as the same
+  // binding, which can only copy earlier than needed (a cost, never a wrong answer).
+  const seen = (this.strStored ??= new Set());
+  if (!seen.has(name)) { seen.add(name); return v; }
+  const r = this.reg();
+  this.ins(`  ${r} = call ptr @ruu_rt_str_dup(ptr ${v.text})`);
+  return new V('ptr', r, 'string', v.ty);
+};
+
 FnGen.prototype.exprInner = function (e) {
   switch (e.type) {
     case 'IntLit': {
@@ -8484,6 +8663,7 @@ FnGen.prototype.exprInner = function (e) {
         let v = this.expr(el);
         if (ty.elems[i] && ty.elems[i].k === 'opt') v = this.wrapOpt(v, el, ty.elems[i]);
         v = this.maybeClone(v);
+        v = this.storeElemCopy(el, v);
         this.storeSlot(ptr, i, v, el);
       });
       return new V('ptr', ptr, null, ty);
@@ -8500,6 +8680,7 @@ FnGen.prototype.exprInner = function (e) {
         let v = this.expr(el);
         if (ty.elem && ty.elem.k === 'opt') v = this.wrapOpt(v, el, ty.elem);
         v = this.maybeClone(v);
+        v = this.storeElemCopy(el, v);
         this.storeSlot(ptr, i, v, el);
       });
       return new V('ptr', ptr, null, ty);
@@ -12401,6 +12582,17 @@ char* ruu_rt_append_local_take(void* state, const char* before, const char* suff
 }
 
 int32_t ruu_rt_streq(const char* a, const char* b) { return strcmp(a, b) == 0; }
+
+// A string's own block, holding the same bytes and the same NUL, so the copy can be freed
+// independently of the original. The allocation is exactly strlen+1 bytes: a Ruu string has no
+// header in front of its characters, which is why the number a caller measures is len+1 and not
+// len+1 plus a prefix.
+char* ruu_rt_str_dup(const char* s) {
+  size_t n = strlen(s);
+  char* d = (char*)ruu_rt_alloc((int64_t)(n + 1));
+  memcpy(d, s, n + 1);
+  return d;
+}
 
 // len() counts code points, as the interpreter does, not bytes.
 int64_t ruu_rt_len(const char* s) {

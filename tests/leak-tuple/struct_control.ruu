@@ -1,0 +1,10 @@
+// Control: a scalar-only struct local, already owned and already freed. It must not move, or the
+// change reached into a path that already worked.
+struct Q { x: float64, y: float64 }
+
+fn main() {
+  var acc: float64 = 0.0;
+  var i: int64 = 0;
+  while i < 2000 { let q = Q { x: acc, y: acc }; acc = q.x + 1.0; i += 1; }
+  print(to_string(acc as int64));
+}
