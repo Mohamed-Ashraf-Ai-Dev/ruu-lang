@@ -74,6 +74,20 @@ fi
 
 SHIM=$(node --input-type=module -e "import {hostShim} from './tests/_shim.js'; const s=hostShim(); if(!s) process.exit(3); console.log(s)" 2>/dev/null)
 [ -n "${SHIM:-}" ] || { echo "::error::$label: no host shim: zig is not on this runner, so nothing was measured"; exit 1; }
+
+# The mapping classifier that every memory share is computed with proves itself here too, so a token that
+# starts matching part of a longer name is caught on every dispatch and not only on a probe run. "ion"
+# inside "region space" filed the ART Java heap as graphics-driver memory on run 48727809542 and the split
+# reported 93 per cent of the growth in a mapping that had not grown.
+if [ -f .github/ci/pss-split.py ]; then
+  python3 .github/ci/pss-split.py --selftest \
+    || { echo "::error::$label: the mapping classifier's fixture failed, so every memory share this tree prints would name the wrong mapping"; exit 1; }
+elif [ "$probe" = "require" ]; then
+  echo "::error::$label: head tree, and it has no .github/ci/pss-split.py, so the mapping classifier was never checked"
+  exit 1
+else
+  echo "== $label: comparison tree (role: skip), no .github/ci/pss-split.py, so the mapping classifier is not checked for this tree - this is a SKIP, not a pass"
+fi
 echo "== $label ($(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)) root $ROOT shim $SHIM"
 
 cc -shared -fPIC -O2 -o /tmp/mtrack_live.so tools/leak/mtrack_live.c -ldl \

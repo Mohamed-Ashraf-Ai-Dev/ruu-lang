@@ -35,6 +35,30 @@ MIN_FRAME_SPAN = 200          # frames the two samples must be apart
 MAX_PART_OVER_TOTAL_KB = 1    # rounding slack between the parts and the whole
 DRIVER_TOKENS = ("kgsl", "mali", "gralloc", "dmabuf", "dma_heap", "ion", "/dev/dri", "nvmap")
 ALLOC_TOKENS = ("[anon:scudo", "[anon:libc_malloc", "[anon:gwp_asan")
+JAVA_TOKENS = ("[anon:dalvik", "[anon:art")
+
+
+def has_token(low, tok):
+    """A token matches only where it is not part of a longer word.
+
+    Plain substring matching filed the ART Java heap as graphics-driver memory: "ion" is inside
+    "regION space", so [anon:dalvik-main space (region space)] matched a driver token and the split
+    reported 93 per cent of a run's growth in the graphics driver when no driver mapping had grown at
+    all. A matcher that matches more than it means is the defect this tree keeps finding, so every
+    token is checked against the characters either side of it: a letter on either side means the token
+    is part of a longer word and does not match. mali inside a longer name, ion inside region, and any
+    token a future device names differently are all caught here rather than in a printed share.
+    """
+    start = 0
+    while True:
+        i = low.find(tok, start)
+        if i < 0:
+            return False
+        before = low[i - 1] if i > 0 else " "
+        after = low[i + len(tok)] if i + len(tok) < len(low) else " "
+        if not before.isalpha() and not after.isalpha():
+            return True
+        start = i + 1
 
 
 def die(msg):
@@ -209,11 +233,13 @@ def category(header):
     low = header.lower()
     if "[heap]" in low:
         return "heap"
-    if any(t in low for t in ALLOC_TOKENS):
+    if any(has_token(low, t) for t in ALLOC_TOKENS):
         return "alloc"
     if "[stack" in low:
         return "stack"
-    if any(t in low for t in DRIVER_TOKENS):
+    if any(has_token(low, t) for t in JAVA_TOKENS):
+        return "java"
+    if any(has_token(low, t) for t in DRIVER_TOKENS):
         return "driver"
     # The mapping header is "start-end perms offset dev inode [name]"; a sixth field is the name.
     fields = header.split(None, 5)
@@ -228,6 +254,51 @@ def category(header):
 # The page size comes from the device, never from a constant: statm counts pages, and the ps16k image this
 # project also runs on has 16 KB pages, where a hard-coded 4 KB would put every statm figure at a quarter of
 # its real value and make the growth comparison meaningless. An unreadable value refuses.
+# The fixture: a mapping name is classified as declared, or the classifier is wrong. It is a fixture and
+# not a comment because the recomputation being right today does not stop the next token from matching
+# something it should not. The case that broke: [anon:dalvik-main space (region space)] was filed as
+# graphics-driver memory because "ion" is inside "region", so a run's growth was reported 93 per cent in
+# the driver when no driver mapping had grown. Every token is checked the same way, and real driver
+# mappings are in the list so a matcher that matches nothing at all fails here too.
+SELFTEST = [
+    ("12c00000-2ac00000 rw-p 00000000 00:00 0   [anon:dalvik-main space (region space)]", "java"),
+    ("40093000-40098000 rw-p 00000000 00:00 0   [anon:dalvik-large object space allocation]", "java"),
+    ("411c9000-411ce000 rw-p 00000000 00:00 0   [anon:dalvik-card table]", "java"),
+    ("411d0000-411d1000 rw-p 00000000 00:00 0   [anon:dalvik-non moving space]", "java"),
+    ("70000000-70001000 rw-s 00000000 00:00 0   /dev/kgsl-3d0", "driver"),
+    ("70001000-70002000 rw-s 00000000 00:00 0   /dev/mali0", "driver"),
+    ("70002000-70003000 rw-s 00000000 00:00 0   [anon:dmabuf]", "driver"),
+    ("70003000-70004000 rw-s 00000000 00:00 0   [anon:ion]", "driver"),
+    ("70004000-70005000 rw-s 00000000 00:00 0   /dev/dma_heap/system", "driver"),
+    ("70005000-70006000 rw-s 00000000 00:00 0   /dev/dri/renderD128", "driver"),
+    ("70006000-70007000 rw-p 00000000 00:00 0   [anon:scudo:primary]", "alloc"),
+    ("70007000-70008000 rw-p 00000000 00:00 0   [anon:libc_malloc]", "alloc"),
+    ("70008000-70009000 rw-p 00000000 00:00 0   /system/lib64/libc.so", "file"),
+    ("7000a000-7000b000 rw-p 00000000 00:00 0   [anon:stack_and_tls:main]", "anon_named"),
+    ("7000c000-7000d000 rw-p 00000000 00:00 0   [anon:.bss]", "anon_named"),
+    ("7000b000-7000c000 rw-p 00000000 00:00 0   ", "anon_plain"),
+]
+
+
+def selftest():
+    bad = 0
+    for header, want in SELFTEST:
+        got = category(header)
+        if got != want:
+            print("split-selftest: FAIL %r classified %s, declared %s" % (header.strip()[-72:], got, want))
+            bad += 1
+    if bad:
+        print("::error::the mapping classifier files %d of %d mapping names in the wrong category, so every "
+              "share this script prints would be a share of the wrong thing" % (bad, len(SELFTEST)))
+        print("split-selftest: %d ran, expected %d" % (len(SELFTEST), len(SELFTEST)))
+        return 1
+    print("PASS split-selftest: %d of %d mapping names classify as declared, including that "
+          "[anon:dalvik-main space (region space)] is java heap and not graphics driver memory"
+          % (len(SELFTEST), len(SELFTEST)))
+    print("split-selftest: %d ran, expected %d" % (len(SELFTEST), len(SELFTEST)))
+    return 0
+
+
 def page_kb():
     raw = os.environ.get("PAGE_BYTES", "")
     if raw == "":
@@ -255,12 +326,21 @@ def main(argv):
     for b in blocks:
         b["frame"] = frame_at_time(table, b["at"])
     # A sample taken before the probe's first stamped line or after its last has no frame of its own: the
-    # placement clamps to an end and the growth would be measured against a moment that is not the window.
-    for b in (min(blocks, key=lambda x: abs(x["frame"] - 200)), max(blocks, key=lambda x: x["frame"])):
-        if not (table[0][2] <= b["at"] <= table[-1][2]):
-            die("the %s run's sample %s was taken at device clock %d ms, outside the probe's own stamped "
-                "range of %d to %d ms, so its frame cannot be placed and the window it would define is a "
-                "clamp, not a measurement" % (tag, b["n"], b["at"], table[0][2], table[-1][2]))
+    # placement clamps to an end, and a clamp is not a measurement. Those samples are dropped and counted,
+    # not used and not fatal to the run: the sampler can be up to a second late stopping, so the last sample
+    # of a capture is the one that lands past the end, and refusing the whole run for it throws away every
+    # sample that was taken inside the window. What is never done is placing one of them by a clamp.
+    inside = [b for b in blocks if table[0][2] <= b["at"] <= table[-1][2]]
+    outside = [b for b in blocks if not (table[0][2] <= b["at"] <= table[-1][2])]
+    if outside:
+        print("split: %s %d of %d samples were taken outside the probe's stamped range of %d to %d ms and are "
+              "not used, so no sample is placed by a clamp (%s)"
+              % (tag, len(outside), len(blocks), table[0][2], table[-1][2],
+                 ", ".join("sample %s at %d" % (b["n"], b["at"]) for b in outside[:6])))
+    if len(inside) < 2:
+        die("the %s run has %d of its %d samples inside the probe's stamped range of %d to %d ms, and a growth "
+            "needs two" % (tag, len(inside), len(blocks), table[0][2], table[-1][2]))
+    blocks = inside
 
     early = min(blocks, key=lambda b: abs(b["frame"] - 200))
     late = max(blocks, key=lambda b: b["frame"])
@@ -311,6 +391,10 @@ def main(argv):
         print("split: %s %-11s %+8d %s  %5.1f%% of the growth  (%d at frame %d, %d at frame %d)"
               % (tag, c, d, unit, share, early["cats"].get(c, 0), int(early["frame"]),
                  late["cats"].get(c, 0), int(late["frame"])))
+    print("split: %s classified by mapping name on token boundaries: alloc for %s, java for %s, driver for "
+          "%s, heap and stack by name, a path as file; a token that is only part of a longer word does not "
+          "match, so region space is java heap and not driver memory"
+          % (tag, ", ".join(ALLOC_TOKENS), ", ".join(JAVA_TOKENS), ", ".join(DRIVER_TOKENS)))
     remainder = total_d - part_sum
     print("split: %s remainder %+d %s, the growth the listed mappings do not account for"
           % (tag, remainder, unit))
@@ -363,4 +447,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
+        sys.exit(selftest())
     sys.exit(main(sys.argv))
