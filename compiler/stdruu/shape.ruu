@@ -305,27 +305,17 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
         k += 1;
       }
     } else {
-      // LTR run: ligature resolution, the same walk layout_ltr uses
+      // LTR run: the same helper layout_ltr uses, so the drawn line and the shaped line agree.
+      // Default ignorables are dropped here, before the shaper sees them.
+      var sub2: Vec<int64> = Vec::new();
       var k = a;
       while k < b {
-        let cp = mc[k as uint64];
-        if bidi::bidi_hidden(cp) { k += 1; }
-        else {
-          var g: int64 = 0 - 1;
-          var used: int64 = 1;
-          if k + 2 < b {
-            let g3 = lig3_gid(f, mc[k as uint64], mc[(k + 1) as uint64], mc[(k + 2) as uint64]);
-            if g3 > 0 && g3 < f.num_glyphs { g = g3; used = 3; }
-          }
-          if g < 0 && k + 1 < b {
-            let g2 = lig2_gid(f, mc[k as uint64], mc[(k + 1) as uint64]);
-            if g2 > 0 && g2 < f.num_glyphs { g = g2; used = 2; }
-          }
-          if g < 0 { g = ttf::glyph_id(f, cp); }
-          gl.push(g);
-          k += used;
-        }
+        if !bidi::bidi_hidden(mc[k as uint64]) { sub2.push(mc[k as uint64]); }
+        k += 1;
       }
+      let shaped2 = run_glyphs(f, sub2);
+      k = 0;
+      while k < shaped2.len() as int64 { gl.push(shaped2[k as uint64]); k += 1; }
     }
     ren.push(gl.len() as int64);
     rrtl.push(rtl);
@@ -450,10 +440,23 @@ fn ltr_glyphs(f: &ttf::Font, cps: &Vec<int64>) -> Vec<int64> {
   return gl;
 }
 
+// The glyphs of an LTR run: the font's own GSUB, so this file has ONE answer to "what are the
+// glyphs of this text" instead of two. The ligature walk below resolves Latin ligatures through the
+// cmap's presentation forms (U+FB00..FB04) and then the baked Amiri table; a face that has neither
+// gets one glyph per character from it, while the shaping path on the same face forms the ligatures
+// through GSUB. That is how "fi ffi fl office" came out as 10 glyphs on one path and 16 on the
+// other, and the path the kit draws was the wrong one. The walk is kept for a font with no GSUB.
+fn run_glyphs(f: &ttf::Font, cps: Vec<int64>) -> Vec<int64> {
+  let gs = gsub::find_table(f.data, 1196643650);   // 'GSUB'
+  if gs <= 0 { return ltr_glyphs(f, &cps); }
+  let gd = gsub::find_table(f.data, 1195656518);   // 'GDEF'
+  return gsub::shape_arabic(f.data, gs, gd, f, cps, gsub::lang_tag("ar"));
+}
+
 // Draw a left-anchored LTR line (same TTF pipeline; no shaping, no mirroring).
 pub fn layout_ltr(f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64) -> Vec<int64> {
   var out: Vec<int64> = Vec::new();   // triples: gid, x_fp, y_fp
-  let gl = ltr_glyphs(f, &codepoints(s));
+  let gl = run_glyphs(f, codepoints(s));
   let lay = ttf::gpos_place(f, &gl, px, false);
   var i: uint64 = 0;
   while i < gl.len() {
@@ -474,7 +477,7 @@ pub fn measure_ltr(f: &ttf::Font, s: string, px: int64) -> int64 {
   // body. Before this they were not: a measure leaked the codepoint Vec and the glyph Vec on every
   // call, which is 20.00 blocks / 1,412.00 B per measure on the host.
   let cps = codepoints(s);
-  let gl = ltr_glyphs(f, &cps);
+  let gl = run_glyphs(f, cps);
   let w = ttf::gpos_place(f, &gl, px, false).w;
   return w;
 }
