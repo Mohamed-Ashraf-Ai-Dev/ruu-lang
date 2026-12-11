@@ -11,6 +11,11 @@ static void *(*rcalloc)(size_t, size_t);
 static void *(*rrealloc)(void *, size_t);
 static void (*rfree)(void *);
 static int ready;
+// Every allocation this process makes, not only the ones still live at exit. The survivors line below
+// is what outlived teardown; this is the volume that went through malloc in the first place, and the
+// two are different questions. They were conflated once, in a message, and a fit was built on the
+// wrong pair of numbers as a result.
+static unsigned long long all_n, all_b;
 
 static void init(void) {
   rmalloc = dlsym(RTLD_NEXT, "malloc");
@@ -38,9 +43,9 @@ static unsigned int del(void *p) {
   }
   return 0;
 }
-void *malloc(size_t n) { if (!ready) init(); void *p = rmalloc(n); put(p, (unsigned)n); return p; }
-void *calloc(size_t a, size_t b) { if (!ready) init(); void *p = rcalloc(a, b); put(p, (unsigned)(a*b)); return p; }
-void *realloc(void *q, size_t n) { if (!ready) init(); del(q); void *p = rrealloc(q, n); put(p, (unsigned)n); return p; }
+void *malloc(size_t n) { if (!ready) init(); void *p = rmalloc(n); all_n++; all_b += n; put(p, (unsigned)n); return p; }
+void *calloc(size_t a, size_t b) { if (!ready) init(); void *p = rcalloc(a, b); all_n++; all_b += a*b; put(p, (unsigned)(a*b)); return p; }
+void *realloc(void *q, size_t n) { if (!ready) init(); del(q); void *p = rrealloc(q, n); all_n++; all_b += n; put(p, (unsigned)n); return p; }
 void free(void *p) { if (!ready) init(); del(p); rfree(p); }
 
 // WHAT THIS COUNTER ANSWERS, AND WHAT IT CANNOT SEE. The report below runs as a destructor: it is
@@ -65,6 +70,7 @@ __attribute__((destructor)) static void report(void) {
     unsigned k = s < 4096 ? s / 16 : 256;
     cnt[k]++; byt[k] += s; tot++; totb += s;
   }
+  fprintf(stderr, "ALLOC total=%llu bytes=%llu\n", all_n, all_b);
   fprintf(stderr, "LIVE total=%llu bytes=%llu\n", tot, totb);
   for (unsigned k = 0; k < 257; k++)
     if (cnt[k]) fprintf(stderr, "LIVE size=%u count=%llu bytes=%llu\n", k == 256 ? 99999 : k*16, cnt[k], byt[k]);
