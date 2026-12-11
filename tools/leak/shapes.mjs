@@ -14,6 +14,11 @@ export const SHAPES = [
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
   { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
+ // A CONTAINER BUILT FROM AN ARRAY LITERAL. Vec::from allocates a block per element, so the elements
+ // and the fields they own are the binding's to free - and were not: 1 block per element per
+ // iteration with nothing owned in the shape at all, 3 blocks / 64 B with an owned Vec field. The
+ // free is the element walk push already had, reaching one more initializer shape.
+ { shape: 'from-owned-vec', expect: 'freed', src: 'examples/leak/copy_struct_owned_vec.ruu', args: (k) => [String(k)], what: 'a Vec::from of struct literals: the container frees the element blocks it allocated and the fields they own (was 3 blocks / 64 B per iteration before the element walk reached this initializer)' },
   // A DECLARED LEAK HAS A KIND, because a floor on a per-iteration rate is a claim that the growth
   // is linear in iterations and nothing used to say which rows that is true of. Two kinds:
   //   shape: 'linear'  - the cost grows with the loop. The row asserts a per-iteration floor

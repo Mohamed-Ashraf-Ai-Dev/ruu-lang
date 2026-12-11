@@ -332,6 +332,23 @@ function isFreshVecNewInit(init) {
   const seg = init.callee.segments ?? [];
   return seg.length === 2 && seg[0] === 'Vec' && seg[1] === 'new' && (init.args ?? []).length === 0;
 }
+// The elements of a `Vec::from([a, b, ...])` whose array literal is written out in this block, or
+// null when the initializer is not that shape or any element is not a struct literal. The container
+// allocates a block of its own for every element it takes, so those blocks and the fields they own
+// are the binding's to free exactly as a pushed element's are - the same walk, one more initializer
+// shape. An element that is not a literal (a call, a path, an index) is refused: the block would
+// belong to whoever built it.
+function vecFromLitElems(init) {
+  if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return null;
+  const seg = init.callee.segments ?? [];
+  if (seg.length !== 2 || seg[0] !== 'Vec' || seg[1] !== 'from') return null;
+  const args = init.args ?? [];
+  if (args.length !== 1) return null;
+  const arr = args[0];
+  if (!arr || arr.type !== 'ArrayLit' || !Array.isArray(arr.elems)) return null;
+  if (!arr.elems.every((e) => e && e.type === 'StructLit')) return null;
+  return arr.elems;
+}
 // The whitelist for a Vec<Vec<scalar>> local that owns its elements: only push, len and
 // is_empty may mention it, and every push argument must be a Vec this block owns outright - a
 // fresh Vec::new() expression, or a local declared in the same block with a fresh Vec init that
@@ -6710,7 +6727,12 @@ class FnGen {
       // A Vec<S> of scalar-only structs whose every push is a struct literal: each element is a
       // fresh private block, so the elements are freed one by one before the buffer and header.
       const elemName = vecOfScalarStructName(this.g, st.ty);
-      if (elemName && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+      // The same walk for a container built by `Vec::from([literal, ...])`: the container allocates a
+      // block per element exactly as a push does, so the elements are the binding's to free under the
+      // same reads-only proof. Without this a Vec::from of plain scalar structs leaks one block per
+      // element per iteration with nothing owned in the shape at all.
+      const fromLits = vecFromLitElems(st.init);
+      if (elemName && (isFreshVecNewInit(st.init) || fromLits) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
         st.freeVecElemsAtEnd = onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemName, true).ok;
       }
       // A Vec<S> whose element struct owns array fields: the element block is not the whole value
@@ -6726,7 +6748,7 @@ class FnGen {
           elemOwnNames = elemOwn.fields.map((f) => all[f.index]?.name).filter((x) => typeof x === 'string');
         } catch { elemOwnNames = null; }
       }
-      if (elemOwn && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
+      if (elemOwn && (isFreshVecNewInit(st.init) || fromLits) && !assignsName(st.name, tail ? [rest, tail] : rest)
         && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames, this).ok) {
         st.freeVecElemFieldsAtEnd = elemOwn.fields;
       }
