@@ -105,7 +105,7 @@ if (checkOnly) {
   } else if (r.status === 0) ok('tool exit', '0');
   else {
     fail('tool exit', `exit ${r.status} - ${
-      r.status === 1 ? 'a shape is over the bar, which is a regression'
+      r.status === 1 ? 'a row is a program red, a declaration is stale, or a row did not run'
         : r.status === 2 ? 'the reader refused to answer, which is a red and never a skip'
           : 'the tool did not finish'}; the whole output is at ${logPath}`);
   }
