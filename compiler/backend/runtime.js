@@ -3409,11 +3409,11 @@ function platformName() {
 
 const osNatives = {
   'os::args': safeNative(() => {
-    if (!caps.includes('args')) throw new BadArg('os::denied', 'os::args needs the capability: run with --cap=args');
+    if (!caps.includes('args')) throw new BadArg('os::denied', 'os::args needs the capability: this program was built without the capability: rebuild with --cap=args');
     return { $vec: globalThis.ruuHost ? (globalThis.ruuHost.args ?? []).slice() : process.argv.slice(2) };
   }),
   'os::env': safeNative((name) => {
-    if (!caps.includes('env')) throw new BadArg('os::denied', 'os::env needs the capability: run with --cap=env');
+    if (!caps.includes('env')) throw new BadArg('os::denied', 'os::env needs the capability: this program was built without the capability: rebuild with --cap=env');
     checkStr(name, 'name');
     const v = globalThis.ruuHost ? (globalThis.ruuHost.env ?? {})[name] : process.env[name];
     return v === undefined ? null : String(v);
@@ -3498,7 +3498,7 @@ const procSignal = (name) => {
 };
 const processNatives = {
   'process::run': safeNative((argv) => {
-    if (!caps.includes('spawn')) throw new BadArg('process::denied', 'process::run needs the capability: run with --cap=spawn');
+    if (!caps.includes('spawn')) throw new BadArg('process::denied', 'process::run needs the capability: this program was built without the capability: rebuild with --cap=spawn');
     const a = procArgv(argv);
     const r = nodeRequire('node:child_process').spawnSync(a[0], a.slice(1), { stdio: 'inherit' });
     if (r.error) return procStartError(a[0], r.error);
@@ -3506,7 +3506,7 @@ const processNatives = {
     return okRes(BigInt(r.status === null ? 0 : r.status));
   }),
   'process::spawn': safeNative((argv) => {
-    if (!caps.includes('spawn')) throw new BadArg('process::denied', 'process::spawn needs the capability: run with --cap=spawn');
+    if (!caps.includes('spawn')) throw new BadArg('process::denied', 'process::spawn needs the capability: this program was built without the capability: rebuild with --cap=spawn');
     const a = procArgv(argv);
     const c = nodeRequire('node:child_process').spawn(a[0], a.slice(1), { stdio: 'inherit' });
     c.on('error', () => {});
