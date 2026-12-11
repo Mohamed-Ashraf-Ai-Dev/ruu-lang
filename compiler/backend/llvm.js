@@ -1008,6 +1008,20 @@ function stringBorrowArg(g, callNode, i) {
   return cls === BORROW_READ || cls === BORROW_STORE;
 }
 
+// THE PER-ARGUMENT OWNERSHIP DECISION, IN ONE PLACE. Two emitters build a user call's arguments -
+// the direct call in call() and the indirect one through a function value - and both used to decide
+// per argument, in their own loop, whether the callee borrows the value. A free armed in one of those
+// loops and not the other is armed for some call shapes and not others with nothing in the numbers to
+// say which, so the decision lives here and both loops ask it.
+//
+// `vals` is one entry per argument, in call order: { i, v, fresh } where `fresh` was read BEFORE
+// coerceForTarget/maybeClone, because both return new values and drop the mark. It returns the texts
+// whose block the caller releases after the call returns. Empty today: this commit only moves the
+// decision, it does not arm anything.
+function argFreesAfterCall(g, callNode, vals) {
+  return [];
+}
+
 function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null) {
   return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField));
 }
@@ -10252,10 +10266,12 @@ FnGen.prototype.call = function (e) {
     const args = [`${selfP.lty} ${recv}`, ...rest].join(', ');
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      for (const t of argFreesAfterCall(this.g, e, argVals)) this.ins(`  call void @ruu_rt_free(ptr ${t})`);
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    for (const t of argFreesAfterCall(this.g, e, argVals)) this.ins(`  call void @ruu_rt_free(ptr ${t})`);
     return new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
   }
   if (t.fn && (t.fn.startsWith('core::') || t.fn.startsWith('reflect::')) && !this.g.fnTypes.get(t.fn) && CORE_LOWERED.has(t.fn)) return this.coreCall(e, t.fn);
@@ -10344,17 +10360,20 @@ FnGen.prototype.call = function (e) {
       throw new UnsupportedByBackend('llvm', e, `no function is compiled for '${t.fn}' (a Vec constructor or a std call this backend does not handle)`);
     }
     if (sig.cabi) return this.cCall(sig, e);
+    const argVals = [];
     const args = sig.params.map((p, i) => {
       const argNode = e.args[i];
       const prevBorrow = this.nonRetainingRead;
       if (argNode && argNode.type === 'Path' && stringBorrowArg(this.g, e, i)) this.nonRetainingRead = true;
       let v = this.expr(e.args[i]);
+      const argFresh = !!v.fresh;
       this.nonRetainingRead = prevBorrow;
       // Passing a plain value where the parameter is ?T wraps it as some; a concrete
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       const aliasedArg = !!v.aliased;
       v = this.maybeClone(v); // by-value arguments are copies
+      argVals.push({ i, v, fresh: argFresh });
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
         // only use: a Vec::new()/from() expression, or a local made by one (or by an S0 copy) that is never
