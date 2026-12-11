@@ -116,7 +116,7 @@ const EXPECTED = [
   [
     "compiler/backend/llvm.js",
     "syn.type",
-    "SILENT",
+    "CAUGHT",
     1
   ],
   [
@@ -134,7 +134,7 @@ const EXPECTED = [
   [
     "compiler/interpreter/interpreter.js",
     "p.type",
-    "SILENT",
+    "CAUGHT",
     1
   ],
   [
@@ -212,7 +212,7 @@ const EXPECTED = [
   [
     "compiler/semantic/checker.js",
     "p.type",
-    "SILENT",
+    "CAUGHT",
     1
   ],
   [
@@ -260,7 +260,7 @@ const EXPECTED = [
   [
     "compiler/semantic/ownership.js",
     "t.k",
-    "SILENT",
+    "CAUGHT",
     1
   ],
   [
@@ -272,7 +272,7 @@ const EXPECTED = [
   [
     "compiler/types/types.js",
     "a.k",
-    "SILENT",
+    "CAUGHT",
     1
   ],
   [
