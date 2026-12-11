@@ -625,3 +625,26 @@ contract sites, reusing the expression that file already builds its keys from at
 6371), and wasm followed with no edit of its own because it emits through llvm's `Generator` - a
 claim the fixtures confirm rather than the import graph. The table above is the state after that fix,
 and the free-function rows are the check that the fallback still prints the bare name.
+
+## The two js divergences this lane owns
+
+Measured 2026-12-11 on the rebased tip, hand-written fixtures so a change to the generator's draw
+cannot lose them, asserted by `tests/js_divergences.test.js`:
+
+| program | interpreter | llvm | wasm | js |
+| --- | --- | --- | --- | --- |
+| a trait object built from an `int32` (`tests/jsdiv/trait_primitive.ruu`) | `i32 7`, exit 0 | build refused, located `E-BACKEND` at the `&n` | same refusal | builds, runs, exit 1, no stdout, `[internal] no implementation of 'show' for this value` |
+| a `move` closure that assigns to its capture (`tests/jsdiv/move_capture.ruu`) | `11` then `12`, exit 0 | `11` then `12`, exit 0 | `11` then `12`, exit 0 | builds, runs, exit 1, no stdout, `Assignment to constant variable.` |
+
+Both are the same class: js disagrees with the other three in the direction that hides a program
+error. The first is worse than a refusal - llvm and wasm stop the program at build, which the author
+sees before shipping, while js accepts it and dies inside its own runtime after it. The second is a
+Ruu program dying with a message from the host language: no `runtime error [code]`, no position, no
+Ruu framing at all.
+
+Each is pinned twice. A property that stays true after the fix (js may never print an answer the
+interpreter did not, and may never print a partial answer and then fail) and the current measured
+behaviour, which is meant to be turned over by the fix. The first divergence is also in
+`tools/indep/known.mjs` as `js-primitive-trait-object`, which is what keeps the generated corpus
+green while it is live; the fixture here is the hand-written witness for the same defect, and it
+carries the refusal's position derived from the fixture rather than copied.
