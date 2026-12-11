@@ -1,0 +1,16 @@
+// A local handed to a helper whose body measures it through a QUALIFIED native. Before the rule, the
+// walk refused every callee with more than one segment, so this chain answered "may keep it" and the
+// local was never freed.
+fn measure(s: string) -> int64 { return string::byte_len(s) as int64; }
+fn outer(s: string) -> int64 { return measure(s); }
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < NNNN {
+    let t = to_string(i);
+    acc = acc + outer(t);
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}
