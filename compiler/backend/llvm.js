@@ -1502,6 +1502,83 @@ function fieldElementsBuiltHere(name, field, nodes) {
   return ok;
 }
 
+// A tuple binding owns its block; a struct field that received it by copy BORROWS the pointer; the
+// binding frees at the end of the block when the struct that received it does not escape the same
+// block. Written down here because the next person to widen the veto needs it first:
+// `onlyFieldReadsOrDroppedArg` refuses a store into an aggregate because the old block may be
+// visible somewhere else. For a tuple field that visibility is a borrowed pointer into a block this
+// same block still owns, so the free is safe exactly while two things hold - the struct does not
+// escape (a return, a store into another aggregate, a callee that keeps it), and the struct's own
+// free list does not free the field, which would free the block twice. The escape case is the one
+// that turns this from a leak into a use-after-free, so both checks are required, not defensive.
+// tests/leak-tuple/tuple_field_escape.ruu is the case that fails when the first check is removed.
+function tupleStoredOnlyIntoNonEscapingLiteral(g, name, nodes) {
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  // A mention is a Path, not any string: `h.t.0` carries the field name 't' as a string, and a
+  // string match would read every field access on a struct with a field called `t` as a use of the
+  // tuple binding `t`. That is how this rule first read the accumulator line as an escape.
+  const mentions = (n) => {
+    const seen = new Set();
+    const walk = (x) => {
+      if (!x || typeof x !== 'object' || seen.has(x)) return false;
+      seen.add(x);
+      if (Array.isArray(x)) return x.some(walk);
+      if (isP(x)) return true;
+      for (const [k, v] of Object.entries(x)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object' && walk(v)) return true;
+      }
+      return false;
+    };
+    return walk(n);
+  };
+  const list = Array.isArray(nodes) ? nodes.flat() : (nodes ? [nodes] : []);
+  let stored = 0;
+  for (const nd of list) {
+    // the binding's own declaration names it; that is not a use
+    if (nd && nd.type === 'Let' && nd.name === name && !nd.pattern) continue;
+    if (!mentions(nd)) continue;
+    // The one shape this rule adds: a struct literal taking the binding by copy into one field.
+    const lit = (nd && nd.type === 'Let' && !nd.pattern && nd.name && nd.init && nd.init.type === 'StructLit') ? nd : null;
+    const took = lit ? (lit.init.fields ?? []).filter((f) => f && isP(f.value)) : [];
+    if (took.length === 1) {
+      // A statement that both stores the binding into one field and reads it somewhere else needs a
+      // finer answer than this rule gives, so it refuses.
+      if ((lit.init.fields ?? []).some((f) => f !== took[0] && mentions(f))) return false;
+      // The struct escapes when a LATER statement uses it in a way that is not a field read: a
+      // return, a store into another aggregate, a callee that keeps it. Its own declaration names
+      // it, so the declaration is not part of the question.
+      const later = list.filter((x) => x !== lit && !(x && x.type === 'Let' && x.name === lit.name && !x.pattern));
+      const usesOfStruct = later.filter((x) => {
+        const seen = new Set();
+        const walk = (y) => {
+          if (!y || typeof y !== 'object' || seen.has(y)) return false;
+          seen.add(y);
+          if (Array.isArray(y)) return y.some(walk);
+          if (y.type === 'Path' && y.segments && y.segments.length === 1 && y.segments[0] === lit.name) return true;
+          for (const [k, v] of Object.entries(y)) {
+            if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+            if (v && typeof v === 'object' && walk(v)) return true;
+          }
+          return false;
+        };
+        return walk(x);
+      });
+      if (usesOfStruct.length && !onlyFieldReadsOrDroppedArg(g, lit.name, usesOfStruct, null, null)) return false;
+      // The struct must not free the field either, or the block is freed twice.
+      const idx = (lit.init.fields ?? []).indexOf(took[0]);
+      const frees = ownedStructFieldFrees(g, lit.init.ty?.name, lit.init.fields, lit.name, list, null);
+      if (frees.some((f) => f.index === idx)) return false;
+      stored++;
+      continue;
+    }
+    if (took.length > 1) return false;
+    if (onlyFieldReadsOrDroppedArg(g, name, [nd], null, null)) continue;
+    return false;
+  }
+  return stored > 0;
+}
+
 function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared, proofBacked = false) {
   let info;
   try { info = g.structInfo(tyName); } catch { return []; }
@@ -1541,7 +1618,11 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // non-scalar element type), so it is asked here rather than reimplemented. Without it the
       // literal path refused every Vec field built by push and freed nothing at all: the same
       // struct with a call in the middle leaked 536 B an iteration less than this one.
-      if (!isFreshVecNewInit(src) && !proofBacked && !(src.type === 'Path' && freshFieldValue(g, src, 0))) return;
+      // A Vec MOVED into the field: the checker refuses any later read of the source (E0700), so the
+      // binding gave the block up and the field is the only owner left. A Vec copied into the field
+      // is a different block and stays out of this rule, which is what freshFieldValue decides.
+      const movedIn = src.type === 'Path';
+      if (!isFreshVecNewInit(src) && !proofBacked && !movedIn && !(src.type === 'Path' && freshFieldValue(g, src, 0))) return;
       // A Vec of structs whose elements own array fields: the element block is not the whole value,
       // so the field needs the element-fields free. The proof has to be stronger than for a Vec of
       // scalars, because an element built somewhere else would have its fields freed here: the field
@@ -1606,6 +1687,17 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       if (!src || src.type !== 'Path' || !Array.isArray(src.segments) || src.segments.length !== 1) return;
       if (usesNameAsPath(nodes, src.segments[0])) return;
       out.push({ index, kind: 'closure' });
+      return;
+    }
+    // A tuple is a block of its own, allocated where the literal that built it was written. A tuple
+    // LITERAL in the field is therefore this block's to free, and the struct's own free did not
+    // reach it: the fixture read 1.00 block / 16.00 B per iteration at edc66974. A tuple arriving
+    // as a path is a borrowed pointer into a block a binding still owns, so it is NOT freed here -
+    // that free belongs to the binding, and freeing it from both places is a double free.
+    if (t && t.k === 'tuple') {
+      if (!Array.isArray(t.elems) || !t.elems.length) return;
+      if (!t.elems.every((e) => e && (e.k === 'prim' || e.k === 'enum'))) return;
+      if (src.type === 'TupleLit') out.push({ index, kind: 'tuple' });
       return;
     }
     // A string field the block itself filled: one predicate decides both the veto above and this
@@ -6780,7 +6872,7 @@ class FnGen {
       // binding leaked its block every pass - measured at 1 block / 16 B per iteration for a local
       // and 2 / 32 when the tuple comes back from a call, where the callee's block is the second.
       {
-        const tt = st.init?.ty?.k === 'tuple' ? st.init.ty : null;
+            const tt = st.init?.ty?.k === 'tuple' ? st.init.ty : null;
         const primPart = (e) => !!e && e.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(e) ?? ''));
         // A string part the tuple OWNS is freed with the record. It owns one when the element is a
         // string this body built, or a local the store moved into the tuple - a store of a non-copy
@@ -6804,7 +6896,8 @@ class FnGen {
           return freshStringValue(this.g, this.curFn, el, 0) ? 'owned' : null;
         };
         if (tt && Array.isArray(tt.elems) && tt.elems.length
-            && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, null, null)) {
+            && (onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, null, null)
+              || tupleStoredOnlyIntoNonEscapingLiteral(this.g, st.name, stmts))) {
           const elems = st.init.elems ?? [];
           const slots = [];
           let all = true;
@@ -7105,6 +7198,10 @@ class FnGen {
         // today (the predicate matches `name.field`, never `name.inner.field`), so this changes no
         // behaviour - it keeps the rule true by construction rather than by that coincidence.
         if (f.sub && f.sub.length) this.emitStructFieldFrees(p, f.sub, exitPath);
+        this.ins(`  call void @ruu_rt_free(ptr ${p})`);
+      } else if (f.kind === 'tuple') {
+        // A tuple field is one block, allocated where its literal was built, so the plain free is
+        // the whole of it.
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else if (f.kind === 'closure') {
         // The environment is a block with a flags word, so the plain free would leave its header
