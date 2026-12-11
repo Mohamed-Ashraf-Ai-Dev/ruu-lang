@@ -1502,6 +1502,83 @@ function fieldElementsBuiltHere(name, field, nodes) {
   return ok;
 }
 
+// A tuple binding owns its block; a struct field that received it by copy BORROWS the pointer; the
+// binding frees at the end of the block when the struct that received it does not escape the same
+// block. Written down here because the next person to widen the veto needs it first:
+// `onlyFieldReadsOrDroppedArg` refuses a store into an aggregate because the old block may be
+// visible somewhere else. For a tuple field that visibility is a borrowed pointer into a block this
+// same block still owns, so the free is safe exactly while two things hold - the struct does not
+// escape (a return, a store into another aggregate, a callee that keeps it), and the struct's own
+// free list does not free the field, which would free the block twice. The escape case is the one
+// that turns this from a leak into a use-after-free, so both checks are required, not defensive.
+// tests/leak-tuple/tuple_field_escape.ruu is the case that fails when the first check is removed.
+function tupleStoredOnlyIntoNonEscapingLiteral(g, name, nodes) {
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  // A mention is a Path, not any string: `h.t.0` carries the field name 't' as a string, and a
+  // string match would read every field access on a struct with a field called `t` as a use of the
+  // tuple binding `t`. That is how this rule first read the accumulator line as an escape.
+  const mentions = (n) => {
+    const seen = new Set();
+    const walk = (x) => {
+      if (!x || typeof x !== 'object' || seen.has(x)) return false;
+      seen.add(x);
+      if (Array.isArray(x)) return x.some(walk);
+      if (isP(x)) return true;
+      for (const [k, v] of Object.entries(x)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object' && walk(v)) return true;
+      }
+      return false;
+    };
+    return walk(n);
+  };
+  const list = Array.isArray(nodes) ? nodes.flat() : (nodes ? [nodes] : []);
+  let stored = 0;
+  for (const nd of list) {
+    // the binding's own declaration names it; that is not a use
+    if (nd && nd.type === 'Let' && nd.name === name && !nd.pattern) continue;
+    if (!mentions(nd)) continue;
+    // The one shape this rule adds: a struct literal taking the binding by copy into one field.
+    const lit = (nd && nd.type === 'Let' && !nd.pattern && nd.name && nd.init && nd.init.type === 'StructLit') ? nd : null;
+    const took = lit ? (lit.init.fields ?? []).filter((f) => f && isP(f.value)) : [];
+    if (took.length === 1) {
+      // A statement that both stores the binding into one field and reads it somewhere else needs a
+      // finer answer than this rule gives, so it refuses.
+      if ((lit.init.fields ?? []).some((f) => f !== took[0] && mentions(f))) return false;
+      // The struct escapes when a LATER statement uses it in a way that is not a field read: a
+      // return, a store into another aggregate, a callee that keeps it. Its own declaration names
+      // it, so the declaration is not part of the question.
+      const later = list.filter((x) => x !== lit && !(x && x.type === 'Let' && x.name === lit.name && !x.pattern));
+      const usesOfStruct = later.filter((x) => {
+        const seen = new Set();
+        const walk = (y) => {
+          if (!y || typeof y !== 'object' || seen.has(y)) return false;
+          seen.add(y);
+          if (Array.isArray(y)) return y.some(walk);
+          if (y.type === 'Path' && y.segments && y.segments.length === 1 && y.segments[0] === lit.name) return true;
+          for (const [k, v] of Object.entries(y)) {
+            if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+            if (v && typeof v === 'object' && walk(v)) return true;
+          }
+          return false;
+        };
+        return walk(x);
+      });
+      if (usesOfStruct.length && !onlyFieldReadsOrDroppedArg(g, lit.name, usesOfStruct, null, null)) return false;
+      // The struct must not free the field either, or the block is freed twice.
+      const idx = (lit.init.fields ?? []).indexOf(took[0]);
+      const frees = ownedStructFieldFrees(g, lit.init.ty?.name, lit.init.fields, lit.name, list, null);
+      if (frees.some((f) => f.index === idx)) return false;
+      stored++;
+      continue;
+    }
+    if (took.length > 1) return false;
+    if (onlyFieldReadsOrDroppedArg(g, name, [nd], null, null)) continue;
+    return false;
+  }
+  return stored > 0;
+}
+
 function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared, proofBacked = false) {
   let info;
   try { info = g.structInfo(tyName); } catch { return []; }
@@ -6781,7 +6858,7 @@ class FnGen {
       // binding leaked its block every pass - measured at 1 block / 16 B per iteration for a local
       // and 2 / 32 when the tuple comes back from a call, where the callee's block is the second.
       {
-        const tt = st.init?.ty?.k === 'tuple' ? st.init.ty : null;
+            const tt = st.init?.ty?.k === 'tuple' ? st.init.ty : null;
         const primPart = (e) => !!e && e.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(e) ?? ''));
         // A string part the tuple OWNS is freed with the record. It owns one when the element is a
         // string this body built, or a local the store moved into the tuple - a store of a non-copy
@@ -6805,7 +6882,8 @@ class FnGen {
           return freshStringValue(this.g, this.curFn, el, 0) ? 'owned' : null;
         };
         if (tt && Array.isArray(tt.elems) && tt.elems.length
-            && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, null, null)) {
+            && (onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, null, null)
+              || tupleStoredOnlyIntoNonEscapingLiteral(this.g, st.name, stmts))) {
           const elems = st.init.elems ?? [];
           const slots = [];
           let all = true;
