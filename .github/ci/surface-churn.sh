@@ -1,5 +1,6 @@
 #!/bin/bash
 # The surface is created once and never taken away while the app is in steady state.
+. "$(dirname "${BASH_SOURCE[0]}")/adb-cap.sh"
 #
 # This is a standing assertion, sourced by every Masrofy drive, because the defect it catches was
 # invisible in every other signal for four nights. In run 48462176229 the wrapper re-applied its
@@ -57,13 +58,13 @@ as_summary() { # label, expected in this phase, count before the phase
   [ "$ran" -eq "$exp" ] || sc_fail "$label: $ran assertions ran but this drive expects $exp. A count that does not add up means an assertion did not run, and a run where an assertion silently did not run is not a pass whatever else it printed"
 }
 
-sc_log() { adb logcat -d 2>/dev/null | tr -d '\r'; }
+sc_log() { adbt logcat -d 2>/dev/null | tr -d '\r'; }
 sc_count() { sc_log | grep -cF -- "$1"; }
 sc_say() { echo "--- $*"; }
 
 sc_fail() {
   echo "::error::$1"
-  if command -v adb >/dev/null 2>&1; then adb logcat -d > "${SHOTS:-.}/logcat-churn.txt" 2>&1 || true; fi
+  if command -v adbt >/dev/null 2>&1; then adbt logcat -d > "${SHOTS:-.}/logcat-churn.txt" 2>&1 || true; fi
   exit 1
 }
 
@@ -116,9 +117,9 @@ sc_handoff_still() { # hand-offs inside the window, oldest line in the buffer, w
 # dropped at the source keep the window readable; sc_window_covered is what makes a buffer that rolls
 # anyway a loud red instead of a quiet pass.
 sc_quiet_log() {
-  adb logcat -G 32M >/dev/null 2>&1 || true
-  adb shell setprop log.tag.chromium ASSERT >/dev/null 2>&1 || true
-  adb logcat -c >/dev/null 2>&1 || true
+  adbt logcat -G 32M >/dev/null 2>&1 || true
+  adbt shell setprop log.tag.chromium ASSERT >/dev/null 2>&1 || true
+  adbt logcat -c >/dev/null 2>&1 || true
 }
 # A frame number that exists and is above the one before it.
 sc_frame_rose() { [ -n "$1" ] && [ "$1" -gt "$2" ]; }
@@ -180,17 +181,17 @@ sc_tap() { # x, y -> 0 when the app logged a touch
   t0=$(sc_log | grep -c 'touch: window raw=')
   try=0
   while [ "$try" -lt 4 ]; do
-    if ! adb shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus | grep -q "${PKG:-com.moashraf.masrofy}"; then
-      sc_say "the app does not have focus ($(adb shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus | tr -d '\r')), bringing it to the front"
-      adb shell am start -n "${PKG:-com.moashraf.masrofy}/dev.ruu.app0.MainActivity" >/dev/null 2>&1 || true
+    if ! adbt shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus | grep -q "${PKG:-com.moashraf.masrofy}"; then
+      sc_say "the app does not have focus ($(adbt shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus | tr -d '\r')), bringing it to the front"
+      adbt shell am start -n "${PKG:-com.moashraf.masrofy}/dev.ruu.app0.MainActivity" >/dev/null 2>&1 || true
       sleep 2
     fi
-    adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
-    adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
+    adbt shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+    adbt shell wm dismiss-keyguard >/dev/null 2>&1 || true
     if [ $((try % 2)) -eq 0 ]; then
-      adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
+      adbt shell input tap "$x" "$y" >/dev/null 2>&1 || true
     else
-      adb shell input touchscreen tap "$x" "$y" >/dev/null 2>&1 || true
+      adbt shell input touchscreen tap "$x" "$y" >/dev/null 2>&1 || true
     fi
     i=0
     while [ "$i" -lt 8 ]; do
@@ -286,7 +287,7 @@ assert_surface_stable() { # label, seconds
   window_tb=$(sc_log | grep -o 'insets top=[0-9]* bottom=[0-9]*' | tail -1 \
     | sed -n 's/insets top=\([0-9]*\) bottom=\([0-9]*\)/\1 \2/p')
   root_h=$(sc_log | grep -o ' root=[0-9]*x[0-9]*' | tail -1 | sed 's/.*x//')
-  screen_h=$(adb shell wm size 2>/dev/null | tr -d '\r' | sed -n 's/.* \([0-9]*\)x\([0-9]*\)$/\2/p')
+  screen_h=$(adbt shell wm size 2>/dev/null | tr -d '\r' | sed -n 's/.* \([0-9]*\)x\([0-9]*\)$/\2/p')
   instances=$(sc_instances)
   # Run 48494316796 and 48494308465 failed this with 0 applied across 0 dispatches, on a headless
   # emulator that sent the app no insets at all in the 60 s window, while run 48493788088 with the same

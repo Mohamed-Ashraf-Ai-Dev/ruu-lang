@@ -37,6 +37,7 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+. "$(dirname "${BASH_SOURCE[0]}")/adb-cap.sh"
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 # The surface must be created once and never destroyed in steady state. Shared with the screen
@@ -65,25 +66,25 @@ beat_climbed() {
 bounded_reported() {
   wait_count 'surface destroyed while a frame was still in flight' $((d1 + 1)) 40 && return 0
   say "no bounded-wait line after CLEAR_TOP; finishing the activity on stop"
-  adb shell settings put global always_finish_activities 1 >/dev/null 2>&1
-  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1
+  adbt shell settings put global always_finish_activities 1 >/dev/null 2>&1
+  adbt shell input keyevent KEYCODE_HOME >/dev/null 2>&1
   sleep 3
-  adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
+  adbt shell settings put global always_finish_activities 0 >/dev/null 2>&1
   d1=$(count_of 'surface destroyed while a frame was still in flight')
   wait_count 'surface destroyed while a frame was still in flight' $((d1 + 1)) 20
 }
 
 fail() {
   echo "::error::$1"
-  adb logcat -d > "$SHOTS/logcat-failure.txt" 2>&1 || true
+  adbt logcat -d > "$SHOTS/logcat-failure.txt" 2>&1 || true
   exit 1
 }
 say() { echo "--- $*"; }
 
-command -v adb >/dev/null || fail "adb is not on PATH (ANDROID_HOME=$ANDROID_HOME)"
+command -v adbt >/dev/null || fail "adb is not on PATH (ANDROID_HOME=$ANDROID_HOME)"
 [ -n "$APK" ] && [ -f "$APK" ] || fail "APK is not set or does not exist: '$APK'"
 
-log() { adb logcat -d 2>/dev/null | tr -d '\r'; }
+log() { adbt logcat -d 2>/dev/null | tr -d '\r'; }
 # Every assertion below is a count of lines the app itself wrote, so a step that silently did
 # nothing cannot look like a step that passed.
 count_of() { log | grep -cF -- "$1"; }
@@ -114,7 +115,7 @@ wait_count() { # line, want (>=), seconds
   done
   return 1
 }
-pid_now() { adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}'; }
+pid_now() { adbt shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}'; }
 # The program's own frame number, from its own log line: "masrofy perf input 0 paint 350 blit 72
 # frame 7 screen 5". It only rises when a frame reached the window.
 frames_max() { log | grep -o 'frame [0-9][0-9]*' | sed 's/frame //' | sort -n | tail -1; }
@@ -135,24 +136,24 @@ render_tids() {
   # Straight out of /proc first: the thread's own name, and the task directory is its tid, so there
   # is no column to guess at. ps -T is the fallback, taking the field before the name rather than a
   # fixed column, because the column order differs between toybox versions.
-  t=$(adb shell "for d in /proc/$p/task/*; do n=\$(cat \$d/comm 2>/dev/null); [ \"\$n\" = ruu-render ] && echo \${d##*/}; done" 2>/dev/null | tr -d '\r')
+  t=$(adbt shell "for d in /proc/$p/task/*; do n=\$(cat \$d/comm 2>/dev/null); [ \"\$n\" = ruu-render ] && echo \${d##*/}; done" 2>/dev/null | tr -d '\r')
   if [ -z "$t" ]; then
-    t=$(adb shell ps -T -p "$p" 2>/dev/null | tr -d '\r' \
+    t=$(adbt shell ps -T -p "$p" 2>/dev/null | tr -d '\r' \
       | awk '$NF=="ruu-render" {for (i = 1; i <= NF; i++) if ($i == "ruu-render") print $(i - 1)}')
   fi
   printf '%s\n' "$t" | grep -E '^[0-9]+$' || true
 }
 thread_count() { render_tids | wc -l | tr -d ' '; }
 shot() {
-  adb exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null || true
+  adbt exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null || true
   [ -s "$SHOTS/$1.png" ] || fail "screencap $1 produced nothing"
 }
 sum_of() { shasum -a 256 "$SHOTS/$1.png" | cut -d' ' -f1; }
 # The beat's own text, read out of the view hierarchy: "no frame yet / 7 s / render thread alive /
 # at: ...". Empty when the beat is off the screen, which is what a presented frame does to it.
 beat_text() {
-  adb shell uiautomator dump /sdcard/lc_ui.xml >/dev/null 2>&1 || true
-  adb shell cat /sdcard/lc_ui.xml 2>/dev/null | tr -d '\r' \
+  adbt shell uiautomator dump /sdcard/lc_ui.xml >/dev/null 2>&1 || true
+  adbt shell cat /sdcard/lc_ui.xml 2>/dev/null | tr -d '\r' \
     | grep -o 'no frame yet / [0-9]* s[^"]*' | head -1
 }
 beat_seconds() { printf '%s' "$1" | sed -n 's/^no frame yet \/ \([0-9][0-9]*\) s.*/\1/p'; }
@@ -161,7 +162,7 @@ fatal_signals() { log | grep -cE 'Fatal signal|SIGSEGV|SIGABRT' || true; }
 # by surface width, so every coordinate here is logical and turned into device pixels with S and the
 # surface's own screen origin. Same arithmetic as the screen drive, which is where these widgets and
 # their positions come from.
-tap_logical() { adb shell input tap $(( $1 * S )) $(( $2 * S + OFFY )) >/dev/null 2>&1 || true; }
+tap_logical() { adbt shell input tap $(( $1 * S )) $(( $2 * S + OFFY )) >/dev/null 2>&1 || true; }
 # The program's canvas height, from its own log line: "masrofy surface 1080x2204 logical 734 ...".
 logical_h() {
   log | sed -n 's/.*masrofy surface [0-9][0-9]*x[0-9][0-9]* logical \([0-9][0-9]*\).*/\1/p' | tail -1
@@ -171,7 +172,7 @@ logical_h() {
 surface_origin() {
   local i=0 line y
   while [ "$i" -lt 6 ]; do
-    adb shell input tap 540 300 >/dev/null 2>&1 || true
+    adbt shell input tap 540 300 >/dev/null 2>&1 || true
     local look=0
     while [ "$look" -lt 8 ]; do
       line=$(log | grep -o 'rootOnScreen=[^|]*' | tail -1)
@@ -239,7 +240,7 @@ tap_proof() { # label, logical x, logical y, what it should do
 # The one setting that would make every lifecycle number here suspect: "always finish activities" makes
 # the system destroy an activity the moment it stops, so a device with it on is not a normal phone. It is
 # printed at the start of every run and a run that inherits it says so loudly.
-AFV_START=$(adb shell settings get global always_finish_activities 2>/dev/null | tr -d '\r')
+AFV_START=$(adbt shell settings get global always_finish_activities 2>/dev/null | tr -d '\r')
 say "always_finish_activities at the start of this run: ${AFV_START:-unreadable}"
 # A fresh emulator answers "null" for a setting that was never written, which is the same as 0; only a
 # written 1 makes the device not a normal phone.
@@ -250,10 +251,10 @@ esac
 
 say "install $APK"
 sc_quiet_log
-adb install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { cat "$SHOTS/install.txt"; fail "the APK did not install"; }
+adbt install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { cat "$SHOTS/install.txt"; fail "the APK did not install"; }
 cat "$SHOTS/install.txt"
 
-COMP=$(adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$PKG" 2>/dev/null | tr -d '\r' | tail -1)
+COMP=$(adbt shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$PKG" 2>/dev/null | tr -d '\r' | tail -1)
 case "$COMP" in
   */*) ;;
   *) fail "could not resolve the launch activity of $PKG (got '$COMP')" ;;
@@ -261,9 +262,9 @@ esac
 say "launch activity: $COMP"
 
 # ---------------------------------------------------------------- one program, two recreations
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
 sc_quiet_log
-adb shell am start -W -n "$COMP" > "$SHOTS/launch1.txt" 2>&1 || { cat "$SHOTS/launch1.txt"; fail "am start failed"; }
+adbt shell am start -W -n "$COMP" > "$SHOTS/launch1.txt" 2>&1 || { cat "$SHOTS/launch1.txt"; fail "am start failed"; }
 as_check_wait "the first launch draws a frame" "the app never logged a frame on the first launch" 'masrofy frame 1' 1 90
 as_check_wait "the launch cover comes down on the first launch" "the launch cover never came down on the first launch" 'splash: first frame presented, launch cover released' 1 40
 
@@ -274,7 +275,7 @@ as_check_wait "the launch cover comes down on the first launch" "the launch cove
 assert_surface_stable "steady state" 60
 
 # Screen geometry for the touch assertions, measured on the running app rather than assumed.
-SIZE=$(adb shell wm size 2>/dev/null | tr -d '\r' | awk -F': ' '/Physical size/{print $2; exit}')
+SIZE=$(adbt shell wm size 2>/dev/null | tr -d '\r' | awk -F': ' '/Physical size/{print $2; exit}')
 [ -n "$SIZE" ] || fail "wm size printed nothing, so the tap scale is unknown"
 S=$(( ${SIZE%x*} / 360 ))
 [ "$S" -ge 1 ] || fail "surface width $SIZE is narrower than the 360-wide logical canvas"
@@ -333,10 +334,10 @@ recreate() { # $1 = label
   # activities=1, HOME, relaunch, am start answered "its current task has been brought to the front",
   # the onCreate count did not move). A new instance is asserted only when one is actually created,
   # and the run says which of the two cases it was instead of claiming a recreation it did not get.
-  adb shell settings put global always_finish_activities 1 >/dev/null 2>&1
+  adbt shell settings put global always_finish_activities 1 >/dev/null 2>&1
   sleep 1
-  afv=$(adb shell settings get global always_finish_activities 2>/dev/null | tr -d '\r')
-  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  afv=$(adbt shell settings get global always_finish_activities 2>/dev/null | tr -d '\r')
+  adbt shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
   i=0
   while [ "$i" -lt 25 ]; do
     [ "$(count_of 'surface destroyed; the render thread applied the hand-off')" -gt "$d0" ] && break
@@ -346,7 +347,7 @@ recreate() { # $1 = label
   # Time for the system to finish the activity if it is going to: "always finish activities" acts on
   # the stopped activity, and the relaunch 1.4 s after HOME in run 48481757584 beat it to the task.
   sleep 4
-  adb shell am start -n "$COMP" > "$SHOTS/recreate-$label.txt" 2>&1 || true
+  adbt shell am start -n "$COMP" > "$SHOTS/recreate-$label.txt" 2>&1 || true
   # The surface coming back is asserted on the app's own cumulative counter, not on a count of log
   # lines. Run 48509540153 spent 25 s waiting for an "already running" line that the relaunch never
   # produced - the intent answered "its current task has been brought to the front" - and a count of
@@ -359,14 +360,14 @@ recreate() { # $1 = label
     [ "$(sc_churn_created)" -gt "$hc0" ] && break
     sleep 1; i=$((i+1))
   done
-  adb shell settings put global always_finish_activities 0 >/dev/null 2>&1
+  adbt shell settings put global always_finish_activities 0 >/dev/null 2>&1
   hc1=$(sc_churn_created)
   a1=$(count_of 'surface created again; the program thread is already running')
   say "recreation $label: the app's own surface-created counter $hc0 -> $hc1, the 'already running' line $a0 -> $a1, the relaunch said: $(cat "$SHOTS/recreate-$label.txt" 2>/dev/null | tr '\n' ' ')"
   if [ "$hc1" -le "$hc0" ]; then
     # A failure here is only diagnosable with the app's own log around the relaunch, so take it now
     # rather than reconstructing it from a dump taken at the end of the drive.
-    adb logcat -d -v time > "$SHOTS/recreate-$label-logcat.txt" 2>/dev/null || true
+    adbt logcat -d -v time > "$SHOTS/recreate-$label-logcat.txt" 2>/dev/null || true
   fi
   as_check "recreation $label: the surface comes back to the program" "recreation $label: the app's own surface-created counter stayed at $hc0 for 12 s after the relaunch and the 'already running' line went $a0 -> $a1 (the relaunch said: $(cat "$SHOTS/recreate-$label.txt" 2>/dev/null | tr '\n' ' ')). Without the surface coming back this run did not reach the state that used to start a second render thread" test "$hc1" -gt "$hc0"
   [ "$(instances_at)" -gt "$c0" ] && RECREATED_THIS=1
@@ -464,7 +465,7 @@ tap_proof two "$FAB_X" "$FAB_Y" "opened the entry screen (the floating add butto
 # The same thread has to still be the one drawing. A dead thread would leave one entry until it is
 # joined, so this asks the thread itself: its own cpu time has to keep climbing.
 TID=$(render_tids | head -1)
-ticks() { adb shell cat "/proc/$(pid_now)/task/$TID/stat" 2>/dev/null | awk '{print $14+$15}'; }
+ticks() { adbt shell cat "/proc/$(pid_now)/task/$TID/stat" 2>/dev/null | awk '{print $14+$15}'; }
 C1=$(ticks); sleep 6; C2=$(ticks)
 say "render thread $TID cpu ticks: $C1 -> $C2"
 [ -n "$C1" ] && [ -n "$C2" ] || fail "could not read the render thread's cpu time, so 'still drawing' is unproven"
@@ -476,9 +477,9 @@ say "lifecycle: one program, one thread, two recreations, a frame on each new su
 # A launch of its own, with nothing else in flight: the UI-block phase below freezes the beat on
 # purpose, and a beat frozen between the two age screenshots reads exactly like a beat that never
 # moved. The hold keeps the first swap inside the render thread, so no frame exists to hide it.
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
 sc_quiet_log
-adb shell am start -W -n "$COMP" --ei ruu_hold_first_swap_ms "$BEAT_HOLD_MS" > "$SHOTS/launch2.txt" 2>&1 \
+adbt shell am start -W -n "$COMP" --ei ruu_hold_first_swap_ms "$BEAT_HOLD_MS" > "$SHOTS/launch2.txt" 2>&1 \
   || { cat "$SHOTS/launch2.txt"; fail "am start with the hold hook failed"; }
 wait_count "test hook: holding the first swap for $BEAT_HOLD_MS ms" 1 90 \
   || fail "the hold hook never ran, so there was no no-frame window for the beat to report on"
@@ -493,9 +494,9 @@ as_check "the beat is on screen with no frame presented" "the launch cover's bea
 as_check "the beat's seconds climb with no frame presented" "the beat's seconds did not climb between two reads ($SA s then $SB s): '$A' / '$B', and the two screenshots $( [ "$(sum_of lc_beat_age_a)" = "$(sum_of lc_beat_age_b)" ] && echo 'are identical' || echo 'differ but the number could not be read')" beat_climbed
 
 # ---------------------------------------------------------------- the beat with the UI thread blocked
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
 sc_quiet_log
-adb shell am start -W -n "$COMP" --ei ruu_hold_first_swap_ms "$HOLD_MS" --ei ruu_block_ui_ms "$BLOCK_MS" \
+adbt shell am start -W -n "$COMP" --ei ruu_hold_first_swap_ms "$HOLD_MS" --ei ruu_block_ui_ms "$BLOCK_MS" \
   > "$SHOTS/launch3.txt" 2>&1 || { cat "$SHOTS/launch3.txt"; fail "am start with the block hook failed"; }
 wait_count "test hook: holding the first swap for $HOLD_MS ms" 1 90 || fail "the hold hook never ran on the block launch"
 wait_count "test hook: blocking the UI thread for $BLOCK_MS ms" 1 60 || fail "the UI-block hook never ran"
@@ -515,7 +516,7 @@ say "beat: climbing at two ages, standing still while the UI thread was blocked,
 # ---------------------------------------------------------------- the bounded wait reports itself
 # Still inside the hold, so the render thread is in a swap while the activity goes away.
 d1=$(count_of 'surface destroyed while a frame was still in flight')
-adb shell am start -n "$COMP" -f 0x10008000 > "$SHOTS/recreate-bounded.txt" 2>&1 || true
+adbt shell am start -n "$COMP" -f 0x10008000 > "$SHOTS/recreate-bounded.txt" 2>&1 || true
 as_check "the bounded wait reports a frame that was still in flight" "the bounded wait never reported a frame in flight: with the first swap held for $HOLD_MS ms, surfaceDestroyed returned without saying the render thread still had it" bounded_reported
 say "bounded wait fired and reported itself: $(log | grep -F 'surface destroyed while a frame was still in flight' | tail -1)"
 shot lc_bounded_after
@@ -530,9 +531,9 @@ log > "$SHOTS/logcat-bounded.txt" 2>&1 || true
 # force-stopped and started again with the display settled, and it must build ONE instance. If it builds
 # two here as well, the double create is the app or the system's normal cold start and not the display
 # settling, and the next report says so instead of blaming the emulator.
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
 sc_quiet_log
-adb shell am start -W -n "$COMP" > "$SHOTS/launch4.txt" 2>&1 || { cat "$SHOTS/launch4.txt"; fail "am start on the settled display failed"; }
+adbt shell am start -W -n "$COMP" > "$SHOTS/launch4.txt" 2>&1 || { cat "$SHOTS/launch4.txt"; fail "am start on the settled display failed"; }
 wait_instances 1 60 || fail "the app never created an activity on the settled launch"
 sleep 6
 SETTLED_INSTANCES=$(instances_at)

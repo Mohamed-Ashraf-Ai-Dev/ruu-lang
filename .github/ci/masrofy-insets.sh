@@ -23,6 +23,7 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+. "$(dirname "${BASH_SOURCE[0]}")/adb-cap.sh"
 
 PKG=com.moashraf.masrofy
 COMP=$PKG/dev.ruu.app0.MainActivity
@@ -33,11 +34,11 @@ mkdir -p "$SHOTS"
 
 fail() {
   echo "::error::$1"
-  adb logcat -d > "$SHOTS/logcat-insets-failure.txt" 2>&1 || true
+  adbt logcat -d > "$SHOTS/logcat-insets-failure.txt" 2>&1 || true
   exit 1
 }
 say() { echo "--- $*"; }
-log() { adb logcat -d 2>/dev/null | tr -d '\r'; }
+log() { adbt logcat -d 2>/dev/null | tr -d '\r'; }
 count_of() { log | grep -cF -- "$1"; }
 wait_count() { # line, want (>=), seconds
   local i=0 n
@@ -49,15 +50,15 @@ wait_count() { # line, want (>=), seconds
   return 1
 }
 
-command -v adb >/dev/null || fail "adb is not on PATH (ANDROID_HOME=$ANDROID_HOME)"
+command -v adbt >/dev/null || fail "adb is not on PATH (ANDROID_HOME=$ANDROID_HOME)"
 [ -n "$APK" ] && [ -f "$APK" ] || fail "APK is not set or does not exist: '$APK'"
 
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-adb install -r "$APK" > "$SHOTS/insets-install.txt" 2>&1 || { cat "$SHOTS/insets-install.txt"; fail "the APK did not install"; }
-adb logcat -c || true
+adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adbt install -r "$APK" > "$SHOTS/insets-install.txt" 2>&1 || { cat "$SHOTS/insets-install.txt"; fail "the APK did not install"; }
+adbt logcat -c || true
 
 # Launch with every inset dispatch suppressed for BLACKOUT_MS.
-adb shell am start -W -n "$COMP" --ei ruu_inset_blackout_ms "$BLACKOUT_MS" > "$SHOTS/insets-launch.txt" 2>&1 \
+adbt shell am start -W -n "$COMP" --ei ruu_inset_blackout_ms "$BLACKOUT_MS" > "$SHOTS/insets-launch.txt" 2>&1 \
   || { cat "$SHOTS/insets-launch.txt"; fail "am start failed"; }
 
 as_check_wait "the launch carries the suppression hook" "the launch did not carry the suppression hook, so the no-dispatch path was not entered" 'test hook: every inset dispatch is suppressed for' 1 30
@@ -67,7 +68,7 @@ say "the backstop fired: $(log | grep -o 'insets: no inset dispatch arrived with
 # The app has to be on the screen, drawn, with the latch still open.
 as_check_wait "the program draws with no inset report at all" "the program never drew a frame with the inset dispatch suppressed, so a window that reports nothing stops the app instead of launching it" 'masrofy frame' 1 40
 say "the program drew with no inset report: $(log | grep -o 'masrofy frame [0-9]*' | head -1)"
-adb shell screencap -p /sdcard/insets-fullwindow.png >/dev/null 2>&1 && adb pull /sdcard/insets-fullwindow.png "$SHOTS/insets_fullwindow.png" >/dev/null 2>&1 || true
+adbt shell screencap -p /sdcard/insets-fullwindow.png >/dev/null 2>&1 && adbt pull /sdcard/insets-fullwindow.png "$SHOTS/insets_fullwindow.png" >/dev/null 2>&1 || true
 as_check "the padding is not applied while no inset has been reported" "the padding was applied before any inset report arrived ($(count_of 'insets applied #') applications), so the latch was not open" [ "$(count_of 'insets applied #')" = "0" ]
 
 # Now let the reports through: the padding must be set once, and only once.
@@ -76,13 +77,13 @@ say "the padding was set once the reports arrived: $(log | grep -o 'insets appli
 sleep 4
 n=$(count_of 'insets applied #')
 as_check "the padding is applied exactly once" "the padding was applied $n times after the reports started; it must be applied once" [ "$n" = "1" ]
-adb shell screencap -p /sdcard/insets-padded.png >/dev/null 2>&1 && adb pull /sdcard/insets-padded.png "$SHOTS/insets_padded.png" >/dev/null 2>&1 || true
+adbt shell screencap -p /sdcard/insets-padded.png >/dev/null 2>&1 && adbt pull /sdcard/insets-padded.png "$SHOTS/insets_padded.png" >/dev/null 2>&1 || true
 
 # And the program still draws after the padding moved the surface under it.
 t0=$(count_of 'touch: window raw=')
 f0=$(log | grep -o 'frame [0-9][0-9]*' | sed 's/frame //' | sort -n | tail -1)
-adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
-adb shell input tap 540 300 >/dev/null 2>&1 || true
+adbt shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+adbt shell input tap 540 300 >/dev/null 2>&1 || true
 i=0
 while [ "$i" -lt 15 ]; do
   [ "$(count_of 'touch: window raw=')" -gt "$t0" ] && break
@@ -100,5 +101,5 @@ as_check "the program draws after the padding moved the surface" "the program re
 say "after the late padding the program still draws: frame $f0 -> $f1 on a tap"
 
 as_summary "the no-inset proof" 7
-adb logcat -d > "$SHOTS/logcat-insets.txt" 2>&1 || true
+adbt logcat -d > "$SHOTS/logcat-insets.txt" 2>&1 || true
 say "PASS insets: launched with no inset report at all, drew frame 1 anyway, then set the padding exactly once when the reports arrived and kept drawing"

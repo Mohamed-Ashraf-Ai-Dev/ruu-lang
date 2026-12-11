@@ -13,6 +13,7 @@
 #
 # Everything this produces is emulator-confirmed, never device-confirmed.
 
+. "$(dirname "${BASH_SOURCE[0]}")/adb-cap.sh"
 set -uo pipefail
 
 # adb and the emulator are not on PATH in a plain run step; point at the SDK explicitly.
@@ -23,11 +24,11 @@ export PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools:${ANDROI
 
 # Teardown: never leave the emulator holding the step open after the script exits.
 emu_cleanup() {
-  adb emu kill 2>/dev/null || true
+  adbt emu kill 2>/dev/null || true
   local i
   i=0
   while [ "$i" -lt 30 ]; do
-    adb devices 2>/dev/null | grep -q "emulator-" || return 0
+    adbt devices 2>/dev/null | grep -q "emulator-" || return 0
     i=$((i + 1))
     sleep 1
   done
@@ -45,7 +46,7 @@ wait_for_input() {
   local i
   i=0
   while [ "$i" -lt 90 ]; do
-    _pf=$(adb shell service check input 2>/dev/null  || true)
+    _pf=$(adbt shell service check input 2>/dev/null  || true)
     if grep -q found <<<"$_pf"; then
       echo "input service up after ${i}s" | tee -a "$SHOTS/taps.txt"
       return 0
@@ -62,7 +63,7 @@ input_cmd() {
   local try out
   try=0
   while [ "$try" -lt 5 ]; do
-    out=$(adb shell input "$@" 2>&1)
+    out=$(adbt shell input "$@" 2>&1)
     case "$out" in
       *ServiceNotFoundException*|*"Can't find service"*)
         try=$((try + 1))
@@ -72,25 +73,25 @@ input_cmd() {
     esac
     return 0
   done
-  echo "::warning::adb shell input $* failed: $out" | tee -a "$SHOTS/taps.txt"
+  echo "::warning::adbt shell input $* failed: $out" | tee -a "$SHOTS/taps.txt"
   return 1
 }
 
 # Try to put the emulator on a phone-sized screen so the captures are comparable with device
 # captures. Report what actually took effect rather than what was asked for.
-adb shell wm size 1080x2400 >/dev/null 2>&1 || true
-adb shell wm density 440 >/dev/null 2>&1 || true
+adbt shell wm size 1080x2400 >/dev/null 2>&1 || true
+adbt shell wm density 440 >/dev/null 2>&1 || true
 sleep 3
 
 wait_for_input
 input_cmd keyevent 82 || true
 
 {
-  echo "abilist: $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
-  echo "sdk: $(adb shell getprop ro.build.version.sdk | tr -d '\r')"
-  echo "model: $(adb shell getprop ro.product.model | tr -d '\r')"
-  echo "wm size: $(adb shell wm size | tr -d '\r')"
-  echo "wm density: $(adb shell wm density | tr -d '\r')"
+  echo "abilist: $(adbt shell getprop ro.product.cpu.abilist | tr -d '\r')"
+  echo "sdk: $(adbt shell getprop ro.build.version.sdk | tr -d '\r')"
+  echo "model: $(adbt shell getprop ro.product.model | tr -d '\r')"
+  echo "wm size: $(adbt shell wm size | tr -d '\r')"
+  echo "wm density: $(adbt shell wm density | tr -d '\r')"
 } | tee "$SHOTS/abilist.txt"
 
 # Install strictly. A cached AVD can still hold a build signed with an older debug key, and
@@ -101,8 +102,8 @@ install_strict() {
   local f=$1
   local pkg=$2
   echo "== install $f" | tee -a "$SHOTS/install.txt"
-  adb uninstall "$pkg" >/dev/null 2>&1 || true
-  local out=$(adb install -r -t "$f" 2>&1)
+  adbt uninstall "$pkg" >/dev/null 2>&1 || true
+  local out=$(adbt install -r -t "$f" 2>&1)
   echo "$out" | tee -a "$SHOTS/install.txt"
   case "$out" in
     *Success*) ;;
@@ -117,7 +118,7 @@ install_strict "$(ls out/*gpu2*.apk | head -1)" dev.ruu.gpu2
 {
   for pkg in dev.ruu.kitdemo dev.ruu.gpu2; do
     echo "== dumpsys $pkg"
-    adb shell dumpsys package "$pkg" 2>/dev/null | grep -E "versionName|versionCode|lastUpdateTime|firstInstallTime" | head -4
+    adbt shell dumpsys package "$pkg" 2>/dev/null | grep -E "versionName|versionCode|lastUpdateTime|firstInstallTime" | head -4
   done
 } | tee -a "$SHOTS/install.txt"
 
@@ -132,7 +133,7 @@ wait_for_log() {
   max=$3
   i=0
   while [ "$i" -lt "$max" ]; do
-    _pf=$(adb logcat -d -s ruu:I 2>/dev/null  || true)
+    _pf=$(adbt logcat -d -s ruu:I 2>/dev/null  || true)
     if grep -qE "$pat" <<<"$_pf"; then
       echo "logcat marker /$pat/ for $pkg after ${i}s" | tee -a "$SHOTS/taps.txt"
       return 0
@@ -149,9 +150,9 @@ wait_for_log() {
 # falls back to a proportional tap near the bottom of the screen.
 tap_label() {
   local label=$1
-  adb shell service check input >/dev/null 2>&1 || wait_for_input
-  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
-  if adb shell cat /sdcard/ui.xml > "$SHOTS/ui.xml" 2>/dev/null &&
+  adbt shell service check input >/dev/null 2>&1 || wait_for_input
+  adbt shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  if adbt shell cat /sdcard/ui.xml > "$SHOTS/ui.xml" 2>/dev/null &&
      tr '>' '\n' < "$SHOTS/ui.xml" | grep -Fq "$label"; then
     local b=$(tr '>' '\n' < "$SHOTS/ui.xml" | grep -F "$label" |
         sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' | head -1)
@@ -163,7 +164,7 @@ tap_label() {
     fi
   fi
   # Fallback: the buttons sit in the lower third; "3. Run the program" is the last one.
-  size=$(adb shell wm size | tr -d '\r' | sed -n 's/.*: \([0-9]*\)x\([0-9]*\).*/\1 \2/p')
+  size=$(adbt shell wm size | tr -d '\r' | sed -n 's/.*: \([0-9]*\)x\([0-9]*\).*/\1 \2/p')
   set -- $size
   echo "tap '$label' by proportion (uiautomator dump unavailable)" | tee -a "$SHOTS/taps.txt"
   input_cmd tap $(( $1 / 2 )) $(( $2 * 95 / 100 ))
@@ -174,16 +175,16 @@ shoot() {
   local pkg=$1
   local png=$2
   local wait_s=$3
-  adb exec-out screencap -p > "$SHOTS/$png" || true
-  adb logcat -d > "$SHOTS/logcat-$pkg-$png.txt" 2>&1 || true
+  adbt exec-out screencap -p > "$SHOTS/$png" || true
+  adbt logcat -d > "$SHOTS/logcat-$pkg-$png.txt" 2>&1 || true
   # The runtime prints its own breadcrumbs under the "ruu" tag, which survives even when the
   # app-private files cannot be pulled.
-  adb logcat -d -s ruu:I > "$SHOTS/ruu-$pkg-$png.txt" 2>&1 || true
+  adbt logcat -d -s ruu:I > "$SHOTS/ruu-$pkg-$png.txt" 2>&1 || true
   # Everything the app wrote into its private directory, listed first so an empty pull is
   # visibly empty rather than silently missing.
   {
-    echo "pid: $(adb shell pidof "$pkg" 2>&1 | tr -d '\r')"
-    adb shell run-as "$pkg" sh -c 'ls -l files; for f in files/*; do echo "== $f"; cat "$f"; echo; done' 2>&1
+    echo "pid: $(adbt shell pidof "$pkg" 2>&1 | tr -d '\r')"
+    adbt shell run-as "$pkg" sh -c 'ls -l files; for f in files/*; do echo "== $f"; cat "$f"; echo; done' 2>&1
   } > "$SHOTS/$pkg-$png-files.txt" 2>&1 || true
   sleep "$wait_s"
 }
@@ -191,15 +192,15 @@ shoot() {
 # launch <package> : fresh launch, waiting for the launcher menu to be up
 launch() {
   local pkg=$1
-  adb logcat -c >/dev/null 2>&1 || true
+  adbt logcat -c >/dev/null 2>&1 || true
   # Home first, so the app gets onStop and clears its running marker: a force-stop straight
   # from the foreground leaves the marker set and the next launch reports a run that did not
   # finish, which is exactly what a deliberate stop is not.
-  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  adbt shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
   sleep 1
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
   sleep 1
-  adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tee -a "$SHOTS/launch.txt"
+  adbt shell am start -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tee -a "$SHOTS/launch.txt"
   sleep 5
 }
 
@@ -231,9 +232,9 @@ run_app() {
       sleep 15
       shoot "$pkg" "$pre-3-late.png" 0
     fi
-    adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+    adbt shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
     sleep 1
-    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+    adbt shell am force-stop "$pkg" >/dev/null 2>&1 || true
   done
   # The two names the earlier runs uploaded, so downstream readers keep working.
   cp -f "$SHOTS/$pre-3-tapped.png" "$SHOTS/$pre-final.png" 2>/dev/null || true

@@ -43,7 +43,8 @@ mkdir -p "$SHOTS"
 # with it after the screen walk had already passed. The script carries its own toolchain path for the same
 # reason the others do.
 export PATH="${ANDROID_HOME:-/usr/lib/android-sdk}/platform-tools:${ANDROID_HOME:-/usr/lib/android-sdk}/emulator:$PATH"
-command -v adb >/dev/null 2>&1 || { echo "::error::long-run: no adb on PATH (ANDROID_HOME=${ANDROID_HOME:-unset}), so nothing can be installed or read"; exit 1; }
+. "$(dirname "${BASH_SOURCE[0]}")/adb-cap.sh"
+command -v adbt >/dev/null 2>&1 || { echo "::error::long-run: no adbt on PATH (ANDROID_HOME=${ANDROID_HOME:-unset}), so nothing can be installed or read"; exit 1; }
 
 fail() { echo "::error::long-run: $*"; exit 1; }
 
@@ -54,16 +55,16 @@ echo "long-run: APK $APK"
 echo "long-run: package $PKG, canvas scale $SCALE, $FRAMES frames, a resident reading every 100"
 echo "long-run: declared before the run - late slope (1200 to 2000) under ${SETTLE_FRAC}% of the early slope (200 to 600) is warm-up; over ${STEADY_FRAC}% is a rate; between them is neither and this step refuses to name it"
 
-adb install -r "$APK" > "$INSTALL" 2>&1 || { cat "$INSTALL"; fail "the long-run APK did not install"; }
+adbt install -r "$APK" > "$INSTALL" 2>&1 || { cat "$INSTALL"; fail "the long-run APK did not install"; }
 
-mark=$(adb logcat -d 2>/dev/null | wc -l | tr -d ' \r')
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/long-$SCALE-$FRAMES-start.txt" 2>&1 \
+mark=$(adbt logcat -d 2>/dev/null | wc -l | tr -d ' \r')
+adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adbt shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/long-$SCALE-$FRAMES-start.txt" 2>&1 \
   || { cat "$SHOTS/long-$SCALE-$FRAMES-start.txt"; fail "the long-run probe did not start"; }
 
 i=0
 while [ "$i" -lt 600 ]; do
-  adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q "mem frame $FRAMES " && break
+  adbt logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q "mem frame $FRAMES " && break
   i=$((i+1)); sleep 1
 done
 [ "$i" -lt 600 ] || fail "the long run never printed a line for frame $FRAMES within 600 seconds, so it did not reach the end and no step table is computed"
@@ -73,10 +74,10 @@ done
 # the gap between the two prints and far less than the cost of refusing a good run.
 sleep 2
 
-adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' \
+adbt logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' \
   | sed -E 's/.*(mem (mode|start|canvas|frame|done) )/\1/' | grep -E '^mem (mode|start|canvas|frame|done) ' > "$CAP" || true
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-adb uninstall "$PKG" > "$SHOTS/long-$SCALE-$FRAMES-uninstall.txt" 2>&1 || true
+adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adbt uninstall "$PKG" > "$SHOTS/long-$SCALE-$FRAMES-uninstall.txt" 2>&1 || true
 
 cat "$CAP"
 

@@ -21,6 +21,7 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+. "$(dirname "${BASH_SOURCE[0]}")/adb-cap.sh"
 SHOTS=${SHOTS:-shots}
 SWITCH_APK=${SWITCH_APK:-}
 mkdir -p "$SHOTS"
@@ -30,23 +31,23 @@ fail() { echo "::error::$1"; exit 1; }
 apk_sha=$(shasum "$SWITCH_APK" | cut -d' ' -f1)
 
 PKG=com.moashraf.masrofy.switchprobe
-adb install -r "$SWITCH_APK" > "$SHOTS/switch-install.txt" 2>&1 \
+adbt install -r "$SWITCH_APK" > "$SHOTS/switch-install.txt" 2>&1 \
   || { cat "$SHOTS/switch-install.txt"; fail "the switch-off probe APK did not install"; }
-mark=$(adb logcat -d 2>/dev/null | wc -l | tr -d ' \r')
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-adb shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/switch-start.txt" 2>&1 \
+mark=$(adbt logcat -d 2>/dev/null | wc -l | tr -d ' \r')
+adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adbt shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/switch-start.txt" 2>&1 \
   || { cat "$SHOTS/switch-start.txt"; fail "the switch-off probe did not start"; }
 i=0
 # Six masks at a two-second floor each is about fifteen seconds of measuring; the wait is for a slow
 # emulator, not for the work, and a run that never prints done is a run with no split in it.
 while [ "$i" -lt 300 ]; do
-  adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'switchprobe done' && break
+  adbt logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | grep -q 'switchprobe done' && break
   i=$((i+1)); sleep 1
 done
-adb logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' \
+adbt logcat -d 2>/dev/null | tail -n +"$((mark + 1))" | tr -d '\r' \
   | grep -o 'switchprobe .*' > "$SHOTS/switch-probe.txt" || true
-adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
-adb shell uninstall "$PKG" > "$SHOTS/switch-uninstall.txt" 2>&1 || true
+adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
+adbt shell uninstall "$PKG" > "$SHOTS/switch-uninstall.txt" 2>&1 || true
 # The artifact says which tree and which APK the numbers came from: a probe figure labelled with one
 # of the two trees in this job is as unlabelled as a number with no tree at all.
 src=$(git rev-parse HEAD 2>/dev/null || echo unknown)
