@@ -390,19 +390,8 @@ jobs:
           npm --version
           zig version
 
-      # The reference faces two suites compare against: the five fallback cases measure their
-      # metrics against HarfBuzz on the CJK collection, and the sysfont chain tests open it. They
-      # are distribution files, not repo files, so a runner has to install them or those tests
-      # skip - and a test that only runs on a machine with the fonts is a test that runs nowhere.
-      - name: Install the reference fonts
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-dejavu-core fonts-noto-cjk
-          mkdir -p /tmp/realfont
-          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /tmp/realfont/DejaVuSans.ttf
-          cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /tmp/realfont/NotoSansCJK-Regular.ttc
-          ls -l /tmp/realfont
+      - name: Verify the pinned reference fonts
+        run: node tests/reference-faces.mjs
 
       # The llvm backend links vendored C archives for net::/TLS, img::, sql::, text:: and the
       # APK toolchain. They are not committed (they are large and target-specific), so a runner
