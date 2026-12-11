@@ -77,7 +77,7 @@ int64_t ruu_gfx_blit(int64_t x, int64_t y) {
 // Scaled blit, mirroring the device path: the canvas (fw x fh) is nearest-neighbour scaled into
 // a SHIM_W x SHIM_H surface at (x, y) with size (dw, dh), and the dump is that surface, so a
 // host run at SHIM_W=1080 SHIM_H=2400 shows exactly the picture a phone of that size shows.
-int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
+static int64_t ruu_gfx_blit_rect_impl(int64_t x, int64_t y, int64_t dw, int64_t dh, int linear) {
   s_up = 1;
   if (!fb || fw <= 0 || fh <= 0 || dw <= 0 || dh <= 0) return 0;
   if (!s_surf || s_sw != fw * 0 + env_dim("SHIM_W", 512) || s_sh != env_dim("SHIM_H", 512)) {
@@ -96,11 +96,37 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
     for (int64_t c = 0; c < dw; c++) {
       int64_t dx = x + c;
       if (dx < 0 || dx >= s_sw) continue;
-      int64_t sx = (c * fw) / dw;
-      if (sx < 0 || sx >= fw) continue;
-      unsigned char* src = fb + (sy * fw + sx) * 4;
       unsigned char* dst = s_surf + (dy * s_sw + dx) * 4;
-      dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; dst[3] = 255;
+      if (!linear) {
+        int64_t sx = (c * fw) / dw;
+        if (sx < 0 || sx >= fw) continue;
+        unsigned char* src = fb + (sy * fw + sx) * 4;
+        dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; dst[3] = 255;
+        continue;
+      }
+      // LINEAR: sample at the destination pixel's centre and lerp the four neighbours, clamped at
+      // the edge - what GL_LINEAR with CLAMP_TO_EDGE does on the device. A host render of a present
+      // has to show the picture the phone shows; nearest here would answer a filtered present with
+      // the blocky one and nobody would see it in the dump.
+      double u = ((double)c + 0.5) * (double)fw / (double)dw - 0.5;
+      double vv = ((double)r + 0.5) * (double)fh / (double)dh - 0.5;
+      if (u < 0.0) u = 0.0;
+      if (vv < 0.0) vv = 0.0;
+      int64_t x0 = (int64_t)u; int64_t y0 = (int64_t)vv;
+      if (x0 > fw - 1) x0 = fw - 1;
+      if (y0 > fh - 1) y0 = fh - 1;
+      int64_t x1 = x0 + 1 < fw ? x0 + 1 : x0;
+      int64_t y1 = y0 + 1 < fh ? y0 + 1 : y0;
+      double wx = u - (double)x0, wy = vv - (double)y0;
+      const unsigned char* a00 = fb + (y0 * fw + x0) * 4;
+      const unsigned char* a10 = fb + (y0 * fw + x1) * 4;
+      const unsigned char* a01 = fb + (y1 * fw + x0) * 4;
+      const unsigned char* a11 = fb + (y1 * fw + x1) * 4;
+      for (int ch = 0; ch < 3; ch++) {
+        double t = (1 - wy) * ((1 - wx) * a00[ch] + wx * a10[ch]) + wy * ((1 - wx) * a01[ch] + wx * a11[ch]);
+        dst[ch] = (unsigned char)(t + 0.5);
+      }
+      dst[3] = 255;
     }
   }
   // Written to a temp file and renamed, so a dump is never half a file when the run is killed.
@@ -121,6 +147,18 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   }
   return 1;
 }
+// The present, nearest: what this seam has always done, kept by name because every existing host
+// render was taken through it and its pixels must not move.
+int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
+  return ruu_gfx_blit_rect_impl(x, y, dw, dh, 0);
+}
+// The same present with a LINEAR filter, the device's filtered present. It is a separate symbol
+// because the gfx seam asks for it by name (gfx::present_rect); without it a host llvm build that
+// imports gfx does not link at all, since present_rect is code in the module.
+int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear) {
+  return ruu_gfx_blit_rect_impl(x, y, dw, dh, (int)linear);
+}
+
 char* ruu_gfx_hash_rgb(int64_t x, int64_t y, int64_t w, int64_t h) {
   // Ruu adopts the returned pointer as the string and frees it at scope end,
   // so this MUST be a fresh allocation, never a static buffer.
