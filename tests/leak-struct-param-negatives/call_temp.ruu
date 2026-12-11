@@ -1,0 +1,20 @@
+// The same call with no identity function in between: the argument is a plain call result. Its
+// block is built inside mk, handed back, and nothing in main names it.
+fn total(r: &Vec<int64>) -> int64 {
+  var n: int64 = 0;
+  var k: uint64 = 0;
+  while k < r.len() { n = n + r[k]; k += 1; }
+  return n;
+}
+fn mk() -> Vec<int64> { return Vec::from([1, 2, 3]); }
+fn show(v: Vec<int64>) -> int64 { return total(&v); }
+fn main() -> Result<()> {
+  var acc: float64 = 0.0;
+  var i: int64 = 0;
+  while i < 2000 {
+    acc = acc + (show(mk()) as float64);
+    i += 1;
+  }
+  print("acc {acc}");
+  return core::ok(());
+}

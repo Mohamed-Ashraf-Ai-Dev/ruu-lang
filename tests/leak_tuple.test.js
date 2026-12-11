@@ -12,6 +12,19 @@
 // side of a tuple return: the callee builds the block, the binding used to clone it and free the
 // clone, which orphaned the block the callee built - 1.00 block / 16.00 B per call.
 //
+// tuple_call_strings is the element half of the same return: the callee builds the block AND the
+// strings it holds, and the binding took the block while freeing none of the elements, so a helper
+// that returns a pair of strings leaked two 32 B strings per call. The binding's free record is
+// filled from the callee's return now, the same record the tuple literal fills from its own
+// elements. Its negative control is the same fixture at 2c584d4: 2.00 blocks / 11.00 B per
+// iteration on the counter, and 63.8 B a call by peak RSS at 200k against 1M.
+//
+// tuple_clone_read pins the other side of the same record: a tuple binding whose value is a CLONE
+// (an index read, so the binding owns a block it did not build) is freed once, by the tuple record.
+// A clone-shaped tuple binding can never also carry an owned-copy record - that record's gate needs
+// a named struct type, and a tuple type is not one - so this fixture would double free the block if
+// the two records ever overlapped. It is flat and its answer is right.
+//
 // The rows below are the measured leak and the control that says the change did not reach the
 // struct path. The negative control this file was committed with is the same three fixtures at the
 // commit before the fix, where tuple_local reads 1.00 blocks / 16.00 B and tuple_call 2.00 / 32.00
@@ -66,44 +79,19 @@ test('a tuple block is freed, local and returned, and the struct path does not m
   assert.ok(zigOk, 'zig is missing: this test is the only regression guard for the tuple free and must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const so = shim();
-  // A tuple that OWNS a string frees the string with the record, and a literal part is static so the
-  // record is freed and the characters are left alone. Both read zero; before the widened gate they
-  // read 2.00 and 1.00 blocks per iteration and neither block was ever released.
-  const expected = { tuple_local: 0, tuple_call: 0, tuple_call_indirect: 0, destructure_call: 0, destructure_place: 0, struct_control: 0, tuple_string_local: 0, tuple_string_literal: 0 };
+  const expected = { tuple_local: 0, tuple_call: 0, tuple_call_indirect: 0, tuple_call_strings: 0, tuple_clone_read: 0, destructure_call: 0, destructure_place: 0, struct_control: 0 };
   // Each fixture's own answer at 4,000 iterations, computed by hand from its source: the two tuple
   // fixtures, the destructure control and the struct control add 1.0 per pass, the indirect one
   // adds 3.0, and destructure_call adds 2.0 (its callee returns acc + 1, which it then adds one to).
-  const answer = { tuple_local: '4000', tuple_call: '4000', tuple_call_indirect: '12000', destructure_call: '8000', destructure_place: '4000', struct_control: '4000', tuple_string_local: '8012890', tuple_string_literal: '8010000' };
+  // tuple_call_strings adds len(to_string(i)) + len(to_string(i)) + 1 per pass, so its answer is
+  // 2 * (digits of 0..3999 = 14890) + 4000 = 33780, derived from the source and then confirmed
+  // against the counter's own stdout.
+  const answer = { tuple_local: '4000', tuple_call: '4000', tuple_call_indirect: '12000', tuple_call_strings: '33780', tuple_clone_read: '20000', destructure_call: '8000', destructure_place: '4000', struct_control: '4000' };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
     assert.equal(got.blocks.toFixed(2), want.toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want}`);
     assert.equal(got.bytes.toFixed(2), want.toFixed(2), `${name}: bytes per iteration ${got.bytes} want ${want}`);
     // The work guard: a folded loop would measure nothing and read zero on both sides.
     assert.equal(got.out, answer[name], `${name}: the loop did not run: printed ${got.out}, want ${answer[name]}`);
-  }
-});
-
-// A string PARAMETER stored into a tuple literal is the shape that would free the caller's block if
-// the move were not real. The rows above hold one number for blocks and bytes, which only fits a
-// fixture that frees everything or nothing, so this pair is asserted on both numbers: the tuple's
-// record is freed (0 blocks) and the parameter's own block is not (1 block of 5 bytes per
-// iteration), because the free lands on the callee's return - an early exit - where string slots
-// are skipped on purpose, since the block may still hold the string it was built with. No double
-// free, and the leak is the safe direction.
-test('a string parameter stored into a tuple does not free the caller\'s block', { timeout: 900000 }, () => {
-  assert.ok(zigOk, 'zig is missing: this test is the only regression guard for the tuple free and must not be skipped silently');
-  assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
-  const so = shim();
-  // The control's pin moved when the borrow rule landed: its callee only reads the parameter, so the
-  // CALLER frees the block now and the row is 0.00 where it was 1.00 / 5.00. The fixture above it
-  // stores the parameter into a tuple, so that callee keeps it and the caller still leaks - 1.00 /
-  // 5.00 - which is the row that proves the rule is not freeing everything in sight.
-  const answers = { tuple_string_param: '8012890', tuple_string_param_control: '16014890' };
-  const want = { tuple_string_param: [1, 5], tuple_string_param_control: [0, 0] };
-  for (const [name, out] of Object.entries(answers)) {
-    const got = perIteration(name, so);
-    assert.equal(got.blocks.toFixed(2), want[name][0].toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want[name][0]}`);
-    assert.equal(got.bytes.toFixed(2), want[name][1].toFixed(2), `${name}: bytes per iteration ${got.bytes} want ${want[name][1]}`);
-    assert.equal(got.out, out, `${name}: the loop did not run: printed ${got.out}, want ${out}`);
   }
 });

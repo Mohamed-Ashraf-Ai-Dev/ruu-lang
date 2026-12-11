@@ -1,0 +1,19 @@
+// A struct with two string fields, both built by the callee, bound fresh from the call. The binding
+// used to clone the returned block and free nothing at all: not the callee's block, not the clone,
+// not either string - 4 blocks / 128 B per iteration. The callee's return proof now names the
+// strings it built, the binding takes the callee's block instead of cloning it, and the two fields
+// are freed before the block. Negative control: this fixture at 2c584d4, 4.00 blocks a call.
+struct Line { a: string, b: string }
+
+fn mk(n: int64) -> Line {
+  let a = to_string(n);
+  let b = a + ":";
+  return Line { a: a, b: b };
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 { let st = mk(i); acc = acc + (len(st.a) as int64) + (len(st.b) as int64); i += 1; }
+  print(to_string(acc));
+}

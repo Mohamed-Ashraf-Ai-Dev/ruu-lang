@@ -1,0 +1,13 @@
+diff --git a/compiler/ir/takes.js b/compiler/ir/takes.js
+index ea68b53..00e0bb2 100644
+--- a/compiler/ir/takes.js
++++ b/compiler/ir/takes.js
+@@ -364,7 +364,7 @@ function takeInFn(f, env) {
+       if (name === null || done.has(name)) continue;
+       done.add(name); // only the last read of the name in this statement can be its last use
+       if (blocked.has(name) || !declared.has(name)) continue;
+-      if (liveOut[i].has(name)) {
++      if (false && liveOut[i].has(name)) { // INJECTED MIS-MARK: the last read in a statement is taken as the last use
+         // A match consumes its scrutinee only through the bindings of the arm that matches.
+         // If the name is dead on entry to every arm that binds something, the bindings may
+         // take the payload even when an arm without bindings (a `Nil =>` that loops back to

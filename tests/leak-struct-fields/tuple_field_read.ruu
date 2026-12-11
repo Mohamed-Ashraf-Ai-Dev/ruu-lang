@@ -1,0 +1,16 @@
+// The same struct with the field never bound: the elements are read straight through the field. In
+// this shape the tuple block itself is the thing that leaks (16 B an iteration) as well as the
+// string, because no binding's record reaches it - the same missing walk, seen without the binding
+// that used to hide half of it.
+struct Pair { p: (string, string) }
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let s = Pair { p: (to_string(i), "x") };
+    acc = acc + (len(s.p.0) as int64) + (len(s.p.1) as int64);
+    i += 1;
+  }
+  print("{acc}");
+}

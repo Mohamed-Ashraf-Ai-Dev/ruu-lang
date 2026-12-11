@@ -1,0 +1,20 @@
+// A string returned as the block's last expression, with no `return` keyword, is the same value a
+// `return` would hand back. One call per iteration: 2000 here, 4000 in bt_4000.
+fn tail(n: int64) -> string {
+  to_string(n * 3)
+}
+fn kw(n: int64) -> string {
+  return to_string(n * 3);
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 4000 {
+    var a = tail(i);
+    var b = kw(i);
+    acc = acc + (len(a) as int64) + (len(b) as int64);
+    i += 1;
+  }
+  print("acc=" + to_string(acc));
+  return core::ok(());
+}

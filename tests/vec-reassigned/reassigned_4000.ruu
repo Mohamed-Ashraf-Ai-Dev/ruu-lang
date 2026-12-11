@@ -1,0 +1,25 @@
+// Shape D, the shape compiler/stdruu/ttf.ruu:1263 dict_operands has: a Vec local declared fresh,
+// handed a Vec this body built, the source re-pointed, and the local returned. The caller owns the
+// returned header only if the callee's return is proved fresh, and that proof refuses a local that
+// is assigned - so the caller never frees it. The replaced header and the source's last header are
+// the same question one store earlier.
+fn pick(n: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var ops: Vec<int64> = Vec::new();
+  ops.push(n);
+  out = ops;
+  ops = Vec::new();
+  return out;
+}
+
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 4000 {
+    let g = pick(i);
+    acc = acc + g[0];
+    i += 1;
+  }
+  print("{acc}");
+  return core::ok(());
+}
