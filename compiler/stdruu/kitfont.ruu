@@ -323,7 +323,23 @@ fn is_title(k: &FontKit, t: string) -> bool {
 // build_over reports - so a caller that never gets a face finds out instead of drawing nothing.
 pub fn build_device(title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> FontKit {
   let ch = sysfont::open_chain(8388608);
-  return build_over(ch, title_texts, ty_title, ty_body, lh_title, lh_body);
+  let k = build_over(ch, title_texts, ty_title, ty_body, lh_title, lh_body);
+  // WHAT DREW, IN ONE LINE, ON THE DEVICE. A screenshot of a screen with text on it cannot tell the
+  // kit path from the bitmap fallback: both draw text, the run stays green, and the real path can be
+  // failing on the one platform it was built for. So the facts are printed where a device run can
+  // assert them - ok, the chain length, whether an RTL face was found, and the identity of each face
+  // actually chosen (-1 when there is none) - and a run that cares fails on ok=false instead of
+  // looking at a picture.
+  print("kitface ok=" + to_string(k.ok) + " chain=" + to_string(k.chain.len() as int64) + " rtl=" + to_string(k.ok_rtl)
+    + " face=" + to_string(face_ident(&k.f)) + " rtlface=" + to_string(face_ident(&k.fr)) + " px=" + to_string(ty_body));
+  return k;
+}
+
+// Which face this is, by its own tables rather than by the order it was handed in: the same face
+// read twice gives the same number, two different faces do not. -1 means there is no face.
+fn face_ident(f: &ttf::Font) -> int64 {
+  if !f.ok { return -1; }
+  return ttf::face_identity(f.data, f.face);
 }
 
 // Build over a chain the CALLER supplies: chain[0] is the primary face, and the first face in the

@@ -77,6 +77,10 @@ test('an app that ships no face carries no font bytes, and one that does carries
   assert.equal(r.status, 0, r.stdout + r.stderr);
   // no /system/fonts on the host: the device chain is empty, and that is ok=false
   assert.match(r.stdout, /device ok=false rtl=false app=0/, r.stdout);
+  // THE LINE A DEVICE RUN ASSERTS. On the host it has to say ok=false with no face; the same line on
+  // an emulator, which does have /system/fonts, has to say ok=true with a face identity and a chain
+  // length, and a run that reads ok=false there is a failed run and not a fallback.
+  assert.match(r.stdout, /kitface ok=false chain=0 rtl=false face=-1 rtlface=-1 px=18/, r.stdout);
 
   const withFaces = join(dir, 'withfaces');
   const c = build('tests/kitfont_chain/main.ruu', withFaces);
