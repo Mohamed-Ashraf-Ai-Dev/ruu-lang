@@ -114,6 +114,8 @@ export const STRING_PARAM_READS = new Map([
   ['string::byte_len', { c: 'ruu_std_str_byte_len', why: 'strlen(s): reads the bytes, returns a count' }],
   ['string::char_len', { c: 'ruu_rt_len', why: 'walks the bytes and returns a count' }],
   ['string::compare', { c: 'ruu_std_str_compare', why: 'compares the bytes of both arguments and returns an int' }],
+  ['string::repeat', { c: 'ruu_std_str_repeat', why: 'strlen(s), allocates len*k+1 of its own and memcpy copies the bytes into it; the argument pointer is stored nowhere' }],
+  ['binary::from_utf8', { c: 'ruu_std_bin_from_utf8', why: 'bin_from walks strlen(s) bytes and builds a bytes value of its own; the argument pointer is stored nowhere' }],
 ]);
 
 // Whether this native only reads its string parameters. Null when there is no row, which every

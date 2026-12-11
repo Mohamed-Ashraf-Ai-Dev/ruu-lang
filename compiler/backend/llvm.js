@@ -298,123 +298,7 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg) {
     if (escapes || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) walk(x, false); return; }
-    if (n.type === 'Borrow') { escapes = true; return; }
-    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === wName) { if (!asFieldBase) escapes = true; return; }
-    for (const [k, v] of Object.entries(n)) {
-      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') continue;
-      walk(v, n.type === 'Field' && k === 'object');
-    }
-  };
-  for (const st2 of stmts) if (st2 !== stmts[idx]) walk(st2, false);
-  if (escapes) { return null; }
-  // The field may already have been moved out earlier in this block (`let v = s.pairs;`). The value
-  // it held belongs to the binding that took it, so freeing it here would free a live block.
-  const movedOut = (n) => {
-    let x = n;
-    while (x && (x.type === 'Paren' || x.type === 'Cast')) x = x.expr;
-    return !!x && x.type === 'Field' && x.object?.type === 'Path' && x.object.segments?.length === 1
-      && x.object.segments[0] === wName && x.name === asg.target.name;
-  };
-  for (let k = 0; k < idx; k++) {
-    const st3 = stmts[k];
-    if (st3.type === 'Let' && st3.init && movedOut(st3.init)) { return null; }
-  }
-  const rhs = asg.value;
-  if (isFreshVecNewInit(rhs)) { return plan; }
-  if (!(rhs && rhs.type === 'Path' && rhs.segments?.length === 1)) { return null; }
-  const nm = rhs.segments[0];
-  if (nm === wName) return null;
-  const decl = stmts.slice(0, idx).reverse().find((x) => x.type === 'Let' && !x.pattern && x.name === nm && x.init);
-  if (!decl || !isFreshVecNewInit(decl.init)) { return null; }
-  // A name mentioned after the move means the local still owns the block, so it is not a move. The
-  // positions that count are enumerated on mentionsPath: a struct field called `a` in a literal is
-  // not a use of the local `a` (that false refusal cost a 24 B leak), and a format hole is one.
-  if (mentionsPath(nm, stmts.slice(idx + 1))) { return null; }
-  if (assignsName(nm, stmts)) { return null; }                  // rebound somewhere: not a move
-  return plan;
-}
-function isFreshVecNewInit(init) {
-  if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
-  const seg = init.callee.segments ?? [];
-  return seg.length === 2 && seg[0] === 'Vec' && seg[1] === 'new' && (init.args ?? []).length === 0;
-}
-// The whitelist for a Vec<Vec<scalar>> local that owns its elements: only push, len and
-// is_empty may mention it, and every push argument must be a Vec this block owns outright - a
-// fresh Vec::new() expression, or a local declared in the same block with a fresh Vec init that
-// nothing else moves. An index read or get() would hand out an inner block the program could
-// keep, and a for loop would walk it, so both stay out, as does anything that could leave the block.
-function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null, gen = null) {
-  let mentions = 0, allowed = 0, ok = true;
-  const pushed = [];
-  const seen = new Set();
-  const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
-  // The Index nodes that are a binding's whole initializer - `let b = v[i]`. Collected up front so
-  // the walk can recognise them by identity; any other use of an element is still a mention the
-  // proof refuses.
-  const boundIdx = new Set();
-  const boundName = new Map();
-  const boundLet = new Map();
-  if (scalarElems || ownedElems) {
-    const seenB = new Set();
-    const scan = (n) => {
-      if (!n || typeof n !== 'object' || seenB.has(n)) return;
-      seenB.add(n);
-      if (Array.isArray(n)) { for (const x of n) scan(x); return; }
-      if (n.type === 'Let' && !n.pattern && typeof n.name === 'string' && n.init && n.init.type === 'Index' && isV(n.init.object)) {
-        boundIdx.add(n.init); boundName.set(n.init, n.name); boundLet.set(n.init, n);
-      }
-      for (const [k, v] of Object.entries(n)) {
-        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-        scan(v);
-      }
-    };
-    scan(nodes);
-    // An element that owns fields is copied shallowly by the binding, so the copy carries the same
-    // inner pointers the element walk is about to free. The binding is allowed only when the copy
-    // cannot outlive that walk: every use of the bound name is a read of a field that is not one of
-    // the element's owned fields. A bare mention, a store, an argument, a read of an owned field or
-    // an assignment to the copy all drop it back to the conservative free.
-    if (ownedElems && ownedNames) {
-      for (const idx of [...boundIdx]) {
-        const nm = boundName.get(idx);
-        // A binding the borrow pass took is a pointer to the element block, not a copy of it, so a
-        // read of one of the element's owned fields through it shares nothing and is safe. Any other
-        // binding is a shallow copy and only a scalar read keeps it harmless.
-        // The binding is only ever read through its fields, so it keeps no pointer the walk could
-        // free twice: the binding pass turns it into a pointer to the element block exactly when the
-        // walk is granted, and any other use - a write, an address, a bare mention - fails here and
-        // the binding stays a copy.
-        if (!onlyFieldReadsOfBinding(nm, nodes, null)) boundIdx.delete(idx);
-      }
-    }
-  }
-
-  const walk = (n) => {
-    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
-    seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
-    if (n.type === 'Closure') { ok = false; return; }
-    if (VEC_DENY.has(n.type)) { ok = false; return; }
-    if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) &&
-        (n.callee.name === 'push' || n.callee.name === 'len' || n.callee.name === 'is_empty')) {
-      mentions++; allowed++;
-      if (n.callee.name === 'push') {
-        const a = (n.args ?? [])[0];
-        if (elemStruct) {
-          // Elements are structs of scalars. The only push that is provably a block nobody else
-          // holds is the literal itself; a pushed variable could be a borrow of someone's block.
-          // The literal's field expressions are walked so a mention of this Vec inside one still counts.
-          if (a && a.type === 'StructLit' && a.ty?.name === elemStruct) { walk(a); return; }
-          ok = false; return;
-        }
-        if (a && a.type === 'Call' && isFreshVecNewInit(a)) return;
-        if (a && a.type === 'Path' && a.segments && a.segments.length === 1) { pushed.push(a.segments[0]); return; }
-        ok = false; return;
-      }
-      for (const x of n.args ?? []) walk(x);
-      return;
-    }
+    if (n.type === 'Borrow') { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && (n.callee.segments ?? []).length === 1 &&
         n.callee.segments[0] === 'len' && (n.args ?? []).length === 1 && isV(n.args[0])) { mentions++; allowed++; return; }
     // Reading one scalar field out of one element - `v[i].a` - copies a value the element block
@@ -2344,7 +2228,24 @@ function stringParamNotKept(g, fnDecl, name) {
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Closure' || n.type === 'Fn') { ok = false; return; }
     if (n.type === 'Return') { if (isP(n.value)) { ok = false; return; } walk(n.value); return; }
-    if (n.type === 'Borrow') { ok = false; return; }
+    if (n.type === 'Borrow') {
+      // A BORROW OF SOMETHING ELSE IS NOT A BORROW OF THE PARAMETER. This used to fail on any Borrow
+      // node in the body, so a helper that took `&some_other_local` answered "keeps the parameter":
+      // measured on Masrofy, ui::scan_rtl does `byte_at(&b, i)` on its own bytes value and shape's
+      // layout_ltr borrows a layout it built, and both of those alone stopped every caller above them
+      // from ever freeing a string. Only a borrow whose operand mentions the parameter keeps it.
+      let mentions = false;
+      const scan = (x) => {
+        if (mentions || !x || typeof x !== 'object') return;
+        if (Array.isArray(x)) { for (const y of x) scan(y); return; }
+        if (isP(x)) { mentions = true; return; }
+        for (const [k, v] of Object.entries(x)) { if (k === 'ty' || k === 'resolved' || k === 'loc') continue; if (v && typeof v === 'object') scan(v); }
+      };
+      scan(n.value ?? n.expr ?? n.inner ?? null);
+      if (mentions) { ok = false; return; }
+      walk(n.value ?? n.expr ?? n.inner ?? null);
+      return;
+    }
     // A concatenation and a comparison READ their operands: the concat copies the bytes into a block of
     // its own and the compare reads them, and neither keeps the pointer. Without this a helper that
     // builds `s + ""` - the ordinary way to copy a string - answered "keeps it", and every caller above
@@ -2363,7 +2264,7 @@ function stringParamNotKept(g, fnDecl, name) {
       // the whole chain and no caller above it ever freed anything.
       n.args.forEach((a, i) => {
         if (!isP(a)) return;
-        if (!stringParamBorrowed(g, n.callee.segments, i)) ok = false;
+        if (!stringParamBorrowed(g, n.callee.segments, i)) { ok = false; }
       });
       for (const [k, v] of Object.entries(n)) {
         if (k === 'callee' || k === 'ty' || k === 'resolved') continue;
@@ -5025,8 +4926,16 @@ class Generator {
     // One pass would make the answer depend on declaration order: a callee can only be found
     // to pass its parameter to a dropping callee once that callee's dropStructParams exists.
     // Adding drops only ever enables more drops, so iterate until nothing changes.
-    for (let changed = true; changed;) {
-    changed = false;
+    // THE LOOP STOPS WHEN THE SETS STOP GROWING, NOT WHEN A FLAG SAYS SO. Measured on Masrofy: with
+    // the flag alone the chain ui::scan_rtl -> ui::has_rtl -> ui::tw -> ui::txt_raw -> ui::txt ->
+    // ui::txt_mid -> screens::chrome never settled, and every caller above the first unresolved link
+    // kept its string for the life of the process. With the same body run until the total number of
+    // borrow entries stops rising, all seven answer "does not keep" and the app's four concat sites
+    // free their blocks. The total only ever grows, so a pass that adds none is the fixed point, and
+    // the cap is a loud failure rather than a silent truncation.
+    let prevBorrowTotal = -1;
+    for (let pass = 0; pass < 32; pass++) {
+    let changed = false;
     for (const f of fns) {
       if (f.kind === 'method' || f.extern || f.name === 'main' || f.name.includes('<') || valueUsed.has(f.name)) continue;
       if (!f.body || f.body.type !== 'Block' || (f.requires ?? []).length || (f.ensures ?? []).length) continue;
@@ -5075,6 +4984,11 @@ class Generator {
       if (!sig.borrowParams || sig.borrowParams.size !== borrow.size) { sig.borrowParams = borrow; changed = true; }
       if (drop.size) sig.dropParams = drop;
     }
+    let borrowTotal = 0;
+    for (const sig of this.fnTypes.values()) if (sig.borrowParams) borrowTotal += sig.borrowParams.size;
+    if (borrowTotal === prevBorrowTotal) break;
+    if (pass === 31) throw new Error('the string borrow fixed point did not settle in 32 passes: every caller of a chain this deep would keep its string');
+    prevBorrowTotal = borrowTotal;
     }
   }
 

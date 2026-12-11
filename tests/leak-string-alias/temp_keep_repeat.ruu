@@ -1,0 +1,20 @@
+// NEGATIVE CONTROL for the string::repeat row: the callee uses repeat on the parameter AND keeps the
+// caller's own pointer in a global. If the row made the proof blind to that, the caller would free a
+// block the stash still holds. Expected: the caller does NOT free, and one block per iteration leaks.
+var stash: Vec<string> = Vec::new();
+fn keep_repeat(s: string) -> int64 {
+  let c = string::repeat(s, 1);
+  stash.push(s);
+  return len(c) as int64;
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < NNNN {
+    let s = to_string(i);
+    acc = acc + keep_repeat(s);
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}

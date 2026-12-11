@@ -1,0 +1,22 @@
+// NEGATIVE CONTROL for the narrowed borrow rule: the callee takes the parameter's address into a local
+// and hands that local to a callee. If "only a borrow that mentions the parameter" is implemented as a
+// syntactic test that misses an alias through one local, this would be judged a non-keeper and the
+// caller would free a block the borrow still points at. Expected: judged a keeper, one block leaks.
+var stash: Vec<string> = Vec::new();
+fn stash_it(p: &string) -> int64 { return 0; }
+fn keep_borrow(s: string) -> int64 {
+  let q = &s;
+  let n = stash_it(q);
+  return n + (len(s) as int64);
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < NNNN {
+    let s = to_string(i);
+    acc = acc + keep_borrow(s);
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}

@@ -1,0 +1,21 @@
+// The alias case, with the argument passed as a TEMPORARY so no scope-end local free can explain the
+// answer. The callee takes the parameter's address into a local and hands that local to another
+// function. If the borrow is not seen behind the alias, the caller frees the temporary and the block
+// the borrow points at is gone: 0.00 blocks an iteration. If it is seen, the caller keeps it: 1.00.
+var stash: Vec<string> = Vec::new();
+fn stash_it(p: &string) -> int64 { return 0; }
+fn keep_borrow(s: string) -> int64 {
+  let q = &s;
+  let n = stash_it(q);
+  return n + (len(s) as int64);
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < NNNN {
+    acc = acc + keep_borrow(to_string(i));
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}

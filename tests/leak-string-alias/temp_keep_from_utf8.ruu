@@ -1,0 +1,19 @@
+// NEGATIVE CONTROL for the binary::from_utf8 row: same shape, the callee converts the parameter and
+// keeps the caller's pointer. Expected: no free at the caller, one block per iteration leaks.
+var stash: Vec<string> = Vec::new();
+fn keep_bin(s: string) -> int64 {
+  let b = binary::from_utf8(s);
+  stash.push(s);
+  return binary::len(b) as int64;
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < NNNN {
+    let s = to_string(i);
+    acc = acc + keep_bin(s);
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}
