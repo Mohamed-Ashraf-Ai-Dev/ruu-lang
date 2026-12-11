@@ -2168,6 +2168,121 @@ function passthroughParamReturn(g, fnDecl) {
 // The parameter may be read through a field or an index and returned, and nothing else. A borrow
 // hands the block out for longer than the call, a closure can capture it, and any other use of the
 // bare name (an argument, a literal field, an assignment) is a transfer this proof cannot follow.
+// A Vec::new() written out in place. Five call sites in this tree ask this question and the definition
+// did not come across with them, so every Android build of the branch died with "isFreshVecNewInit is not
+// defined" while the host path never reached the call. Copied verbatim from main.
+function isFreshVecNewInit(init) {
+  if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
+  const seg = init.callee.segments ?? [];
+  return seg.length === 2 && seg[0] === 'Vec' && seg[1] === 'new' && (init.args ?? []).length === 0;
+}
+// Ported verbatim from main: a call site came across without its definition.
+function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null, gen = null) {
+  let mentions = 0, allowed = 0, ok = true;
+  const pushed = [];
+  const seen = new Set();
+  const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  // The Index nodes that are a binding's whole initializer - `let b = v[i]`. Collected up front so
+  // the walk can recognise them by identity; any other use of an element is still a mention the
+  // proof refuses.
+  const boundIdx = new Set();
+  const boundName = new Map();
+  const boundLet = new Map();
+  if (scalarElems || ownedElems) {
+    const seenB = new Set();
+    const scan = (n) => {
+      if (!n || typeof n !== 'object' || seenB.has(n)) return;
+      seenB.add(n);
+      if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+      if (n.type === 'Let' && !n.pattern && typeof n.name === 'string' && n.init && n.init.type === 'Index' && isV(n.init.object)) {
+        boundIdx.add(n.init); boundName.set(n.init, n.name); boundLet.set(n.init, n);
+      }
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        scan(v);
+      }
+    };
+    scan(nodes);
+    // An element that owns fields is copied shallowly by the binding, so the copy carries the same
+    // inner pointers the element walk is about to free. The binding is allowed only when the copy
+    // cannot outlive that walk: every use of the bound name is a read of a field that is not one of
+    // the element's owned fields. A bare mention, a store, an argument, a read of an owned field or
+    // an assignment to the copy all drop it back to the conservative free.
+    if (ownedElems && ownedNames) {
+      for (const idx of [...boundIdx]) {
+        const nm = boundName.get(idx);
+        // A binding the borrow pass took is a pointer to the element block, not a copy of it, so a
+        // read of one of the element's owned fields through it shares nothing and is safe. Any other
+        // binding is a shallow copy and only a scalar read keeps it harmless.
+        // The binding is only ever read through its fields, so it keeps no pointer the walk could
+        // free twice: the binding pass turns it into a pointer to the element block exactly when the
+        // walk is granted, and any other use - a write, an address, a bare mention - fails here and
+        // the binding stays a copy.
+        if (!onlyFieldReadsOfBinding(nm, nodes, null)) boundIdx.delete(idx);
+      }
+    }
+  }
+
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (n.type === 'Closure') { ok = false; return; }
+    if (VEC_DENY.has(n.type)) { ok = false; return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) &&
+        (n.callee.name === 'push' || n.callee.name === 'len' || n.callee.name === 'is_empty')) {
+      mentions++; allowed++;
+      if (n.callee.name === 'push') {
+        const a = (n.args ?? [])[0];
+        if (elemStruct) {
+          // Elements are structs of scalars. The only push that is provably a block nobody else
+          // holds is the literal itself; a pushed variable could be a borrow of someone's block.
+          // The literal's field expressions are walked so a mention of this Vec inside one still counts.
+          if (a && a.type === 'StructLit' && a.ty?.name === elemStruct) { walk(a); return; }
+          ok = false; return;
+        }
+        if (a && a.type === 'Call' && isFreshVecNewInit(a)) return;
+        if (a && a.type === 'Path' && a.segments && a.segments.length === 1) { pushed.push(a.segments[0]); return; }
+        ok = false; return;
+      }
+      for (const x of n.args ?? []) walk(x);
+      return;
+    }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && (n.callee.segments ?? []).length === 1 &&
+        n.callee.segments[0] === 'len' && (n.args ?? []).length === 1 && isV(n.args[0])) { mentions++; allowed++; return; }
+    // Reading one scalar field out of one element - `v[i].a` - copies a value the element block
+    // owns and keeps nothing: the block is still reachable only through this Vec, so the element
+    // walk is still the only free and the read must not take it away. Without this, a pair list
+    // read element by element leaks one element block per read, which is 8 bytes a step in a
+    // simulation. The index expression is walked so a mention of this Vec inside it still counts.
+    // Gated on scalarElems, which only the all-scalar element rule passes: when the element owns
+    // a nested struct or a buffer, `let x = v[0].inner` hands that block to a binding, and freeing
+    // it here as well would be a double free. Those shapes keep the conservative answer.
+    // Binding a whole element to a local - `let b = v[i]` - copies the element by value, the same
+    // argument one level up from the field read below: the block is still reachable only through
+    // this Vec, and the copy lives in the binding's own slot. Only the initializer of a binding
+    // qualifies, and only for all-scalar elements, where the copy holds no interior pointer that
+    // a field free could double free. Any other `v[i]` - an argument, an assignment target, an
+    // element passed on - keeps the conservative answer.
+    if ((scalarElems || ownedElems) && n.type === 'Index' && isV(n.object) && boundIdx.has(n)) {
+      mentions++; allowed++;
+      walk(n.index);
+      return;
+    }
+    if ((scalarElems || ownedElems) && n.type === 'Field' && n.object && n.object.type === 'Index' && isV(n.object.object)) {
+      mentions++; allowed++;
+      walk(n.object.index);
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') { if (v === name) mentions++; }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  return { ok: ok && mentions === allowed, pushed };
+}
 function paramOnlyRead(g, fnDecl, name) {
   let ok = true;
   const seen = new Set();
