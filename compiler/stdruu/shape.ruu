@@ -66,9 +66,9 @@ pub fn is_mark(cp: int64) -> bool {
   if cp >= 1750 && cp <= 1756 { return true; }   // Quranic annotation signs (06D6-06DC)
   if cp >= 1759 && cp <= 1764 { return true; }   // (06DF-06E4)
   if cp == 1767 || cp == 1768 { return true; }   // (06E7-06E8)
-  if cp >= 1770 && cp <= 1773 { return true; }   // (06EA-06ED)
   if cp >= 2259 && cp <= 2273 { return true; }   // Arabic Extended-A (08D3-08E1)
   if cp >= 2275 && cp <= 2303 { return true; }   // (08E3-08FF); 08E2 is Cf, not a mark
+  if cp >= 1770 && cp <= 1773 { return true; }   // (06EA-06ED)
   return false;
 }
 
@@ -85,34 +85,24 @@ pub struct Shaped {
 // Shape one Arabic run: cps[a..b] are Arabic letters and marks. Marks stay in the
 // stream right after their base letter, flagged as marks.
 
-// The embedded Amiri subset (examples/kit-demo-ar/amiri_subset.ttf) is the full-Arabic build and
-// has AMIRI_GLYPHS glyphs at 1000 units per em, and liga_data is keyed by ITS glyph ids, so that
-// table applies only when the face IS that subset. For any other font the standard Latin ligatures
-// are resolved through the font's own cmap (U+FB00..FB04) - a wrong-font gid must never substitute a
-// glyph. Positions need no such test: they come from each font's own GPOS. An app that regenerates
-// with the default kit charset (4168 glyphs) changes this number with the font it ships.
-//
-// The glyph count is part of the identity check, so a rebuild that changes it turns the tables off.
-// That is what happened when U+08A0-08FF joined the charset: the font grew from 5302 to 5387 glyphs,
-// the tables stopped applying, and nothing said so - Latin ligatures quietly came out unligated and
-// a 360-string comparison failed on one string instead of the shaper naming the font. A mismatch now
-// says itself once on stderr, with both counts, so the next rebuild explains the fallback it takes.
-const AMIRI_GLYPHS: int64 = 5387;
-var amiri_said: bool = false;
-
-fn amiri_mismatch(f: &ttf::Font) {
-  if amiri_said { return; }
-  amiri_said = true;
-  io::eprint_line("stdruu: font is not the Amiri subset the Arabic tables were built from: this face has "
-    + to_string(f.num_glyphs) + " glyphs at " + to_string(f.upe) + " units/em, the tables expect "
-    + to_string(AMIRI_GLYPHS) + " at 1000. Table-keyed glyph ids are NOT used; Latin ligatures fall back"
-    + " to the font's own cmap. Regenerate with tools/gen_arabic_tables.py, or set AMIRI_GLYPHS.");
-}
-
+// The embedded Amiri subset (examples/kit-demo-ar/amiri_subset.ttf) has 4324 glyphs at 1000
+// units per em, and liga_data is keyed by ITS glyph ids, so that table applies only when the
+// face IS that subset. For any other font the standard Latin ligatures are resolved through the
+// font's own cmap (U+FB00..FB04) - a wrong-font gid must never substitute a glyph. Positions
+// need no such test: they come from each font's own GPOS.
+// The baked Latin ligature table is keyed by glyph id, so it is valid only for the exact font that
+// produced it. The identity is recorded beside the table (glyph count plus two cmap lookups) and
+// checked here. A count on its own is not an identity: it moves whenever coverage changes, and when
+// this guard was `num_glyphs == 4168` a subset widened by four codepoints turned every Latin
+// ligature off in this path while the font's own GSUB still produced them.
+// A DECISION, not an oversight: this is the one structural identity left in the text stack, and it
+// is structural on purpose because the bundled table is keyed by Amiri's own gids. If you touch it,
+// replace it with ttf::face_identity rather than adding a third probe - the method above
+// shapedraw.ruu's caches says why, and the history in the comment above is what a third probe cost.
 fn amiri(f: &ttf::Font) -> bool {
-  if f.num_glyphs == AMIRI_GLYPHS && f.upe == 1000 { return true; }
-  amiri_mismatch(f);
-  return false;
+  return f.upe == 1000 && f.num_glyphs == liga_data::font_glyphs()
+      && ttf::glyph_id(f, 102) == liga_data::gid_f()
+      && ttf::glyph_id(f, 0x627) == liga_data::gid_alef();
 }
 
 fn lig2_cp(c1: int64, c2: int64) -> int64 {
@@ -131,15 +121,26 @@ fn lig3_cp(c1: int64, c2: int64, c3: int64) -> int64 {
 // Resolves a Latin ligature pair/triple to a glyph id in `f`: the font's own cmap first
 // (works for any font that ships the ligature), then the Amiri-subset tables when the font
 // is that subset; 0 when neither has it, and the caller falls back to the base glyphs.
+// The one place a ligature codepoint is turned into a glyph, so the zero case cannot be forgotten
+// twice. lig2_cp and lig3_cp return 0 to mean "this is not a ligature", and 0 is also a codepoint:
+// asking a font for U+0000 and accepting the answer was a real bug - Carlito, Droid Sans Fallback
+// and the Noto family all map U+0000 to a glyph, so every three-character run collapsed into that
+// glyph and a label like "PHYSLAB" drew as a single letter. A zero codepoint is the sentinel, never
+// a question, so it is answered here rather than by the cmap.
+fn lig_gid(f: &ttf::Font, cp: int64) -> int64 {
+  if cp == 0 { return 0; }
+  return ttf::glyph_id(f, cp);
+}
+
 fn lig2_gid(f: &ttf::Font, c1: int64, c2: int64) -> int64 {
-  let g = ttf::glyph_id(f, lig2_cp(c1, c2));
+  let g = lig_gid(f, lig2_cp(c1, c2));
   if g > 0 { return g; }
   if amiri(f) { return liga_data::lig2(c1, c2); }
   return 0;
 }
 
 fn lig3_gid(f: &ttf::Font, c1: int64, c2: int64, c3: int64) -> int64 {
-  let g = ttf::glyph_id(f, lig3_cp(c1, c2, c3));
+  let g = lig_gid(f, lig3_cp(c1, c2, c3));
   if g > 0 { return g; }
   if amiri(f) { return liga_data::lig3(c1, c2, c3); }
   return 0;
@@ -293,103 +294,54 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
     runs.push(i); runs.push(j); runs.push(rtl);
     i = j;
   }
-  // One glyph sequence for the whole line, in logical order, shaped by ONE GSUB pass. A lookup may
-  // state its context across a run boundary, and Amiri's ayah-number rule does: it is a chain
-  // context whose backtrack is U+06DD and whose input is the digits that follow it, while the bidi
-  // pass puts those digits in their own (LTR) run. Shaping run by run never showed that rule its
-  // context, so the number kept plain digit glyphs at full advance and landed beside the ring
-  // instead of inside it. The run each position belongs to rides in its feature mask
-  // (gsub::mask_of), so the shaped buffer still says where one run ends and the next begins.
-  var gl: Vec<int64> = Vec::new();        // starting glyph id per buffer position
-  var line_cps: Vec<int64> = Vec::new();  // the codepoint each position came from
-  var gcp: Vec<int64> = Vec::new();       // position -> index in line_cps
-  var gsrc: Vec<int64> = Vec::new();      // position -> run index
+  // One glyph sequence for the whole line, in run order, so the font positions the line and not
+  // each run in isolation: a lookup may look across a run boundary, and the one cumulative pass
+  // the positions are built from must not restart mid-line. Only the placement of an LTR run
+  // inside the line differs (below), because inside it the glyphs run left to right.
+  var gl: Vec<int64> = Vec::new();
+  var rst: Vec<int64> = Vec::new();   // where each run starts in gl
+  var ren: Vec<int64> = Vec::new();   // and where it ends
+  var rrtl: Vec<int64> = Vec::new();
   var r: int64 = 0;
   while r < runs.len() as int64 {
     let a = runs[r as uint64]; let b = runs[(r + 1) as uint64]; let rtl = runs[(r + 2) as uint64];
-    var sub: Vec<int64> = Vec::new();
-    var k = a;
-    while k < b { sub.push(mc[k as uint64]); k += 1; }
+    rst.push(gl.len() as int64);
     if rtl == 1 {
-      // Arabic run: the shaper's own mark order, then one glyph per codepoint. Hidden codepoints
-      // stay in the buffer (they guide joining) and are dropped after shaping.
-      let ord = gsub::order_marks_of(sub);
+      // Arabic run: shape through the GSUB port, then drop the hidden glyphs (no ink, no advance)
+      var sub: Vec<int64> = Vec::new();
+      var k = a;
+      while k < b { sub.push(mc[k as uint64]); k += 1; }
+      let shaped = gsub::shape_arabic(f.data, gs, gd, f, sub, lang);
       k = 0;
-      while k < ord.len() as int64 {
-        line_cps.push(ord[k as uint64]);
-        gcp.push((line_cps.len() as int64) - 1);
-        gsrc.push(r / 3);
-        gl.push(ttf::glyph_id(f, ord[k as uint64]));
+      while k < shaped.len() as int64 {
+        let gid = shaped[k as uint64];
+        var hidden = false;
+        var h: uint64 = 0;
+        while h < hidg.len() { if gid == hidg[h] { hidden = true; } h += 1; }
+        if !hidden { gl.push(gid); }
         k += 1;
       }
     } else {
-      // LTR run: ligature resolution, the same walk layout_ltr uses
-      k = 0;
-      while k < sub.len() as int64 {
-        let cp = sub[k as uint64];
-        if bidi::bidi_hidden(cp) { k += 1; }
-        else {
-          var g: int64 = 0 - 1;
-          var used: int64 = 1;
-          if k + 2 < sub.len() as int64 {
-            let g3 = lig3_gid(f, cp, sub[(k + 1) as uint64], sub[(k + 2) as uint64]);
-            if g3 > 0 && g3 < f.num_glyphs { g = g3; used = 3; }
-          }
-          if g < 0 && k + 1 < sub.len() as int64 {
-            let g2 = lig2_gid(f, cp, sub[(k + 1) as uint64]);
-            if g2 > 0 && g2 < f.num_glyphs { g = g2; used = 2; }
-          }
-          if g < 0 { g = ttf::glyph_id(f, cp); }
-          line_cps.push(cp);
-          gcp.push((line_cps.len() as int64) - 1);
-          gsrc.push(r / 3);
-          gl.push(g);
-          k += used;
-        }
+      // LTR run: the same helper layout_ltr uses, so the drawn line and the shaped line agree.
+      // Default ignorables are dropped here, before the shaper sees them.
+      var sub2: Vec<int64> = Vec::new();
+      var k = a;
+      while k < b {
+        if !bidi::bidi_hidden(mc[k as uint64]) { sub2.push(mc[k as uint64]); }
+        k += 1;
       }
+      let shaped2 = run_glyphs(f, sub2);
+      k = 0;
+      while k < shaped2.len() as int64 { gl.push(shaped2[k as uint64]); k += 1; }
     }
+    ren.push(gl.len() as int64);
+    rrtl.push(rtl);
     r += 3;
   }
-  let acts = gsub::join_actions(&line_cps);
-  var masks: Vec<int64> = Vec::new();
-  i = 0;
-  while i < gl.len() as int64 {
-    masks.push(gsub::mask_of(acts[gcp[i as uint64] as uint64], gsrc[i as uint64]));
-    i += 1;
-  }
-  let buf = gsub::shape_buffer(f.data, gs, gd, gl, masks, lang);
-  // Drop the hidden glyphs (no ink, no advance) and keep the run each surviving glyph belongs to.
-  var shaped: Vec<int64> = Vec::new();
-  var srun: Vec<int64> = Vec::new();
-  var k2: int64 = 0;
-  while k2 < buf.g.len() as int64 {
-    let gid = buf.g[k2 as uint64];
-    var hidden = false;
-    var h: uint64 = 0;
-    while h < hidg.len() { if gid == hidg[h] { hidden = true; } h += 1; }
-    if !hidden {
-      shaped.push(gid);
-      srun.push(gsub::run_of_mask(buf.m[k2 as uint64]));
-    }
-    k2 += 1;
-  }
-  let gl2 = shaped;
-  // Where each run starts and ends in the shaped sequence.
-  var rst: Vec<int64> = Vec::new();
-  var ren: Vec<int64> = Vec::new();
-  var rrtl: Vec<int64> = Vec::new();
-  k2 = 0;
-  while k2 < srun.len() as int64 {
-    let r0 = srun[k2 as uint64];
-    var e = k2 + 1;
-    while e < srun.len() as int64 && srun[e as uint64] == r0 { e += 1; }
-    rst.push(k2); ren.push(e); rrtl.push(runs[(3 * r0 + 2) as uint64]);
-    k2 = e;
-  }
-  let lay = ttf::gpos_place(f, &gl2, px, true);
+  let lay = ttf::gpos_place(f, &gl, px, true);
   var gx: Vec<int64> = Vec::new();   // placed x per glyph, so a mark can find its base
   i = 0;
-  while i < gl2.len() as int64 { gx.push(0); i += 1; }
+  while i < gl.len() as int64 { gx.push(0); i += 1; }
   var xr = x_right;
   r = 0;
   while r < rst.len() as int64 {
@@ -402,7 +354,7 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
       k = a;
       while k < b {
         gx[k as uint64] = x_right + lay.x[k as uint64];
-        out.push(gl2[k as uint64]); out.push(gx[k as uint64]); out.push(y_base + lay.y[k as uint64]);
+        out.push(gl[k as uint64]); out.push(gx[k as uint64]); out.push(y_base + lay.y[k as uint64]);
         k += 1;
       }
     } else {
@@ -416,7 +368,7 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
         if bb >= 0 { gxp = gx[bb as uint64] + lay.adx[k as uint64]; }
         else { gxp = pen + lay.xpl[k as uint64]; }
         gx[k as uint64] = gxp;
-        out.push(gl2[k as uint64]); out.push(gxp); out.push(y_base + lay.y[k as uint64]);
+        out.push(gl[k as uint64]); out.push(gxp); out.push(y_base + lay.y[k as uint64]);
         pen += lay.adv[k as uint64];
         k += 1;
       }
@@ -448,20 +400,33 @@ var mo_hit: int64 = 0;
 var mo_miss: int64 = 0;
 
 pub fn memo_stats() -> string {
-  return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_t.len() as int64);
+  return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_t.len() as int64) + " w_hits=" + to_string(mw_hit) + " w_misses=" + to_string(mw_miss) + " w_entries=" + to_string(mw_t.len() as int64);
 }
 
-fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Lay {
-  let fp = ttf::face_identity(f.data, f.face);
+// The memo slot for a layout, filling it on a miss; -1 when the string is too long for the memo or
+// the memo is full, and the caller then lays it out and keeps nothing.
+//
+// The hit path allocates nothing at all: the triples stay in mo_flat where the memo put them and a
+// caller reads them through the accessors below. The previous hit path built a fresh Vec and copied
+// every triple into it, which meant a cached frame paid for a miss minus the shaping - 115
+// allocations a frame on the probe's eight text runs, for a layout that had not changed since the
+// first frame. The copy bought nothing: the triples are already absolute and already there.
+// WHAT THE OLD KEY WOULD HAVE DONE HERE, and it is not the width case: this memo stores shaped
+// triples - glyph ids and their positions - keyed on (face, px, right edge, baseline, text). A key
+// that folds two faces together does not return a number that is slightly wrong, it REPLAYS the
+// first face's shaping for the second: the wrong glyph ids at the wrong advances, on RTL text,
+// where the positions are the whole point. It is the same shape as the width bug and a worse one
+// to read, because a line of Arabic in the wrong face's glyphs looks like a font problem.
+// NO TEST DISTINGUISHES THIS: face_identity.test.js measures widths through measure_ltr, and
+// nothing here shapes the same RTL string under two faces and compares the triples. This line is
+// the only record that the case exists.
+fn lay_slot(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> int64 {
+  let fp = f.identity;
   var i: uint64 = 0;
   while i < mo_t.len() {
     if mo_fp[i] == fp && mo_px[i] == px && mo_xr[i] == x_right && mo_yb[i] == y_base && mo_t[i] == s {
       mo_hit += 1;
-      var gg: Vec<int64> = Vec::new();
-      var k = mo_off[i];
-      let e = k + mo_len[i];
-      while k < e { gg.push(mo_flat[k as uint64]); k += 1; }
-      return Lay { g: gg, w: mo_w[i] };
+      return i as int64;
     }
     i += 1;
   }
@@ -474,8 +439,37 @@ fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -
     var j: uint64 = 0;
     while j < r.g.len() { mo_flat.push(r.g[j]); j += 1; }
     mo_w.push(r.w);
+    return (mo_t.len() as int64) - 1;
   }
-  return r;
+  return 0 - 1;
+}
+
+// A slot's triples, read where they are stored. slot < 0 answers 0, so a caller that could not be
+// cached draws nothing rather than indexing the memo.
+pub fn lay_count(slot: int64) -> int64 {
+  if slot < 0 { return 0; }
+  return mo_len[slot as uint64] / 3;
+}
+pub fn lay_gid(slot: int64, i: int64) -> int64 { return mo_flat[(mo_off[slot as uint64] + i * 3) as uint64]; }
+pub fn lay_dx(slot: int64, i: int64) -> int64 { return mo_flat[(mo_off[slot as uint64] + i * 3 + 1) as uint64]; }
+pub fn lay_dy(slot: int64, i: int64) -> int64 { return mo_flat[(mo_off[slot as uint64] + i * 3 + 2) as uint64]; }
+pub fn lay_slot_width(slot: int64) -> int64 {
+  if slot < 0 { return 0; }
+  return mo_w[slot as uint64];
+}
+
+// The layout as a Vec, for a caller that wants the triples to keep. This is the only path in this
+// file that builds one, and nothing on a frame calls it: a draw reads the slot through the
+// accessors instead.
+fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Lay {
+  let slot = lay_slot(f, s, x_right, y_base, px);
+  if slot < 0 { return lay_rtl_raw(f, s, x_right, y_base, px); }
+  let off = mo_off[slot as uint64];
+  let n = mo_len[slot as uint64];
+  var gg: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < n { gg.push(mo_flat[(off + i) as uint64]); i += 1; }
+  return Lay { g: gg, w: mo_w[slot as uint64] };
 }
 pub fn layout_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Vec<int64> {
   return lay_rtl(f, s, x_right, y_base, px).g;
@@ -505,10 +499,23 @@ fn ltr_glyphs(f: &ttf::Font, cps: &Vec<int64>) -> Vec<int64> {
   return gl;
 }
 
+// The glyphs of an LTR run: the font's own GSUB, so this file has ONE answer to "what are the
+// glyphs of this text" instead of two. The ligature walk below resolves Latin ligatures through the
+// cmap's presentation forms (U+FB00..FB04) and then the baked Amiri table; a face that has neither
+// gets one glyph per character from it, while the shaping path on the same face forms the ligatures
+// through GSUB. That is how "fi ffi fl office" came out as 10 glyphs on one path and 16 on the
+// other, and the path the kit draws was the wrong one. The walk is kept for a font with no GSUB.
+fn run_glyphs(f: &ttf::Font, cps: Vec<int64>) -> Vec<int64> {
+  let gs = gsub::find_table(f.data, 1196643650);   // 'GSUB'
+  if gs <= 0 { return ltr_glyphs(f, &cps); }
+  let gd = gsub::find_table(f.data, 1195656518);   // 'GDEF'
+  return gsub::shape_arabic(f.data, gs, gd, f, cps, gsub::lang_tag("ar"));
+}
+
 // Draw a left-anchored LTR line (same TTF pipeline; no shaping, no mirroring).
 pub fn layout_ltr(f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64) -> Vec<int64> {
   var out: Vec<int64> = Vec::new();   // triples: gid, x_fp, y_fp
-  let gl = ltr_glyphs(f, &codepoints(s));
+  let gl = run_glyphs(f, codepoints(s));
   let lay = ttf::gpos_place(f, &gl, px, false);
   var i: uint64 = 0;
   while i < gl.len() {
@@ -520,13 +527,60 @@ pub fn layout_ltr(f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: in
 
 // Width (fp) of an RTL line: the same layout the draw uses, so the number and the ink agree.
 pub fn measure_rtl(f: &ttf::Font, s: string, px: int64) -> int64 {
-  return lay_rtl(f, s, 0, 0, px).w;
+  // It reads the width off the memo slot and copies nothing: a width is measured once per text run
+  // per frame, and the layout behind it is the same one the draw uses, so the answer is already in
+  // the memo after the first frame. Reading the field off a temporary, as this used to, drops the
+  // struct without freeing the Vec it owns.
+  let slot = lay_slot(f, s, 0, 0, px);
+  if slot >= 0 { return mo_w[slot as uint64]; }
+  // Not cacheable (too long, or the memo is full): lay it out, take the number, keep nothing.
+  let lay = lay_rtl_raw(f, s, 0, 0, px);
+  return lay.w;
 }
 
 // Width (fp) of an LTR line: the same layout draw_ltr places, so the number and the ink agree.
+// ---- the measured-width memo, left to right ----
+// A width is what every layout asks for before it draws: the kit measures a text run to place it,
+// and it measures the same run again on the next frame. The measure answered by building a code
+// point vector, a glyph vector and a positioning table, then throwing all three away for one
+// number - 603 allocations a frame on the probe's eight Latin runs. A width is pure for a (face,
+// px, string), so the number is kept, and a hit allocates nothing.
+//
+// It is a separate memo from the RTL layout memo on purpose: that one keeps glyphs, this one keeps
+// a number, and a width-only entry in the layout memo would answer a later layout query with no
+// glyphs at all.
+var mw_t: Vec<string> = Vec::new();
+var mw_fp: Vec<int64> = Vec::new();
+var mw_px: Vec<int64> = Vec::new();
+var mw_w: Vec<int64> = Vec::new();
+var mw_hit: int64 = 0;
+var mw_miss: int64 = 0;
+
+// WHAT THE OLD KEY WOULD HAVE DONE HERE: this is the measured one. Two 732-byte faces with the
+// same length and the same four header bytes shared one identity, so the second face measured
+// 23296 fp - the first face's width - and every caller laid text out for a face it was not
+// drawing with. It is caught by tests/face_identity.test.js, which measures each face in both
+// orders and fails when the second measurement is the first one's.
 pub fn measure_ltr(f: &ttf::Font, s: string, px: int64) -> int64 {
-  let gl = ltr_glyphs(f, &codepoints(s));
-  return ttf::gpos_place(f, &gl, px, false).w;
+  let fp = f.identity;
+  var i: uint64 = 0;
+  while i < mw_t.len() {
+    if mw_fp[i] == fp && mw_px[i] == px && mw_t[i] == s {
+      mw_hit += 1;
+      return mw_w[i];
+    }
+    i += 1;
+  }
+  mw_miss += 1;
+  // Both Vecs are built here and neither is handed out, so both are released at the end of this
+  // body; they are built once per (face, px, string) now instead of once per frame.
+  let cps = codepoints(s);
+  let gl = run_glyphs(f, cps);
+  let w = ttf::gpos_place(f, &gl, px, false).w;
+  if mw_t.len() < MEMO_MAX as uint64 && string::char_len(s) as int64 <= MEMO_MAX_CHARS {
+    mw_t.push(s); mw_fp.push(fp); mw_px.push(px); mw_w.push(w);
+  }
+  return w;
 }
 
 // Greedy word wrap (split on spaces) using the same measurement as drawing.
@@ -570,4 +624,31 @@ pub fn wrap_rtl(f: &ttf::Font, s: string, px: int64, max_w: int64) -> Vec<string
   }
   if len(cur) > 0 { lines.push(cur); }
   return lines;
+}
+
+// ---- pixels: the boundary between the layout unit and a screen ---------------------------
+// Glyph positions are fractional, so the layout layer works in fixed point: 1/256 of a pixel,
+// which is what layout_ltr/layout_rtl return and what shapedraw::draw_ltr takes. A caller that
+// draws on a screen thinks in pixels, and the two are not interchangeable - passing pixels where
+// fixed point is expected puts the line a quarter of a pixel from the origin and looks like
+// nothing was drawn. These are the calls for that caller, and their names carry the unit. The
+// fixed-point functions above stay as they are: they are the layout layer's own unit, and
+// renaming them would have moved the trap rather than closed it.
+pub const FP: int64 = 256;
+pub fn px_to_fp(px: int64) -> int64 { return px * FP; }
+pub fn fp_to_px(v: int64) -> int64 { return v / FP; }
+
+// Width of an LTR line in pixels.
+pub fn measure_ltr_px(f: &ttf::Font, s: string, px: int64) -> int64 { return measure_ltr(f, s, px) / FP; }
+
+// Width of an RTL line in pixels.
+pub fn measure_rtl_px(f: &ttf::Font, s: string, px: int64) -> int64 { return measure_rtl(f, s, px) / FP; }
+
+// Word wrap with a pixel budget for the line.
+pub fn wrap_ltr_px(f: &ttf::Font, s: string, px: int64, max_w_px: int64) -> Vec<string> {
+  return wrap_ltr(f, s, px, px_to_fp(max_w_px));
+}
+
+pub fn wrap_rtl_px(f: &ttf::Font, s: string, px: int64, max_w_px: int64) -> Vec<string> {
+  return wrap_rtl(f, s, px, px_to_fp(max_w_px));
 }
