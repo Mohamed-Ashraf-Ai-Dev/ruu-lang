@@ -243,7 +243,9 @@ fn main() {
   physics::set_velocity(&mut wd, bb2, 0.0, 600.0);
   i1 = 0;
   while i1 < 10 { physics::step(&mut wd, dt); i1 += 1; }
-  fails += check("a bullet starting inside the wall ends on the near side", physics::y(&wd, bb2) < 5.0, "y " + to_string(physics::y(&wd, bb2)));
+  // The bar is two-sided: a bullet that ended at y -500 would pass a one-sided "under 5.0" and it is the
+  // same escape from the near side.
+  fails += check("a bullet starting inside the wall ends on the near side", glmath::abs(physics::y(&wd, bb2)) < 5.0, "y " + to_string(physics::y(&wd, bb2)));
 
   // a bullet in the world must not change anyone else's numbers: the substep count is the world's,
   // and a body over the cap is handled on its own, not by slowing the whole world down
