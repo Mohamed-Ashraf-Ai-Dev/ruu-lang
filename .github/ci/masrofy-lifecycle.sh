@@ -42,6 +42,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 # The surface must be created once and never destroyed in steady state. Shared with the screen
 # drive, so the assertion is in the suite and not only in this proof.
 . "$HERE/surface-churn.sh"
+# The instance count is scoped to one launch: see launch-instances.sh and its selftest.
+. "$HERE/launch-instances.sh"
 
 PKG=com.moashraf.masrofy
 SHOTS=${SHOTS:-shots}
@@ -520,21 +522,31 @@ adb logcat -c || true
 adb shell am start -W -n "$COMP" > "$SHOTS/launch4.txt" 2>&1 || { cat "$SHOTS/launch4.txt"; fail "am start on the settled display failed"; }
 wait_instances 1 60 || fail "the app never created an activity on the settled launch"
 sleep 6
-SETTLED_INSTANCES=$(instances_at)
-say "cold start on a settled display: $SETTLED_INSTANCES activity instance(s) built"
+# THE COUNT IS SCOPED TO THIS LAUNCH. instances_at counted every "onCreate start" line the buffer
+# held, and on four heads that read 2 for a launch that built one: the window still carried the
+# previous relaunch's instance (pid A), the force-stop destroyed it, and the settled cold start built
+# one instance in pid B. The scope below is launch_instances (launch-instances.sh), which refuses to
+# answer when the log cannot attribute the instances to one launch rather than answering 0.
+log > "$SHOTS/logcat-coldstart.txt" 2>&1 || true
+SCOPED=$(launch_instances "$SHOTS/logcat-coldstart.txt" "$COMP" 2>"$SHOTS/coldstart-refusal.txt")
+if [ -z "$SCOPED" ]; then
+  fail "the settled cold start's instance count cannot be established from this log: $(cat "$SHOTS/coldstart-refusal.txt"). The assertion is unchanged; the evidence for it is what is missing"
+fi
+SETTLED_PID=$(printf '%s' "$SCOPED" | awk '{print $1}')
+SETTLED_INSTANCES=$(printf '%s' "$SCOPED" | awk '{print $2}')
+say "cold start on a settled display: $SETTLED_INSTANCES activity instance(s) built in pid $SETTLED_PID"
 # WHY, AND NOT ONLY HOW MANY. The count below is the assertion; everything here is the reason for it,
 # printed before the assertion so a red carries its own explanation. None of these lines can pass or
 # fail anything: they are the two onCreate lines with logcat's own timestamps, every lifecycle
 # callback between them, the app's own configuration line, and what the system said about relaunching
 # the window. The same launch, counted and explained, with the count left exactly as it was.
-log > "$SHOTS/logcat-coldstart.txt" 2>&1 || true
 {
   echo "the two instances, with logcat's own timestamps:"
   grep -nE ' [IWEF] ruu +: onCreate start$' "$SHOTS/logcat-coldstart.txt" || echo "  (none)"
   echo "what the app and the system said around them:"
   grep -nE 'ruu +: (onCreate|onDestroy|onStart|onStop|onResume|onPause|configuration)|configuration UNCHANGED|finishDrawing of relaunch|CHANGE_SUPPORTED_BOUNDS|relaunch|ActivityTaskManager.*(START|Displayed)|Displayed com\.' "$SHOTS/logcat-coldstart.txt" | head -40 || true
 } | sed 's/^/--- /' 
-as_check "a cold start on a settled display builds one activity instance" "a cold start on a settled display built $SETTLED_INSTANCES activity instances in one pid ($(log | grep -cF 'onCreate start') lines in the whole log mention it, other processes included), so the double create is not the display settling and belongs to the app or the system's normal cold start" [ "$SETTLED_INSTANCES" = "1" ]
+as_check "a cold start on a settled display builds one activity instance" "a cold start on a settled display built $SETTLED_INSTANCES activity instances in pid $SETTLED_PID for that one launch, so the double create is not the display settling and belongs to the app or the system's normal cold start" [ "$SETTLED_INSTANCES" = "1" ]
 
 # Every assertion above announces itself when it passes, and this is the number the script expects:
 # five on the first launch (a frame, the cover, one render thread, one program start, one hand-off),
