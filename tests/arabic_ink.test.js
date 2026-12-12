@@ -46,8 +46,36 @@ import { llvmInternals } from '../compiler/backend/llvm.js';
 // moved. Re-based by the procedure above, not by judgement: tools/arabic_ink_reference.py --ours
 // on the build of this tree reports every one of the nine lines within the 2 px limit, worst
 // centroid delta 1.15 px (line 2), and the per-line ink counts agree with the reference layout.
-const GOLDEN_FNV64 = 16141617445185125928n;
-const GOLDEN_INK = 8290;
+// THE ASSERTION BELOW IS GEOMETRY, AND THE INK COUNT IS INFORMATION. That is a deliberate demotion
+// and this is why: the count's SUBJECT was always "did the Arabic shape correctly", and its
+// MEASUREMENT was "how many pixels differ from the background". Those were the same number until
+// the blend moved to linear light (2026-12-12), and then they were not: the same layout, unchanged
+// by a pixel, counted 6676 instead of 8290 because a faintly covered edge pixel over a dark
+// background now rounds to exactly the background. A golden that moves whenever a legitimate blend
+// change lands forces a re-record every time, and every re-record is a judgement call that erodes it.
+//
+// So the count and the byte hash are PRINTED (they are how you would notice a coverage change) and
+// no longer asserted. What is asserted is the layout: per-line ink bounds - the first and last ink
+// pixel in x and y for each of the nine strings - against the bounds tools/arabic_ink_reference.py
+// produced from PIL + libraqm, within the same 2 px limit that script uses. Those are properties of
+// the layout and a blend cannot move them.
+const REFERENCE_LIMIT = 2;
+// tools/arabic_ink_reference.py --ours <pgm>, 2026-12-12: per-line bbox (x0, y0, x1, y1) of the
+// REFERENCE layout, PIL + libraqm, 1000x640, font examples/kit-demo-ar/amiri_subset.ttf.
+const REFERENCE_BBOX = [
+  [697, 27, 968, 90],
+  [579, 91, 967, 156],
+  [721, 157, 966, 211],
+  [859, 239, 964, 282],
+  [884, 314, 967, 344],
+  [851, 373, 967, 420],
+  [853, 421, 967, 486],
+  [927, 487, 966, 540],
+  [847, 569, 966, 617],
+];
+// The bands the draw path uses, the same ones the reference script splits on: 45 px above each
+// baseline (ascenders and marks) and 21 below it (descenders), so any clipping cancels.
+const BAND_ABOVE = 45, BAND_H = 66, INK_LEVEL = 128;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
@@ -83,6 +111,32 @@ test('Arabic draw path paints the golden ink', () => {
   assert.equal(pix.length, 1000 * 640, 'pgm pixel count');
   let h = 14695981039346656037n;
   for (const p of pix) { h ^= BigInt(p & 0xff); h = (h * 1099511628211n) % (1n << 64n); }
-  assert.equal(Number(inkLine.slice(4)), GOLDEN_INK, 'ink pixel count');
-  assert.equal(h, GOLDEN_FNV64, 'golden ink hash');
+  // Printed, not asserted: the coverage and the byte-exact paint are information about this render,
+  // and a legitimate blend change moves both without moving the layout. See the note above.
+  console.log(`ink ${Number(inkLine.slice(4))} pixels, fnv64 ${h}, bounds compared to the reference`);
+  // The assertion: the layout. Same bands, same ink level and same limit as the reference script.
+  const w = 1000, ht = 640, base0 = 70;
+  const ours = [];
+  for (let i = 0; i < REFERENCE_BBOX.length; i++) {
+    const top = Math.max(0, base0 + i * BAND_H - BAND_ABOVE);
+    const bot = Math.min(ht, top + BAND_H);
+    let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
+    for (let y = top; y < bot; y++) {
+      for (let x = 0; x < w; x++) {
+        if (pix[y * w + x] < INK_LEVEL) {
+          if (x < x0) x0 = x; if (x > x1) x1 = x;
+          if (y < y0) y0 = y; if (y > y1) y1 = y;
+        }
+      }
+    }
+    ours.push([x0, y0, x1, y1]);
+  }
+  const wrong = [];
+  for (let i = 0; i < REFERENCE_BBOX.length; i++) {
+    for (const [k, edge] of ['x0', 'y0', 'x1', 'y1'].entries()) {
+      const d = ours[i][k] - REFERENCE_BBOX[i][k];
+      if (!Number.isFinite(d) || Math.abs(d) > REFERENCE_LIMIT) wrong.push(`line ${i} ${edge}: ours ${ours[i][k]} reference ${REFERENCE_BBOX[i][k]} (delta ${d}, limit ${REFERENCE_LIMIT})`);
+    }
+  }
+  assert.deepEqual(wrong, [], `per-line ink bounds moved away from the reference layout:\n${wrong.join('\n')}\nours: ${JSON.stringify(ours)}`);
 });

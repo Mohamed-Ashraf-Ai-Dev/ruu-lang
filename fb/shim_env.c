@@ -244,9 +244,16 @@ static void s_blend_px(int64_t x, int64_t y, float r, float g, float b, float a)
   if (sa == 0) return;
   unsigned sr = (unsigned)(r * 255.0f + 0.5f), sg = (unsigned)(g * 255.0f + 0.5f), sb = (unsigned)(b * 255.0f + 0.5f);
   unsigned char* p = fb + (y * fw + x) * 4;
-  p[0] = (unsigned char)((sr * sa + p[0] * (255 - sa) + 127) / 255);
-  p[1] = (unsigned char)((sg * sa + p[1] * (255 - sa) + 127) / 255);
-  p[2] = (unsigned char)((sb * sa + p[2] * (255 - sa) + 127) / 255);
+  // COVERAGE IS A FRACTION OF AREA, AND AREA IS LIGHT. This seam mixed the ENCODED values, and it
+  // was the last copy of the blend still doing so after the Ruu rasterizers and blend_row.h moved:
+  // a glyph drawn as an atlas quad comes through here, and the same glyph blitted through the canvas
+  // path goes through ruu_fb_blend_row_impl, so the two paths disagreed by up to 56 levels on every
+  // partly covered pixel. It uses the same tables and the same arithmetic as the row blend, which
+  // are included above from blend_row.h, so the two cannot drift.
+  if (sa >= 255) { p[0] = (unsigned char)sr; p[1] = (unsigned char)sg; p[2] = (unsigned char)sb; p[3] = 255; return; }
+  p[0] = (unsigned char)ruu_mix_channel(sr, p[0], sa);
+  p[1] = (unsigned char)ruu_mix_channel(sg, p[1], sa);
+  p[2] = (unsigned char)ruu_mix_channel(sb, p[2], sa);
   p[3] = 255;
 }
 
