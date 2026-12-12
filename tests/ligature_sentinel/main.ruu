@@ -1,0 +1,23 @@
+// What a label costs in glyphs, on a font that maps U+0000.
+//
+// The ligature probe in shape::ltr_glyphs asks the font for a ligature codepoint and treats 0 as
+// "not a ligature". 0 is also U+0000, and every face this project embeds answers 0 for it, so the
+// mistake was invisible here and visible on a phone: the device chain is Roboto plus the Noto
+// family, Noto maps U+0000, and every three-character run of a label collapsed into that glyph.
+// This fixture is a font that answers the way Noto does, so the mistake has somewhere to fail.
+import ttf;
+import shape;
+
+fn main() {
+  let b = match fs::read_bytes("tests/ligature_sentinel/nulcmap.ttf") {
+    Ok(x) => x,
+    Err(e) => { print("read_failed=1"); return; }
+  };
+  let f = ttf::parse(b);
+  let lay = shape::layout_ltr(&f, "PHYSLAB", 0, 0, 26);
+  print("font_ok=" + to_string(f.ok));
+  print("glyph_id_u0000=" + to_string(ttf::glyph_id(&f, 0)));
+  print("glyphs=" + to_string((lay.len() / 3) as int64));
+  print("width_fp=" + to_string(shape::measure_ltr(&f, "PHYSLAB", 26)));
+  print("one_glyph_fp=" + to_string(shape::measure_ltr(&f, "P", 26)));
+}
