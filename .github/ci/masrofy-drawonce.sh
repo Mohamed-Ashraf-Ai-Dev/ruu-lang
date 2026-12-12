@@ -91,24 +91,41 @@ console.log("injected swap mode=" + mode);
 ' "$1" "$2" || return 1
 }
 
-# mode: log the moment the canvas is RECORDED, and say whether this call is the program's REQUEST
-# or the runtime REPLAYING the recorded canvas. The replay path calls this same helper with the
-# stored rectangle, so a marker that could not tell the two apart would fire again on correct
-# behaviour and the hand-over would red exactly when it worked.
-# A blit that returns 0 because there is no Surface yet has already recorded the canvas by then; a
-# blit that returns 0 because there is no canvas never reaches this line at all. Injected into the
-# copied tree only.
+# mode: log the moment the canvas is RECORDED, and say WHICH CALLER recorded it.
+#
+# The rectangle alone cannot separate a second app blit to the same coordinates from the runtime
+# replaying the recorded canvas: both pass the same rectangle. So the origin is carried explicitly.
+# The replay call inside the repaint path is replaced by probe_replay_blit(), which raises a flag
+# around the same call, and the marker prints origin=app or origin=replay. Injected into the copied
+# tree only; the delivery tree has neither the flag nor the marker.
 inject_record() { # tree
   node -e '
 const fs = require("node:fs");
 const tree = process.argv[1];
 const p = tree + "/compiler/backend/llvm.js";
-const src = fs.readFileSync(p, "utf8");
-const needle = "  g_blit_last_ok = 1; g_blit_last_x = x; g_blit_last_y = y; g_blit_last_w = dw; g_blit_last_h = dh;";
-if (src.split(needle).length - 1 !== 1) { console.error("expected exactly one recording line"); process.exit(1); }
-const line = " { static int pb_n = 0; pb_n++; int pb_new = !(g_blit_last_ok == 1 && g_blit_last_x == x && g_blit_last_y == y && g_blit_last_w == dw && g_blit_last_h == dh); char pb[160]; snprintf(pb, sizeof pb, \"probe: blit %s #%d rect=%d,%d %dx%d surf=%d\", pb_new ? \"request\" : \"replay\", pb_n, (int)x, (int)y, (int)dw, (int)dh, g_gfx_surf ? 1 : 0); __android_log_write(4, \"ruu\", pb); }" + needle;
-fs.writeFileSync(p, src.replace(needle, line));
-console.log("injected recording line");
+let src = fs.readFileSync(p, "utf8");
+
+// 1. the flag, declared before the function that reads it
+const fnNeedle = "int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {";
+if (src.split(fnNeedle).length - 1 !== 1) { console.error("blit_rect definition not found once"); process.exit(1); }
+src = src.replace(fnNeedle, "static int g_probe_replay = 0; /* PROBE: 1 while the runtime replays the recorded canvas */\n" + fnNeedle);
+
+// 2. the marker: origin, counter, rectangle, and whether a Surface was already up
+const recNeedle = "  g_blit_last_ok = 1; g_blit_last_x = x; g_blit_last_y = y; g_blit_last_w = dw; g_blit_last_h = dh;";
+if (src.split(recNeedle).length - 1 !== 1) { console.error("recording line not found once"); process.exit(1); }
+const marker = "  { static int pb_n = 0; pb_n++; char pb[176]; snprintf(pb, sizeof pb, \"probe: blit origin=%s #%d rect=%d,%d %dx%d surf=%d\", g_probe_replay ? \"replay\" : \"app\", pb_n, (int)x, (int)y, (int)dw, (int)dh, g_gfx_surf ? 1 : 0); __android_log_write(4, \"ruu\", pb); }\n";
+src = src.replace(recNeedle, marker + recNeedle);
+
+// 3. the replay call site: the same call, with the flag raised around it
+const replayCall = "ruu_gfx_blit_rect(g_blit_last_x, g_blit_last_y, g_blit_last_w, g_blit_last_h)";
+if (src.split(replayCall).length - 1 !== 1) { console.error("replay call site not found once"); process.exit(1); }
+src = src.replace(replayCall, "probe_replay_blit()");
+const after = "int64_t ruu_gfx_blit(int64_t x, int64_t y) { return ruu_gfx_blit_rect(x, y, g_fb_w, g_fb_h); }";
+if (src.split(after).length - 1 !== 1) { console.error("blit helper not found once"); process.exit(1); }
+src = src.replace(after, after + "\nstatic int64_t probe_replay_blit(void) { g_probe_replay = 1; int64_t r = ruu_gfx_blit_rect(g_blit_last_x, g_blit_last_y, g_blit_last_w, g_blit_last_h); g_probe_replay = 0; return r; }");
+
+fs.writeFileSync(p, src);
+console.log("injected recording line with origin");
 ' "$1" || return 1
 }
 
@@ -161,21 +178,21 @@ wait_count 'drawonce canvas blit rc=' 1 60 || fail "the fixture never reached it
 # at startup is the expected case - the wrapper hands the Surface over in surfaceChanged - and the
 # request is recorded either way. The recording is observed directly, by the test-only line injected
 # into the copied tree, and the presentation is observed by the wrapper's own marker below.
-wait_count 'probe: blit request' 1 60 || fail "the fixture's blit never reached the recording point, so no canvas is held: '$(log | grep -F 'drawonce canvas blit rc=' | tail -1 | sed 's/.*ruu *: //')'. A canvas that was never allocated returns 0 before recording, which is the one case this line separates"
+wait_count 'probe: blit origin=app' 1 60 || fail "the fixture's blit never reached the recording point, so no canvas is held: '$(log | grep -F 'drawonce canvas blit rc=' | tail -1 | sed 's/.*ruu *: //')'. A canvas that was never allocated returns 0 before recording, which is the one case this line separates"
 say "the fixture reported: $(log | grep -F 'drawonce canvas blit rc=' | tail -1 | sed 's/.*ruu *: //') (the return says whether it displayed, not whether it recorded)"
-say "the runtime reported: $(log | grep -F 'probe: blit request' | tail -1 | sed 's/.*ruu *: //')"
+say "the runtime reported: $(log | grep -F 'probe: blit origin=app' | tail -1 | sed 's/.*ruu *: //')"
 wait_count 'splash: first frame presented, launch cover released' 1 60 || fail "the recorded canvas was never presented: no 'first frame presented' line within 60 s of a recorded blit. The canvas exists and the wrapper never presented it"
 # The status line the wrapper shows on a surface change hides itself after 6 s; wait it out so the
 # screenshot is the frame and not the frame plus a line of text.
 sleep 8
 shot drawonce_first_present
-DRAW1=$(ts_of 'probe: blit request' 1)
+DRAW1=$(ts_of 'probe: blit origin=app' 1)
 PRESENT1=$(ts_of 'splash: first frame presented, launch cover released' 1)
 ATTACH1=$(ts_of 'surface created; starting render thread' 1)
 [ -n "$ATTACH1" ] || ATTACH1=$(ts_of '; calling native from' 1)
 say "draw $DRAW1, attach $ATTACH1, present $PRESENT1"
 after "$PRESENT1" "$DRAW1" || fail "the present marker is not after the draw marker (draw $DRAW1, present $PRESENT1), so the marker does not describe this frame"
-[ "$(count_of 'probe: blit request')" = "1" ] || fail "the fixture made $(count_of 'probe: blit request') canvas requests before the hand-over; it is meant to make one"
+[ "$(count_of 'probe: blit origin=app')" = "1" ] || fail "the fixture made $(count_of 'probe: blit origin=app') canvas requests before the hand-over; it is meant to make one"
 PID1=$(pid_now); [ -n "$PID1" ] || fail "the app process is gone after the first present"
 [ "$(fatal_signals)" = "0" ] || fail "the app logged a fatal signal after the first present: $(log | grep -E 'Fatal signal|SIGSEGV|SIGABRT' | tail -1)"
 
@@ -195,13 +212,13 @@ PRESENT2=$(ts_of 'splash: first frame presented, launch cover released' 2)
 ATTACH2=$(ts_of 'surface created again; the program thread is already running' 1)
 say "hand-over attach $ATTACH2, second present $PRESENT2"
 after "$PRESENT2" "$ATTACH2" || fail "the second present marker is not after the second attach (attach $ATTACH2, present $PRESENT2)"
-[ "$(count_of 'probe: blit request')" = "1" ] || fail "the program made another canvas request after the hand-over: 'probe: blit request' now appears $(count_of 'probe: blit request') times, so what the new surface shows is a second app draw and not the recorded canvas"
+[ "$(count_of 'probe: blit origin=app')" = "1" ] || fail "the program made another canvas request after the hand-over: 'probe: blit origin=app' now appears $(count_of 'probe: blit origin=app') times, so what the new surface shows is a second app draw and not the recorded canvas. This count is by ORIGIN, so it does not confuse the runtime replaying the recorded canvas with a second app blit to the same coordinates"
 # AND THE RUNTIME REPLAYED IT. The replay calls the same helper with the stored rectangle, so the
 # marker says "replay" - and a replay after the second attach is the runtime putting the recorded
 # canvas on the returned surface. Without this line the second present marker could only be read as
 # "something presented", not as "the recorded canvas was re-presented".
-REPLAY_AFTER=$(log | awk -v t="$ATTACH2" '$1" "$2 >= t' | grep -cF 'probe: blit replay' || true)
-[ "$REPLAY_AFTER" -ge 1 ] || fail "the recorded canvas was never replayed onto the returned surface: no 'probe: blit replay' line after the second attach, so the frame that appeared is not this canvas being re-presented"
+REPLAY_AFTER=$(log | awk -v t="$ATTACH2" '$1" "$2 >= t' | grep -cF 'probe: blit origin=replay' || true)
+[ "$REPLAY_AFTER" -ge 1 ] || fail "the recorded canvas was never replayed onto the returned surface: no 'probe: blit origin=replay' line after the second attach, so the frame that appeared is not this canvas being re-presented"
 say "replays onto the returned surface: $REPLAY_AFTER"
 # A present marker alone could be a reused startup line. A swap into the NEW window is the runtime
 # actually presenting there, and the diag prints the first three swaps, so the second one is in the log.
@@ -250,7 +267,7 @@ say "swap-failure APK: $APK_FAIL"
 sha256sum "$APK_FAIL" | tee -a "$SHOTS/drawonce-apk.txt"
 
 launch "$APK_FAIL" swapfail
-wait_count 'probe: blit request' 1 60 || fail "the swap-failure build never made its canvas request, so it never reached the swap"
+wait_count 'probe: blit origin=app' 1 60 || fail "the swap-failure build never made its canvas request, so it never reached the swap"
 wait_count 'gfx repaint: gave up' 1 60 || fail "the swap-failure build never reported a failed present: no 'gfx repaint: gave up' line within 60 s. A swap that fails silently is the case this build exists for"
 sleep 8
 shot drawonce_swapfail
