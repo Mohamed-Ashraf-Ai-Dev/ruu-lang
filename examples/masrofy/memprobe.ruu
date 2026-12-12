@@ -178,7 +178,7 @@ fn main() {
   // never a flat line read as an answer.
   if mode == "f" {
     print("mem floor early hold " + to_string(200) + " bt " + to_string(gfx::boottime_ms()));
-    android::sleep_ms(25000);
+    android::sleep_ms(45000);
     print("mem floor early held bt " + to_string(gfx::boottime_ms()));
     var q: int64 = 0;
     while q < 200 {
@@ -196,7 +196,7 @@ fn main() {
       if r2 % 100 == 0 { print("mem floor frame " + to_string(400 + r2) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms())); }
     }
     print("mem floor late hold " + to_string(600) + " bt " + to_string(gfx::boottime_ms()));
-    android::sleep_ms(25000);
+    android::sleep_ms(45000);
     print("mem floor late held bt " + to_string(gfx::boottime_ms()));
     var r3: int64 = 0;
     while r3 < 200 {

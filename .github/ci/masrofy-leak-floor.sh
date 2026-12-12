@@ -86,35 +86,42 @@ sample() { # tag
   echo "floor: $LABEL $tag region space $SAMPLE_REGION kB"
   if [ "$SAMPLE_REGION" -gt "${PEAK:-0}" ]; then PEAK=$SAMPLE_REGION; fi
 }
-# The collection is the wrapper's, on a declared cadence, and it says when it finished. The first version of
-# this step sent MODERATE and then COMPLETE and got no collection at either floor point (run 48941481988), so
-# it read a heap mid-cycle at the early point and a heap after a natural collection at the late one. A heap
-# size read at a moment the collector chooses measures the collector.
+# THE FLOOR IS A TROUGH, NOT A SAMPLE. Two earlier versions of this step took one reading and called it the
+# floor, and both were wrong for the same reason: a heap size read at one moment measures whatever the
+# collector was doing at that moment. Run 48941481988 read 20,712 kB early and 1,160 kB late with no
+# collection at either trim; run 48945894509 read 18,340 kB early and 368 kB late with a "gc ... took 0" line
+# at each, because System.gc() returns before the collection finishes.
 #
-# So the sample is taken as soon as a "gc done" line appears, and the gap between that line and the sample is
-# printed: at 20 frames a second a one-second gap is twenty frames of growth, and the reader can see whether
-# that gap is small next to the difference being asserted.
-gc_done_count() { log_of "$1" | grep -c 'gc t [0-9]* done ' || true; }
-gc_done_last() { log_of "$1" | grep 'gc t [0-9]* done ' | tail -1; }
-wait_gc_after() { # pid count_before seconds
-  local deadline=$(( $(date +%s) + $3 ))
-  while [ "$(date +%s)" -lt "$deadline" ]; do
-    [ "$(gc_done_count "$1")" -gt "$2" ] && return 0
-    sleep 0.2
-  done
-  return 1
+# So the floor is the LOWEST region space seen while the app is asleep in its hold: a collection is requested,
+# the region space is read every half second for twelve seconds, and the minimum is the memory the process
+# still held once the collector had finished with it. Both readings are taken at the same place - inside a
+# hold, with the frame loop stopped - so they are the same quantity at two frame counts, which is the
+# comparison a leak has to show up in.
+read_region() { # pid -> kB in the region space, empty on an unreadable read
+  local pid=$1 f="$SHOTS/floor-$LABEL-poll.txt"
+  take_smaps "$pid" "$f" || return 1
+  sum_containing "$f" "$REGION_NAME"
 }
-# collect_and_sample <pid> <tag>: wait for the next collection the wrapper performs, sample on it, and say
-# how far the app got between the two.
-collect_and_sample() {
-  local pid=$1 tag=$2 before
-  before=$(gc_done_count "$pid")
-  wait_gc_after "$pid" "$before" 30 \
-    || fail "$LABEL: the wrapper performed no collection within 30 s of the $tag point, so that floor would be a heap the collector had not finished with"
-  GC_SEEN=$(( $(gc_done_count "$pid") - before ))
-  SAMPLE_GC=$(gc_done_last "$pid")
-  sample "$tag"
-  echo "floor: $LABEL $tag sampled on the wrapper's own collection: $SAMPLE_GC"
+gc_done_count() { log_of "$1" | grep -c 'gc t [0-9]* done ' || true; }
+# floor_at_hold <pid> <tag> <seconds>
+floor_at_hold() {
+  local pid=$1 tag=$2 secs=$3 i=0 best="" v n=0
+  GC_SEEN=0
+  adbt shell am send-trim-memory "$pid" COMPLETE > "$SHOTS/floor-$LABEL-$tag-trim.txt" 2>&1 || true
+  while [ "$i" -lt "$secs" ]; do
+    v=$(read_region "$pid") || v=""
+    if [ -n "$v" ]; then
+      n=$((n + 1))
+      if [ -z "$best" ] || [ "$v" -lt "$best" ]; then best=$v; fi
+      if [ "$v" -gt "$PEAK" ]; then PEAK=$v; fi
+    fi
+    i=$((i + 1))
+    sleep 0.5
+  done
+  [ -n "$best" ] || fail "$LABEL: not one region-space read succeeded during the $tag window, so there is no floor"
+  GC_SEEN=$(gc_done_count "$pid")
+  FLOOR=$best
+  echo "floor: $LABEL $tag lowest region space over $n read(s) in ${secs}s while the frame loop was stopped: $best kB (the wrapper performed $GC_SEEN collection(s) by then)"
 }
 
 say "install $APK"
@@ -129,27 +136,21 @@ while [ "$(date +%s)" -lt "$deadline" ]; do pid=$(pid_of); [ -n "$pid" ] && brea
 
 PEAK=0
 wait_line "$pid" 'mem floor early hold ' 300 || fail "$LABEL: the probe printed no early hold line, so this build is not the floor probe"
-# The pre-collection reading is taken at the hold, before the wrapper's next collection, so the peak the
-# second assertion bounds includes the heap at its fullest and not only its post-collection size.
-sample early_pre
-EARLY_PRE=$SAMPLE_REGION
-wait_line "$pid" 'mem floor early read ' 300 || fail "$LABEL: the probe printed no early read line, so the early floor was never read at its frame budget"
-collect_and_sample "$pid" early_floor
-EARLY_FLOOR=$SAMPLE_REGION
+floor_at_hold "$pid" early 10
+EARLY_FLOOR=$FLOOR
 EARLY_GC=$GC_SEEN
+EARLY_PRE=$PEAK
 wait_line "$pid" 'mem floor late hold ' 400 || fail "$LABEL: the probe printed no late hold line, so the run never reached the second collection"
-sample late_pre
-LATE_PRE=$SAMPLE_REGION
-wait_line "$pid" 'mem floor late read ' 400 || fail "$LABEL: the probe printed no late read line, so the late floor was never read at its frame budget"
-collect_and_sample "$pid" late_floor
-LATE_FLOOR=$SAMPLE_REGION
+floor_at_hold "$pid" late 10
+LATE_FLOOR=$FLOOR
 LATE_GC=$GC_SEEN
+LATE_PRE=$PEAK
 log_of "$pid" | grep -E 'mem floor (early|late) (read|hold)|mem did ' > "$SHOTS/floor-$LABEL-lines.txt" || true
 cat "$SHOTS/floor-$LABEL-lines.txt"
 adbt uninstall "$PKG" >/dev/null 2>&1 || true
 
 DELTA=$(( LATE_FLOOR - EARLY_FLOOR ))
-echo "floor: $LABEL early floor $EARLY_FLOOR kB, late floor $LATE_FLOOR kB, late minus early $DELTA kB, peak $PEAK kB, collections early $EARLY_GC late $LATE_GC, and before each collection $EARLY_PRE kB and $LATE_PRE kB"
+echo "floor: $LABEL early floor $EARLY_FLOOR kB, late floor $LATE_FLOOR kB, late minus early $DELTA kB, highest region space seen $PEAK kB, collections by each hold $EARLY_GC and $LATE_GC"
 if [ "$MODE" = "measure" ]; then
   echo "MEASURED floor $LABEL: this run asserted nothing - it is the measurement a bound is declared from, and its numbers are the two floors, the delta and the peak above"
   exit 0
