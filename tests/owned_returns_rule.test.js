@@ -91,10 +91,13 @@ test('the table covers this tree and the gate enables only a body read', (t) => 
     if (e.kind === 'fresh' && e.verified === 'body-read') enabled.push(n);
     else refused.push(`${n} (${e.kind}, verified: ${e.verified ?? 'none'}) - ${e.why}`);
   }
-  // 43 string-returning natives in this tree: 35 fresh by body read, 4 fresh by return expression
-  // only, 1 static, 3 borrowed. The table's 44th fresh entry is string::new, inert here. On the
-  // branch the table came from string::new is a native too, which is the 36/8 split quoted there.
-  assert.equal(enabled.length, 35, `the gate enables ${enabled.length} natives, not 35`);
+  // 44 string-returning natives in this tree: 36 fresh by body read, 4 fresh by return expression
+  // only, 1 static, 3 borrowed. The table's 45th fresh entry is string::new, inert here. On the
+  // branch the table came from string::new is a native too, which is the 37/8 split quoted there.
+  // The 36th is mz::name, added with the zip bind: every path in its body ends in dup_range, which
+  // is a copy of a name out of the archive's own buffer - the buffer belongs to the reader handle,
+  // so the copy is the only thing a caller may hold.
+  assert.equal(enabled.length, 36, `the gate enables ${enabled.length} natives, not 36`);
   // Printed so the refusal list is in the tree's own output and not only in a report.
   console.log(`enabled (fresh, body read): ${enabled.length}`);
   console.log(`refused (${refused.length}):`);
