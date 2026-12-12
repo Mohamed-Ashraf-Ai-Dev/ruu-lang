@@ -149,6 +149,14 @@ export const STRING_PARAM_READS = new Map([
   ['string::find', { c: 'ruu_std_str_find', why: 'strstr then std_cp_index, returning an OPTION OF AN INDEX - not a pointer into s; reads, keeps nothing' }],
   ['string::rfind', { c: 'ruu_std_str_rfind', why: 'memcmp walk over the tail, returning an option of an index; reads, keeps nothing' }],
   ['string::chars', { c: 'ruu_std_str_chars', why: 'builds a Vec and pushes each code point through std_vec_push_range = std_vec_push_ptr(v, dup_range(...)), so every piece is a fresh block and no pointer into s is kept' }],
+  // The file calls take the path and the text as strings and only read them: fs_abs copies the path, and
+  // the bytes are written straight out of the argument. None of the three returns a pointer into either.
+  ['fs::write_text', { c: 'ruu_std_fs_write_text', why: 'fs_abs(p) copies the path, then fs_write_all(a, (const unsigned char*)s, strlen(s), O_TRUNC, ...) writes the argument\'s bytes; nothing is stored' }],
+  ['fs::append_text', { c: 'ruu_std_fs_append_text', why: 'the same body with O_APPEND: fs_abs(p) then fs_write_all over the argument\'s bytes; nothing is stored' }],
+  ['fs::read_text', { c: 'ruu_std_fs_read_text', why: 'fs_abs(p) copies the path and fs_read_all fills a fresh block that is returned; no pointer into the argument is kept' }],
+  // The two the table's safety question was about: both build their result from the argument's bytes.
+  ['string::slice', { c: 'ruu_std_str_slice', why: 'walks the argument to the range, then returns std_ok_ptr(dup_range(p, q - p)) - a COPY of the range in a fresh block; the error paths build their own message blocks, and no path returns a pointer into s' }],
+  ['string::parse_int', { c: 'ruu_std_str_parse_int', why: 'std_trim(s, 1, 1) copies first and the digits are read from the copy; every error goes through std_quoted_err, which allocates a block, snprintf\'s the message into it and returns std_err(code, block) - so s is read and never stored, and the ok path returns std_ok_i64' }],
 ]);
 
 // Whether this native only reads its string parameters. Null when there is no row, which every
