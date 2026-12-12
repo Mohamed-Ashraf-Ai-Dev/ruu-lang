@@ -245,7 +245,11 @@ jobs:
   # with the suites, not inside a runner list.
   leak-fixtures:
     name: leak fixtures (node 22)
-    if: github.event_name == 'push'
+    # A push to main is the gap this closes. workflow_dispatch is admitted for one reason: a job that
+    # can only be run by landing on main is a job nobody can prove before it lands, and a green that
+    # never ran this job is exactly the defect it exists to catch. It stays off pull_request, where
+    # the lane pool already runs these seven.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -282,8 +286,11 @@ jobs:
           suites=(tests/leak_tuple.test.js tests/leak_struct_fields.test.js tests/leak_field_store.test.js
                   tests/leak_outer_store.test.js tests/leak_elem_copy.test.js tests/leak_reassign.test.js
                   tests/leak_zero.test.js)
-          # A name here that is not in the tree is a failure, not a silent skip: this list is the
-          # only place these seven are named, so a rename would otherwise take one out of the gate.
+          # THE SEVEN ARE NAMED RATHER THAN GLOBBED, and the list is checked against the tree, because
+          # that is the both-directions rule in miniature: a glob over tests/leak_*.test.js would
+          # silently shrink if one were renamed, and an explicit name that no longer exists is caught
+          # here instead of running six suites and reporting success. A name that is not in the tree
+          # is a failure, not a silent skip.
           for f in "${suites[@]}"; do
             [ -f "$f" ] || { echo "::error::$f is named by this job and is not in the tree"; exit 1; }
           done
