@@ -314,6 +314,10 @@ export const SIGNATURES = {
   'mz::zlib': { params: ['bytes', 'int64'], ret: 'Result<bytes>' },
   'mz::deflate': { params: ['bytes', 'int64'], ret: 'Result<bytes>' },
   'mz::inflate': { params: ['bytes'], ret: 'Result<bytes>' },
+  // The two checksums are plain int64s: a checksum is a number, not a Result - no input makes it
+  // fail, and an empty buffer has one too (0 for crc32, 1 for adler32).
+  'mz::crc32': { params: ['bytes'], ret: 'int64' },
+  'mz::adler32': { params: ['bytes'], ret: 'int64' },
   // A zip archive: a reader handle over an archive held as bytes, and a writer that builds one.
   // Handles are int64 (> 0). read answers Err(zip::too_large) when the entry's DECLARED size is
   // over the ceiling, before anything is decompressed.

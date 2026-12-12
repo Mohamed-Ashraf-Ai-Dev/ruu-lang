@@ -1617,11 +1617,34 @@ const zipRun = (fn, args, what) => {
     throw new BadArg(zipCode(e, 'zip::failed'), `${what}: ${e && e.message ? e.message : String(e)}`);
   }
 };
+// crc32 (IEEE, the polynomial a gzip trailer carries) and adler32 (the one a zlib header carries).
+const ZIP_CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+const zipCrc32 = (buf) => {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = ZIP_CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+const zipAdler32 = (buf) => {
+  let a = 1, b = 0;
+  for (let i = 0; i < buf.length; i++) { a = (a + buf[i]) % 65521; b = (b + a) % 65521; }
+  return ((b << 16) | a) >>> 0;
+};
 const zip = {
   'mz::gzip': (b, level) => zipRun((d, o) => hostZlib.gzipSync(d, o), [zipBytes(b, 'data'), { level: zipLevel(level) }], 'zip::gzip'),
   'mz::zlib': (b, level) => zipRun((d, o) => hostZlib.deflateSync(d, o), [zipBytes(b, 'data'), { level: zipLevel(level) }], 'zip::zlib'),
   'mz::deflate': (b, level) => zipRun((d, o) => hostZlib.deflateRawSync(d, o), [zipBytes(b, 'data'), { level: zipLevel(level) }], 'zip::deflate'),
   'mz::inflate': (b) => zipRun((d) => hostZlib.inflateRawSync(d), [zipBytes(b, 'data')], 'zip::inflate'),
+  // The checksums are fixed by their specifications, so these two are the same numbers miniz gives.
+  'mz::crc32': (b) => BigInt(zipCrc32(zipBytes(b, 'data'))),
+  'mz::adler32': (b) => BigInt(zipAdler32(zipBytes(b, 'data'))),
   // A gzip OR zlib container, decided by trying both: node will not sniff for us.
   'mz::gunzip': (b) => {
     const d = zipBytes(b, 'data');

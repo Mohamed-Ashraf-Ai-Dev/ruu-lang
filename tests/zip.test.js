@@ -25,6 +25,7 @@ const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
 const example = new URL('../examples/zip/gunzip.ruu', import.meta.url).pathname;
 const bytesSrc = new URL('./zip/bytes.ruu', import.meta.url).pathname;
 const archiveSrc = new URL('./zip/archive.ruu', import.meta.url).pathname;
+const checksumsSrc = new URL('./zip/checksums.ruu', import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), 'ruu-zip-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -55,6 +56,24 @@ function run(backend, src, name) {
   return r.stdout;
 }
 
+// The interpreter and the js backend are not what run() drives (it builds a native or wasm
+// artifact), and the checksums have to agree there too: node's zlib is a different deflate, but the
+// two checksums are fixed arithmetic.
+function runJs(backend, src, name) {
+  const out = join(dir, name);
+  const env = { ...process.env, RUU_ZIG: ZIG ?? '' };
+  if (backend === 'interp') {
+    const r = spawnSync(process.execPath, [ruu, 'run', src], { env, encoding: 'utf8', timeout: 120000 });
+    assert.equal(r.status, 0, `interpreter run failed:\n${r.stdout}\n${r.stderr}`);
+    return r.stdout;
+  }
+  const b = spawnSync(process.execPath, [ruu, 'build', src, '--backend=js', `--out=${out}`], { env, encoding: 'utf8', timeout: 300000 });
+  assert.equal(b.status, 0, `js build failed:\n${b.stdout}\n${b.stderr}`);
+  const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { env, encoding: 'utf8', timeout: 120000 });
+  assert.equal(r.status, 0, `js run failed:\n${r.stdout}\n${r.stderr}`);
+  return r.stdout;
+}
+
 test('zip: the example\'s blob is a real gzip stream, decoded by node zlib', () => {
   const text = gunzipSync(Buffer.from(BLOB_HEX, 'hex')).toString('utf8');
   assert.equal(text, TEXT);
@@ -72,6 +91,24 @@ test('zip: the example gunzips it, round-trips, and refuses a truncated stream',
     'truncated -> zip::truncated\n';
   assert.equal(host, expected);
   assert.equal(run('wasm', example, 'ex-wasm'), expected, 'wasm output differs from the host');
+});
+
+// The published check values, on every backend: crc32("123456789") = 3421780262 and
+// adler32("123456789") = 152961502 are what the algorithms' own definitions say, so this compares our
+// arithmetic against the world rather than against our own output. Unlike a compressed buffer, a
+// checksum is not an encoder's choice, so all four backends must answer the same numbers.
+test('zip: crc32 and adler32 are the published check values, on all four backends', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  const expected =
+    'crc32 123456789 3421780262\n' +
+    'adler32 123456789 152961502\n' +
+    'crc32 empty 0\n' +
+    'adler32 empty 1\n' +
+    'crc32 fox 3456913684\n' +
+    'adler32 fox 1631326202\n';
+  assert.equal(runJs('interp', checksumsSrc, 'chk-interp'), expected, 'interpreter');
+  assert.equal(runJs('js', checksumsSrc, 'chk-js'), expected, 'js');
+  assert.equal(run('llvm', checksumsSrc, 'chk-llvm'), expected, 'llvm');
+  assert.equal(run('wasm', checksumsSrc, 'chk-wasm'), expected, 'wasm');
 });
 
 test('zip: the compressed bytes are identical on the host and on wasm', { skip: !ZIG && 'needs RUU_ZIG' }, () => {

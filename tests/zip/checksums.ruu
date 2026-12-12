@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The two checksums, against the values their specifications publish.
+//
+// "123456789" is the check string from the CRC-32 and Adler-32 definitions: crc32 is 0xCBF43926
+// (3421780262) and adler32 is 0x091E01DE (152961502). Those two numbers are the whole point of this
+// program - a checksum that is right for our own output and wrong for the world would pass a round
+// trip and fail a user checking a download, so the test compares against the published values and
+// not against anything Ruu produced.
+//
+// The empty buffer is here because it is the case an implementation gets wrong by accident: crc32 of
+// nothing is 0, adler32 of nothing is 1 (the initial value), and both must come back as numbers
+// rather than as an error.
+import zip;
+
+fn show(what: string, v: int64) -> () { print(what + " " + to_string(v)); }
+
+fn main() {
+  let nine = binary::from_utf8("123456789");
+  show("crc32 123456789", zip::crc32(nine));
+  show("adler32 123456789", zip::adler32(nine));
+  let empty = binary::zero(0);
+  show("crc32 empty", zip::crc32(empty));
+  show("adler32 empty", zip::adler32(empty));
+  // The same bytes a gzip stream would carry in its trailer, so this is also the value the container
+  // checks: crc32 over the example's text, which is not a published constant but is fixed by the
+  // algorithm and so is comparable across the four backends.
+  let text = binary::from_utf8("the quick brown fox jumps over the lazy dog");
+  show("crc32 fox", zip::crc32(text));
+  show("adler32 fox", zip::adler32(text));
+  return;
+}

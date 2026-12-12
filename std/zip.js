@@ -13,6 +13,8 @@
 //   mz::zlib(bytes, level) -> Result<bytes>     zlib container
 //   mz::deflate(bytes, level) -> Result<bytes>  raw deflate
 //   mz::inflate(bytes) -> Result<bytes>         raw deflate in
+//   mz::crc32(bytes) -> int64                   the checksum a gzip trailer carries
+//   mz::adler32(bytes) -> int64                 the checksum a zlib header carries
 //   mz::open(bytes) -> Result<int64>            a zip archive held as bytes
 //   mz::count/name/size/find/read/close(h, ...) the archive's directory and entries
 //   mz::create() -> Result<int64>               an archive being built
@@ -74,12 +76,40 @@ const gunzip = (b) => {
   }
 };
 
+// crc32 (IEEE 802.3, the polynomial a gzip trailer carries) and adler32 (the one a zlib header
+// carries). Both are fixed by their specification, so this table and miniz's C agree bit for bit -
+// there is no encoder freedom here, which is what makes them comparable across backends.
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+export function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+export function adler32(buf) {
+  let a = 1, b = 0;
+  for (let i = 0; i < buf.length; i++) {
+    a = (a + buf[i]) % 65521;
+    b = (b + a) % 65521;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+
 export function register(reg) {
   reg.define('mz::gzip', 2, safe((b, l) => gzip(bytesOf(b, 'data'), levelOf(l))));
   reg.define('mz::gunzip', 1, safe((b) => gunzip(b)));
   reg.define('mz::zlib', 2, safe((b, l) => zlibWrap(bytesOf(b, 'data'), levelOf(l))));
   reg.define('mz::deflate', 2, safe((b, l) => deflate(bytesOf(b, 'data'), levelOf(l))));
   reg.define('mz::inflate', 1, safe((b) => inflate(bytesOf(b, 'data'))));
+  reg.define('mz::crc32', 1, safe((b) => BigInt(crc32(bytesOf(b, 'data')))));
+  reg.define('mz::adler32', 1, safe((b) => BigInt(adler32(bytesOf(b, 'data')))));
   reg.define('mz::open', 1, safe(native));
   reg.define('mz::count', 1, safe(native));
   reg.define('mz::name', 2, safe(native));
