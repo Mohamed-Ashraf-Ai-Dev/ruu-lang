@@ -770,6 +770,65 @@ jobs:
           fi
           exit $bad
 
+  # The physlab example is the one program in the tree that draws through gfx:: and compiles the
+  # whole std text stack at once (kittext -> kit, ttf, shape, bidi). Nothing on the pull_request
+  # path built it: its own workflow fires only on a push that touches examples/physlab/**, so a
+  # resolution break in the standard library reached main and stayed there for twelve hours with a
+  # workflow nobody reads as its only witness. This job runs the same two commands that workflow
+  # runs, on every pull request, and it is in `test`'s needs.
+  physlab:
+    name: physlab builds and its tests pass (node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "zig $v"
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      # The llvm build of a program that draws through gfx:: links the framebuffer shim, and the
+      # build says so by name when it is missing. Built here rather than taken from a cache so the
+      # job is the whole recipe.
+      - name: Build the framebuffer shim the llvm build links
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/zig/zig" cc -O2 -mcpu=baseline -c fb/shim_env.c -o "$RUNNER_TEMP/shim_env.o"
+          ar rcs "$RUNNER_TEMP/libshimenv.a" "$RUNNER_TEMP/shim_env.o"
+          ls -l "$RUNNER_TEMP/libshimenv.a"
+
+      - name: Build the example for llvm
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -euo pipefail
+          node bin/ruu.js build examples/physlab/main.ruu \
+            --module-root=examples/gfx --module-root=examples/physlab \
+            --backend=llvm --link="$RUNNER_TEMP/libshimenv.a" --out="$RUNNER_TEMP/physlab"
+
+      - name: Run its tests on the interpreter
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -o pipefail
+          node bin/ruu.js test examples/physlab/test_physlab.ruu \
+            --module-root=examples/gfx --module-root=examples/physlab \
+            --test-steps=300000000 --test-timeout-ms=120000 | tee "$RUNNER_TEMP/physlab-test.log"
+
   # The job that decides, and it keeps the name the gate is read by: `test (node 22)`. It runs no
   # tests. It recomputes the partition from the tree, checks that the union of the lanes' own file
   # lists is that set exactly once, and is red unless every lane job succeeded. A cancelled, skipped
@@ -777,7 +836,7 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: [test-lanes, workflows, leak-gate, kitfont-device]
+    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -819,6 +878,7 @@ jobs:
           leaks='${{ needs['leak-gate'].result }}'
           union='${{ steps.union.outcome }}'
           kit='${{ needs['kitfont-device'].result }}'
+          phys='${{ needs['physlab'].result }}'
           {
             echo "| what | outcome |"
             echo "| --- | --- |"
@@ -827,8 +887,9 @@ jobs:
             echo "| leak gate | $leaks |"
             echo "| lane union check | $union |"
             echo "| kitfont device artifact | $kit |"
+            echo "| physlab example | $phys |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit"
+          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys"
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
@@ -848,6 +909,10 @@ jobs:
           fi
           if [ "$kit" != success ]; then
             echo "::error::the kitfont device artifact job did not succeed (needs.kitfont-device = $kit), so this is not a pass"
+            bad=1
+          fi
+          if [ "$phys" != success ]; then
+            echo "::error::the physlab example job did not succeed (needs.physlab = $phys), so this is not a pass"
             bad=1
           fi
           exit $bad
