@@ -76,19 +76,23 @@ const paramsOf = (n) => SIGNATURES[n].params.map(String);
 // otherwise; a parameter with neither has no generated case, and the coverage floor below counts
 // only the names every parameter of which has one.
 const litFor = (n, p, i) => (SIGNATURES[n].roles && ROLE_LITS[SIGNATURES[n].roles[i]]) || LITS[p];
-// Four functions answer with the scratch directory the run is in, or with a path built inside it:
-// fs::temp_dir, fs::temp_file, os::cwd, and fs::read_link, whose error text quotes the path it could
-// not read. The two sides get different scratch directories on purpose - identical contents,
-// different path - so comparing those answers byte for byte compares the directory names and can
-// never be equal. They are still swept: each side's own directory is replaced with <root> before the
-// comparison, so the answer is compared on shape, and everything else in it still has to match
-// exactly - the .ruu-tmp suffix, the temp file's name and index, the error code, the count.
+// The two sides get different scratch directories on purpose - identical contents, different path -
+// so any answer that contains this side's own directory compares two directory names and can never
+// be equal. Each side's directory is therefore replaced with <root> wherever it appears in its
+// output, INCLUDING inside an error message, and everything else still has to match exactly.
+//
+// This is not a per-function list any more, and #164 is why. It made an fs:: not-found message name
+// the root it looked in - "no such file or directory: missing.txt (fs:: is rooted at /tmp/x)" - which
+// is a better message and was pinned on all four backends by its own commit. The differential then
+// went red on nine fs:: names at once, every one of them differing by nothing but the directory name:
+// the old list named the four functions whose ANSWERS held a path, and could not anticipate a
+// message that started naming one. A rule about directories does not need to know which function
+// produced the text, and a list of functions does.
 //
 // This is deliberately not a skip list, and the control at the bottom of this file is what keeps it
 // honest: a difference that is not the directory itself must still fail, or the normalisation would
 // have silenced the sweep instead of narrowing it.
-const OWN_ROOT = new Set(['fs::temp_dir', 'fs::temp_file', 'fs::read_link', 'os::cwd']);
-const normalize = (name, text, dir) => (OWN_ROOT.has(name) ? text.split(dir).join('<root>') : text);
+const normalize = (name, text, dir) => text.split(dir).join('<root>');
 
 const reachable = Object.keys(SIGNATURES).filter((n) => !SKIP.test(n) && paramsOf(n).every((p, i) => litFor(n, p, i)));
 const names = reachable.filter((n) => !FILTER || FILTER.test(n));
@@ -214,16 +218,25 @@ test('the llvm lowering still accepts a program with no std call (control)', asy
 test('the comparison is narrowed by the normalisation, not silenced by it', () => {
   const one = '/tmp/diff-a';
   const two = '/tmp/diff-b';
-  // The scratch directory is the one thing that may differ.
-  assert.equal(normalize('fs::temp_dir', `Result::Ok(${one}/.ruu-tmp)`, one), normalize('fs::temp_dir', `Result::Ok(${two}/.ruu-tmp)`, two));
-  assert.equal(normalize('os::cwd', `Result::Ok(${one})`, one), normalize('os::cwd', `Result::Ok(${two})`, two));
-  // Everything else must still match, and each of these is a difference the normaliser must not hide.
+  // The scratch directory is the one thing that may differ, and it may appear in an answer or in an
+  // error message. Both are the same answer once each side's own directory is replaced.
+  const same = (name, x, y) => assert.equal(normalize(name, x, one), normalize(name, y, two), `${name}: only the directory differs, so these must compare equal`);
+  same('fs::temp_dir', `Result::Ok(${one}/.ruu-tmp)`, `Result::Ok(${two}/.ruu-tmp)`);
+  same('os::cwd', `Result::Ok(${one})`, `Result::Ok(${two})`);
+  same('fs::read_text', `Result::Err(StdError { code: fs::not_found, message: no such file or directory: missing.txt (fs:: is rooted at ${one}) })`, `Result::Err(StdError { code: fs::not_found, message: no such file or directory: missing.txt (fs:: is rooted at ${two}) })`);
+  same('fs::size', `Result::Err(StdError { code: fs::not_found, message: no such file or directory: nope.txt (fs:: is rooted at ${one}) })`, `Result::Err(StdError { code: fs::not_found, message: no such file or directory: nope.txt (fs:: is rooted at ${two}) })`);
+  // Everything else must still match, and each of these is a difference the normaliser must not hide:
+  // a different suffix, a different name, a different index, a different error code, a different
+  // number, and a different message with the same directory in it.
   const differs = (name, x, y) => assert.notEqual(normalize(name, x, one), normalize(name, y, two), `${name} must still be compared`);
   differs('fs::temp_dir', `Result::Ok(${one}/.ruu-tmp)`, `Result::Ok(${two}/.ruu-other)`);
   differs('fs::temp_file', `Result::Ok(${one}/.ruu-tmp/x-0.tmp)`, `Result::Ok(${two}/.ruu-tmp/x-1.tmp)`);
   differs('fs::temp_file', `Result::Ok(${one}/.ruu-tmp/x-0.tmp)`, `Result::Ok(${two}/.ruu-tmp/y-0.tmp)`);
   differs('fs::read_link', `Result::Err(StdError { code: fs::io, message: readlink '${one}/a.txt' })`, `Result::Err(StdError { code: fs::not_found, message: readlink '${two}/a.txt' })`);
   differs('fs::temp_cleanup', 'Result::Ok(0)', 'Result::Ok(1)');
-  // A name that is not on the list is compared byte for byte, so a path in its answer is a difference.
   differs('fs::read_text', 'Result::Ok(hello)', 'Result::Ok(hellp)');
+  // The one that would have caught the list-versus-rule mistake: same directory on both sides, and a
+  // different REASON inside the message. A normaliser that replaced the directory and then compared
+  // loosely would pass this; it must not.
+  differs('fs::read_text', `Result::Err(StdError { code: fs::not_found, message: no such file or directory: x (fs:: is rooted at ${one}) })`, `Result::Err(StdError { code: fs::is_dir, message: is a directory: x (fs:: is rooted at ${two}) })`);
 });
