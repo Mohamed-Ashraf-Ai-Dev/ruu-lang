@@ -125,6 +125,29 @@ export const STRING_PARAM_READS = new Map([
   ['string::byte_len', { c: 'ruu_std_str_byte_len', why: 'strlen(s): reads the bytes, returns a count' }],
   ['string::char_len', { c: 'ruu_rt_len', why: 'walks the bytes and returns a count' }],
   ['string::compare', { c: 'ruu_std_str_compare', why: 'compares the bytes of both arguments and returns an int' }],
+  // The predicates and searches below were added on 2026-12-12, each from its C body. Every one walks
+  // the bytes and returns a bool, a count or an index; none stores a pointer, and none returns one into
+  // the argument. That last half matters as much as the first: a native that returned a slice OF the
+  // argument would leave the caller's free dangling the result, so `why` states it explicitly.
+  ['string::contains', { c: 'ruu_std_str_contains', why: 'return strstr(s, n) != NULL; reads both, stores neither, returns a bool' }],
+  ['string::starts_with', { c: 'ruu_std_str_starts_with', why: 'return strncmp(s, p, strlen(p)) == 0; reads both, returns a bool' }],
+  ['string::ends_with', { c: 'ruu_std_str_ends_with', why: 'strlen on both, then memcmp over the tail; reads both, returns a bool' }],
+  ['string::split', { c: 'ruu_std_str_split', why: 'walks with strstr and pushes each piece through std_vec_push_range = std_vec_push_ptr(v, dup_range(s, n)), so every piece is a fresh block and the input pointer is not kept' }],
+  ['binary::from_utf8', { c: 'ruu_std_bin_from_utf8', why: 'bin_from((const unsigned char*)s, strlen(s)) = crypto_block(n) + memcpy of the bytes, so the result is a new block and no pointer into s is kept' }],
+  ['string::is_empty', { c: 'ruu_std_str_is_empty', why: 'return s[0] == 0; reads one byte, returns a bool' }],
+  ['string::is_ascii', { c: 'ruu_std_str_is_ascii', why: 'walks the bytes and returns 0 at the first one over 0x80; reads, returns a bool' }],
+  ['string::is_digit', { c: 'ruu_std_str_is_digit', why: 'std_all_in walks the code points against a range table; reads, returns a bool' }],
+  ['string::is_alphabetic', { c: 'ruu_std_str_is_alphabetic', why: 'std_all_in over the alpha ranges; reads, returns a bool' }],
+  ['string::is_whitespace', { c: 'ruu_std_str_is_whitespace', why: 'std_all_in over the whitespace ranges; reads, returns a bool' }],
+  ['string::is_alphanumeric', { c: 'ruu_std_str_is_alphanumeric', why: 'std_all_in over the alpha and digit ranges; reads, returns a bool' }],
+  ['string::is_uppercase', { c: 'ruu_std_str_is_uppercase', why: 'std_all_in over the uppercase ranges; reads, returns a bool' }],
+  ['string::is_lowercase', { c: 'ruu_std_str_is_lowercase', why: 'std_all_in over the lowercase ranges; reads, returns a bool' }],
+  ['string::is_punctuation', { c: 'ruu_std_str_is_punctuation', why: 'std_all_in over the punctuation ranges; reads, returns a bool' }],
+  ['string::is_valid_identifier', { c: 'ruu_std_str_is_ident', why: 'walks s[i] and returns a bool; no store' }],
+  ['string::hash', { c: 'ruu_std_str_hash', why: 'walks the bytes into a hash and returns it; no store' }],
+  ['string::count', { c: 'ruu_std_str_count', why: 'strlen on both, then a strstr walk counting matches; reads both, returns a count' }],
+  ['string::find', { c: 'ruu_std_str_find', why: 'strstr then std_cp_index, returning an OPTION OF AN INDEX - not a pointer into s; reads, keeps nothing' }],
+  ['string::rfind', { c: 'ruu_std_str_rfind', why: 'memcmp walk over the tail, returning an option of an index; reads, keeps nothing' }],
 ]);
 
 // Whether this native only reads its string parameters. Null when there is no row, which every
