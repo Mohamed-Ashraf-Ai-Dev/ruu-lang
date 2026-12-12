@@ -53,6 +53,59 @@ mkdir -p "$SHOTS"
 fail() { echo "::error::$1"; printf '::error::%s\n' "$1" >&2; exit 1; }
 say() { echo "--- $*"; }
 
+# THE VERDICT IS A FUNCTION SO IT CAN BE TESTED WITHOUT A DEVICE. A refusal path that has never fired is a
+# design, not a check, and this branch had never run: it was written after the five runs that set the window
+# and every run since has either landed inside it or failed earlier. window_verdict answers the question the
+# window exists to answer - may this run judge retention at all - and WINDOW_SELFTEST=1 runs it over the
+# values the runs actually produced, in both directions, on any machine.
+HOST_BASELINE_MS=${HOST_BASELINE_MS:-37}
+HOST_WINDOW_MAX_MS=${HOST_WINDOW_MAX_MS:-42}
+window_verdict() { # p50 ms, or empty when the run carries none -> 0 may judge, 1 refuses, reason on stdout
+  local p50=$1
+  if [ -z "$p50" ]; then
+    echo "it carries no app frame p50 ($SHOTS/distribution.txt), so there is no evidence of which host it landed on"
+    return 1
+  fi
+  case "$p50" in ''|*[!0-9]*) echo "its app frame p50 read '$p50', which is not a whole number of milliseconds"; return 1;; esac
+  if [ "$p50" -gt "$HOST_WINDOW_MAX_MS" ]; then
+    echo "the host measured $p50 ms a frame against a $HOST_BASELINE_MS ms baseline, over the $HOST_WINDOW_MAX_MS ms ceiling"
+    return 1
+  fi
+  return 0
+}
+
+if [ "${WINDOW_SELFTEST:-}" = "1" ]; then
+  # The five runs that exist, plus the two edges and the empty case. Each expectation is the verdict the
+  # window is supposed to give, so a case that changes side is a red here rather than a surprise in a run.
+  st_run=0
+  st_bad=0
+  st_case() { # p50 expect reason
+    st_run=$((st_run + 1))
+    local got=pass
+    window_verdict "$1" >/dev/null 2>&1 || got=refuse
+    if [ "$got" != "$2" ]; then
+      echo "FAIL window_verdict '$1' gave $got, expected $2 ($3)"
+      st_bad=$((st_bad + 1))
+    else
+      echo "PASS window_verdict '$1' gives $got ($3)"
+    fi
+  }
+  st_case 36 pass "run 48956187712, a fast host"
+  st_case 37 pass "run 48965664357, a fast host"
+  st_case 38 pass "run 48960698207's sibling fast hosts"
+  st_case 42 pass "the ceiling itself, inclusive"
+  st_case 43 refuse "one millisecond over the ceiling"
+  st_case 47 refuse "run 48970272632, whose floor step then failed on a device that was not its own"
+  st_case 54 refuse "run 48960698207, the slow host whose retention compressed sevenfold"
+  st_case "" refuse "a run with no distribution.txt at all"
+  st_case "abc" refuse "a p50 that is not a number"
+  if [ "$st_bad" -ne 0 ]; then
+    fail "window_verdict selftest: $st_bad of $st_run cases gave the wrong verdict, so the refusal this step relies on does not mean what it says"
+  fi
+  echo "PASS window_verdict selftest: $st_run of $st_run cases gave the declared verdict, in both directions"
+  exit 0
+fi
+
 [ -f "$APK" ] || fail "APK is not set or does not exist: '$APK'"
 [ "$MODE" = "measure" ] || [ "$MODE" = "assert" ] || fail "MODE must be measure or assert, not '$MODE'"
 if [ "$MODE" = "assert" ]; then
@@ -90,15 +143,13 @@ host_p50() { # the app's own home-screen paint p50 from this run's drive step, e
   echo "$v"
 }
 HOST_P50=$(host_p50) || HOST_P50=""
-if [ -z "$HOST_P50" ]; then
-  fail "$LABEL: this run cannot judge retention: it carries no app frame p50 ($SHOTS/distribution.txt), so there is no evidence of which host it landed on, and a floor read on an unknown host is not a measurement"
-fi
-echo "floor: $LABEL host window: the app's home-screen paint p50 in this run is $HOST_P50 ms, against a $HOST_BASELINE_MS ms baseline and a ceiling of $HOST_WINDOW_MAX_MS ms"
-if [ "$HOST_P50" -gt "$HOST_WINDOW_MAX_MS" ]; then
+HOST_REASON=$(window_verdict "$HOST_P50") && HOST_VERDICT=0 || HOST_VERDICT=1
+echo "floor: $LABEL host window: the app's home-screen paint p50 in this run is ${HOST_P50:-none} ms, against a $HOST_BASELINE_MS ms baseline and a ceiling of $HOST_WINDOW_MAX_MS ms"
+if [ "$HOST_VERDICT" -ne 0 ]; then
   if [ "$MODE" = "measure" ]; then
-    echo "floor: MEASUREMENT ONLY, and this run is outside the host window ($HOST_P50 ms against the $HOST_WINDOW_MAX_MS ms ceiling): its floors are printed below and nothing on them can be judged"
+    echo "floor: MEASUREMENT ONLY, and this run is outside the host window ($HOST_REASON): its floors are printed below and nothing on them can be judged"
   else
-    fail "$LABEL: this run cannot judge retention: the host measured $HOST_P50 ms a frame against a $HOST_BASELINE_MS ms baseline, over the $HOST_WINDOW_MAX_MS ms ceiling, and a slow host compresses the signal by roughly sevenfold - run 48960698207 on a 54 ms host read the leak's retention at 512 kB where the fast hosts read 3,588, so a green or a red here would say nothing about the app"
+    fail "$LABEL: this run cannot judge retention: $HOST_REASON, and a slow host compresses the signal by roughly sevenfold - run 48960698207 on a 54 ms host read the leak's retention at 512 kB where the fast hosts read 3,588, so a green or a red here would say nothing about the app"
   fi
 fi
 

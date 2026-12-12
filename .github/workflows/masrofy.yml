@@ -869,6 +869,12 @@ jobs:
           REPEATS: "3"
         run: |
           set -uo pipefail
+          # THE HOST WINDOW'S VERDICT FIRST, AND WITHOUT A DEVICE. A refusal path that has never fired is a
+          # design and not a check, so the verdict is a function and this runs it over the five p50 values the
+          # runs actually produced, plus both edges, the missing case and a non-number: 36 37 38 and 42 must
+          # pass, 43 47 54 and the empty case must refuse. Nine cases, both directions, two seconds, before
+          # an emulator is booted for a measurement that could not be judged anyway.
+          WINDOW_SELFTEST=1 bash .github/ci/masrofy-leak-floor.sh
           bash .github/ci/emu-boot.sh
           MODE=measure APK="$FLOOR_APK" PKG=com.moashraf.masrofy.floor LABEL=clean \
             bash .github/ci/masrofy-leak-floor.sh
