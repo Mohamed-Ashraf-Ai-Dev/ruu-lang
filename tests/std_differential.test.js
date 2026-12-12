@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
+import { C_ONLY } from '../compiler/backend/js.js';
 import { compileFileToIr } from '../compiler/ir/run.js';
 import { SIGNATURES } from '../std/signatures.js';
 
@@ -148,7 +149,16 @@ test('interpreter and js agree on every generated std call', () => {
     const a = spawnSync(process.execPath, [join(ROOT, 'bin/ruu.js'), 'run', f], { encoding: 'utf8', timeout: 60000, cwd: aDir, input: stdin });
     if (a.status !== 0 && /error\[E/.test(a.stderr)) { bad.push(`${n}: generated program does not check: ${a.stderr.split('\n')[0]}`); continue; }
     const { optimized } = compileFileToIr(f);
-    const art = getBackend('js').emit(optimized);
+    // A namespace the js backend refuses on purpose has no answer to compare with the interpreter's:
+    // the refusal IS the answer, and the test below proves it is by name and that the list it comes
+    // from is not stale. Every other throw is a failure here, exactly as before - a name that starts
+    // refusing without being on that list still reds this sweep.
+    let art;
+    try { art = getBackend('js').emit(optimized); } catch (e) {
+      const m = String((e && e.message) || e);
+      if (C_ONLY.some((p) => n.startsWith(p)) && m.includes(`'${n}'`) && /at \d+:\d+/.test(m)) continue;
+      throw e;
+    }
     const od = mkdtempSync(join(dir, 'o-'));
     for (const x of art.files) writeFileSync(join(od, x.path), x.contents);
     const b = spawnSync(process.execPath, [join(od, art.entry)], { encoding: 'utf8', timeout: 60000, cwd: bDir, input: stdin });
@@ -199,6 +209,38 @@ test('llvm and wasm refuse each std native they do not implement, located and by
       continue;
     }
     else if (!msg.includes(`'${n}'`) || !/at \d+:\d+/.test(msg)) wrong.push(`${n}: refusal is not located and named: ${msg.slice(0, 100)}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// The same walk for the third backend. js routes a std native through a hand-kept prefix chain in
+// compiler/backend/js.js, and a namespace missing from that chain used to fall through to "no
+// function is compiled for 'x'": that is the sentence a compiler bug produces, not the one a
+// capability boundary should produce, and it is what main said about sdl3::init for a day after the
+// module landed. The list lives in the backend (C_ONLY) rather than in a copy here, and both
+// directions are asserted: every reachable name in a C_ONLY namespace must refuse with a located
+// error naming it, and every other reachable name must compile. An entry that stopped being needed
+// fails the first half; a name that started throwing without being on the list fails the second.
+test('js compiles every std native it implements, and refuses the rest by name', () => {
+  const js = getBackend('js');
+  const wrong = [];
+  for (const n of names) {
+    const ps = paramsOf(n);
+    const call = gate(n, `${n}(${ps.map((p, i) => litFor(n, p, i)[0]).join(', ')})`);
+    const shown = n === 'collections::map_new' ? `collections::map_len(${call})` : n === 'collections::set_new' ? `collections::set_len(${call})` : n === 'collections::smap_new' ? `collections::smap_len(${call})` : call;
+    const printIt = SIGNATURES[n].ret === '()' ? `${call};\n  print("called");` : `print(to_string(${shown}));`;
+    const src = `fn main() {\n  let v1: Vec<int64> = Vec::from([5, 2]);\n  let s1: Vec<string> = Vec::from(["b"]);\n  ${printIt}\n}\n`;
+    const f = join(dir, 'j.ruu');
+    writeFileSync(f, src);
+    const { optimized } = compileFileToIr(f);
+    let msg = null;
+    try { js.emit(optimized); } catch (e) { msg = String((e && e.message) || e); }
+    if (C_ONLY.some((p) => n.startsWith(p))) {
+      if (!msg) wrong.push(`${n}: declared C-only for this backend, but it compiled - delete its entry from C_ONLY in compiler/backend/js.js or implement it`);
+      else if (!msg.includes(`'${n}'`) || !/at \d+:\d+/.test(msg)) wrong.push(`${n}: refusal is not located and named: ${msg.slice(0, 120)}`);
+    } else if (msg) {
+      wrong.push(`${n}: js refused a native it is not declared to refuse: ${msg.slice(0, 120)}`);
+    }
   }
   assert.deepEqual(wrong, []);
 });
