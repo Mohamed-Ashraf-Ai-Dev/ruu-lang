@@ -1,0 +1,17 @@
+import http;
+import httpmsg;
+fn hv(items: [string; 2]) -> Vec<string> { var v: Vec<string> = Vec::new(); var i: uint64 = 0; while i < 2 { v.push(items[i]); i = i + 1; } return v; }
+fn h1(a: string) -> Vec<string> { var v: Vec<string> = Vec::new(); v.push(a); return v; }
+fn main() {
+  let text = "hello compressed world, hello compressed world";
+  let gz = match zlib::gzip(binary::from_utf8(text), 6) { Ok(g) => { g } Err(e) => { binary::zero(0) } };
+  let r = httpmsg::Response { version: "HTTP/1.1", status: 200, reason: "OK", headers: hv(["Content-Type: text/plain", "Content-Encoding: gzip"]), body: gz };
+  match http::body_text_decoded(&r) {
+    Ok(t) => { print("decoded " + t); }
+    Err(e) => { print("err " + e.code); }
+  }
+  let plain = httpmsg::Response { version: "HTTP/1.1", status: 200, reason: "OK", headers: Vec::new(), body: binary::from_utf8("plain body") };
+  match http::body_text_decoded(&plain) { Ok(t) => { print("plain " + t); } Err(e) => { print("err " + e.code); } }
+  let br = httpmsg::Response { version: "HTTP/1.1", status: 200, reason: "OK", headers: h1("Content-Encoding: br"), body: binary::from_utf8("x") };
+  match http::body_text_decoded(&br) { Ok(t) => { print("br " + t); } Err(e) => { print("br " + e.code); } }
+}

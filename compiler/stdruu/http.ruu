@@ -46,6 +46,33 @@ fn fetch(method: string, url: string, body: string, ms: int64) -> Result<httpmsg
   return httpmsg::parse(raw);
 }
 
+// The body as text with Content-Encoding decoded. Only gzip and identity are understood, and any
+// other encoding is an error rather than a body the caller silently misreads as text: a caller that
+// gets text out of this function is holding the bytes the server meant to send.
+//
+// This is the decode half only. The request side does not yet advertise Accept-Encoding - that lives
+// in net::_fetch_raw, a native on four backends, and adding a header there is a change to that
+// native rather than to this module. So today a server sends gzip only if it does so unasked.
+pub fn body_text_decoded(r: &httpmsg::Response) -> Result<string> {
+  let enc = match header(r, "content-encoding") {
+    some(v) => { string::to_lower(string::trim(v)) }
+    none => { "identity" }
+  };
+  if enc == "identity" || string::byte_len(enc) == 0 { return httpmsg::body_text(r); }
+  if enc != "gzip" {
+    return core::err("http::unsupported_encoding", "Content-Encoding: " + enc + " is not supported (only gzip and identity)");
+  }
+  match zlib::gunzip(r.body) {
+    Ok(raw) => {
+      match binary::to_utf8(raw) {
+        Ok(t) => { return core::ok(t); }
+        Err(e) => { return core::err("httpmsg::not_utf8", "the decoded body is not valid UTF-8"); }
+      }
+    }
+    Err(e) => { return core::err(e.code, e.message); }
+  }
+}
+
 pub fn get(url: string) -> Result<httpmsg::Response> { return fetch("GET", url, "", DEFAULT_MS); }
 
 pub fn get_ms(url: string, ms: int64) -> Result<httpmsg::Response> { return fetch("GET", url, "", ms); }
