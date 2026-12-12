@@ -652,6 +652,37 @@ when the archives are committed. These are the plumbing of the `sqlite` module b
 should `import sqlite;` rather than call `sql::` directly. On the interpreter and the js backend
 every one answers `Err(sql::unsupported_backend)`; the wasm backend refuses the build.
 
+### proc
+
+`run_output(argv)` and `run_output_ms(argv, ms)` start a child, read its stdout and stderr into two
+strings and hand them back with its exit code, as `Output { code, out, err }`. `process::run` is the
+other shape and stays as it is: it gives the child this program's own streams, so what it prints
+arrives in the same stream and there is nothing to read back.
+
+The wait is a deadline that KILLS the child and reaps it before the answer is built. A timeout that
+returned while the child kept running would be the hang this call exists to prevent, wearing a
+different name, so `tests/process_capture.test.js` proves the kill by its effect: the child is told to
+write a file two seconds in, the deadline is 200 ms, and the test waits past those two seconds and
+asserts the file is not there. Codes: `process::timeout` (killed at the deadline), `process::too_large`
+(one stream passed 8 MiB), `process::not_found`, `process::denied` (no capability, or the system
+refused it), `process::failed`, and `std::bad_arg` for an empty argv or a wait outside 1..600000 ms.
+A child killed by a signal reports 128 + the signal number, the same number the other calls report.
+
+The two streams are read together, so a child writing a lot to both cannot deadlock the capture: the
+test pushes 200 KB down each pipe. On the native targets the child gets `SIGPIPE` back at its default,
+because this process ignores it (a socket write must be an EPIPE the code can see) and an ignored
+disposition survives `exec` - without that, a child writing to a closed pipe prints its own complaint
+into the captured stream.
+
+A missing program answers `process::not_found` on all three backends here, which is why this path
+probes PATH: node reports `EACCES` for a name that is not on PATH in some environments, where
+`posix_spawnp` says `ENOENT`. `process::run` and `process::spawn` keep their own mapping.
+
+Targets: the interpreter, the js backend and the native llvm targets. Android refuses `process::` at
+build time (an app cannot start another program) and wasm has no processes. Windows runs
+`process::run` and `process::spawn` and answers `Err(process::unsupported_backend)` here, because its
+pipes are not wired up in this runtime.
+
 ### zip
 
 `gzip`, `gunzip`, `zlib`, `deflate`, `inflate`, `crc32`, `adler32`, plus `open`, `count`, `name`,
