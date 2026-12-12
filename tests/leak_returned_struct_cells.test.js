@@ -7,7 +7,13 @@
 //   tuple field, value a LITERAL           4.00 blocks/iter    0.00   <- this commit
 //   Vec field, value from a BINDING        4.00 blocks/iter    unchanged (needs the Vec binding work)
 //   Vec field, value a LITERAL             flat                flat
-//   array field, value a LITERAL           4.00 blocks/iter    unchanged, and it is a SEPARATE defect
+//   array field, value a LITERAL           4.00 blocks/iter    0.00   <- this commit
+//   struct field, a nested LITERAL         4.00 blocks/iter    unchanged: the THIRD instance, see below
+//
+// THE CLASS: an elements-based test confuses the freshness of the CONTAINER with the freshness of
+// its CONTENTS. Three cases in freshFieldValue ask it - TupleLit, ArrayLit and StructLit - and two
+// are now answered as "the block is fresh, whatever is inside it". StructLit is left alone on
+// purpose: its fields are freed by other rules, so it needs its own proof rather than the same line.
 //
 // The tuple literal cell closes with one line: a tuple literal is a block of its own, allocated
 // where the literal is written, so the block is fresh whatever its elements are. The case existed
@@ -59,7 +65,12 @@ const CELLS = {
   tuple_field_returned_binding: { blocks: 4, bytes: 64 },
   vec_field_returned_literal: { blocks: 0, bytes: 0 },
   vec_field_returned_binding: { blocks: 4, bytes: 120 },
-  array_field_returned_literal: { blocks: 4, bytes: 64 },  // its own defect, not fixed here
+  array_field_returned_literal: { blocks: 0, bytes: 0 },   // closed by this commit
+  // THE THIRD INSTANCE, measured and NOT fixed: a nested struct literal field whose own fields are
+  // computed. StructLit asks its FIELDS the same contents-based question the array and tuple cases
+  // asked their elements, and it is the risky one - a struct literal's fields are freed by other
+  // rules, so answering it needs its own proof rather than a one-line change.
+  struct_field_returned_literal: { blocks: 4, bytes: 64 },
 };
 
 test('the six returned-struct cells cost what this table says, at one head', { timeout: 900000 }, () => {

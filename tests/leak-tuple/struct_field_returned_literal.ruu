@@ -1,0 +1,8 @@
+struct Inner { a: int64, b: int64 }
+struct S { inner: Inner, n: int64 }
+fn build(x: int64) -> S { return S { inner: Inner { a: x, b: x * 2 }, n: 1 }; }
+fn main() {
+  var acc: int64 = 0; var i: int64 = 0;
+  while i < 2000 { let s = build(i); acc = acc + s.n + s.inner.a; i += 1; }
+  print(to_string(acc));
+}

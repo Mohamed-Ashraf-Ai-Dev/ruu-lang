@@ -2869,7 +2869,12 @@ function freshFieldValue(g, v, depth) {
     // an array field was refused by freshStructReturn, so every call to a helper like
     // `fn empty_pair() -> Pair { return Pair { ax: [0.0, 0.0], ... } }` cost the caller two blocks:
     // the callee's and the clone of it. That refusal was most of the physics bench's per-step leak.
-    case 'ArrayLit': return (v.elems ?? []).every((e) => freshFieldValue(g, e, depth));
+    // AN ARRAY LITERAL IS A BLOCK OF ITS OWN, and its elements are copied into it, so the block is
+    // fresh whatever the elements are. This case asked the elements the same wrong question the
+    // tuple case asked, and the class is the one worth naming: AN ELEMENTS-BASED TEST CONFUSES THE
+    // FRESHNESS OF THE CONTAINER WITH THE FRESHNESS OF ITS CONTENTS. Second instance in this switch;
+    // a field whose value is an array literal read 4.00 blocks / 64.00 B per iteration because of it.
+    case 'ArrayLit': return true;
     // A TUPLE LITERAL IS A BLOCK OF ITS OWN, allocated where the literal is written, so the block is
     // fresh whatever its elements are - an elements-based test confuses the freshness of the
     // container with the freshness of its contents. It had a case and the case asked that question,
