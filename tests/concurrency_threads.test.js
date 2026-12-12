@@ -8,6 +8,10 @@ function run(source,backend){const file=join(dir,backend+'.ruu'),out=join(dir,ba
 const worker='fn work(n:int64)->int64{var i:int64=0;var sum:int64=0;while i<n{sum+=i;i+=1;}return sum;}';
 for(const backend of['interp','js']){
  test(`spawn starts owned workers and join returns int64 on ${backend}`,()=>{const r=run(worker+'fn main(){let a=concurrent::spawn_int64(work,1000);let b=concurrent::spawn_int64(work,2000);let moved=a;print(to_string(concurrent::join_int64(b)));print(to_string(concurrent::join_int64(moved)));}',backend);assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'1999000\n499500\n');});
+ // The joining thread cannot see the worker's stack, so the message has to carry the place: a
+ // beginner with three workers cannot tell which one failed, or which line inside it, from
+ // "worker failed" alone.
+ test(`a worker trap names the line inside the worker on ${backend}`,()=>{const r=run('fn work(n:int64)->int64{var v:Vec<int64>=Vec::new();v.push(1);return v[n as uint64];}fn main(){let h=concurrent::spawn_int64(work,5);print(to_string(concurrent::join_int64(h)));}',backend);assert.equal(r.status,1,r.stderr);assert.match(r.stderr,/worker failed: index 5 out of bounds for length 1 \(at [^:)]*:1:\d+\)/);});
  test(`worker checked trap propagates through join on ${backend}`,()=>{const r=run('fn fail(n:int64)->int64{return n+1;}fn main(){let h=concurrent::spawn_int64(fail,9223372036854775807);print(to_string(concurrent::join_int64(h)));}',backend);assert.equal(r.status,1,r.stderr);assert.match(r.stderr,/worker failed:.*integer overflow/);assert.doesNotMatch(r.stderr,/at Worker|node:internal|TypeError/);});
 }
 for(const[description,body,code]of[
@@ -106,7 +110,9 @@ test('await inside block value is refused rather than miscompiled',()=>{
 
 test('worker overflow trap parity is exact apart from source filename',()=>{
  const src='fn fail(n:int64)->int64{return n+1;}fn main(){let h=concurrent::spawn_int64(fail,9223372036854775807);concurrent::join_int64(h);}';
- const a=run(src,'interp'),b=run(src,'js');assert.equal(a.status,b.status);assert.equal(a.stderr.replace('interp.ruu','source.ruu'),b.stderr.replace('js.ruu','source.ruu'));
+ // The message names the source file twice now - the join site and the place inside the worker -
+ // so the filename is normalised everywhere rather than only at the first occurrence.
+ const a=run(src,'interp'),b=run(src,'js');assert.equal(a.status,b.status);assert.equal(a.stderr.replaceAll('interp.ruu','source.ruu'),b.stderr.replaceAll('js.ruu','source.ruu'));
 });
 
 test('interpreter worker inherits filesystem root and command arguments',()=>{
