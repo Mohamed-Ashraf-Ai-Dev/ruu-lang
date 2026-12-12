@@ -35,6 +35,7 @@ const GATED = {
   fuzz: 'the fuzz suite',
   'device-tests': 'the emulator device tests',
   'physics-bench': 'the physics bench',
+  'leak-gate-nightly': 'the nightly leak run, which a release tag carries as well as the nightly schedule',
 };
 
 // ---- the job table, read from the workflow ------------------------------------------------

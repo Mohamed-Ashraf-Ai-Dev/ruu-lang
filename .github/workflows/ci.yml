@@ -2170,7 +2170,10 @@ jobs:
   # of leaving a hole in a shared table.
   leak-gate-nightly:
     name: leak gate [nightly]
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # The nightly leak run is the heaviest one, and a release tag is the run that should carry it:
+    # before this clause a tag ran only leak-gate, and the tag gate's own suite refused the tree
+    # because a job gated on the event name was neither admitted for a tag nor named as exempt.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
