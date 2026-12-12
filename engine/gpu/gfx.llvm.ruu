@@ -436,6 +436,12 @@ fn cover_of(v: float64) -> uint32 {
   return (unit(v) * 255.0 + 0.5) as uint32;
 }
 
+// WHAT A DISC COSTS, MEASURED, SO THE NEXT PERSON DOES NOT RE-LEARN IT: it is not the square root on the
+// rim. A cached coverage mask for the disc, blitted through plot(), is PIXEL IDENTICAL to this call - 0 of
+// 2,225,880 pixels differed on the masrofy home frame - and 14 us a frame SLOWER: the arc's caps went 140 to
+// 154 us with it, because a blit is one plot() per pixel while this is one span per row with only the rim per
+// pixel. The spans are the saving, not the square root. Any further lever has to be inside the span path,
+// not above it. (Tried and reverted on 2026-12-12; the numbers are the masrofy frame on the host at scale 3.)
 // A filled disc, anti-aliased. Centre (cx, cy) is the middle of that pixel.
 pub fn fill_circle(c: &mut Canvas, cx: int32, cy: int32, r: int32, color: uint32) {
   ring_dev(c, sc(c, cx), sc(c, cy), sc(c, r), sc(c, r), color);
