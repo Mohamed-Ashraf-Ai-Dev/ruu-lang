@@ -16,8 +16,8 @@ const ZIG = process.env.RUU_ZIG;
 const dir = mkdtempSync(join(tmpdir(), 'ruu-kitfont-device-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
-// The host shim is RUU_SHIMENV: that is the name ci.yml exports to the test lanes (lines 165, 524,
-// 1218, 1844) and the name the sibling suites that link this shim already read. This guard used to
+// The host shim is RUU_SHIMENV: that is the name ci.yml exports wherever these suites run, and the
+// name the sibling suites that link this shim already read. This guard used to
 // read RUU_SHIM, which no job sets, so the suite skipped in CI and the lane's skip gate failed the
 // lane - a check that could not run and did not say so. When the variable is unset the shim is
 // built from fb/shim_env.c with the same zig the llvm backend uses, so the suite runs wherever zig

@@ -23,10 +23,11 @@ const TEST_DIR = join(ROOT, 'tests');
 const WEIGHTS_FILE = join(ROOT, 'tools', 'test-lane-weights.json');
 
 // Files that have a job of their own, matched on the exact basename: bridge_jvm runs in `bridge
-// harness (jvm)` and std_differential in `std differential 1 of 3`. Matching the exact name rather
+// harness (jvm)`, std_differential in `std differential 1 of 3`, and kitfont_device in `kitfont
+// device artifact (node 22)`, which builds the APK that suite reads and hands it over in RUU_APK. Matching the exact name rather
 // than a substring is deliberate: a new file whose name merely contains one of these would run here
 // instead of being silently excluded from every job.
-const OWN_JOB = new Set(['bridge_jvm.test.js', 'std_differential.test.js']);
+const OWN_JOB = new Set(['bridge_jvm.test.js', 'std_differential.test.js', 'kitfont_device.test.js']);
 
 function flag(name, fallback = undefined) {
   const i = process.argv.indexOf(`--${name}`);
