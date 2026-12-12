@@ -1,0 +1,85 @@
+// Every row in STRING_PARAM_READS is a claim that a native READS its string argument and keeps nothing.
+// A row is what lets the caller free a string it handed to a callee that only reads, so a wrong row is
+// a use-after-free, and a missing row is a silent leak. Two things are checked here, for every row in
+// the table, including rows added later:
+//
+//   * the row has a probe - a Ruu body that calls that native with its parameter. A new row with no
+//     probe fails this test, so the next person cannot add a name without saying how it is exercised.
+//   * the caller's temporary is actually freed. The program hands `to_string(i)` to a helper that only
+//     reaches the parameter through that native, and the IR must free that exact register after the
+//     call. This is the check that says the row does something, not just that it exists.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { STRING_PARAM_READS } from '../tools/leak/owned_returns.mjs';
+
+const root = resolve('.');
+const dir = mkdtempSync(join(tmpdir(), 'strparamrows-'));
+test.after(() => rmSync(dir, { recursive: true, force: true }));
+
+// How each row's native is reached from the helper. The body returns an int64 so the caller can add it.
+const PROBE = new Map([
+  ['print', 'print(s); return 0;'],
+  ['len', 'return len(s) as int64;'],
+  ['string::byte_len', 'return string::byte_len(s) as int64;'],
+  ['string::char_len', 'return string::char_len(s) as int64;'],
+  ['string::compare', 'if string::compare(s, "x") == 0 { return 1; } return 0;'],
+  ['string::contains', 'if string::contains(s, "x") { return 1; } return 0;'],
+  ['string::starts_with', 'if string::starts_with(s, "x") { return 1; } return 0;'],
+  ['string::ends_with', 'if string::ends_with(s, "x") { return 1; } return 0;'],
+  ['string::split', 'let parts = string::split(s, "x"); return parts.len() as int64;'],
+  ['binary::from_utf8', 'let b = binary::from_utf8(s); return binary::len(b) as int64;'],
+  ['string::is_empty', 'if string::is_empty(s) { return 1; } return 0;'],
+  ['string::is_ascii', 'if string::is_ascii(s) { return 1; } return 0;'],
+  ['string::is_digit', 'if string::is_digit(s) { return 1; } return 0;'],
+  ['string::is_alphabetic', 'if string::is_alphabetic(s) { return 1; } return 0;'],
+  ['string::is_whitespace', 'if string::is_whitespace(s) { return 1; } return 0;'],
+  ['string::is_alphanumeric', 'if string::is_alphanumeric(s) { return 1; } return 0;'],
+  ['string::is_uppercase', 'if string::is_uppercase(s) { return 1; } return 0;'],
+  ['string::is_lowercase', 'if string::is_lowercase(s) { return 1; } return 0;'],
+  ['string::is_punctuation', 'if string::is_punctuation(s) { return 1; } return 0;'],
+  ['string::is_valid_identifier', 'if string::is_valid_identifier(s) { return 1; } return 0;'],
+  ['string::hash', 'return string::hash(s, 7);'],
+  ['string::count', 'return string::count(s, "x") as int64;'],
+  ['string::find', 'let f = string::find(s, "x"); return 0;'],
+  ['string::rfind', 'let f = string::rfind(s, "x"); return 0;'],
+]);
+
+function build(row) {
+  const src = `fn probe(s: string) -> int64 { ${PROBE.get(row)} }\n` +
+    'fn main() -> Result<()> {\n' +
+    '  var i: int64 = 0;\n' +
+    '  var acc: int64 = 0;\n' +
+    '  while i < 3 {\n' +
+    '    acc = acc + probe(to_string(i));\n' +
+    '    i += 1;\n' +
+    '  }\n' +
+    '  print(to_string(acc));\n' +
+    '  return core::ok(());\n' +
+    '}\n';
+  const d = mkdtempSync(join(dir, 'b-'));
+  const file = join(d, 'main.ruu');
+  writeFileSync(file, src);
+  const out = join(d, 'out');
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', file, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, `${row}: build failed: ${b.stderr}`);
+  const ir = readFileSync(join(out, 'program.ll'), 'utf8');
+  const start = ir.indexOf('@ruuf_main(');
+  return ir.slice(ir.lastIndexOf('define', start), ir.indexOf('\n}', start));
+}
+
+test('every read-only row is exercised by a probe, and the caller frees the argument', { timeout: 900000 }, () => {
+  for (const row of STRING_PARAM_READS.keys()) {
+    assert.ok(PROBE.has(row), `${row}: a row in STRING_PARAM_READS with no probe in this test - add one that calls it, or the row is unproven`);
+  }
+  for (const row of STRING_PARAM_READS.keys()) {
+    const body = build(row);
+    const m = /call ptr @ruu_rt_i64_to_string\([^\n]*\)\n\s*(%\S+) = call i64 @ruuf_probe\(ptr (%\S+)\)/.exec(body);
+    assert.ok(m, `${row}: the program hands a temporary to probe and the IR shows the call`);
+    assert.ok(body.includes(`call void @ruu_rt_free(ptr ${m[2]})`), `${row}: the temporary handed to probe is freed`);
+    assert.ok(body.indexOf(`call void @ruu_rt_free(ptr ${m[2]})`) > body.indexOf('call i64 @ruuf_probe('), `${row}: the free comes after the call`);
+  }
+});
