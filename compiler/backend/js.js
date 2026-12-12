@@ -22,6 +22,14 @@ import { readFileSync } from 'node:fs';
 import { VALUE_ONLY } from './value_only.js';
 import { dirname, resolve, relative } from 'node:path';
 import { UnsupportedByBackend } from './errors.js';
+
+// Namespaces this backend refuses ON PURPOSE, because they are C libraries with no JavaScript
+// binding. The refusal is by name and located (the two throws in call()), and
+// tests/std_differential.test.js walks this list in both directions: every reachable name in one of
+// these namespaces must be refused by name, and every other reachable name must compile. An entry
+// here cannot go stale and a namespace cannot quietly join the list without that test saying so.
+export const C_ONLY = ['sdl3::'];
+const isCOnly = (name) => C_ONLY.some((p) => String(name).startsWith(p));
 import { takesValue, movesValue } from '../ir/takes.js';
 import { pipeGone } from './pipe_gone.js';
 
@@ -1316,6 +1324,11 @@ class Generator {
       return `R.${name}(${args.join(', ')})`;
     }
     if (t.native) {
+      // SDL3 is a C library with no JavaScript binding, so a call to it here is a capability
+      // boundary and not a missing feature. Refuse it BY NAME with the reason: falling through to
+      // "no function is compiled for '...'" reads as a compiler bug at exactly the moment somebody
+      // is trying to find out why their program will not build on this backend.
+      if (isCOnly(t.native)) throw new UnsupportedByBackend('js', e, `'${t.native}' needs the native llvm backend: SDL3 is a C library, and this backend has no binding for it (build with --backend=llvm)`);
       if (VEC_METHODS.has(t.native)) return `R.${t.native}(${e.args.map((a) => this.expr(a)).join(', ')})`;
       if (t.native.startsWith('string::')) {
         const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
@@ -1433,6 +1446,9 @@ class Generator {
       return `${callee}(${args.join(', ')})`;
     }
     if (t.fn) {
+      // Same boundary as the native path above: the checker resolves an sdl3:: call as a plain
+      // function target, so it arrives here too.
+      if (isCOnly(t.fn)) throw new UnsupportedByBackend('js', e, `'${t.fn}' needs the native llvm backend: SDL3 is a C library, and this backend has no binding for it (build with --backend=llvm)`);
       const args = e.args.map((a) => this.take(a, this.expr(a))).join(', ');
       // Split at the last '::' outside any <...>, so 'Result<lib::Db>::Ok' is ('Result<lib::Db>', 'Ok') and 'mod::Shape::Circle' is ('mod::Shape', 'Circle').
       const fnText = String(t.fn);

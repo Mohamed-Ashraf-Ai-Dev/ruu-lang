@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
+import { C_ONLY } from '../compiler/backend/js.js';
 import { compileFileToIr } from '../compiler/ir/run.js';
 import { SIGNATURES } from '../std/signatures.js';
 
@@ -76,19 +77,23 @@ const paramsOf = (n) => SIGNATURES[n].params.map(String);
 // otherwise; a parameter with neither has no generated case, and the coverage floor below counts
 // only the names every parameter of which has one.
 const litFor = (n, p, i) => (SIGNATURES[n].roles && ROLE_LITS[SIGNATURES[n].roles[i]]) || LITS[p];
-// Four functions answer with the scratch directory the run is in, or with a path built inside it:
-// fs::temp_dir, fs::temp_file, os::cwd, and fs::read_link, whose error text quotes the path it could
-// not read. The two sides get different scratch directories on purpose - identical contents,
-// different path - so comparing those answers byte for byte compares the directory names and can
-// never be equal. They are still swept: each side's own directory is replaced with <root> before the
-// comparison, so the answer is compared on shape, and everything else in it still has to match
-// exactly - the .ruu-tmp suffix, the temp file's name and index, the error code, the count.
+// The two sides get different scratch directories on purpose - identical contents, different path -
+// so any answer that contains this side's own directory compares two directory names and can never
+// be equal. Each side's directory is therefore replaced with <root> wherever it appears in its
+// output, INCLUDING inside an error message, and everything else still has to match exactly.
+//
+// This is not a per-function list any more, and #164 is why. It made an fs:: not-found message name
+// the root it looked in - "no such file or directory: missing.txt (fs:: is rooted at /tmp/x)" - which
+// is a better message and was pinned on all four backends by its own commit. The differential then
+// went red on nine fs:: names at once, every one of them differing by nothing but the directory name:
+// the old list named the four functions whose ANSWERS held a path, and could not anticipate a
+// message that started naming one. A rule about directories does not need to know which function
+// produced the text, and a list of functions does.
 //
 // This is deliberately not a skip list, and the control at the bottom of this file is what keeps it
 // honest: a difference that is not the directory itself must still fail, or the normalisation would
 // have silenced the sweep instead of narrowing it.
-const OWN_ROOT = new Set(['fs::temp_dir', 'fs::temp_file', 'fs::read_link', 'os::cwd']);
-const normalize = (name, text, dir) => (OWN_ROOT.has(name) ? text.split(dir).join('<root>') : text);
+const normalize = (name, text, dir) => text.split(dir).join('<root>');
 
 const reachable = Object.keys(SIGNATURES).filter((n) => !SKIP.test(n) && paramsOf(n).every((p, i) => litFor(n, p, i)));
 const names = reachable.filter((n) => !FILTER || FILTER.test(n));
@@ -144,7 +149,16 @@ test('interpreter and js agree on every generated std call', () => {
     const a = spawnSync(process.execPath, [join(ROOT, 'bin/ruu.js'), 'run', f], { encoding: 'utf8', timeout: 60000, cwd: aDir, input: stdin });
     if (a.status !== 0 && /error\[E/.test(a.stderr)) { bad.push(`${n}: generated program does not check: ${a.stderr.split('\n')[0]}`); continue; }
     const { optimized } = compileFileToIr(f);
-    const art = getBackend('js').emit(optimized);
+    // A namespace the js backend refuses on purpose has no answer to compare with the interpreter's:
+    // the refusal IS the answer, and the test below proves it is by name and that the list it comes
+    // from is not stale. Every other throw is a failure here, exactly as before - a name that starts
+    // refusing without being on that list still reds this sweep.
+    let art;
+    try { art = getBackend('js').emit(optimized); } catch (e) {
+      const m = String((e && e.message) || e);
+      if (C_ONLY.some((p) => n.startsWith(p)) && m.includes(`'${n}'`) && /at \d+:\d+/.test(m)) continue;
+      throw e;
+    }
     const od = mkdtempSync(join(dir, 'o-'));
     for (const x of art.files) writeFileSync(join(od, x.path), x.contents);
     const b = spawnSync(process.execPath, [join(od, art.entry)], { encoding: 'utf8', timeout: 60000, cwd: bDir, input: stdin });
@@ -199,6 +213,46 @@ test('llvm and wasm refuse each std native they do not implement, located and by
   assert.deepEqual(wrong, []);
 });
 
+// A LIST WITH A TWO-WAY ENUMERATION IS A RULE; A LIST WITHOUT ONE IS A MEMORY. That is the only
+// reason C_ONLY below is safe to keep: this test walks every reachable std native from the
+// backend's own list, so an entry that stopped being needed fails (it compiled anyway) and a name
+// that started throwing without being on the list fails (it refused undeclared). Whoever adds an
+// entry here is relying on this test being there - if it is ever removed, the list becomes a
+// hand-kept memory of what the backend used to refuse, which is the shape that has cost this repo
+// the most this week.
+//
+// The same walk for the third backend. js routes a std native through a hand-kept prefix chain in
+// compiler/backend/js.js, and a namespace missing from that chain used to fall through to "no
+// function is compiled for 'x'": that is the sentence a compiler bug produces, not the one a
+// capability boundary should produce, and it is what main said about sdl3::init for a day after the
+// module landed. The list lives in the backend (C_ONLY) rather than in a copy here, and both
+// directions are asserted: every reachable name in a C_ONLY namespace must refuse with a located
+// error naming it, and every other reachable name must compile. An entry that stopped being needed
+// fails the first half; a name that started throwing without being on the list fails the second.
+test('js compiles every std native it implements, and refuses the rest by name', () => {
+  const js = getBackend('js');
+  const wrong = [];
+  for (const n of names) {
+    const ps = paramsOf(n);
+    const call = gate(n, `${n}(${ps.map((p, i) => litFor(n, p, i)[0]).join(', ')})`);
+    const shown = n === 'collections::map_new' ? `collections::map_len(${call})` : n === 'collections::set_new' ? `collections::set_len(${call})` : n === 'collections::smap_new' ? `collections::smap_len(${call})` : call;
+    const printIt = SIGNATURES[n].ret === '()' ? `${call};\n  print("called");` : `print(to_string(${shown}));`;
+    const src = `fn main() {\n  let v1: Vec<int64> = Vec::from([5, 2]);\n  let s1: Vec<string> = Vec::from(["b"]);\n  ${printIt}\n}\n`;
+    const f = join(dir, 'j.ruu');
+    writeFileSync(f, src);
+    const { optimized } = compileFileToIr(f);
+    let msg = null;
+    try { js.emit(optimized); } catch (e) { msg = String((e && e.message) || e); }
+    if (C_ONLY.some((p) => n.startsWith(p))) {
+      if (!msg) wrong.push(`${n}: declared C-only for this backend, but it compiled - delete its entry from C_ONLY in compiler/backend/js.js or implement it`);
+      else if (!msg.includes(`'${n}'`) || !/at \d+:\d+/.test(msg)) wrong.push(`${n}: refusal is not located and named: ${msg.slice(0, 120)}`);
+    } else if (msg) {
+      wrong.push(`${n}: js refused a native it is not declared to refuse: ${msg.slice(0, 120)}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('the llvm lowering still accepts a program with no std call (control)', async () => {
   const { llvmInternals } = await import('../compiler/backend/llvm.js');
   const f = join(dir, 'c.ruu');
@@ -214,16 +268,25 @@ test('the llvm lowering still accepts a program with no std call (control)', asy
 test('the comparison is narrowed by the normalisation, not silenced by it', () => {
   const one = '/tmp/diff-a';
   const two = '/tmp/diff-b';
-  // The scratch directory is the one thing that may differ.
-  assert.equal(normalize('fs::temp_dir', `Result::Ok(${one}/.ruu-tmp)`, one), normalize('fs::temp_dir', `Result::Ok(${two}/.ruu-tmp)`, two));
-  assert.equal(normalize('os::cwd', `Result::Ok(${one})`, one), normalize('os::cwd', `Result::Ok(${two})`, two));
-  // Everything else must still match, and each of these is a difference the normaliser must not hide.
+  // The scratch directory is the one thing that may differ, and it may appear in an answer or in an
+  // error message. Both are the same answer once each side's own directory is replaced.
+  const same = (name, x, y) => assert.equal(normalize(name, x, one), normalize(name, y, two), `${name}: only the directory differs, so these must compare equal`);
+  same('fs::temp_dir', `Result::Ok(${one}/.ruu-tmp)`, `Result::Ok(${two}/.ruu-tmp)`);
+  same('os::cwd', `Result::Ok(${one})`, `Result::Ok(${two})`);
+  same('fs::read_text', `Result::Err(StdError { code: fs::not_found, message: no such file or directory: missing.txt (fs:: is rooted at ${one}) })`, `Result::Err(StdError { code: fs::not_found, message: no such file or directory: missing.txt (fs:: is rooted at ${two}) })`);
+  same('fs::size', `Result::Err(StdError { code: fs::not_found, message: no such file or directory: nope.txt (fs:: is rooted at ${one}) })`, `Result::Err(StdError { code: fs::not_found, message: no such file or directory: nope.txt (fs:: is rooted at ${two}) })`);
+  // Everything else must still match, and each of these is a difference the normaliser must not hide:
+  // a different suffix, a different name, a different index, a different error code, a different
+  // number, and a different message with the same directory in it.
   const differs = (name, x, y) => assert.notEqual(normalize(name, x, one), normalize(name, y, two), `${name} must still be compared`);
   differs('fs::temp_dir', `Result::Ok(${one}/.ruu-tmp)`, `Result::Ok(${two}/.ruu-other)`);
   differs('fs::temp_file', `Result::Ok(${one}/.ruu-tmp/x-0.tmp)`, `Result::Ok(${two}/.ruu-tmp/x-1.tmp)`);
   differs('fs::temp_file', `Result::Ok(${one}/.ruu-tmp/x-0.tmp)`, `Result::Ok(${two}/.ruu-tmp/y-0.tmp)`);
   differs('fs::read_link', `Result::Err(StdError { code: fs::io, message: readlink '${one}/a.txt' })`, `Result::Err(StdError { code: fs::not_found, message: readlink '${two}/a.txt' })`);
   differs('fs::temp_cleanup', 'Result::Ok(0)', 'Result::Ok(1)');
-  // A name that is not on the list is compared byte for byte, so a path in its answer is a difference.
   differs('fs::read_text', 'Result::Ok(hello)', 'Result::Ok(hellp)');
+  // The one that would have caught the list-versus-rule mistake: same directory on both sides, and a
+  // different REASON inside the message. A normaliser that replaced the directory and then compared
+  // loosely would pass this; it must not.
+  differs('fs::read_text', `Result::Err(StdError { code: fs::not_found, message: no such file or directory: x (fs:: is rooted at ${one}) })`, `Result::Err(StdError { code: fs::is_dir, message: is a directory: x (fs:: is rooted at ${two}) })`);
 });
