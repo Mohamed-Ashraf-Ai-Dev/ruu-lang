@@ -1,0 +1,80 @@
+// A shape's allocation count must not depend on code that is not the shape.
+//
+// Every other leak fixture in this suite measures one shape in a program of its own, and that
+// instrument cannot see a defect where the number depends on an unrelated neighbour in the same
+// function. This test measures the same shape twice, from one fixture, with the only difference a
+// second branch that builds and compares another string:
+//
+//   alone          2.00 blocks / 19.0 B per call   (n=2000 against 4000, exact counter, llvm)
+//   with-neighbour 2.00 blocks / 19.0 B per call   a neighbour that falls through changes nothing
+//   early-return   3.00 blocks / 27.0 B per call   the same neighbour, returning instead
+//
+// The extra block and 8 bytes belong to the RETURN PATH and not to the neighbour: the first version of
+// this fixture had a neighbour whose comparison could never pass, so it returned every iteration and
+// read 3.00, and fixing the comparison took it back to 2.00. The control mode is why the test can say
+// which of the two it is instead of recording whichever was in the program first. The bytes
+// are the average payload of `to_string(i) + "-owned"`, so they move with the range of i - the same
+// two shapes read 21.0 and 29.0 at n=100000 against 200000, which is the size tools/leak/shapes.mjs
+// gates at. Blocks are the assertion here; bytes are asserted only to be larger with the neighbour.
+//
+// The fixture prints `done <mode> <n> bad <bad>` and this test asserts it, because the leak tool
+// decides a shape ran from that line: a program that stops short of it is refused rather than read
+// as a clean row, and a test that only read the counter would pass on a fixture that never ran.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const zigOk = (() => { try { execFileSync(process.env.RUU_ZIG || 'zig', ['version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+const dirs = [];
+const tempDir = () => { const d = mkdtempSync(join(tmpdir(), 'ruu-leak-interaction-')); dirs.push(d); return d; };
+test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+
+function counter() {
+  const d = tempDir();
+  const so = join(d, 'mtrack_live.so');
+  const r = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(root, 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  return so;
+}
+
+function run(mode, iterations, so) {
+  const d = tempDir();
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(root, 'examples/leak/ownership_interaction.ruu'), '--backend=llvm', `--out=${join(d, 'out')}`, '--cap=args'], { encoding: 'utf8' });
+  assert.equal(b.status, 0, `${mode}: build: ${b.stdout}${b.stderr}`);
+  const r = spawnSync(join(d, 'out/program'), [mode, String(iterations)], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so } });
+  assert.equal(r.status, 0, `${mode} at ${iterations} exited ${r.status}: ${r.stdout}${r.stderr}`);
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+  assert.ok(m, `${mode}: no counter line: ${r.stderr}`);
+  const done = new RegExp(`^done ${mode} ${iterations} bad (\\d+)$`, 'm').exec(r.stdout);
+  assert.ok(done, `${mode}: the fixture did not reach its done line, so it tested nothing: ${JSON.stringify(r.stdout)}`);
+  // `bad` is the mode's own answer, not a pass mark: `early-return` leaves the function before the tail
+  // by construction, so the caller counts every iteration as bad. The two other modes must count none,
+  // because a mode that reported bad work would be measuring its own failure instead of the leak.
+  return { blocks: Number(m[1]), bytes: Number(m[2]), bad: Number(done[1]) };
+}
+
+const perIteration = (mode, so) => {
+  const a = run(mode, 2000, so), b = run(mode, 4000, so);
+  return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000, bad: b.bad / 4000 };
+};
+
+test('a return edge, not a neighbour, changes the shape\'s block count by one', { timeout: 900000 }, () => {
+  assert.ok(zigOk, 'zig is missing: this test is the only guard on the interaction between a shape and its neighbours, and it must not be skipped silently');
+  const so = counter();
+  const alone = perIteration('alone', so);
+  const neighbour = perIteration('with-neighbour', so);
+  const early = perIteration('early-return', so);
+  assert.equal(alone.blocks, 2, `the shape alone reads ${alone.blocks} blocks a call, not the 2.00 the table declares`);
+  assert.equal(neighbour.blocks, 2, `the same shape with a neighbour that falls through reads ${neighbour.blocks} blocks a call: a neighbour by itself must not move the number, and if it starts to, the third row's cause is not the return path`);
+  assert.equal(early.blocks, 3, `the same neighbour returning instead reads ${early.blocks} blocks a call, not the 3.00 the table declares`);
+  assert.equal(early.blocks - alone.blocks, 1, 'the interaction is exactly one block per call, and it is the return edge; if that stops being true, the three rows in tools/leak/shapes.mjs have moved and this sentence has to move with them');
+  assert.equal(alone.bad, 0, 'the shape alone answers every iteration');
+  assert.equal(neighbour.bad, 0, 'the neighbour that falls through answers every iteration');
+  assert.equal(early.bad, 1, 'the early-return mode leaves the function before the tail on every iteration: one bad answer per call, which is the mode');
+  assert.ok(early.bytes > alone.bytes, `the early return reads ${early.bytes} B a call against ${alone.bytes}: the extra block is not being counted in bytes`);
+});
