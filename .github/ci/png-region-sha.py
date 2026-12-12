@@ -5,7 +5,10 @@ Why this exists: "the same frame is on the screen" is a claim about the app's ca
 status bar clock or a system notification that happened to appear between two screenshots. Comparing
 whole screenshots compares chrome; this compares the rectangle the canvas was drawn into.
 
-Usage: png-region-sha.py FILE X Y W H   -> prints the sha256 of that rectangle's pixels.
+Usage: png-region-sha.py FILE X Y W H [--expect RRGGBB]
+  -> prints "sha=<sha256> expected=<matched>/<total>" for that rectangle's pixels.
+  --expect counts the pixels of that colour, so a crop of two blank screens cannot pass as the canvas:
+  the run requires the fixture's own colour to be there before it compares anything.
 Exits 1, with a reason, when the file is not an 8-bit PNG or the rectangle is outside it.
 """
 import hashlib
@@ -68,17 +71,31 @@ def read_png(path):
 
 
 def main():
-    if len(sys.argv) != 6:
-        raise SystemExit("usage: png-region-sha.py FILE X Y W H")
-    path, x, y, w, h = sys.argv[1], *map(int, sys.argv[2:6])
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    expect = None
+    for a in sys.argv[1:]:
+        if a.startswith("--expect="):
+            expect = tuple(int(a.split("=", 1)[1][i:i + 2], 16) for i in (0, 2, 4))
+    if len(args) != 5:
+        raise SystemExit("usage: png-region-sha.py FILE X Y W H [--expect=RRGGBB]")
+    path, x, y, w, h = args[0], *map(int, args[1:5])
     pw, ph, ch, pixels = read_png(path)
     if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > pw or y + h > ph:
         raise SystemExit(f"{path}: rectangle {x},{y} {w}x{h} is outside the {pw}x{ph} image")
     digest = hashlib.sha256()
+    matched = 0
     for row in range(y, y + h):
         start = (row * pw + x) * ch
         digest.update(pixels[start:start + w * ch])
-    print(digest.hexdigest())
+        if expect is not None:
+            line = pixels[start:start + w * ch]
+            for i in range(0, len(line), ch):
+                if (line[i], line[i + 1], line[i + 2]) == expect:
+                    matched += 1
+    total = w * h
+    print(f"sha={digest.hexdigest()} expected={matched}/{total}" if expect else f"sha={digest.hexdigest()}")
+    if expect is not None and matched * 10 < total * 9:
+        raise SystemExit(f"{path}: only {matched} of {total} pixels in {x},{y} {w}x{h} are the expected colour {expect}, so this crop is not the fixture's canvas")
 
 
 main()
