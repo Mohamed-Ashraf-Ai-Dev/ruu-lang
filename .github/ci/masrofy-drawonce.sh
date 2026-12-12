@@ -65,6 +65,32 @@ pid_now() { adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}'; 
 fatal_signals() { log | grep -cE 'Fatal signal|SIGSEGV|SIGABRT' || true; }
 present_count() { count_of 'splash: first frame presented, launch cover released'; }
 
+# A COPY of the tree, and one test-only line added to it. The delivery tree has no switch for this and
+# never will; what the probe needs is the swap's own RESULT in the log, because "gfx swap #2" is
+# printed BEFORE eglSwapBuffers and therefore says only that a swap was attempted.
+copy_tree() { # from, to
+  rm -rf "$2"; mkdir -p "$2"
+  ( cd "$1" && tar -cf - --exclude=.git --exclude=out --exclude=shots . 2>/dev/null ) | ( cd "$2" && tar -xf - )
+}
+# mode "log": the swap's result is logged, the swap itself is untouched.
+# mode "fail": every swap reports failure, and the result is logged too.
+inject_swap() { # tree, mode
+  node -e '
+const fs = require("node:fs");
+const tree = process.argv[1], mode = process.argv[2];
+const p = tree + "/compiler/backend/llvm.js";
+const src = fs.readFileSync(p, "utf8");
+const needle = "int ok = eglSwapBuffers(g_gfx_dpy, g_gfx_surf) == 1 ? 1 : 0;";
+if (src.split(needle).length - 1 !== 1) { console.error("expected exactly one swap line"); process.exit(1); }
+const log = " { char pb[96]; snprintf(pb, sizeof pb, \"probe: swap result ok=%d\", ok); __android_log_write(4, \"ruu\", pb); }";
+const swap = mode === "fail"
+  ? "int ok = 0; (void)eglSwapBuffers(g_gfx_dpy, g_gfx_surf); /* PROBE: every swap reports failure */" + log
+  : needle + log;
+fs.writeFileSync(p, src.replace(needle, swap));
+console.log("injected swap mode=" + mode);
+' "$1" "$2" || return 1
+}
+
 build_apk() { # tree, outdir
   local tree=$1 out=$2
   ( cd "$tree" && node bin/ruu.js build android examples/android-draw-once/main.ruu --type=release-apk --out="$out" ) \
@@ -88,8 +114,12 @@ launch() { # apk, tag
 }
 
 # ---------------------------------------------------------------- 1. the good tree: one draw, presented
-say "building the fixture APK from this tree"
-APK_OK=$(build_apk "$ROOT" out/drawonce) || exit 1
+PROBETREE=${PROBETREE:-/tmp/ruu-drawonce-probe}
+say "copying the tree to $PROBETREE and adding the swap-result line (test-only)"
+copy_tree "$ROOT" "$PROBETREE" || fail "could not copy the tree for the probe build"
+inject_swap "$PROBETREE" log || fail "could not add the swap-result line to the copied tree"
+APK_OK=$(build_apk "$PROBETREE" out/drawonce) || exit 1
+say "the probe APK differs from this tree by one log line that prints eglSwapBuffers' result; the swap, the blit and the present are untouched"
 say "fixture APK: $APK_OK"
 sha256sum "$APK_OK" | tee -a "$SHOTS/drawonce-apk.txt"
 
@@ -135,7 +165,13 @@ after "$PRESENT2" "$ATTACH2" || fail "the second present marker is not after the
 SWAPS_BEFORE=$(printf '%s\n' "$BEFORE_LOG" | grep -cF 'gfx swap #' || true)
 SWAPS_AFTER=$(log | awk -v t="$ATTACH2" '$1" "$2 >= t' | grep -cF 'gfx swap #' || true)
 [ "$SWAPS_AFTER" -ge 1 ] || fail "no swap into the returned surface: the present marker appeared but the runtime never swapped on the new window, so the marker is not a present on this surface"
-say "swaps before the hand-over $SWAPS_BEFORE, swaps into the returned surface $SWAPS_AFTER"
+# AND IT SUCCEEDED. "gfx swap #N" is printed before eglSwapBuffers, so on its own it says a swap was
+# attempted. The result line is the test-only one added to the copied tree, and this is the assertion
+# that could not be made from the delivery build's own diagnostics.
+OK_AFTER=$(log | awk -v t="$ATTACH2" '$1" "$2 >= t' | grep -cF 'probe: swap result ok=1' || true)
+FAIL_AFTER=$(log | awk -v t="$ATTACH2" '$1" "$2 >= t' | grep -cF 'probe: swap result ok=0' || true)
+[ "$OK_AFTER" -ge 1 ] || fail "the swap into the returned surface was attempted but never reported ok=1 (ok=0 lines after the attach: $FAIL_AFTER), so this is not evidence that a frame was presented on the new window"
+say "swaps before the hand-over $SWAPS_BEFORE, swaps into the returned surface $SWAPS_AFTER, of which ok=1: $OK_AFTER, ok=0: $FAIL_AFTER"
 wait_count 'drawonce surface returned gen' 1 20 || say "the program did not print the returned generation (it is observation only; the swap and present markers carry the claim)"
 grep -qF 'drawonce surface returned gen' <<<"$(log)" && say "the program saw the returned surface: $(log | grep -F 'drawonce surface returned gen' | tail -1 | sed 's/.*ruu *: //')"
 [ "$(count_of 'drawonce start ready')" = "1" ] || fail "the program started $(count_of 'drawonce start ready') times, so the hand-over restarted it and this is not a draw-once proof"
@@ -150,9 +186,12 @@ FRAME=$(adb shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -A6 "$P
 FX=$(printf '%s' "$FRAME" | sed -E 's/.*\[([0-9-]+), *([0-9-]+)\]\[([0-9-]+), *([0-9-]+)\]/\1/')
 FY=$(printf '%s' "$FRAME" | sed -E 's/.*\[([0-9-]+), *([0-9-]+)\]\[([0-9-]+), *([0-9-]+)\]/\2/')
 say "app window frame $FRAME; canvas block at device ($((FX + 0)),$((FY + 400))) 240x120"
-REGION_BEFORE=$(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_first_present.png" $((FX + 0)) $((FY + 400)) 240 120) || fail "could not read the canvas region out of $SHOTS/drawonce_first_present.png"
-REGION_AFTER=$(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_after_handover.png" $((FX + 0)) $((FY + 400)) 240 120) || fail "could not read the canvas region out of $SHOTS/drawonce_after_handover.png"
+# THE FIRST CROP HAS TO CONTAIN THE FIXTURE'S OWN COLOUR (0x0C2238) before any comparison means
+# anything: two crops of two blank screens are identical, and equality between them would pass.
+REGION_BEFORE=$(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_first_present.png" $((FX + 0)) $((FY + 400)) 240 120 --expect=0C2238) || fail "the first crop is not the fixture's canvas: $(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_first_present.png" $((FX + 0)) $((FY + 400)) 240 120 --expect=0C2238 2>&1 | tail -1). Nothing is compared until the fixture's colour is on the screen"
+REGION_AFTER=$(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_after_handover.png" $((FX + 0)) $((FY + 400)) 240 120 --expect=0C2238) || fail "the canvas region after the hand-over does not carry the fixture's colour: $(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_after_handover.png" $((FX + 0)) $((FY + 400)) 240 120 --expect=0C2238 2>&1 | tail -1)"
 [ "$REGION_BEFORE" = "$REGION_AFTER" ] || fail "the canvas region after the hand-over ($REGION_AFTER) is not the canvas region before it ($REGION_BEFORE): $SHOTS/drawonce_first_present.png against $SHOTS/drawonce_after_handover.png at ($FX,$((FY + 400))) 240x120, so what the returned surface shows is not the recorded canvas"
+say "canvas region before $REGION_BEFORE / after $REGION_AFTER"
 say "PASS: one draw request, presented on the first surface, and the same frame presented on the surface that came back with no second draw and no second program"
 
 # ---------------------------------------------------------------- 3. a swap that fails must not claim a frame
@@ -160,19 +199,8 @@ say "PASS: one draw request, presented on the first surface, and the same frame 
 # probe that needed one would be measuring a build nobody ships.
 FAILTREE=${FAILTREE:-/tmp/ruu-drawonce-swapfail}
 say "copying the tree to $FAILTREE and forcing eglSwapBuffers to report failure"
-rm -rf "$FAILTREE"
-mkdir -p "$FAILTREE"
-tar -cf - --exclude=.git --exclude=out --exclude=shots . 2>/dev/null | ( cd "$FAILTREE" && tar -xf - ) || fail "could not copy the tree for the swap-failure build"
-node -e '
-const fs = require("node:fs");
-const p = process.argv[1] + "/compiler/backend/llvm.js";
-const src = fs.readFileSync(p, "utf8");
-const needle = "int ok = eglSwapBuffers(g_gfx_dpy, g_gfx_surf) == 1 ? 1 : 0;";
-const n = src.split(needle).length - 1;
-if (n !== 1) { console.error("expected exactly one swap line, found " + n); process.exit(1); }
-fs.writeFileSync(p, src.replace(needle, "int ok = 0; (void)eglSwapBuffers(g_gfx_dpy, g_gfx_surf); /* PROBE: every swap reports failure */"));
-console.log("patched one swap line");
-' "$FAILTREE" || fail "could not inject the swap failure into the copied tree"
+copy_tree "$ROOT" "$FAILTREE" || fail "could not copy the tree for the swap-failure build"
+inject_swap "$FAILTREE" fail || fail "could not inject the swap failure into the copied tree"
 APK_FAIL=$(build_apk "$FAILTREE" out/drawonce-fail) || exit 1
 say "swap-failure APK: $APK_FAIL"
 sha256sum "$APK_FAIL" | tee -a "$SHOTS/drawonce-apk.txt"
@@ -182,6 +210,7 @@ wait_count 'drawonce draw 1' 1 60 || fail "the swap-failure build never asked fo
 wait_count 'gfx repaint: gave up' 1 60 || fail "the swap-failure build never reported a failed present: no 'gfx repaint: gave up' line within 60 s. A swap that fails silently is the case this build exists for"
 sleep 8
 shot drawonce_swapfail
+[ "$(count_of 'probe: swap result ok=0')" -ge 1 ] || fail "the swap-failure build never reported a failed swap, so the forced failure did not reach the swap"
 [ "$(present_count)" = "0" ] || fail "the swap-failure build presented a frame $(present_count) time(s) although every swap reported failure, so the present marker can be earned without a swap that displayed anything"
 [ -n "$(pid_now)" ] || fail "the swap-failure build's process died: a failed present must leave the app running"
 [ "$(fatal_signals)" = "0" ] || fail "the swap-failure build logged a fatal signal: $(log | grep -E 'Fatal signal|SIGSEGV|SIGABRT' | tail -1)"
