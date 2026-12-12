@@ -9,7 +9,7 @@
 #      that displayed nothing;
 #   2. the surface is taken away and handed back, and the frame drawn before that is presented on the
 #      new surface with NO second draw from the program: the present marker appears again on the new
-#      surface, "drawonce draw 1" is still one line, and the program did not start again;
+#      surface, the blit is still one line, and the program did not start again;
 #   3. a swap forced to fail (built from a COPY of this tree, so the failure is test-only and never in
 #      the delivery code) never produces a present marker and never releases the cover: it reports
 #      "the frame would not present" and the app stays alive. A green on 1 and 2 with a red on 3 would
@@ -91,6 +91,24 @@ console.log("injected swap mode=" + mode);
 ' "$1" "$2" || return 1
 }
 
+# mode: log the moment the canvas is RECORDED, which is the fact the return value cannot report.
+# A blit that returns 0 because there is no Surface yet has already recorded the canvas by then; a
+# blit that returns 0 because there is no canvas never reaches this line at all. Injected into the
+# copied tree only.
+inject_record() { # tree
+  node -e '
+const fs = require("node:fs");
+const tree = process.argv[1];
+const p = tree + "/compiler/backend/llvm.js";
+const src = fs.readFileSync(p, "utf8");
+const needle = "  g_blit_last_ok = 1; g_blit_last_x = x; g_blit_last_y = y; g_blit_last_w = dw; g_blit_last_h = dh;";
+if (src.split(needle).length - 1 !== 1) { console.error("expected exactly one recording line"); process.exit(1); }
+const line = needle + " { char pb[128]; snprintf(pb, sizeof pb, \"probe: blit recorded surface=%d canvas=%dx%d\", g_gfx_surf ? 1 : 0, (int)g_fb_w, (int)g_fb_h); __android_log_write(4, \"ruu\", pb); }";
+fs.writeFileSync(p, src.replace(needle, line));
+console.log("injected recording line");
+' "$1" || return 1
+}
+
 build_apk() { # tree, outdir
   local tree=$1 out=$2
   ( cd "$tree" && node bin/ruu.js build android examples/android-draw-once/main.ruu --type=release-apk --out="$out" ) \
@@ -123,28 +141,38 @@ PROBETREE=${PROBETREE:-/tmp/ruu-drawonce-probe}
 say "copying the tree to $PROBETREE and adding the swap-result line (test-only)"
 copy_tree "$ROOT" "$PROBETREE" || fail "could not copy the tree for the probe build"
 inject_swap "$PROBETREE" log || fail "could not add the swap-result line to the copied tree"
+inject_record "$PROBETREE" || fail "could not add the recording line to the copied tree"
 APK_OK=$(build_apk "$PROBETREE" out/drawonce) || exit 1
-say "the probe APK differs from this tree by one log line that prints eglSwapBuffers' result; the swap, the blit and the present are untouched"
+say "the probe APK differs from this tree by two log lines - eglSwapBuffers' result and the moment the canvas is recorded; the swap, the blit and the present are untouched"
 say "fixture APK: $APK_OK"
 sha256sum "$APK_OK" | tee -a "$SHOTS/drawonce-apk.txt"
 
 launch "$APK_OK" good
-wait_count 'drawonce canvas blit recorded rc=' 1 60 || fail "the fixture never recorded a canvas blit; the program is not running or the canvas path was not reached (log in $SHOTS/logcat-drawonce-failure.txt)"
-# A blit that returned 0 is not a recorded canvas, so the run says which it got rather than counting
-# the attempt as the fact.
-[ "$(count_of 'drawonce canvas blit recorded rc=1')" = "1" ] || fail "the canvas blit was attempted but not recorded: '$(log | grep -F 'drawonce canvas blit recorded' | tail -1 | sed 's/.*ruu *: //')'. The present path can only replay a recorded canvas"
+# THE CANVAS EXISTS BEFORE ANYTHING IS DRAWN ON IT. Without this line the fixture draws into nothing:
+# fb_set returns immediately without a canvas and blit_rect returns 0 before it records anything, so
+# every later marker would be measuring a program that never had a frame.
+wait_count 'drawonce canvas allocated rc=1' 1 60 || fail "the fixture never allocated a canvas: '$(log | grep -F 'drawonce canvas allocated' | tail -1 | sed 's/.*ruu *: //')'. Without a canvas every draw below is a silent no-op (log in $SHOTS/logcat-drawonce-failure.txt)"
+wait_count 'drawonce canvas filled 240x120 colour 0C2238' 1 20 || fail "the fixture allocated a canvas but never filled it, so the screen cannot be expected to carry the colour"
+wait_count 'drawonce canvas blit rc=' 1 60 || fail "the fixture never reached its blit: the program is not running or the canvas path was not reached"
+# THE BLIT RETURN IS NOT THE RECORDING MARKER. 0 means "this call did not display the canvas", which
+# at startup is the expected case - the wrapper hands the Surface over in surfaceChanged - and the
+# request is recorded either way. The recording is observed directly, by the test-only line injected
+# into the copied tree, and the presentation is observed by the wrapper's own marker below.
+wait_count 'probe: blit recorded' 1 60 || fail "the fixture's blit never reached the recording point, so no canvas is held: '$(log | grep -F 'drawonce canvas blit rc=' | tail -1 | sed 's/.*ruu *: //')'. A canvas that was never allocated returns 0 before recording, which is the one case this line separates"
+say "the fixture reported: $(log | grep -F 'drawonce canvas blit rc=' | tail -1 | sed 's/.*ruu *: //') (the return says whether it displayed, not whether it recorded)"
+say "the runtime reported: $(log | grep -F 'probe: blit recorded' | tail -1 | sed 's/.*ruu *: //')"
 wait_count 'splash: first frame presented, launch cover released' 1 60 || fail "the recorded canvas was never presented: no 'first frame presented' line within 60 s of a recorded blit. The canvas exists and the wrapper never presented it"
 # The status line the wrapper shows on a surface change hides itself after 6 s; wait it out so the
 # screenshot is the frame and not the frame plus a line of text.
 sleep 8
 shot drawonce_first_present
-DRAW1=$(ts_of 'drawonce canvas blit recorded' 1)
+DRAW1=$(ts_of 'probe: blit recorded' 1)
 PRESENT1=$(ts_of 'splash: first frame presented, launch cover released' 1)
 ATTACH1=$(ts_of 'surface created; starting render thread' 1)
 [ -n "$ATTACH1" ] || ATTACH1=$(ts_of '; calling native from' 1)
 say "draw $DRAW1, attach $ATTACH1, present $PRESENT1"
 after "$PRESENT1" "$DRAW1" || fail "the present marker is not after the draw marker (draw $DRAW1, present $PRESENT1), so the marker does not describe this frame"
-[ "$(count_of 'drawonce canvas blit recorded')" = "1" ] || fail "the fixture recorded $(count_of 'drawonce canvas blit recorded') canvas blits before the hand-over; it is meant to record one"
+[ "$(count_of 'probe: blit recorded')" = "1" ] || fail "the fixture recorded $(count_of 'probe: blit recorded') canvas blits before the hand-over; it is meant to record one"
 PID1=$(pid_now); [ -n "$PID1" ] || fail "the app process is gone after the first present"
 [ "$(fatal_signals)" = "0" ] || fail "the app logged a fatal signal after the first present: $(log | grep -E 'Fatal signal|SIGSEGV|SIGABRT' | tail -1)"
 
@@ -164,7 +192,7 @@ PRESENT2=$(ts_of 'splash: first frame presented, launch cover released' 2)
 ATTACH2=$(ts_of 'surface created again; the program thread is already running' 1)
 say "hand-over attach $ATTACH2, second present $PRESENT2"
 after "$PRESENT2" "$ATTACH2" || fail "the second present marker is not after the second attach (attach $ATTACH2, present $PRESENT2)"
-[ "$(count_of 'drawonce canvas blit recorded')" = "1" ] || fail "the program recorded another canvas blit after the hand-over: the blit marker now appears $(count_of 'drawonce canvas blit recorded') times, so what the new surface shows is a second app draw and not the recorded canvas"
+[ "$(count_of 'probe: blit recorded')" = "1" ] || fail "the program recorded another canvas blit after the hand-over: the recording line now appears $(count_of 'probe: blit recorded') times, so what the new surface shows is a second app draw and not the recorded canvas"
 # A present marker alone could be a reused startup line. A swap into the NEW window is the runtime
 # actually presenting there, and the diag prints the first three swaps, so the second one is in the log.
 SWAPS_BEFORE=$(printf '%s\n' "$BEFORE_LOG" | grep -cF 'gfx swap #' || true)
@@ -206,12 +234,13 @@ FAILTREE=${FAILTREE:-/tmp/ruu-drawonce-swapfail}
 say "copying the tree to $FAILTREE and forcing eglSwapBuffers to report failure"
 copy_tree "$ROOT" "$FAILTREE" || fail "could not copy the tree for the swap-failure build"
 inject_swap "$FAILTREE" fail || fail "could not inject the swap failure into the copied tree"
+inject_record "$FAILTREE" || fail "could not add the recording line to the copied tree"
 APK_FAIL=$(build_apk "$FAILTREE" out/drawonce-fail) || exit 1
 say "swap-failure APK: $APK_FAIL"
 sha256sum "$APK_FAIL" | tee -a "$SHOTS/drawonce-apk.txt"
 
 launch "$APK_FAIL" swapfail
-wait_count 'drawonce draw 1' 1 60 || fail "the swap-failure build never asked for its draw, so it never reached the swap"
+wait_count 'probe: blit recorded' 1 60 || fail "the swap-failure build never recorded its canvas, so it never reached the swap"
 wait_count 'gfx repaint: gave up' 1 60 || fail "the swap-failure build never reported a failed present: no 'gfx repaint: gave up' line within 60 s. A swap that fails silently is the case this build exists for"
 sleep 8
 shot drawonce_swapfail

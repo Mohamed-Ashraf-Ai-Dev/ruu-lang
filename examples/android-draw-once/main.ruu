@@ -1,28 +1,32 @@
 // android-draw-once: the single-canvas fixture for the surface hand-over.
 //
-// THE CANVAS PATH, and that is the whole point of this file. The first version of this fixture drew
-// with ruu_gfx_clear/ruu_gfx_rect, which is immediate GL: nothing about it can be replayed, so a
-// surface that comes back has nothing to present and the run measured the wrong contract. What the
-// hand-over actually promises is that the LAST CANVAS BLIT is recorded and re-presented on the
-// surface that arrives. So this program:
-//   1. writes one rectangle into the runtime's canvas (ruu_gfx_fb_set, RGBA packed in an int64),
-//   2. records that rectangle as ONE blit (ruu_gfx_blit_rect) and prints its return value - a blit
-//      that returned 0 is not a recorded canvas and the run must say so,
-//   3. swaps once, prints "drawonce nodraw", and from then on only OBSERVES: it reads
-//      ruu_gfx_surface_gen() and prints the canvas region's own hash when a new surface arrives. It
-//      never draws again, so any frame on the returned surface is the recorded blit and not a second
-//      app draw.
+// THE CANVAS PATH, and that is the whole point of this file. A fixture that draws with
+// ruu_gfx_clear/ruu_gfx_rect draws with immediate GL: nothing about it can be replayed, so a surface
+// that comes back has nothing to present. What the hand-over promises is that the LAST CANVAS BLIT
+// is recorded and re-presented on the surface that arrives. So this program:
+//   1. ALLOCATES the canvas and asserts the allocation, because a canvas that was never allocated
+//      makes every later call a silent no-op: g_fb exists only after ruu_gfx_fb_init, fb_set returns
+//      immediately without it, and blit_rect returns 0 before it records anything,
+//   2. writes one distinctive colour into the whole canvas,
+//   3. records that canvas as ONE blit (ruu_gfx_blit_rect) and prints the return value WITHOUT
+//      treating it as a recording marker: 0 says this call did not put the canvas on the screen,
+//      which at startup is the expected case, not a dropped request,
+//   4. swaps once, prints "drawonce nodraw", and from then on only OBSERVES: it reads
+//      ruu_gfx_surface_gen() and prints the canvas region's hash when a new surface arrives. It
+//      never draws again, so any frame on the returned surface is the recorded blit.
 //
-// The markers the drive asserts, in order: "canvas blit recorded rc=1", the wrapper's present marker,
-// then after the surface comes back a NEW swap line and a second present marker, with the blit count
-// still one, the program started once, and the same pid. The canvas hash printed at the hand-over is
-// the canvas still holding what was drawn, and the cropped screenshot is it on the screen.
+// The markers the drive asserts, in order: "drawonce canvas allocated rc=1", "drawonce canvas
+// filled", "drawonce canvas blit rc=", the wrapper's present marker, then after the surface comes
+// back a NEW swap line and a second present marker, with the blit count still one, the program
+// started once, and the same pid. The recording itself is observed by a test-only line the drive
+// injects into a COPY of the tree, because the return value cannot say it.
 import gfx;
 
 extern "C" fn ruu_gfx_ready() -> int64;
 extern "C" fn ruu_gfx_surface_gen() -> int64;
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
@@ -32,26 +36,38 @@ extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string
 fn main() {
   let gen = unsafe { ruu_gfx_surface_gen() };
   print("drawonce surface gen " + to_string(gen));
+  let up = unsafe { ruu_gfx_ready() };
   let sw = unsafe { ruu_gfx_width() };
   let sh = unsafe { ruu_gfx_height() };
-  print("drawonce surface " + to_string(sw) + "x" + to_string(sh));
+  print("drawonce start ready " + to_string(up) + " surface " + to_string(sw) + "x" + to_string(sh));
 
-  // ONE CANVAS: a 240x120 block at (0, 400), a colour nothing else in the app uses, so a crop of the
-  // screen either holds it or does not.
-  var y: int64 = 400;
-  while y < 520 {
+  // THE CANVAS, ALLOCATED AND ASSERTED FIRST. 240x120 is exactly the block that will land on the
+  // screen at (0,400), so the blit below is 1:1 and a crop of that screen rect is either this colour
+  // or it is not.
+  let init = unsafe { ruu_gfx_fb_init(240, 120) };
+  print("drawonce canvas allocated rc=" + to_string(init) + " w=240 h=120");
+  if init != 1 {
+    print("drawonce canvas missing");
+    return;
+  }
+
+  // ONE COLOUR, the whole canvas: 0x0C2238, which nothing else in this app uses.
+  var y: int64 = 0;
+  while y < 120 {
     var x: int64 = 0;
     while x < 240 {
-      unsafe { ruu_gfx_fb_set(x, y, 203570431); }   // 0x0C2238FF: r=12 g=34 b=56 a=255
+      unsafe { ruu_gfx_fb_set(x, y, 203569407); }
       x += 1;
     }
     y += 1;
   }
-  print("drawonce canvas filled 240x120 at 0,400");
+  print("drawonce canvas filled 240x120 colour 0C2238");
 
-  // THE ONE RECORDED BLIT. Its return value is the assertion that a replayable canvas exists.
+  // THE ONE RECORDED BLIT. The return value is printed and not asserted: it reports whether this
+  // call displayed the canvas, not whether the request was recorded. A blit that finds no Surface
+  // yet returns 0 and still records the canvas, which is the whole hand-over.
   let rc = unsafe { ruu_gfx_blit_rect(0, 400, 240, 120) };
-  print("drawonce canvas blit recorded rc=" + to_string(rc) + " x=0 y=400 w=240 h=120");
+  print("drawonce canvas blit rc=" + to_string(rc));
   let swap_rc = unsafe { ruu_gfx_swap() };
   print("drawonce swap rc " + to_string(swap_rc));
   print("drawonce nodraw");
