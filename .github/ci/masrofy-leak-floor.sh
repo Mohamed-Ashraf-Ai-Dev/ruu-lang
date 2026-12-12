@@ -86,31 +86,35 @@ sample() { # tag
   echo "floor: $LABEL $tag region space $SAMPLE_REGION kB"
   if [ "$SAMPLE_REGION" -gt "${PEAK:-0}" ]; then PEAK=$SAMPLE_REGION; fi
 }
-# trim_and_settle <pid> <tag>: the heaviest pressure the platform has, then time for it to finish. MODERATE
-# first because it is the level an app is actually sent in the field, COMPLETE only when MODERATE produces no
-# collection in this process - the same order masrofy-trim.sh uses, so the two steps are talking about the
-# same event.
-trim_and_settle() {
-  local pid=$1 tag=$2 before after deadline
-  before=$(gc_lines "$pid")
-  adbt shell am send-trim-memory "$pid" MODERATE > "$SHOTS/floor-$LABEL-$tag-moderate.txt" 2>&1 || true
-  deadline=$(( $(date +%s) + 8 ))
+# The collection is the wrapper's, on a declared cadence, and it says when it finished. The first version of
+# this step sent MODERATE and then COMPLETE and got no collection at either floor point (run 48941481988), so
+# it read a heap mid-cycle at the early point and a heap after a natural collection at the late one. A heap
+# size read at a moment the collector chooses measures the collector.
+#
+# So the sample is taken as soon as a "gc done" line appears, and the gap between that line and the sample is
+# printed: at 20 frames a second a one-second gap is twenty frames of growth, and the reader can see whether
+# that gap is small next to the difference being asserted.
+gc_done_count() { log_of "$1" | grep -c 'gc t [0-9]* done ' || true; }
+gc_done_last() { log_of "$1" | grep 'gc t [0-9]* done ' | tail -1; }
+wait_gc_after() { # pid count_before seconds
+  local deadline=$(( $(date +%s) + $3 ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    [ "$(gc_lines "$pid")" -gt "$before" ] && break
-    sleep 1
+    [ "$(gc_done_count "$1")" -gt "$2" ] && return 0
+    sleep 0.2
   done
-  after=$(gc_lines "$pid")
-  if [ "$after" -le "$before" ]; then
-    adbt shell am send-trim-memory "$pid" COMPLETE > "$SHOTS/floor-$LABEL-$tag-complete.txt" 2>&1 || true
-    deadline=$(( $(date +%s) + 10 ))
-    while [ "$(date +%s)" -lt "$deadline" ]; do
-      [ "$(gc_lines "$pid")" -gt "$before" ] && break
-      sleep 1
-    done
-    after=$(gc_lines "$pid")
-  fi
-  GC_SEEN=$(( after - before ))
-  echo "floor: $LABEL $tag collection lines $before -> $after"
+  return 1
+}
+# collect_and_sample <pid> <tag>: wait for the next collection the wrapper performs, sample on it, and say
+# how far the app got between the two.
+collect_and_sample() {
+  local pid=$1 tag=$2 before
+  before=$(gc_done_count "$pid")
+  wait_gc_after "$pid" "$before" 30 \
+    || fail "$LABEL: the wrapper performed no collection within 30 s of the $tag point, so that floor would be a heap the collector had not finished with"
+  GC_SEEN=$(( $(gc_done_count "$pid") - before ))
+  SAMPLE_GC=$(gc_done_last "$pid")
+  sample "$tag"
+  echo "floor: $LABEL $tag sampled on the wrapper's own collection: $SAMPLE_GC"
 }
 
 say "install $APK"
@@ -125,21 +129,19 @@ while [ "$(date +%s)" -lt "$deadline" ]; do pid=$(pid_of); [ -n "$pid" ] && brea
 
 PEAK=0
 wait_line "$pid" 'mem floor early hold ' 300 || fail "$LABEL: the probe printed no early hold line, so this build is not the floor probe"
+# The pre-collection reading is taken at the hold, before the wrapper's next collection, so the peak the
+# second assertion bounds includes the heap at its fullest and not only its post-collection size.
 sample early_pre
-trim_and_settle "$pid" early
-sleep 3
-sample early_post_trim
+EARLY_PRE=$SAMPLE_REGION
 wait_line "$pid" 'mem floor early read ' 300 || fail "$LABEL: the probe printed no early read line, so the early floor was never read at its frame budget"
-sample early_floor
+collect_and_sample "$pid" early_floor
 EARLY_FLOOR=$SAMPLE_REGION
 EARLY_GC=$GC_SEEN
 wait_line "$pid" 'mem floor late hold ' 400 || fail "$LABEL: the probe printed no late hold line, so the run never reached the second collection"
 sample late_pre
-trim_and_settle "$pid" late
-sleep 3
-sample late_post_trim
+LATE_PRE=$SAMPLE_REGION
 wait_line "$pid" 'mem floor late read ' 400 || fail "$LABEL: the probe printed no late read line, so the late floor was never read at its frame budget"
-sample late_floor
+collect_and_sample "$pid" late_floor
 LATE_FLOOR=$SAMPLE_REGION
 LATE_GC=$GC_SEEN
 log_of "$pid" | grep -E 'mem floor (early|late) (read|hold)|mem did ' > "$SHOTS/floor-$LABEL-lines.txt" || true
@@ -147,13 +149,13 @@ cat "$SHOTS/floor-$LABEL-lines.txt"
 adbt uninstall "$PKG" >/dev/null 2>&1 || true
 
 DELTA=$(( LATE_FLOOR - EARLY_FLOOR ))
-echo "floor: $LABEL early floor $EARLY_FLOOR kB, late floor $LATE_FLOOR kB, late minus early $DELTA kB, peak $PEAK kB, collections early $EARLY_GC late $LATE_GC"
+echo "floor: $LABEL early floor $EARLY_FLOOR kB, late floor $LATE_FLOOR kB, late minus early $DELTA kB, peak $PEAK kB, collections early $EARLY_GC late $LATE_GC, and before each collection $EARLY_PRE kB and $LATE_PRE kB"
 if [ "$MODE" = "measure" ]; then
   echo "MEASURED floor $LABEL: this run asserted nothing - it is the measurement a bound is declared from, and its numbers are the two floors, the delta and the peak above"
   exit 0
 fi
-[ "$EARLY_GC" -gt 0 ] || fail "$LABEL: no collection line appeared at the early trim, so the early figure is a heap that was not collected and the comparison is between two uncollected heaps"
-[ "$LATE_GC" -gt 0 ] || fail "$LABEL: no collection line appeared at the late trim, so the late figure is a heap that was not collected and the comparison is between two uncollected heaps"
+[ "$EARLY_GC" -gt 0 ] || fail "$LABEL: the wrapper performed no collection at the early floor point, so that figure is a heap the collector had not finished with"
+[ "$LATE_GC" -gt 0 ] || fail "$LABEL: the wrapper performed no collection at the late floor point, so that figure is a heap the collector had not finished with"
 if [ "$DELTA" -gt "$FLOOR_BAND_KB" ]; then
   fail "$LABEL: the floor rose $DELTA kB across the run (early $EARLY_FLOOR kB at frame 400, late $LATE_FLOOR kB at frame 800, each 200 frames after a collection), over the declared band of $FLOOR_BAND_KB kB: memory is still held after a collection that was not held after the earlier one, which is what a leak does"
 fi

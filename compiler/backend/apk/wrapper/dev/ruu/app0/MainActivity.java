@@ -580,6 +580,36 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     t.start();
   }
 
+  // ---- the collection cadence, for the floor probe ----
+  //
+  // The retained-floor measurement needs a collection it can count on. It could not get one: run
+  // 48941481988 sent MODERATE and then COMPLETE at both floor points and the app logged no collection at
+  // either, so the "early floor" was read mid-cycle at 20,712 kB and the "late floor" after a natural
+  // collection at 1,160 kB, and the 4 KB a frame leak read the same as the clean tree. A heap size read at
+  // a moment the collector chooses measures the collector, which this file already says two screens down
+  // about heap sizes.
+  //
+  // So for the two floor probe packages only, this thread collects on a declared cadence and says when it
+  // finished. The harness samples right after a "gc done" line, so both floor readings are post-collection
+  // by construction rather than by luck. Gated by package name exactly like the allocation sampler above:
+  // the shipped package ends in neither suffix, so a delivered APK never starts this thread.
+  private void startGcPulse() {
+    String pn = getPackageName();
+    boolean byName = pn != null && (pn.endsWith(".floor") || pn.endsWith(".floorleak"));
+    if (!byName) return;
+    Thread t = new Thread(() -> {
+      for (;;) {
+        long t0 = android.os.SystemClock.elapsedRealtime();
+        System.gc();
+        long t1 = android.os.SystemClock.elapsedRealtime();
+        android.util.Log.i("ruu", "gc t " + t0 + " done " + t1 + " took " + (t1 - t0));
+        try { Thread.sleep(1500); } catch (Throwable ignored) { return; }
+      }
+    }, "ruu-gcpulse");
+    t.setDaemon(true);
+    t.start();
+  }
+
   private void drainSfxQueue() {
     java.io.File dir = getFilesDir();
     java.io.File[] fs = dir.listFiles((d, n) -> n.startsWith("sfx_q_") && n.endsWith(".txt"));
@@ -3229,6 +3259,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     });
     startSfxQueue();
     startAllocSampler();
+    startGcPulse();
     handler.postDelayed(new Runnable() {
       public void run() {
         // Each handler is caught on its own. A service that throws used to take the whole loop with
