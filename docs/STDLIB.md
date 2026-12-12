@@ -936,6 +936,72 @@ nothing left
 `tests/stdruu/heap_queue.ruu` covers the ordering both ways, tie stability, heapify, push_pop,
 top_k and a 5000-item insert-and-drain.
 
+## Bundled Ruu modules: `map`
+
+An ordered map from any key type to any value type, in pure Ruu (`import map;`), the same on all four
+backends. The built-in `Map` is string keys to int64 and `StrMap` is string to string; this is the one
+that holds floats, structs, handles, or a value type of your own.
+
+```ruu
+import map;
+
+fn main() {
+  var m = map::new::<string, int64>();
+  map::put(&mut m, "b", 2, map::cmp_string);
+  map::put(&mut m, "a", 1, map::cmp_string);
+  print(to_string(map::len(&m)));              // 2
+  print(map::get(&m, "a", map::cmp_string) ?? -1);   // 1
+  print(to_string(map::keys(&m)));             // [a, b]
+}
+```
+
+`new`, `len`, `is_empty`, `get`, `put`, `has`, `remove`, `clear`, `keys`, `values`. Keys stay sorted,
+so lookup is a binary search. `cmp_int64`, `cmp_string` and `cmp_float64` are supplied so the common
+key types need no comparator of your own; a struct key needs one function, and `cmp_float64` orders NaN
+after every number and equal to itself so a NaN key is a stable entry.
+
+The comparator is a parameter on every call because a trait-bounded `Map<K: OrdKey, V>` does not work
+on more than one backend today: a trait method cannot be called on a type parameter, and dispatching
+through `&dyn OrdKey` runs on the interpreter only, with the js backend failing at run time and llvm
+and wasm refusing at build time. The parameter is also the permanent shape: a default argument may
+arrive later, but the calls people write now keep working.
+
+Counting things is the idiom every map gets used for first, and it has a shape the borrow checker
+refuses. A `match` on `map::get` holds a shared borrow for the whole match, so putting inside an arm is
+a mutable borrow while a shared one is live:
+
+```ruu
+// Refused: E0702, cannot borrow `counts` mutably while it is already borrowed shared.
+match map::get(&counts, w, map::cmp_string) {
+  some(n) => { map::put(&mut counts, w, n + 1, map::cmp_string); }
+  none => { map::put(&mut counts, w, 1, map::cmp_string); }
+}
+
+// The shape that works: read the count into a local, then put after the borrow ends.
+var next: int64 = 1;
+match map::get(&counts, w, map::cmp_string) { some(n) => { next = n + 1; } none => { } }
+map::put(&mut counts, w, next, map::cmp_string);
+```
+
+Cost, measured on the llvm backend against the built-in `Map` (a persistent tree with structural
+sharing: a `map_set` returns a new map that shares every untouched node, which is O(log n) per insert
+and O(log n) per read), string keys, put and get of every entry once:
+
+| entries | built-in put | `map` put | built-in get | `map` get |
+| --- | --- | --- | --- | --- |
+| 1,000 | <1 ms | <1 ms | <1 ms | 1 ms |
+| 10,000 | 4 ms | 3 ms | 3 ms | 2 ms |
+| 100,000 | 55 ms | 133 ms | 35 ms | 25 ms |
+
+So at 100k entries this map inserts about 2.4 times slower and reads about 1.4 times faster. Reach for
+the built-in `Map` when the key is a string and the values are int64 and the table is huge and written
+constantly; reach for `map::` for any other key or value type, and for reads that outnumber writes. On
+the js backend the generic map is slower on both operations at 100k (843 ms put, 282 ms get against
+520 ms and 35 ms), which is the same table with the same conclusion: measure your size before assuming.
+
+`tests/map_container.test.js` runs one fixture on all four backends and compares the bytes;
+`examples/map-wordcount/main.ruu` is a word-frequency count over it.
+
 ## Bundled Ruu modules: `calendar`
 
 Civil dates in pure Ruu (`import calendar;`), the same on all four backends. `time::` answers the
