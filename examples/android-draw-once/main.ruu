@@ -1,54 +1,70 @@
-// android-draw-once: the single-draw fixture for the surface hand-over.
+// android-draw-once: the single-canvas fixture for the surface hand-over.
 //
-// The program makes ONE draw request and never a second one. What it proves is the ordering the
-// hand-over has to hold: the frame it drew is presented on a surface that arrives afterwards, and a
-// surface that goes away and comes back does not need a second draw to show that frame again.
+// THE CANVAS PATH, and that is the whole point of this file. The first version of this fixture drew
+// with ruu_gfx_clear/ruu_gfx_rect, which is immediate GL: nothing about it can be replayed, so a
+// surface that comes back has nothing to present and the run measured the wrong contract. What the
+// hand-over actually promises is that the LAST CANVAS BLIT is recorded and re-presented on the
+// surface that arrives. So this program:
+//   1. writes one rectangle into the runtime's canvas (ruu_gfx_fb_set, RGBA packed in an int64),
+//   2. records that rectangle as ONE blit (ruu_gfx_blit_rect) and prints its return value - a blit
+//      that returned 0 is not a recorded canvas and the run must say so,
+//   3. swaps once, prints "drawonce nodraw", and from then on only OBSERVES: it reads
+//      ruu_gfx_surface_gen() and prints the canvas region's own hash when a new surface arrives. It
+//      never draws again, so any frame on the returned surface is the recorded blit and not a second
+//      app draw.
 //
-// Three markers, and the run asserts their order from logcat's own timestamps:
-//   drawonce draw 1        the one draw request, with the frame drawn before any surface was known
-//   (wrapper) surface ...  the attach, from the wrapper's own log line
-//   (wrapper) splash: first frame presented, launch cover released (frame 1)
-//                          a successful present, which the wrapper logs only after eglSwapBuffers
-//                          returned 1, so it cannot be printed for a swap that displayed nothing
-// "drawonce nodraw" is printed after the single swap: everything after it is a sleep, so a second
-// draw in the log is a draw the fixture did not ask for.
-//
-// It is driven by .github/ci/masrofy-drawonce.sh, which is the only thing that knows how the surface
-// is taken away and handed back, and which builds the second APK from a copy of this tree with the
-// swap forced to fail - the failure is test-only and never in this tree.
+// The markers the drive asserts, in order: "canvas blit recorded rc=1", the wrapper's present marker,
+// then after the surface comes back a NEW swap line and a second present marker, with the blit count
+// still one, the program started once, and the same pid. The canvas hash printed at the hand-over is
+// the canvas still holding what was drawn, and the cropped screenshot is it on the screen.
 import gfx;
 
 extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_surface_gen() -> int64;
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
-extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
-extern "C" fn ruu_gfx_rect(x: int64, y: int64, w: int64, h: int64, r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
 extern "C" fn ruu_gfx_sleep(ms: int64);
+extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string;
 
 fn main() {
-  // Whether the runtime already believes it has a surface. Printed, not asserted: the fixture draws
-  // in both cases, which is the point of it.
-  let up = unsafe { ruu_gfx_ready() };
-  print("drawonce start ready " + to_string(up));
+  let gen = unsafe { ruu_gfx_surface_gen() };
+  print("drawonce surface gen " + to_string(gen));
   let sw = unsafe { ruu_gfx_width() };
   let sh = unsafe { ruu_gfx_height() };
-  print("drawonce size " + to_string(sw) + "x" + to_string(sh));
+  print("drawonce surface " + to_string(sw) + "x" + to_string(sh));
 
-  // THE ONE DRAW. A colour and a bar, so a screenshot can say whether this frame or nothing is on
-  // the screen.
-  unsafe {
-    ruu_gfx_clear(12, 34, 56);
-    ruu_gfx_rect(40, 40, 120, 60, 240, 200, 40);
+  // ONE CANVAS: a 240x120 block at (0, 400), a colour nothing else in the app uses, so a crop of the
+  // screen either holds it or does not.
+  var y: int64 = 400;
+  while y < 520 {
+    var x: int64 = 0;
+    while x < 240 {
+      unsafe { ruu_gfx_fb_set(x, y, 203570431); }   // 0x0C2238FF: r=12 g=34 b=56 a=255
+      x += 1;
+    }
+    y += 1;
   }
-  print("drawonce draw 1");
-  let rc = unsafe { ruu_gfx_swap() };
-  print("drawonce swap rc " + to_string(rc));
+  print("drawonce canvas filled 240x120 at 0,400");
+
+  // THE ONE RECORDED BLIT. Its return value is the assertion that a replayable canvas exists.
+  let rc = unsafe { ruu_gfx_blit_rect(0, 400, 240, 120) };
+  print("drawonce canvas blit recorded rc=" + to_string(rc) + " x=0 y=400 w=240 h=120");
+  let swap_rc = unsafe { ruu_gfx_swap() };
+  print("drawonce swap rc " + to_string(swap_rc));
   print("drawonce nodraw");
 
-  // Nothing draws from here on. The program stays alive so the process, the render thread and the
-  // surface bookkeeping are all still there when the surface is taken away and handed back.
+  // Observation only from here. sleep is where the runtime re-presents the recorded canvas on a
+  // surface that has come back, so the program has to keep calling it and has to draw nothing.
+  var seen = gen;
   while true {
     unsafe { ruu_gfx_sleep(200); }
+    let g = unsafe { ruu_gfx_surface_gen() };
+    if g != seen {
+      seen = g;
+      print("drawonce surface returned gen " + to_string(g) + " canvas hash " + unsafe { ruu_gfx_hash_rgb(0, 400, 240, 120) });
+    }
   }
 }
