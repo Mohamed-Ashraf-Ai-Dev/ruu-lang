@@ -3322,7 +3322,7 @@ const netCheckTimeout = (ms) => {
   }
   return v;
 };
-const netHelper = (ms) => `
+const netHelper = (ms, connectMs) => `
 const net = require('node:net');
 const tls = require('node:tls');
 const fs = require('node:fs');
@@ -3344,9 +3344,21 @@ if (https) {
   opts.rejectUnauthorized = true;
 }
 const s = https ? tls.connect(opts) : net.connect(opts);
-s.setTimeout(${ms});
-setTimeout(() => { s.destroy(); process.exit(3); }, ${ms});
-const go = () => s.write(req);
+// One budget for the whole call (exit 3, std::timeout), or two: CONNECT_MS for the connect and the
+// TLS handshake (exit 7, net::connect_timeout) and then the read budget (exit 3, which the caller
+// reads as net::read_timeout on these calls).
+const CONNECT_MS = ${connectMs === null || connectMs === undefined ? 'null' : connectMs};
+const armRead = () => {
+  s.setTimeout(${ms});
+  setTimeout(() => { s.destroy(); process.exit(3); }, ${ms});
+};
+let connectTimer = null;
+if (CONNECT_MS === null) {
+  armRead();
+} else {
+  connectTimer = setTimeout(() => { s.destroy(); process.exit(7); }, CONNECT_MS);
+}
+const go = () => { if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; } armRead(); s.write(req); };
 // A certificate problem and a failed handshake are told apart here, because the native backend
 // can tell them apart and one failure should read the same on every backend.
 const certErr = (e) => {
@@ -3398,7 +3410,7 @@ const netParseReply = (buf) => {
 // headers included, with no judgement about the status, the framing or the encoding. netCallRaw
 // below adds the checks the string api promises; net::_fetch_raw hands the same bytes to
 // compiler/stdruu/http.ruu, so the reply is read in one place instead of once per backend.
-const netFetchRaw = (method, url, body, ms, acceptGzip) => {
+const netFetchRaw = (method, url, body, ms, acceptGzip, connectMs) => {
   if (!IS_NODE) throw new BadArg('net::unsupported_backend', 'net is not available in the browser build');
   const wait = netCheckTimeout(ms === undefined ? NET_TIMEOUT_MS : ms);
   const u = netParseUrl(url);
@@ -3410,13 +3422,15 @@ const netFetchRaw = (method, url, body, ms, acceptGzip) => {
   if (acceptGzip) head += 'Accept-Encoding: gzip\r\n';
   const b = body === null ? Buffer.alloc(0) : Buffer.from(body, 'utf8');
   if (body !== null) head += `Content-Type: text/plain; charset=utf-8\r\nContent-Length: ${b.length}\r\n`;
-  const r = hostCp.spawnSync(process.execPath, ['-e', netHelper(wait), u.host, String(u.port), u.scheme], {
+  const r = hostCp.spawnSync(process.execPath, ['-e', netHelper(wait, connectMs === undefined ? null : connectMs), u.host, String(u.port), u.scheme], {
     // The child holds the wait on the socket; this outer cap only catches a child that never gets
     // that far, so it sits above the wait rather than at it.
     input: Buffer.concat([Buffer.from(head + '\r\n', 'latin1'), b]), maxBuffer: NET_MAX_REPLY + 4096, timeout: wait + 5000,
   });
   if (r.error || r.status === 2 || r.status === null) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
-  if (r.status === 3) throw new BadArg('std::timeout', `no complete response within ${wait} ms`);
+  if (r.status === 7) throw new BadArg('net::connect_timeout', `no connection within ${connectMs} ms`);
+  if (r.status === 3) throw new BadArg(connectMs === undefined ? 'std::timeout' : 'net::read_timeout',
+    connectMs === undefined ? `no complete response within ${wait} ms` : `no complete reply within ${wait} ms`);
   if (r.status === 5) throw new BadArg('net::tls', `the certificate for ${u.host}:${u.port} was rejected`);
   if (r.status === 6) throw new BadArg('net::tls', `the TLS handshake with ${u.host}:${u.port} failed`);
   if (r.status === 4) throw new BadArg('net::too_large', 'the reply is over 16 MiB');
@@ -3424,6 +3438,9 @@ const netFetchRaw = (method, url, body, ms, acceptGzip) => {
   return r.stdout;
 };
 const netCallRaw = (method, url, body, ms) => netParseReply(netFetchRaw(method, url, body, ms));
+// The two-budget call: the connect budget covers the connect and any TLS handshake, the read budget
+// the reply, and the code says which one ran out.
+const netCallSplit = (method, url, body, readMs, connectMs) => netParseReply(netFetchRaw(method, url, body, readMs, false, connectMs));
 const netNatives = {
   'net::http_get': safeNative((url) => okRes(netCallRaw('GET', url, null, NET_TIMEOUT_MS))),
   'net::http_get_ms': safeNative((url, ms) => okRes(netCallRaw('GET', url, null, netCheckTimeout(ms)))),
@@ -3439,6 +3456,12 @@ const netNatives = {
   }),
   // Internal to compiler/stdruu/http.ruu, not part of the public surface: the raw reply, read by
   // the module instead of here.
+  'net::http_get_timeouts': safeNative((url, c, r) => okRes(netCallSplit('GET', url, null, netCheckTimeout(r), netCheckTimeout(c)))),
+  'net::https_get_timeouts': safeNative((url, c, r) => okRes(netCallSplit('GET', url, null, netCheckTimeout(r), netCheckTimeout(c)))),
+  'net::http_post_timeouts': safeNative((url, body, c, r) => {
+    if (typeof body !== 'string') throw new BadArg('std::bad_arg', 'body must be a string');
+    return okRes(netCallSplit('POST', url, body, netCheckTimeout(r), netCheckTimeout(c)));
+  }),
   'net::_fetch_raw': safeNative((method, url, body, ms) => {
     if (typeof method !== 'string' || typeof body !== 'string') throw new BadArg('std::bad_arg', 'the method and the body must be strings');
     if (method !== 'GET' && method !== 'POST') throw new BadArg('std::bad_arg', 'the method must be GET or POST');

@@ -73,7 +73,9 @@ two generators to agree.
 
 ### Thin, in the order I would take them
 
-- **net (14).** No timeouts, no TLS story. `net::http_get`/`https_get`/`http_post` exist but a
+- **net (14).** Timeouts and the TLS story are in place: one wait for the whole call and a pair of
+  budgets (`net::http_get_timeouts` and friends) that says which phase ran out, plus BearSSL on the
+  native host and node's own TLS on the interpreter and js. `net::http_get`/`https_get`/`http_post` exist but a
   program cannot bound how long they take, and there is no statement of what https actually does.
   This is its own piece of work: timeouts that cancel, and a TLS answer that is stated rather than
   assumed, or an explicit "cannot do it" instead of a socket that talks plaintext.

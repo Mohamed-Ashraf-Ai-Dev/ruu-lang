@@ -9,6 +9,9 @@
 //   net::http_post(url, body)      Result<string>   body is sent as text/plain; charset=utf-8
 //   net::http_get_ms(url, ms)      Result<string>   the same, waiting ms milliseconds at most
 //   net::http_post_ms(url, body, ms) Result<string>
+//   net::http_get_timeouts(url, connect_ms, read_ms) Result<string>   two budgets, and the code
+//   net::https_get_timeouts(url, connect_ms, read_ms) Result<string>  says which one ran out
+//   net::http_post_timeouts(url, body, connect_ms, read_ms) Result<string>
 //   net::https_get_ms(url, ms)     Result<string>   llvm only; refused here (no TLS)
 //
 // The plain three wait 10 seconds, which is the documented default. The _ms three take their own
@@ -39,6 +42,8 @@
 //   net::denied               the host is not in --net-allow
 //   net::connect              no connection, or the connection failed
 //   std::timeout              the call ran out of its wait; the message names the wait in ms
+//   net::connect_timeout      the two-budget calls: no connection within connect_ms
+//   net::read_timeout         the two-budget calls: connected, but the reply did not finish
 //   net::protocol             the reply is not an HTTP response
 //   net::status               the status is not 2xx; the message is "HTTP <code>"
 //   net::not_utf8             a 2xx body that is not valid UTF-8 text without NUL
@@ -68,7 +73,7 @@ export function checkTimeout(ms) {
 // Run in the child: connect (TLS for https), send the request bytes from stdin, write everything
 // received. Verification is on: Node's bundled roots, plus the PEM files in RUU_TLS_CA_DIR when it
 // is set, which is the same variable the native backend reads, so one fixture CA serves both.
-export const netHelper = (ms) => `
+export const netHelper = (ms, connectMs) => `
 const net = require('node:net');
 const tls = require('node:tls');
 const fs = require('node:fs');
@@ -90,9 +95,24 @@ if (https) {
   opts.rejectUnauthorized = true;
 }
 const s = https ? tls.connect(opts) : net.connect(opts);
-s.setTimeout(${ms});
-setTimeout(() => { s.destroy(); process.exit(3); }, ${ms});
-const go = () => s.write(req);
+// One budget for the whole call (exit 3, std::timeout), or two: CONNECT_MS for the connect and the
+// TLS handshake (exit 7, net::connect_timeout) and then the read budget (exit 3, which the caller
+// reads as net::read_timeout on these calls). Same child, so both shapes behave the same on the
+// interpreter and the js backend.
+const CONNECT_MS = ${connectMs === null || connectMs === undefined ? 'null' : connectMs};
+let readTimer = null;
+const armRead = () => {
+  s.setTimeout(${ms});
+  readTimer = setTimeout(() => { s.destroy(); process.exit(3); }, ${ms});
+};
+let connectTimer = null;
+if (CONNECT_MS === null) {
+  armRead();
+} else {
+  connectTimer = setTimeout(() => { s.destroy(); process.exit(7); }, CONNECT_MS);
+}
+const ready = () => { if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; } armRead(); s.write(req); };
+const go = ready;
 // A certificate problem and a failed handshake are told apart here, because the native backend
 // can tell them apart and one failure should read the same on every backend.
 const certErr = (e) => {
@@ -164,11 +184,11 @@ export function parseReply(buf) {
 // headers included, with no judgement about the status, the framing or the encoding. httpCall
 // below adds the checks the string api promises; net::_fetch_raw hands the same bytes to
 // compiler/stdruu/http.ruu, so the reply is read in one place instead of once per backend.
-export function httpFetchRaw(method, url, body, allow, ms, acceptGzip) {
+export function httpFetchRaw(method, url, body, allow, ms, acceptGzip, connectMs) {
   const wait = checkTimeout(ms === undefined ? NET_TIMEOUT_MS : ms);
   const u = parseUrl(url);
   if (!allow.includes(u.host)) throw new BadArg('net::denied', `host not allowed: ${u.host} (allow it with --net-allow=${u.host})`);
-  const r = spawnSync(process.execPath, ['-e', netHelper(wait), u.host, String(u.port), u.scheme], {
+  const r = spawnSync(process.execPath, ['-e', netHelper(wait, connectMs === undefined ? null : connectMs), u.host, String(u.port), u.scheme], {
     input: buildRequest(method, u, body, acceptGzip),
     maxBuffer: NET_MAX_REPLY + 4096,
     // The child enforces the wait on the socket. This is the outer guard for a child that never
@@ -176,7 +196,9 @@ export function httpFetchRaw(method, url, body, allow, ms, acceptGzip) {
     timeout: wait + 5000,
   });
   if (r.error || r.status === 2 || r.status === null) throw new BadArg('net::connect', `could not connect to ${u.host}:${u.port}`);
-  if (r.status === 3) throw new BadArg('std::timeout', `no complete response within ${wait} ms`);
+  if (r.status === 7) throw new BadArg('net::connect_timeout', `no connection within ${connectMs} ms`);
+  if (r.status === 3) throw new BadArg(connectMs === undefined ? 'std::timeout' : 'net::read_timeout',
+    connectMs === undefined ? `no complete response within ${wait} ms` : `no complete reply within ${wait} ms`);
   if (r.status === 5) throw new BadArg('net::tls', `the certificate for ${u.host}:${u.port} was rejected`);
   if (r.status === 6) throw new BadArg('net::tls', `the TLS handshake with ${u.host}:${u.port} failed`);
   if (r.status === 4) throw new BadArg('net::too_large', 'the reply is over 16 MiB');
@@ -188,6 +210,12 @@ export function httpCall(method, url, body, allow, ms) {
   return parseReply(httpFetchRaw(method, url, body, allow, ms));
 }
 
+// The same, with a connect budget of its own: the reply is parsed the same way, so the only
+// difference a program sees is which code a slow phase produces.
+export function httpCallSplit(method, url, body, allow, readMs, connectMs) {
+  return parseReply(httpFetchRaw(method, url, body, allow, readMs, false, connectMs));
+}
+
 export function register(reg) {
   reg.define('net::http_get', 1, safe((url) => ok(httpCall('GET', url, null, reg.netAllow, NET_TIMEOUT_MS))));
   reg.define('net::http_get_ms', 2, safe((url, ms) => ok(httpCall('GET', url, null, reg.netAllow, checkTimeout(ms)))));
@@ -196,6 +224,17 @@ export function register(reg) {
   reg.define('net::http_post', 2, safe((url, body) => {
     if (typeof body !== 'string') throw new BadArg('std::bad_arg', 'body must be a string');
     return ok(httpCall('POST', url, body, reg.netAllow, NET_TIMEOUT_MS));
+  }));
+  // The two-budget calls. The connect budget covers the connect and any TLS handshake, the read
+  // budget the reply, and the code says which ran out, so a program can tell "this server is slow to
+  // accept" from "this server stopped talking".
+  const waits = (c, r) => { const a = checkTimeout(c); const b = checkTimeout(r); return [a, b]; };
+  reg.define('net::http_get_timeouts', 3, safe((url, c, r) => { const [cm, rm] = waits(c, r); return ok(httpCallSplit('GET', url, null, reg.netAllow, rm, cm)); }));
+  reg.define('net::https_get_timeouts', 3, safe((url, c, r) => { const [cm, rm] = waits(c, r); return ok(httpCallSplit('GET', url, null, reg.netAllow, rm, cm)); }));
+  reg.define('net::http_post_timeouts', 4, safe((url, body, c, r) => {
+    if (typeof body !== 'string') throw new BadArg('std::bad_arg', 'body must be a string');
+    const [cm, rm] = waits(c, r);
+    return ok(httpCallSplit('POST', url, body, reg.netAllow, rm, cm));
   }));
   reg.define('net::http_post_ms', 3, safe((url, body, ms) => {
     if (typeof body !== 'string') throw new BadArg('std::bad_arg', 'body must be a string');
