@@ -120,6 +120,71 @@ fn loop_exit(i: int64) -> int64 {
   return len_of(h);
 }
 
+
+fn match_return(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE MATCH ARM THAT RETURNS: the value is read inside one arm, which leaves the function from
+  // there instead of falling through to the tail below.
+  let tag = i % 2;
+  let r = match tag {
+    0 => { return len_of(h); }
+    _ => { len_of(h) }
+  };
+  return r;
+}
+
+fn nested_return(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE RETURN FROM A NESTED BLOCK: the return sits inside a block expression rather than at the
+  // function's own level. If the number matches the return edge above it, the edge is the return and
+  // not where it is written.
+  let v: int64 = {
+    let inner = len_of(h);
+    if inner >= 0 { return inner; }
+    inner
+  };
+  return v;
+}
+
+fn parse_ok(n: int64) -> Result<int64> { return core::ok(n); }
+
+fn question_control(i: int64) -> Result<int64> {
+  // THE CONTROL FOR THE `?` EDGE: the same Result built and unwrapped by hand, so no `?` exists in the
+  // function at all. A Result allocates by construction, so without this row the `?` row would be
+  // charging the Result's own block to the edge.
+  let r = parse_ok(1);
+  let t = match r {
+    Ok(v) => { v }
+    Err(e) => { return core::err(e.code, e.message); }
+  };
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return core::err("mismatch", "the stored bytes are not what was built"); }
+  return core::ok(len_of(h) + t);
+}
+
+fn question_propagation(i: int64) -> Result<int64> {
+  // THE `?` EDGE: an error would leave the function from the middle of it, past everything below.
+  // The parse succeeds every iteration, so the edge exists in the code and is never taken; that is
+  // the difference between this row and the three that return or break.
+  // The `?` operand allocates NOTHING on purpose. The first version parsed a literal, and the parse's
+  // own allocations came back as part of the edge's cost: 5.00 blocks against the shape's 2.00, which
+  // would have been recorded as the edge and was mostly the parse.
+  let t = parse_ok(1)?;
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return core::err("mismatch", "the stored bytes are not what was built"); }
+  return core::ok(len_of(h) + t);
+}
+
 fn main() -> Result<()> {
   let a = os::args();
   let mode = a[0];
@@ -146,6 +211,22 @@ fn main() -> Result<()> {
     } else if mode == "loop-exit" {
       let r = loop_exit(i);
       if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "match-return" {
+      let r = match_return(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "nested-return" {
+      let r = nested_return(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "question-control" {
+      match question_control(i) {
+        Ok(v) => { acc += v; }
+        Err(e) => { bad += 1; }
+      }
+    } else if mode == "question" {
+      match question_propagation(i) {
+        Ok(v) => { acc += v; }
+        Err(e) => { bad += 1; }
+      }
     } else {
       bad += 1;
     }
