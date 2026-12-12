@@ -179,6 +179,11 @@ one_floor_run() { # tag -> sets EARLY_FLOOR LATE_FLOOR DELTA PEAK EARLY_GC LATE_
   floor_at_hold "$pid" "$tag-late" 10
   LATE_FLOOR=$FLOOR
   LATE_GC=$GC_SEEN
+  # THE DID LINE COMES AFTER THE LAST 200 FRAMES, not at the late hold, so reading it at the hold read an
+  # empty file and every canary in run 48965664357 came out 0 ms a frame. Wait for the line the app prints
+  # when it is done, and refuse rather than report a zero: a canary of 0 is not a fast host.
+  wait_line "$pid" 'mem did ' 150 \
+    || fail "$LABEL $tag: the probe never printed its did line, so this run has neither a host canary nor a count of what it presented"
   log_of "$pid" | grep -E 'mem did ' > "$SHOTS/floor-$LABEL-$tag-did.txt" || true
   cat "$SHOTS/floor-$LABEL-$tag-did.txt"
   adbt uninstall "$PKG" >/dev/null 2>&1 || true
@@ -193,6 +198,8 @@ one_floor_run() { # tag -> sets EARLY_FLOOR LATE_FLOOR DELTA PEAK EARLY_GC LATE_
   if [ -n "$wall" ] && [ -n "$presented" ] && [ "$presented" -gt 0 ]; then
     HOST_MS=$(awk -v w="$wall" -v p="$presented" 'BEGIN { printf "%.1f", w / p }')
   fi
+  [ "$HOST_MS" != "0" ] \
+    || fail "$LABEL $tag: the host canary came out 0 ms a frame from wall_ms '$wall' over presented '$presented', which is not a fast host but a line this step failed to read"
   echo "floor: $LABEL $tag early $EARLY_FLOOR kB, late $LATE_FLOOR kB, delta $DELTA kB, peak $PEAK kB, collections $EARLY_GC/$LATE_GC, and this run's own host canary $HOST_MS ms a frame"
 }
 
