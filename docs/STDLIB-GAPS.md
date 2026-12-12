@@ -5,9 +5,20 @@ module, updated as gaps close. The rule for this file: every line is either **cl
 commit that closed it, or **open** with what a program cannot do today. A module that is fine gets
 one line saying so, so the absence of a gap is as visible as the gap.
 
-Last inventory: 401 functions across 23 `std/` modules, plus the bundled Ruu modules below. The registry
-test in tests/stdlib_registry.test.js asserts this number, so it is a count and not an estimate.
-Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.ruu`.
+Last inventory: 413 functions across 24 `std/` modules, plus the bundled Ruu modules below. The
+registry test in tests/stdlib_registry.test.js asserts this number, so it is a count and not an
+estimate. Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.ruu`.
+
+**Last verified against the tree at `a5471c5e`, 12 December 2026.** How: every row below was checked
+by counting the names registered for its prefix in `std/signatures.js` and the `pub fn` names in
+`compiler/stdruu/*.ruu`, then grepping the tree for each name the row claimed was absent. A row that
+says something is missing now says which search came back empty; a row that said a function was
+absent when it is registered has been corrected. Three rows in this file were wrong on that date -
+`net` had timeouts and a stated TLS story, `regex` was called missing with PCRE2 vendored and `rx::`
+registered, and `os` was said to lack `cwd`, `home_dir`, `cpu_count` and a monotonic clock, all four
+of which are in all four registration places - and each of them cost a lane an hour of building
+something that already existed. That is why the date and the method are here: a gap list without them
+cannot be told from a stale one.
 
 ## Closed since this work started
 
@@ -73,54 +84,71 @@ two generators to agree.
 
 ### Thin, in the order I would take them
 
-- **net (14).** Timeouts and the TLS story are in place: one wait for the whole call and a pair of
-  budgets (`net::http_get_timeouts` and friends) that says which phase ran out, plus BearSSL on the
-  native host and node's own TLS on the interpreter and js. `net::http_get`/`https_get`/`http_post` exist but a
-  program cannot bound how long they take, and there is no statement of what https actually does.
-  This is its own piece of work: timeouts that cancel, and a TLS answer that is stated rather than
-  assumed, or an explicit "cannot do it" instead of a socket that talks plaintext.
-- **os (9).** `args`, `env`, `exit`, `sleep`, `platform`, `cwd`, `home_dir`, `cpu_count`,
-  `monotonic_ms`. This row used to say the last four were missing and they are not: a program that
-  reads its working directory, its home directory, the cpu count and a monotonic clock runs on the
-  interpreter, the js backend and native llvm (measured, not read off the registry), and on wasm
-  `cwd` answers `Err(os::no_cwd)` by name while the other three work. The honest remaining caveat is
-  the clock, not the function: a wasm build's `sleep` returns at once (STDLIB.md says so), so a
-  program that measures elapsed time there measures the time it spent working and nothing else.
-- **binary (20) plus `binio`.** Little endian, LEB128 varint with zigzag and crc32 now live in the
-  pure-Ruu `binio` module, so a file format or a frame can be read and written. Deflate and gzip are
-  closed (see the row above: `zip::`), and `http::body_text` decodes a `Content-Encoding: gzip` reply
-  through `zip::gunzip` after the transport asked for it. Still missing: no base32, no bit-level
-  read/write cursor.
+- **process (2).** `run`, `spawn` and nothing else: no capture of stdout or stderr, no timeout, no
+  kill, no wait with a status. CHECKED: `grep -o "'process::[a-z_]+'" std/signatures.js` answers
+  exactly those two names, and no `process::capture`, `::kill`, `::wait` or `::output` exists
+  anywhere in `std/`, `compiler/stdruu/` or the three backend files. A program cannot supervise what
+  it starts, which is also why a program cannot yet test another program. This is the row I would
+  take first.
 - **io (7).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`.
-  No binary read/write from a file descriptor, no buffered reader for a large file.
-- **string (45).** The listed gaps are closed: normalization, case-insensitive compare and search, `split_whitespace`, `trim_matches`, `insert` and `remove` all exist now (see above and the `nfc` and `casefold` sections). Still missing: nothing that a program calls early; the remaining wants are `string::format` beyond the int form, and a `trim_matches`-style predicate variant that takes a function.
-  Grapheme clusters live in `unicode`, normalization in `nfc`, case-insensitive compare and search
-  in `casefold` (see above). Out of scope for now, with the reason: full case folding
-  (CaseFolding.txt status F, where one letter becomes two) and the Turkic mappings (status T) are
-  not what a program reaches for before the functions above, and adding them changes what
-  `fold` promises; NFKC/NFKD are compatibility normalization, a different transformation from the
-  NFC/NFD the string row asked for, and neither is called before the plain ones.
+  CHECKED: those seven and no others. No binary read or write on a file descriptor (the binary file
+  paths are `fs::read_bytes`/`fs::write_bytes`, which take a path and read the whole file), and no
+  buffered reader for a file too large to hold.
+- **binary (21) plus `binio` (13).** Little endian, LEB128 varint with zigzag, and crc32 in the
+  pure-Ruu `binio` module (`len u16_le_at u32_le_at u64_le_at varint_at unzigzag u16_le u32_le u64_le
+  varint svarint crc32 crc32_le`). CHECKED: no `base32` anywhere in the tree (`base64` exists in
+  `binary`), and no bit-level read or write cursor in `binio` or `binary`. Deflate and gzip are
+  closed (`zip::`), and `http::body_text` decodes a `Content-Encoding: gzip` reply through
+  `zip::gunzip` after the transport asked for it.
+- **string (46).** CHECKED, and the two remaining wants are real: `string::format_int` is the only
+  formatter (`grep "'string::format"` finds `format_int` and nothing else), and `string::trim_matches`
+  takes a set of characters, not a predicate (`params: ['string', 'string']`), so a
+  predicate-driven trim is still a hand-written loop. Normalization, case-insensitive compare and
+  search, `split_whitespace`, `insert` and `remove` all exist (see the closed rows above and the
+  `nfc` and `casefold` sections). Out of scope, with the reason: full case folding (CaseFolding.txt
+  status F, where one letter becomes two) and the Turkic mappings (status T) change what `fold`
+  promises, and NFKC/NFKD are a different transformation from the NFC/NFD the string row asked for.
 - **json (23).** `parse`, `stringify`, `stringify_pretty`, `get`, `at`, the typed accessors and the
-  constructors are all there. Missing: mutation (`set`/`remove`/`merge`), a path that writes, and
-  anything for a file too large to hold as a tree.
-- **image (8).** `decode`, `width`, `height`, `px`, `blit`, `blit_rect`, `blit_rect_scaled`, `free`.
-  No encode/save, no resize/filter, no pixel format conversion.
-- **rand (6).** `seed`, `int_in`, `pick`, `float01`, `bool`, `shuffle_int`. No float range, no
-  `shuffle` for strings or arbitrary values, no byte fill, no stated distribution beyond uniform.
-- **process (2).** `run`, `spawn`. No capture of stdout/stderr, no timeout, no kill, no wait with a
-  status. A program cannot supervise what it starts.
-- **time (13).** Clock and formatting; the date arithmetic now lives in `calendar`. Still no
-  duration type, no monotonic instant, no parsing of times other than ISO.
+  constructors are all there. CHECKED: no `json::set`, `json::remove` or `json::merge` anywhere, so a
+  program that edits a document builds a new tree by hand, and there is nothing for a file too large
+  to hold as a tree.
+- **img (8).** `decode`, `width`, `height`, `px`, `blit`, `blit_rect`, `blit_rect_scaled`, `free`.
+  CHECKED: no `img::encode`, `img::save` or `img::resize` anywhere, so a program can read an image
+  and cannot write one, and there is no pixel format conversion.
+- **rand (6).** `seed`, `int_in`, `pick`, `float01`, `bool`, `shuffle_int`. CHECKED: no float range
+  (`rand::float_in`), no byte fill, no `shuffle` for anything but integers, and no stated
+  distribution beyond uniform.
+- **time (13).** Clock, formatting and `time::parse_iso`; the date arithmetic lives in `calendar`.
+  CHECKED: no duration type, no parse of anything but ISO 8601, and the monotonic clock is
+  `os::monotonic_ms` rather than a `time::` function (that part of this row was wrong before).
 - **reflect (2).** `field_names`, `variant_name`. Thin by nature; note it and move on.
 
 ### Fine as they are
 
-- **math (41)** integers, decimals, money, the exact division and remainder family. No gap found.
-- **collections (51)**, plus `colls` (57), `iter` (35) and `heap` in Ruu. The map/set natives are
-  O(1) and tested; the Ruu side has the algorithms a program writes by hand.
-- **sqlite (24)**, **fs (19)** with `files` on top, **path (9)**, **testing (11)**, **core (15)**.
+- **net (21)** and **os (9)**, both moved here on 12 December 2026 after being checked rather than
+  remembered. `net` has one wait for the whole call and a pair of budgets (`net::http_get_timeouts`
+  and friends) that says which phase ran out (`net::connect_timeout`, `net::read_timeout`), and
+  STDLIB.md states per backend what https does: BearSSL with chain and hostname validation on native
+  llvm, node's TLS client on the interpreter and js, no sockets at all on wasm. `os` has `cwd`,
+  `home_dir`, `cpu_count` and `monotonic_ms` in all four registration places; a program calling all
+  four runs on the interpreter, js and native llvm, and on wasm `cwd` answers `Err(os::no_cwd)` by
+  name while the other three work. THE ONE RULE THAT BELONGS WITH BOTH: a wasm build's `sleep`
+  returns at once, so elapsed time measured there is work time and nothing else - a timing number
+  from wasm is a different quantity from the same number measured natively, and `os::monotonic_ms`
+  being present does not change that.
+- **math (41)** integers, decimals, money, the exact division and remainder family. CHECKED: count
+  matches the registry and no gap found.
+- **collections (51)**, plus `colls` (57 `pub fn`), `iter` (65) and `heap` (11) in Ruu. The map/set
+  natives are O(1) and tested; the Ruu side has the algorithms a program writes by hand. (`iter` was
+  listed as 35 before this pass; the module has 65.)
+- **sql (24)**, **fs (24)** with `files` (10) on top, **path (9)**, **testing (11)**, **core (15)**.
+  `fs` was listed as 19 and has 24, including `read_bytes`, `write_bytes`, `read_range`,
+  `append_text`, `read_link`, `entry_kind`, `rename`, `size`, `temp_dir`, `temp_file` and
+  `temp_cleanup`.
 - **text (23)** is not a string-helper module: it is the font and shaping surface (`font_load`,
   `shape`, the `run_*` accessors, glyph rendering). It is as wide as a font engine needs to be.
+- **zip (7 + archives)**, **rx (7)**, **sdl (7)** and the other vendored engines are closed rows
+  above; they are listed there with the commit that closed them rather than here.
 
 ## How this file is kept
 
