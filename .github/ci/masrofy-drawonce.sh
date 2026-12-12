@@ -98,7 +98,12 @@ build_apk() { # tree, outdir
       tail -40 "$SHOTS/build-$(basename "$out").log"
       fail "the fixture APK did not build from $tree (log in $SHOTS/build-$(basename "$out").log)"
     }
-  ls "$out"/*.apk | head -1
+  # The build runs inside $tree, so the APK is at $tree/$out - looking for it relative to this
+  # script's own directory is how the first attempt "built no APK" while the log said "apk built".
+  local apk
+  apk=$(ls "$tree/$out"/*.apk 2>/dev/null | head -1)
+  [ -n "$apk" ] || fail "the build of $tree produced no APK under $tree/$out (log in $SHOTS/build-$(basename "$out").log)"
+  printf '%s\n' "$apk"
 }
 
 launch() { # apk, tag
