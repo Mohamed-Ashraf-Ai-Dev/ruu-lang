@@ -22,6 +22,7 @@
 // imports http does not build for wasm. Import httpmsg there.
 
 import httpmsg;
+import zip;
 
 // The wait the plain get and post use, the same 10 seconds net::http_get documents.
 const DEFAULT_MS: int64 = 10000;
@@ -60,11 +61,15 @@ fn fetch(method: string, url: string, body: string, ms: int64) -> Result<httpmsg
 // for nothing, since they return the body as text and would have no way to read a compressed one.
 //
 // THERE IS NO SIZE LIMIT ON THE DECODED BODY. A small reply can decompress to a very large one, and
-// a stream can be built to decompress to more than the machine has. zlib::gunzip allocates what the
+// a stream can be built to decompress to more than the machine has. zip::gunzip allocates what the
 // stream asks for; a caller reading a body from a host it does not trust should check the decoded
 // length before it keeps it, and a limit on the transport belongs to net::too_large, which is the
 // reply's size on the wire. A limit here was considered and left out: it would be a number chosen
 // by the library rather than by the program, and it would change what an existing caller gets.
+//
+// The decode itself is zip::gunzip, the same function a program would call on a body it read from a
+// file or a cache: gzip and zlib containers are sniffed from their own header, so a body in either
+// one is read rather than by luck.
 pub fn body_text_decoded(r: &httpmsg::Response) -> Result<string> {
   let enc = match header(r, "content-encoding") {
     some(v) => { string::to_lower(string::trim(v)) }
@@ -74,7 +79,7 @@ pub fn body_text_decoded(r: &httpmsg::Response) -> Result<string> {
   if enc != "gzip" {
     return core::err("http::unsupported_encoding", "Content-Encoding: " + enc + " is not supported (only gzip and identity)");
   }
-  match zlib::gunzip(r.body) {
+  match zip::gunzip(r.body) {
     Ok(raw) => {
       match binary::to_utf8(raw) {
         Ok(t) => { return core::ok(t); }
