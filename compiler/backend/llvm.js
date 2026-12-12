@@ -3686,6 +3686,7 @@ const STD_NATIVES = {
   'os::monotonic_ms': { c: 'ruu_std_os_monotonic_ms', args: [], ret: 'i64' },
   'process::run': { c: 'ruu_std_process_run', args: ['ptr'], ret: 'ptr', loc: true },
   'process::spawn': { c: 'ruu_std_process_spawn', args: ['ptr'], ret: 'ptr', loc: true },
+  'process::_run_capture': { c: 'ruu_std_process_capture', args: ['ptr', 'i64'], ret: 'ptr', loc: true },
   'ffi::open': { c: 'ruu_std_ffi_open', args: ['ptr'], ret: 'ptr' },
   'ffi::sym': { c: 'ruu_std_ffi_sym', args: ['i64', 'ptr'], ret: 'ptr' },
   'ffi::close': { c: 'ruu_std_ffi_close', args: ['i64'], ret: 'ptr' },
@@ -19483,6 +19484,162 @@ char* ruu_std_process_run(const char* v, const char* file, int32_t line, int32_t
   return std_ok_i64(0);
 #endif
 }
+#if !defined(_WIN32)
+#include <poll.h>
+#include <fcntl.h>
+// A name with no slash that is on no PATH directory is not_found, whatever the spawn call reported:
+// an unreadable PATH directory answers EACCES for a program that does not exist, and the other two
+// backends say not_found for the same call. Only the capture path uses this; process::run and
+// process::spawn keep their existing mapping.
+static int process_missing_on_path(const char* prog) {
+  if (strchr(prog, '/')) return 0;
+  const char* path = getenv("PATH");
+  if (!path) return 0;
+  const char* p = path;
+  while (*p) {
+    const char* e = p; while (*e && *e != ':') e++;
+    size_t dl = (size_t)(e - p);
+    if (dl) {
+      char buf[4096];
+      if (dl + strlen(prog) + 2 < sizeof buf) {
+        memcpy(buf, p, dl); buf[dl] = '/'; strcpy(buf + dl + 1, prog);
+        if (access(buf, X_OK) == 0) return 0;
+      }
+    }
+    p = *e ? e + 1 : e;
+  }
+  return 1;
+}
+// process::_run_capture: a child's stdout, its stderr and its exit code, with a deadline that
+// KILLS the child rather than abandoning it. The difference matters: a call that gives up on a
+// child and leaves it running has turned a hang into a leak, and the next program to run inherits
+// whatever the orphan is still writing.
+//
+// The reply is the packed shape the http module's transport uses: an 8-byte total length, then the
+// exit code, the stdout length and the stderr length as 8-byte little-endian words, then the two
+// streams. compiler/stdruu/proc.ruu unpacks it into an Output, so a program never sees the packing.
+#define RUU_PROC_CAP (8 * 1024 * 1024)
+static void proc_close(int* fd) { if (*fd >= 0) { close(*fd); *fd = -1; } }
+char* ruu_std_process_capture(const char* v, int64_t ms, const char* file, int32_t line, int32_t col) {
+  if (!ruu_cap_has("spawn")) std_value_trap(file, line, col, "process::run_output: process::run_output needs the capability: this binary was built without the capability: rebuild with --cap=spawn (process::denied)");
+  if (ms < 1 || ms > 600000) return std_err("std::bad_arg", "the wait must be a whole number of milliseconds from 1 to 600000");
+  if (vec_len_of(v) == 0) return std_err("std::bad_arg", "argv must not be empty: argv[0] is the program to run");
+  char* prog; memcpy(&prog, vec_data(v), 8);
+  char** a = process_argv(v);
+  if (!a) return std_err("std::internal", "out of memory");
+  int op[2] = {-1, -1}, ep[2] = {-1, -1};
+  if (pipe(op) != 0) { free(a); return std_err("process::failed", "cannot create the pipe a captured child needs"); }
+  if (pipe(ep) != 0) { proc_close(&op[0]); proc_close(&op[1]); free(a); return std_err("process::failed", "cannot create the pipe a captured child needs"); }
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_adddup2(&fa, op[1], 1);
+  posix_spawn_file_actions_adddup2(&fa, ep[1], 2);
+  posix_spawn_file_actions_addclose(&fa, op[0]);
+  posix_spawn_file_actions_addclose(&fa, ep[0]);
+  // SIGPIPE is ignored in this process (a socket write must be an EPIPE the code can see, not a
+  // death), and an ignored disposition SURVIVES exec, so every child inherits it. A child that
+  // writes to a closed pipe then gets EPIPE and complains instead of dying the way it would under a
+  // shell - "yes: standard output: Broken pipe" lands in the captured stream and the program reads
+  // 34 bytes that its child never meant to send. The child gets the default back.
+  posix_spawnattr_t attr;
+  posix_spawnattr_init(&attr);
+  sigset_t dfl;
+  sigemptyset(&dfl);
+  sigaddset(&dfl, SIGPIPE);
+  posix_spawnattr_setsigdefault(&attr, &dfl);
+  posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF);
+  pid_t pid = 0;
+  int rc = posix_spawnp(&pid, a[0], &fa, &attr, a, environ);
+  posix_spawnattr_destroy(&attr);
+  posix_spawn_file_actions_destroy(&fa);
+  free(a);
+  proc_close(&op[1]); proc_close(&ep[1]);
+  if (rc != 0) { proc_close(&op[0]); proc_close(&ep[0]); if (process_missing_on_path(prog)) return process_err2("process::not_found", "no such program: %s%s", prog, ""); return process_start_error(prog, rc); }
+  (void)fcntl(op[0], F_SETFL, fcntl(op[0], F_GETFL, 0) | O_NONBLOCK);
+  (void)fcntl(ep[0], F_SETFL, fcntl(ep[0], F_GETFL, 0) | O_NONBLOCK);
+  char* buf[2] = {NULL, NULL};
+  size_t len[2] = {0, 0}, cap[2] = {0, 0};
+  int fds[2] = {op[0], ep[0]};
+  long long deadline = ruu_std_os_monotonic_ms() + ms;
+  int timed_out = 0, too_large = 0, live = 2;
+  while (live > 0) {
+    struct pollfd pf[2];
+    int n = 0, map[2];
+    for (int i = 0; i < 2; i++) if (fds[i] >= 0) { pf[n].fd = fds[i]; pf[n].events = POLLIN; pf[n].revents = 0; map[n] = i; n++; }
+    if (n == 0) break;
+    long long left = deadline - ruu_std_os_monotonic_ms();
+    if (left <= 0) { timed_out = 1; break; }
+    int r = poll(pf, (nfds_t)n, (int)(left > 1000 ? 1000 : left));
+    if (r < 0) { if (errno == EINTR) continue; break; }
+    if (r == 0) continue;
+    for (int k = 0; k < n; k++) {
+      if (!pf[k].revents) continue;
+      int i = map[k];
+      for (;;) {
+        char tmp[65536];
+        ssize_t got = read(fds[i], tmp, sizeof tmp);
+        if (got > 0) {
+          if (len[i] + (size_t)got > RUU_PROC_CAP) { too_large = 1; break; }
+          if (len[i] + (size_t)got > cap[i]) {
+            size_t ncap = cap[i] ? cap[i] * 2 : 65536;
+            while (ncap < len[i] + (size_t)got) ncap *= 2;
+            char* nb = (char*)realloc(buf[i], ncap);
+            if (!nb) { too_large = 1; break; }
+            buf[i] = nb; cap[i] = ncap;
+          }
+          memcpy(buf[i] + len[i], tmp, (size_t)got);
+          len[i] += (size_t)got;
+          continue;
+        }
+        if (got == 0) { proc_close(&fds[i]); live--; break; }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        proc_close(&fds[i]); live--; break;
+      }
+      if (too_large) break;
+    }
+    if (too_large) break;
+  }
+  if (timed_out || too_large) {
+    // Kill first, then reap: a child left running is the hang this call exists to prevent, and the
+    // reap is what makes "killed" a fact rather than an intention.
+    kill(pid, SIGKILL);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) { }
+  }
+  proc_close(&op[0]); proc_close(&ep[0]);
+  if (timed_out) { char msg[160]; free(buf[0]); free(buf[1]); snprintf(msg, sizeof msg, "the child did not finish within %lld ms and was killed", (long long)ms); return std_err("process::timeout", msg); }
+  if (too_large) { free(buf[0]); free(buf[1]); return std_err("process::too_large", "the child wrote more than 8 MiB to one stream"); }
+  int st = 0;
+  for (;;) {
+    if (waitpid(pid, &st, 0) >= 0) break;
+    if (errno == EINTR) continue;
+    free(buf[0]); free(buf[1]);
+    return process_err2("process::failed", "cannot wait for %s: %s", prog, strerror(errno));
+  }
+  int64_t code = WIFEXITED(st) ? (int64_t)WEXITSTATUS(st) : (WIFSIGNALED(st) ? (int64_t)(128 + WTERMSIG(st)) : 0);
+  size_t total = 24 + len[0] + len[1];
+  char* out = (char*)malloc(8 + total);
+  if (!out) { free(buf[0]); free(buf[1]); return std_err("std::internal", "out of memory holding the child's output"); }
+  int64_t tl = (int64_t)total;
+  memcpy(out, &tl, 8);
+  memcpy(out + 8, &code, 8);
+  int64_t ol = (int64_t)len[0], el = (int64_t)len[1];
+  memcpy(out + 16, &ol, 8);
+  memcpy(out + 24, &el, 8);
+  if (len[0]) memcpy(out + 32, buf[0], len[0]);
+  if (len[1]) memcpy(out + 32 + len[0], buf[1], len[1]);
+  free(buf[0]); free(buf[1]);
+  return std_ok_ptr(out);
+}
+#else
+// Windows has no posix_spawn and no pipe helper wired up in this runtime, so a captured child is a
+// named refusal there rather than a half-built one. process::run and process::spawn work.
+char* ruu_std_process_capture(const char* v, int64_t ms, const char* file, int32_t line, int32_t col) {
+  (void)v; (void)ms; (void)file; (void)line; (void)col;
+  return std_err("process::unsupported_backend", "capturing a child's output needs pipes, which the Windows target does not wire up here (process::run and process::spawn work there)");
+}
+#endif
 #endif
 // ffi:: calling into a shared library chosen at run time. The static path (extern "C" plus
 // --link) is checked at build time: the compiler knows every symbol's signature and refuses

@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// proc: what a program starts, and what that child said.
+//
+//   import proc;
+//   match proc::run_output(["sh", "-c", "echo hi; echo oops 1>&2; exit 3"]) {
+//     Ok(r) => {
+//       print(to_string(r.code));   // 3
+//       print(r.out);               // hi
+//       print(r.err);               // oops
+//     }
+//     Err(e) => { print(e.code) }   // process::timeout when the wait ran out
+//   }
+//
+// process::run hands the child this program's own streams, so what it prints arrives in the same
+// order as this program's own output and there is nothing to read back. That is the wrong shape for
+// a program that wants to KNOW what the child said, which is the shape a test runner needs, so this
+// module reads both streams into strings and gives them back with the exit code.
+//
+// The wait is a deadline that KILLS the child. A timeout that returned while the child kept running
+// would be the hang this call exists to prevent, wearing a different name; the child is killed and
+// reaped before the Err is built.
+//
+// The codes: process::timeout (the deadline ran out and the child was killed), process::too_large
+// (one stream passed 8 MiB), process::not_found (argv[0] is not a program), process::denied (the
+// capability is missing, or the system refused to start it), process::failed (it started and could
+// not be waited for), and std::bad_arg for an empty argv or a wait outside 1..600000 ms.
+//
+// A captured child is a native on the POSIX targets: the interpreter and the js backend run it
+// through node's own spawn, and the llvm backend through pipes with a poll loop. Android refuses
+// process:: at build time (an app cannot start another program) and wasm has none; Windows runs
+// process::run and process::spawn but answers Err(process::unsupported_backend) here, because its
+// pipes are not wired up in this runtime.
+
+import binio;
+
+pub struct Output {
+  pub code: int64,
+  pub out: string,
+  pub err: string,
+}
+
+// The packed reply: the exit code, the two stream lengths and the two streams, all as 8-byte
+// little-endian words followed by the bytes. binio reads it, so the packing is written once in each
+// backend and read in one place.
+fn unpack(raw: bytes) -> Result<Output> {
+  if binary::len(raw) < 24 { return core::err("process::failed", "the child's reply is too short"); }
+  let code = (binio::u64_le_at(raw, 0) ?? 0) as int64;
+  let olen = (binio::u64_le_at(raw, 8) ?? 0);
+  let elen = (binio::u64_le_at(raw, 16) ?? 0);
+  let out = binary::to_utf8(binary::slice(raw, 24, 24 + olen)?)?;
+  let err = binary::to_utf8(binary::slice(raw, 24 + olen, 24 + olen + elen)?)?;
+  return core::ok(Output { code: code, out: out, err: err });
+}
+
+// run_output(argv): the child's exit code and both streams, waiting at most 30 seconds.
+pub fn run_output(argv: Vec<string>) -> Result<Output> { return run_output_ms(argv, 30000); }
+
+// run_output_ms(argv, ms): the same, with the deadline a program picks. A child still running at
+// the deadline is killed and reaped, and the answer is Err(process::timeout).
+pub fn run_output_ms(argv: Vec<string>, ms: int64) -> Result<Output> {
+  match process::_run_capture(argv, ms) {
+    Ok(raw) => { return unpack(raw); }
+    Err(e) => { return core::err(e.code, e.message); }
+  }
+}

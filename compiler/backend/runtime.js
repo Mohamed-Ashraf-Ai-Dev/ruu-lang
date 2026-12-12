@@ -3601,6 +3601,19 @@ const procArgv = (v) => {
     return x;
   });
 };
+// A program name with no slash that is not on PATH comes back from node as EACCES in some
+// environments and ENOENT in others, while posix_spawnp says ENOENT; probing PATH turns that into
+// one answer. Only the capture path uses this today: process::run and process::spawn keep their
+// existing mapping, because changing what they answer is a decision for the owner of the output.
+function missingOnPath(prog) {
+  if (prog.includes('/')) return false;
+  const dirs = String(process.env.PATH || '').split(':');
+  for (const d of dirs) {
+    if (!d) continue;
+    try { nodeRequire('node:fs').accessSync(nodeRequire('node:path').join(d, prog), nodeRequire('node:fs').constants.X_OK); return false; } catch { /* keep looking */ }
+  }
+  return true;
+}
 const procStartError = (prog, e) => {
   const code = e && e.code;
   if (code === 'ENOENT') return errRes('process::not_found', `no such program: ${prog}`);
@@ -3629,6 +3642,27 @@ const processNatives = {
     if (c.pid === undefined) return errRes('process::not_found', `no such program: ${a[0]}`);
     c.unref(); // a child this program does not wait for must not keep it alive
     return okRes(BigInt(c.pid));
+  }),
+  // The capture behind proc::run_output: the exit code, both stream lengths and both streams, as
+  // 8-byte little-endian words followed by the bytes (the native backends also put a length prefix
+  // in front, which the runtime strips before the program sees it).
+  // The wait kills: a child still running at the deadline is signalled, not abandoned.
+  'process::_run_capture': safeNative((argv, ms) => {
+    if (!caps.includes('spawn')) throw new BadArg('process::denied', 'process::run_output needs the capability: run with --cap=spawn');
+    const a = procArgv(argv);
+    const wait = Number(ms);
+    if (!Number.isInteger(wait) || wait < 1 || wait > 600000) throw new BadArg('std::bad_arg', 'the wait must be a whole number of milliseconds from 1 to 600000');
+    const r = nodeRequire('node:child_process').spawnSync(a[0], a.slice(1), { encoding: 'buffer', timeout: wait, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
+    if (r.error && r.error.code === 'ETIMEDOUT') return errRes('process::timeout', `the child did not finish within ${wait} ms and was killed`);
+    if (r.error) { if (missingOnPath(a[0])) return errRes('process::not_found', `no such program: ${a[0]}`); return procStartError(a[0], r.error); }
+    const code = r.status === null ? procSignal(r.signal) : r.status;
+    const out = Buffer.from(r.stdout ?? []), er = Buffer.from(r.stderr ?? []);
+    const packed = Buffer.alloc(24 + out.length + er.length);
+    packed.writeBigInt64LE(BigInt(code), 0);
+    packed.writeBigInt64LE(BigInt(out.length), 8);
+    packed.writeBigInt64LE(BigInt(er.length), 16);
+    out.copy(packed, 24); er.copy(packed, 24 + out.length);
+    return okRes(new Uint8Array(packed));
   }),
 };
 
