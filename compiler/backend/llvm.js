@@ -3593,6 +3593,8 @@ const STD_NATIVES = {
   'mz::zlib': { c: 'ruu_std_zip_zlib', args: ['ptr', 'i64'], ret: 'ptr' },
   'mz::deflate': { c: 'ruu_std_zip_deflate', args: ['ptr', 'i64'], ret: 'ptr' },
   'mz::inflate': { c: 'ruu_std_zip_inflate', args: ['ptr'], ret: 'ptr' },
+  'mz::crc32': { c: 'ruu_std_zip_crc32', args: ['ptr'], ret: 'i64' },
+  'mz::adler32': { c: 'ruu_std_zip_adler32', args: ['ptr'], ret: 'i64' },
   'mz::open': { c: 'ruu_std_zip_open', args: ['ptr'], ret: 'ptr' },
   'mz::count': { c: 'ruu_std_zip_count', args: ['i64'], ret: 'i64' },
   'mz::name': { c: 'ruu_std_zip_name', args: ['i64', 'i64'], ret: 'ptr' },
@@ -21965,6 +21967,14 @@ char* ruu_std_zip_gunzip(const char* b) { return zip_decompress((const char*)cry
 char* ruu_std_zip_zlib(const char* b, int64_t level) { return zip_compress((const char*)crypto_data(b), crypto_len(b), level, 15); }
 char* ruu_std_zip_deflate(const char* b, int64_t level) { return zip_compress((const char*)crypto_data(b), crypto_len(b), level, -15); }
 char* ruu_std_zip_inflate(const char* b) { return zip_decompress((const char*)crypto_data(b), crypto_len(b), -15, 0); }
+
+// The two checksums a compressed container carries: crc32 is the one in a gzip trailer, adler32 the
+// one in a zlib header. miniz computes both, so the number a program sees here is the same number
+// the same bytes would carry in a stream miniz wrote. Unlike compressed output, a checksum is not an
+// encoder's choice - the algorithms are fixed - so the interpreter and the js backend (node's crc32
+// and the same arithmetic for adler32) answer exactly these values, and a test compares them.
+int64_t ruu_std_zip_crc32(const char* b) { return (int64_t)(uint32_t)mz_crc32(MZ_CRC32_INIT, (const mz_uint8*)crypto_data(b), crypto_len(b)); }
+int64_t ruu_std_zip_adler32(const char* b) { return (int64_t)(uint32_t)mz_adler32(MZ_ADLER32_INIT, (const unsigned char*)crypto_data(b), crypto_len(b)); }
 
 // ---- zip archives: a reader over bytes, a writer that builds bytes ----
 // A reader owns a private copy of the archive: miniz reads through pointers into it for the whole

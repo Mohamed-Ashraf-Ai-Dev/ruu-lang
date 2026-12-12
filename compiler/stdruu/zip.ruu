@@ -70,6 +70,14 @@ pub fn deflate(data: bytes) -> Result<bytes> { return mz::deflate(data, 6); }
 // inflate(data) -> the data inside raw deflate.
 pub fn inflate(data: bytes) -> Result<bytes> { return mz::inflate(data); }
 
+// crc32(data) -> the CRC-32 a gzip trailer carries (IEEE 802.3). A program checking a download or a
+// stored file wants this on its own, without a container around it.
+pub fn crc32(data: bytes) -> int64 { return mz::crc32(data); }
+
+// adler32(data) -> the Adler-32 a zlib header carries: smaller and faster than crc32, and the one to
+// use when the value travels beside the data rather than inside it.
+pub fn adler32(data: bytes) -> int64 { return mz::adler32(data); }
+
 // One file in an archive.
 pub struct Entry { pub name: string, pub size: int64 }
 
