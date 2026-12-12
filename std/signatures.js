@@ -449,6 +449,9 @@ export const SIGNATURES = {
   'os::args': { params: [], ret: 'Vec<string>' },
   'process::run': { params: ['&Vec<string>'], ret: 'Result<int64>' },
   'process::spawn': { params: ['&Vec<string>'], ret: 'Result<int64>' },
+  // The capture behind the proc module's run_output: the packed reply (length, code, both stream
+  // lengths, both streams). Internal, so it is out of the public count and the doc's tally.
+  'process::_run_capture': { params: ['&Vec<string>', 'int64'], ret: 'Result<bytes>' },
   'ffi::open': { params: ['string'], ret: 'Result<int64>' },
   'ffi::sym': { params: ['int64', 'string'], ret: 'Result<int64>' },
   'ffi::close': { params: ['int64'], ret: 'Result<()>' },

@@ -36,7 +36,8 @@ test('MODULES lists every module file and each one registers functions', () => {
   // out of the doc's tally. Held to exactly this list, so one cannot appear unnoticed: a new
   // internal name has to be written here, next to its reason.
   //   net::_fetch_raw   the transport behind compiler/stdruu/http.ruu: the raw reply as bytes.
-  assert.deepEqual(reg.names().filter((n) => n.includes('::_')), ['net::_fetch_raw'], 'the internal names');
+  //   process::_run_capture   the capture behind compiler/stdruu/proc.ruu: the packed reply.
+  assert.deepEqual(reg.names().filter((n) => n.includes('::_')), ['net::_fetch_raw', 'process::_run_capture'], 'the internal names');
   // The exact count docs/STDLIB.md states. A range would let a module quietly
   // lose half its functions and still pass. The doc and this line move together:
   // fs::read_range was the 318th, img::blit the 319th, img::blit_row the 320th (img::blit_row_scaled

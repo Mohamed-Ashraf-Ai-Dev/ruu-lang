@@ -15,10 +15,14 @@
 // signal number, which is the shell's convention; the interpreter, the js backend and the llvm
 // backend all report the same number.
 //
-// What is deliberately missing: no pipes (no way to read a child's output separately), no
-// environment or working-directory arguments (the child gets this process's own), and no way
-// to kill a child. Those need a handle type and an ownership story, and a half-built one would
-// be worse than none.
+// `process::run_output` (module `proc`) is the other shape: both streams captured and the exit code
+// with them, for a program that wants to know what a child said rather than to show it. Its wait is
+// a deadline that kills the child, because a timeout that leaves the child running is the hang it
+// exists to prevent.
+//
+// What is deliberately missing: no environment or working-directory arguments (the child gets this
+// process's own), and no way to kill a child this program did not start with a deadline. Those need
+// a handle type and an ownership story, and a half-built one would be worse than none.
 
 import { spawn as nodeSpawn, spawnSync as nodeSpawnSync } from 'node:child_process';
 import { constants as osConstants } from 'node:os';
@@ -51,12 +55,50 @@ function signalStatus(name) {
   return 128 + (typeof n === 'number' ? n : 0);
 }
 
+
+// A program name with no slash that is not on PATH comes back from node as EACCES in some
+// environments and ENOENT in others, while posix_spawnp says ENOENT; probing PATH turns that into
+// one answer. Only the capture path uses this today: process::run and process::spawn keep their
+// existing mapping, because changing what they answer is a decision for the owner of the output.
+function missingOnPath(prog) {
+  if (prog.includes('/')) return false;
+  const dirs = String(process.env.PATH || '').split(':');
+  for (const d of dirs) {
+    if (!d) continue;
+    try { require('node:fs').accessSync(require('node:path').join(d, prog), require('node:fs').constants.X_OK); return false; } catch { /* keep looking */ }
+  }
+  return true;
+}
+
 export function register(reg) {
   const needsCap = (what) => {
     if (!reg.caps.includes('spawn')) throw new BadArg('process::denied', `${what} needs the capability: run with --cap=spawn`);
   };
 
   // Runs the child to completion with this program's streams, and gives back its exit code.
+  // The capture behind proc::run_output: the exit code, both stream lengths and both streams, as
+  // 8-byte little-endian words followed by the bytes (the native backends also put a length prefix
+  // in front, which the runtime strips before the program sees it).
+  // compiler/stdruu/proc.ruu unpacks it, so the packing is written once and read once.
+  reg.define('process::_run_capture', 2, safe((argv, ms) => {
+    needsCap('process::run_output');
+    const items = argvOf(argv);
+    if (typeof ms !== 'bigint') throw new BadArg('std::bad_arg', 'the wait must be a whole number of milliseconds');
+    const wait = Number(ms);
+    if (!Number.isInteger(wait) || wait < 1 || wait > 600000) throw new BadArg('std::bad_arg', 'the wait must be a whole number of milliseconds from 1 to 600000');
+    const r = nodeSpawnSync(items[0], items.slice(1), { encoding: 'buffer', timeout: wait, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
+    if (r.error && r.error.code === 'ETIMEDOUT') return err('process::timeout', `the child did not finish within ${wait} ms and was killed`);
+    if (r.error) { if (missingOnPath(items[0])) return err('process::not_found', `no such program: ${items[0]}`); return startError(items[0], r.error); }
+    if (r.signal) { /* killed by a signal: 128 + n, the same number the other backends report */ }
+    const code = r.status === null ? signalStatus(r.signal) : r.status;
+    const out = Buffer.from(r.stdout ?? []), er = Buffer.from(r.stderr ?? []);
+    const packed = Buffer.alloc(24 + out.length + er.length);
+    packed.writeBigInt64LE(BigInt(code), 0);
+    packed.writeBigInt64LE(BigInt(out.length), 8);
+    packed.writeBigInt64LE(BigInt(er.length), 16);
+    out.copy(packed, 24); er.copy(packed, 24 + out.length);
+    return ok(new Uint8Array(packed));
+  }));
   reg.define('process::run', 1, safe((argv) => {
     needsCap('process::run');
     const a = argvOf(argv);
