@@ -148,6 +148,7 @@ export const STRING_PARAM_READS = new Map([
   ['string::count', { c: 'ruu_std_str_count', why: 'strlen on both, then a strstr walk counting matches; reads both, returns a count' }],
   ['string::find', { c: 'ruu_std_str_find', why: 'strstr then std_cp_index, returning an OPTION OF AN INDEX - not a pointer into s; reads, keeps nothing' }],
   ['string::rfind', { c: 'ruu_std_str_rfind', why: 'memcmp walk over the tail, returning an option of an index; reads, keeps nothing' }],
+  ['string::chars', { c: 'ruu_std_str_chars', why: 'builds a Vec and pushes each code point through std_vec_push_range = std_vec_push_ptr(v, dup_range(...)), so every piece is a fresh block and no pointer into s is kept' }],
 ]);
 
 // Whether this native only reads its string parameters. Null when there is no row, which every

@@ -46,6 +46,7 @@ const PROBE = new Map([
   ['string::count', 'return string::count(s, "x") as int64;'],
   ['string::find', 'let f = string::find(s, "x"); return 0;'],
   ['string::rfind', 'let f = string::rfind(s, "x"); return 0;'],
+  ['string::chars', 'let cs = string::chars(s); return cs.len() as int64;'],
 ]);
 
 function build(row) {
