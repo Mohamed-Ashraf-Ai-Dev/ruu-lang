@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -58,6 +58,22 @@ function build() {
     '--backend=llvm', '--module-root=engine/gpu', `--link=${shim}`, '--fs-root=.', '--cap=env',
     `--out=${OUT}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   built = b;
+  // A BUILD FAILURE IS NOT A FAILED CHECK, and it must not arrive as five of them. On 2026-12-12 all five
+  // tests in this file failed with "the C symbol 'ruu_gfx_surface_win_w' is not defined" because
+  // fb/shim_env.c did not define a symbol main.ruu prints: the program under test never linked, so nothing
+  // here ran, and five reds about nothing read exactly like five real reds. This asserts the build itself,
+  // once, with the compiler's own line about the missing symbol, and it also asserts the binary exists, so
+  // a link that "succeeded" without producing a program cannot pass either.
+  const out = `${b.stdout || ''}${b.stderr || ''}`;
+  if (b.status !== 0) {
+    const missing = (out.match(/the C symbol '([^']+)' is not defined/) || [])[1];
+    throw new Error('the host build of examples/masrofy/main.ruu FAILED, so no check in this file ran'
+      + (missing ? `: the host shim does not define the C symbol '${missing}' (fb/shim_env.c)` : '')
+      + `\n${out.split('\n').filter((l) => l.trim()).slice(-6).join('\n')}`);
+  }
+  if (!existsSync(join(OUT, 'program'))) {
+    throw new Error('the host build of examples/masrofy/main.ruu reported success but produced no program at ' + join(OUT, 'program'));
+  }
   return b;
 }
 
