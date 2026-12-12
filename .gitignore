@@ -31,6 +31,7 @@ RESTORE.txt
 
 # Vendored C archives built by build.sh / on first use
 compiler/backend/vendor/*/lib*.a
+compiler/backend/vendor/*/obj-*/
 
 # Files a program writes when it is run from a working tree (GFX_DIR unset), which is how a
 # quick check leaves them behind: never part of the tree
