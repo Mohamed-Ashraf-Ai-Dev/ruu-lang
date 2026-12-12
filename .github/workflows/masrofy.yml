@@ -814,11 +814,18 @@ jobs:
           g = "pub fn frame(c: &mut gfx::Canvas"
           if s.count(g) != 1:
               sys.exit("the frame anchor is not unique: %d" % s.count(g))
-          s = s.replace(g, "var leak_hold: Vec<string> = Vec::new(); /* control leak: retained per frame */\n\n" + g)
+          s = s.replace(g, "var leak_hold: Vec<Vec<int64>> = Vec::new(); /* control leak: retained per frame */\n\n" + g)
           b = "  let p = state::pal_of(a);\n"
           if s.count(b) != 1:
               sys.exit("the frame body anchor is not unique: %d" % s.count(b))
-          s = s.replace(b, "  leak_hold.push(string::repeat(\"x\", 4096));\n" + b)
+          # A vector of vectors of scalars, 1,024 int64s a frame. The first version of this leak pushed
+          # string::repeat("x", 4096) into a Vec<string> and retained nothing measurable: run 48949263522 read
+          # the leaking build's own heap at 35,272 kB against the clean build's 35,536 kB, i.e. the same size.
+          # A string's buffer can be shared and released; a vector of int64s cannot, so this one is retained.
+          s = s.replace(b, "  var leak_row: Vec<int64> = Vec::new();\n"
+                           "  var leak_i: int64 = 0;\n"
+                           "  while leak_i < 1024 { leak_row.push(leak_i); leak_i += 1; }\n"
+                           "  leak_hold.push(leak_row);\n" + b)
           io.open(p, "w", encoding="utf-8").write(s)
           print("control leak written")
           LEAK

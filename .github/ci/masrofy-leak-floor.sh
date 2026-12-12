@@ -37,6 +37,16 @@ APK=${APK:-}
 PKG=${PKG:-com.moashraf.masrofy.memprobe}
 SHOTS=${SHOTS:-shots}
 LABEL=${LABEL:-$PKG}
+# THE QUANTITY IS THE PROGRAM'S OWN HEAP, NOT THE JAVA HEAP. Three runs measured the region space and it
+# cannot carry this assertion: run 48949263522 read a clean trough of 4,852 kB at frame 200 and 400 kB at
+# frame 600, so the collector's own swing is 4.4 MB, larger than any leak this instrument has to see, and a
+# band wide enough to cover it would pass a 1.6 MB leak. The leak in a ruu program is allocated by the
+# runtime's own allocator, which lives in the scudo mappings and is never collected, so the floor there is
+# simply what the process still holds and there is nothing for a collection to take back.
+#
+# Run 48949263522's own smaps say where the leak would land: the clean and leaking probes read scudo 35,536 kB
+# and 35,272 kB at the same point, i.e. the two builds are the same size to within 264 kB - which is also why
+# that run's leak was invisible: it retained nothing measurable, and the leak itself is fixed below.
 REGION_NAME="dalvik-main space"
 mkdir -p "$SHOTS"
 
@@ -97,7 +107,16 @@ sample() { # tag
 # still held once the collector had finished with it. Both readings are taken at the same place - inside a
 # hold, with the frame loop stopped - so they are the same quantity at two frame counts, which is the
 # comparison a leak has to show up in.
-read_region() { # pid -> kB in the region space, empty on an unreadable read
+# The program's own heap: the allocator's mappings plus [heap]. Read from the same smaps the region space was
+# read from, so the two figures are one measurement apart rather than two instruments.
+read_own_heap() { # pid -> kB the program itself holds, empty on an unreadable read
+  local pid=$1 f="$SHOTS/floor-$LABEL-poll.txt" a b
+  take_smaps "$pid" "$f" || return 1
+  a=$(sum_containing "$f" "scudo:")
+  b=$(sum_containing "$f" "[heap]")
+  echo $(( a + b ))
+}
+read_region() { # pid -> kB in the region space, kept for the record beside the figure that is asserted on
   local pid=$1 f="$SHOTS/floor-$LABEL-poll.txt"
   take_smaps "$pid" "$f" || return 1
   sum_containing "$f" "$REGION_NAME"
@@ -109,7 +128,7 @@ floor_at_hold() {
   GC_SEEN=0
   adbt shell am send-trim-memory "$pid" COMPLETE > "$SHOTS/floor-$LABEL-$tag-trim.txt" 2>&1 || true
   while [ "$i" -lt "$secs" ]; do
-    v=$(read_region "$pid") || v=""
+    v=$(read_own_heap "$pid") || v=""
     if [ -n "$v" ]; then
       n=$((n + 1))
       if [ -z "$best" ] || [ "$v" -lt "$best" ]; then best=$v; fi
@@ -121,7 +140,8 @@ floor_at_hold() {
   [ -n "$best" ] || fail "$LABEL: not one region-space read succeeded during the $tag window, so there is no floor"
   GC_SEEN=$(gc_done_count "$pid")
   FLOOR=$best
-  echo "floor: $LABEL $tag lowest region space over $n read(s) in ${secs}s while the frame loop was stopped: $best kB (the wrapper performed $GC_SEEN collection(s) by then)"
+  REGION_AT_HOLD=$(read_region "$pid") || REGION_AT_HOLD=""
+  echo "floor: $LABEL $tag lowest program heap over $n read(s) in ${secs}s while the frame loop was stopped: $best kB (region space at that moment $REGION_AT_HOLD kB; the wrapper performed $GC_SEEN collection(s) by then)"
 }
 
 say "install $APK"
@@ -150,7 +170,7 @@ cat "$SHOTS/floor-$LABEL-lines.txt"
 adbt uninstall "$PKG" >/dev/null 2>&1 || true
 
 DELTA=$(( LATE_FLOOR - EARLY_FLOOR ))
-echo "floor: $LABEL early floor $EARLY_FLOOR kB, late floor $LATE_FLOOR kB, late minus early $DELTA kB, highest region space seen $PEAK kB, collections by each hold $EARLY_GC and $LATE_GC"
+echo "floor: $LABEL early floor $EARLY_FLOOR kB, late floor $LATE_FLOOR kB, late minus early $DELTA kB, highest program heap seen $PEAK kB, collections by each hold $EARLY_GC and $LATE_GC"
 if [ "$MODE" = "measure" ]; then
   echo "MEASURED floor $LABEL: this run asserted nothing - it is the measurement a bound is declared from, and its numbers are the two floors, the delta and the peak above"
   exit 0
