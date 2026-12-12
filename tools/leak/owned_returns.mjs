@@ -34,6 +34,10 @@ export const OWNED_STRING_RETURNS = new Map([
   ['string::reverse', { kind: 'fresh', verified: 'body-read', why: 'allocates n+1 and fills it' }],
   ['string::join', { kind: 'fresh', verified: 'body-read', why: 'builds the result in a block of its own' }],
   ['string::format_int', { kind: 'fresh', verified: 'body-read', why: 'builds the digits in a block of its own' }],
+  // zip:: name: every path ends in dup_range - the entry's name copied out of the archive's own
+  // buffer, or the empty string when the index is out of range. The archive's bytes belong to the
+  // reader handle, so the copy is the only thing the caller may hold.
+  ['mz::name', { kind: 'fresh', verified: 'body-read', why: 'ruu_std_zip_name returns dup_range of the name, or dup_range("", 0) out of range' }],
   ['sql::column_name', { kind: 'fresh', verified: 'body-read', why: 'body returns a block it allocated' }],
   ['sql::column_text', { kind: 'fresh', verified: 'body-read', why: 'body returns a block it allocated' }],
   ['sql::errmsg', { kind: 'fresh', verified: 'body-read', why: 'body returns a block it allocated' }],
