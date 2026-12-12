@@ -205,13 +205,17 @@ wait_count 'surface destroyed' 1 30 || fail "the surface was never destroyed whe
 sleep 3
 adb shell am start -n "$COMP" > "$SHOTS/relaunch-drawonce.txt" 2>&1 || true
 wait_count 'surface created again; the program thread is already running' 1 40 || fail "the surface was not handed back to the running program: no 'surface created again' line after the relaunch, so nothing about the hand-over was tested"
-wait_count 'splash: first frame presented, launch cover released' 2 40 || fail "the frame drawn before the hand-over was not presented on the new surface: the cover was released once and never again, so a draw-once app goes blank after the surface comes back"
+# THE SCREENSHOT COMES FIRST, before any assertion in this phase, so a red here keeps its evidence.
 sleep 8
 shot drawonce_after_handover
-PRESENT2=$(ts_of 'splash: first frame presented, launch cover released' 2)
 ATTACH2=$(ts_of 'surface created again; the program thread is already running' 1)
-say "hand-over attach $ATTACH2, second present $PRESENT2"
-after "$PRESENT2" "$ATTACH2" || fail "the second present marker is not after the second attach (attach $ATTACH2, present $PRESENT2)"
+# NO SECOND COVER LINE IS REQUIRED HERE, AND ITS ABSENCE IS NOT A FAILURE. releaseSplashCover()
+# returns immediately when splashCover is null, and it is the only thing that logs "launch cover
+# released"; a reattach to the same Activity raises no new cover - the log carries one "launch cover
+# up" and none after the hand-over - so there is nothing to take down and no line to expect. An
+# earlier version of this drive required that line and would have reded on a correct reattach. What
+# is required instead: the replay with its origin checked, the swap that displayed it, and the pixels.
+say "hand-over attach $ATTACH2"
 [ "$(count_of 'probe: blit origin=app')" = "1" ] || fail "the program made another canvas request after the hand-over: 'probe: blit origin=app' now appears $(count_of 'probe: blit origin=app') times, so what the new surface shows is a second app draw and not the recorded canvas. This count is by ORIGIN, so it does not confuse the runtime replaying the recorded canvas with a second app blit to the same coordinates"
 # AND THE RUNTIME REPLAYED IT. The replay calls the same helper with the stored rectangle, so the
 # marker says "replay" - and a replay after the second attach is the runtime putting the recorded
