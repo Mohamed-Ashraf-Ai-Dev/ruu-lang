@@ -37,6 +37,8 @@ Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.
 
 | Case-insensitive compare and search: `casefold::eq_ignore_case`, `contains_ignore_case`, `find_ignore_case`, `fold` in pure Ruu on simple case folding generated from CaseFolding.txt; the host-dependent cases pinned, plus a full-range sweep of `to_lower`/`to_upper` that agrees on all four backends | `compiler/stdruu/casefold.ruu`, `compiler/backend/gen_casefold_tables.mjs`, `tests/stdruu/casefold_forms.ruu`, `tests/stdruu/case_sweep.ruu` | 136b190 |
 
+| Compression: `zip::gzip`, `zip::gunzip`, `zip::zlib`, `zip::deflate`, `zip::inflate` and zip archives (`zip::open`/`zip::archive`) over the vendored miniz, linked by the llvm backend (host, both Android ABIs) and by the wasm backend, so host, wasm and Android run the same C; gzip's header and CRC32/ISIZE trailer are written and read around miniz's raw deflate because miniz has no gzip container, and a bad trailer is `zip::truncated`/`zip::bad_data` rather than wrong bytes; `MINIZ_NO_TIME` keeps the clock out so the compressed bytes are identical on every backend, which `tests/zip.test.js` compares byte for byte between host and wasm. The interpreter and the js backend answer `zip::unsupported_backend` (node's zlib for the five stream functions is the next step); a device run on Android is owed | `compiler/backend/vendor/miniz`, `compiler/stdruu/zip.ruu`, `compiler/backend/llvm.js`, `compiler/backend/wasm.js`, `examples/zip/gunzip.ruu`, `tests/zip.test.js` | a84f160 |
+
 | `http`: the whole reply instead of just a 2xx body - `Response{version, status, reason, headers, body:bytes}`, `parse`, `header`, `headers`, `body_text`, `get`, `post`, `get_ms`, `post_ms`, chunked decoded, the parser in Ruu so all backends agree. The transport is one internal native (`net::_fetch_raw`) that judges nothing; `net_call`/`httpCall`/`netCallRaw` split the same way, so the public net:: functions keep their exact behaviour | `compiler/stdruu/httpmsg.ruu`, `compiler/stdruu/http.ruu`, `std/network.js`, `compiler/backend/runtime.js`, `compiler/backend/llvm.js`, `tests/stdruu/http_parse.ruu`, `tests/network.test.js` | 2a88f95, and 01ef11a for the split: the parser is its own module (`httpmsg`), so a wasm program builds it and `http` adds the transport |
 
 ## Table provenance
@@ -74,8 +76,9 @@ two generators to agree.
   no `os::cpu_count`, no monotonic clock. A wasm build has no blocking sleep: that limitation is
   stated in STDLIB.md rather than hidden.
 - **binary (20) plus `binio`.** Little endian, LEB128 varint with zigzag and crc32 now live in the
-  pure-Ruu `binio` module, so a file format or a frame can be read and written. Still missing: no
-  deflate/gzip (so no HTTP body decoding), no base32, no bit-level read/write cursor.
+  pure-Ruu `binio` module, so a file format or a frame can be read and written. Deflate and gzip are
+  closed (see the row above: `zip::`), so an HTTP body with `Content-Encoding: gzip` decodes. Still
+  missing: no base32, no bit-level read/write cursor.
 - **io (7).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`.
   No binary read/write from a file descriptor, no buffered reader for a large file.
 - **string (45).** The listed gaps are closed: normalization, case-insensitive compare and search, `split_whitespace`, `trim_matches`, `insert` and `remove` all exist now (see above and the `nfc` and `casefold` sections). Still missing: nothing that a program calls early; the remaining wants are `string::format` beyond the int form, and a `trim_matches`-style predicate variant that takes a function.

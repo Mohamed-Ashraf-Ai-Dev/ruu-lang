@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A real gzip file, decompressed: the bytes below were produced by GNU gzip 1.12
+// (gzip -9 -n) from the text this program checks against, so what is being read here is a
+// gzip stream made by the same tool that makes the .gz files on a Unix machine - not by Ruu.
+// The program is self-contained on purpose: it runs from any directory, on any backend.
+//
+// What it proves, and how it cannot pass for the wrong reason:
+//   - the decompressed bytes are exactly the 114 bytes below (length, and SHA-256 of them);
+//   - the gzip trailer's own CRC32 and length were checked by the engine before it answered,
+//     so a corrupted blob fails here rather than printing the wrong text;
+//   - compressing the text again and decompressing that gives the text back, at level 6 and 9;
+//   - a stream cut in half answers Err(zip::truncated), not a crash and not empty output.
+import zip;
+
+// The gzip bytes, hex: 1f 8b 08 00 ... (a 10-byte header with mtime 0, deflate, CRC32, length).
+const BLOB: string = "1f8b08000000000002030b2a2d5548afca2c50c8cc2b492dca2fb05228c94855282ccd4cce56482aca2fcf5348cbaf50c82acd2d2856c82f4b2d024be72456552aa4e4a7eb7105a726e7e7a528e464e6a52a94679664283816252665265b29dc6cbdb1f1c6da1b2b6e2c570011375b6eec0491375bb9003ff35cf572000000";
+
+const TEXT: string = "Ruu gzip interop: the quick brown fox jumps over the lazy dog.\n" +
+                     "Second line with Arabic: مرحبا بالعالم\n";
+
+fn main() -> Result<()> {
+  let gz = crypto::from_hex(BLOB);
+  print("gzip bytes " + to_string(len(gz)));
+  let text = zip::gunzip_text(gz)?;
+  print("text bytes " + to_string(len(text)));
+  print("sha256 " + crypto::to_hex(crypto::sha256(binary::from_utf8(text))));
+  print("is the expected text " + to_string(text == TEXT));
+
+  var level: int64 = 6;
+  while level <= 9 {
+    let mine = zip::gzip_level(binary::from_utf8(text), level)?;
+    let back = zip::gunzip_text(mine)?;
+    print("roundtrip level " + to_string(level) + " " + to_string(back == text) +
+          " " + to_string(len(mine)) + " bytes");
+    level = level + 3;
+  }
+
+  // Half a gzip stream: the deflate blocks are there, the trailer is not.
+  let cut = binary::slice(gz, 0, len(gz) / 2)?;
+  match zip::gunzip(cut) {
+    Ok(_) => { print("truncated accepted (wrong)"); }
+    Err(e) => { print("truncated -> " + e.code); }
+  }
+  return core::ok(());
+}

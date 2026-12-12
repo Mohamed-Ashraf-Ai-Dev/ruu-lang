@@ -1576,6 +1576,7 @@ export function nativeCall(name, where) {
   const what = ns === 'img' ? 'img::decode needs the llvm backend (stb_image is native there)'
     : ns === 'text' ? 'text:: needs the llvm backend (FreeType + HarfBuzz + SheenBidi are native there)'
     : ns === 'sql' ? 'sql:: needs the llvm backend (SQLite is a native C library there; the interpreter and the js backend have no engine)'
+    : ns === 'mz' ? 'zip:: needs the llvm or wasm backend (miniz is a native C library there; the interpreter and the js backend have no miniz)'
     : ns === 'ffi' ? 'ffi:: needs the llvm backend (dlopen is native there; the interpreter and the js backend cannot load a library)'
     : `${name} needs the llvm backend`;
   // A plain-returning namespace (img::, text::) traps this Err at the call site like the

@@ -628,6 +628,37 @@ when the archives are committed. These are the plumbing of the `sqlite` module b
 should `import sqlite;` rather than call `sql::` directly. On the interpreter and the js backend
 every one answers `Err(sql::unsupported_backend)`; the wasm backend refuses the build.
 
+### zip
+
+`gzip`, `gunzip`, `zlib`, `deflate`, `inflate`, plus `open`, `count`, `name`, `size`, `find`,
+`read`, `close`, `create`, `add`, `finish`, `abort` for zip archives. A program calls the module
+(`import zip; zip::gunzip(body)?`); the `mz::` names under it are the engine calls it is written on,
+and they are in `std/signatures.js` for the same reason `sql::` is: the module defaults the level
+and turns the codes into Results, and a program that needs a level or a handle can reach them.
+
+The engine is miniz 3.0.2 (public domain, one amalgamation) in `compiler/backend/vendor/miniz`,
+linked by the llvm backend on the host and on both Android ABIs and by the wasm backend for
+wasm32-wasi, so host, wasm and Android run the same C. gzip is the one container miniz does not
+carry ("No support for gzip headers" in its manual), so the 10-byte header and the CRC32/ISIZE
+trailer are written and read around miniz's raw deflate, with miniz's `mz_crc32`; reading verifies
+both trailer fields, so a corrupt or truncated download fails as `Err(zip::truncated)` or
+`Err(zip::bad_data)` instead of yielding the wrong bytes. `gunzip` sniffs the two-byte magic, so an
+HTTP `Content-Encoding: gzip` body and a zlib blob (what PNG carries) both go through it.
+
+MINIZ_NO_TIME is part of the build: a gzip header carries mtime 0 and a zip entry carries
+1980-01-01, so the same call produces the same bytes on every backend and every run. `tests/zip.test.js`
+compares the host's and wasm's compressed bytes character for character on that. Decompression is
+capped at 256 MiB of output, and a zip entry is checked against its DECLARED size before anything
+is decompressed (a zip bomb is a small archive whose entry claims four gigabytes).
+
+The archives are not committed (`build.sh` writes `libminiz-<target>.a` next to it); a missing one
+is built on first use into the per-user cache the way stb's is, and a target with no archive gets
+the build instruction instead of a linker error.
+
+On the interpreter and the js backend every one of these answers `Err(zip::unsupported_backend)`.
+That is a stated limit, not a finished column: node's zlib is a real deflate implementation and the
+next step for those two backends is to use it for the five stream functions.
+
 ### float
 
 `float::` is the exact side of IEEE-754 float64: 21 functions, and every one of them is an

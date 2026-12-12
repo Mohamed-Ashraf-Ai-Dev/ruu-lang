@@ -3500,6 +3500,26 @@ const STD_NATIVES = {
   'sql::changes': { c: 'ruu_std_sql_changes', args: ['i64'], ret: 'ptr' },
   'sql::last_insert_id': { c: 'ruu_std_sql_last_insert_id', args: ['i64'], ret: 'ptr' },
   'sql::libversion': { c: 'ruu_std_sql_libversion', args: [], ret: 'ptr' },
+
+  // ---- mz:: compression and zip archives (vendored miniz; host, android and wasm) ----
+  // The engine under compiler/stdruu/zip.ruu: bytes in, bytes out; level 0-10 (0 stores, 6 the
+  // default). gunzip reads gzip OR zlib.
+  'mz::gzip': { c: 'ruu_std_zip_gzip', args: ['ptr', 'i64'], ret: 'ptr' },
+  'mz::gunzip': { c: 'ruu_std_zip_gunzip', args: ['ptr'], ret: 'ptr' },
+  'mz::zlib': { c: 'ruu_std_zip_zlib', args: ['ptr', 'i64'], ret: 'ptr' },
+  'mz::deflate': { c: 'ruu_std_zip_deflate', args: ['ptr', 'i64'], ret: 'ptr' },
+  'mz::inflate': { c: 'ruu_std_zip_inflate', args: ['ptr'], ret: 'ptr' },
+  'mz::open': { c: 'ruu_std_zip_open', args: ['ptr'], ret: 'ptr' },
+  'mz::count': { c: 'ruu_std_zip_count', args: ['i64'], ret: 'i64' },
+  'mz::name': { c: 'ruu_std_zip_name', args: ['i64', 'i64'], ret: 'ptr' },
+  'mz::size': { c: 'ruu_std_zip_size', args: ['i64', 'i64'], ret: 'i64' },
+  'mz::find': { c: 'ruu_std_zip_find', args: ['i64', 'ptr'], ret: 'i64' },
+  'mz::read': { c: 'ruu_std_zip_read', args: ['i64', 'i64'], ret: 'ptr' },
+  'mz::close': { c: 'ruu_std_zip_close', args: ['i64'], ret: 'i64' },
+  'mz::create': { c: 'ruu_std_zip_create', args: [], ret: 'ptr' },
+  'mz::add': { c: 'ruu_std_zip_add', args: ['i64', 'ptr', 'ptr'], ret: 'ptr' },
+  'mz::finish': { c: 'ruu_std_zip_finish', args: ['i64'], ret: 'ptr' },
+  'mz::abort': { c: 'ruu_std_zip_abort', args: ['i64'], ret: 'i64' },
   'crypto::prove': { c: 'ruu_std_crypto_prove', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr', loc: true },
   'crypto::verify_proof': { c: 'ruu_std_crypto_verify_proof', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
   'crypto::verified_payload': { c: 'ruu_std_crypto_verified_payload', args: ['ptr'], ret: 'ptr' },
@@ -3807,7 +3827,11 @@ function auditFreestandingRun(zig, rt, dir) {
   // Two configurations, because they see different declarations: a plain Android app, and
   // --android-gfx, whose GLES2 block declares its own entry points on top of the bionic ones.
   let n = 0;
-  for (const defs of [['-DRUU_ANDROID'], ['-DRUU_ANDROID', '-DRUU_GFX']]) {
+  // Three configurations: a plain Android app, --android-gfx, and a program that uses zip::. The
+  // third one is not optional politeness: the zip glue is C the phone compiles, and without it in
+  // the audit a miniz header the phone cannot find would only surface as a build failure on the
+  // device build, which is the exact failure this audit exists to move to the host.
+  for (const defs of [['-DRUU_ANDROID'], ['-DRUU_ANDROID', '-DRUU_GFX'], ['-DRUU_ANDROID', '-DRUU_MINIZ']]) {
     // A throwaway object, not -fsyntax-only: zig's syntax-only mode still insists on providing a
     // libc for an Android target it has none of, while a plain -c compile with -ffreestanding
     // needs none and is the same translation unit.
@@ -3892,12 +3916,13 @@ function auditFreestanding(zig, rt, dir) {
       };
       run(['cc', ...prof.irFlags, '-c', 'program.ll', '-o', 'program.o']);
       const sqlLibs = sqliteLink(null, ll);
+      const minizLibs = minizLink(null, ll);
       // The C glue compiles only when the archive links: ruu_rt.o is one object, so its
       // sqlite3_* references would be undefined in a program that never calls sql::.
-      const rtDir = rtCacheDir(zig, ['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrc, includeRoots(RUNTIME_INCLUDE_ROOTS));
+      const rtDir = rtCacheDir(zig, ['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), ...(minizLibs.length ? ['-DRUU_MINIZ'] : []), '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrc, includeRoots(RUNTIME_INCLUDE_ROOTS));
       const rtObj = join(rtDir, 'ruu_rt.o');
       const rtTmp = join(rtDir, `ruu_rt.${process.pid}.o`);
-      run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', join(rtDir, 'ruu_rt.c'), '-o', rtTmp]);
+      run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), ...(minizLibs.length ? ['-DRUU_MINIZ'] : []), '-c', join(rtDir, 'ruu_rt.c'), '-o', rtTmp]);
       renameSync(rtTmp, rtObj);
       // The object is in place, so this worker is done with the directory: drop the claim that kept
       // eviction away from it. A worker that dies before this line leaves a claim that the eviction
@@ -3922,7 +3947,7 @@ function auditFreestanding(zig, rt, dir) {
         linkedObjects.push(obj);
         return obj;
       });
-      const linkCmd = [textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', rtObj, ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...linkedInputs, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, '-o', 'program'];
+      const linkCmd = [textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', rtObj, ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...linkedInputs, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, ...minizLibs, '-o', 'program'];
       // Say what the flags became, but only for a build that links something: a plain build's link
       // line is the compiler's own business, and printing it on every build is noise that gets
       // filtered out and then stops being read at the moment it matters.
@@ -4540,10 +4565,17 @@ const SQLITE_INC = fileURLToPath(SQLITE_DIR);
 // compile the C the phone compiles, so if its include path could drift from the build's it would keep
 // passing while the build rejected the same file, which is worse than no audit at all. The shim is
 // Android-only, so it is an addition to this list rather than a second list beside it.
-const RUNTIME_INCLUDE_ROOTS = [BEARSSL_INC, SQLITE_INC];
-const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC];
-const ANDROID_RUNTIME_INCLUDE_ROOTS = [...RUNTIME_INCLUDE_ROOTS, BEARSSL_SHIM];
-const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM];
+// Vendored miniz's headers, on the runtime's include path: the zip:: glue includes miniz.h.
+const MINIZ_DIR = new URL('./vendor/miniz/', import.meta.url);
+const MINIZ_INC = fileURLToPath(MINIZ_DIR);
+const RUNTIME_INCLUDE_ROOTS = [BEARSSL_INC, SQLITE_INC, MINIZ_INC];
+const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC, '-I', MINIZ_INC];
+// miniz.h includes <assert.h>, <stdint.h>, <stdlib.h> and <string.h> itself, and an Android build
+// has no libc headers to give it (zig ships no bionic headers). shim/ declares the four by hand,
+// the same way vendor/sqlite/shim and vendor/bearssl/shim do for their libraries.
+const MINIZ_SHIM = fileURLToPath(new URL('./shim/', MINIZ_DIR));
+const ANDROID_RUNTIME_INCLUDE_ROOTS = [...RUNTIME_INCLUDE_ROOTS, BEARSSL_SHIM, MINIZ_SHIM];
+const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM, '-I', MINIZ_SHIM];
 // The audit compiles the runtime the phone compiles, so a warning in it is an emitter defect: a
 // char*/const char* mismatch that is only a warning here is the same mismatch that reads the wrong
 // bytes on the phone. Fatal in the audit, one list, so the set has one home like the includes.
@@ -4560,6 +4592,104 @@ function sqliteLink(target, ll) {
     throw new UnsupportedByBackend('llvm', null, `this program uses sql:: but the vendored SQLite archive is not built for the ${name} target: run compiler/backend/vendor/sqlite/build.sh${how} first`);
   }
   return [a];
+}
+// Vendored miniz (zip:: compression and zip archives): one amalgamation, one archive per target in
+// compiler/backend/vendor/miniz (build.sh). Linked only when the program names zip::, so a program
+// that never compresses builds on a checkout where the archive was never built - and gets the build
+// instruction instead of a linker error when it does name one.
+//
+// miniz is small and compiles in about a second, so a missing archive is built on first use into
+// the per-user cache, the way stb_image's is: a fresh clone can `ruu run` a program that gunzips
+// without anyone running build.sh first. The cache key hashes the build script and both sources,
+// so an upgraded ruu or a changed source rebuilds instead of linking something stale.
+function minizUses(ll) {
+  // Call sites only: every native build declares all zip natives, so a bare name match would link
+  // the archive into programs that never touch zip::.
+  if (!ll) return true;
+  return /\bcall\b[^\n]*@ruu_std_zip_/.test(ll);
+}
+let minizSources = null;
+function minizSourceHash() {
+  if (minizSources) return minizSources;
+  const root = fileURLToPath(MINIZ_DIR);
+  const h = createHash('sha256');
+  for (const f of ['build.sh', 'miniz.c', 'miniz.h', 'miniz_ruu_config.h']) h.update(relative(root, join(root, f))).update('\0').update(readFileSync(join(root, f)));
+  minizSources = h.digest('hex').slice(0, 16);
+  return minizSources;
+}
+const minizBuildTried = new Map();
+// The triple that builds this target's archive. A host build uses the host's own triple, the same
+// one sqlite's build.sh names; an Android archive is per ABI, so it is the target's own triple.
+function minizTriple(target) {
+  if (!target) return 'x86_64-linux-gnu';
+  return target.triple;
+}
+function minizCachedArchive(target) {
+  const suf = target ? vendorSuffix(target)[0] : 'host';
+  if (minizBuildTried.has(suf)) return minizBuildTried.get(suf);
+  minizBuildTried.set(suf, null);
+  let zig, zigVersion;
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  const name = `libminiz-${suf}.a`;
+  const dirName = `miniz-${zigVersion}-${minizSourceHash()}`;
+  const places = stbCacheDirs().map((d) => join(d, 'vendor', dirName));
+  for (const dir of places) {
+    const f = join(dir, name);
+    if (existsSync(f)) { minizBuildTried.set(suf, f); return f; }
+  }
+  const script = fileURLToPath(new URL('./build.sh', MINIZ_DIR));
+  for (const dir of places) {
+    const tmp = join(dir, `.${name}.${process.pid}.tmp`);
+    try {
+      mkdirSync(dir, { recursive: true });
+      execFileSync('sh', [script, zig, minizTriple(target), tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      renameSync(tmp, join(dir, name));
+      minizBuildTried.set(suf, join(dir, name));
+      return join(dir, name);
+    } catch {
+      try { unlinkSync(tmp); } catch { /* nothing to clean */ }
+    }
+  }
+  return null;
+}
+function minizLink(target, ll) {
+  if (!minizUses(ll)) return [];
+  const a = vendorArchive(MINIZ_DIR, 'libminiz', target) ?? minizCachedArchive(target);
+  return a ? [a] : [];
+}
+// The wasm backend links no vendored archive through vendorArchive (its target is not an llvm
+// target), so its archive has its own name and its own cache key. The C is the same source and the
+// same defines, built for wasm32-wasi, which is what makes the compressed bytes identical across
+// the three backends instead of merely equivalent.
+function minizWasmArchive() {
+  const suf = 'wasm32-wasi';
+  if (minizBuildTried.has(suf)) return minizBuildTried.get(suf);
+  minizBuildTried.set(suf, null);
+  let zig, zigVersion;
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  const name = `libminiz-${suf}.a`;
+  const packaged = join(fileURLToPath(MINIZ_DIR), name);
+  if (existsSync(packaged)) { minizBuildTried.set(suf, packaged); return packaged; }
+  const dirName = `miniz-${zigVersion}-${minizSourceHash()}`;
+  const places = stbCacheDirs().map((d) => join(d, 'vendor', dirName));
+  for (const dir of places) {
+    const f = join(dir, name);
+    if (existsSync(f)) { minizBuildTried.set(suf, f); return f; }
+  }
+  const script = fileURLToPath(new URL('./build.sh', MINIZ_DIR));
+  for (const dir of places) {
+    const tmp = join(dir, `.${name}.${process.pid}.tmp`);
+    try {
+      mkdirSync(dir, { recursive: true });
+      execFileSync('sh', [script, zig, suf, tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      renameSync(tmp, join(dir, name));
+      minizBuildTried.set(suf, join(dir, name));
+      return join(dir, name);
+    } catch {
+      try { unlinkSync(tmp); } catch { /* nothing to clean */ }
+    }
+  }
+  return null;
 }
 function netDefines(opts, ll) {
   const hosts = (opts.netAllow ?? []).filter((h) => /^[a-z0-9.-]+$/.test(h));
@@ -4604,6 +4734,7 @@ function requireVendor(ll, opts, target) {
   // archive got "ld.lld: error: undefined symbol: br_ssl_client_init_full" instead of the sentence
   // that says which script builds the archive. Every need() below was affected, BearSSL included.
   const need = (feature, libs, how) => { throw new UnsupportedByBackend('llvm', null, vendorRefusal(feature, libs, how, target)); };
+  if (usesNative('mz::') && !minizLink(target, ll).length) need('zip:: (gzip, zlib and zip archives)', 'miniz', 'compiler/backend/vendor/miniz/build.sh');
   if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh');
   if (usesNative('text::') && !textArchives(target).libs.length) {
     // Name the ones that are actually missing: on a tree where only the arm64 HarfBuzz archive is
@@ -4710,6 +4841,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     // use it. clang's _BitInt(128) is the same 128-bit integer on every target (C23), so
     // the runtime is compiled with __int128 spelled as that.
     const sqlLibs = sqliteLink(target, ll);
+    const minizLibs = minizLink(target, ll);
     const defs = [
       // RUU_NO_FB follows the target, not whether a framebuffer seam is linked: a cross target
       // that links its own seam still compiles the stub branch, and its img:: calls then trap
@@ -4721,6 +4853,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       ...(target.kind === 'android' && opts.androidGfx ? ['-DRUU_GFX'] : []),
       ...(target.int32 ? ['-std=gnu2x', '-D__int128=_BitInt(128)'] : []),
       ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []),
+      ...(minizLibs.length ? ['-DRUU_MINIZ'] : []),
     ];
     // Android's loader has no emutls runtime to resolve: a library lowered with emulated TLS carries
     // an undefined __emutls_get_address and dlopen refuses the whole .so on the device, so the app
@@ -4780,7 +4913,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       // names text:: does not carry FreeType and HarfBuzz.
       const textLibs = textLink(target, ll);
       try {
-        run([textLibs.length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibs, ...sqlLibs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
+        run([textLibs.length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibs, ...sqlLibs, ...minizLibs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
           // with real NDK stubs every reference must resolve at link time; --no-undefined makes
           // an unexported bionic symbol a build error instead of a dlopen failure on the phone
           ...(strictLink ? ['-Wl,--no-undefined'] : []),
@@ -4791,7 +4924,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     } else {
       outName = `program${target.ext ?? ''}`;
       const textLibsX = textLink(target, ll);
-      run([textLibsX.length ? 'c++' : 'cc', '-target', target.triple, ...(target.windows ? [...(prof.strip ? ['-Wl,--strip-all'] : []), ...(prof.lto ? ['-flto'] : []), '-lws2_32', '-lbcrypt'] : [...prof.pie, ...prof.ldflags]), 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibsX, ...sqlLibs, '-o', outName]);
+      run([textLibsX.length ? 'c++' : 'cc', '-target', target.triple, ...(target.windows ? [...(prof.strip ? ['-Wl,--strip-all'] : []), ...(prof.lto ? ['-flto'] : []), '-lws2_32', '-lbcrypt'] : [...prof.pie, ...prof.ldflags]), 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibsX, ...sqlLibs, ...minizLibs, '-o', outName]);
     }
     files = [
       { path: 'program.ll', contents: ll },
@@ -11444,7 +11577,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef };
+export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
@@ -21221,6 +21354,495 @@ char* ruu_std_sql_libversion(void) {
   return dup_range(v, strlen(v));
 }
 #endif
+
+// ---- mz:: compression and zip archives (vendored miniz, public domain) ----
+// One archive per target in vendor/miniz (build.sh), linked when the program names zip::. miniz
+// 3.0.2 is one C file with no dependencies, so unlike the text stack it needs no glue library and
+// unlike SQLite it builds for wasm: the same C serves host, Android and wasm32-wasi.
+//
+// Every entry point here takes bytes and returns bytes. No file I/O and no clock (MINIZ_NO_STDIO,
+// MINIZ_NO_TIME, in vendor/miniz/miniz_ruu_config.h), which is what makes the same call produce
+// the same bytes on every backend and every run - a gzip header carries mtime 0 instead of
+// time(NULL), and a zip entry carries 1979 instead of the wall clock. tests/zip.test.js compares
+// host, wasm and Android output byte for byte on exactly that.
+//
+// GZIP IS OURS, THE REST IS MINIZ'S. miniz's own manual says "no support for gzip headers": its
+// mz_deflate/mz_inflate take window_bits 15 (zlib container) or -15 (raw deflate) and nothing
+// else. So the 10-byte gzip header and the 8-byte CRC32/ISIZE trailer are written and read here,
+// around miniz's raw deflate, with miniz's own mz_crc32 for the checksum. Reading verifies both
+// trailer fields, which is a real integrity check a corrupt download fails; concatenated members
+// (what 'cat a.gz b.gz' makes) are read one after another, as RFC 1952 asks.
+#ifdef RUU_MINIZ
+#include "miniz_ruu_config.h"
+#include "miniz.h"
+#define RUU_ZIP_MAX_OUT (256 * 1024 * 1024) // decompressed ceiling: a 1 KiB stream can name gigabytes
+#define RUU_ZIP_MAX_IN (256 * 1024 * 1024)
+#define RUU_ZIP_READERS 32
+#define RUU_ZIP_WRITERS 8
+#define RUU_ZIP_LEVEL 6  // what gzip and zip use unless a level is passed: zlib's default
+#define RUU_ZIP_TOO_BIG 1001 // our own code, so "too large" is never read as a miniz status
+
+// A growing output buffer. malloc/realloc, not ruu_rt_alloc: this is a working buffer that is
+// freed here, and only the finished bytes are handed to the runtime, which owns them from then on.
+typedef struct { unsigned char* p; size_t len, cap; } zip_buf;
+static int zip_buf_put(zip_buf* b, const void* d, size_t n) {
+  if (n == 0) return 1;
+  if (b->len + n > (size_t)RUU_ZIP_MAX_OUT) return 0;
+  if (b->len + n > b->cap) {
+    size_t cap = b->cap ? b->cap : 8192;
+    while (cap < b->len + n) cap *= 2;
+    if (cap > (size_t)RUU_ZIP_MAX_OUT) cap = (size_t)RUU_ZIP_MAX_OUT;
+    unsigned char* np = (unsigned char*)realloc(b->p, cap);
+    if (!np) return 0;
+    b->p = np;
+    b->cap = cap;
+  }
+  memcpy(b->p + b->len, d, n);
+  b->len += n;
+  return 1;
+}
+// miniz's status codes as the stable zip:: codes a program can match on. The message says what
+// happened; the code is the contract.
+static char* zip_fail(int rc, const char* bad_data, const char* truncated) {
+  if (rc == MZ_MEM_ERROR) return std_err("zip::out_of_memory", "out of memory while compressing or decompressing");
+  if (rc == RUU_ZIP_TOO_BIG) return std_err("zip::too_large", "the decompressed data passed the 256 MiB ceiling (a decompression bomb, or a file too big to hold)");
+  if (rc == MZ_PARAM_ERROR) return std_err("zip::bad_arg", "miniz rejected the arguments (a bad level or window)");
+  if (rc == MZ_BUF_ERROR) return std_err("zip::truncated", truncated);
+  if (rc == MZ_DATA_ERROR) return std_err("zip::bad_data", bad_data);
+  return std_err("zip::failed", bad_data);
+}
+// window_bits: 15 zlib, -15 raw deflate. mem_level 9 is miniz's maximum.
+static char* zip_compress(const char* src, int64_t n, int64_t level, int window_bits) {
+  if (level < 0 || level > 10) return std_err("zip::bad_arg", "the level is 0 to 10 (0 stores, 6 is the default, 9 the best, 10 miniz's ultra)");
+  if (n < 0 || n > RUU_ZIP_MAX_IN) return std_err("zip::too_large", "the input is over the 256 MiB ceiling");
+  mz_stream s;
+  memset(&s, 0, sizeof s);
+  int rc = mz_deflateInit2(&s, (int)level, MZ_DEFLATED, window_bits, 9, MZ_DEFAULT_STRATEGY);
+  if (rc != MZ_OK) return zip_fail(rc, "miniz could not start a compressor", "miniz could not start a compressor");
+  zip_buf out = {NULL, 0, 0};
+  unsigned char chunk[65536];
+  s.next_in = (const unsigned char*)src;
+  s.avail_in = (mz_uint)n;
+  for (;;) {
+    s.next_out = chunk;
+    s.avail_out = sizeof chunk;
+    rc = mz_deflate(&s, MZ_FINISH);
+    size_t have = sizeof chunk - s.avail_out;
+    if (!zip_buf_put(&out, chunk, have)) {
+      mz_deflateEnd(&s);
+      free(out.p);
+      return std_err("zip::too_large", "the compressed output passed the 256 MiB ceiling");
+    }
+    if (rc == MZ_STREAM_END) break;
+    if (rc != MZ_OK) {
+      mz_deflateEnd(&s);
+      free(out.p);
+      return zip_fail(rc, "miniz could not finish compressing", "miniz could not finish compressing");
+    }
+    if (have == 0 && s.avail_out == sizeof chunk) {
+      mz_deflateEnd(&s);
+      free(out.p);
+      return std_err("zip::failed", "miniz stopped making progress while compressing");
+    }
+  }
+  mz_deflateEnd(&s);
+  char* b = bin_from(out.p, (int64_t)out.len);
+  free(out.p);
+  return std_ok_ptr(b);
+}
+// One raw deflate stream from p[0..n), appended to out. On success *consumed is how many input
+// bytes the stream took (miniz puts back the bits it looked ahead, so the gzip trailer starts
+// exactly there). 0, or a status code: RUU_ZIP_TOO_BIG, or an mz_* value.
+static int zip_inflate_raw(const unsigned char* p, size_t n, zip_buf* out, size_t* consumed) {
+  mz_stream s;
+  memset(&s, 0, sizeof s);
+  int rc = mz_inflateInit2(&s, -15);
+  if (rc != MZ_OK) return rc;
+  unsigned char chunk[65536];
+  s.next_in = p;
+  s.avail_in = (mz_uint)n;
+  for (;;) {
+    s.next_out = chunk;
+    s.avail_out = sizeof chunk;
+    mz_uint in_before = s.avail_in;
+    rc = mz_inflate(&s, MZ_NO_FLUSH);
+    size_t have = sizeof chunk - s.avail_out;
+    if (have && !zip_buf_put(out, chunk, have)) {
+      mz_inflateEnd(&s);
+      return RUU_ZIP_TOO_BIG;
+    }
+    if (rc == MZ_STREAM_END) {
+      *consumed = (size_t)s.total_in;
+      mz_inflateEnd(&s);
+      return 0;
+    }
+    if (rc != MZ_OK && rc != MZ_BUF_ERROR) {
+      mz_inflateEnd(&s);
+      return rc;
+    }
+    if (have == 0 && s.avail_in == in_before) { // no progress: the input ran out
+      mz_inflateEnd(&s);
+      return MZ_BUF_ERROR;
+    }
+  }
+}
+static unsigned long zip_le32(const unsigned char* p) {
+  return (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16) | ((unsigned long)p[3] << 24);
+}
+static void zip_put_le32(unsigned char* p, unsigned long v) {
+  p[0] = (unsigned char)(v & 0xFF);
+  p[1] = (unsigned char)((v >> 8) & 0xFF);
+  p[2] = (unsigned char)((v >> 16) & 0xFF);
+  p[3] = (unsigned char)((v >> 24) & 0xFF);
+}
+// The gzip container (RFC 1952) around raw deflate: a 10-byte header, miniz's deflate, then CRC32
+// and ISIZE little-endian. MTIME is 0 on purpose (see the top of this block) and OS is 3 (Unix),
+// which is what GNU gzip writes on this platform.
+static char* zip_gzip(const char* src, int64_t n, int64_t level) {
+  if (level < 0 || level > 10) return std_err("zip::bad_arg", "the level is 0 to 10 (0 stores, 6 is the default, 9 the best, 10 miniz's ultra)");
+  if (n < 0 || n > RUU_ZIP_MAX_IN) return std_err("zip::too_large", "the input is over the 256 MiB ceiling");
+  mz_stream s;
+  memset(&s, 0, sizeof s);
+  int rc = mz_deflateInit2(&s, (int)level, MZ_DEFLATED, -15, 9, MZ_DEFAULT_STRATEGY);
+  if (rc != MZ_OK) return zip_fail(rc, "miniz could not start a compressor", "miniz could not start a compressor");
+  zip_buf out = {NULL, 0, 0};
+  unsigned char head[10] = {0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3};
+  // XFL: 2 = best compression, 4 = fastest, 0 = neither. GNU gzip writes the same three values.
+  head[8] = (unsigned char)(level == 9 ? 2 : level == 1 ? 4 : 0);
+  if (!zip_buf_put(&out, head, sizeof head)) {
+    mz_deflateEnd(&s);
+    return std_err("zip::too_large", "the compressed output passed the 256 MiB ceiling");
+  }
+  unsigned char chunk[65536];
+  s.next_in = (const unsigned char*)src;
+  s.avail_in = (mz_uint)n;
+  for (;;) {
+    s.next_out = chunk;
+    s.avail_out = sizeof chunk;
+    rc = mz_deflate(&s, MZ_FINISH);
+    size_t have = sizeof chunk - s.avail_out;
+    if (!zip_buf_put(&out, chunk, have)) {
+      mz_deflateEnd(&s);
+      free(out.p);
+      return std_err("zip::too_large", "the compressed output passed the 256 MiB ceiling");
+    }
+    if (rc == MZ_STREAM_END) break;
+    if (rc != MZ_OK) {
+      mz_deflateEnd(&s);
+      free(out.p);
+      return zip_fail(rc, "miniz could not finish compressing", "miniz could not finish compressing");
+    }
+    if (have == 0 && s.avail_out == sizeof chunk) {
+      mz_deflateEnd(&s);
+      free(out.p);
+      return std_err("zip::failed", "miniz stopped making progress while compressing");
+    }
+  }
+  mz_deflateEnd(&s);
+  unsigned char trailer[8];
+  zip_put_le32(trailer, (unsigned long)mz_crc32(MZ_CRC32_INIT, (const mz_uint8*)src, (size_t)n));
+  zip_put_le32(trailer + 4, (unsigned long)((uint64_t)n & 0xFFFFFFFFu));
+  if (!zip_buf_put(&out, trailer, sizeof trailer)) {
+    free(out.p);
+    return std_err("zip::too_large", "the compressed output passed the 256 MiB ceiling");
+  }
+  char* b = bin_from(out.p, (int64_t)out.len);
+  free(out.p);
+  return std_ok_ptr(b);
+}
+// A gzip stream, one member or several. Returns 0, or a status code (RUU_ZIP_TOO_BIG, MZ_BUF_ERROR
+// for a stream that ends early, MZ_DATA_ERROR for a bad header or a checksum that does not match).
+static int zip_gunzip_members(const unsigned char* p, size_t n, zip_buf* out) {
+  size_t at = 0;
+  int members = 0;
+  while (at < n) {
+    // Trailing bytes that are not another member are ignored, as gzip does: a .gz with junk after
+    // it still holds a readable stream.
+    if (n - at < 10 || p[at] != 0x1F || p[at + 1] != 0x8B) break;
+    if (p[at + 2] != 8) return MZ_DATA_ERROR; // CM: only deflate exists
+    unsigned char flg = p[at + 3];
+    size_t h = at + 10;
+    if (flg & 4) { // FEXTRA
+      if (h + 2 > n) return MZ_BUF_ERROR;
+      size_t xlen = (size_t)p[h] | ((size_t)p[h + 1] << 8);
+      h += 2 + xlen;
+      if (h > n) return MZ_BUF_ERROR;
+    }
+    if (flg & 8) { // FNAME
+      while (h < n && p[h]) h++;
+      if (h >= n) return MZ_BUF_ERROR;
+      h++;
+    }
+    if (flg & 16) { // FCOMMENT
+      while (h < n && p[h]) h++;
+      if (h >= n) return MZ_BUF_ERROR;
+      h++;
+    }
+    if (flg & 2) h += 2; // FHCRC
+    if (h > n) return MZ_BUF_ERROR;
+    size_t start = out->len, used = 0;
+    int rc = zip_inflate_raw(p + h, n - h, out, &used);
+    if (rc != 0) return rc;
+    h += used;
+    if (h + 8 > n) return MZ_BUF_ERROR; // the trailer is not all there
+    unsigned long want_crc = zip_le32(p + h), want_size = zip_le32(p + h + 4);
+    unsigned long got_crc = (unsigned long)mz_crc32(MZ_CRC32_INIT, out->p + start, out->len - start);
+    if (got_crc != want_crc) return MZ_DATA_ERROR;
+    if ((unsigned long)((out->len - start) & 0xFFFFFFFFu) != want_size) return MZ_DATA_ERROR;
+    at = h + 8;
+    members++;
+  }
+  if (!members) return MZ_DATA_ERROR;
+  return 0;
+}
+static char* zip_decompress(const char* src, int64_t n, int window_bits, int gzip) {
+  if (n <= 0) return std_err("zip::bad_data", "there is no compressed data in an empty value");
+  if (n > RUU_ZIP_MAX_IN) return std_err("zip::too_large", "the input is over the 256 MiB ceiling");
+  zip_buf out = {NULL, 0, 0};
+  int rc;
+  const unsigned char* p = (const unsigned char*)src;
+  // The two-byte magic decides the container, so one call reads an HTTP Content-Encoding: gzip
+  // body and a zlib blob (what PNG carries) without the program knowing which it has.
+  int is_gzip = gzip && n >= 2 && p[0] == 0x1F && p[1] == 0x8B;
+  if (is_gzip) {
+    rc = zip_gunzip_members(p, (size_t)n, &out);
+    if (rc != 0 && out.len == 0) {
+      free(out.p);
+      return zip_fail(rc, "the data is not a valid gzip or zlib stream", "the gzip stream ends before its trailer (truncated)");
+    }
+    if (rc != 0) {
+      free(out.p);
+      return zip_fail(rc, "a gzip member's CRC32 or length does not match its data (corrupt)", "the gzip stream ends before its trailer (truncated)");
+    }
+  } else {
+    mz_stream s;
+    memset(&s, 0, sizeof s);
+    rc = mz_inflateInit2(&s, window_bits);
+    if (rc != MZ_OK) return zip_fail(rc, "miniz could not start a decompressor", "miniz could not start a decompressor");
+    unsigned char chunk[65536];
+    s.next_in = (const unsigned char*)src;
+    s.avail_in = (mz_uint)n;
+    for (;;) {
+      s.next_out = chunk;
+      s.avail_out = sizeof chunk;
+      mz_uint in_before = s.avail_in;
+      rc = mz_inflate(&s, MZ_NO_FLUSH);
+      size_t have = sizeof chunk - s.avail_out;
+      if (!zip_buf_put(&out, chunk, have)) {
+        mz_inflateEnd(&s);
+        free(out.p);
+        return std_err("zip::too_large", "the decompressed data passed the 256 MiB ceiling (a decompression bomb, or a file too big to hold)");
+      }
+      if (rc == MZ_STREAM_END) break;
+      if (rc != MZ_OK && rc != MZ_BUF_ERROR) {
+        mz_inflateEnd(&s);
+        free(out.p);
+        return zip_fail(rc, "the data is not a valid raw deflate stream", "the deflate stream ends before its final block (truncated)");
+      }
+      if (have == 0 && s.avail_in == in_before) {
+        mz_inflateEnd(&s);
+        free(out.p);
+        return std_err("zip::truncated", "the deflate stream ends before its final block (truncated, or not a deflate stream)");
+      }
+    }
+    mz_inflateEnd(&s);
+  }
+  char* b = bin_from(out.p, (int64_t)out.len);
+  free(out.p);
+  return std_ok_ptr(b);
+}
+char* ruu_std_zip_gzip(const char* b, int64_t level) { return zip_gzip((const char*)crypto_data(b), crypto_len(b), level); }
+char* ruu_std_zip_gunzip(const char* b) { return zip_decompress((const char*)crypto_data(b), crypto_len(b), 15, 1); }
+char* ruu_std_zip_zlib(const char* b, int64_t level) { return zip_compress((const char*)crypto_data(b), crypto_len(b), level, 15); }
+char* ruu_std_zip_deflate(const char* b, int64_t level) { return zip_compress((const char*)crypto_data(b), crypto_len(b), level, -15); }
+char* ruu_std_zip_inflate(const char* b) { return zip_decompress((const char*)crypto_data(b), crypto_len(b), -15, 0); }
+
+// ---- zip archives: a reader over bytes, a writer that builds bytes ----
+// A reader owns a private copy of the archive: miniz reads through pointers into it for the whole
+// lifetime of the handle, and the bytes value the program passed belongs to the program.
+typedef struct { mz_zip_archive z; char* data; size_t size; } zip_reader;
+static zip_reader* g_zip_r[RUU_ZIP_READERS];
+typedef struct { mz_zip_archive z; int live; } zip_writer;
+static zip_writer* g_zip_w[RUU_ZIP_WRITERS];
+static zip_reader* zip_get_r(int64_t h) { return (h > 0 && h < RUU_ZIP_READERS) ? g_zip_r[h] : NULL; }
+static zip_writer* zip_get_w(int64_t h) { return (h > 0 && h < RUU_ZIP_WRITERS) ? g_zip_w[h] : NULL; }
+static void zip_reader_free(zip_reader* r) {
+  if (!r) return;
+  mz_zip_reader_end(&r->z);
+  free(r->data);
+  free(r);
+}
+static void zip_writer_free(zip_writer* w) {
+  if (!w) return;
+  if (w->live) { mz_zip_writer_end(&w->z); w->live = 0; }
+  free(w);
+}
+char* ruu_std_zip_open(const char* b) {
+  int64_t n = crypto_len(b);
+  if (n <= 0) return std_err("zip::bad_data", "there is no archive in an empty value");
+  if (n > RUU_ZIP_MAX_IN) return std_err("zip::too_large", "the archive is over the 256 MiB ceiling");
+  char* copy = (char*)malloc((size_t)n);
+  if (!copy) return std_err("zip::out_of_memory", "out of memory copying the archive");
+  memcpy(copy, crypto_data(b), (size_t)n);
+  zip_reader* r = (zip_reader*)calloc(1, sizeof *r);
+  if (!r) {
+    free(copy);
+    return std_err("zip::out_of_memory", "out of memory opening the archive");
+  }
+  r->data = copy;
+  r->size = (size_t)n;
+  if (!mz_zip_reader_init_mem(&r->z, copy, (size_t)n, 0)) {
+    free(copy);
+    free(r);
+    return std_err("zip::bad_data", "the value is not a zip archive (truncated, or not a zip at all)");
+  }
+  for (int i = 1; i < RUU_ZIP_READERS; i++) {
+    if (!g_zip_r[i]) {
+      ruu_handles_arm();
+      g_zip_r[i] = r;
+      return std_ok_i64(i);
+    }
+  }
+  zip_reader_free(r);
+  return std_err("zip::too_many", "too many open archives (32)");
+}
+int64_t ruu_std_zip_count(int64_t h) {
+  zip_reader* r = zip_get_r(h);
+  if (!r) return -1;
+  return (int64_t)mz_zip_reader_get_num_files(&r->z);
+}
+char* ruu_std_zip_name(int64_t h, int64_t i) {
+  zip_reader* r = zip_get_r(h);
+  if (!r || i < 0 || i >= (int64_t)mz_zip_reader_get_num_files(&r->z)) return dup_range("", 0);
+  mz_uint need = mz_zip_reader_get_filename(&r->z, (mz_uint)i, NULL, 0); // the length it needs, terminator included
+  if (need == 0) return dup_range("", 0);
+  char* buf = (char*)malloc((size_t)need);
+  if (!buf) return dup_range("", 0);
+  mz_zip_reader_get_filename(&r->z, (mz_uint)i, buf, need);
+  char* out = dup_range(buf, strlen(buf));
+  free(buf);
+  return out;
+}
+int64_t ruu_std_zip_size(int64_t h, int64_t i) {
+  zip_reader* r = zip_get_r(h);
+  if (!r || i < 0) return -1;
+  mz_zip_archive_file_stat st;
+  if (!mz_zip_reader_file_stat(&r->z, (mz_uint)i, &st)) return -1;
+  return (int64_t)st.m_uncomp_size;
+}
+int64_t ruu_std_zip_find(int64_t h, const char* name) {
+  zip_reader* r = zip_get_r(h);
+  if (!r) return -1;
+  int i = mz_zip_reader_locate_file(&r->z, name, NULL, 0);
+  return (int64_t)i;
+}
+char* ruu_std_zip_read(int64_t h, int64_t i) {
+  zip_reader* r = zip_get_r(h);
+  if (!r) return std_err("zip::bad_handle", "not an open archive handle");
+  if (i < 0 || i >= (int64_t)mz_zip_reader_get_num_files(&r->z)) return std_err("zip::bad_arg", "no entry at that index");
+  mz_zip_archive_file_stat st;
+  if (!mz_zip_reader_file_stat(&r->z, (mz_uint)i, &st)) return std_err("zip::bad_data", "the archive's directory entry for that file is unreadable");
+  // The ceiling is checked on the DECLARED size, before anything is decompressed: a zip bomb is a
+  // small archive whose entry says it is four gigabytes, and a check after extraction is a check
+  // after the memory was already taken.
+  if (st.m_uncomp_size > (mz_uint64)RUU_ZIP_MAX_OUT) return std_err("zip::too_large", "the entry unpacks past the 256 MiB ceiling");
+  size_t size = 0;
+  void* p = mz_zip_reader_extract_to_heap(&r->z, (mz_uint)i, &size, 0);
+  if (!p) return std_err("zip::bad_data", "the entry could not be extracted (encrypted, or a compression method miniz does not read)");
+  char* b = bin_from((const unsigned char*)p, (int64_t)size);
+  mz_free(p);
+  return std_ok_ptr(b);
+}
+int64_t ruu_std_zip_close(int64_t h) {
+  zip_reader* r = zip_get_r(h);
+  if (!r) return 1;
+  g_zip_r[h] = NULL;
+  zip_reader_free(r);
+  return 0;
+}
+char* ruu_std_zip_create(void) {
+  zip_writer* w = (zip_writer*)calloc(1, sizeof *w);
+  if (!w) return std_err("zip::out_of_memory", "out of memory creating an archive");
+  if (!mz_zip_writer_init_heap(&w->z, 0, 4096)) {
+    free(w);
+    return std_err("zip::failed", "miniz could not start an archive");
+  }
+  w->live = 1;
+  for (int i = 1; i < RUU_ZIP_WRITERS; i++) {
+    if (!g_zip_w[i]) {
+      ruu_handles_arm();
+      g_zip_w[i] = w;
+      return std_ok_i64(i);
+    }
+  }
+  zip_writer_free(w);
+  return std_err("zip::too_many", "too many archives being written at once (8)");
+}
+char* ruu_std_zip_add(int64_t h, const char* name, const char* b) {
+  zip_writer* w = zip_get_w(h);
+  if (!w || !w->live) return std_err("zip::bad_handle", "not an archive being written");
+  size_t nl = strlen(name);
+  if (nl == 0) return std_err("zip::bad_arg", "an entry name cannot be empty");
+  if (nl > 4096) return std_err("zip::bad_arg", "an entry name is at most 4096 bytes");
+  int64_t n = crypto_len(b);
+  if (n < 0 || n > RUU_ZIP_MAX_IN) return std_err("zip::too_large", "the entry is over the 256 MiB ceiling");
+  if (!mz_zip_writer_add_mem(&w->z, name, crypto_data(b), (size_t)n, RUU_ZIP_LEVEL)) return std_err("zip::failed", "miniz could not add that entry (a duplicate name, or out of memory)");
+  return std_ok_i64(0);
+}
+static unsigned zip_le16(const unsigned char* p) { return (unsigned)p[0] | ((unsigned)p[1] << 8); }
+// miniz with MINIZ_NO_TIME writes a zero DOS date, and readers show that as 1980-00-00: month 0 and
+// day 0, which is not a date. The archive is still ours and nothing has been handed out yet, so the
+// two fields are set to 1980-01-01 00:00 here - valid, and the same on every run, which is what
+// determinism needs. No checksum covers them (the CRC32 is over the entry's data).
+static void zip_fix_dos_dates(unsigned char* p, size_t n) {
+  if (n < 22) return;
+  size_t e = n - 22;
+  size_t lo = n > 22 + 65535 ? n - 22 - 65535 : 0;
+  int found = 0;
+  for (size_t i = n - 22 + 1; i-- > lo;) {
+    if (p[i] == 0x50 && p[i + 1] == 0x4B && p[i + 2] == 5 && p[i + 3] == 6) { e = i; found = 1; break; }
+  }
+  if (!found) return;
+  unsigned count = zip_le16(p + e + 10);
+  size_t at = (size_t)zip_le32(p + e + 16);
+  for (unsigned k = 0; k < count && at + 46 <= n; k++) {
+    if (!(p[at] == 0x50 && p[at + 1] == 0x4B && p[at + 2] == 1 && p[at + 3] == 2)) return;
+    size_t nlen = zip_le16(p + at + 28), elen = zip_le16(p + at + 30), clen = zip_le16(p + at + 32);
+    size_t lho = (size_t)zip_le32(p + at + 42);
+    p[at + 12] = 0; p[at + 13] = 0;    // DOS time 00:00
+    p[at + 14] = 0x21; p[at + 15] = 0; // DOS date 1980-01-01
+    if (lho + 14 <= n && p[lho] == 0x50 && p[lho + 1] == 0x4B && p[lho + 2] == 3 && p[lho + 3] == 4) {
+      p[lho + 10] = 0; p[lho + 11] = 0;
+      p[lho + 12] = 0x21; p[lho + 13] = 0;
+    }
+    at += 46 + nlen + elen + clen;
+  }
+}
+char* ruu_std_zip_finish(int64_t h) {
+  zip_writer* w = zip_get_w(h);
+  if (!w || !w->live) return std_err("zip::bad_handle", "not an archive being written");
+  void* p = NULL;
+  size_t size = 0;
+  if (!mz_zip_writer_finalize_heap_archive(&w->z, &p, &size)) {
+    g_zip_w[h] = NULL;
+    zip_writer_free(w);
+    return std_err("zip::failed", "miniz could not finish the archive");
+  }
+  zip_fix_dos_dates((unsigned char*)p, size);
+  char* b = bin_from((const unsigned char*)p, (int64_t)size);
+  mz_free(p);
+  g_zip_w[h] = NULL;
+  zip_writer_free(w); // ends the writer after finalize, as miniz requires
+  return std_ok_ptr(b);
+}
+int64_t ruu_std_zip_abort(int64_t h) {
+  zip_writer* w = zip_get_w(h);
+  if (!w) return 1;
+  g_zip_w[h] = NULL;
+  zip_writer_free(w);
+  return 0;
+}
+#endif // RUU_MINIZ
 
 // Runs at process exit (atexit, armed on the first opened handle). Frees whatever the program
 // left open, in dependency order: statements before databases, glyph bitmaps before runs, runs

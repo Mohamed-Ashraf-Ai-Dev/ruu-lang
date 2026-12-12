@@ -46,6 +46,7 @@ import * as network from './network.js';
 import * as image from './image.js';
 import * as text from './text.js';
 import * as sqlite from './sqlite.js';
+import * as zip from './zip.js';
 import * as reflect from './reflect.js';
 import * as wasm from './wasm.js';
 import * as float from './float.js';
@@ -72,6 +73,7 @@ export const MODULES = Object.freeze([
   './image.js',
   './text.js',
   './sqlite.js',
+  './zip.js',
   './reflect.js',
   './float.js',
   './path.js',
@@ -79,7 +81,7 @@ export const MODULES = Object.freeze([
   './wasm.js',
 ]);
 
-const LOADED = [core, collections, math, string, io, filesystem, time, json, binary, testing, os, processMod, ffi, network, image, text, sqlite, reflect, wasm, float, path, rand];
+const LOADED = [core, collections, math, string, io, filesystem, time, json, binary, testing, os, processMod, ffi, network, image, text, sqlite, zip, reflect, wasm, float, path, rand];
 
 function stdinReader() {
   // Only used when the registry is not given a reader: read the process's stdin
