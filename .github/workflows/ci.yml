@@ -14,6 +14,10 @@ on:
   # the run behind 47836017601). A body is documentation: it does not change what a run would measure.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  # A merge queue creates a merge_group event and runs the same jobs against the merged result,
+  # so the branch that lands is the branch that was tested without anybody re-cutting by hand. It is
+  # inert until branch protection's merge queue is switched on: an event nothing fires cannot run.
+  merge_group:
   workflow_dispatch:
     inputs:
       bench-bodies:
