@@ -94,9 +94,33 @@ test('physics_save_version.ruu: the save format version is pinned, and a newer s
   const got = built(P('physics_save_version.ruu'), 'js', dir, LONG);
   assert.ok(!got.buildFailed, got.err);
   assert.equal(got.status, 0, got.err);
-  assert.equal((got.out.match(/^PASS /gm) || []).length, 4, got.out);
+  assert.equal((got.out.match(/^PASS /gm) || []).length, 7, got.out);
   assert.equal((got.out.match(/^FAIL /gm) || []).length, 0, got.out);
   assert.match(got.out, /^FAILS 0$/m, got.out);
+});
+
+// THE TRIPWIRE FOR CROSS-BINARY COMPATIBILITY, and it is a source-level check because there is nothing
+// to run yet: no release tag carries a save or a load at all, so no released reader can be handed a save.
+// The day a release ships one, this goes red and the cross-binary arm becomes mandatory - a reader built
+// from that tag's commit, given a v4 save, must reject it cleanly rather than partially restore.
+const SAVE_TAGS = ['rel-1.0.0', 'rel-1.0.1'];
+const gitShow = (spec) => spawnSync('git', ['show', spec], { cwd: ROOT, encoding: 'utf8' });
+test('no release tag carries save/load, so a released reader cannot be handed a save (tripwire)', () => {
+  let checked = 0;
+  for (const tag of SAVE_TAGS) {
+    const rev = spawnSync('git', ['rev-parse', '--verify', `${tag}^{commit}`], { cwd: ROOT, encoding: 'utf8' });
+    if (rev.status !== 0) continue; // a shallow clone without the tag is not this test's business
+    const got = gitShow(`${tag}:compiler/stdruu/physics.ruu`);
+    assert.equal(got.status, 0, `could not read physics.ruu at ${tag}: ${got.stderr}`);
+    const fns = (got.stdout.match(/pub fn (save|load)\b/g) || []).length;
+    checked += 1;
+    assert.equal(fns, 0,
+      `A RELEASE NOW CARRIES save/load (${tag}). The cross-binary arm is no longer optional: build the reader from ` +
+      `${rev.stdout.trim()}, hand it a save written by the current writer, and assert it rejects it cleanly with ` +
+      'the world it was given untouched - not a partial restore and not a silent drop of fields it did not ' +
+      'recognise. Then add that reader to tests/game/physics_save_version.ruu beside the v1 and v2 snapshots.');
+  }
+  assert.ok(checked > 0, 'no release tag was readable in this checkout, so the tripwire could not run');
 });
 
 // The 10x10 grid is its own file and its own test. Together with the five checks above the run was
