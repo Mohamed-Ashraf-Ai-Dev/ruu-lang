@@ -522,6 +522,18 @@ wait_instances 1 60 || fail "the app never created an activity on the settled la
 sleep 6
 SETTLED_INSTANCES=$(instances_at)
 say "cold start on a settled display: $SETTLED_INSTANCES activity instance(s) built"
+# WHY, AND NOT ONLY HOW MANY. The count below is the assertion; everything here is the reason for it,
+# printed before the assertion so a red carries its own explanation. None of these lines can pass or
+# fail anything: they are the two onCreate lines with logcat's own timestamps, every lifecycle
+# callback between them, the app's own configuration line, and what the system said about relaunching
+# the window. The same launch, counted and explained, with the count left exactly as it was.
+log > "$SHOTS/logcat-coldstart.txt" 2>&1 || true
+{
+  echo "the two instances, with logcat's own timestamps:"
+  grep -nE ' [IWEF] ruu +: onCreate start$' "$SHOTS/logcat-coldstart.txt" || echo "  (none)"
+  echo "what the app and the system said around them:"
+  grep -nE 'ruu +: (onCreate|onDestroy|onStart|onStop|onResume|onPause|configuration)|configuration UNCHANGED|finishDrawing of relaunch|CHANGE_SUPPORTED_BOUNDS|relaunch|ActivityTaskManager.*(START|Displayed)|Displayed com\.' "$SHOTS/logcat-coldstart.txt" | head -40 || true
+} | sed 's/^/--- /' 
 as_check "a cold start on a settled display builds one activity instance" "a cold start on a settled display built $SETTLED_INSTANCES activity instances in one pid ($(log | grep -cF 'onCreate start') lines in the whole log mention it, other processes included), so the double create is not the display settling and belongs to the app or the system's normal cold start" [ "$SETTLED_INSTANCES" = "1" ]
 
 # Every assertion above announces itself when it passes, and this is the number the script expects:
