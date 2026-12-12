@@ -210,9 +210,15 @@ if (doc) {
     else fail('no bounded row over its cap', `over the total they declare: ${overCap.map((r) => `${r.shape} ${r.boundedBytes} B at n=${r.boundedAt} against cap ${r.capBytes} B`).join(', ')}`);
     if (!freedLeaks.length) ok('no program red', 'every row the table says frees reports the same [blocks, bytes] at n and 2n');
     else fail('no program red', `leaking where the table says freed: ${freedLeaks.map((r) => `${r.shape}: ${pairResidual(r)}`).join('; ')}`);
+    // THE CEILING IS THE SHARED JUDGE'S VERDICT, not a second comparison here: after the verdict moved
+    // into tools/leak/verdict.mjs, a rule about what a row's verdict is has exactly one home, and a
+    // check that re-derived the comparison would be the drift that refactor removed.
+    const ceilBreach = nativeRows.filter((r) => String(verdictOf(r)).startsWith('CEILING BREACHED'));
+    if (!ceilBreach.length) ok('no ceiling breached', 'every row that declares a ceiling is at or under it');
+    else fail('no ceiling breached', `over the ceiling they declare, so a construct measured clean has started leaking: ${ceilBreach.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against ceiling ${(ROW_OF.get(r.shape) || {}).ceilBlocks} blocks / ${(ROW_OF.get(r.shape) || {}).ceil} B`).join(', ')} - this is not a stale declaration: nothing about it is expected to move`);
     if (!staleDecl.length) ok('no stale declaration', 'every declared-leak row is at or above its floor');
     else fail('no stale declaration', `under its floor, so the leak it declares is gone: ${staleDecl.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against floor ${(ROW_OF.get(r.shape) || {}).floor} B`).join(', ')} - move the row in tools/leak/shapes.mjs with a reason that names the commit`);
-    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
+    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
     // NOT A VERDICT, AND NOT NOTHING. Peak RSS growing by more than the row's own bytes, over the same
     // window, while the exact counter read flat is the one thing the counter cannot report about
     // itself: either it stopped seeing something real or it stopped interposing. It must not red - it

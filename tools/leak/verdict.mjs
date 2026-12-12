@@ -39,6 +39,18 @@ export function judge(r, floors = {}) {
       ? `bounded, declared (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`
       : `LEAK OVER ITS CAP (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`;
   }
+  // A CEILING IS THE OTHER DIRECTION AND A DIFFERENT DEFECT. A floor holds a declared leak: under it,
+  // the leak went away. A ceiling holds a construct we believe clean: over it, a shape that measured
+  // flat has started leaking. The two must not print the same sentence, because they are different
+  // defects with different owners - one is a fix landing, the other is a regression in code nobody
+  // suspected. So a breach is named before the floor logic can call the row stale.
+  const ceil = floors.ceil ?? r.ceil;
+  const ceilBlocks = floors.ceilBlocks ?? r.ceilBlocks;
+  if (typeof ceil === 'number' || typeof ceilBlocks === 'number') {
+    if (r.bytesPer > (ceil ?? Infinity) || r.blocksPer > (ceilBlocks ?? Infinity)) {
+      return `CEILING BREACHED (over ${ceilBlocks ?? '-'} blocks / ${ceil ?? '-'} B: a construct measured clean has started leaking - not a floor problem, and not a fix landing)`;
+    }
+  }
   if (r.expect === 'leak' || r.expect === 'retained') {
     const under = !(r.bytesPer >= floor && r.blocksPer >= floorBlocks);
     if (under) return r.expect === 'leak' ? `LEAK MISSING (under its ${floor} floor)` : `RETENTION LOST (under its ${floor} floor)`;
