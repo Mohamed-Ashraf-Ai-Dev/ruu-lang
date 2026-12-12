@@ -9,8 +9,10 @@
 #     libminiz-wasm32-wasi.a (the wasm backend's target).
 #     RUU_VENDOR_HOST_ONLY=1 builds only the host archive, the same switch sqlite's build.sh reads.
 #   build.sh <zig> <target-triple> <out.a>
-#     One archive for one target, into <out.a>: e.g.
-#     build.sh "$RUU_ZIG" x86_64-windows-gnu libminiz-x86_64-windows.a
+#     One archive for one target, written to the path <out.a> (the compiler builds into a cache
+#     directory, so this form must not write here). An Android triple also gets the freestanding
+#     flags and the shim include, because that is what an Android archive is:
+#     build.sh "$RUU_ZIG" aarch64-linux-android /tmp/libminiz-android-arm64.a
 #
 # Needs zig ($RUU_ZIG or on PATH). The compiler links libminiz-host.a for a host build,
 # libminiz-android-arm64.a for --target=aarch64-linux-android, libminiz-android-x86_64.a for
@@ -46,26 +48,42 @@ Z=${RUU_ZIG:-zig}
 DIR=$(cd "$(dirname "$0")" && pwd)
 DEFS="-include $DIR/miniz_ruu_config.h"
 
+# What one target needs beyond the common flags: a freestanding Android object cannot see bionic
+# headers (zig ships none), so it declares them from shim/ the way the sqlite and BearSSL archives do.
+extra_for() { # <triple>
+  case "$1" in
+    *android*) printf '%s' "-ffreestanding -isystem $DIR/shim" ;;
+    *) printf '' ;;
+  esac
+}
+
 one() { # <out.a> <extra zig cc flags...>
   out=$1; shift
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   # shellcheck disable=SC2086
   "$Z" cc -O2 -fPIC -ffunction-sections -fdata-sections $DEFS "$@" -c "$DIR/miniz.c" -o "$tmp/miniz.o"
-  rm -f "$DIR/$out"
-  "$Z" ar rcs "$DIR/$out" "$tmp/miniz.o"
+  rm -f "$out"
+  "$Z" ar rcs "$out" "$tmp/miniz.o"
   rm -rf "$tmp"
   trap - EXIT
 }
 
 if [ $# -eq 0 ]; then
-  one libminiz-host.a
+  one "$DIR/libminiz-host.a"
   # RUU_VENDOR_HOST_ONLY=1 builds only the host archive (CI needs no device or wasm archive).
   if [ "${RUU_VENDOR_HOST_ONLY:-0}" != 1 ]; then
-    one libminiz-android-arm64.a -target aarch64-linux-android -ffreestanding -isystem "$DIR/shim"
-    one libminiz-android-x86_64.a -target x86_64-linux-android -ffreestanding -isystem "$DIR/shim"
-    one libminiz-wasm32-wasi.a -target wasm32-wasi
+    # shellcheck disable=SC2046
+    one "$DIR/libminiz-android-arm64.a" -target aarch64-linux-android $(extra_for aarch64-linux-android)
+    # shellcheck disable=SC2046
+    one "$DIR/libminiz-android-x86_64.a" -target x86_64-linux-android $(extra_for x86_64-linux-android)
+    one "$DIR/libminiz-wasm32-wasi.a" -target wasm32-wasi
   fi
+elif [ $# -eq 3 ]; then
+  # shellcheck disable=SC2046
+  one "$3" -target "$2" $(extra_for "$2")
 else
-  one "libminiz-$1.a" -target "$2"
+  echo "usage: build.sh                          (all four archives, into this directory)" >&2
+  echo "       build.sh <zig> <triple> <out.a>   (one archive, written to out.a)" >&2
+  exit 2
 fi
