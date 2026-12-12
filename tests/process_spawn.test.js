@@ -70,6 +70,49 @@ test('a program that does not exist is an Err, not a trap', () => {
 }`;
   assert.equal(both(src).stdout, 'true process::not_found\n');
 });
+test('a name on no PATH directory is not_found on every backend, and a file that cannot be executed is denied', () => {
+  // Two conditions a program acts differently on: "it is not installed" and "you may not run it".
+  // node reports EACCES for a missing name in some environments and posix_spawnp says ENOENT, so
+  // without the probe the same condition answered two different codes.
+  const missing = `fn main() {
+  let v: Vec<string> = Vec::from(["ruu-no-such-program-anywhere"]);
+  let r = process::run(&v);
+  print(to_string(core::is_err(&r)) + " " + core::error_code(&r));
+}`;
+  assert.equal(both(missing).stdout, 'true process::not_found\n');
+  const nat = native(missing);
+  assert.equal(nat.stdout, 'true process::not_found\n', 'llvm agrees with the other two');
+
+  const notExec = join(dir, 'not-executable.sh');
+  writeFileSync(notExec, '#!/bin/sh\necho hi\n');
+  const denied = `fn main() {
+  let v: Vec<string> = Vec::from(["${notExec}"]);
+  let r = process::run(&v);
+  print(to_string(core::is_err(&r)) + " " + core::error_code(&r));
+}`;
+  assert.equal(both(denied).stdout, 'true process::denied\n');
+  assert.equal(native(denied).stdout, 'true process::denied\n');
+});
+
+test('a child writing to a closed pipe does not print the SIGPIPE complaint it inherited', () => {
+  // This runtime ignores SIGPIPE so a socket write is an EPIPE the code can see, and an ignored
+  // disposition SURVIVES exec: every child used to inherit it, so a child writing into a pipe the
+  // reader closed got EPIPE and said "yes: standard output: Broken pipe" where a shell would have
+  // let it die quietly. The child's own words are the assertion, because the leak showed up as
+  // extra bytes in whatever the child was writing to.
+  const src = `fn main() {
+  let v: Vec<string> = Vec::from(["sh", "-c", "yes a | head -c 10 > /dev/null"]);
+  let r = process::run(&v);
+  print("status " + to_string(core::unwrap_or(&r, -1)));
+}`;
+  const interp = both(src);
+  assert.equal(interp.stdout, 'status 0\n');
+  assert.doesNotMatch(interp.stderr, /Broken pipe|broken pipe/, 'the child inherited an ignored SIGPIPE');
+  const nat = native(src);
+  assert.equal(nat.stdout, 'status 0\n');
+  assert.doesNotMatch(nat.stderr, /Broken pipe|broken pipe/, 'the native child inherited an ignored SIGPIPE');
+});
+
 test('argv[0] is looked up on PATH, so "sh" finds /bin/sh', () => {
   const src = `fn main() {
   let v: Vec<string> = Vec::from(["sh", "-c", "printf pathed"]);

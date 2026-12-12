@@ -26,6 +26,8 @@
 
 import { spawn as nodeSpawn, spawnSync as nodeSpawnSync } from 'node:child_process';
 import { constants as osConstants } from 'node:os';
+import { accessSync, constants as fsConstants } from 'node:fs';
+import { join as pathJoin } from 'node:path';
 import { BadArg, safe, vecItems, ok, err } from './values.js';
 
 // argv: a Vec<string> whose first element is the program to run. It is looked up on PATH when
@@ -56,18 +58,23 @@ function signalStatus(name) {
 }
 
 
-// A program name with no slash that is not on PATH comes back from node as EACCES in some
-// environments and ENOENT in others, while posix_spawnp says ENOENT; probing PATH turns that into
-// one answer. Only the capture path uses this today: process::run and process::spawn keep their
-// existing mapping, because changing what they answer is a decision for the owner of the output.
-function missingOnPath(prog) {
-  if (prog.includes('/')) return false;
-  const dirs = String(process.env.PATH || '').split(':');
+// Whether a program can be started, answered the same way on every backend: a name on no PATH
+// directory is missing, a file that exists and cannot be executed is denied, and node's own
+// EACCES-for-a-missing-name quirk is not allowed to decide which of those a program hears. A path
+// with a slash is checked directly, because PATH is not consulted for it.
+function probeProgram(prog) {
+  const withSlash = prog.includes('/');
+  const dirs = withSlash ? [''] : String(process.env.PATH || '').split(':').filter(Boolean);
+  let sawFile = false;
   for (const d of dirs) {
-    if (!d) continue;
-    try { require('node:fs').accessSync(require('node:path').join(d, prog), require('node:fs').constants.X_OK); return false; } catch { /* keep looking */ }
+    const full = withSlash ? prog : pathJoin(d, prog);
+    try {
+      accessSync(full, fsConstants.F_OK);
+      sawFile = true;
+      try { accessSync(full, fsConstants.X_OK); return 'ok'; } catch { /* exists, not executable */ }
+    } catch { /* not here */ }
   }
-  return true;
+  return sawFile ? 'denied' : 'missing';
 }
 
 export function register(reg) {
@@ -88,7 +95,12 @@ export function register(reg) {
     if (!Number.isInteger(wait) || wait < 1 || wait > 600000) throw new BadArg('std::bad_arg', 'the wait must be a whole number of milliseconds from 1 to 600000');
     const r = nodeSpawnSync(items[0], items.slice(1), { encoding: 'buffer', timeout: wait, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
     if (r.error && r.error.code === 'ETIMEDOUT') return err('process::timeout', `the child did not finish within ${wait} ms and was killed`);
-    if (r.error) { if (missingOnPath(items[0])) return err('process::not_found', `no such program: ${items[0]}`); return startError(items[0], r.error); }
+    if (r.error) {
+      const p = probeProgram(items[0]);
+      if (p === 'missing') return err('process::not_found', `no such program: ${items[0]}`);
+      if (p === 'denied') return err('process::denied', `not allowed to run ${items[0]}`);
+      return startError(items[0], r.error);
+    }
     if (r.signal) { /* killed by a signal: 128 + n, the same number the other backends report */ }
     const code = r.status === null ? signalStatus(r.signal) : r.status;
     const out = Buffer.from(r.stdout ?? []), er = Buffer.from(r.stderr ?? []);
@@ -103,7 +115,12 @@ export function register(reg) {
     needsCap('process::run');
     const a = argvOf(argv);
     const r = nodeSpawnSync(a[0], a.slice(1), { stdio: 'inherit' });
-    if (r.error) return startError(a[0], r.error);
+    if (r.error) {
+      const p = probeProgram(a[0]);
+      if (p === 'missing') return err('process::not_found', `no such program: ${a[0]}`);
+      if (p === 'denied') return err('process::denied', `not allowed to run ${a[0]}`);
+      return startError(a[0], r.error);
+    }
     if (r.signal) return ok(BigInt(signalStatus(r.signal)));
     return ok(BigInt(r.status === null ? 0 : r.status));
   }));
