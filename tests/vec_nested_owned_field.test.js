@@ -96,3 +96,15 @@ test('escape: a Vec handed to a callee stays on the shallow free', { timeout: 90
   assert.ok(dropCalls(escape.ir).includes('ruu_rt_vec_free'),
     `escape: the drop stays on the shallow free, got ${dropCalls(escape.ir).join(', ')}`);
 });
+
+test('alias: a Vec read out of a live place keeps its existing cleanup', { timeout: 900000 }, () => {
+  // `let ys = vs[0]` is a Vec read out of a live place (isVecAliasRead): the binding owns the header it
+  // copied, not the element blocks the place still holds. The rule is limited to fresh vectors, so this
+  // shape must keep the shallow free and must not move onto the new nested path.
+  const alias = perIteration('alias', counterOnce());
+  assert.ok(alias.blocks > 0, `alias: blocks per iteration ${alias.blocks} - a copy is not exclusive ownership of the element blocks`);
+  assert.ok(dropCalls(alias.ir).includes('ruu_rt_vec_free'),
+    `alias: the drop stays on the shallow free, got ${dropCalls(alias.ir).join(', ')}`);
+  assert.ok(!dropCalls(alias.ir).some((c) => c === 'ruu_rt_vec_free_elems_fields'),
+    `alias: the flat element-field path is not taken for this shape either, got ${dropCalls(alias.ir).join(', ')}`);
+});
