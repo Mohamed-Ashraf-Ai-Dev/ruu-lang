@@ -234,7 +234,8 @@ fn main() {
   physics::set_velocity(&mut wc, bb1, 0.0, 600.0);         // 10 px per step, 200 of its own extents
   var i1: int64 = 0;
   while i1 < 30 { physics::step(&mut wc, dt); i1 += 1; }
-  fails += check("a bullet over the cap does not tunnel through a thin wall", physics::y(&wc, bb1) < 5.0, "y " + to_string(physics::y(&wc, bb1)) + " capped " + to_string(physics::capped_steps(&wc)));
+  // Two-sided for the same reason as the case below it: a bullet that ended far below the wall is the same escape.
+  fails += check("a bullet over the cap does not tunnel through a thin wall", glmath::abs(physics::y(&wc, bb1)) < 5.0, "y " + to_string(physics::y(&wc, bb1)) + " capped " + to_string(physics::capped_steps(&wc)));
 
   // starting already overlapping: the swept test must still put the bullet on the near side
   var wd = physics::new(0.0, 0.0);

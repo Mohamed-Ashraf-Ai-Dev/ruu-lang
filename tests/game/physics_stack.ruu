@@ -127,13 +127,13 @@ fn main() {
   // So the assertion is the defect read backwards - inside the world, not toppled, asleep - and
   // the measured slide stays in the detail line.
   let s20a = run_stack(20, 10, 4, steps);
-  fails += check("stack 20 stays in the world and sleeps at 10/4", s20a.4 < 50.0 && s20a.0 < 1.0 && s20a.3 && glmath::abs(s20a.2) < 0.1, detail("10/4", s20a));
+  fails += check("stack 20 stays in the world and sleeps at 10/4", s20a.4 < 50.0 && glmath::abs(s20a.0) < 1.0 && s20a.3 && glmath::abs(s20a.2) < 0.1, detail("10/4", s20a));
   let s20b = run_stack(20, 16, 8, steps);
-  fails += check("stack 20 stays in the world and sleeps at 16/8", s20b.4 < 50.0 && s20b.0 < 1.0 && s20b.3 && glmath::abs(s20b.2) < 0.1, detail("16/8", s20b));
+  fails += check("stack 20 stays in the world and sleeps at 16/8", s20b.4 < 50.0 && glmath::abs(s20b.0) < 1.0 && s20b.3 && glmath::abs(s20b.2) < 0.1, detail("16/8", s20b));
   let s24a = run_stack(24, 10, 4, steps);
-  fails += check("stack 24 stays in the world and sleeps at 10/4", s24a.4 < 50.0 && s24a.0 < 1.0 && s24a.3 && glmath::abs(s24a.2) < 0.1, detail("10/4", s24a));
+  fails += check("stack 24 stays in the world and sleeps at 10/4", s24a.4 < 50.0 && glmath::abs(s24a.0) < 1.0 && s24a.3 && glmath::abs(s24a.2) < 0.1, detail("10/4", s24a));
   let s24b = run_stack(24, 16, 8, steps);
-  fails += check("stack 24 stays in the world and sleeps at 16/8", s24b.4 < 50.0 && s24b.0 < 1.0 && s24b.3 && glmath::abs(s24b.2) < 0.1, detail("16/8", s24b));
+  fails += check("stack 24 stays in the world and sleeps at 16/8", s24b.4 < 50.0 && glmath::abs(s24b.0) < 1.0 && s24b.3 && glmath::abs(s24b.2) < 0.1, detail("16/8", s24b));
 
   print("FAILS " + to_string(fails));
 }
