@@ -536,9 +536,21 @@ sc_quiet_log
 adbt shell am start -W -n "$COMP" > "$SHOTS/launch4.txt" 2>&1 || { cat "$SHOTS/launch4.txt"; fail "am start on the settled display failed"; }
 wait_instances 1 60 || fail "the app never created an activity on the settled launch"
 sleep 6
-SETTLED_INSTANCES=$(instances_at)
-say "cold start on a settled display: $SETTLED_INSTANCES activity instance(s) built"
-as_check "a cold start on a settled display builds one activity instance" "a cold start on a settled display built $SETTLED_INSTANCES activity instances in one pid ($(log | grep -cF 'onCreate start') lines in the whole log mention it, other processes included), so the double create is not the display settling and belongs to the app or the system's normal cold start" [ "$SETTLED_INSTANCES" = "1" ]
+# THE COUNT HAS TO BE OF THIS LAUNCH, IN ONE PROCESS. instances_at() counts every pid in the buffer, and
+# every phase before this one also launched the app, so a line from an earlier phase's process reads as a
+# second instance and the red blames the app for the harness. Run 48937872566 is that case: the count was
+# 2 while the artifacts show the app in pid 6919 at 05:50:35 and pid 7077 at 05:50:38, two launches, and
+# the failure message asserted "in one pid" - a fact the counter never measured. Scoped to the pid that
+# answered this launch, and the pids are printed so the number can be checked against them instead of
+# taken on trust. A real double create inside one process still counts 2 here and still reds.
+SETTLED_PID=$(pid_now)
+instances_of_pid() { # pid: the app's own instance lines from that one process
+  log | awk -v p="$1" '$3 == p && $4 == p' | grep -cE ' [IWEF] ruu +: onCreate start$'
+}
+SETTLED_INSTANCES=$(instances_of_pid "$SETTLED_PID")
+SETTLED_PIDS=$(log | grep -E ' [IWEF] ruu +: onCreate start$' | awk '{print $3}' | sort -u | tr '\n' ' ')
+say "cold start on a settled display: $SETTLED_INSTANCES activity instance(s) in pid $SETTLED_PID; the log's instance lines name pid(s): ${SETTLED_PIDS:-none}"
+as_check "a cold start on a settled display builds one activity instance" "a cold start on a settled display built $SETTLED_INSTANCES activity instance(s) in pid $SETTLED_PID, and the log's instance lines name pid(s) ${SETTLED_PIDS:-none}, so the double create is inside one process and belongs to the app" [ "$SETTLED_INSTANCES" = "1" ]
 
 # Every assertion above announces itself when it passes, and this is the number the script expects
 # (42 since the inset correction became its own assertion in the steady-state phase):
