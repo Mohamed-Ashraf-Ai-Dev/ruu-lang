@@ -79,6 +79,22 @@ as usable with a fallback, not as load-bearing.
 
 ## Missing
 
+- **The standard library is close to a Kotlin-shaped one, and the number that says so is small.**
+  The size is not the answer: 419 registered natives across 23 modules (420 registry names less the
+  one internal `net::_fetch_raw`; 18 of the 420 are the wasm surface and 401 are the public
+  surface), plus the Ruu-source modules under `compiler/stdruu`. "Close to Kotlin"
+  was turned into a count by writing five small programs a person plausibly writes in Kotlin, twice -
+  a Kotlin reference and a working Ruu program, the Ruu one run - and recording what Ruu made the
+  author do that Kotlin does not, with the file and line. The answer is **eleven gaps over five
+  programs**: two missing functions (`groupBy`, a pattern/whitespace `split`), two missing generic
+  parameters, four places where a construct takes more statements, and three ownership rules that
+  change the shape of the code. Dates came out level (10 lines each side, same answers); collection
+  pipelines are level because `iter::` is a full lazy pipeline and `colls::` adds 57 more.
+  The two gaps that matter are the same feature twice: `Map` is fixed at `string -> int64` (`StrMap`
+  at `string -> string`) and `concurrent::` is fixed at `int64` payloads, so a `Map<string, float64>`
+  becomes a scaled integer and a worker returning a struct becomes a hand-rolled channel. That is a
+  language item rather than a library one, and it is the honest answer to "comparable to Kotlin": the
+  surface is, and the type system's reach into two collections and the concurrency runtime is not.
 - **No debugger.** There are no breakpoints, stepping, watch values or variable inspection.
   `--emit-ir` and `--emit-ir=raw` show the IR, and a trap names its file, line and column;
   that is the whole debugging story.
