@@ -256,6 +256,12 @@ export const SIGNATURES = {
   'net::https_get': { params: ['string'], ret: 'Result<string>' },
   'net::http_post': { params: ['string', 'string'], ret: 'Result<string>' },
   'net::http_get_ms': { params: ['string', 'int64'], ret: 'Result<string>' },
+  // The two-budget calls: the connect budget covers the connect and any TLS handshake, the read
+  // budget the reply, and a call that runs out says which phase - net::connect_timeout or
+  // net::read_timeout - so a program can retry a slow accept without waiting out a dead server.
+  'net::http_get_timeouts': { params: ['string', 'int64', 'int64'], ret: 'Result<string>' },
+  'net::https_get_timeouts': { params: ['string', 'int64', 'int64'], ret: 'Result<string>' },
+  'net::http_post_timeouts': { params: ['string', 'string', 'int64', 'int64'], ret: 'Result<string>' },
   'net::http_post_ms': { params: ['string', 'string', 'int64'], ret: 'Result<string>' },
   // Internal to compiler/stdruu/http.ruu: the raw reply as bytes, with no judgement about the
   // status, the framing or the encoding. Not part of the public surface, so the registry count

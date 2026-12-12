@@ -136,8 +136,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 410 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
-img 8, io 7, json 23, math 41, mz 18, net 17, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sdl 7,
+function. 413 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
+img 8, io 7, json 23, math 41, mz 18, net 20, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sdl 7,
 sql 24, string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -419,7 +419,20 @@ the value they pass on. The wait is set on the socket for that request (`SO_RCVT
 `SO_SNDTIMEO`, with a non-blocking connect under a poll on the same deadline), so it covers the
 connect, the send and the reply together, and a server that trickles bytes cannot hold a call open
 past it. A call that runs out of its wait fails with `std::timeout`, and the message says how long
-it waited, in milliseconds. There is no server, no redirect following and no
+it waited, in milliseconds.
+
+`net::http_get_timeouts(url, connect_ms, read_ms)`, `net::https_get_timeouts(url, connect_ms,
+read_ms)` and `net::http_post_timeouts(url, body, connect_ms, read_ms)` take the two budgets
+separately. The connect budget bounds the connect and any TLS handshake; the read budget starts when
+the connection is up, so a server that was slow to accept has not spent the program's patience for
+the reply. A call that runs out says which phase: `net::connect_timeout` (no connection within
+connect_ms) or `net::read_timeout` (connected, but the reply did not finish within read_ms). Both
+budgets are 1 to 600000 ms, checked before any socket opens, and the one-budget calls above keep
+`std::timeout` for the whole call so nothing that matches that code today starts seeing another. The
+connect half is implemented on all three backends that have sockets and its budget is enforced the
+same way; it is not covered by a test, because a sandbox has no address that swallows a SYN - a
+refused port fails at once with `net::connect` and an unroutable one with `net::connect` too, so the
+read budget is the half `tests/net_timeouts_split.test.js` can make run out. There is no server, no redirect following and no
 header access. A program can reach no host unless the run names it: `--net-allow=host[,host]` on
 `ruu run`, `ruu test` and `ruu build` (the list is baked into a built program, like `--fs-root`).
 The default is deny: a call to any other host returns `Err` with code `net::denied` and opens no

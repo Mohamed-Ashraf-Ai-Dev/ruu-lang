@@ -3518,6 +3518,9 @@ const STD_NATIVES = {
   'net::http_post_ms': { c: 'ruu_std_net_http_post_ms', args: ['ptr', 'ptr', 'i64'], ret: 'ptr' },
   // Internal to compiler/stdruu/http.ruu, not part of the public surface: the raw reply as bytes.
   'net::_fetch_raw': { c: 'ruu_std_net_fetch_raw', args: ['ptr', 'ptr', 'ptr', 'i64'], ret: 'ptr' },
+  'net::http_get_timeouts': { c: 'ruu_std_net_http_get_timeouts', args: ['ptr', 'i64', 'i64'], ret: 'ptr' },
+  'net::https_get_timeouts': { c: 'ruu_std_net_https_get_timeouts', args: ['ptr', 'i64', 'i64'], ret: 'ptr' },
+  'net::http_post_timeouts': { c: 'ruu_std_net_http_post_timeouts', args: ['ptr', 'ptr', 'i64', 'i64'], ret: 'ptr' },
   'net::dns_resolve': { c: 'ruu_std_net_dns_resolve', args: ['ptr'], ret: 'ptr' },
   'net::tcp_connect': { c: 'ruu_std_net_tcp_connect', args: ['ptr', 'i64'], ret: 'ptr' },
   'net::tcp_send': { c: 'ruu_std_net_tcp_send', args: ['i64', 'ptr'], ret: 'ptr' },
@@ -20460,7 +20463,12 @@ static const br_x509_class ruu_x509_vtable = {
 // reply is read in one place instead of once per backend.
 // accept_gzip is 1 only for the http module's raw transport, which decodes the reply. The string
 // api passes 0: it returns the body as text, so it must never invite an encoding it cannot undo.
-static char* net_fetch_raw(const char* method, const char* url, const char* body, long long timeout_ms, int accept_gzip, unsigned char** out, size_t* outn) {
+// connect_ms bounds the connect (and a TLS handshake) and read_ms bounds everything after it, so a
+// program can give a slow-to-answer server a long budget without also giving a dead one a long time
+// to accept. split_codes picks the codes: the calls that take two budgets report which phase ran out
+// (net::connect_timeout, net::read_timeout), and the single-wait calls keep std::timeout exactly as
+// they were, because a program matching that code today must not start seeing a new one.
+static char* net_fetch_raw(const char* method, const char* url, const char* body, long long connect_ms, long long read_ms, int accept_gzip, int split_codes, unsigned char** out, size_t* outn) {
   const char* p = url;
   char scheme[32]; size_t sl = 0;
   if (!((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z'))) return std_err("net::bad_url", "the url must look like http://host[:port]/path");
@@ -20532,7 +20540,7 @@ static char* net_fetch_raw(const char* method, const char* url, const char* body
   hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
   struct addrinfo* res = NULL;
   net_fd_t fd = NET_BAD_FD; int timedout = 0;
-  long long deadline = net_now_ms() + timeout_ms;
+  long long connect_deadline = net_now_ms() + connect_ms;
   if (!net_sys_init()) { free(req); free(pbuf); return net_err("net::connect", "could not initialize sockets for %s:%d", host, port); }
   if (getaddrinfo(host, pstr, &hints, &res) == 0) {
     for (struct addrinfo* a = res; a && fd == NET_BAD_FD; a = a->ai_next) {
@@ -20541,7 +20549,7 @@ static char* net_fetch_raw(const char* method, const char* url, const char* body
       (void)net_nonblock(s);
       int c = connect(s, a->ai_addr, a->ai_addrlen);
       if (c != 0 && (net_would_block() || net_again())) { // POSIX: EINPROGRESS; Windows: WSAEWOULDBLOCK
-        int w = net_wait(s, POLLOUT, deadline);
+        int w = net_wait(s, POLLOUT, connect_deadline);
         if (w == 0) { timedout = 1; net_sock_close(s); continue; }
         int se = 0; socklen_t sz = sizeof se;
         if (w < 0 || getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&se, &sz) != 0 || se != 0) { net_sock_close(s); continue; }
@@ -20554,13 +20562,19 @@ static char* net_fetch_raw(const char* method, const char* url, const char* body
   }
   if (fd == NET_BAD_FD) {
     free(req);
-    if (timedout) { snprintf(g_net_msg, sizeof g_net_msg, "no complete response within %lld ms", timeout_ms); return std_err("std::timeout", g_net_msg); }
+    if (timedout) {
+      if (split_codes) { snprintf(g_net_msg, sizeof g_net_msg, "no connection within %lld ms", connect_ms); return std_err("net::connect_timeout", g_net_msg); }
+      snprintf(g_net_msg, sizeof g_net_msg, "no complete response within %lld ms", read_ms); return std_err("std::timeout", g_net_msg);
+    }
 #if defined(_WIN32)
     { char cb[300]; snprintf(cb, sizeof cb, "could not connect to %s:%d (WSAGetLastError %d)", host, port, WSAGetLastError()); return std_err("net::connect", cb); }
 #endif
     return net_err("net::connect", "could not connect to %s:%d", host, port);
   }
-  net_set_wait(fd, deadline - net_now_ms());
+  // The read budget starts when the connection is up, not when the call started: a server that took
+  // most of the connect budget to accept has not spent the program's patience for the reply.
+  long long deadline = net_now_ms() + read_ms;
+  net_set_wait(fd, read_ms);
   int failed = 0;
   size_t sent = 0;
 #ifdef RUU_NET_TLS
@@ -20582,12 +20596,13 @@ static char* net_fetch_raw(const char* method, const char* url, const char* body
     if (!tls_entropy(seed, sizeof seed)) { free(iobuf); net_sock_close(fd); free(req); return std_err("net::tls", "no OS entropy for TLS"); }
     br_ssl_engine_inject_entropy(&sc.eng, seed, sizeof seed);
     br_ssl_engine_set_buffer(&sc.eng, iobuf, BR_SSL_BUFSIZE_BIDI, 1);
-    g_tls_deadline = deadline;
+    g_tls_deadline = connect_deadline; // the handshake is part of connecting
     if (!br_ssl_client_reset(&sc, ip_host ? NULL : host, 0)) { failed = 1; }
     else br_sslio_init(&ioc, &sc.eng, fd_low_read, (void*)(intptr_t)fd, fd_low_write, (void*)(intptr_t)fd);
   }
   if (use_tls && !failed) {
     if (br_sslio_write_all(&ioc, req, (size_t)rl) < 0 || br_sslio_flush(&ioc) < 0) failed = 1;
+    g_tls_deadline = deadline; // the handshake is done; what is left is the reply
   } else if (!use_tls)
 #endif
   while (sent < (size_t)rl) {
@@ -20606,7 +20621,11 @@ static char* net_fetch_raw(const char* method, const char* url, const char* body
   int toobig = 0;
   while (!failed) {
     int w = net_wait(fd, POLLIN, deadline);
-    if (w == 0) { net_sock_close(fd); free(buf); snprintf(g_net_msg, sizeof g_net_msg, "no complete response within %lld ms", timeout_ms); return std_err("std::timeout", g_net_msg); }
+    if (w == 0) {
+      net_sock_close(fd); free(buf);
+      if (split_codes) { snprintf(g_net_msg, sizeof g_net_msg, "no complete reply within %lld ms", read_ms); return std_err("net::read_timeout", g_net_msg); }
+      snprintf(g_net_msg, sizeof g_net_msg, "no complete response within %lld ms", read_ms); return std_err("std::timeout", g_net_msg);
+    }
     if (w < 0) { failed = 1; break; }
     if (n + 65536 > bcap) { bcap *= 2; buf = (unsigned char*)realloc(buf, bcap); }
 #ifdef RUU_NET_TLS
@@ -20658,10 +20677,10 @@ static char* net_fetch_raw(const char* method, const char* url, const char* body
 // The string api the public net:: functions promise: the body of a 2xx reply as text, and a
 // stable error code for everything else. The bytes come from net_fetch_raw above; every
 // judgement about them is here.
-static char* net_call(const char* method, const char* url, const char* body, long long timeout_ms) {
+static char* net_call_split(const char* method, const char* url, const char* body, long long connect_ms, long long read_ms, int split_codes) {
   unsigned char* buf = NULL;
   size_t n = 0;
-  char* early = net_fetch_raw(method, url, body, timeout_ms, 0, &buf, &n);
+  char* early = net_fetch_raw(method, url, body, connect_ms, read_ms, 0, split_codes, &buf, &n);
   if (early) return early;
   size_t at = 0; int found = 0;
   for (size_t i = 0; i + 3 < n; i++) if (buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10) { at = i; found = 1; break; }
@@ -20700,12 +20719,24 @@ static char* net_call(const char* method, const char* url, const char* body, lon
 // bad wait is std::bad_arg and never a silent fall back to the 10 second default.
 #define RUU_NET_WAIT_OK(ms) ((ms) >= 1 && (ms) <= 600000)
 static char* net_bad_wait(void) { return std_err("std::bad_arg", "the timeout must be a whole number of milliseconds from 1 to 600000"); }
+static char* net_call(const char* method, const char* url, const char* body, long long timeout_ms) {
+  return net_call_split(method, url, body, timeout_ms, timeout_ms, 0);
+}
 char* ruu_std_net_http_get(const char* url) { return net_call("GET", url, NULL, NET_TIMEOUT_MS); }
 char* ruu_std_net_https_get(const char* url) { return net_call("GET", url, NULL, NET_TIMEOUT_MS); }
 char* ruu_std_net_http_post(const char* url, const char* body) { return net_call("POST", url, body, NET_TIMEOUT_MS); }
 char* ruu_std_net_http_get_ms(const char* url, int64_t ms) { if (!RUU_NET_WAIT_OK(ms)) return net_bad_wait(); return net_call("GET", url, NULL, (long long)ms); }
 char* ruu_std_net_https_get_ms(const char* url, int64_t ms) { if (!RUU_NET_WAIT_OK(ms)) return net_bad_wait(); return net_call("GET", url, NULL, (long long)ms); }
 char* ruu_std_net_http_post_ms(const char* url, const char* body, int64_t ms) { if (!RUU_NET_WAIT_OK(ms)) return net_bad_wait(); return net_call("POST", url, body, (long long)ms); }
+// The two-budget calls: connect_ms bounds the connect and any TLS handshake, read_ms bounds the
+// reply, and the code says which one ran out - net::connect_timeout or net::read_timeout - so a
+// program can retry a server that is slow to accept without also waiting out a dead one for the
+// reply, and can give a slow report a long budget without giving a black hole a long time to answer.
+// The one-budget calls above keep std::timeout for the whole call, unchanged.
+#define RUU_NET_WAITS_OK(c, r) (RUU_NET_WAIT_OK(c) && RUU_NET_WAIT_OK(r))
+char* ruu_std_net_http_get_timeouts(const char* url, int64_t connect_ms, int64_t read_ms) { if (!RUU_NET_WAITS_OK(connect_ms, read_ms)) return net_bad_wait(); return net_call_split("GET", url, NULL, (long long)connect_ms, (long long)read_ms, 1); }
+char* ruu_std_net_https_get_timeouts(const char* url, int64_t connect_ms, int64_t read_ms) { if (!RUU_NET_WAITS_OK(connect_ms, read_ms)) return net_bad_wait(); return net_call_split("GET", url, NULL, (long long)connect_ms, (long long)read_ms, 1); }
+char* ruu_std_net_http_post_timeouts(const char* url, const char* body, int64_t connect_ms, int64_t read_ms) { if (!RUU_NET_WAITS_OK(connect_ms, read_ms)) return net_bad_wait(); return net_call_split("POST", url, body, (long long)connect_ms, (long long)read_ms, 1); }
 // The raw reply for the http module: bytes, status line and headers included, exactly as they
 // arrived. The method is one of GET and POST, and a GET has no body whatever the caller passed.
 char* ruu_std_net_fetch_raw(const char* method, const char* url, const char* body, int64_t ms) {
@@ -20714,7 +20745,7 @@ char* ruu_std_net_fetch_raw(const char* method, const char* url, const char* bod
   else if (strcmp(method, "POST") != 0) return std_err("std::bad_arg", "the method must be GET or POST");
   unsigned char* buf = NULL;
   size_t n = 0;
-  char* e = net_fetch_raw(method, url, body, (long long)ms, 1, &buf, &n);
+  char* e = net_fetch_raw(method, url, body, (long long)ms, (long long)ms, 1, 0, &buf, &n);
   if (e) return e;
   char* out = (char*)malloc(8 + n);
   if (!out) { free(buf); return std_err("std::bad_alloc", "out of memory holding the reply"); }
