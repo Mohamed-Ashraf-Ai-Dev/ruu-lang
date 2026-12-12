@@ -44,12 +44,15 @@ Every refusal is a log that would still produce these numbers and not be a measu
     short and neither is the cost of the change;
   - a baseline of zero: frames that cost nothing are frames that did not draw;
   - a full window of frames that never came back to the baseline: the change is longer than the window;
-  - a regeneration with no window behind it, or a window handed over with no regeneration: the count of
-    regenerations is asserted against the wrapper's own counters (surfsets and surfwins, printed on the
-    frame line), not against a number of events the drive believed it caused. A program can only
-    regenerate for a window it can draw into, so one regeneration per window handed over is the
-    property; a second regeneration with no window behind it is the runtime bumping the generation
-    itself, which is what ruu_gfx_egl_up did until fa0b12d;
+  - a regeneration with no window behind it: the count of regenerations is asserted against the
+    wrapper's own counters (surfsets and surfwins, printed on the frame line), not against a number of
+    events the drive believed it caused. A program can only regenerate for a window it can draw into,
+    so a second regeneration with no window behind it is the runtime bumping the generation itself,
+    which is what ruu_gfx_egl_up did until fa0b12d;
+  - a regeneration at a size that is not the size of the window the wrapper handed over: the app drew
+    into a stale surface. This is an ordering, read off surfwin_w/surfwin_h on the first frame after the
+    change against the dims on the change line, and it is what replaced counting windows - a display
+    size change hands over two windows before one regeneration and is correct;
   - more uploads than frames, or more canvas bytes than one canvas per frame: the same frame's canvas
     went to the GPU twice, which is the double work the upload counters exist to catch.
 tests/regen-summary.sh drives each of those through this file and has to see it refuse.
@@ -65,6 +68,10 @@ PERF = re.compile(
     r"shadow hits=(\d+) builds=(\d+) entries=(\d+) build_ms=(\d+) mask_ms=(\d+) blur_ms=(\d+)")
 BLIT = re.compile(r"blitcalls (\d+) blitbytes (\d+)")
 SURF = re.compile(r"surfsets (\d+) surfwins (\d+)")
+# The size of the window the wrapper last handed over, printed on the frame line from 48934216793 on.
+# It is what turns the count of windows into an ordering: the app regenerated at the size of the window
+# it was given, or it did not.
+WIN = re.compile(r"surfwin_w (\d+) surfwin_h (\d+)")
 SPLIT = re.compile(r"blitsplit (?:builds (\d+)/(\d+) )?(?:setup (\d+) )?texspec (\d+) upload (\d+) draw (\d+) swap (\d+)")
 WINDOW = 15
 PRE = 5
@@ -88,6 +95,7 @@ def main(argv):
     pre, post = [], []
     saw_blit = False   # whether this log carries the upload counters at all (added at fa0b12d)
     saw_surf = False   # whether it carries the wrapper's surface counters (added after it)
+    saw_win = False    # whether it carries the size of the window it handed over (added after those)
     saw_split = False  # whether it carries the blit's four-way microsecond split
     segs = []          # one list of frames per surface regeneration, in the order they happened
     for line in lines:
@@ -118,6 +126,9 @@ def main(argv):
         u = SURF.search(line)
         if u:
             saw_surf = True
+        w = WIN.search(line)
+        if w:
+            saw_win = True
         sp = SPLIT.search(line)
         if sp:
             saw_split = True
@@ -126,6 +137,7 @@ def main(argv):
                  mask_ms=int(p.group(10)), blur_ms=int(p.group(11)),
                  blitcalls=int(b.group(1)) if b else 0, blitbytes=int(b.group(2)) if b else 0,
                  surfsets=int(u.group(1)) if u else 0, surfwins=int(u.group(2)) if u else 0,
+                 winw=int(w.group(1)) if w else 0, winh=int(w.group(2)) if w else 0,
                  prog_builds=int(sp.group(1) or 0) if sp else 0,
                  prog_builds_total=int(sp.group(2) or 0) if sp else 0,
                  setup_us=int(sp.group(3) or 0) if sp else 0,
@@ -244,27 +256,41 @@ def main(argv):
                          "window), so something else bumped the generation - ruu_gfx_egl_up did until "
                          "fa0b12d, and a counter the handler's own response can bump is not a signal "
                          "about the event")
-            if wins > 1:
-                # KNOWN FALSE POSITIVE, kept red on purpose until it can be replaced by something that
-                # has been seen to fail on the real defect. A display size change delivers a surface
-                # twice - the new size, then after relayout - so wins == 2 with one regeneration is
-                # correct behaviour: both windows arrived BEFORE the regeneration, and the app drew
-                # into the newest one. Run 48926987186 proves which window it used, in the app's own
-                # words: "regen different size (display 720x1600) ... dims 720x1323 logical 661", which
-                # is the new surface at the new display size, not the 1080x2063 window it had before.
-                #
-                # The property that makes the bug impossible is an ORDERING - the last regeneration
-                # happened after the last window hand-off, at that window's size - and this line tests
-                # a COUNT. Replacing it needs the window's dimensions, and the wrapper's counter line
-                # carries surfsets and surfwins only; no line in this log says how big the window it
-                # handed over was. So the replacement is blocked on one field, not on an opinion, and
-                # until it exists this red fires on a resize run that behaved correctly.
+            # The property that makes the stale-surface bug impossible is an ORDERING, and it is
+            # measured here directly: the app regenerates at the size of the window the wrapper handed
+            # over, and the first frame it draws carries that window's size. Two windows before one
+            # regeneration - a display size change delivers the surface twice - is then simply correct,
+            # and a regeneration at the size the app already had while the wrapper has already handed
+            # over a different one is the bug, whether one window arrived or three.
+            #
+            # Run 48934216793 is the evidence this rests on, in the app's and the wrapper's own words
+            # side by side, on all three cases: "surfwin_w 720 surfwin_h 1323" against "dims 720x1323",
+            # "surfwin_w 1080 surfwin_h 2063" against "dims 1080x2063", "surfwin_w 1080 surfwin_h 2123"
+            # against "dims 1080x2123". tests/regen-summary.sh case 19 is the same log with dims set to
+            # the previous window and the frame's window set to the new one, which this refuses.
+            #
+            # The count is kept for a log that carries the wrapper's counters but not the window's size,
+            # because a check that cannot run must not pass quietly: on such a log this red still fires
+            # and names the field it is missing rather than going green on an older build.
+            first_after = seg[0] if seg else None
+            if first_after is not None and saw_win and first_after["winw"] > 0:
+                got = regens[idx]["dims"]
+                want = f"{first_after['winw']}x{first_after['winh']}"
+                if got != want:
+                    sys.exit(f"::error::{label}: change {idx + 1} regenerated at {got} while the window "
+                             f"the wrapper had handed over is {want}, so the app drew into a surface that "
+                             "is not the one it was given. The regeneration has to follow the last "
+                             "hand-off and be at that window's size")
+                print(f"::notice::{label}: change {idx + 1} regenerated at {got}, which is the size of the "
+                      f"window the wrapper had handed over ({wins} window(s) in {sets} surface call(s)), "
+                      "so the regeneration answers the newest window and not an older one")
+            elif wins > 1:
                 sys.exit(f"::error::{label}: the wrapper handed over {wins} windows before change "
-                         f"{idx + 1} and the app regenerated once. On a display size change two "
-                         "windows before one regeneration is correct (see the note in this file), and "
-                         "this check cannot tell that case from the defect because the window's "
-                         "dimensions are not logged: replace it with the ordering assertion once the "
-                         "wrapper reports the size of the window it hands over")
+                         f"{idx + 1} and the app regenerated once, and this log does not carry the size "
+                         "of the window it handed over (no surfwin_w/surfwin_h on its frame lines), so "
+                         "the ordering cannot be checked here: a display size change hands over two "
+                         "windows before one regeneration, which is correct, and a count cannot tell "
+                         "that case from the defect. Re-run on a build that prints the window's size")
         elif idx == 0:
             print(f"::notice::{label}: this log carries no surfsets/surfwins counters (they landed after "
                   "fa0b12d), so how many windows the wrapper handed over is unrecorded here and the "

@@ -38,6 +38,9 @@ frame() {
   if [ -n "${8:-}" ]; then up=" blitcalls $8 blitbytes $9"; fi
   if [ -n "${10:-}" ]; then sf=" surfsets $10 surfwins ${11:-0}"; fi
   if [ -n "${12:-}" ]; then sf="$sf blitsplit builds ${17:-0}/${18:-0} setup ${12:-0} texspec ${13:-0} upload ${14:-0} draw ${15:-0} swap ${16:-0}"; fi
+  # surfwin_w/surfwin_h, the size of the window the wrapper last handed over, on the frame line from
+  # 48934216793 on. A case that carries them is a case the ordering assertion applies to.
+  if [ -n "${19:-}" ]; then sf="$sf surfwin_w ${19:-0} surfwin_h ${20:-0}"; fi
   printf '12-10 08:32:58.903  2069  2194 I ruu     : masrofy perf input 0 paint %s blit %s frame %s t 0 shadow hits=9 builds=%s entries=7 build_ms=%s mask_ms=%s blur_ms=%s%s%s screen 0\n' \
     "$2" "$3" "$1" "${7:-12}" "$4" "$5" "$6" "$up" "$sf"
 }
@@ -243,6 +246,51 @@ case_ "a change that kept the canvas is priced as a present, not a rebuild" "$D/
 case_ "a change that says kept while charging a canvas call is refused" "$D/keeplie.txt" refuse \
   'says the canvas was kept and charges 41 ms'
 
+# framew N PAINT BLIT BUILD_MS MASK_MS BLUR_MS SURFSETS SURFWINS BLITCALLS BLITBYTES WINW WINH
+# A frame that carries the wrapper's surface counters and the size of the window it last handed over.
+# blitcalls and blitbytes are CUMULATIVE, as the app prints them, so a case has to give them the way the
+# app would: the same value on the frames before the change, and one call and one canvas more after it.
+framew() {
+  frame "$1" "$2" "$3" "$4" "$5" "$6" 12 "$9" "${10}" "$7" "$8" "" 0 0 0 0 0 0 "${11}" "${12}"
+}
+
+# 19. THE DEFECT THE ORDERING ASSERTION EXISTS FOR, and the case the old count could not see: the app
+#     regenerated at the size it already had, while the wrapper had already handed over the new window.
+#     dims is the OLD window and the first frame after the change carries the NEW one, so the app drew
+#     into a stale surface. Two windows behind one regeneration, which is also the shape a correct
+#     resize produces - that is exactly why a count of windows could never separate the two.
+{ framew 100 116 16 429 45 377 1 1 1 8912160 1080 2063
+  framew 101 116 16 429 45 377 1 1 1 8912160 1080 2063
+  framew 102 117 15 429 45 377 1 1 1 8912160 1080 2063
+  regen 5 1080x2063 687 6
+  framew 103 400 180 1394 45 377 3 3 2 17824320 720 1323
+} > "$D/stale.txt"
+case_ "a regeneration at the previous window's size is refused" "$D/stale.txt" refuse \
+  'regenerated at 1080x2063 while the window the wrapper had handed over is 720x1323'
+
+# 20. the same two windows and one regeneration, on a log that says which window they were: the app
+#     regenerated at 720x1323 and the window it was handed is 720x1323, so it answered the newest window
+#     and this is the shape run 48934216793 logged on all three resize cases. Accepted, where the count
+#     check refused it.
+{ framew 100 116 16 429 45 377 1 1 1 8912160 1080 2063
+  framew 101 116 16 429 45 377 1 1 1 8912160 1080 2063
+  framew 102 117 15 429 45 377 1 1 1 8912160 1080 2063
+  regen 5 720x1323 661 124
+  framew 103 400 180 1394 45 377 3 3 2 12722400 720 1323
+} > "$D/resize.txt"
+case_ "a regeneration at the new window's size is accepted with two windows behind it" "$D/resize.txt" ok \
+  'regenerated at 720x1323, which is the size of the window the wrapper had handed over'
+
+# 21. a log with the wrapper's counters and no window size - a build from before the field - still has to
+#     be refused when it hands over more than one window, because a check that cannot run must not go
+#     green. It names the field it is missing instead of asserting an ordering it cannot see.
+{ baseline
+  regen 5 1080x2138 712 3
+  frame 103 400 180 1394 45 377 12 1 "$CANVAS" 3 2
+} > "$D/twowinold.txt"
+case_ "more than one window with no window size in the log is still refused" "$D/twowinold.txt" refuse \
+  'does not carry the size of the window it handed over'
+
 echo
-echo "regen-summary: $ran ran, expected 18, $failed failed"
+echo "regen-summary: $ran ran, expected 21, $failed failed"
 [ "$failed" -eq 0 ] || exit 1
