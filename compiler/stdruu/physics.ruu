@@ -1373,6 +1373,12 @@ pub fn set_allow_sleep(w: &mut World, id: int64, on: bool) -> bool {
 
 pub fn wake(w: &mut World, id: int64) -> bool {
   if !valid(w, id) { return false; }
+  // The counters are what a caller reads to decide whether to keep stepping, so a wake moves them here
+  // rather than at the next step: a body that was asleep is awake from the moment this returns.
+  if w.bodies[id as uint64].sleeping && w.bodies[id as uint64].inv_mass > 0.0 {
+    w.awake_count += 1;
+    w.sleep_count -= 1;
+  }
   w.bodies[id as uint64].sleeping = false;
   w.bodies[id as uint64].sleep_time = 0.0;
   // A quiet window that starts here starts from where the body is now, not from wherever it was when
