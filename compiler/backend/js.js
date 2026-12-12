@@ -1472,7 +1472,7 @@ class Generator {
       // zip:: has a real implementation here (node's zlib for the streams, a stable Err for the
       // archive calls), so it routes to zipCall and not to the native-only list.
       if (String(t.fn).startsWith('mz::')) return `R.zipCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
-      if (String(t.fn).startsWith('img::') || String(t.fn).startsWith('text::') || String(t.fn).startsWith('sql::') || String(t.fn).startsWith('ffi::')) return `R.nativeCall(${JSON.stringify(t.fn)}, ${this.where(e.callee)})`;
+      if (String(t.fn).startsWith('img::') || String(t.fn).startsWith('text::') || String(t.fn).startsWith('sql::') || String(t.fn).startsWith('ffi::') || String(t.fn).startsWith('rx::')) return `R.nativeCall(${JSON.stringify(t.fn)}, ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('testing::')) return `R.testingCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('string::')) return `R.strCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('float::')) return `R.floatCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;

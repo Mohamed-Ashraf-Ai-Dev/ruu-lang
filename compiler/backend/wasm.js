@@ -22,7 +22,7 @@ import { sourceDir as sourceDirOf } from './js.js';
 import { wasmHtml } from './wasm_html.js';
 import { ruuWasmImports } from './wasm_host.js';
 
-const { Generator, RUU_RT_C, findZig, fsDefines, fsRootDef, capDefines, minizWasmArchive, minizUses, MINIZ_INC } = llvmInternals;
+const { Generator, RUU_RT_C, findZig, fsDefines, fsRootDef, capDefines, minizWasmArchive, minizUses, MINIZ_INC, pcre2WasmArchive, pcre2Uses, PCRE2_INC } = llvmInternals;
 
 // The four harnesses below all decide "the reader of this stream is gone" in order to end a run at
 // 141. They are emitted text, so they cannot import the compiler: the predicate's own source
@@ -381,7 +381,14 @@ export default {
       if (minizUses(ll) && !minizLib) {
         throw new UnsupportedByBackend('wasm', null, 'this program uses zip:: and the vendored miniz archive for wasm32-wasi could not be built or found: run compiler/backend/vendor/miniz/build.sh (it needs zig), or drop the zip:: calls');
       }
-      writeFileSync(join(dir, 'ruu_rt.c'), (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + fsRootDef(opts) + capDefines(opts) + (minizLib ? '#define RUU_MINIZ 1\n' : '') + RUU_RT_C);
+      // PCRE2 is the second vendored archive the wasm backend links, and for the same reason: it is
+      // portable C with no OS dependency, so the same sources that serve the host and the phone are
+      // built for wasm32-wasi and a pattern compiles to the same behaviour on all three.
+      const pcre2Lib = pcre2Uses(ll) ? pcre2WasmArchive() : null;
+      if (pcre2Uses(ll) && !pcre2Lib) {
+        throw new UnsupportedByBackend('wasm', null, 'this program uses regex:: and the vendored PCRE2 archive for wasm32-wasi could not be built or found: run compiler/backend/vendor/pcre2/build.sh (it needs zig), or drop the regex:: calls');
+      }
+      writeFileSync(join(dir, 'ruu_rt.c'), (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + fsRootDef(opts) + capDefines(opts) + (minizLib ? '#define RUU_MINIZ 1\n' : '') + (pcre2Lib ? '#define RUU_PCRE2 1\n' : '') + RUU_RT_C);
       // A compiler that dies (a signal, usually the out-of-memory kill on a function with very many
       // locals) or fails must reach the user as a build refusal that names the step, the signal and
       // a memory hint, not as an internal error.
@@ -396,7 +403,7 @@ export default {
       // -Os on both compiles: a game-sized module is 24% smaller than at -O1 (131468 to 99816 bytes) and
       // the wasm conformance column and the four-way game suites are identical at either level.
       cc(['-Os', '-c', 'program.ll', '-o', 'program.o']);
-      cc(['-Os', ...(minizLib ? ['-I', MINIZ_INC] : []), '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
+      cc(['-Os', ...(minizLib ? ['-I', MINIZ_INC] : []), ...(pcre2Lib ? ['-I', PCRE2_INC] : []), '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
       // A program with export fn is a reactor: no _start, the host calls _initialize and then
       // ruu_main once, and the exports stay callable afterwards.
       // 16 MiB of stack inside 32 MiB of initial memory. The stack is the reason the initial memory
@@ -409,7 +416,7 @@ export default {
       const reactor = gen.exportList.length > 0 || gen.externList.length > 0;
       // -s drops the DWARF sections and the name section: they were 92% of a game-sized wasm (1.57 MB of
       // 1.71 MB) and 98% of hello world. `--mode=debug` keeps them. Code and data are the same either way.
-      cc(['program.o', 'ruu_rt.o', ...(minizLib ? [minizLib] : []), `-Wl,-z,stack-size=${stackMb * 1048576}`, `-Wl,--initial-memory=${initialMb * 1048576}`, '-Wl,--max-memory=2147483648', ...(reactor ? ['-mexec-model=reactor', '-Wl,--export=__stack_pointer', '-Wl,--export=ruu_rt_depth_get', '-Wl,--export=ruu_rt_depth_set', '-Wl,--export=ruu_rt_heap_taken'] : []), ...(opts.mode === 'debug' ? [] : ['-s']), '-o', 'program.wasm']);
+      cc(['program.o', 'ruu_rt.o', ...(minizLib ? [minizLib] : []), ...(pcre2Lib ? [pcre2Lib] : []), `-Wl,-z,stack-size=${stackMb * 1048576}`, `-Wl,--initial-memory=${initialMb * 1048576}`, '-Wl,--max-memory=2147483648', ...(reactor ? ['-mexec-model=reactor', '-Wl,--export=__stack_pointer', '-Wl,--export=ruu_rt_depth_get', '-Wl,--export=ruu_rt_depth_set', '-Wl,--export=ruu_rt_heap_taken'] : []), ...(opts.mode === 'debug' ? [] : ['-s']), '-o', 'program.wasm']);
       if (opts.target === 'html') {
         return {
           backend: this.id,
