@@ -20456,7 +20456,9 @@ static const br_x509_class ruu_x509_vtable = {
 // success with *out/*outn set, an error Result otherwise. net_call below adds the checks the
 // string api promises; net::_fetch_raw hands the same bytes to compiler/stdruu/http.ruu, so the
 // reply is read in one place instead of once per backend.
-static char* net_fetch_raw(const char* method, const char* url, const char* body, long long timeout_ms, unsigned char** out, size_t* outn) {
+// accept_gzip is 1 only for the http module's raw transport, which decodes the reply. The string
+// api passes 0: it returns the body as text, so it must never invite an encoding it cannot undo.
+static char* net_fetch_raw(const char* method, const char* url, const char* body, long long timeout_ms, int accept_gzip, unsigned char** out, size_t* outn) {
   const char* p = url;
   char scheme[32]; size_t sl = 0;
   if (!((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z'))) return std_err("net::bad_url", "the url must look like http://host[:port]/path");
@@ -20518,6 +20520,7 @@ static char* net_fetch_raw(const char* method, const char* url, const char* body
   size_t cap = o + strlen(method) + strlen(hosthdr) + bl + 300;
   char* req = (char*)malloc(cap);
   int rl = snprintf(req, cap, "%s %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: ruu\r\nConnection: close\r\n", method, pbuf, hosthdr);
+  if (accept_gzip) rl += snprintf(req + rl, cap - (size_t)rl, "Accept-Encoding: gzip\r\n");
   if (body) rl += snprintf(req + rl, cap - (size_t)rl, "Content-Type: text/plain; charset=utf-8\r\nContent-Length: %zu\r\n", bl);
   rl += snprintf(req + rl, cap - (size_t)rl, "\r\n");
   if (bl) { memcpy(req + rl, body, bl); rl += (int)bl; }
@@ -20656,7 +20659,7 @@ static char* net_fetch_raw(const char* method, const char* url, const char* body
 static char* net_call(const char* method, const char* url, const char* body, long long timeout_ms) {
   unsigned char* buf = NULL;
   size_t n = 0;
-  char* early = net_fetch_raw(method, url, body, timeout_ms, &buf, &n);
+  char* early = net_fetch_raw(method, url, body, timeout_ms, 0, &buf, &n);
   if (early) return early;
   size_t at = 0; int found = 0;
   for (size_t i = 0; i + 3 < n; i++) if (buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10) { at = i; found = 1; break; }
@@ -20709,7 +20712,7 @@ char* ruu_std_net_fetch_raw(const char* method, const char* url, const char* bod
   else if (strcmp(method, "POST") != 0) return std_err("std::bad_arg", "the method must be GET or POST");
   unsigned char* buf = NULL;
   size_t n = 0;
-  char* e = net_fetch_raw(method, url, body, (long long)ms, &buf, &n);
+  char* e = net_fetch_raw(method, url, body, (long long)ms, 1, &buf, &n);
   if (e) return e;
   char* out = (char*)malloc(8 + n);
   if (!out) { free(buf); return std_err("std::bad_alloc", "out of memory holding the reply"); }
