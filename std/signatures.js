@@ -303,6 +303,32 @@ export const SIGNATURES = {
   'sql::last_insert_id': { params: ['int64'], ret: 'Result<int64>' },
   'sql::libversion': { params: [], ret: 'string' },
 
+  // ---- zip: gzip, zlib and raw deflate (vendored miniz; host, wasm and android) ----
+  // The mz:: names are the engine calls compiler/stdruu/zip.ruu is written on; a program calls
+  // zip::gzip and friends, which default the level and turn the codes into Results. Level 0-10
+  // (0 stores, 6 is the default, 9 the best). gunzip reads a gzip OR a zlib container, because
+  // miniz sniffs the header: the HTTP Content-Encoding: gzip case and the zlib body PNG carries
+  // both go through one call. Every decompression is capped at 256 MiB of output.
+  'mz::gzip': { params: ['bytes', 'int64'], ret: 'Result<bytes>' },
+  'mz::gunzip': { params: ['bytes'], ret: 'Result<bytes>' },
+  'mz::zlib': { params: ['bytes', 'int64'], ret: 'Result<bytes>' },
+  'mz::deflate': { params: ['bytes', 'int64'], ret: 'Result<bytes>' },
+  'mz::inflate': { params: ['bytes'], ret: 'Result<bytes>' },
+  // A zip archive: a reader handle over an archive held as bytes, and a writer that builds one.
+  // Handles are int64 (> 0). read answers Err(zip::too_large) when the entry's DECLARED size is
+  // over the ceiling, before anything is decompressed.
+  'mz::open': { params: ['bytes'], ret: 'Result<int64>' },
+  'mz::count': { params: ['int64'], ret: 'int64' },
+  'mz::name': { params: ['int64', 'int64'], ret: 'string' },
+  'mz::size': { params: ['int64', 'int64'], ret: 'int64' },
+  'mz::find': { params: ['int64', 'string'], ret: 'int64' },
+  'mz::read': { params: ['int64', 'int64'], ret: 'Result<bytes>' },
+  'mz::close': { params: ['int64'], ret: 'int64' },
+  'mz::create': { params: [], ret: 'Result<int64>' },
+  'mz::add': { params: ['int64', 'string', 'bytes'], ret: 'Result<int64>' },
+  'mz::finish': { params: ['int64'], ret: 'Result<bytes>' },
+  'mz::abort': { params: ['int64'], ret: 'int64' },
+
   // ---- image decode (vendored stb_image; PNG + JPEG; llvm backend only) ----
   'img::decode': { params: ['bytes'], ret: 'int64' },
   'img::width': { params: ['int64'], ret: 'int64' },
