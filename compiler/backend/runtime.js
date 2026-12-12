@@ -3609,19 +3609,26 @@ const procArgv = (v) => {
     return x;
   });
 };
-// A program name with no slash that is not on PATH comes back from node as EACCES in some
-// environments and ENOENT in others, while posix_spawnp says ENOENT; probing PATH turns that into
-// one answer. Only the capture path uses this today: process::run and process::spawn keep their
-// existing mapping, because changing what they answer is a decision for the owner of the output.
-function missingOnPath(prog) {
-  if (prog.includes('/')) return false;
-  const dirs = String(process.env.PATH || '').split(':');
+// Whether a program can be started, answered the same way on every backend: a name on no PATH
+// directory is missing, a file that exists and cannot be executed is denied, and node's own
+// EACCES-for-a-missing-name quirk is not allowed to decide which of those a program hears.
+function probeProgram(prog) {
+  const fs = nodeRequire('node:fs');
+  const path = nodeRequire('node:path');
+  const withSlash = prog.includes('/');
+  const dirs = withSlash ? [''] : String(process.env.PATH || '').split(':').filter(Boolean);
+  let sawFile = false;
   for (const d of dirs) {
-    if (!d) continue;
-    try { nodeRequire('node:fs').accessSync(nodeRequire('node:path').join(d, prog), nodeRequire('node:fs').constants.X_OK); return false; } catch { /* keep looking */ }
+    const full = withSlash ? prog : path.join(d, prog);
+    try {
+      fs.accessSync(full, fs.constants.F_OK);
+      sawFile = true;
+      try { fs.accessSync(full, fs.constants.X_OK); return 'ok'; } catch { /* exists, not executable */ }
+    } catch { /* not here */ }
   }
-  return true;
+  return sawFile ? 'denied' : 'missing';
 }
+
 const procStartError = (prog, e) => {
   const code = e && e.code;
   if (code === 'ENOENT') return errRes('process::not_found', `no such program: ${prog}`);
@@ -3638,7 +3645,12 @@ const processNatives = {
     if (!caps.includes('spawn')) throw new BadArg('process::denied', 'process::run needs the capability: run with --cap=spawn');
     const a = procArgv(argv);
     const r = nodeRequire('node:child_process').spawnSync(a[0], a.slice(1), { stdio: 'inherit' });
-    if (r.error) return procStartError(a[0], r.error);
+    if (r.error) {
+      const p = probeProgram(a[0]);
+      if (p === 'missing') return errRes('process::not_found', `no such program: ${a[0]}`);
+      if (p === 'denied') return errRes('process::denied', `not allowed to run ${a[0]}`);
+      return procStartError(a[0], r.error);
+    }
     if (r.signal) return okRes(BigInt(procSignal(r.signal)));
     return okRes(BigInt(r.status === null ? 0 : r.status));
   }),
@@ -3662,7 +3674,12 @@ const processNatives = {
     if (!Number.isInteger(wait) || wait < 1 || wait > 600000) throw new BadArg('std::bad_arg', 'the wait must be a whole number of milliseconds from 1 to 600000');
     const r = nodeRequire('node:child_process').spawnSync(a[0], a.slice(1), { encoding: 'buffer', timeout: wait, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 });
     if (r.error && r.error.code === 'ETIMEDOUT') return errRes('process::timeout', `the child did not finish within ${wait} ms and was killed`);
-    if (r.error) { if (missingOnPath(a[0])) return errRes('process::not_found', `no such program: ${a[0]}`); return procStartError(a[0], r.error); }
+    if (r.error) {
+      const p = probeProgram(a[0]);
+      if (p === 'missing') return errRes('process::not_found', `no such program: ${a[0]}`);
+      if (p === 'denied') return errRes('process::denied', `not allowed to run ${a[0]}`);
+      return procStartError(a[0], r.error);
+    }
     const code = r.status === null ? procSignal(r.signal) : r.status;
     const out = Buffer.from(r.stdout ?? []), er = Buffer.from(r.stderr ?? []);
     const packed = Buffer.alloc(24 + out.length + er.length);

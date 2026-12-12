@@ -669,14 +669,21 @@ refused it), `process::failed`, and `std::bad_arg` for an empty argv or a wait o
 A child killed by a signal reports 128 + the signal number, the same number the other calls report.
 
 The two streams are read together, so a child writing a lot to both cannot deadlock the capture: the
-test pushes 200 KB down each pipe. On the native targets the child gets `SIGPIPE` back at its default,
-because this process ignores it (a socket write must be an EPIPE the code can see) and an ignored
-disposition survives `exec` - without that, a child writing to a closed pipe prints its own complaint
-into the captured stream.
+test pushes 200 KB down each pipe.
 
-A missing program answers `process::not_found` on all three backends here, which is why this path
-probes PATH: node reports `EACCES` for a name that is not on PATH in some environments, where
-`posix_spawnp` says `ENOENT`. `process::run` and `process::spawn` keep their own mapping.
+EVERY child this runtime starts gets `SIGPIPE` back at its default, `process::run` and `process::spawn`
+included, and it is one helper in the C so it cannot drift: this process ignores `SIGPIPE` (a socket
+write must be an EPIPE the code can see, not a death) and an ignored disposition survives `exec`, so
+without that a child writing to a closed pipe got EPIPE and printed "yes: standard output: Broken
+pipe" where a shell would have let it die quietly. That leak was in every child any Ruu program had
+ever started.
+
+`process::run`, `process::spawn` and this capture answer the same two conditions the same way, which
+is why all three probe the filesystem before reporting: a name on no PATH directory is
+`process::not_found` (it is not installed) and a file that exists and cannot be executed is
+`process::denied` (it is there and you may not run it). node reports `EACCES` for a missing name in
+some environments where `posix_spawnp` says `ENOENT`, and copying that would tell a program the wrong
+one of those two things.
 
 Targets: the interpreter, the js backend and the native llvm targets. Android refuses `process::` at
 build time (an app cannot start another program) and wasm has no processes. Windows runs

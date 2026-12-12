@@ -19488,6 +19488,25 @@ static char* process_start_error(const char* prog, int e) {
   if (e == EACCES || e == EPERM) return process_err2("process::denied", "not allowed to run %s (%s)", prog, strerror(e));
   return process_err2("process::failed", "cannot run %s: %s", prog, strerror(e));
 }
+// Defined with the capture path below; declared here because process::run and process::spawn start
+// their child before that block is reached.
+static char* process_start_error_probed(const char* prog, int rc);
+// Every child this runtime starts goes through here, so the SIGPIPE default is restored in one place:
+// this process ignores SIGPIPE (a socket write must be an EPIPE the code can see, not a death) and an
+// ignored disposition SURVIVES exec, so without this a child writing to a closed pipe gets EPIPE and
+// prints its own complaint where a shell would have let it die quietly.
+static int process_spawn_defaults(char** a, posix_spawn_file_actions_t* fa, pid_t* out) {
+  posix_spawnattr_t attr;
+  posix_spawnattr_init(&attr);
+  sigset_t dfl;
+  sigemptyset(&dfl);
+  sigaddset(&dfl, SIGPIPE);
+  posix_spawnattr_setsigdefault(&attr, &dfl);
+  posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF);
+  int rc = posix_spawnp(out, a[0], fa, &attr, a, environ);
+  posix_spawnattr_destroy(&attr);
+  return rc;
+}
 // NULL on success with *pid set; otherwise the Err value to hand back.
 static char* process_start(const char* v, int64_t* pid) {
   if (vec_len_of(v) == 0) return std_err("std::bad_arg", "argv must not be empty: argv[0] is the program to run");
@@ -19501,9 +19520,9 @@ static char* process_start(const char* v, int64_t* pid) {
   if (h == -1) return process_start_error(prog, e);
   *pid = (int64_t)h;
 #else
-  pid_t p; int rc = posix_spawnp(&p, a[0], NULL, NULL, a, environ);
+  pid_t p; int rc = process_spawn_defaults(a, NULL, &p);
   free(a);
-  if (rc != 0) return process_start_error(prog, rc);
+  if (rc != 0) return process_start_error_probed(prog, rc);
   *pid = (int64_t)p;
 #endif
   return NULL;
@@ -19540,15 +19559,26 @@ char* ruu_std_process_run(const char* v, const char* file, int32_t line, int32_t
 #if !defined(_WIN32)
 #include <poll.h>
 #include <fcntl.h>
-// A name with no slash that is on no PATH directory is not_found, whatever the spawn call reported:
-// an unreadable PATH directory answers EACCES for a program that does not exist, and the other two
-// backends say not_found for the same call. Only the capture path uses this; process::run and
-// process::spawn keep their existing mapping.
-static int process_missing_on_path(const char* prog) {
-  if (strchr(prog, '/')) return 0;
+#include <poll.h>
+#include <fcntl.h>
+// The captured-stream ceiling, per stream, and a close that tolerates a descriptor already gone.
+#define RUU_PROC_CAP (8 * 1024 * 1024)
+static void proc_close(int* fd) { if (*fd >= 0) { close(*fd); *fd = -1; } }
+// Whether a program can be started: 0 it can, 1 no such program, 2 it exists and cannot be executed.
+// A name with no slash that is on no PATH directory is missing, whatever the spawn call reported - an
+// unreadable PATH directory answers EACCES for a program that does not exist, and copying that would
+// tell a program "you may not run this" about a program that is not installed. A file that IS there
+// and is not executable is the other condition, and a program acts differently on each.
+static int process_probe(const char* prog) {
+  int with_slash = strchr(prog, '/') != NULL;
   const char* path = getenv("PATH");
+  if (with_slash) {
+    if (access(prog, F_OK) != 0) return 1;
+    return access(prog, X_OK) == 0 ? 0 : 2;
+  }
   if (!path) return 0;
   const char* p = path;
+  int saw_file = 0;
   while (*p) {
     const char* e = p; while (*e && *e != ':') e++;
     size_t dl = (size_t)(e - p);
@@ -19556,23 +19586,21 @@ static int process_missing_on_path(const char* prog) {
       char buf[4096];
       if (dl + strlen(prog) + 2 < sizeof buf) {
         memcpy(buf, p, dl); buf[dl] = '/'; strcpy(buf + dl + 1, prog);
-        if (access(buf, X_OK) == 0) return 0;
+        if (access(buf, F_OK) == 0) { saw_file = 1; if (access(buf, X_OK) == 0) return 0; }
       }
     }
     p = *e ? e + 1 : e;
   }
-  return 1;
+  return saw_file ? 2 : 1;
 }
-// process::_run_capture: a child's stdout, its stderr and its exit code, with a deadline that
-// KILLS the child rather than abandoning it. The difference matters: a call that gives up on a
-// child and leaves it running has turned a hang into a leak, and the next program to run inherits
-// whatever the orphan is still writing.
-//
-// The reply is the packed shape the http module's transport uses: an 8-byte total length, then the
-// exit code, the stdout length and the stderr length as 8-byte little-endian words, then the two
-// streams. compiler/stdruu/proc.ruu unpacks it into an Output, so a program never sees the packing.
-#define RUU_PROC_CAP (8 * 1024 * 1024)
-static void proc_close(int* fd) { if (*fd >= 0) { close(*fd); *fd = -1; } }
+// The Err a program hears when the child could not be started, decided by the probe rather than by
+// whatever errno the spawn call happened to set.
+static char* process_start_error_probed(const char* prog, int rc) {
+  int pr = process_probe(prog);
+  if (pr == 1) return process_err2("process::not_found", "no such program: %s%s", prog, "");
+  if (pr == 2) return process_err2("process::denied", "not allowed to run %s (%s)", prog, "it exists and is not executable");
+  return process_start_error(prog, rc);
+}
 char* ruu_std_process_capture(const char* v, int64_t ms, const char* file, int32_t line, int32_t col) {
   if (!ruu_cap_has("spawn")) std_value_trap(file, line, col, "process::run_output: process::run_output needs the capability: this binary was built without the capability: rebuild with --cap=spawn (process::denied)");
   if (ms < 1 || ms > 600000) return std_err("std::bad_arg", "the wait must be a whole number of milliseconds from 1 to 600000");
@@ -19589,25 +19617,12 @@ char* ruu_std_process_capture(const char* v, int64_t ms, const char* file, int32
   posix_spawn_file_actions_adddup2(&fa, ep[1], 2);
   posix_spawn_file_actions_addclose(&fa, op[0]);
   posix_spawn_file_actions_addclose(&fa, ep[0]);
-  // SIGPIPE is ignored in this process (a socket write must be an EPIPE the code can see, not a
-  // death), and an ignored disposition SURVIVES exec, so every child inherits it. A child that
-  // writes to a closed pipe then gets EPIPE and complains instead of dying the way it would under a
-  // shell - "yes: standard output: Broken pipe" lands in the captured stream and the program reads
-  // 34 bytes that its child never meant to send. The child gets the default back.
-  posix_spawnattr_t attr;
-  posix_spawnattr_init(&attr);
-  sigset_t dfl;
-  sigemptyset(&dfl);
-  sigaddset(&dfl, SIGPIPE);
-  posix_spawnattr_setsigdefault(&attr, &dfl);
-  posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF);
   pid_t pid = 0;
-  int rc = posix_spawnp(&pid, a[0], &fa, &attr, a, environ);
-  posix_spawnattr_destroy(&attr);
+  int rc = process_spawn_defaults(a, &fa, &pid);
   posix_spawn_file_actions_destroy(&fa);
   free(a);
   proc_close(&op[1]); proc_close(&ep[1]);
-  if (rc != 0) { proc_close(&op[0]); proc_close(&ep[0]); if (process_missing_on_path(prog)) return process_err2("process::not_found", "no such program: %s%s", prog, ""); return process_start_error(prog, rc); }
+  if (rc != 0) { proc_close(&op[0]); proc_close(&ep[0]); return process_start_error_probed(prog, rc); }
   (void)fcntl(op[0], F_SETFL, fcntl(op[0], F_GETFL, 0) | O_NONBLOCK);
   (void)fcntl(ep[0], F_SETFL, fcntl(ep[0], F_GETFL, 0) | O_NONBLOCK);
   char* buf[2] = {NULL, NULL};
