@@ -136,8 +136,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 408 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
-img 8, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sdl 7,
+function. 410 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
+img 8, io 7, json 23, math 41, mz 18, net 17, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sdl 7,
 sql 24, string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -630,8 +630,8 @@ every one answers `Err(sql::unsupported_backend)`; the wasm backend refuses the 
 
 ### zip
 
-`gzip`, `gunzip`, `zlib`, `deflate`, `inflate`, plus `open`, `count`, `name`, `size`, `find`,
-`read`, `close`, `create`, `add`, `finish`, `abort` for zip archives. A program calls the module
+`gzip`, `gunzip`, `zlib`, `deflate`, `inflate`, `crc32`, `adler32`, plus `open`, `count`, `name`,
+`size`, `find`, `read`, `close`, `create`, `add`, `finish`, `abort` for zip archives. A program calls the module
 (`import zip; zip::gunzip(body)?`); the `mz::` names under it are the engine calls it is written on,
 and they are in `std/signatures.js` for the same reason `sql::` is: the module defaults the level
 and turns the codes into Results, and a program that needs a level or a handle can reach them.
@@ -657,6 +657,12 @@ is decompressed (a zip bomb is a small archive whose entry claims four gigabytes
 The archives are not committed (`build.sh` writes `libminiz-<target>.a` next to it); a missing one
 is built on first use into the per-user cache the way stb's is, and a target with no archive gets
 the build instruction instead of a linker error.
+
+`crc32` and `adler32` are the two checksums a container carries - the gzip trailer's and the zlib
+header's - exposed on their own, because verifying a download or a stored file is a thing a program
+wants without a stream around it. Both are fixed by their specification, so unlike compressed bytes
+they are comparable across backends, and `tests/zip.test.js` compares them to the published check
+values for `"123456789"` (3421780262 and 152961502) on all four.
 
 The five stream functions work on all four backends: the interpreter and the js backend run node's
 zlib, a different encoder of the same format, so their compressed bytes are not identical to
@@ -1047,6 +1053,24 @@ is the body as text, `Err("http::not_utf8")` when it is not UTF-8, because a bod
 a zip is not text and a mangled string would hide that. `get(url)`, `get_ms(url, ms)`,
 `post(url, body)` and `post_ms(url, body, ms)` are the same reply over a socket, the wait in whole
 milliseconds (the plain two wait 10 seconds).
+
+`body_text` decodes a `Content-Encoding: gzip` body through `zip::gunzip` instead of handing the
+compressed bytes back as text; `body_text_decoded` is the same function under its explicit name, and
+`httpmsg::body_text` is still the strict reader for a program that already has the bytes and wants
+them untouched. The transport asks for gzip (`Accept-Encoding: gzip` on the request `net::_fetch_raw`
+builds) and this decodes it, so the two halves match; `net::http_get` and the rest of the string api
+send no `Accept-Encoding`, because they return the body as text and have no way to undo a compressed
+one. `tests/http_gzip_live.test.js` runs a server that records the header it received, so that claim
+is about the wire. The flag is a parameter of the three request builders - the llvm C, the js
+runtime and `std/network.js` - which is a hand-maintained set: a fourth builder has to set it too, or
+that backend must not claim the encoding.
+
+THERE IS NO SIZE LIMIT ON THE DECODED BODY. A small reply can decompress to a very large one, and a
+stream can be built to decompress to more than the machine has; `zip::gunzip` allocates what the
+stream asks for, and the 256 MiB ceiling `zip` documents is the archive reader's, not this one. A
+caller reading a body from a host it does not trust should check the decoded length before it keeps
+it. A limit here was considered and left out: it would be a number chosen by the library rather than
+by the program, and it would change what an existing caller gets.
 
 Chunked transfer-encoding is decoded, so `body` is the body and not its framing: the size line may
 carry an extension, the zero chunk may carry trailers, and a body that stops without the zero chunk
