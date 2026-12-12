@@ -1,0 +1,12 @@
+// The archive calls on the interpreter and the js backend: a zip central directory is miniz's
+// reader, so zip::open answers Err(zip::unsupported_backend) there instead of a wrong answer.
+// tests/zip.test.js pins that code on both backends; the stream functions do work there.
+import zip;
+
+fn main() -> Result<()> {
+  match zip::open(binary::from_utf8("not a zip")) {
+    Ok(_) => { print("opened (wrong)"); }
+    Err(e) => { print("open -> " + e.code); }
+  }
+  return core::ok(());
+}

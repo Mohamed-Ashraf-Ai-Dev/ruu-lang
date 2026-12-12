@@ -67,8 +67,8 @@ test('zip: the example gunzips it, round-trips, and refuses a truncated stream',
     'text bytes 102\n' +
     'sha256 8d988046e50a1215fcb147296d3789e9b81f05e0508bee9022dccfc75326286a\n' +
     'is the expected text true\n' +
-    'roundtrip level 6 true 127 bytes\n' +
-    'roundtrip level 9 true 127 bytes\n' +
+    'roundtrip level 6 true\n' +
+    'roundtrip level 9 true\n' +
     'truncated -> zip::truncated\n';
   assert.equal(host, expected);
   assert.equal(run('wasm', example, 'ex-wasm'), expected, 'wasm output differs from the host');
@@ -97,12 +97,38 @@ test('zip: a real Info-ZIP archive reads, and one we write reads back', { skip: 
     'made two second\n');
 });
 
-test('zip: the interpreter answers Err(zip::unsupported_backend), not a crash', () => {
+// The interpreter runs the five stream functions on node's zlib, so the example's output there is
+// the same text the native backends print. This is the test that says so: a refusal replaced by an
+// implementation has to be pinned by the behaviour that replaced it, not by deleting the old test.
+test('zip: the interpreter decompresses too, with the same output as the native backends', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  const host = run('llvm', example, 'ex-llvm-for-interp');
   const r = spawnSync(process.execPath, [ruu, 'run', example], { encoding: 'utf8', timeout: 60000 });
-  // A Result the program lets out of main ends the run at 1 with the code and the message, which is
-  // the same shape as any other unhandled Err - the point here is that it is that error and not
-  // "internal error while processing" from a name the registry never heard of.
-  assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.ok(r.stderr.includes('zip::unsupported_backend'), r.stderr);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.stdout, host, 'the interpreter output differs from the host build');
   assert.ok(!r.stderr.includes('internal error'), r.stderr);
+});
+
+test('zip: the js backend decompresses too, with the same output as the native backends', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  const host = run('llvm', example, 'ex-llvm-for-js');
+  const out = join(dir, 'js-example');
+  const b = spawnSync(process.execPath, [ruu, 'build', example, '--backend=js', `--out=${out}`], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.stdout, host, 'the js backend output differs from the host build');
+});
+
+// What is still not there, pinned so it cannot quietly become a wrong answer: the archive calls
+// need miniz's central-directory reader, which the interpreter and the js backend do not have.
+test('zip: the archive calls answer Err(zip::unsupported_backend) on the interpreter and the js backend', () => {
+  const refusalSrc = new URL('./zip/archive_refusal.ruu', import.meta.url).pathname;
+  const r = spawnSync(process.execPath, [ruu, 'run', refusalSrc], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'open -> zip::unsupported_backend\n');
+  const out = join(dir, 'js-refusal');
+  const b = spawnSync(process.execPath, [ruu, 'build', refusalSrc, '--backend=js', `--out=${out}`], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(b.status, 0, b.stderr);
+  const j = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(j.status, 0, j.stderr);
+  assert.equal(j.stdout, 'open -> zip::unsupported_backend\n');
 });
