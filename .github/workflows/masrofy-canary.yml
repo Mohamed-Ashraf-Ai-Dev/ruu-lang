@@ -45,16 +45,24 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Snapshot the dispatches that already exist, so the run this job reports on is the run this
+          # job started. Taking the newest run instead would pick up a build somebody else dispatched a
+          # moment earlier, and then this canary would assert a sha against the wrong artifact.
+          before=$(gh run list --workflow=masrofy.yml --branch=masrofy-app --event=workflow_dispatch \
+            --limit=20 --json databaseId --jq '[.[].databaseId]')
           gh workflow run masrofy.yml --ref masrofy-app \
             -f build_ref="$DELIVERY_COMMIT" \
             -f expect_sha256="$DELIVERY_SHA256"
-          # The dispatch is asynchronous and gives back no id, so poll for the run it started.
+          # The dispatch is asynchronous and gives back no id, so poll for an id that was not there before.
           run_id=""
           for i in $(seq 1 30); do
             sleep 10
+            # shellcheck disable=SC2016  # $before here is a jq variable, not a shell one
             run_id=$(gh run list --workflow=masrofy.yml --branch=masrofy-app --event=workflow_dispatch \
-              --limit=1 --json databaseId,createdAt --jq '.[0].databaseId')
-            [ -n "$run_id" ] && break
+              --limit=20 --json databaseId \
+              --jq --argjson before "$before" '[.[].databaseId] - $before | .[0] // empty')
+            if [ -n "$run_id" ]; then break; fi
+            echo "poll $i of 30: the dispatch has produced no run yet"
           done
           if [ -z "$run_id" ]; then
             echo "::error::the dispatch started no run, so this canary measured nothing"
@@ -90,7 +98,7 @@ jobs:
           # compare this run with the last one without opening two logs.
           {
             echo "--- toolchain"
-            grep -hoE 'ndk;[0-9.]+' "$log" | sort -u | sed 's/^/ndk: /' || true
+            grep -hoE 'ndk-version: [A-Za-z0-9.]+' "$log" | sort -u | sed 's/^/ndk: /' || true
             grep -hoE 'Image: ubuntu-[0-9.]+' "$log" | sort -u | sed 's/^/runner image: /' || true
             echo "--- bytes"
             grep -hoE 'APK sha256 [0-9a-f]{64}' "$log" | sort -u || true
