@@ -229,6 +229,77 @@ jobs:
   # The required check depends on this job: test (node ${{ matrix.node }}) lists workflows in its
   # needs and its Gate step fails when needs.workflows is not success. A lint job that a merge does
   # not have to pass is decoration.
+  # THE SEVEN PINNED LEAK SUITES, ON PUSH ONLY, IN THEIR OWN JOB.
+  #
+  # They were in no list and no workflow at all, and that was wrong in a narrower way than it looked:
+  # tools/test-lanes.mjs builds the lane pool from every tests/*.test.js without its own job, so these
+  # already run on every pull_request. What was missing is the PUSH path - and smoke.txt is not where
+  # they belong, because its header says it holds the suites that finish in 20 seconds and one of
+  # these takes 44 on a quiet machine. A fast path made slow is a fast path people stop reading.
+  #
+  # The numbers in these suites are PINS: a moved pin FAILS when the number gets worse (a leak came
+  # back) and ANNOUNCES itself when it gets better (a leak shrank), because a silent improvement is
+  # how a pin becomes a lie - the test keeps passing while measuring a tree that no longer matches it.
+  # The announce half is not implemented yet: every pin compares exactly today, so a better number
+  # fails too. That is the next commit, and it is why this job exists separately - the rule lives
+  # with the suites, not inside a runner list.
+  leak-fixtures:
+    name: leak fixtures (node 22)
+    # A push to main is the gap this closes. workflow_dispatch is admitted for one reason: a job that
+    # can only be run by landing on main is a job nobody can prove before it lands, and a green that
+    # never ran this job is exactly the defect it exists to catch. It stays off pull_request, where
+    # the lane pool already runs these seven.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # The same rule as the other installs: verify the artifact you got, not the one you asked
+          # for. ZIG_VERSION keys the vendored archive cache, so a different zig is stale in the way
+          # that links wrongly later instead of failing here.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: The seven pinned leak suites
+        env:
+          # Without this the suites fail rather than skip: each one asserts zig is present, because
+          # it is the only regression guard for its free and a silent skip is how the guard dies.
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -euo pipefail
+          set -o pipefail
+          suites=(tests/leak_tuple.test.js tests/leak_struct_fields.test.js tests/leak_field_store.test.js
+                  tests/leak_outer_store.test.js tests/leak_elem_copy.test.js tests/leak_reassign.test.js
+                  tests/leak_zero.test.js)
+          # THE SEVEN ARE NAMED RATHER THAN GLOBBED, and the list is checked against the tree, because
+          # that is the both-directions rule in miniature: a glob over tests/leak_*.test.js would
+          # silently shrink if one were renamed, and an explicit name that no longer exists is caught
+          # here instead of running six suites and reporting success. A name that is not in the tree
+          # is a failure, not a silent skip.
+          for f in "${suites[@]}"; do
+            [ -f "$f" ] || { echo "::error::$f is named by this job and is not in the tree"; exit 1; }
+          done
+          echo "suites: ${#suites[@]}"
+          node --test --test-reporter=tap "${suites[@]}" 2>&1 | tee "$RUNNER_TEMP/leak-fixtures.tap"
+
+      - name: Skip gate
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/leak-fixtures.tap"
+
   workflows:
     name: workflow files (actionlint)
     runs-on: ubuntu-latest
