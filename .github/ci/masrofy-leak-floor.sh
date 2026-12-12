@@ -178,9 +178,14 @@ fi
 [ "$EARLY_GC" -gt 0 ] || fail "$LABEL: the wrapper performed no collection at the early floor point, so that figure is a heap the collector had not finished with"
 [ "$LATE_GC" -gt 0 ] || fail "$LABEL: the wrapper performed no collection at the late floor point, so that figure is a heap the collector had not finished with"
 if [ "$DELTA" -gt "$FLOOR_BAND_KB" ]; then
-  fail "$LABEL: the floor rose $DELTA kB across the run (early $EARLY_FLOOR kB at frame 400, late $LATE_FLOOR kB at frame 800, each 200 frames after a collection), over the declared band of $FLOOR_BAND_KB kB: memory is still held after a collection that was not held after the earlier one, which is what a leak does"
+  fail "$LABEL: the floor rose $DELTA kB across the run (early $EARLY_FLOOR kB in the hold at frame 200, late $LATE_FLOOR kB in the hold at frame 600, both with the frame loop stopped), over the declared band of $FLOOR_BAND_KB kB: memory is still held that was not held earlier, which is what a leak does"
 fi
 if [ "$PEAK" -gt "$PEAK_BOUND_KB" ]; then
   fail "$LABEL: the peak region space over the run was $PEAK kB, over the declared bound of $PEAK_BOUND_KB kB taken from $PEAK_BOUND_SOURCE: the heap grew past what this app was measured to reach, whether or not a collection would have taken it back"
 fi
+# WHAT A GREEN DOES NOT SAY, in the green's own words. The band is a detection floor: a leak that retains
+# less than $FLOOR_BAND_KB kB between the two holds passes this, so a green is "no leak above $DETECT_KB a
+# frame", never "no leak". Said here rather than in a commit message, because the green is what gets quoted.
+DETECT_KB=$(( FLOOR_BAND_KB / 400 ))
 echo "PASS floor: $LABEL held its floor across the run (early $EARLY_FLOOR kB, late $LATE_FLOOR kB, delta $DELTA kB inside the declared band of $FLOOR_BAND_KB kB) and stayed under the declared peak of $PEAK_BOUND_KB kB (measured $PEAK kB, bound from $PEAK_BOUND_SOURCE)"
+echo "floor: this green means no leak that retains more than $FLOOR_BAND_KB kB over the 400 frames between the holds, i.e. above about $DETECT_KB kB a frame. A leak smaller than that passes this assertion, so this is not a statement that the app does not leak"

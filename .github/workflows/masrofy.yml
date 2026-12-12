@@ -858,12 +858,19 @@ jobs:
           MODE=measure APK="$FLOOR_LEAK_APK" PKG=com.moashraf.masrofy.floorleak LABEL=leak \
             bash .github/ci/masrofy-leak-floor.sh
 
-      # THE ASSERTION, with both allowances declared from run 48952694475 and naming it. That run measured
-      # the clean probe at 35,496 kB early and 35,684 kB late - a movement of 188 kB over 400 frames - and the
-      # probe with a retained leak at 37,172 kB and 40,764 kB, a movement of 3,592 kB. So the band is 1,024 kB:
-      # 5.4 times the clean tree's own movement and 3.5 times below the leak's, and it is a number that exists
-      # because two builds were measured, not because a build had to pass. The peak bound is 40,000 kB against
-      # the clean run's 35,684 kB at the same 800 frames, 12 per cent above it.
+      # THE ASSERTION, with both allowances declared from measured runs and naming them. Run 48952694475 read
+      # the clean probe at 35,496 kB early and 35,684 kB late - a movement of 188 kB over the 400 frames between
+      # the holds - and the probe with a retained leak at 37,172 kB and 40,764 kB, a movement of 3,592 kB.
+      #
+      # FLOOR_BAND_KB 512: 2.7 times the clean tree's own movement and seven times below the leak's. It was
+      # 1,024 first, which is 5.4 times the clean movement, and the reason to tighten it is that the band IS
+      # the detection floor: at 512 the assertion catches a leak above about 1.28 kB a frame, and the step
+      # prints that sentence beside every green so nobody reads one as "no leak".
+      #
+      # PEAK_BOUND_KB 37,000: the same probe's own heap at 800 frames read 35,536 kB in run 48949263522 and
+      # 35,684 kB in 48952694475, a spread of 148 kB between two runs. The headroom is 1,316 kB, 8.9 times
+      # that spread, and what is allowed to sit in it is run-to-run variation of the same probe and nothing
+      # else - a build whose heap at 800 frames is 1.3 MB larger than this one has changed.
       #
       # Both arms run: the clean probe has to pass, and the probe built from a tree with a leak in its draw
       # path has to be REFUSED. An assertion nobody has seen fire is not evidence, so a green on the leak arm
@@ -873,9 +880,9 @@ jobs:
         env:
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072
           SHOTS: shots
-          FLOOR_BAND_KB: "1024"
-          PEAK_BOUND_KB: "40000"
-          PEAK_BOUND_SOURCE: "the clean probe's own peak of 35,684 kB at 800 frames in run 48952694475"
+          FLOOR_BAND_KB: "512"
+          PEAK_BOUND_KB: "37000"
+          PEAK_BOUND_SOURCE: "the clean probe's own heap at 800 frames read 35,536 kB in run 48949263522 and 35,684 kB in run 48952694475, a spread of 148 kB between two runs, so 37,000 kB is 1,316 kB above the higher of them and 8.9 times that spread"
         run: |
           set -uo pipefail
           bash .github/ci/emu-boot.sh
