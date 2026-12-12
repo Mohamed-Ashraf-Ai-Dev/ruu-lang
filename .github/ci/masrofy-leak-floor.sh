@@ -61,6 +61,47 @@ if [ "$MODE" = "assert" ]; then
   [ -n "${PEAK_BOUND_SOURCE:-}" ] || fail "PEAK_BOUND_SOURCE is empty: a peak bound has to name the run it was measured from, or it is a guessed allowance wearing a number"
 fi
 
+# ---- the host window: whether this run can judge retention at all ----
+#
+# THE FLOOR READING IS NOT A PURE FUNCTION OF THE LEAK. On the fast hosts the clean floor read 148 to 172 kB
+# and the leaking probe 3,576 to 3,592; on the one slow host (run 48960698207, app frame 54 ms against 36, 37
+# and 38) the clean floor read -3,052 kB and the leak's own retention compressed to 512 kB, roughly sevenfold.
+# So a band fixed on fast-host numbers is a fast-host band, and on a slow host it has a seventh of its margin
+# and a falling floor can hide a leak in the other direction entirely.
+#
+# The repair is NOT a band that scales with the host: that needs a compression factor, there is one slow run,
+# and fitting a scale to one observation is how a threshold stops meaning anything. Instead the host decides
+# WHETHER THE RUN MAY JUDGE. Outside the window this step refuses with the reason; inside it the band applies.
+#
+# The window is set from the five runs that exist, measured on the app itself - the drive step's own home-screen
+# paint p50 in the same run - because that number is printed by every probe run already: 36, 37, 38, 47 and 54 ms.
+# Those five are in two groups with nothing between 38 and 47, so the window is not fitted to one outlier: a
+# baseline of 37 and a ceiling of 42 keeps all three fast runs with 4 ms of headroom, sits in the empty gap, and
+# excludes the two slow ones by 5 and 12. If the runner starts landing in the forties routinely, this refuses
+# those runs rather than widening the band to fit them, because the band is a fast-host band and says so.
+HOST_BASELINE_MS=${HOST_BASELINE_MS:-37}
+HOST_WINDOW_MAX_MS=${HOST_WINDOW_MAX_MS:-42}
+host_p50() { # the app's own home-screen paint p50 from this run's drive step, empty if there is none
+  local f="$SHOTS/distribution.txt"
+  [ -f "$f" ] || return 1
+  local v
+  v=$(grep -o 'screen 0 frames=[0-9]* paint p50=[0-9]*' "$f" | head -1 | sed -E 's/.*p50=([0-9]+).*/\1/')
+  [ -n "$v" ] || return 1
+  echo "$v"
+}
+HOST_P50=$(host_p50) || HOST_P50=""
+if [ -z "$HOST_P50" ]; then
+  fail "$LABEL: this run cannot judge retention: it carries no app frame p50 ($SHOTS/distribution.txt), so there is no evidence of which host it landed on, and a floor read on an unknown host is not a measurement"
+fi
+echo "floor: $LABEL host window: the app's home-screen paint p50 in this run is $HOST_P50 ms, against a $HOST_BASELINE_MS ms baseline and a ceiling of $HOST_WINDOW_MAX_MS ms"
+if [ "$HOST_P50" -gt "$HOST_WINDOW_MAX_MS" ]; then
+  if [ "$MODE" = "measure" ]; then
+    echo "floor: MEASUREMENT ONLY, and this run is outside the host window ($HOST_P50 ms against the $HOST_WINDOW_MAX_MS ms ceiling): its floors are printed below and nothing on them can be judged"
+  else
+    fail "$LABEL: this run cannot judge retention: the host measured $HOST_P50 ms a frame against a $HOST_BASELINE_MS ms baseline, over the $HOST_WINDOW_MAX_MS ms ceiling, and a slow host compresses the signal by roughly sevenfold - run 48960698207 on a 54 ms host read the leak's retention at 512 kB where the fast hosts read 3,588, so a green or a red here would say nothing about the app"
+  fi
+fi
+
 PAGE_BYTES=$(adbt shell getconf PAGESIZE 2>/dev/null | tr -d '\r\n ')
 case "$PAGE_BYTES" in 4096|16384|65536) ;; *) fail "the device reports PAGESIZE '$PAGE_BYTES', which this step cannot scale from";; esac
 
@@ -75,15 +116,27 @@ wait_line() { # pid pattern seconds
   done
   return 1
 }
+# A READ THAT FAILED MUST SAY WHY. On run 48970272632 every read in the first hold came back with an
+# empty file and the step could only say "not one region-space read succeeded": adb's own error went to
+# /dev/null, and the one diagnostic this function printed was swallowed by the `v=$(read_own_heap ...)`
+# that called it. Both are fixed here - adb's stderr lands in the file, and everything this function says
+# on failure goes to stderr, which a command substitution does not capture.
 take_smaps() { # pid file
   local pid=$1 out=$2 h r try
   for try in 1 2 3; do
-    adbt shell "cat /proc/$pid/smaps 2>/dev/null | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" 2>/dev/null | tr -d '\r' > "$out"
+    adbt shell "cat /proc/$pid/smaps 2>/dev/null | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" > "$out" 2>&1
+    tr -d '\r' < "$out" > "$out.t" && mv "$out.t" "$out"
     h=$(grep -c '^[0-9a-f]' "$out" || true)
     r=$(grep -c '^Rss:' "$out" || true)
     if [ "$h" = "$r" ] && [ "$r" -gt 0 ]; then return 0; fi
   done
-  echo "floor: the read of $pid came back with $h mapping headers and $r Rss lines three times"
+  {
+    echo "floor: the read of pid '$pid' came back with $h mapping headers and $r Rss lines on three tries, over $(wc -c < "$out") byte(s). What the device said:"
+    sed -n '1,4p' "$out"
+    echo "floor: the device list at that moment was:"
+    adbt devices 2>&1 | tr -d '\r' | sed -n '1,5p'
+    echo "floor: and /proc/$pid on it is: $(adbt shell "ls -d /proc/$pid" 2>&1 | tr -d '\r' | sed -n '1,2p')"
+  } >&2
   return 1
 }
 sum_containing() { awk -v s="$2" '/^[0-9a-f]+-[0-9a-f]+ /{ keep = (index($0, s) > 0); next } /^Rss:/{ if (keep) t += $2 } END{ printf "%d", t+0 }' "$1"; }
@@ -137,7 +190,14 @@ floor_at_hold() {
     i=$((i + 1))
     sleep 0.5
   done
-  [ -n "$best" ] || fail "$LABEL: not one region-space read succeeded during the $tag window, so there is no floor"
+  if [ -z "$best" ]; then
+    log_of "$pid" > "$SHOTS/floor-$LABEL-$tag-logcat.txt" 2>&1 || true
+    {
+      echo "floor: the probe's own log over the failed $tag window, last 30 lines:"
+      tail -n 30 "$SHOTS/floor-$LABEL-$tag-logcat.txt" 2>/dev/null
+    } >&2
+    fail "$LABEL: not one region-space read succeeded during the $tag window, so there is no floor"
+  fi
   GC_SEEN=$(gc_done_count "$pid")
   FLOOR=$best
   REGION_AT_HOLD=$(read_region "$pid") || REGION_AT_HOLD=""
@@ -241,3 +301,4 @@ fi
 DETECT_KB=$(( FLOOR_BAND_KB / 400 ))
 echo "PASS floor: $LABEL held its floor across $REPEATS repeat(s) (median delta $MEDIAN kB, range $LOW to $HIGH, inside the declared band of $FLOOR_BAND_KB kB) and stayed under the declared peak of $PEAK_BOUND_KB kB (last repeat $LAST_PEAK kB, bound from $PEAK_BOUND_SOURCE)"
 echo "floor: this green means no leak that retains more than $FLOOR_BAND_KB kB over the 400 frames between the holds, i.e. above about $DETECT_KB kB a frame, and the repeats agreed to within $SPREAD kB while the host canary ranged $CANARY_LOW to $CANARY_HIGH ms a frame. A leak smaller than that passes this assertion, so this is not a statement that the app does not leak"
+echo "floor: and it is weaker on a slow host. Run 48960698207, whose app frame was 54 ms against 36 to 38 on the fast runs, read the clean floor falling 3,052 kB and the leak at 512 kB - so on a host that slow the leak's margin above this band falls from fourteen times to twice, and a falling floor can hide a leak in the other direction"
