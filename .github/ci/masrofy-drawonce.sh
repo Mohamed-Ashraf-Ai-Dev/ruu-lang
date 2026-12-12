@@ -231,15 +231,21 @@ wait_count 'splash: first frame presented, launch cover released' 1 60 || fail "
 # The status line the wrapper shows on a surface change hides itself after 6 s; wait it out so the
 # screenshot is the frame and not the frame plus a line of text.
 sleep 8
-# A fresh reading for THIS capture, from the fixture's own pid, before the screenshot is taken.
-# The tap cannot cause a draw: the fixture reads nothing from touch and only sleeps, and the app-origin
-# blit count is asserted to be exactly one for the whole run after both phases.
-ORIGIN_A=$(surface_origin first "$PID1" 10 2>"$SHOTS/origin-a.txt") \
-  || fail "no usable surface origin for the first capture: $(cat "$SHOTS/origin-a.txt")"
-origin_in_bounds "$ORIGIN_A" "$SHOTS/drawonce_first_present.png" first >/dev/null 2>"$SHOTS/origin-a-bounds.txt" \
-  || { shot drawonce_first_present; fail "$(cat "$SHOTS/origin-a-bounds.txt")"; }
+# EVIDENCE FIRST, THEN THE MEASUREMENT, THEN THE ASSERTIONS. The screenshot is taken before anything
+# in this phase can fail, so a red keeps its pixels; the origin is read after it, from the fixture's
+# own pid, which has to be read first - the first version of this block used $PID1 before it was set
+# and the refusal came back empty.
 shot drawonce_first_present
-say "first capture: surface origin y=$ORIGIN_A"
+PID1=$(pid_now)
+[ -n "$PID1" ] || fail "the app process is gone before the first capture, so the surface cannot be located or the frame attributed"
+# A fresh reading for THIS capture, from the fixture's own pid. The tap cannot cause a draw: the
+# fixture reads nothing from touch and only sleeps, and the app-origin blit count is asserted to be
+# exactly one for the whole run after both phases.
+ORIGIN_A=$(surface_origin first "$PID1" 10 2>"$SHOTS/origin-a.txt") \
+  || fail "no usable surface origin for the first capture (pid $PID1): $(cat "$SHOTS/origin-a.txt")"
+origin_in_bounds "$ORIGIN_A" "$SHOTS/drawonce_first_present.png" first >/dev/null 2>"$SHOTS/origin-a-bounds.txt" \
+  || fail "$(cat "$SHOTS/origin-a-bounds.txt")"
+say "first capture: surface origin y=$ORIGIN_A (pid $PID1)"
 DRAW1=$(ts_of 'probe: blit origin=app' 1)
 PRESENT1=$(ts_of 'splash: first frame presented, launch cover released' 1)
 ATTACH1=$(ts_of 'surface created; starting render thread' 1)
@@ -247,7 +253,7 @@ ATTACH1=$(ts_of 'surface created; starting render thread' 1)
 say "draw $DRAW1, attach $ATTACH1, present $PRESENT1"
 after "$PRESENT1" "$DRAW1" || fail "the present marker is not after the draw marker (draw $DRAW1, present $PRESENT1), so the marker does not describe this frame"
 [ "$(count_of 'probe: blit origin=app')" = "1" ] || fail "the fixture made $(count_of 'probe: blit origin=app') canvas requests before the hand-over; it is meant to make one"
-PID1=$(pid_now); [ -n "$PID1" ] || fail "the app process is gone after the first present"
+[ "$(pid_now)" = "$PID1" ] || fail "the app process changed during the first phase ($PID1 -> $(pid_now))"
 [ "$(fatal_signals)" = "0" ] || fail "the app logged a fatal signal after the first present: $(log | grep -E 'Fatal signal|SIGSEGV|SIGABRT' | tail -1)"
 
 # ---------------------------------------------------------------- 2. the surface goes away and comes back
@@ -273,7 +279,7 @@ say "hand-over attach $ATTACH2"
 # A SECOND, independent reading: the returned surface is measured again rather than assumed to sit
 # where the first one did.
 ORIGIN_B=$(surface_origin second "$PID1" 10 2>"$SHOTS/origin-b.txt") \
-  || fail "no usable surface origin for the capture after the hand-over: $(cat "$SHOTS/origin-b.txt")"
+  || fail "no usable surface origin for the capture after the hand-over (pid $PID1): $(cat "$SHOTS/origin-b.txt")"
 origin_in_bounds "$ORIGIN_B" "$SHOTS/drawonce_after_handover.png" second >/dev/null 2>"$SHOTS/origin-b-bounds.txt" \
   || fail "$(cat "$SHOTS/origin-b-bounds.txt")"
 say "second capture: surface origin y=$ORIGIN_B"
