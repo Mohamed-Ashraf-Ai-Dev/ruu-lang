@@ -709,6 +709,10 @@ one unit and returns nothing. That failure is silent - an empty result from a ca
 anything looks exactly like a cast that missed - so a probe that measures cast cost must assert its hit
 count before it measures anything.
 
+A cast returns `?RayHit`, and there is no `!= null` test for it: unwrap with `?? physics::no_ray()` and
+read the miss from `body == -1`. `no_ray()` is the same value in every place a cast can miss, so a caller
+that wants to tell a hit from a miss compares the body id, not the optional.
+
 `raycast_all` returns all of them, nearest first, as a
 `Vec<RayHit>`, and `raycast_all_mask` is the same with a layer mask: a shotgun pellet, a laser that
 passes through two enemies, a line of sight with several candidates. Both go through the same per-body
