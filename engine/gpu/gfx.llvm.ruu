@@ -7,6 +7,12 @@ extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
 extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
 
+// One canvas, because there is one framebuffer: ruu_gfx_fb_init frees and reallocates the single
+// surface behind every canvas, so a second new_canvas takes the picture out from under the first
+// and every later draw lands in the new one, silently. This flag turns that into a refusal with
+// a message instead of a blank sheet. See new_canvas.
+var canvas_made: bool = false;
+
 // gfx (android seam): same drawing code as gfx_fb.ruu; only the pixel seam differs.
 // only new_canvas, px_get, px_set, px_fill_rect, plot, checksum and ppm differ. Not for the js backend.
 // gfx: a software rasterizer in plain Ruu. A pixel buffer, shapes, bitmap text, clipping and
@@ -126,7 +132,16 @@ pub fn blend(dst: uint32, src: uint32, cover: uint32) -> uint32 {
 
 // ---- 2. the pixel seam ----
 
+
 pub fn new_canvas(w: int32, h: int32) -> Canvas {
+  // A LIMITATION, NOT A RULE: this copy has ONE framebuffer behind every canvas, so a second canvas
+  // destroys the first silently. Refused here, out loud, until canvases carry handles - a handle per
+  // canvas in the seam and every px_* call through it.
+  if canvas_made {
+    print("gfx: a second canvas was refused. This is a LIMITATION of this copy, not a rule: the GLES copy has one framebuffer behind every canvas, so a second new_canvas would silently destroy the first. Canvases with handles remove this; until then, draw into one canvas.");
+    assert(false);
+  }
+  canvas_made = true;
   assert(w > 0 && h > 0 && w <= 8192 && h <= 8192);
   assert(unsafe { ruu_gfx_fb_init(w as int64, h as int64) } == 1);
   unsafe { ruu_gfx_fb_fill(255); }
