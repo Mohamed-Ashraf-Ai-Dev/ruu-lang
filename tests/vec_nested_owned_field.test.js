@@ -65,30 +65,34 @@ function dropCalls(ir) {
   return [...ir.matchAll(/call void @(ruu_rt_vec_free[\w]*)\(ptr/g)].map((m) => m[1]);
 }
 
-test('a nested owned field in a Vec element is freed by the element walk', { timeout: 900000 }, () => {
-  const so = counter();
+// One test per fixture, so a red run reports EVERY fixture's own baseline instead of stopping at the
+// first. The counter is built once for the file.
+let SO = null;
+const counterOnce = () => (SO ??= counter());
 
-  const pin = perIteration('pin', so);
+test('pin: a nested owned field is freed by the element walk', { timeout: 900000 }, () => {
+  const pin = perIteration('pin', counterOnce());
   assert.equal(pin.blocks, 0, `pin: blocks per iteration ${pin.blocks} want 0 (was 4.00)`);
   assert.equal(pin.bytes, 0, `pin: bytes per iteration ${pin.bytes} want 0 (was 112.00)`);
   assert.ok(dropCalls(pin.ir).some((c) => /^ruu_rt_vec_free_(elems|elems_fields|deep)$/.test(c)),
     `pin: the drop reaches a walk that frees the elements, got ${dropCalls(pin.ir).join(', ')}`);
+});
 
-  // The same shape with no pushes: the three blocks are the element, the inner struct and the inner Vec
-  // header. If the shape is supported it goes flat too; a count left above zero means something survived
-  // that this test has to name before an expectation can be set.
-  const nopush = perIteration('nopush', so);
+test('nopush: the element, the inner struct and the inner Vec header go flat too', { timeout: 900000 }, () => {
+  const nopush = perIteration('nopush', counterOnce());
   assert.equal(nopush.blocks, 0, `nopush: blocks per iteration ${nopush.blocks} want 0 (was 3.00)`);
   assert.equal(nopush.bytes, 0, `nopush: bytes per iteration ${nopush.bytes} want 0 (was 48.00)`);
+});
 
-  const delta = perIteration('delta', so);
+test('delta: a second owned inner Vec is freed with the same walk', { timeout: 900000 }, () => {
+  const delta = perIteration('delta', counterOnce());
   assert.equal(delta.blocks, 0, `delta: blocks per iteration ${delta.blocks} want 0 (was 6.00)`);
   assert.equal(delta.bytes, 0, `delta: bytes per iteration ${delta.bytes} want 0 (was 208.00)`);
+});
 
-  // The control: the Vec is handed to a callee, so the proof must refuse and the shallow free must stay.
-  // It keeps leaking on purpose, and it is what catches a rule that frees every Vec of structs.
-  const escape = perIteration('escape', so);
+test('escape: a Vec handed to a callee stays on the shallow free', { timeout: 900000 }, () => {
+  const escape = perIteration('escape', counterOnce());
   assert.equal(escape.blocks, 4, `escape: blocks per iteration ${escape.blocks} want 4.00 - the proof must refuse this shape`);
-  assert.deepEqual(dropCalls(escape.ir).filter((c) => c === 'ruu_rt_vec_free').length > 0, true,
+  assert.ok(dropCalls(escape.ir).includes('ruu_rt_vec_free'),
     `escape: the drop stays on the shallow free, got ${dropCalls(escape.ir).join(', ')}`);
 });
