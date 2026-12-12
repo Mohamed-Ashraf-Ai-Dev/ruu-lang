@@ -17479,6 +17479,12 @@ ruu_egl_bool eglDestroySurface(void*, void*);
 ruu_egl_bool eglQuerySurface(void*, void*, ruu_egl_int, ruu_egl_int*);
 ruu_egl_int eglGetError(void);
 void* ANativeWindow_fromSurface(void*, void*);
+// Declared here for the same reason as ANativeWindow_fromSurface above: this runtime does not include
+// android/native_window.h, it declares the two functions it uses. ANativeWindow_getWidth/getHeight are
+// what makes the handed-over window's size readable (see g_gfx_win_w), and without these declarations
+// the Android build refuses them as implicit - run 48933657667 failed to build the APK on exactly that.
+int32_t ANativeWindow_getWidth(void*);
+int32_t ANativeWindow_getHeight(void*);
 void ANativeWindow_release(void*);
 void glViewport(int, int, int, int);
 void glClearColor(float, float, float, float);
