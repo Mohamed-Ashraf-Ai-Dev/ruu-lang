@@ -119,15 +119,26 @@ fn lig3_cp(c1: int64, c2: int64, c3: int64) -> int64 {
 // Resolves a Latin ligature pair/triple to a glyph id in `f`: the font's own cmap first
 // (works for any font that ships the ligature), then the Amiri-subset tables when the font
 // is that subset; 0 when neither has it, and the caller falls back to the base glyphs.
+// The one place a ligature codepoint is turned into a glyph, so the zero case cannot be forgotten
+// twice. lig2_cp and lig3_cp return 0 to mean "this is not a ligature", and 0 is also a codepoint:
+// asking a font for U+0000 and accepting the answer was a real bug - Carlito, Droid Sans Fallback
+// and the Noto family all map U+0000 to a glyph, so every three-character run collapsed into that
+// glyph and a label like "PHYSLAB" drew as a single letter. A zero codepoint is the sentinel, never
+// a question, so it is answered here rather than by the cmap.
+fn lig_gid(f: &ttf::Font, cp: int64) -> int64 {
+  if cp == 0 { return 0; }
+  return ttf::glyph_id(f, cp);
+}
+
 fn lig2_gid(f: &ttf::Font, c1: int64, c2: int64) -> int64 {
-  let g = ttf::glyph_id(f, lig2_cp(c1, c2));
+  let g = lig_gid(f, lig2_cp(c1, c2));
   if g > 0 { return g; }
   if amiri(f) { return liga_data::lig2(c1, c2); }
   return 0;
 }
 
 fn lig3_gid(f: &ttf::Font, c1: int64, c2: int64, c3: int64) -> int64 {
-  let g = ttf::glyph_id(f, lig3_cp(c1, c2, c3));
+  let g = lig_gid(f, lig3_cp(c1, c2, c3));
   if g > 0 { return g; }
   if amiri(f) { return liga_data::lig3(c1, c2, c3); }
   return 0;
