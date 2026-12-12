@@ -55,6 +55,29 @@ test('a module the program imports reports its own dead bindings', () => {
     'the warning names the file it is in, which is the case that decides whether this defaults');
 });
 
+test('a run prints at most ten warnings per file, and the count it leaves is exact', () => {
+  const body = ['fn main() {'];
+  for (let i = 0; i < 15; i++) body.push(`  let v${i} = ${i};`);
+  body.push('  print("done");', '}', '');
+  const p = file('many.ruu', body.join('\n'));
+  const r = ruu('run', p);
+  assert.equal(r.status, 0, r.stderr);
+  const shown = (r.stderr.match(/warning\[E0228\]/g) ?? []).length;
+  assert.equal(shown, 10, 'ten, not fifteen and not none');
+  assert.match(r.stderr, /5 more warnings in this file, not shown/, 'and the number it leaves is the number it left');
+  assert.match(r.stderr, /ruu check .*many\.ruu. lists every one/, 'and how to see them, not only how to silence them');
+  assert.equal(r.stdout, 'done\n', 'the output is still there, below the warnings');
+});
+
+test('check prints every warning, because that is the command for reading them', () => {
+  const body = ['fn main() {'];
+  for (let i = 0; i < 15; i++) body.push(`  let v${i} = ${i};`);
+  body.push('  print("done");', '}', '');
+  const r = ruu('check', file('many2.ruu', body.join('\n')));
+  assert.equal((r.stderr.match(/warning\[E0228\]/g) ?? []).length, 15);
+  assert.doesNotMatch(r.stderr, /not shown/);
+});
+
 test('the dropped-Result warning prints even with --no-warn', () => {
   const r = ruu('check', '--no-warn', file('dropped.ruu', DROPPED));
   assert.match(r.stderr, /warning\[E0235\]/);

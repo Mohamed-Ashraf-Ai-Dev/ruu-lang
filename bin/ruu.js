@@ -511,6 +511,29 @@ try {
     process.exit(2);
   }
 
+  // A run or a build prints a program's warnings above its output, at most this many per file,
+  // and then a line that carries the true number left and how to see them: a program with forty
+  // unused bindings must not print forty lines before its own output, and a cap that hides the
+  // total would be the same defect as a gate that reports success over a skip. `ruu check`
+  // prints every one, because that is the command for reading them.
+  const WARN_CAP = 10;
+  const printWarnings = (file, diagnostics) => {
+    const byFile = new Map();
+    for (const d of diagnostics) {
+      if (d.severity !== 'warning') continue;
+      const key = d.file ?? file;
+      if (!byFile.has(key)) byFile.set(key, []);
+      byFile.get(key).push(d);
+    }
+    for (const [where, list] of byFile) {
+      for (const d of list.slice(0, WARN_CAP)) console.error(render(file, d));
+      const rest = list.length - WARN_CAP;
+      if (rest > 0) {
+        console.error(`${where}: ${rest} more warning${rest === 1 ? '' : 's'} in this file, not shown; \`ruu check ${where}\` lists every one`);
+      }
+    }
+  };
+
   if (cmd === 'check' || cmd === 'run' || cmd === 'test') {
     if (!file) usage();
     if (cmd === 'check') noExtra(2, '`ruu check <file.ruu>` reads one program');
@@ -535,7 +558,7 @@ try {
     // A warning that survives the check is printed before the program runs, so it sits above
     // the output it is about instead of being lost in it. E0235 (a dropped Result) is here
     // because the program it describes can fail without saying so.
-    for (const d of r.diagnostics) if (d.severity === 'warning') console.error(render(file, d));
+    printWarnings(file, r.diagnostics);
     if (cmd === 'test') {
       const positive = (flag, fallback) => {
         const raw = flagValue(flag);
@@ -733,7 +756,7 @@ try {
     if (buildCaps.length) { for (const l of buildCaps) console.error(l); process.exit(1); }
     // The same warning the run path prints, so a program that can fail silently does not ship
     // quietly: the artifact would carry the dropped failure into whatever runs it.
-    for (const d of preloaded.diagnostics) if (d.severity === 'warning') console.error(render(file, d));
+    printWarnings(file, preloaded.diagnostics);
     const { optimized } = compileFileToIr(file, buildCtx);
     // A build produces something meant to run, so it needs an entry point. Without this the
     // js backend emitted `R.runMain(undefined)` and the artifact died with a ReferenceError
