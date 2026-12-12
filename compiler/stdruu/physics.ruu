@@ -6825,7 +6825,17 @@ pub fn load(w: &mut World, d: &Vec<float64>) -> bool {
   // Version 1 has no conveyors; version 2 adds them; version 3 adds the sleep reference position;
   // version 4 adds the pose tolerance and whether a caller owns the sleep speed.
   let ver = d[0 as uint64];
-  if ver != 1.0 && ver != 2.0 && ver != 3.0 && ver != save_version() { return false; }
+  // One guard, and "newer than the writer" is a case of it rather than a branch beside it: a save from a
+  // future writer carries a version this reader does not know, so it is refused before a single field is
+  // read. Measured, because it looked like two paths and is not one - a separate `ver > save_version()`
+  // guard was written first and removing it changed nothing, since the list below already excludes every
+  // version it could catch. A guard whose removal nothing notices is decoration, so it is not here.
+  //
+  // Version 1 is deliberately not in the list. Its encoder predates every release tag (no tag carries
+  // save or load at all), so no v1 save exists in the world and the claim to read one was never
+  // exercised by anything. tests/game/physics_save_version.ruu rejects a REAL v1 save from d66fbb87
+  // rather than asserting this paragraph.
+  if ver != 2.0 && ver != 3.0 && ver != save_version() { return false; }
   var a: int64 = 1;
   var nw = new(w.gx, w.gy);
   nw.sleep_enabled = d[a as uint64] != 0.0;
