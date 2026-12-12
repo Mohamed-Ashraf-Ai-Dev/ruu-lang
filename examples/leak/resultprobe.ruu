@@ -23,5 +23,8 @@ fn main() -> Result<()> {
     i += 1;
   }
   print("acc=" + to_string(acc));
+  // The gate proves a row iterated by finding a last line that starts with "done " and carries the n
+  // it was given, so a row cannot go green over a program that returned before the loop.
+  print("done " + mode + " " + to_string(n));
   return core::ok(());
 }
