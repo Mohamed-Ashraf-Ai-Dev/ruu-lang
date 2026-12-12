@@ -638,7 +638,10 @@ and turns the codes into Results, and a program that needs a level or a handle c
 
 The engine is miniz 3.0.2 (public domain, one amalgamation) in `compiler/backend/vendor/miniz`,
 linked by the llvm backend on the host and on both Android ABIs and by the wasm backend for
-wasm32-wasi, so host, wasm and Android run the same C. gzip is the one container miniz does not
+wasm32-wasi, so host, wasm and Android run the same C. That last column is a run and not a
+build: CI's device job runs `examples/android-zip` on an emulator and checks that the phone's
+decompressed bytes are the host build's own - 114 of them, sha256 `8d988046e50a...` (run
+48867713591). gzip is the one container miniz does not
 carry ("No support for gzip headers" in its manual), so the 10-byte header and the CRC32/ISIZE
 trailer are written and read around miniz's raw deflate, with miniz's `mz_crc32`; reading verifies
 both trailer fields, so a corrupt or truncated download fails as `Err(zip::truncated)` or
@@ -703,6 +706,11 @@ worse than a stated refusal. `tests/regex.test.js` pins both halves.
 `PCRE2_UTF` and without `PCRE2_UCP`. With UCP, `\w` would match Arabic letters on the native
 backends and not in the js backend - right on one, wrong on the other, with nothing to say so.
 `\p{L}` is the explicit way to ask for a Unicode class and it behaves the same in both engines.
+
+The Android column is the same idea on a phone: CI's device job runs `examples/android-regex` on an
+emulator and gets `records=3`, `arabic_word=true`, `arabic_w=false`, `masked=a#b#c#` - `\p{L}`
+matching Arabic while `\w` does not is `PCRE2_UCP` off in the device build exactly as it is on the
+host, which is the one result a build-verified claim could not have produced (run 48867713591).
 
 **A quantifier is written with doubled braces.** A Ruu string interpolates `{expr}`, so `\d{4}` in a
 pattern is `\d{{4}}` in source. This is the same rule that makes a diagnostic point at an

@@ -242,9 +242,12 @@ The call has to sit in an `unsafe` block: the checker refuses it anywhere else (
 `ruu run` refuses it at run time with a located `[extern]` trap that names the llvm backend
 and `--link`. docs/C_ABI.md has the argument and return rules, including how a `string`
 crosses the boundary. The standard library's own C dependencies - BearSSL for `net::https_*`,
-SQLite for `sql::`, FreeType with HarfBuzz and SheenBidi for `text::`, stb for `img::` - are
-vendored under `compiler/backend/vendor/` as sources; each directory's `build.sh` builds its
-archive through zig cc, and the archives themselves are not in the tree.
+SQLite for `sql::`, FreeType with HarfBuzz and SheenBidi for `text::`, stb for `img::`, miniz
+for `zip::` (gzip, zlib, deflate and zip archives) and PCRE2 for `regex::` - are vendored under
+`compiler/backend/vendor/` as sources; each directory's `build.sh` builds its archive through
+zig cc, and the archives themselves are not in the tree. miniz and PCRE2 are the two that also
+build for wasm32-wasi, so those two capabilities are the same C on the host, on the phone and in
+a browser.
 
 ## Examples and tests
 
