@@ -9,7 +9,7 @@ Last inventory: 413 functions across 24 `std/` modules, plus the bundled Ruu mod
 registry test in tests/stdlib_registry.test.js asserts this number, so it is a count and not an
 estimate. Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.ruu`.
 
-**Last verified against the tree at `a5471c5e`, 12 December 2026.** How: every row below was checked
+**Last verified against the tree at `519a4543`, 12 December 2026.** How: every row below was checked
 by counting the names registered for its prefix in `std/signatures.js` and the `pub fn` names in
 `compiler/stdruu/*.ruu`, then grepping the tree for each name the row claimed was absent. A row that
 says something is missing now says which search came back empty; a row that said a function was
@@ -55,6 +55,7 @@ cannot be told from a stale one.
 
 | Compression: `zip::gzip`, `zip::gunzip`, `zip::zlib`, `zip::deflate`, `zip::inflate`, the checksums `zip::crc32` and `zip::adler32` (published check values asserted on all four backends), and zip archives (`zip::open`/`zip::archive`) over the vendored miniz, linked by the llvm backend (host, both Android ABIs) and by the wasm backend, so host, wasm and Android run the same C; gzip's header and CRC32/ISIZE trailer are written and read around miniz's raw deflate because miniz has no gzip container, and a bad trailer is `zip::truncated`/`zip::bad_data` rather than wrong bytes; `MINIZ_NO_TIME` keeps the clock out so the compressed bytes are identical on every backend, which `tests/zip.test.js` compares byte for byte between host and wasm. the five stream functions work on all four backends (node's zlib on the interpreter and the js backend, a different encoder of the same format, so no test compares compressed bytes across that line), while the archive functions answer `zip::unsupported_backend` there because a zip central directory is miniz's reader; Android is proven on an emulator (CI run 48867713591 at c389a7ed, evidence artifact device-tests-evidence: gunzip bytes=114 with the host's own sha256, roundtrip=true, zip_count=2, z1.txt 6 and z2.txt 15, truncated=zip::truncated - the phone decompressed to the bytes the host build produces) | `compiler/backend/vendor/miniz`, `compiler/stdruu/zip.ruu`, `compiler/backend/llvm.js`, `compiler/backend/wasm.js`, `examples/zip/gunzip.ruu`, `tests/zip.test.js` | a84f160 |
 
+| `proc::run_output` / `proc::run_output_ms`: a child's stdout, stderr and exit code captured apart, with a deadline that kills and reaps the child (proved by the child's own marker file not appearing), 200 KB down each pipe without deadlock, `process::not_found` for a missing program on all three backends, and the child's `SIGPIPE` restored to its default so an inherited ignore does not leak a complaint into the captured stream | `compiler/stdruu/proc.ruu`, `std/process.js`, `compiler/backend/runtime.js`, `compiler/backend/llvm.js`, `tests/process_capture.test.js` | 519a4543 |
 | `http`: the whole reply instead of just a 2xx body - `Response{version, status, reason, headers, body:bytes}`, `parse`, `header`, `headers`, `body_text`, `get`, `post`, `get_ms`, `post_ms`, chunked decoded, the parser in Ruu so all backends agree. The transport is one internal native (`net::_fetch_raw`) that judges nothing; `net_call`/`httpCall`/`netCallRaw` split the same way, so the public net:: functions keep their exact behaviour | `compiler/stdruu/httpmsg.ruu`, `compiler/stdruu/http.ruu`, `std/network.js`, `compiler/backend/runtime.js`, `compiler/backend/llvm.js`, `tests/stdruu/http_parse.ruu`, `tests/network.test.js` | 2a88f95, and 01ef11a for the split: the parser is its own module (`httpmsg`), so a wasm program builds it and `http` adds the transport |
 
 ## Table provenance
@@ -84,12 +85,12 @@ two generators to agree.
 
 ### Thin, in the order I would take them
 
-- **process (2).** `run`, `spawn` and nothing else: no capture of stdout or stderr, no timeout, no
-  kill, no wait with a status. CHECKED: `grep -o "'process::[a-z_]+'" std/signatures.js` answers
-  exactly those two names, and no `process::capture`, `::kill`, `::wait` or `::output` exists
-  anywhere in `std/`, `compiler/stdruu/` or the three backend files. A program cannot supervise what
-  it starts, which is also why a program cannot yet test another program. This is the row I would
-  take first.
+- **process.** CLOSED on 12 December 2026 by `519a4543`: `proc::run_output` and `proc::run_output_ms`
+  capture both streams with the exit code, and the wait kills the child rather than abandoning it.
+  The row before this one said `run` and `spawn` were all there was, and that was true when it was
+  checked (`grep -o "'process::[a-z_]+'" std/signatures.js` answered exactly those two names). Still
+  open and named: no environment or working-directory arguments, no way to kill a child this program
+  started without a deadline, and no capture on Windows.
 - **io (7).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`.
   CHECKED: those seven and no others. No binary read or write on a file descriptor (the binary file
   paths are `fs::read_bytes`/`fs::write_bytes`, which take a path and read the whole file), and no
