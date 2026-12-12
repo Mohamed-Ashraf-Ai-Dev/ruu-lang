@@ -921,6 +921,52 @@ jobs:
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-stale.sh
 
+      # The control APK: this tree with ONE line added to the runtime, so that the app comes back to a
+      # window it never brings EGL up for. That is the defect the surface assertion exists for, and the
+      # control below is the run that shows the assertion can see it. Built from a copy, guarded the same
+      # way as the switch-off probe: the delivery tree stays the committed one and the diagnostic path
+      # never reaches the artifact.
+      - name: Build the control APK with the EGL bring-up removed after a hand-off
+        if: ${{ inputs.control == 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p out-noegl
+          wt="$RUNNER_TEMP/noegl-tree"
+          rm -rf "$wt"; mkdir -p "$wt"
+          cp -a "$GITHUB_WORKSPACE/." "$wt/"
+          python3 - "$wt/compiler/backend/llvm.js" <<'FLIP'
+          import io, sys
+          p = sys.argv[1]
+          s = io.open(p, encoding="utf-8").read()
+          anchor = "  if (g_gfx_surf) return 1;\n"
+          if s.count(anchor) != 1:
+              sys.exit("the runtime anchor is not unique: %d" % s.count(anchor))
+          # One line: once a surface has been destroyed, the bring-up refuses. Everything else is the
+          # tree that ships, so the only difference between the two APKs is this.
+          s = s.replace(anchor, anchor + "  if (g_gfx_surf_destroys > 0) return 0; /* control flip: no rebuild after a hand-off */\n")
+          io.open(p, "w", encoding="utf-8").write(s)
+          print("control flip written")
+          FLIP
+          grep -q "control flip: no rebuild after a hand-off" "$wt/compiler/backend/llvm.js" \
+            || { echo "::error::the control flip did not take in the diagnostic copy"; exit 1; }
+          ( cd "$wt" && node bin/ruu.js build android examples/masrofy/main.ruu \
+              --package=com.moashraf.masrofy.noegl --name="No-EGL control" \
+              --type=release-apk --out="$GITHUB_WORKSPACE/out-noegl" 2>&1 | tee "$GITHUB_WORKSPACE/out-noegl/build.log" )
+          apk=$(ls out-noegl/*.apk | head -1)
+          [ -n "$apk" ] || { echo "::error::the control APK built no APK"; exit 1; }
+          sha256sum "$apk"
+          bash .github/ci/switch-tree-guard.sh "$GITHUB_WORKSPACE" "$GITHUB_SHA"
+          if unzip -p "$apk" 2>/dev/null | grep -aqF "$wt"; then
+            echo "::error::the APK carries the diagnostic tree's path ($wt), so that tree's output travelled"; exit 1
+          fi
+          echo "control APK $apk built from a copy at $wt; delivery tree clean and the diagnostic path is not in the artifact"
+          echo "CONTROL_APK=$apk" >> "$GITHUB_ENV"
+
+      # The device control for the surface and tap assertions. Until now this step called a script that
+      # did not exist - run 48937865607 died here with "bash: .github/ci/masrofy-control.sh: No such file
+      # or directory" and exit 127, so the control had never run once while sitting in the job list
+      # looking like a check. It now runs: the delivered APK must draw after a hand-off, and the same tree
+      # with the EGL bring-up removed must draw nothing and stay alive.
       - name: Negative controls for the surface and tap assertions
         if: ${{ inputs.control == 'true' }}
         env:
