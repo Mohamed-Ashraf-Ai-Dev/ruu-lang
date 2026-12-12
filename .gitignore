@@ -42,3 +42,4 @@ examples/masrofy/fonts/
 # a second program to keep in step with the one the job actually builds.
 examples/masrofy/nopaint_site200.ruu
 examples/masrofy/nopaint_site400.ruu
+examples/masrofy/memprobe_floor.ruu

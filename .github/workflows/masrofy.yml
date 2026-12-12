@@ -785,6 +785,72 @@ jobs:
       # probe holds at frame 600 while the heap is sampled, trimmed and sampled again, then draws 200 more
       # frames so the third sample can say whether it climbs again. Red if the trim cannot be shown to have
       # collected, because then a heap that did not fall cannot be read as retention.
+      # The retained floor: the memory still held after a collection, read twice in one run at the same
+      # frame budget either side. Built here as its own probe (mode f) and, beside it, the same probe from a
+      # copy of the tree whose draw path retains 4 KB a frame - the real leak the assertion has to refuse.
+      - name: Build the floor probe, and the same probe from a tree with a leak in its draw path
+        if: ${{ inputs.probe == 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p out-floor out-floor-leak
+          node tools/memprobe-variant.mjs f 3 200 examples/masrofy/memprobe_floor.ruu
+          grep -q 'var mode: string = "f";' examples/masrofy/memprobe_floor.ruu \
+            || { echo "::error::the floor probe variant was not baked"; exit 1; }
+          node bin/ruu.js build android examples/masrofy/memprobe_floor.ruu \
+            --package=com.moashraf.masrofy.floor --name="Floor probe" \
+            --type=release-apk --out=out-floor 2>&1 | tee out-floor/build.log
+          apk=$(ls out-floor/*.apk | head -1)
+          [ -n "$apk" ] || { echo "::error::the floor probe built no APK"; exit 1; }
+          sha256sum "$apk"
+          echo "FLOOR_APK=$apk" >> "$GITHUB_ENV"
+
+          wt="$RUNNER_TEMP/leak-tree"
+          rm -rf "$wt"; mkdir -p "$wt"
+          cp -a "$GITHUB_WORKSPACE/." "$wt/"
+          python3 - "$wt/examples/masrofy/app.ruu" <<'LEAK'
+          import io, sys
+          p = sys.argv[1]
+          s = io.open(p, encoding="utf-8").read()
+          g = "pub fn frame(c: &mut gfx::Canvas"
+          if s.count(g) != 1:
+              sys.exit("the frame anchor is not unique: %d" % s.count(g))
+          s = s.replace(g, "var leak_hold: Vec<string> = Vec::new(); /* control leak: retained per frame */\n\n" + g)
+          b = "  let p = state::pal_of(a);\n"
+          if s.count(b) != 1:
+              sys.exit("the frame body anchor is not unique: %d" % s.count(b))
+          s = s.replace(b, "  leak_hold.push(string::repeat(\"x\", 4096));\n" + b)
+          io.open(p, "w", encoding="utf-8").write(s)
+          print("control leak written")
+          LEAK
+          grep -q "control leak: retained per frame" "$wt/examples/masrofy/app.ruu" \
+            || { echo "::error::the control leak did not take in the diagnostic copy"; exit 1; }
+          ( cd "$wt" && node tools/memprobe-variant.mjs f 3 200 examples/masrofy/memprobe_floor.ruu \
+              && node bin/ruu.js build android examples/masrofy/memprobe_floor.ruu \
+                   --package=com.moashraf.masrofy.floorleak --name="Floor probe, leaking" \
+                   --type=release-apk --out="$GITHUB_WORKSPACE/out-floor-leak" 2>&1 \
+                 | tee "$GITHUB_WORKSPACE/out-floor-leak/build.log" )
+          lapk=$(ls out-floor-leak/*.apk | head -1)
+          [ -n "$lapk" ] || { echo "::error::the leaking floor probe built no APK"; exit 1; }
+          sha256sum "$lapk"
+          bash .github/ci/switch-tree-guard.sh "$GITHUB_WORKSPACE" "$GITHUB_SHA"
+          echo "FLOOR_LEAK_APK=$lapk" >> "$GITHUB_ENV"
+
+      # MEASUREMENT, NOT A CHECK, and its name says so. It prints the two floors and the peak for the clean
+      # tree and for the leaking one, so the band and the peak bound are declared from numbers this app
+      # produced rather than picked. The assertion lives in the step below it, with those numbers in it.
+      - name: Measure the retained floor and the peak, clean tree and leaking tree
+        if: ${{ inputs.probe == 'true' }}
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072
+          SHOTS: shots
+        run: |
+          set -uo pipefail
+          bash .github/ci/emu-boot.sh
+          MODE=measure APK="$FLOOR_APK" PKG=com.moashraf.masrofy.floor LABEL=clean \
+            bash .github/ci/masrofy-leak-floor.sh
+          MODE=measure APK="$FLOOR_LEAK_APK" PKG=com.moashraf.masrofy.floorleak LABEL=leak \
+            bash .github/ci/masrofy-leak-floor.sh
+
       - name: Measure whether a trim takes the per-frame growth back, on the device
         id: m_trim
         if: ${{ always() && inputs.probe == 'true' }}

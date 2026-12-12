@@ -166,6 +166,47 @@ fn main() {
     }
     print("mem tail done " + to_string(tail) + " presented " + to_string(tail_presented) + " bt " + to_string(gfx::boottime_ms()));
   }
+  // The retained-floor probe, mode "f". The slope between collections cannot tell a leak from a collector
+  // that has not run yet: it measures the collector's schedule as much as the app. What a leak does is raise
+  // the FLOOR - the memory still held after a collection - so this mode puts two collections in one run at
+  // different points, and gives each the same 200 frames before the harness reads again. The early floor and
+  // the late floor are then two figures taken at the same budget, and a leak is the late one being higher.
+  //
+  // The app cannot collect its own heap or read the figure the harness reads, so each collection is a hold
+  // with a declared length: the harness trims and samples inside it, the app then draws the 200 frames, and
+  // prints the read line the harness samples on. A missing hold line or a missing read line is a red step,
+  // never a flat line read as an answer.
+  if mode == "f" {
+    print("mem floor early hold " + to_string(200) + " bt " + to_string(gfx::boottime_ms()));
+    android::sleep_ms(25000);
+    print("mem floor early held bt " + to_string(gfx::boottime_ms()));
+    var q: int64 = 0;
+    while q < 200 {
+      app::frame(&mut c, &fo, &a, 360, 687);
+      if present() == 1 { presented += 1; } else { swap_fail += 1; }
+      q += 1;
+      if q % 100 == 0 { print("mem floor frame " + to_string(200 + q) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms())); }
+    }
+    print("mem floor early read " + to_string(400) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
+    var r2: int64 = 0;
+    while r2 < 200 {
+      app::frame(&mut c, &fo, &a, 360, 687);
+      if present() == 1 { presented += 1; } else { swap_fail += 1; }
+      r2 += 1;
+      if r2 % 100 == 0 { print("mem floor frame " + to_string(400 + r2) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms())); }
+    }
+    print("mem floor late hold " + to_string(600) + " bt " + to_string(gfx::boottime_ms()));
+    android::sleep_ms(25000);
+    print("mem floor late held bt " + to_string(gfx::boottime_ms()));
+    var r3: int64 = 0;
+    while r3 < 200 {
+      app::frame(&mut c, &fo, &a, 360, 687);
+      if present() == 1 { presented += 1; } else { swap_fail += 1; }
+      r3 += 1;
+      if r3 % 100 == 0 { print("mem floor frame " + to_string(600 + r3) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms())); }
+    }
+    print("mem floor late read " + to_string(800) + " rss " + rss_raw() + " bt " + to_string(gfx::boottime_ms()));
+  }
   // What this run actually did, on its own line beside the numbers it produced: the mode, the screen it
   // drew, the canvas scale, the iterations it ran, the frames it put on the display and the wall clock.
   // A reader can check that the thing measured is the thing named without opening this file, which is how
