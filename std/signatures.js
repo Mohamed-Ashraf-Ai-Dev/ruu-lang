@@ -329,6 +329,20 @@ export const SIGNATURES = {
   'mz::finish': { params: ['int64'], ret: 'Result<bytes>' },
   'mz::abort': { params: ['int64'], ret: 'int64' },
 
+  // ---- regex: PCRE2, 8-bit code units, UTF subjects (host, wasm and android) ----
+  // The engine under compiler/stdruu/regex.ruu. A compiled pattern is a handle; a match stores its
+  // spans on the handle and the accessors read them. opts is a bitmask: 1 case-insensitive,
+  // 2 multiline, 4 dot matches newline, 8 extended. Spans are BYTE offsets into the subject.
+  // \w, \d and \b are ASCII (PCRE2_UCP is off on purpose, so the js backend's RegExp agrees);
+  // \p{...} is how a program asks for a Unicode class.
+  'rx::compile': { params: ['string', 'int64'], ret: 'Result<int64>' },
+  'rx::match': { params: ['int64', 'string', 'int64'], ret: 'Result<int64>' },
+  'rx::groups': { params: ['int64'], ret: 'int64' },
+  'rx::start': { params: ['int64', 'int64'], ret: 'int64' },
+  'rx::end': { params: ['int64', 'int64'], ret: 'int64' },
+  'rx::name_index': { params: ['int64', 'string'], ret: 'int64' },
+  'rx::free': { params: ['int64'], ret: 'int64' },
+
   // ---- image decode (vendored stb_image; PNG + JPEG; llvm backend only) ----
   'img::decode': { params: ['bytes'], ret: 'int64' },
   'img::width': { params: ['int64'], ret: 'int64' },
