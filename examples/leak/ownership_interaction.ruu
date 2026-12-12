@@ -1,20 +1,28 @@
 // INTERACTION PROBE. Every other leak fixture in this suite measures one shape in a program of its
 // own, and that instrument cannot see a defect where a shape's count depends on code that is not the
-// shape. This fixture measures the SAME shape three ways, from one program:
+// shape. This fixture measures the SAME shape six ways, from one program:
 //
 //   alone            the shape by itself
-//   with-neighbour   the shape plus a branch that builds and compares a second string, and falls through
+//   with-neighbour   the shape plus a branch that builds and compares a second string, falling through
 //   early-return     the same branch, except that it RETURNS instead of falling through
+//   break-edge       the shape in a function whose loop is left by `break`
+//   continue-edge    the shape in a function whose loop body is left early by `continue`
+//   loop-exit        the shape in a function with a loop that ends by its own condition
 //
 // MEASURED 2026-12-12, exact counter (tools/leak/mtrack_live.c), llvm, n=100000 against 200000:
 //   alone           2.00 blocks / 21.0 B per call
-//   with-neighbour  2.00 blocks / 21.0 B per call   <- a neighbour alone does NOT move the number
-//   early-return    3.00 blocks / 29.0 B per call   <- one control-flow edge does
+//   with-neighbour  2.00 blocks / 21.0 B   <- a neighbour alone does NOT move the number
+//   early-return    3.00 blocks / 29.0 B   <- one control-flow edge does
+//   break-edge      3.00 blocks / 34.0 B
+//   continue-edge   3.00 blocks / 34.0 B
+//   loop-exit       2.00 blocks / 21.0 B   <- the control: a loop is not an edge
+// So three of the four ways a function can leave move the number and the fourth does not, and the
+// two loop edges cost the same block COUNT as the return edge but a different SIZE.
+//
 // The first version of this fixture had a neighbour whose comparison could never pass, so the branch
 // returned every iteration and the mode read 3.00. Fixing the comparison took it back to 2.00, which
-// is why the third mode exists: the extra block belongs to the RETURN PATH, not to the neighbour. A
-// fixture that only compared "with a neighbour" against "without one" would have recorded the wrong
-// cause and pinned it.
+// is why the neighbour row exists beside the return row: without it, "with a neighbour" would have
+// been recorded as the cause and pinned.
 //
 // THE SHAPE is an escaping store: the caller builds a string, a callee stores it in a struct, and the
 // caller reads the stored bytes back.
@@ -65,6 +73,53 @@ fn early_return(i: int64) -> int64 {
   return len_of(h);
 }
 
+
+fn break_edge(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE BREAK EDGE: a loop left by `break`, in the same function as the value it owns. Nothing else
+  // in the function changes: the head above and the tail below are the same three statements as
+  // `alone`.
+  var j: int64 = 0;
+  while j < 10 {
+    j += 1;
+    if j >= 1 { break; }
+  }
+  if j != 1 { return -2; }
+  return len_of(h);
+}
+
+fn continue_edge(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE CONTINUE EDGE: the loop body is left early and the loop runs again.
+  var j: int64 = 0;
+  var k: int64 = 0;
+  while j < 2 {
+    j += 1;
+    if j == 1 { continue; }
+    k += 1;
+  }
+  if k != 1 { return -2; }
+  return len_of(h);
+}
+
+fn loop_exit(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE LOOP EXIT: the loop ends by its own condition, with no break and no continue.
+  var j: int64 = 0;
+  while j < 2 { j += 1; }
+  if j != 2 { return -2; }
+  return len_of(h);
+}
+
 fn main() -> Result<()> {
   let a = os::args();
   let mode = a[0];
@@ -81,6 +136,15 @@ fn main() -> Result<()> {
       if r < 0 { bad += 1; } else { acc += r; }
     } else if mode == "early-return" {
       let r = early_return(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "break-edge" {
+      let r = break_edge(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "continue-edge" {
+      let r = continue_edge(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "loop-exit" {
+      let r = loop_exit(i);
       if r < 0 { bad += 1; } else { acc += r; }
     } else {
       bad += 1;
