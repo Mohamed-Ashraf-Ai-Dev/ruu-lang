@@ -173,7 +173,7 @@ wait_line() { # pid pattern seconds
 # that called it. Both are fixed here - adb's stderr lands in the file, and everything this function says
 # on failure goes to stderr, which a command substitution does not capture.
 take_smaps() { # pid file
-  local pid=$1 out=$2 h r try
+  local pid=$1 out=$2 h r try rooted=0
   for try in 1 2 3; do
     # NO INNER 2>/dev/null. The first version of this line kept one, so when the read failed the file was
     # empty AND the reason was thrown away: run 48975596768 printed "what the device said:" with nothing
@@ -183,6 +183,16 @@ take_smaps() { # pid file
     h=$(grep -c '^[0-9a-f]' "$out" || true)
     r=$(grep -c '^Rss:' "$out" || true)
     if [ "$h" = "$r" ] && [ "$r" -gt 0 ]; then return 0; fi
+    # ANOTHER UID'S smaps IS ROOT'S TO READ, and this emulator image is userdebug, so adbd can become root.
+    # Run 48979724315 named it at last: "cat: /proc/8486/smaps: Permission denied", with the pid present and
+    # the device answering. One `adb root`, one wait for the device to come back, and the same read again.
+    if [ "$rooted" -eq 0 ] && grep -q 'Permission denied' "$out" 2>/dev/null; then
+      rooted=1
+      adbt root >/dev/null 2>&1 || true
+      sleep 3
+      adbt wait-for-device >/dev/null 2>&1 || true
+      echo "floor: the read of pid $pid was refused for permission, so adbd was restarted as root and the read is retried"
+    fi
   done
   {
     echo "floor: the read of pid '$pid' came back with $h mapping headers and $r Rss lines on three tries, over $(wc -c < "$out") byte(s). What the device said:"

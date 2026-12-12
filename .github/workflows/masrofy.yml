@@ -965,7 +965,7 @@ jobs:
             || { echo "::error::the PROF flip did not take in the split copy"; exit 1; }
           grep -q 'pf_skip(256)' "$wt/examples/masrofy/ui.ruu" \
             || { echo "::error::the split copy carries no arc gate, so the probe would price work it never switched off"; exit 1; }
-          ( cd "$wt" && node bin/ruu.js build examples/masrofy/strsplit.ruu \
+          ( cd "$wt" && node bin/ruu.js build examples/masrofy/strsplit.ruu --backend=llvm \
               --package=com.moashraf.masrofy.strsplit --name="Screen split" \
               --type=release-apk --out="$GITHUB_WORKSPACE/out-strsplit" 2>&1 | tee "$GITHUB_WORKSPACE/out-strsplit/build.log" )
           apk=$(ls out-strsplit/*.apk | head -1)
