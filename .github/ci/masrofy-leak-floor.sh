@@ -144,48 +144,93 @@ floor_at_hold() {
   echo "floor: $LABEL $tag lowest program heap over $n read(s) in ${secs}s while the frame loop was stopped: $best kB (region space at that moment $REGION_AT_HOLD kB; the wrapper performed $GC_SEEN collection(s) by then)"
 }
 
-say "install $APK"
-adbt uninstall "$PKG" >/dev/null 2>&1 || true
-adbt install -r "$APK" > "$SHOTS/floor-$LABEL-install.txt" 2>&1 || { cat "$SHOTS/floor-$LABEL-install.txt"; fail "$LABEL: the APK did not install"; }
-adbt logcat -c >/dev/null 2>&1 || true
-adbt shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/floor-$LABEL-start.txt" 2>&1 || fail "$LABEL: the probe did not start"
-pid=""
-deadline=$(( $(date +%s) + 30 ))
-while [ "$(date +%s)" -lt "$deadline" ]; do pid=$(pid_of); [ -n "$pid" ] && break; sleep 1; done
-[ -n "$pid" ] || fail "$LABEL: no process for $PKG appeared within 30 s"
+# ---- the repeats ----
+#
+# ONE READING OF THIS QUANTITY IS NOT A MEASUREMENT. Three runs of the same probe read the clean floor's
+# movement as +168, +168 and -3,052 kB, and the peak of that -3,052 is six times the band the first two were
+# judged against. Separately, the switch probe's frame time ranged 26,207 to 39,764 us across three runs while
+# every class's own off-cost moved with it, which is the host and not the code. So a single floor reading can
+# be the host, the build, or the allocator, and the way to tell them apart is to run it more than once and
+# print, beside each repeat's floor, the one number in the same run that scales with the host: the probe's own
+# milliseconds a frame, from its own did line. A floor that moves with that number is the host. A floor that
+# moves while it stands still is the build.
+REPEATS=${REPEATS:-3}
+case "$REPEATS" in ''|*[!0-9]*) fail "REPEATS is '$REPEATS', which is not a whole number of runs";; esac
+[ "$REPEATS" -ge 1 ] || fail "REPEATS is $REPEATS: a median of no runs is not a measurement"
 
-PEAK=0
-wait_line "$pid" 'mem floor early hold ' 300 || fail "$LABEL: the probe printed no early hold line, so this build is not the floor probe"
-floor_at_hold "$pid" early 10
-EARLY_FLOOR=$FLOOR
-EARLY_GC=$GC_SEEN
-EARLY_PRE=$PEAK
-wait_line "$pid" 'mem floor late hold ' 400 || fail "$LABEL: the probe printed no late hold line, so the run never reached the second collection"
-floor_at_hold "$pid" late 10
-LATE_FLOOR=$FLOOR
-LATE_GC=$GC_SEEN
-LATE_PRE=$PEAK
-log_of "$pid" | grep -E 'mem floor (early|late) (read|hold)|mem did ' > "$SHOTS/floor-$LABEL-lines.txt" || true
-cat "$SHOTS/floor-$LABEL-lines.txt"
-adbt uninstall "$PKG" >/dev/null 2>&1 || true
+one_floor_run() { # tag -> sets EARLY_FLOOR LATE_FLOOR DELTA PEAK EARLY_GC LATE_GC HOST_MS
+  local tag=$1
+  adbt uninstall "$PKG" >/dev/null 2>&1 || true
+  adbt install -r "$APK" > "$SHOTS/floor-$LABEL-$tag-install.txt" 2>&1 \
+    || { cat "$SHOTS/floor-$LABEL-$tag-install.txt"; fail "$LABEL $tag: the APK did not install"; }
+  adbt logcat -c >/dev/null 2>&1 || true
+  adbt shell am start -n "$PKG/dev.ruu.app0.MainActivity" > "$SHOTS/floor-$LABEL-$tag-start.txt" 2>&1 \
+    || fail "$LABEL $tag: the probe did not start"
+  local pid="" deadline=$(( $(date +%s) + 30 ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do pid=$(pid_of); [ -n "$pid" ] && break; sleep 1; done
+  [ -n "$pid" ] || fail "$LABEL $tag: no process for $PKG appeared within 30 s"
 
-DELTA=$(( LATE_FLOOR - EARLY_FLOOR ))
-echo "floor: $LABEL early floor $EARLY_FLOOR kB, late floor $LATE_FLOOR kB, late minus early $DELTA kB, highest program heap seen $PEAK kB, collections by each hold $EARLY_GC and $LATE_GC"
+  PEAK=0
+  wait_line "$pid" 'mem floor early hold ' 300 || fail "$LABEL $tag: the probe printed no early hold line, so this build is not the floor probe"
+  floor_at_hold "$pid" "$tag-early" 10
+  EARLY_FLOOR=$FLOOR
+  EARLY_GC=$GC_SEEN
+  wait_line "$pid" 'mem floor late hold ' 400 || fail "$LABEL $tag: the probe printed no late hold line, so the run never reached the second collection"
+  floor_at_hold "$pid" "$tag-late" 10
+  LATE_FLOOR=$FLOOR
+  LATE_GC=$GC_SEEN
+  log_of "$pid" | grep -E 'mem did ' > "$SHOTS/floor-$LABEL-$tag-did.txt" || true
+  cat "$SHOTS/floor-$LABEL-$tag-did.txt"
+  adbt uninstall "$PKG" >/dev/null 2>&1 || true
+  DELTA=$(( LATE_FLOOR - EARLY_FLOOR ))
+  # THE HOST CANARY: the probe's own wall clock divided by the frames it presented. It is in the same run as
+  # the floor, so a host that is 50 per cent slower moves both, and a floor that moves without it is the build.
+  local did wall presented
+  did=$(cat "$SHOTS/floor-$LABEL-$tag-did.txt")
+  wall=$(printf '%s' "$did" | sed -nE 's/.* wall_ms ([0-9]+).*/\1/p')
+  presented=$(printf '%s' "$did" | sed -nE 's/.* presented ([0-9]+).*/\1/p')
+  HOST_MS=0
+  if [ -n "$wall" ] && [ -n "$presented" ] && [ "$presented" -gt 0 ]; then
+    HOST_MS=$(awk -v w="$wall" -v p="$presented" 'BEGIN { printf "%.1f", w / p }')
+  fi
+  echo "floor: $LABEL $tag early $EARLY_FLOOR kB, late $LATE_FLOOR kB, delta $DELTA kB, peak $PEAK kB, collections $EARLY_GC/$LATE_GC, and this run's own host canary $HOST_MS ms a frame"
+}
+
+DELTAS=""
+CANARIES=""
+i=0
+while [ "$i" -lt "$REPEATS" ]; do
+  i=$((i + 1))
+  one_floor_run "r$i"
+  DELTAS="$DELTAS $DELTA"
+  CANARIES="$CANARIES $HOST_MS"
+  if [ "$i" -eq 1 ]; then FIRST_EARLY=$EARLY_FLOOR; FIRST_LATE=$LATE_FLOOR; fi
+  LAST_PEAK=$PEAK
+  [ "$EARLY_GC" -gt 0 ] || fail "$LABEL r$i: the wrapper performed no collection at the early floor point, so that figure is a heap the collector had not finished with"
+  [ "$LATE_GC" -gt 0 ] || fail "$LABEL r$i: the wrapper performed no collection at the late floor point, so that figure is a heap the collector had not finished with"
+done
+
+MEDIAN=$(printf '%s\n' $DELTAS | sort -n | awk '{ v[NR] = $1 } END { if (NR % 2) printf "%d", v[(NR + 1) / 2]; else printf "%d", (v[NR / 2] + v[NR / 2 + 1]) / 2 }')
+LOW=$(printf '%s\n' $DELTAS | sort -n | head -1)
+HIGH=$(printf '%s\n' $DELTAS | sort -n | tail -1)
+SPREAD=$(( HIGH - LOW ))
+CANARY_LOW=$(printf '%s\n' $CANARIES | sort -n | head -1)
+CANARY_HIGH=$(printf '%s\n' $CANARIES | sort -n | tail -1)
+echo "floor: $LABEL $REPEATS repeat(s), delta kB:$DELTAS, median $MEDIAN, range $LOW to $HIGH (spread $SPREAD); host canary ms a frame:$CANARIES, range $CANARY_LOW to $CANARY_HIGH"
+
 if [ "$MODE" = "measure" ]; then
-  echo "MEASURED floor $LABEL: this run asserted nothing - it is the measurement a bound is declared from, and its numbers are the two floors, the delta and the peak above"
+  echo "MEASURED floor $LABEL: this run asserted nothing - it is the measurement a band is declared from. Read the spread above against the canary's range: a floor spread that follows the canary is the host, and one that does not is the build"
   exit 0
 fi
-[ "$EARLY_GC" -gt 0 ] || fail "$LABEL: the wrapper performed no collection at the early floor point, so that figure is a heap the collector had not finished with"
-[ "$LATE_GC" -gt 0 ] || fail "$LABEL: the wrapper performed no collection at the late floor point, so that figure is a heap the collector had not finished with"
-if [ "$DELTA" -gt "$FLOOR_BAND_KB" ]; then
-  fail "$LABEL: the floor rose $DELTA kB across the run (early $EARLY_FLOOR kB in the hold at frame 200, late $LATE_FLOOR kB in the hold at frame 600, both with the frame loop stopped), over the declared band of $FLOOR_BAND_KB kB: memory is still held that was not held earlier, which is what a leak does"
+if [ "$SPREAD" -gt "$FLOOR_BAND_KB" ]; then
+  fail "$LABEL: the $REPEATS repeats of the clean measurement disagree by $SPREAD kB ($LOW to $HIGH) while the declared band is $FLOOR_BAND_KB kB, so no single reading of this quantity can be judged against that band and the assertion has no resolution here. The host canary over the same repeats ranged $CANARY_LOW to $CANARY_HIGH ms a frame: if the floor followed it, this is the host and the reading needs the host divided out before a band on it means anything"
 fi
-if [ "$PEAK" -gt "$PEAK_BOUND_KB" ]; then
-  fail "$LABEL: the peak region space over the run was $PEAK kB, over the declared bound of $PEAK_BOUND_KB kB taken from $PEAK_BOUND_SOURCE: the heap grew past what this app was measured to reach, whether or not a collection would have taken it back"
+if [ "$MEDIAN" -gt "$FLOOR_BAND_KB" ]; then
+  fail "$LABEL: the floor rose $MEDIAN kB across the run on the median of $REPEATS repeat(s) (range $LOW to $HIGH), over the declared band of $FLOOR_BAND_KB kB: memory is still held that was not held earlier, which is what a leak does"
 fi
-# WHAT A GREEN DOES NOT SAY, in the green's own words. The band is a detection floor: a leak that retains
-# less than $FLOOR_BAND_KB kB between the two holds passes this, so a green is "no leak above $DETECT_KB a
-# frame", never "no leak". Said here rather than in a commit message, because the green is what gets quoted.
+if [ "$LAST_PEAK" -gt "$PEAK_BOUND_KB" ]; then
+  fail "$LABEL: the highest program heap over the last repeat was $LAST_PEAK kB, over the declared bound of $PEAK_BOUND_KB kB taken from $PEAK_BOUND_SOURCE: the heap grew past what this app was measured to reach, whether or not a collection would have taken it back"
+fi
 DETECT_KB=$(( FLOOR_BAND_KB / 400 ))
-echo "PASS floor: $LABEL held its floor across the run (early $EARLY_FLOOR kB, late $LATE_FLOOR kB, delta $DELTA kB inside the declared band of $FLOOR_BAND_KB kB) and stayed under the declared peak of $PEAK_BOUND_KB kB (measured $PEAK kB, bound from $PEAK_BOUND_SOURCE)"
-echo "floor: this green means no leak that retains more than $FLOOR_BAND_KB kB over the 400 frames between the holds, i.e. above about $DETECT_KB kB a frame. A leak smaller than that passes this assertion, so this is not a statement that the app does not leak"
+echo "PASS floor: $LABEL held its floor across $REPEATS repeat(s) (median delta $MEDIAN kB, range $LOW to $HIGH, inside the declared band of $FLOOR_BAND_KB kB) and stayed under the declared peak of $PEAK_BOUND_KB kB (last repeat $LAST_PEAK kB, bound from $PEAK_BOUND_SOURCE)"
+echo "floor: this green means no leak that retains more than $FLOOR_BAND_KB kB over the 400 frames between the holds, i.e. above about $DETECT_KB kB a frame, and the repeats agreed to within $SPREAD kB while the host canary ranged $CANARY_LOW to $CANARY_HIGH ms a frame. A leak smaller than that passes this assertion, so this is not a statement that the app does not leak"

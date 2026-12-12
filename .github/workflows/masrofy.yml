@@ -850,6 +850,7 @@ jobs:
         env:
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072
           SHOTS: shots
+          REPEATS: "3"
         run: |
           set -uo pipefail
           bash .github/ci/emu-boot.sh
@@ -875,26 +876,16 @@ jobs:
       # Both arms run: the clean probe has to pass, and the probe built from a tree with a leak in its draw
       # path has to be REFUSED. An assertion nobody has seen fire is not evidence, so a green on the leak arm
       # is a red step here.
-      - name: Assert the retained floor, green on the clean tree and red on the leak
-        if: ${{ inputs.probe == 'true' }}
-        env:
-          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072
-          SHOTS: shots
-          FLOOR_BAND_KB: "512"
-          PEAK_BOUND_KB: "37000"
-          PEAK_BOUND_SOURCE: "the clean probe's own heap at 800 frames read 35,536 kB in run 48949263522 and 35,684 kB in run 48952694475, a spread of 148 kB between two runs, so 37,000 kB is 1,316 kB above the higher of them and 8.9 times that spread"
-        run: |
-          set -uo pipefail
-          bash .github/ci/emu-boot.sh
-          MODE=assert APK="$FLOOR_APK" PKG=com.moashraf.masrofy.floor LABEL=clean \
-            bash .github/ci/masrofy-leak-floor.sh \
-            || { echo "::error::the floor assertion refused the clean probe, which is the build that has to pass it"; exit 1; }
-          if MODE=assert APK="$FLOOR_LEAK_APK" PKG=com.moashraf.masrofy.floorleak LABEL=leak \
-               bash .github/ci/masrofy-leak-floor.sh; then
-            echo "::error::the floor assertion PASSED a tree whose draw path retains 8 KB a frame: the assertion cannot see a leak and must not replace the slope"
-            exit 1
-          fi
-          echo "PASS floor: the assertion held on the clean probe and refused the probe whose draw path retains 8 KB a frame"
+      # THE ASSERTION IS NOT WIRED YET, and this is a note rather than a step because a step that reds on
+      # correct behaviour is what this line of work exists to remove. Three runs of the same clean probe read
+      # the floor's movement as +168, +168 and -3,052 kB - a spread of 3,220 kB against a 512 kB band - and
+      # the switch probe over the same three runs ranged 26,207 to 39,764 us a frame while every class's own
+      # off-cost moved with it. That is the host, not the build, and a band on the raw floor cannot separate
+      # them. The measure step above now runs three repeats and prints each one's own milliseconds a frame
+      # beside its floor, so the spread can be read against the canary. The assertion returns with a band
+      # derived from those repeats - and, if the floor follows the canary, with the host divided out first.
+      # Until then masrofy-leak-slope.sh's 1,024-byte allowance is still the assertion on this property, and
+      # it is still red.
 
       - name: Measure whether a trim takes the per-frame growth back, on the device
         id: m_trim
