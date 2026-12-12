@@ -30,4 +30,12 @@ export function register(reg) {
   reg.define('sdl3::current', 0, safe(refuse('sdl3::current')));
   reg.define('sdl3::version', 0, safe(refuse('sdl3::version')));
   reg.define('sdl3::error', 0, safe(refuse('sdl3::error')));
+  reg.define('sdl3::window', 3, safe(refuse('sdl3::window')));
+  reg.define('sdl3::fill', 4, safe(refuse('sdl3::fill')));
+  reg.define('sdl3::fill_rect', 8, safe(refuse('sdl3::fill_rect')));
+  reg.define('sdl3::present', 1, safe(refuse('sdl3::present')));
+  reg.define('sdl3::pixel', 3, safe(refuse('sdl3::pixel')));
+  reg.define('sdl3::close_window', 1, safe(refuse('sdl3::close_window')));
+  reg.define('sdl3::push_quit', 0, safe(refuse('sdl3::push_quit')));
+  reg.define('sdl3::wait_quit', 1, safe(refuse('sdl3::wait_quit')));
 }

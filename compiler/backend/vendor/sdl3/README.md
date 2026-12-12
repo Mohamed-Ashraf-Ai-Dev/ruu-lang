@@ -77,8 +77,9 @@ file's header comment, including the one that matters - no `-lX11` anywhere on i
   Emscripten, not wasi, so this vendor cannot follow the miniz and PCRE2 path to wasm32-wasi; its
   Android build expects the NDK. `build.sh` says so for a non-Linux triple instead of failing three
   minutes into a link.
-- **The x11 driver is build-verified here, not run.** This machine has no X server and no
-  `libX11.so.6`, so what is proven is that the driver compiles in and is present in the driver list.
-  The run proof is the offscreen driver: `SDL_VIDEODRIVER=offscreen` initialises and
-  `SDL_GetCurrentVideoDriver()` answers `offscreen`, with four drivers compiled in
-  (x11, offscreen, dummy, evdev) and `SDL_GetVersion()` answering 3.4.22.
+- **The x11 driver is run, on a real X server.** Under `xvfb-run -a` (Xvfb, no window manager)
+  `SDL_GetCurrentVideoDriver()` answers `x11`, which means SDL reached `libX11.so.6` through
+  `SDL_x11dyn.c`'s dlopen table. A window is created, drawn and read back in
+  `examples/sdl/window.ruu`: 64000 pixels asserted, 0 mismatches, plus a pushed quit event that the
+  event loop terminates on. What is still not proved: a window manager, compositing, DPI scaling,
+  vsync, real input, or anything on a phone.

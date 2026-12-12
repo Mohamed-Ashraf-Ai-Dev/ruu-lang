@@ -3630,6 +3630,19 @@ const STD_NATIVES = {
   'sdl3::current': { c: 'ruu_std_sdl_current', args: [], ret: 'ptr' },
   'sdl3::version': { c: 'ruu_std_sdl_version', args: [], ret: 'ptr' },
   'sdl3::error': { c: 'ruu_std_sdl_error', args: [], ret: 'ptr' },
+  // A window: a handle (> 0), a fill, a present, a pixel read-back and a close. The read-back is what
+  // makes a headless or Xvfb run a proof rather than a claim: the pixels the program drew come back
+  // through SDL's own surface, so an assertion on a colour is an assertion about what was drawn.
+  'sdl3::window': { c: 'ruu_std_sdl_window', args: ['ptr', 'i64', 'i64'], ret: 'i64' },
+  'sdl3::fill': { c: 'ruu_std_sdl_fill', args: ['i64', 'i64', 'i64', 'i64'], ret: 'i64' },
+  'sdl3::present': { c: 'ruu_std_sdl_present', args: ['i64'], ret: 'i64' },
+  'sdl3::fill_rect': { c: 'ruu_std_sdl_fill_rect', args: ['i64','i64','i64','i64','i64','i64','i64','i64'], ret: 'i64' },
+  'sdl3::pixel': { c: 'ruu_std_sdl_pixel', args: ['i64', 'i64', 'i64'], ret: 'i64' },
+  'sdl3::close_window': { c: 'ruu_std_sdl_close_window', args: ['i64'], ret: 'i64' },
+  // The event loop's shape, proved the cheap way: push a quit event and wait for the loop to see it.
+  // That tests our binding and the loop, not input - Xvfb delivers no keystrokes without a client.
+  'sdl3::push_quit': { c: 'ruu_std_sdl_push_quit', args: [], ret: 'i64' },
+  'sdl3::wait_quit': { c: 'ruu_std_sdl_wait_quit', args: ['i64'], ret: 'i64' },
   'crypto::prove': { c: 'ruu_std_crypto_prove', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr', loc: true },
   'crypto::verify_proof': { c: 'ruu_std_crypto_verify_proof', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
   'crypto::verified_payload': { c: 'ruu_std_crypto_verified_payload', args: ['ptr'], ret: 'ptr' },
@@ -23739,6 +23752,75 @@ char* ruu_std_sdl_version(void) {
 char* ruu_std_sdl_error(void) {
   const char* e = SDL_GetError();
   return dup_range(e ? e : "", e ? strlen(e) : 0);
+}
+// A window table, the way the zip reader table works: the handle a program holds is an index, so no
+// pointer crosses into Ruu and a stale handle is a null slot rather than a wild pointer.
+#define RUU_SDL_WINDOWS 8
+static SDL_Window* g_sdl_win[RUU_SDL_WINDOWS];
+static SDL_Window* sdl_win(int64_t h) { return (h > 0 && h < RUU_SDL_WINDOWS) ? g_sdl_win[h] : NULL; }
+int64_t ruu_std_sdl_window(const char* title, int64_t w, int64_t h) {
+  for (int i = 1; i < RUU_SDL_WINDOWS; i++) {
+    if (g_sdl_win[i]) continue;
+    SDL_Window* win = SDL_CreateWindow(title ? title : "ruu", (int)w, (int)h, 0);
+    if (!win) return 0;
+    g_sdl_win[i] = win;
+    return i;
+  }
+  return 0;
+}
+int64_t ruu_std_sdl_fill(int64_t h, int64_t r, int64_t g, int64_t b) {
+  SDL_Window* win = sdl_win(h);
+  if (!win) return 0;
+  SDL_Surface* s = SDL_GetWindowSurface(win);
+  if (!s) return 0;
+  const SDL_PixelFormatDetails* d = SDL_GetPixelFormatDetails(s->format);
+  Uint32 color = SDL_MapRGB(d, NULL, (Uint8)r, (Uint8)g, (Uint8)b);
+  return SDL_FillSurfaceRect(s, NULL, color) ? 1 : 0;
+}
+int64_t ruu_std_sdl_fill_rect(int64_t h, int64_t x, int64_t y, int64_t w, int64_t hh, int64_t r, int64_t g, int64_t b) {
+  SDL_Window* win = sdl_win(h);
+  if (!win) return 0;
+  SDL_Surface* s = SDL_GetWindowSurface(win);
+  if (!s) return 0;
+  const SDL_PixelFormatDetails* d = SDL_GetPixelFormatDetails(s->format);
+  SDL_Rect rect = { (int)x, (int)y, (int)w, (int)hh };
+  return SDL_FillSurfaceRect(s, &rect, SDL_MapRGB(d, NULL, (Uint8)r, (Uint8)g, (Uint8)b)) ? 1 : 0;
+}
+int64_t ruu_std_sdl_present(int64_t h) {
+  SDL_Window* win = sdl_win(h);
+  return (win && SDL_UpdateWindowSurface(win)) ? 1 : 0;
+}
+int64_t ruu_std_sdl_pixel(int64_t h, int64_t x, int64_t y) {
+  SDL_Window* win = sdl_win(h);
+  if (!win) return -1;
+  SDL_Surface* s = SDL_GetWindowSurface(win);
+  if (!s) return -1;
+  Uint8 r = 0, g = 0, b = 0, a = 0;
+  if (!SDL_ReadSurfacePixel(s, (int)x, (int)y, &r, &g, &b, &a)) return -1;
+  return ((int64_t)r << 16) | ((int64_t)g << 8) | (int64_t)b;
+}
+int64_t ruu_std_sdl_push_quit(void) {
+  SDL_Event e;
+  SDL_zero(e);
+  e.type = SDL_EVENT_QUIT;
+  return SDL_PushEvent(&e) ? 1 : 0;
+}
+// Waits for events until a quit arrives or the budget runs out; answers how many it saw, or -1 when
+// the budget ran out first. The budget is events, not seconds, so the loop is deterministic.
+int64_t ruu_std_sdl_wait_quit(int64_t budget) {
+  int64_t seen = 0;
+  SDL_Event e;
+  while (seen < budget) {
+    if (!SDL_WaitEvent(&e)) return -1;
+    seen++;
+    if (e.type == SDL_EVENT_QUIT) return seen;
+  }
+  return -1;
+}
+int64_t ruu_std_sdl_close_window(int64_t h) {
+  SDL_Window* win = sdl_win(h);
+  if (win) { SDL_DestroyWindow(win); g_sdl_win[h] = NULL; }
+  return 0;
 }
 #endif
 

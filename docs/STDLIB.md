@@ -136,8 +136,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 408 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
-img 8, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sdl 7,
+function. 416 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
+img 8, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sdl 15,
 sql 24, string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -679,11 +679,21 @@ that; the interpreter and the js backend answer with a located error naming
 `sdl::unsupported_backend`. Nothing here is proved on a phone or in a browser, and the column in
 `docs/STDLIB-GAPS.md` says so.
 
-What the run proves is the driver column: four video drivers compiled in (x11, offscreen, dummy,
-evdev), `sdl::init()` succeeding under `SDL_VIDEODRIVER=offscreen`, `sdl::current()` answering
-`offscreen`, and `sdl::version()` answering `3.4.22`. **A window is a documented gap, not a claim**:
-opening one needs a display, this machine has no X server and no `libX11.so.6`, and the X11 driver is
-therefore present in the list and never initialised here.
+What has been RUN, on this machine, on the tree as it landed:
+- four video drivers compiled in (x11, offscreen, dummy, evdev); `sdl::init()` under
+  `SDL_VIDEODRIVER=offscreen` naming `offscreen`; `sdl::version()` answering `3.4.22`;
+- **the x11 driver initialised against a real X server**: `xvfb-run -a` (Xvfb, no window manager)
+  and `sdl::current()` answering `x11`, which is SDL reaching libX11.so.6 through
+  `SDL_x11dyn.c`'s dlopen table rather than through a link-time dependency;
+- **a window, drawn and read back**: `examples/sdl/window.ruu` creates a 320x200 window, fills a
+  background and two bars, presents, then reads all 64000 pixels back through SDL's own surface and
+  asserts each one against the pattern the program intended - 0 mismatches. The same program writes
+  the picture as a PPM so a person can look at it, and pushes a quit event so the loop's shape is
+  proved too (it saw 14 events, then the quit).
+
+What that does NOT prove, and the difference matters: a window manager placing the window,
+compositing, DPI scaling, vsync, input from a real keyboard or mouse, or anything on a phone. Xvfb
+is a real X server and not a desktop.
 
 X11 is loaded at run time rather than linked: the archive has no undefined Xlib symbol, a program
 links it with no `-lX11`, and `SDL_VIDEO_DRIVER_X11_DYNAMIC` names `libX11.so.6`.
