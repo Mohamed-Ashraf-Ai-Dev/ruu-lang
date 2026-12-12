@@ -1,0 +1,167 @@
+#!/bin/bash
+# Masrofy: the single-draw fixture, and the two things a frame can do that a cover cannot fake.
+#
+# The fixture (examples/android-draw-once) makes ONE draw request and then only sleeps. What this
+# drive proves is the ordering around that one frame:
+#
+#   1. the draw is requested once, and the wrapper logs a successful present after it - the present
+#      marker is written only after eglSwapBuffers returned 1, so it cannot be printed for a swap
+#      that displayed nothing;
+#   2. the surface is taken away and handed back, and the frame drawn before that is presented on the
+#      new surface with NO second draw from the program: the present marker appears again on the new
+#      surface, "drawonce draw 1" is still one line, and the program did not start again;
+#   3. a swap forced to fail (built from a COPY of this tree, so the failure is test-only and never in
+#      the delivery code) never produces a present marker and never releases the cover: it reports
+#      "the frame would not present" and the app stays alive. A green on 1 and 2 with a red on 3 would
+#      mean the marker can be earned without a swap, which is the defect this fixture exists for.
+#
+# The one thing this cannot say is how long a real device takes to attach its first surface: the
+# hand-over here is the app going to the background and coming back, which is a surface destroyed and
+# created on the same activity, not an activity recreation.
+set -uo pipefail
+
+if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+  ANDROID_HOME="$ANDROID_SDK_ROOT"
+fi
+ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+cd "$ROOT" || exit 1
+
+PKG=dev.ruu.drawonce
+SHOTS=${SHOTS:-shots}
+mkdir -p "$SHOTS"
+
+say() { echo "--- $*"; }
+fail() {
+  echo "::error::$1"
+  adb logcat -d > "$SHOTS/logcat-drawonce-failure.txt" 2>&1 || true
+  exit 1
+}
+log() { adb logcat -d 2>/dev/null | tr -d '\r'; }
+count_of() { log | grep -cF -- "$1"; }
+# The timestamp of the nth line matching a fixed string, as "MM-DD HH:MM:SS.mmm" - the field logcat
+# itself prints, so the comparison is logcat's own clock and not a clock this script keeps.
+ts_of() { log | grep -F -- "$1" | sed -n "${2}p" | awk '{print $1" "$2}'; }
+# Strictly after: same-day and cross-midnight both compare correctly as "MM-DD HH:MM:SS.mmm" strings.
+after() { [ -n "$1" ] && [ -n "$2" ] && [[ "$1" > "$2" ]]; }
+wait_count() { # string, want (>=), seconds
+  local i=0 n
+  while [ "$i" -lt "$3" ]; do
+    n=$(count_of "$1")
+    [ "$n" -ge "$2" ] && return 0
+    sleep 1; i=$((i+1))
+  done
+  return 1
+}
+shot() {
+  adb exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null || true
+  [ -s "$SHOTS/$1.png" ] || fail "screencap $1 produced nothing"
+}
+sum_of() { shasum -a 256 "$SHOTS/$1.png" | cut -d' ' -f1; }
+pid_now() { adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}'; }
+fatal_signals() { log | grep -cE 'Fatal signal|SIGSEGV|SIGABRT' || true; }
+present_count() { count_of 'splash: first frame presented, launch cover released'; }
+
+build_apk() { # tree, outdir
+  local tree=$1 out=$2
+  ( cd "$tree" && node bin/ruu.js build android examples/android-draw-once/main.ruu --type=release-apk --out="$out" ) \
+    > "$SHOTS/build-$(basename "$out").log" 2>&1 || {
+      tail -40 "$SHOTS/build-$(basename "$out").log"
+      fail "the fixture APK did not build from $tree (log in $SHOTS/build-$(basename "$out").log)"
+    }
+  ls "$out"/*.apk | head -1
+}
+
+launch() { # apk, tag
+  local apk=$1 tag=$2
+  adb uninstall "$PKG" >/dev/null 2>&1 || true
+  adb logcat -c || true
+  adb install -r "$apk" > "$SHOTS/install-$tag.txt" 2>&1 || { cat "$SHOTS/install-$tag.txt"; fail "the $tag APK did not install"; }
+  COMP=$(adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$PKG" 2>/dev/null | tr -d '\r' | tail -1)
+  case "$COMP" in */*) ;; *) fail "could not resolve the launch activity of $PKG (got '$COMP')" ;; esac
+  adb shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  adb logcat -c || true
+  adb shell am start -W -n "$COMP" > "$SHOTS/launch-$tag.txt" 2>&1 || { cat "$SHOTS/launch-$tag.txt"; fail "am start failed for $tag"; }
+}
+
+# ---------------------------------------------------------------- 1. the good tree: one draw, presented
+say "building the fixture APK from this tree"
+APK_OK=$(build_apk "$ROOT" out/drawonce) || exit 1
+say "fixture APK: $APK_OK"
+sha256sum "$APK_OK" | tee -a "$SHOTS/drawonce-apk.txt"
+
+launch "$APK_OK" good
+wait_count 'drawonce draw 1' 1 60 || fail "the fixture never asked for its one draw; the program is not running (log in $SHOTS/logcat-drawonce-failure.txt)"
+wait_count 'splash: first frame presented, launch cover released' 1 60 || fail "the one drawn frame was never presented: no 'first frame presented' line within 60 s of a launch that printed 'drawonce draw 1'. The program drew and the wrapper never presented it"
+# The status line the wrapper shows on a surface change hides itself after 6 s; wait it out so the
+# screenshot is the frame and not the frame plus a line of text.
+sleep 8
+shot drawonce_first_present
+DRAW1=$(ts_of 'drawonce draw 1' 1)
+PRESENT1=$(ts_of 'splash: first frame presented, launch cover released' 1)
+ATTACH1=$(ts_of 'surface created; starting render thread' 1)
+[ -n "$ATTACH1" ] || ATTACH1=$(ts_of '; calling native from' 1)
+say "draw $DRAW1, attach $ATTACH1, present $PRESENT1"
+after "$PRESENT1" "$DRAW1" || fail "the present marker is not after the draw marker (draw $DRAW1, present $PRESENT1), so the marker does not describe this frame"
+[ "$(count_of 'drawonce draw 1')" = "1" ] || fail "the fixture asked for its one draw $(count_of 'drawonce draw 1') times before the hand-over"
+PID1=$(pid_now); [ -n "$PID1" ] || fail "the app process is gone after the first present"
+[ "$(fatal_signals)" = "0" ] || fail "the app logged a fatal signal after the first present: $(log | grep -E 'Fatal signal|SIGSEGV|SIGABRT' | tail -1)"
+
+# ---------------------------------------------------------------- 2. the surface goes away and comes back
+say "taking the surface away and handing it back"
+BEFORE=$(sum_of drawonce_first_present)
+adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+wait_count 'surface destroyed' 1 30 || fail "the surface was never destroyed when the app went to the background, so the hand-over was not exercised"
+sleep 3
+adb shell am start -n "$COMP" > "$SHOTS/relaunch-drawonce.txt" 2>&1 || true
+wait_count 'surface created again; the program thread is already running' 1 40 || fail "the surface was not handed back to the running program: no 'surface created again' line after the relaunch, so nothing about the hand-over was tested"
+wait_count 'splash: first frame presented, launch cover released' 2 40 || fail "the frame drawn before the hand-over was not presented on the new surface: the cover was released once and never again, so a draw-once app goes blank after the surface comes back"
+sleep 8
+shot drawonce_after_handover
+PRESENT2=$(ts_of 'splash: first frame presented, launch cover released' 2)
+ATTACH2=$(ts_of 'surface created again; the program thread is already running' 1)
+say "hand-over attach $ATTACH2, second present $PRESENT2"
+after "$PRESENT2" "$ATTACH2" || fail "the second present marker is not after the second attach (attach $ATTACH2, present $PRESENT2)"
+[ "$(count_of 'drawonce draw 1')" = "1" ] || fail "the program drew again after the hand-over: 'drawonce draw 1' now appears $(count_of 'drawonce draw 1') times, so the frame on the new surface is a second draw and not the one the fixture made"
+[ "$(count_of 'drawonce start ready')" = "1" ] || fail "the program started $(count_of 'drawonce start ready') times, so the hand-over restarted it and this is not a draw-once proof"
+[ "$(pid_now)" = "$PID1" ] || fail "the pid changed across the hand-over ($PID1 -> $(pid_now)), so the frame was presented by a new process"
+AFTER=$(sum_of drawonce_after_handover)
+[ "$BEFORE" = "$AFTER" ] || fail "the screen after the hand-over is not the screen before it ($SHOTS/drawonce_first_present.png against $SHOTS/drawonce_after_handover.png), so what the new surface shows is not the frame the program drew once"
+say "PASS: one draw request, presented on the first surface, and the same frame presented on the surface that came back with no second draw and no second program"
+
+# ---------------------------------------------------------------- 3. a swap that fails must not claim a frame
+# The failure is injected into a COPY of this tree: the delivery code has no switch for it, and a
+# probe that needed one would be measuring a build nobody ships.
+FAILTREE=${FAILTREE:-/tmp/ruu-drawonce-swapfail}
+say "copying the tree to $FAILTREE and forcing eglSwapBuffers to report failure"
+rm -rf "$FAILTREE"
+mkdir -p "$FAILTREE"
+tar -cf - --exclude=.git --exclude=out --exclude=shots . 2>/dev/null | ( cd "$FAILTREE" && tar -xf - ) || fail "could not copy the tree for the swap-failure build"
+node -e '
+const fs = require("node:fs");
+const p = process.argv[1] + "/compiler/backend/llvm.js";
+const src = fs.readFileSync(p, "utf8");
+const needle = "int ok = eglSwapBuffers(g_gfx_dpy, g_gfx_surf) == 1 ? 1 : 0;";
+const n = src.split(needle).length - 1;
+if (n !== 1) { console.error("expected exactly one swap line, found " + n); process.exit(1); }
+fs.writeFileSync(p, src.replace(needle, "int ok = 0; (void)eglSwapBuffers(g_gfx_dpy, g_gfx_surf); /* PROBE: every swap reports failure */"));
+console.log("patched one swap line");
+' "$FAILTREE" || fail "could not inject the swap failure into the copied tree"
+APK_FAIL=$(build_apk "$FAILTREE" out/drawonce-fail) || exit 1
+say "swap-failure APK: $APK_FAIL"
+sha256sum "$APK_FAIL" | tee -a "$SHOTS/drawonce-apk.txt"
+
+launch "$APK_FAIL" swapfail
+wait_count 'drawonce draw 1' 1 60 || fail "the swap-failure build never asked for its draw, so it never reached the swap"
+wait_count 'gfx repaint: gave up' 1 60 || fail "the swap-failure build never reported a failed present: no 'gfx repaint: gave up' line within 60 s. A swap that fails silently is the case this build exists for"
+sleep 8
+shot drawonce_swapfail
+[ "$(present_count)" = "0" ] || fail "the swap-failure build presented a frame $(present_count) time(s) although every swap reported failure, so the present marker can be earned without a swap that displayed anything"
+[ -n "$(pid_now)" ] || fail "the swap-failure build's process died: a failed present must leave the app running"
+[ "$(fatal_signals)" = "0" ] || fail "the swap-failure build logged a fatal signal: $(log | grep -E 'Fatal signal|SIGSEGV|SIGABRT' | tail -1)"
+say "PASS: with every swap failing, no present marker was printed, the failure was reported as '$(log | grep -F 'gfx repaint: gave up' | tail -1 | sed 's/.*ruu *: //')', and the app stayed up"
+
+say "draw-once probe: one draw presented on two surfaces with no second draw, and a forced swap failure that earned no present marker"

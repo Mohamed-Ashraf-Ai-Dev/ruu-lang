@@ -45,6 +45,13 @@ on:
           walk: activity recreation must leave exactly one program thread, the bounded surface wait
           must report a frame that is really in flight, and the beat must draw.
         default: "false"
+      drawonce:
+        description: >-
+          "true" runs the single-draw fixture instead of a drive: a program that draws once and then
+          sleeps, a surface taken away and handed back, and a second APK built from a COPY of this tree
+          with every swap forced to fail. The frame must be presented on both surfaces with no second
+          draw, and the forced failure must earn no present marker at all.
+        default: "false"
       insets:
         description: >-
           "true" runs the no-inset-report proof instead of the lifecycle drive: the app launches with
@@ -174,7 +181,7 @@ jobs:
           echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
 
       - name: Install the APK and drive every screen
-        if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' && inputs.control != 'true' && inputs.stale != 'true' }}
+        if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' && inputs.control != 'true' && inputs.stale != 'true' && inputs.drawonce != 'true' }}
         env:
           EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072 -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072' }}
         run: |
@@ -219,6 +226,15 @@ jobs:
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-lifecycle.sh
+
+      - name: Prove the single-draw hand-over, and that a swap that fails claims no frame
+        if: ${{ inputs.drawonce == 'true' }}
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072
+          SHOTS: shots
+        run: |
+          bash .github/ci/emu-boot.sh
+          bash .github/ci/masrofy-drawonce.sh
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -1,0 +1,54 @@
+// android-draw-once: the single-draw fixture for the surface hand-over.
+//
+// The program makes ONE draw request and never a second one. What it proves is the ordering the
+// hand-over has to hold: the frame it drew is presented on a surface that arrives afterwards, and a
+// surface that goes away and comes back does not need a second draw to show that frame again.
+//
+// Three markers, and the run asserts their order from logcat's own timestamps:
+//   drawonce draw 1        the one draw request, with the frame drawn before any surface was known
+//   (wrapper) surface ...  the attach, from the wrapper's own log line
+//   (wrapper) splash: first frame presented, launch cover released (frame 1)
+//                          a successful present, which the wrapper logs only after eglSwapBuffers
+//                          returned 1, so it cannot be printed for a swap that displayed nothing
+// "drawonce nodraw" is printed after the single swap: everything after it is a sleep, so a second
+// draw in the log is a draw the fixture did not ask for.
+//
+// It is driven by .github/ci/masrofy-drawonce.sh, which is the only thing that knows how the surface
+// is taken away and handed back, and which builds the second APK from a copy of this tree with the
+// swap forced to fail - the failure is test-only and never in this tree.
+import gfx;
+
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_rect(x: int64, y: int64, w: int64, h: int64, r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn main() {
+  // Whether the runtime already believes it has a surface. Printed, not asserted: the fixture draws
+  // in both cases, which is the point of it.
+  let up = unsafe { ruu_gfx_ready() };
+  print("drawonce start ready " + to_string(up));
+  let sw = unsafe { ruu_gfx_width() };
+  let sh = unsafe { ruu_gfx_height() };
+  print("drawonce size " + to_string(sw) + "x" + to_string(sh));
+
+  // THE ONE DRAW. A colour and a bar, so a screenshot can say whether this frame or nothing is on
+  // the screen.
+  unsafe {
+    ruu_gfx_clear(12, 34, 56);
+    ruu_gfx_rect(40, 40, 120, 60, 240, 200, 40);
+  }
+  print("drawonce draw 1");
+  let rc = unsafe { ruu_gfx_swap() };
+  print("drawonce swap rc " + to_string(rc));
+  print("drawonce nodraw");
+
+  // Nothing draws from here on. The program stays alive so the process, the render thread and the
+  // surface bookkeeping are all still there when the surface is taken away and handed back.
+  while true {
+    unsafe { ruu_gfx_sleep(200); }
+  }
+}
