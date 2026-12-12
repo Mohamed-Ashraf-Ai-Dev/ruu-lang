@@ -1,0 +1,93 @@
+// INTERACTION PROBE. Every other leak fixture in this suite measures one shape in a program of its
+// own, and that instrument cannot see a defect where a shape's count depends on code that is not the
+// shape. This fixture measures the SAME shape three ways, from one program:
+//
+//   alone            the shape by itself
+//   with-neighbour   the shape plus a branch that builds and compares a second string, and falls through
+//   early-return     the same branch, except that it RETURNS instead of falling through
+//
+// MEASURED 2026-12-12, exact counter (tools/leak/mtrack_live.c), llvm, n=100000 against 200000:
+//   alone           2.00 blocks / 21.0 B per call
+//   with-neighbour  2.00 blocks / 21.0 B per call   <- a neighbour alone does NOT move the number
+//   early-return    3.00 blocks / 29.0 B per call   <- one control-flow edge does
+// The first version of this fixture had a neighbour whose comparison could never pass, so the branch
+// returned every iteration and the mode read 3.00. Fixing the comparison took it back to 2.00, which
+// is why the third mode exists: the extra block belongs to the RETURN PATH, not to the neighbour. A
+// fixture that only compared "with a neighbour" against "without one" would have recorded the wrong
+// cause and pinned it.
+//
+// THE SHAPE is an escaping store: the caller builds a string, a callee stores it in a struct, and the
+// caller reads the stored bytes back.
+//
+// The last line is "done <mode> <n> bad <bad>" on purpose. The leak tool decides a shape ran from
+// that line, so a program that stops short of printing it is refused in the tool's own words instead
+// of being read as a clean row: absence is a failure here, not a silence.
+struct Holder { s: string }
+
+fn make(s: string) -> Holder { return Holder { s: s }; }
+
+fn len_of(h: Holder) -> int64 { return len(h.s) as int64; }
+
+fn alone(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  return len_of(h);
+}
+
+fn with_neighbour(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE NEIGHBOUR, AND THE CONTROL FOR THE MODE BELOW IT: builds and compares a second string,
+  // touches nothing the shape owns, and does not leave the function. If this mode ever reads more
+  // than `alone`, a neighbour by itself is enough and the third mode is not the explanation.
+  let t = to_string(i) + "-neighbour";
+  let want_t = to_string(i) + "-neighbour";
+  if t != want_t { return -2; }
+  return len_of(h);
+}
+
+fn early_return(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE SAME NEIGHBOUR, EXCEPT IT LEAVES THE FUNCTION. Everything above is identical to the mode
+  // above it, including the string it builds and the comparison it makes; the only difference is that
+  // this branch returns instead of falling through to the tail. That is the whole of the third mode:
+  // one control-flow edge, no other edit.
+  let t = to_string(i) + "-neighbour";
+  let want_t = to_string(i) + "-neighbour";
+  if t == want_t { return -2; }
+  return len_of(h);
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let mode = a[0];
+  let n = string::parse_int(a[1])?;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  var bad: int64 = 0;
+  while i < n {
+    if mode == "alone" {
+      let r = alone(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "with-neighbour" {
+      let r = with_neighbour(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "early-return" {
+      let r = early_return(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else {
+      bad += 1;
+    }
+    i += 1;
+  }
+  print("acc {acc} bad {bad}");
+  print("done {mode} {n} bad {bad}");
+  return core::ok(());
+}
