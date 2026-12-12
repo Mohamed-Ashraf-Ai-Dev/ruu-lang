@@ -17615,8 +17615,17 @@ int64_t ruu_gfx_egl_surf_creates(void) { return g_gfx_surf_creates; }
 int64_t ruu_gfx_egl_surf_destroys(void) { return g_gfx_surf_destroys; }
 int64_t ruu_gfx_egl_ctx_creates(void) { return g_gfx_ctx_creates; }
 static int64_t g_gfx_surf_sets = 0, g_gfx_surf_wins = 0;
+// THE SIZE OF THE WINDOW THAT WAS HANDED OVER, recorded where the handover happens. The frame line
+// carries surfsets and surfwins - counts - and a count cannot say whether the app regenerated into the
+// window it was just given or into the one before it. These two numbers can: they are what
+// ANativeWindow reports for the newest window, in the same pixel space the app's own "dims WxH" line
+// prints, so the two can be compared without a conversion. Added for the regeneration assertion in
+// .github/ci/regen-summary.py; appended to the frame line so every existing reader keeps its positions.
+static int64_t g_gfx_win_w = 0, g_gfx_win_h = 0;
 int64_t ruu_gfx_surface_sets(void) { return g_gfx_surf_sets; }
 int64_t ruu_gfx_surface_wins(void) { return g_gfx_surf_wins; }
+int64_t ruu_gfx_surface_win_w(void) { return g_gfx_win_w; }
+int64_t ruu_gfx_surface_win_h(void) { return g_gfx_win_h; }
 // The wrapper calls ruu_gfx_set_surface on the UI thread, but the EGL context is current on the
 // render thread. Destroying the EGL surface here raced the frame in flight and left a freeze after
 // leaving the app and coming back. So the UI thread only records the new window (and bumps the
@@ -17657,7 +17666,14 @@ void ruu_gfx_set_surface(void* env, void* surf) {
   g_gfx_pend = 1;
   g_gfx_surf_sets++;
   // Only a handover that carries a window is a generation change: see the comment on g_gfx_gen.
-  if (surf) { g_gfx_surf_wins++; g_gfx_gen++; }
+  if (surf) {
+    g_gfx_surf_wins++; g_gfx_gen++;
+    // ANativeWindow_getWidth/Height answer in surface pixels, which is the space the app's canvas dims
+    // are in: on the 720x1600 display the window reports 720x1323 and the app prints dims 720x1323. A
+    // window with no buffer yet answers 0, and 0 is kept rather than guessed: a reader that sees 0
+    // knows the size was not known at handover, which is different from a window of size 0.
+    if (nw) { g_gfx_win_w = (int64_t)ANativeWindow_getWidth(nw); g_gfx_win_h = (int64_t)ANativeWindow_getHeight(nw); }
+  }
   ruu_gfx_unlock();
 }
 // Render thread only: swap in the window the UI thread recorded, dropping the old EGL surface.

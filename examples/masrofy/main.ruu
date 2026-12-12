@@ -33,6 +33,8 @@ extern "C" fn ruu_gfx_blit_bytes() -> int64;
 // regeneration count is asserted against - a measurement of the wrapper's own events, not a count of
 // how many the drive believed it caused.
 extern "C" fn ruu_gfx_surface_sets() -> int64;
+extern "C" fn ruu_gfx_surface_win_w() -> int64;
+extern "C" fn ruu_gfx_surface_win_h() -> int64;
 extern "C" fn ruu_gfx_surface_wins() -> int64;
 // Where the upload's microseconds went on the last blit and the last swap: re-specifying the texture
 // store, the pixel upload, the draw, and the swap. The upload call returns before the pixels are on the
@@ -540,6 +542,11 @@ fn main() {
           // case asserts regenerations == windows handed over since the previous one, which is a
           // measurement of the wrapper's events rather than a count the drive assumed.
           + " surfsets " + to_string(unsafe { ruu_gfx_surface_sets() }) + " surfwins " + to_string(unsafe { ruu_gfx_surface_wins() })
+          // The newest window's size, in the same pixel space as the "dims WxH" on the regen line, so
+          // a reader can ask whether the regeneration happened at the size of the window it was just
+          // handed rather than the one before it. Appended after every field that was already here, so
+          // a reader that splits on position keeps working.
+          + " surfwin_w " + to_string(unsafe { ruu_gfx_surface_win_w() }) + " surfwin_h " + to_string(unsafe { ruu_gfx_surface_win_h() })
           // What the paint asked the canvas to do, by class, counted rather than timed. Before " mk "
           // for the same reason as the rest.
           + " work " + gfx::work_stats()
