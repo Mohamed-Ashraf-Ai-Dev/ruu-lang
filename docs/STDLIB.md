@@ -444,10 +444,20 @@ vendored BearSSL client: the certificate chain is validated against trust anchor
 the certificate must match the url's host. Anchors come from the directory named by the
 `RUU_TLS_CA_DIR` environment variable (PEM files), else, on Android, `/system/etc/security/cacerts`,
 else `/etc/ssl/certs`. With no anchors at all the call fails with `net::tls`. The default port is
-443 for `https` and 80 for `http`, and a request is never downgraded from https to http. TLS is
-compiled in on the native `llvm` host target only (it is linked by the program's TLS calls, not
-by `--net-allow` alone), and on a cross target only once that target's BearSSL archive is built; on
-the interpreter, `js` and `wasm`, `https://` is refused with `net::unsupported_scheme`. The request
+443 for `https` and 80 for `http`, and a request is never downgraded from https to http.
+
+The TLS story in one sentence per backend, because a program's behaviour here is not one thing: on
+the native `llvm` host the vendored BearSSL client validates the chain against those anchors and
+checks the name in the certificate against the url's host; on a cross target (Android, Windows, the
+macOS and static Linux triples) it is the same C, linked once that target's BearSSL archive is built,
+and a missing archive is a named build error rather than a link failure; on the interpreter and the
+`js` backend `https://` runs through Node's own TLS client with verification on, against Node's
+bundled roots plus the PEM files in `RUU_TLS_CA_DIR` when it is set; on `wasm` there are no sockets at
+all, so a `net::` call is refused at build time by name. A browser build has no `net::` either and
+answers `Err(net::unsupported_backend)`. A rejected certificate, a name mismatch and a peer that is
+not speaking TLS are all `net::tls`, on every backend that can make the call.
+
+The request
 is HTTP/1.0 with `Connection: close`, a `Host` header, `User-Agent: ruu`, and for a post a
 `Content-Type: text/plain; charset=utf-8` and `Content-Length`. The reply body is whatever follows
 the header until the server closes. A fragment in the url is dropped, a path may hold only visible
@@ -455,7 +465,8 @@ ASCII, and the host is a name or an IPv4 address (no IPv6 literal). A 2xx reply 
 `Ok(string)`; a body that is not valid UTF-8, or holds a NUL byte, is `net::not_utf8`. Each limit
 is the wait above (10 seconds by default) for the whole call, and 16 MiB of reply. Error codes:
 `net::bad_url`, `net::unsupported_scheme`, `net::denied`, `net::connect`, `std::timeout` (with the
-wait in the message), `net::protocol`,
+wait in the message), `net::connect_timeout` and `net::read_timeout` (the two-budget calls, which say
+which phase ran out), `net::protocol`,
 `net::status` (any non-2xx, message `HTTP <code>`, the body is not returned), `net::not_utf8`,
 `net::too_large` and, for https, `net::tls` (no trust anchors, a rejected certificate, a name
 mismatch, or a peer that is not speaking TLS).

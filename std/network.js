@@ -38,7 +38,7 @@
 // is needed. Every outcome has a stable code:
 //
 //   net::bad_url              the url is not http://host[:port][/path]
-//   net::unsupported_scheme   https (or any scheme but http)
+//   net::unsupported_scheme   a scheme other than http or https (https works here: see below)
 //   net::denied               the host is not in --net-allow
 //   net::connect              no connection, or the connection failed
 //   std::timeout              the call ran out of its wait; the message names the wait in ms
