@@ -446,6 +446,68 @@ pub fn ring(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, color: uin
   ring_dev(c, sc(c, cx), sc(c, cy), sc(c, r), sc(c, t), color);
 }
 
+// A ring from radius r - t to r, kept only inside a sweep: from straight up, clockwise, pct per mille.
+// ONE PASS INSTEAD OF A CHAIN OF DISCS. The budget ring used to be drawn as a disc every three per mille -
+// 185 of them at 555 - which is a chain of bumps along the inner and outer edge rather than a ring, and
+// cost 497 us a frame on the host even after the row-span circle made each disc cheap. This draws the same
+// band as one annulus and keeps only the pixels inside the sweep.
+// u1x, u1y are the sweep's end ray, passed in as a unit vector so this file needs no trigonometry:
+// straight up is (0, -1) and the caller's angle grows clockwise.
+pub fn arc_ring(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, pct: int64, u0x: float64, u0y: float64, u1x: float64, u1y: float64, color: uint32) {
+  if r <= 0 || t <= 0 || pct <= 0 { return; }
+  let ccx = sc(c, cx);
+  let ccy = sc(c, cy);
+  let rr = sc(c, r);
+  let tt = sc(c, t);
+  let sweep: int64 = if pct > 1000 { 1000 as int64 } else { pct };
+  // The sweep's two boundary rays, in screen coordinates where y grows down: straight up is (0, -1) and
+  // the angle grows clockwise, so the ray at angle a is (sin a, -cos a).
+  let outer = rr as float64;
+  let inner = (rr - tt) as float64;
+  let r_i = rr as int64;
+  let rr2 = r_i * r_i;
+  let inner_i = (rr - tt) as int64;
+  var y = ccy - rr - 1;
+  while y <= ccy + rr + 1 {
+    let dy = (y - ccy) as int64;
+    let dy2 = dy * dy;
+    let support = rr2 + r_i - dy2;
+    if support >= 0 {
+      let xs = isqrt(support) as int32;
+      var x = ccx - xs;
+      let x_end = ccx + xs;
+      while x <= x_end {
+        let dx = (x - ccx) as float64;
+        let dyf = (y - ccy) as float64;
+        // The sweep: both boundary rays bound the wedge when it is at most half the circle, and a full
+        // sweep has no boundary at all. cross(u, p) = u.x*dy - u.y*dx.
+        var inside = true;
+        if sweep < 1000 {
+          if sweep <= 500 {
+            if (u0x * dyf - u0y * dx) < 0.0 { inside = false; }
+            if (u1x * dyf - u1y * dx) > 0.0 { inside = false; }
+          } else {
+            // More than half: the wedge is everything except the gap between the two rays, so it is the
+            // union of the half planes and a pixel is outside only when both tests fail the other way.
+            let a = (u0x * dyf - u0y * dx) < 0.0;
+            let b = (u1x * dyf - u1y * dx) > 0.0;
+            if a && b { inside = false; }
+          }
+        }
+        if inside {
+          let d = math::sqrt_float(dx * dx + dyf * dyf);
+          var k = unit(outer - d + 0.5);
+          if inner > 0.0 { k = k * unit(d - inner + 0.5); }
+          let cv = (k * 255.0 + 0.5) as uint32;
+          plot(c, x, y, color, cv);
+        }
+        x += 1;
+      }
+    }
+    y += 1;
+  }
+}
+
 // One interior run of a disc row: every pixel in it has cover 255, so the run goes out in one call.
 // An opaque colour writes it straight. A TRANSLUCENT one used to fall through to plot() a pixel at a
 // time - a framebuffer read, a blend and a write per pixel - which is why the monogram disc (alpha 46,

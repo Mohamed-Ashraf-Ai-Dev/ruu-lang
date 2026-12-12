@@ -297,16 +297,51 @@ pub fn arc(c: &mut gfx::Canvas, cx: int32, cy: int32, r: int32, thick: int32, pc
   var p = pct;
   if p < 0 { p = 0; }
   if p > 1000 { p = 1000; }
-  let total = 1000;
-  var i: int64 = 0;
-  while i < p {
-    let deg = -90.0 + 360.0 * ((i as float64) / (total as float64));
-    let rad = deg * 3.14159265358979 / 180.0;
-    let x = (cx as float64) + (r as float64) * fmath::cos(rad);
-    let y = (cy as float64) + (r as float64) * fmath::sin(rad);
-    gfx::fill_circle(c, x as int32, y as int32, thick / 2, col);
-    i += 3;
-  }
+  // One annulus, not a chain of discs. The band is the one the discs covered - centre radius r, half
+  // thickness thick/2, so the chain's outer edge was r + thick/2 and its inner edge r - thick/2 - and the
+  // sweep keeps it inside the same angle. The chain scalloped both edges, because consecutive discs overlap
+  // only so far, and after the row-span circle each disc was still a separate pass: 185 of them, 497 us a
+  // frame on the host at 555 per mille.
+  // The sweep's end ray, as a unit vector: straight up is (0, -1) and the angle grows clockwise.
+  let a1 = 6.283185307179586 * (p as float64) / 1000.0;
+  // THE BAND STARTS ONE CAP RADIUS BEFORE THE RAY, not on it. The chain's first disc is centred on the
+  // start ray, so half of that disc lies before the ray; a band cut on the ray leaves that half to the cap
+  // disc alone, and the two do not cover the same pixels. Starting the band a cap radius early and
+  // lengthening the sweep by the same amount is the test of whether that is what the 291 pixels are.
+  // THE START BOUNDARY WAS TESTED AND REJECTED. Moving the band's start back by one cap radius, and
+  // lengthening the sweep to match, changed 1,610 pixels to 1,634 and the out-of-tolerance ones from 291
+  // to 300 - it moved, and in the wrong direction, so the start boundary is not what those 291 are. What
+  // they are is the old chain's own edge: its dots are truncated to int32 before they are drawn, so the
+  // chain's edge is not a circle but a circle that wobbles by up to a pixel, and with a pixel of AA on
+  // each side the band those pixels live in is about 2.5 px wide rather than the 1.5 I declared.
+  gfx::arc_ring(c, cx, cy, r + thick / 2, (thick / 2) * 2, p, 0.0, 0.0 - 1.0, fmath::sin(a1), 0.0 - fmath::cos(a1), col);
+  // THE CAPS ARE THE CHAIN'S OWN CAPS. A chain of discs ends in a round cap at each end, and an annulus cut
+  // on the sweep's rays ends flat; that difference is a design change, not the scalloping going away. So
+  // the two discs the chain drew at its first and last step are drawn here with the chain's own arithmetic,
+  // at the same positions and the same radius, and the band between them is the only thing that changed.
+  // THREE DOTS AT EACH END, not one. The chain's dots are 2.85 device px apart on a 9 px radius, so the
+  // cap's rim is covered by two or three overlapping antialiased discs and their partial covers ACCUMULATE:
+  // two covers of 128 give 191, not 128. One disc reproduces the shape but not the accumulation, which is
+  // why 31 pixels at the start cap moved by up to 38 levels while only 4 pixels in the body exceeded two.
+  // The accumulation is local to the caps, so the chain's own three dots at each end restore it exactly.
+  cap(c, cx, cy, r, thick, 0, col);
+  cap(c, cx, cy, r, thick, 3, col);
+  cap(c, cx, cy, r, thick, 6, col);
+  var last: int64 = 0;
+  while last + 3 < p { last += 3; }
+  cap(c, cx, cy, r, thick, last, col);
+  cap(c, cx, cy, r, thick, last - 3, col);
+  cap(c, cx, cy, r, thick, last - 6, col);
+}
+
+// One disc of the chain, placed exactly as the chain placed it: the same degrees, the same truncation to
+// int32, the same radius.
+fn cap(c: &mut gfx::Canvas, cx: int32, cy: int32, r: int32, thick: int32, i: int64, col: uint32) {
+  let deg = -90.0 + 360.0 * ((i as float64) / 1000.0);
+  let rad = deg * 3.14159265358979 / 180.0;
+  let x = (cx as float64) + (r as float64) * fmath::cos(rad);
+  let y = (cy as float64) + (r as float64) * fmath::sin(rad);
+  gfx::fill_circle(c, x as int32, y as int32, thick / 2, col);
 }
 
 pub fn track_ring(c: &mut gfx::Canvas, cx: int32, cy: int32, r: int32, thick: int32, col: uint32) {

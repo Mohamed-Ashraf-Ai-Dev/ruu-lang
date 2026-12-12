@@ -43,6 +43,10 @@ fn main() {
   app::frame(&mut c, &fo, &a, 360, 687);
   shot("home3", &mut c);
   print("discshot pct " + to_string(a.ring_t * state::budget_used_pct(&a) / 1000) + " txns " + to_string(a.st.txns.len()));
+  // The hero ring's own geometry, in logical pixels, so a diff can say whether a changed pixel sits on
+  // that ring's edge or somewhere else on the screen: centre (pad + 52, hero_y + 84), centre radius 28,
+  // half thickness 3, so the old disc chain's edges were 25 and 31 and the new annulus has the same two.
+  print("discshot ring cx " + to_string(state::pad() + 52) + " cy " + to_string(state::hero_y() + 84) + " r 28 half_thick 3 scale 3");
 
   gfx::clear(&mut c, 0x000000FF);
   var r: int32 = 1;
