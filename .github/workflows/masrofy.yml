@@ -267,6 +267,26 @@ jobs:
         with:
           node-version: 22
 
+      # A DISPATCH THAT CANNOT DO WHAT IT ASKS IS REFUSED AT THE TOP, NOT DISCOVERED AT THE BOTTOM.
+      # The four device checks (insets, stale, control, lifecycle) REPLACE the drive step - see its
+      # condition - so a dispatch that asks for one of them together with probe asks for two kinds of run
+      # at once. Run 48924504620 accepted exactly that, skipped the drive step, installed no APK, and
+      # failed all ten measurements with "no devices/emulators found", which cost two runs and a red job
+      # that said nothing about the app. The two kinds are named here so the next person knows which one
+      # they meant.
+      - name: Refuse a dispatch that asks for two kinds of run
+        run: |
+          set -euo pipefail
+          alt=""
+          for pair in "insets=${{ inputs.insets }}" "stale=${{ inputs.stale }}" "control=${{ inputs.control }}" "lifecycle=${{ inputs.lifecycle }}"; do
+            case "$pair" in *"=true") alt="$alt ${pair%%=*}" ;; esac
+          done
+          if [ -n "$alt" ] && [ "${{ inputs.probe }}" = "true" ]; then
+            echo "::error::probe=true and$alt are mutually exclusive: the four device checks REPLACE the drive step, so this dispatch would install no APK and every measurement would fail for want of a device"
+            echo "Dispatch either probe=true (drive the app and measure) or one of$alt (run that check instead), not both."
+            exit 1
+          fi
+          echo "input combination accepted: probe=${{ inputs.probe }} alt='$alt'"
       - name: Enable KVM
         if: ${{ inputs.no_accel != 'true' }}
         run: |
