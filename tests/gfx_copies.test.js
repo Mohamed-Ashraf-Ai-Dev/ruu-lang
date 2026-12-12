@@ -10,6 +10,11 @@ import { join, relative } from 'node:path';
 // all. A test per copy cannot catch that, because three copies pass while the fourth is the one
 // the phone runs. This test compares the copies to each other.
 //
+// WHY THERE ARE FOUR COPIES, in one sentence, for whoever is about to add a fifth: the drawing code
+// writes into four different surfaces - a Ruu pixel buffer, the wasm framebuffer, the GLES surface an
+// APK draws into, and the HTML canvas - so the SEAM has to be written four times, but the drawing
+// code does not. The duplication of the drawing code is NOT the price of the four surfaces; it is the
+// price of not having generated the other three from the first yet. Do not assume it is structural.
 // Three lists, and every function in every copy has to be in one of them, so a new function in a
 // new copy has to be classified by a person instead of drifting in unnoticed.
 //
