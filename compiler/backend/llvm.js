@@ -1351,6 +1351,20 @@ const FIELD_DBG = process.env.RUU_DBG_FIELD === '1' ? (...a) => console.error('[
 // whose capture is declared inside a block expression drops its Vec free here and leaves 3.00 blocks
 // / 96.00 B per iteration behind.
 let CAP_FREE_DROPPED = 0;
+// Every skip the free flush takes is counted under a named reason. A bare `continue` is how the
+// borrowed-parameter leak stayed invisible: the flush had a free candidate in hand, decided not to
+// free it, and nothing recorded that a decision had been made, so the counter built to catch exactly
+// this shape could not see it. FREE_CANDIDATES counts the entries the flush walked, each skip
+// increments a bucket that says why, FREES_EMITTED counts the ones that became a free. The audit line
+// prints all three, and candidates = frees + skips must hold or the build says so.
+const FREE_SKIPS = new Map();
+function skipFree(reason) { FREE_SKIPS.set(reason, (FREE_SKIPS.get(reason) ?? 0) + 1); }
+let FREE_CANDIDATES = 0, FREES_EMITTED = 0;
+// The early-exit flush walks the drop stack WITHOUT popping, so the same entry is walked once per
+// exit path out of the function and a global candidates = freed + skipped would double-count it.
+// The invariant is therefore checked on the block-end flush, which pops each entry exactly once;
+// the exit walks are counted separately and printed beside it.
+let EXIT_WALKS = 0;
 function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
   let mentions = 0, allowed = 0, ok = true;
   let info = null;
@@ -3969,7 +3983,33 @@ function auditFreestanding(zig, rt, dir) {
         say(`ruu: link: ${linkCmd.join(' ')}`);
       }
       run(linkCmd);
-      if (process.env.RUU_LEAK_AUDIT === '1') process.stderr.write(`ruu: capture frees dropped: ${CAP_FREE_DROPPED}\n`);
+      {
+        const skips = [...FREE_SKIPS.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}=${v}`).join(' ');
+        const skipTotal = [...FREE_SKIPS.values()].reduce((a, b) => a + b, 0);
+        if (process.env.RUU_LEAK_AUDIT === '1') {
+          process.stderr.write(`ruu: capture frees dropped: ${CAP_FREE_DROPPED}\n`);
+          process.stderr.write(`ruu: free candidates: ${FREE_CANDIDATES} freed: ${FREES_EMITTED} skipped: ${skipTotal}${skips ? ' (' + skips + ')' : ''} exit-walks: ${EXIT_WALKS}\n`);
+        }
+        // Every decision the flush takes is one of the two outcomes below, so the walks must add up
+        // exactly. A mismatch means a path through the flush reached neither a free nor a named skip,
+        // which is the shape that hid the borrowed-parameter leak: the flush had a candidate in hand,
+        // decided not to free it, and recorded nothing. The check is not conditional on the audit
+        // line, because an invariant that only runs when someone remembers to ask is the same
+        // silence; and it fails the build rather than printing, because a number nobody reads is a
+        // number that is allowed to be wrong.
+        //
+        // WHAT THIS PROVES, AND WHAT IT DOES NOT. It proves the flush accounts for itself: every walk
+        // ended in a free or in a named reason. It says nothing about a program that SHOULD free and
+        // never does - measured 2026-12-10 over the 224 conformance programs, 39 emit at least one
+        // free and 185 emit none, and the invariant has nothing to say about those 185. A leak that
+        // is a free never emitted at all is invisible here by construction, which is why the
+        // per-iteration slope fixtures exist: growth catches the frees that should have happened and
+        // did not, this catches the walks that happened and were not recorded. Two instruments, two
+        // questions.
+        if (FREE_CANDIDATES + EXIT_WALKS !== FREES_EMITTED + skipTotal) {
+          throw new Error(`FREE ACCOUNTING BROKEN - walks ${FREE_CANDIDATES + EXIT_WALKS} (block-end ${FREE_CANDIDATES} + exit ${EXIT_WALKS}) != freed ${FREES_EMITTED} + skipped ${skipTotal}${skips ? ' (' + skips + ')' : ''}`);
+        }
+      }
       return {
         backend: this.id,
         files: [
@@ -5323,6 +5363,7 @@ export class Generator {
     });
     const exportWrappers = this.exportWrappers(fns);
     CAP_FREE_DROPPED = 0; // per build: the count is read back when the object is produced
+    FREE_SKIPS.clear(); FREE_CANDIDATES = 0; FREES_EMITTED = 0; EXIT_WALKS = 0;
     const bodies = fns.filter((f) => !(f.extern && f.extern.abi === 'C')).map((f) => (f.extern ? this.externWrapper(f) : f.isAsync ? this.asyncFn(f) : new FnGen(this).run(f)));
     const ms = this.fnTypes.get('main');
     // main's value is the exit code (`-> int32`) or a Result: an Err is reported on stderr as
@@ -6970,9 +7011,14 @@ class FnGen {
       // callee hands out is refused there and stays with the copy rather than being freed twice.
       const pty = this.sig.params[i]?.ty;
       const fields = pty && pty.k === 'named' && pty.kind === 'struct'
-        ? ownedStructFieldFreesFromType(this.g, pty.name, f.params[i].name, [f.body])
+        ? ownedStructFieldFreesFromType(this.g, pty.name, f.params[i].name, [f.body], (cn, ci) => borrowClearedAt(this.g, cn, ci))
         : [];
-      this.frees().push({ name: f.params[i].name, structFields: fields });
+      // The proof that put this parameter in dropStructParams already established that every borrow
+      // of it is non-retaining (onlyFieldReadsOrDroppedArg's borrow argument is borrowClearedAt), so
+      // the exit-free emitters' borrowedLocals skip must not apply here: leaving it on is what kept
+      // the block of every borrowed by-value struct parameter alive for the whole program. The Let
+      // rules set the same flag for the same reason (st.freeStructBorrowCleared).
+      this.frees().push({ name: f.params[i].name, structFields: fields, borrowCleared: true });
     }
     // Contracts, as the interpreter's callFn does them: requires at entry (a failure
     // traps `precondition failed in '<name>'` at the condition's position), then the
@@ -7303,7 +7349,11 @@ class FnGen {
       if (!this.elemBorrowLets?.has(st) && this.isAggAliasRead(st.init) && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name)) {
         st.freeStructAtEnd = true;
         st.freeStructBorrowCleared = true;
-        st.freeStructFields = ownedStructFieldFreesFromType(this.g, st.init.ty.name, st.name, tail ? [rest, tail] : rest);
+        // The guard above just proved the reads with bcLet, so the field walk gets the same rule: a
+        // whole-struct borrow to a callee that clears does not hand a field out either. Without it
+        // the list came back empty for a borrowed value, the block was freed and its array fields
+        // were left behind - the same shape as the dropStructParams free, in a different place.
+        st.freeStructFields = ownedStructFieldFreesFromType(this.g, st.init.ty.name, st.name, tail ? [rest, tail] : rest, bcLet);
       }
       // The same rule one expression shape further out: a block whose tail is a local the block
       // owns, an if whose branches each yield such a copy, or a call whose callee returns a copy of
@@ -7604,17 +7654,19 @@ class FnGen {
       // one the cell still holds, and the cell cannot tell that from a value nobody kept. Leaking
       // it on a return, break or continue is the safe direction; the normal block end still frees
       // what the cell owns.
-      if (f.appendCell) continue;
+      EXIT_WALKS += 1;
+      if (f.appendCell) { skipFree('exit-append-cell'); continue; }
       if (f.closureHelper) {
         if (slot) {
           const rh = this.reg();
           this.ins(`  ${rh} = load ptr, ptr ${slot.ptr}`);
           this.ins(`  call void @ruu_rt_closure_free(ptr ${rh})`);
-        }
+          FREES_EMITTED += 1;
+        } else skipFree('exit-closure-helper-no-slot');
         continue;
       }
       if (f.closure || f.promoted) {
-        if (!slot) { CAP_FREE_DROPPED += 1; continue; }
+        if (!slot) { CAP_FREE_DROPPED += 1; skipFree('exit-capture-no-slot'); continue; }
         if (f.closure) {
           const r0 = this.reg();
           this.ins(`  ${r0} = load ptr, ptr ${slot.ptr}`);
@@ -7628,27 +7680,37 @@ class FnGen {
       this.ins(`  ${this.vecFreeCall(f, v0)}`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
+        FREES_EMITTED += 1;
         continue;
       }
-      if (!slot || slot.lty !== 'ptr' || this.promote?.has(f.name) || !this.borrowedLocals || (this.borrowedLocals.has(f.name) && !f.borrowCleared)) continue;
+      if (!slot) { skipFree('exit-no-slot'); continue; }
+      if (slot.lty !== 'ptr') { skipFree('exit-not-a-pointer'); continue; }
+      if (this.promote?.has(f.name)) { skipFree('exit-promoted'); continue; }
+      if (!this.borrowedLocals) { skipFree('exit-no-borrow-set'); continue; }
+      if (this.borrowedLocals.has(f.name) && !f.borrowCleared) { skipFree('exit-borrowed-not-cleared'); continue; }
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
-      if (f.nullable) { this.emitNullableFree(slot, r); continue; }
+      if (f.nullable) { this.emitNullableFree(slot, r); FREES_EMITTED += 1; continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields, true);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
+      FREES_EMITTED += 1;
     }
   }
 
   // Frees, in reverse order, the marked lets this block bound; a path that left early
   // (terminated) never gets here and simply leaks, as before.
   flushFrees(mark) {
-    if (this.terminated) { this.frees().length = mark; return; }
+    // A block that already left early never reaches its own end, so the frees it marked are dropped
+    // here. That is a decision like any other and it is counted like one.
+    if (this.terminated) { for (let i = this.frees().length - 1; i >= mark; i--) { FREE_CANDIDATES += 1; skipFree('terminated-block'); } this.frees().length = mark; return; }
     while (this.frees().length > mark) {
       const f = this.frees().pop();
+      FREE_CANDIDATES += 1;
       const name = f.name;
       const slot = this.scope.get(name);
       if (f.appendCell) {
-        if (slot && slot.append) this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
+        if (slot && slot.append) { this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`); FREES_EMITTED += 1; }
+        else skipFree('append-cell-no-slot');
         continue;
       }
       if (f.closureHelper) {
@@ -7656,11 +7718,12 @@ class FnGen {
           const rh = this.reg();
           this.ins(`  ${rh} = load ptr, ptr ${slot.ptr}`);
           this.ins(`  call void @ruu_rt_closure_free(ptr ${rh})`);
-        }
+          FREES_EMITTED += 1;
+        } else skipFree('closure-helper-no-slot');
         continue;
       }
       if (f.closure || f.promoted) {
-        if (!slot) { CAP_FREE_DROPPED += 1; continue; }
+        if (!slot) { CAP_FREE_DROPPED += 1; skipFree('capture-no-slot'); continue; }
         if (f.closure) {
           const r = this.reg();
           this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
@@ -7680,14 +7743,21 @@ class FnGen {
       this.ins(`  ${this.vecFreeCall(f, val)}`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
+        FREES_EMITTED += 1;
         continue;
       }
-      if (!slot || slot.lty !== 'ptr' || this.promote?.has(name) || !this.borrowedLocals || (this.borrowedLocals.has(name) && !f.borrowCleared)) continue;
+      // Each reason is named so that a skip is a number in the audit line instead of a silent decision.
+      if (!slot) { skipFree('no-slot'); continue; }
+      if (slot.lty !== 'ptr') { skipFree('not-a-pointer'); continue; }
+      if (this.promote?.has(name)) { skipFree('promoted'); continue; }
+      if (!this.borrowedLocals) { skipFree('no-borrow-set'); continue; }
+      if (this.borrowedLocals.has(name) && !f.borrowCleared) { skipFree('borrowed-not-cleared'); continue; }
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
-      if (f.nullable) { this.emitNullableFree(slot, r); continue; }
+      if (f.nullable) { this.emitNullableFree(slot, r); FREES_EMITTED += 1; continue; }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
+      FREES_EMITTED += 1;
     }
   }
 
@@ -10742,7 +10812,45 @@ FnGen.prototype.call = function (e) {
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       const aliasedArg = !!v.aliased;
+      const beforeClone = v;
       v = this.maybeClone(v); // by-value arguments are copies
+      const clonedHere = v !== beforeClone;
+      // A callee that frees its by-value struct parameter must never be handed the caller's block:
+      // the block it frees has to be one the call site owns. Three shapes are allowed. Either
+      // maybeClone made a copy right here, or the front end proved the local dead and marked the
+      // argument $owned so the block passes by move, or the argument is a call result: a block the
+      // callee built and handed over, which no name in this frame refers to.
+      //
+      // WHY A CALL RESULT IS PRIVATE, measured and not assumed. A callee that returns an element or a
+      // field hands back a copy (retValue deep-clones an aliased return); a callee that returns a
+      // local has moved it out of this frame; and the front end refuses to read a local after a
+      // by-value pass (E0700 "was moved and cannot be used here", E0701 "was already moved"), so the
+      // caller cannot still hold the block it passed through. maybeClone already declines to copy a
+      // call result for exactly this reason - "a constructor, a call result is already private" -
+      // which is why this guard saw no clone and refused one.
+      // This was not academic: at this branch's parent c9dc32a4 the guard killed the itemize fixture,
+      // which main 76ec78ee builds and runs to exit 0 with plex-A=27, plex-arabic=0, amiri-arabic=39.
+      // The call is show(cps_of(Vec::from([...]))) with fn cps_of(v: Vec<int64>) -> Vec<int64>
+      // { return v }: the block is built in main's expression, passes through cps_of unchanged, and
+      // show's exit free is the only free of it. Two shapes reach the guard and both are that one:
+      // a call result, and a constructor literal (already $owned).
+      //
+      // WHAT THIS STILL REFUSES, AND WHAT IT STILL CANNOT SEE. It refuses an argument that is neither
+      // a copy, a move, nor a call result. The one reachable shape left is a block-expression
+      // temporary (an if/match whose arms build the value), which is refused today and is a false
+      // refusal of the same kind; it is left refused rather than widened here because the arms of a
+      // block expression are not yet proved to build the value, and it has its own item. And it
+      // cannot detect a mis-marked $owned argument: measured 2026-12-10 by injecting the mis-mark
+      // (the live-out guard in compiler/ir/takes.js disabled), the argument arrives marked $owned
+      // with no clone and this check stays silent, because the marker IS the claim being checked. So
+      // this is a guard against the shape, not a detector for the bug; the detector has to establish
+      // liveness independently of the marker, and that is its own item. Do not read a green build
+      // here as "no live block was handed over".
+      const argNode = e.args[i];
+      const callResult = !!argNode && argNode.type === 'Call';
+      if (sig.dropStructParams?.has(i) && !clonedHere && !(argNode && argNode.$owned === true) && !callResult) {
+        throw new Error(`call to '${t.fn}' hands the caller's own block to a parameter the callee frees: parameter ${i} is a by-value struct the callee releases, the call site made no copy of the argument, and the argument is neither marked as the last use of a local nor a call result, so nothing proves the caller cannot read the block after the free (in '${this.sig?.name ?? '?'}')`);
+      }
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
         // only use: a Vec::new()/from() expression, or a local made by one (or by an S0 copy) that is never

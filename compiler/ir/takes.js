@@ -355,6 +355,7 @@ function takeInFn(f, env) {
     else if (n.type === 'Call' && n.callee?.kind === 'variant') n.$owned = true;
   }
 
+  const marks = [];
   for (let i = 0; i < steps.length; i++) {
     const s = steps[i];
     const done = new Set();
@@ -375,6 +376,140 @@ function takeInFn(f, env) {
       if (shared.has(n)) continue;
       if (!takesValue(n.ty, env) && !movesValue(n.ty, env)) continue;
       n.$owned = true;
+      marks.push({ i, name });
     }
+  }
+  checkMarks(steps, marks);
+}
+
+// ---- a second look at every mark -------------------------------------------------------------
+// The mark is decided by the backward fixpoint above, and a wrong mark is invisible to everything
+// downstream: the call-site guard in the llvm backend asks "is this argument marked $owned", so a
+// mark that should not be there answers its own question. Measured 2026-12-10: with the live-out
+// guard in this file disabled, that guard stayed silent and the build succeeded.
+//
+// So each mark is re-checked by a different question: can the CFG REACH, from the step that carries
+// the mark, a step that reads the name - stopping at a step that re-defines it, because a read after
+// a re-definition reads the new value. That is a forward reachability search over the same edges,
+// with no fixpoint and no liveIn/liveOut, so it does not inherit a fixpoint that stopped early: the
+// liveness loop above gives up after 500 rounds and says nothing when it does, and a truncated
+// fixpoint is exactly the failure this catches.
+//
+// WHAT IT SHARES, stated because it is the difference between a check and a second opinion: it reads
+// the per-step use and def sets, the same def-use map the fixpoint runs on. A wrong use set therefore
+// makes both agree. It catches a wrong transfer function, wrong successors and a truncated fixpoint;
+// it does not catch a use set that is wrong the same way for both. And if the walk and the fixpoint
+// are wrong in the same way it stays green - acceptable because they are different questions, not a
+// proof of correctness.
+//
+// The third computation, below, removes most of that: it recomputes reads and defs from the AST, so a
+// use set that omits a read makes the two looks disagree. What all three still share is the
+// successor edges, and that is the least dangerous shared input here for a reason worth writing
+// down: the same edges drive code generation. A wrong edge set does not quietly make liveness wrong
+// - it emits code that runs the wrong blocks, and every conformance program and every fixture would
+// see that before any liveness question came up. So the dependency they share is covered by being
+// shared with the thing that produces the output, which is not true of the use set.
+//
+// NO MAJORITY VOTE. Two-out-of-three sounds reasonable and is a trap: the pair that agrees may be
+// the pair that shares an input. Any read found by any look refuses the build, and the message says
+// which looks found it and which did not.
+const BODY_STMTS = new Set(['Block', 'UnsafeBlock', 'AtomicBlock']);
+function sourceReads(node, out = new Set()) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) { for (const x of node) sourceReads(x, out); return out; }
+  const t = node.type;
+  if (BODY_STMTS.has(t)) return out;
+  if (t === 'If') { sourceReads(node.cond, out); return out; }
+  if (t === 'While') { sourceReads(node.cond, out); return out; }
+  if (t === 'For') { sourceReads(node.iter, out); return out; }
+  if (t === 'Match') { sourceReads(node.scrutinee, out); return out; }
+  if (t === 'Loop') return out;
+  if (t === 'Closure') return out;
+  if (t === 'Assign') {
+    if (node.op !== '=' || pathName(node.target) === null) sourceReads(node.target, out);
+    sourceReads(node.value ?? node.expr, out);
+    return out;
+  }
+  if (t === 'Path') { const nm = pathName(node); if (nm !== null && node.kind === 'var') out.add(nm); return out; }
+  for (const [k, v] of Object.entries(node)) {
+    if (META.has(k)) continue;
+    if (k === 'target' && t === 'Call') continue;
+    if (v && typeof v === 'object') sourceReads(v, out);
+  }
+  return out;
+}
+
+// The reads of a statement belong to the FIRST step that carries it. The builder splits a statement
+// into a reads step and a bindings step, and both name the same AST node as their owner, so a reader
+// that asks the owner for its reads answers the same thing twice - and the second answer lands after
+// the statement's own bindings, which is where a walk reports a read that already happened.
+function firstStepOfOwner(steps) {
+  const first = new Map();
+  for (let i = 0; i < steps.length; i++) {
+    const o = steps[i].owner;
+    if (o && !first.has(o)) first.set(o, i);
+  }
+  return first;
+}
+
+function sourceDefs(node, out = new Set()) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) { for (const x of node) sourceDefs(x, out); return out; }
+  // A statement written as an expression (`cur = cur + 1` is an ExprStmt over an Assign) binds the
+  // name at the statement it wraps, not at the wrapper. A reader that stops at the wrapper sees no
+  // def, walks straight past the assignment, and reports the read that comes AFTER it as a read of
+  // the value before it - which is how this reader first disagreed with the fixpoint on text::words.
+  if (node.type === 'ExprStmt') { sourceDefs(node.expr, out); return out; }
+  if (BODY_STMTS.has(node.type)) { if (node.tail) sourceDefs(node.tail, out); return out; }
+  if (node.type === 'Let') {
+    if (typeof node.name === 'string') out.add(node.name);
+    patternNames(node.pattern, out);
+  } else if (node.type === 'Assign' && node.op === '=') {
+    const nm = pathName(node.target);
+    if (nm !== null) out.add(nm);
+  } else if (node.type === 'For' && typeof node.name === 'string') out.add(node.name);
+  else if (node.type === 'Match') for (const a of node.arms ?? []) patternNames(a.pattern, out);
+  return out;
+}
+
+function walkForRead(steps, from, name, readsOf, defsOf) {
+  const seen = new Set([from]);
+  const queue = [...(steps[from]?.succ ?? [])];
+  while (queue.length) {
+    const j = queue.shift();
+    if (j === EXIT || j < 0 || !steps[j] || seen.has(j)) continue;
+    seen.add(j);
+    if (readsOf(j).has(name)) return j;
+    if (defsOf(j).has(name)) continue;
+    for (const k of steps[j].succ) if (!seen.has(k)) queue.push(k);
+  }
+  return -1;
+}
+
+function checkMarks(steps, marks) {
+  for (const m of marks) {
+    const seen = new Set([m.i]);
+    const queue = [...(steps[m.i]?.succ ?? [])];
+    let hit = -1;
+    while (queue.length && hit < 0) {
+      const j = queue.shift();
+      if (j === EXIT || j < 0 || !steps[j] || seen.has(j)) continue;
+      seen.add(j);
+      const st = steps[j];
+      if (st.uses.has(m.name)) { hit = j; break; }
+      if (st.defs.has(m.name)) continue; // a read past this point reads the new value
+      for (const k of st.succ) if (!seen.has(k)) queue.push(k);
+    }
+    const first = firstStepOfOwner(steps);
+    const readsOf = (j) => (first.get(steps[j].owner) === j ? sourceReads(steps[j].owner) : new Set());
+    const defsOf = (j) => sourceDefs(steps[j].owner);
+    const viaAst = walkForRead(steps, m.i, m.name, readsOf, defsOf);
+    if (hit < 0 && viaAst < 0) continue;
+    const say = (v) => (v < 0 ? 'no read' : `a read at step ${v}`);
+    throw new Error(`last-use mark is wrong for '${m.name}': the liveness fixpoint reported it dead after step ${m.i}; the walk over the per-step sets reports ${say(hit)}; the walk over the source shape reports ${say(viaAst)}. ` +
+      `A mark that takes a value while it is still readable is a use-after-move in the generated code. ` +
+      (hit >= 0 && viaAst >= 0 ? 'Both looks found the read, so the fixpoint is the one to distrust.'
+        : hit >= 0 ? 'The looks disagree: the per-step set found a read the source shape does not have.'
+          : 'The looks disagree: the per-step set is missing a read the source shape has, which is the dangerous direction - distrust the set.'));
   }
 }
