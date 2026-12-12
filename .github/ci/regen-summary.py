@@ -245,9 +245,26 @@ def main(argv):
                          "fa0b12d, and a counter the handler's own response can bump is not a signal "
                          "about the event")
             if wins > 1:
+                # KNOWN FALSE POSITIVE, kept red on purpose until it can be replaced by something that
+                # has been seen to fail on the real defect. A display size change delivers a surface
+                # twice - the new size, then after relayout - so wins == 2 with one regeneration is
+                # correct behaviour: both windows arrived BEFORE the regeneration, and the app drew
+                # into the newest one. Run 48926987186 proves which window it used, in the app's own
+                # words: "regen different size (display 720x1600) ... dims 720x1323 logical 661", which
+                # is the new surface at the new display size, not the 1080x2063 window it had before.
+                #
+                # The property that makes the bug impossible is an ORDERING - the last regeneration
+                # happened after the last window hand-off, at that window's size - and this line tests
+                # a COUNT. Replacing it needs the window's dimensions, and the wrapper's counter line
+                # carries surfsets and surfwins only; no line in this log says how big the window it
+                # handed over was. So the replacement is blocked on one field, not on an opinion, and
+                # until it exists this red fires on a resize run that behaved correctly.
                 sys.exit(f"::error::{label}: the wrapper handed over {wins} windows before change "
-                         f"{idx + 1} and the app regenerated once, so it drew into a window it was "
-                         "never told about")
+                         f"{idx + 1} and the app regenerated once. On a display size change two "
+                         "windows before one regeneration is correct (see the note in this file), and "
+                         "this check cannot tell that case from the defect because the window's "
+                         "dimensions are not logged: replace it with the ordering assertion once the "
+                         "wrapper reports the size of the window it hands over")
         elif idx == 0:
             print(f"::notice::{label}: this log carries no surfsets/surfwins counters (they landed after "
                   "fa0b12d), so how many windows the wrapper handed over is unrecorded here and the "
