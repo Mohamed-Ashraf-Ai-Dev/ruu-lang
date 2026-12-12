@@ -1,0 +1,17 @@
+// The same shape with the element's two pushes removed: the inner Vec exists and owns its header, but
+// its buffer was never grown. Whatever survives here is the three blocks the walk would free - the
+// element, the inner struct and the inner Vec header - not a buffer.
+struct In { v: Vec<uint32>, }
+struct Out { n: int32, inner: In, }
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < NNNN {
+    var inner: In = In { v: Vec::new() };
+    var xs: Vec<Out> = Vec::new();
+    xs.push(Out { n: 1, inner: inner });
+    acc = acc + (xs.len() as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}
