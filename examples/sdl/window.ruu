@@ -1,0 +1,75 @@
+// The window proof: create a window, draw a known picture, read every pixel back through SDL's own
+// surface, assert all of them against the pattern the program intended, and print the picture as a
+// PPM so it can be looked at.
+//
+// What this proves: the window is created through SDL, the drawing reaches the window's surface, and
+// every pixel that comes back is the one the program asked for. What it does NOT prove: a window
+// manager placing it, compositing, DPI scaling, vsync, input from a real keyboard, or anything on a
+// phone. Run under Xvfb there is a real X server and no desktop.
+import sdl;
+
+const W: int64 = 320;
+const H: int64 = 200;
+const BG_R: int64 = 20;
+const BG_G: int64 = 40;
+const BG_B: int64 = 60;
+
+fn expected(x: int64, y: int64) -> int64 {
+  // background, then two bars: the pattern is a function of the coordinate, so the assertion does
+  // not restate the drawing calls - it restates what the picture is supposed to be.
+  if y >= 40 && y < 100 && x >= 40 && x < 280 { return (230 * 65536) + (120 * 256) + 40; }
+  if y >= 120 && y < 160 && x >= 40 && x < 280 { return (60 * 65536) + (200 * 256) + 120; }
+  return (BG_R * 65536) + (BG_G * 256) + BG_B;
+}
+
+pub fn main() -> Result<()> {
+  let up = sdl::init()?;
+  let win = sdl::window("ruu window proof", W, H)?;
+  sdl::fill(win, BG_R, BG_G, BG_B);
+  sdl::fill_rect(win, 40, 40, 240, 60, 230, 120, 40);
+  sdl::fill_rect(win, 40, 120, 240, 40, 60, 200, 120);
+  sdl::present(win);
+
+  var bad: int64 = 0;
+  var first_bad: string = "";
+  var y: int64 = 0;
+  while y < H {
+    var x: int64 = 0;
+    while x < W {
+      let got = sdl::pixel(win, x, y);
+      if got != expected(x, y) {
+        if bad == 0 { first_bad = to_string(x) + "," + to_string(y) + " got " + to_string(got); }
+        bad = bad + 1;
+      }
+      x = x + 1;
+    }
+    y = y + 1;
+  }
+  // The picture itself, as a PPM (P3) written one row at a time: a person can look at it, and the
+  // assertion above is what makes it evidence rather than decoration.
+  fs::write_text("window.ppm", "P3\n" + to_string(W) + " " + to_string(H) + "\n255\n")?;
+  var ry: int64 = 0;
+  while ry < H {
+    var row: string = "";
+    var rx: int64 = 0;
+    while rx < W {
+      let p = sdl::pixel(win, rx, ry);
+      row = row + to_string(p / 65536) + " " + to_string((p / 256) % 256) + " " + to_string(p % 256) + " ";
+      rx = rx + 1;
+    }
+    fs::append_text("window.ppm", row + "\n")?;
+    ry = ry + 1;
+  }
+  // The event loop's shape: push the quit a window manager's close button would send, and wait for
+  // the loop to see it. Budget 16 events so a queue that never yields is a red, not a hang.
+  sdl::push_quit();
+  let seen = sdl::wait_quit(16);
+  print("quit after events " + to_string(seen));
+  print("driver " + sdl::current());
+  print("pixels " + to_string(W * H));
+  print("mismatches " + to_string(bad) + (if bad == 0 { "" } else { " first " + first_bad }));
+  sdl::close_window(win);
+  sdl::quit();
+  if bad != 0 { return core::err("sdl::bad_pixels", "the window did not hold the picture"); }
+  return core::ok(());
+}

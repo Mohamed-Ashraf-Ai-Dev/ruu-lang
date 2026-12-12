@@ -44,3 +44,35 @@ pub fn version() -> string { return sdl3::version(); }
 
 // error() -> SDL's last error message, for a caller that wants it without a Result.
 pub fn error() -> string { return sdl3::error(); }
+
+// A window: a handle (> 0), a fill, a present, a pixel read-back and a close. The read-back is what
+// makes a headless run a proof rather than a claim: what the program drew comes back through SDL's
+// own surface, so an assertion on a colour is an assertion about the pixels that were drawn.
+pub fn window(title: string, w: int64, h: int64) -> Result<int64> {
+  let id = sdl3::window(title, w, h);
+  if id == 0 { return core::err("sdl::window_failed", sdl3::error()); }
+  return core::ok(id);
+}
+
+// fill(win, r, g, b): the whole surface.
+pub fn fill(win: int64, r: int64, g: int64, b: int64) -> int64 { return sdl3::fill(win, r, g, b); }
+
+// fill_rect(win, x, y, w, h, r, g, b): one rectangle of it.
+pub fn fill_rect(win: int64, x: int64, y: int64, w: int64, h: int64, r: int64, g: int64, b: int64) -> int64 {
+  return sdl3::fill_rect(win, x, y, w, h, r, g, b);
+}
+
+// present(win): push the surface to the window.
+pub fn present(win: int64) -> int64 { return sdl3::present(win); }
+
+// pixel(win, x, y) -> 0xRRGGBB as drawn, or -1 when there is no such pixel.
+pub fn pixel(win: int64, x: int64, y: int64) -> int64 { return sdl3::pixel(win, x, y); }
+
+// close_window(win): destroy it; the handle is dead afterwards.
+pub fn close_window(win: int64) -> int64 { return sdl3::close_window(win); }
+
+// push_quit(): put a quit event in the queue, the way a window manager's close button would.
+pub fn push_quit() -> int64 { return sdl3::push_quit(); }
+
+// wait_quit(budget) -> how many events were seen before the quit, or -1 if the budget ran out first.
+pub fn wait_quit(budget: int64) -> int64 { return sdl3::wait_quit(budget); }
