@@ -662,6 +662,53 @@ archive functions (`open`, `count`, `name`, `size`, `find`, `read`, `close`, `cr
 `finish`, `abort`) need miniz's central-directory reader, and on the interpreter and the js backend
 they answer `Err(zip::unsupported_backend)`; `tests/zip.test.js` pins that code on both.
 
+### regex
+
+`compile`, `compile_with` (options `CASELESS`, `MULTILINE`, `DOTALL`, `EXTENDED`), and on a compiled
+pattern `find`, `find_from`, `is_match`, `group`, `group_named`, `groups`, `free`; plus `find_all`,
+`replace_all` and one-off `is_match`/`find` written in Ruu. Spans are BYTE offsets, which is what
+`string::slice` takes, so a match never splits a character.
+
+The engine is PCRE2 10.45 (8-bit code units, Unicode on) in `compiler/backend/vendor/pcre2`, built by
+PCRE2's own documented no-autotools path - the distributed `config.h` and `pcre2.h`, the distributed
+character tables, the source list from `NON-AUTOTOOLS-BUILD` - so there is no configure, no CMake and
+no header generated at build time. Four archives build in about 28 s (host 1.72 MB, android-arm64
+1.58 MB, android-x86_64 1.72 MB, wasm32-wasi 0.96 MB). JIT is off: it needs writable-executable
+memory, which Android refuses for an app's own pages on many devices and which wasm has no notion of.
+
+**The dialect is PCRE2 syntax, and that is a language decision.** The ten constructs below are
+accepted by PCRE2 and rejected by ECMAScript's RegExp, which is the only other engine involved:
+
+| PCRE2-only | what it is |
+| --- | --- |
+| `a++` | possessive quantifier |
+| `(?>a+)b` | atomic group |
+| `[[:alpha:]]+` | POSIX character class |
+| `(?i)abc` | inline flags (use `compile_with` and `CASELESS` instead) |
+| `a\Kb` | `\K`, reset the match start |
+| `(?R)` | recursion |
+| `\Qa.b\E` | literal quoting |
+| `(?s).+` | inline dot-all (use `DOTALL`) |
+| `\h+` | horizontal whitespace |
+| `\Aabc\z` | absolute anchors |
+
+The shared core - literals, classes, greedy and lazy quantifiers, groups, alternation, `^` `$`,
+`\d` `\w` `\s` `\b`, named groups with `\k<name>`, backreferences, lookahead, lookbehind and
+`\p{...}` - behaves the same in both. On the interpreter and the js backend every `regex::` call
+answers `Err(rx::unsupported_backend)` rather than running node's engine: with it, those ten would
+match differently on two backends instead of failing, and a silent difference between backends is
+worse than a stated refusal. `tests/regex.test.js` pins both halves.
+
+**`\w`, `\d` and `\b` are ASCII on every backend, on purpose.** PCRE2 is compiled with
+`PCRE2_UTF` and without `PCRE2_UCP`. With UCP, `\w` would match Arabic letters on the native
+backends and not in the js backend - right on one, wrong on the other, with nothing to say so.
+`\p{L}` is the explicit way to ask for a Unicode class and it behaves the same in both engines.
+
+**A quantifier is written with doubled braces.** A Ruu string interpolates `{expr}`, so `\d{4}` in a
+pattern is `\d{{4}}` in source. This is the same rule that makes a diagnostic point at an
+interpolation hole, seen from the other side; write `{{` and `}}` for literal braces anywhere in a
+string.
+
 ### float
 
 `float::` is the exact side of IEEE-754 float64: 21 functions, and every one of them is an
