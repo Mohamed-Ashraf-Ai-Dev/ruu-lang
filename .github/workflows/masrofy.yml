@@ -945,6 +945,35 @@ jobs:
       # The retained floor: the memory still held after a collection, read twice in one run at the same
       # frame budget either side. Built here as its own probe (mode f) and, beside it, the same probe from a
       # copy of the tree whose draw path retains 4 KB a frame - the real leak the assertion has to refuse.
+      # The screen's own work, split one gate at a time, and the clear measured two ways. The class split
+      # cannot name the biggest bucket in the frame, so this switches off the four drawing helpers it never
+      # covered and prices each one; and because the class split's clear row may be absorbing the cost of
+      # everything that draws over the previous frame once the clear is off, it measures the clear alone too.
+      - name: Split the screen's own work, and measure the clear two ways, on the device
+        id: m_strsplit
+        if: ${{ always() && inputs.probe == 'true' }}
+        env:
+          SHOTS: shots
+        run: |
+          set -euo pipefail
+          mkdir -p out-strsplit
+          wt="$RUNNER_TEMP/strsplit-tree"
+          rm -rf "$wt"; mkdir -p "$wt"
+          cp -a "$GITHUB_WORKSPACE/." "$wt/"
+          python3 "$wt/tools/probe/layout-gates.py" "$wt"
+          grep -q '^const PROF: bool = true;$' "$wt/examples/masrofy/ui.ruu" \
+            || { echo "::error::the PROF flip did not take in the split copy"; exit 1; }
+          grep -q 'pf_skip(256)' "$wt/examples/masrofy/ui.ruu" \
+            || { echo "::error::the split copy carries no arc gate, so the probe would price work it never switched off"; exit 1; }
+          ( cd "$wt" && node bin/ruu.js build examples/masrofy/strsplit.ruu \
+              --package=com.moashraf.masrofy.strsplit --name="Screen split" \
+              --type=release-apk --out="$GITHUB_WORKSPACE/out-strsplit" 2>&1 | tee "$GITHUB_WORKSPACE/out-strsplit/build.log" )
+          apk=$(ls out-strsplit/*.apk | head -1)
+          [ -n "$apk" ] || { echo "::error::the split built no APK"; exit 1; }
+          bash .github/ci/switch-tree-guard.sh "$GITHUB_WORKSPACE" "$GITHUB_SHA"
+          echo "STRSPLIT_APK=$apk" >> "$GITHUB_ENV"
+          bash .github/ci/masrofy-strsplit.sh
+
       - name: Measure whether a trim takes the per-frame growth back, on the device
         id: m_trim
         if: ${{ always() && inputs.probe == 'true' }}

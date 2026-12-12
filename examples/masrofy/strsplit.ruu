@@ -106,11 +106,24 @@ fn main() {
   a.trans = 1000;
   var c = gfx::new_canvas_scaled(360, 687, 3);
   print("strsplit start screen 0 scale 3 floor_ms " + to_string(FLOOR_MS) + " txns " + to_string(a.st.txns.len()));
-  // The counts the four deltas are made of, so a per-call cost can be derived instead of assumed: the
-  // arc walks the ring in steps of three per mille, and one monogram disc is drawn per visible row.
   let pct = a.ring_t * state::budget_used_pct(&a) / 1000;
-  print("strsplit counts arc_dots " + to_string(pct / 3) + " ring_t " + to_string(a.ring_t) + " pct " + to_string(pct) + " txns " + to_string(a.st.txns.len()) + " row_h " + to_string(state::row_h()) + " list_h " + to_string(state::list_h(687)));
+  print("strsplit counts arc_dots " + to_string(pct / 3) + " pct " + to_string(pct) + " row_h " + to_string(state::row_h()) + " list_h " + to_string(state::list_h(687)));
+
+  // THE CLEAR, TWO WAYS. Bit 16 switches the clear off; bit 32 returns before the screen is drawn at all.
+  // mask 15  the four classes off, the clear ON, the screen still running
+  // mask 31  the same with the clear OFF - so 31 minus 15 is the clear as the class split reports it, with
+  //          every blended primitive downstream drawing over whatever the previous frame left behind
+  // mask 47  the classes off and the screen off, the clear ON
+  // mask 63  the same with the clear OFF - so 47 minus 63 is the clear with NOTHING else drawn
+  // If those two disagree, the class split's clear row is absorbing drawing cost from the frame behind it
+  // rather than measuring the clear, and every class delta on that emulator is suspect.
   let floor = time_mask(&mut a, &fo, &mut c, 63);
+  let clear_in = time_mask(&mut a, &fo, &mut c, 15);
+  let clear_off = time_mask(&mut a, &fo, &mut c, 31);
+  let clear_only = time_mask(&mut a, &fo, &mut c, 47);
+  print("strsplit clear_in_frame on_us " + to_string(clear_off.us) + " with_clear_us " + to_string(clear_in.us) + " delta_us " + to_string(clear_off.us - clear_in.us));
+  print("strsplit clear_alone on_us " + to_string(clear_only.us) + " floor_us " + to_string(floor.us) + " delta_us " + to_string(clear_only.us - floor.us));
+
   let screen = time_mask(&mut a, &fo, &mut c, 159);
   print("strsplit screen_work on_us " + to_string(screen.us) + " floor_us " + to_string(floor.us) + " delta_us " + to_string(screen.us - floor.us));
   let noarc = time_mask(&mut a, &fo, &mut c, 415);
