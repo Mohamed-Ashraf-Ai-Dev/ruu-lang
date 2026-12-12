@@ -156,6 +156,13 @@ export const STRING_PARAM_READS = new Map([
   ['fs::read_text', { c: 'ruu_std_fs_read_text', why: 'fs_abs(p) copies the path and fs_read_all fills a fresh block that is returned; no pointer into the argument is kept' }],
   // The two the table's safety question was about: both build their result from the argument's bytes.
   ['string::slice', { c: 'ruu_std_str_slice', why: 'walks the argument to the range, then returns std_ok_ptr(dup_range(p, q - p)) - a COPY of the range in a fresh block; the error paths build their own message blocks, and no path returns a pointer into s' }],
+  // The net calls read the url (and the body) and build the request in a local buffer. net_fetch_raw
+  // parses the url into local char arrays, net_call memcpy's the body into its own request block, and the
+  // only statics are a message buffer written with snprintf and the socket table - no pointer to either
+  // argument is stored.
+  ['net::http_get', { c: 'ruu_std_net_http_get', why: 'net_call("GET", url, NULL, ...) -> net_fetch_raw parses url into local arrays and builds the request in a local buffer; no store of the pointer' }],
+  ['net::https_get', { c: 'ruu_std_net_https_get', why: 'the same path as http_get with TLS; url is parsed, not stored' }],
+  ['net::http_post', { c: 'ruu_std_net_http_post', why: 'net_call("POST", url, body, ...) - url parsed into locals, body memcpy\'d into the request buffer; neither pointer is stored' }],
   ['string::parse_int', { c: 'ruu_std_str_parse_int', why: 'std_trim(s, 1, 1) copies first and the digits are read from the copy; every error goes through std_quoted_err, which allocates a block, snprintf\'s the message into it and returns std_err(code, block) - so s is read and never stored, and the ok path returns std_ok_i64' }],
 ]);
 
