@@ -213,6 +213,14 @@ test('llvm and wasm refuse each std native they do not implement, located and by
   assert.deepEqual(wrong, []);
 });
 
+// A LIST WITH A TWO-WAY ENUMERATION IS A RULE; A LIST WITHOUT ONE IS A MEMORY. That is the only
+// reason C_ONLY below is safe to keep: this test walks every reachable std native from the
+// backend's own list, so an entry that stopped being needed fails (it compiled anyway) and a name
+// that started throwing without being on the list fails (it refused undeclared). Whoever adds an
+// entry here is relying on this test being there - if it is ever removed, the list becomes a
+// hand-kept memory of what the backend used to refuse, which is the shape that has cost this repo
+// the most this week.
+//
 // The same walk for the third backend. js routes a std native through a hand-kept prefix chain in
 // compiler/backend/js.js, and a namespace missing from that chain used to fall through to "no
 // function is compiled for 'x'": that is the sentence a compiler bug produces, not the one a
