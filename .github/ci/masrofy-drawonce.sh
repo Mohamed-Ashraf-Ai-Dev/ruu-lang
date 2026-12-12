@@ -63,6 +63,52 @@ shot() {
 sum_of() { shasum -a 256 "$SHOTS/$1.png" | cut -d' ' -f1; }
 pid_now() { adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}'; }
 fatal_signals() { log | grep -cE 'Fatal signal|SIGSEGV|SIGABRT' || true; }
+# THE SURFACE'S SCREEN ORIGIN, FROM THE APP'S OWN INPUT LINE. The wrapper logs
+# "input down raw=..,.. rootOnScreen=..,.. surfaceOnScreen=..,.." for every touch, and that is the one
+# measurement of where the surface sits that comes from the app rather than from a dumpsys format.
+# A reading is only accepted when it is NEW (written after this tap), from THIS pid, and unique among
+# the new lines: anything else is refused rather than used as an origin.
+surface_origin() { # label, pid, seconds-to-wait
+  local label=$1 pid=$2 want=$3 i=0 n0 n1 line vals y
+  n0=$(count_of 'input down')
+  adb shell input tap 540 900 >/dev/null 2>&1 || true
+  while [ "$i" -lt "$want" ]; do
+    n1=$(count_of 'input down')
+    [ "$n1" -gt "$n0" ] && break
+    sleep 1; i=$((i+1))
+  done
+  [ "$n1" -gt "$n0" ] || { echo "no new input line after the $label tap" >&2; return 1; }
+  # only the lines this tap produced, and only this process's
+  local fresh
+  fresh=$(log | grep -F 'input down' | tail -n $((n1 - n0)))
+  printf '%s\n' "$fresh" | grep -qE " $pid +[0-9]+ I ruu +: input down" \
+    || { echo "the $label input line is not from pid $pid" >&2; return 1; }
+  vals=$(printf '%s\n' "$fresh" | grep -E " $pid +[0-9]+ I ruu +: input down" \
+    | sed -n 's/.*surfaceOnScreen=[0-9-]*, *\([0-9-][0-9-]*\).*/\1/p' | sort -u)
+  [ -n "$vals" ] || { echo "the $label input line carries no surfaceOnScreen" >&2; return 1; }
+  [ "$(printf '%s\n' "$vals" | grep -c .)" = "1" ] \
+    || { echo "ambiguous: $label saw more than one surface origin ($(printf '%s ' $vals))" >&2; return 1; }
+  y=$vals
+  case "$y" in ''|*[!0-9-]*) echo "the $label origin is not a number: $y" >&2; return 1 ;; esac
+  echo "$y"
+}
+# In bounds, against the screenshot it will be used on: the 240x120 block at canvas (0,400) has to
+# fit inside the image, or the crop would be measuring the edge of the screen.
+origin_in_bounds() { # origin-y, png, label
+  local y=$1 png=$2 label=$3 h
+  h=$(python3 - "$png" <<'PY'
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+print(struct.unpack(">I", d[20:24])[0])
+PY
+)
+  [ -n "$h" ] || { echo "could not read the height of $png" >&2; return 1; }
+  if [ "$y" -lt 0 ] || [ $((y + 400 + 120)) -gt "$h" ]; then
+    echo "$label: origin y=$y puts the canvas block outside the ${h}-pixel screen" >&2
+    return 1
+  fi
+  echo "$y $h"
+}
 present_count() { count_of 'splash: first frame presented, launch cover released'; }
 
 # A COPY of the tree, and one test-only line added to it. The delivery tree has no switch for this and
@@ -185,7 +231,15 @@ wait_count 'splash: first frame presented, launch cover released' 1 60 || fail "
 # The status line the wrapper shows on a surface change hides itself after 6 s; wait it out so the
 # screenshot is the frame and not the frame plus a line of text.
 sleep 8
+# A fresh reading for THIS capture, from the fixture's own pid, before the screenshot is taken.
+# The tap cannot cause a draw: the fixture reads nothing from touch and only sleeps, and the app-origin
+# blit count is asserted to be exactly one for the whole run after both phases.
+ORIGIN_A=$(surface_origin first "$PID1" 10 2>"$SHOTS/origin-a.txt") \
+  || fail "no usable surface origin for the first capture: $(cat "$SHOTS/origin-a.txt")"
+origin_in_bounds "$ORIGIN_A" "$SHOTS/drawonce_first_present.png" first >/dev/null 2>"$SHOTS/origin-a-bounds.txt" \
+  || { shot drawonce_first_present; fail "$(cat "$SHOTS/origin-a-bounds.txt")"; }
 shot drawonce_first_present
+say "first capture: surface origin y=$ORIGIN_A"
 DRAW1=$(ts_of 'probe: blit origin=app' 1)
 PRESENT1=$(ts_of 'splash: first frame presented, launch cover released' 1)
 ATTACH1=$(ts_of 'surface created; starting render thread' 1)
@@ -216,6 +270,13 @@ ATTACH2=$(ts_of 'surface created again; the program thread is already running' 1
 # earlier version of this drive required that line and would have reded on a correct reattach. What
 # is required instead: the replay with its origin checked, the swap that displayed it, and the pixels.
 say "hand-over attach $ATTACH2"
+# A SECOND, independent reading: the returned surface is measured again rather than assumed to sit
+# where the first one did.
+ORIGIN_B=$(surface_origin second "$PID1" 10 2>"$SHOTS/origin-b.txt") \
+  || fail "no usable surface origin for the capture after the hand-over: $(cat "$SHOTS/origin-b.txt")"
+origin_in_bounds "$ORIGIN_B" "$SHOTS/drawonce_after_handover.png" second >/dev/null 2>"$SHOTS/origin-b-bounds.txt" \
+  || fail "$(cat "$SHOTS/origin-b-bounds.txt")"
+say "second capture: surface origin y=$ORIGIN_B"
 [ "$(count_of 'probe: blit origin=app')" = "1" ] || fail "the program made another canvas request after the hand-over: 'probe: blit origin=app' now appears $(count_of 'probe: blit origin=app') times, so what the new surface shows is a second app draw and not the recorded canvas. This count is by ORIGIN, so it does not confuse the runtime replaying the recorded canvas with a second app blit to the same coordinates"
 # AND THE RUNTIME REPLAYED IT. The replay calls the same helper with the stored rectangle, so the
 # marker says "replay" - and a replay after the second attach is the runtime putting the recorded
@@ -245,16 +306,15 @@ grep -qF 'drawonce surface returned gen' <<<"$(log)" && say "the program saw the
 # would compare the status bar clock and whatever notification arrived; this compares what the app
 # painted. If the window rectangle cannot be read, that is a refusal and not a comparison of the wrong
 # rectangle.
-FRAME=$(adb shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -A6 "$PKG" | grep -oE 'mFrame=\[[0-9-]+, *[0-9-]+\]\[[0-9-]+, *[0-9-]+\]' | head -1)
-[ -n "$FRAME" ] || fail "could not read the app window's frame from dumpsys, so the canvas region cannot be located; refusing to compare whole screenshots and call it the canvas"
-FX=$(printf '%s' "$FRAME" | sed -E 's/.*\[([0-9-]+), *([0-9-]+)\]\[([0-9-]+), *([0-9-]+)\]/\1/')
-FY=$(printf '%s' "$FRAME" | sed -E 's/.*\[([0-9-]+), *([0-9-]+)\]\[([0-9-]+), *([0-9-]+)\]/\2/')
-say "app window frame $FRAME; canvas block at device ($((FX + 0)),$((FY + 400))) 240x120"
+# EACH CAPTURE IS CROPPED AT ITS OWN READING. The first at the origin measured before it, the second
+# at the origin measured after the hand-over; neither is derived from the other.
+FX=0
+say "canvas block: first at ($FX,$((ORIGIN_A + 400))), after the hand-over at ($FX,$((ORIGIN_B + 400)))"
 # THE FIRST CROP HAS TO CONTAIN THE FIXTURE'S OWN COLOUR (0x0C2238) before any comparison means
 # anything: two crops of two blank screens are identical, and equality between them would pass.
-REGION_BEFORE=$(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_first_present.png" $((FX + 0)) $((FY + 400)) 240 120 --expect=0C2238) || fail "the first crop is not the fixture's canvas: $(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_first_present.png" $((FX + 0)) $((FY + 400)) 240 120 --expect=0C2238 2>&1 | tail -1). Nothing is compared until the fixture's colour is on the screen"
-REGION_AFTER=$(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_after_handover.png" $((FX + 0)) $((FY + 400)) 240 120 --expect=0C2238) || fail "the canvas region after the hand-over does not carry the fixture's colour: $(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_after_handover.png" $((FX + 0)) $((FY + 400)) 240 120 --expect=0C2238 2>&1 | tail -1)"
-[ "$REGION_BEFORE" = "$REGION_AFTER" ] || fail "the canvas region after the hand-over ($REGION_AFTER) is not the canvas region before it ($REGION_BEFORE): $SHOTS/drawonce_first_present.png against $SHOTS/drawonce_after_handover.png at ($FX,$((FY + 400))) 240x120, so what the returned surface shows is not the recorded canvas"
+REGION_BEFORE=$(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_first_present.png" $((FX + 0)) $((ORIGIN_A + 400)) 240 120 --expect=0C2238) || fail "the first crop is not the fixture's canvas: $(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_first_present.png" $((FX + 0)) $((ORIGIN_A + 400)) 240 120 --expect=0C2238 2>&1 | tail -1). Nothing is compared until the fixture's colour is on the screen"
+REGION_AFTER=$(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_after_handover.png" $((FX + 0)) $((ORIGIN_B + 400)) 240 120 --expect=0C2238) || fail "the canvas region after the hand-over does not carry the fixture's colour: $(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_after_handover.png" $((FX + 0)) $((ORIGIN_B + 400)) 240 120 --expect=0C2238 2>&1 | tail -1)"
+[ "$REGION_BEFORE" = "$REGION_AFTER" ] || fail "the canvas region after the hand-over ($REGION_AFTER) is not the canvas region before it ($REGION_BEFORE): $SHOTS/drawonce_first_present.png against $SHOTS/drawonce_after_handover.png at ($FX,$((ORIGIN_B + 400))) against ($FX,$((ORIGIN_A + 400))) 240x120, so what the returned surface shows is not the recorded canvas"
 say "canvas region before $REGION_BEFORE / after $REGION_AFTER"
 say "PASS: one draw request, presented on the first surface, and the same frame presented on the surface that came back with no second draw and no second program"
 
