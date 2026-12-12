@@ -1,0 +1,129 @@
+// strsplit - what the screen's own work is actually made of.
+//
+// WHY THIS FILE EXISTS. The class split divides a frame into four drawing classes, the clear and a
+// remainder, and then divides that remainder into the screen's own drawing (mask 159 against 31) and
+// what is left at 159. That last bucket has been read as "the layout and the strings", and on the home
+// screen at scale 3 it is 9,685 us of a 36,214 us frame - 26.7 per cent, the largest single block in
+// the frame. A bucket name is not a measurement, so this probe asks what is inside it.
+//
+// WHAT IS ACTUALLY INSIDE IT. The four class bits and bit 128 cover the text, the cards, the glows,
+// the panels, the strokes and the tab bar. They do not cover ui::arc (up to 333 fill_circle calls a
+// frame for the budget ring), ui::track_ring, ui::mask_round (a 22 by 22 float loop a frame) or the
+// twelve monogram discs in the transaction rows, and every one of those still runs at mask 159. So the
+// bucket contains drawing, and this probe switches that drawing off as well, with bit 256, to see how
+// much of the 9,685 it is.
+//
+//   mask 63   every class, the clear, the gated primitives and the screen itself off - the frame floor
+//   mask 159  the screen's own work: layout, strings, the scans of the store, and the ungated drawing
+//   mask 415   the same with bit 256, so the ungated drawing is off too
+//
+// The delta between 159 and 415 is the ungated drawing. What is left at 415 is what the name claimed
+// the whole bucket was, and it is the number a string or scan cache would have to move.
+//
+// Built only from a copy of the tree whose ui.ruu has PROF flipped and whose ui.ruu and screens.ruu
+// carry the bit-256 gates; the build refuses if either is missing.
+import gfx;
+import state;
+import app;
+import ui;
+import core;
+import shapedraw;
+import shape;
+
+// Batches run to a wall-clock floor, not for a fixed count: time::now_millis has 1 ms resolution, so a
+// frame measured once is a number with a millisecond of quantisation in it.
+const FLOOR_MS: int64 = 2000;
+
+struct Run {
+  pub frames: int64,
+  pub us: int64,
+}
+
+// Five warm frames with the mask in place, then three spans of at least FLOOR_MS each, and the median.
+// The three spans are printed beside the median so the spread is visible rather than assumed small.
+fn time_mask(a: &mut state::App, fo: &app::Fonts, c: &mut gfx::Canvas, off: int64) -> Run {
+  ui::pf_set(off);
+  var warm: int64 = 0;
+  while warm < 5 {
+    app::frame(c, fo, a, 360, 687);
+    warm += 1;
+  }
+  ui::pf_reset();
+  var u1: int64 = 0;
+  var u2: int64 = 0;
+  var u3: int64 = 0;
+  var n1: int64 = 1;
+  var n2: int64 = 1;
+  var n3: int64 = 1;
+  var m1: int64 = 0;
+  var m2: int64 = 0;
+  var m3: int64 = 0;
+  var r: int64 = 0;
+  while r < 3 {
+    let t0 = time::now_millis();
+    var n: int64 = 0;
+    while time::now_millis() - t0 < FLOOR_MS {
+      app::frame(c, fo, a, 360, 687);
+      n += 1;
+    }
+    let ms = time::now_millis() - t0;
+    if n <= 0 { n = 1; }
+    let u = ms * 1000 / n;
+    if r == 0 { u1 = u; n1 = n; m1 = ms; }
+    else if r == 1 { u2 = u; n2 = n; m2 = ms; }
+    else { u3 = u; n3 = n; m3 = ms; }
+    r += 1;
+  }
+  var us = u1;
+  var n = n1;
+  var ms = m1;
+  if u1 >= u2 {
+    if u2 >= u3 { us = u2; n = n2; ms = m2; }
+    else if u1 >= u3 { us = u3; n = n3; ms = m3; }
+    else { us = u1; n = n1; ms = m1; }
+  } else {
+    if u1 >= u3 { us = u1; n = n1; ms = m1; }
+    else if u2 >= u3 { us = u3; n = n3; ms = m3; }
+    else { us = u2; n = n2; ms = m2; }
+  }
+  print("strsplit mask " + to_string(off) + " frames " + to_string(n) + " ms " + to_string(ms) + " per_frame_us " + to_string(us) + " per_frame_ns " + to_string(ms * 1000000 / n) + " runs " + to_string(u1) + " " + to_string(u2) + " " + to_string(u3));
+  return Run { frames: n, us: us };
+}
+
+fn main() {
+  let fo = app::load_font();
+  var a = state::new_app();
+  a.today = 20261209;
+  a.mk = 202612;
+  core::seed(&mut a.st, a.today);
+  a.st.seen = true;
+  a.ring_t = 1000;
+  a.bars_t = 1000;
+  a.theme_t = 1000;
+  a.digits_t = 1000;
+  a.screen = 0;
+  a.from = 0;
+  a.trans = 1000;
+  var c = gfx::new_canvas_scaled(360, 687, 3);
+  print("strsplit start screen 0 scale 3 floor_ms " + to_string(FLOOR_MS) + " txns " + to_string(a.st.txns.len()));
+  // The counts the four deltas are made of, so a per-call cost can be derived instead of assumed: the
+  // arc walks the ring in steps of three per mille, and one monogram disc is drawn per visible row.
+  let pct = a.ring_t * state::budget_used_pct(&a) / 1000;
+  print("strsplit counts arc_dots " + to_string(pct / 3) + " ring_t " + to_string(a.ring_t) + " pct " + to_string(pct) + " txns " + to_string(a.st.txns.len()) + " row_h " + to_string(state::row_h()) + " list_h " + to_string(state::list_h(687)));
+  let floor = time_mask(&mut a, &fo, &mut c, 63);
+  let screen = time_mask(&mut a, &fo, &mut c, 159);
+  print("strsplit screen_work on_us " + to_string(screen.us) + " floor_us " + to_string(floor.us) + " delta_us " + to_string(screen.us - floor.us));
+  let noarc = time_mask(&mut a, &fo, &mut c, 415);
+  print("strsplit arc on_us " + to_string(screen.us) + " off_us " + to_string(noarc.us) + " delta_us " + to_string(screen.us - noarc.us));
+  let noring = time_mask(&mut a, &fo, &mut c, 671);
+  print("strsplit track_ring on_us " + to_string(screen.us) + " off_us " + to_string(noring.us) + " delta_us " + to_string(screen.us - noring.us));
+  let nomask = time_mask(&mut a, &fo, &mut c, 1183);
+  print("strsplit mask_round on_us " + to_string(screen.us) + " off_us " + to_string(nomask.us) + " delta_us " + to_string(screen.us - nomask.us));
+  let nomono = time_mask(&mut a, &fo, &mut c, 2207);
+  print("strsplit monogram on_us " + to_string(screen.us) + " off_us " + to_string(nomono.us) + " delta_us " + to_string(screen.us - nomono.us));
+  let alloff2 = time_mask(&mut a, &fo, &mut c, 3999);
+  let sum = (screen.us - noarc.us) + (screen.us - noring.us) + (screen.us - nomask.us) + (screen.us - nomono.us);
+  print("strsplit all_four on_us " + to_string(screen.us) + " off_us " + to_string(alloff2.us) + " delta_us " + to_string(screen.us - alloff2.us) + " sum_deltas_us " + to_string(sum));
+  print("strsplit left_after_drawing on_us " + to_string(alloff2.us) + " floor_us " + to_string(floor.us) + " delta_us " + to_string(alloff2.us - floor.us));
+  print("strsplit done");
+}
