@@ -12,6 +12,14 @@ import { join, relative } from 'node:path';
 //
 // Three lists, and every function in every copy has to be in one of them, so a new function in a
 // new copy has to be classified by a person instead of drifting in unnoticed.
+//
+// THE BLEND EXISTS FIVE TIMES, AND THIS TEST SEES FOUR. The fifth is compiler/backend/fbrow/
+// blend_row.h - plain C, the row blend behind img::blit, compiled into the Android runtime and into
+// the host framebuffer seam. It cannot be discovered by looking for `pub struct Canvas`, and the
+// price of that blind spot was real: when the four copies below moved to blending in linear light,
+// blend_row.h kept lerping the encoded values, so a sprite blitted through img:: stopped matching
+// the same sprite drawn through gfx. tests/blend_row_vs_ruu.test.js is the comparison that covers
+// the fifth, on the host seam, with no APK - run it whenever this file is in your hands.
 
 // The pixel seam: this is the whole point of having four copies, so they are expected to differ.
 const SEAM = new Set([
