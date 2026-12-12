@@ -474,8 +474,25 @@ pub fn arc_ring(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, pct: i
     let support = rr2 + r_i - dy2;
     if support >= 0 {
       let xs = isqrt(support) as int32;
+      // THE INTERIOR GOES OUT AS SPANS, the rim stays per pixel - the same rule ring_dev uses for a disc.
+      // A run is emitted only while every pixel in it is both inside the sweep and radially full cover, so
+      // the span path cannot reach a pixel the per-pixel path would have refused; the pixels the wedge cuts
+      // through are still decided one at a time, which is where a boundary belongs.
+      let full = rr2 - r_i - dy2;
+      var xf: int32 = 0 - 1;
+      if full >= 0 { xf = isqrt(full) as int32; }
+      var xz: int32 = 0 - 1;
+      var xh: int32 = 0 - 1;
+      if inner_i > 0 {
+        let z = inner_i * inner_i - inner_i - dy2;
+        if z >= 0 { xz = isqrt(z) as int32; }
+        let hh = inner_i * inner_i + inner_i - dy2;
+        if hh >= 0 { xh = isqrt(hh) as int32; }
+      }
+      let opaque = alpha(color) == 255;
       var x = ccx - xs;
       let x_end = ccx + xs;
+      var run: int32 = 0 - 1;
       while x <= x_end {
         let dx = (x - ccx) as float64;
         let dyf = (y - ccy) as float64;
@@ -494,15 +511,23 @@ pub fn arc_ring(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, pct: i
             if a && b { inside = false; }
           }
         }
-        if inside {
-          let d = math::sqrt_float(dx * dx + dyf * dyf);
-          var k = unit(outer - d + 0.5);
-          if inner > 0.0 { k = k * unit(d - inner + 0.5); }
-          let cv = (k * 255.0 + 0.5) as uint32;
-          plot(c, x, y, color, cv);
+        let adx = if x < ccx { ccx - x } else { x - ccx };
+        let covered = adx <= xf && (inner_i <= 0 || adx > xh);
+        if inside && covered {
+          if run < 0 { run = x; }
+        } else {
+          if run >= 0 { ring_run(c, run, x, y, color, opaque); run = 0 - 1; }
+          if inside && adx > xz {
+            let d = math::sqrt_float(dx * dx + dyf * dyf);
+            var k = unit(outer - d + 0.5);
+            if inner > 0.0 { k = k * unit(d - inner + 0.5); }
+            let cv = (k * 255.0 + 0.5) as uint32;
+            plot(c, x, y, color, cv);
+          }
         }
         x += 1;
       }
+      if run >= 0 { ring_run(c, run, x_end + 1, y, color, opaque); }
     }
     y += 1;
   }
