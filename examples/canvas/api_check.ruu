@@ -499,7 +499,7 @@ var TICKS: int32 = 0;
 fn tick(t: float64) {
   TICKS += 1;
   if PENDING > 0 && TICKS < 300 {
-    let again = canvas::request_frame(|t2: float64| { tick(t2); });
+    let _ = canvas::request_frame(|t2: float64| { tick(t2); });
     return;
   }
   finish();

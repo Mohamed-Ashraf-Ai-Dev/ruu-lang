@@ -152,7 +152,7 @@ fn cart_page(page: web::Node, shop: Shop) {
   let products = ui::state(none_yet);
   let status = ui::state("");
   ui::get_json("/api/products", |v: JsonValue| { products.set(products_of(&v)); }, |m: string| { status.set(m); });
-  let box = ui::id(ui::view(page, |b: web::Node| {
+  let _ = ui::id(ui::view(page, |b: web::Node| {
     var total: int64 = 0;
     var any = false;
     let all = products.get();

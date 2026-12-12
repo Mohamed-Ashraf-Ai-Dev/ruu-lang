@@ -280,7 +280,8 @@ fn run_ui() {
       let e = evs[i];
       let invp = kitscroll::in_viewport(&sc, e.x, e.y);
       if invp {
-        let used = kitscroll::on_event(&mut sc, e);
+        // Dispatch is the point; whether the scroll claimed the event is not read here.
+        let _ = kitscroll::on_event(&mut sc, e);
         kitbutton::on_event_in(&mut st, &content, kitscroll::viewport(&sc), e);
         // the token button row carries plain kit ids (no kitbutton state): hit-test directly
         if e.kind == "down" {
