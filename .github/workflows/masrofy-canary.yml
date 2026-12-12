@@ -1,0 +1,110 @@
+name: masrofy reproducibility canary
+
+# NOT a required check, on purpose. A canary that gates a merge is a canary that gets disabled the
+# first time it is slow.
+#
+# What it is for: the delivered APK's bytes must stay re-derivable from its commit. A rebuild is
+# only re-derivable while the toolchain is the same, so the day a different d8 or a different runner
+# image changes the output, nothing else in this repository goes red - the delivery sha would
+# quietly stop being re-derivable and we would find out the first time we needed it. This job is the
+# only thing that would notice, which is why it prints the runner image and the NDK version beside
+# the sha: without those two, the first toolchain change would read as a reproducibility failure.
+#
+# The delivery is built on masrofy-app, not here: the release keystore lives in the Actions cache
+# keyed by branch, so a build anywhere else signs with a different key and would make the user
+# uninstall first. So this workflow dispatches masrofy.yml ON that branch with the pinned commit and
+# the pinned sha256, and masrofy.yml's own expect_sha256 assertion is the check - no new script.
+on:
+  schedule:
+    # Daily, 04:17 UTC - after the nightly suite, and at a minute that is not on the hour so it does
+    # not queue behind everything else that starts on the hour.
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: masrofy-canary
+  cancel-in-progress: false
+
+env:
+  DELIVERY_COMMIT: bb19ab0f45b6191b20948e2ed0f02d6659cf9d37
+  DELIVERY_SHA256: 065230ebf9a1d1684927a25a0d0dfd986c7f8b25141d59e9b7a573910152e0b8
+
+jobs:
+  rebuild:
+    name: rebuild the delivery commit and assert its sha256
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Dispatch the delivery rebuild on masrofy-app
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh workflow run masrofy.yml --ref masrofy-app \
+            -f build_ref="$DELIVERY_COMMIT" \
+            -f expect_sha256="$DELIVERY_SHA256"
+          # The dispatch is asynchronous and gives back no id, so poll for the run it started.
+          run_id=""
+          for i in $(seq 1 30); do
+            sleep 10
+            run_id=$(gh run list --workflow=masrofy.yml --branch=masrofy-app --event=workflow_dispatch \
+              --limit=1 --json databaseId,createdAt --jq '.[0].databaseId')
+            [ -n "$run_id" ] && break
+          done
+          if [ -z "$run_id" ]; then
+            echo "::error::the dispatch started no run, so this canary measured nothing"
+            exit 1
+          fi
+          echo "dispatched run $run_id"
+          echo "RUN_ID=$run_id" >> "$GITHUB_ENV"
+
+      - name: Wait for it and fail with it
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh run watch "$RUN_ID" --exit-status --interval 30 || {
+            echo "::error::the delivery rebuild failed; see run $RUN_ID"
+            exit 1
+          }
+
+      - name: Print the runner image, the NDK version and the sha beside each other
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo "delivery commit $DELIVERY_COMMIT"
+          echo "expected sha256 $DELIVERY_SHA256"
+          gh run view "$RUN_ID" --json jobs \
+            --jq '.jobs[] | "job \(.name) on \(.runnerName // "?") finished \(.conclusion)"'
+          log="$RUNNER_TEMP/canary.log"
+          gh run view "$RUN_ID" --log > "$log" || true
+          # The three facts that make a rebuild re-derivable, on consecutive lines so a reader can
+          # compare this run with the last one without opening two logs.
+          {
+            echo "--- toolchain"
+            grep -hoE 'ndk;[0-9.]+' "$log" | sort -u | sed 's/^/ndk: /' || true
+            grep -hoE 'Image: ubuntu-[0-9.]+' "$log" | sort -u | sed 's/^/runner image: /' || true
+            echo "--- bytes"
+            grep -hoE 'APK sha256 [0-9a-f]{64}' "$log" | sort -u || true
+          } | tee canary-facts.txt
+          got=$(grep -hoE 'APK sha256 [0-9a-f]{64}' "$log" | head -1 | awk '{print $3}')
+          if [ "$got" != "$DELIVERY_SHA256" ]; then
+            echo "::error::the rebuilt APK is $got, not the delivered $DELIVERY_SHA256 - the delivery sha is no longer re-derivable from its commit with this toolchain"
+            exit 1
+          fi
+          echo "::notice::the delivered bytes still rebuild from $DELIVERY_COMMIT with this toolchain"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: masrofy-canary-facts
+          path: canary-facts.txt
+          if-no-files-found: warn
