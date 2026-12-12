@@ -209,13 +209,36 @@ export class Checker {
 
   // ---- scopes ----
   push() { this.scopes.push(new Map()); }
+  // `testing::check(c, "m");` and its siblings return Result<()> so they can be used anywhere a
+  // Result is, but their failure IS the trap: there is nothing for the caller to handle, and
+  // warning about them would fire on the language's own assertion idiom in every test function.
+  isAssertionCall(e) {
+    const x = e?.type === 'Paren' ? e.expr : e;
+    return x?.type === 'Call' && x.callee?.type === 'Path' && x.callee.segments?.[0] === 'testing';
+  }
+
   pop() {
     const scope = this.scopes.pop();
-    if (!this.warnings || !scope) return;
+    if (!scope) return;
     for (const [name, b] of scope) {
       if (b.used || !b.node || b.node.type !== 'Let') continue;
       // A leading underscore is the way to say the binding is deliberately unused.
       if (name.startsWith('_')) continue;
+      // A binding that holds `Result<()>` and is never read is the same silent failure as
+      // throwing the call away: `let r = fs::write_text(p, t);` and never looking at `r` leaves
+      // the program unable to tell that the write failed, which is exactly what E0235 is for.
+      // It is reported without --warn, and it takes the place of E0228 for this binding rather
+      // than joining it, because the reader needs one message about one line.
+      const res = b.ty?.k === 'named' ? this.instanceInfo.get(b.ty.name) : null;
+      if (res?.base === 'Result' && res.args[0]?.k === 'unit' && !this.isAssertionCall(b.node.init)) {
+        this.always.push({
+          severity: 'warning', code: 'E0235',
+          message: `'${name}' holds ${ty.show(b.ty)} and is never read, so a failure here would be silent; handle it with '?' or 'match', or discard it on purpose with 'let _ ='`,
+          line: b.node.line ?? 0, col: b.node.col ?? 0, ...((b.node.file ?? this.file) ? { file: b.node.file ?? this.file } : {}),
+        });
+        continue;
+      }
+      if (!this.warnings) continue;
       this.quiet.push({
         severity: 'warning', code: 'E0228',
         message: `'${name}' is declared here and never used; remove it, or name it '_${name}' if that is intended`,
@@ -1679,7 +1702,7 @@ export class Checker {
         // values and nothing throws, which makes this the only way a Ruu program fails
         // silently; say so even when --warn is off, because a beginner never turns it on.
         const info = it.k === 'named' ? this.instanceInfo.get(it.name) : null;
-        if (info?.base === 'Result' && info.args[0]?.k === 'unit') {
+        if (info?.base === 'Result' && info.args[0]?.k === 'unit' && !this.isAssertionCall(s.expr)) {
           this.always.push({
             severity: 'warning', code: 'E0235',
             message: `this call returns ${ty.show(it)} and the value is thrown away, so a failure here would be silent; handle it with '?' or 'match', or discard it on purpose with 'let _ ='`,
