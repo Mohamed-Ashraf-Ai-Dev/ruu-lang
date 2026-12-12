@@ -566,7 +566,10 @@ jobs:
       # a wasm file beside a cheap one instead of leaving one lane with four times the work.
       - name: Test (lane ${{ matrix.lane }} of 2)
         id: tests
-        continue-on-error: true
+        # Not continue-on-error. It was, and a lane whose tests failed reported this step's BADGE as
+        # success while its outcome was failure: two states about one fact in one job, and the badge
+        # is the one a human reads. The lane gate below still reads the outcome and still names the
+        # failing files and assertions, so nothing is lost by letting this step go red as well.
         env:
           # Exported here as well as on the PATH: 52 top-level test files read process.env.RUU_ZIG
           # directly and tests/_fourway.js gates twelve more on it, so a PATH-only zig made those
@@ -591,7 +594,9 @@ jobs:
       # TAP was written.
       - name: Skip gate (this lane)
         id: skips
-        continue-on-error: true
+        # Not continue-on-error, for the reason on the Test step above: at 94f95ccc this step's badge
+        # read success while its outcome was failure, and the lane gate was the only thing that said
+        # so. A gate whose own line reads green is the defect it exists to catch.
         if: always()
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/lane.tap"
 
@@ -653,6 +658,84 @@ jobs:
           done
           exit $bad
 
+  # tests/kitfont_device.test.js reads an APK: "the APK that ships carries no font bytes either" is a
+  # claim about an artifact, and no host lane has one, so the suite skipped there. The skip gate
+  # failed the lane for it and, worse, a skip reads like a check when it is a decision not to check.
+  # So it has a job of its own, the way bridge_jvm and std_differential do: build physlab's APK (the
+  # app that asks the phone for a face and ships none), hand it over in RUU_APK, and run the suite
+  # against it. tests/kitfont_device.test.js is in tools/test-lanes.mjs's OWN_JOB, so the lanes do
+  # not run it a second time, and this job is in `test`'s needs, so a red here is a red on the
+  # context the landing gate reads.
+  kitfont-device:
+    name: kitfont device artifact (node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The same action the android jobs use, so there is one toolchain: zig on PATH, RUU_ZIG and
+      # RUU_NDK exported, and the vendored archives built for both Android ABIs.
+      - uses: ./.github/actions/android-toolchain
+
+      # physlab is the app that resolves the phone's own face and carries no font bytes, which is
+      # what the APK assertion is about. A build that wrote no APK is a failure here rather than a
+      # suite that then reads nothing.
+      - name: Build the APK this suite reads
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/kitfont-device-apk"
+          mkdir -p "$out"
+          node bin/ruu.js build android examples/physlab/main.ruu --package=com.moashraf.physlab \
+            --name=PhysLab --type=debug-apk --out="$out"
+          apk=$(find "$out" -maxdepth 1 -type f -name '*.apk' | sort | sed -n '1p')
+          if [ -z "$apk" ]; then
+            echo "::error::the build reported success but wrote no APK, so this suite would read nothing"
+            exit 1
+          fi
+          echo "built $apk ($(stat -c %s "$apk") bytes)"
+          echo "RUU_APK=$apk" >> "$GITHUB_ENV"
+
+      # The suite builds the host shim itself from fb/shim_env.c when RUU_SHIMENV is unset, so this
+      # job does not have to hand it one.
+      - name: Test (kitfont device artifact)
+        id: tests
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap tests/kitfont_device.test.js 2>&1 | tee "$RUNNER_TEMP/kitfont-device.tap"
+
+      # Not continue-on-error: a skip here is a failure, not a note, and this step's own badge has to
+      # say so. With RUU_APK handed over above, zero skips is the expected line.
+      - name: Skip gate
+        id: skips
+        if: always()
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/kitfont-device.tap"
+
+      - name: Gate
+        if: always()
+        run: |
+          set -uo pipefail
+          tests='${{ steps.tests.outcome }}'
+          skips='${{ steps.skips.outcome }}'
+          {
+            echo "| kitfont device artifact | outcome |"
+            echo "| --- | --- |"
+            echo "| tests | $tests |"
+            echo "| skip gate | $skips |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "kitfont-device tests=$tests skips=$skips"
+          bad=0
+          if [ "$tests" != success ]; then
+            echo "::error::the kitfont device artifact suite did not pass (outcome: $tests)"; bad=1
+          fi
+          if [ "$skips" != success ]; then
+            echo "::error::the kitfont device artifact skip gate did not pass (outcome: $skips)"; bad=1
+          fi
+          exit $bad
+
   # The job that decides, and it keeps the name the gate is read by: `test (node 22)`. It runs no
   # tests. It recomputes the partition from the tree, checks that the union of the lanes' own file
   # lists is that set exactly once, and is red unless every lane job succeeded. A cancelled, skipped
@@ -660,7 +743,7 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: [test-lanes, workflows, leak-gate]
+    needs: [test-lanes, workflows, leak-gate, kitfont-device]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -686,7 +769,8 @@ jobs:
       # between the floor and the baseline warns instead of failing, so churn does not flake the gate.
       - name: Lane union check
         id: union
-        continue-on-error: true
+        # Not continue-on-error, same reason as the lane's Test and Skip gate steps: a step whose badge
+        # says success while its outcome is failure is a green line on a failed check.
         run: |
           set -uo pipefail
           ls -lR "$RUNNER_TEMP/lanes" || true
@@ -700,6 +784,7 @@ jobs:
           lint='${{ needs['workflows'].result }}'
           leaks='${{ needs['leak-gate'].result }}'
           union='${{ steps.union.outcome }}'
+          kit='${{ needs['kitfont-device'].result }}'
           {
             echo "| what | outcome |"
             echo "| --- | --- |"
@@ -707,8 +792,9 @@ jobs:
             echo "| workflow lint | $lint |"
             echo "| leak gate | $leaks |"
             echo "| lane union check | $union |"
+            echo "| kitfont device artifact | $kit |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union"
+          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit"
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
@@ -724,6 +810,10 @@ jobs:
           fi
           if [ "$union" != success ]; then
             echo "::error::the lane union check did not pass; the step above names what it found"
+            bad=1
+          fi
+          if [ "$kit" != success ]; then
+            echo "::error::the kitfont device artifact job did not succeed (needs.kitfont-device = $kit), so this is not a pass"
             bad=1
           fi
           exit $bad
