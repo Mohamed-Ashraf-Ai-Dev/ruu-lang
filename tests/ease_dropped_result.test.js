@@ -41,10 +41,21 @@ test('a deliberate discard with let _ = is silent', () => {
   assert.deepEqual(dropped('fn main() { let _ = fs::write_text("out.txt", "x"); }'), []);
 });
 
-test('a Result that is bound, matched or propagated is silent', () => {
-  assert.deepEqual(dropped('fn main() { let r = fs::write_text("out.txt", "x"); }'), []);
+test('a Result that is matched, propagated or discarded on purpose is silent', () => {
+  // A binding nobody reads is NOT silent: see the binding test below. This one used to assert
+  // that it was, which was the hole.
+  assert.deepEqual(dropped('fn main() { let _ = fs::write_text("out.txt", "x"); }'), []);
   assert.deepEqual(dropped('fn main() { match fs::write_text("o.txt", "x") { Result::Ok(_) => { } Result::Err(e) => { print(e.code); } } }'), []);
   assert.deepEqual(dropped('fn go() -> Result<()> { fs::write_text("out.txt", "x")?; return Result::Ok(()); }\nfn main() { }'), []);
+});
+
+test('an assertion is not a silent failure: its Result is the trap', () => {
+  // `testing::check(c, "m");` is the language's own assertion idiom and returns Result<()>.
+  // Warning on it fired 65 times in the two stdruu modules that use it, which is the noise
+  // that teaches people to stop reading the warning.
+  assert.deepEqual(dropped('fn main() { testing::check(1 == 1, "one"); }'), []);
+  assert.deepEqual(dropped('fn main() { testing::fail("boom"); }'), []);
+  assert.deepEqual(dropped('fn main() { let r = testing::check(1 == 1, "one"); }'), []);
 });
 
 test('a dropped Result with a payload is left alone', () => {
@@ -53,6 +64,35 @@ test('a dropped Result with a payload is left alone', () => {
   // Result<js::Value> on every call: warning there would drown the one that matters.
   assert.deepEqual(dropped('fn main() { json::parse("1"); }'), []);
   assert.deepEqual(dropped('fn main() { string::parse_int("12"); }'), []);
+});
+
+test('a binding that holds Result<()> and is never read is the same silent failure', () => {
+  const d = dropped('fn main() { let r = fs::write_text("out.txt", "x"); }');
+  assert.equal(d.length, 1);
+  assert.match(d[0].message, /'r' holds Result<\(\)> and is never read/);
+  assert.match(d[0].message, /'let _ ='/);
+});
+
+test('a bound Result that is matched, read or discarded on purpose is silent', () => {
+  assert.deepEqual(dropped('fn main() { let r = fs::write_text("o.txt", "x"); match r { Result::Ok(_) => { } Result::Err(e) => { print(e.code); } } }'), []);
+  assert.deepEqual(dropped('fn main() { let r = fs::write_text("o.txt", "x"); if core::is_err(&r) { print("no"); } }'), []);
+  assert.deepEqual(dropped('fn main() { let _ = fs::write_text("o.txt", "x"); }'), []);
+});
+
+test('the binding warning does not also report the unused binding, and keeps the payload rule', () => {
+  const both = checkSource('fn main() { let r = fs::write_text("o.txt", "x"); }', { warnings: true }).diagnostics;
+  assert.equal(both.filter((d) => d.code === 'E0228').length, 0, 'one message about one line');
+  assert.equal(both.filter((d) => d.code === 'E0235').length, 1);
+  assert.deepEqual(dropped('fn main() { let d = json::parse("1"); }'), [], 'a Result with a payload is left alone');
+});
+
+test('ruu run prints the binding warning above the output and still runs the program', () => {
+  const file = join(dir, 'drop_binding.ruu');
+  writeFileSync(file, 'fn main() {\n  let r = fs::write_text("nodir/x.txt", "hi");\n  print("carried on");\n}\n');
+  const r = spawnSync(process.execPath, ['bin/ruu.js', 'run', file], { encoding: 'utf8', cwd: process.cwd() });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /warning\[E0235\]/);
+  assert.match(r.stdout, /carried on/);
 });
 
 test('ruu run prints the warning above the output and still runs the program', () => {
