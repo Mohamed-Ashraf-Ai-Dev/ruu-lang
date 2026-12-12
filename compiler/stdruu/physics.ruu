@@ -1391,6 +1391,12 @@ pub fn wake(w: &mut World, id: int64) -> bool {
 pub fn sleep(w: &mut World, id: int64) -> bool {
   if !valid(w, id) { return false; }
   if w.bodies[id as uint64].inv_mass == 0.0 { return false; }
+  // The same bookkeeping as wake(), in the other direction, for the same reason: the counters are what a
+  // caller reads to decide whether to keep stepping, so they must agree with is_sleeping in the same breath.
+  if !w.bodies[id as uint64].sleeping {
+    w.awake_count -= 1;
+    w.sleep_count += 1;
+  }
   w.bodies[id as uint64].sleeping = true;
   w.bodies[id as uint64].vx = 0.0;
   w.bodies[id as uint64].vy = 0.0;
