@@ -91,8 +91,25 @@ test('a return edge, not a neighbour, changes the shape\'s block count by one', 
   const nr = perIteration('nested-return', so);
   const q = perIteration('question', so);
   const qc = perIteration('question-control', so);
-  assert.equal(mr.blocks, 2.5, `the match arm that returns is taken on half the iterations and reads ${mr.blocks} blocks a call; at 2.50 it is half of the return edge, and any other figure means the arm stopped being taken half the time`);
+  assert.equal(mr.blocks, 2.5, `the match with a returning arm reads ${mr.blocks} blocks a call`);
+  // THE MATCH CONTROL. The first reading of this row said the returning arm cost half a block, and this
+  // control falsified it: the same match with no arm returning reads the same 2.50, so the figure is the
+  // match's and the arm contributes nothing. A row without this one would have recorded the wrong cause.
+  const mf = perIteration('match-fallthrough', so);
+  assert.equal(mf.blocks, mr.blocks, `a match with no returning arm reads ${mf.blocks} against the returning one's ${mr.blocks}: if these ever differ, the returning arm DOES cost something and the row comments have to be rewritten`);
   assert.equal(nr.blocks, 2, `a return from inside a nested block reads ${nr.blocks} blocks a call: it must match the shape with no edge, because the edge that costs is the function-level return`);
   assert.ok(q.blocks < qc.blocks, `the ? form reads ${q.blocks} blocks against its hand-unwrapped control's ${qc.blocks}: the ? edge must not be charged for the Result, and if the two swap the row comment is wrong`);
+  // THE NEGATIVES, which are what bound the defect: a conditional, a loop that ends on its own, a nested
+  // block and a nested return all cost nothing, and the closure and nested-break edges cost what the
+  // break edge costs.
+  const ie = perIteration('if-else', so);
+  const nby = perIteration('nested-block-yield', so);
+  const cr = perIteration('closure-return', so);
+  const lbn = perIteration('loop-break-nested', so);
+  assert.equal(ie.blocks, 2, `a plain if/else reads ${ie.blocks} blocks a call: a conditional is not an edge`);
+  assert.equal(nby.blocks, 2, `a nested block that yields reads ${nby.blocks} blocks a call, the same as the nested one that returns`);
+  assert.equal(cr.blocks, 3, `a return from inside a closure reads ${cr.blocks} blocks a call`);
+  assert.equal(lbn.blocks, 3, `a break out of a loop inside a nested block reads ${lbn.blocks} blocks a call`);
+  assert.equal(cr.bytes, lbn.bytes, `the closure return and the nested break read ${cr.bytes} and ${lbn.bytes} B: they are the 34 B class, and if they stop matching, one of them has moved to the other class`);
   assert.ok(early.bytes > alone.bytes, `the early return reads ${early.bytes} B a call against ${alone.bytes}: the extra block is not being counted in bytes`);
 });
