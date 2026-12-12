@@ -65,3 +65,29 @@ test('sdl: the interpreter refuses with a located error naming the code', () => 
   assert.match(r.stderr, /sdl::unsupported_backend/);
   assert.match(r.stderr, /sdl\.ruu:\d+:\d+/, 'the error points at the line in sdl.ruu');
 });
+
+// The window proof. It needs a display, and the honest one available here is Xvfb: a real X server
+// with no window manager. The assertion is the evidence - every pixel of a 320x200 window read back
+// through SDL's own surface and compared with the pattern the program intended - and the PPM the
+// program writes is what a person looks at to believe it.
+//
+// A machine without xvfb-run is a FAILURE, not a skip. A skip would make this proof a line in
+// tests/skip-allowlist.txt rather than a test, and the day an image drops xvfb we would get a green
+// that had quietly stopped testing the window - the one outcome worse than a red. The failure names
+// the missing capability and how to install it, so the message says what was lost.
+const xvfb = (() => { try { return spawnSync('which', ['xvfb-run'], { encoding: 'utf8' }).stdout.trim() || null; } catch { return null; } })();
+
+test('sdl: a window is drawn, every pixel reads back, and the loop quits on a pushed event', { skip: !ZIG ? 'needs RUU_ZIG' : (!hasArchive ? 'needs the archive' : false) }, () => {
+  assert.ok(xvfb, 'xvfb-run is not on PATH, so this proof cannot run: the window is drawn into a real X server and every pixel is read back, and there is no honest way to do that without one. Install it (apt-get install -y xvfb) on this machine or on the runner image. This is a failure rather than a skip on purpose - a skipped proof is a green that stopped testing the window.');
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-sdlwin-'));
+  try {
+    const b = spawnSync(process.execPath, [ruu, 'build', new URL('../examples/sdl/window.ruu', import.meta.url).pathname, '--backend=llvm', `--out=${dir}`], { encoding: 'utf8', env: { ...process.env, RUU_ZIG: ZIG } });
+    assert.equal(b.status, 0, b.stderr || b.stdout);
+    const run = spawnSync(xvfb, ['-a', join(dir, 'program')], { encoding: 'utf8', cwd: dir, timeout: 120000 });
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    assert.match(run.stdout, /driver x11/, 'the x11 driver is the one that ran');
+    assert.match(run.stdout, /pixels 64000/);
+    assert.match(run.stdout, /mismatches 0/, 'every pixel read back as the pattern the program drew');
+    assert.match(run.stdout, /quit after events \d+/, 'the event loop terminated on the pushed quit');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

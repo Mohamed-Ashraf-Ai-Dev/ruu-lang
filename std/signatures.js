@@ -341,6 +341,14 @@ export const SIGNATURES = {
   'sdl3::current': { params: [], ret: 'string' },
   'sdl3::version': { params: [], ret: 'string' },
   'sdl3::error': { params: [], ret: 'string' },
+  'sdl3::window': { params: ['string', 'int64', 'int64'], ret: 'int64' },
+  'sdl3::fill': { params: ['int64', 'int64', 'int64', 'int64'], ret: 'int64' },
+  'sdl3::fill_rect': { params: ['int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64'], ret: 'int64' },
+  'sdl3::present': { params: ['int64'], ret: 'int64' },
+  'sdl3::pixel': { params: ['int64', 'int64', 'int64'], ret: 'int64' },
+  'sdl3::close_window': { params: ['int64'], ret: 'int64' },
+  'sdl3::push_quit': { params: [], ret: 'int64' },
+  'sdl3::wait_quit': { params: ['int64'], ret: 'int64' },
 
   // ---- regex: PCRE2, 8-bit code units, UTF subjects (host, wasm and android) ----
   // The engine under compiler/stdruu/regex.ruu. A compiled pattern is a handle; a match stores its
