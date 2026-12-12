@@ -76,5 +76,15 @@ test('a return edge, not a neighbour, changes the shape\'s block count by one', 
   assert.equal(alone.bad, 0, 'the shape alone answers every iteration');
   assert.equal(neighbour.bad, 0, 'the neighbour that falls through answers every iteration');
   assert.equal(early.bad, 1, 'the early-return mode leaves the function before the tail on every iteration: one bad answer per call, which is the mode');
+  // THE OTHER THREE EDGES, one reading each. A loop that ends by its condition is the control: it must
+  // read what the shape reads with no loop at all, so the two rows that do move are the edges and not
+  // the presence of a loop.
+  const brk = perIteration('break-edge', so);
+  const cont = perIteration('continue-edge', so);
+  const exit = perIteration('loop-exit', so);
+  assert.equal(brk.blocks, 3, `the break edge reads ${brk.blocks} blocks a call, not the 3.00 the table declares`);
+  assert.equal(cont.blocks, 3, `the continue edge reads ${cont.blocks} blocks a call, not the 3.00 the table declares`);
+  assert.equal(exit.blocks, 2, `the loop exit reads ${exit.blocks} blocks a call: a loop that ends by its condition must not move the number, and if it starts to, the two rows above are not measuring an edge`);
+  assert.ok(brk.bytes > early.bytes && cont.bytes > early.bytes, `break ${brk.bytes} and continue ${cont.bytes} B a call against the return edge's ${early.bytes}: the edge costs the same block count but not the same block size, and a row that only counted blocks would call them the same leak`);
   assert.ok(early.bytes > alone.bytes, `the early return reads ${early.bytes} B a call against ${alone.bytes}: the extra block is not being counted in bytes`);
 });
