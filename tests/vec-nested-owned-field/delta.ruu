@@ -1,0 +1,20 @@
+// One more owned inner Vec: +2.00 blocks predicted (header and buffer), and the count says whether the
+// walk that runs knows about both.
+struct In2 { v: Vec<uint32>, w: Vec<uint32>, }
+struct Out2 { n: int32, inner: In2, }
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < NNNN {
+    var inner: In2 = In2 { v: Vec::new(), w: Vec::new() };
+    inner.v.push(1);
+    inner.v.push(2);
+    inner.w.push(3);
+    inner.w.push(4);
+    var xs: Vec<Out2> = Vec::new();
+    xs.push(Out2 { n: 1, inner: inner });
+    acc = acc + (xs.len() as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}

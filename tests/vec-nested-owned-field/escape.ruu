@@ -1,0 +1,19 @@
+// The control that must NOT be freed: the Vec is handed to a callee, so the proof has to refuse and the
+// shallow free has to stay. This is the fixture that catches a rule that frees every Vec of structs.
+struct In { v: Vec<uint32>, }
+struct Out { n: int32, inner: In, }
+fn total(v: &Vec<Out>) -> int64 { return v.len() as int64; }
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < NNNN {
+    var inner: In = In { v: Vec::new() };
+    inner.v.push(1);
+    inner.v.push(2);
+    var xs: Vec<Out> = Vec::new();
+    xs.push(Out { n: 1, inner: inner });
+    acc = acc + total(&xs);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}
