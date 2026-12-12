@@ -829,6 +829,85 @@ jobs:
             --module-root=examples/gfx --module-root=examples/physlab \
             --test-steps=300000000 --test-timeout-ms=120000 | tee "$RUNNER_TEMP/physlab-test.log"
 
+  # tests/sdl.test.js links the vendored SDL3 archive, and nothing in CI built it, so the suite
+  # skipped on every runner: the lane it landed in went red on the skip gate, not on a test. The
+  # build is 69 seconds on a GitHub ubuntu-latest x86_64 runner (measured 2026-12-12), which is too
+  # much to put in front of every lane, so it is a job of its own: build the archive, run the suite
+  # here, keep the file out of the lanes (tools/test-lanes.mjs OWN_JOB), and put this job in
+  # `test`'s needs so a red here is a red on the context the landing gate reads.
+  #
+  # Its own skip gate, not continue-on-error: if the archive fails to build, the suite must go red
+  # rather than skip, or the hole has moved instead of closed.
+  sdl3:
+    name: sdl3 archive (node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      # The time is printed and it is the number the PR body quotes: it decides whether this stays a
+      # job of its own or becomes something every push pays for.
+      - name: Build the SDL3 archive this suite links
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          RUU_ZIG="$RUNNER_TEMP/zig/zig" sh compiler/backend/vendor/sdl3/build.sh
+          echo "build.sh took $(( $(date +%s) - start ))s on $(uname -m)"
+          test -f compiler/backend/vendor/sdl3/libSDL3-host.a
+          ls -l compiler/backend/vendor/sdl3/libSDL3-host.a
+
+      - name: Test (sdl3 archive)
+        id: tests
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap tests/sdl.test.js 2>&1 | tee "$RUNNER_TEMP/sdl3.tap"
+
+      - name: Skip gate
+        id: skips
+        if: always()
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/sdl3.tap"
+
+      - name: Gate
+        if: always()
+        run: |
+          set -uo pipefail
+          tests='${{ steps.tests.outcome }}'
+          skips='${{ steps.skips.outcome }}'
+          {
+            echo "| sdl3 archive | outcome |"
+            echo "| --- | --- |"
+            echo "| tests | $tests |"
+            echo "| skip gate | $skips |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "sdl3 tests=$tests skips=$skips"
+          bad=0
+          if [ "$tests" != success ]; then
+            echo "::error::the sdl3 suite did not pass (outcome: $tests)"; bad=1
+          fi
+          if [ "$skips" != success ]; then
+            echo "::error::the sdl3 skip gate did not pass (outcome: $skips)"; bad=1
+          fi
+          exit $bad
+
   # The job that decides, and it keeps the name the gate is read by: `test (node 22)`. It runs no
   # tests. It recomputes the partition from the tree, checks that the union of the lanes' own file
   # lists is that set exactly once, and is red unless every lane job succeeded. A cancelled, skipped
@@ -836,7 +915,7 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab]
+    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -879,6 +958,7 @@ jobs:
           union='${{ steps.union.outcome }}'
           kit='${{ needs['kitfont-device'].result }}'
           phys='${{ needs['physlab'].result }}'
+          sdl='${{ needs['sdl3'].result }}'
           {
             echo "| what | outcome |"
             echo "| --- | --- |"
@@ -888,8 +968,9 @@ jobs:
             echo "| lane union check | $union |"
             echo "| kitfont device artifact | $kit |"
             echo "| physlab example | $phys |"
+            echo "| sdl3 archive | $sdl |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys"
+          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl"
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
@@ -913,6 +994,10 @@ jobs:
           fi
           if [ "$phys" != success ]; then
             echo "::error::the physlab example job did not succeed (needs.physlab = $phys), so this is not a pass"
+            bad=1
+          fi
+          if [ "$sdl" != success ]; then
+            echo "::error::the sdl3 archive job did not succeed (needs.sdl3 = $sdl), so this is not a pass"
             bad=1
           fi
           exit $bad
