@@ -873,6 +873,16 @@ jobs:
           test -f compiler/backend/vendor/sdl3/libSDL3-host.a
           ls -l compiler/backend/vendor/sdl3/libSDL3-host.a
 
+      # The window test in this lane needs an X server, and a skip exits 0 exactly like a pass. So
+      # the runner says what it has before the test decides whether it can run: if xvfb-run is
+      # ABSENT here, the skip gate below is what stops this job going green over a proof that did
+      # not execute, and the honest reading is that the window proof does not run in CI at all.
+      - name: What the runner has for a window
+        run: |
+          echo "xvfb-run: $(command -v xvfb-run || echo ABSENT)"
+          echo "Xvfb: $(command -v Xvfb || echo ABSENT)"
+          echo "DISPLAY: ${DISPLAY:-unset}"
+
       - name: Test (sdl3 archive)
         id: tests
         env:
