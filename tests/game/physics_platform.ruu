@@ -1810,7 +1810,9 @@ fn main() {
   let rise_half = bo_half_ball.contact - bo_half_ball.apex;
   let rise_half_f = bo_half_floor.contact - bo_half_floor.apex;
   let rise1 = bo1.contact - bo1.apex;
-  let as_ok = rise0 < 0.05 && rise_half > 2.0 && rise_half < 2.7 && rise_half == rise_half_f &&
+  // rise0 is contact minus apex, so it is signed: a one-sided `rise0 < 0.05` passes a ball that rose the
+  // wrong way. The other arms of this row are already two-sided.
+  let as_ok = fmath::abs(rise0) < 0.05 && rise_half > 2.0 && rise_half < 2.7 && rise_half == rise_half_f &&
     rise1 > 8.5 && rise1 < 9.6;
   print((if as_ok { "PASS " } else { "FAIL " }) +
     "restitution across its range and the pair taking the larger value: e 0 rises " + to_string(rise0) +
