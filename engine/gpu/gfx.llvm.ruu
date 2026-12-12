@@ -462,33 +462,85 @@ fn ring_run(c: &mut Canvas, x0: int32, x1: int32, y: int32, color: uint32, opaqu
   blend_span(c, x0, y, x1 - x0, color);
 }
 
+// The largest integer whose square is at most v, for v >= 0. Float sqrt and then two integer
+// corrections, so the answer is exact rather than nearly exact: every boundary in ring_dev below is a
+// comparison of integers, and a boundary that is off by one is a rim pixel on the wrong side.
+fn isqrt(v: int64) -> int64 {
+  if v <= 0 { return 0; }
+  var s = (math::sqrt_float(v as float64)) as int64;
+  while (s + 1) * (s + 1) <= v { s += 1; }
+  while s * s > v { s -= 1; }
+  return s;
+}
+
 fn ring_dev(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, color: uint32) {
   if r <= 0 || t <= 0 { return; }
   let outer = r as float64;
   let inner = (r - t) as float64;
+  let inner_i = (r - t) as int64;
+  let r_i = r as int64;
+  let rr = r_i * r_i;
   // The run rule: an interior run of a disc is fully covered, so it goes out as one span whatever the
   // colour's alpha is; only the two AA ends of each row keep the per-pixel path.
+  //
+  // AND THE ENDS ARE FOUND WITHOUT A SQUARE ROOT PER PIXEL. The cover is a pure function of dx*dx +
+  // dy*dy, so each edge is an integer inequality and none of them is a float comparison that can land a
+  // pixel on the wrong side:
+  //   any cover at all   d <  outer + 0.5   <=>  dx*dx + dy*dy <= r*r + r
+  //   full cover         d <= outer - 0.5   <=>  dx*dx + dy*dy <= r*r - r
+  //   empty              d <= inner - 0.5   <=>  dx*dx + dy*dy <= inner*inner - inner   (inner > 0)
+  //   the hole's own rim d <= inner + 0.5   <=>  dx*dx + dy*dy <= inner*inner + inner   (inner > 0)
+  // because dx*dx + dy*dy is an integer and the bounds on the right are integers too. So a row is at
+  // most five intervals - empty, the hole's rim, full cover, the outer rim, empty - and the distance is
+  // evaluated only on the two rim intervals. That is the cost this removes: the old loop took a square
+  // root for every pixel of the bounding box, 11,881 of them for one monogram disc at radius 18 logical
+  // and scale 3, of which about four hundred were rim.
   let opaque = alpha(color) == 255;
   var y = cy - r - 1;
   while y <= cy + r + 1 {
-    var x = cx - r - 1;
-    var run: int32 = 0 - 1;
-    while x <= cx + r + 1 {
-      let dx = (x - cx) as float64;
-      let dy = (y - cy) as float64;
-      let d = math::sqrt_float(dx * dx + dy * dy);
-      var k = unit(outer - d + 0.5);
-      if inner > 0.0 { k = k * unit(d - inner + 0.5); }
-      let cv = (k * 255.0 + 0.5) as uint32;
-      if cv == 255 {
-        if run < 0 { run = x; }
-      } else {
-        if run >= 0 { ring_run(c, run, x, y, color, opaque); run = 0 - 1; }
-        plot(c, x, y, color, cv);
+    let dy = (y - cy) as int64;
+    let dy2 = dy * dy;
+    let support = rr + r_i - dy2;
+    if support >= 0 {
+      let xs = isqrt(support) as int32;
+      let full = rr - r_i - dy2;
+      var xf: int32 = 0 - 1;
+      if full >= 0 { xf = isqrt(full) as int32; }
+      var xz: int32 = 0 - 1;
+      var xh: int32 = 0 - 1;
+      if inner_i > 0 {
+        let z = inner_i * inner_i - inner_i - dy2;
+        if z >= 0 { xz = isqrt(z) as int32; }
+        let hh = inner_i * inner_i + inner_i - dy2;
+        if hh >= 0 { xh = isqrt(hh) as int32; }
       }
-      x += 1;
+      var x = cx - xs;
+      let x_end = cx + xs;
+      var run: int32 = 0 - 1;
+      while x <= x_end {
+        let adx = if x < cx { cx - x } else { x - cx };
+        let covered = adx <= xf && (inner_i <= 0 || adx > xh);
+        if covered {
+          if run < 0 { run = x; }
+        } else {
+          if run >= 0 { ring_run(c, run, x, y, color, opaque); run = 0 - 1; }
+          // Inside the hole the cover is exactly zero, which plot() ignores, so those pixels are not
+          // visited at all; every other uncovered pixel is a rim pixel and takes the same arithmetic
+          // the old loop gave it, in the same order.
+          if adx > xz {
+            let dx = (x - cx) as float64;
+            let dyf = (y - cy) as float64;
+            let d = math::sqrt_float(dx * dx + dyf * dyf);
+            var k = unit(outer - d + 0.5);
+            if inner > 0.0 { k = k * unit(d - inner + 0.5); }
+            let cv = (k * 255.0 + 0.5) as uint32;
+            plot(c, x, y, color, cv);
+          }
+        }
+        x += 1;
+      }
+      if run >= 0 { ring_run(c, run, x_end + 1, y, color, opaque); }
     }
-    if run >= 0 { ring_run(c, run, cx + r + 2, y, color, opaque); }
     y += 1;
   }
 }
