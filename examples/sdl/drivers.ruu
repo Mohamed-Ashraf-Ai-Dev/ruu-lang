@@ -1,0 +1,23 @@
+// What this program is: the smallest real use of the vendored SDL3. It prints the video drivers the
+// build has, the one it actually initialised, and SDL's own version.
+//
+// Run it with a driver named, because this machine has no display:
+//   SDL_VIDEODRIVER=offscreen node bin/ruu.js run examples/sdl/drivers.ruu
+// Without a display and without that variable SDL answers "No available video device", which is the
+// honest result here and the reason the window path is a documented gap rather than a claim.
+import sdl;
+
+pub fn main() -> Result<()> {
+  let n = sdl::driver_count();
+  print("video drivers compiled in: " + to_string(n));
+  var i: int64 = 0;
+  while i < n {
+    print("  " + sdl::driver_name(i));
+    i = i + 1;
+  }
+  let started = sdl::init()?;
+  print("current video driver: " + sdl::current());
+  print("version: " + sdl::version());
+  sdl::quit();
+  return core::ok(());
+}

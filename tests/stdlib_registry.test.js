@@ -28,7 +28,7 @@ test('MODULES lists every module file and each one registers functions', () => {
   // wasm.js is the native-rendering surface (docs/WASM.md), counted apart from the std modules.
   const stdModules = MODULES.filter((m) => m !== './wasm.js');
   // zip.js and regex.js joined with the two vendored binds: miniz's mz:: (16) and PCRE2's rx:: (7).
-  assert.equal(stdModules.length, 23);
+  assert.equal(stdModules.length, 24);
   for (const spec of MODULES) assert.match(spec, /^\.\/[a-z]+\.js$/);
   const names = reg.names().filter((n) => !n.startsWith('wasm::') && !n.includes('::_'));
   // The names the library keeps for itself: a leading underscore is the marker, so an internal
@@ -51,8 +51,8 @@ test('MODULES lists every module file and each one registers functions', () => {
   // mz:: (16: gzip, gunzip, zlib, deflate, inflate and the zip reader/writer) and rx:: (7: compile,
   // match, groups, start, end, name_index, free) came with the two vendored binds, taking 378 to 401.
   // Both are registered on every backend even where they answer Err, so a program typechecks there.
-  assert.equal(names.length, 401, `expected the 401 documented functions, got ${names.length}`);
-  for (const prefix of ['core::', 'collections::', 'math::', 'string::', 'io::', 'fs::', 'time::', 'json::', 'binary::', 'testing::', 'img::', 'text::', 'sql::', 'process::', 'ffi::', 'float::', 'path::', 'rand::', 'mz::', 'rx::']) {
+  assert.equal(names.length, 408, `expected the 408 documented functions, got ${names.length}`);
+  for (const prefix of ['core::', 'collections::', 'math::', 'string::', 'io::', 'fs::', 'time::', 'json::', 'binary::', 'testing::', 'img::', 'text::', 'sql::', 'process::', 'ffi::', 'float::', 'path::', 'rand::', 'mz::', 'rx::', 'sdl3::']) {
     assert.ok(names.some((n) => n.startsWith(prefix)), `no functions registered for ${prefix}`);
   }
   assert.equal(new Set(names).size, names.length, 'names must be unique');

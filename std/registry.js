@@ -30,6 +30,7 @@
 // tests check io, filesystem and time without touching the real ones.
 
 import * as core from './core.js';
+import * as sdl from './sdl.js';
 import * as collections from './collections.js';
 import * as math from './math.js';
 import * as string from './string.js';
@@ -75,6 +76,7 @@ export const MODULES = Object.freeze([
   './text.js',
   './sqlite.js',
   './zip.js',
+  './sdl.js',
   './regex.js',
   './reflect.js',
   './float.js',
@@ -83,7 +85,7 @@ export const MODULES = Object.freeze([
   './wasm.js',
 ]);
 
-const LOADED = [core, collections, math, string, io, filesystem, time, json, binary, testing, os, processMod, ffi, network, image, text, sqlite, zip, regex, reflect, wasm, float, path, rand];
+const LOADED = [core, collections, math, string, io, filesystem, time, json, binary, testing, os, processMod, ffi, network, image, text, sqlite, zip, regex, reflect, wasm, float, path, rand, sdl ];
 
 function stdinReader() {
   // Only used when the registry is not given a reader: read the process's stdin
