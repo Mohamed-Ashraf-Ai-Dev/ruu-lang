@@ -86,5 +86,13 @@ test('a return edge, not a neighbour, changes the shape\'s block count by one', 
   assert.equal(cont.blocks, 3, `the continue edge reads ${cont.blocks} blocks a call, not the 3.00 the table declares`);
   assert.equal(exit.blocks, 2, `the loop exit reads ${exit.blocks} blocks a call: a loop that ends by its condition must not move the number, and if it starts to, the two rows above are not measuring an edge`);
   assert.ok(brk.bytes > early.bytes && cont.bytes > early.bytes, `break ${brk.bytes} and continue ${cont.bytes} B a call against the return edge's ${early.bytes}: the edge costs the same block count but not the same block size, and a row that only counted blocks would call them the same leak`);
+  // ONE LAYER OUT: a match arm that returns, a return inside a nested block, and `?` with its control.
+  const mr = perIteration('match-return', so);
+  const nr = perIteration('nested-return', so);
+  const q = perIteration('question', so);
+  const qc = perIteration('question-control', so);
+  assert.equal(mr.blocks, 2.5, `the match arm that returns is taken on half the iterations and reads ${mr.blocks} blocks a call; at 2.50 it is half of the return edge, and any other figure means the arm stopped being taken half the time`);
+  assert.equal(nr.blocks, 2, `a return from inside a nested block reads ${nr.blocks} blocks a call: it must match the shape with no edge, because the edge that costs is the function-level return`);
+  assert.ok(q.blocks < qc.blocks, `the ? form reads ${q.blocks} blocks against its hand-unwrapped control's ${qc.blocks}: the ? edge must not be charged for the Result, and if the two swap the row comment is wrong`);
   assert.ok(early.bytes > alone.bytes, `the early return reads ${early.bytes} B a call against ${alone.bytes}: the extra block is not being counted in bytes`);
 });
