@@ -175,7 +175,10 @@ wait_line() { # pid pattern seconds
 take_smaps() { # pid file
   local pid=$1 out=$2 h r try
   for try in 1 2 3; do
-    adbt shell "cat /proc/$pid/smaps 2>/dev/null | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" > "$out" 2>&1
+    # NO INNER 2>/dev/null. The first version of this line kept one, so when the read failed the file was
+    # empty AND the reason was thrown away: run 48975596768 printed "what the device said:" with nothing
+    # under it while /proc/8466 existed on the device. cat's own error now lands in the file with the rest.
+    adbt shell "cat /proc/$pid/smaps | grep -E '^[0-9a-f]+-[0-9a-f]+ |^Rss:'" > "$out" 2>&1
     tr -d '\r' < "$out" > "$out.t" && mv "$out.t" "$out"
     h=$(grep -c '^[0-9a-f]' "$out" || true)
     r=$(grep -c '^Rss:' "$out" || true)
