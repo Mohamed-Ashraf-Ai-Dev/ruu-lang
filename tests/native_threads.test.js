@@ -67,7 +67,10 @@ test('llvm: runaway recursion in a worker is a clean located stack trap at join 
   const r = both('fn deep(n: int64) -> int64 { return deep(n + 1) + 1; }\nfn main() { let h = concurrent::spawn_int64(deep, 0); print(to_string(concurrent::join_int64(h))); }\n');
   assert.equal(r.built.status, 0, r.built.stderr);
   assert.equal(r.got.status, 1);
-  assert.match(r.got.stderr, /^p\.ruu:2:\d+: runtime error \[concurrency\] worker failed: call depth limit exceeded\n$/);
+  // The message now names the place inside the worker as well as the join: the joining thread
+  // cannot see the worker's stack, so "worker failed" alone left a beginner with three workers
+  // unable to tell which one failed or where in it.
+  assert.match(r.got.stderr, /^p\.ruu:2:\d+: runtime error \[concurrency\] worker failed: call depth limit exceeded \(at p\.ruu:\d+:\d+\)\n$/);
 });
 test('llvm: a trap in main after a worker already finished still reports normally', opts, () => {
   same(both(work + 'fn main() { let h = concurrent::spawn_int64(work, 10); let v = concurrent::join_int64(h); print(to_string(v)); let z: int64 = 0; print(to_string(1 / z)); }'));

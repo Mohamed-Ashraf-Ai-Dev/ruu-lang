@@ -12243,7 +12243,9 @@ void ruu_rt_trap(const char* file, int32_t line, int32_t col, const char* kind, 
   }
 #ifdef RUU_THREADS
   if (ruu_in_lock()) ruu_lock_fail(kind, msg); // same thread: a worker's trap is reported at its join
-  if (ruu_in_worker()) ruu_worker_fail(msg);
+  // The joining thread cannot see this stack, so the place travels with the message or it is
+  // lost: "worker failed" alone does not say which worker or which line inside it.
+  if (ruu_in_worker()) { char wbuf[700]; snprintf(wbuf, sizeof wbuf, "%s (at %s:%d:%d)", msg, file, (int)line, (int)col); ruu_worker_fail(wbuf); }
 #endif
   if (ruu_jb_armed) longjmp(ruu_jb, 1);
   __builtin_trap();
@@ -12310,7 +12312,9 @@ int ruu_run(void) {
 void ruu_rt_trap(const char* file, int32_t line, int32_t col, const char* kind, const char* msg) {
 #ifdef RUU_THREADS
   if (ruu_in_lock()) ruu_lock_fail(kind, msg); // a trap in a mutex_update callback poisons the mutex and re-traps there
-  if (ruu_in_worker()) ruu_worker_fail(msg); // a worker's trap is reported at its join, not printed here
+  // A worker's trap is reported at its join, not printed here, and the join cannot see this
+  // stack: the place goes into the message.
+  if (ruu_in_worker()) { char wbuf[700]; snprintf(wbuf, sizeof wbuf, "%s (at %s:%d:%d)", msg, file, (int)line, (int)col); ruu_worker_fail(wbuf); }
 #endif
   fflush(stdout);
   fprintf(stderr, "%s:%d:%d: runtime error [%s] %s\n", file, (int)line, (int)col, kind, msg);
