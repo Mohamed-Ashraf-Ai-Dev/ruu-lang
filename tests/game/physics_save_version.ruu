@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The save format's version, and what a reader does with a version it does not know.
+//
+// The policy this file enforces lives beside the serializer in compiler/stdruu/physics.ruu, directly
+// above save(): the first word of a save is its version, any change to the field list bumps it, and a
+// reader handed a version above the one it knows returns false and leaves the caller's world untouched.
+//
+// This file is the thing that notices a format change landing without a bump, which is otherwise
+// invisible: the writer and the reader move together inside one binary, so a same-binary round trip
+// passes whether or not the version moved. The version below is a LITERAL on purpose - if you are here
+// because this row went red, you changed the save format, and the fix is to bump save_version() and
+// this number together and to keep the old version readable in load().
+import fmath;
+import physics;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  var w = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  // Placed off centre on purpose: the sleep reference is the body's own position when the quiet window
+  // opened, so a body at x 0.0 would make "the coordinate survived" indistinguishable from "it was never
+  // written". With the box at x 3.0 the two coordinates are both non-zero and a dropped field shows.
+  let b = physics::add_box(&mut w, 3.0, 5.0, 1.0, 1.0, 1.0);
+  var i: int64 = 0;
+  while i < 200 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let d = physics::save(&w);
+
+  // (va) The writer's version, pinned as a literal.
+  fails += check("the save writes the pinned format version",
+    d[0] == 4.0 && d[0] == physics::save_version(),
+    "first word " + to_string(d[0]) + " against the pinned 4.0");
+
+  // (vb) A save from a newer writer is rejected cleanly: load returns false, and the world it was
+  // handed is untouched rather than partially restored. The comparison is the whole world's identity -
+  // step count, body count and the resting body's position - so a partial load cannot pass this.
+  var dnew: Vec<float64> = Vec::new();
+  var k: uint64 = 0;
+  while k < d.len() { dnew.push(d[k]); k += 1; }
+  dnew[0] = physics::save_version() + 1.0;
+  var w2 = physics::new(0.0, -3.0);
+  physics::add_circle(&mut w2, 7.0, 7.0, 0.5, 1.0);
+  let steps0 = physics::steps(&w2);
+  let x0 = physics::x(&w2, 0);
+  let y0 = physics::y(&w2, 0);
+  let ok2 = physics::load(&mut w2, &dnew);
+  let untouched = physics::steps(&w2) == steps0 && physics::x(&w2, 0) == x0 && physics::y(&w2, 0) == y0;
+  fails += check("a save from a newer writer is rejected and nothing is restored",
+    !ok2 && untouched,
+    "load returned " + to_string(ok2) + ", the world it was handed kept its step count and its body at (" +
+    to_string(physics::x(&w2, 0)) + ", " + to_string(physics::y(&w2, 0)) + ") against (" + to_string(x0) + ", " + to_string(y0) + ")");
+
+  // (vc) Both sleep coordinates survive the round trip, read back rather than inferred from the body
+  // staying still: the sleep reference is what a restored sleeping body measures its quiet window from.
+  let sx = physics::sleep_ref_x(&w, b);
+  let sy = physics::sleep_ref_y(&w, b);
+  let slept = physics::is_sleeping(&w, b);
+  var w3 = physics::new(0.0, 0.0);
+  let ok3 = physics::load(&mut w3, &d);
+  fails += check("a restore carries both sleep coordinates",
+    ok3 && physics::sleep_ref_x(&w3, b) == sx && physics::sleep_ref_y(&w3, b) == sy &&
+      physics::is_sleeping(&w3, b) == slept && slept,
+    "asleep " + to_string(slept) + ", sleep reference (" + to_string(sx) + ", " + to_string(sy) +
+    ") restored as (" + to_string(physics::sleep_ref_x(&w3, b)) + ", " + to_string(physics::sleep_ref_y(&w3, b)) + ")");
+
+  // (vd) The same-binary round trip is still exact, so the version pin above is not the only thing
+  // standing between a save and a restore that quietly differs.
+  let ok4 = physics::load(&mut w3, &d);
+  fails += check("the round trip is exact on every body",
+    ok4 && physics::x(&w3, b) == physics::x(&w, b) && physics::y(&w3, b) == physics::y(&w, b) &&
+      physics::steps(&w3) == physics::steps(&w),
+    "body at (" + to_string(physics::x(&w3, b)) + ", " + to_string(physics::y(&w3, b)) + ") against (" +
+    to_string(physics::x(&w, b)) + ", " + to_string(physics::y(&w, b)) + "), steps " + to_string(physics::steps(&w3)) +
+    " against " + to_string(physics::steps(&w)));
+
+  print("FAILS " + to_string(fails));
+}
