@@ -770,14 +770,30 @@ jobs:
       # left is the drawing work, and it is tracked as a number rather than as a gate.
       # Muted is not retired: this row is rebuilt or deleted by 2026-12-18, and if it is rebuilt it is the
       # instrument that changes, not the allowance.
-      - name: Measure the frame loop's memory slope on the device
-        id: m_slope
-        if: ${{ always() && inputs.probe == 'true' }}
-        continue-on-error: true
-        env:
-          SHOTS: shots
-        run: |
-          bash .github/ci/masrofy-leak-slope.sh
+      # THE APP-LEVEL SLOPE IS RETIRED, PERMANENTLY, and this is where the reason lives.
+      #
+      # IT CANNOT MEASURE THIS PROPERTY ON A DEVICE, and the number that proves it is its own control: a loop
+      # that draws nothing grew 18,216 bytes a frame in run 48960698207. That is not a broken baseline, it is
+      # the presenting bridge or ART - todo-01M9H2DTJXBK9ERMTVVWQHJHFK records the presenting loop growing 12.7
+      # to 15.9 kB a frame while making 0.050 ruu allocations a frame, so the growth there is the present path
+      # and not the language. The same number arrived here from the other direction. So on a device the present
+      # path grows the heap by more than any Ruu leak this step would be looking for, and no amount of holding
+      # after collections or dividing by a canary separates the two. This was never measuring retention; it was
+      # measuring ART's presenting cost with a Ruu renderer riding on top.
+      #
+      # THE SECOND REASON IS THE GC STRADDLE, recorded because it will bite the next person who tries to
+      # measure growth on a device: its three scale-3 repeats read -24,115, +24,453 and +25,958 bytes a frame.
+      # A heap cannot shrink 24 MB over 400 presented frames unless a collection landed inside the window, so
+      # those are the same measurement taken on either side of a GC, and the median of 24,453 describes none of
+      # the three. A window that is not held after a collection cannot be read as a rate.
+      #
+      # WHAT HOLDS THE PROPERTY: the language-level leak gate, 23 rows with a retention control, four real
+      # shapes and a clause for a shape that stops leaking, proven to fail when it should. That is the right
+      # home for it - the property is that the compiler frees these shapes, and the gate proves it shape by
+      # shape. There is no end-to-end device version of this check and there will not be one by this route.
+      #
+      # Do not put this step back with a wider allowance. The retention floor step above is a different
+      # instrument with its own resolution stated in its own output, and it is not wired to assert yet.
 
       # The trim: is the per-frame growth retention or a heap nothing has collected? The slope step says how
       # fast resident grows, the split says which mapping it is in (the ART Java heap, 92 to 96 per cent of it
@@ -1139,7 +1155,6 @@ jobs:
             echo "| row composite | ${{ steps.m_row.outcome || 'did not run' }} |"
             echo "| paint split | ${{ steps.m_paint.outcome || 'did not run' }} |"
             echo "| switch split | ${{ steps.m_switch.outcome || 'did not run' }} |"
-            echo "| memory slope | ${{ steps.m_slope.outcome || 'did not run' }} |"
             echo "| trim | ${{ steps.m_trim.outcome || 'did not run' }} |"
             echo "| site attribution | ${{ steps.m_site.outcome || 'did not run' }} |"
             echo "| loop profile | ${{ steps.m_prof.outcome || 'did not run' }} |"
@@ -1162,7 +1177,6 @@ jobs:
             "row composite=${{ steps.m_row.outcome }}" \
             "paint split=${{ steps.m_paint.outcome }}" \
             "switch split=${{ steps.m_switch.outcome }}" \
-            "memory slope=${{ steps.m_slope.outcome }}" \
             "trim=${{ steps.m_trim.outcome }}" \
             "site attribution=${{ steps.m_site.outcome }}" \
             "loop profile=${{ steps.m_prof.outcome }}" \
