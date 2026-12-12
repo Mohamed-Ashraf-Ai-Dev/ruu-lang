@@ -51,7 +51,18 @@ static int s_bad_pending = 0;
 static long long s_surf_sets = 0, s_surf_wins = 0;
 int64_t ruu_gfx_surface_sets(void) { return s_surf_sets; }
 int64_t ruu_gfx_surface_wins(void) { return s_surf_wins; }
-void ruu_gfx_set_surface(void* env, void* surf) { (void)env; s_surf_sets++; if (surf) { s_surf_wins++; s_gen++; } }
+// The size that came with the window. The device runtime keeps this pair in g_gfx_win_w/h and the app
+// prints it on the frame line; the host has no window, so the surface it models is the size the shim was
+// told to render, and a handover with no surface carries no size - the same two rules the device side
+// follows. These two symbols were missing here entirely, so a host build of main.ruu could not link and
+// every test in tests/masrofy_host_surface.test.js failed to BUILD rather than failing a check.
+static int64_t s_win_w = 0, s_win_h = 0;
+int64_t ruu_gfx_surface_win_w(void) { return s_win_w; }
+int64_t ruu_gfx_surface_win_h(void) { return s_win_h; }
+void ruu_gfx_set_surface(void* env, void* surf) {
+  (void)env; s_surf_sets++;
+  if (surf) { s_surf_wins++; s_gen++; s_win_w = env_dim("SHIM_W", 512); s_win_h = env_dim("SHIM_H", 512); }
+}
 int64_t ruu_gfx_ready(void) {
   // The defect, replayed where it happened: the app polls the generation, then calls ready(), and ready()
   // used to bump the same counter. SHIM_SURF_BAD makes that bump once, after the scripted handover, so
