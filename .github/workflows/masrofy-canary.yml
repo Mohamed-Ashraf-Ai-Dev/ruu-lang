@@ -98,11 +98,20 @@ jobs:
           # compare this run with the last one without opening two logs.
           {
             echo "--- toolchain"
-            grep -hoE 'ndk-version: [A-Za-z0-9.]+' "$log" | sort -u | sed 's/^/ndk: /' || true
-            grep -hoE 'Image: ubuntu-[0-9.]+' "$log" | sort -u | sed 's/^/runner image: /' || true
+            grep -hoE 'ndk-version: [A-Za-z0-9.]+' "$log" | sed 's/^ndk-version: /ndk: /' | sort -u || true
+            grep -hoE 'Image: ubuntu-[0-9.]+' "$log" | sed 's/^Image: /runner image: /' | sort -u || true
             echo "--- bytes"
             grep -hoE 'APK sha256 [0-9a-f]{64}' "$log" | sort -u || true
           } | tee canary-facts.txt
+          # Every field this job prints is either non-empty or the job fails. A field that prints empty
+          # reads as "not applicable" when it means "not captured", and the NDK line exists precisely
+          # so that a toolchain change does not get read as a reproducibility failure.
+          for want in '^ndk: .' '^runner image: .' '^APK sha256 '; do
+            if ! grep -qE "$want" canary-facts.txt; then
+              echo "::error::no line in the log matched $want, so the facts this canary reports are incomplete - refusing to report on a blank field"
+              exit 1
+            fi
+          done
           got=$(grep -hoE 'APK sha256 [0-9a-f]{64}' "$log" | head -1 | awk '{print $3}')
           if [ "$got" != "$DELIVERY_SHA256" ]; then
             echo "::error::the rebuilt APK is $got, not the delivered $DELIVERY_SHA256 - the delivery sha is no longer re-derivable from its commit with this toolchain"
