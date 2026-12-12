@@ -8,6 +8,15 @@
 //   break-edge       the shape in a function whose loop is left by `break`
 //   continue-edge    the shape in a function whose loop body is left early by `continue`
 //   loop-exit        the shape in a function with a loop that ends by its own condition
+//   match-return     a match whose arm returns
+//   match-fallthrough the same match, no arm returning - the control for the row above
+//   nested-return    a return from inside a nested block expression
+//   nested-block-yield the same block yielding instead of returning
+//   if-else          a plain conditional, both branches falling through
+//   closure-return   a return from inside a closure
+//   loop-break-nested a break out of a loop that sits inside a nested block
+//   question         `?` propagation
+//   question-control the same Result built and unwrapped by hand, no `?`
 //
 // MEASURED 2026-12-12, exact counter (tools/leak/mtrack_live.c), llvm, n=100000 against 200000:
 //   alone           2.00 blocks / 21.0 B per call
@@ -18,6 +27,14 @@
 //   loop-exit       2.00 blocks / 21.0 B   <- the control: a loop is not an edge
 // So three of the four ways a function can leave move the number and the fourth does not, and the
 // two loop edges cost the same block COUNT as the return edge but a different SIZE.
+//
+// THE SURVEY, measured the same way, and it is what bounds the defect:
+//   2.00 / 21.0  alone, with-neighbour, loop-exit, nested-return, nested-block-yield, if-else
+//   2.50 / 25.0  a match, whether or not an arm returns - the match is the cost, not the arm
+//   3.00 / 29.0  a return at the function's own level
+//   3.00 / 34.0  break, continue, a return from inside a closure, a break inside a nested block
+//   4.00 / 53.0  `?`, against 5.00 / 69.0 for the same Result unwrapped by hand
+// Two classes cost a block at two different sizes, and six constructs cost nothing at all.
 //
 // The first version of this fixture had a neighbour whose comparison could never pass, so the branch
 // returned every iteration and the mode read 3.00. Fixing the comparison took it back to 2.00, which
@@ -185,6 +202,74 @@ fn question_propagation(i: int64) -> Result<int64> {
   return core::ok(len_of(h) + t);
 }
 
+
+fn match_fallthrough(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE CONTROL FOR THE MATCH ROW: the same match, no arm returns.
+  let tag = i % 2;
+  let r = match tag {
+    0 => { len_of(h) }
+    _ => { len_of(h) }
+  };
+  return r;
+}
+
+fn if_else(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // A PLAIN CONDITIONAL, both branches falling through: no edge at all.
+  let tag = i % 2;
+  var r: int64 = 0;
+  if tag == 0 { r = len_of(h); } else { r = len_of(h); }
+  return r;
+}
+
+fn nested_block_yield(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE CONTROL FOR THE NESTED RETURN ROW: the same nested block, yielding instead of returning.
+  let v: int64 = {
+    let inner = len_of(h);
+    inner
+  };
+  return v;
+}
+
+fn closure_return(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // A RETURN FROM INSIDE A CLOSURE that captures nothing.
+  let f = |x: int64| { if x >= 0 { return x; } x };
+  return f(len_of(h));
+}
+
+fn loop_break_nested(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // A BREAK OUT OF A LOOP THAT SITS INSIDE A NESTED BLOCK.
+  var j: int64 = 0;
+  let v: int64 = {
+    while j < 10 {
+      j += 1;
+      if j >= 1 { break; }
+    }
+    j
+  };
+  if v != 1 { return -2; }
+  return len_of(h);
+}
+
 fn main() -> Result<()> {
   let a = os::args();
   let mode = a[0];
@@ -222,6 +307,21 @@ fn main() -> Result<()> {
         Ok(v) => { acc += v; }
         Err(e) => { bad += 1; }
       }
+    } else if mode == "match-fallthrough" {
+      let r = match_fallthrough(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "if-else" {
+      let r = if_else(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "nested-block-yield" {
+      let r = nested_block_yield(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "closure-return" {
+      let r = closure_return(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "loop-break-nested" {
+      let r = loop_break_nested(i);
+      if r < 0 { bad += 1; } else { acc += r; }
     } else if mode == "question" {
       match question_propagation(i) {
         Ok(v) => { acc += v; }
