@@ -20,7 +20,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -61,27 +61,49 @@ function build(name, iterations, so) {
   assert.equal(r.status, 0, `${name} exited ${r.status}: the store freed a block something else still owns: ${r.stdout}${r.stderr}`);
   const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
   assert.ok(m, `${name}: no counter line: ${r.stderr}`);
-  return { blocks: Number(m[1]), bytes: Number(m[2]) };
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim() };
 }
 
 function perIteration(name, so) {
   const a = build(name, 2000, so), b = build(name, 4000, so);
-  return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000 };
+  return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000, out: [a.out, b.out] };
 }
 
 test('the value an assignment replaces is freed, on all three shapes that produce one', { timeout: 900000 }, () => {
   requireToolchain();
   const so = shim();
+  // Every row carries its expected output as well as its count, at both n. A block count cannot
+  // tell a correct free from an incorrect one: a free of the wrong block removes a leak from the
+  // counter and changes the answer, so a suite that only counts would report that as progress. The
+  // outputs are the interpreter's, which is the semantics of record, and they are what the program
+  // is for.
   const expected = {
-    var_lit: { blocks: 0, bytes: 0 },        // the stored value is a struct literal
-    var_call: { blocks: 0, bytes: 0 },       // the stored value is a call result
-    var_read_after: { blocks: 0, bytes: 0 }, // assigned in the loop, read after it
-    var_scalar: { blocks: 0, bytes: 0 },     // one int64 field: ownership, not aggregates
-    let_lit: { blocks: 0, bytes: 0 },        // control: already owned and already freed
+    var_lit: { blocks: 0, bytes: 0, out: ['16000.0', '32000.0'] },        // the stored value is a struct literal
+    var_call: { blocks: 0, bytes: 0, out: ['16000.0', '32000.0'] },       // the stored value is a call result
+    var_read_after: { blocks: 0, bytes: 0, out: ['8.0', '8.0'] },         // assigned in the loop, read after it
+    var_scalar: { blocks: 0, bytes: 0, out: ['16000', '32000'] },         // one int64 field: ownership, not aggregates
+    let_lit: { blocks: 0, bytes: 0, out: ['16000.0', '32000.0'] },        // control: already owned and already freed
+    // The string half of the same rule. The declaration's value is a literal, so nothing frees it;
+    // what leaks without the fix is the block each store replaces, and for the loop-local shape the
+    // block the binding still holds when it dies. Measured at 1.00 blocks / 4.80 B an iteration on
+    // a tree without the store's free, on all three.
+    str_var_lit: { blocks: 0, bytes: 0, out: ['1999', '3999'] },
+    str_var_call: { blocks: 0, bytes: 0, out: ['1999', '3999'] },
+    str_loop_var_lit: { blocks: 0, bytes: 0, out: ['6890', '14890'] },
+    // The row the exit path got wrong: the slot holds the caller's parameter when the function
+    // returns, so it owns nothing there. Without the flag check the exit-free releases the caller's
+    // block - an abort under glibc, a wrong answer anywhere else.
+    str_param_store: { blocks: 0, bytes: 0, out: ['2000', '4000'] },
   };
+  // A fixture with no row here runs nowhere and proves nothing - the same defect as a row that
+  // cannot fail. This suite refuses to be silent about a file it does not check.
+  const onDisk = readdirSync(fixtures).filter((f) => f.endsWith('.ruu')).map((f) => f.slice(0, -4)).sort();
+  const inTable = Object.keys(expected).sort();
+  assert.deepEqual(inTable, onDisk, `the rows and the fixtures disagree: table ${JSON.stringify(inTable)}, files ${JSON.stringify(onDisk)}`);
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
     assert.equal(got.blocks.toFixed(2), want.blocks.toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want.blocks}`);
     assert.equal(got.bytes.toFixed(2), want.bytes.toFixed(2), `${name}: bytes per iteration ${got.bytes} want ${want.bytes}`);
+    assert.deepEqual(got.out, want.out, `${name}: printed ${JSON.stringify(got.out)} want ${JSON.stringify(want.out)} - a free of the wrong block shows up here first`);
   }
 });

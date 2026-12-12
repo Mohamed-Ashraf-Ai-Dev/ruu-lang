@@ -2850,9 +2850,22 @@ function freshVecLocal(g, fnDecl, name) {
   const decl = stmts[idx];
   if (!vecOfScalar(decl.ty) || !isFreshVecInit(decl.init)) return null;
   const rest = stmts.slice(idx + 1).concat(fnDecl.body.tail ? [fnDecl.body.tail] : []);
-  if (assignsName(name, rest)) return null;
-  if (!onlyVecSafe(name, rest, true)) return null;
-  return String(typeName(decl.ty) ?? decl.ty?.name ?? '');
+  const ty = String(typeName(decl.ty) ?? decl.ty?.name ?? '');
+  if (!assignsName(name, rest)) {
+    if (!onlyVecSafe(name, rest, true)) return null;
+    return ty;
+  }
+  // The local is reassigned. It still hands the caller a header nobody else holds, as long as every
+  // store into it leaves it owning what it holds: a fresh Vec this body built, or a handoff from a
+  // local that built one and gives it up. A store of anything else (a borrow, a parameter, a field
+  // read) drops the claim, and then the caller must not free what it is handed.
+  if (!onlyOwnStoresAndVecReads(name, rest, g)) return null;
+  for (const a of assignsToName(name, rest)) {
+    if (isFreshVecInit(a.value)) continue;
+    if (vecHandoffSource(g, stmts, fnDecl.body.tail ? [fnDecl.body.tail] : [], a, name)) continue;
+    return null;
+  }
+  return ty;
 }
 
 function freshFieldValue(g, v, depth) {
@@ -3069,6 +3082,124 @@ function onlyPlainReads(name, nodes, argOk = null) {
   walk(nodes);
   // every Path read of the name was counted as one string mention (its segments entry)
   return ok && mentions === allowed;
+}
+
+// The same reads-only proof, one case wider: a local that is ASSIGNED. onlyPlainReads counts every
+// mention of the name and allows only the reads, so an assignment target - which is a write, not a
+// read of the value being replaced - makes it fail for every reassigned local. Here the store's
+// target counts as allowed, and the value being stored is walked on its own.
+function onlyOwnStoresAndPlainReads(name, nodes) {
+  let mentions = 0, allowed = 0, ok = true;
+  const seen = new Set();
+  const isS = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    // The write half of an assignment: the name is stored, and `s = s + x` reads it in the value.
+    // This case comes before FREE_DENY, which refuses the statement precisely because a write to
+    // the name is what it cannot see past.
+    if (n.type === 'Assign' && isS(n.target)) { mentions++; allowed++; walk(n.value); return; }
+    // A `return` does not by itself carry this local's block out: only the value it returns can, and
+    // that value is walked here, so `return s` is an unallowed mention and refuses. The blanket deny
+    // list exists because those constructs can carry a value out without naming it; a return names
+    // what it carries, and break/continue carry nothing.
+    if (n.type === 'Return') { walk(n.value); return; }
+    if (n.type === 'Break' || n.type === 'Continue') return;
+    if (FREE_DENY.has(n.type)) { ok = false; return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
+        (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
+    else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
+      for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      // A declaration's own `name` field holds the binding's name as a string; it is the binding
+      // being introduced, not a read of it, and counting it would make every reassigned local fail.
+      if (k === 'name' && v === name && n.type !== 'Path') continue;
+      if (typeof v === 'string') { if (v === name) mentions++; }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  return ok && mentions === allowed;
+}
+
+// The Vec sibling of the proof above. A Vec local that is assigned keeps the header it holds
+// between stores, and every store is either a fresh Vec this block built or a handoff from another
+// local that built one. The store target counts as allowed; a read that keeps no pointer (an index,
+// a length, a method call on the Vec itself) counts as allowed; a `return out` is allowed only when
+// the caller asks for it, because a returned header belongs to the caller and the callee must not
+// free it when the block ends.
+function onlyOwnStoresAndVecReads(name, nodes, g, allowReturn = true, handoff = null) {
+  let mentions = 0, allowed = 0, ok = true;
+  const seen = new Set();
+  const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (n.type === 'Closure') { ok = false; return; }
+    if (n.type === 'Assign' && isV(n.target)) { mentions++; allowed++; walk(n.value); return; }
+    // The handoff itself: this local's header is stored into another slot, and the store transfers
+    // ownership, so the source gives it up at that store rather than keeping a second claim on it.
+    if (handoff && n === handoff && isV(n.value)) { mentions++; allowed++; return; }
+    if (n.type === 'Return') { if (isV(n.value)) { mentions++; if (allowReturn) allowed++; return; } walk(n.value); return; }
+    if (n.type === 'Break' || n.type === 'Continue') return;
+    if (FREE_DENY.has(n.type)) { ok = false; return; }
+    // A read that keeps no pointer: an element index, a length, or a method call on the Vec itself.
+    if (n.type === 'Index' && isV(n.object)) { mentions++; allowed++; for (const [k, v] of Object.entries(n)) { if (k === 'object' || k === 'ty' || k === 'resolved') continue; if (typeof v === 'string') { if (v === name) mentions++; } else walk(v); } return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object)) { mentions++; allowed++; for (const a of (n.args ?? [])) walk(a); return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
+        (n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isV(n.args[0])) { allowed++; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      if (k === 'name' && v === name && n.type !== 'Path') continue;
+      if (typeof v === 'string') { if (v === name) mentions++; }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  return ok && mentions === allowed;
+}
+
+// Every assignment in this scope whose target is the bare name, in source order.
+function assignsToName(name, nodes) {
+  const out = [];
+  const seen = new Set();
+  const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Assign' && isV(n.target)) out.push(n);
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(nodes);
+  return out;
+}
+
+// `out = ops` is a handoff, and a handoff transfers ownership: the header `ops` built belongs to
+// `out` from that store on, and `ops` must not free it at its next store. That is only provable when
+// the source is a fresh Vec this body built, is never returned, and every other mention of it is a
+// read that keeps no pointer or a store of its own - otherwise something else can still reach the
+// header after `out` owns it, and the caller's free would be a double free.
+function vecHandoffSource(g, stmts, tail, assignNode, destName) {
+  const v = assignNode?.value;
+  if (!v || v.type !== 'Path' || v.segments?.length !== 1) return null;
+  const src = v.segments[0];
+  if (src === destName) return null;
+  const idx = stmts.findIndex((x) => x.type === 'Let' && !x.pattern && x.name === src && x.init);
+  if (idx < 0) return null;
+  const decl = stmts[idx];
+  if (!vecOfScalar(decl.ty) || !isFreshVecInit(decl.init)) return null;
+  const rest = stmts.slice(idx + 1).concat(tail ?? []);
+  if (!onlyOwnStoresAndVecReads(src, rest, g, false, assignNode)) return null;
+  return src;
 }
 
 // A value handed around during emission: the LLVM type, the text of the SSA name or
@@ -7428,6 +7559,47 @@ class FnGen {
         if (fields && onlyOwnedStoresAndFieldReads(this.g, st.name, tyName, tail ? [rest, tail] : rest)) {
           st.varOwnFields = fields;
         }
+        // The same leak one type down: a string `var` reassigned in a block leaks the value it
+        // replaced, because markFreeLets refuses a local that is assigned and nothing else frees
+        // what the store overwrote. `var line = ""; while ... { line = line + x; }` is how anyone
+        // builds a string without a builder, so this is the common path, not an edge case. The
+        // proof is the same reads-only one the fresh-local free uses: the name is only read
+        // plainly, so no other binding can hold the block this one owns. The emitter still checks
+        // per store that the value being stored is one this block built; a store of anything else
+        // drops the permission rather than freeing a block somebody else may hold.
+        if (typeName(vty) === 'string' && onlyOwnStoresAndPlainReads(st.name, tail ? [rest, tail] : rest)) {
+          st.varOwnString = true;
+          st.varOwnStringEnd = true; // the last value it holds is freed where the binding dies
+        }
+        // The Vec sibling of the string rule above, and the shape compiler/stdruu/ttf.ruu:1263
+        // dict_operands has: `var out = Vec::new(); var ops = Vec::new(); out = ops;
+        // ops = Vec::new(); return out;`. Two headers are replaced there and one is handed out.
+        // The proof is the Vec one the end-free already uses, with the store target counted as a
+        // write rather than a read. When the name is also returned the caller owns the header it
+        // gets, so the end-free is NOT pushed: the callee freeing it too would be a double free.
+        if (isFreshVecInit(st.init)) {
+          const ownScope = tail ? [rest, tail] : rest;
+          if (onlyOwnStoresAndVecReads(st.name, ownScope, this.g, false)) {
+            st.varOwnVec = true;
+            st.varOwnVecEnd = true; // the value it still holds is freed where the binding dies
+          } else if (onlyOwnStoresAndVecReads(st.name, ownScope, this.g, true)) {
+            st.varOwnVec = true; // returned: the caller frees it, and this body must not
+          }
+          // A handoff grants both halves together or neither: the destination must already own
+          // what it holds by its own proof, or the store has no flag to set, and the source gets
+          // its flag from this grant alone. A source that is handed on but whose destination is
+          // not eligible keeps no flag at all, so its next store frees nothing - the leak, never
+          // the double free.
+          if (st.varOwnVec) {
+            for (const a of assignsToName(st.name, ownScope)) {
+              const src = vecHandoffSource(this.g, stmts, tail, a, st.name);
+              if (!src) continue;
+              a.vecHandoffFrom = src;
+              const srcDecl = stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === src && x.init);
+              if (srcDecl) { srcDecl.varOwnVec = true; srcDecl.varOwnVecEnd = true; }
+            }
+          }
+        }
       }
       // A `let p = v[i]` out of a collection, or any other struct read from a place that stays
       // alive: maybeClone deep-copies it, so the binding owns a private block and nobody else can
@@ -7726,6 +7898,29 @@ class FnGen {
     }
   }
 
+  // The one question every path asks before it frees an owned slot: does the slot own what it
+  // holds right now? A slot with no ownership flag owns what it holds on every path that reaches
+  // it, so the free is unconditional. A slot with a flag owns it only when the flag says so - the
+  // store path clears the flag when the value it stored was not one this block built - so the
+  // answer is a runtime test. Both paths that free an owned slot call this, and the block labels
+  // carry the site, so the emitted IR says which path decided. A second copy of these lines at a
+  // third call site is how the next abort happens.
+  emitOwnedSlotFree(slot, f, site) {
+    const v = this.reg();
+    this.ins(`  ${v} = load ptr, ptr ${slot.ptr}`);
+    const call = () => this.ins(`  call void @${f.ownVec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${v})`);
+    if (!slot.ownFlag) { call(); return; }
+    const owns = this.reg(), cond = this.reg();
+    this.ins(`  ${owns} = load i32, ptr ${slot.ownFlag}`);
+    this.ins(`  ${cond} = icmp ne i32 ${owns}, 0`);
+    const yes = this.block(`own.free.${site}.`), no = this.block(`own.skip.${site}.`);
+    this.ins(`  br i1 ${cond}, label %${yes}, label %${no}`);
+    this.startBlock(yes);
+    call();
+    this.br(no);
+    this.startBlock(no);
+  }
+
   // The drop stack is also flushed, without popping, on an early exit: every free that a path
   // out of the function (return) or out of a loop body (break, continue, down to the loop's
   // mark) would otherwise skip.
@@ -7739,6 +7934,14 @@ class FnGen {
       // it on a return, break or continue is the safe direction; the normal block end still frees
       // what the cell owns.
       if (f.appendCell) continue;
+      // The exit path asks the same question the block end asks, through the same predicate: a slot
+      // that was handed a borrow, or whose value a handoff moved out, does not own what it holds
+      // here, and freeing it releases somebody else's block.
+      if (f.ownFlag) {
+        if (!slot || !slot.ownFlag) continue;
+        this.emitOwnedSlotFree(slot, f, 'exit');
+        continue;
+      }
       if (f.closureHelper) {
         if (slot) {
           const rh = this.reg();
@@ -7781,6 +7984,11 @@ class FnGen {
       const f = this.frees().pop();
       const name = f.name;
       const slot = this.scope.get(name);
+      if (f.ownFlag) {
+        if (!slot || !slot.ownFlag) continue;
+        this.emitOwnedSlotFree(slot, f, 'block-end');
+        continue;
+      }
       if (f.appendCell) {
         if (slot && slot.append) this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
         continue;
@@ -7968,7 +8176,16 @@ class FnGen {
       this.ins(`  ${append} = alloca [4 x i64], align 8`); // the state cell lives in the frame (hoisted to entry): no heap block per let
       this.ins(`  store ptr null, ptr ${append}`);
     }
-    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false, varOwnFields: v.varOwnFields ?? null });
+    // A string local that is reassigned in this block owns the block it holds after every store
+    // this block makes, but not the one its declaration put there (a literal or a borrow). That is
+    // a fact about the run, not about the code, so it lives in a frame flag next to the slot.
+    let ownFlag = null;
+    if (v.varOwnString || v.varOwnVec) {
+      ownFlag = this.reg();
+      this.ins(`  ${ownFlag} = alloca i32`);
+      this.ins(`  store i32 ${(v.varOwnVec ? v.freshVecLet : v.fresh) ? 1 : 0}, ptr ${ownFlag}`);
+    }
+    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false, varOwnFields: v.varOwnFields ?? null, varOwnString: !!v.varOwnString, varOwnVec: !!v.varOwnVec, ownFlag });
   }
 
   stmt(s) {
@@ -8022,6 +8239,8 @@ class FnGen {
           v = (this.movedFieldLets?.has(s) || this.elemBorrowLets?.has(s)) ? v0
             : (freshStructCall || clonedCall || takesOwned ? v0 : this.maybeClone(v0));
           if (s.varOwnFields) v.varOwnFields = s.varOwnFields;
+          if (s.varOwnString) v.varOwnString = s.varOwnString;
+          if (s.varOwnVec) v.varOwnVec = s.varOwnVec;
           // A plain value stored into an optional binding wraps as some, like a return.
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
           if (declTy) v = this.coerceForTarget(v, declTy, s.init);
@@ -8096,6 +8315,14 @@ class FnGen {
         // uses, so a skipped free can only ever leak.
         if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
+        // A reassigned string local owns the value it holds when the binding dies only if that
+        // value was one this block built; the flag the assignment path maintains says which, so
+        // the end-free is conditional on it rather than assumed.
+        if (s.varOwnStringEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, ownFlag: true });
+        // The same conditional end-free for a Vec slot, with the Vec's own release: the flag the
+        // store path maintains says whether the header the slot still holds is one this block
+        // built, so a slot that was handed a borrow frees nothing.
+        if (s.varOwnVecEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, ownFlag: true, ownVec: true });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
         // unreachable - 112 bytes an iteration that only leak_zero's vecvec case can see. The
@@ -8672,6 +8899,7 @@ class FnGen {
         // is dead right here - the common `s = s + to_string(n)` shape is exactly this.
         if (rhs.fresh) this.ins(`  call void @ruu_rt_free(ptr ${rhs.text})`);
         if (take) slot.initFresh = false;
+        if (slot.ownFlag) this.ins(`  store i32 0, ptr ${slot.ownFlag}`); // the append cell owns the buffer now
         acc = result;
         first = false;
       }
@@ -8687,10 +8915,14 @@ class FnGen {
       this.ins(`  ${result} = call ptr @ruu_rt_append_local${take ? '_take' : ''}(ptr ${slot.append}, ptr ${before}, ptr ${rhs.text})`);
       if (rhs.fresh) this.ins(`  call void @ruu_rt_free(ptr ${rhs.text})`); // append_local copies the suffix
       if (take) slot.initFresh = false;
+      if (slot.ownFlag) this.ins(`  store i32 0, ptr ${slot.ownFlag}`); // the append cell owns the buffer now
       this.ins(`  store ptr ${result}, ptr ${p.addr}`);
       return;
     }
     let v = this.expr(value);
+    // The value's own freshness mark is what says the block it names was built by this expression;
+    // maybeClone below can hand back a copy and drop the mark, so it is read before that.
+    const valueFresh = !!v.fresh;
     if (!p) p = this.place(target);
     if (op !== '=') {
       const cur = this.reg();
@@ -8726,6 +8958,48 @@ class FnGen {
       // the store, fields first so a freed block never leaves its fields behind. The proof on the
       // binding is that every store into it was a value this block owns, so the old block cannot be
       // reachable from anywhere else.
+      // The value this string local held is replaced here. It is freed only when both halves are
+      // proved: the slot owns what it holds (every earlier store into it was a value this block
+      // built, and the name is read only plainly) and the new value is a block this expression
+      // built. A store of anything else leaves the slot not owning what it now holds, so the next
+      // assignment will not free it.
+      if (slot && (slot.varOwnString || slot.varOwnVec) && slot.ownFlag && p.lty === 'ptr' && localTarget) {
+        // `a = a` is accepted by the front end and means nothing happens: freeing the replaced
+        // value first would free the block this store puts back, which is a use-after-free, and
+        // the slot's claim on it does not change.
+        const targetName = target.segments[0];
+        const selfStore = value.type === 'Path' && value.segments?.length === 1 && value.segments[0] === targetName;
+        // A handoff (`out = ops`) transfers ownership at this store and nowhere else: the
+        // destination takes the header and the source gives it up, both at the same store. Neither
+        // half alone is safe - clearing only the source leaves the destination's header untracked
+        // and leaked, and setting only the destination leaves the source free to free a block it
+        // no longer holds, which is the use-after-free this rule exists to stop.
+        const srcSlot = node.vecHandoffFrom ? this.scope.get(node.vecHandoffFrom) : null;
+        const handoff = !!(srcSlot && srcSlot.ownFlag && slot.varOwnVec);
+        if (!selfStore) {
+          const oldStr = this.reg(), owns = this.reg(), cond = this.reg();
+          this.ins(`  ${oldStr} = load ptr, ptr ${p.addr}`);
+          this.ins(`  ${owns} = load i32, ptr ${slot.ownFlag}`);
+          this.ins(`  ${cond} = icmp ne i32 ${owns}, 0`);
+          const doFree = this.block(), join = this.block();
+          this.ins(`  br i1 ${cond}, label %${doFree}, label %${join}`);
+          this.startBlock(doFree);
+          this.ins(`  call void @${slot.varOwnVec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${oldStr})`);
+          this.br(join);
+          this.startBlock(join);
+          if (handoff) {
+            this.ins(`  store i32 1, ptr ${slot.ownFlag}`);        // the destination takes it
+            this.ins(`  store i32 0, ptr ${srcSlot.ownFlag}`);     // the source gives it up
+          } else {
+            // For a Vec slot the value's own mark is not the question: `Vec::new()` allocates a
+            // header this expression built and carries no mark, so the Vec proof is the predicate
+            // that recognises it. A store of anything else leaves the slot not owning what it now
+            // holds, and then nothing frees it.
+            const storeOwned = slot.varOwnVec ? (isFreshVecInit(value) || valueFresh) : valueFresh;
+            this.ins(`  store i32 ${storeOwned ? 1 : 0}, ptr ${slot.ownFlag}`);
+          }
+        }
+      }
       if (slot && slot.varOwnFields && p.lty === 'ptr' && localTarget) {
         const old = this.reg();
         this.ins(`  ${old} = load ptr, ptr ${p.addr}`);
