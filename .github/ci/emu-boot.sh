@@ -65,6 +65,25 @@ if [ ! -x "$ADB" ]; then
   boot_fail "adb not found at $ADB"
 fi
 
+# REUSE A DEVICE THAT IS ALREADY UP, AND SAY SO, INSTEAD OF LAUNCHING A SECOND EMULATOR ON THE SAME AVD.
+# On run 48970272632 the emulator this script launched died at once with "Running multiple emulators with
+# the same AVD is an experimental feature" while a device left over from the previous step was still online
+# and already booted. Every wait below passed without ever entering its body, so the liveness check inside
+# those bodies never ran, and the step installed and started a probe on a device it did not own; the first
+# smaps read of that device then came back empty and the step reported it as "no floor". A device that
+# answers all three of these is a device this step can use, and reusing it is what the old code did by
+# accident - the difference is that now it is said out loud and the phantom launch is not attempted.
+device_is_up() {
+  [ "$(TO 10 "$ADB" get-state 2>/dev/null | tr -d '\r')" = "device" ] || return 1
+  [ "$(TO 10 "$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] || return 1
+  TO 20 "$ADB" shell pm path android 2>/dev/null | tr -d '\r' | grep -q '^package:' || return 1
+  return 0
+}
+if device_is_up; then
+  echo "reusing the device already online: $(TO 10 "$ADB" devices | tr -d '\r' | sed -n '2p')"
+  exit 0
+fi
+
 avd=$(basename "$(ls -d "$HOME"/.android/avd/*.avd 2>/dev/null | head -1)" .avd)
 if [ -z "$avd" ] || [ ! -d "$HOME/.android/avd/$avd.avd" ]; then
   boot_fail "no AVD found under ~/.android/avd; the AVD cache step must run first"
@@ -197,5 +216,14 @@ while :; do
   EMU_PID=$!
   disown
 done
+
+# A BOOT THIS SCRIPT DID NOT PERFORM IS NOT A BOOT IT CAN TRUST, and this names that case rather than
+# letting a step measure on a device that can vanish under it: the waits above cannot see it, because a
+# device that is already booted satisfies every one of them before its body - and the liveness check that
+# would have caught it - ever runs.
+if [ -z "$EMU_PID" ] || ! kill -0 "$EMU_PID" 2>/dev/null; then
+  echo "::warning::the device that answered was NOT started by this script: its own emulator process is not running. The emulator log ends with:"
+  tail -n 3 /tmp/emulator.log 2>/dev/null || true
+fi
 
 TO 10 "$ADB" shell input keyevent 82 || true
