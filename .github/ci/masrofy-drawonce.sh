@@ -94,25 +94,29 @@ say "fixture APK: $APK_OK"
 sha256sum "$APK_OK" | tee -a "$SHOTS/drawonce-apk.txt"
 
 launch "$APK_OK" good
-wait_count 'drawonce draw 1' 1 60 || fail "the fixture never asked for its one draw; the program is not running (log in $SHOTS/logcat-drawonce-failure.txt)"
-wait_count 'splash: first frame presented, launch cover released' 1 60 || fail "the one drawn frame was never presented: no 'first frame presented' line within 60 s of a launch that printed 'drawonce draw 1'. The program drew and the wrapper never presented it"
+wait_count 'drawonce canvas blit recorded rc=' 1 60 || fail "the fixture never recorded a canvas blit; the program is not running or the canvas path was not reached (log in $SHOTS/logcat-drawonce-failure.txt)"
+# A blit that returned 0 is not a recorded canvas, so the run says which it got rather than counting
+# the attempt as the fact.
+[ "$(count_of 'drawonce canvas blit recorded rc=1')" = "1" ] || fail "the canvas blit was attempted but not recorded: '$(log | grep -F 'drawonce canvas blit recorded' | tail -1 | sed 's/.*ruu *: //')'. The present path can only replay a recorded canvas"
+wait_count 'splash: first frame presented, launch cover released' 1 60 || fail "the recorded canvas was never presented: no 'first frame presented' line within 60 s of a recorded blit. The canvas exists and the wrapper never presented it"
 # The status line the wrapper shows on a surface change hides itself after 6 s; wait it out so the
 # screenshot is the frame and not the frame plus a line of text.
 sleep 8
 shot drawonce_first_present
-DRAW1=$(ts_of 'drawonce draw 1' 1)
+DRAW1=$(ts_of 'drawonce canvas blit recorded' 1)
 PRESENT1=$(ts_of 'splash: first frame presented, launch cover released' 1)
 ATTACH1=$(ts_of 'surface created; starting render thread' 1)
 [ -n "$ATTACH1" ] || ATTACH1=$(ts_of '; calling native from' 1)
 say "draw $DRAW1, attach $ATTACH1, present $PRESENT1"
 after "$PRESENT1" "$DRAW1" || fail "the present marker is not after the draw marker (draw $DRAW1, present $PRESENT1), so the marker does not describe this frame"
-[ "$(count_of 'drawonce draw 1')" = "1" ] || fail "the fixture asked for its one draw $(count_of 'drawonce draw 1') times before the hand-over"
+[ "$(count_of 'drawonce canvas blit recorded')" = "1" ] || fail "the fixture recorded $(count_of 'drawonce canvas blit recorded') canvas blits before the hand-over; it is meant to record one"
 PID1=$(pid_now); [ -n "$PID1" ] || fail "the app process is gone after the first present"
 [ "$(fatal_signals)" = "0" ] || fail "the app logged a fatal signal after the first present: $(log | grep -E 'Fatal signal|SIGSEGV|SIGABRT' | tail -1)"
 
 # ---------------------------------------------------------------- 2. the surface goes away and comes back
 say "taking the surface away and handing it back"
 BEFORE=$(sum_of drawonce_first_present)
+BEFORE_LOG=$(log)
 adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
 wait_count 'surface destroyed' 1 30 || fail "the surface was never destroyed when the app went to the background, so the hand-over was not exercised"
 sleep 3
@@ -125,11 +129,30 @@ PRESENT2=$(ts_of 'splash: first frame presented, launch cover released' 2)
 ATTACH2=$(ts_of 'surface created again; the program thread is already running' 1)
 say "hand-over attach $ATTACH2, second present $PRESENT2"
 after "$PRESENT2" "$ATTACH2" || fail "the second present marker is not after the second attach (attach $ATTACH2, present $PRESENT2)"
-[ "$(count_of 'drawonce draw 1')" = "1" ] || fail "the program drew again after the hand-over: 'drawonce draw 1' now appears $(count_of 'drawonce draw 1') times, so the frame on the new surface is a second draw and not the one the fixture made"
+[ "$(count_of 'drawonce canvas blit recorded')" = "1" ] || fail "the program recorded another canvas blit after the hand-over: the blit marker now appears $(count_of 'drawonce canvas blit recorded') times, so what the new surface shows is a second app draw and not the recorded canvas"
+# A present marker alone could be a reused startup line. A swap into the NEW window is the runtime
+# actually presenting there, and the diag prints the first three swaps, so the second one is in the log.
+SWAPS_BEFORE=$(printf '%s\n' "$BEFORE_LOG" | grep -cF 'gfx swap #' || true)
+SWAPS_AFTER=$(log | awk -v t="$ATTACH2" '$1" "$2 >= t' | grep -cF 'gfx swap #' || true)
+[ "$SWAPS_AFTER" -ge 1 ] || fail "no swap into the returned surface: the present marker appeared but the runtime never swapped on the new window, so the marker is not a present on this surface"
+say "swaps before the hand-over $SWAPS_BEFORE, swaps into the returned surface $SWAPS_AFTER"
+wait_count 'drawonce surface returned gen' 1 20 || say "the program did not print the returned generation (it is observation only; the swap and present markers carry the claim)"
+grep -qF 'drawonce surface returned gen' <<<"$(log)" && say "the program saw the returned surface: $(log | grep -F 'drawonce surface returned gen' | tail -1 | sed 's/.*ruu *: //')"
 [ "$(count_of 'drawonce start ready')" = "1" ] || fail "the program started $(count_of 'drawonce start ready') times, so the hand-over restarted it and this is not a draw-once proof"
 [ "$(pid_now)" = "$PID1" ] || fail "the pid changed across the hand-over ($PID1 -> $(pid_now)), so the frame was presented by a new process"
-AFTER=$(sum_of drawonce_after_handover)
-[ "$BEFORE" = "$AFTER" ] || fail "the screen after the hand-over is not the screen before it ($SHOTS/drawonce_first_present.png against $SHOTS/drawonce_after_handover.png), so what the new surface shows is not the frame the program drew once"
+# THE CANVAS REGION, NOT THE SCREEN. The app's own window rectangle is read from the device, and the
+# 240x120 block the fixture drew at canvas (0,400) is compared inside it. Comparing whole screenshots
+# would compare the status bar clock and whatever notification arrived; this compares what the app
+# painted. If the window rectangle cannot be read, that is a refusal and not a comparison of the wrong
+# rectangle.
+FRAME=$(adb shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -A6 "$PKG" | grep -oE 'mFrame=\[[0-9-]+, *[0-9-]+\]\[[0-9-]+, *[0-9-]+\]' | head -1)
+[ -n "$FRAME" ] || fail "could not read the app window's frame from dumpsys, so the canvas region cannot be located; refusing to compare whole screenshots and call it the canvas"
+FX=$(printf '%s' "$FRAME" | sed -E 's/.*\[([0-9-]+), *([0-9-]+)\]\[([0-9-]+), *([0-9-]+)\]/\1/')
+FY=$(printf '%s' "$FRAME" | sed -E 's/.*\[([0-9-]+), *([0-9-]+)\]\[([0-9-]+), *([0-9-]+)\]/\2/')
+say "app window frame $FRAME; canvas block at device ($((FX + 0)),$((FY + 400))) 240x120"
+REGION_BEFORE=$(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_first_present.png" $((FX + 0)) $((FY + 400)) 240 120) || fail "could not read the canvas region out of $SHOTS/drawonce_first_present.png"
+REGION_AFTER=$(python3 .github/ci/png-region-sha.py "$SHOTS/drawonce_after_handover.png" $((FX + 0)) $((FY + 400)) 240 120) || fail "could not read the canvas region out of $SHOTS/drawonce_after_handover.png"
+[ "$REGION_BEFORE" = "$REGION_AFTER" ] || fail "the canvas region after the hand-over ($REGION_AFTER) is not the canvas region before it ($REGION_BEFORE): $SHOTS/drawonce_first_present.png against $SHOTS/drawonce_after_handover.png at ($FX,$((FY + 400))) 240x120, so what the returned surface shows is not the recorded canvas"
 say "PASS: one draw request, presented on the first surface, and the same frame presented on the surface that came back with no second draw and no second program"
 
 # ---------------------------------------------------------------- 3. a swap that fails must not claim a frame
