@@ -150,46 +150,65 @@ class Loader {
     return out;
   }
 
+  // A file that ships with the compiler. Standard library code resolves its own imports
+  // among the standard modules first: `import kit;` inside compiler/stdruu/kittext.ruu is
+  // the compiler's kit and never a project's kit.ruu that happens to sit on a declared
+  // module root. Std code cannot depend on user code, so a project module is not a
+  // candidate for a standard module's import at all - it is not a preference about search
+  // order. A name that is not a standard module falls through to the normal search below,
+  // so nothing that used to resolve stops resolving.
+  isStdFile(file) {
+    const rel = relative(BUNDLED_DIR, resolve(file));
+    return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+  }
+
   resolveSpec(parts, fromFile, at) {
     const base = parts.join('/');
     const suffixes = this.variants();
     const tried = [];
     const found = [];       // one entry per directory: { file, cls }, cls '' for the portable file
-    for (const dir of this.moduleDirs()) {
-      const avail = new Map();  // suffix ('' for the portable file) -> file
-      for (const sfx of VARIANT_SUFFIXES) {
-        const full = join(dir, `${base}.${sfx}.ruu`);
-        tried.push(full);
-        if (this.exists(full)) avail.set(sfx, full);
-      }
-      for (const rel of CANDIDATES(parts)) {
-        const full = join(dir, rel);
-        tried.push(full);
-        if (this.exists(full)) { avail.set('', full); break; }
-      }
-      if (!avail.size) continue;
-      let hit = null;
-      for (const sfx of suffixes) if (avail.has(sfx)) { hit = { file: avail.get(sfx), cls: sfx }; break; }
-      if (!hit && avail.has('')) hit = { file: avail.get(''), cls: '' };
-      if (!hit) {
-        // No portable file and nothing for this build's backend. One implementation is
-        // unambiguous, so read it and say so; more than one is a question only the user
-        // can answer, so ask.
-        if (avail.size === 1) {
-          const [sfx, file] = [...avail.entries()][0];
-          hit = { file, cls: sfx };
-          const how = sfx === 'canvas' ? '--target=html' : `--backend=${sfx}`;
-          const note = `module '${parts.join('.')}' has only the ${sfx} implementation (${relative(this.entryDir, file)}), so that is what this build reads; pass ${how} to make the choice explicit`;
-          if (!this.notes.includes(note)) this.notes.push(note);
-        } else {
-          const files = [...avail.entries()].map(([sfx, f]) => `${relative(this.entryDir, f)} (${sfx})`);
-          this.report('E0403',
-            `module '${parts.join('.')}' has more than one implementation and this build names no backend for it: ${files.join(', ')}. Pass --backend=<id> (or --target=html for the canvas surface) so the build reads the one it is for; the recognised suffixes are ${VARIANT_SUFFIXES.join(', ')}.`,
-            at, fromFile);
-          return null;
+    // A standard module's import resolves among the standard modules first; anything else
+    // resolves by the normal search order, and a standard module whose name is not a
+    // standard module falls through to it.
+    const dirGroups = this.isStdFile(fromFile) ? [[BUNDLED_DIR], this.moduleDirs()] : [this.moduleDirs()];
+    for (const dirs of dirGroups) {
+      for (const dir of dirs) {
+        const avail = new Map();  // suffix ('' for the portable file) -> file
+        for (const sfx of VARIANT_SUFFIXES) {
+          const full = join(dir, `${base}.${sfx}.ruu`);
+          tried.push(full);
+          if (this.exists(full)) avail.set(sfx, full);
         }
+        for (const rel of CANDIDATES(parts)) {
+          const full = join(dir, rel);
+          tried.push(full);
+          if (this.exists(full)) { avail.set('', full); break; }
+        }
+        if (!avail.size) continue;
+        let hit = null;
+        for (const sfx of suffixes) if (avail.has(sfx)) { hit = { file: avail.get(sfx), cls: sfx }; break; }
+        if (!hit && avail.has('')) hit = { file: avail.get(''), cls: '' };
+        if (!hit) {
+          // No portable file and nothing for this build's backend. One implementation is
+          // unambiguous, so read it and say so; more than one is a question only the user
+          // can answer, so ask.
+          if (avail.size === 1) {
+            const [sfx, file] = [...avail.entries()][0];
+            hit = { file, cls: sfx };
+            const how = sfx === 'canvas' ? '--target=html' : `--backend=${sfx}`;
+            const note = `module '${parts.join('.')}' has only the ${sfx} implementation (${relative(this.entryDir, file)}), so that is what this build reads; pass ${how} to make the choice explicit`;
+            if (!this.notes.includes(note)) this.notes.push(note);
+          } else {
+            const files = [...avail.entries()].map(([sfx, f]) => `${relative(this.entryDir, f)} (${sfx})`);
+            this.report('E0403',
+              `module '${parts.join('.')}' has more than one implementation and this build names no backend for it: ${files.join(', ')}. Pass --backend=<id> (or --target=html for the canvas surface) so the build reads the one it is for; the recognised suffixes are ${VARIANT_SUFFIXES.join(', ')}.`,
+              at, fromFile);
+            return null;
+          }
+        }
+        if (!found.some((f) => f.file === hit.file)) found.push(hit);
       }
-      if (!found.some((f) => f.file === hit.file)) found.push(hit);
+      if (found.length) break;
     }
     // A duplicate is two files of the same kind: gfx.ruu next to gfx.llvm.ruu is one
     // module in two variants, gfx.ruu in two directories is a fork that must not resolve
