@@ -51,6 +51,11 @@ const PROBE = new Map([
   ['fs::append_text', 'match fs::append_text("/tmp/ruu-param-probe.txt", s) { Ok(_) => { return 1; } Err(e) => { return 0; } }'],
   ['fs::read_text', 'match fs::read_text(s) { Ok(t) => { return 1; } Err(e) => { return 0; } }'],
   ['string::slice', 'match string::slice(s, 0, 1) { Ok(t) => { return string::byte_len(t) as int64; } Err(e) => { return 0; } }'],
+  // The parameter is the url, so the call fails url validation and returns an error block without opening
+  // a socket: the probe exercises the native and touches no network.
+  ['net::http_get', 'match net::http_get(s) { Ok(t) => { return 1; } Err(e) => { return 0; } }'],
+  ['net::https_get', 'match net::https_get(s) { Ok(t) => { return 1; } Err(e) => { return 0; } }'],
+  ['net::http_post', 'match net::http_post(s, "b") { Ok(t) => { return 1; } Err(e) => { return 0; } }'],
   ['string::parse_int', 'match string::parse_int(s) { Ok(n) => { return n; } Err(e) => { return 0; } }'],
 ]);
 
