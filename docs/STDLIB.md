@@ -136,9 +136,9 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 401 functions in total across 23 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
-img 8, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sql 24,
-string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
+function. 408 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
+img 8, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sdl 7,
+sql 24, string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
 
@@ -664,6 +664,29 @@ miniz's and nothing compares them across that line - either side reads the other
 archive functions (`open`, `count`, `name`, `size`, `find`, `read`, `close`, `create`, `add`,
 `finish`, `abort`) need miniz's central-directory reader, and on the interpreter and the js backend
 they answer `Err(zip::unsupported_backend)`; `tests/zip.test.js` pins that code on both.
+
+### sdl
+
+`init`, `quit`, `driver_count`, `driver_name`, `current`, `version`, `error` over the vendored SDL3
+3.4.22 in `compiler/backend/vendor/sdl3`. A program calls the module (`import sdl; sdl::init()?`);
+the `sdl3::` names under it are the engine calls it is written on, in `std/signatures.js` for the
+same reason `mz::` and `sql::` are.
+
+**This one is host-only, and that is the vendor's limit rather than a missing archive.** SDL3's
+browser target is Emscripten rather than wasi, and its Android build expects the NDK, so the vendored
+tree carries one configuration and it is Linux. A cross target is refused with a sentence naming
+that; the interpreter and the js backend answer with a located error naming
+`sdl::unsupported_backend`. Nothing here is proved on a phone or in a browser, and the column in
+`docs/STDLIB-GAPS.md` says so.
+
+What the run proves is the driver column: four video drivers compiled in (x11, offscreen, dummy,
+evdev), `sdl::init()` succeeding under `SDL_VIDEODRIVER=offscreen`, `sdl::current()` answering
+`offscreen`, and `sdl::version()` answering `3.4.22`. **A window is a documented gap, not a claim**:
+opening one needs a display, this machine has no X server and no `libX11.so.6`, and the X11 driver is
+therefore present in the list and never initialised here.
+
+X11 is loaded at run time rather than linked: the archive has no undefined Xlib symbol, a program
+links it with no `-lX11`, and `SDL_VIDEO_DRIVER_X11_DYNAMIC` names `libX11.so.6`.
 
 ### regex
 

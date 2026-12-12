@@ -38,6 +38,13 @@ export const OWNED_STRING_RETURNS = new Map([
   // buffer, or the empty string when the index is out of range. The archive's bytes belong to the
   // reader handle, so the copy is the only thing the caller may hold.
   ['mz::name', { kind: 'fresh', verified: 'body-read', why: 'ruu_std_zip_name returns dup_range of the name, or dup_range("", 0) out of range' }],
+  // sdl3:: is the vendored SDL3 under sdl:: (host only). Every string it hands back is a copy:
+  // SDL's driver names point into SDL's own static table and SDL_GetError points into a thread-local
+  // buffer, so neither outlives a quit and neither belongs to the caller.
+  ['sdl3::driver_name', { kind: 'fresh', verified: 'body-read', why: 'ruu_std_sdl_driver_name returns dup_range of SDL_GetVideoDriver, or dup_range("", 0) out of range' }],
+  ['sdl3::current', { kind: 'fresh', verified: 'body-read', why: 'ruu_std_sdl_current returns dup_range of SDL_GetCurrentVideoDriver, or dup_range("", 0)' }],
+  ['sdl3::version', { kind: 'fresh', verified: 'body-read', why: 'ruu_std_sdl_version formats SDL_GetVersion into a local buffer and returns dup_range of it' }],
+  ['sdl3::error', { kind: 'fresh', verified: 'body-read', why: 'ruu_std_sdl_error returns dup_range of SDL_GetError, or dup_range("", 0)' }],
   ['sql::column_name', { kind: 'fresh', verified: 'body-read', why: 'body returns a block it allocated' }],
   ['sql::column_text', { kind: 'fresh', verified: 'body-read', why: 'body returns a block it allocated' }],
   ['sql::errmsg', { kind: 'fresh', verified: 'body-read', why: 'body returns a block it allocated' }],

@@ -3616,6 +3616,20 @@ const STD_NATIVES = {
   'rx::end': { c: 'ruu_std_rx_end', args: ['i64', 'i64'], ret: 'i64' },
   'rx::name_index': { c: 'ruu_std_rx_name_index', args: ['i64', 'ptr'], ret: 'i64' },
   'rx::free': { c: 'ruu_std_rx_free', args: ['i64'], ret: 'i64' },
+
+  // ---- sdl:: window and video (vendored SDL3; HOST ONLY) ----
+  // The engine under compiler/stdruu/sdl.ruu. There is no Android or wasm configuration for this
+  // vendor: SDL3's browser target is Emscripten rather than wasi, and its Android build expects the
+  // NDK, so a cross target gets the sentence from requireVendor rather than a half-built archive.
+  // Strings are owned copies: SDL's own storage outlives no call, and the driver list is static
+  // inside SDL but a caller may hold one across a quit.
+  'sdl3::init': { c: 'ruu_std_sdl_init', args: [], ret: 'i64' },
+  'sdl3::quit': { c: 'ruu_std_sdl_quit', args: [], ret: 'i64' },
+  'sdl3::driver_count': { c: 'ruu_std_sdl_driver_count', args: [], ret: 'i64' },
+  'sdl3::driver_name': { c: 'ruu_std_sdl_driver_name', args: ['i64'], ret: 'ptr' },
+  'sdl3::current': { c: 'ruu_std_sdl_current', args: [], ret: 'ptr' },
+  'sdl3::version': { c: 'ruu_std_sdl_version', args: [], ret: 'ptr' },
+  'sdl3::error': { c: 'ruu_std_sdl_error', args: [], ret: 'ptr' },
   'crypto::prove': { c: 'ruu_std_crypto_prove', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr', loc: true },
   'crypto::verify_proof': { c: 'ruu_std_crypto_verify_proof', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
   'crypto::verified_payload': { c: 'ruu_std_crypto_verified_payload', args: ['ptr'], ret: 'ptr' },
@@ -4014,12 +4028,13 @@ function auditFreestanding(zig, rt, dir) {
       const sqlLibs = sqliteLink(null, ll);
       const minizLibs = minizLink(null, ll);
       const pcre2Libs = pcre2Link(null, ll);
+      const sdlLibs = sdl3Link(null, ll);
       // The C glue compiles only when the archive links: ruu_rt.o is one object, so its
       // sqlite3_* references would be undefined in a program that never calls sql::.
-      const rtDir = rtCacheDir(zig, ['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), ...(minizLibs.length ? ['-DRUU_MINIZ'] : []), ...(pcre2Libs.length ? ['-DRUU_PCRE2'] : []), '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrc, includeRoots(RUNTIME_INCLUDE_ROOTS));
+      const rtDir = rtCacheDir(zig, ['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), ...(minizLibs.length ? ['-DRUU_MINIZ'] : []), ...(pcre2Libs.length ? ['-DRUU_PCRE2'] : []), ...(sdlLibs.length ? ['-DRUU_SDL'] : []), '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrc, includeRoots(RUNTIME_INCLUDE_ROOTS));
       const rtObj = join(rtDir, 'ruu_rt.o');
       const rtTmp = join(rtDir, `ruu_rt.${process.pid}.o`);
-      run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), ...(minizLibs.length ? ['-DRUU_MINIZ'] : []), ...(pcre2Libs.length ? ['-DRUU_PCRE2'] : []), '-c', join(rtDir, 'ruu_rt.c'), '-o', rtTmp]);
+      run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), ...(minizLibs.length ? ['-DRUU_MINIZ'] : []), ...(pcre2Libs.length ? ['-DRUU_PCRE2'] : []), ...(sdlLibs.length ? ['-DRUU_SDL'] : []), '-c', join(rtDir, 'ruu_rt.c'), '-o', rtTmp]);
       renameSync(rtTmp, rtObj);
       // The object is in place, so this worker is done with the directory: drop the claim that kept
       // eviction away from it. A worker that dies before this line leaves a claim that the eviction
@@ -4044,7 +4059,7 @@ function auditFreestanding(zig, rt, dir) {
         linkedObjects.push(obj);
         return obj;
       });
-      const linkCmd = [textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', rtObj, ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...linkedInputs, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, ...minizLibs, ...pcre2Libs, '-o', 'program'];
+      const linkCmd = [textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', rtObj, ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...linkedInputs, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, ...minizLibs, ...pcre2Libs, ...sdlLibs, '-o', 'program'];
       // Say what the flags became, but only for a build that links something: a plain build's link
       // line is the compiler's own business, and printing it on every build is noise that gets
       // filtered out and then stops being read at the moment it matters.
@@ -4672,8 +4687,13 @@ const MINIZ_INC = fileURLToPath(MINIZ_DIR);
 // committed files.
 const PCRE2_DIR = new URL('./vendor/pcre2/', import.meta.url);
 const PCRE2_INC = fileURLToPath(PCRE2_DIR);
-const RUNTIME_INCLUDE_ROOTS = [BEARSSL_INC, SQLITE_INC, MINIZ_INC, PCRE2_INC];
-const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC, '-I', MINIZ_INC, '-I', PCRE2_INC];
+// Vendored SDL3 (sdl:: window and video). Host only: the vendor tree has a Linux configuration and
+// no other (README.md in the vendor says why). The headers go on the runtime's include path only
+// when the archive links, because the glue block is #ifdef RUU_SDL.
+const SDL3_DIR = new URL('./vendor/sdl3/', import.meta.url);
+const SDL3_INC = fileURLToPath(new URL('./include/', SDL3_DIR));
+const RUNTIME_INCLUDE_ROOTS = [BEARSSL_INC, SQLITE_INC, MINIZ_INC, PCRE2_INC, SDL3_INC];
+const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC, '-I', MINIZ_INC, '-I', PCRE2_INC, '-I', SDL3_INC];
 // miniz.h includes <assert.h>, <stdint.h>, <stdlib.h> and <string.h> itself, and an Android build
 // has no libc headers to give it (zig ships no bionic headers). shim/ declares the four by hand,
 // the same way vendor/sqlite/shim and vendor/bearssl/shim do for their libraries.
@@ -4844,6 +4864,20 @@ function pcre2Link(target, ll) {
   const a = vendorArchive(PCRE2_DIR, 'libpcre2', target) ?? pcre2CachedArchive(target);
   return a ? [a] : [];
 }
+
+// Vendored SDL3 (sdl::). One archive, one target: libSDL3-host.a, and only for a host build. The
+// vendor has no Android or wasm configuration (its README says why), so a cross target returns no
+// archive and requireVendor turns that into a sentence naming the limit rather than a linker error.
+function sdl3Uses(ll) {
+  if (!ll) return true;
+  return /\bcall\b[^\n]*@ruu_std_sdl_/.test(ll);
+}
+function sdl3Link(target, ll) {
+  if (target) return [];
+  if (!sdl3Uses(ll)) return [];
+  const a = vendorArchive(SDL3_DIR, 'libSDL3', null);
+  return a ? [a] : [];
+}
 function pcre2WasmArchive() {
   const suf = 'wasm32-wasi';
   if (pcre2BuildTried.has(suf)) return pcre2BuildTried.get(suf);
@@ -4919,6 +4953,14 @@ function requireVendor(ll, opts, target) {
   const need = (feature, libs, how) => { throw new UnsupportedByBackend('llvm', null, vendorRefusal(feature, libs, how, target)); };
   if (usesNative('rx::') && !pcre2Link(target, ll).length) need('regex:: (regular expressions)', 'PCRE2', 'compiler/backend/vendor/pcre2/build.sh');
   if (usesNative('mz::') && !minizLink(target, ll).length) need('zip:: (gzip, zlib and zip archives)', 'miniz', 'compiler/backend/vendor/miniz/build.sh');
+  if (usesNative('sdl3::') && !sdl3Link(target, ll).length) {
+    // Host only, and the reason is the vendor's, not a missing archive: SDL3's browser target is
+    // Emscripten rather than wasi and its Android build expects the NDK, so this tree has one
+    // configuration and it is Linux. A cross target hears that instead of being told to run a
+    // build.sh that would refuse the triple anyway.
+    if (target) throw new UnsupportedByBackend('llvm', null, `sdl:: is host-only: the vendored SDL3 has no ${target.triple} configuration (SDL3's browser target is Emscripten, not wasi, and its Android build expects the NDK - see compiler/backend/vendor/sdl3/README.md)`);
+    need('window and video (sdl::)', 'SDL3', 'compiler/backend/vendor/sdl3/build.sh');
+  }
   if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh');
   if (usesNative('text::') && !textArchives(target).libs.length) {
     // Name the ones that are actually missing: on a tree where only the arm64 HarfBuzz archive is
@@ -11784,7 +11826,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC };
+export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
@@ -23671,6 +23713,35 @@ __attribute__((export_name("ruu_heap_top"))) uint32_t ruu_heap_top(void) { retur
 __attribute__((export_name("ruu_cbf"))) void ruu_cbf(void* env, double x) { RUU_CB_IN(); ((void (*)(void*, double))(*(void**)env))(env, x); ruu_rt_flush(); RUU_CB_OUT(); }
 __attribute__((export_name("ruu_cb1"))) void ruu_cb1(void* env, const char* s) { RUU_CB_IN(); ((void (*)(void*, const char*))(*(void**)env))(env, s); ruu_rt_flush(); RUU_CB_OUT(); }
 #endif
+// ---- sdl:: window and video (vendored SDL3, host only) ----
+// The block is compiled only when libSDL3-host.a links (RUU_SDL), the same rule sqlite's and
+// miniz's glue follow: the runtime is one object, so an unconditional include would make every
+// program need SDL's headers. Strings handed back are copies - SDL's storage is not ours to keep.
+#ifdef RUU_SDL
+#include <SDL3/SDL.h>
+int64_t ruu_std_sdl_init(void) { return SDL_Init(SDL_INIT_VIDEO) ? 1 : 0; }
+int64_t ruu_std_sdl_quit(void) { SDL_Quit(); return 0; }
+int64_t ruu_std_sdl_driver_count(void) { return (int64_t)SDL_GetNumVideoDrivers(); }
+char* ruu_std_sdl_driver_name(int64_t i) {
+  const char* n = SDL_GetVideoDriver((int)i);
+  return dup_range(n ? n : "", n ? strlen(n) : 0);
+}
+char* ruu_std_sdl_current(void) {
+  const char* n = SDL_GetCurrentVideoDriver();
+  return dup_range(n ? n : "", n ? strlen(n) : 0);
+}
+char* ruu_std_sdl_version(void) {
+  int v = SDL_GetVersion();
+  char buf[32];
+  int n = snprintf(buf, sizeof buf, "%d.%d.%d", SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v));
+  return dup_range(buf, n > 0 ? (size_t)n : 0);
+}
+char* ruu_std_sdl_error(void) {
+  const char* e = SDL_GetError();
+  return dup_range(e ? e : "", e ? strlen(e) : 0);
+}
+#endif
+
 `;
 
 llvmInternals.assertBranchConditionsDefined = assertBranchConditionsDefined;

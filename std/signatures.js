@@ -329,6 +329,19 @@ export const SIGNATURES = {
   'mz::finish': { params: ['int64'], ret: 'Result<bytes>' },
   'mz::abort': { params: ['int64'], ret: 'int64' },
 
+  // ---- sdl: window and video (vendored SDL3; host only) ----
+  // The sdl:: names are the engine calls compiler/stdruu/sdl.ruu is written on. A program calls
+  // sdl::init and friends, which turn the codes into Results. The column for this one is the host:
+  // there is no Android or wasm configuration in the vendor, so those targets are refused with a
+  // sentence rather than served a half-built archive.
+  'sdl3::init': { params: [], ret: 'int64' },
+  'sdl3::quit': { params: [], ret: 'int64' },
+  'sdl3::driver_count': { params: [], ret: 'int64' },
+  'sdl3::driver_name': { params: ['int64'], ret: 'string' },
+  'sdl3::current': { params: [], ret: 'string' },
+  'sdl3::version': { params: [], ret: 'string' },
+  'sdl3::error': { params: [], ret: 'string' },
+
   // ---- regex: PCRE2, 8-bit code units, UTF subjects (host, wasm and android) ----
   // The engine under compiler/stdruu/regex.ruu. A compiled pattern is a handle; a match stores its
   // spans on the handle and the accessors read them. opts is a bitmask: 1 case-insensitive,
