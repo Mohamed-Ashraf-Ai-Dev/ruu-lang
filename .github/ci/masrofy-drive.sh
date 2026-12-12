@@ -914,6 +914,18 @@ for line in text.splitlines():
     rows.append(dict(paint=int(m.group(2)), blit=int(m.group(3)), frame=int(m.group(4)),
                      t=t, hits=hits, builds=builds, entries=entries, bms=bms, screen=scr))
 rows.sort(key=lambda r: (r["t"] is None, r["t"] or 0, r["frame"]))
+# The frame number and the shadow counters are per process, and this log carries more than one launch of
+# the app (the drive launches it, and the probe is a second process). Every frame carries the launch it
+# belongs to, so that anything summed or subtracted across launches is done launch by launch: run
+# 48934216793 printed "shadow over the whole run: 4 builds, 56 ms" for a run whose own rows add up to 12
+# builds and 265 ms, because the subtraction took the last launch's counter minus the first launch's.
+launch = 0
+prev_frame = None
+for r in rows:
+    if prev_frame is not None and r["frame"] <= prev_frame:
+        launch += 1
+    r["launch"] = launch
+    prev_frame = r["frame"]
 out = []
 perf_lines = len(re.findall(r"masrofy perf ", text))
 if not rows:
@@ -947,8 +959,15 @@ if not have_t:
     out.append("  the per-frame lines carry no t or shadow fields, so this build predates them")
 prev = None
 shown = 0
+on_boundary = 0
 for r in rows:
-    if prev is not None and r["paint"] > 100:
+    if prev is not None and r["launch"] != prev["launch"]:
+        # The counters restart with the process, so a difference across this boundary subtracts two
+        # different counters: run 48934216793 printed "shadow hits+-2651 builds+-8 build_ms+-209" for the
+        # first frame of its second launch, which is arithmetic about the instrument, not work the frame
+        # did. Counted and said once, rather than printed as a finding.
+        on_boundary += 1
+    elif prev is not None and r["paint"] > 100:
         shown += 1
         if shown > 40:
             prev = r
@@ -960,11 +979,21 @@ for r in rows:
     prev = r
 if shown > 40:
     out.append("  (%d more frames over 100 ms elided; the per-screen lines above carry them)" % (shown - 40))
+if on_boundary:
+    out.append("  (%d frame(s) sit on a launch boundary and carry no delta: the counters restart with the "
+               "process, so a difference there is not a frame's work)" % on_boundary)
 if have_t and len(rows) > 1:
-    builds = [r["builds"] for r in rows]
+    # The run's shadow cost is each launch's own final count added up. A launch's counters start at zero
+    # with its process, so its last row's value IS its total, and no subtraction is needed or wanted
+    # across launches - which is what made the old line report the last launch as the whole run.
+    launches = sorted(set(r["launch"] for r in rows))
+    per = [(k, [r for r in rows if r["launch"] == k]) for k in launches]
     out.append("")
-    out.append("shadow over the whole run: %d builds, %d ms building, entries %d -> %d"
-               % (builds[-1] - builds[0], rows[-1]["bms"] - rows[0]["bms"], rows[0]["entries"], rows[-1]["entries"]))
+    out.append("shadow over the whole run, summed over %d launch(es): %d builds, %d ms building"
+               % (len(per), sum(g[-1]["builds"] for _, g in per), sum(g[-1]["bms"] for _, g in per)))
+    for k, g in per:
+        out.append("  launch %d: %d builds, %d ms building, entries %d at its last frame"
+                   % (k + 1, g[-1]["builds"], g[-1]["bms"], g[-1]["entries"]))
 print("\n".join(out))
 open(sys.argv[2], "w").write("\n".join(out) + "\n")
 PYEOF
