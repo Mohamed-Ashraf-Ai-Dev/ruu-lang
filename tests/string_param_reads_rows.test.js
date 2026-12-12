@@ -47,6 +47,11 @@ const PROBE = new Map([
   ['string::find', 'let f = string::find(s, "x"); return 0;'],
   ['string::rfind', 'let f = string::rfind(s, "x"); return 0;'],
   ['string::chars', 'let cs = string::chars(s); return cs.len() as int64;'],
+  ['fs::write_text', 'match fs::write_text("/tmp/ruu-param-probe.txt", s) { Ok(_) => { return 1; } Err(e) => { return 0; } }'],
+  ['fs::append_text', 'match fs::append_text("/tmp/ruu-param-probe.txt", s) { Ok(_) => { return 1; } Err(e) => { return 0; } }'],
+  ['fs::read_text', 'match fs::read_text(s) { Ok(t) => { return 1; } Err(e) => { return 0; } }'],
+  ['string::slice', 'match string::slice(s, 0, 1) { Ok(t) => { return string::byte_len(t) as int64; } Err(e) => { return 0; } }'],
+  ['string::parse_int', 'match string::parse_int(s) { Ok(n) => { return n; } Err(e) => { return 0; } }'],
 ]);
 
 function build(row) {
@@ -65,6 +70,7 @@ function build(row) {
   const file = join(d, 'main.ruu');
   writeFileSync(file, src);
   const out = join(d, 'out');
+  // --cap=fs because three rows exercise the file calls; a program that does not use them is unaffected.
   const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', file, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
   assert.equal(b.status, 0, `${row}: build failed: ${b.stderr}`);
   const ir = readFileSync(join(out, 'program.ll'), 'utf8');
