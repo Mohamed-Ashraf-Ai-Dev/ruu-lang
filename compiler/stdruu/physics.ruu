@@ -1234,6 +1234,10 @@ pub fn is_kinematic(w: &World, id: int64) -> bool { if !valid(w, id) { return fa
 // The velocity and position iteration counts this world actually solves with, read back rather than
 // remembered, so a fixture can assert the budget its numbers were measured at.
 pub fn iterations(w: &World) -> (int64, int64) { return (w.vel_iters, w.pos_iters); }
+// The quiet-window reference a sleeping body is measured from, saved since format version 3. Read back
+// so a fixture can assert that a restore carried both coordinates rather than inferring it from motion.
+pub fn sleep_ref_x(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].sleep_ref_x; }
+pub fn sleep_ref_y(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.bodies[id as uint64].sleep_ref_y; }
 pub fn is_sleeping(w: &World, id: int64) -> bool { if !valid(w, id) { return false; } return w.bodies[id as uint64].sleeping; }
 pub fn shape_kind(w: &World, id: int64) -> int64 { if !valid(w, id) { return -1; } return w.shapes[w.bodies[id as uint64].shape as uint64].kind; }
 pub fn radius(w: &World, id: int64) -> float64 { if !valid(w, id) { return 0.0; } return w.shapes[w.bodies[id as uint64].shape as uint64].radius; }
@@ -6736,13 +6740,21 @@ fn dec_joint(d: &Vec<float64>, at: int64) -> (Joint, int64) {
 // floor, 9.34 units sideways, and all twelve bodies are still awake. tests/game/physics_warmstart.ruu is
 // that case, (wa), and the rest of this paragraph is the reason the fields are saved.
 //
-// The version field is 1.0 and it is not frozen: the format has moved twice since it was written (the
-// joint layout gained the break threshold and then the spring), and a version that changes four times
-// before anything ships teaches every reader to ignore it. The version that matters is the first one a
-// release carries, and that one cannot move again without a bump.
+// THE SAVE FORMAT AND ITS VERSION POLICY, kept here so the policy and the code that enforces it cannot
+// drift apart. The first word of a save is its version, written by save() from save_version(). Version 2
+// added conveyors, 3 added the sleep reference position, 4 added the pose tolerance and the flag that
+// says a caller owns the sleep speed. The policy has three parts:
+//   1. Any change to the field list bumps save_version(). A change without a bump is a silent format
+//      change, and tests/game/physics_save_version.ruu fails on it: it pins the literal below.
+//   2. A reader accepts only the versions it knows. Handed a version above save_version() it returns
+//      false and leaves the caller's world untouched - load() builds a fresh world and assigns it at
+//      the end, so there is no partial restore and no silent drop of fields it did not recognise.
+//   3. An older reader meeting a newer save is expected to reject it the same way, which is why the
+//      rejection is a return value and not a best-effort merge.
+pub fn save_version() -> float64 { return 4.0; }
 pub fn save(w: &World) -> Vec<float64> {
   var out: Vec<float64> = Vec::new();
-  out.push(4.0);                       // v2 added conveyors; v3 the sleep reference; v4 the pose tolerance
+  out.push(save_version());            // v2 conveyors, v3 the sleep reference, v4 the pose tolerance
   out.push((if w.sleep_enabled { 1.0 } else { 0.0 }));
   out.push(w.gx as float64);
   out.push(w.gy as float64);
@@ -6813,7 +6825,7 @@ pub fn load(w: &mut World, d: &Vec<float64>) -> bool {
   // Version 1 has no conveyors; version 2 adds them; version 3 adds the sleep reference position;
   // version 4 adds the pose tolerance and whether a caller owns the sleep speed.
   let ver = d[0 as uint64];
-  if ver != 1.0 && ver != 2.0 && ver != 3.0 && ver != 4.0 { return false; }
+  if ver != 1.0 && ver != 2.0 && ver != 3.0 && ver != save_version() { return false; }
   var a: int64 = 1;
   var nw = new(w.gx, w.gy);
   nw.sleep_enabled = d[a as uint64] != 0.0;

@@ -86,6 +86,19 @@ test('physics_sleep.ruu: grids at rest sleep, and two identical tall stacks stay
   assert.match(got.out, /^FAILS 0$/m, got.out);
 });
 
+// The save format's version, and what a reader does with a version it does not know. This is the only
+// job that notices a save-format change landing without a version bump: writer and reader move together
+// inside one binary, so a same-binary round trip passes whether or not the version moved. The fixture
+// pins the literal 4.0 and the policy it enforces sits beside the serializer in physics.ruu above save().
+test('physics_save_version.ruu: the save format version is pinned, and a newer save is rejected cleanly (js)', { timeout: LONG }, () => {
+  const got = built(P('physics_save_version.ruu'), 'js', dir, LONG);
+  assert.ok(!got.buildFailed, got.err);
+  assert.equal(got.status, 0, got.err);
+  assert.equal((got.out.match(/^PASS /gm) || []).length, 4, got.out);
+  assert.equal((got.out.match(/^FAIL /gm) || []).length, 0, got.out);
+  assert.match(got.out, /^FAILS 0$/m, got.out);
+});
+
 // The 10x10 grid is its own file and its own test. Together with the five checks above the run was
 // 152 s and then 182.6 s on CI and was killed by the 180 s child limit; the 10x10 grid alone is
 // 50.8 s on js (169 ms/step), the five others about 71 s.
