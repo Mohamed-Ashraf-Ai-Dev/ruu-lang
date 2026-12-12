@@ -3375,13 +3375,16 @@ const netParseReply = (buf) => {
 // headers included, with no judgement about the status, the framing or the encoding. netCallRaw
 // below adds the checks the string api promises; net::_fetch_raw hands the same bytes to
 // compiler/stdruu/http.ruu, so the reply is read in one place instead of once per backend.
-const netFetchRaw = (method, url, body, ms) => {
+const netFetchRaw = (method, url, body, ms, acceptGzip) => {
   if (!IS_NODE) throw new BadArg('net::unsupported_backend', 'net is not available in the browser build');
   const wait = netCheckTimeout(ms === undefined ? NET_TIMEOUT_MS : ms);
   const u = netParseUrl(url);
   if (!netAllow.includes(u.host)) throw new BadArg('net::denied', `host not allowed: ${u.host} (allow it with --net-allow=${u.host})`);
   const hostHeader = u.port === (u.scheme === 'https' ? 443 : 80) ? u.host : `${u.host}:${u.port}`;
   let head = `${method} ${u.path} HTTP/1.0\r\nHost: ${hostHeader}\r\nUser-Agent: ruu\r\nConnection: close\r\n`;
+  // Only the http module's raw transport asks for gzip, because only it decodes the reply; the
+  // string api below returns the body as text and must not invite what it cannot undo.
+  if (acceptGzip) head += 'Accept-Encoding: gzip\r\n';
   const b = body === null ? Buffer.alloc(0) : Buffer.from(body, 'utf8');
   if (body !== null) head += `Content-Type: text/plain; charset=utf-8\r\nContent-Length: ${b.length}\r\n`;
   const r = hostCp.spawnSync(process.execPath, ['-e', netHelper(wait), u.host, String(u.port), u.scheme], {
@@ -3416,7 +3419,7 @@ const netNatives = {
   'net::_fetch_raw': safeNative((method, url, body, ms) => {
     if (typeof method !== 'string' || typeof body !== 'string') throw new BadArg('std::bad_arg', 'the method and the body must be strings');
     if (method !== 'GET' && method !== 'POST') throw new BadArg('std::bad_arg', 'the method must be GET or POST');
-    return okRes(new Uint8Array(netFetchRaw(method, url, method === 'GET' ? null : body, netCheckTimeout(ms))));
+    return okRes(new Uint8Array(netFetchRaw(method, url, method === 'GET' ? null : body, netCheckTimeout(ms), true)));
   }),
   // Interactive sockets and DNS are native-only (llvm, including android): the js backend
   // has only the one-shot http above.

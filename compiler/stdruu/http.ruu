@@ -33,7 +33,11 @@ pub fn header(r: &httpmsg::Response, name: string) -> ?string { return httpmsg::
 
 pub fn headers(r: &httpmsg::Response, name: string) -> Vec<string> { return httpmsg::headers(r, name); }
 
-pub fn body_text(r: &httpmsg::Response) -> Result<string> { return httpmsg::body_text(r); }
+// The body as text, decoded. Every reply this module fetches asked for gzip, so a server may answer
+// with one; handing those bytes to a caller as text would be a silent corruption, which is why this
+// decodes rather than passing the body through. httpmsg::body_text stays the strict reader for a
+// program that already has the bytes.
+pub fn body_text(r: &httpmsg::Response) -> Result<string> { return body_text_decoded(r); }
 
 // ---- the requests ----
 
@@ -50,9 +54,17 @@ fn fetch(method: string, url: string, body: string, ms: int64) -> Result<httpmsg
 // other encoding is an error rather than a body the caller silently misreads as text: a caller that
 // gets text out of this function is holding the bytes the server meant to send.
 //
-// This is the decode half only. The request side does not yet advertise Accept-Encoding - that lives
-// in net::_fetch_raw, a native on four backends, and adding a header there is a change to that
-// native rather than to this module. So today a server sends gzip only if it does so unasked.
+// The transport asks for gzip and this decodes it, so the two halves match: net::_fetch_raw sends
+// Accept-Encoding: gzip on the request it builds, and this is the only caller that sets that flag,
+// because it is the only reader that can undo it. net::http_get and the rest of the string api ask
+// for nothing, since they return the body as text and would have no way to read a compressed one.
+//
+// THERE IS NO SIZE LIMIT ON THE DECODED BODY. A small reply can decompress to a very large one, and
+// a stream can be built to decompress to more than the machine has. zlib::gunzip allocates what the
+// stream asks for; a caller reading a body from a host it does not trust should check the decoded
+// length before it keeps it, and a limit on the transport belongs to net::too_large, which is the
+// reply's size on the wire. A limit here was considered and left out: it would be a number chosen
+// by the library rather than by the program, and it would change what an existing caller gets.
 pub fn body_text_decoded(r: &httpmsg::Response) -> Result<string> {
   let enc = match header(r, "content-encoding") {
     some(v) => { string::to_lower(string::trim(v)) }

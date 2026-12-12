@@ -126,10 +126,13 @@ export function parseUrl(url) {
   return { host: hp[1].toLowerCase(), port, path, scheme };
 }
 
-export function buildRequest(method, u, body) {
+export function buildRequest(method, u, body, acceptGzip) {
   const defaultPort = u.scheme === 'https' ? 443 : 80;
   const hostHeader = u.port === defaultPort ? u.host : `${u.host}:${u.port}`;
   let head = `${method} ${u.path} HTTP/1.0\r\nHost: ${hostHeader}\r\nUser-Agent: ruu\r\nConnection: close\r\n`;
+  // Only the http module's raw transport asks for gzip, because only it decodes the reply; the
+  // string api below returns the body as text and must not invite what it cannot undo.
+  if (acceptGzip) head += 'Accept-Encoding: gzip\r\n';
   const b = body === null ? Buffer.alloc(0) : Buffer.from(body, 'utf8');
   if (body !== null) head += `Content-Type: text/plain; charset=utf-8\r\nContent-Length: ${b.length}\r\n`;
   return Buffer.concat([Buffer.from(head + '\r\n', 'latin1'), b]);
@@ -161,12 +164,12 @@ export function parseReply(buf) {
 // headers included, with no judgement about the status, the framing or the encoding. httpCall
 // below adds the checks the string api promises; net::_fetch_raw hands the same bytes to
 // compiler/stdruu/http.ruu, so the reply is read in one place instead of once per backend.
-export function httpFetchRaw(method, url, body, allow, ms) {
+export function httpFetchRaw(method, url, body, allow, ms, acceptGzip) {
   const wait = checkTimeout(ms === undefined ? NET_TIMEOUT_MS : ms);
   const u = parseUrl(url);
   if (!allow.includes(u.host)) throw new BadArg('net::denied', `host not allowed: ${u.host} (allow it with --net-allow=${u.host})`);
   const r = spawnSync(process.execPath, ['-e', netHelper(wait), u.host, String(u.port), u.scheme], {
-    input: buildRequest(method, u, body),
+    input: buildRequest(method, u, body, acceptGzip),
     maxBuffer: NET_MAX_REPLY + 4096,
     // The child enforces the wait on the socket. This is the outer guard for a child that never
     // gets that far, so it sits above the wait rather than at it.
@@ -203,7 +206,7 @@ export function register(reg) {
   reg.define('net::_fetch_raw', 4, safe((method, url, body, ms) => {
     if (typeof method !== 'string' || typeof body !== 'string') throw new BadArg('std::bad_arg', 'the method and the body must be strings');
     if (method !== 'GET' && method !== 'POST') throw new BadArg('std::bad_arg', 'the method must be GET or POST');
-    const raw = httpFetchRaw(method, url, method === 'GET' ? null : body, reg.netAllow, checkTimeout(ms));
+    const raw = httpFetchRaw(method, url, method === 'GET' ? null : body, reg.netAllow, checkTimeout(ms), true);
     return ok(new Uint8Array(raw));
   }));
   // Interactive sockets and DNS are native-only (llvm, including android): the interpreter
