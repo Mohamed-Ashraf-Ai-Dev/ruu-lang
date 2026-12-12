@@ -1,0 +1,7 @@
+struct S { xs: [float64; 2], n: int64 }
+fn build(a: float64) -> S { return S { xs: [a, a * 2.0], n: 1 }; }
+fn main() {
+  var acc: int64 = 0; var i: int64 = 0;
+  while i < 2000 { let s = build(i as float64); acc = acc + s.n + s.xs[0] as int64; i += 1; }
+  print(to_string(acc));
+}

@@ -1,0 +1,8 @@
+struct S { label: string, n: int64 }
+fn mkstr(a: int64) -> string { return to_string(a); }
+fn build(a: int64) -> S { let s = mkstr(a); return S { label: s, n: 1 }; }
+fn main() {
+  var acc: int64 = 0; var i: int64 = 0;
+  while i < 2000 { let s = build(i); acc = acc + s.n + len(s.label) as int64; i += 1; }
+  print(to_string(acc));
+}

@@ -2870,6 +2870,13 @@ function freshFieldValue(g, v, depth) {
     // `fn empty_pair() -> Pair { return Pair { ax: [0.0, 0.0], ... } }` cost the caller two blocks:
     // the callee's and the clone of it. That refusal was most of the physics bench's per-step leak.
     case 'ArrayLit': return (v.elems ?? []).every((e) => freshFieldValue(g, e, depth));
+    // A TUPLE LITERAL IS A BLOCK OF ITS OWN, allocated where the literal is written, so the block is
+    // fresh whatever its elements are - an elements-based test confuses the freshness of the
+    // container with the freshness of its contents. It had a case and the case asked that question,
+    // so every tuple literal whose parts were computed from a parameter was refused, which is all of
+    // them: `t: (a, a as float64 * 0.5)` vetoed the whole returned struct at the caller, 4.00
+    // blocks / 64 B per iteration. The case was not missing; the question inside it was wrong.
+    case 'TupleLit': return true;
     // A number, a bool or a decimal is a value, not a block: nothing to free, nothing to free twice.
     // The parser names them IntLit / FloatLit / BoolLit / DecimalLit, so the single 'Literal' case
     // above never matched one and every literal array field was refused for that reason alone.

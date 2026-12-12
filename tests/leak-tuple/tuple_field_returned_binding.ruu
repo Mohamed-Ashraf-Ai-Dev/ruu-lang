@@ -1,0 +1,4 @@
+struct S { t: (int64, float64), n: int64 }
+fn pair(a: int64) -> (int64, float64) { return (a, a as float64 * 0.5); }
+fn build(a: int64) -> S { let t = pair(a); return S { t: t, n: 1 }; }
+fn main() { var acc: int64 = 0; var i: int64 = 0; while i < 2000 { let s = build(i); acc = acc + s.n + s.t.0; i += 1; } print(to_string(acc)); }

@@ -1,0 +1,4 @@
+struct S { v: Vec<int64>, n: int64 }
+fn mkv(a: int64) -> Vec<int64> { var v: Vec<int64> = Vec::new(); v.push(a); return v; }
+fn build(a: int64) -> S { let v = mkv(a); return S { v: v, n: 1 }; }
+fn main() { var acc: int64 = 0; var i: int64 = 0; while i < 2000 { let s = build(i); acc = acc + s.n + s.v.len() as int64; i += 1; } print(to_string(acc)); }
