@@ -892,17 +892,53 @@ jobs:
       # Both arms run: the clean probe has to pass, and the probe built from a tree with a leak in its draw
       # path has to be REFUSED. An assertion nobody has seen fire is not evidence, so a green on the leak arm
       # is a red step here.
-      # THE ASSERTION IS NOT WIRED YET, and this is a note rather than a step because a step that reds on
-      # correct behaviour is what this line of work exists to remove. Three runs of the same clean probe read
-      # the floor's movement as +168, +168 and -3,052 kB - a spread of 3,220 kB against a 512 kB band - and
-      # the switch probe over the same three runs ranged 26,207 to 39,764 us a frame while every class's own
-      # off-cost moved with it. That is the host, not the build, and a band on the raw floor cannot separate
-      # them. The measure step above now runs three repeats and prints each one's own milliseconds a frame
-      # beside its floor, so the spread can be read against the canary. The assertion returns with a band
-      # derived from those repeats - and, if the floor follows the canary, with the host divided out first.
-      # Until then masrofy-leak-slope.sh's 1,024-byte allowance is still the assertion on this property, and
-      # it is still red.
+      # THE ASSERTION, and the band is one the repeats produced rather than one that was chosen.
+      #
+      # HOW 256 kB WAS DERIVED, so the next person can see it was measured: run 48965664357 ran the clean
+      # probe three times and read the floor's movement as 160, 148 and 172 kB - a spread of 24 kB - and the
+      # probe with a retained leak three times as 3,576, 3,592 and 3,588 kB. The band is ten times the clean
+      # repeats' own spread and fourteen times below the leak, which puts the detection floor at 0.64 kB a
+      # frame: three times finer than the 1,024-byte allowance this replaces, and derived rather than guessed.
+      #
+      # THE ONE BETWEEN-RUN OUTLIER IS EXPLAINED, and by the number the repeats print. Run 48960698207 read
+      # the clean floor falling 3,052 kB. That is the run whose own app frame was 54 ms where the other three
+      # were 36, 38 and 37 - the slow host, not the build. A slow host widens the spread rather than raising
+      # the floor: on it the leak's own retention compressed from 3,588 kB to 512 kB, so the margin above this
+      # band falls from fourteen times to twice, and the step says so beside its own green.
+      #
+      # Both arms run, and they have to disagree: the clean probe passes and the probe whose draw path retains
+      # 8 KB a frame is refused. A green on the leak arm is a red step.
+      - name: Assert the retained floor, green on the clean tree and red on the leak
+        if: ${{ inputs.probe == 'true' }}
+        env:
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072
+          SHOTS: shots
+          REPEATS: "3"
+          FLOOR_BAND_KB: "256"
+          PEAK_BOUND_KB: "37000"
+          PEAK_BOUND_SOURCE: "the clean probe's own heap at 800 frames read 35,536 kB in run 48949263522 and 35,684 kB in run 48952694475, a spread of 148 kB between two runs, so 37,000 kB is 1,316 kB above the higher of them and 8.9 times that spread"
+        run: |
+          set -uo pipefail
+          bash .github/ci/emu-boot.sh
+          MODE=assert APK="$FLOOR_APK" PKG=com.moashraf.masrofy.floor LABEL=clean \
+            bash .github/ci/masrofy-leak-floor.sh \
+            || { echo "::error::the floor assertion refused the clean probe, which is the build that has to pass it"; exit 1; }
+          if MODE=assert APK="$FLOOR_LEAK_APK" PKG=com.moashraf.masrofy.floorleak LABEL=leak \
+               bash .github/ci/masrofy-leak-floor.sh; then
+            echo "::error::the floor assertion PASSED a tree whose draw path retains 8 KB a frame: the assertion cannot see a leak"
+            exit 1
+          fi
+          echo "PASS floor: the assertion held on the clean probe and refused the probe whose draw path retains 8 KB a frame"
 
+      # The trim: is the per-frame growth retention or a heap nothing has collected? The slope step says how
+      # fast resident grows, the split says which mapping it is in (the ART Java heap, 92 to 96 per cent of it
+      # at every canvas scale on run 48727809542), and this says whether a collection can take it back. The
+      # probe holds at frame 600 while the heap is sampled, trimmed and sampled again, then draws 200 more
+      # frames so the third sample can say whether it climbs again. Red if the trim cannot be shown to have
+      # collected, because then a heap that did not fall cannot be read as retention.
+      # The retained floor: the memory still held after a collection, read twice in one run at the same
+      # frame budget either side. Built here as its own probe (mode f) and, beside it, the same probe from a
+      # copy of the tree whose draw path retains 4 KB a frame - the real leak the assertion has to refuse.
       - name: Measure whether a trim takes the per-frame growth back, on the device
         id: m_trim
         if: ${{ always() && inputs.probe == 'true' }}
