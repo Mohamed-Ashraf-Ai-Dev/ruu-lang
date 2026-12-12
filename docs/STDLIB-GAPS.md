@@ -79,9 +79,13 @@ two generators to agree.
   program cannot bound how long they take, and there is no statement of what https actually does.
   This is its own piece of work: timeouts that cancel, and a TLS answer that is stated rather than
   assumed, or an explicit "cannot do it" instead of a socket that talks plaintext.
-- **os (5).** `args`, `env`, `exit`, `sleep`, `platform`. Still no `os::cwd`, no `os::home_dir`,
-  no `os::cpu_count`, no monotonic clock. A wasm build has no blocking sleep: that limitation is
-  stated in STDLIB.md rather than hidden.
+- **os (9).** `args`, `env`, `exit`, `sleep`, `platform`, `cwd`, `home_dir`, `cpu_count`,
+  `monotonic_ms`. This row used to say the last four were missing and they are not: a program that
+  reads its working directory, its home directory, the cpu count and a monotonic clock runs on the
+  interpreter, the js backend and native llvm (measured, not read off the registry), and on wasm
+  `cwd` answers `Err(os::no_cwd)` by name while the other three work. The honest remaining caveat is
+  the clock, not the function: a wasm build's `sleep` returns at once (STDLIB.md says so), so a
+  program that measures elapsed time there measures the time it spent working and nothing else.
 - **binary (20) plus `binio`.** Little endian, LEB128 varint with zigzag and crc32 now live in the
   pure-Ruu `binio` module, so a file format or a frame can be read and written. Deflate and gzip are
   closed (see the row above: `zip::`), and `http::body_text` decodes a `Content-Encoding: gzip` reply
