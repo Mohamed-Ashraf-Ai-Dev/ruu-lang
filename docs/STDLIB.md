@@ -655,9 +655,12 @@ The archives are not committed (`build.sh` writes `libminiz-<target>.a` next to 
 is built on first use into the per-user cache the way stb's is, and a target with no archive gets
 the build instruction instead of a linker error.
 
-On the interpreter and the js backend every one of these answers `Err(zip::unsupported_backend)`.
-That is a stated limit, not a finished column: node's zlib is a real deflate implementation and the
-next step for those two backends is to use it for the five stream functions.
+The five stream functions work on all four backends: the interpreter and the js backend run node's
+zlib, a different encoder of the same format, so their compressed bytes are not identical to
+miniz's and nothing compares them across that line - either side reads the other's output. The
+archive functions (`open`, `count`, `name`, `size`, `find`, `read`, `close`, `create`, `add`,
+`finish`, `abort`) need miniz's central-directory reader, and on the interpreter and the js backend
+they answer `Err(zip::unsupported_backend)`; `tests/zip.test.js` pins that code on both.
 
 ### float
 

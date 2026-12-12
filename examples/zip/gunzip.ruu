@@ -30,8 +30,10 @@ fn main() -> Result<()> {
   while level <= 9 {
     let mine = zip::gzip_level(binary::from_utf8(text), level)?;
     let back = zip::gunzip_text(mine)?;
-    print("roundtrip level " + to_string(level) + " " + to_string(back == text) +
-          " " + to_string(len(mine)) + " bytes");
+    // The compressed length is NOT printed: miniz and node's zlib are different encoders, so a
+    // size here would be a number that differs by backend for a reason that is not a bug. What
+    // is printed is what the program means: the text came back.
+    print("roundtrip level " + to_string(level) + " " + to_string(back == text));
     level = level + 3;
   }
 

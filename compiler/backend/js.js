@@ -1373,6 +1373,10 @@ class Generator {
         const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
         return `R.timeCall(${JSON.stringify(t.native)}, ${args}, ${this.where(e.callee)})`;
       }
+      if (t.native.startsWith('mz::')) {
+        const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
+        return `R.zipCall(${JSON.stringify(t.native)}, ${args}, ${this.where(e.callee)})`;
+      }
       if (t.native.startsWith('testing::')) {
         const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
         return `R.testingCall(${JSON.stringify(t.native)}, ${args}, ${this.where(e.callee)})`;
@@ -1465,7 +1469,10 @@ class Generator {
       if (String(t.fn).startsWith('process::')) return `R.processCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('net::')) return `R.netCall(${JSON.stringify(t.fn)}, [${args}])`;
       if (String(t.fn).startsWith('time::')) return `R.timeCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
-      if (String(t.fn).startsWith('img::') || String(t.fn).startsWith('text::') || String(t.fn).startsWith('sql::') || String(t.fn).startsWith('ffi::') || String(t.fn).startsWith('mz::')) return `R.nativeCall(${JSON.stringify(t.fn)}, ${this.where(e.callee)})`;
+      // zip:: has a real implementation here (node's zlib for the streams, a stable Err for the
+      // archive calls), so it routes to zipCall and not to the native-only list.
+      if (String(t.fn).startsWith('mz::')) return `R.zipCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
+      if (String(t.fn).startsWith('img::') || String(t.fn).startsWith('text::') || String(t.fn).startsWith('sql::') || String(t.fn).startsWith('ffi::')) return `R.nativeCall(${JSON.stringify(t.fn)}, ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('testing::')) return `R.testingCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('string::')) return `R.strCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('float::')) return `R.floatCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;

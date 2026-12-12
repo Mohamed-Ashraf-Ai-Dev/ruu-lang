@@ -797,9 +797,10 @@ const IS_NODE = typeof process !== 'undefined' && !!(process.versions && process
 const unavailable = (what, why) => new Proxy({}, {
   get: (_, key) => (key === 'sep' ? '/' : () => { throw new BadArg(`${what}::unsupported`, why); }),
 });
-const nodeMods = IS_NODE ? await Promise.all([import('node:crypto'), import('node:fs'), import('node:path')]) : null;
+const nodeMods = IS_NODE ? await Promise.all([import('node:crypto'), import('node:fs'), import('node:path'), import('node:zlib')]) : null;
 const nc = nodeMods ? nodeMods[0] : unavailable('crypto', 'this crypto primitive is not available in the browser build (sha256, hmac_sha256, hkdf_sha256, blake2b, argon2id, random_bytes and random_secret are)');
 const hostCp = IS_NODE ? await import('node:child_process') : null;
+const hostZlib = nodeMods ? nodeMods[3] : unavailable('zip', 'compression is not available in the browser build (node:zlib is not there); the llvm and wasm builds carry miniz and do compress');
 const hostFs = nodeMods ? nodeMods[1] : unavailable('fs', 'there is no filesystem in the browser build');
 const hostPath = nodeMods ? nodeMods[2] : unavailable('fs', 'there is no filesystem in the browser build');
 const { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, readlinkSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync } = hostFs;
@@ -1582,6 +1583,70 @@ export function nativeCall(name, where) {
   // A plain-returning namespace (img::, text::) traps this Err at the call site like the
   // interpreter; a Result-returning one (sql::) hands it back. valueOnly decides.
   return valueOnly(name, errRes(`${ns}::unsupported_backend`, what), where);
+}
+
+// ---- zip:: (compression and zip archives) ----
+//
+// The llvm and wasm backends run the vendored miniz, so their bytes are miniz's. Here node's zlib
+// does the work: a real deflate implementation, and the one the platform already carries. Two
+// consequences, both stated rather than papered over: the compressed bytes are NOT byte-identical
+// to miniz's (different encoders, same format - either reads the other's output), and zip
+// archives, which need a central-directory reader, are not here: a zip entry is miniz's reader,
+// and these two backends answer Err(zip::unsupported_backend) for the archive calls.
+const zipCode = (e, truncated) => {
+  const c = String((e && e.code) || '');
+  if (c === 'Z_BUF_ERROR') return 'zip::truncated';
+  if (c === 'Z_DATA_ERROR') return 'zip::bad_data';
+  return truncated;
+};
+const zipBytes = (v, what) => {
+  const b = deref(v);
+  if (!(b instanceof Uint8Array)) throw new BadArg('std::bad_arg', `${what} must be a bytes value`);
+  return b;
+};
+const zipLevel = (v) => {
+  const n = Number(deref(v));
+  if (!Number.isFinite(n) || n < 0 || n > 10) throw new BadArg('zip::bad_arg', 'the level is 0 to 10 (0 stores, 6 is the default, 9 the best)');
+  return n > 9 ? 9 : n; // node's zlib stops at 9; miniz has a 10th setting and the native backends use it
+};
+const zipRun = (fn, args, what) => {
+  try {
+    return okRes(new Uint8Array(fn(...args)));
+  } catch (e) {
+    throw new BadArg(zipCode(e, 'zip::failed'), `${what}: ${e && e.message ? e.message : String(e)}`);
+  }
+};
+const zip = {
+  'mz::gzip': (b, level) => zipRun((d, o) => hostZlib.gzipSync(d, o), [zipBytes(b, 'data'), { level: zipLevel(level) }], 'zip::gzip'),
+  'mz::zlib': (b, level) => zipRun((d, o) => hostZlib.deflateSync(d, o), [zipBytes(b, 'data'), { level: zipLevel(level) }], 'zip::zlib'),
+  'mz::deflate': (b, level) => zipRun((d, o) => hostZlib.deflateRawSync(d, o), [zipBytes(b, 'data'), { level: zipLevel(level) }], 'zip::deflate'),
+  'mz::inflate': (b) => zipRun((d) => hostZlib.inflateRawSync(d), [zipBytes(b, 'data')], 'zip::inflate'),
+  // A gzip OR zlib container, decided by trying both: node will not sniff for us.
+  'mz::gunzip': (b) => {
+    const d = zipBytes(b, 'data');
+    if (d.length === 0) throw new BadArg('zip::bad_data', 'there is no compressed data in an empty value');
+    try {
+      return okRes(new Uint8Array(hostZlib.gunzipSync(d)));
+    } catch (e) {
+      if (String(e && e.code) === 'Z_BUF_ERROR') throw new BadArg('zip::truncated', 'the gzip stream ends before its trailer (truncated)');
+    }
+    try {
+      return okRes(new Uint8Array(hostZlib.inflateSync(d)));
+    } catch (e) {
+      throw new BadArg(zipCode(e, 'zip::bad_data'), `the data is not a valid gzip or zlib stream: ${e && e.message ? e.message : String(e)}`);
+    }
+  },
+};
+// The archive calls are miniz's reader and writer, and neither backend here has one.
+const ZIP_ARCHIVE = /^mz::(open|count|name|size|find|read|close|create|add|finish|abort)$/;
+
+export function zipCall(name, args, where) {
+  const fn = zip[name];
+  if (fn) return valueOnly(name, safeNative(fn)(...args.map(deref)), where);
+  if (ZIP_ARCHIVE.test(name)) {
+    return valueOnly(name, errRes('zip::unsupported_backend', 'zip archives need the llvm or wasm backend (miniz reads and writes them there); the interpreter and the js backend have the stream functions only'), where);
+  }
+  throw new Error(`no implementation for ${name}`);
 }
 
 export function strCall(name, args, where) {
