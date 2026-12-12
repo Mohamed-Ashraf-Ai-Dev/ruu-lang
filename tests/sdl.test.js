@@ -30,7 +30,7 @@ const hasArchive = (() => {
   try { return llvmInternals.sdl3Link(null, null).length > 0; } catch { return false; }
 })();
 
-test('sdl: the example prints the driver line, and offscreen is a real initialise', { skip: !ZIG ? 'needs RUU_ZIG' : (!hasArchive ? 'needs compiler/backend/vendor/sdl3/build.sh' : false) }, () => {
+test('sdl: the example prints the driver line, and offscreen is a real initialise', { skip: !ZIG ? 'needs RUU_ZIG' : (!hasArchive ? 'no SDL3 archive: build it with `sh compiler/backend/vendor/sdl3/build.sh` (needs zig)' : false) }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-sdl-'));
   try {
     const b = spawnSync(process.execPath, [ruu, 'build', example, '--backend=llvm', `--out=${dir}`], { encoding: 'utf8', env: { ...process.env, RUU_ZIG: ZIG } });
@@ -44,7 +44,7 @@ test('sdl: the example prints the driver line, and offscreen is a real initialis
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('sdl: with no driver and no display the failure is SDL\'s own sentence', { skip: !ZIG ? 'needs RUU_ZIG' : (!hasArchive ? 'needs the archive' : false) }, () => {
+test('sdl: with no driver and no display the failure is SDL\'s own sentence', { skip: !ZIG ? 'needs RUU_ZIG' : (!hasArchive ? 'no SDL3 archive: build it with `sh compiler/backend/vendor/sdl3/build.sh` (needs zig)' : false) }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-sdl-'));
   try {
     const b = spawnSync(process.execPath, [ruu, 'build', example, '--backend=llvm', `--out=${dir}`], { encoding: 'utf8', env: { ...process.env, RUU_ZIG: ZIG } });
