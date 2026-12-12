@@ -145,6 +145,16 @@ if (doc) {
         : `LEAK OVER ITS CAP (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`;
     }
     const row = ROW_OF.get(r.shape) || {};
+    // A CEILING IS THE OTHER DIRECTION AND A DIFFERENT DEFECT. A floor holds a declared leak: under it,
+    // the leak went away. A ceiling holds a construct we believe clean: over it, a shape that measured
+    // flat has started leaking. The two must not print the same sentence, because they are different
+    // defects with different owners - one is a fix landing, the other is a regression in code nobody
+    // suspected. So a breach is named before the floor logic can call the row stale.
+    if (typeof row.ceil === 'number' || typeof row.ceilBlocks === 'number') {
+      if (r.bytesPer > (row.ceil ?? Infinity) || r.blocksPer > (row.ceilBlocks ?? Infinity)) {
+        return `CEILING BREACHED (over ${row.ceilBlocks ?? '-'} blocks / ${row.ceil ?? '-'} B: a construct measured clean has started leaking - not a floor problem, and not a fix landing)`;
+      }
+    }
     const over = r.bytesPer >= (row.floor ?? 0) && r.blocksPer >= (row.floorBlocks ?? 0);
     return over ? `leak, declared (floor ${row.floor} B)` : 'DECLARATION STALE (under its floor, so the leak is gone: a human moves the row)';
   };
@@ -213,9 +223,16 @@ if (doc) {
     else fail('no bounded row over its cap', `over the total they declare: ${overCap.map((r) => `${r.shape} ${r.boundedBytes} B at n=${r.boundedAt} against cap ${r.capBytes} B`).join(', ')}`);
     if (!freedLeaks.length) ok('no program red', 'every row the table says frees reports the same [blocks, bytes] at n and 2n');
     else fail('no program red', `leaking where the table says freed: ${freedLeaks.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration`).join(', ')}`);
+    const ceilBreach = nativeRows.filter((r) => {
+      const row = ROW_OF.get(r.shape) || {};
+      if (typeof row.ceil !== 'number' && typeof row.ceilBlocks !== 'number') return false;
+      return typeof r.blocksPer === 'number' && (r.bytesPer > (row.ceil ?? Infinity) || r.blocksPer > (row.ceilBlocks ?? Infinity));
+    });
+    if (!ceilBreach.length) ok('no ceiling breached', 'every row that declares a ceiling is at or under it');
+    else fail('no ceiling breached', `over the ceiling they declare, so a construct measured clean has started leaking: ${ceilBreach.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against ceiling ${(ROW_OF.get(r.shape) || {}).ceilBlocks} blocks / ${(ROW_OF.get(r.shape) || {}).ceil} B`).join(', ')} - this is not a stale declaration: nothing about it is expected to move`);
     if (!staleDecl.length) ok('no stale declaration', 'every declared-leak row is at or above its floor');
     else fail('no stale declaration', `under its floor, so the leak it declares is gone: ${staleDecl.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against floor ${(ROW_OF.get(r.shape) || {}).floor} B`).join(', ')} - move the row in tools/leak/shapes.mjs with a reason that names the commit`);
-    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
+    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
     // NOT A VERDICT, AND NOT NOTHING. Peak RSS growing by more than the row's own bytes, over the same
     // window, while the exact counter read flat is the one thing the counter cannot report about
     // itself: either it stopped seeing something real or it stopped interposing. It must not red - it
