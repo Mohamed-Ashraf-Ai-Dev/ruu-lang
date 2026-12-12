@@ -19488,6 +19488,11 @@ static char* process_start_error(const char* prog, int e) {
   if (e == EACCES || e == EPERM) return process_err2("process::denied", "not allowed to run %s (%s)", prog, strerror(e));
   return process_err2("process::failed", "cannot run %s: %s", prog, strerror(e));
 }
+// POSIX ONLY, and the guard is load-bearing: the Windows target has no posix_spawn_file_actions_t,
+// so these two are compiled out there and its own spawn path below stays as it was. A shared helper
+// that only compiles where it is used is still a helper; a shared helper with a stub that does
+// nothing on Windows would be a lie about what the child gets.
+#if !defined(_WIN32)
 // Defined with the capture path below; declared here because process::run and process::spawn start
 // their child before that block is reached.
 static char* process_start_error_probed(const char* prog, int rc);
@@ -19507,6 +19512,7 @@ static int process_spawn_defaults(char** a, posix_spawn_file_actions_t* fa, pid_
   posix_spawnattr_destroy(&attr);
   return rc;
 }
+#endif
 // NULL on success with *pid set; otherwise the Err value to hand back.
 static char* process_start(const char* v, int64_t* pid) {
   if (vec_len_of(v) == 0) return std_err("std::bad_arg", "argv must not be empty: argv[0] is the program to run");
