@@ -1,4 +1,4 @@
-// http::body_text_decoded, on the backends that have zlib::. A body the server compressed is decoded;
+// http::body_text_decoded, on every backend that can fetch. A body the server compressed is decoded;
 // a body that was never compressed is returned as it is; an encoding we do not implement is an error
 // rather than text the caller silently misreads.
 import test from 'node:test';
@@ -11,7 +11,7 @@ import { llvmInternals } from '../compiler/backend/llvm.js';
 
 const ZIG = (() => { try { return llvmInternals.findZig(); } catch { return null; } })();
 const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
-const fixture = new URL('./fixtures/zlib/http_encoding.ruu', import.meta.url).pathname;
+const fixture = new URL('./fixtures/http/http_encoding.ruu', import.meta.url).pathname;
 const dir = mkdtempSync(join(tmpdir(), 'ruu-httpgz-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const env = { ...process.env, ...(ZIG ? { RUU_ZIG: ZIG } : {}) };
