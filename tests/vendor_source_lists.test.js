@@ -37,10 +37,20 @@ function unlisted(root, listed) {
   return cSources(root).filter((f) => !listed.has(f));
 }
 
-// The vendored tree carries one C file that is not part of the library archive: the example program
-// the runtime proof runs. Named here with its reason rather than filtered out by a pattern.
+// The vendored tree carries one C file that is not part of the library archive: a demonstration
+// program SDL ships in its own tree. Named here with its reason rather than filtered out by a
+// pattern.
+//
+// THE REASON IS A PROPERTY OF THE FILE, NOT A CLAIM ABOUT WHO RUNS IT. An earlier version of this
+// entry said "the example program the driver proof runs" - and nothing in this repository ran
+// example/drivers.c: `git grep example/drivers` returned the README, the file's own header comment
+// and this entry, and nothing else. A reason that names a consumer goes stale the moment the
+// consumer moves, and the staleness check below cannot catch it, because staleness here means "the
+// file is still in the tree" and the file is. "It is a demonstration program, not a library source"
+// is true today, true if a proof is added tomorrow, and true if one is deleted, so it needs no
+// witness and there is nothing to police.
 const SDL3_NOT_COMPILED = new Map([
-  ['example/drivers.c', 'the vendored example program the driver proof runs, not part of the archive'],
+  ['example/drivers.c', 'a demonstration program SDL ships in its tree, not a library source; the archive is the library, so it is not compiled into it'],
 ]);
 
 test('every C source in the sdl3 vendor tree is named in sources.txt', () => {
