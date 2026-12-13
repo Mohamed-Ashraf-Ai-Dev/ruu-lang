@@ -9,7 +9,7 @@ Last inventory: 413 functions across 24 `std/` modules, plus the bundled Ruu mod
 registry test in tests/stdlib_registry.test.js asserts this number, so it is a count and not an
 estimate. Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.ruu`.
 
-**Last verified against the tree at `88059fa3`, 13 December 2026.** How: every row below was checked
+**Last verified against the tree at `88059fa3`, 13 December 2026, and re-checked at `b73f0459` after the rebase onto main `9787c675`** - the files this check reads (`std/signatures.js`, `std/*.js`, `compiler/stdruu/*.ruu`) are byte-identical between the two bases, so every count and every absence below still holds; `compiler/backend/llvm.js` and `runtime.js` moved under it with unrelated work. The date and the commit are here because a gap list without them cannot be told from a stale one. How: every row below was checked
 by counting the names registered for its prefix in `std/signatures.js` and the `pub fn` names in
 `compiler/stdruu/*.ruu`, then grepping the tree for each name the row claimed was absent. A row that
 says something is missing now says which search came back empty; a row that said a function was
