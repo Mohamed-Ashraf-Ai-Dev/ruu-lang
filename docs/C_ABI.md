@@ -244,16 +244,29 @@ declarations already carry (`cannot combine with previous 'long long' declaratio
 configure-generated config header that redefines a libc type does this, and the shared set is what
 makes it visible in one line instead of three copies of the same mistake.
 
-Autotools cannot be used this way, and the reason is structural: `AC_PROG_CC` compiles and links a
-test program before anything else can be told otherwise, so a configure against a target with no
-libc stops at `configure: error: C compiler cannot create executables`. That is where expat's own
-`./configure --host=aarch64-linux-android` ends. A library that ships only autotools needs either
-an NDK sysroot or a hand-written build script.
+Autotools needs one more thing, and the reason is in zig's own words. `AC_PROG_CC` compiles **and
+links** a test program before anything else can be told otherwise, and zig cannot provide a libc for
+an Android target at all:
 
-What that leaves, stated plainly: Ruu can build a C library for Android when its build system can
-be told not to link or run its test programs, and when its configure-generated config header does
-not redefine a libc type the shared declarations already carry. CMake needs one variable, one byte
-order and two host tools; autotools needs an NDK sysroot.
+    $ zig cc -target aarch64-linux-android hello.c -o hello
+    error: unable to provide libc for target "aarch64-linux.5.10...7.2-android.29"
+    info: zig can provide libc for related target aarch64-linux.3.7.0-gnu.2.17
+    info: zig can provide libc for related target aarch64-linux.3.7.0-musl
+
+So expat's own `./configure --host=aarch64-linux-android` stops at `C compiler cannot create
+executables`, and the real reason is the line above, buried in `config.log`. The way through is to
+make the link test produce a **shared object**, which links fine with undefined symbols and is never
+run: `tools/android-cmake/zig-android-autotools-cc` adds `-nostdlib -shared`, and
+`build-expat-autotools.sh` drives configure with it and then runs `make -C lib` rather than `make`
+(expat's examples and tools use stdio functions the shared set does not carry, and they are not part
+of the library). That produces the same arm64 archive as the CMake route, from the same source, and
+it links into the same Android program.
+
+What that leaves, stated plainly: Ruu can build a C library for Android with either build system
+when the build system can be told not to run its test programs - CMake needs one variable, one byte
+order and two host tools; autotools needs a compiler wrapper that links a shared object instead of
+an executable - and when its configure-generated config header does not redefine a libc type the
+shared declarations already carry. An NDK sysroot is no longer required for either.
 
 ## Termux and Android
 Build the library for the Android target with the same toolchain

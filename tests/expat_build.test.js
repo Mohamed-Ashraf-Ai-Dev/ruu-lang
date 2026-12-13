@@ -72,3 +72,18 @@ test('expat: the same source built for the host answers through the binding, in 
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout.trim(), /^expat expat_2\.6\.2$/);
 });
+
+test('expat: autotools builds the same archive, with a link test that produces a shared object', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  ensureSource();
+  const out = join(dir, 'libexpat-at.a');
+  const r = spawnSync('sh', [join(root, 'tools/android-cmake/build-expat-autotools.sh'), src, join(dir, 'build-at'), out],
+    { encoding: 'utf8', env: { ...process.env, ZIG_ANDROID_CC: ZIG, BIONIC_INCLUDE: bionic }, timeout: 300000 });
+  assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-1200));
+  assert.ok(existsSync(out), 'archive written');
+  const prog = join(dir, 'prog.ruu');
+  writeFileSync(prog, 'extern "C" fn XML_ExpatVersion() -> borrowed string;\nfn main() { unsafe { print("expat {XML_ExpatVersion()}"); } }\n');
+  const b = spawnSync(process.execPath, [ruu, 'build', prog, '--backend=llvm', '--target=aarch64-linux-android', `--link=${out}`, `--out=${join(dir, 'and-at')}`],
+    { encoding: 'utf8', env: { ...process.env, RUU_ZIG: ZIG }, timeout: 300000 });
+  assert.equal(b.status, 0, (b.stdout + b.stderr).slice(-1200));
+  assert.ok(existsSync(join(dir, 'and-at', 'libprogram.so')), 'arm64 shared object written from the autotools archive');
+});
