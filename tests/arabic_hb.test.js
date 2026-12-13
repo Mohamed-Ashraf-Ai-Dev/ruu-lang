@@ -1,6 +1,6 @@
 // Arabic shaping against a HarfBuzz reference. Unlike examples/kit-demo-ar/arabictest.ruu, which only
 // prints our glyph ids, this compares our output with reference output that is committed:
-// tests/arabic_hb/hb_reference_kitface.txt, produced by tools/gen_arabic_hb_ref.py (HarfBuzz via
+// tests/arabic_hb/hb_reference_64px.txt, produced by tools/gen_arabic_hb_ref.py (HarfBuzz via
 // uharfbuzz). The claim this test can make is NARROW and it is stated here on purpose:
 //   - 361 strings (examples/kit-demo-ar/corpus_data.ruu), nothing else. #361 is "من اليمين", the
 //     Arabic line the kit's widget pixel fixture draws, added so that picture's Arabic is held to an
@@ -35,7 +35,7 @@ if (!ZIG) {
 }
 const TOL_PX = 0.5, PX = 64;
 
-const refTxt = readFileSync(join(root, 'tests/arabic_hb/hb_reference_kitface.txt'), 'utf8').split('\n');
+const refTxt = readFileSync(join(root, 'tests/arabic_hb/hb_reference_64px.txt'), 'utf8').split('\n');
 const upem = Number(/upem (\d+)/.exec(refTxt[0])[1]);
 
 const refG = new Map(), refP = new Map();
@@ -101,6 +101,31 @@ function posDiff(P, i) {
   return null;
 }
 
+// The P line of string i on each side, in the reference's own units, so a failure shows the two
+// glyph runs instead of a count and a string number. Ours is 26.6 fixed point at PX; the reference
+// is font units, so both sides print as gid:x:y in font units and can be read side by side.
+function ourPLine(P, i) {
+  const o = P.get(i);
+  if (!o) return 'missing';
+  return o.map(([gid, x, y]) => `${gid}:${Math.round(x * upem / (PX * 256))}:${Math.round(y * upem / (PX * 256))}`).join(' ');
+}
+
+function refPLine(i) {
+  const r = refP.get(i);
+  if (!r) return 'missing';
+  return r.map(([gid, x, y]) => `${gid}:${x}:${y}`).join(' ');
+}
+
+// The detail block for a failure: one string's two lines. Bounded, because a regression that breaks
+// every string should not print 360 pairs; the count line above it still reports all of them.
+const DETAIL_MAX = 5;
+function posDetail(P, diff) {
+  const shown = diff.slice(0, DETAIL_MAX).map((i) =>
+    `\n  string ${i}\n    ours  P ${i} ${ourPLine(P, i)}\n    ref   P ${i} ${refPLine(i)}`).join('');
+  const rest = diff.length > DETAIL_MAX ? `\n  (${diff.length - DETAIL_MAX} more differing strings not shown)` : '';
+  return shown + rest;
+}
+
 test('arabic vs HarfBuzz: glyph ids, every corpus string, strict', () => {
   const { G } = ours();
   const bad = [];
@@ -120,5 +145,8 @@ test('arabic vs HarfBuzz: positions, all 361 strings, strict', (t) => {
   // line is that rule's count, and the llvm build and the interpreter produce identical positions
   // (checked on e807b57: 0 of 343 strings disagreed between the two backends).
   t.diagnostic(`positions: ${diff.length} of 361 strings differ, ${events} glyph positions outside 0.5 px`);
-  assert.deepEqual(diff, [], `${diff.length} of 361 strings differ in position: ${diff.map((i) => i + ' (' + posDiff(P, i) + ')').join('; ')}`);
+  // The failure path prints the two P lines for the strings that differ, so the next reader sees
+  // the glyph runs rather than a count. The pass path prints only the count above - a test that
+  // prints on success is noise.
+  assert.deepEqual(diff, [], `${diff.length} of 361 strings differ in position: ${diff.map((i) => i + ' (' + posDiff(P, i) + ')').join('; ')}` + posDetail(P, diff));
 });
