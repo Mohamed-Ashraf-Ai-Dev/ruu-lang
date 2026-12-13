@@ -47,10 +47,10 @@ import shape;
 import font_plex;
 
 fn label(c: &mut gfx::Canvas, s: string, x: int32, y: int32) {
-  gfx::draw_text(c, s, x, y, 2, gfx::rgb(170, 178, 190));
+  gfx::draw_text_bitmap(c, s, x, y, 2, gfx::rgb(170, 178, 190));
 }
 fn dim(c: &mut gfx::Canvas, s: string, x: int32, y: int32) {
-  gfx::draw_text(c, s, x, y, 1, gfx::rgb(120, 128, 140));
+  gfx::draw_text_bitmap(c, s, x, y, 1, gfx::rgb(120, 128, 140));
 }
 fn frame(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32) {
   gfx::stroke_rect(c, x, y, w, h, 1, gfx::rgb(52, 58, 70));

@@ -13,7 +13,7 @@ fn main() {
   var c = gfx::new_canvas(6 * 96 + 4, 9);
   let bg = gfx::rgb(10, 12, 18);
   gfx::clear(&mut c, bg);
-  gfx::draw_text(&mut c, set, 1, 1, 1, gfx::rgb(255, 255, 255));
+  gfx::draw_text_bitmap(&mut c, set, 1, 1, 1, gfx::rgb(255, 255, 255));
   var k: int64 = 0;
   while k < n {
     let x0 = (1 + 6 * k) as int32;
