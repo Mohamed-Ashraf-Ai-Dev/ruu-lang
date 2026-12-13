@@ -18582,6 +18582,13 @@ void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) {
   unsigned char* p = g_fb + ((size_t)y * (size_t)g_fb_w + (size_t)x) * 4;
   p[0] = (unsigned char)((v >> 24) & 255); p[1] = (unsigned char)((v >> 16) & 255); p[2] = (unsigned char)((v >> 8) & 255); p[3] = (unsigned char)(v & 255);
 }
+// The one blend rule, declared here because the tables and the mix are spliced in further down this
+// translation unit (fbrow/blend_row.h) and a span is drawn before them. A declaration, not a second
+// copy: the definition stays the single static one in that header.
+static unsigned ruu_mix_channel(unsigned s, unsigned d, unsigned a);
+static unsigned char ruu_span_tab[3][256];
+static unsigned ruu_span_sr, ruu_span_sg, ruu_span_sb, ruu_span_sa;
+static int ruu_span_tab_valid = 0;
 void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
   if (!g_fb || len <= 0 || y < 0 || y >= g_fb_h) return;
   g_fb_dirty = 1;
@@ -18596,10 +18603,20 @@ void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
     for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)sr; p[1] = (unsigned char)sg; p[2] = (unsigned char)sb; p[3] = 255; p += 4; }
     return;
   }
+  if (!ruu_span_tab_valid || ruu_span_sr != sr || ruu_span_sg != sg || ruu_span_sb != sb || ruu_span_sa != sa) {
+    unsigned d = 0;
+    while (d < 256) {
+      ruu_span_tab[0][d] = (unsigned char)ruu_mix_channel(sr, d, sa);
+      ruu_span_tab[1][d] = (unsigned char)ruu_mix_channel(sg, d, sa);
+      ruu_span_tab[2][d] = (unsigned char)ruu_mix_channel(sb, d, sa);
+      d += 1;
+    }
+    ruu_span_sr = sr; ruu_span_sg = sg; ruu_span_sb = sb; ruu_span_sa = sa; ruu_span_tab_valid = 1;
+  }
   for (int64_t i = 0; i < len; i++) {
-    p[0] = (unsigned char)((sr * sa + p[0] * (255 - sa) + 127) / 255);
-    p[1] = (unsigned char)((sg * sa + p[1] * (255 - sa) + 127) / 255);
-    p[2] = (unsigned char)((sb * sa + p[2] * (255 - sa) + 127) / 255);
+    p[0] = ruu_span_tab[0][p[0]];
+    p[1] = ruu_span_tab[1][p[1]];
+    p[2] = ruu_span_tab[2][p[2]];
     p[3] = 255;
     p += 4;
   }
