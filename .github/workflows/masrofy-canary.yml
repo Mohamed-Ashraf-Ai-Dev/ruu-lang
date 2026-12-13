@@ -75,8 +75,9 @@ jobs:
             echo "::error::no cache entry for ruu-masrofy-keystore-v1 on refs/heads/masrofy-app, so the delivery signing key is gone: a build from here would generate a new key, and an APK signed with it could never update an installed app. Nothing was dispatched."
             exit 1
           fi
-          set -- $line
-          created="$1"; used="$2"
+          # read rather than `set -- $line`: the two fields are named, and an unquoted expansion here
+          # is a word-splitting accident waiting for a value with a space in it.
+          read -r created used <<< "$line"
           age=$(( ( $(date -u +%s) - $(date -u -d "$used" +%s) ) / 86400 ))
           echo "delivery keystore: created $created, last read $used, ${age} day(s) since that read"
           {

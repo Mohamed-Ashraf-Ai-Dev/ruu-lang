@@ -293,6 +293,11 @@ jobs:
         run: |
           set -euo pipefail
           want='255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com'
+          # The filter is single-quoted on purpose: $want is a jq variable bound by --arg and the shell
+          # must not expand it. shellcheck reads a $ in single quotes as an expression that never
+          # expands, which is true and is the point here, so the rule is disabled by name with the
+          # reason beside it rather than by widening the shellcheck exclusions for the whole job.
+          # shellcheck disable=SC2016
           bad=$(gh api "/repos/$GH_REPO/pulls/$PR/commits?per_page=100" \
             --jq --arg want "$want" '.[] | select((.commit.author.email != $want) or (.commit.committer.email != $want)) | "\(.sha[0:8]) author=\(.commit.author.email) committer=\(.commit.committer.email)"')
           if [ -n "$bad" ]; then
