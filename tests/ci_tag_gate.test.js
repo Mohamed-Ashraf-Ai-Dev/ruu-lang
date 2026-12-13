@@ -1,9 +1,18 @@
 // A tag push is a `push` event, and seven jobs in ci.yml are gated on the event name so that a push
 // to a branch stays cheap. Before this test existed, a tag push therefore ran none of them: v1.0.0's
-// own tag-push run skipped the test matrix, both conformance lanes, the std differential, the fuzz
-// suite, the site suite and the physics bench, and the tree that produced the tag was verified only
-// because a dispatch had happened to run on the same commit first. The distinction the repository
-// needs is tag versus branch, not dispatch versus push.
+// own tag-push run skipped the test matrix, both conformance lanes, the fuzz suite, the site suite
+// and the physics bench, and the tree that produced the tag was verified only because a dispatch had
+// happened to run on the same commit first. The distinction the repository needs is tag versus
+// branch, not dispatch versus push.
+//
+// The std differential was on that list and is deliberately off it now. It was gated to dispatch,
+// the nightly and a tag, and the verdict job did not depend on it, so neither a push nor a pull
+// request ran it and nothing read it: on 13 December 2026 the dispatch run 49083133149 was the first
+// run to execute it at that head, and it was red on three slices because the js backend could not
+// lower sdl3::. The fix is not a wider condition - a lane the verdict gate reads has to run wherever
+// that gate runs, so the job has no condition at all and the verdict job depends on it. Removing it
+// from GATED is what this test asserts: a job with no condition cannot be tag-gated, and the set
+// assertion below fails if a condition comes back without a reason being added here.
 //
 // This test reads the workflow file and evaluates each job's `if:` condition the way GitHub would for
 // a tag push and for a push to a branch, and it asserts the two answers differ in the direction that
@@ -28,7 +37,6 @@ const CI = join(root, '.github/workflows/ci.yml');
 // read green), so it runs on every event, a tag push included, and there is no condition to hold. A
 // job that gains a condition again lands in the list above by failing the set assertion below.
 const GATED = {
-  'std-differential': 'the std differential slices',
   conformance: 'conformance on node 22',
   site: 'the site suite',
   native: 'the native conformance lane',

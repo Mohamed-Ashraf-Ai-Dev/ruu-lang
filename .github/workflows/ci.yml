@@ -41,8 +41,10 @@ on:
 
 # Tag gate: a tag push runs the whole gate; a push to a branch does not.
 #
-# The eight jobs below that carry a `github.event_name` condition were gated on dispatch and schedule
-# because a push to a branch must stay cheap. A tag push is a `push` event too, so before this note
+# The seven jobs below that carry a `github.event_name` condition were gated on dispatch and schedule
+# because a push to a branch must stay cheap. The std differential used to be the eighth, and it is
+# not any more: see the note above the std-differential job for why a lane the verdict gate reads
+# cannot itself be event-gated. A tag push is a `push` event too, so before this note
 # existed a release tag ran none of them: v1.0.0's own tag-push run (47735244015) skipped test, both
 # conformance lanes, the std differential, the fuzz suite, the site suite and the physics bench, and
 # completed with those jobs skipped. The tree that produced the tag was verified only because a
@@ -268,9 +270,17 @@ jobs:
   # itself (strategy.job-total), so adding a slice is one line here and nothing else changes: a
   # count written in two places is how the next person ends up running half the names and reading
   # it as full coverage.
+  #
+  # This job has no event condition, and that is deliberate. It used to be gated to dispatch, the
+  # nightly and a tag, which meant a push and a pull request never ran it - and until run 49083133149
+  # on 13 December 2026 nothing else ran it either, because the verdict job did not depend on it. The
+  # js backend had been unable to lower sdl3::init, sdl3::quit and sdl3::driver_count for as long as
+  # that gate had existed, and every push and every pull request read green anyway. A differential
+  # nobody runs is not a differential, and a gate that reads a lane the event never starts is the
+  # same hole one level up: the verdict job now depends on this one (see its `needs`), so this job
+  # has to run wherever that gate runs, which is every event.
   std-differential:
     name: std differential ${{ matrix.slice }} of ${{ strategy.job-total }}
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -919,7 +929,7 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3]
+    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3, std-differential]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -963,6 +973,7 @@ jobs:
           kit='${{ needs['kitfont-device'].result }}'
           phys='${{ needs['physlab'].result }}'
           sdl='${{ needs['sdl3'].result }}'
+          stddiff='${{ needs['std-differential'].result }}'
           {
             echo "| what | outcome |"
             echo "| --- | --- |"
@@ -973,8 +984,9 @@ jobs:
             echo "| kitfont device artifact | $kit |"
             echo "| physlab example | $phys |"
             echo "| sdl3 archive | $sdl |"
+            echo "| std differential | $stddiff |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl"
+          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl stddiff=$stddiff"
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
@@ -1002,6 +1014,14 @@ jobs:
           fi
           if [ "$sdl" != success ]; then
             echo "::error::the sdl3 archive job did not succeed (needs.sdl3 = $sdl), so this is not a pass"
+            bad=1
+          fi
+          # The std differential is in this gate because nothing read it for as long as it existed.
+          # A skipped slice is red here like a failed one: the lane running on every event is what
+          # makes that rule safe, and a skip then means something cancelled it, not that this event
+          # is exempt.
+          if [ "$stddiff" != success ]; then
+            echo "::error::the std differential did not succeed (needs.std-differential = $stddiff), so this is not a pass"
             bad=1
           fi
           exit $bad
