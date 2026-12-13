@@ -47,6 +47,15 @@ pub struct Canvas {
   pub cy0: int32,
   pub cx1: int32,
   pub cy1: int32,
+  // THE CLIP, in 1/256 of a pixel. cx0..cy1 are the pixel bounds of the clip and stay integers, so a
+  // clip on a pixel boundary behaves exactly as it always has; these carry where the edge actually
+  // falls inside the boundary pixel, and plot() attenuates that pixel by the overlap instead of
+  // cutting it. A clip that lands mid-pixel used to discard the boundary column's coverage, which is
+  // visible as a hard cut through an anti-aliased shape.
+  pub fx0: int32,
+  pub fy0: int32,
+  pub fx1: int32,
+  pub fy1: int32,
 }
 
 fn imin(a: int32, b: int32) -> int32 {
@@ -145,13 +154,13 @@ pub fn new_canvas(w: int32, h: int32) -> Canvas {
   assert(w > 0 && h > 0 && w <= 8192 && h <= 8192);
   assert(unsafe { ruu_gfx_fb_init(w as int64, h as int64) } == 1);
   unsafe { ruu_gfx_fb_fill(255); }
-  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h };
+  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
 // A canvas that is geometry only: a full clip and no framebuffer behind it. For code that needs the
 // canvas coordinate system without drawing anything (rasterising a path into a coverage mask).
 pub fn surface_probe(w: int32, h: int32) -> Canvas {
-  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h };
+  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
 // The pixel at (x, y); 0 outside the canvas.
@@ -195,20 +204,76 @@ pub fn set_clip(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32) {
   c.cy0 = imax(y, 0);
   c.cx1 = imin(x + w, c.w);
   c.cy1 = imin(y + h, c.h);
+  c.fx0 = c.cx0 * 256;
+  c.fy0 = c.cy0 * 256;
+  c.fx1 = c.cx1 * 256;
+  c.fy1 = c.cy1 * 256;
 }
+// How much of pixel (x, y) the clip leaves, in 1/256 of the pixel: 256 for a pixel the clip covers
+// whole, less on a boundary pixel the edge falls inside. Only boundary pixels pay for it.
+fn clip_frac(c: &Canvas, x: int32, y: int32) -> int64 {
+  let px0 = (x as int64) * 256;
+  let py0 = (y as int64) * 256;
+  var xa = c.fx0 as int64;
+  if xa < px0 { xa = px0; }
+  var xb = c.fx1 as int64;
+  if xb > px0 + 256 { xb = px0 + 256; }
+  var ya = c.fy0 as int64;
+  if ya < py0 { ya = py0; }
+  var yb = c.fy1 as int64;
+  if yb > py0 + 256 { yb = py0 + 256; }
+  var ox = xb - xa;
+  var oy = yb - ya;
+  if ox < 0 { ox = 0; }
+  if ox > 256 { ox = 256; }
+  if oy < 0 { oy = 0; }
+  if oy > 256 { oy = 256; }
+  return (ox * oy) / 256;
+}
+
+// A clip whose edges land inside pixels, in 1/256 of a pixel. The integer bounds are the pixels it
+// touches; plot() carries the fraction. A program that wants a clip at 24.5 says 24 * 256 + 128.
+pub fn set_clip_fp(c: &mut Canvas, x_fp: int32, y_fp: int32, w_fp: int32, h_fp: int32) {
+  var x0 = x_fp; var y0 = y_fp;
+  var x1 = x_fp + w_fp; var y1 = y_fp + h_fp;
+  if x0 < 0 { x0 = 0; }
+  if y0 < 0 { y0 = 0; }
+  if x1 > c.w * 256 { x1 = c.w * 256; }
+  if y1 > c.h * 256 { y1 = c.h * 256; }
+  if x1 < x0 { x1 = x0; }
+  if y1 < y0 { y1 = y0; }
+  c.fx0 = x0; c.fy0 = y0; c.fx1 = x1; c.fy1 = y1;
+  c.cx0 = x0 / 256;
+  c.cy0 = y0 / 256;
+  c.cx1 = (x1 + 255) / 256;
+  c.cy1 = (y1 + 255) / 256;
+}
+
 
 pub fn clear_clip(c: &mut Canvas) {
   c.cx0 = 0;
   c.cy0 = 0;
   c.cx1 = c.w;
   c.cy1 = c.h;
+  c.fx0 = 0;
+  c.fy0 = 0;
+  c.fx1 = c.w * 256;
+  c.fy1 = c.h * 256;
 }
 
 // One pixel with coverage 0..255 over what is there.
 pub fn plot(c: &mut Canvas, x: int32, y: int32, color: uint32, cover: uint32) {
   if cover == 0 { return; }
   if x < c.cx0 || y < c.cy0 || x >= c.cx1 || y >= c.cy1 { return; }
-  unsafe { ruu_gfx_fb_set(x as int64, y as int64, blend((unsafe { ruu_gfx_fb_get(x as int64, y as int64) }) as uint32, color, cover) as int64); }
+  var cv = cover;
+  // A clip edge that falls inside a pixel attenuates that pixel instead of cutting it: the boundary
+  // carries the fraction of the pixel the clip leaves, the same rule the shape's own edges follow.
+  // Interior pixels take the branch and nothing else.
+  if x == c.cx0 || x == c.cx1 - 1 || y == c.cy0 || y == c.cy1 - 1 {
+    cv = (cover * (clip_frac(c, x, y) as uint32) + 128) / 256;
+    if cv == 0 { return; }
+  }
+  unsafe { ruu_gfx_fb_set(x as int64, y as int64, blend((unsafe { ruu_gfx_fb_get(x as int64, y as int64) }) as uint32, color, cv) as int64); }
 }
 
 pub fn clear(c: &mut Canvas, color: uint32) {
