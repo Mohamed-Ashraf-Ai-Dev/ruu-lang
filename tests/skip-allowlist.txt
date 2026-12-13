@@ -6,6 +6,19 @@
 # be missing today. A missing zig is NOT on this list on purpose - RUU_ZIG is exported to the test
 # lanes, so a zig-dependent skip means the export was lost, and that must be red.
 #
+# A MISSING PRECONDITION IS A THIRD OUTCOME WHEN THE ENVIRONMENT DOES NOT PROMISE IT, AND A FAILURE
+# WHEN IT DOES. A skip is the honest answer to "this machine cannot run it"; it is the dishonest
+# answer to "this machine was supposed to run it". On a laptop nothing promises zig, so its absence
+# is a fact about the machine: the suite names it and skips, and tests/trap_positions.test.js is the
+# shape to copy. In CI the lane exports RUU_ZIG, so its absence is a fact about the build being
+# broken, and the gate below makes it red whatever this file says.
+#
+# The third state is a RUU_ZIG that is set and does not work. Then a `skip: !process.env.RUU_ZIG`
+# guard fires as "run", and the build answers with every fix at once: `backend 'llvm' is not
+# available here: RUU_ZIG is set to '<path>', and no zig ran there: fix that path, put zig on the
+# PATH, or see docs/BACKENDS.md`. That is the best-handled of the three, because it names the path,
+# the alternative and the document.
+#
 # Every entry carries a probe, and the gate runs every probe on every invocation, whether or not any
 # lane skipped anything. A probe makes the attempt the reason says would fail - `d8 --version`,
 # `javac -version`, a Chrome binary on PATH - and the entry stands only while that attempt still
