@@ -135,6 +135,8 @@ test('a field the block filled is freed at the block end, and the undecidable sh
     // must not free it. No vec_free is emitted in this loop body, and the row reads the same at the
     // commit that added the free and at its parent - that is the veto holding.
     fresh_vec_alias: { blocks: 3, bytes: 96, out: 'acc 2000\n' },
+    // Moved 13 Dec 2026 by the shallow-clone ownership commit (`241c3e07` on
+    // `fix/clone-copy-owned`; the repo lane replays it, so the sha on that branch will differ).
     // the crash direction: the block hands the struct on and must not free it. 3.00 / 64.00 until
     // the clone's own block was released: the caller's defensive copy of mk()'s result was a block
     // nobody freed, and it was counted here as part of the leak. It is the copy's block, not the
