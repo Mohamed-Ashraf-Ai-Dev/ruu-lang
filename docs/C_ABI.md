@@ -212,6 +212,49 @@ needs one: `--sysroot=<ndk>/toolchains/llvm/prebuilt/<host>/sysroot`. The honest
 Ruu can bind a C library built against bionic declarations or an NDK sysroot, and cannot yet take
 an arbitrary C library's build as it stands.
 
+## A real library, a real build system
+
+The section above is the command. This one is what happens when the library brings its own CMake:
+libexpat 2.6.2, no shim, built for `aarch64-linux-android` by expat's own build system against the
+shared declarations and nothing else. `tools/android-cmake/` holds the three files that do it
+(`zig-android-cc`, `android-toolchain.cmake`, `build-expat-android.sh`), and
+`tests/expat_build.test.js` keeps them honest: the archive it produces links into an Android Ruu
+program, and the same source built for the host answers through the binding in a run.
+
+Five things are needed, in the order they bite, and each is a reason rather than a flag:
+
+1. `-fPIC`. The artifact Ruu links is a shared object, and an archive built without it fails at
+   link with `relocation R_AARCH64_ABS64 cannot be used against local symbol; recompile with -fPIC`.
+2. `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY`. A configure step compiles **and links** a test
+   executable by default, and there is no libc to link one against for this target - that is the
+   premise of the whole exercise. Without this every check fails and the configure dies early.
+3. `CMAKE_C_BYTE_ORDER=LITTLE_ENDIAN`. CMake's `TestBigEndian` tries to **run** a cross-compiled
+   binary. Naming the byte order takes the modern path and skips the run; without it the configure
+   stops at `no suitable type found`.
+4. Host `ar` and `ranlib`. Pointing `CMAKE_AR` at zig makes CMake invoke `zig qc`, which is not a
+   zig command; `zig ar` exists but CMake's archive rule cannot spell it.
+5. Two definitions and one edited line: `-DXML_DEV_URANDOM`, because expat refuses to build without
+   an entropy source and `/dev/urandom` is the right one on Android, and after the configure,
+   delete `#define off_t long` from the generated `expat_config.h`.
+
+The fifth is a class, not an incident, and it is worth its own paragraph. That `#define` is there
+because the check that would have found `off_t` could not link a test binary for a freestanding
+target, so expat's configure **guessed** - and the guess collides with the `off_t` the shared
+declarations already carry (`cannot combine with previous 'long long' declaration specifier`). Any
+configure-generated config header that redefines a libc type does this, and the shared set is what
+makes it visible in one line instead of three copies of the same mistake.
+
+Autotools cannot be used this way, and the reason is structural: `AC_PROG_CC` compiles and links a
+test program before anything else can be told otherwise, so a configure against a target with no
+libc stops at `configure: error: C compiler cannot create executables`. That is where expat's own
+`./configure --host=aarch64-linux-android` ends. A library that ships only autotools needs either
+an NDK sysroot or a hand-written build script.
+
+What that leaves, stated plainly: Ruu can build a C library for Android when its build system can
+be told not to link or run its test programs, and when its configure-generated config header does
+not redefine a libc type the shared declarations already carry. CMake needs one variable, one byte
+order and two host tools; autotools needs an NDK sysroot.
+
 ## Termux and Android
 Build the library for the Android target with the same toolchain
 (`zig cc -target aarch64-linux-android -fno-sanitize=undefined -c ...`), then
