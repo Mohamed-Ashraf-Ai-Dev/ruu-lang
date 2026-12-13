@@ -131,6 +131,10 @@ export const STRING_PARAM_READS = new Map([
   ['collections::map_remove', { c: 'ruu_std_map_remove', why: 'pm_remove finds the key and unlinks the node; it stores nothing of the caller key' }],
   ['collections::set_has', { c: 'ruu_std_set_has', why: 'map_search compares the key and returns a bool' }],
   ['collections::set_remove', { c: 'ruu_std_set_remove', why: 'map_search then map_remove_at; the caller key is only compared' }],
+  // json::str copies the text into the JsonValue (js_str_dup), so it keeps nothing of the caller's
+  // block and the caller may free it the moment the call returns. Before the copy this was a store:
+  // a row here would have freed a block the JsonValue still pointed at.
+  ['json::str', { c: 'ruu_std_json_str', why: 'copies the text into the JsonValue; the caller pointer is not kept' }],
   ['string::compare', { c: 'ruu_std_str_compare', why: 'compares the bytes of both arguments and returns an int' }],
   // The predicates and searches below were added on 2026-12-12, each from its C body. Every one walks
   // the bytes and returns a bool, a count or an index; none stores a pointer, and none returns one into
