@@ -24,7 +24,7 @@
 import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee, freshResultReturn } from '../../tools/leak/owned_returns.mjs';
 import { profile, ModeError } from './modes.js';
 import { writeFileSync, readFileSync, copyFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve as resolvePath, relative, dirname, basename } from 'node:path';
@@ -5184,6 +5184,30 @@ export function vendorRefusal(feature, libs, how, target) {
     ? `${feature} is not available for --target=${asked}${triple}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}).${where} Or leave ${feature.split(' ')[0]} out.`
     : `${feature} is not available on this machine: no ${libs} archive has been built for it (build it with ${how}).${where}`;
 }
+// The host framebuffer shim (fb/shim_env.c), compiled once and cached on disk by the hash of its
+// source: a host build of a gfx program links it, and a person building one should not have to know
+// that. Same flags as the CI recipe (-mcpu=baseline, so the object runs on another machine), and the
+// same object the kit suites build through tests/_shim.js.
+let SHIM_OBJ = null;
+function hostShimObject() {
+  if (SHIM_OBJ) return SHIM_OBJ;
+  const src = fileURLToPath(new URL('../../fb/shim_env.c', import.meta.url));
+  if (!existsSync(src)) throw new Error(`${src} is not in this checkout`);
+  const key = createHash('sha256').update(readFileSync(src)).digest('hex').slice(0, 16);
+  const dir = join(tmpdir(), `ruu-hostshim-${key}`);
+  mkdirSync(dir, { recursive: true });
+  const obj = join(dir, 'shim_env.o');
+  if (!existsSync(obj)) {
+    const zig = findZig();
+    const r = spawnSync(zig, ['cc', '-O2', '-mcpu=baseline', '-c', src, '-o', obj], { encoding: 'utf8' });
+    if (r.status !== 0) {
+      const why = String(r.stderr || r.error || '').trim().split('\n').slice(-3).join(' ');
+      throw new Error(`zig cc exited ${r.status}: ${why}`);
+    }
+  }
+  return (SHIM_OBJ = obj);
+}
+
 function requireVendor(ll, opts, target) {
   // Match call sites only: the module emits a `declare` line for every std native it imports,
   // so a bare `@name(` substring also matches programs that never call the native.
@@ -5219,16 +5243,22 @@ function requireVendor(ll, opts, target) {
   // wanting one. --net-allow alone is not the test; usesTls(ll) is, and it is the same test the C
   // is compiled under.
   if ((opts.netAllow ?? []).length && usesTls(ll) && !bearsslLink(opts, target, ll).length) need('net:: with TLS (--net-allow)', 'BearSSL', 'compiler/backend/vendor/bearssl/build.sh');
-  // gfx:: has no vendored archive: its framebuffer lives in fb/shim_env.c, which the kit suites
-  // link with --link. The runtime defines those symbols for android only, so on every other target
-  // a program that touches a canvas used to die in the linker with "undefined symbol:
-  // ruu_gfx_fb_init >>> referenced by program.o:(ruuf_gfx::new_canvas)" - a raw link error that
-  // says nothing about the shim, on the one path a person takes when they build an example from a
-  // fresh checkout. Refuse it here instead, with the command that fixes it.
+  // gfx:: has no vendored archive: its framebuffer lives in fb/shim_env.c, which the runtime defines
+  // for android only. On every other target a program that touches a canvas used to die in the
+  // linker with "undefined symbol: ruu_gfx_fb_init >>> referenced by program.o:(ruuf_gfx::new_canvas)",
+  // and then it refused the build and told the reader to compile the shim themselves - five lines of
+  // shell in front of the one thing a person wants to do with a drawing program, look at the frame.
+  // The compiler knows where the shim is and which zig builds it, so it builds it: cached by the
+  // source's hash, built once per checkout, no flag. --link still wins when it is given, and the
+  // message survives as the thing thrown when the shim itself cannot be built.
   const usesGfxFb = /\bcall\s[^\n]*@ruu_gfx_fb_/.test(ll);
   if (usesGfxFb && !(target && target.kind === 'android') && !(opts.link ?? []).length) {
-    throw new UnsupportedByBackend('llvm', null,
-      'this program draws through gfx::, and the framebuffer it draws into is not part of the runtime for this target: pass --link=<libshimenv.a> built from fb/shim_env.c (zig cc -O2 -mcpu=baseline -c fb/shim_env.c && ar rcs libshimenv.a shim_env.o). A program that does not touch gfx:: needs neither.');
+    try {
+      opts.link = [hostShimObject()];
+    } catch (e) {
+      throw new UnsupportedByBackend('llvm', null,
+        `this program draws through gfx::, and its framebuffer (fb/shim_env.c) could not be built here: ${e.message}. Build it yourself and pass --link=<libshimenv.a> (zig cc -O2 -mcpu=baseline -c fb/shim_env.c && ar rcs libshimenv.a shim_env.o). A program that does not touch gfx:: needs neither.`);
+    }
   }
 }
 // A build that fails must not delete the IR that explains why. The IR lives in a temporary directory that
@@ -12139,7 +12169,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
+export const llvmInternals = { Generator, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
