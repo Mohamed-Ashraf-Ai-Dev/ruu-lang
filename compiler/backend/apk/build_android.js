@@ -956,10 +956,12 @@ function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, k
   // the two writers could disagree and only the APK would notice: an AAB whose base module lost the
   // data would install and then fail on a device, which looks like the app's fault and not the
   // build's.
-  if (assetsDir) {
-    const aabCheck = verifyProjectAssets(payload, assetsDir, 'base/assets/');
-    if (aabCheck.count) log?.(`assets: ${aabCheck.count} file(s) in the AAB base module, checked in both directions`);
-  }
+  // Unconditional, like the APK's. Guarded on `assetsDir` this would be a check that silently does
+  // nothing for any call path that omits it, which is the divergence the call exists to prevent: the
+  // APK would still check and the bundle would not. With no directory there is no project file to
+  // expect, and a base/assets/ name that is not one of the build's own markers still fails.
+  const aabCheck = verifyProjectAssets(payload, assetsDir, 'base/assets/');
+  if (aabCheck.count) log?.(`assets: ${aabCheck.count} file(s) in the AAB base module, checked in both directions`);
   const ksPath = keystorePath ?? keystoreDefaultPath();
   const alias = keyAlias ?? 'release';
   if (!existsSync(ksPath)) throw new Error(`release-aab needs a signing key: no keystore at ${ksPath}. Run \`ruu keygen --out=${ksPath} --alias=${alias} --cn="Your Name"\` or pass --keystore/--key-alias/--keystore-pass-file`);
