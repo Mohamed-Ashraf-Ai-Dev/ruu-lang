@@ -44,14 +44,18 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 function ensureArchive(a) {
   const path = join(VENDOR, a.archive);
   const sources = [join(VENDOR, 'build.sh')];
-  for (const d of ['src', 'inc', 'shim']) {
+  // The libc declarations this archive is built against now live in the one shared bionic set, not
+  // in a per-library shim/, so the shared set is the input to watch: a change there changes the
+  // archive exactly as a change in src/ or inc/ does.
+  const BIONIC = join(VENDOR, '..', 'bionic', 'include');
+  for (const d of [join(VENDOR, 'src'), join(VENDOR, 'inc'), BIONIC]) {
     const walk = (p) => {
       for (const e of readdirSync(p, { withFileTypes: true })) {
         const f = join(p, e.name);
         if (e.isDirectory()) walk(f); else sources.push(f);
       }
     };
-    walk(join(VENDOR, d));
+    walk(d);
   }
   const newest = Math.max(...sources.map((f) => statSync(f).mtimeMs));
   if (!existsSync(path) || statSync(path).mtimeMs < newest) {
