@@ -65,6 +65,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SHAPES } from './leak/shapes.mjs';
+import { judge, exactFreed, sgn, exactNum } from './leak/verdict.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const src = join(root, 'examples/leak/leakcheck.ruu');
@@ -192,7 +193,6 @@ function exact(cmd, args) {
   };
 }
 
-const sgn = (v) => (typeof v === 'number' && v > 0 ? `+${v}` : String(v));
 const rows = [];
 for (const b of BACKENDS) {
   if (only && b.name !== only) continue;
@@ -295,33 +295,24 @@ if (json) {
     // node's heap, which grows lazily and is collected later, so it is an upper bound and never a
     // pass or a failure. The exact wasm figure is tests/wasm_leak.test.js, which reads the wasm heap.
     const exact = r.instrument === 'exact counter';
-    // FULL PRECISION, not two places: String() round-trips the exact double, so a residual of 0.000004
-    // prints as 0.000004 and a smaller one prints in exponent form - never as 0.00 beside a verdict that
-    // says LEAK. Declared here because the verdict chain below uses it.
-    const exactNum = (v) => String(v);
     // Pair equality, not a slope and not a bar: a shape that retains nothing reports the SAME
     // [blocks, bytes] at n and at 2n, because every constant cancels exactly and only a
     // per-iteration term survives. There is no number to derive and no threshold to move.
-    const exactFreed = exact && r.blocksPer === 0 && r.bytesPer === 0;
+    // Named apart from the imported exactFreed(r): this one also says the row was judged by the exact
+    // counter at all, and shadowing the import made the shared judge unreachable at runtime.
+    const pairIsZero = exact && exactFreed(r);
     const rssGrew = r.perIter > threshold;
     const result = !exact ? (r.backend === 'llvm' ? `NOT A MEASUREMENT: ${String(r.exactErr || 'no exact reading').slice(0, 160)}` : 'upper bound (node GC)')
       : r.exactErr ? `COULD NOT MEASURE EXACTLY: ${r.exactErr}`
       : r.ran === false ? `THE SHAPE DID NOT RUN (its last line was "${r.tail}")`
       : (r.expect === 'leak' && r.kind !== 'bounded' && r.baselineBlocks !== null && r.baselineBlocks < (r.rowN || n) * 0.5)
         ? `THE SHAPE DID NOT RUN (only ${r.baselineBlocks} blocks live at n=${n}: a shape leaking 1 block per iteration holds about n)`
-      : r.expect === 'freed'
-        ? (!exactFreed ? `LEAK (exact counter): ${sgn(r.exactDeltaBlocks)} blocks and ${sgn(r.exactDeltaBytes)} bytes between n=${r.rowN} and 2n, i.e. ${exactNum(r.blocksPer)} blocks/call and ${exactNum(r.bytesPer)} B/call`
-          : rssGrew ? 'zero (RSS grew - witness only, see the note below)'
-          : 'zero')
-      : r.kind === 'bounded'
-        ? (r.boundedBytes === null ? 'COULD NOT MEASURE EXACTLY'
-          : r.boundedBytes > r.capBytes ? `LEAK OVER ITS CAP (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`
-          : `bounded, declared (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`)
-      : (r.expect === 'leak' || r.expect === 'retained')
-        ? (r.bytesPer < r.floor || r.blocksPer < r.floorBlocks
-          ? (r.expect === 'leak' ? `LEAK MISSING (under its ${r.floor} floor)` : `RETENTION LOST (under its ${r.floor} floor)`)
-          : (r.expect === 'leak' ? `leak, declared (floor ${r.floor})` : `retained, declared (floor ${r.floor})`))
-      : 'unknown expectation';
+      // THE VERDICT ITSELF LIVES IN tools/leak/verdict.mjs, because tools/leak-gate.mjs judges the same
+      // rows from this tool's JSON and the two copies had already drifted. What stays here is the one
+      // thing only this tool knows: peak RSS beside a zero row, which is a witness and not a verdict.
+      : r.kind === 'bounded' && r.boundedBytes === null ? 'COULD NOT MEASURE EXACTLY'
+      : r.expect === 'freed' && pairIsZero && rssGrew ? 'zero (RSS grew - witness only, see the note below)'
+      : judge(r);
     const ex = (v) => (v === null || v === undefined ? '       n/a' : v.toFixed(2).padStart(10));
     const live = typeof r.exactLive === 'number' ? String(r.exactLive) : '-';
     const load = typeof r.exactLoad === 'number' ? r.exactLoad.toFixed(3) : '-';
