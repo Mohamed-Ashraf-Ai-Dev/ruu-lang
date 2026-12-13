@@ -10,10 +10,26 @@ name: masrofy reproducibility canary
 # only thing that would notice, which is why it prints the runner image and the NDK version beside
 # the sha: without those two, the first toolchain change would read as a reproducibility failure.
 #
-# The delivery is built on masrofy-app, not here: the release keystore lives in the Actions cache
-# keyed by branch, so a build anywhere else signs with a different key and would make the user
-# uninstall first. So this workflow dispatches masrofy.yml ON that branch with the pinned commit and
-# the pinned sha256, and masrofy.yml's own expect_sha256 assertion is the check - no new script.
+# WHAT IS PINNED, AND WHAT IS NOT. The input is DELIVERY_COMMIT below: it is dispatched as build_ref
+# and masrofy.yml fetches that commit and checks it out explicitly, so the canary cannot drift even if
+# somebody pushes to the branch it dispatches on. The branch (masrofy-app) is NOT an input - it is a
+# cache scope and a workflow source, and it exists for one mechanical reason: the release keystore
+# lives in the Actions cache, caches are scoped by branch, and a build that cannot restore that
+# keystore signs with a different key and produces different bytes. The branch is cut at b0ba4e7e and
+# is never pushed to again; what it builds is DELIVERY_COMMIT, whatever that branch's tip says. That
+# is also why the branch is a branch and not a tag: a tag ref cannot restore a branch-scoped cache.
+#
+# THE BASELINE MAY MOVE EXACTLY ONCE, AND ONLY WHEN THE CACHE SCOPE MOVES. The claim this canary
+# makes is not "this sha is the truth" but "the same source plus the same key gives the same bytes",
+# and that is proved by measuring a baseline once and rebuilding it on different runner instances from
+# then on. A new cache scope would mean a new keystore and therefore a new baseline, once. The
+# baseline below (065230eb) was measured on this branch, in run 49003204078, and it has not moved
+# since; any other move of DELIVERY_SHA256 is the defect this canary exists to find, not a number to
+# update. A canary whose baseline is easy to refresh is not a canary; it is a nightly that says yes.
+#
+# The keystore this depends on exists in exactly one place: the Actions cache entry for
+# ruu-masrofy-keystore-v1 on this branch. Cache entries are deleted after seven days without a read,
+# and a new key can never be derived, so this canary's nightly read is also what keeps the key alive.
 on:
   schedule:
     # Daily, 04:17 UTC - after the nightly suite, and at a minute that is not on the hour so it does
