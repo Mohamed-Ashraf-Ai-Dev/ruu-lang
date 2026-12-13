@@ -22,7 +22,7 @@ test('extern declarations and call sites are type checked',()=>{
 });
 test('missing hosts, thrown errors, promises and invalid returns become located traps',()=>{
  for(const host of ['', 'f:()=>{throw Error("private");}', 'f:()=>1.5', 'f:()=>Promise.resolve(1)', 'f:()=>2147483648']){
-  const r=run('extern "js" fn f()->int32;fn main(){print(to_string(f()));}',host);assert.equal(r.status,1,r.stderr);assert.match(r.stderr,/:1:53: runtime error \[host\]/);assert.doesNotMatch(r.stderr,/TypeError|private|at hostCall/);
+  const r=run('extern "js" fn f()->int32;fn main(){print(to_string(f()));}',host);assert.equal(r.status,1,r.stderr);assert.match(r.stderr,/:1:54: runtime error \[host\]/);assert.doesNotMatch(r.stderr,/TypeError|private|at hostCall/);
  }
 });
 test('callbacks remain callable after main with shared mutable captures',()=>{
@@ -60,7 +60,7 @@ test('host float negative zero follows JS float formatting',()=>{
  const r=run('extern "js" fn f()->float64;fn main(){print(to_string(f()));}','f:()=>-0');assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'0.0\n');
 });
 test('host traps name the caller line rather than extern declaration',()=>{
- const r=run('extern "js" fn f()->int32;\nfn main(){\n print(to_string(f()));\n}','f:()=>1.5');assert.equal(r.status,1);assert.match(r.stderr,/:3:18: runtime error \[host\]/);
+ const r=run('extern "js" fn f()->int32;\nfn main(){\n print(to_string(f()));\n}','f:()=>1.5');assert.equal(r.status,1);assert.match(r.stderr,/:3:19: runtime error \[host\]/);
 });
 test('negative zero agrees between interpreter and JS without changing the ABI',()=>{
  const {file,out}=build('fn main(){print(to_string(-0.0));}');
