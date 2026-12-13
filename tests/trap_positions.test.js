@@ -28,7 +28,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { stripWarnings } from './strip_warnings.mjs';
-import { llvmInternals } from '../compiler/backend/llvm.js';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 const SCOPE = process.env.RUU_TRAP_SCOPE ?? '';
 const DISCOVER = SCOPE !== '';
@@ -50,8 +50,10 @@ const BACKENDS = ['js', 'llvm', 'wasm'];
 // says how many did not run. ci.yml has its own step asserting the toolchain is there, so the
 // absence is caught once, loudly, in the place that is supposed to guarantee it, instead of here as
 // forty reds that describe a broken machine as broken code.
-const ZIG = llvmInternals.findZig();
-const NO_ZIG = ZIG ? false : 'zig not found (set RUU_ZIG or put zig on PATH): this backend did not run';
+// The rule and the reason text live in tests/helpers/toolchain.js, so every suite that asks this
+// question asks it once: a laptop names the absence and skips, and CI reds through
+// tools/skip-gate.mjs, which fails a lane for any skip it did not allow.
+const NO_ZIG = skipWithoutZig();
 const LOCATED = /^(.*?):(\d+):(\d+): (runtime error .*)$/;
 // A built binary cannot be handed a capability at run time the way `ruu run --cap=` can, so its
 // capability trap says it was built without the capability and how to rebuild. That one sentence
