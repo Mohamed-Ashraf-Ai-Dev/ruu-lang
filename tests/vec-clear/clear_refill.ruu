@@ -1,0 +1,27 @@
+struct Man { pos: Vec<float64>, vel: Vec<float64>, frc: Vec<float64> }
+fn mk(x: float64) -> Man {
+  var p: Vec<float64> = Vec::new(); p.push(x); p.push(x + 1.0);
+  var v: Vec<float64> = Vec::new(); v.push(x);
+  var f: Vec<float64> = Vec::new(); f.push(x);
+  return Man { pos: p, vel: v, frc: f };
+}
+fn main() {
+  var mans: Vec<Man> = Vec::new();
+  var round: int64 = 0;
+  var acc: float64 = 0.0;
+  while round < ROUNDS {
+    mans.clear();
+    var i: int64 = 0;
+    while i < 200 {
+      mans.push(mk(1.0));
+      i += 1;
+    }
+    var j: uint64 = 0;
+    while j < mans.len() {
+      acc = acc + mans[j as uint64].pos[0] + mans[j as uint64].vel[0] + mans[j as uint64].frc[0];
+      j += 1;
+    }
+    round += 1;
+  }
+  print(to_string(acc));
+}
