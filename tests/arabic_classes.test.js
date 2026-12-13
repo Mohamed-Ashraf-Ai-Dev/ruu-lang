@@ -14,8 +14,10 @@ import { spawnSync } from 'node:child_process';
 // what HarfBuzz makes of the same face and the same string.
 //
 //   MARKLIG  rlig, type 4 ligature, LookupFlag 16 UseMarkFilteringSet with kasra in the set - the
-//            arrangement Scheherazade New's lookup 25 uses. Beh + kasra + shadda must come out as
-//            beh + shadda_kasra: HarfBuzz reorders the marks to shadda-then-kasra and ligates them.
+//            arrangement Scheherazade New's lookup 25 uses. This is a PARITY case: with the filtering
+//            set present HarfBuzz leaves beh, shadda, kasra too, so the expectation is that both
+//            shapers agree, not that a ligature appears. The red case for the real font's failure is
+//            NOT reproduced here; see the note at the end of this file.
 //   CALT     calt reaching a type 2 multiple substitution that appends a kashida glyph - the shape
 //            of Scheherazade's lookup 97 under calt's context lookups. Beh + mark must gain the
 //            kashida. This case covers that one nested path only: calt also reaches lookups that
@@ -97,14 +99,20 @@ function run() {
   } finally { rmSync(d, { recursive: true, force: true }); }
 }
 
+// NOT COVERED HERE, deliberately: on the real Scheherazade face our shaper leaves the shadda-kasra
+// pair unligated where HarfBuzz forms uni0651064E (ours 308 1348 1342 against HarfBuzz 1674 308). Two
+// synthetic faces meant to reproduce it did not: one had no GDEF mark set at all (HarfBuzz ligated,
+// we did not - the fixture was the difference), and with the set present both shapers decline. So the
+// real cause is still unfound and no case here claims to cover it.
 test('rlig: a mark ligature under UseMarkFilteringSet (lookup 25 shape)', () => {
   const want = expected().MARKLIG;
   const have = run().MARKLIG;
   assert.ok(have, 'the probe printed no MARKLIG line');
   // logical order on both sides
   assert.deepEqual(have, want,
-    `beh + kasra + shadda: HarfBuzz makes [${want.join(' ')}] (beh, shadda_kasra) in logical order; ` +
-    `we make [${have.join(' ')}]. A shaper that skips the ligature leaves both marks, 1 2 3.`);
+    `beh + kasra + shadda: HarfBuzz makes [${want.join(' ')}] in logical order; we make ` +
+    `[${have.join(' ')}]. With kasra in the lookup's mark filtering set both shapers leave the two ` +
+    `marks, so agreement here means our filtering matches HarfBuzz's, not that a ligature fired.`);
 });
 
 test('calt: a type 2 multiple substitution that appends a kashida (lookup 97 shape)', () => {
