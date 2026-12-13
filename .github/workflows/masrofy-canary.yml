@@ -55,6 +55,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
+      # THE KEY THIS CANARY PROVES THE BYTES OF LIVES IN EXACTLY ONE PLACE: a cache entry scoped to the
+      # branch the delivery is built on. Cache entries are deleted after seven days without a read, and
+      # a new key can never be derived, so an ABSENT entry means the app's signing identity is gone - a
+      # build would generate a fresh key and no installed app could ever be updated again. Failing here,
+      # before the dispatch, names the cause instead of a sha and costs no build.
+      # A growing AGE is a different fact: this canary's own nightly read is what resets the clock, so
+      # an old entry means the canary has stopped running. That warns rather than blocks, because an old
+      # entry is a signal about this job, not a reason to block a landing.
+      - name: The delivery key must still be in the cache, and say how old it is
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          line=$(gh api "/repos/$GH_REPO/actions/caches?key=ruu-masrofy-keystore-v1&per_page=100" \
+            --jq '.actions_caches[] | select(.ref == "refs/heads/masrofy-app") | "\(.created_at) \(.last_accessed_at)"' | head -1)
+          if [ -z "$line" ]; then
+            echo "::error::no cache entry for ruu-masrofy-keystore-v1 on refs/heads/masrofy-app, so the delivery signing key is gone: a build from here would generate a new key, and an APK signed with it could never update an installed app. Nothing was dispatched."
+            exit 1
+          fi
+          set -- $line
+          created="$1"; used="$2"
+          age=$(( ( $(date -u +%s) - $(date -u -d "$used" +%s) ) / 86400 ))
+          echo "delivery keystore: created $created, last read $used, ${age} day(s) since that read"
+          {
+            echo "### delivery keystore"
+            echo ""
+            echo "last read ${age} day(s) ago, at $used (GitHub deletes cache entries after seven days without a read)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$age" -ge 5 ]; then
+            echo "::warning::the delivery keystore was last read ${age} days ago, and GitHub deletes cache entries after seven days without a read. This canary's nightly read is what resets that clock, so an age this high means the canary itself has stopped running."
+          fi
+
       - name: Dispatch the delivery rebuild on masrofy-app
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
