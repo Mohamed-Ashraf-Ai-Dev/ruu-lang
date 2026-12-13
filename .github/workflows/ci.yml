@@ -58,6 +58,11 @@ on:
 
 permissions:
   contents: read
+  # Read-only, and only for the identity check below: it lists this pull request's commits
+  # through the API rather than through git, because a pull_request checkout is depth 1 and
+  # carries one commit - the merge commit - so a `git log` over the branch would either need a
+  # full clone or silently check nothing.
+  pull-requests: read
 
 # The group carries the event kind, so an event can only ever reach a run of its own kind on its own
 # ref. One cancellation is right and the rest are not:
@@ -270,6 +275,33 @@ jobs:
           set -euo pipefail
           export PATH="$RUNNER_TEMP/shellcheck-v0.10.0:$PATH"
           "$RUNNER_TEMP/actionlint" -no-color .github/workflows/*.yml
+
+      # THE IDENTITY IS CHECKED, NOT REMEMBERED. Every commit this repository lands must read
+      # "Mohamed Ashraf <255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com>" in BOTH the author
+      # and the committer column; his personal address must never appear in either. Until 13 December
+      # 2026 that was a rule people followed, which means it was a rule that could be forgotten - and
+      # a lane's bundle arrived with a placeholder identity more than once.
+      # It reads the commits through the API rather than through git: a pull_request checkout is depth
+      # 1 and holds one commit, the merge commit, whose author is GitHub, so a `git log` here would
+      # either need a full clone or check nothing at all while looking green.
+      - name: Every commit in this pull request carries the noreply identity
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          want='255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com'
+          bad=$(gh api "/repos/$GH_REPO/pulls/$PR/commits?per_page=100" \
+            --jq --arg want "$want" '.[] | select((.commit.author.email != $want) or (.commit.committer.email != $want)) | "\(.sha[0:8]) author=\(.commit.author.email) committer=\(.commit.committer.email)"')
+          if [ -n "$bad" ]; then
+            echo "::error::these commits do not carry the noreply identity, so they are not landable:"
+            printf '%s\n' "$bad"
+            echo "the rule is Mohamed Ashraf <$want> on BOTH the author and the committer column, and never a personal address"
+            exit 1
+          fi
+          echo "every commit in this pull request carries the noreply identity"
 
   # std_differential runs about 130 s whole, which is longer than a job should pay for one suite.
   # The suite takes RUU_STD_DIFF_SLICE=i/n and splits its names by index over one list, so the
