@@ -134,18 +134,30 @@ cold_run() { # apk sha label n
   ondev_sha=$(adbt exec-out cat "$ondev" 2>/dev/null | sha256sum | cut -d' ' -f1)
   [ "$ondev_sha" = "$sha" ] || fail "the package on the device is sha256 $ondev_sha, but this launch is meant to measure $sha ($label), so the install did not replace the other build and any figure here would belong to the wrong APK"
   echo "cold start: $label launch $n device bytes verified, on-device $ondev sha256 $ondev_sha" >> "$SHOTS/cold-$tag-identity.txt"
-  adbt logcat -c >/dev/null 2>&1 || true
+  adbt logcat -b all -c >/dev/null 2>&1 || true
   adbt shell am force-stop "$PKG" >/dev/null 2>&1 || true
   start_out=$(adbt shell am start -W -n "$PKG/$ACT" 2>&1) || true
+  # THE LAUNCH'S OWN PID, BEFORE THE LINE IS READ. Run 49081878674 printed A and B identical to the
+  # millisecond on launches 2 and 3, which two different binaries cannot do: the buffer still held the
+  # previous launch's open_ms line, so the reader returned the other build's number and the comparison
+  # said nothing. The line is taken only from this launch's process now, and a capture with no line from
+  # that pid is refused rather than read as a fast start.
+  pid=""; _i=0
+  while [ "$_i" -lt 20 ]; do
+    pid=$(adbt shell pidof "$PKG" 2>/dev/null | tr -d '\r' | head -1)
+    [ -n "$pid" ] && break
+    sleep 0.5; _i=$((_i+1))
+  done
+  [ -n "$pid" ] || fail "the $label launch never produced a pid for $PKG, so no line in the buffer can be tied to it"
   printf '%s\n' "$start_out" > "$SHOTS/cold-$tag-start.txt"
   f="$SHOTS/cold-$tag-logcat.txt"
   local deadline=$(( $(date +%s) + WAIT_SECONDS ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    adbt logcat -d > "$f" 2>&1 || true
+    adbt logcat -d 2>/dev/null | tr -d '\r' | grep -E " +$pid +[0-9]+ I ruu " > "$f" || true
     grep -q 'masrofy open_ms ' "$f" && break
     sleep 1
   done
-  adbt logcat -d > "$f" 2>&1 || true
+  adbt logcat -d 2>/dev/null | tr -d '\r' | grep -E " +$pid +[0-9]+ I ruu " > "$f" || true
   # THE RAW LINE AND THE PARSED VALUE. The first version passed the captured output to sed as if it were a
   # file name, so every launch printed "TotalTime not printed" and the parse was never exercised; the run's
   # log carried "sed: can't read Starting: Intent ..." instead of a number. The capture is piped now, and
