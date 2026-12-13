@@ -9841,9 +9841,16 @@ FnGen.prototype.exprInner = function (e) {
         // postconditions, shield wipes and exit frees - a bare `ret` skipped all three.
         this.retValue(v, e);
         this.startBlock(okB);
+        // The box is consumed here: on the Ok edge its payload has been read out and nothing else
+        // holds the 16-byte block, so it is released at this point - after the payload load, because
+        // a scalar payload lives INSIDE the box and reading it after the free would read freed memory.
+        // Only a FRESH call's box: `let res = f(); res?` is a binding's box, freed where the binding
+        // dies, and freeing it here as well would be a double free.
+        const freeBox = isFreshResultCall(this.g, { ...e.operand, ty: v.ty });
         const pt = enumI.variants[okIdx].types[0];
         if (pt && pt.k === 'unit') {
           // Result<()>: Ok carries nothing to read.
+          if (freeBox) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
           this.br(joinB);
           this.startBlock(joinB);
           return new V('void', 'void', 'unit', pt);
