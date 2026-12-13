@@ -163,6 +163,132 @@ On native targets the runtime allocates through libc, so a buffer a C library al
 with `free()` normally, and a C library built with the same toolchain shares one allocator with the
 program.
 
+## Four traps, and what actually happens
+
+The boundary is `unsafe` for a reason: the compiler checks the shape of the declaration and nothing
+about what the C side does with it. These four are the ones a person hits, each run on this tree,
+with the command that shows it. They are open defects in this version, not documented features, so
+the page says what happens today rather than what should.
+
+### 1. A C function that returns a borrowed string
+
+A `string` result is a `char*` that C allocated and Ruu adopts, and Ruu frees it with `free()`. A C
+function that returns a pointer it does not own - a static buffer, a literal, a pointer into
+something else - is freed anyway:
+
+```c
+const char* borrowed(void) { static char buf[16]; strcpy(buf, "borrowed"); return buf; }
+```
+
+```ruu check
+extern "C" fn borrowed() -> string;
+
+fn main() {
+  unsafe {
+    print(borrowed());
+    print("after the call");
+  }
+}
+```
+
+Built and run on the `llvm` backend with that library linked, the program dies at the free:
+
+```text
+free(): invalid pointer
+```
+
+```text
+exit status 134
+```
+
+There is no diagnostic and no build warning: the declaration is well formed and the C side did what
+it was written to do. **What to do:** return memory from `malloc` (or `strdup`) when the result is a
+`string`, or return a length out-parameter and copy the bytes on the Ruu side.
+
+### 2. A buffer with NUL bytes comes back truncated
+
+A `string` result is read as a NUL-terminated C string, so a buffer with an embedded NUL is cut at
+the first one, silently. This C function writes four bytes, `a`, NUL, `b`, NUL:
+
+```c
+const char* with_nul(void) {
+  char* p = malloc(4);
+  p[0] = 'a'; p[1] = 0; p[2] = 'b'; p[3] = 0;
+  return p;
+}
+```
+
+```ruu check
+extern "C" fn with_nul() -> string;
+
+fn main() {
+  unsafe {
+    let s = with_nul();
+    print(to_string(string::byte_len(s)));
+    print(s);
+  }
+}
+```
+
+It prints `1` and `a`, and exits 0: four bytes in, one byte out, nothing said.
+
+**What to do:** `string` is for text. For a buffer that may contain NUL, pass a length out-parameter
+(`int64_t*`) and read the bytes with `ffi::` or a `bytes` shape, and do not route binary data
+through a `string` result.
+
+### 3. `binary::to_utf8` traps on one backend and not the other
+
+The same byte sequence that is a legal `string` on the interpreter is a trap on `llvm`, because a
+native string cannot carry a NUL:
+
+```ruu
+fn main() {
+  let b = binary::concat(binary::from_utf8("a"), binary::zero(1));
+  match binary::to_utf8(b) {
+    Ok(s) => { print("ok, " + to_string(string::byte_len(s)) + " byte(s)"); }
+    Err(e) => { print("err " + e.code); }
+  }
+}
+```
+
+```text
+ok, 2 byte(s)
+```
+
+That is the interpreter. Built with `--backend=llvm` and run, the same program stops:
+
+```text
+nul_utf8.ruu:3:9: runtime error [std] binary::to_utf8: a NUL character in a string is not supported on this backend
+```
+
+```text
+exit status 1
+```
+
+**What to do:** do not treat a NUL-containing byte sequence as text. Keep it in `bytes` and pass
+those bytes across the boundary by pointer and length. A program that must behave the same on every
+backend has to assume `to_utf8` can refuse.
+
+### 4. The Android toolchain ships no bionic headers
+
+`zig cc -target aarch64-linux-android` has no Android system headers, so a C library that includes
+any of them does not compile for the target:
+
+```sh
+$ zig cc -target aarch64-linux-android -c hdr.c -o hdr.o
+```
+
+```text
+hdr.c:1:10: fatal error: 'stdio.h' file not found
+```
+
+The runtime itself gets around this by declaring the few bionic functions it calls by hand
+(`malloc`, `memcpy`, `strlen`, `snprintf`, `__android_log_write` and the rest, listed in
+`docs/BACKENDS.md`). A library you want on Android has to do the same: declare the functions it uses
+in a header of its own, with no `#include` of a system header, and compile it with
+`-fno-sanitize=undefined` as the cross-compiling section below shows. There is no flag that adds the
+missing headers.
+
 ## A library chosen at run time
 
 `ffi::open` loads a library while the program runs, and `ffi::sym` finds a symbol in it:
