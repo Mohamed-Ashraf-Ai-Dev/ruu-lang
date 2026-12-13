@@ -32,6 +32,32 @@
   - Neither spelling carries a length, so a return that can contain a NUL byte inside its
     bytes is still truncated at the first NUL: use a struct or an out-parameter shape for
     binary results.
+- An out parameter: `&mut int64` (or `&int64`) crosses as a C `int64_t*`. The argument must be a
+  mutable local, and the local IS the slot C writes: there is no copy back, so there is no window
+  where the two disagree. The write is unconditional on the normal return path - a C function that
+  does not write leaves the local as it was, and one that writes on an error path has already
+  written. `let` is refused (E0300), the same local twice in one call is refused (E0702), and a
+  live shared borrow at the call is refused (E0702): those are the language's own borrow rules
+  reaching the boundary, not a special case for C. A struct field or a Vec element is not an out
+  parameter yet and is refused at build with a message that names it - only a local is wired,
+  because a field lives inside a block the call itself can move, grow or free.
+- A `bytes` parameter crosses like a `string` one, pointer and byte length, but the length is the
+  block's own and not a strlen, so a payload with NUL bytes arrives whole. An empty block passes a
+  valid pointer with a length of 0, never a null: libraries that assert or memcpy on the pointer do
+  not all accept a null even at length zero, and the binding author should not have to find out.
+- A buffer return must carry its length: `-> owned bytes(len)` or `-> borrowed bytes(len)`, where
+  `len` names an `&int64` parameter of the same declaration that the C side writes the byte count
+  into. A bare `-> bytes` is refused, because a `char*` carries no length and, unlike `string`, it
+  cannot fall back on a NUL terminator. The copy takes exactly the length C wrote, never strlen.
+  The ABI carries that parameter's POSITION, not its name: the call site knows the declaration's
+  order, and the caller's local has a name of its own. A negative length, and a null pointer with a
+  non-zero length, are located `[extern]` traps before any block is built; a null with length 0 is
+  a legitimate empty result.
+- A `string` return still truncates at the first NUL byte, and always will, because a Ruu string
+  cannot hold one: the bytes after it are lost silently, with exit 0. Use `bytes` whenever the
+  payload may contain a NUL - compressed data, a hash, an image, a protobuf, anything that is not
+  text. `bytes` is not "the safer string"; it is the one that carries a length.
+
 - A callback parameter is a top-level `fn` with 0 to 3 parameters, each bool, a fixed-width
   integer, float32, float64 or string, returning unit or one of those scalars (no string
   result). It crosses as a plain C function pointer through a small generated thunk; a
