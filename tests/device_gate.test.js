@@ -1,7 +1,13 @@
-// The device gate decides whether a device run lets a release through, and it has four answers:
+// The device gate decides whether a device run lets a release through, and it has five answers:
 // GREEN measured and passed, INVALID the emulator refused and we make no claim, RED measured and the
-// product failed, PRECONDITION our own wiring was wrong so nothing was measured. Only the first two
-// may pass, and INVALID must never be reported as if it were a green.
+// product failed, PRECONDITION our own wiring was wrong so nothing was measured, and UNPROVEN
+// measured with at least one row that could not be proven and is not on the expected-unproven
+// ledger. Only the first two may pass, and INVALID must never be reported as if it were a green.
+//
+// UNPROVEN exists because the gate reads ONE WORD: a run with unproven rows and no failures wrote
+// GREEN and passed, so the counts beside the word were readable by a person and invisible to the
+// machine. The word is the row-level word for the same meaning, so a reader does not have to learn
+// that two names mean one thing.
 //
 // Two things are under test, and neither is a copy of the thing it tests:
 //  - the mapping in .github/workflows/ci.yml, run from the exact text between its BEGIN and END
@@ -63,6 +69,13 @@ test('INVALID passes the gate, and says in words that it measured nothing', () =
   assert.match(r.summary, /Device gate: INVALID/);
   assert.match(r.summary, /makes no claim about the product/);
   assert.match(r.summary, /not a green measurement/);
+});
+
+test('UNPROVEN fails the gate, because a hole with no owner is not a pass', () => {
+  const r = runGate('UNPROVEN 2 device script(s) ran; checks=9 pass=8 fail=0 skip=0 unproven=1 unproven_rows:sound:no-summary-line');
+  assert.equal(r.code, 1, `UNPROVEN must fail the gate; it exited ${r.code}`);
+  assert.match(r.summary, /Device gate: UNPROVEN/);
+  assert.match(r.summary, /not on the expected-unproven ledger/);
 });
 
 test('RED fails the gate', () => {
