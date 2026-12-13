@@ -25,8 +25,12 @@ fn vecint(n: int32) {
 
 // Freed: a string built by a concat and compared right away.
 fn string(n: int32) {
-  let s = "left" + "right";
-  if s == "leftright" { }
+  // THE INPUT COMES FROM A RUNTIME VALUE ON PURPOSE. With two literals the concat was folded before
+  // codegen and the shape allocated NOTHING per iteration - measured: 13 allocations for a whole
+  // n=20,000 run, the runtime's own startup, which made this row a green that proved nothing. n is
+  // read from argv, so the concat cannot be folded and the row now exercises what it names.
+  let s = to_string(n) + "right";
+  if s == "0right" { }
 }
 
 // Freed: the old buffer each time a Vec<int32> grows.
@@ -39,24 +43,29 @@ fn vecgrow(n: int32) {
 
 // Leaks (docs/STABILITY.md): a Vec<string> with one fresh push.
 fn vecstring(n: int32) {
+  // RUNTIME-BUILT ON PURPOSE. `v.push("x")` pushed a literal, so the shape allocated nothing and its
+  // green row proved nothing. n is read from argv, so the push is a real allocation every call.
   var v: Vec<string> = Vec::new();
-  v.push("x");
+  v.push(to_string(n) + "x");
   if v.len() == 0 { print("never"); }
 }
 
 // Leaks: a struct holding a string.
 fn structstring(n: int32) {
-  let p = Point { label: "hello", n: 1 };
+  // RUNTIME-BUILT ON PURPOSE: a literal field allocated nothing, so the row named a shape it never
+  // built. The label is built from argv, so the struct holds a real block on every call.
+  let p = Point { label: to_string(n) + "hello", n: n };
   if p.n == 0 { print("never"); }
 }
 
 // Leaks: a closure capturing a Vec.
 fn closurevec(n: int32) {
-  var seen: int32 = 0;
-  let v: Vec<int32> = Vec::from([1, 2, 3]);
-  let cb = |x: int32| { seen += x; };
-  cb(v.len() as int32);
-  if seen == 0 { print("never"); }
+  // THE CLOSURE HAS TO CAPTURE THE VEC. It captured an int32 and only read v.len() as an argument,
+  // so the Vec was never captured and the shape was not exercised. This one captures v itself.
+  var v: Vec<int32> = Vec::new();
+  v.push(n);
+  let cb = || { return v.len(); };
+  if cb() == 0 { print("never"); }
 }
 
 // A `move` closure copies the Vec it captures; both the original and the copy must be freed.
@@ -82,7 +91,8 @@ fn takes_string(s: string) -> int32 {
 }
 
 fn stringarg(n: int32) {
-  if takes_string("a" + "b") == 0 { print("never"); }
+  // Same reason as string(): a literal concat folds away, so the argument is built from a runtime value.
+  if takes_string("a" + to_string(n)) == 0 { print("never"); }
 }
 
 // Unmeasured: a Vec passed to a callback.
