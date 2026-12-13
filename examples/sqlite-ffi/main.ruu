@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// A real program that binds a C library's own getters through extern "C".
+//
+// Every function here returns a pointer SQLite owns: a static buffer inside the library, valid
+// until the next call and never ours to free. That is what `-> borrowed string` means, and it is
+// the commonest FFI shape there is (sqlite3_errmsg, zlibVersion, strerror, getenv). Declared as
+// `-> string` - the spelling that adopts and frees - this program dies in the allocator with
+// "munmap_chunk(): invalid pointer", exit 134, on its first line of output.
+extern "C" fn sqlite3_libversion() -> borrowed string;
+extern "C" fn sqlite3_sourceid() -> borrowed string;
+extern "C" fn sqlite3_libversion_number() -> int32;
+extern "C" fn sqlite3_errstr(code: int32) -> borrowed string;
+
+fn main() -> Result<()> {
+  var failures: int64 = 0;
+  unsafe {
+    // What engine am I actually linked against? A program that ships a database should say so.
+    let version = sqlite3_libversion();
+    let source = sqlite3_sourceid();
+    let number = sqlite3_libversion_number();
+    print("sqlite version {version}");
+    print("sqlite source id {source}");
+    print("sqlite version number {number}");
+
+    if !string::starts_with(version, "3.") { print("FAIL version does not start with 3."); failures = failures + 1; }
+    if number / 1000000 != 3 { print("FAIL version number major is not 3"); failures = failures + 1; }
+    // The library's own error text, borrowed the same way: a result code turned into words.
+    let ok_text = sqlite3_errstr(0);
+    let notadb = sqlite3_errstr(26);
+    print("errstr(0) = {ok_text}");
+    print("errstr(26) = {notadb}");
+    if ok_text != "not an error" { print("FAIL errstr(0)"); failures = failures + 1; }
+    if notadb != "file is not a database" { print("FAIL errstr(26)"); failures = failures + 1; }
+
+    // A borrowed pointer is copied at the call, so a hundred thousand of them cost a hundred
+    // thousand small blocks and nothing else. The adopting spelling dies on the first free.
+    var i: int64 = 0;
+    var same: int64 = 0;
+    while i < 100000 {
+      if sqlite3_libversion() == version { same = same + 1; }
+      i = i + 1;
+    }
+    print("100000 borrowed calls, {same} identical");
+    if same != 100000 { print("FAIL borrowed calls disagree"); failures = failures + 1; }
+  }
+  if failures > 0 { return core::err("sqlite_ffi::checks_failed", "the library answered something unexpected"); }
+  print("ok");
+  return core::ok(());
+}

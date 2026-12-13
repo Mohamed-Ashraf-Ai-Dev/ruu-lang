@@ -44,5 +44,12 @@ if [ $# -eq 0 ]; then
     one libsqlite-android-x86_64.a -target x86_64-linux-android -ffreestanding -isystem "$DIR/../bionic/include"
   fi
 else
-  one "libsqlite-$1.a" -target "$2"
+  # An android triple needs the freestanding flag and the hand-written bionic declarations in
+  # shim/: zig ships no bionic headers, so without them the first #include <stdio.h> fails. The
+  # no-argument path above passes both; this one used to pass neither, so the documented
+  # "build.sh <name> <triple>" form could not build for android at all.
+  case "$2" in
+    *android*) one "libsqlite-$1.a" -target "$2" -ffreestanding -isystem "$DIR/shim" ;;
+    *) one "libsqlite-$1.a" -target "$2" ;;
+  esac
 fi

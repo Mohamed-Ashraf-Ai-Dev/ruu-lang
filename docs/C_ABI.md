@@ -7,19 +7,31 @@
 
 ## Rules
 - Parameter and return types: bool, int8..int64, uint8..uint64, float32, float64, unit
-  (return only) and `string`. A `string` parameter is passed as two C arguments:
+  (return only), `string` (a parameter), and `owned string` or `borrowed string` (a return). A `string` parameter is passed as two C arguments:
   `const char* ptr` and a byte length (`int64_t` on 64-bit targets, `int32_t` on 32-bit
   ones). Ruu strings never contain NUL, and the C side must not keep the pointer after the
   call returns.
-- A `string` return hands ownership to Ruu: the C function returns a NUL-terminated
-  `char*` allocated with the C library's own allocator, and Ruu adopts the buffer as the
-  string and frees it with `free()`. The C side must not keep, reuse or free the pointer
-  after the call. Return an allocated empty string for the empty result: a NULL return is a
-  located `[extern]` trap, like a bool that is not 0 or 1. The NUL terminator is searched
-  for with a bound: `RUU_C_STRLEN_CAP` bytes, default 64 MB, set in the environment at
-  process start; a buffer with no terminator inside the cap is a located `[extern]` trap
-  instead of an unbounded read. Build the C library with the same toolchain as the
-  program (the same `zig cc -target`), so both sides share one allocator.
+- A string return must say who owns the pointer, because the compiler cannot prove it:
+  `-> owned string` or `-> borrowed string`. A bare `-> string` is refused at build
+  (E0901), and the refusal names both spellings.
+  - `-> owned string`: the C function returns a NUL-terminated `char*` allocated with the C
+    library's own allocator, and Ruu adopts the buffer as the string and frees it with
+    `free()`. The C side must not keep, reuse or free the pointer after the call. Return an
+    allocated empty string for the empty result. Build the C library with the same toolchain
+    as the program (the same `zig cc -target`), so both sides share one allocator.
+  - `-> borrowed string`: the pointer belongs to the library - a static buffer, an interned
+    constant, a field of one of its own records - and Ruu copies the bytes into a string of
+    its own and never frees the C pointer. This is the shape of every standard getter:
+    `sqlite3_libversion`, `sqlite3_errmsg`, `sqlite3_column_text`, `zlibVersion`, `strerror`,
+    `getenv`. Adopting one of those is exit 134 in the allocator, so the declaration has to
+    say `owned` before Ruu will free anything.
+  - Both spellings search for the terminator with a bound: `RUU_C_STRLEN_CAP` bytes, default
+    64 MB, set in the environment at process start. A buffer with no terminator inside the cap
+    is a located `[extern]` trap instead of an unbounded read, and a NULL return is a located
+    `[extern]` trap, like a bool that is not 0 or 1.
+  - Neither spelling carries a length, so a return that can contain a NUL byte inside its
+    bytes is still truncated at the first NUL: use a struct or an out-parameter shape for
+    binary results.
 - A callback parameter is a top-level `fn` with 0 to 3 parameters, each bool, a fixed-width
   integer, float32, float64 or string, returning unit or one of those scalars (no string
   result). It crosses as a plain C function pointer through a small generated thunk; a
