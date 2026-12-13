@@ -21,7 +21,16 @@ import { join, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { stripWarnings } from './strip_warnings.mjs';
 
-const ROOT = join(process.cwd(), 'tests', 'fixtures');
+// Two populations, one comparison. tests/fixtures runs on every push because it is cheap and it is
+// where a new trap fixture lands; RUU_TRAP_SCOPE=all covers every .ruu under tests/ in the nightly,
+// where four minutes costs nothing because nothing is waiting on it.
+// RUU_TRAP_SCOPE names the population: unset is tests/fixtures (the push gate), `all` is every .ruu
+// under tests/ (the nightly), and any other value is a path relative to the repository root, which
+// is how one directory can be run on its own while the nightly's cost is being measured.
+const SCOPE = process.env.RUU_TRAP_SCOPE ?? '';
+const ROOT = SCOPE === 'all' ? join(process.cwd(), 'tests')
+  : SCOPE ? join(process.cwd(), SCOPE)
+  : join(process.cwd(), 'tests', 'fixtures');
 const dir = mkdtempSync(join(tmpdir(), 'ruu-trap-pos-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -34,8 +43,38 @@ const BUILT_HINT = 'this binary was built without the capability: rebuild with -
 const INTERP_HINT = 'run with --cap=';
 const normalise = (t) => stripWarnings(t).split(BUILT_HINT).join(INTERP_HINT);
 
-const REFUSALS = [];
-const REASON_BY = [];
+// A backend that cannot compile the fixture has no run-time position to report. Every entry carries
+// the refusal text it was recorded with; an unlisted refusal fails, and a listed one that starts
+// building fails too.
+const REFUSALS = [
+  ['tests/alarm/alarmdemo.ruu', 'js', 'js cannot compile Fn at 60:1: extern "C" function \'android::'],
+  ['tests/alarm/alarmdemo.ruu', 'llvm', 'llvm cannot compile this node: building with --mode=release '],
+  ['tests/alarm/alarmdemo.ruu', 'wasm', 'wasm cannot compile Fn at 60:1: extern "C" function \'android'],
+  ['tests/android_platform/platform.ruu', 'js', 'js cannot compile Fn at 60:1: extern "C" function \'android::'],
+  ['tests/android_platform/platform.ruu', 'llvm', 'llvm cannot compile this node: building with --mode=release '],
+  ['tests/android_platform/platform.ruu', 'wasm', 'wasm cannot compile Fn at 60:1: extern "C" function \'android'],
+  ['tests/android_sound/sound_check.ruu', 'js', 'js cannot compile Fn at 60:1: extern "C" function \'android::'],
+  ['tests/android_sound/sound_check.ruu', 'llvm', 'llvm cannot compile this node: building with --mode=release '],
+  ['tests/android_sound/sound_check.ruu', 'wasm', 'wasm cannot compile Fn at 60:1: extern "C" function \'android'],
+  ['tests/bridge_host/direct.ruu', 'js', 'js cannot compile Fn at 60:1: extern "C" function \'android::'],
+  ['tests/bridge_host/direct.ruu', 'llvm', 'llvm cannot compile this node: building with --mode=release '],
+  ['tests/bridge_host/direct.ruu', 'wasm', 'wasm cannot compile Fn at 60:1: extern "C" function \'android'],
+  ['tests/bridge_host/events.ruu', 'js', 'js cannot compile Fn at 60:1: extern "C" function \'android::'],
+  ['tests/bridge_host/events.ruu', 'llvm', 'llvm cannot compile this node: building with --mode=release '],
+  ['tests/bridge_host/events.ruu', 'wasm', 'wasm cannot compile Fn at 60:1: extern "C" function \'android'],
+  ['tests/game/gamepad_leak.ruu', 'llvm', 'llvm cannot compile Fn at 23:1: extern JS functions need a h'],
+  ['tests/game/gamepad_test.ruu', 'llvm', 'llvm cannot compile Fn at 23:1: extern JS functions need a h'],
+];
+// A backend that fails for a genuinely different reason, named per fixture and backend. The position
+// is still compared, so this can never come to mean "a different place": the interpreter refuses an
+// extern call because it has no host, and js and wasm have one and find no function in it. Both are
+// true of the backend that says them, and both point at the same call.
+const REASON_BY = [
+  ['tests/game/gamepad_leak.ruu', 'js', "runtime error [host] missing host function 'js_live' in globalThis.ruuHost"],
+  ['tests/game/gamepad_leak.ruu', 'wasm', "runtime error [host] missing host function 'js_live' in globalThis.ruuHost"],
+  ['tests/game/gamepad_test.ruu', 'js', "runtime error [host] missing host function 'js_mark' in globalThis.ruuHost"],
+  ['tests/game/gamepad_test.ruu', 'wasm', "runtime error [host] missing host function 'js_mark' in globalThis.ruuHost"],
+];
 
 const walk = (p, out = []) => {
   for (const e of readdirSync(p, { withFileTypes: true })) {

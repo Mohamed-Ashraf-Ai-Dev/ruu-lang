@@ -76,7 +76,10 @@ for (const prog of ['webaudio_test.ruu', 'gamepad_test.ruu']) {
     assert.equal(b.status, 0, b.stderr);
     const r = sh(process.execPath, [join(out, 'program.mjs')]);
     assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /host import 'js_\w+': missing host function/);
+    // This used to match the raw JavaScript error the wasm host threw, which had no file, line or
+    // column. It is a located trap now, in the same shape the js build gives, so the assertion is
+    // the shape a reader gets rather than the shape the defect had.
+    assert.match(r.stderr, /js\.ruu:\d+:\d+: runtime error \[host\] missing host function 'js_\w+' in globalThis\.ruuHost/);
   });
 }
 

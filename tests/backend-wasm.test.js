@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 import { compileFileToIr } from '../compiler/ir/run.js';
 import { fdPow } from '../std/fdpow.js';
+import { stripWarnings } from './strip_warnings.mjs';
 
 const dirs = [];
 function tempDir() {
@@ -204,7 +205,9 @@ function sameAsRun(src, why) {
   for (const f of artifact.files) writeFileSync(join(dir, f.path), f.contents);
   const b = spawnSync(process.execPath, ['--no-warnings', join(dir, 'program.mjs')], { encoding: 'utf8' });
   assert.equal(b.stdout, a.stdout, `${why}: stdout`);
-  assert.equal(b.stderr, a.stderr, `${why}: stderr`);
+  // The interpreter prints the checker's warnings and a built artifact cannot, so the warning
+  // blocks come out of both sides; tests/warnings_stripped.test.js is the control for that drop.
+  assert.equal(stripWarnings(b.stderr), stripWarnings(a.stderr), `${why}: stderr`);
   assert.equal(b.status, a.status, `${why}: exit status`);
 }
 
