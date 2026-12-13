@@ -131,7 +131,7 @@ Messages:
 - `type '...' has no variant '...'...`
 - `type '...' has no variant or associated function '...'...`
 - `unknown name '...'`
-- `unknown name '...'; did you mean ${near.slice(0, 3).map((n) =>`
+- `unknown name '...'; did you mean ...?`
 - `unknown name '...'...`
 - `unknown standard library function '...'`
 - `Vec has no associated function '...'`
@@ -467,6 +467,15 @@ Emitted from: `compiler/semantic/checker.js`
 
 Message: `an impl with type parameters must target a generic struct or enum`
 
+#### `E0235` a Result value is thrown away, so its failure would be silent
+
+Emitted from: `compiler/semantic/checker.js`
+
+Messages:
+
+- `'...' holds ... and is never read, so a failure here would be silent; handle it with '?' or 'match', or discard it on purpose with 'let _ ='`
+- `this call returns ... and the value is thrown away, so a failure here would be silent; handle it with '?' or 'match', or discard it on purpose with 'let _ ='`
+
 ### E03xx: mutability, secret values, unsafe
 
 #### `E0300` cannot mutate or borrow through a shared reference
@@ -610,7 +619,7 @@ Emitted from: `compiler/semantic/checker.js`
 
 Messages:
 
-- `'?' needs the enclosing function to return an optional, but it returns ...`
+- `'?' needs the enclosing function to return an optional, but it returns ...; to read the optional here, use '?? <fallback>' or a 'match'`
 - `'?' on a Result needs the enclosing function to return a Result, but it returns ...`
 
 ### E06xx: trait objects
@@ -651,11 +660,12 @@ Messages:
 
 #### `E0702` value read, written, or borrowed while it is borrowed
 
-Emitted from: `compiler/semantic/ownership.js`
+Emitted from: `compiler/semantic/checker.js`, `compiler/semantic/ownership.js`
 
 Messages:
 
 - `cannot borrow '...' ... while it is already borrowed ...`
+- `cannot pass module var '...' mutably to '...', which writes '...' at ...:...; the parameter and the module var are the same object`
 - `cannot read '...' while it is borrowed mutably`
 
 #### `E0703` reference would outlive what it points to (local, temporary, or module var)
@@ -922,7 +932,7 @@ Emitted from: `compiler/audit/deps.js`
 
 Messages:
 
-- `...@... matches advisory ...${a.summary ?`
+- `...@... matches advisory ... (affects ..., from ...)`
 
 #### `E-D101`
 
@@ -941,7 +951,7 @@ Emitted from: `compiler/audit/deps.js`
 
 Messages:
 
-- `...@... can reach: ${[...capNames, ...(unsafeCount ? [`
+- `...@... can reach: ...`
 
 #### `E-D111`
 
@@ -949,7 +959,7 @@ Emitted from: `compiler/audit/deps.js`
 
 Messages:
 
-- `...@... can ...[c] ?? 'use the network')).join(', ')} (...)`
+- `...@... can ... (...)`
 
 #### `E-REFUSED`
 
@@ -1082,6 +1092,15 @@ Messages:
 - `no implementation of '...' for '...'`
 - `no match arm matched`
 - `no method '...' on '...'`
+
+#### `[match]`
+
+Raised from: `compiler/interpreter/interpreter.js`
+
+
+Messages:
+
+- `the interpreter has no case for a '...' pattern: add one, because a pattern nobody evaluates answers "does not match" for every value`
 
 #### `[overflow]`
 
