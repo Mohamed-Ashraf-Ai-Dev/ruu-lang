@@ -4698,7 +4698,7 @@ const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC, '-I', MINIZ_INC, 
 // has no libc headers to give it (zig ships no bionic headers). vendor/bionic/include declares them
 // by hand - one set, shared by every archive that needs it.
 const MINIZ_SHIM = fileURLToPath(new URL('../bionic/include/', MINIZ_DIR));
-const PCRE2_SHIM = fileURLToPath(new URL('./shim/', PCRE2_DIR));
+const PCRE2_SHIM = fileURLToPath(new URL('../bionic/include/', PCRE2_DIR));
 const ANDROID_RUNTIME_INCLUDE_ROOTS = [...RUNTIME_INCLUDE_ROOTS, BEARSSL_SHIM, MINIZ_SHIM, PCRE2_SHIM];
 const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM, '-I', MINIZ_SHIM, '-I', PCRE2_SHIM];
 // The audit compiles the runtime the phone compiles, so a warning in it is an emitter defect: a
