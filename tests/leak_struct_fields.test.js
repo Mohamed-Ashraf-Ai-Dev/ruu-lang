@@ -90,11 +90,13 @@ test('a struct field built by the callee costs what the record says per iteratio
     // number was measuring that defect. The extra block is the copy the clone now makes, which is what
     // correctness requires here; the way to get the number back down is to prove the callee's block can
     // be handed over instead of duplicated, not to restore the sharing.
+    // Moved 13 Dec 2026 by `241c3e07` (replayed by the repo lane, so the sha there will differ).
     // 1.00 / 24.00 since the copy the clone makes is released with the binding: the 24 B left is
     // the callee's own S block, still leaked because the caller took a copy instead of the block.
     str_path: { blocks: 1, bytes: 24 }, // a concat folded to a static string; the clone copies it
     // Re-pinned 13 Dec at 3 blocks for the same reason as str_path: the clone copied the string field
     // it took from the caller instead of duplicating it, so 2.00 was measuring a shared block.
+    // Moved 13 Dec 2026 by `241c3e07`, same reason as str_path.
     // 1.00 / 24.00 for the same reason as str_path. The double free this fixture guards against
     // does not happen: the copy is freed, the caller's buffer is not.
     share: { blocks: 1, bytes: 24 },    // no rule: the field takes a parameter the caller owns
@@ -146,6 +148,7 @@ test('a struct field built by the callee costs what the record says per iteratio
     // Re-pinned 13 Dec at 3 blocks / 67 B for the same reason as str_path and share: the clone of the
     // returned struct copied the string field's pointer, so 2.00 was measuring a shared block. The
     // extra block is the copy; removing it needs ownership transfer, not the shared pointer back.
+    // Moved 13 Dec 2026 by `241c3e07`, same reason as str_path.
     // 2.00 / 48.00 since the clone's copy is released with the binding: the field free and the
     // block free are the copy's, and the caller's own buffer is still the caller's.
     keep_return_str: { blocks: 2, bytes: 48 },

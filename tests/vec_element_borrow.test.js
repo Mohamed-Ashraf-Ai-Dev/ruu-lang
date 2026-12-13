@@ -47,6 +47,10 @@ const HEAD = [
 
 const prog = (body) => [...HEAD, body, '}'].join('\n');
 
+// WHAT THE ZERO STANDS FOR: every doesNotMatch in this file asserts that the element free is
+// ABSENT because the Vec, or the element, is borrowed or aliased - the value is not this block's to
+// free. It is a proxy for that ownership claim, not a statement about the instruction: if the borrow
+// rule moves, re-express the claim here instead of deleting the assertion.
 test('reading an owned field through a bound element gets the field walk', () => {
   const { ll } = build(prog('  let b = v[0];\n  print("x={b.xs.len()}");'));
   assert.match(ll, /call void @ruu_rt_vec_free_elems_fields\(ptr/);
