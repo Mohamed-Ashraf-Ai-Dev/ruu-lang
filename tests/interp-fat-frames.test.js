@@ -27,7 +27,9 @@ writeFileSync(file, program());
 const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
 
 test('interpreter runs deep frames with thousands of locals', () => {
-  const r = spawnSync('node', [ruu, 'run', file], { encoding: 'utf8', timeout: 100000 });
+  // The 3000 locals below exist to size a frame; most are deliberately never read, so the
+  // interpreter's warning pass would fill stderr with E0228 and this test is about the frame.
+  const r = spawnSync('node', [ruu, 'run', '--no-warn', file], { encoding: 'utf8', timeout: 100000 });
   assert.equal(r.stderr, '');
   assert.equal(r.stdout.trim(), String(expected));
 });
@@ -39,7 +41,7 @@ test('the js backend agrees with the interpreter on a depth its stack can hold',
   const b = spawnSync('node', [ruu, 'build', small, `--out=${out}`], { encoding: 'utf8' });
   assert.equal(b.status, 0, b.stderr);
   const js = spawnSync('node', [join(out, 'program.mjs')], { encoding: 'utf8', timeout: 100000 });
-  const it = spawnSync('node', [ruu, 'run', small], { encoding: 'utf8', timeout: 100000 });
+  const it = spawnSync('node', [ruu, 'run', '--no-warn', small], { encoding: 'utf8', timeout: 100000 });
   assert.equal(js.stdout.trim(), String(expectedFor(1200)), js.stderr.slice(0, 200));
   assert.equal(it.stdout.trim(), js.stdout.trim());
 });
