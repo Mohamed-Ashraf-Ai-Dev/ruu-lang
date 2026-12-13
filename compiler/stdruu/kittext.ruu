@@ -25,6 +25,7 @@
 // boxes that have text; mute() blanks the text (returning it) before kitdraw::draw and
 // unmute() puts it back, so the real renderer draws the text instead of the bitmap font.
 
+import fontmetrics;
 import kit;
 import bidi;
 import ttf;
@@ -273,8 +274,8 @@ pub fn measure(m: &Metrics, t: string) -> int64 {
     return wc_w[s];
   }
   var w: int64 = 0;
-  if rtl { w = shape::measure_rtl(&m.fr, t, px); }
-  else { w = shape::measure_ltr(&m.f, t, px); }
+  if rtl { w = fontmetrics::measure_rtl_fp(&m.fr, t, px); }
+  else { w = fontmetrics::measure_ltr_fp(&m.f, t, px); }
   let cw = (w + 255) / 256;
   wc_misses += 1;
   wc_face[s] = id;
