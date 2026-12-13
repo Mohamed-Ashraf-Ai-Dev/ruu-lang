@@ -124,6 +124,13 @@ export const STRING_PARAM_READS = new Map([
   ['len', { c: 'ruu_rt_len', why: 'walks the bytes and returns a count' }],
   ['string::byte_len', { c: 'ruu_std_str_byte_len', why: 'strlen(s): reads the bytes, returns a count' }],
   ['string::char_len', { c: 'ruu_rt_len', why: 'walks the bytes and returns a count' }],
+  ['collections::contains_string', { c: 'ruu_std_vec_contains_string', why: 'strcmp over the Vec elements; nothing is stored' }],
+  ['collections::index_of_string', { c: 'ruu_std_vec_index_of_string', why: 'strcmp over the Vec elements; returns an index in an opt' }],
+  ['collections::map_get', { c: 'ruu_std_map_get', why: 'pm_find compares the key; returns an opt around the stored value' }],
+  ['collections::map_has', { c: 'ruu_std_map_has', why: 'pm_find compares the key and returns a bool' }],
+  ['collections::map_remove', { c: 'ruu_std_map_remove', why: 'pm_remove finds the key and unlinks the node; it stores nothing of the caller key' }],
+  ['collections::set_has', { c: 'ruu_std_set_has', why: 'map_search compares the key and returns a bool' }],
+  ['collections::set_remove', { c: 'ruu_std_set_remove', why: 'map_search then map_remove_at; the caller key is only compared' }],
   ['string::compare', { c: 'ruu_std_str_compare', why: 'compares the bytes of both arguments and returns an int' }],
   // The predicates and searches below were added on 2026-12-12, each from its C body. Every one walks
   // the bytes and returns a bool, a count or an index; none stores a pointer, and none returns one into
