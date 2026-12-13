@@ -10835,6 +10835,10 @@ FnGen.prototype.call = function (e) {
       const hot = this.hotMathCall(e, t.fn);
       if (hot) return hot;
     }
+    // A string temporary this expression BUILT and hands to a std native that provably only reads it has
+    // no owner once the native returns. The row in STRING_PARAM_READS is the proof; a native that keeps
+    // the pointer, returns it or hands it on has no row, and the block leaks rather than dangling.
+    const nativeArgTemps = [];
     const argv = e.args.map((a, i) => {
       // A shared borrow of a Vec is the Vec's own pointer; these natives only read it.
       // (Borrow in general is lowered elsewhere; this unwraps it only for a std native.)
@@ -10859,6 +10863,8 @@ FnGen.prototype.call = function (e) {
         return `i32 ${w}`;
       }
       if (v.lty !== n.args[i]) throw new UnsupportedByBackend('llvm', e, `'${t.fn}' argument ${i + 1} is not a ${n.args[i]} here`);
+      if (n.args[i] === 'ptr' && v.lty === 'ptr' && typeName(a.ty) === 'string' && v.fresh && !v.aliased &&
+          stringParamBorrowed(this.g, t.fn, i)) nativeArgTemps.push(v.text);
       if (n.scalarElems && isVecTy(v.ty)) {
         const el = this.g.vecElemOf(v.ty);
         if (!el || isAggType(el) || el.k === 'opt') throw new UnsupportedByBackend('llvm', e, `'${t.fn}' over a Vec of this element type is not in the llvm backend yet`);
@@ -10867,16 +10873,19 @@ FnGen.prototype.call = function (e) {
     }).join(', ') + (n.loc ? `${e.args.length ? ', ' : ''}ptr ${this.loc(e.callee).replace(', i32 ', ', i32 ')}` : '');
     if (n.ret === 'void') {
       this.ins(`  call void @${n.c}(${argv})`);
+      for (const tmp of nativeArgTemps) this.ins(`  call void @ruu_rt_free(ptr ${tmp})`);
       return new V('void', 'void', 'unit', e.ty);
     }
     const r = this.reg();
     if (n.ret === 'bool') {
       this.ins(`  ${r} = call i32 @${n.c}(${argv})`);
+      for (const tmp of nativeArgTemps) this.ins(`  call void @ruu_rt_free(ptr ${tmp})`);
       const b = this.reg();
       this.ins(`  ${b} = icmp ne i32 ${r}, 0`);
       return new V('i1', b, 'bool', e.ty);
     }
     this.ins(`  ${r} = call ${n.ret} @${n.c}(${argv})`);
+    for (const tmp of nativeArgTemps) this.ins(`  call void @ruu_rt_free(ptr ${tmp})`);
     const rv = new V(n.ret, r, typeName(e.ty), e.ty);
     // A string the native built belongs to this expression: the consumers that keep no pointer
     // (concatenation, comparison, print, len, a let whose only uses are plain reads) release it.
