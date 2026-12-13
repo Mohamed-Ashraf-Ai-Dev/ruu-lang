@@ -722,11 +722,16 @@ jobs:
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/lane.tap"
 
       # The release's leak floor stays on one lane: it takes 0.1 minutes, and moving it into `test`
-      # would give the gate job a toolchain it otherwise does not need. n stays pinned at 1,000,000 for
-      # the reason the old single-job step gave: at 20,000 the same tool exits 1 on page noise alone.
+      # would give the gate job a toolchain it otherwise does not need. n is a LOAD POINT, not a
+      # coverage claim. 20,000 stays wrong because the same tool exits 1 on page noise alone at that
+      # n, and 1,000,000 became too high: the exact counter's pair then tops out at 2,000,000, where
+      # stringarg - a declared leak with no n of its own, so it runs at the run's n - sits at load
+      # 0.954, one leak-step from saturation, and a saturated read is a refusal rather than a
+      # measurement. 500,000 keeps the pair exact at 500k against 1M with its top at 0.477. Same
+      # reasoning as the nightly leg, and no row's own n is touched.
       - name: Leak shapes (native, exact, n pinned)
         if: matrix.lane == 0
-        run: node tools/leak-check.mjs --backend=llvm --n=1000000
+        run: node tools/leak-check.mjs --backend=llvm --n=500000
 
       - name: Upload this lane's record
         if: always()
