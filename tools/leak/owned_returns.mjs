@@ -163,6 +163,19 @@ export const STRING_PARAM_READS = new Map([
   ['net::http_get', { c: 'ruu_std_net_http_get', why: 'net_call("GET", url, NULL, ...) -> net_fetch_raw parses url into local arrays and builds the request in a local buffer; no store of the pointer' }],
   ['net::https_get', { c: 'ruu_std_net_https_get', why: 'the same path as http_get with TLS; url is parsed, not stored' }],
   ['net::http_post', { c: 'ruu_std_net_http_post', why: 'net_call("POST", url, body, ...) - url parsed into locals, body memcpy\'d into the request buffer; neither pointer is stored' }],
+  // The trim/case/reverse/lines family: each builds a result from the argument's bytes and keeps nothing.
+  ['string::trim', { c: 'ruu_std_str_trim', why: 'std_trim(s, 1, 1) ends in dup_range, so the result is a fresh block; s is read' }],
+  ['string::trim_start', { c: 'ruu_std_str_trim_start', why: 'std_trim(s, 1, 0), the same dup_range result' }],
+  ['string::trim_end', { c: 'ruu_std_str_trim_end', why: 'std_trim(s, 0, 1), the same dup_range result' }],
+  ['string::to_upper', { c: 'ruu_std_str_to_upper', why: 'std_case(s, 1) allocates its output block; s is read' }],
+  ['string::to_lower', { c: 'ruu_std_str_to_lower', why: 'std_case(s, 0) allocates its output block; s is read' }],
+  ['string::reverse', { c: 'ruu_std_str_reverse', why: 'allocates n+1 and writes the reversed bytes into it; s is read' }],
+  ['string::lines', { c: 'ruu_std_str_lines', why: 'builds a Vec and pushes each line through std_vec_push_range = push_ptr(dup_range(...)); s is read' }],
+  ['string::split_whitespace', { c: 'ruu_std_str_split_whitespace', why: 'builds a Vec and pushes each run through std_vec_push_range = push_ptr(dup_range(...)); s is read' }],
+  ['string::insert', { c: 'ruu_std_str_insert', why: 'ruu_rt_alloc(head + insn + tail + 1) then copies both strings into it; s and ins are read' }],
+  ['string::has_control_chars', { c: 'ruu_std_str_has_ctl', why: 'walks the bytes and returns a bool; no store' }],
+  ['string::is_numeric_text', { c: 'ruu_std_str_is_numtext', why: 'walks the bytes for digits and returns a bool; no store' }],
+  ['string::max_len_ok', { c: 'ruu_std_str_max_len_ok', why: 'counts code points against a limit and returns a bool; no store' }],
   ['string::parse_int', { c: 'ruu_std_str_parse_int', why: 'std_trim(s, 1, 1) copies first and the digits are read from the copy; every error goes through std_quoted_err, which allocates a block, snprintf\'s the message into it and returns std_err(code, block) - so s is read and never stored, and the ok path returns std_ok_i64' }],
 ]);
 
