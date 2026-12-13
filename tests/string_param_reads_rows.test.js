@@ -69,6 +69,15 @@ const PROBE = new Map([
   ['string::has_control_chars', 'if string::has_control_chars(s) { return 1; } return 0;'],
   ['string::is_numeric_text', 'if string::is_numeric_text(s) { return 1; } return 0;'],
   ['string::max_len_ok', 'if string::max_len_ok(s, 8) { return 1; } return 0;'],
+  ['io::print', 'io::print(s); return 0;'],
+  ['io::print_line', 'io::print_line(s); return 0;'],
+  ['io::eprint', 'io::eprint(s); return 0;'],
+  ['io::eprint_line', 'io::eprint_line(s); return 0;'],
+  ['testing::check', 'let r = testing::check(true, s); return 0;'],
+  ['testing::eq_int', 'let r = testing::eq_int(1, 1, s); return 0;'],
+  ['testing::eq_string', 'let r = testing::eq_string("a", "a", s); return 0;'],
+  ['testing::eq_bool', 'let r = testing::eq_bool(true, true, s); return 0;'],
+  ['testing::fail', 'let r = testing::fail(s); return 0;'],
 ]);
 
 function build(row) {

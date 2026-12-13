@@ -176,6 +176,18 @@ export const STRING_PARAM_READS = new Map([
   ['string::has_control_chars', { c: 'ruu_std_str_has_ctl', why: 'walks the bytes and returns a bool; no store' }],
   ['string::is_numeric_text', { c: 'ruu_std_str_is_numtext', why: 'walks the bytes for digits and returns a bool; no store' }],
   ['string::max_len_ok', { c: 'ruu_std_str_max_len_ok', why: 'counts code points against a limit and returns a bool; no store' }],
+  // The io family and the testing assertions: each reads the string it is given. The two that could have
+  // kept it do not - std_err duplicates both the code and the message (`dup_range` on each) and tst_fail
+  // snprintf's into a fresh block before handing it to std_err.
+  ['io::print', { c: 'ruu_std_io_print', why: 'fputs(s, stdout), or the Android log call on that target; keeps no reference' }],
+  ['io::print_line', { c: 'ruu_std_io_print_line', why: 'fputs(s, stdout) then fputc(newline); keeps no reference' }],
+  ['io::eprint', { c: 'ruu_std_io_eprint', why: 'fputs(s, stderr); keeps no reference' }],
+  ['io::eprint_line', { c: 'ruu_std_io_eprint_line', why: 'fputs(s, stderr) then fputc(newline); keeps no reference' }],
+  ['testing::check', { c: 'ruu_std_testing_check', why: 'on failure builds its message with ruu_rt_alloc + snprintf, then std_err duplicates code and message with dup_range' }],
+  ['testing::eq_int', { c: 'ruu_std_testing_eq_int', why: 'compares two ints; the message path goes through tst_fail, which snprintf\'s into a fresh block and std_err duplicates it' }],
+  ['testing::eq_string', { c: 'ruu_std_testing_eq_string', why: 'strcmp on the two strings, then tst_fail on mismatch; nothing stored' }],
+  ['testing::eq_bool', { c: 'ruu_std_testing_eq_bool', why: 'compares two bools, then tst_fail on mismatch; nothing stored' }],
+  ['testing::fail', { c: 'ruu_std_testing_fail', why: 'std_err("test::failed", what), and std_err dup_range\'s both the code and the message' }],
   ['string::parse_int', { c: 'ruu_std_str_parse_int', why: 'std_trim(s, 1, 1) copies first and the digits are read from the copy; every error goes through std_quoted_err, which allocates a block, snprintf\'s the message into it and returns std_err(code, block) - so s is read and never stored, and the ok path returns std_ok_i64' }],
 ]);
 
