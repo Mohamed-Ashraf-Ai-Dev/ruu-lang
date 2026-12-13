@@ -380,7 +380,20 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
 // one face's advances for the other would misplace every glyph after the first.
 var MEMO_MAX: int64 = 64;
 var MEMO_MAX_CHARS: int64 = 200;
-var mo_t: Vec<string> = Vec::new();
+// The key is the text's content, in three integer columns, not the caller's string. What makes the
+// old pointer safe today is the ownership proof, not the memo: a string passed to a function or
+// pushed into a container is marked shared and its block is not freed, and strings are immutable
+// here, so two names over one buffer are indistinguishable until that block goes. This memo does not
+// rely on the proof holding for every escape shape - it keeps no pointer at all. Two hash words plus
+// the byte length, the same shape as the width cache, so a collision has to agree on three things
+// rather than one.
+var mo_h1: Vec<int64> = Vec::new();
+var mo_h2: Vec<int64> = Vec::new();
+// mo_blen is the text's byte length and is the third thing a collision must match, not a cheap
+// reject in front of the hashes: it is compared on every entry, alongside both folds, so a hit
+// needs the same bytes by length as well as by hash. (mo_len, further down, is a different column
+// - the number of glyphs an entry stored.)
+var mo_blen: Vec<int64> = Vec::new();
 var mo_fp: Vec<int64> = Vec::new();
 var mo_px: Vec<int64> = Vec::new();
 var mo_xr: Vec<int64> = Vec::new();
@@ -393,14 +406,20 @@ var mo_hit: int64 = 0;
 var mo_miss: int64 = 0;
 
 pub fn memo_stats() -> string {
-  return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_t.len() as int64);
+  return "hits=" + to_string(mo_hit) + " misses=" + to_string(mo_miss) + " entries=" + to_string(mo_h1.len() as int64);
 }
 
 fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Lay {
   let fp = ttf::face_identity(f.data, f.face);
+  // One key per call: both folds and the byte length are computed here, then handed to the
+  // comparison and to the insert, so a layout never hashes the same text twice.
+  let k1 = string::hash(s, -3750763034362895579);
+  let k2 = string::hash(s, 1099511628211);
+  let nlen = string::byte_len(s) as int64;
   var i: uint64 = 0;
-  while i < mo_t.len() {
-    if mo_fp[i] == fp && mo_px[i] == px && mo_xr[i] == x_right && mo_yb[i] == y_base && mo_t[i] == s {
+  while i < mo_h1.len() {
+    if mo_fp[i] == fp && mo_px[i] == px && mo_xr[i] == x_right && mo_yb[i] == y_base
+      && mo_h1[i] == k1 && mo_h2[i] == k2 && mo_blen[i] == nlen {
       mo_hit += 1;
       var gg: Vec<int64> = Vec::new();
       var k = mo_off[i];
@@ -412,8 +431,9 @@ fn lay_rtl(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -
   }
   let r = lay_rtl_raw(f, s, x_right, y_base, px);
   mo_miss += 1;
-  if mo_t.len() < MEMO_MAX as uint64 && string::char_len(s) as int64 <= MEMO_MAX_CHARS {
-    mo_t.push(s); mo_fp.push(fp); mo_px.push(px); mo_xr.push(x_right); mo_yb.push(y_base);
+  if mo_h1.len() < MEMO_MAX as uint64 && string::char_len(s) as int64 <= MEMO_MAX_CHARS {
+    mo_h1.push(k1); mo_h2.push(k2); mo_blen.push(nlen);
+    mo_fp.push(fp); mo_px.push(px); mo_xr.push(x_right); mo_yb.push(y_base);
     mo_off.push(mo_flat.len() as int64);
     mo_len.push(r.g.len() as int64);
     var j: uint64 = 0;
