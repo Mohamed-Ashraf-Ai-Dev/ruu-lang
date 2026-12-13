@@ -98,6 +98,27 @@ on:
           declared in the step before anything runs. Cheap next to the full probe suite: one APK,
           one run.
         default: "false"
+      coldstart:
+        description: >-
+          "true" runs only the cold-start comparison: this head's APK against the build in his hands
+          (second_apk_run_id), three launches each, alternating A B A B, every launch a fresh uninstall
+          and install, and the figure is the app's own masrofy open_ms line. Prints every per-launch
+          figure, the raw am start line beside the parsed TotalTime, and both medians and spreads. It
+          asserts no direction: the reader decides what a difference between the two means.
+        default: "false"
+      upgrade:
+        description: >-
+          "true" runs only the in-place upgrade: install the build in his hands (second_apk_run_id),
+          launch it and seed its private files with real taps, install this head's APK over it with
+          install -r, assert every seeded file is still there with the same sha256, then launch and
+          assert the first launch after the upgrade drew. Needs second_apk_run_id.
+        default: "false"
+      upgrade_control:
+        description: >-
+          "true" runs the upgrade phase as a control: the app's data is cleared between the two
+          installs on purpose, so the survival assertion must fire. A green here is the evidence that
+          the assertion can fail; it is run beside every upgrade.
+        default: "false"
       build_ref:
         description: commit to build instead of the dispatched ref (the harness still comes from the dispatched ref)
         required: false
@@ -603,7 +624,7 @@ jobs:
           echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
 
       - name: Install the APK and drive every screen
-        if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' && inputs.control != 'true' && inputs.stale != 'true' }}
+        if: ${{ inputs.lifecycle != 'true' && inputs.insets != 'true' && inputs.control != 'true' && inputs.stale != 'true' && inputs.coldstart != 'true' && inputs.upgrade != 'true' && inputs.upgrade_control != 'true' }}
         env:
           EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072 -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072' }}
           AB_ONLY: ${{ inputs.ab == 'true' && '1' || '' }}
@@ -839,6 +860,38 @@ jobs:
         run: |
           bash .github/ci/emu-boot.sh
           bash .github/ci/masrofy-lifecycle.sh
+
+      - name: Time the cold start on this head against the build in his hands
+        if: ${{ inputs.coldstart == 'true' }}
+        env:
+          EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072 -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072' }}
+          APK: out/com.moashraf.masrofy-release.apk
+          SHOTS: shots
+          COLD_REPEATS: "3"
+        run: |
+          bash .github/ci/masrofy-coldstart.sh
+
+      - name: Install this head over the build in his hands, with his data seeded
+        if: ${{ inputs.upgrade == 'true' }}
+        env:
+          EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072 -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072' }}
+          APK: out/com.moashraf.masrofy-release.apk
+          SHOTS: shots
+        run: |
+          bash .github/ci/masrofy-upgrade.sh
+
+      # THE CONTROL THAT MUST FAIL. Same phase, with the app's data cleared between the two installs, so the
+      # survival assertion has to fire. If it passes anyway the assertion cannot tell a preserved install from
+      # a wiped one, and the upgrade result above would be worth nothing.
+      - name: The upgrade's survival assertion must fail when the data is cleared
+        if: ${{ inputs.upgrade_control == 'true' }}
+        env:
+          EMU_OPTS: ${{ inputs.no_accel == 'true' && '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072 -accel off' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 3072' }}
+          APK: out/com.moashraf.masrofy-release.apk
+          SHOTS: shots
+          UPGRADE_EXPECT: loss
+        run: |
+          bash .github/ci/masrofy-upgrade.sh
 
       # The long run: is the per-frame growth a rate or a curve that settles? It runs here, after the
       # device steps and before the gate, because it needs a booted emulator: the first version was
