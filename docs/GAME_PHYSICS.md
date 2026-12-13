@@ -712,6 +712,10 @@ count before it measures anything.
 `raycast_all` returns all of them, nearest first, as a
 `Vec<RayHit>`, and `raycast_all_mask` is the same with a layer mask: a shotgun pellet, a laser that
 passes through two enemies, a line of sight with several candidates. Both go through the same per-body
+A cast returns `?RayHit` and there is no `!= null` test: unwrap with `?? physics::no_ray()` and read the
+miss from `body == -1`. That is the form every fixture uses and it is not the form someone reaches for
+first - `if c != null` does not compile, which is a discoverability gap rather than a bug.
+
 test, so the first entry of `raycast_all` is exactly what `raycast` returns. Measured in
 `tests/game/physics_platform.ruu`: three boxes on layers 1, 2 and 4 with near faces at x 9, 19 and 29
 give three hits at 9.0, 19.0, 29.0 with bodies 0, 1 and 2, the first equal to what `raycast` returns,
