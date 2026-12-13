@@ -83,9 +83,10 @@ jobs:
             echo "### delivery keystore"
             echo ""
             echo "last read ${age} day(s) ago, at $used (GitHub deletes cache entries after seven days without a read)"
+            if [ "$age" -ge 5 ]; then echo ""; echo "**Action:** run this workflow manually to read the entry and reset the seven days."; fi
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$age" -ge 5 ]; then
-            echo "::warning::the delivery keystore was last read ${age} days ago, and GitHub deletes cache entries after seven days without a read. This canary's nightly read is what resets that clock, so an age this high means the canary itself has stopped running."
+            echo "::warning::the delivery keystore was last read ${age} days ago, and GitHub deletes cache entries after seven days without a read. This canary's nightly read is what resets that clock, so an age this high means the canary itself has stopped running. WHAT TO DO NOW: run this workflow manually (Actions -> masrofy reproducibility canary -> Run workflow) - that dispatch reads the entry and resets the seven days, and it is also the way to find out whether the nightly schedule has stopped firing."
           fi
 
       - name: Dispatch the delivery rebuild on masrofy-app
