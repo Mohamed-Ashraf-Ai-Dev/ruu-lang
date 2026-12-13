@@ -292,7 +292,14 @@ export class Interp {
     const budget = this.testBudget;
     budget.steps--;
     if (budget.steps <= 0 || (budget.steps % 1024 === 0 && Date.now() > budget.deadline)) {
-      throw new Trap('timeout', 'test execution limit exceeded', node);
+      // Which limit, what it was set to, and the flag that raises it, because "limit exceeded"
+      // alone leaves the reader guessing at all three. The step budget and the deadline fail the
+      // same way and are raised by different flags, so the sentence has to say which one ran out.
+      const ranOutOfSteps = budget.steps <= 0;
+      const message = ranOutOfSteps
+        ? `test execution limit exceeded: this test used its ${budget.cap} step budget; raise it with --test-steps=<n> (default ${TEST_LIMITS.steps})`
+        : `test execution limit exceeded: this test ran past ${budget.timeoutMs} ms; raise it with --test-timeout-ms=<n> (default ${TEST_LIMITS.timeoutMs})`;
+      throw new Trap('timeout', message, node);
     }
   }
 
@@ -1073,13 +1080,17 @@ export function runTests(src, opts = {}) {
 }
 
 // Same-project imports participate; vendored dependency tests are opt-in.
+// The two budgets a test gets, and their defaults, in one place: the CLI reads them for its flags
+// and the trap message quotes them, so a changed default cannot leave a stale number in a sentence.
+export const TEST_LIMITS = { steps: 1000000, timeoutMs: 5000 };
+
 export function runTestsFile(path, opts = {}) {
   const r = loadFile(path, opts);
   if (!r.ok) throw new CheckFailed(r.diagnostics);
   return runTestsIn(r.program, r.env, opts);
 }
 
-function runTestsIn(program, env, { out = () => {}, onResult = () => {}, roots = [], includeDependencies = false, testSteps = 1000000, testTimeoutMs = 5000 } = {}) {
+function runTestsIn(program, env, { out = () => {}, onResult = () => {}, roots = [], includeDependencies = false, testSteps = TEST_LIMITS.steps, testTimeoutMs = TEST_LIMITS.timeoutMs } = {}) {
   const results = [];
   for (const [name, sig] of env.fns) {
     if (!/(^|::)test_/.test(name) || sig.params.length) continue;
@@ -1087,7 +1098,7 @@ function runTestsIn(program, env, { out = () => {}, onResult = () => {}, roots =
     if (!includeDependencies && roots.some(root => file.startsWith(root.dir.replace(/\\/g, '/') + '/'))) continue;
     // Each test owns its interpreter state and budget, including after a failure.
     const interp = new Interp(program, env, out);
-    interp.testBudget = { steps: testSteps, deadline: Date.now() + testTimeoutMs };
+    interp.testBudget = { steps: testSteps, cap: testSteps, deadline: Date.now() + testTimeoutMs, timeoutMs: testTimeoutMs };
     let result;
     try { interp.callFn(sig, []); result = { name, ok: true }; }
     catch (e) {

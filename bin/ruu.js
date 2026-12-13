@@ -5,7 +5,7 @@
 
 import { readFileSync, writeSync, writeFileSync, mkdirSync, chmodSync, existsSync, statSync } from 'node:fs';
 import { join, dirname, resolve, basename, relative } from 'node:path';
-import { runTestsFile, loadFile, Trap, CheckFailed, MissingMain, setFsRoot, setNetAllow, setCaps, setProgramArgs, ProgramExit, pipeSink } from '../compiler/interpreter/interpreter.js';
+import { runTestsFile, loadFile, Trap, CheckFailed, MissingMain, setFsRoot, setNetAllow, setCaps, setProgramArgs, ProgramExit, pipeSink, TEST_LIMITS } from '../compiler/interpreter/interpreter.js';
 import { runIrFile, compileFileToIr } from '../compiler/ir/run.js';
 import { printIr } from '../compiler/ir/print.js';
 import { LexError } from '../compiler/lexer/lexer.js';
@@ -570,8 +570,8 @@ try {
       };
       let testSteps, testTimeoutMs;
       try {
-        testSteps = positive('--test-steps', 1000000);
-        testTimeoutMs = positive('--test-timeout-ms', 5000);
+        testSteps = positive('--test-steps', TEST_LIMITS.steps);
+        testTimeoutMs = positive('--test-timeout-ms', TEST_LIMITS.timeoutMs);
       } catch (e) {
         console.error(`ruu test: ${e.message}`);
         process.exit(2);
