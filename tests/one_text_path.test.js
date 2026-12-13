@@ -25,22 +25,14 @@ const OURS = new Set(['compiler/stdruu/font.ruu', 'compiler/stdruu/shape.ruu', '
 // Modules that still reach the layer directly, and why. Each line is a debt with a reason, not a
 // permission: a new entry here should be argued for in review.
 const NAMED = new Map([
-  // Its whole draw API is in fixed point (x_fp, x_right_fp, base) because a fallback chain is laid
-  // out glyph by glyph across faces, and the runs it draws come back in the same units. Moving it to
-  // font:: means moving its callers in kitdraw/kittext too; it is the next piece.
-  ['compiler/stdruu/kitfont.ruu', 'fixed-point chain layout, migrated next'],
-  // Its public width is fixed point on purpose (the atlas packs runs at subpixel positions and the
-  // CPU and GPU paths are compared against each other in that unit).
-  ['compiler/stdruu/glyphatlas.ruu', 'fixed-point widths, compared against the GPU atlas'],
-  // measure() is documented as returning 1/256 px and the cache keys on that number. Its drawing
-  // already goes through font::draw_face_right.
-  ['compiler/stdruu/fontdraw.ruu', 'fixed-point measure only; drawing is font::'],
-  // The kit's width cache stores the line's fixed-point width rounded UP to whole pixels, and the
-  // ceiling is the kit's (a row must not overflow its box by a fraction). font:: measures in whole
-  // pixels, so taking its number here would round the other way and shift widget layout by a pixel.
-  ['compiler/stdruu/kittext.ruu', 'width cache rounds fixed point up; a pixel-space number would round the other way'],
-  // These build glyph layouts (gid, x_fp, y_fp triples) for the GPU atlas. That is the layout
-  // layer's own product, not a text draw, and text_gpu:: consumes it in those units.
+  // These build glyph layouts (gid, x_fp, y_fp triples) for the GPU atlas. A layout is the layer's
+  // own product, not a text draw: text_gpu:: packs it into an atlas, and the CPU and GPU paths are
+  // compared against each other in those units. Every draw and every measurement in the language
+  // goes through font::; this is the one thing that is not a draw.
+  // rounds up by rule, see its measure() and the "Widths" note: a layout width must never be
+  // smaller than its text, and the shaper's fixed point is the only place the ceiling can come from
+  ['compiler/stdruu/kittext.ruu', 'layout widths round up by rule; the ceiling needs the fixed-point width'],
+  ['compiler/stdruu/glyphatlas.ruu', 'builds the atlas, so it packs fixed-point layouts'],
   ['compiler/stdruu/kittext_gpu.ruu', 'builds fixed-point layouts for the GPU atlas'],
   ['engine/gpu/android/gpu_main.ruu', 'drives the GPU atlas with fixed-point layouts; its labels draw through font::'],
 ]);
