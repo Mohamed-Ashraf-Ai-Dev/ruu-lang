@@ -55,6 +55,26 @@ function literals(src) {
     while (j < src.length) {
       const c = src[j];
       if (c === '\\') { body += src.slice(j, j + 2); j += 2; continue; }
+      // A template's interpolation is copied whole, nested backticks and all: `...${list.map((n) =>
+      // `'${n}'`)}` has a backtick inside the hole, and treating it as the end of the literal would
+      // cut the message in half and put the fragment in the reference.
+      if (q === '`' && c === '$' && src[j + 1] === '{') {
+        const begin = j;
+        let depth = 0;
+        while (j < src.length) {
+          const d = src[j];
+          if (d === '{') depth++;
+          else if (d === '}') { depth--; if (depth === 0) { j++; break; } }
+          else if (d === "'" || d === '"' || d === '`') {
+            const inner = d;
+            j++;
+            while (j < src.length && src[j] !== inner) { if (src[j] === '\\') j++; j++; }
+          }
+          j++;
+        }
+        body += src.slice(begin, j);
+        continue;
+      }
       if (c === q) break;
       body += c;
       j++;
@@ -68,9 +88,35 @@ function literals(src) {
 
 // A message shown in the doc: the literal text with its interpolations collapsed, so a template
 // reads the way a reader sees it in a terminal.
+// One interpolation, from `${` to its matching `}`, counting braces so a hole that builds a string
+// inside itself (`${xs.map((n) => `'${n}'`).join(', ')}`) collapses as one thing instead of leaving
+// its tail in the message.
+function collapseHoles(text) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '$' && text[i + 1] === '{') {
+      let depth = 0, j = i + 1;
+      for (; j < text.length; j++) {
+        const c = text[j];
+        if (c === '{') depth++;
+        else if (c === '}') { depth--; if (depth === 0) break; }
+        else if (c === "'" || c === '"' || c === '`') {
+          const q = c;
+          j++;
+          while (j < text.length && text[j] !== q) { if (text[j] === '\\') j++; j++; }
+        }
+      }
+      out += '...';
+      i = j;
+      continue;
+    }
+    out += text[i];
+  }
+  return out;
+}
+
 function messageText(body) {
-  return body
-    .replace(/\$\{[^}]*\}/g, '...')
+  return collapseHoles(body)
     .replace(/(?:\.\.\.)+/g, '...')
     .replace(/\s+/g, ' ')
     .trim();
