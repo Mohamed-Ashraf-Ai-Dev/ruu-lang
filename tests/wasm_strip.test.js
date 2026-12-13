@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { ROOT, RUU, HAVE_ZIG, tmp, clean, interp } from './_fourway.js';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 // `ruu build --backend=wasm` links with -s unless --mode=debug: no DWARF and no name section.
 // Before this, 1.57 MB of a 1.59 MB hello world and of a 1.71 MB game were debug info.
@@ -11,7 +12,7 @@ import { ROOT, RUU, HAVE_ZIG, tmp, clean, interp } from './_fourway.js';
 // located trap) is the same stripped, unstripped and in the interpreter. They do not test -Os.
 const dir = tmp();
 test.after(() => clean(dir));
-const skip = !HAVE_ZIG && 'RUU_ZIG is not set';
+const skip = skipWithoutZig();
 const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 180000, cwd: ROOT, ...opts });
 const HELLO = join(dir, 'hello.ruu');
 writeFileSync(HELLO, 'fn main() { print("hello"); }\n');

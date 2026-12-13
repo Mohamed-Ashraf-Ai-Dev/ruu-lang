@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { ROOT, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 // std collide (compiler/stdruu/collide.ruu). CASES was checked by hand against the geometry.
 // The oracle program compares every routine with a brute-force or sampled model.
@@ -29,7 +30,7 @@ test('collide oracle: no mismatches against brute force and sampling (interprete
 
 for (const backend of ['js', 'llvm', 'wasm']) {
   for (const prog of ['collide_cases.ruu', 'collide_oracle.ruu', 'collide_huge.ruu', '../../examples/game/collide_demo.ruu']) {
-    test(`${prog.split('/').pop()} on ${backend} matches the interpreter byte for byte`, { skip: backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set' }, () => {
+    test(`${prog.split('/').pop()} on ${backend} matches the interpreter byte for byte`, { skip: backend !== 'js' && skipWithoutZig() }, () => {
       const file = P(prog);
       const want = interp(file);
       assert.equal(want.status, 0, want.err);

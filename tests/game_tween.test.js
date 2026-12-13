@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { ROOT, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 // std tween (compiler/stdruu/tween.ruu). BASIC was checked by hand: the easing rows from the
 // formulas at p = 0.25, 0.5, 0.75, the timeline from delay 1 + duration 2.
@@ -18,7 +19,7 @@ test('tween basics (interpreter)', () => {
 
 for (const backend of ['js', 'llvm', 'wasm']) {
   for (const prog of ['tween_basic.ruu', '../../examples/game/tween_demo.ruu']) {
-    test(`${prog.split('/').pop()} on ${backend} matches the interpreter byte for byte`, { skip: backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set' }, () => {
+    test(`${prog.split('/').pop()} on ${backend} matches the interpreter byte for byte`, { skip: backend !== 'js' && skipWithoutZig() }, () => {
       const file = P(prog);
       const want = interp(file);
       assert.equal(want.status, 0, want.err);
@@ -41,7 +42,7 @@ test('tween edge cases (interpreter)', () => {
   assert.ok(!/nan|inf/i.test(r.out));
 });
 for (const backend of ['js', 'llvm', 'wasm']) {
-  test('tween_edge.ruu on ' + backend + ' matches the interpreter byte for byte', { skip: backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set' }, () => {
+  test('tween_edge.ruu on ' + backend + ' matches the interpreter byte for byte', { skip: backend !== 'js' && skipWithoutZig() }, () => {
     const file = join(ROOT, 'tests', 'game', 'tween_edge.ruu');
     const want = interp(file);
     const got = built(file, backend, dir);

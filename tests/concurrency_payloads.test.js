@@ -1,4 +1,5 @@
 import base from'node:test';const test=base;import assert from'node:assert/strict';
+import { skipWithoutZig } from './helpers/toolchain.js';
 import{mkdtempSync,writeFileSync,rmSync}from'node:fs';import{join}from'node:path';import{tmpdir}from'node:os';import{spawnSync}from'node:child_process';
 import{checkSource}from'../compiler/semantic/checker.js';
 // string and bytes channels and spawn payloads: the interpreter, Node js and native llvm run them with the
@@ -10,9 +11,9 @@ function run(source,backend){if(backend==='llvm')source=source.split('\\u{0}').j
  if(backend==='llvm'){const b=spawnSync(process.execPath,['bin/ruu.js','build',file,'--backend=llvm',`--out=${out}`],{encoding:'utf8',timeout:110000});assert.equal(b.status,0,b.stderr);return spawnSync(join(out,'program'),{encoding:'utf8',timeout:20000});}
  const b=spawnSync(process.execPath,['bin/ruu.js','build',file,'--backend=js',`--out=${out}`],{encoding:'utf8',timeout:20000});assert.equal(b.status,0,b.stderr);return spawnSync(process.execPath,[join(out,'program.mjs')],{encoding:'utf8',timeout:20000});}
 const PRODUCE='fn produce(s:SenderString)->int64{var i:int64=0;while i<50{concurrent::send_string(s,"m"+to_string(i)+" é😀 \\u{0}x");i+=1;}return i;}';
-const NATIVE=!!process.env.RUU_ZIG;
+const NATIVE = !skipWithoutZig();
 for(const backend of['interp','js','llvm']){
- const test=(name,fn)=>backend==='llvm'?base(name,{skip:!NATIVE&&'RUU_ZIG is not set'},fn):base(name,fn);
+ const test=(name,fn)=>backend==='llvm'?base(name,{skip:skipWithoutZig()},fn):base(name,fn);
  test(`string channel keeps FIFO and unicode under capacity-one backpressure on ${backend}`,()=>{
   const r=run(PRODUCE+'fn main(){let(s,r)=concurrent::channel_string(1);let h=concurrent::spawn_sender_string(produce,s);var i:int64=0;var ok:int64=0;while i<50{let m=concurrent::recv_string(r);if m=="m"+to_string(i)+" é😀 \\u{0}x"{ok+=1;}i+=1;}print(to_string(ok));print(to_string(concurrent::join_int64(h)));concurrent::close_receiver_string(r);}',backend);
   assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'50\n50\n');});
@@ -47,7 +48,7 @@ for(const[name,source,code]of[
  ['reusable closure cannot capture a payload endpoint','fn main(){let(s,r)=concurrent::channel_string(1);let f=||->int64{concurrent::send_string(s,"a");return 1;};}','E0800'],
 ])test(name,()=>assert.ok(checkSource('fn main(){}\n'.length&&source).diagnostics.some(d=>d.code===code),name));
 const REFUSE='fn main(){let(s,r)=concurrent::channel_string(1);concurrent::send_string(s,"a");}';
-for(const backend of['wasm'])test(`${backend} refuses payload channels by operation name`,{skip:!process.env.RUU_ZIG&&'RUU_ZIG is not set'},()=>{
+for(const backend of['wasm'])test(`${backend} refuses payload channels by operation name`,{skip:skipWithoutZig()},()=>{
  const file=join(dir,'ref-'+backend+'.ruu');writeFileSync(file,REFUSE);
  const r=spawnSync(process.execPath,['bin/ruu.js','build',file,`--backend=${backend}`,`--out=${join(dir,'ro-'+backend)}`],{encoding:'utf8'});
  assert.equal(r.status,1);assert.match(r.stderr,new RegExp(`E-BACKEND.*${backend} cannot compile.*concurrent::(channel|send)_string`));});
@@ -60,6 +61,6 @@ test('browser target refuses payload channels',()=>{const file=join(dir,'ref-htm
 // string and bytes channels keep "the disconnect traps ... of the int64 channels". So try_recv_string
 // returns none on an empty channel that still has a live sender, and traps once every sender has closed.
 // This is here so that a later change from trap to none has to change a test that says why it was a trap.
-for(const backend of['interp','js','llvm'])test(`try_recv_string is none while a sender is live and traps on disconnect on ${backend}`,{skip:backend==='llvm'&&!process.env.RUU_ZIG&&'RUU_ZIG is not set'},()=>{
+for(const backend of['interp','js','llvm'])test(`try_recv_string is none while a sender is live and traps on disconnect on ${backend}`,{skip:backend==='llvm'&&skipWithoutZig()},()=>{
  const r=run('fn main(){let(s,r)=concurrent::channel_string(2);print(concurrent::try_recv_string(r)??"none");concurrent::close_sender_string(s);print(concurrent::try_recv_string(r)??"none");print("after");}',backend);
  assert.equal(r.status,1,r.stderr);assert.equal(r.stdout,'none\n');assert.match(r.stderr,/channel sender disconnected/);});

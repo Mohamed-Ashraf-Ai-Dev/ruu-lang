@@ -28,7 +28,6 @@ tests/base_scope_string_free.test.js
 tests/bignum.test.js
 tests/blend_row_vs_ruu.test.js
 tests/borrow_veto.test.js
-tests/bounds_index_diagnostic.test.js
 tests/bridge_host.test.js
 tests/build_modes.test.js
 tests/by_value_arg_copies.test.js
@@ -48,7 +47,6 @@ tests/closure_escape_flag.test.js
 tests/closure_field_free.test.js
 tests/closure_return_owner.test.js
 tests/concurrency_bool_native.test.js
-tests/concurrency_payloads.test.js
 tests/concurrency_payloads_native.test.js
 tests/const_pattern.test.js
 tests/debugfont_glyphs.test.js
@@ -79,7 +77,6 @@ tests/glyphatlas_gate.test.js
 tests/gpu_scene_labels.test.js
 tests/gpu_textures.test.js
 tests/ifexpr_branch_frees.test.js
-tests/inline_int_cast.test.js
 tests/ir_retention.test.js
 tests/itemize.test.js
 tests/kit.test.js
@@ -105,7 +102,6 @@ tests/leak_tuple_field.test.js
 tests/leak_tuple_field_binding.test.js
 tests/leak_tuple_vec_field.test.js
 tests/leak_zero.test.js
-tests/link_c_source_optimized.test.js
 tests/live_floor.test.js
 tests/llvm_coerce_opt.test.js
 tests/llvm_hot_math.test.js
@@ -119,9 +115,6 @@ tests/native_perf2.test.js
 tests/native_threads.test.js
 tests/net_denied_code.test.js
 tests/net_tcp.test.js
-tests/net_timeout.test.js
-tests/network.test.js
-tests/network_limits.test.js
 tests/os_platform.test.js
 tests/owned_copy_drop.test.js
 tests/owned_returns_rule.test.js
@@ -167,7 +160,6 @@ tests/vec_element_borrow.test.js
 tests/vec_field_assign.test.js
 tests/vec_field_copy.test.js
 tests/vec_header_free.test.js
-tests/vec_header_hoist.test.js
 tests/vec_nested_field_read_free.test.js
 tests/vec_owned_field_walk.test.js
 tests/vec_string_elems.test.js

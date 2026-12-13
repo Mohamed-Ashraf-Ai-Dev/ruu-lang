@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { ROOT, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 // glmath edge cases: NaN, infinity, huge arguments, signed zeros. EXPECT was checked by hand
 // against IEEE 754 (atan2 table) and the sin/cos range rule documented in glmath.ruu.
@@ -17,7 +18,7 @@ test('glmath edge cases match IEEE and never trap (interpreter)', () => {
 });
 
 for (const backend of ['js', 'llvm', 'wasm']) {
-  test(`glmath_edge.ruu on ${backend} matches the interpreter byte for byte`, { skip: backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set' }, () => {
+  test(`glmath_edge.ruu on ${backend} matches the interpreter byte for byte`, { skip: backend !== 'js' && skipWithoutZig() }, () => {
     const want = interp(F);
     const got = built(F, backend, dir);
     assert.ok(!got.buildFailed, got.err);

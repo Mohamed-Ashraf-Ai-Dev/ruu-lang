@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { ROOT, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 // std particles (compiler/stdruu/particles.ruu). The arithmetic lines in BASIC were worked out by
 // hand (see the comments in tests/game/particles_basic.ruu).
@@ -19,7 +20,7 @@ test('particles basics (interpreter)', () => {
 
 for (const backend of ['js', 'llvm', 'wasm']) {
   for (const prog of ['particles_basic.ruu', '../../examples/game/particles_demo.ruu']) {
-    test(`${prog.split('/').pop()} on ${backend} matches the interpreter byte for byte`, { skip: backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set' }, () => {
+    test(`${prog.split('/').pop()} on ${backend} matches the interpreter byte for byte`, { skip: backend !== 'js' && skipWithoutZig() }, () => {
       const file = P(prog);
       const want = interp(file);
       assert.equal(want.status, 0, want.err);
@@ -40,7 +41,7 @@ test('particles_tiny (interpreter)', () => {
   assert.ok(!/nan|inf/i.test(r.out));
 });
 for (const backend of ['js', 'llvm', 'wasm']) {
-  test('particles_tiny.ruu on ' + backend + ' matches the interpreter byte for byte', { skip: backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set' }, () => {
+  test('particles_tiny.ruu on ' + backend + ' matches the interpreter byte for byte', { skip: backend !== 'js' && skipWithoutZig() }, () => {
     const file = join(ROOT, 'tests', 'game', 'particles_tiny.ruu');
     const want = interp(file);
     const got = built(file, backend, dir);

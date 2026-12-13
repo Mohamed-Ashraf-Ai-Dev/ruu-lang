@@ -1,4 +1,5 @@
 import test from'node:test';import assert from'node:assert/strict';
+import { skipWithoutZig } from './helpers/toolchain.js';
 import{mkdtempSync,writeFileSync,rmSync}from'node:fs';import{join}from'node:path';import{tmpdir}from'node:os';import{spawnSync}from'node:child_process';
 import{checkSource}from'../compiler/semantic/checker.js';
 import{mutexInt64,cloneMutex,mutexUpdate,mutexTryUpdate}from'../compiler/interpreter/concurrency.js';
@@ -52,11 +53,11 @@ for(const[name,source,code]of[
  ['reusable closure cannot capture a bool atomic','fn main(){let a=concurrent::atomic_bool(true);let f=||->bool{return concurrent::atomic_load_bool(a);};}','E0800'],
 ])test(name,()=>assert.ok(checkSource(source).diagnostics.some(d=>d.code===code),name));
 const REFUSE='fn main(){let a=concurrent::atomic_bool(true);concurrent::atomic_store_bool(a,false);}';
-for(const backend of['wasm'])test(`${backend} refuses bool atomics by operation name`,{skip:!process.env.RUU_ZIG&&'RUU_ZIG is not set'},()=>{
+for(const backend of['wasm'])test(`${backend} refuses bool atomics by operation name`,{skip:skipWithoutZig()},()=>{
  const file=join(dir,'ref-'+backend+'.ruu');writeFileSync(file,REFUSE);
  const r=spawnSync(process.execPath,['bin/ruu.js','build',file,`--backend=${backend}`,`--out=${join(dir,'ro-'+backend)}`],{encoding:'utf8'});
  assert.equal(r.status,1);assert.match(r.stderr,new RegExp(`E-BACKEND.*${backend} cannot compile.*concurrent::atomic_(bool|store_bool)`));});
-for(const backend of['wasm'])test(`${backend} refuses mutex_try_update by operation name`,{skip:!process.env.RUU_ZIG&&'RUU_ZIG is not set'},()=>{
+for(const backend of['wasm'])test(`${backend} refuses mutex_try_update by operation name`,{skip:skipWithoutZig()},()=>{
  const file=join(dir,'mt-'+backend+'.ruu');writeFileSync(file,'fn inc(n:int64)->int64{return n+1;}fn main(){let m=concurrent::mutex_int64(1);concurrent::mutex_try_update(m,inc);}');
  const r=spawnSync(process.execPath,['bin/ruu.js','build',file,`--backend=${backend}`,`--out=${join(dir,'mo-'+backend)}`],{encoding:'utf8'});
  assert.equal(r.status,1);assert.match(r.stderr,new RegExp(`E-BACKEND.*${backend} cannot compile.*concurrent::(mutex_int64|mutex_try_update)`));});
