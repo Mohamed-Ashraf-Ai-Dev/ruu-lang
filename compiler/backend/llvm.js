@@ -140,6 +140,27 @@ const isAggType = (t) => !!t && !isStdBlockTy(t) && !isJoinHandleTy(t) && ((t.k 
 const DUP_FOR = new Map([['string', 'ruu_rt_str_dup']]);
 const dupFor = (t) => (t && t.k === 'prim' ? DUP_FOR.get(t.name) ?? null : null);
 
+// The slots a CLONE allocates for itself: every string slot it dups (DUP_FOR in cloneSlot) and the
+// block of every nested struct field it descends into for the same reason. This is the clone site's
+// record of what the copy owns, and it has to be made here because the drop site cannot tell a
+// copied string from a borrowed one - assignedOwnedStringField answers about fields THIS block
+// filled, and a clone fills them in the callee.
+function cloneDupFieldFrees(g, tyName, depth = 0) {
+  if (depth > 8) return [];
+  let info;
+  try { info = g.structInfo(tyName); } catch { return []; }
+  const out = [];
+  for (const [index, field] of info.fields.entries()) {
+    const t = field.ty;
+    if (dupFor(t)) { out.push({ index, kind: 'string' }); continue; }
+    if (t && t.k === 'named' && t.kind === 'struct') {
+      const sub = cloneDupFieldFrees(g, t.name, depth + 1);
+      if (sub.length) out.push({ index, kind: 'struct', sub });
+    }
+  }
+  return out;
+}
+
 // The LLVM type for a Ruu type in the subset, resolved or in syntax form.
 // proof and verified are held as byte blocks and print and compare as bytes do.
 const BYTES_LIKE = new Set(['bytes', 'proof', 'verified']);
@@ -8203,7 +8224,26 @@ class FnGen {
         if (s.freeOwnedCopy && v.ownsClone && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) {
           const ownScope = this.letScopes?.get(s) ?? [];
           const bco = (cn, i) => borrowClearedAt(this.g, cn, i);
-          this.frees().push({ name: s.name, structFields: ownedStructFieldFreesFromType(this.g, s.freeOwnedCopy, s.name, ownScope, bco), borrowCleared: true });
+          // ONE RECORD PER NAME. freeStructAtEnd may already have registered this binding's block,
+          // and a second record for the same name frees it twice - the shape `let t = keep(Tagged{..})`
+          // reached both rules the moment a shallow clone carried an ownership mark, and the result
+          // was a segfault in the fixture that guards against exactly this. The field lists merge
+          // into the record that is already there; the block is freed once, by that record.
+          const ownFields = ownedStructFieldFreesFromType(this.g, s.freeOwnedCopy, s.name, ownScope, bco);
+          const already = this.frees().find((e) => e.name === s.name && Array.isArray(e.structFields));
+          if (already) already.structFields = [...already.structFields, ...ownFields];
+          else this.frees().push({ name: s.name, structFields: ownFields, borrowCleared: true });
+        }
+        // The strings a shallow clone copied into this value are the binding's, and they are
+        // released by the record that already frees the block: the clone allocated one block and
+        // dup'd every string slot in it, so the two frees are one value's, not two rules'. Merged
+        // rather than pushed, because a second record for one name frees the same block twice -
+        // measured as "double free detected in tcache 2" when this was first written as its own
+        // push. Pushed only when a block record is already there, which is the case the reads-only
+        // proof (freeOwnedCopy) has already certified; otherwise the copy leaks, as it did before.
+        if (v.ownsClone && Array.isArray(v.cloneFieldFrees) && v.cloneFieldFrees.length && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) {
+          const holder = this.frees().find((e) => e.name === s.name && Array.isArray(e.structFields));
+          if (holder) holder.structFields = [...holder.structFields, ...v.cloneFieldFrees];
         }
         // A tuple whose parts are all copies owns nothing but its own block, so the block is the
         // whole free. It is pushed before the string branch because a tuple is never a string.
@@ -9225,10 +9265,16 @@ FnGen.prototype.maybeClone = function (v) {
     this.ins(`  ${r} = call ptr @${this.g.at(this.curStmt, () => this.g.cloneName(v.ty, !!v.aliased))}(ptr ${v.text})`);
     const out = new V('ptr', r, v.ruuTy, v.ty);
     // A deep clone (the source is a place that stays alive) duplicated every block under the value,
-    // so the consumer owns all of them. A shallow clone shares the source's field blocks and owns
-    // nothing to release. The mark travels with the value: the binding that receives it is what
-    // registers the free.
+    // so the consumer owns all of them. A shallow clone shares the source's Vec and closure blocks,
+    // but NOT its strings: cloneSlot dups every slot DUP_FOR names, so a shallow clone of a struct
+    // with a string field owns that copy and its own block. The mark travels with the value: the
+    // binding that receives it is what registers the free, and a clone that copied no string
+    // carries no mark and registers nothing.
     if (v.aliased) out.ownsClone = true;
+    else if (v.ty && v.ty.k === 'named' && v.ty.kind === 'struct') {
+      const cf = cloneDupFieldFrees(this.g, v.ty.name);
+      if (cf.length) { out.ownsClone = true; out.cloneFieldFrees = cf; }
+    }
     return out;
   }
   return v;
