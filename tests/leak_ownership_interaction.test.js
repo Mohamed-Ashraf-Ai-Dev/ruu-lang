@@ -1,0 +1,115 @@
+// A shape's allocation count must not depend on code that is not the shape.
+//
+// Every other leak fixture in this suite measures one shape in a program of its own, and that
+// instrument cannot see a defect where the number depends on an unrelated neighbour in the same
+// function. This test measures the same shape twice, from one fixture, with the only difference a
+// second branch that builds and compares another string:
+//
+//   alone          2.00 blocks / 19.0 B per call   (n=2000 against 4000, exact counter, llvm)
+//   with-neighbour 2.00 blocks / 19.0 B per call   a neighbour that falls through changes nothing
+//   early-return   3.00 blocks / 27.0 B per call   the same neighbour, returning instead
+//
+// The extra block and 8 bytes belong to the RETURN PATH and not to the neighbour: the first version of
+// this fixture had a neighbour whose comparison could never pass, so it returned every iteration and
+// read 3.00, and fixing the comparison took it back to 2.00. The control mode is why the test can say
+// which of the two it is instead of recording whichever was in the program first. The bytes
+// are the average payload of `to_string(i) + "-owned"`, so they move with the range of i - the same
+// two shapes read 21.0 and 29.0 at n=100000 against 200000, which is the size tools/leak/shapes.mjs
+// gates at. Blocks are the assertion here; bytes are asserted only to be larger with the neighbour.
+//
+// The fixture prints `done <mode> <n> bad <bad>` and this test asserts it, because the leak tool
+// decides a shape ran from that line: a program that stops short of it is refused rather than read
+// as a clean row, and a test that only read the counter would pass on a fixture that never ran.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const zigOk = (() => { try { execFileSync(process.env.RUU_ZIG || 'zig', ['version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+const dirs = [];
+const tempDir = () => { const d = mkdtempSync(join(tmpdir(), 'ruu-leak-interaction-')); dirs.push(d); return d; };
+test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+
+function counter() {
+  const d = tempDir();
+  const so = join(d, 'mtrack_live.so');
+  const r = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(root, 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  return so;
+}
+
+function run(mode, iterations, so) {
+  const d = tempDir();
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(root, 'examples/leak/ownership_interaction.ruu'), '--backend=llvm', `--out=${join(d, 'out')}`, '--cap=args'], { encoding: 'utf8' });
+  assert.equal(b.status, 0, `${mode}: build: ${b.stdout}${b.stderr}`);
+  const r = spawnSync(join(d, 'out/program'), [mode, String(iterations)], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so } });
+  assert.equal(r.status, 0, `${mode} at ${iterations} exited ${r.status}: ${r.stdout}${r.stderr}`);
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+  assert.ok(m, `${mode}: no counter line: ${r.stderr}`);
+  const done = new RegExp(`^done ${mode} ${iterations} bad (\\d+)$`, 'm').exec(r.stdout);
+  assert.ok(done, `${mode}: the fixture did not reach its done line, so it tested nothing: ${JSON.stringify(r.stdout)}`);
+  // `bad` is the mode's own answer, not a pass mark: `early-return` leaves the function before the tail
+  // by construction, so the caller counts every iteration as bad. The two other modes must count none,
+  // because a mode that reported bad work would be measuring its own failure instead of the leak.
+  return { blocks: Number(m[1]), bytes: Number(m[2]), bad: Number(done[1]) };
+}
+
+const perIteration = (mode, so) => {
+  const a = run(mode, 2000, so), b = run(mode, 4000, so);
+  return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000, bad: b.bad / 4000 };
+};
+
+test('a return edge, not a neighbour, changes the shape\'s block count by one', { timeout: 900000 }, () => {
+  assert.ok(zigOk, 'zig is missing: this test is the only guard on the interaction between a shape and its neighbours, and it must not be skipped silently');
+  const so = counter();
+  const alone = perIteration('alone', so);
+  const neighbour = perIteration('with-neighbour', so);
+  const early = perIteration('early-return', so);
+  assert.equal(alone.blocks, 2, `the shape alone reads ${alone.blocks} blocks a call, not the 2.00 the table declares`);
+  assert.equal(neighbour.blocks, 2, `the same shape with a neighbour that falls through reads ${neighbour.blocks} blocks a call: a neighbour by itself must not move the number, and if it starts to, the third row's cause is not the return path`);
+  assert.equal(early.blocks, 3, `the same neighbour returning instead reads ${early.blocks} blocks a call, not the 3.00 the table declares`);
+  assert.equal(early.blocks - alone.blocks, 1, 'the interaction is exactly one block per call, and it is the return edge; if that stops being true, the three rows in tools/leak/shapes.mjs have moved and this sentence has to move with them');
+  assert.equal(alone.bad, 0, 'the shape alone answers every iteration');
+  assert.equal(neighbour.bad, 0, 'the neighbour that falls through answers every iteration');
+  assert.equal(early.bad, 1, 'the early-return mode leaves the function before the tail on every iteration: one bad answer per call, which is the mode');
+  // THE OTHER THREE EDGES, one reading each. A loop that ends by its condition is the control: it must
+  // read what the shape reads with no loop at all, so the two rows that do move are the edges and not
+  // the presence of a loop.
+  const brk = perIteration('break-edge', so);
+  const cont = perIteration('continue-edge', so);
+  const exit = perIteration('loop-exit', so);
+  assert.equal(brk.blocks, 3, `the break edge reads ${brk.blocks} blocks a call, not the 3.00 the table declares`);
+  assert.equal(cont.blocks, 3, `the continue edge reads ${cont.blocks} blocks a call, not the 3.00 the table declares`);
+  assert.equal(exit.blocks, 2, `the loop exit reads ${exit.blocks} blocks a call: a loop that ends by its condition must not move the number, and if it starts to, the two rows above are not measuring an edge`);
+  assert.ok(brk.bytes > early.bytes && cont.bytes > early.bytes, `break ${brk.bytes} and continue ${cont.bytes} B a call against the return edge's ${early.bytes}: the edge costs the same block count but not the same block size, and a row that only counted blocks would call them the same leak`);
+  // ONE LAYER OUT: a match arm that returns, a return inside a nested block, and `?` with its control.
+  const mr = perIteration('match-return', so);
+  const nr = perIteration('nested-return', so);
+  const q = perIteration('question', so);
+  const qc = perIteration('question-control', so);
+  assert.equal(mr.blocks, 2.5, `the match with a returning arm reads ${mr.blocks} blocks a call`);
+  // THE MATCH CONTROL. The first reading of this row said the returning arm cost half a block, and this
+  // control falsified it: the same match with no arm returning reads the same 2.50, so the figure is the
+  // match's and the arm contributes nothing. A row without this one would have recorded the wrong cause.
+  const mf = perIteration('match-fallthrough', so);
+  assert.equal(mf.blocks, mr.blocks, `a match with no returning arm reads ${mf.blocks} against the returning one's ${mr.blocks}: if these ever differ, the returning arm DOES cost something and the row comments have to be rewritten`);
+  assert.equal(nr.blocks, 2, `a return from inside a nested block reads ${nr.blocks} blocks a call: it must match the shape with no edge, because the edge that costs is the function-level return`);
+  assert.ok(q.blocks < qc.blocks, `the ? form reads ${q.blocks} blocks against its hand-unwrapped control's ${qc.blocks}: the ? edge must not be charged for the Result, and if the two swap the row comment is wrong`);
+  // THE NEGATIVES, which are what bound the defect: a conditional, a loop that ends on its own, a nested
+  // block and a nested return all cost nothing, and the closure and nested-break edges cost what the
+  // break edge costs.
+  const ie = perIteration('if-else', so);
+  const nby = perIteration('nested-block-yield', so);
+  const cr = perIteration('closure-return', so);
+  const lbn = perIteration('loop-break-nested', so);
+  assert.equal(ie.blocks, 2, `a plain if/else reads ${ie.blocks} blocks a call: a conditional is not an edge`);
+  assert.equal(nby.blocks, 2, `a nested block that yields reads ${nby.blocks} blocks a call, the same as the nested one that returns`);
+  assert.equal(cr.blocks, 3, `a return from inside a closure reads ${cr.blocks} blocks a call`);
+  assert.equal(lbn.blocks, 3, `a break out of a loop inside a nested block reads ${lbn.blocks} blocks a call`);
+  assert.equal(cr.bytes, lbn.bytes, `the closure return and the nested break read ${cr.bytes} and ${lbn.bytes} B: they are the 34 B class, and if they stop matching, one of them has moved to the other class`);
+  assert.ok(early.bytes > alone.bytes, `the early return reads ${early.bytes} B a call against ${alone.bytes}: the extra block is not being counted in bytes`);
+});

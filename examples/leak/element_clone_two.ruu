@@ -1,0 +1,15 @@
+// A Vec<Plain> of TWO elements, no struct local, no copy: if the container block is the buffer it
+// doubles from the one-element case.
+struct Plain { n: int64, m: int64 }
+fn f(n: int32) {
+  let items: Vec<Plain> = Vec::from([Plain { n: 1, m: 2 }, Plain { n: 3, m: 4 }]);
+  if items[0].n == 0 { print("never"); }
+}
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0;
+  while i < n { f(i); i += 1; }
+  print("done ctn-two {n}");
+  return core::ok(());
+}

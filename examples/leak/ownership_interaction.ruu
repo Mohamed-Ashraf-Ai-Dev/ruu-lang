@@ -1,0 +1,338 @@
+// INTERACTION PROBE. Every other leak fixture in this suite measures one shape in a program of its
+// own, and that instrument cannot see a defect where a shape's count depends on code that is not the
+// shape. This fixture measures the SAME shape six ways, from one program:
+//
+//   alone            the shape by itself
+//   with-neighbour   the shape plus a branch that builds and compares a second string, falling through
+//   early-return     the same branch, except that it RETURNS instead of falling through
+//   break-edge       the shape in a function whose loop is left by `break`
+//   continue-edge    the shape in a function whose loop body is left early by `continue`
+//   loop-exit        the shape in a function with a loop that ends by its own condition
+//   match-return     a match whose arm returns
+//   match-fallthrough the same match, no arm returning - the control for the row above
+//   nested-return    a return from inside a nested block expression
+//   nested-block-yield the same block yielding instead of returning
+//   if-else          a plain conditional, both branches falling through
+//   closure-return   a return from inside a closure
+//   loop-break-nested a break out of a loop that sits inside a nested block
+//   question         `?` propagation
+//   question-control the same Result built and unwrapped by hand, no `?`
+//
+// MEASURED 2026-12-12, exact counter (tools/leak/mtrack_live.c), llvm, n=100000 against 200000:
+//   alone           2.00 blocks / 21.0 B per call
+//   with-neighbour  2.00 blocks / 21.0 B   <- a neighbour alone does NOT move the number
+//   early-return    3.00 blocks / 29.0 B   <- one control-flow edge does
+//   break-edge      3.00 blocks / 34.0 B
+//   continue-edge   3.00 blocks / 34.0 B
+//   loop-exit       2.00 blocks / 21.0 B   <- the control: a loop is not an edge
+// So three of the four ways a function can leave move the number and the fourth does not, and the
+// two loop edges cost the same block COUNT as the return edge but a different SIZE.
+//
+// THE SURVEY, measured the same way, and it is what bounds the defect:
+//   2.00 / 21.0  alone, with-neighbour, loop-exit, nested-return, nested-block-yield, if-else
+//   2.50 / 25.0  a match, whether or not an arm returns - the match is the cost, not the arm
+//   3.00 / 29.0  a return at the function's own level
+//   3.00 / 34.0  break, continue, a return from inside a closure, a break inside a nested block
+//   4.00 / 53.0  `?`, against 5.00 / 69.0 for the same Result unwrapped by hand
+// Two classes cost a block at two different sizes, and six constructs cost nothing at all.
+//
+// The first version of this fixture had a neighbour whose comparison could never pass, so the branch
+// returned every iteration and the mode read 3.00. Fixing the comparison took it back to 2.00, which
+// is why the neighbour row exists beside the return row: without it, "with a neighbour" would have
+// been recorded as the cause and pinned.
+//
+// THE SHAPE is an escaping store: the caller builds a string, a callee stores it in a struct, and the
+// caller reads the stored bytes back.
+//
+// The last line is "done <mode> <n> bad <bad>" on purpose. The leak tool decides a shape ran from
+// that line, so a program that stops short of printing it is refused in the tool's own words instead
+// of being read as a clean row: absence is a failure here, not a silence.
+struct Holder { s: string }
+
+fn make(s: string) -> Holder { return Holder { s: s }; }
+
+fn len_of(h: Holder) -> int64 { return len(h.s) as int64; }
+
+fn alone(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  return len_of(h);
+}
+
+fn with_neighbour(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE NEIGHBOUR, AND THE CONTROL FOR THE MODE BELOW IT: builds and compares a second string,
+  // touches nothing the shape owns, and does not leave the function. If this mode ever reads more
+  // than `alone`, a neighbour by itself is enough and the third mode is not the explanation.
+  let t = to_string(i) + "-neighbour";
+  let want_t = to_string(i) + "-neighbour";
+  if t != want_t { return -2; }
+  return len_of(h);
+}
+
+fn early_return(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE SAME NEIGHBOUR, EXCEPT IT LEAVES THE FUNCTION. Everything above is identical to the mode
+  // above it, including the string it builds and the comparison it makes; the only difference is that
+  // this branch returns instead of falling through to the tail. That is the whole of the third mode:
+  // one control-flow edge, no other edit.
+  let t = to_string(i) + "-neighbour";
+  let want_t = to_string(i) + "-neighbour";
+  if t == want_t { return -2; }
+  return len_of(h);
+}
+
+
+fn break_edge(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE BREAK EDGE: a loop left by `break`, in the same function as the value it owns. Nothing else
+  // in the function changes: the head above and the tail below are the same three statements as
+  // `alone`.
+  var j: int64 = 0;
+  while j < 10 {
+    j += 1;
+    if j >= 1 { break; }
+  }
+  if j != 1 { return -2; }
+  return len_of(h);
+}
+
+fn continue_edge(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE CONTINUE EDGE: the loop body is left early and the loop runs again.
+  var j: int64 = 0;
+  var k: int64 = 0;
+  while j < 2 {
+    j += 1;
+    if j == 1 { continue; }
+    k += 1;
+  }
+  if k != 1 { return -2; }
+  return len_of(h);
+}
+
+fn loop_exit(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE LOOP EXIT: the loop ends by its own condition, with no break and no continue.
+  var j: int64 = 0;
+  while j < 2 { j += 1; }
+  if j != 2 { return -2; }
+  return len_of(h);
+}
+
+
+fn match_return(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE MATCH ARM THAT RETURNS: the value is read inside one arm, which leaves the function from
+  // there instead of falling through to the tail below.
+  let tag = i % 2;
+  let r = match tag {
+    0 => { return len_of(h); }
+    _ => { len_of(h) }
+  };
+  return r;
+}
+
+fn nested_return(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE RETURN FROM A NESTED BLOCK: the return sits inside a block expression rather than at the
+  // function's own level. If the number matches the return edge above it, the edge is the return and
+  // not where it is written.
+  let v: int64 = {
+    let inner = len_of(h);
+    if inner >= 0 { return inner; }
+    inner
+  };
+  return v;
+}
+
+fn parse_ok(n: int64) -> Result<int64> { return core::ok(n); }
+
+fn question_control(i: int64) -> Result<int64> {
+  // THE CONTROL FOR THE `?` EDGE: the same Result built and unwrapped by hand, so no `?` exists in the
+  // function at all. A Result allocates by construction, so without this row the `?` row would be
+  // charging the Result's own block to the edge.
+  let r = parse_ok(1);
+  let t = match r {
+    Ok(v) => { v }
+    Err(e) => { return core::err(e.code, e.message); }
+  };
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return core::err("mismatch", "the stored bytes are not what was built"); }
+  return core::ok(len_of(h) + t);
+}
+
+fn question_propagation(i: int64) -> Result<int64> {
+  // THE `?` EDGE: an error would leave the function from the middle of it, past everything below.
+  // The parse succeeds every iteration, so the edge exists in the code and is never taken; that is
+  // the difference between this row and the three that return or break.
+  // The `?` operand allocates NOTHING on purpose. The first version parsed a literal, and the parse's
+  // own allocations came back as part of the edge's cost: 5.00 blocks against the shape's 2.00, which
+  // would have been recorded as the edge and was mostly the parse.
+  let t = parse_ok(1)?;
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return core::err("mismatch", "the stored bytes are not what was built"); }
+  return core::ok(len_of(h) + t);
+}
+
+
+fn match_fallthrough(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE CONTROL FOR THE MATCH ROW: the same match, no arm returns.
+  let tag = i % 2;
+  let r = match tag {
+    0 => { len_of(h) }
+    _ => { len_of(h) }
+  };
+  return r;
+}
+
+fn if_else(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // A PLAIN CONDITIONAL, both branches falling through: no edge at all.
+  let tag = i % 2;
+  var r: int64 = 0;
+  if tag == 0 { r = len_of(h); } else { r = len_of(h); }
+  return r;
+}
+
+fn nested_block_yield(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // THE CONTROL FOR THE NESTED RETURN ROW: the same nested block, yielding instead of returning.
+  let v: int64 = {
+    let inner = len_of(h);
+    inner
+  };
+  return v;
+}
+
+fn closure_return(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // A RETURN FROM INSIDE A CLOSURE that captures nothing.
+  let f = |x: int64| { if x >= 0 { return x; } x };
+  return f(len_of(h));
+}
+
+fn loop_break_nested(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  if h.s != want { return -1; }
+  // A BREAK OUT OF A LOOP THAT SITS INSIDE A NESTED BLOCK.
+  var j: int64 = 0;
+  let v: int64 = {
+    while j < 10 {
+      j += 1;
+      if j >= 1 { break; }
+    }
+    j
+  };
+  if v != 1 { return -2; }
+  return len_of(h);
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let mode = a[0];
+  let n = string::parse_int(a[1])?;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  var bad: int64 = 0;
+  while i < n {
+    if mode == "alone" {
+      let r = alone(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "with-neighbour" {
+      let r = with_neighbour(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "early-return" {
+      let r = early_return(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "break-edge" {
+      let r = break_edge(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "continue-edge" {
+      let r = continue_edge(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "loop-exit" {
+      let r = loop_exit(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "match-return" {
+      let r = match_return(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "nested-return" {
+      let r = nested_return(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "question-control" {
+      match question_control(i) {
+        Ok(v) => { acc += v; }
+        Err(e) => { bad += 1; }
+      }
+    } else if mode == "match-fallthrough" {
+      let r = match_fallthrough(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "if-else" {
+      let r = if_else(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "nested-block-yield" {
+      let r = nested_block_yield(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "closure-return" {
+      let r = closure_return(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "loop-break-nested" {
+      let r = loop_break_nested(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else if mode == "question" {
+      match question_propagation(i) {
+        Ok(v) => { acc += v; }
+        Err(e) => { bad += 1; }
+      }
+    } else {
+      bad += 1;
+    }
+    i += 1;
+  }
+  print("acc {acc} bad {bad}");
+  print("done {mode} {n} bad {bad}");
+  return core::ok(());
+}
