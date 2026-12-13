@@ -17,7 +17,7 @@ net_tcp
 net_timeout
 network
 no_network_imports
-nul_literal_native
+nul_literal
 optional_chain
 optional_fold
 optional_literal_consumers

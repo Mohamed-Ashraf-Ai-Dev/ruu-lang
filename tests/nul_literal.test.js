@@ -7,7 +7,7 @@
 // or decoded it - and this fixture holds the four backends to it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -39,6 +39,14 @@ for (const [name, args] of routes) {
     assert.match(out, /error\[E0902\]/, `${name} must refuse with the shared code`);
     assert.ok(out.includes('let s = "a\\u{0}b";'), `${name} must echo the literal it refused, got: ${out.slice(0, 400)}`);
     assert.match(out, /\^/, `${name} must point a caret at it`);
+    // A refusal must leave no build artefact behind. The deleted tests/nul_literal_native.test.js
+    // asserted this for llvm and wasm, and it is the half of that file's coverage that was never
+    // about the message: a backend that refuses after writing program.ll still left a build behind.
+    const outArg = args.find((a) => a.startsWith('--out='));
+    if (outArg) {
+      assert.equal(existsSync(outArg.slice('--out='.length)), false,
+        `${name} must write no output when it refuses`);
+    }
   });
 }
 
