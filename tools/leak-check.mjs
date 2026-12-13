@@ -338,7 +338,12 @@ const rssWitness = native.filter((r) => !r.exactErr && typeof r.bytesPer === 'nu
 // The other direction of vacuity: a shape declared to leak (or to retain) that stopped showing its
 // number. Without this, the fixture can quietly stop exercising what it was written for and every
 // line still reads green.
-const vacuous = native.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.kind !== 'bounded' && r.blocksPer !== null && r.blocksPer < r.floorBlocks);
+// BOTH FLOORS, the same pair the verdict text above compares. A row under its BYTE floor used to
+// print LEAK MISSING and then be counted as neither red nor vacuous, so the summary read "0 program
+// red, 0 vacuous" and the run exited 0: a leak under its byte floor was invisible to the exit code.
+// The verdict a reader sees and the number that decides the run have to agree about what "under its
+// floor" means, or they are describing two different programs.
+const vacuous = native.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.kind !== 'bounded' && r.blocksPer !== null && (r.blocksPer < r.floorBlocks || (r.bytesPer !== null && r.bytesPer < r.floor)));
 // A row that did not run is neither a leak nor a clean shape: it is a fixture that stopped
 // exercising anything, and it is the one failure mode that looks exactly like a fix.
 const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false
