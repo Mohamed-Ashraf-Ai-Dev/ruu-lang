@@ -7480,6 +7480,22 @@ class FnGen {
         st.freeStructAtEnd = true;
         st.freeStructFields = [];
       }
+      // THE BOX OF ANY ENUM LOCAL, not only a Result built by its constructor. The rule above is the
+      // narrow case: it needs the initialiser to be Result::Ok(...) or Result::Err(...), so an enum
+      // bound to a call, a clone or another binding has no owner at all and its 16-byte box is
+      // stranded. The same reads-only proof answers the ownership question for any enum: if every
+      // mention is a match scrutinee or a field read, nothing can carry the box out of the block, so
+      // the block's end frees it.
+      // THIS FREES THE BOX AND NOTHING ELSE. A payload slot points at a block with a layout of its
+      // own - a string is NUL-terminated, a bytes is length-prefixed - and freeing one without
+      // proving which value owns it is a double free. The payload drop is a separate change with its
+      // own read-back fixtures.
+      const enumTy = st.init?.ty ?? st.ty;
+      if (enumTy && enumTy.k === 'named' && enumTy.kind === 'enum' && !isResultTy(enumTy)
+          && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
+        st.freeStructAtEnd = true;
+        st.freeStructFields = [];
+      }
       // Site 2: the same free when the value arrives as a call result, behind the callee proof.
       // The fields come from the callee's literal, because that is where the blocks are allocated.
       if (st.init.type === 'Call' && st.init.callee?.type === 'Path' && Array.isArray(st.init.callee.segments)) {
