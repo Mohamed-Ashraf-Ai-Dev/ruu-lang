@@ -420,7 +420,29 @@ fn run_records(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, idx0: Vec<int
     let li = u16(data, recs + 4 * r + 2);
     if si < idx.len() as int64 && depth <= 6 {
       let pos = idx[si as uint64];
+      let before = b.g.len() as int64;
       apply_lookup_at(data, gdef, gsub, b, li, pos, 0, depth + 1);
+      let d = b.g.len() as int64 - before;
+      if d != 0 {
+        // HarfBuzz's apply_lookup: the record's own position does not move. On an insertion, d NEW
+        // match positions are created immediately after it, filled with consecutive positions, and the
+        // original later positions are pushed up by d. On a deletion, |d| positions after it go away.
+        // That is why the nested lookup that follows an insertion starts at the INSERTED glyph: its
+        // sequence index now names a new entry, not the glyph that moved.
+        var nv: Vec<int64> = Vec::new();
+        var k: int64 = 0;
+        while k <= si { nv.push(idx[k as uint64]); k += 1; }
+        if d > 0 {
+          var j: int64 = 1;
+          while j <= d { nv.push(idx[si as uint64] + j); j += 1; }
+          k = si + 1;
+          while k < idx.len() as int64 { nv.push(idx[k as uint64] + d); k += 1; }
+        } else {
+          k = si + 1 - d;
+          while k < idx.len() as int64 { nv.push(idx[k as uint64] + d); k += 1; }
+        }
+        idx = nv;
+      }
     }
     r += 1;
   }
