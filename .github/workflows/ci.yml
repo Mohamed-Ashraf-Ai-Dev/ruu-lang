@@ -324,7 +324,7 @@ jobs:
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/stddiff.tap"
 
   test-lanes:
-    name: test lane ${{ matrix.lane }} of 2 (node ${{ matrix.node }})
+    name: test lane ${{ matrix.lane }} of 4 (node ${{ matrix.node }})
     # No event gate. This job was workflow_dispatch-and-schedule only, so a pull_request run skipped
     # it and reported green: on 47988704530 the job is completed/skipped while the PR read as
     # successful. test:rest is the only lane that runs tests/shape_split.test.js, tests/arabic_hb.test.js
@@ -352,10 +352,18 @@ jobs:
         # node 20 does not; node 20 is end-of-life, and six tests that cannot run there are
         # worse than an honest single-version matrix. The local battery runs node 22 too.
         node: [22]
-        # Two lanes, one per runner. The split is computed from measured per-file cost, never written
-        # here: tools/test-lanes.mjs partitions the pool and `test` below checks the union. Sharding
-        # wider is this list plus the same number in the two --lanes calls in the steps below.
-        lane: [0, 1]
+        # Four lanes, one per runner. The split is computed from measured per-file cost, never
+        # written here: tools/test-lanes.mjs partitions the pool and `test` below checks the union.
+        # Sharding wider is this list plus the same number in every --lanes call in the steps below.
+        #
+        # Two lanes cost the slower lane about 64 minutes of test time before setup, and a landing
+        # pays that once per push. At four lanes the same 557 files and the same coverage predict
+        # 32.0 minutes each, because the partition is longest-first and the pool is 128.1 minutes in
+        # total. Nothing moves off the push path for this; it buys wall clock with runners. The
+        # prediction is arithmetic from tools/test-lane-weights.json, and 24.7 of those 128.1 minutes
+        # are 74 files carried at the 20 s default rather than measured, so the real figure is soft
+        # by whatever those 74 actually cost.
+        lane: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
@@ -605,14 +613,14 @@ jobs:
         id: lane
         run: |
           set -euo pipefail
-          node tools/test-lanes.mjs --lanes 2 --lane ${{ matrix.lane }} --list > "$RUNNER_TEMP/lane.files"
-          node tools/test-lanes.mjs --lanes 2 --summary
+          node tools/test-lanes.mjs --lanes 4 --lane ${{ matrix.lane }} --list > "$RUNNER_TEMP/lane.files"
+          node tools/test-lanes.mjs --lanes 4 --summary
           echo "lane ${{ matrix.lane }}: $(wc -l < "$RUNNER_TEMP/lane.files") files"
 
       # The lanes run at the same time on separate runners, and this is the step whose wall clock the
       # run costs. The wasm files are in the pool, not in a lane of their own, so the partition can put
       # a wasm file beside a cheap one instead of leaving one lane with four times the work.
-      - name: Test (lane ${{ matrix.lane }} of 2)
+      - name: Test (lane ${{ matrix.lane }} of 4)
         id: tests
         # Not continue-on-error. It was, and a lane whose tests failed reported this step's BADGE as
         # success while its outcome was failure: two states about one fact in one job, and the badge
@@ -633,7 +641,7 @@ jobs:
       - name: This lane's counts
         if: always()
         run: |
-          node tools/test-lanes.mjs --lanes 2 --lane ${{ matrix.lane }} \
+          node tools/test-lanes.mjs --lanes 4 --lane ${{ matrix.lane }} \
             --counts "$RUNNER_TEMP/lane.tap" --files "$RUNNER_TEMP/lane.files" \
             --out "$RUNNER_TEMP/lane.json"
 
@@ -960,7 +968,7 @@ jobs:
         run: |
           set -uo pipefail
           ls -lR "$RUNNER_TEMP/lanes" || true
-          node tools/test-lanes.mjs --lanes 2 --check --records "$RUNNER_TEMP/lanes"
+          node tools/test-lanes.mjs --lanes 4 --check --records "$RUNNER_TEMP/lanes"
 
       - name: Gate
         if: always()
