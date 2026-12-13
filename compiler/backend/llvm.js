@@ -5738,7 +5738,7 @@ export class Generator {
         const prim = (n) => ({ k: 'prim', name: n });
         for (const n of [...f.extern.params, f.extern.ret]) if (typeof n === 'string' && n.startsWith('struct:')) this.cStructType(n.slice(7));
         const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : prim(n) }));
-        this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : f.extern.ret === 'string' ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
+        this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : (f.extern.ret === 'string' || f.extern.ret === 'cstr' || f.extern.ret.startsWith('bytes:')) ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : f.extern.ret === 'cstr' ? { k: 'prim', name: 'string' } : f.extern.ret.startsWith('bytes:') ? { k: 'prim', name: 'bytes' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
         continue;
       }
       if (f.extern && !this.wasmExports) throw new UnsupportedByBackend('llvm', f, 'extern JS functions need a host: build with --backend=wasm (host imports) or --backend=js; the native llvm backend has none');
@@ -6135,6 +6135,7 @@ export class Generator {
       'declare i1 @ruu_rt_c_bool(i64, ptr, i32, i32)',
       'declare ptr @ruu_rt_c_str(ptr, ptr, i32, i32)',
       'declare ptr @ruu_rt_c_str_copy(ptr, ptr, i32, i32)',
+      'declare ptr @ruu_rt_c_bytes(ptr, i64, i32, ptr, i32, i32)',
       'declare ptr @ruu_rt_c_strn(ptr, i64, ptr, i32, i32)',
       'declare i1 @ruu_rt_c_bool_arg(i64, ptr, i32, i32)',
       'declare i1 @ruu_rt_c_bool_field(i64, ptr, i32, i32)',
@@ -7218,6 +7219,7 @@ class FnGen {
   // narrow ones) and widened again on return. A string goes as (pointer, byte length) with
   // no NUL needed; a bool is one byte and must come back 0 or 1.
   cCall(sig, e) {
+    this.outParams = [];
     const cw = (n) => (n === 'bool' ? 8 : /^u?int(\d+)$/.exec(n)?.[1] ? Number(/^u?int(\d+)$/.exec(n)[1]) : 0);
     const parts = [];
     sig.cabi.params.forEach((pn, i) => {
@@ -7270,7 +7272,38 @@ class FnGen {
         parts.push({ t: `%struct.ruu.${st.replace(/[^A-Za-z0-9_]/g, '_')}`, v: cur.replace(/^%struct.ruu.\S+ /, '') });
         return;
       }
+      if (pn === 'out:i64') {
+        const a = e.args[i];
+        const inner = a && a.type === 'Borrow' ? a.operand : a;
+        if (!inner || inner.type !== 'Path' || (inner.segments ?? []).length !== 1) {
+          const what = !inner ? 'that argument'
+            : inner.type === 'Field' ? 'a struct field'
+            : inner.type === 'Index' ? 'a Vec element'
+            : inner.type === 'Path' ? 'that path'
+            : 'that expression';
+          throw new UnsupportedByBackend('llvm', a ?? e, `an &int64 out parameter must be a mutable local, and ${what} is not one yet: only a local is wired to the C boundary, because a field or element lives inside a block the call itself can move, grow or free, and that aliasing question is a separate decision`);
+        }
+        const nm = inner.segments[0];
+        if (!this.scope.get(nm)) throw new UnsupportedByBackend('llvm', inner, `'${nm}' is not a local here, so C has nothing to write into`);
+        if (this.outParams.some((o) => o.name === nm)) throw new UnsupportedByBackend('llvm', inner, `the local '${nm}' is passed as an &int64 out parameter twice in one call: which value survives would depend on the order the C side writes in`);
+        const addr = this.place(inner).addr;
+        parts.push({ t: 'ptr', v: addr });
+        this.outParams.push({ i, name: nm, addr });
+        return;
+      }
       const v = this.expr(e.args[i]);
+      if (pn === 'bytes') {
+        // A bytes parameter crosses exactly like a string one - pointer and byte length - but the
+        // length is the block's own, not a strlen: a payload with NUL bytes arrives whole.
+        const dp = this.reg();
+        this.ins(`  ${dp} = getelementptr i8, ptr ${v.text}, i64 8`);
+        const blen = this.reg();
+        this.ins(`  ${blen} = load i64, ptr ${v.text}`);
+        let bl = 'i64', blv = blen;
+        if (this.g.ptr32) { blv = this.reg(); this.ins(`  ${blv} = trunc i64 ${blen} to i32`); bl = 'i32'; }
+        parts.push({ t: 'ptr', v: dp }, { t: bl, v: blv });
+        return;
+      }
       if (pn === 'string') {
         const len = this.reg();
         this.ins(`  ${len} = call i64 @ruu_rt_c_strlen(ptr ${v.text})`);
@@ -7330,6 +7363,19 @@ class FnGen {
       const conv = sig.cabi.retOwn === 'borrowed' ? 'ruu_rt_c_str_copy' : 'ruu_rt_c_str';
       this.ins(`  ${t} = call ptr @${conv}(ptr ${r}, ptr ${this.loc(e.callee)})`);
       return fresh(new V('ptr', t, 'string', e.ty));
+    }
+    if (rn.startsWith('bytes:')) {
+      // A buffer return with its length: the pointer comes back from C and the byte count comes
+      // from the out parameter the library wrote. The copy takes exactly that length, never strlen.
+      const [, lenIdx, own] = rn.split(':');
+      const op = (this.outParams ?? []).find((o) => o.i === Number(lenIdx));
+      if (!op) throw new UnsupportedByBackend('llvm', e, 'extern "C" return bytes(...) needs its length parameter to be an &int64 argument at this call');
+      this.ins(`  ${r} = call ptr @${this.g.cSym(sig.name)}(${args})`);
+      const len = this.reg();
+      this.ins(`  ${len} = load i64, ptr ${op.addr}`);
+      const t = this.reg();
+      this.ins(`  ${t} = call ptr @ruu_rt_c_bytes(ptr ${r}, i64 ${len}, i32 ${own === 'owned' ? 1 : 0}, ptr ${this.loc(e.callee)})`);
+      return fresh(new V('ptr', t, 'bytes', e.ty));
     }
     if (rn.startsWith('struct:')) {
       // A record result arrives in C layout: by value in the register class, through an sret
@@ -16940,6 +16986,23 @@ int64_t ruu_std_str_hash(const char* s, int64_t seed) {
   return (int64_t)h;
 }
 static char* bin_from(const unsigned char* d, int64_t n) { char* b = crypto_block(n); if (n) memcpy(b + 8, d, (size_t)n); b[8 + n] = 0; return b; }
+// A C buffer return with its length: the pointer and the count the library wrote through the out
+// parameter become a Ruu bytes block. The copy is exactly n bytes, never strlen, so a payload full
+// of NULs crosses whole. A negative length is a defined trap naming the call rather than a cast to
+// a huge size, and a null pointer with a non-zero length is a library bug Ruu names instead of
+// reading address zero. A null with length 0 is a legitimate empty result, and an owned one is
+// still freed (free of null is fine).
+char* ruu_rt_c_bytes(char* p, int64_t n, int32_t owned, const char* file, int32_t line, int32_t col) {
+  if (n < 0) {
+    static RUU_TLS char mbuf[160];
+    snprintf(mbuf, sizeof mbuf, "a C function returned a negative length (%lld)", (long long)n);
+    ruu_rt_trap(file, line, col, "extern", mbuf);
+  }
+  if (!p && n > 0) ruu_rt_trap(file, line, col, "extern", "a C function returned a null pointer with a non-zero length");
+  char* b = p ? bin_from((const unsigned char*)p, n) : bin_from((const unsigned char*)"", 0);
+  if (owned && p) free(p);
+  return b;
+}
 int64_t ruu_std_bin_len(const char* b) { return crypto_len(b); }
 char* ruu_std_core_ok_i64(int64_t v) { return std_ok_i64(v); }
 char* ruu_std_core_ok_f(double v) { return std_res(0, &v); }
