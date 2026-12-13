@@ -136,6 +136,8 @@ Messages:
 - `unknown standard library function '...'`
 - `Vec has no associated function '...'`
 
+**What to do:** Check the spelling and the scope: an item from another module needs `import` and the module prefix (`util::add`), and a standard function needs its module (`string::trim`, not `trim`).
+
 #### `E0101` unknown type, trait, or struct name
 
 Emitted from: `compiler/semantic/checker.js`
@@ -147,6 +149,8 @@ Messages:
 - `unknown struct '...'...`
 - `unknown trait '...'...`
 - `unknown type '...'...`
+
+**What to do:** Name a type that is declared in this file or imported: a struct, enum, trait or primitive type.
 
 #### `E0102` declaration already exists in this scope, module, or impl
 
@@ -169,11 +173,15 @@ Messages:
 - `type '...' is already defined`
 - `value '...' is already defined`
 
+**What to do:** Two items share a name in one scope: rename one, or move it into a module.
+
 #### `E0103` a type alias refers to itself
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `type alias '...' refers to itself`
+
+**What to do:** A type alias cannot be defined in terms of itself; write the type out, or use a struct.
 
 ### E02xx: types, expressions, calls, patterns, traits
 
@@ -193,6 +201,8 @@ Messages:
 - `testing::eq cannot compare functions: the argument is ...; compare the values the function returns`
 - `testing::require takes a Result as its first argument, not ...; use testing::check(condition, "message") to fail on a plain bool, or pass the Result a call returned`
 
+**What to do:** There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable.
+
 #### `E0201` operand or literal type is wrong for the operator
 
 Emitted from: `compiler/semantic/checker.js`
@@ -209,6 +219,8 @@ Messages:
 - `operator '...' cannot be applied to ... and ...`
 - `ranges need integer bounds, found ...`
 
+**What to do:** One operand has the wrong type for the operator: read the two types in the message and convert the side that is wrong (`as` for numbers, `&` to borrow).
+
 #### `E0202` cannot infer a type; annotate it
 
 Emitted from: `compiler/semantic/checker.js`
@@ -220,11 +232,15 @@ Messages:
 - `cannot infer the element type of an empty array`
 - `cannot infer the type of 'none' here`
 
+**What to do:** Annotate the binding or the parameter: `let x: int64 = ...`, or a function signature, so the type is decided by the code rather than guessed.
+
 #### `E0203` 'let' without an initial value
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `'let ...' needs an initial value`
+
+**What to do:** `let` needs a value: write `let x = <expr>;`, or `var x: T;` if you meant an uninitialised mutable local.
 
 #### `E0204` function can reach its end without returning a value
 
@@ -232,11 +248,15 @@ Emitted from: `compiler/semantic/checker.js`
 
 Message: `function '...' can reach its end without returning ...`
 
+**What to do:** Every path through the function has to return: add `return ...;` at the end, or make the last expression the value.
+
 #### `E0205` 'if' without 'else' has no value
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `'if' without 'else' has no value; add an 'else' branch, or make the branch a statement`
+
+**What to do:** An `if` used as a value needs both arms: add `else { ... }`, or make the `if` a statement by dropping its value.
 
 #### `E0206` 'break' or 'continue' outside a loop
 
@@ -244,11 +264,15 @@ Emitted from: `compiler/semantic/checker.js`
 
 Message: `'...' outside of a loop`
 
+**What to do:** `break` and `continue` belong inside `while`, `loop` or `for`; move the statement into the loop or remove it.
+
 #### `E0207` explicit conversion is not allowed between these types
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `cannot convert ... to ...`
+
+**What to do:** That conversion is not one of the allowed ones: convert through a type that is (integer to `decimal` to `money`), or read the value as the type you need.
 
 #### `E0208` no such field, element, or member on this type
 
@@ -261,6 +285,8 @@ Messages:
 - `struct '...' has no field '...'...`
 - `tuple has no element ...`
 
+**What to do:** The field, element or method does not exist on that type: check the name against the struct, enum or trait definition, including its `pub` visibility.
+
 #### `E0209` index has the wrong type
 
 Emitted from: `compiler/semantic/checker.js`
@@ -271,6 +297,8 @@ Messages:
 - `index must be an integer, found ...`
 - `index must be unsigned, found ...; convert explicitly with \`as\``
 
+**What to do:** An index is an unsigned integer: declare the index `uint64` (`var i: uint64 = 0;`) or convert it with `as uint64`.
+
 #### `E0210` integer literal does not fit the type
 
 Emitted from: `compiler/semantic/checker.js`
@@ -280,11 +308,15 @@ Messages:
 - `literal ... does not fit in ...`
 - `literal ... does not fit in ... (.....)`
 
+**What to do:** The literal does not fit the type the context expects: change the literal, widen the type (`let n: int64 = 300;`), or write the conversion with `as` from a variable.
+
 #### `E0211` division on decimals or money needs an explicit rounding rule
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `'...' on ... needs an explicit rounding rule; use div_round(a, b, scale, mode)`
+
+**What to do:** Division on `decimal` or `money` has to name its rounding: write `div_round(a, b, scale, mode)` with one of `down`, `up`, `floor`, `ceil`, `half_up`, `half_down`, `half_even`.
 
 #### `E0212` pattern does not match the value being matched
 
@@ -299,6 +331,8 @@ Messages:
 - `some pattern needs exactly one payload pattern`
 - `variant '...' has ... field(s), pattern has ...`
 
+**What to do:** The pattern describes a different shape than the value: match the fields, variants or arity the value actually has.
+
 #### `E0213` non-exhaustive match
 
 Emitted from: `compiler/semantic/checker.js`
@@ -308,17 +342,23 @@ Messages:
 - `non-exhaustive match on ...: add a '_' arm`
 - `non-exhaustive match on bool`
 
+**What to do:** The `match` leaves a case out: add the missing arm, or a `_ => { ... }` arm if the remaining cases share one answer.
+
 #### `E0214` value cannot be iterated
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `cannot iterate over ...`
 
+**What to do:** `for` needs a range, an array, a `Vec` or an iterator: iterate `0..n` over the length, or collect the values into a `Vec` first.
+
 #### `E0215` struct literal is missing fields
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `missing field(s) in '...': ...`
+
+**What to do:** The struct literal is missing a field: name every field the struct declares, or build it through a function that fills the rest.
 
 #### `E0216` wrong number of arguments
 
@@ -333,6 +373,8 @@ Messages:
 - `expected ... argument(s), found ...`
 - `expected 1 argument(s), found ...`
 
+**What to do:** The call passes the wrong number of arguments: count the parameters in the declaration, including `&self` when you call a method as a function.
+
 #### `E0217` value is not callable
 
 Emitted from: `compiler/semantic/checker.js`
@@ -342,11 +384,15 @@ Messages:
 - `... is not callable`
 - `variant '...' carries data; call it like a function`
 
+**What to do:** The value is not a function, closure or method: check the name, and call it with `()` if you meant to call it.
+
 #### `E0218` constant index is out of bounds
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `index ... is out of bounds for an array of length ...`
+
+**What to do:** The index is past the end of the array: use an index the array has, or a `Vec` with `get`, which returns an optional.
 
 #### `E0219` pattern takes a different number of values apart than the initialiser provides
 
@@ -357,11 +403,15 @@ Messages:
 - `a let pattern may only name values, as in (a, b) or (a, _)`
 - `this pattern takes ... value(s) apart, but the initialiser is ...`
 
+**What to do:** The pattern takes a different number of values than the initialiser gives: match the tuple or struct arity, or use `..` where it is allowed.
+
 #### `E0220` trait implementation is missing a method the trait declares
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `impl of '...' is missing method '...'`
+
+**What to do:** The impl has to implement every method the trait declares: add the missing one, or give the trait a default body.
 
 #### `E0221` trait method signature does not match the trait
 
@@ -369,17 +419,23 @@ Emitted from: `compiler/semantic/checker.js`
 
 Message: `method '...' does not match the signature declared in trait '...'`
 
+**What to do:** The impl signature has to match the trait exactly: same parameter types, same return type, same `&self` or `&mut self`.
+
 #### `E0222` method is not declared by the trait being implemented
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `'...' is not a method of trait '...'`
 
+**What to do:** A method the trait does not declare cannot live in its impl: move it to a plain `impl Type { ... }` block.
+
 #### `E0223` impl target must be a struct, enum, or primitive type
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `impl blocks are only supported for structs, enums and primitive types`
+
+**What to do:** `impl` targets a struct, enum or primitive: to add methods to a generic, implement them on the type it instantiates.
 
 #### `E0224` 'Self' used outside an impl block
 
@@ -389,6 +445,8 @@ Messages:
 
 - `'self' can only be used inside an impl block`
 - `'Self' can only be used inside an impl block`
+
+**What to do:** `Self` is only a name inside an `impl` block: write the type name, or move the function into the impl.
 
 #### `E0225` type or trait has no such method
 
@@ -402,11 +460,15 @@ Messages:
 - `trait '...' has no method '...'...`
 - `type '...' has no method '...'...`
 
+**What to do:** The method is not defined for that type: check the spelling, and that the type or trait it comes from is imported.
+
 #### `E0226` associated function called as a method
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `'...' is an associated function; call it as ...::...(...)`
+
+**What to do:** That is an associated function, not a method: call it as `Type::name(...)` instead of `value.name(...)`.
 
 #### `E0227` assignment where a value is expected, such as a condition
 
@@ -414,11 +476,15 @@ Emitted from: `compiler/semantic/checker.js`
 
 Message: `an assignment has no value; to compare, write '==' instead of '='`
 
+**What to do:** An assignment is a statement, not a value: compute the value first, then assign it, and give the condition a comparison.
+
 #### `E0228` binding is declared and never used
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `'...' is declared here and never used; remove it, or name it '_...' if that is intended`
+
+**What to do:** The binding is never read: use it, prefix it with `_` (`let _x = ...`) to say it is on purpose, or delete it.
 
 #### `E0229` expression statement has no effect
 
@@ -426,11 +492,15 @@ Emitted from: `compiler/semantic/checker.js`
 
 Message: (no literal message at the emit site)
 
+**What to do:** The expression has no effect on its own: assign it, return it, or delete the statement.
+
 #### `E0230` type does not implement a trait bound
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `type ... does not implement trait '...' (required by '...')`
+
+**What to do:** The type argument has to implement the trait the bound names: implement the trait for it, or use a type that already does.
 
 #### `E0231` cannot infer type arguments; annotate the type
 
@@ -443,6 +513,8 @@ Messages:
 - `cannot work out the element type for argument ...; annotate the type of the value you pass`
 - `core::err needs the generic Result type from the prelude`
 
+**What to do:** Annotate the type arguments: `Vec::<int64>::new()` or a typed binding, so the instantiation is decided by the code.
+
 #### `E0232` wrong number of type arguments
 
 Emitted from: `compiler/semantic/checker.js`
@@ -451,6 +523,8 @@ Messages:
 
 - `'...' expects ... type argument(s), found ...`
 - `type '...' takes no type arguments`
+
+**What to do:** The type takes a different number of type arguments: count them in the declaration.
 
 #### `E0233` too many generic instantiations (a generic type may be instantiating itself)
 
@@ -461,11 +535,15 @@ Messages:
 - `too many generic instantiations (is a generic function instantiating itself with ever-growing types?)`
 - `too many generic instantiations (is a generic type or function instantiating itself with ever-growing types?)`
 
+**What to do:** A generic is instantiating itself without end: break the cycle with a concrete type at one level.
+
 #### `E0234` impl with type parameters must target a generic struct or enum
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `an impl with type parameters must target a generic struct or enum`
+
+**What to do:** An impl with type parameters has to target a generic struct or enum: drop the parameters, or make the target generic.
 
 #### `E0235` a Result value is thrown away, so its failure would be silent
 
@@ -475,6 +553,8 @@ Messages:
 
 - `'...' holds ... and is never read, so a failure here would be silent; handle it with '?' or 'match', or discard it on purpose with 'let _ ='`
 - `this call returns ... and the value is thrown away, so a failure here would be silent; handle it with '?' or 'match', or discard it on purpose with 'let _ ='`
+
+**What to do:** A `Result` is being dropped, so a failure would be silent: handle it with `?`, `match`, or say it is deliberate with `let _ = ...`.
 
 ### E03xx: mutability, secret values, unsafe
 
@@ -489,11 +569,15 @@ Messages:
 - `cannot ...: '...' is not mutable (declare it with 'var')`
 - `cannot call '...', which mutates its receiver, through a shared reference`
 
+**What to do:** A `&T` cannot be mutated through: take `&mut T`, or make the binding a mutable place with `var`.
+
 #### `E0301` values containing 'secret' cannot be compared with '=='
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `values containing a 'secret' cannot be compared with '=='; use crypto::secret_eq`
+
+**What to do:** `secret` values are compared with `crypto::secret_eq`, not `==`, so the comparison takes the same time whatever the values are.
 
 #### `E0303` values containing 'secret' cannot be converted to a string
 
@@ -504,17 +588,23 @@ Messages:
 - `'secret' values cannot be converted with 'as'`
 - `values containing a 'secret' cannot be converted to a string`
 
+**What to do:** A `secret` cannot become a string: keep it a `secret`, and reveal it only inside `unsafe` with `crypto::reveal` when that is the point.
+
 #### `E0304` not an assignable place
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `cannot ...: not an assignable place`
 
+**What to do:** Only a place can be assigned or borrowed mutably: bind the value with `let`/`var` first, then assign to the binding.
+
 #### `E0305` old() used outside an 'ensure' clause
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `old() can only be used inside an 'ensure' clause`
+
+**What to do:** `old(...)` only means something inside an `ensure` clause: move it there, or keep the previous value in a local.
 
 #### `E0310` foreign C function called outside an 'unsafe' block
 
@@ -526,11 +616,15 @@ Messages:
 - `'...' is a foreign C function and may only be used inside an 'unsafe' block`
 - `crypto::reveal exposes secret bytes and may only be called inside an 'unsafe' block`
 
+**What to do:** Wrap the call in `unsafe { ... }`: calling C is the author's promise, so the language asks for it in writing.
+
 #### `E0311` only 'secret' values can be shielded
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `only 'secret' values can be shielded, found ...`
+
+**What to do:** Only a `secret` can be shielded: drop `shield` for ordinary values, which are copied normally.
 
 #### `E0312` a shielded value cannot be copied
 
@@ -541,11 +635,15 @@ Messages:
 - `a shielded value cannot be copied out through a reference`
 - `a shielded value cannot be copied; borrow it with & or pass it straight to a crypto function`
 
+**What to do:** A shielded value cannot be copied: borrow it (`&s`), or pass the binding itself.
+
 #### `E0313` a shielded value cannot be passed by value
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `a shielded value cannot be passed by value to this call; pass a reference (&name) or use a crypto function`
+
+**What to do:** A shielded value cannot be passed by value: change the parameter to `&secret`, or reveal it where it is used.
 
 ### E04xx: parsing, modules, imports, visibility
 
@@ -554,6 +652,8 @@ Message: `a shielded value cannot be passed by value to this call; pass a refere
 Emitted from: `compiler/lexer/lexer.js`, `compiler/modules/loader.js`, `compiler/parser/parser.js`
 
 Message: (no literal message at the emit site)
+
+**What to do:** The parser stopped at the position in the message: read the token it names, check the line above for an unclosed `{`, `(` or `"`, and remember that `seal`, `ref` and `where` are reserved and have no meaning yet.
 
 #### `E0401` cannot find or read a module file
 
@@ -564,11 +664,15 @@ Messages:
 - `cannot find module '...'...: looked for .... A module is found in the entry file's directory or in a directory the project declares: list it under "modules" in ruu.json next to the entry file, or pass --module-root=<dir> on the command line. If it is a package that is not installed yet, add it with 'ruu add <name>' first. A file named <name>.<backend>.ruu is the implementation for that backend or surface...; the recognised suffixes are ....`
 - `cannot read module file ...: ...`
 
+**What to do:** The import names a file that is not there: check the path against the resolution rule (the entry file's directory, then the module roots in `ruu.json`), and that the file ends in `.ruu`.
+
 #### `E0402` two files resolve to the same module import
 
 Emitted from: `compiler/modules/loader.js`
 
 Message: `module '...' is defined more than once...: .... A module name must name one file of each kind across the entry directory and the declared module roots: keep one copy, or reach the other by package name. A file named <name>.<backend>.ruu is the implementation for that backend, so two of the same suffix are still a duplicate.`
+
+**What to do:** Two files answer the same import: keep one, or rename one so the module name is unambiguous.
 
 #### `E0403` import alias already used in this module
 
@@ -578,6 +682,8 @@ Messages:
 
 - `'...' is already imported in this module`
 - `module '...' has more than one implementation and this build names no backend for it: .... Pass --backend=<id> (or --target=html for the canvas surface) so the build reads the one it is for; the recognised suffixes are ....`
+
+**What to do:** Two imports want the same alias: rename one with `import x as y;`.
 
 #### `E0404` item is private to its module
 
@@ -590,17 +696,23 @@ Messages:
 - `pub item '...' names '...', which is not marked 'pub'`
 - `type '...' is not exported by module '...'`
 
+**What to do:** The item is private: mark it `pub` in the module that declares it, or move the code that uses it.
+
 #### `E0405` import is not allowed or not resolvable
 
 Emitted from: `compiler/modules/loader.js`
 
 Message: (no literal message at the emit site)
 
+**What to do:** That import is not allowed or does not resolve: import a module file or a standard module, and drop the alias if it names a standard namespace.
+
 #### `E0410` cannot infer a closure parameter type; annotate it
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `cannot infer the type of closure parameter '...'; annotate it`
+
+**What to do:** Annotate the closure parameter: `|a: int64| ...`.
 
 ### E05xx: optionals
 
@@ -613,6 +725,8 @@ Messages:
 - `'?' needs an optional value, found ...`
 - `core::unwrap needs an optional value, found ...`
 
+**What to do:** `?` and `core::unwrap` need an optional or a `Result`: unwrap the value you have, or use `??` if you meant a fallback.
+
 #### `E0501` '?' needs the enclosing function to return an optional
 
 Emitted from: `compiler/semantic/checker.js`
@@ -622,6 +736,8 @@ Messages:
 - `'?' needs the enclosing function to return an optional, but it returns ...; to read the optional here, use '?? <fallback>' or a 'match'`
 - `'?' on a Result needs the enclosing function to return a Result, but it returns ...`
 
+**What to do:** The enclosing function has to return an optional or a `Result` for `?` to return from: change the return type, or handle the value with `match` or `??`.
+
 ### E06xx: trait objects
 
 #### `E0601` trait object method takes self by value; declare it with &self
@@ -630,11 +746,15 @@ Emitted from: `compiler/semantic/checker.js`
 
 Message: `'...' takes self by value, so it cannot be called on a trait object; declare it with &self`
 
+**What to do:** A trait method used through a trait object takes `&self` or `&mut self`: change the declaration to a reference.
+
 #### `E0602` a primitive cannot be a trait object by value; take a reference instead
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `a ... cannot be a '...' trait object by value: a primitive carries no type tag at run time, so dispatch has nothing to read. Take a reference instead (declare the parameter or binding as '&...'), or wrap the value in a struct`
+
+**What to do:** A primitive cannot be a trait object by value: take `&dyn Trait` instead.
 
 ### E07xx: ownership, borrows, definite assignment
 
@@ -648,6 +768,8 @@ Messages:
 - `'...' was moved and cannot be used here`
 - `cannot assign to '...': the value it belongs to was moved`
 
+**What to do:** The value was moved already: borrow it (`&x`) where you pass it, or make a copy with `core::clone` for a `Vec`.
+
 #### `E0701` value moved twice
 
 Emitted from: `compiler/semantic/ownership.js`
@@ -657,6 +779,8 @@ Messages:
 - `'...' was already moved`
 - `'...' was already partially moved`
 - `cannot consume an outer concurrency handle in a repeating loop; create or receive it inside the loop`
+
+**What to do:** The value is moved twice: move it once, or pass a reference; a handle that is consumed (`join`, `close`) cannot be used again.
 
 #### `E0702` value read, written, or borrowed while it is borrowed
 
@@ -668,6 +792,8 @@ Messages:
 - `cannot pass module var '...' mutably to '...', which writes '...' at ...:...; the parameter and the module var are the same object`
 - `cannot read '...' while it is borrowed mutably`
 
+**What to do:** A borrow is still live: end the borrow before reading or writing the place (a borrow ends at its last use), or copy the value you need.
+
 #### `E0703` reference would outlive what it points to (local, temporary, or module var)
 
 Emitted from: `compiler/semantic/checker.js`, `compiler/semantic/ownership.js`
@@ -677,6 +803,8 @@ Messages:
 - `a global borrow requires a non-escaping leaf function with no closures or indirect calls`
 - `explicit references to module vars cannot escape; pass the global place directly to a borrowing function`
 - `module vars cannot store references`
+
+**What to do:** The reference would outlive the value: return the value itself, or take the reference as a parameter so the caller owns the value.
 
 #### `E0704` moving out of a borrowed place
 
@@ -688,11 +816,15 @@ Messages:
 - `cannot move a non-Copy module var out; borrow it instead`
 - `cannot move out of '...'; copy it or borrow instead`
 
+**What to do:** A borrowed place cannot be moved out of: clone it, or restructure so the owner moves.
+
 #### `E0705` assigning to a borrowed place
 
 Emitted from: `compiler/semantic/ownership.js`
 
 Message: `cannot assign to '...' while it is borrowed`
+
+**What to do:** A borrowed place cannot be assigned: end the borrow first, then assign.
 
 #### `E0706` value may be read before it is assigned
 
@@ -700,11 +832,15 @@ Emitted from: `compiler/semantic/definite-assignment.js`
 
 Message: `'...' may be read before it is assigned`
 
+**What to do:** The value may be read before it is assigned: give it an initial value at the declaration, or assign on every path.
+
 #### `E0707` a reference outlives the value it borrows
 
 Emitted from: `compiler/semantic/ownership.js`
 
 Message: `cannot store a reference in '...': it is reached through a reference, so the borrow would outlive this call; store the value itself, or take ownership of it`
+
+**What to do:** The reference outlives the value it borrows: move the value out of the block with it, or keep the reference inside the block.
 
 ### E08xx: concurrency and library collections
 
@@ -749,11 +885,15 @@ Messages:
 - `worker handles cannot be converted to strings`
 - `worker must be a top-level fn(...) -> int64; references and capturing closures are not Send in this gate`
 
+**What to do:** A concurrency handle is move-only and consumed once (`join`, `close`, `await`): pass it by value, do not clone or format it, and check the async gate in docs/CONCURRENCY.md.
+
 #### `E0801` library collections cannot be built with a struct literal
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `... is a library collection and cannot be built with a struct literal; use collections::...()`
+
+**What to do:** A library collection is built with its constructor (`Vec::new()`, `Vec::from([...])`), not a struct literal.
 
 ### E09xx: unsupported constructs, C ABI
 
@@ -762,6 +902,8 @@ Message: `... is a library collection and cannot be built with a struct literal;
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `... is not supported by the checker yet`
+
+**What to do:** This version does not implement that construct: `docs/SPEC.md` S3.10 and S12.3 list what is refused, and each has a shape that works instead.
 
 #### `E0901` extern "C" parameter or return type is not allowed by the C ABI
 
@@ -777,6 +919,8 @@ Messages:
 - `extern JS signatures support bool, string, bytes, int32, uint32, int64, float64, unit returns, and unit-returning callback parameters with 0 to 3 int32/float64/bool/string arguments only`
 - `main cannot be an extern function`
 - `supported extern ABI is "js"`
+
+**What to do:** A C boundary type has to be a scalar, a `string`, a callback, or a struct of scalars: pass the rest as a pointer and a length, or copy the fields you need.
 
 ### Codes outside the E0xxx registry
 
