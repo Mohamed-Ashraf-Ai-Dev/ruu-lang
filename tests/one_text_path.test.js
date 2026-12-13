@@ -33,7 +33,8 @@ const repo = fileURLToPath(new URL('..', import.meta.url));
 const DIRECT = /\b(shapedraw::draw_(ltr|rtl|paragraph_ltr|paragraph_rtl)|shape::(measure|wrap)_(ltr|rtl)|shape::layout_(ltr|rtl))\b/;
 
 // The layer itself, and the one module that is the text path.
-const OURS = new Set(['compiler/stdruu/font.ruu', 'compiler/stdruu/shape.ruu', 'compiler/stdruu/shapedraw.ruu']);
+const OURS = new Set(['compiler/stdruu/font.ruu', 'compiler/stdruu/fontmetrics.ruu',
+  'compiler/stdruu/shape.ruu', 'compiler/stdruu/shapedraw.ruu']);
 
 // The subpixel layer: modules that work in fixed point on purpose, each with the reason. These are
 // boundaries, not debts - but a new entry still has to be argued for in review, and the gate above
@@ -43,9 +44,6 @@ const NAMED = new Map([
   // own product, not a text draw: text_gpu:: packs it into an atlas, and the CPU and GPU paths are
   // compared against each other in those units. Every draw and every measurement in the language
   // goes through font::; this is the one thing that is not a draw.
-  // A LAYOUT width rounds up by rule (a box must never be narrower than its text) and the ceiling
-  // needs the shaper's fixed point to exist at all. Its drawing goes through font::.
-  ['compiler/stdruu/kittext.ruu', 'layout widths round up by rule; the ceiling needs the fixed-point width'],
   // The atlas: it bakes each glyph at the quarter-pixel phase the pen position implies, which is
   // the whole reason the layer keeps fixed point.
   ['compiler/stdruu/glyphatlas.ruu', 'bakes glyphs at their subpixel phase, so it packs fixed-point layouts'],
@@ -86,12 +84,26 @@ test('nothing draws text except font::, and the subpixel layer is named with its
   }
 });
 
-test('font:: is the only module that turns pixels into fixed point for text', () => {
-  const src = readFileSync(join(repo, 'compiler/stdruu/font.ruu'), 'utf8');
-  assert.match(src, /shape::measure_ltr_px/, 'font:: measures in pixels');
-  assert.match(src, /shapedraw::draw_ltr_px/, 'font:: draws in pixels');
-  // the conversion itself lives in shape/shapedraw, once
+test('the text path converts pixels to fixed point in one place', () => {
+  // The measuring half lives in fontmetrics (no gfx, so a layout-only module can use it); the
+  // drawing half in font. Both go through the layer's pixel-named calls, and the constant itself is
+  // declared once per module that needs it, never re-derived at a call site.
+  const fm = readFileSync(join(repo, 'compiler/stdruu/fontmetrics.ruu'), 'utf8');
+  assert.match(fm, /shape::measure_ltr_px/, 'fontmetrics measures in pixels');
+  assert.match(fm, /shape::measure_ltr\b/, 'and in fixed point, with the unit in the name');
+  assert.equal((fm.match(/pub const FP: int64 = 256/g) ?? []).length, 1, 'one fixed-point constant');
+
+  const font = readFileSync(join(repo, 'compiler/stdruu/font.ruu'), 'utf8');
+  assert.match(font, /shapedraw::draw_ltr_px/, 'font draws in pixels');
+  assert.match(font, /fontmetrics::measure_ltr_px/, 'and measures through fontmetrics, not around it');
+
   const shape = readFileSync(join(repo, 'compiler/stdruu/shape.ruu'), 'utf8');
   assert.equal((shape.match(/pub fn px_to_fp/g) ?? []).length, 1, 'one conversion in shape::');
   assert.equal((shape.match(/pub const FP: int64 = 256/g) ?? []).length, 1, 'one fixed-point constant');
+
+  // and the kit measures through the same functions the text path uses
+  const kittextCode = readFileSync(join(repo, 'compiler/stdruu/kittext.ruu'), 'utf8')
+    .split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  assert.match(kittextCode, /fontmetrics::measure_ltr_fp/, 'kittext measures through fontmetrics');
+  assert.doesNotMatch(kittextCode, /shape::measure_/, 'and not around it');
 });
