@@ -22,6 +22,102 @@ import { readFileSync } from 'node:fs';
 import { VALUE_ONLY } from './value_only.js';
 import { dirname, resolve, relative } from 'node:path';
 import { UnsupportedByBackend } from './errors.js';
+
+// What the js backend cannot do, and why, in one place. A family here is one whose runtime answer on
+// this backend is "needs the llvm backend" (or "the wasm backend"): those are build facts, so they
+// belong at build time. mz:: is the exception that proves the shape - the five stream functions work
+// here through node's zlib and the archive reader does not, so the refusal is per function.
+// The functions whose answer on this backend was a run-time trap rather than an Err the program could
+// handle, measured rather than assumed: a generated program called every registered native whose
+// parameters can be built from zero values, and these are the ones that compiled and then died with
+// "needs the llvm backend". A function that answers a named Err instead is NOT in this list - it
+// already satisfies the rule that a capability is either refused at build or reported as an error,
+// and refusing it here would take a program that handles that error and stop it compiling.
+//
+// Deliberately per function and not per family: inside sql::, open/exec/prepare answer
+// Err(sql::unsupported_backend) and are absent from this list, while the column and bind calls trap.
+const JS_TRAPS = new Set([
+  'img::blit',
+  // The two that answered SUCCESS for an operation this backend cannot perform: closing a handle it
+  // can never open. A 0 here was worse than a trap, because a program checks the return and believes it.
+  'net::tcp_close',
+  'net::ws_close',
+  'img::decode',
+  'img::free',
+  'img::height',
+  'img::px',
+  'img::width',
+  'mz::abort',
+  'mz::close',
+  'mz::count',
+  'mz::find',
+  'mz::name',
+  'mz::size',
+  'rx::end',
+  'rx::free',
+  'rx::groups',
+  'rx::name_index',
+  'rx::start',
+  'sdl3::current',
+  'sdl3::driver_count',
+  'sdl3::driver_name',
+  'sdl3::error',
+  'sdl3::init',
+  'sdl3::quit',
+  'sdl3::version',
+  'sql::bind_bytes',
+  'sql::bind_float',
+  'sql::bind_int',
+  'sql::bind_null',
+  'sql::bind_text',
+  'sql::clear_bindings',
+  'sql::close',
+  'sql::column_bytes',
+  'sql::column_count',
+  'sql::column_float',
+  'sql::column_int',
+  'sql::column_name',
+  'sql::column_text',
+  'sql::column_type',
+  'sql::errmsg',
+  'sql::finalize',
+  'sql::libversion',
+  'sql::reset',
+  'sql::step',
+  'text::bm_free',
+  'text::bm_h',
+  'text::bm_left',
+  'text::bm_px',
+  'text::bm_top',
+  'text::bm_w',
+  'text::font_ascent',
+  'text::font_descent',
+  'text::font_free',
+  'text::font_glyphs',
+  'text::font_height',
+  'text::font_load',
+  'text::glyph_render',
+  'text::run_cluster',
+  'text::run_free',
+  'text::run_gid',
+  'text::run_len',
+  'text::run_rtl',
+  'text::run_width',
+  'text::run_xadv',
+  'text::run_xoff',
+  'text::run_yoff',
+  'text::shape',
+]);
+function jsAbsent(name) {
+  if (!JS_TRAPS.has(name)) return null;
+  if (name.startsWith('mz::')) return `'${name}' needs the llvm or wasm backend: zip archives are read by miniz's central-directory reader and this backend has none (the gzip/zlib/deflate stream functions work here)`;
+  if (name.startsWith('sql::')) return `'${name}' needs the llvm backend: SQLite is a native library and this backend has no reader of its own`;
+  if (name.startsWith('text::')) return `'${name}' needs the llvm backend: FreeType, HarfBuzz and SheenBidi are native libraries`;
+  if (name.startsWith('sdl3::')) return `'${name}' needs the llvm backend on the host: the vendored SDL3 archive is built for native targets only`;
+  if (name.startsWith('rx::')) return `'${name}' needs the llvm or wasm backend: PCRE2 is a native library, and matching with a different engine here would answer differently`;
+  if (name.startsWith('img::')) return `'${name}' needs the llvm backend: stb_image is a native library`;
+  return `'${name}' needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)`;
+}
 import { takesValue, movesValue } from '../ir/takes.js';
 import { pipeGone } from './pipe_gone.js';
 
@@ -1316,6 +1412,10 @@ class Generator {
       return `R.${name}(${args.join(', ')})`;
     }
     if (t.native) {
+      // Families this backend cannot run at all. Refusing here makes it a BUILD error that names the
+      // reason; before this the program compiled and then died at run time with the same sentence,
+      // which is the worst shape a library call can have - it looks like it works until it is run.
+      // The messages are the ones the runtime already raised, so nothing here says anything new.
       if (VEC_METHODS.has(t.native)) return `R.${t.native}(${e.args.map((a) => this.expr(a)).join(', ')})`;
       if (t.native.startsWith('string::')) {
         const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
@@ -1433,6 +1533,14 @@ class Generator {
       return `${callee}(${args.join(', ')})`;
     }
     if (t.fn) {
+      // Families this backend cannot run: refused here, at build time, instead of compiling and then
+      // dying at run time with the same sentence. See JS_ABSENT_FAMILIES / JS_ABSENT_NATIVES.
+      // Only a call the PROGRAM writes is refused here. A call inside a stdruu module (sqlite.ruu
+      // wraps sql::, zip.ruu wraps the archive half of mz::) keeps its run-time answer, because the
+      // module is compiled whole: refusing there would make `import zip;` fail on this backend for a
+      // program that only wanted the stream functions.
+      const absentFamily = jsAbsent(String(t.fn));
+      if (absentFamily && !String(e.file || '').includes('/stdruu/')) throw new UnsupportedByBackend('js', e, absentFamily);
       const args = e.args.map((a) => this.take(a, this.expr(a))).join(', ');
       // Split at the last '::' outside any <...>, so 'Result<lib::Db>::Ok' is ('Result<lib::Db>', 'Ok') and 'mod::Shape::Circle' is ('mod::Shape', 'Circle').
       const fnText = String(t.fn);

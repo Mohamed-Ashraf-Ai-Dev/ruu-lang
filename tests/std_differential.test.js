@@ -157,7 +157,18 @@ test('interpreter and js agree on every generated std call', () => {
     const a = spawnSync(process.execPath, [join(ROOT, 'bin/ruu.js'), 'run', f], { encoding: 'utf8', timeout: 60000, cwd: aDir, input: stdin });
     if (a.status !== 0 && /error\[E/.test(a.stderr)) { bad.push(`${n}: generated program does not check: ${a.stderr.split('\n')[0]}`); continue; }
     const { optimized } = compileFileToIr(f);
-    const art = getBackend('js').emit(optimized);
+    // A family the js backend cannot run is refused at BUILD now (tests/std_backend_refusals.test.js),
+    // which is the answer this sweep wants: a program that compiles and dies at run time is the defect
+    // that change removed. So a refusal is checked for its shape - located, and naming the native -
+    // rather than treated as a failure to agree.
+    let art;
+    try {
+      art = getBackend('js').emit(optimized);
+    } catch (e) {
+      const msg = String(e && e.message ? e.message : e);
+      if (!new RegExp(`at \\d+:\\d+`).test(msg) || !msg.includes(n)) bad.push(`${n}: js refused without a located error naming it: ${msg.slice(0, 120)}`);
+      continue;
+    }
     const od = mkdtempSync(join(dir, 'o-'));
     for (const x of art.files) writeFileSync(join(od, x.path), x.contents);
     const b = spawnSync(process.execPath, [join(od, art.entry)], { encoding: 'utf8', timeout: 60000, cwd: bDir, input: stdin });
