@@ -60,6 +60,20 @@ counts_line() { # counts_line: every row the run produced, and the unproven ones
   printf '%s' "$line"
 }
 
+# The debt ledger: device rows that may be unproven without failing the run. An entry names the row,
+# the item that owns it, the date it was accepted, and why. A row that the run observes again makes
+# its entry stale, and a stale entry fails the run: a list that only grows is a list nobody reads.
+ledger_file="${RUU_DEVICE_UNPROVEN_LEDGER:-tools/device-unproven-expected.txt}"
+ledger_names() {
+  [ -f "$ledger_file" ] || return 0
+  sed -e 's/#.*//' "$ledger_file" | awk -F'|' 'NF>=4 {gsub(/^[ \t]+|[ \t]+$/,"",$1); if ($1!="") print $1}'
+}
+ledger_count() { ledger_names | awk 'END{print NR+0}'; }
+ledger_oldest() {
+  [ -f "$ledger_file" ] || { echo none; return; }
+  sed -e 's/#.*//' "$ledger_file" | awk -F'|' 'NF>=4 {gsub(/^[ \t]+|[ \t]+$/,"",$3); if ($3 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) print $3}' | sort | head -1 | awk 'END{if (NR==0) print "none"; else print}'
+}
+
 finish() { # finish: the one place a run that got to the end becomes a verdict
   if [ -n "$invalid" ]; then
     echo "RESULT: INVALID RUN ($invalid); the device verdicts above were produced anyway and are not evidence"
@@ -73,8 +87,37 @@ finish() { # finish: the one place a run that got to the end becomes a verdict
     write_verdict RED "${failed} device script(s) failed; $(counts_line)"
     exit 1
   fi
-  echo "RESULT: GREEN (${ran:-0} device script(s) ran; $(counts_line))"
-  write_verdict GREEN "${ran:-0} device script(s) ran; $(counts_line)"
+  # Measured, and nothing failed - but did the harness see every row? A row it could not observe is
+  # UNPROVEN, and UNPROVEN only passes when the ledger names it and says who owns it. An entry the
+  # run did not produce is stale: the hole closed and the ledger has to be told.
+  rows=$(printf '%s\n' ${agg_unproven_names} | sed 's/^ *//' | sed '/^$/d' | sort -u)
+  unlisted=0; unlisted_names=""; stale=0; stale_names=""
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    if ! ledger_names | grep -Fxq -- "$row"; then
+      unlisted=$((unlisted + 1)); unlisted_names="$unlisted_names $row"
+    fi
+  done <<ROWS
+$rows
+ROWS
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if ! printf '%s\n' "$rows" | grep -Fxq -- "$name"; then
+      stale=$((stale + 1)); stale_names="$stale_names $name"
+    fi
+  done <<LEDGER
+$(ledger_names)
+LEDGER
+  ledger_note="ledger=$(ledger_count) oldest=$(ledger_oldest)"
+  if [ "$unlisted" -ne 0 ] || [ "$stale" -ne 0 ]; then
+    why="measured, but $(counts_line); $ledger_note; unlisted=${unlisted}:$(printf '%s' "$unlisted_names" | cut -c1-300); stale=${stale}:$(printf '%s' "$stale_names" | cut -c1-300)"
+    echo "RESULT: UNPROVEN ($why)"
+    echo "::error::UNPROVEN: a row the harness could not observe is not on the ledger, or a ledger entry is stale"
+    write_verdict UNPROVEN "$why"
+    exit 4
+  fi
+  echo "RESULT: GREEN (${ran:-0} device script(s) ran; $(counts_line); $ledger_note)"
+  write_verdict GREEN "${ran:-0} device script(s) ran; $(counts_line); $ledger_note"
   exit 0
 }
 
