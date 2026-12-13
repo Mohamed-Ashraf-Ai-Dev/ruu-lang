@@ -1,0 +1,16 @@
+struct Holder { name: string, xs: Vec<int64> }
+fn make(i: int64) -> Holder {
+  var xs: Vec<int64> = Vec::new();
+  xs.push(i);
+  return Holder { name: to_string(i), xs: xs };
+}
+fn main() {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 2000 {
+    let h = make(i);
+    acc = acc + (h.xs.len() as int64) + (string::byte_len(h.name) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}
