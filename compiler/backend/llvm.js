@@ -4455,7 +4455,7 @@ function vendorArchive(dir, base, target) {
 }
 const BEARSSL_DIR = new URL('./vendor/bearssl/', import.meta.url);
 const BEARSSL_INC = fileURLToPath(new URL('./inc/', BEARSSL_DIR));
-const BEARSSL_SHIM = fileURLToPath(new URL('./shim/', BEARSSL_DIR));
+const BEARSSL_SHIM = fileURLToPath(new URL('../bionic/include/', BEARSSL_DIR));
 // The targets a BearSSL archive actually exists for on this machine, read from the directory rather
 // than written down. Nothing is committed (git ls-files '*.a' is empty), so a fresh clone has none,
 // and a refusal that names a target as a place to go has to name one of these or none at all.
