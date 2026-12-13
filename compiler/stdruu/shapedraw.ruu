@@ -53,8 +53,10 @@ fn floor256_div(v: int64) -> int64 {
 // THE METHOD BOTH CACHES IN THIS FILE ARE WRITTEN BY, in three lines. A cached value lists every
 // input it is a function of; the key carries that list one for one; and every input left out of
 // the key has a written reason it cannot vary for one key. A key short by one field is not a cache,
-// it is a wrong answer waiting for the draw that mixes two cases - this file shipped one (the
-// layout key without the direction) and a Latin letter moved inside an RTL line.
+// it is a wrong answer waiting for the draw that mixes two cases.
+// NOT HYPOTHETICAL: the example is this file. The layout key shipped without the direction on
+// 13 Dec (commit b7400cd, fixing a red on #229, run 49159050572), and a Latin letter drew at the
+// RTL position inside an LTR draw of the same string.
 
 // cov is row-major w x h, cover per pixel. sx/sy are the whole-pixel shift the mask was baked with,
 // so the canvas pixel of cell (0, 0) is (bx - sx) / 256 for a pen at bx.

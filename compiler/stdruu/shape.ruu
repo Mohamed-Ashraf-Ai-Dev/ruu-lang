@@ -93,6 +93,10 @@ pub struct Shaped {
 // checked here. A count on its own is not an identity: it moves whenever coverage changes, and when
 // this guard was `num_glyphs == 4168` a subset widened by four codepoints turned every Latin
 // ligature off in this path while the font's own GSUB still produced them.
+// A DECISION, not an oversight: this is the one structural identity left in the text stack, and it
+// is structural on purpose because the bundled table is keyed by Amiri's own gids. If you touch it,
+// replace it with ttf::face_identity rather than adding a third probe - the method above
+// shapedraw.ruu's caches says why, and the history in the comment above is what a third probe cost.
 fn amiri(f: &ttf::Font) -> bool {
   return f.upe == 1000 && f.num_glyphs == liga_data::font_glyphs()
       && ttf::glyph_id(f, 102) == liga_data::gid_f()
