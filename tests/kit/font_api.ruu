@@ -72,6 +72,7 @@ fn main() {
   font::draw(&mut a, &one, "Wide ii", 10, 60, px, font::REGULAR, gfx::rgb(0, 0, 0));
   let font_cs = gfx::checksum(&a);
   let font_grey = grey(&a);
+  // one framebuffer: the picture of this canvas has to be taken before the next new_canvas()
   match fs::write_text("out/font_api.ppm", gfx::ppm(&a)) { Ok(_) => { } Err(e) => { } }
 
   var b = gfx::new_canvas(W, H);
@@ -80,6 +81,7 @@ fn main() {
   let bitmap_cs = gfx::checksum(&b);
   let bitmap_grey = grey(&b);
 
+  match fs::write_text("out/font_api_bitmap.ppm", gfx::ppm(&b)) { Ok(_) => { } Err(e) => { } }
   print("grey_font " + to_string(font_grey));
   print("grey_bitmap " + to_string(bitmap_grey));
   print("differs " + to_string(font_cs != bitmap_cs));
