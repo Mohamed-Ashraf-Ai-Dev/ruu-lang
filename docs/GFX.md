@@ -19,6 +19,14 @@ closures or function values, so it compiles with the interpreter, js and the llv
   `draw_ui` paints it.
 - Output for tests: `checksum` and `ppm` (P3 text).
 
+## Building a program that draws, on the host
+
+`ruu build <prog> --backend=llvm --module-root=engine/gpu` is the whole command. gfx's framebuffer
+on a host is `fb/shim_env.c`, and the build compiles and links it for you (cached under
+`$TMPDIR/ruu-hostshim-<hash>/`, `-mcpu=baseline` so the object runs on another machine); `--link`
+still overrides it when you want your own. Then run the program it wrote. On Android the wrapper
+provides the framebuffer instead and there is nothing to link.
+
 ## The pixel seam
 
 Only `new_canvas`, `px_get`, `px_set`, `px_fill_rect`, `plot` and the `Canvas` struct touch the
