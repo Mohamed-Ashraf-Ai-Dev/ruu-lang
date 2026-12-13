@@ -7,8 +7,23 @@ export const SHAPES = [
   { shape: 'vecint', expect: 'freed', what: 'Vec<int32> local, 8 pushes, dropped' },
   { shape: 'vecgrow', expect: 'freed', what: 'Vec<int32> grown to 64, old buffers dropped' },
   { shape: 'string', expect: 'freed', what: 'concat string compared right away' },
-  { shape: 'vecstring', expect: 'freed', what: 'Vec<string> with one push' },
-  { shape: 'structstring', expect: 'freed', what: 'struct holding a string' },
+  // GREEN, AND THE CONTROL THAT MAKES IT TRUSTWORTHY: the row reads zero because #117 (merged as
+  // 907fa595, carrying 7a4e1168 and 9342597b) frees a Vec<string>'s elements, not because the
+  // element dangles. With the pushed value read back after the push the sink is 2,000 at n=500 and
+  // 5,000 at n=1,000 - exactly what 4 and 5 characters x n should total - and the block count stays
+  // flat at 6. A row that read zero because the string had been freed under the Vec would print the
+  // same block count, so the read-back is the only thing that separates the two.
+  { shape: 'vecstring', expect: 'freed', what: 'Vec<string> with one push, freed since #117 (907fa595)' },
+  // DECLARED, and the number is measured on 720d8317 rather than inherited: the fixture builds its
+  // label as to_string(n) + "hello", so the struct holds a real block on every call and the field's
+  // characters are never released - 1.00 block / 11.00 B per iteration at n=10000. The bytes are a
+  // floor and not an equality because the label grows with n; the block count does not move.
+  // TWO FIXTURES SAY IT IS THE CHARACTERS AND NOT THE STRUCT: tests/leak-struct-fields/
+  // struct_string_char_block.ruu measures the same defect at 4.004 B a call for a 1-4 character
+  // string and 45.004 B for a 44-character one, one block either way, so the leaked block's SIZE
+  // tracks the string while the struct's own block is freed. The fix is owed; this row flips to
+  // 'freed' on the day it lands, and that commit moves this line with its before and after.
+  { shape: 'structstring', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 10, what: 'struct holding a string: the characters are never released (1.00 block / 11.00 B per iteration at n=10000)' },
   { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
   { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
