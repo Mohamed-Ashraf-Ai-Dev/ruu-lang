@@ -68,3 +68,10 @@ stdlib_modules
 crash_handlers
 live_floor
 ifexpr_branch_frees
+leak_tuple
+leak_struct_fields
+leak_field_store
+leak_outer_store
+leak_elem_copy
+leak_reassign
+leak_zero
