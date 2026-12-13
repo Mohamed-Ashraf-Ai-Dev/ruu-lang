@@ -1,0 +1,11 @@
+# Device rows that may be UNPROVEN without failing the run: the debt ledger.
+#
+# One entry per line: the row's exact text | the item that owns it | the date it was accepted | why.
+# A row leaves this list when the harness observes it; an entry that is no longer produced is STALE
+# and fails the run (UNPROVEN-stale), because a list that only grows is a list nobody has looked at.
+# Adding an entry is a change with an owner in the diff, which is the point: unproven is a debt with
+# a name on it, not a place evidence goes to die.
+#
+# Format, exactly:  <row text> | <owner> | <YYYY-MM-DD> | <reason>
+# The row text is what the suite prints after "UNPROVEN  ", byte for byte, so a reworded row is
+# unlisted and stale at once - which is a signal, not a silent pass.
