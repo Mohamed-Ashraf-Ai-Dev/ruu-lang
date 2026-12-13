@@ -57,6 +57,18 @@ const PROBE = new Map([
   ['net::https_get', 'match net::https_get(s) { Ok(t) => { return 1; } Err(e) => { return 0; } }'],
   ['net::http_post', 'match net::http_post(s, "b") { Ok(t) => { return 1; } Err(e) => { return 0; } }'],
   ['string::parse_int', 'match string::parse_int(s) { Ok(n) => { return n; } Err(e) => { return 0; } }'],
+  ['string::trim', 'let t = string::trim(s); return string::byte_len(t) as int64;'],
+  ['string::trim_start', 'let t = string::trim_start(s); return string::byte_len(t) as int64;'],
+  ['string::trim_end', 'let t = string::trim_end(s); return string::byte_len(t) as int64;'],
+  ['string::to_upper', 'let t = string::to_upper(s); return string::byte_len(t) as int64;'],
+  ['string::to_lower', 'let t = string::to_lower(s); return string::byte_len(t) as int64;'],
+  ['string::reverse', 'let t = string::reverse(s); return string::byte_len(t) as int64;'],
+  ['string::lines', 'let ls = string::lines(s); return ls.len() as int64;'],
+  ['string::split_whitespace', 'let ws = string::split_whitespace(s); return ws.len() as int64;'],
+  ['string::insert', 'match string::insert(s, 0, "z") { Ok(t) => { return string::byte_len(t) as int64; } Err(e) => { return 0; } }'],
+  ['string::has_control_chars', 'if string::has_control_chars(s) { return 1; } return 0;'],
+  ['string::is_numeric_text', 'if string::is_numeric_text(s) { return 1; } return 0;'],
+  ['string::max_len_ok', 'if string::max_len_ok(s, 8) { return 1; } return 0;'],
 ]);
 
 function build(row) {
