@@ -21,14 +21,12 @@
 // tests/borrow_into_ref_param.test.js asserts the refusal across ten fixtures, and its own
 // controls keep the legal shapes compiling.
 //
-// SO THIS FILE HAS TWO HALVES AND BOTH ARE DELIBERATE.
-//   1. An ACTIVE test that pins TODAY'S WRONG ANSWER - the compiler accepts this program. It is
-//      green now and it reds the moment the rule lands, which is the point: a hole that closes
-//      silently is a hole whose fixture nobody updated.
-//   2. A SKIPPED test that states the TARGET - the refusal, with the place named. The commit that
-//      lands the rule deletes half 1 and unskips half 2, in the same commit.
-// Leaving either half behind on its own is how a known-red becomes permanent, so the skip reason
-// names the branch that closes it.
+// THIS FILE IS THE REGRESSION GUARD FOR THE REPRO ABOVE. The rule landed in this commit
+// (compiler/semantic/ownership.js, from fix/borrow-into-ref-param 9647944b / PR #105, recut onto
+// current main), so the test asserts the refusal: non-zero exit, error[E0703], and a message that
+// names the value and the place it was stored through. Before the rule the same assertion failed
+// because the compiler accepted the program; the pinned-acceptance test that stood in for it until
+// now is deleted here, in the same commit that makes it wrong.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -69,17 +67,7 @@ function check(file) {
   return spawnSync(process.execPath, ['bin/ruu.js', 'check', file], { cwd: root, encoding: 'utf8' });
 }
 
-// HALF 1 - the current answer, pinned. This reds when the rule lands, on purpose.
-test('today the compiler ACCEPTS a borrow of this frame stored through a reference parameter', () => {
-  const r = check(programFile());
-  assert.equal(r.status, 0,
-    'the hole is closed: the rule has landed, so delete this test and unskip the refusal below in the same commit\n' + r.stderr);
-});
-
-// HALF 2 - the target. Skipped until the rule lands.
-test('a borrow of this frame is not stored through a reference parameter', {
-  skip: 'known red: accepted today and segfaults on llvm (exit 139); the rule is on fix/borrow-into-ref-param 9647944b / PR #105 - unskip with that commit',
-}, () => {
+test('a borrow of this frame is not stored through a reference parameter', () => {
   const r = check(programFile());
   assert.notEqual(r.status, 0, 'the program must be refused: it leaves the caller a reference into a dead frame');
   assert.match(r.stderr, /error\[E0703\]/, 'the refusal must carry a code a program can be searched by');
