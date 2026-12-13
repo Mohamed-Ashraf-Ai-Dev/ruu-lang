@@ -33,6 +33,7 @@ const PROBE = new Map([
   ['collections::map_remove', 'var m = collections::map_new(); m = collections::map_set(m, "k", 1); m = collections::map_remove(m, s); return 0;'],
   ['collections::set_has', 'var st = collections::set_new(); st = collections::set_add(st, "x"); if collections::set_has(st, s) { return 1; } return 0;'],
   ['collections::set_remove', 'var st = collections::set_new(); st = collections::set_add(st, "x"); st = collections::set_remove(st, s); return 0;'],
+  ['json::str', 'let v = json::str(s); match json::stringify(v) { Ok(t) => { return string::byte_len(t) as int64; } Err(e) => { return 0; } }'],
   ['string::compare', 'if string::compare(s, "x") == 0 { return 1; } return 0;'],
   ['string::contains', 'if string::contains(s, "x") { return 1; } return 0;'],
   ['string::starts_with', 'if string::starts_with(s, "x") { return 1; } return 0;'],

@@ -3030,6 +3030,41 @@ function isResultCtorCall(n) {
 // `match` (which reads the tag and copies the payload out) or a field read on it. A return, a call
 // argument, a borrow, a capture, an assignment or a store into another aggregate vetoes, and the
 // block is left unfreed. Same rule as the struct free: a leak wastes memory, a double free corrupts.
+// A JsonValue the program builds and then only READS: every mention is an argument to one of the
+// three natives that inspect a value without keeping it, or the subject of a match. Anything else -
+// a return, a borrow, an assignment, a capture, another call - means something else may hold the
+// block, and then the drop is not taken. Same direction as every other proof here: a refused drop is
+// a leak, a wrong one is a crash.
+const JSON_READERS = new Set(['json::stringify', 'json::stringify_pretty', 'json::kind_name']);
+const JSON_OWNING_CTORS = new Set(['json::str', 'json::null', 'json::bool', 'json::int', 'json::float', 'json::arr', 'json::obj']);
+function onlyJsonValueReads(name, nodes) {
+  let ok = true;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n, parent, inCallOf) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x, parent, inCallOf); return; }
+    if (isP(n)) {
+      const pIsMatch = parent && parent.type === 'Match';
+      const pIsReaderArg = !!inCallOf && JSON_READERS.has(inCallOf);
+      if (!pIsMatch && !pIsReaderArg) ok = false;
+      return;
+    }
+    if (n.type === 'Borrow' || n.type === 'Closure' || n.type === 'Return') { if (mentionsName(name, n)) ok = false; return; }
+    let callee = inCallOf;
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)) {
+      callee = n.callee.segments.join('::');
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v, n, callee);
+    }
+  };
+  walk({ stmts: nodes }, null, null);
+  return ok;
+}
+
 function onlyResultReads(name, nodes) {
   let ok = true, mentions = 0, allowed = 0;
   const seen = new Set();
@@ -5938,6 +5973,7 @@ export class Generator {
       'declare void @ruu_rt_vec_free_deep(ptr)',
       'declare void @ruu_rt_vec_free_elems(ptr)',
       'declare void @ruu_rt_vec_free_elems_fields(ptr, ptr, i64)',
+      'declare void @ruu_rt_json_free(ptr)',
       'declare ptr @ruu_rt_vec_snapshot(ptr)',
       'declare ptr @ruu_rt_arr_snapshot(ptr, i64)',
       'declare ptr @ruu_rt_vec_from(ptr, i64)',
@@ -7528,6 +7564,16 @@ class FnGen {
         st.freeStructAtEnd = true;
         st.freeStructFields = [];
       }
+      // A JsonValue this block built and only reads: it owns its text (tag 4) and its own 24-byte
+      // block, and nothing else holds either. Measured before this: 7.00 blocks / 142.8 B an
+      // iteration on a `let v = json::str(to_string(i))` loop, with one free in main and nothing
+      // freeing the value at all.
+      if (!st.freeStructAtEnd && st.init.type === 'Call' && st.init.callee?.type === 'Path' && Array.isArray(st.init.callee.segments)
+        && JSON_OWNING_CTORS.has(st.init.callee.segments.join('::'))
+        && String(typeName(st.init.ty) ?? st.init.ty?.name ?? '') === 'JsonValue'
+        && onlyJsonValueReads(st.name, tail ? [rest, tail] : rest)) {
+        st.jsonFreeAtEnd = true;
+      }
       // Site 2: the same free when the value arrives as a call result, behind the callee proof.
       // The fields come from the callee's literal, because that is where the blocks are allocated.
       if (st.init.type === 'Call' && st.init.callee?.type === 'Path' && Array.isArray(st.init.callee.segments)) {
@@ -7726,6 +7772,7 @@ class FnGen {
   // the element walk that frees each element's own fields first. One place, so the exit paths and
   // the block-end path cannot drift apart.
   vecFreeCall(f, v0) {
+    if (f.jsonFree) return `call void @ruu_rt_json_free(ptr ${v0})`;
     if (f.deep) return `call void @ruu_rt_vec_free_deep(ptr ${v0})`;
     if (f.elems) return `call void @ruu_rt_vec_free_elems(ptr ${v0})`;
     if (f.elemFields) {
@@ -8164,6 +8211,7 @@ class FnGen {
         // that string too, and the field frees run before the block, the same order the struct path
         // uses, so a skipped free can only ever leak.
         if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
+        if (s.jsonFreeAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, jsonFree: true });
         if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
@@ -13428,6 +13476,17 @@ void ruu_rt_vec_free_elems_fields(char* v, const int64_t* offs, int64_t nf) {
     free(e);
   }
   free(d);
+  free(v);
+}
+
+// A JsonValue block owns the text a Str variant holds (tag 4). The drop releases that text and then
+// the 24-byte block itself. Arr (5) and Obj (6) hold blocks of their own and are NOT walked here yet:
+// that needs the recursive drop and its own control, and a missed free is a leak while a wrong one is
+// a crash in the caller's program.
+void ruu_rt_json_free(char* v) {
+  if (!v) return;
+  int64_t tag; memcpy(&tag, v, 8);
+  if (tag == 4) { char* s; memcpy(&s, v + 8, 8); free(s); }
   free(v);
 }
 
