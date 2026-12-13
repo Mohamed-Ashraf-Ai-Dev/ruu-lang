@@ -9,6 +9,12 @@
 // parameter that the caller also owns. Freeing either would be a free of read-only data or a double
 // free. Do not "fix" those two rows by freeing them.
 //
+// str_path and share were re-pinned again on 13 Dec, from 3.00 / 52.00 to 1.00 / 24.00, when the
+// copy the clone made started being freed where the binding dies. The 3.00 was counting that copy
+// (the clone block and the duplicated field), which was a leak the moment the clone began
+// duplicating instead of sharing; 24 B is the callee's own S block, which is the residual the
+// paragraph below names - handing the callee's block over instead of duplicating it is still open.
+//
 // They were re-pinned on 13 Dec from 2.00 blocks / 48.00 B to 3.00 / 52.00, and keep_return_str from
 // 2.00 / 48.00 to 3.00 / 67.00, because the old number was measuring a SHARED block: the clone of a
 // struct copied a string field's pointer, so two owners had one block. The clone now duplicates it,
@@ -84,10 +90,14 @@ test('a struct field built by the callee costs what the record says per iteratio
     // number was measuring that defect. The extra block is the copy the clone now makes, which is what
     // correctness requires here; the way to get the number back down is to prove the callee's block can
     // be handed over instead of duplicated, not to restore the sharing.
-    str_path: { blocks: 3, bytes: 52 }, // a concat folded to a static string; the clone copies it
+    // 1.00 / 24.00 since the copy the clone makes is released with the binding: the 24 B left is
+    // the callee's own S block, still leaked because the caller took a copy instead of the block.
+    str_path: { blocks: 1, bytes: 24 }, // a concat folded to a static string; the clone copies it
     // Re-pinned 13 Dec at 3 blocks for the same reason as str_path: the clone copied the string field
     // it took from the caller instead of duplicating it, so 2.00 was measuring a shared block.
-    share: { blocks: 3, bytes: 52 },    // no rule: the field takes a parameter the caller owns
+    // 1.00 / 24.00 for the same reason as str_path. The double free this fixture guards against
+    // does not happen: the copy is freed, the caller's buffer is not.
+    share: { blocks: 1, bytes: 24 },    // no rule: the field takes a parameter the caller owns
     // A string local whose own value is a fresh temporary and whose loop appends to it: the init
     // block is the local's, nobody else has seen it, and the first append copies it into the cell's
     // buffer, so the init block is freed there. One block per iteration is left, which is the append
@@ -136,7 +146,9 @@ test('a struct field built by the callee costs what the record says per iteratio
     // Re-pinned 13 Dec at 3 blocks / 67 B for the same reason as str_path and share: the clone of the
     // returned struct copied the string field's pointer, so 2.00 was measuring a shared block. The
     // extra block is the copy; removing it needs ownership transfer, not the shared pointer back.
-    keep_return_str: { blocks: 3, bytes: 67 },
+    // 2.00 / 48.00 since the clone's copy is released with the binding: the field free and the
+    // block free are the copy's, and the caller's own buffer is still the caller's.
+    keep_return_str: { blocks: 2, bytes: 48 },
     // A Vec of structs whose element has a nested owned field. The element walk frees the outer Vec's
     // block and not what the element owns, so the row is 4.00 blocks / 112.00 B per element with the
     // element's inner Vec holding two entries, and 3.00 / 48.00 with it empty: the block count
