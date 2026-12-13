@@ -8,9 +8,13 @@
 // loop has the same shape: add a tenth library, forget the loop, and every job that links it fails
 // at the link stage for a reason that names a symbol rather than the missing build.
 //
-// BOTH DIRECTIONS, because one direction alone is what produced the original defect:
-//   - a vendor directory that no step builds, or that is not in BUILT_ELSEWHERE with a reason, fails;
+// FOUR DIRECTIONS, because one direction alone is what produced the original defect:
+//   - a vendor directory that no step builds, and that is not in BUILT_ELSEWHERE with a reason, fails;
 //   - a name in the loop or in an explicit `( cd NAME && ... )` line that is not a directory fails;
+//   - a BUILT_ELSEWHERE entry that names a directory which is not in the tree fails. This is the
+//     direction a list of exceptions most easily loses: if the change an entry excuses is dropped,
+//     reverted, or lands in a different order, the entry goes on naming something that is not there
+//     and everything stays green;
 //   - a BUILT_ELSEWHERE entry that has since joined the loop fails, so an entry cannot outlive its
 //     reason. A list with a two-way enumeration is a rule; a list without one is a memory.
 import test from 'node:test';
@@ -26,6 +30,7 @@ const VENDOR = join(ROOT, 'compiler', 'backend', 'vendor');
 // this loop produces, so adding it here would build the wrong thing rather than nothing.
 const BUILT_ELSEWHERE = {
   sdl3: 'the "sdl3 archive (node 22)" job builds it for the target it links',
+  bionic: 'a header set the other archives include (-I vendor/bionic/include), not an archive of its own: it has no build.sh and produces no .a',
 };
 
 function buildStepBody() {
@@ -66,7 +71,6 @@ test('every vendor directory is built by the loop, by an explicit line, or by a 
   const stale = Object.keys(BUILT_ELSEWHERE).filter((d) => named.has(d));
   assert.deepEqual(stale, [], `built-elsewhere entries that the loop now builds: ${stale.join(', ')} - delete the entry, or the loop line`);
 
-  for (const [d, why] of Object.entries(BUILT_ELSEWHERE)) {
-    assert.ok(dirs.includes(d), `BUILT_ELSEWHERE names ${d}, which is not a vendor directory (${why})`);
-  }
+  const absent = Object.entries(BUILT_ELSEWHERE).filter(([d]) => !dirs.includes(d)).map(([d]) => d);
+  assert.deepEqual(absent, [], `BUILT_ELSEWHERE names directories that are not in the tree: ${absent.join(', ')} - the change each entry excuses is gone, so the entry is now a lie`);
 });
