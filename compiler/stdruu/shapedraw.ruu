@@ -138,12 +138,26 @@ pub fn mask_key_of(f: &ttf::Font, gid: int64, px: int64, phx: int64, phy: int64)
 }
 
 fn mask_key(face: int64, gid: int64, px: int64, phx: int64, phy: int64) -> int64 {
-  // The face goes in ABOVE every field the key already had, at 2^44, so two faces cannot make the
-  // same key: 2^44 is above the largest old key (a gid of 65536 at px 8191 is under 2^43) and
-  // leaves room for a million faces. This used to be justified by the bucket a key landed in,
-  // (key / 4096) % 4096; the bucket is computed from (gid, px, phx) directly now, so the placement
-  // rests on the key alone.
-  return face * 17592186044416 + (((gid * 4096 + px) * 256 + phx) * 256 + phy);
+  // The face goes in ABOVE every field the key already had, at 2^48, so two faces cannot make the
+  // same key. The fields below it are gid (up to 65535), px (up to 65535), phx and phy (each under
+  // 256), which is exactly 2^48 at the top of that range, and the face field therefore holds
+  // ordinals up to 2^15 - 1 = 32767, because face * 2^48 has to stay inside int64.
+  //
+  // `face` is not a hash. shapedraw::face_id interns each font identity in face_ids and passes the
+  // ordinal (1, 2, 3 ...), and the identity itself is compared exactly there, before any packing.
+  //
+  // The ceiling fails loudly rather than quietly, and the difference matters for any future
+  // widening: Ruu TRAPS on integer overflow instead of wrapping, so a multiply that exceeds its
+  // field stops the program with [overflow]. An addition that exceeds its field does not: px is
+  // added here, so at 2^16 it would carry into gid and two glyphs would share one entry with
+  // nothing to notice. That is why the sizes are counted in bits above and why draw_gid_at refuses
+  // a size the field cannot hold.
+  //
+  // This used to place the face at 2^44 and give px 12 bits, on a comment claiming a gid of 65536
+  // at px 8191 stayed under 2^43; 65536 * 4096 * 65536 is exactly 2^44, and 8191 does not fit 12
+  // bits at all. The bucket a key lands in is computed from (gid, px, phx) directly, so the
+  // placement rests on the key alone.
+  return face * 281474976710656 + (((gid * 65536 + px) * 256 + phx) * 256 + phy);
 }
 
 fn mask_insert(m: Mask, gid: int64, px: int64, phx: int64) {
@@ -311,6 +325,14 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
   // the blend). The cache used to be consulted only when alpha was 255, so every translucent label
   // re-outlined its glyphs on every frame - 40 outlines and 40 point vectors a frame on the probe,
   // for masks that were already in the table.
+  // Two rules, because they are two different things and one message cannot describe both. A size
+  // of zero or less is nonsense in any implementation. A size above 65535 is an artefact of the
+  // key's width: the mask key packs px into 16 bits, and past that the size field carries into gid
+  // - silently, because a carry is not an overflow - so two glyphs would share one entry and the
+  // cache would draw one glyph's ink for another. Nothing above this point bounds the size, so
+  // both are refused here, where the key is built, and each names itself.
+  assert px > 0, "shapedraw: text size must be at least 1 px, got " + to_string(px);
+  assert px <= 65535, "shapedraw: text size must be at most 65535 px, got " + to_string(px) + ": the glyph mask key gives the size 16 bits, and a larger size would carry into the glyph field so two glyphs could share one mask";
   let phx = pmod(x_fp, 256);
   let phy = pmod(y_base_fp, 256);
   let key = mask_key(face_id(f), gid, px, phx, phy);
