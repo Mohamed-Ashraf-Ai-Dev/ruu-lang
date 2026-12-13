@@ -274,6 +274,31 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$RUNNER_TEMP/shellcheck-v0.10.0:$PATH"
+          # THE INSTRUMENT IS PROVED LIVE BEFORE ITS SILENCE IS TRUSTED. actionlint runs shellcheck only
+          # when it finds it on PATH, and when it does not it reports nothing and exits 0 - a clean lint
+          # that linted nothing, which is the defect this repository keeps finding. So a workflow with a
+          # known shellcheck finding is linted first, and this job fails by name when that finding does
+          # not come back. The probe carries the violation on purpose; a probe with nothing wrong with it
+          # would prove only that actionlint can read a file.
+          probe="$RUNNER_TEMP/lint-probe.yml"
+          printf '%s\n' \
+            'name: lint probe' \
+            'on: workflow_dispatch' \
+            'jobs:' \
+            '  probe:' \
+            '    runs-on: ubuntu-latest' \
+            '    steps:' \
+            '      - run: |' \
+            '          set -euo pipefail' \
+            "          echo \$(date)" > "$probe"
+          "$RUNNER_TEMP/actionlint" -no-color "$probe" > "$RUNNER_TEMP/lint-probe.out" 2>&1 || true
+          if grep -q 'shellcheck reported issue' "$RUNNER_TEMP/lint-probe.out"; then
+            echo "the probe's word-splitting expansion came back reported, so shellcheck is in use"
+          else
+            echo "::error::actionlint did not report the shellcheck finding this job put in its probe, so shellcheck is not being used and the lint below would report nothing while looking clean"
+            cat "$RUNNER_TEMP/lint-probe.out"
+            exit 1
+          fi
           "$RUNNER_TEMP/actionlint" -no-color .github/workflows/*.yml
 
       # THE IDENTITY IS CHECKED, NOT REMEMBERED. Every commit this repository lands must read
