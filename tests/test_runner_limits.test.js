@@ -3,7 +3,7 @@ const dir=mkdtempSync(join(tmpdir(),'ruu-test-limits-'));test.after(()=>rmSync(d
 test('infinite test times out and later test reports immediately',()=>{
  const file=join(dir,'loop.ruu');writeFileSync(file,'fn test_loop(){loop{}}fn test_after(){print("after");}');
  const seen=[];const results=runTestsFile(file,{testSteps:1000,onResult:r=>seen.push(r.name)});
- assert.deepEqual(seen,['test_loop','test_after']);assert.equal(results[0].ok,false);assert.match(results[0].message,/\[timeout\]/);assert.equal(results[1].ok,true);
+ assert.deepEqual(seen,['test_loop','test_after']);assert.equal(results[0].ok,false);assert.match(results[0].message,/\[timeout\]/);assert.equal(results[1].ok,true); assert.match(results[0].message,/used its 1000 step budget; raise it with --test-steps=<n> \(default 1000000\)/,'a timeout names the limit, the value it was set to and the flag that raises it');
  const r=spawnSync(process.execPath,['bin/ruu.js','test',file,'--test-steps=1000'],{encoding:'utf8',timeout:10000});assert.equal(r.status,1,r.stderr);assert.match(r.stdout,/FAIL test_loop.*\[timeout\][\s\S]*after\nok\s+test_after/);
 });
 test('a file with no test functions says so and does not pass',()=>{
