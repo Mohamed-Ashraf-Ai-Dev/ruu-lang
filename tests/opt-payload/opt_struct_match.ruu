@@ -1,0 +1,20 @@
+// The same shape matched on instead of unwrapped with ??, to answer whether the free gate is
+// reachable through a match arm. MEASURED ON 720d8317: 3.00 blocks / 104.004 B per iteration - the
+// SAME number as the ?? form to the byte, so the leak is not about which syntax consumes the
+// optional. Declared, not fixed.
+struct H { a: int64, b: int64, c: int64, d: int64, e: int64, f: int64, }
+fn mk(n: int64) -> ?H { if n >= 0 { return H { a: n, b: 1, c: 2, d: 3, e: 4, f: 5 }; } return none; }
+fn main() {
+  let args = os::args();
+  match string::parse_int(args[0]) {
+    Ok(kk) => {
+      var sink: int64 = 0; var i: int64 = 0; let n = kk as int64;
+      while i < n {
+        match mk(i) { some(h) => { sink = sink + h.a; }, none => {} }
+        i += 1;
+      }
+      print("r3 " + to_string(n) + " sink " + to_string(sink));
+    }
+    Err(_) => { print("bad"); }
+  }
+}
