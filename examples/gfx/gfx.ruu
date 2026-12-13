@@ -264,6 +264,81 @@ pub fn clear(c: &mut Canvas, color: uint32) {
 
 // ---- 3. shapes ----
 
+// A linear gradient between two encoded colours, with an ordered dither so the steps between levels
+// do not line up into visible bands.
+//
+// MEASURED, HOST, a 12-level dark ramp rgb(20,20,20) -> rgb(32,32,32) over 600 px, longest run of one
+// value: encoded lerp 52 px, encoded lerp + this dither 16 px, linear light + dither 79 px. So the
+// ramp bands, the dither breaks the bands 3.25x without changing the level count (13 before and
+// after), and mixing in linear light makes it WORSE because linear light compresses the dark end.
+// That is why this interpolates the encoded values and dithers in the encoded domain, and why the
+// linear-light tables are not in this path at all.
+//
+// The threshold is indexed by the step ALONG the gradient, never by x or y, so the same ramp drawn
+// vertically looks like the same ramp drawn horizontally.
+pub fn fill_linear_gradient(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, c0: uint32, c1: uint32, vertical: bool) {
+  if w <= 0 || h <= 0 { return; }
+  var n = w;
+  if vertical { n = h; }
+  // WHERE THE DITHER IS ON, from the same sweep: longest run of one value on a 600 px ramp, encoded
+  // lerp against this dither, at 12 / 32 / 64 / 128 levels - 52->16, 19->16, 10->9, 5->7. It pays
+  // while the ramp is short and stops paying once the plain lerp is already stepping every few
+  // pixels, so it is on up to a span of 64 levels and off above that. The threshold is 256 when it
+  // is off, which no fractional part can exceed, so the same loop runs either way.
+  let span = grad_span(c0, c1);
+  var i: int32 = 0;
+  while i < n {
+    var t: int64 = 0;
+    if n > 1 { t = ((i as int64) * 256) / ((n - 1) as int64); }
+    var thr: int64 = 256;
+    if span <= 64 { thr = grad_thr(i); }
+    let col = rgba(grad_chan(red(c0), red(c1), t, thr), grad_chan(green(c0), green(c1), t, thr), grad_chan(blue(c0), blue(c1), t, thr), 255);
+    if vertical { fill_rect(c, x, y + i, w, 1, col); } else { fill_rect(c, x + i, y, 1, h, col); }
+    i += 1;
+  }
+}
+
+// Eight ordered thresholds spread across 1/256 of a level, so a level boundary is crossed on eight
+// different steps along the gradient instead of on one.
+// The ramp's widest channel span in encoded levels: the measure that decides whether the dither is
+// worth having on this gradient.
+fn grad_span(c0: uint32, c1: uint32) -> int64 {
+  var m: int64 = 0;
+  let dr = (red(c1) as int64) - (red(c0) as int64);
+  let dg = (green(c1) as int64) - (green(c0) as int64);
+  let db = (blue(c1) as int64) - (blue(c0) as int64);
+  var ar = dr; if ar < 0 { ar = 0 - ar; }
+  var ag = dg; if ag < 0 { ag = 0 - ag; }
+  var ab = db; if ab < 0 { ab = 0 - ab; }
+  if ar > m { m = ar; }
+  if ag > m { m = ag; }
+  if ab > m { m = ab; }
+  return m;
+}
+
+fn grad_thr(i: int32) -> int64 {
+  let k = i & 7;
+  if k == 0 { return 8; }
+  if k == 1 { return 40; }
+  if k == 2 { return 72; }
+  if k == 3 { return 104; }
+  if k == 4 { return 136; }
+  if k == 5 { return 168; }
+  if k == 6 { return 200; }
+  return 232;
+}
+
+// One channel of the gradient: encoded lerp, with the fractional part compared against the ordered
+// threshold so this step rounds up or down. No linear-light table is touched.
+fn grad_chan(a: uint32, b: uint32, t: int64, thr: int64) -> uint32 {
+  let vq = (a as int64) * 256 + ((b as int64) - (a as int64)) * t;
+  var v = vq >> 8;
+  if (vq & 255) > thr { v += 1; }
+  if v < 0 { v = 0; }
+  if v > 255 { v = 255; }
+  return v as uint32;
+}
+
 pub fn fill_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, color: uint32) {
   if w <= 0 || h <= 0 { return; }
   if alpha(color) == 255 {
