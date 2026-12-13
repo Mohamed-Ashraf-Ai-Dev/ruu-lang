@@ -7,8 +7,13 @@ closures or function values, so it compiles with the interpreter, js and the llv
 - Shapes: `fill_rect`, `hline`, `vline`, `stroke_rect`, `line`, `fill_circle`, `ring`,
   `fill_round_rect`, `stroke_round_rect` (circles and rounded rects are anti-aliased).
 - Clipping: `set_clip`, `clear_clip`. Everything goes through the clip rectangle and the canvas bounds.
-- Text: a 5x7 bitmap font for ASCII 32..126 (X11 misc-fixed 5x7, public domain), packed as 95
-  uint64 values. `draw_text`, `draw_text_centered`, `text_width`, `text_height`, integer scale.
+- Text: `draw_text` is the FALLBACK, not the normal text call. It is a 5x7 bitmap font for ASCII
+  32..126 (X11 misc-fixed 5x7, public domain) packed as 95 uint64 values: monospaced, one weight, no
+  antialiasing, integer scale. For text a person reads, use `font` (compiler/stdruu/font.ruu):
+  `font::from_bytes` for a TrueType face, then `font::draw`, `font::measure`, `font::wrap`,
+  `font::line_h` - shaped, antialiased, in pixels, with `font::REGULAR` and `font::BOLD`. gfx cannot
+  reach the shaper itself (it carries no imports by design), so the two live side by side, and
+  `font::` falls back to this bitmap font when no face is loaded.
 - Widgets are plain data: `Ui` holds `Label`s and `Button`s. `pointer_down`, `pointer_move` and
   `pointer_up` do hit testing (topmost button wins); `pointer_up` returns the clicked id or -1.
   `draw_ui` paints it.

@@ -1,0 +1,111 @@
+// font: the ordinary text call, measured against the bitmap font it replaced.
+//
+// The program draws the same string twice - once through font::draw, once through gfx::draw_text,
+// the call this module exists to stop people using - and prints numbers about both, so the test
+// that reads this output can fail on a measurement rather than on a claim:
+//
+//   * proportional widths: font::measure("ii") < font::measure("WW"), while gfx::text_width gives
+//     the same number for both (the bitmap font is monospaced). Point font:: at the bitmap font and
+//     this line goes to equality, which is the regression the test is for.
+//   * antialiasing: the font path leaves pixels that are neither background nor ink, and the bitmap
+//     path leaves none.
+//   * the two renders differ, so "the good thing was drawn" is a difference in the pixels.
+//   * wrapping in pixels: every line measures within the budget, and a long string becomes more
+//     than one line.
+//   * a weight: with two faces loaded, BOLD measures differently from REGULAR; with one face it is
+//     the same face and the module says so through has_bold.
+import gfx;
+import font;
+import font_data;
+import font_plex;
+
+const W: int32 = 360;
+const H: int32 = 170;
+
+fn face_bytes(chunks: Vec<string>) -> bytes {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return d; }
+    Err(e) => { return binary::zero(0); }
+  }
+}
+
+// Pixels that are neither the white background nor the black ink: antialiasing, in one number.
+fn grey(c: &gfx::Canvas) -> int64 {
+  var n: int64 = 0;
+  var y: int32 = 0;
+  while y < H {
+    var x: int32 = 0;
+    while x < W {
+      let v = gfx::px_get(c, x, y);
+      let r = gfx::red(v);
+      if r > 0 && r < 255 { n += 1; }
+      x += 1;
+    }
+    y += 1;
+  }
+  return n;
+}
+
+fn main() {
+  let reg = face_bytes(font_data::font_b64());
+  let alt = face_bytes(font_plex::font_b64());
+  let one = match font::from_bytes(reg) { Ok(f) => { f } Err(e) => { font::empty() } };
+  let two = match font::from_bytes_pair(reg, alt) { Ok(f) => { f } Err(e) => { font::empty() } };
+  print("loaded " + to_string(font::loaded(&one)));
+  print("has_bold_one " + to_string(font::has_bold(&one)));
+  print("has_bold_two " + to_string(font::has_bold(&two)));
+
+  let px: int64 = 32;
+  print("measure_ii " + to_string(font::measure(&one, "ii", px, font::REGULAR)));
+  print("measure_WW " + to_string(font::measure(&one, "WW", px, font::REGULAR)));
+  print("bitmap_ii " + to_string(gfx::text_width("ii", 4)));
+  print("bitmap_WW " + to_string(gfx::text_width("WW", 4)));
+  print("line_h " + to_string(font::line_h(&one, px)));
+  print("ascent " + to_string(font::ascent(&one, px)));
+
+  // the same string, both ways, on two canvases (gfx has one framebuffer: checksum each first)
+  var a = gfx::new_canvas(W, H);
+  gfx::clear(&mut a, gfx::rgb(255, 255, 255));
+  font::draw(&mut a, &one, "Wide ii", 10, 60, px, font::REGULAR, gfx::rgb(0, 0, 0));
+  let font_cs = gfx::checksum(&a);
+  let font_grey = grey(&a);
+  match fs::write_text("out/font_api.ppm", gfx::ppm(&a)) { Ok(_) => { } Err(e) => { } }
+
+  var b = gfx::new_canvas(W, H);
+  gfx::clear(&mut b, gfx::rgb(255, 255, 255));
+  gfx::draw_text(&mut b, "Wide ii", 10, 24, 4, gfx::rgb(0, 0, 0));
+  let bitmap_cs = gfx::checksum(&b);
+  let bitmap_grey = grey(&b);
+
+  print("grey_font " + to_string(font_grey));
+  print("grey_bitmap " + to_string(bitmap_grey));
+  print("differs " + to_string(font_cs != bitmap_cs));
+
+  // wrapping, with a pixel budget
+  let budget: int64 = 200;
+  let text = "a dictionary definition is a sentence, and a sentence is longer than one line";
+  let lines = font::wrap(&one, text, px, budget, font::REGULAR);
+  var widest: int64 = 0;
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let w = font::measure(&one, lines[i], px, font::REGULAR);
+    if w > widest { widest = w; }
+    i += 1;
+  }
+  print("wrap_lines " + to_string(lines.len()));
+  print("wrap_budget " + to_string(budget));
+  print("wrap_widest " + to_string(widest));
+
+  // a weight, when a second face is loaded
+  print("weight_differs " + to_string(font::measure(&two, "Wide", px, font::BOLD) != font::measure(&two, "Wide", px, font::REGULAR)));
+  print("weight_same_without_bold " + to_string(font::measure(&one, "Wide", px, font::BOLD) == font::measure(&one, "Wide", px, font::REGULAR)));
+
+  // and with no face at all, the bitmap fallback still draws words
+  let bare = font::empty();
+  print("empty_loaded " + to_string(font::loaded(&bare)));
+  print("empty_measure " + to_string(font::measure(&bare, "ii", px, font::REGULAR)));
+  print("empty_bitmap_measure " + to_string(gfx::text_width("ii", 4)));
+}

@@ -457,6 +457,12 @@ What a Ruu app can do now, verified where it says so:
   arrive as an event too. No hidden APIs. Host-verified only: it has not run on a device yet.
 - **Sound**: `sound` and `webaudio` play files; the Android path goes through the wrapper's
   MediaPlayer.
+- **Text you show a person**: `font` (`compiler/stdruu/font.ruu`) is the ordinary text call. Load a
+  TrueType face once (`font::from_bytes(bytes)` or `font::from_bytes_pair(regular, bold)`), then
+  `font::draw(&mut c, &face, s, x, y_baseline, px, font::REGULAR, color)`, `font::measure`,
+  `font::wrap` and `font::line_h` - all in pixels, all shaped and antialiased. `gfx::draw_text` is
+  the 5x7 bitmap fallback behind it: monospaced, one weight, no antialiasing. An app that draws text
+  with `gfx::draw_text` looks like a terminal, which is what happened to the first real app.
 - **Fonts and RTL**: the kit draws text from shipped subset fonts with real metrics, kerning and
   ligatures, and Arabic shaping comes from a joining table for the shipped Amiri subset. Complex
   scripts outside those subsets, and system font fallback, are not supported. The ordinary text call
