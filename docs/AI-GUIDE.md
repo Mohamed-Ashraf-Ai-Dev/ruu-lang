@@ -455,7 +455,9 @@ What a Ruu app can do now, verified where it says so:
 - **Sound**: `sound` and `webaudio` play files; the Android path goes through the wrapper's
   MediaPlayer.
 - **Text you show a person**: `font` (`compiler/stdruu/font.ruu`) is the ordinary text call. Load a
-  TrueType face once (`font::from_bytes(bytes)` or `font::from_bytes_pair(regular, bold)`), then
+  TrueType face once - `font::from_asset("fonts/face.ttf")` when it ships in the app's assets,
+  `font::load(path)` when it is a file, `font::from_bytes(bytes)` when the program carries it; each
+  has a `_pair` form for a regular and a bold face, and none of them guesses between the two - then
   `font::draw(&mut c, &face, s, x, y_baseline, px, font::REGULAR, color)`, `font::measure`,
   `font::wrap` and `font::line_h` - all in pixels, all shaped and antialiased. `gfx::draw_text` is
   the 5x7 bitmap fallback behind it: monospaced, one weight, no antialiasing. An app that draws text
