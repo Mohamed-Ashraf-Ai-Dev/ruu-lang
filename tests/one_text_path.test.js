@@ -8,8 +8,21 @@
 //
 // What "direct" means: shapedraw::draw_ltr / draw_rtl / draw_paragraph_*, and shape::measure_* /
 // wrap_* / layout_*. Inside font.ruu those are the implementation; inside shape.ruu and
-// shapedraw.ruu they are the layer itself. Anywhere else is a second text path, and it has to be
-// either migrated or named here with the reason it cannot be yet - a list that only shrinks.
+// shapedraw.ruu they are the layer itself. Anywhere else is a second text path unless it is part of
+// THE SUBPIXEL LAYER (below).
+//
+// THE SUBPIXEL LAYER. One implementation of "draw a line of text" is font::. The units are not one,
+// and that is deliberate: the layout-and-atlas layer keeps fixed point (1/256 px) because the atlas
+// bakes each glyph at the quarter-pixel phase it will be drawn at - text_gpu:: derives that phase
+// from the fixed-point pen position - so rounding the pen before the atlas sees it would lose the
+// phase and put glyphs up to half a pixel off, with the CPU and GPU renders no longer the same
+// picture. Two units with a stated boundary beat one unit with a quality loss nobody here can test
+// on a device.
+//
+// A change that moves a module out of this layer has to show tests/widget_pixels.test.js (the kit's
+// frame, pinned by checksum) and tests/glyphatlas_gate.test.js (the atlas) green BEFORE it starts,
+// and green after. Those two are the only things that can see a half-pixel regression, and they
+// only work if they were green first.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -22,19 +35,22 @@ const DIRECT = /\b(shapedraw::draw_(ltr|rtl|paragraph_ltr|paragraph_rtl)|shape::
 // The layer itself, and the one module that is the text path.
 const OURS = new Set(['compiler/stdruu/font.ruu', 'compiler/stdruu/shape.ruu', 'compiler/stdruu/shapedraw.ruu']);
 
-// Modules that still reach the layer directly, and why. Each line is a debt with a reason, not a
-// permission: a new entry here should be argued for in review.
+// The subpixel layer: modules that work in fixed point on purpose, each with the reason. These are
+// boundaries, not debts - but a new entry still has to be argued for in review, and the gate above
+// applies to any change that touches one.
 const NAMED = new Map([
   // These build glyph layouts (gid, x_fp, y_fp triples) for the GPU atlas. A layout is the layer's
   // own product, not a text draw: text_gpu:: packs it into an atlas, and the CPU and GPU paths are
   // compared against each other in those units. Every draw and every measurement in the language
   // goes through font::; this is the one thing that is not a draw.
-  // rounds up by rule, see its measure() and the "Widths" note: a layout width must never be
-  // smaller than its text, and the shaper's fixed point is the only place the ceiling can come from
+  // A LAYOUT width rounds up by rule (a box must never be narrower than its text) and the ceiling
+  // needs the shaper's fixed point to exist at all. Its drawing goes through font::.
   ['compiler/stdruu/kittext.ruu', 'layout widths round up by rule; the ceiling needs the fixed-point width'],
-  ['compiler/stdruu/glyphatlas.ruu', 'builds the atlas, so it packs fixed-point layouts'],
-  ['compiler/stdruu/kittext_gpu.ruu', 'builds fixed-point layouts for the GPU atlas'],
-  ['engine/gpu/android/gpu_main.ruu', 'drives the GPU atlas with fixed-point layouts; its labels draw through font::'],
+  // The atlas: it bakes each glyph at the quarter-pixel phase the pen position implies, which is
+  // the whole reason the layer keeps fixed point.
+  ['compiler/stdruu/glyphatlas.ruu', 'bakes glyphs at their subpixel phase, so it packs fixed-point layouts'],
+  ['compiler/stdruu/kittext_gpu.ruu', 'builds fixed-point layouts to feed the atlas'],
+  ['engine/gpu/android/gpu_main.ruu', 'drives the atlas with fixed-point layouts; its labels draw through font::'],
 ]);
 
 function ruuFiles(dir, out = []) {
@@ -46,7 +62,7 @@ function ruuFiles(dir, out = []) {
   return out;
 }
 
-test('nothing draws text except font::, and the exceptions are named with a reason', () => {
+test('nothing draws text except font::, and the subpixel layer is named with its reason', () => {
   const offenders = [];
   for (const dir of ['compiler/stdruu', 'engine/gpu']) {
     for (const file of ruuFiles(join(repo, dir))) {
@@ -62,11 +78,11 @@ test('nothing draws text except font::, and the exceptions are named with a reas
   }
   const unamed = offenders.filter((o) => !NAMED.has(o.split(':')[0]));
   assert.deepEqual(unamed, [],
-    `these call the text layer directly instead of font::; migrate them or name them in NAMED with a reason:\n${unamed.join('\n')}`);
+    `these call the text layer directly instead of font::; migrate them, or name them in NAMED as part of the subpixel layer with the reason:\n${unamed.join('\n')}`);
   // and the named ones must still be real: a stale entry is a permission nobody is using
   for (const [file, why] of NAMED) {
     assert.ok(offenders.some((o) => o.startsWith(`${file}:`)),
-      `${file} is named as still reaching the layer directly (${why}) but no longer does - remove the entry`);
+      `${file} is named in the subpixel layer (${why}) but no longer reaches it - remove the entry`);
   }
 });
 

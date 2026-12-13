@@ -460,6 +460,10 @@ What a Ruu app can do now, verified where it says so:
   `font::wrap` and `font::line_h` - all in pixels, all shaped and antialiased. `gfx::draw_text` is
   the 5x7 bitmap fallback behind it: monospaced, one weight, no antialiasing. An app that draws text
   with `gfx::draw_text` looks like a terminal, which is what happened to the first real app.
+  Under `font::` there is a fixed-point layer (`shape::layout_*`, the glyph atlas) that keeps 1/256 px
+  because the atlas bakes each glyph at the subpixel phase it will be drawn at; a module there says
+  so in tests/one_text_path.test.js with its reason. An app never needs it: if you are typing
+  `* 256` next to a text call, you are in the wrong layer.
 - **Fonts and RTL**: the kit draws text from shipped subset fonts with real metrics, kerning and
   ligatures, and Arabic shaping comes from a joining table for the shipped Amiri subset. Complex
   scripts outside those subsets, and system font fallback, are not supported. The ordinary text call
