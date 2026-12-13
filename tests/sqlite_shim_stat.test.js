@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { llvmInternals } from '../compiler/backend/llvm.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const SHIM = join(root, 'compiler/backend/vendor/sqlite/shim');
+const SHIM = join(root, 'compiler/backend/vendor/bionic/include');
 const ZIG = (() => { try { return llvmInternals.findZig(); } catch { return null; } })();
 const skip = ZIG ? {} : { skip: 'needs a zig toolchain' };
 const dir = mkdtempSync(join(tmpdir(), 'ruu-sqliteshim-'));

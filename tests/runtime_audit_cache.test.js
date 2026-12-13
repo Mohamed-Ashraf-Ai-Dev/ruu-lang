@@ -33,7 +33,7 @@ test('the Android audit is cached and re-runs when an include root changes', () 
   assert.equal(verdicts(), first, 'a second build with the same inputs reuses the verdict');
   // A new file in an include root the audit reads changes its header digest without touching any
   // header another test might be using.
-  const probe = join(root, 'compiler/backend/vendor/bearssl/shim/ruu_audit_probe.h');
+  const probe = join(root, 'compiler/backend/vendor/bionic/include/ruu_audit_probe.h');
   try {
     writeFileSync(probe, '/* probe: this include root changed */\n');
     build('c');

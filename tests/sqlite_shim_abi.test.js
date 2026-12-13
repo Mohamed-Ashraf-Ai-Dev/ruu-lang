@@ -1,4 +1,4 @@
-// The Android sqlite archive is compiled freestanding against compiler/backend/vendor/sqlite/shim,
+// The Android sqlite archive is compiled freestanding against compiler/backend/vendor/bionic/include,
 // which declares bionic's struct stat by hand. It once lacked __pad1 after st_rdev and made
 // st_blksize a long, so st_size landed at 40 instead of 48: every fstat() in sqlite's unix VFS read
 // the padding as the file size, got zero, and the next page read failed as SQLITE_CORRUPT 11 on a
@@ -13,7 +13,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const shim = join(root, 'compiler/backend/vendor/sqlite/shim');
+const shim = join(root, 'compiler/backend/vendor/bionic/include');
 const zig = process.env.RUU_ZIG || 'zig';
 const have = (() => { try { execFileSync(zig, ['version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 

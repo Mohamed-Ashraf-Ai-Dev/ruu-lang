@@ -4667,7 +4667,7 @@ function vendorDefines(target, ll, probe = vendorArchive) {
 // Vendored SQLite (sql:: database): one amalgamation, one archive per target in
 // compiler/backend/vendor/sqlite (build.sh). Linked only when the program names sql::, and a
 // target without its archive gets the build instruction here instead of a linker error. The
-// android archive is built freestanding against vendor/sqlite/shim (bionic declared by hand),
+// android archive is built freestanding against vendor/bionic/include (bionic declared by hand),
 // like the RUU_ANDROID block in the runtime below.
 const SQLITE_DIR = new URL('./vendor/sqlite/', import.meta.url);
 const SQLITE_INC = fileURLToPath(SQLITE_DIR);
@@ -4696,11 +4696,16 @@ const RUNTIME_INCLUDE_ROOTS = [BEARSSL_INC, SQLITE_INC, MINIZ_INC, PCRE2_INC, SD
 const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC, '-I', MINIZ_INC, '-I', PCRE2_INC, '-I', SDL3_INC];
 // miniz.h includes <assert.h>, <stdint.h>, <stdlib.h> and <string.h> itself, and an Android build
 // has no libc headers to give it (zig ships no bionic headers). shim/ declares the four by hand,
-// the same way vendor/sqlite/shim and vendor/bearssl/shim do for their libraries.
+// the same way vendor/bionic/include does for every vendored library.
 const MINIZ_SHIM = fileURLToPath(new URL('./shim/', MINIZ_DIR));
 const PCRE2_SHIM = fileURLToPath(new URL('./shim/', PCRE2_DIR));
-const ANDROID_RUNTIME_INCLUDE_ROOTS = [...RUNTIME_INCLUDE_ROOTS, BEARSSL_SHIM, MINIZ_SHIM, PCRE2_SHIM];
-const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM, '-I', MINIZ_SHIM, '-I', PCRE2_SHIM];
+// One shared bionic declaration set, not one per library: vendor/bionic/include is the union the
+// SQLite, miniz and BearSSL archives used to each carry, and it is what the runtime compiles
+// against for an Android target. pcre2's shim is the last separate copy (its header set is wider);
+// merging it is the next step, and until then it stays beside the shared set.
+const BIONIC_INCLUDE = fileURLToPath(new URL('./vendor/bionic/include/', import.meta.url));
+const ANDROID_RUNTIME_INCLUDE_ROOTS = [...RUNTIME_INCLUDE_ROOTS, BIONIC_INCLUDE, PCRE2_SHIM];
+const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-isystem', BIONIC_INCLUDE, '-I', PCRE2_SHIM];
 // The audit compiles the runtime the phone compiles, so a warning in it is an emitter defect: a
 // char*/const char* mismatch that is only a warning here is the same mismatch that reads the wrong
 // bytes on the phone. Fatal in the audit, one list, so the set has one home like the includes.
