@@ -2678,6 +2678,10 @@ function stringParamBorrowed(g, callee, i) {
 function stringParamNotKept(g, fnDecl, name) {
   let ok = true;
   const seen = new Set();
+  // The initializer of every local the walk has passed, so a borrow of a local can be followed to what
+  // that local holds. Without this a local holding a borrow of the parameter read as "does not keep",
+  // the one answer this walk must never give wrongly: it certifies every row in the table.
+  const locals = new Map();
   const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
@@ -2690,12 +2694,20 @@ function stringParamNotKept(g, fnDecl, name) {
     // passed a local container - `collections::contains_string(v, s)` - and rows waited on it.
     if (n.type === 'Borrow') {
       const inner = n.operand ?? n.expr ?? n.value ?? null;
-      const reaches = (x, seen = new Set()) => {
+      const reaches = (x, depth = 0, seen = new Set()) => {
         if (!x || typeof x !== 'object' || seen.has(x)) return false;
         seen.add(x);
         if (isP(x)) return true;
-        if (Array.isArray(x)) return x.some((e) => reaches(e, seen));
-        return Object.entries(x).some(([k, v]) => k !== 'ty' && k !== 'resolved' && k !== 'loc' && reaches(v, seen));
+        if (Array.isArray(x)) return x.some((e) => reaches(e, depth, seen));
+        // A local is what its initializer says it is. An initializer this walk has not seen is
+        // unresolved, and unresolved is refused rather than guessed: a refused probe is a visible gap,
+        // a walked-through local is an invisible one.
+        if (x.type === 'Path' && x.segments?.length === 1 && depth < 8) {
+          const init = locals.get(x.segments[0]);
+          if (init === undefined) return false;
+          return !!init && reaches(init, depth + 1, seen);
+        }
+        return Object.entries(x).some(([k, v]) => k !== 'ty' && k !== 'resolved' && k !== 'loc' && reaches(v, depth, seen));
       };
       if (reaches(inner)) { ok = false; return; }
       walk(inner);
@@ -2729,6 +2741,7 @@ function stringParamNotKept(g, fnDecl, name) {
       return;
     }
     if (isP(n)) { ok = false; return; }
+    if (n.type === 'Let' && n.name) locals.set(n.name, n.init ?? null);
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (v && typeof v === 'object') walk(v);
