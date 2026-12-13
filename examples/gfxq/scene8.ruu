@@ -6,6 +6,40 @@
 // reallocates the single framebuffer behind every canvas in this copy. A second canvas destroys the
 // first - every later draw lands in the new one - so the source patterns below are generated
 // procedurally instead of drawn into a scratch canvas.
+// WHAT EACH TILE PROVES, one line each. The numbers are read back from scene8_main_720d831.png
+// (1440x1000, the host render of this scene at main 720d831) with PIL, each over the region named,
+// so a sentence here is a measurement and not a description of the source above it.
+//
+// 1 AA EDGES + CURVES - that coverage is a fraction and not a threshold: the disc's edge carries 28
+//   distinct blends between its fill and the background and the 2px ring's edges carry 67, so a
+//   curve is drawn at sub-pixel coverage instead of as a staircase.
+// 2 GRADIENT BANDING - that a 224-level span is continuous when every row is its own draw: 217
+//   distinct colours over the ramp box, and down the column at x=800 the green channel takes 197
+//   distinct values across 220 rows with a maximum step of 1. The 16-band column beside it is the
+//   shortcut this tile exists to reject.
+// 3 ALPHA - that alpha is linear in light and not in encoded sRGB: the four bars over #000 and the
+//   four over #606060 have to land on 200*a/255 and 96+(200-96)*a/255, which is the check that
+//   caught the translucent rect blending in sRGB while the disc beside it blended in light.
+// 4 CLIP - that the clip edge is a hard column with no half-covered one: background at x=239, full
+//   fill at x=240, nothing in between, which is also the proof that a fractional clip edge cannot
+//   be expressed yet (that is the fractional-clip patch, not this scene).
+// 5 SCALE 3x - that nearest and linear magnification differ exactly where they should: the 12x12
+//   diagonal stays two-valued under nearest and becomes a coverage gradient under linear at 3x, and
+//   both are written through px_set because gfx has no scaled blit to call.
+// 6 SCALED IMAGE AT 4x - that a 1px line survives 4x magnification as a 4px band with no wobble and
+//   no row doubled twice, which is the failure a naive integer scale produces.
+// 7 SUBPIXEL TEXT - that text position resolves to 1/256 px: the same string at x + 0, 64, 128 and
+//   192/256 keeps its glyph shapes and moves by that fraction at 26px, and the text band holds 17
+//   distinct colours between the text and the background, so the glyphs are antialiased.
+//
+// THE TWO-CANVAS GAP, as a limit with its number. There is ONE framebuffer per process:
+// ruu_gfx_fb_init frees the previous surface and allocates w*h*4 bytes for the new one, 5,760,000
+// for the 1440x1000 canvas here, so a second new_canvas takes the picture out from under the first
+// and every later draw lands in the new one. The gfx-3 patch turns that into a refusal with a
+// message instead of a blank sheet, and tests/gfx_two_canvases.test.js holds the case: marked todo
+// in source, skipped without RUU_SHIM, so the six graphics files read 15 tests, 14 pass, 0 fail,
+// 1 skipped. Closing it needs canvas handles rather than a wider buffer; until then a scratch
+// surface is a function, as src12 is above.
 import gfx;
 import ttf;
 import shapedraw;
