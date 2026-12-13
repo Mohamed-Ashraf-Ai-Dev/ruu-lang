@@ -1,5 +1,13 @@
 // Physics checks for PhysLab: each experiment is compared with its closed-form answer.
-// Run: node bin/ruu.js test examples/physlab/test_physlab.ruu --module-root=examples/gfx --module-root=examples/physlab
+//
+// This file needs more than the default test budget, and it says so here rather than leaving the
+// number to whoever runs it. `ruu test` gives every test 1,000,000 steps and 5000 ms; four of
+// these tests exceed that and one, test_balls_stay_inside_the_box, needs more than 128,000,000
+// steps (measured: 128,000,000 fails, 300,000,000 passes, and the whole file is 6 passed, 0 failed
+// in 13 s). Run:
+//   node bin/ruu.js test examples/physlab/test_physlab.ruu \
+//     --module-root=examples/gfx --module-root=examples/physlab \
+//     --test-steps=300000000 --test-timeout-ms=120000
 import physlab;
 
 fn absf(x: float64) -> float64 { if x < 0.0 { return 0.0 - x; } return x; }
