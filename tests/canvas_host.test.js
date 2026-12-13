@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { dumpPageWhenReady } from './_chrome_page.mjs';
+import { classifyCanvasFailure, captureCanvasDump } from './_canvas_failure.mjs';
 import { mkdtempSync, copyFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -180,8 +181,14 @@ for (const backend of ['js', 'wasm']) {
         : pre.length === 0
           ? `the page produced no output (dump ${r.stdout.length} bytes, pre#out 0 bytes)`
           : `the page produced ${pre.length} bytes of output in a dump of ${r.stdout.length} bytes`;
+    // A count says how far off the page was; a word says which defect it is, because "0 of 90" is
+    // four different bugs with four different owners: no output element at all, a page that
+    // signalled ready and wrote nothing, a page that never signalled ready, or one that ran short.
+    // The dump is kept as well, so the 207 KB the log only measured can be read after the run.
+    const verdict = classifyCanvasFailure({ html: r.stdout, ready: page.ready });
+    const dumpPath = captureCanvasDump({ html: r.stdout, tag: `${backend}-${verdict}` });
     const why =
-      `${shape}; ok lines ${okLines} of ${EXPECTED_CHECKS.length} expected; ` +
+      `${shape}; VERDICT ${verdict}; dump ${dumpPath}; ok lines ${okLines} of ${EXPECTED_CHECKS.length} expected; ` +
       `page ${page.ready ? `signalled ready after ${page.elapsedMs} ms` : `never signalled ready (deadline 30000 ms, waited ${page.elapsedMs} ms)`}` +
       `; boot record ${JSON.stringify(page.boot)}` +
       (r.stderr ? `; stderr ${JSON.stringify(r.stderr.trim().slice(0, 200))}` : '') +
