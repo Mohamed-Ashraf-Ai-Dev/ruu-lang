@@ -1,0 +1,62 @@
+// A fixed set of widgets, drawn once, for a before/after pixel comparison.
+//
+// This exists to judge a change that a test suite cannot judge: moving the kit's text onto font::
+// rewrote calls that decide where a glyph lands, and a green suite says nothing about a widget that
+// moved by a pixel. The program builds the same tree every time, lays it out at a known size, draws
+// it with kitdraw and kitfont, and writes the frame plus its checksum. Run it on the tree before the
+// change and after it, compare the two images byte for byte.
+import kit;
+import kittext;
+import kitfont;
+import kitdraw;
+import gfx;
+import comp;
+import ttf;
+import font_plex;
+import font_data;
+
+fn face_bytes(chunks: Vec<string>) -> bytes {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return d; }
+    Err(e) => { return binary::zero(0); }
+  }
+}
+
+fn tree() -> kit::Box {
+  var root = kit::box_col(6, kit::pad(8));
+  kit::add(&mut root, kit::leaf("Revenue is up 24%", kit::hug(), kit::hug()));
+  kit::add(&mut root, kit::leaf("Drawn by kit into pixels", kit::hug(), kit::hug()));
+  kit::add(&mut root, kit::leaf("من اليمين", kit::hug(), kit::hug()));
+  var row = kit::box_row(4, kit::pad(2));
+  kit::add(&mut row, kit::leaf("hello", kit::hug(), kit::hug()));
+  kit::add(&mut row, kit::leaf("wörld", kit::hug(), kit::hug()));
+  kit::add(&mut root, row);
+  kit::add(&mut root, kit::leaf("footer", kit::fixed(24), kit::hug()));
+  return root;
+}
+
+fn main() {
+  let plex = ttf::parse(face_bytes(font_plex::font_b64()));
+  let amiri = ttf::parse(face_bytes(font_data::font_b64()));
+  var titles: Vec<string> = Vec::new();
+  titles.push("Revenue is up 24%");
+  var chain: Vec<ttf::Font> = Vec::new();
+  chain.push(plex);
+  chain.push(amiri);
+  let fk = kitfont::build_over(chain, &titles, 24, 18, 30, 24);
+  var root = tree();
+  kittext::layout(&mut root, 360, 300, &fk.m);
+  let runs = kittext::collect_runs(&root);
+  var c = gfx::new_canvas(360, 300);
+  gfx::clear(&mut c, gfx::rgb(246, 243, 236));
+  let imgs: Vec<comp::Img> = Vec::new();
+  let saved = kittext::mute(&mut root);
+  kitdraw::draw(&root, &mut c, &imgs);
+  kitfont::draw_runs(&fk, &mut c, &runs, 30, 24);
+  kittext::unmute(&mut root, &saved);
+  print("ok=" + to_string(fk.ok) + " runs=" + to_string(runs.len()) + " checksum=" + to_string(gfx::checksum(&c)));
+  match fs::write_text("out/widgets_pixels.ppm", gfx::ppm(&c)) { Ok(_) => { } Err(e) => { print("ppm_failed=" + e.code); } }
+}
