@@ -65,6 +65,47 @@ build policy grants `os::env`, `os::args` and an open filesystem by default (`do
 `fs::` is confined to the working directory unless the caller widens it (`--fs-root=<dir>`,
 `--fs-root=program`, `--fs-open`).
 
+## What each capability denies, and what it says
+
+Every row below was run on this tree: the program, the refusal, and the exit status are what the
+compiler and the runtime actually produced. `docs/CAPABILITIES.md` is the reference for the names and
+for the static check; this table is what a person sees when a program is refused.
+
+| Capability | Granted by | What a refusal looks like |
+|---|---|---|
+| `fs.read`, `fs.write` | nothing, inside the filesystem root; `--fs-root=<dir>` moves the root, `--fs-open` removes it | a path outside the root is a value, not a trap: `Err(fs::outside_root)`. With a `ruu.caps.json` present, a missing grant stops the build: `error[E-C001]: (root program) uses fs::read_text and needs the 'fs.read' capability, which it was not granted (ruu.caps.json); grant it by adding "fs.read" to "root" in ruu.caps.json, or pass --allow=fs.read` |
+| `os.env` | `--cap=env` | a trap, exit 1: `p.ruu:1:19: runtime error [std] os::env: os::env needs the capability: run with --cap=env (os::denied)`. In a built binary the same call says `this binary was built without the capability: rebuild with --cap=env` |
+| `os.args` | `--cap=args` | the same shape, naming `os::args` and `--cap=args` |
+| `process.spawn` | `--cap=spawn`, and only where the backend implements it (the native llvm targets; Android and wasm refuse the program at build time) | the call answers `Err(process::denied)` and the program keeps running |
+| `net.connect` | the capability plus a host named with `--net-allow=<host>` | the call answers `Err(net::denied)` |
+| `ffi` | the `ffi` grant in `ruu.caps.json` or `--allow=ffi`; any `extern` counts as `ffi` | the interpreter cannot load a library at all and answers `Err(ffi::unsupported_backend)`; the static check refuses a missing grant with `E-C001` before anything runs |
+| `io.stdout`, `io.stdin`, `time.clock`, `random`, `os.exit` | nothing | these are never refused at run time. A `ruu.caps.json` or `--allow=` can refuse them, and then it is `E-C001` at build, not a run-time answer |
+
+The two shapes matter to a reader: **a missing capability that is checked at run time comes back as
+a value the program handles** (`Err(process::denied)`, `Err(net::denied)`, `Err(fs::outside_root)`),
+except for `os::env` and `os::args`, which trap, because the alternative is handing a program an
+empty environment it cannot tell from a real one. **A missing capability that is checked statically
+is a build error**, and nothing runs.
+
+## What a program can reach
+
+- **The filesystem, inside one root.** The root is the directory the command was run from, or what
+  `--fs-root` names, or what the build baked in. `..` cannot climb out, and a path that tries is
+  `fs::outside_root`.
+- **The network, one host name at a time.** `--net-allow=<host>` lists the names a program may
+  connect to, and the check is on the name in the URL, not on the address it resolves to.
+- **Its own environment and arguments, only when granted.** `--cap=env` and `--cap=args` are the
+  switch, and a built artifact carries the answer it was built with.
+- **Child processes, only when granted and only on a backend that has them.**
+- **Anything a C library or a JavaScript host can do, once `extern` is in play.** That is the
+  boundary the type system stops at, and no capability narrows what the C side does internally.
+- **Its own output.** `print` is not a capability and cannot be restricted; `io.stdout` covers only
+  the explicit `io::` natives.
+
+What it cannot reach: a path outside its root, a host that is not on the allow-list, another
+process, or the environment, unless a flag or a project file grants each one. There is no
+per-call check, so a grant is for the whole program.
+
 ## What the capability check is not
 
 It is a static allow-list, not a sandbox, and the difference matters:
