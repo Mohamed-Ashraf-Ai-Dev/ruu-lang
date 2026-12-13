@@ -213,11 +213,11 @@ export function register(reg) {
   reg.define('net::tcp_connect', 2, safe(native('net::tcp_connect')));
   reg.define('net::tcp_send', 2, safe(native('net::tcp_send')));
   reg.define('net::tcp_recv', 2, safe(native('net::tcp_recv')));
-  reg.define('net::tcp_close', 1, () => 0);
+  reg.define('net::tcp_close', 1, safe(native('net::tcp_close')));
   reg.define('net::ws_connect', 1, safe(native('net::ws_connect')));
   reg.define('net::ws_send_text', 2, safe(native('net::ws_send_text')));
   reg.define('net::ws_send', 2, safe(native('net::ws_send')));
   reg.define('net::ws_recv', 1, safe(native('net::ws_recv')));
   reg.define('net::ws_recv_text', 1, safe(native('net::ws_recv_text')));
-  reg.define('net::ws_close', 1, () => 0);
+  reg.define('net::ws_close', 1, safe(native('net::ws_close')));
 }
