@@ -54,12 +54,26 @@ import { llvmInternals } from '../compiler/backend/llvm.js';
 // background now rounds to exactly the background. A golden that moves whenever a legitimate blend
 // change lands forces a re-record every time, and every re-record is a judgement call that erodes it.
 //
-// So the count and the byte hash are PRINTED (they are how you would notice a coverage change) and
-// no longer asserted. What is asserted is the layout: per-line ink bounds - the first and last ink
-// pixel in x and y for each of the nine strings - against the bounds tools/arabic_ink_reference.py
-// produced from PIL + libraqm, within the same 2 px limit that script uses. Those are properties of
-// the layout and a blend cannot move them.
+// So the count and the hash are RE-RECORDED here at the linear-light values, and both are asserted:
+// a paint hash answers "did the paint change" and the geometry answers "did it shape correctly", and
+// neither subsumes the other. A hash that has to be updated when the blend changes is a hash that
+// TELLS you the blend changed, which is the job; the defect this file exists to catch is the
+// opposite one, a check that keeps passing while the thing under it moves.
+//
+// The layout assertion is per-line ink bounds - the first and last ink pixel in x and y for each of
+// the nine strings - against the bounds tools/arabic_ink_reference.py produced from PIL + libraqm,
+// within the same 2 px limit that script uses. Those are properties of the layout and a blend cannot
+// move them.
 const REFERENCE_LIMIT = 2;
+// Re-recorded 2026-12-12 at the linear-light blend: the same layout, unchanged by a pixel, counts
+// 6676 instead of 8290, because a faintly covered edge pixel over a dark background now rounds to
+// exactly the background.
+const GOLDEN_INK = 6676;
+// FNV-1a 64 of the whole 1000x640 pgm this test renders. It is a hash of the PAINT and of nothing
+// else: it moves when the pixels move. Re-record it only with the reason in the commit message, the
+// way the 2026-12-12 linear-light re-record did - a re-record nobody can read in a diff is how a
+// golden stops being a golden.
+const GOLDEN_FNV64 = 14875536974235453228n;
 // tools/arabic_ink_reference.py --ours <pgm>, 2026-12-12: per-line bbox (x0, y0, x1, y1) of the
 // REFERENCE layout, PIL + libraqm, 1000x640, font examples/kit-demo-ar/amiri_subset.ttf.
 const REFERENCE_BBOX = [
@@ -111,9 +125,11 @@ test('Arabic draw path paints the golden ink', () => {
   assert.equal(pix.length, 1000 * 640, 'pgm pixel count');
   let h = 14695981039346656037n;
   for (const p of pix) { h ^= BigInt(p & 0xff); h = (h * 1099511628211n) % (1n << 64n); }
-  // Printed, not asserted: the coverage and the byte-exact paint are information about this render,
-  // and a legitimate blend change moves both without moving the layout. See the note above.
+  // Printed so a failure shows the numbers beside the reference bounds, and asserted below so that a
+  // paint change cannot pass unseen. See the note on the two constants above.
   console.log(`ink ${Number(inkLine.slice(4))} pixels, fnv64 ${h}, bounds compared to the reference`);
+  assert.equal(Number(inkLine.slice(4)), GOLDEN_INK, 'ink pixel count');
+  assert.equal(h, GOLDEN_FNV64, 'golden paint hash');
   // The assertion: the layout. Same bands, same ink level and same limit as the reference script.
   const w = 1000, ht = 640, base0 = 70;
   const ours = [];
