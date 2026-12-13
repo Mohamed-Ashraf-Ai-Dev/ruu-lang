@@ -134,9 +134,19 @@ launch_and_wait() { # label -> starts the app once and waits for its first frame
   say "upgrade: $label drew - 'masrofy frame 1' and the wrapper's cover release are both in $f, pid ${pid:-unknown}, screenshot $SHOTS/upgrade-$label.png"
 }
 
-adbt root >/dev/null 2>&1 || true
-sleep 2
 bash .github/ci/emu-boot.sh
+# ROOT AFTER THE DEVICE IS UP, AND PROVED. The first version asked for root before booting and read
+# /data/data as the shell user: "Permission denied" took both upgrade runs down before the seed was
+# written. adb root restarts adbd, so it is asked for once the emulator being used is up, and the answer
+# is checked rather than assumed.
+adbt root >/dev/null 2>&1 || true
+sleep 3
+if ! adbt shell id 2>/dev/null | tr -d '\r' | grep -q 'uid=0'; then
+  adbt root >/dev/null 2>&1 || true
+  sleep 3
+fi
+adbt shell id 2>/dev/null | tr -d '\r' | grep -q 'uid=0' \
+  || fail "adbd is not root on this image ($(adbt shell id 2>/dev/null | tr -d '\r' | head -1)), so the app's private files cannot be read and the seeded data cannot be checked"
 adbt shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
 adbt shell wm dismiss-keyguard >/dev/null 2>&1 || true
 
