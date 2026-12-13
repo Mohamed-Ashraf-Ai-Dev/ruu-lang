@@ -950,7 +950,7 @@ fn main() {
   map::put(&mut m, "b", 2, map::cmp_string);
   map::put(&mut m, "a", 1, map::cmp_string);
   print(to_string(map::len(&m)));              // 2
-  print(map::get(&m, "a", map::cmp_string) ?? -1);   // 1
+  print(to_string(map::get(&m, "a", map::cmp_string) ?? -1));   // 1
   print(to_string(map::keys(&m)));             // [a, b]
 }
 ```
@@ -970,17 +970,40 @@ Counting things is the idiom every map gets used for first, and it has a shape t
 refuses. A `match` on `map::get` holds a shared borrow for the whole match, so putting inside an arm is
 a mutable borrow while a shared one is live:
 
-```ruu
-// Refused: E0702, cannot borrow `counts` mutably while it is already borrowed shared.
-match map::get(&counts, w, map::cmp_string) {
-  some(n) => { map::put(&mut counts, w, n + 1, map::cmp_string); }
-  none => { map::put(&mut counts, w, 1, map::cmp_string); }
-}
+```ruu-fail
+import map;
 
-// The shape that works: read the count into a local, then put after the borrow ends.
-var next: int64 = 1;
-match map::get(&counts, w, map::cmp_string) { some(n) => { next = n + 1; } none => { } }
-map::put(&mut counts, w, next, map::cmp_string);
+fn main() {
+  var counts = map::new::<string, int64>();
+  map::put(&mut counts, "a", 1, map::cmp_string);
+  let w = "a";
+  match map::get(&counts, w, map::cmp_string) {
+    some(n) => { map::put(&mut counts, w, n + 1, map::cmp_string); }
+    none => { }
+  }
+}
+```
+
+```text
+8:27: error[E0702]: cannot borrow 'counts' mutably while it is already borrowed shared
+   |
+ 8 |     some(n) => { map::put(&mut counts, w, n + 1, map::cmp_string); }
+   |                           ^
+```
+
+The shape that works: read the count into a local, then put after the borrow ends.
+
+```ruu
+import map;
+
+fn main() {
+  var counts = map::new::<string, int64>();
+  let w = "a";
+  var next: int64 = 1;
+  match map::get(&counts, w, map::cmp_string) { some(n) => { next = n + 1; } none => { } }
+  map::put(&mut counts, w, next, map::cmp_string);
+  print(to_string(map::len(&counts)));   // 1
+}
 ```
 
 Cost, measured on the llvm backend against the built-in `Map` (a persistent tree with structural
