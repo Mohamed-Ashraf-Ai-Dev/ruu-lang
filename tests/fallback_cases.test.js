@@ -12,18 +12,16 @@
 //                  before bidi reordering. The per-glyph advances agree.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, copyFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { llvmInternals } from '../compiler/backend/llvm.js';
+import { resolveFixture } from './reference-faces.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const zig = process.env.RUU_ZIG || (() => { try { return llvmInternals.findZig(); } catch { return null; } })();
-const REAL = '/tmp/realfont/NotoSansCJK-Regular.ttc';
-const DEJAVU = '/tmp/realfont/DejaVuSans.ttf';
-
 function build(dir) {
   for (const f of ['ttf.ruu', 'paths.ruu', 'gfx.llvm.ruu']) {
     const from = f === 'ttf.ruu' ? join(repo, 'compiler/stdruu', f) : join(repo, 'engine/gpu', f);
@@ -31,7 +29,7 @@ function build(dir) {
   }
   copyFileSync(join(repo, 'compiler/stdruu/sysfont.ruu'), join(dir, 'sysfont.ruu'));
   copyFileSync(join(repo, 'compiler/stdruu/itemize.ruu'), join(dir, 'itemize.ruu'));
-  copyFileSync(join(repo, 'tests/fallback_cases/chain_cases.ruu'), join(dir, 'prog.ruu'));
+  writeFileSync(join(dir, 'prog.ruu'), resolveFixture(readFileSync(join(repo, 'tests/fallback_cases/chain_cases.ruu'), 'utf8'), 'tests/fallback_cases/chain_cases.ruu'));
   writeFileSync(join(dir, 'ruu.json'), JSON.stringify({ name: 'sysfont_fixture', version: '0.1.0', entry: 'prog.ruu' }));
   // No shim: ttf, sysfont and itemize reach no canvas since ttf's outlines moved to ttfpath, so this
   // program declares no extern "C" function and the compiler refuses a --link it has no use for.
@@ -49,7 +47,7 @@ const line = (out, k) => {
 };
 
 test('the five fallback cases itemize as the reference and our two documented deltas say',
-  { skip: !zig ? 'set RUU_ZIG to the zig binary' : !existsSync(REAL) || !existsSync(DEJAVU) ? 'needs the two reference faces in /tmp/realfont' : false },
+  { skip: !zig ? 'set RUU_ZIG to the zig binary' : false },
   () => {
     const d = mkdtempSync(join(tmpdir(), 'ruu-fallback-'));
     try {

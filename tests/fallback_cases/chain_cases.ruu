@@ -25,11 +25,11 @@ fn case(label: string, cps: &Vec<int64>, chain: &Vec<ttf::Font>) {
 
 fn main() {
   var chain: Vec<ttf::Font> = Vec::new();
-  match sysfont::open_metrics(&sysfont::Candidate { path: "/tmp/realfont/NotoSansCJK-Regular.ttc", index: 0 }) {
+  match sysfont::open_metrics(&sysfont::Candidate { path: "@@REFACE:NotoSansCJK-Regular.ttc@@", index: 0 }) {
     Ok(o) => { chain.push(o.font); }
     Err(e) => { print("cjk_failed=" + e.code); }
   }
-  match sysfont::open_metrics(&sysfont::Candidate { path: "/tmp/realfont/DejaVuSans.ttf", index: 0 }) {
+  match sysfont::open_metrics(&sysfont::Candidate { path: "@@REFACE:DejaVuSans.ttf@@", index: 0 }) {
     Ok(o) => { chain.push(o.font); }
     Err(e) => { print("lat_failed=" + e.code); }
   }
