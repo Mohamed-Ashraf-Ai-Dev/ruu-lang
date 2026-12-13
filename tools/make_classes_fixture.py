@@ -5,11 +5,9 @@ The suite ships Amiri, which contains neither of these paths, so a green run say
 either. Each fixture is a tiny face carrying exactly one lookup, named in its own comment below.
 
 B - mark ligature under UseMarkFilteringSet (Scheherazade New's rlig lookup 25 is type 4, LookupFlag
-    16, MarkFilteringSet 3, and its set 3 contains uni064E). With the filtering set present HarfBuzz
-    does NOT form the ligature on this face either - both shapers leave beh, shadda, kasra - so this
-    is a PARITY case, not a red one. It exists because the first version of this fixture replaced the
-    GDEF feaLib built with one that had no mark sets, which made HarfBuzz ligate and us not; that
-    difference was the fixture, and the case now records what both shapers actually do.
+    16, and the mark set it points at holds BOTH uni064E and uni0651 - read out of the subset's GDEF).
+    Both marks are in the set here for that reason: with only one of them in it, HarfBuzz declines the
+    ligature too and the fixture would be testing nothing.
 
 C - calt nesting a multiple substitution (Scheherazade's calt reaches lookup 97, type 2, 149 entries
     of the form a mark to [itself, absAutoKashida]). The fixture nests a type 2 that appends a
@@ -81,7 +79,7 @@ def main():
     build(MARKLIG,
           ['.notdef', 'beh', 'shadda', 'kasra', 'shadda_kasra'],
           {0x628: 'beh', 0x651: 'shadda', 0x64E: 'kasra'},
-          LS + '@marks = [kasra];\n'
+          LS + '@marks = [shadda kasra];\n'
                'feature rlig { lookupflag UseMarkFilteringSet @marks;'
                ' sub shadda kasra by shadda_kasra; } rlig;\n',
           {'.notdef': 0, 'beh': 1, 'shadda': 3, 'kasra': 3, 'shadda_kasra': 3})
