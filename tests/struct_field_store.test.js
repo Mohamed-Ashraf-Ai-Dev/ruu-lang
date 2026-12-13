@@ -135,8 +135,13 @@ test('a field the block filled is freed at the block end, and the undecidable sh
     // must not free it. No vec_free is emitted in this loop body, and the row reads the same at the
     // commit that added the free and at its parent - that is the veto holding.
     fresh_vec_alias: { blocks: 3, bytes: 96, out: 'acc 2000\n' },
-    // the crash direction: the block hands the struct on and must not free it.
-    returned_out: { blocks: 3, bytes: 64, out: 'acc 6000\n' },
+    // the crash direction: the block hands the struct on and must not free it. 3.00 / 64.00 until
+    // the clone's own block was released: the caller's defensive copy of mk()'s result was a block
+    // nobody freed, and it was counted here as part of the leak. It is the copy's block, not the
+    // callee's: mk()'s 16 B block and the 32 B buffer its field holds are still leaked, which is
+    // what this row is for. The 4.00 this read between the string-payload fix and its follow-up was
+    // the copied payload on top of the same three blocks.
+    returned_out: { blocks: 2, bytes: 48, out: 'acc 6000\n' },
     carried_out: { blocks: 2, bytes: 48, out: 'acc 6000\n' },
     // Refused: the predicate matches `name.field`, not `name.inner.field`. 3.00 blocks / 56.00 B
     // per iteration, measured rather than derived, and unchanged by the exitPath propagation
