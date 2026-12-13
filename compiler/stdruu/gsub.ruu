@@ -702,6 +702,7 @@ fn tag_name(t: int64) -> string {
   if t == TAG_MEDI { return "medi"; }
   if t == TAG_INIT { return "init"; }
   if t == TAG_RLIG { return "rlig"; }
+  if t == TAG_CALT { return "calt"; }
   if t == TAG_LIGA { return "liga"; }
   if t == TAG_RTLM { return "rtlm"; }
   if t == TAG_MARK { return "mark"; }
@@ -769,6 +770,7 @@ const TAG_FINA: int64 = 1718185569;   // 'fina'
 const TAG_MEDI: int64 = 1835361385;   // 'medi'
 const TAG_INIT: int64 = 1768843636;   // 'init'
 const TAG_RLIG: int64 = 1919707495;   // 'rlig'
+const TAG_CALT: int64 = 1667329140;   // 'calt'
 const TAG_LIGA: int64 = 1818847073;   // 'liga'
 const TAG_RTLM: int64 = 1920232557;   // 'rtlm'
 const TAG_MARK: int64 = 1835102827;   // 'mark'
@@ -918,7 +920,7 @@ pub fn shape_buffer(data: bytes, gsub: int64, gdef: int64, gl: Vec<int64>, masks
   one[0] = TAG_RLIG;
   stage(data, gdef, gsub, &mut b, &one, lang, MASK_GLOBAL);
   var three: Vec<int64> = Vec::new();
-  three.push(TAG_LIGA); three.push(TAG_RTLM); three.push(TAG_MARK);
+  three.push(TAG_CALT); three.push(TAG_LIGA); three.push(TAG_RTLM); three.push(TAG_MARK);
   stage(data, gdef, gsub, &mut b, &three, lang, MASK_GLOBAL);
   return b;
 }
