@@ -69,3 +69,4 @@ crash_handlers
 live_floor
 ifexpr_branch_frees
 warnings_default
+warnings_stripped

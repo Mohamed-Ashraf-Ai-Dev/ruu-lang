@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { stripWarnings } from './strip_warnings.mjs';
 import { mkdtempSync, rmSync, writeFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,7 +32,9 @@ function same(r) {
   assert.equal(r.built.status, 0, r.built.stderr + r.built.stdout);
   assert.equal(r.got.status, r.want.status, r.got.stderr);
   assert.equal(r.got.stdout, r.want.stdout);
-  assert.equal(r.got.stderr, r.want.stderr);
+  // The interpreter prints the checker's warnings and a built binary cannot, so the warning blocks
+  // come out of both sides; tests/warnings_stripped.test.js is the control for that drop.
+  assert.equal(stripWarnings(r.got.stderr), stripWarnings(r.want.stderr));
 }
 
 test("llvm: bounded FIFO with backpressure between a producer worker and main", opts, () => {
@@ -120,7 +123,7 @@ test("llvm: a denied os::env in a channel worker is the os::denied trap at join"
   assert.equal(r.built.status, 0, r.built.stderr + r.built.stdout);
   assert.equal(r.got.status, r.want.status, r.got.stderr);
   assert.equal(r.got.stdout, r.want.stdout);
-  assert.equal(norm(r.got.stderr), r.want.stderr);
+  assert.equal(norm(stripWarnings(r.got.stderr)), stripWarnings(r.want.stderr));
 });
 test("llvm: three producers x 20000 values and three mutex workers x 5000 updates", opts, () => {
   const r = both("fn prod(s: SenderInt64) -> int64 { var i: int64 = 0; while i < 20000 { concurrent::send_int64(&s, i); i += 1; } return i; }\nfn bump(n: int64) -> int64 { return n + 3; }\nfn mw(m: MutexInt64) -> int64 { var i: int64 = 0; while i < 5000 { concurrent::mutex_update(&m, bump); i += 1; } return i; }\nfn main() {\n  let (s, r) = concurrent::channel_int64(7);\n  let s2 = concurrent::clone_sender(&s);\n  let s3 = concurrent::clone_sender(&s);\n  let a = concurrent::spawn_sender_int64(prod, s);\n  let b = concurrent::spawn_sender_int64(prod, s2);\n  let c = concurrent::spawn_sender_int64(prod, s3);\n  var sum: int64 = 0; var n: int64 = 0;\n  while n < 60000 { sum += concurrent::recv_int64(&r); n += 1; }\n  print(to_string(sum));\n  concurrent::close_receiver(r);\n  print(to_string(concurrent::join_int64(a) + concurrent::join_int64(b) + concurrent::join_int64(c)));\n  let m = concurrent::mutex_int64(0);\n  let w1 = concurrent::spawn_mutex_int64(mw, concurrent::clone_mutex(&m));\n  let w2 = concurrent::spawn_mutex_int64(mw, concurrent::clone_mutex(&m));\n  let w3 = concurrent::spawn_mutex_int64(mw, concurrent::clone_mutex(&m));\n  concurrent::join_int64(w1); concurrent::join_int64(w2); concurrent::join_int64(w3);\n  print(to_string(concurrent::mutex_update(&m, bump)));\n}\n");

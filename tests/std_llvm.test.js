@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { stripWarnings } from './strip_warnings.mjs';
 import { mkdtempSync, rmSync, readdirSync, existsSync, readFileSync, mkdirSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -55,7 +56,10 @@ for (const f of readdirSync(root).filter((x) => x.endsWith('.ruu'))) {
       assert.equal(b.status, 0, b.stderr);
       const run = backend === 'js' ? [process.execPath, join(out, 'program.mjs')] : backend === 'llvm' ? [join(out, 'program')] : [process.execPath, join(out, 'program.mjs')];
       const c = spawnSync(run[0], run.slice(1), { encoding: 'utf8', input, ...(isFs ? {cwd:work} : {}) });
-      const plain = (t) => t.split('\n').filter((l) => !/Warning|trace-warnings|runtime error|^\s+(at |\^)|^\s*$/.test(l)).join('\n');
+      // The interpreter prints the checker's warnings and a built artifact cannot, so the warning
+      // blocks come out of both sides before this comparison. tests/warnings_stripped.test.js is
+      // the control for that drop: a different reason still differs through it.
+      const plain = (t) => stripWarnings(t).split('\n').filter((l) => !/Warning|trace-warnings|runtime error|^\s+(at |\^)|^\s*$/.test(l)).join('\n');
       assert.equal(plain(c.stderr), plain(a.stderr));
       // An outside-root refusal reads the same on every backend: a8b17119 took the build-time
       // parenthetical out of the built message so all four say one sentence, and
