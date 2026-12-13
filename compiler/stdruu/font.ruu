@@ -110,6 +110,14 @@ pub fn measure(f: &Font, s: string, px: int64, weight: int64) -> int64 {
   return shape::measure_ltr_px(&f.reg, s, px);
 }
 
+// The width of a right-to-left line in pixels: the width draw_right places, which is not the same
+// number as measure() whenever the line is not symmetric.
+pub fn measure_right(f: &Font, s: string, px: int64, weight: int64) -> int64 {
+  if !f.ok { return gfx::text_width(s, bitmap_scale(px)) as int64; }
+  if weight == BOLD && f.has_bold { return shape::measure_rtl_px(&f.bold, s, px); }
+  return shape::measure_rtl_px(&f.reg, s, px);
+}
+
 // `s` broken into lines that each measure at most max_w pixels, splitting on spaces.
 pub fn wrap(f: &Font, s: string, px: int64, max_w: int64, weight: int64) -> Vec<string> {
   if !f.ok { return wrap_bitmap(s, px, max_w); }
