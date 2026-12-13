@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 // The two limits net:: has, on every backend that has sockets: a reply over 16 MiB is
 // net::too_large (a 3 MiB reply is fine), and a server that accepts and never answers is
@@ -71,7 +72,7 @@ test('js: same', () => {
   const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
   assert.equal(r.stdout, EXPECT);
 });
-test('llvm: same', { skip: !process.env.RUU_ZIG && 'RUU_ZIG is not set' }, () => {
+test('llvm: same', { skip: skipWithoutZig() }, () => {
   writeFileSync(file, program());
   const out = join(dir, 'll');
   const b = ruu(['build', '--backend=llvm', '--net-allow=127.0.0.1', `--out=${out}`, file]);

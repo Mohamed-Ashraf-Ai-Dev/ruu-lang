@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { ROOT, RUU, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 // The headless mini game (examples/game/mini_game_headless.ruu, logic in mini_core.ruu): scene,
 // collide, physics, particles and tween driven by a fake clock and scripted input. The
@@ -99,7 +100,7 @@ test('mini game headless: hand-checked facts (interpreter)', () => {
 });
 
 for (const backend of ['js', 'llvm', 'wasm']) {
-  test(`mini game headless on ${backend} matches the interpreter byte for byte`, { skip: backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set' }, () => {
+  test(`mini game headless on ${backend} matches the interpreter byte for byte`, { skip: backend !== 'js' && skipWithoutZig() }, () => {
     const want = interp(F);
     assert.equal(want.status, 0, want.err);
     const got = built(F, backend, dir);

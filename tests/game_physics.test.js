@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ROOT, RUU, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 // std physics (compiler/stdruu/physics.ruu): the full 2D engine. physics_world.ruu,
 // physics_joints.ruu and physics_timestep.ruu print one PASS/FAIL line per behaviour and end with
@@ -17,7 +18,7 @@ const PROGS = ['physics_world.ruu', 'physics_joints.ruu', 'physics_timestep.ruu'
 // _fourway.js kills a child at 180 s unless told otherwise, so a test that only declared 240 s
 // would still be killed at 180 s.
 const LONG = 240000;
-const skipNative = (backend) => backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set';
+const skipNative = (backend) => backend !== 'js' && skipWithoutZig();
 
 test('physics_save_sleep_ref.ruu: a restored sleeping stack stays asleep (js)', { timeout: LONG }, () => {
   const got = built(P('physics_save_sleep_ref.ruu'), 'js', dir, LONG);

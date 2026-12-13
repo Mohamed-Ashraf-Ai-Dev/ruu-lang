@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 // os::args and os::env are default deny: --cap=args / --cap=env grant them, and a denied call is
 // the same located trap on every backend.
@@ -36,7 +37,7 @@ test('a program argument can never grant a capability, and an unknown name is a 
   assert.equal(u.status, 2); assert.match(u.stderr, /unknown capability 'bogus'/);
 });
 for (const b of ['js', 'llvm', 'wasm']) {
-  test(`${b}: denied by default with the interpreter's trap, granted when built with --cap`, { skip: b !== 'js' && !process.env.RUU_ZIG && 'RUU_ZIG is not set' }, () => {
+  test(`${b}: denied by default with the interpreter's trap, granted when built with --cap`, { skip: b !== 'js' && skipWithoutZig() }, () => {
     const go = (src, flags, tag) => {
       const out = join(dir, `${b}-${tag}`);
       const br = run([RUU, 'build', ...flags, src, `--backend=${b}`, `--out=${out}`]);

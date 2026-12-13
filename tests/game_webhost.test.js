@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ROOT, RUU, HAVE_ZIG, tmp, clean, interp } from './_fourway.js';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 // std webaudio and std gamepad (compiler/stdruu/webaudio.ruu, gamepad.ruu): both are written on
 // the `js` library, so they run only on the js backend in a page. These tests run the built js
@@ -65,12 +66,12 @@ for (const prog of ['webaudio_test.ruu', 'gamepad_test.ruu']) {
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /js\.ruu:\d+:\d+: runtime error \[host\] missing host function/);
   });
-  test(`${prog}: llvm refuses to build`, { skip: !HAVE_ZIG && 'RUU_ZIG is not set' }, () => {
+  test(`${prog}: llvm refuses to build`, { skip: skipWithoutZig() }, () => {
     const b = sh(process.execPath, [RUU, 'build', '--backend=llvm', `--out=${join(dir, 'llvm-' + prog)}`, P(prog)]);
     assert.notEqual(b.status, 0);
     assert.match(b.stderr, /error\[E-BACKEND\]: llvm cannot compile Fn at \d+:\d+: extern JS functions need a host/);
   });
-  test(`${prog}: a wasm build run in node stops with a located host error`, { skip: !HAVE_ZIG && 'RUU_ZIG is not set' }, () => {
+  test(`${prog}: a wasm build run in node stops with a located host error`, { skip: skipWithoutZig() }, () => {
     const out = join(dir, 'wasm-' + prog);
     const b = sh(process.execPath, [RUU, 'build', '--backend=wasm', `--out=${out}`, P(prog)]);
     assert.equal(b.status, 0, b.stderr);
