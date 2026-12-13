@@ -139,7 +139,7 @@ test('extern "C": bad values from C are located traps, and callback strings are 
   // A returned string is adopted only after its terminator is found within RUU_C_STRLEN_CAP
   // (default 64 MB): past the cap is a located trap, and the override is honored.
   const capf = join(dir, 'cap.ruu');
-  writeFileSync(capf, 'extern "C" fn str_nocap() -> string;\nextern "C" fn str_fits() -> string;\nfn main() { unsafe { print(str_fits()); print(str_nocap()); } }\n');
+  writeFileSync(capf, 'extern "C" fn str_nocap() -> owned string;\nextern "C" fn str_fits() -> owned string;\nfn main() { unsafe { print(str_fits()); print(str_nocap()); } }\n');
   const capOut = join(dir, 'o-cap');
   assert.equal(ruu('build', capf, '--backend=llvm', `--link=${a}`, `--out=${capOut}`).status, 0);
   const tight = run(join(capOut, 'program'), [], { env: { ...process.env, RUU_C_STRLEN_CAP: '16' } });
@@ -213,3 +213,80 @@ for (const target of ['aarch64-linux-android', 'aarch64-linux']) {
     assert.match(b.stdout, /linked C libraries/);
   });
 }
+
+// Who owns the pointer a C string return hands back is not something the compiler can prove, so
+// the declaration has to say: `-> owned string` is a fresh allocation Ruu adopts and frees,
+// `-> borrowed string` is a pointer the library owns and Ruu only copies. The commonest C getter
+// - sqlite3_libversion, sqlite3_errmsg, zlibVersion, strerror, getenv - is the borrowed shape, and
+// adopting one aborts the process in free() instead of typechecking. These cases are the rule's
+// three states plus the corruption it removes.
+test('extern "C": a borrowed string return is copied and never freed, at 100k calls', opts, () => {
+  const c = join(dir, 'own.c');
+  writeFileSync(c, '#include <stdlib.h>\n#include <string.h>\n' +
+    'static const char* V = "9.9.9-static";\n' +
+    'const char* own_static(void) { return V; }\n' +
+    'const char* own_fresh(void) { char* p = (char*)malloc(10); memcpy(p, "9.9.9-own", 10); return p; }\n' +
+    'const char* own_null(void) { return 0; }\n');
+  const o = join(dir, 'own.o'), a = join(dir, 'libown.a');
+  const cc = run(zigPath, ['cc', '-fno-sanitize=undefined', '-c', c, '-o', o]);
+  assert.equal(cc.status, 0, cc.stderr);
+  assert.equal(run(zigPath, ['ar', 'rcs', a, o]).status, 0);
+  const f = join(dir, 'borrowed.ruu');
+  writeFileSync(f, 'extern "C" fn own_static() -> borrowed string;\n' +
+    'extern "C" fn own_fresh() -> owned string;\n' +
+    'fn main() {\n' +
+    '  unsafe {\n' +
+    '    print(own_static());\n' +
+    '    print(own_fresh());\n' +
+    '    var i: int64 = 0;\n' +
+    '    var same: int64 = 0;\n' +
+    '    while i < 100000 {\n' +
+    '      if own_static() == "9.9.9-static" { same = same + 1; }\n' +
+    '      i = i + 1;\n' +
+    '    }\n' +
+    '    print("{same}");\n' +
+    '  }\n' +
+    '}\n');
+  const out = join(dir, 'borrowed');
+  const b = ruu('build', f, '--backend=llvm', `--link=${a}`, `--out=${out}`);
+  assert.equal(b.status, 0, b.stderr);
+  const r = run(join(out, 'program'), []);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, '9.9.9-static\n9.9.9-own\n100000\n');
+  // The negative control: the same C function, the same program, declared `owned` - the spelling
+  // that adopts a pointer it does not own - dies in the allocator. Without this the case above
+  // could pass on a build that ignores the declaration entirely.
+  const g = join(dir, 'adopted.ruu');
+  writeFileSync(g, 'extern "C" fn own_static() -> owned string;\n' +
+    'fn main() { unsafe { print(own_static()); print(own_static()); } }\n');
+  const out2 = join(dir, 'adopted');
+  assert.equal(ruu('build', g, '--backend=llvm', `--link=${a}`, `--out=${out2}`).status, 0);
+  const dead = run(join(out2, 'program'), []);
+  assert.notEqual(dead.status, 0, 'adopting a borrowed pointer must not be a clean exit');
+  assert.equal(dead.signal, 'SIGABRT', 'the adopting spelling must die in the allocator, not print');
+  // A borrowed return that is NULL is a located trap, like the owned path.
+  const h = join(dir, 'borrownull.ruu');
+  writeFileSync(h, 'extern "C" fn own_null() -> borrowed string;\nfn main() { unsafe { print(own_null()); } }\n');
+  const out3 = join(dir, 'borrownull');
+  assert.equal(ruu('build', h, '--backend=llvm', `--link=${a}`, `--out=${out3}`).status, 0);
+  const nul = run(join(out3, 'program'), []);
+  assert.equal(nul.status, 1);
+  assert.match(nul.stderr, /borrownull\.ruu:2:\d+: runtime error \[extern\] a C function returned a null string pointer/);
+});
+test('extern "C": a bare -> string return is refused at build, naming both spellings', () => {
+  const f = join(dir, 'bare.ruu');
+  writeFileSync(f, 'extern "C" fn mylib_len(s: string) -> string;\nfn main() { unsafe { print(mylib_len("x")); } }\n');
+  const r = ruu('check', f);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /E0901.*must say who owns the pointer/);
+  assert.match(r.stdout + r.stderr, /-> owned string/);
+  assert.match(r.stdout + r.stderr, /-> borrowed string/);
+});
+test('extern "C": owned/borrowed is a string-return qualifier only, never a parameter', () => {
+  const f = join(dir, 'qualret.ruu');
+  writeFileSync(f, 'extern "C" fn mylib_counter() -> borrowed int32;\nfn main() { unsafe { print("{mylib_counter()}"); } }\n');
+  assert.match(ruu('check', f).stdout + ruu('check', f).stderr, /E0901.*owned and borrowed apply to a string return only/);
+  const g = join(dir, 'qualpar.ruu');
+  writeFileSync(g, 'extern "C" fn mylib_len(s: borrowed string) -> int64;\nfn main() { unsafe { print("{mylib_len("x")}"); } }\n');
+  assert.match(ruu('check', g).stdout + ruu('check', g).stderr, /E0901.*cannot be owned or borrowed/);
+});
