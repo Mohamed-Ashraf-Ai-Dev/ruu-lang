@@ -1891,6 +1891,11 @@ jobs:
       #                                                                      says it measured nothing
       #   RED          measured, and the product failed                     -> the job fails
       #   PRECONDITION our own wiring was wrong, so nothing was measured    -> the job fails
+      #   UNPROVEN     measured, and a row could not be proven while not on
+      #                the expected-unproven ledger                          -> the job fails
+      # The fifth word exists because the counts alone are prose: the gate reads one word, so a run
+      # with unproven rows and no failures used to write GREEN and pass. GREEN now means every
+      # unproven row is on the expected-unproven ledger, and the reason prints that ledger's size.
       # Only GREEN and INVALID may let a release through. They are never summarised together: an
       # INVALID run makes no claim about the product, a RED one does, and the release turns on that
       # difference. One success in 34 attempts on this job is why the bar is written this way: a gate
@@ -1931,6 +1936,7 @@ jobs:
               INVALID) echo "The emulator refused to be measured. This run makes no claim about the product, and it is not a green measurement." ;;
               RED) echo "Measured, and the product failed." ;;
               PRECONDITION) echo "Harness precondition not met: nothing was measured, and this is a defect in our wiring, not a product failure." ;;
+              UNPROVEN) echo "Measured, and at least one row could not be proven - and it is not on the expected-unproven ledger. A hole with no owner fails the run." ;;
               *) echo "Unknown verdict state, so this is treated as a failure." ;;
             esac
           } >> "$GITHUB_STEP_SUMMARY"
@@ -1939,6 +1945,7 @@ jobs:
             INVALID) echo "::warning::INVALID RUN: the emulator refused to be measured, so this run makes no claim about the product and is not a green"; exit 0 ;;
             RED) echo "::error::RED: the product was measured and failed"; exit 1 ;;
             PRECONDITION) echo "::error::PRECONDITION: nothing was measured, and this is a defect in our wiring"; exit 1 ;;
+            UNPROVEN) echo "::error::UNPROVEN: a row could not be proven and it is not on the expected-unproven ledger"; exit 1 ;;
             *) echo "::error::unknown verdict '$state'"; exit 1 ;;
           esac
           # DEVICE GATE END
