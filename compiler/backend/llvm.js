@@ -4695,9 +4695,9 @@ const SDL3_INC = fileURLToPath(new URL('./include/', SDL3_DIR));
 const RUNTIME_INCLUDE_ROOTS = [BEARSSL_INC, SQLITE_INC, MINIZ_INC, PCRE2_INC, SDL3_INC];
 const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC, '-I', MINIZ_INC, '-I', PCRE2_INC, '-I', SDL3_INC];
 // miniz.h includes <assert.h>, <stdint.h>, <stdlib.h> and <string.h> itself, and an Android build
-// has no libc headers to give it (zig ships no bionic headers). shim/ declares the four by hand,
-// the same way vendor/sqlite/shim and vendor/bearssl/shim do for their libraries.
-const MINIZ_SHIM = fileURLToPath(new URL('./shim/', MINIZ_DIR));
+// has no libc headers to give it (zig ships no bionic headers). vendor/bionic/include declares them
+// by hand - one set, shared by every archive that needs it.
+const MINIZ_SHIM = fileURLToPath(new URL('../bionic/include/', MINIZ_DIR));
 const PCRE2_SHIM = fileURLToPath(new URL('./shim/', PCRE2_DIR));
 const ANDROID_RUNTIME_INCLUDE_ROOTS = [...RUNTIME_INCLUDE_ROOTS, BEARSSL_SHIM, MINIZ_SHIM, PCRE2_SHIM];
 const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM, '-I', MINIZ_SHIM, '-I', PCRE2_SHIM];
