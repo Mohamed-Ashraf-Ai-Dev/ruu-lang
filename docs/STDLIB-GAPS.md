@@ -9,7 +9,7 @@ Last inventory: 413 functions across 24 `std/` modules, plus the bundled Ruu mod
 registry test in tests/stdlib_registry.test.js asserts this number, so it is a count and not an
 estimate. Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.ruu`.
 
-**Last verified against the tree at `519a4543`, 12 December 2026.** How: every row below was checked
+**Last verified against the tree at `88059fa3`, 13 December 2026.** How: every row below was checked
 by counting the names registered for its prefix in `std/signatures.js` and the `pub fn` names in
 `compiler/stdruu/*.ruu`, then grepping the tree for each name the row claimed was absent. A row that
 says something is missing now says which search came back empty; a row that said a function was
@@ -122,6 +122,18 @@ two generators to agree.
 - **time (13).** Clock, formatting and `time::parse_iso`; the date arithmetic lives in `calendar`.
   CHECKED: no duration type, no parse of anything but ISO 8601, and the monotonic clock is
   `os::monotonic_ms` rather than a `time::` function (that part of this row was wrong before).
+- **concurrency (2).** `concurrent::spawn_int64(worker, n)` and `concurrent::join_int64(handle)`, and
+  nothing else. CHECKED by the same method as the rows above: `grep -o "'\(concurrent\|thread\|atomic\|mutex\|chan\|channel\|sync\)::[a-z_0-9]+'" std/signatures.js`
+  answers exactly those two names, and no `mutex`, `channel`, `atomic_*` or `sync::` name exists in
+  `std/`, `compiler/stdruu/` or the three backend files (`compiler/stdruu/channel.ruu` is the ANDROID
+  platform channel surface - notifications, camera, toasts - and not a concurrency channel). RUN, not
+  read: a program that spawns a worker and joins it prints `join 42` on the interpreter, the js
+  backend and native llvm, and the wasm build refuses at build time with "needs native threads". What
+  a program therefore CANNOT express: shared state between workers (no mutex, no lock, no shared
+  memory), message passing (no channel), a worker that takes or returns anything but an `int64`
+  (general Send values are the next gate in docs/CONCURRENCY.md, not a shipped one), and a worker pool
+  or any way to keep one alive across calls. `atomic { ... }` is a rollback transaction in one
+  execution context, not a cross-thread primitive, which docs/CONCURRENCY.md says in as many words.
 - **reflect (2).** `field_names`, `variant_name`. Thin by nature; note it and move on.
 
 ### Fine as they are
