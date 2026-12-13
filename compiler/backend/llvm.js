@@ -1937,6 +1937,13 @@ function ownedFieldsOfType(g, tyName, depth = 0) {
       out.push({ index: i, kind: 'struct', sub });
       continue;
     }
+    // A string field IS a block of its own: the element slot holds a pointer to a character block
+    // this Vec built when it pushed the element. Classifying it with the scalars made the field list
+    // EMPTY for `struct P { name: string, n: int64 }`, and an empty list is refused by
+    // elemStructWithArrayFields, so a Vec of structs with a name - the most ordinary shape there is -
+    // had no descriptor at all and the field store freed nothing. kind 'struct' is the walker's k==0:
+    // one block at this offset, free it.
+    if (t && t.k === 'prim' && (t.name === 'string' || t.name === 'bytes')) { out.push({ index: i, kind: 'struct' }); continue; }
     if (t && (t.k === 'prim' || t.k === 'enum')) continue; // no block of its own
     return null;
   }
