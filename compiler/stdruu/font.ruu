@@ -18,6 +18,7 @@
 // The fallback is named, not hidden: loaded() is false when no face parsed, and draw() then calls
 // gfx::draw_text at the scale nearest the requested size, so a program that cannot read its face
 // still draws words instead of nothing.
+import asset;
 import gfx;
 import ttf;
 import shape;
@@ -54,6 +55,36 @@ pub fn from_bytes_pair(reg: bytes, bold: bytes) -> Result<Font> {
   let b = ttf::parse(bold);
   if !b.ok { return core::err("font::parse", "the bold face's bytes are not a TrueType face"); }
   return core::ok(Font { reg: r, bold: b, has_bold: true, ok: true });
+}
+
+// A face that ships in the app's own assets: the APK's assets/ on a device, and on a host whatever
+// the wrapper's asset service serves. This is the call an app wants for a font it carries - the
+// dictionary app wrote the read-by-hand dance (asset::read, then a temp file, then parse) before
+// this existed.
+//
+// It does NOT fall back to the filesystem. A function that tries the asset service and then the
+// filesystem has a failure mode that depends on where it runs, which is the shape of the defect this
+// whole series is about; the caller knows which one it wants, so there are two functions and no
+// guessing. On a host with no wrapper this fails with asset::no_wrapper and that is the error the
+// caller sees.
+pub fn from_asset(name: string) -> Result<Font> {
+  match asset::read(name) {
+    Ok(b) => { return from_bytes(b); }
+    Err(e) => { return core::err(e.code, "cannot read asset " + name + ": " + e.message); }
+  }
+}
+
+// The same, with both weights.
+pub fn from_asset_pair(reg: string, bold: string) -> Result<Font> {
+  match asset::read(reg) {
+    Ok(a) => {
+      match asset::read(bold) {
+        Ok(b) => { return from_bytes_pair(a, b); }
+        Err(e) => { return core::err(e.code, "cannot read asset " + bold + ": " + e.message); }
+      }
+    }
+    Err(e) => { return core::err(e.code, "cannot read asset " + reg + ": " + e.message); }
+  }
 }
 
 // A face from a path, for a program that ships the font beside itself instead of in its assets.
