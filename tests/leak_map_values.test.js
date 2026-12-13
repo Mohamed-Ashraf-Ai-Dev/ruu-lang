@@ -62,11 +62,20 @@ test('a Map<string, string> built and dropped in a loop does not leak per iterat
   console.log(`# struct of two Vec<string> control: ${ctrlBlocks.toFixed(2)} blocks per iteration (100 keys + 100 values)`);
   // A pin on a defect, not on a correct number, and the number decomposes so nobody reads it as the
   // Map's cost: 206 blocks per iteration = 200 blocks, one per string (keys and values together),
-  // + 6 for the Map's own two Vec headers and buffers. On 425564d9 a bare Vec<string> local of the
-  // same 200 strings leaks nothing - that free landed - while the struct-with-two-Vec-fields control
-  // leaks the same 206, so the remaining leak is the struct-field drop and the Map inherits it rather
-  // than causing it. When that lands this goes to 0; until then the pin must not grow, and the Map may
-  // never cost more than the struct it is built on.
+  // + 6 for the Map's own two Vec headers and buffers. A bare Vec<string> local of the same 200
+  // strings leaks nothing on main - that free landed in 7a4e1168 and 9342597b - while the
+  // struct-with-two-Vec-fields control leaks 204, so the remaining leak is the struct-field drop and
+  // the Map inherits it rather than causing it: the 2 blocks between the control and the Map are the
+  // Map's own two Vec headers, and that is the part this container could be blamed for.
+  //
+  // WHO OWNS THE 200: the llvm backend's drop of a struct LOCAL whose fields are owning Vecs - the
+  // counterpart of what 7a4e1168 fixed for a bare Vec local. Nothing on main pins it today: the
+  // field-store tests (leak_field_store, leak_outer_store, leak_elem_copy) cover the store rule, and
+  // their notes name "the local's own free" as a different rule from theirs. This control is the
+  // first test that pins that path, which is why the number is written here rather than assumed.
+  // THIS PIN RECORDS CURRENT BEHAVIOUR AND IS NOT AN ACCEPTANCE OF IT: when that drop lands, this
+  // goes to 0 and the assertion below should be tightened to 0 in the same commit. Until then the pin
+  // must not grow, and the Map may never cost more than the struct it is built on.
   assert.ok(perBlocks <= ctrlBlocks + 10,
     `the Map leaks ${perBlocks} blocks per iteration against the control's ${ctrlBlocks}: the container is adding a leak of its own on top of the Vec<string> one`);
   assert.ok(perBlocks <= 206, `the Map leak grew past the pinned 206 blocks per iteration (was 206, now ${perBlocks})`);
