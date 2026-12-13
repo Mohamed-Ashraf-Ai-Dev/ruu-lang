@@ -37,9 +37,14 @@ export const SHAPES = [
   // 1M->4M RSS run reproduces here at 33,436 kB -> 127,120 kB, i.e. 31.98 B/iteration, while the
   // counter's slope over the same span is 13. RSS counts the allocator's retained heap, not the
   // outstanding blocks, so a row that quotes RSS quotes a number bigger than the leak. The exact
-  // counter is the leak; RSS is the backstop. The counter also SATURATES above 2M on this shape
-  // (n=4,000,000: load=1.000, lost_insert=1,902,859, so every number on that line is void), which
-  // puts the 1M/2M pair at 0.954 occupancy - near cap, as the saturation clause says.
+  // counter is the leak; RSS is the backstop. The counter SATURATES above 2M on this shape - a hand
+  // run at n=4,000,000 reads load=1.000, lost_insert=1,902,859, so every number on that line is void -
+  // BUT THE GATE NEVER MEASURES THIS ROW THERE: leak-check.mjs takes rowN = min(run n, row n) and this
+  // row carries n: 100000, so a nightly --n=1000000 measures it at 100k against 200k, occupancy about
+  // 0.05. The row that does reach the counter's table is stringarg, which is a declared leak with no n
+  // of its own and therefore runs at the run's n (load 0.954 at the top of a 1M/2M pair); that is why
+  // the nightly pair moved to 500k/1M in .github/workflows/ci.yml. Do not attribute the table to this
+  // row: nothing here is limited by it.
   // ON MAIN THIS SHAPE ALLOCATES NOTHING PER ITERATION: LIVE total=1 bytes=288, flat at n=10,000,
   // 100,000 and 1,000,000, because main's fixture built the label from two literals and the concat
   // folded before codegen. That row was a green that proved nothing; this row only means something
