@@ -10,6 +10,7 @@ import touch;
 import android;
 import router;
 import app;
+import typography;
 
 extern "C" fn ruu_gfx_ready() -> int64;
 extern "C" fn ruu_gfx_width() -> int64;
@@ -38,18 +39,29 @@ fn present(sw: int64, sh: int64) {
 }
 
 // What the screen shows when the database will not open: the error, on the phone, instead of a
-// black window and nothing to go on.
+// black window and nothing to go on. It draws with the same type as the app, and typography::load
+// falls back to the bitmap font if the faces in assets/ cannot be read either - which is the case
+// where the data is missing too.
 fn draw_failure(sw: int64, sh: int64, code: string, message: string) {
   var c = gfx::new_canvas(sw as int32, sh as int32);
   gfx::clear(&mut c, app::PAPER);
-  gfx::fill_rect(&mut c, 0, 0, sw as int32, (14 * 4) as int32, app::INK);
-  gfx::draw_text(&mut c, "Ruu Dictionary", 12, 16, 4, app::ON_ACCENT);
-  gfx::draw_text(&mut c, "the database did not open", 12, 90, 4, app::INK);
-  gfx::draw_text(&mut c, code, 12, 140, 4, app::ACCENT);
-  let lines = app::wrap(message, (sw / 24) as int64);
+  var s = sw / 360;
+  if s < 2 { s = 2; }
+  let pad = 9 * s;
+  let px_word = 26 * s;
+  let px_body = 17 * s;
+  let px_chrome = 12 * s;
+  let t = typography::load("");
+  let step = typography::line_h(&t, px_body) * 112 / 100;
+
+  typography::draw_bold(&t, &mut c, "Ruu Dictionary", pad, 22 * s, px_word, app::INK);
+  gfx::fill_rect(&mut c, pad as int32, (30 * s) as int32, (sw - 2 * pad) as int32, (s / 2 + 1) as int32, app::ACCENT);
+  typography::draw(&t, &mut c, "the database did not open", pad, 52 * s, px_body, app::INK);
+  typography::draw_bold(&t, &mut c, code, pad, 52 * s + step, px_body, app::ACCENT);
+  let lines = typography::wrap(&t, message, px_chrome, sw - 2 * pad);
   var i: uint64 = 0;
   while i < lines.len() && i < 20 {
-    gfx::draw_text(&mut c, lines[i], 12, (190 + (i as int64) * 30) as int32, 4, app::MUTED);
+    typography::draw(&t, &mut c, lines[i], pad, 52 * s + step * 2 + 8 * s + (i as int64) * (step * 3 / 4), px_chrome, app::MUTED);
     i += 1;
   }
   present(sw, sh);

@@ -1,23 +1,27 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // app: the dictionary's screens and behaviour, with nothing Android in it.
 //
+// Text is real type: a TrueType face measured and wrapped by shape.ruu and filled by
+// shapedraw.ruu with analytic antialiasing (see typography.ruu). Four colours, three sizes.
+//
 // Everything the phone does that is not drawing lives in main.ruu (the surface, the keyboard, the
-// back button, the frame loop). This file owns the state, the search, the layout and the pixels, so
-// the same code runs on the host and renders to a PPM (host_render.ruu) exactly as it does on the
-// device. That is how the screens were checked without a phone.
+// back button, the frame loop), so the same code renders on the host (host_render.ruu) and the
+// renders are what the phone shows, at the same relative sizes.
 import gfx;
 import store;
+import typography;
 
-pub const PAPER: uint32 = 0xF7F5EFFF;
-pub const CARD: uint32 = 0xFFFFFFFF;
-pub const INK: uint32 = 0x1C1A18FF;
-pub const MUTED: uint32 = 0x78746CFF;
-pub const RULE: uint32 = 0xDDD8CCFF;
-pub const ACCENT: uint32 = 0x8C3C28FF;
-pub const ON_ACCENT: uint32 = 0xFFF6F0FF;
+// ---- palette: four values, and one of them at a lower alpha for secondary text ----------------
+pub const PAPER: uint32 = 0xF6F3ECFF;    // background
+pub const SURFACE: uint32 = 0xFFFFFFFF;  // the search field, the entry card
+pub const INK: uint32 = 0x1B1B1FFF;      // text
+pub const ACCENT: uint32 = 0x9A3B2AFF;   // the one accent
+pub const MUTED: uint32 = 0x1B1B1F8C;    // INK at 55%, for secondary text
+pub const HAIR: uint32 = 0x1B1B1F24;     // INK at 14%, for rules
 
 pub struct App {
   pub db: store::Db,
+  pub t: typography::Type,
   pub query: string,
   pub matches: Vec<int64>,
   pub scroll: int64,
@@ -27,37 +31,52 @@ pub struct App {
   pub entry_scroll: int64,
   pub w: int64,
   pub h: int64,
-  pub u: int64,
+  pub s: int64,
+  pub px_word: int64,
+  pub px_body: int64,
+  pub px_chrome: int64,
   pub kb: bool,
   pub dragging: bool,
   pub drag_y: int64,
   pub drag_total: int64,
   pub notice: string,
+  pub hint_idx: Vec<int64>,
+  pub hint_text: Vec<string>,
 }
 
-// ---- geometry ------------------------------------------------------------------------------
-
-// One unit is the text scale: everything is a multiple of it, so the layout is the same shape at
-// any surface size. 180 logical pixels wide is the smallest a phone reports.
+// ---- geometry: one unit is w/360, so a 1080-wide phone and a 720-wide render have the same
+// proportions and the same apparent type size ------------------------------------------------
 fn unit_for(w: int64) -> int64 {
-  var u = w / 180;
-  if u < 2 { u = 2; }
-  if u > 10 { u = 10; }
-  return u;
+  var s = w / 360;
+  if s < 2 { s = 2; }
+  return s;
 }
 
-pub fn pad(a: &App) -> int64 { return 3 * a.u; }
-pub fn header_h(a: &App) -> int64 { return 14 * a.u; }
-pub fn search_y(a: &App) -> int64 { return 17 * a.u; }
-pub fn search_h(a: &App) -> int64 { return 11 * a.u; }
-pub fn list_y(a: &App) -> int64 { return 31 * a.u; }
-pub fn row_h(a: &App) -> int64 { return 9 * a.u; }
-pub fn back_w(a: &App) -> int64 { return 22 * a.u; }
-pub fn back_h(a: &App) -> int64 { return 10 * a.u; }
-pub fn line_h(a: &App) -> int64 { return 10 * a.u; }
-pub fn list_h(a: &App) -> int64 { return a.h - list_y(a) - a.u; }
+pub fn pad(a: &App) -> int64 { return 9 * a.s; }
+pub fn header_h(a: &App) -> int64 { return 25 * a.s; }
+pub fn search_y(a: &App) -> int64 { return 30 * a.s; }
+pub fn search_h(a: &App) -> int64 { return 22 * a.s; }
+pub fn list_y(a: &App) -> int64 { return 60 * a.s; }
+pub fn row_h(a: &App) -> int64 { return 42 * a.s; }
+pub fn line_step(a: &App) -> int64 { return typography::line_h(&a.t, a.px_body) * 112 / 100; }
+pub fn back_w(a: &App) -> int64 {
+  let w = typography::width_bold(&a.t, "back", a.px_chrome) + 10 * a.s;
+  if w < 26 * a.s { return 26 * a.s; }
+  return w;
+}
+pub fn back_h(a: &App) -> int64 { return 13 * a.s; }
 
-// 102217 -> 102,217: a dictionary's entry count is read at a glance or not at all.
+fn in_rect(x: int64, y: int64, rx: int64, ry: int64, rw: int64, rh: int64) -> bool {
+  return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+}
+
+// ---- small helpers --------------------------------------------------------------------------
+
+fn hairline(c: &mut gfx::Canvas, x: int64, y: int64, w: int64) {
+  gfx::fill_rect(c, x as int32, y as int32, w as int32, 1, HAIR);
+}
+
+// 102217 -> 102,217
 pub fn thousands(n: uint64) -> string {
   let digits = to_string(n);
   let len = string::char_len(digits);
@@ -73,55 +92,23 @@ pub fn thousands(n: uint64) -> string {
   return out;
 }
 
-fn in_rect(x: int64, y: int64, rx: int64, ry: int64, rw: int64, rh: int64) -> bool {
-  return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+// A magnifier, drawn rather than typed: ring plus handle.
+fn magnifier(c: &mut gfx::Canvas, x: int64, y: int64, r: int64, color: uint32) {
+  gfx::ring(c, (x + r) as int32, (y + r) as int32, r as int32, (2 * r / 5) as int32, color);
+  let hx0 = x + 2 * r - r / 3;
+  let hy0 = y + 2 * r - r / 3;
+  gfx::line(c, hx0 as int32, hy0 as int32, (hx0 + r / 2) as int32, (hy0 + r / 2) as int32, color);
 }
 
-// ---- text ---------------------------------------------------------------------------------
+// ---- search ---------------------------------------------------------------------------------
 
-fn cols_for(a: &App, width_px: int64) -> int64 {
-  let c = width_px / (6 * a.u);
-  if c < 8 { return 8; }
-  return c;
-}
+const MAX_MATCHES: int64 = 400;
 
-// Greedy wrap by words, and a long word is broken by characters so nothing runs off the screen.
-pub fn wrap(text: string, cols: int64) -> Vec<string> {
-  var out: Vec<string> = Vec::new();
-  let words = string::split_whitespace(text);
-  var line = "";
-  var i: uint64 = 0;
-  while i < words.len() {
-    var wd = words[i];
-    while (string::char_len(wd) as int64) > cols {
-      let head = match string::slice(wd, 0, cols as uint64) { Ok(s) => { s } Err(e) => { wd } };
-      if string::char_len(line) > 0 { out.push(line); line = ""; }
-      out.push(head);
-      wd = match string::slice(wd, cols as uint64, string::char_len(wd)) { Ok(s) => { s } Err(e) => { "" } };
-    }
-    if string::char_len(line) == 0 {
-      line = wd;
-    } else if (string::char_len(line) + 1 + string::char_len(wd)) as int64 <= cols {
-      line = line + " " + wd;
-    } else {
-      out.push(line);
-      line = wd;
-    }
-    i += 1;
-  }
-  if string::char_len(line) > 0 { out.push(line); }
-  return out;
-}
-
-// ---- search -------------------------------------------------------------------------------
-
-const MAX_MATCHES: int64 = 300;
-
-// The search box's effect: from the first word >= the query, take the words that still start with
-// it. One binary search plus a scan of what is on screen; 102,217 entries are never walked.
 pub fn refresh(a: &mut App) {
   a.matches = Vec::new();
   a.scroll = 0;
+  a.hint_idx = Vec::new();
+  a.hint_text = Vec::new();
   let q = a.query;
   // An empty box shows the dictionary from "a": the first headwords in Webster's 1913 are "-",
   // "--", "-------", "-able" and their like, which is real data and a poor first screen.
@@ -139,6 +126,87 @@ pub fn refresh(a: &mut App) {
   if a.matches.len() == 0 { a.notice = "no word starts with that"; } else { a.notice = ""; }
 }
 
+pub fn set_query(a: &mut App, q: string) {
+  let low = string::to_lower(q);
+  if low == a.query { return; }
+  a.query = low;
+  refresh(a);
+}
+
+// ---- the hint under each row: the first words of the definition, read once per row ----------
+const HINT_MAX: int64 = 160;
+const HINT_CHARS: uint64 = 160;
+
+fn hint_for(a: &mut App, idx: int64) -> string {
+  var i: uint64 = 0;
+  while i < a.hint_idx.len() {
+    if a.hint_idx[i] == idx { return a.hint_text[i]; }
+    i += 1;
+  }
+  return "";
+}
+
+fn remember_hint(a: &mut App, idx: int64, text: string) {
+  if (a.hint_idx.len() as int64) >= HINT_MAX { return; }
+  a.hint_idx.push(idx);
+  a.hint_text.push(text);
+}
+
+// Reads at most `budget` new hints per frame: each is a byte-range read of the data file, and a
+// frame that tried to read forty of them would be a frame that stutters.
+pub fn load_hints(a: &mut App, budget: int64) {
+  var done: int64 = 0;
+  let rh = row_h(a);
+  let first = a.scroll / rh;
+  let visible = (a.h - list_y(a)) / rh + 1;
+  var row: int64 = 0;
+  while row < visible && done < budget {
+    let m = first + row;
+    if (m as uint64) < a.matches.len() {
+      let idx = a.matches[m as uint64];
+      if string::char_len(hint_for(a, idx)) == 0 {
+        match store::definition(&a.db, idx) {
+          Ok(d) => {
+            var cut = d;
+            if string::char_len(d) > HINT_CHARS {
+              cut = match string::slice(d, 0, HINT_CHARS) { Ok(s) => { s } Err(e) => { d } };
+              // cut at the last whole word so the hint does not end mid-word
+              let sp = string::rfind(cut, " ");
+              match sp {
+                none => {}
+                some(at) => { cut = match string::slice(cut, 0, at) { Ok(s) => { s } Err(e) => { cut } }; }
+              }
+              cut = cut + "...";
+            }
+            remember_hint(a, idx, cut);
+            done += 1;
+          }
+          Err(e) => { remember_hint(a, idx, " "); }
+        }
+      }
+    }
+    row += 1;
+  }
+}
+
+// Cut `text` so it fits `max_w` at the given size, at a word boundary, with an ellipsis. Measured
+// with the same shaping the draw uses, so what fits is what is drawn.
+pub fn fit(a: &App, text: string, px: int64, max_w: int64) -> string {
+  if typography::width(&a.t, text, px) <= max_w { return text; }
+  var chars = string::char_len(text);
+  while chars > 1 {
+    let head = match string::slice(text, 0, chars - 1) { Ok(s) => { s } Err(e) => { "" } };
+    let cut = match string::rfind(head, " ") {
+      none => { head }
+      some(at) => { match string::slice(head, 0, at) { Ok(s) => { s } Err(e) => { head } } }
+    };
+    let with_dots = cut + "...";
+    if typography::width(&a.t, with_dots, px) <= max_w { return with_dots; }
+    chars = string::char_len(cut);
+  }
+  return "";
+}
+
 pub fn type_char(a: &mut App, ch: string) {
   if string::char_len(ch) == 0 { return; }
   if string::char_len(a.query) >= 40 { return; }
@@ -153,14 +221,7 @@ pub fn backspace(a: &mut App) {
   refresh(a);
 }
 
-pub fn set_query(a: &mut App, q: string) {
-  let low = string::to_lower(q);
-  if low == a.query { return; }
-  a.query = low;
-  refresh(a);
-}
-
-// ---- opening an entry ----------------------------------------------------------------------
+// ---- opening an entry -----------------------------------------------------------------------
 
 pub fn open_entry(a: &mut App, word_index: int64) {
   let word = store::word_at(&a.db.idx, word_index);
@@ -170,7 +231,7 @@ pub fn open_entry(a: &mut App, word_index: int64) {
     Err(e) => { "could not read this entry: " + e.code + " " + e.message }
   };
   a.entry_word = word;
-  a.entry_lines = wrap(def, cols_for(a, a.w - 2 * pad(a)));
+  a.entry_lines = typography::wrap(&a.t, def, a.px_body, a.w - 2 * pad(a));
   a.entry_scroll = 0;
   a.open = true;
 }
@@ -182,20 +243,24 @@ pub fn close_entry(a: &mut App) {
   a.entry_scroll = 0;
 }
 
-// ---- construction --------------------------------------------------------------------------
+// ---- construction ---------------------------------------------------------------------------
 
 pub fn new(w: int64, h: int64, dir: string) -> Result<App> {
   let db = store::open(dir)?;
+  let s = unit_for(w);
+  let t = typography::load(dir);
   var a = App {
-    db: db, query: "", matches: Vec::new(), scroll: 0, open: false, entry_word: "",
-    entry_lines: Vec::new(), entry_scroll: 0, w: w, h: h, u: unit_for(w), kb: false,
-    dragging: false, drag_y: 0, drag_total: 0, notice: "",
+    db: db, t: t, query: "", matches: Vec::new(), scroll: 0, open: false, entry_word: "",
+    entry_lines: Vec::new(), entry_scroll: 0, w: w, h: h, s: s,
+    px_word: 26 * s, px_body: 17 * s, px_chrome: 12 * s,
+    kb: false, dragging: false, drag_y: 0, drag_total: 0, notice: "",
+    hint_idx: Vec::new(), hint_text: Vec::new(),
   };
   refresh(&mut a);
   return core::ok(a);
 }
 
-// ---- input ---------------------------------------------------------------------------------
+// ---- input ----------------------------------------------------------------------------------
 
 const TAP_SLOP: int64 = 6;
 
@@ -222,14 +287,12 @@ pub fn on_touch(a: &mut App, kind: string, x: int64, y: int64) {
     return;
   }
   if kind == "up" {
-    let was_tap = a.dragging && a.drag_total < TAP_SLOP * a.u && a.drag_total > 0 - TAP_SLOP * a.u;
+    let was_tap = a.dragging && a.drag_total < TAP_SLOP * a.s && a.drag_total > 0 - TAP_SLOP * a.s;
     a.dragging = false;
     if !was_tap { return; }
     if a.open {
-      // the back pill
-      if in_rect(x, y, pad(a), (header_h(a) - back_h(a)) / 2, back_w(a), back_h(a)) {
-        close_entry(a);
-      }
+      let by = (header_h(a) - back_h(a)) / 2;
+      if in_rect(x, y, pad(a), by, back_w(a), back_h(a)) { close_entry(a); }
       return;
     }
     if in_rect(x, y, pad(a), search_y(a), a.w - 2 * pad(a), search_h(a)) {
@@ -245,82 +308,75 @@ pub fn on_touch(a: &mut App, kind: string, x: int64, y: int64) {
     }
     return;
   }
-  if kind == "cancel" {
-    a.dragging = false;
-  }
+  if kind == "cancel" { a.dragging = false; }
 }
 
 fn clamp_list(a: &mut App) {
   let content = (a.matches.len() as int64) * row_h(a);
-  let view = list_h(a);
+  let view = a.h - list_y(a);
   var maxs = content - view;
   if maxs < 0 { maxs = 0; }
   if a.scroll > maxs { a.scroll = maxs; }
   if a.scroll < 0 { a.scroll = 0; }
 }
 
+fn entry_top(a: &App) -> int64 { return header_h(a) + 40 * a.s; }
+
 fn clamp_entry(a: &mut App) {
-  let content = (a.entry_lines.len() as int64) * line_h(a);
-  let view = a.h - (header_h(a) + 6 * a.u) - 4 * a.u;
+  let content = (a.entry_lines.len() as int64) * line_step(a);
+  let view = a.h - entry_top(a) - 6 * a.s;
   var maxs = content - view;
   if maxs < 0 { maxs = 0; }
   if a.entry_scroll > maxs { a.entry_scroll = maxs; }
   if a.entry_scroll < 0 { a.entry_scroll = 0; }
 }
 
-// ---- drawing -------------------------------------------------------------------------------
-
-fn hairline(c: &mut gfx::Canvas, x: int64, y: int64, w: int64, color: uint32) {
-  gfx::fill_rect(c, x as int32, y as int32, w as int32, 1, color);
-}
-
-fn right_text(c: &mut gfx::Canvas, s: string, right: int64, y: int64, scale: int64, color: uint32) {
-  let tw = gfx::text_width(s, scale as int32) as int64;
-  gfx::draw_text(c, s, (right - tw) as int32, y as int32, scale as int32, color);
-}
+// ---- drawing --------------------------------------------------------------------------------
 
 pub fn draw(a: &mut App, c: &mut gfx::Canvas) {
   gfx::clear(c, PAPER);
-  if a.open {
-    draw_entry(a, c);
-    return;
-  }
+  if a.open { draw_entry(a, c); return; }
   draw_list(a, c);
 }
 
-fn draw_list(a: &mut App, c: &mut gfx::Canvas) {
-  let u = a.u;
+fn draw_header(a: &App, c: &mut gfx::Canvas, right: string) {
   let p = pad(a);
-  // header
-  gfx::fill_rect(c, 0, 0, a.w as int32, header_h(a) as int32, INK);
-  let ty = (header_h(a) - 7 * u) / 2;
-  gfx::draw_text(c, "Webster 1913", p as int32, ty as int32, u as int32, ON_ACCENT);
-  // the count only when there is room for it beside the title, in a smaller size
-  if u >= 4 {
-    right_text(c, thousands(a.db.idx.count) + " words", a.w - p, ty + u, u - 1, MUTED);
-  }
+  let baseline = header_h(a) / 2 + a.px_chrome / 2;
+  typography::draw_bold(&a.t, c, "Webster 1913", p, baseline, a.px_chrome, INK);
+  typography::draw_right(&a.t, c, right, a.w - p, baseline, a.px_chrome, MUTED);
+  gfx::fill_rect(c, 0, (header_h(a) - 2) as int32, a.w as int32, 2, ACCENT);
+}
 
-  // search box
-  let sy = search_y(a);
-  gfx::fill_round_rect(c, p as int32, sy as int32, (a.w - 2 * p) as int32, search_h(a) as int32, (2 * u) as int32, CARD);
-  gfx::stroke_round_rect(c, p as int32, sy as int32, (a.w - 2 * p) as int32, search_h(a) as int32, (2 * u) as int32, 1, RULE);
-  var shown = a.query;
-  var color = INK;
-  if string::char_len(shown) == 0 {
-    shown = "search a word";
-    color = MUTED;
-  }
-  gfx::draw_text(c, shown, (p + 3 * u) as int32, (sy + 2 * u) as int32, u as int32, color);
+fn draw_list(a: &mut App, c: &mut gfx::Canvas) {
+  let p = pad(a);
+  var right = thousands(a.db.idx.count) + " words";
   if string::char_len(a.query) > 0 {
-    // the caret, so a phone with the keyboard up shows where the typing lands
-    let tw = gfx::text_width(a.query, u as int32) as int64;
-    gfx::fill_rect(c, (p + 3 * u + tw + u) as int32, (sy + 2 * u) as int32, u as int32, (7 * u) as int32, ACCENT);
+    if a.matches.len() == 0 { right = "no matches"; }
+    else if a.matches.len() == 1 { right = "1 match"; }
+    else { right = to_string(a.matches.len()) + " matches"; }
+  }
+  draw_header(a, c, right);
+
+  // the search field: a filled, rounded surface with the query in it, and a magnifier
+  let sy = search_y(a);
+  let sh = search_h(a);
+  gfx::fill_round_rect(c, p as int32, sy as int32, (a.w - 2 * p) as int32, sh as int32, (sh / 2) as int32, SURFACE);
+  let icon_r = sh / 5;
+  magnifier(c, p + 4 * a.s, sy + sh / 2 - icon_r, icon_r, MUTED);
+  let text_x = p + 4 * a.s + 3 * icon_r + 4 * a.s;
+  let base = sy + sh / 2 + a.px_body / 3;
+  if string::char_len(a.query) == 0 {
+    typography::draw(&a.t, c, "search a word", text_x, base, a.px_body, MUTED);
+  } else {
+    typography::draw(&a.t, c, a.query, text_x, base, a.px_body, INK);
+    let tw = typography::width(&a.t, a.query, a.px_body);
+    gfx::fill_rect(c, (text_x + tw + a.s) as int32, (sy + sh / 2 - a.px_body / 2) as int32, a.s as int32, (a.px_body + a.px_body / 2) as int32, ACCENT);
   }
 
-  // rows
+  // rows: the headword, and under it the first words of its definition
   let ly = list_y(a);
   let rh = row_h(a);
-  let visible = list_h(a) / rh + 1;
+  let visible = (a.h - ly) / rh + 1;
   var row: int64 = 0;
   while row < visible {
     let content_row = (a.scroll / rh) + row;
@@ -328,64 +384,71 @@ fn draw_list(a: &mut App, c: &mut gfx::Canvas) {
       let idx = a.matches[content_row as uint64];
       let word = store::word_at(&a.db.idx, idx);
       let y = ly + row * rh - (a.scroll % rh);
-      if y + rh > ly && y < a.h {
-        if row % 2 == 0 {
-          gfx::fill_rect(c, 0, y as int32, a.w as int32, rh as int32, CARD);
+      if y >= ly && y + rh <= a.h + rh {
+        let wbase = y + 6 * a.s + a.px_body;
+        typography::draw_bold(&a.t, c, word, p, wbase, a.px_body, INK);
+        let hint = hint_for(a, idx);
+        if string::char_len(hint) > 0 && string::trim(hint) != "" {
+          let hbase = wbase + 5 * a.s + a.px_chrome;
+          typography::draw(&a.t, c, fit(a, hint, a.px_chrome, a.w - 2 * p), p, hbase, a.px_chrome, MUTED);
         }
-        gfx::draw_text(c, word, p as int32, (y + 2 * u) as int32, u as int32, INK);
-        hairline(c, p, y + rh - 1, a.w - 2 * p, RULE);
+        hairline(c, p, y + rh - 1, a.w - 2 * p);
       }
     }
     row += 1;
   }
 
-  if string::char_len(a.notice) > 0 {
-    gfx::draw_text(c, a.notice, p as int32, (ly + 2 * u) as int32, u as int32, MUTED);
-  }
-  if a.matches.len() == 0 && string::char_len(a.notice) == 0 {
-    gfx::draw_text(c, "type to search", p as int32, (ly + 2 * u) as int32, u as int32, MUTED);
+  if a.matches.len() == 0 {
+    let msg = if string::char_len(a.notice) > 0 { a.notice } else { "type to search" };
+    typography::draw(&a.t, c, msg, p, ly + 6 * a.s + a.px_body, a.px_body, MUTED);
   }
 }
 
 fn draw_entry(a: &mut App, c: &mut gfx::Canvas) {
-  let u = a.u;
   let p = pad(a);
-  gfx::fill_rect(c, 0, 0, a.w as int32, header_h(a) as int32, INK);
-  // the back pill
-  let bx = p;
   let by = (header_h(a) - back_h(a)) / 2;
-  gfx::fill_round_rect(c, bx as int32, by as int32, back_w(a) as int32, back_h(a) as int32, (2 * u) as int32, ACCENT);
-  gfx::draw_text(c, "back", (bx + 2 * u) as int32, (by + u) as int32, u as int32, ON_ACCENT);
-  if u >= 4 {
-    right_text(c, thousands(a.db.idx.count) + " words", a.w - p, by + u, u - 1, MUTED);
-  }
+  gfx::fill_round_rect(c, p as int32, by as int32, back_w(a) as int32, back_h(a) as int32, (back_h(a) / 2) as int32, ACCENT);
+  let bbase = by + back_h(a) / 2 + a.px_chrome / 3;
+  typography::draw_center(&a.t, c, "back", p + back_w(a) / 2, bbase, a.px_chrome, SURFACE);
+  typography::draw_right(&a.t, c, thousands(a.db.idx.count) + " words", a.w - p, bbase, a.px_chrome, MUTED);
+  gfx::fill_rect(c, 0, (header_h(a) - 2) as int32, a.w as int32, 2, ACCENT);
 
-  // the headword
-  let wy = header_h(a) + 2 * u;
-  gfx::draw_text(c, a.entry_word, p as int32, wy as int32, u as int32, ACCENT);
-  hairline(c, p, wy + 9 * u, a.w - 2 * p, RULE);
+  // the headword, big, with the accent rule under it
+  let wbase = header_h(a) + 26 * a.s;
+  typography::draw_bold(&a.t, c, fit(a, a.entry_word, a.px_word, a.w - 2 * p), p, wbase, a.px_word, INK);
+  let rule_y = wbase + 8 * a.s;
+  gfx::fill_rect(c, p as int32, rule_y as int32, (12 * a.s) as int32, (2 * a.s) as int32, ACCENT);
 
-  // the definition, scrolled
-  let top = wy + 11 * u;
-  let bottom = a.h - 2 * u;
+  // the definition: measured lines, one baseline each, scrolled inside a clip
+  let top = entry_top(a);
+  let bottom = a.h - 24 * a.s;
+  let asc = typography::ascent(&a.t, a.px_body);
+  let desc = typography::descent(&a.t, a.px_body);
+  let step = line_step(a);
   gfx::set_clip(c, 0, top as int32, a.w as int32, (bottom - top) as int32);
   var i: uint64 = 0;
   while i < a.entry_lines.len() {
-    let y = top + (i as int64) * line_h(a) - a.entry_scroll;
+    let y = top + (i as int64) * step - a.entry_scroll;
     if y > bottom { break; }
-    if y > top - line_h(a) {
-      gfx::draw_text(c, a.entry_lines[i], p as int32, y as int32, u as int32, INK);
+    // a line is drawn whole or not at all: a clip through the middle of a row of glyphs reads as a
+    // rendering fault, and the scroll thumb already says there is more below
+    if y + asc + desc <= bottom && y + asc > top {
+      typography::draw(&a.t, c, a.entry_lines[i], p, y + asc, a.px_body, INK);
     }
     i += 1;
   }
   gfx::clear_clip(c);
 
+  // the provenance, at the foot of every entry: this text is 1913 and public domain, and saying so
+  // on the screen is cheaper than a licences screen nobody opens
+  typography::draw_center(&a.t, c, "Webster 1913 - public domain", a.w / 2, a.h - 7 * a.s, a.px_chrome, MUTED);
+
   // how far down the entry you are
-  let content = (a.entry_lines.len() as int64) * line_h(a);
+  let content = (a.entry_lines.len() as int64) * step;
   if content > bottom - top {
     let track = bottom - top;
     let thumb = track * track / content;
     let pos = top + (a.entry_scroll * (track - thumb)) / (content - track);
-    gfx::fill_round_rect(c, (a.w - 2 * u) as int32, pos as int32, u as int32, thumb as int32, (u / 2) as int32, RULE);
+    gfx::fill_round_rect(c, (a.w - 2 * a.s) as int32, pos as int32, a.s as int32, thumb as int32, (a.s / 2) as int32, HAIR);
   }
 }
