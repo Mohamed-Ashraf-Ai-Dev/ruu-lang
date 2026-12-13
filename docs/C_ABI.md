@@ -57,6 +57,8 @@
   cannot hold one: the bytes after it are lost silently, with exit 0. Use `bytes` whenever the
   payload may contain a NUL - compressed data, a hash, an image, a protobuf, anything that is not
   text. `bytes` is not "the safer string"; it is the one that carries a length.
+- A real binding usually needs the other half too: a handle, the opaque pointer a library hands
+  out and takes back. See [Handles](#handles-opaque-c-types).
 
 - A callback parameter is a top-level `fn` with 0 to 3 parameters, each bool, a fixed-width
   integer, float32, float64 or string, returning unit or one of those scalars (no string
@@ -83,6 +85,67 @@
   narrow ones carry the signext/zeroext attributes the C ABI expects.
 - Use fixed-width types in bindings. C `long`, `size_t` and `char` have no portable Ruu
   spelling on purpose; bind them to the width of your target.
+
+
+## Handles: opaque C types
+
+Most C libraries hand out handles - a `sqlite3*`, a `ggml_context*` - and take them back. A handle
+crosses as a foreign opaque type and a raw pointer to it. Declare the type once, with no body, and
+the pointer follows:
+
+    extern "C" type sqlite3;
+    extern "C" type sqlite3_stmt;
+
+A `*T` is one pointer word the language does not own: it is never allocated, freed, moved or
+reported by the allocator, so a handle cannot leak or be double-freed by Ruu. It is a value the C
+library created and the C library destroys, and the only thing Ruu does with it is carry it from
+one call to the next.
+
+The type is nominal: `*sqlite3` and `*sqlite3_stmt` are different types, and the only conversions
+are `none`, which is a handle's null, and `as int64`, which is its address for a log line or a
+comparison. A number cannot become a pointer, so a program cannot invent one, and two foreign
+types are never the same type. Formatting a handle is refused (`E0303`): a handle is an address,
+not text, and `handle as int64` is the audited way to get a number out of it.
+
+There is no dereference and no pointer arithmetic on a `*T`. Ruu code cannot read through a
+handle, and cannot walk one, so read what a handle refers to with the library's own accessor
+functions (`sqlite3_column_int64`, not a struct offset).
+
+A handle cannot be a struct field, a Ruu function's parameter or a Ruu function's result. It is
+declared, received through an `&mut *T` parameter, and passed to the next C call, and that is all:
+a library that hands a handle back inside one of its own structs still needs that library's
+accessor functions, and a program that wants to keep a handle somewhere other than a local has to
+keep it in a local.
+
+A `const char*` parameter is declared `cstr`, one NUL-terminated pointer, and `string` keeps its
+(pointer, byte length) shape for the C functions that take a buffer and a length; a Ruu string is
+already NUL-terminated and NUL-free, so a `cstr` argument is passed as the pointer the program
+already holds, with no copy and no scan.
+
+    extern "C" type sqlite3;
+    extern "C" type sqlite3_stmt;
+
+    extern "C" fn sqlite3_open(filename: cstr, db: &mut *sqlite3) -> int32;
+    extern "C" fn sqlite3_prepare_v2(db: *sqlite3, sql: cstr, n: int32,
+                                     st: &mut *sqlite3_stmt, tail: *int8) -> int32;
+    extern "C" fn sqlite3_step(st: *sqlite3_stmt) -> int32;
+    extern "C" fn sqlite3_column_int64(st: *sqlite3_stmt, i: int32) -> int64;
+    extern "C" fn sqlite3_finalize(st: *sqlite3_stmt) -> int32;
+    extern "C" fn sqlite3_close(db: *sqlite3) -> int32;
+
+    unsafe {
+      var db: *sqlite3 = none;
+      if sqlite3_open(":memory:", &mut db) != 0 { return; }
+      var st: *sqlite3_stmt = none;
+      if sqlite3_prepare_v2(db, "select 40+2", -1, &mut st, none) == 0 {
+        if sqlite3_step(st) == 100 { print("{sqlite3_column_int64(st, 0)}"); }
+      }
+      print("{sqlite3_finalize(st)}");
+      print("{sqlite3_close(db)}");
+    }
+
+Six declarations, zero lines of C, and the vendored SQLite amalgamation as the only library.
+tests/c_abi_opaque_handle.test.js, which lands with the handle patch itself, builds exactly this and prints 42.
 
 ## Linking
 - `--link=<path>` is repeatable and explicit: static archives (`.a`) or objects (`.o`) for the
