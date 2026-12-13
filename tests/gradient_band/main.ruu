@@ -1,0 +1,103 @@
+// banding: where does an encoded ramp start to band, and does the ordered dither shorten the bands?
+//
+// For each level count, the same 600-px ramp is drawn three ways - encoded lerp with no dither,
+// encoded lerp with the primitive's dither, and the same primitive drawn VERTICALLY - and the longest
+// run of one value is printed. A run of tens of pixels is a visible band; a run of a few pixels is not.
+// The vertical case is the stability check: the threshold must come from the step along the gradient,
+// so a 90-degree rotation must produce the same statistic.
+import gfx;
+
+fn plateau_h(c: &gfx::Canvas, y: int32, w: int32) -> int64 {
+  var best: int64 = 0;
+  var run: int64 = 1;
+  var prev: int64 = 0 - 1;
+  var x: int32 = 0;
+  while x < w {
+    let g = gfx::red(gfx::px_get(c, x, y)) as int64;
+    if prev >= 0 { if g == prev { run += 1; } else { if run > best { best = run; } run = 1; } }
+    prev = g;
+    x += 1;
+  }
+  if run > best { best = run; }
+  return best;
+}
+
+fn plateau_v(c: &gfx::Canvas, x: int32, y0: int32, y1: int32) -> int64 {
+  var best: int64 = 0;
+  var run: int64 = 1;
+  var prev: int64 = 0 - 1;
+  var y: int32 = y0;
+  while y < y1 {
+    let g = gfx::red(gfx::px_get(c, x, y)) as int64;
+    if prev >= 0 { if g == prev { run += 1; } else { if run > best { best = run; } run = 1; } }
+    prev = g;
+    y += 1;
+  }
+  if run > best { best = run; }
+  return best;
+}
+
+// the naive ramp, encoded, no dither
+fn plain(c: &mut gfx::Canvas, y: int32, w: int32, a: int32, b: int32) {
+  var x: int32 = 0;
+  while x < w {
+    let t: int64 = ((x as int64) * 256) / ((w - 1) as int64);
+    let vq = (a as int64) * 256 + ((b - a) as int64) * t;
+    let g = (vq >> 8) as uint32;
+    gfx::fill_rect(c, x, y, 1, 20, gfx::rgba(g, g, g, 255));
+    x += 1;
+  }
+}
+
+
+// mean absolute step between neighbouring columns on one side of the seam, x100 so it prints as an int
+fn mean_step(c: &gfx::Canvas, y: int32, x0: int32, x1: int32) -> int64 {
+  var sum: int64 = 0;
+  var n: int64 = 0;
+  var x: int32 = x0;
+  while x + 1 < x1 {
+    let a = gfx::red(gfx::px_get(c, x, y)) as int64;
+    let b = gfx::red(gfx::px_get(c, x + 1, y)) as int64;
+    var d = b - a;
+    if d < 0 { d = 0 - d; }
+    sum += d;
+    n += 1;
+    x += 1;
+  }
+  if n == 0 { return 0; }
+  return (sum * 100) / n;
+}
+
+fn main() {
+  var c = gfx::new_canvas(600, 900);
+  var lv: int32 = 12;
+  while lv <= 256 {
+    let a: int32 = 20;
+    var b = a + lv;
+    if b > 255 { b = 255; }
+    gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+    plain(&mut c, 0, 600, a, b);
+    gfx::fill_linear_gradient(&mut c, 0, 30, 600, 20, gfx::rgba(a as uint32, a as uint32, a as uint32, 255), gfx::rgba(b as uint32, b as uint32, b as uint32, 255), false);
+    gfx::fill_linear_gradient(&mut c, 100, 60, 20, 600, gfx::rgba(a as uint32, a as uint32, a as uint32, 255), gfx::rgba(b as uint32, b as uint32, b as uint32, 255), true);
+    print("levels=" + to_string(lv) + " plain_h=" + to_string(plateau_h(&c, 10, 600)) + " dither_h=" + to_string(plateau_h(&c, 40, 600)) + " dither_v=" + to_string(plateau_v(&c, 110, 60, 660)));
+    if lv == 12 { lv = 32; } else if lv == 32 { lv = 64; } else if lv == 64 { lv = 128; } else { lv = 257; }
+  }
+
+  // THE BOUNDARY OF THE RULE: a 64-level span dithers and a 65-level one does not, so two gradients
+  // that meet with those spans have different texture either side of the seam. Row 0 is the control
+  // (64 levels both sides); row 1 is the rule's boundary (64 left, 65 right). If the threshold put a
+  // visible line at the seam, the boundary value would jump.
+  let s64 = gfx::rgb(84, 84, 84);
+  gfx::fill_linear_gradient(&mut c, 0, 680, 300, 60, gfx::rgb(20, 20, 20), s64, false);
+  gfx::fill_linear_gradient(&mut c, 300, 680, 300, 60, s64, gfx::rgb(148, 148, 148), false);
+  gfx::fill_linear_gradient(&mut c, 0, 790, 300, 60, gfx::rgb(20, 20, 20), s64, false);
+  gfx::fill_linear_gradient(&mut c, 300, 790, 300, 60, s64, gfx::rgb(149, 149, 149), false);
+  var srow: int32 = 0;
+  while srow < 2 {
+    let y: int32 = if srow == 0 { 700 } else { 810 };
+    let l = gfx::red(gfx::px_get(&c, 299, y)) as int64;
+    let r = gfx::red(gfx::px_get(&c, 300, y)) as int64;
+    print("seam " + to_string(srow) + " " + to_string(l) + "->" + to_string(r) + " delta " + to_string(r - l) + " mean_l " + to_string(mean_step(&c, y, 0, 299)) + " mean_r " + to_string(mean_step(&c, y, 300, 599)));
+    srow += 1;
+  }
+}
