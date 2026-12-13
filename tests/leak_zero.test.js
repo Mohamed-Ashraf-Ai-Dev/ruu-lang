@@ -33,10 +33,14 @@ test('freed allocation shapes cost nothing per iteration on the native backend',
 // way tools/leak-check.mjs reads it. wasm runs under node, whose own baseline cancels in the subtraction.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-// structstring is deliberately absent: tools/leak/shapes.mjs declares it a leak at 1.00 block / 11.00 B
-// per iteration (d2a75ac9) and its row asserts that growth against a floor. A shape cannot be both a
-// declared leak and a shape that must be flat, and measured at 1M against 4M it grows about 32 B per
-// iteration - so the zero-growth claim here was recording a bug as a pass.
+// structstring is deliberately absent from both lists below: this branch's own row in
+// tools/leak/shapes.mjs declares it a leak (expect 'leak', floor 10 B, measured 1.00 block / 11.00 B
+// per iteration at n=10000, d2a75ac9), AND THAT ROW'S FLOOR IS NOW THE AUTHORITATIVE CLAIM - it
+// asserts the growth, while nothing here asserts flatness for the shape any more. A shape cannot be
+// both a declared leak and a shape that must be flat: measured at 1M against 4M it grows about 32 B
+// per iteration, so the zero-growth assertion that used to be here was recording a bug as a pass.
+// Do not put it back by hand. If it is ever fixed, the row flips to 'freed' in shapes.mjs first, and
+// these lists should be derived from that file rather than restating it in a second home.
 const SHAPES0 = ['vecint', 'vecgrow', 'string', 'vecstring', 'closurevec', 'movevec', 'stringarg', 'vecvec', 'veccallback'];
 const RU = 'import resource,subprocess,sys\nr=subprocess.run(sys.argv[1:],capture_output=True)\nif r.returncode!=0: sys.exit(r.returncode)\nprint("maxrss",resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n';
 const rss = (cmd, args) => {
