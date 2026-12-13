@@ -29,6 +29,13 @@ fn tree() -> kit::Box {
   var root = kit::box_col(6, kit::pad(8));
   kit::add(&mut root, kit::leaf("Revenue is up 24%", kit::hug(), kit::hug()));
   kit::add(&mut root, kit::leaf("Drawn by kit into pixels", kit::hug(), kit::hug()));
+  // The Arabic line, and what it is supposed to look like: "من اليمين" is eight letters - م ن /
+  // ا / ل ي م ي ن - and Arabic joins them, so the shaped line is مـ (initial), ـن (final), space,
+  // ا (isolated: alef does not join forward), لـ (initial), ـيـ ـمـ ـيـ (medial), ـن (final): eight
+  // glyphs plus the space, every advance positive, nothing collapsed into one glyph. The glyph ids
+  // and their positions are not asserted here - they are asserted against HarfBuzz in
+  // tests/arabic_hb.test.js, where this phrase is corpus string #361. This fixture pins the frame
+  // those glyphs land in.
   kit::add(&mut root, kit::leaf("من اليمين", kit::hug(), kit::hug()));
   var row = kit::box_row(4, kit::pad(2));
   kit::add(&mut row, kit::leaf("hello", kit::hug(), kit::hug()));
