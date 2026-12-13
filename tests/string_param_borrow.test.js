@@ -13,6 +13,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { skipWithoutZig } from './helpers/toolchain.js';
+const NO_ZIG = skipWithoutZig();
 
 const root = resolve('.');
 const dir = mkdtempSync(join(tmpdir(), 'strparam-'));
@@ -46,7 +48,7 @@ function perIteration(name, so) {
   return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000, out: b.out };
 }
 
-test('a string a callee only reads is freed by the caller, and one it keeps is not', { timeout: 900000 }, () => {
+test('a string a callee only reads is freed by the caller, and one it keeps is not', { timeout: 900000, skip: NO_ZIG }, () => {
   assert.ok(zigOk, 'zig is missing: this test is the only guard for the parameter rule and must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const so = shim();

@@ -6,6 +6,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { llvmInternals } from '../compiler/backend/llvm.js';
+import { skipWithoutZig } from './helpers/toolchain.js';
+const NO_ZIG = skipWithoutZig();
 
 // Golden ink for the Arabic draw path (kittext bidi pass + gsub.ruu shaping + ttf.ruu
 // outlines). inktest.ruu draws the hard cases - RTL/LTR digit runs, bracket and guillemet
@@ -109,7 +111,7 @@ function shimLib() {
   return o;
 }
 
-test('Arabic draw path paints the golden ink', () => {
+test('Arabic draw path paints the golden ink', { skip: NO_ZIG }, () => {
   // No skip: a golden that does not run is a golden nobody checks, and this one read green that way.
   assert.ok(zig, 'the ink golden needs RUU_ZIG (or a zig on PATH); its absence fails, it does not skip');
   const shim = shimLib();

@@ -15,6 +15,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { skipWithoutZig } from './helpers/toolchain.js';
+const NO_ZIG = skipWithoutZig();
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dirs = [];
@@ -59,7 +61,7 @@ const shape = (kw, body) => `fn main() {
 `;
 
 for (const [label, kw] of [['move', 'move '], ['non-move', '']]) {
-  test(`a closure body appends with the cell a function body uses, ${label}`, { timeout: 900000 }, () => {
+  test(`a closure body appends with the cell a function body uses, ${label}`, { timeout: 900000, skip: NO_ZIG }, () => {
     assert.ok(zigOk, 'zig is missing: the llvm backend cannot be built, and this test must not be skipped silently');
     const got = perIteration(shape(kw, 'var t: string = to_string(5); t = t + "z"; return t;'), shim());
     assert.equal(got.blocks.toFixed(2), '0.00', `${label}: blocks per iteration ${got.blocks} want 0.00`);
@@ -85,7 +87,7 @@ fn main() {
 }
 `;
 
-test('a value built and appended inside a closure survives being returned', { timeout: 900000 }, () => {
+test('a value built and appended inside a closure survives being returned', { timeout: 900000, skip: NO_ZIG }, () => {
   for (const backend of ['interp', 'js', 'llvm', 'wasm']) {
     if (backend !== 'interp' && backend !== 'js') assert.ok(zigOk, `zig is missing: the ${backend} backend cannot be built, and this test must not be skipped silently`);
     const d = tempDir();

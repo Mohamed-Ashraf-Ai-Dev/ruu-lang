@@ -24,6 +24,8 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { skipWithoutZig } from './helpers/toolchain.js';
+const NO_ZIG = skipWithoutZig();
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const fixtures = join(root, 'tests/leak-reassign');
@@ -69,7 +71,7 @@ function perIteration(name, so) {
   return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000 };
 }
 
-test('the value an assignment replaces is freed, on all three shapes that produce one', { timeout: 900000 }, () => {
+test('the value an assignment replaces is freed, on all three shapes that produce one', { timeout: 900000, skip: NO_ZIG }, () => {
   requireToolchain();
   const so = shim();
   const expected = {

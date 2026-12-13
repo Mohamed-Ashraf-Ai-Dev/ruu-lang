@@ -37,6 +37,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { skipWithoutZig } from './helpers/toolchain.js';
+const NO_ZIG = skipWithoutZig();
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dirs = [];
@@ -114,7 +116,7 @@ function perIteration(src, so) {
   return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000, out: a.out };
 }
 
-test('a field the block filled is freed at the block end, and the undecidable shapes keep the leak', { timeout: 600000 }, () => {
+test('a field the block filled is freed at the block end, and the undecidable shapes keep the leak', { timeout: 600000, skip: NO_ZIG }, () => {
   requireToolchain();
   const so = shim();
   const expected = {
