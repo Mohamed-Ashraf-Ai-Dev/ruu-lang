@@ -290,3 +290,112 @@ test('extern "C": owned/borrowed is a string-return qualifier only, never a para
   writeFileSync(g, 'extern "C" fn mylib_len(s: borrowed string) -> int64;\nfn main() { unsafe { print("{mylib_len("x")}"); } }\n');
   assert.match(ruu('check', g).stdout + ruu('check', g).stderr, /E0901.*cannot be owned or borrowed/);
 });
+
+// Binary data across the C boundary: an `&mut int64` out parameter, a `bytes` parameter, and a
+// `-> owned bytes(len)` / `-> borrowed bytes(len)` return. A char* carries no length, so a `string`
+// return truncates at the first NUL - silently, exit 0 - and this is the shape that keeps both the
+// pointer and the count. The empty-block case is decided here rather than left to chance: Ruu hands
+// C a valid pointer and length 0, never null, because libraries that memcpy or assert on the
+// pointer do not all accept a null even at length zero.
+function blobLib() {
+  const c = join(dir, 'blob.c');
+  writeFileSync(c, '#include <stdlib.h>\n#include <stdint.h>\n#include <string.h>\n' +
+    'static const char* TEXT = "A";\n' +
+    'char* blob_make(int64_t* out_len) { char* p = (char*)malloc(5); p[0]=\'A\'; p[1]=0; p[2]=\'B\'; p[3]=\'C\'; p[4]=0; *out_len = 5; return p; }\n' +
+    'const char* text_make(void) { return TEXT; }\n' +
+    'char* blob_empty(int64_t* out_len) { *out_len = 0; return 0; }\n' +
+    'char* blob_neg(int64_t* out_len) { *out_len = -3; return 0; }\n' +
+    'char* blob_null_len(int64_t* out_len) { *out_len = 5; return 0; }\n' +
+    'int64_t probe_is_null(const void* p, int64_t n) { (void)n; return p == 0 ? 1 : 0; }\n' +
+    'int64_t probe_len(const void* p, int64_t n) { (void)p; return n; }\n');
+  const o = join(dir, 'blob.o'), a = join(dir, 'libblob.a');
+  const cc = run(zigPath, ['cc', '-fno-sanitize=undefined', '-c', c, '-o', o]);
+  assert.equal(cc.status, 0, cc.stderr);
+  assert.equal(run(zigPath, ['ar', 'rcs', a, o]).status, 0);
+  return a;
+}
+const DECLS = 'extern "C" fn blob_make(len: &mut int64) -> owned bytes(len);\n' +
+  'extern "C" fn text_make() -> borrowed string;\n' +
+  'extern "C" fn blob_empty(len: &mut int64) -> owned bytes(len);\n' +
+  'extern "C" fn probe_is_null(src: bytes) -> int64;\n' +
+  'extern "C" fn probe_len(src: bytes) -> int64;\n';
+test('extern "C": an &mut int64 out parameter and a bytes(len) return carry binary data whole', opts, () => {
+  const a = blobLib();
+  const f = join(dir, 'bytesok.ruu');
+  writeFileSync(f, DECLS +
+    'fn main() {\n  unsafe {\n' +
+    '    var n: int64 = 0;\n' +
+    '    let b = blob_make(&mut n);\n' +
+    '    print("bytes {binary::len(b)} out {n}");\n' +
+    '    let t = text_make();\n' +
+    '    if t == "A" { print("string truncates at the NUL"); }\n' +
+    '    let e = binary::zero(0);\n' +
+    '    print("empty len {probe_len(e)} null {probe_is_null(e)}");\n' +
+    '    var m: int64 = 9;\n' +
+    '    let z = blob_empty(&mut m);\n' +
+    '    print("null with zero {binary::len(z)} out {m}");\n' +
+    '  }\n}\n');
+  const out = join(dir, 'bytesok');
+  const b = ruu('build', f, '--backend=llvm', `--link=${a}`, `--out=${out}`);
+  assert.equal(b.status, 0, b.stderr);
+  const r = run(join(out, 'program'), []);
+  assert.equal(r.status, 0, r.stderr);
+  // Five bytes with two NULs come back as five, and the out parameter is written by C. The string
+  // return beside it still truncates - that is the control that proves the two spellings differ in
+  // behaviour, not only in spelling. An empty bytes block is a valid pointer, never null.
+  assert.equal(r.stdout, 'bytes 5 out 5\nstring truncates at the NUL\nempty len 0 null 0\nnull with zero 0 out 0\n');
+});
+test('extern "C": a bad length from C is a located trap, never a cast into a huge size', opts, () => {
+  const a = blobLib();
+  for (const [name, decl, re] of [
+    ['neg', 'extern "C" fn blob_neg(len: &mut int64) -> owned bytes(len);\n', /a C function returned a negative length \(-3\)/],
+    ['nullp', 'extern "C" fn blob_null_len(len: &mut int64) -> owned bytes(len);\n', /a C function returned a null pointer with a non-zero length/],
+  ]) {
+    const f = join(dir, `${name}.ruu`);
+    writeFileSync(f, decl + 'fn main() { unsafe { var n: int64 = 0; let b = ' + name + '_call(&mut n); print("reached"); } }\n');
+    writeFileSync(f, decl + 'fn main() { unsafe { var n: int64 = 0; let b = ' + (name === 'neg' ? 'blob_neg' : 'blob_null_len') + '(&mut n); print("reached"); } }\n');
+    const out = join(dir, name);
+    const b = ruu('build', f, '--backend=llvm', `--link=${a}`, `--out=${out}`);
+    assert.equal(b.status, 0, b.stderr);
+    const r = run(join(out, 'program'), []);
+    assert.equal(r.status, 1, `${name}: ${r.stdout}`);
+    assert.doesNotMatch(r.stdout, /reached/, name);
+    assert.match(r.stderr, re, name);
+    assert.match(r.stderr, new RegExp(`${name}\\.ruu:2:\\d+: runtime error \\[extern\\]`), name);
+  }
+});
+test('extern "C": out parameters and buffer returns refuse every shape that is not wired', opts, () => {
+  const cases = [
+    ['barebytes', 'extern "C" fn f() -> bytes;\nfn main() { unsafe { print("x"); } }\n',
+      /E0901.*must carry its length/],
+    ['barebyteslen', 'extern "C" fn f(len: &mut int64) -> bytes(len);\nfn main() { unsafe { print("x"); } }\n',
+      /E0901.*must say who owns the pointer/],
+    ['notaparam', 'extern "C" fn f(n: int64) -> owned bytes(len);\nfn main() { unsafe { print("x"); } }\n',
+      /E0901.*names 'len', which is not a parameter/],
+    ['wronglen', 'extern "C" fn f(len: string) -> owned bytes(len);\nfn main() { unsafe { print("x"); } }\n',
+      /E0901.*whose type is 'string'/],
+    ['badref', 'extern "C" fn f(s: &mut string) -> int64;\nfn main() { unsafe { var s = "x"; print("{f(&mut s)}"); } }\n',
+      /E0901.*only &int64 crosses/],
+    // These two are backend refusals, so they need a build rather than a check: `ruu check`
+    // never reaches the llvm backend.
+    ['field', 'struct S { n: int64 }\nextern "C" fn f(len: &mut int64) -> int64;\nfn main() { unsafe { var s = S { n: 0 }; print("{f(&mut s.n)}"); } }\n',
+      /E-BACKEND.*a struct field is not one yet/, 'build'],
+    ['elem', 'extern "C" fn f(len: &mut int64) -> int64;\nfn main() { unsafe { var a: Vec<int64> = Vec::from([0, 0]); print("{f(&mut a[1])}"); } }\n',
+      /E-BACKEND.*a Vec element is not one yet/, 'build'],
+    ['immutable', 'extern "C" fn f(len: &mut int64) -> int64;\nfn main() { unsafe { let n: int64 = 0; print("{f(&mut n)}"); } }\n',
+      /E0300.*not mutable/],
+    ['twice', 'extern "C" fn g(a: &mut int64, b: &mut int64) -> int64;\nfn main() { unsafe { var x: int64 = 0; print("{g(&mut x, &mut x)}"); } }\n',
+      /E0702.*already borrowed mutably/],
+    ['liveborrow', 'extern "C" fn f(len: &mut int64) -> int64;\nfn main() { unsafe { var y: int64 = 0; let r = &y; print("{f(&mut y)}"); } }\n',
+      /E0702.*already borrowed shared/],
+  ];
+  for (const [name, src, re, how] of cases) {
+    const f = join(dir, `ref-${name}.ruu`);
+    writeFileSync(f, src);
+    const r = how === 'build'
+      ? ruu('build', f, '--backend=llvm', `--out=${join(dir, `ref-${name}`)}`)
+      : ruu('check', f);
+    assert.notEqual(r.status, 0, name);
+    assert.match(r.stdout + r.stderr, re, name);
+  }
+});
