@@ -8,20 +8,31 @@ name: suite walk
 # dies with the shell, and the local box paused it every forty minutes. Here it has the toolchain,
 # a six-hour budget, and an artifact.
 #
-# A push runs it, because a workflow_dispatch entry only appears for a workflow that already exists
-# on the default branch. Once this file is on main, dispatch it with a button instead; the push
-# trigger stays for a branch that changes the walk or its script.
+# WHEN IT RUNS, AND WHY NOT ON A PUSH. It runs nightly and on demand. Until 13 December 2026 it also
+# ran on a push that touched this file or tools/suite-walk.mjs, on the theory that a push with a
+# `paths` filter is skipped when the diff misses those paths - but a force-push has no computable
+# before/after diff, so GitHub runs the workflow rather than deciding it is outside the set, and every
+# re-cut started a walk it did not need: four lanes, about 115 runner minutes, on the operation this
+# repository does most. Dropping the trigger entirely was the other option and it is worse, because a
+# workflow whose only trigger is a manual dispatch is a check that never runs. Once a night is the
+# middle: the isolation property below stays exercised, and a push costs nothing.
 #
 # This job duplicates the toolchain setup from ci.yml's lane job on purpose, and only until ci.yml
 # grows a workflow_dispatch input that calls tools/suite-walk.mjs. When it does, delete this file:
 # two copies of "install zig, build the vendored archives, build the shim, install the fonts" is
 # exactly the duplication that drifts.
 on:
+  schedule:
+    # Nightly, 05:23 UTC - after ci.yml's own nightly at 03:00 and the canary at 04:17, at a minute
+    # that is not on the hour so it does not queue behind everything else that starts then. This
+    # replaced a push trigger on 13 December 2026: that one was skipped when a push's diff missed the
+    # two paths, but a force-push has no computable before/after diff so GitHub ran it anyway, which
+    # put four lanes and about 115 runner minutes on every re-cut - the operation this repository does
+    # most. Deleting it outright was the other option and it is worse: a workflow whose only trigger is
+    # a manual dispatch is a check that never runs, which is the defect this file exists to avoid one
+    # layer out. Once a day keeps the property exercised without paying for it on every push.
+    - cron: '23 5 * * *'
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/suite-walk.yml'
-      - 'tools/suite-walk.mjs'
 
 concurrency:
   group: suite-walk-${{ github.ref }}
