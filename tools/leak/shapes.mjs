@@ -23,7 +23,28 @@ export const SHAPES = [
   // string and 45.004 B for a 44-character one, one block either way, so the leaked block's SIZE
   // tracks the string while the struct's own block is freed. The fix is owed; this row flips to
   // 'freed' on the day it lands, and that commit moves this line with its before and after.
-  { shape: 'structstring', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 10, declAllocs: 1, what: 'struct holding a string: the characters are never released (1.00 block / 11.00 B per iteration at n=10000)' },
+  // THE SLOPE OF THIS ROW, measured on this tree with the exact counter (LD_PRELOAD
+  // tools/leak/mtrack_live.c), same fixture, three decades, each against a doubled n inside its own
+  // decade so the slope is a slope and not a total over n:
+  //   n=10,000    LIVE total=10,008    bytes=103,131     11.000 B/iteration  (label is 5 digits)
+  //   n=100,000   LIVE total=100,008   bytes=1,093,133   12.000 B/iteration  (6 digits)
+  //   n=1,000,000 LIVE total=1,000,008 bytes=11,893,135  13.000 B/iteration  (7 digits)
+  // Blocks are exactly 1.000 per iteration at every size; the byte cost rises by exactly one byte
+  // per extra digit of the label because the fixture builds `to_string(n) + "hello"` and the label
+  // is one character longer. That is a property of the shape, not an arena or a doubling: within a
+  // decade the slope does not move at all (10k->20k = 11.000, 100k->200k = 12.000, 1M->2M = 13.000).
+  // PEAK RSS READS ABOUT 2.5x THAT, and that is the whole of the 32.01 B/iteration figure: the
+  // 1M->4M RSS run reproduces here at 33,436 kB -> 127,120 kB, i.e. 31.98 B/iteration, while the
+  // counter's slope over the same span is 13. RSS counts the allocator's retained heap, not the
+  // outstanding blocks, so a row that quotes RSS quotes a number bigger than the leak. The exact
+  // counter is the leak; RSS is the backstop. The counter also SATURATES above 2M on this shape
+  // (n=4,000,000: load=1.000, lost_insert=1,902,859, so every number on that line is void), which
+  // puts the 1M/2M pair at 0.954 occupancy - near cap, as the saturation clause says.
+  // ON MAIN THIS SHAPE ALLOCATES NOTHING PER ITERATION: LIVE total=1 bytes=288, flat at n=10,000,
+  // 100,000 and 1,000,000, because main's fixture built the label from two literals and the concat
+  // folded before codegen. That row was a green that proved nothing; this row only means something
+  // once the fixture builds a runtime value, which is what this branch's fixture change did.
+  { shape: 'structstring', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 10, declAllocs: 1, what: 'struct holding a string: the characters are never released (1.00 block / 11.00 B per iteration at n=10000, a 5-digit label; 13.00 B at n=1000000)' },
   { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
   { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
