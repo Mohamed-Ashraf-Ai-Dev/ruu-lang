@@ -584,6 +584,16 @@ try {
         onResult: t => writeSync(1, `${t.ok ? 'ok  ' : 'FAIL'} ${t.name}${t.ok ? '' : `  ${t.message}`}\n`),
       });
       const bad = results.filter((t) => !t.ok).length;
+      // A run that ran nothing is not a pass. "0 passed, 0 failed" over a file with no test
+      // functions reads as green when nothing was tested, which is the same shape as a gate that
+      // goes green because its subject is missing. So the zero is named as a fact about the file,
+      // and the exit is non-zero: 2, the code this file already uses for a run that could not do
+      // what it was asked, distinct from 1, which means a test ran and failed.
+      if (results.length === 0) {
+        console.log(`no test functions found in ${file}`);
+        console.log('0 passed, 0 failed');
+        process.exit(2);
+      }
       console.log(`${results.length - bad} passed, ${bad} failed`);
       process.exit(bad ? 1 : 0);
     }
