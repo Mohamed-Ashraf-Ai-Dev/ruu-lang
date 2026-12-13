@@ -241,6 +241,14 @@ pub fn width_cache_clear() {
 // Width in px of `t`: the advance the shaper reports for this string at its own size, rounded up
 // to a whole pixel. Nothing else - no table, no per-character guess. A cached width is only ever
 // one this function shaped for the same face, size, direction and string.
+//
+// THIS IS A LAYOUT WIDTH: it rounds UP, so the number is never smaller than the text and a box laid
+// out with it cannot overflow by a fraction of a pixel. The drawing measurement is font::measure,
+// which rounds to nearest - the two differ by one pixel whenever the shaped width has a half-pixel
+// in it, and that is the rule, not a discrepancy. Measure a box with this; measure ink with that.
+// It reads the shaper's own 1/256 px here on purpose: the ceiling is the whole point, and it is why
+// this module is named in tests/one_text_path.test.js. tests/width_rounding.test.js holds both
+// functions to the rule at the boundary.
 pub fn measure(m: &Metrics, t: string) -> int64 {
   if string::char_len(t) == 0 { return 0; }
   if m.bitmap { return (string::char_len(t) as int64) * 8; }

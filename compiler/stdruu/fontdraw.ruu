@@ -84,7 +84,7 @@ pub fn from_bytes(data: bytes) -> Result<Text> {
 
 // Width in fp (1/256 px) of the shaped run, the same number shape::measure_rtl gives.
 pub fn measure(t: &Text, s: string, px: int64) -> int64 {
-  return shape::measure_rtl(&t.font, s, px);
+  return font::measure_face_right_fp(&t.font, s, px);
 }
 
 // How many runs are cached.
@@ -133,7 +133,7 @@ fn find(t: &Text, s: string, px: int64, color: uint32) -> int64 {
 fn cache_run(t: &mut Text, c: &mut gfx::Canvas, s: string, px: int64, color: uint32) -> int64 {
   let hit = find(t, s, px, color);
   if hit >= 0 { return hit; }
-  let w_fp = shape::measure_rtl(&t.font, s, px);
+  let w_fp = font::measure_face_right_fp(&t.font, s, px);
   let w = (w_fp + 255) / 256 + 2;
   let base = ttf::ascent_px(&t.font, px);
   let h = base + ttf::descent_px(&t.font, px) + 2;
@@ -161,7 +161,7 @@ pub fn draw(t: &mut Text, c: &mut gfx::Canvas, s: string, x_right: int64, y_base
     // a fallback that stopped re-rasterizing would show up as a count that stopped growing.
     rasters += 1;
     font::draw_face_right(c, &t.font, s, x_right, y_base, px, color);
-    return shape::measure_rtl(&t.font, s, px);
+    return font::measure_face_right_fp(&t.font, s, px);
   }
   let i = slot as uint64;
   comp::blit_img(c, &t.imgs[i], (x_right - t.widths[i] / 256) as int32, (y_base - t.bases[i]) as int32);
@@ -276,7 +276,7 @@ pub fn draw_atlas(t: &mut Text, a: &mut Atlas, b: &mut sprite::Batch, c: &mut gf
   let slot = cache_run(t, c, s, px, color);
   if slot < 0 {
     font::draw_face_right(c, &t.font, s, x_right, y_base, px, color);
-    return shape::measure_rtl(&t.font, s, px);
+    return font::measure_face_right_fp(&t.font, s, px);
   }
   let i = slot as uint64;
   if atlas_pack(a, t, i) != 1 {

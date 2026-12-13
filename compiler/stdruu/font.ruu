@@ -104,6 +104,12 @@ pub fn cap(f: &Font, px: int64) -> int64 {
 }
 
 // The width of `s` in pixels, the same layout draw() places.
+//
+// THIS IS A DRAWING MEASUREMENT: it rounds to nearest, so it agrees with the ink and with the
+// position draw() puts the next thing at. A LAYOUT width rounds UP instead, so a box measured with
+// it can never be narrower than its text - that is kittext::measure, and the two differ by one pixel
+// whenever the shaped width has a half-pixel in it. Measure ink with this; measure a box with that.
+// tests/width_rounding.test.js holds both to it at the boundary.
 pub fn measure(f: &Font, s: string, px: int64, weight: int64) -> int64 {
   if !f.ok { return gfx::text_width(s, bitmap_scale(px)) as int64; }
   if weight == BOLD && f.has_bold { return measure_face(&f.bold, s, px); }
@@ -181,6 +187,21 @@ pub fn draw_face(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x: int64, y_base
 // Right edge at x_right, baseline at y_base: a right-to-left line.
 pub fn draw_face_right(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
   shapedraw::draw_rtl_px(c, f, s, x_right, y_base, px, color);
+}
+
+// ---- the fixed-point calls: for a caller that lays out glyph runs itself -----------------
+// A fallback chain splits a line into stretches and draws each one where the previous ended. In
+// pixels that loses the remainder at every stretch, so the chain works in 1/256 px on purpose. These
+// take and return that unit, and their names say so - the same rule as the pixel calls, with the
+// other unit. A caller that is not laying out runs itself has no reason to reach for them.
+pub fn measure_face_fp(f: &ttf::Font, s: string, px: int64) -> int64 { return shape::measure_ltr(f, s, px); }
+pub fn measure_face_right_fp(f: &ttf::Font, s: string, px: int64) -> int64 { return shape::measure_rtl(f, s, px); }
+pub fn wrap_face_fp(f: &ttf::Font, s: string, px: int64, max_w_fp: int64) -> Vec<string> { return shape::wrap_ltr(f, s, px, max_w_fp); }
+pub fn draw_face_fp(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
+  shapedraw::draw_ltr(c, f, s, x_fp, y_base_fp, px, color);
+}
+pub fn draw_face_right_fp(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
+  shapedraw::draw_rtl(c, f, s, x_right_fp, y_base_fp, px, color);
 }
 
 // A wrapped paragraph over a bare face, first baseline at y_base, each line line_h later.
