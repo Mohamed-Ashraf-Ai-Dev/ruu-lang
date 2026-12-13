@@ -134,11 +134,17 @@ export function register(reg) {
   // Strict UTF-8: a byte sequence that is not valid UTF-8 is an error, not U+FFFD.
   reg.define('binary::to_utf8', 1, safe((b) => {
     const buf = bytesOf(b);
+    let text;
     try {
-      return ok(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf));
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
     } catch {
       throw new BadArg('binary::bad_utf8', 'the bytes are not valid UTF-8');
     }
+    // A Ruu string is NUL-terminated on every compiled backend, so a NUL is an error here too:
+    // one contract, and the check comes after the UTF-8 one so the same bytes give the same code
+    // everywhere.
+    if (text.includes('\u0000')) throw new BadArg('binary::nul_in_string', 'a NUL character cannot be stored in a string');
+    return ok(text);
   }));
   reg.define('binary::hex_encode', 1, safe((b) => hexEncode(bytesOf(b))));
   reg.define('binary::hex_decode', 1, safe((s) => ok(hexDecode(s))));

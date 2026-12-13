@@ -2511,11 +2511,14 @@ const bin = {
   // Strict UTF-8: a byte sequence that is not valid UTF-8 is an error, not U+FFFD.
   'binary::to_utf8': safeNative((b) => {
     const buf = bytesOf(b);
+    let text;
     try {
-      return okRes(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf));
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
     } catch {
       throw new BadArg('binary::bad_utf8', 'the bytes are not valid UTF-8');
     }
+    if (text.includes('\u0000')) throw new BadArg('binary::nul_in_string', 'a NUL character cannot be stored in a string');
+    return okRes(text);
   }),
   'binary::hex_encode': safeNative((b) => hexEncode(bytesOf(b))),
   'binary::hex_decode': safeNative((s) => okRes(hexDecode(s))),

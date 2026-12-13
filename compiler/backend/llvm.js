@@ -11838,7 +11838,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
+export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, bakedRootRefusal, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
@@ -16360,6 +16360,7 @@ char* ruu_std_bin_to_utf8(const char* b, const char* file, int32_t line, int32_t
   int64_t n = crypto_len(b);
   const unsigned char* p = (const unsigned char*)b + 8;
   int64_t i = 0;
+  int has_nul = 0;
   while (i < n) {
     unsigned c = p[i];
     int w = 0; uint32_t cp = 0, mn = 0;
@@ -16371,9 +16372,14 @@ char* ruu_std_bin_to_utf8(const char* b, const char* file, int32_t line, int32_t
     if (i + w > n) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8");
     for (int k = 1; k < w; k++) { if ((p[i + k] & 0xc0) != 0x80) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8"); cp = (cp << 6) | (p[i + k] & 63); }
     if (w > 1 && (cp < mn || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8");
-    if (cp == 0) ruu_rt_trap(file, line, col, "std", "binary::to_utf8: a NUL character in a string is not supported on this backend");
+    if (cp == 0) has_nul = 1;
     i += w;
   }
+  // A Ruu string is NUL-terminated, so it cannot carry a NUL. That is a recoverable error the
+  // caller can handle, not a trap: on Android this used to abort the whole program where the
+  // interpreter returned an Err, and a font name table (UTF-16BE, every other byte a NUL) was
+  // exactly the input that found it.
+  if (has_nul) return std_err("binary::nul_in_string", "a NUL character cannot be stored in a string");
   return std_ok_ptr(dup_range((const char*)p, n));
 }
 char* ruu_std_bin_hex_encode(const char* b) { return ruu_std_crypto_to_hex(b); }

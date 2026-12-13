@@ -1,0 +1,29 @@
+// binary::to_utf8 of bytes holding a NUL: one contract on every backend.
+//
+// A Ruu string is NUL-terminated on the compiled backends, so those bytes cannot become a string.
+// The interpreter used to return an Ok carrying a NUL, and the llvm runtime used to trap, which on
+// Android aborts the whole program where the host hands back an Err the caller can handle. Found on
+// a device decoding a font name table (UTF-16BE: every other byte is a NUL). The rule now is Err
+// everywhere, with the same code, and the UTF-8 check comes first so the same bytes give the same
+// code on every backend.
+fn shows(r: Result<string>) -> string {
+  match r {
+    Result::Ok(v) => { return v; }
+    Result::Err(e) => { return e.code; }
+  }
+}
+
+fn hex(s: string) -> bytes {
+  match binary::hex_decode(s) {
+    Result::Ok(v) => { return v; }
+    Result::Err(e) => { return binary::zero(0 as uint64); }
+  }
+}
+
+fn main() -> int32 {
+  // 61 00 62 is valid UTF-8 with a NUL in the middle; 00 ff 10 is a NUL and then an invalid byte.
+  print(shows(binary::to_utf8(hex("610062"))));
+  print(shows(binary::to_utf8(hex("00ff10"))));
+  print(shows(binary::to_utf8(hex("6162"))));
+  return 0;
+}
