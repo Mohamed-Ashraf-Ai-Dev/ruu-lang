@@ -1,0 +1,14 @@
+#!/bin/sh
+# zig cc as the C compiler for an Android build system: the documented command, plus -fPIC because
+# the artifact Ruu links is a shared object.
+#
+#   ZIG_ANDROID_CC=/path/to/zig
+#   BIONIC_INCLUDE=<ruu>/compiler/backend/vendor/bionic/include
+#
+# Anything else a library needs (a define, a header workaround) belongs in that library's build
+# script or CMAKE_C_FLAGS, not here: this file is the toolchain, not the recipe.
+set -e
+ZIG=${ZIG_ANDROID_CC:-zig}
+INC=${BIONIC_INCLUDE:?set BIONIC_INCLUDE to the shared bionic declaration set}
+exec "$ZIG" cc -target aarch64-linux-android -ffreestanding -fno-sanitize=undefined -fPIC \
+  -isystem "$INC" "$@"
