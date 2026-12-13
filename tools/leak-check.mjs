@@ -164,7 +164,7 @@ const mtrackBuild = (() => {
 function exact(cmd, args) {
   if (mtrackBuild) return { err: mtrackBuild };
   const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: mtrackSo } });
-  const m = /LIVE total=(\d+) bytes=(\d+) load=([\d.]+) lost_insert=(\d+) lost_chain=(\d+)/.exec(r.stderr || '');
+  const m = /LIVE total=(\d+) bytes=(\d+) allocs=(\d+) load=([\d.]+) lost_insert=(\d+) lost_chain=(\d+)/.exec(r.stderr || '');
   if (r.status !== 0 || !m) {
     const why = ((r.stderr || '') + (r.stdout || '')).trim().split('\n').slice(-2).join(' | ');
     return { err: `exit ${r.status} under the counter: ${why}` };
@@ -180,10 +180,10 @@ function exact(cmd, args) {
   // THE NUMBER'S HEALTH, not only the number. The counter counts the insertions it dropped and the
   // probe chains it truncated, so a saturated reading is a fact rather than a plausible figure: at
   // its ceiling it used to report 0.10 blocks per iteration for a shape that produces 2.00.
-  const lostInsert = Number(m[4]), lostChain = Number(m[5]);
+  const lostInsert = Number(m[5]), lostChain = Number(m[6]);
   const saturated = /LIVE SATURATED/.test(r.stderr || '');
   return {
-    blocks: Number(m[1]), bytes: Number(m[2]), load: Number(m[3]), lostInsert, lostChain, saturated,
+    blocks: Number(m[1]), bytes: Number(m[2]), allocs: Number(m[3]), load: Number(m[4]), lostInsert, lostChain, saturated,
     ran, out: out.trim().split('\n').slice(-1)[0] || '',
   };
 }
@@ -214,7 +214,7 @@ for (const b of BACKENDS) {
     }
     const perIter = (c - a) / rowN;
     // The exact pair, native rows only: on node it counts node's heap, which is not the program's.
-    let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
+    let blocksPer = null, bytesPer = null, allocsPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
     let boundedBytes = null, boundedAt = null, exactLoad = null, exactLive = null;
     if (b.name === 'llvm' && s.kind === 'bounded') {
       // A bounded row is not a rate: it asserts a total at a named n, because its per-iteration
@@ -236,6 +236,10 @@ for (const b of BACKENDS) {
         exactLoad = e1.load;
       } else {
         blocksPer = (e2.blocks - e1.blocks) / rowN; bytesPer = (e2.bytes - e1.bytes) / rowN;
+        // EVERY ALLOCATION THE FIXTURE MADE, per call. A row that allocates nothing and frees nothing
+        // prints the same live pair as a row that allocates and frees everything - five rows in this
+        // gate were green over fixtures that built literals, and no field here could have said so.
+        allocsPer = (e2.allocs - e1.allocs) / rowN;
         baselineBlocks = e1.blocks; ran = e1.ran && e2.ran; tail = e1.out;
         exactLoad = e1.load; exactLive = e1.blocks;
       }
@@ -245,7 +249,7 @@ for (const b of BACKENDS) {
     // row the counter cannot reach (the node-hosted ones, where it counts node's heap and is an upper
     // bound). Which instrument judged a row is in the log, per row, so nobody has to infer it.
     const instrument = b.name !== 'llvm' ? 'peak RSS (node heap)' : exactErr ? 'none' : 'exact counter';
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, boundedBytes, boundedAt, exactErr, baselineBlocks, ran, tail });
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, allocsPer, boundedBytes, boundedAt, exactErr, baselineBlocks, ran, tail });
   }
 }
 
@@ -279,6 +283,11 @@ if (json) {
     const result = !exact ? (r.backend === 'llvm' ? `NOT A MEASUREMENT: ${String(r.exactErr || 'no exact reading').slice(0, 160)}` : 'upper bound (node GC)')
       : r.exactErr ? `COULD NOT MEASURE EXACTLY: ${r.exactErr}`
       : r.ran === false ? `THE SHAPE DID NOT RUN (its last line was "${r.tail}")`
+      : (r.declAllocs && r.allocsPer !== null && r.allocsPer < r.declAllocs)
+        ? `DID NOT ALLOCATE (${r.allocsPer.toFixed(2)} allocations a call, declared ${r.declAllocs}) - every number on this row is void`
+        : r.expect === 'freed' && r.allocsPer !== null && r.allocsPer === 0
+        ? `ALLOCATED NOTHING (0.00 allocations a call) - a green here proves nothing`
+        : false ? ''
       : (r.expect === 'leak' && r.kind !== 'bounded' && r.baselineBlocks !== null && r.baselineBlocks < (r.rowN || n) * 0.5)
         ? `THE SHAPE DID NOT RUN (only ${r.baselineBlocks} blocks live at n=${n}: a shape leaking 1 block per iteration holds about n)`
       : r.expect === 'freed'
@@ -303,9 +312,15 @@ if (json) {
 const native = rows.filter((r) => !r.error && r.backend === 'llvm');
 // One row belongs to one bucket: a declared-leak row that falls under its floor is counted as
 // vacuous, not as both vacuous and a program red.
-const programRed = native.filter((r) => r.expect === 'freed'
+// A ROW THAT DID NOT ALLOCATE IS RED WHATEVER IT EXPECTS, and it is counted before the other buckets
+// because it voids every number the row printed: a fixture that allocated nothing can be neither a
+// leak nor a free, so the row is not green and it is not merely vacuous - it did not measure. This is
+// the bucket the five literal-building rows belonged in and nothing could put them there.
+const didNotAllocate = (r) => !r.exactErr && typeof r.allocsPer === 'number'
+  && ((r.declAllocs && r.allocsPer < r.declAllocs) || (r.expect === 'freed' && r.allocsPer === 0));
+const programRed = native.filter((r) => didNotAllocate(r) || (r.expect === 'freed'
   ? (r.exactErr || r.blocksPer === null || r.blocksPer !== 0 || r.bytesPer !== 0)
-  : r.kind === 'bounded' ? (r.boundedBytes === null || r.boundedBytes > r.capBytes) : false);
+  : r.kind === 'bounded' ? (r.boundedBytes === null || r.boundedBytes > r.capBytes) : false));
 // A freed row whose exact pair is zero and whose peak RSS still grew is NOT a second verdict: peak
 // RSS is not the instrument for an llvm row, and turning it into one would give a row two judges.
 // It is printed as a note, because it is the only visible sign that the counter may have stopped
