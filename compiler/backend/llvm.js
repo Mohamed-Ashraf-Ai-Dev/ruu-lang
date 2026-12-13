@@ -1901,8 +1901,17 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
     }
     // A string field the block itself filled: one predicate decides both the veto above and this
     // free, so a field can never be freed by a rule that would not have allowed the write.
-    if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string'
-      && assignedOwnedStringField(g, tyName, name, field.name, nodes)) out.push({ index, kind: 'string' });
+    if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string') {
+      if (assignedOwnedStringField(g, tyName, name, field.name, nodes)) { out.push({ index, kind: 'string' }); return; }
+      // The literal filled the field from a call that BUILDS the block. freshStructReturn has already
+      // required exactly this freshness for the return to be taken, so the free is the other half of
+      // the same proof, not a new rule. Only the call shape is taken: a StringLit is a pointer into
+      // the program's own data and a Path may be a block somebody else owns.
+      if (src && src.type === 'Call' && src.callee?.type === 'Path' && Array.isArray(src.callee.segments)) {
+        const k = qkey(g, src.callee.segments);
+        if (ownedStringReturn(k) || freshStringReturn(g, g.fnByName?.get(k), 0)) out.push({ index, kind: 'string' });
+      }
+    }
   });
   return out;
 }
@@ -2901,7 +2910,16 @@ function freshFieldValue(g, v, depth) {
     }
     case 'Call': {
       if (v.callee?.type !== 'Path' || !Array.isArray(v.callee.segments)) return false;
-      return !!freshStructReturn(g, g.fnByName?.get(qkey(g, v.callee.segments)), depth + 1);
+      const key = qkey(g, v.callee.segments);
+      if (freshStructReturn(g, g.fnByName?.get(key), depth + 1)) return true;
+      // A call that BUILDS a string block and hands it over: the field takes that block and nothing
+      // else can reach it. Without this a struct literal whose string field came from a call -
+      // `Holder { name: to_string(i) }` - refused the whole return proof, so the caller never freed
+      // the struct and the callee's blocks were dropped by nobody. Measured: 5.00 blocks / 125.0 B
+      // an iteration on tests/ret/ret_struct_owned.ruu.
+      const rt = String(typeName(v.ty) ?? v.ty?.name ?? '');
+      if (rt === 'string') return ownedStringReturn(key) || freshStringReturn(g, g.fnByName?.get(key), depth + 1);
+      return false;
     }
     case 'Path': {
       // A local Vec of scalars bound once to Vec::new() in this same body: the field gets either the
