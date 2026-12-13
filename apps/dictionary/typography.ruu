@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// typography: real text - a TrueType face, measured, wrapped and drawn with antialiasing.
+//
+// The first version of this app drew with gfx::draw_text, which is the 5x7 bitmap font built into
+// gfx (X11 misc-fixed, 95 glyphs packed as uint64s, one integer scale factor). It is monospaced,
+// unantialiased and has one weight, which is why the app looked like a terminal. This module is
+// the other stack the language already had: ttf::parse for the face, shape::wrap_ltr for measured
+// wrapping, shapedraw::draw_ltr for the fill (analytic coverage, 4x supersampled edges, cached per
+// glyph/size/subpixel position).
+//
+// Two faces ship in assets/fonts: DejaVu Serif regular and bold (Bitstream Vera licence, see
+// assets/fonts/LICENCE.txt). Sizes are chosen by the caller in device pixels, so the layout scales
+// with the screen instead of with a constant.
+import gfx;
+import ttf;
+import shape;
+import shapedraw;
+import asset;
+
+pub struct Type {
+  pub body: ttf::Font,
+  pub bold: ttf::Font,
+  pub loaded: bool,
+  pub source: string,
+}
+
+fn read_file(dir: string, name: string) -> Result<bytes> {
+  match asset::read(name) {
+    Ok(b) => { return core::ok(b); }
+    Err(e) => {
+      if e.code == "asset::no_wrapper" { return fs::read_bytes(dir + name); }
+      return core::err(e.code, e.message);
+    }
+  }
+}
+
+// A missing face is not a crash: `loaded` goes false and every draw falls back to the bitmap font,
+// which the app says on screen rather than hiding.
+pub fn load(dir: string) -> Type {
+  var body = ttf::empty_font(binary::zero(0));
+  var bold = ttf::empty_font(binary::zero(0));
+  var ok = true;
+  var source = "assets";
+  match read_file(dir, "fonts/DejaVuSerif.ttf") {
+    Ok(b) => { body = ttf::parse(b); }
+    Err(e) => { ok = false; source = e.code; }
+  }
+  match read_file(dir, "fonts/DejaVuSerif-Bold.ttf") {
+    Ok(b) => { bold = ttf::parse(b); }
+    Err(e) => { ok = false; source = e.code; }
+  }
+  if ok && body.num_glyphs < 100 { ok = false; source = "face has " + to_string(body.num_glyphs) + " glyphs"; }
+  return Type { body: body, bold: bold, loaded: ok, source: source };
+}
+
+// The face's own line height at this size: ascent - descent + line gap, in pixels.
+pub fn line_h(t: &Type, px: int64) -> int64 { return ttf::line_px(&t.body, px); }
+pub fn ascent(t: &Type, px: int64) -> int64 { return ttf::ascent_px(&t.body, px); }
+pub fn descent(t: &Type, px: int64) -> int64 { return ttf::descent_px(&t.body, px); }
+
+// shape:: measures in fixed point (1/256 px) and shapedraw:: takes fixed-point coordinates, while
+// every other coordinate in this app is a pixel. The conversion lives here and nowhere else, because
+// getting it wrong is silent: a pixel passed where fixed point is expected lands the text a
+// quarter of a pixel from the corner, which looks like nothing drawn at all.
+const FP: int64 = 256;
+
+pub fn width(t: &Type, s: string, px: int64) -> int64 {
+  if !t.loaded { return gfx::text_width(s, scale_of(px)) as int64; }
+  return shape::measure_ltr(&t.body, s, px) / FP;
+}
+
+pub fn width_bold(t: &Type, s: string, px: int64) -> int64 {
+  if !t.loaded { return gfx::text_width(s, scale_of(px)) as int64; }
+  return shape::measure_ltr(&t.bold, s, px) / FP;
+}
+
+// Measured wrapping: a line ends where the next word would cross max_w, and a word too long for a
+// line on its own is broken by characters.
+pub fn wrap(t: &Type, s: string, px: int64, max_w: int64) -> Vec<string> {
+  if !t.loaded { return wrap_bitmap(s, px, max_w); }
+  return shape::wrap_ltr(&t.body, s, px, max_w * FP);
+}
+
+// (x, y) is the LEFT and the BASELINE, which is what the shaping stack takes.
+pub fn draw(t: &Type, c: &mut gfx::Canvas, s: string, x: int64, y_base: int64, px: int64, color: uint32) {
+  if !t.loaded {
+    let sc = scale_of(px) as int64;
+    gfx::draw_text(c, s, x as int32, (y_base - 7 * sc) as int32, sc as int32, color);
+    return;
+  }
+  shapedraw::draw_ltr(c, &t.body, s, x * FP, y_base * FP, px, color);
+}
+
+pub fn draw_bold(t: &Type, c: &mut gfx::Canvas, s: string, x: int64, y_base: int64, px: int64, color: uint32) {
+  if !t.loaded {
+    let sc = scale_of(px) as int64;
+    gfx::draw_text(c, s, x as int32, (y_base - 7 * sc) as int32, sc as int32, color);
+    return;
+  }
+  shapedraw::draw_ltr(c, &t.bold, s, x * FP, y_base * FP, px, color);
+}
+
+pub fn draw_right(t: &Type, c: &mut gfx::Canvas, s: string, right: int64, y_base: int64, px: int64, color: uint32) {
+  draw(t, c, s, right - width(t, s, px), y_base, px, color);
+}
+
+pub fn draw_center(t: &Type, c: &mut gfx::Canvas, s: string, cx: int64, y_base: int64, px: int64, color: uint32) {
+  draw(t, c, s, cx - width(t, s, px) / 2, y_base, px, color);
+}
+
+// ---- the bitmap fallback, only used when the faces are missing ----
+
+fn scale_of(px: int64) -> int32 {
+  var s = px / 9;
+  if s < 1 { s = 1; }
+  return s as int32;
+}
+
+fn wrap_bitmap(s: string, px: int64, max_w: int64) -> Vec<string> {
+  let cols = max_w / (6 * (scale_of(px) as int64));
+  var out: Vec<string> = Vec::new();
+  let words = string::split_whitespace(s);
+  var line = "";
+  var i: uint64 = 0;
+  while i < words.len() {
+    let wd = words[i];
+    if string::char_len(line) == 0 {
+      line = wd;
+    } else if (string::char_len(line) + 1 + string::char_len(wd)) as int64 <= cols {
+      line = line + " " + wd;
+    } else {
+      out.push(line);
+      line = wd;
+    }
+    i += 1;
+  }
+  if string::char_len(line) > 0 { out.push(line); }
+  return out;
+}

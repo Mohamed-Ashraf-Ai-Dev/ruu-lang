@@ -21,6 +21,8 @@ function setup() {
   mkdirSync(join(d, 'assets'));
   writeFileSync(join(d, 'assets', 'hello.txt'), 'hello, world');
   writeFileSync(join(d, 'assets', 'utf8.txt'), 'héllo');
+  mkdirSync(join(d, 'assets', 'fonts'));
+  writeFileSync(join(d, 'assets', 'fonts', 'face.bin'), 'TTF!');
   return d;
 }
 
@@ -48,6 +50,7 @@ test('asset::read, read_range and the error codes over the channel bridge', asyn
   assert.match(out, /past-end ERR asset::short/, out);
   assert.match(out, /missing ERR asset::not_found no asset named 'missing.txt'/, out);
   assert.match(out, /badname ERR asset::bad_name/, out);
+  assert.match(out, /nested TTF!/, out);
   assert.match(out, /exists-yes true/, out);
   assert.match(out, /exists-no false/, out);
   assert.match(out, /size 12/, out);

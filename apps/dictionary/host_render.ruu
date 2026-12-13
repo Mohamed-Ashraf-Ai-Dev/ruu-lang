@@ -1,10 +1,13 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// Renders the app's screens on the host, from the same app.ruu the phone runs, so the layout can be
-// looked at without a device:
+// Renders the app's screens on the host, from the same app.ruu the phone runs, so the layout and
+// the type can be looked at without a device:
 //
-//   node bin/ruu.js run apps/dictionary/host_render.ruu --fs-root=. --cap=env
+//   node bin/ruu.js build apps/dictionary/host_render.ruu --backend=llvm --out=/tmp/dr --fs-root=.
+//   /tmp/dr/program
 //
-// writes out/frame1-list.ppm, frame2-search.ppm, frame3-entry.ppm (P3 text, drawn by gfx::ppm).
+// writes out/frame1-list.ppm .. frame4-long.ppm (P3 text, drawn by gfx::ppm). The text is the same
+// TrueType face, the same sizes and the same antialiasing the phone draws, because the face ships
+// in assets/fonts and both paths load it from there.
 import gfx;
 import app;
 
@@ -18,27 +21,31 @@ fn shot(a: &mut app::App, path: string) {
 }
 
 fn main() {
-  var a = match app::new(540, 1170, "apps/dictionary/assets/") {
+  var a = match app::new(720, 1560, "apps/dictionary/assets/") {
     Ok(x) => { x }
     Err(e) => { print("ERR " + e.code + " " + e.message); return; }
   };
-  print("loaded " + to_string(a.db.idx.count) + " entries from " + a.db.idx.source);
+  print("type loaded: " + to_string(a.t.loaded) + " (" + a.t.source + "), body " + to_string(a.px_body) + "px, line " + to_string(app::line_step(&a)) + "px, chrome " + to_string(a.px_chrome) + "px, headword " + to_string(a.px_word) + "px");
+  app::load_hints(&mut a, 40);
   shot(&mut a, "out/frame1-list.ppm");
   app::set_query(&mut a, "thermo");
+  app::load_hints(&mut a, 40);
   print("thermo -> " + to_string(a.matches.len()) + " matches");
   shot(&mut a, "out/frame2-search.ppm");
-  // a word with a definition worth looking at, found through the same search
   app::set_query(&mut a, "thermodynamics");
-  if a.matches.len() > 0 {
-    let idx = a.matches[0];
-    app::open_entry(&mut a, idx);
-    print("opened " + a.entry_word + " with " + to_string(a.entry_lines.len()) + " wrapped lines");
-    shot(&mut a, "out/frame3-entry.ppm");
-  }
-  // a tap in the list, through the same handler the phone uses
-  app::close_entry(&mut a);
-  app::on_touch(&mut a, "down", 270, 400);
-  app::on_touch(&mut a, "up", 270, 402);
-  print("tap opened: " + a.entry_word);
-  shot(&mut a, "out/frame4-tap.ppm");
+  var first: int64 = 0 - 1;
+  if a.matches.len() > 0 { first = a.matches[0]; }
+  if first >= 0 { app::open_entry(&mut a, first); }
+  print("opened " + a.entry_word + " in " + to_string(a.entry_lines.len()) + " lines");
+  shot(&mut a, "out/frame3-entry.ppm");
+  // a long entry, scrolled, so the line height can be judged under real text
+  app::set_query(&mut a, "set");
+  var first_set: int64 = 0 - 1;
+  if a.matches.len() > 0 { first_set = a.matches[0]; }
+  if first_set >= 0 { app::open_entry(&mut a, first_set); }
+  app::on_touch(&mut a, "down", 360, 900);
+  app::on_touch(&mut a, "move", 360, 600);
+  app::on_touch(&mut a, "up", 360, 600);
+  print("long entry " + a.entry_word + " in " + to_string(a.entry_lines.len()) + " lines, scrolled " + to_string(a.entry_scroll));
+  shot(&mut a, "out/frame4-long.ppm");
 }

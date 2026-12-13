@@ -10,7 +10,7 @@
   "fullscreen": true,
   "orientation": "portrait",
   "modules": [
-    "../../examples/gfx"
+    "../../engine/gpu"
   ],
   "icon": "icon.png"
 }
