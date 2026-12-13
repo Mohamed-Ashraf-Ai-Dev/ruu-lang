@@ -1,0 +1,8 @@
+// A NUL in a string literal: refused by the shared front end, so every backend refuses it at the
+// same stage with the same code. It used to be a codegen refusal in llvm and wasm only, which meant
+// one source compiled on the interpreter and js and did not compile on the other two.
+fn main() -> int32 {
+  let s = "a\u{0}b";
+  print(s);
+  return 0;
+}

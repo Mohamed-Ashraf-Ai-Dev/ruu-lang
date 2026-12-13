@@ -189,6 +189,17 @@ export class Checker {
   }
   err(code, message, n) { this.report('error', code, message, n); return ERR; }
 
+  stringLiteral(e) {
+    // A Ruu string is NUL-terminated on every backend, so a NUL cannot live in one. The refusal is
+    // here, in the shared front end, because it used to live in codegen: llvm and wasm refused the
+    // literal and the interpreter and js compiled it, so one source compiled on two backends and
+    // did not on two. One stage, one message, one code, on all four.
+    if (e.value.includes('\0')) {
+      return this.err('E0902', 'a string literal cannot hold a NUL character (\\u{0}): a Ruu string is NUL-terminated and cannot carry one', e);
+    }
+    return prim('string');
+  }
+
   // Member privacy mirrors the top-level E0404 rule: a struct field or an impl
   // method crosses a module (file) boundary only when it is marked `pub`.
   sameModule(defNode, n) {
@@ -1770,7 +1781,7 @@ export class Checker {
       case 'IntLit': return this.intLiteral(e.value, want, e);
       case 'FloatLit': return want && ty.isFloat(want) ? want : prim('float64');
       case 'DecimalLit': return want && ty.isPrim(want, 'money') ? want : prim('decimal');
-      case 'StringLit': return prim('string');
+      case 'StringLit': return this.stringLiteral(e);
       case 'Interp': {
         // A hole takes any value `to_string` takes, and refuses a secret for the same
         // reason `to_string` does: interpolation is a way to read a value out as text.
