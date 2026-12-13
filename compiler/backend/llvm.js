@@ -6893,6 +6893,12 @@ export class Generator {
   makeClone(fname, ty, deep = false) {
     const f = new LLFn(this);
     const copies = (t) => isAggType(t) && (deep || !isVecTy(t));
+    // A std block type is a pointer to a block the value owns, and isAggType does not include it -
+    // so an enum whose payload is a string had its POINTER copied and two values shared one block.
+    // The shape that makes this ordinary is Result<string>: every fs::read_text, string::trim and
+    // net::http_get result that is cloned shares its text. A clone must own its own block.
+    const blockPrim = (t) => !!t && t.k === 'prim' && (t.name === 'string' || t.name === 'bytes');
+    const ownsBlock = (t) => copies(t) || isWideTy(t) || blockPrim(t);
     if (deep && isVecTy(ty)) {
       const elem = this.vecElemOf(ty);
       if (elem && elem.k === 'opt' && (isAggType(elem.inner) || isVecTy(elem.inner))) throw new BackendRefusal('clone of a Vec of optionals holding aggregates is not in the llvm backend yet');
@@ -6908,7 +6914,11 @@ export class Generator {
       if (t.k === 'array') return Array(Number(t.len)).fill(t.elem);
       return null;
     };
-    const cloneSlot = (offset, slotTy) => {
+    // `enumPayload` is true only from the ENUM branch below. The string/bytes copy is for an enum
+    // payload; a STRUCT clone shares the block its field points at and the field's original owner
+    // frees it once - copying it there adds a block nobody owns, which measured +1.00 block /
+    // +11.0 B per iteration on six ownership rows.
+    const cloneSlot = (offset, slotTy, enumPayload = false) => {
       const lty = slotTy && slotTy.k === 'never' ? 'i64' : llvmType(slotTy); // a never slot holds the zero placeholder
       if (isWideTy(slotTy)) {
         const src = slotAddr(f, '%v', offset, slotTy);
@@ -6928,6 +6938,14 @@ export class Generator {
       f.ins(`  ${val} = load ${lty}, ptr ${addr}`);
       if (deep && slotTy.k === 'opt' && (isAggType(slotTy.inner) || isVecTy(slotTy.inner))) throw new BackendRefusal('clone of an optional holding an aggregate is not in the llvm backend yet');
       if (deep && slotTy.k === 'opt' && containsBareDyn(slotTy.inner)) throw new BackendRefusal('clone of an optional holding a trait object is not in the llvm backend yet');
+      if (enumPayload && blockPrim(slotTy)) {
+        const dup = f.reg();
+        f.ins(`  ${dup} = call ptr @ruu_rt_str_dup(ptr ${val})`);
+        const dupAddr = f.reg();
+        f.ins(`  ${dupAddr} = getelementptr i8, ptr %out, i64 ${offset * 8}`);
+        f.ins(`  store ptr ${dup}, ptr ${dupAddr}`);
+        return;
+      }
       const dynSlot = slotTy.k === 'dyn';
       const copied = copies(slotTy) || dynSlot ? f.reg() : val;
       if (copies(slotTy)) f.ins(`  ${copied} = call ptr @${this.cloneName(slotTy, deep)}(ptr ${val})`);
@@ -6964,14 +6982,14 @@ export class Generator {
       f.ins(`  ${tag} = load i64, ptr ${tagAddr}`);
       const endB = f.block('clone.end');
       info.variants.forEach((variant, k) => {
-        if (!variant.types.some((t) => isAggType(t) || isWideTy(t) || (deep && t.k === 'opt'))) return;
+        if (!variant.types.some((t) => ownsBlock(t) || (deep && t.k === 'opt'))) return;
         const c = f.reg();
         f.ins(`  ${c} = icmp eq i64 ${tag}, ${k}`);
         const thisB = f.block('clone.variant'), nextB = f.block('clone.next');
         f.ins(`  br i1 ${c}, label %${thisB}, label %${nextB}`);
         f.terminated = true;
         f.startBlock(thisB);
-        variant.types.forEach((pt, i) => { if (copies(pt) || isWideTy(pt) || (deep && pt.k === 'opt')) cloneSlot(1 + i, pt); });
+        variant.types.forEach((pt, i) => { if (ownsBlock(pt) || (deep && pt.k === 'opt')) cloneSlot(1 + i, pt, true); });
         f.br(endB);
         f.startBlock(nextB);
       });
