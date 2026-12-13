@@ -2685,7 +2685,22 @@ function stringParamNotKept(g, fnDecl, name) {
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Closure' || n.type === 'Fn') { ok = false; return; }
     if (n.type === 'Return') { if (isP(n.value)) { ok = false; return; } walk(n.value); return; }
-    if (n.type === 'Borrow') { ok = false; return; }
+    // A borrow is refused only when what is borrowed REACHES the parameter. The checker wraps an
+    // argument in a Borrow node for a `&T` parameter, so refusing every Borrow refused every call that
+    // passed a local container - `collections::contains_string(v, s)` - and rows waited on it.
+    if (n.type === 'Borrow') {
+      const inner = n.operand ?? n.expr ?? n.value ?? null;
+      const reaches = (x, seen = new Set()) => {
+        if (!x || typeof x !== 'object' || seen.has(x)) return false;
+        seen.add(x);
+        if (isP(x)) return true;
+        if (Array.isArray(x)) return x.some((e) => reaches(e, seen));
+        return Object.entries(x).some(([k, v]) => k !== 'ty' && k !== 'resolved' && k !== 'loc' && reaches(v, seen));
+      };
+      if (reaches(inner)) { ok = false; return; }
+      walk(inner);
+      return;
+    }
     // A concatenation and a comparison READ their operands: the concat copies the bytes into a block of
     // its own and the compare reads them, and neither keeps the pointer. Without this a helper that
     // builds `s + ""` - the ordinary way to copy a string - answered "keeps it", and every caller above
