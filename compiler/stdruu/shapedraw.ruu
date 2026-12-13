@@ -366,6 +366,7 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
 struct LayDraw {
   face: int64,
   px: int64,
+  rtl: bool,
   text: string,
   gids: Vec<int64>,
   dxs: Vec<int64>,
@@ -374,16 +375,16 @@ struct LayDraw {
 var lays: Vec<LayDraw> = Vec::new();
 var lay_cap: int64 = 8192;
 
-fn lay_find(face: int64, px: int64, s: string) -> int64 {
+fn lay_find(face: int64, px: int64, rtl: bool, s: string) -> int64 {
   var i: uint64 = 0;
   while i < lays.len() {
-    if lays[i].face == face && lays[i].px == px && lays[i].text == s { return i as int64; }
+    if lays[i].face == face && lays[i].px == px && lays[i].rtl == rtl && lays[i].text == s { return i as int64; }
     i += 1;
   }
   return 0 - 1;
 }
 
-fn lay_put(face: int64, px: int64, s: string, lay: &Vec<int64>) {
+fn lay_put(face: int64, px: int64, rtl: bool, s: string, lay: &Vec<int64>) {
   if lays.len() as int64 >= lay_cap { return; }
   var g: Vec<int64> = Vec::new();
   var dx: Vec<int64> = Vec::new();
@@ -393,7 +394,7 @@ fn lay_put(face: int64, px: int64, s: string, lay: &Vec<int64>) {
     g.push(lay[i]); dx.push(lay[i + 1]); dy.push(lay[i + 2]);
     i += 3;
   }
-  lays.push(LayDraw { face: face, px: px, text: s, gids: g, dxs: dx, dys: dy });
+  lays.push(LayDraw { face: face, px: px, rtl: rtl, text: s, gids: g, dxs: dx, dys: dy });
 }
 
 fn draw_lay(c: &mut gfx::Canvas, f: &ttf::Font, idx: int64, ox: int64, oy: int64, px: int64, color: uint32) {
@@ -411,7 +412,7 @@ pub fn lay_clear() { lays = Vec::new(); }
 // Draw a right-anchored RTL line: the cached layout plus the CPU glyph draw.
 pub fn draw_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
   let fid = face_id(f);
-  let idx = lay_find(fid, px, s);
+  let idx = lay_find(fid, px, true, s);
   if idx >= 0 { draw_lay(c, f, idx, x_right, y_base, px, color); return; }
   let lay = shape::layout_rtl(f, s, 0, 0, px);
   var i: uint64 = 0;
@@ -419,14 +420,14 @@ pub fn draw_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y
     draw_gid_at(c, f, lay[i], x_right + lay[i + 1], y_base + lay[i + 2], px, color);
     i += 3;
   }
-  lay_put(fid, px, s, &lay);
+  lay_put(fid, px, true, s, &lay);
 }
 
 // Draw a left-anchored LTR line: layout_ltr + the CPU glyph draw.
 // Draw a left-anchored LTR line: the cached layout plus the CPU glyph draw.
 pub fn draw_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
   let fid = face_id(f);
-  let idx = lay_find(fid, px, s);
+  let idx = lay_find(fid, px, false, s);
   if idx >= 0 { draw_lay(c, f, idx, x_left, y_base, px, color); return; }
   let lay = shape::layout_ltr(f, s, 0, 0, px);
   var i: uint64 = 0;
@@ -434,7 +435,7 @@ pub fn draw_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_
     draw_gid_at(c, f, lay[i], x_left + lay[i + 1], y_base + lay[i + 2], px, color);
     i += 3;
   }
-  lay_put(fid, px, s, &lay);
+  lay_put(fid, px, false, s, &lay);
 }
 
 // Draw a word-wrapped LTR paragraph, left-anchored; y_base is the first baseline.
