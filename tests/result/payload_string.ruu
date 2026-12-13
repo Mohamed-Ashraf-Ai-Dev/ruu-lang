@@ -1,0 +1,19 @@
+// A Result whose payload owns a block: matched, the payload used afterwards. The wrapper and the
+// payload have different lifetimes, so the day the box free and the payload free both fire this
+// program dies under a poisoned allocator instead of quietly printing the wrong thing. It is the
+// double-free control for the Result rule and it asserts the value, not the count.
+fn ok_text(n: int64) -> Result<string> {
+  return core::ok(to_string(n));
+}
+fn main() {
+  var k: int64 = 0;
+  var acc: int64 = 0;
+  while k < 3 {
+    match ok_text(41) {
+      Ok(s) => { acc = acc + (string::byte_len(s) as int64); }
+      Err(e) => { acc = acc - 1; }
+    }
+    k += 1;
+  }
+  print(to_string(acc));
+}
