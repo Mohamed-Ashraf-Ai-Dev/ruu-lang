@@ -323,8 +323,12 @@ jobs:
           # expands, which is true and is the point here, so the rule is disabled by name with the
           # reason beside it rather than by widening the shellcheck exclusions for the whole job.
           # shellcheck disable=SC2016
+          # gh api --jq takes ONE argument and has no --arg, so the first version of this line passed
+          # four and died with "accepts 1 arg(s), received 4" on its first real run - the static lint
+          # could not see it, because a wrong argument list is a fact about the tool, not about the text.
+          # The filter is evaluated by jq instead, which does bind --arg.
           bad=$(gh api "/repos/$GH_REPO/pulls/$PR/commits?per_page=100" \
-            --jq --arg want "$want" '.[] | select((.commit.author.email != $want) or (.commit.committer.email != $want)) | "\(.sha[0:8]) author=\(.commit.author.email) committer=\(.commit.committer.email)"')
+            | jq -r --arg want "$want" '.[] | select((.commit.author.email != $want) or (.commit.committer.email != $want)) | "\(.sha[0:8]) author=\(.commit.author.email) committer=\(.commit.committer.email)"')
           if [ -n "$bad" ]; then
             echo "::error::these commits do not carry the noreply identity, so they are not landable:"
             printf '%s\n' "$bad"
