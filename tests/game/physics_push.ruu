@@ -238,7 +238,8 @@ fn main() {
   // stopping 0.0014 short of touching, and a row of ten transmits the push differently. The tolerance
   // stayed at 1e-6 and the lower bounds stayed where they were; only the pinned values moved. A red
   // here again means the same question, answered the same way before anything is touched.
-  let ph_ok = ph_ten.0 < 0.07 && ph_ten.1 == 0.0 && ph_sixty.0 > 3.2 && ph_sixty.1 > 3.0 &&
+  // ph_ten.0 is a slide and signed, so both sides are the bar; ph_ten.1 and ph_sixty.1 are magnitudes.
+  let ph_ok = fmath::abs(ph_ten.0) < 0.07 && ph_ten.1 == 0.0 && ph_sixty.0 > 3.2 && ph_sixty.1 > 3.0 &&
     fmath::abs(ph_sixty.0 - 3.2805850121356643) <= 1.0e-6 &&
     fmath::abs(ph_sixty.1 - 3.1005908026317055) <= 1.0e-6 &&
     fmath::abs(ph_sixty.0 - ph_sixty.1) < 0.2;

@@ -691,7 +691,9 @@ fn main() {
   while bck < 60 { physics::step(&mut wbc, 1.0 / 60.0); bck += 1; }
   let bc_y = physics::y(&wbc, bcl);
   let bc_ctl = physics::is_joint_alive(&wbc, bcj0) && near(physics::y(&wbc, bcc), 4.0, 1.0e-2);
-  let bc_ok = near(bc_imp, 0.8175, 1.0e-9) && bc_n == 1 && bc_id == bcj && bc_dead && bc_y < 1.0 && bc_ctl;
+  // bc_y is signed: a body that ended far below the floor would pass a one-sided upper bound, so both sides
+  // are the bar.
+  let bc_ok = near(bc_imp, 0.8175, 1.0e-9) && bc_n == 1 && bc_id == bcj && bc_dead && fmath::abs(bc_y) < 1.0 && bc_ctl;
   print((if bc_ok { "PASS " } else { "FAIL " }) +
     "a joint that has gone quiet still reports its load: after four hundred settled steps it reads " +
     to_string(bc_imp) + " and a threshold of 0.4 set then breaks it on the next step: " + to_string(bc_n) +
@@ -1224,7 +1226,8 @@ fn main() {
   // the climb rather than for a handful of frames.
   let bm45_ok = bm_c.x > 4.5 && bm_grounded > 100;
   // A 50 degree face: it is stopped at the foot of the face and never gets past x 1.0.
-  let bm50_ok = bm2_c.x < 1.0 && bm2_grounded < 60;
+  // bm2_c.x is signed, so both sides are the bar; bm2_grounded is a count and cannot be negative.
+  let bm50_ok = fmath::abs(bm2_c.x) < 1.0 && bm2_grounded < 60;
   let bm_ok = bm45_ok && bm50_ok;
   print((if bm_ok { "PASS " } else { "FAIL " }) +
     "a character climbs a 45 degree slope and is stopped by a 50 degree one: on 45 degrees it ends at x " +
