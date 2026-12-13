@@ -28,6 +28,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { stripWarnings } from './strip_warnings.mjs';
+import { llvmInternals } from '../compiler/backend/llvm.js';
 
 const SCOPE = process.env.RUU_TRAP_SCOPE ?? '';
 const DISCOVER = SCOPE !== '';
@@ -43,6 +44,14 @@ const dir = mkdtempSync(join(tmpdir(), 'ruu-trap-pos-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
 const BACKENDS = ['js', 'llvm', 'wasm'];
+// A missing compiler is not a failure of the thing under test and it is not a pass: it is a third
+// outcome, and a runner that cannot say it will always say one of the other two. Without zig the
+// llvm and wasm legs cannot build, so they skip BY NAME with the reason and the runner's skip count
+// says how many did not run. ci.yml has its own step asserting the toolchain is there, so the
+// absence is caught once, loudly, in the place that is supposed to guarantee it, instead of here as
+// forty reds that describe a broken machine as broken code.
+const ZIG = llvmInternals.findZig();
+const NO_ZIG = ZIG ? false : 'zig not found (set RUU_ZIG or put zig on PATH): this backend did not run';
 const LOCATED = /^(.*?):(\d+):(\d+): (runtime error .*)$/;
 // A built binary cannot be handed a capability at run time the way `ruu run --cap=` can, so its
 // capability trap says it was built without the capability and how to rebuild. That one sentence
@@ -128,7 +137,7 @@ for (const file of listed) {
   const want = traps(file);
   if (!want) continue;
   for (const backend of BACKENDS) {
-    test(`${file}: ${backend} traps at ${want[2]}:${want[3]} like the interpreter`, () => {
+    test(`${file}: ${backend} traps at ${want[2]}:${want[3]} like the interpreter`, { skip: backend === 'js' ? false : NO_ZIG }, () => {
       const refusal = REFUSALS.find((r) => r[0] === file && r[1] === backend);
       const out = join(dir, `${file.replace(/\W+/g, '_')}-${backend}`);
       const b = ruu('build', '--no-warn', file, `--backend=${backend}`, `--out=${out}`);
