@@ -29,6 +29,11 @@ pub fn find_table(data: bytes, tag: int64) -> int64 {
 // ---- ScriptList / LangSys / FeatureList / LookupList ----
 
 // Script table offset for a 4-byte script tag (e.g. 'arab' = 0x61726162), 0 when absent.
+// Script table offset for a 4-byte script tag (e.g. 'arab' = 0x61726162), 0 when absent.
+// A face that does not declare the script we asked for falls back to 'DFLT', which the spec defines
+// as the script for text in a script the font has no record for, and which HarfBuzz applies. Without
+// the fallback a font that carries its shaping under DFLT alone comes out UNSHAPED: the text draws,
+// the glyphs are wrong, and nothing reports it.
 fn script_table(data: bytes, gsub: int64, script: int64) -> int64 {
   let sl = gsub + u16(data, gsub + 4);
   let n = u16(data, sl);
@@ -36,6 +41,12 @@ fn script_table(data: bytes, gsub: int64, script: int64) -> int64 {
   while i < n {
     let rec = sl + 2 + i * 6;
     if tag4(data, rec) == script { return sl + u16(data, rec + 4); }
+    i += 1;
+  }
+  i = 0;
+  while i < n {
+    let rec = sl + 2 + i * 6;
+    if tag4(data, rec) == TAG_DFLT { return sl + u16(data, rec + 4); }
     i += 1;
   }
   return 0;
@@ -804,6 +815,7 @@ import ttf;
 import joining_data;
 
 const TAG_ARAB: int64 = 1634885986;   // 'arab'
+const TAG_DFLT: int64 = 1145457748;   // 'DFLT'
 const TAG_CCMP: int64 = 1667460464;   // 'ccmp'
 const TAG_LOCL: int64 = 1819239276;   // 'locl'
 const TAG_ISOL: int64 = 1769172844;   // 'isol'
