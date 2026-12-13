@@ -420,13 +420,7 @@ fn run_records(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, idx0: Vec<int
     let li = u16(data, recs + 4 * r + 2);
     if si < idx.len() as int64 && depth <= 6 {
       let pos = idx[si as uint64];
-      let before = b.g.len() as int64;
       apply_lookup_at(data, gdef, gsub, b, li, pos, 0, depth + 1);
-      let d = b.g.len() as int64 - before;
-      if d != 0 {
-        var k = si + 1;
-        while k < idx.len() as int64 { idx[k as uint64] = idx[k as uint64] + d; k += 1; }
-      }
     }
     r += 1;
   }
