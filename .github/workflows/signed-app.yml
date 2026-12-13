@@ -57,8 +57,13 @@ on:
 permissions:
   contents: read
 
+# No inputs in the group: a workflow-level concurrency key is evaluated before the inputs of a
+# dispatch are known, so naming one here is the kind of expression GitHub can refuse at parse time -
+# and a workflow it refuses is a workflow it never registers, which is a silent 404 on dispatch rather
+# than an error anybody sees. The ref is enough: two dispatches on this branch are two deliveries and
+# they queue, which is what cancel-in-progress false already says.
 concurrency:
-  group: signed-app-${{ github.ref }}-${{ inputs.build_ref }}
+  group: signed-app-${{ github.ref }}
   cancel-in-progress: false
 
 env:
