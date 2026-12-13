@@ -2338,7 +2338,8 @@ jobs:
   #
   # TWO JOBS, at the counts the reader is valid at rather than the counts that fit in a second.
   #   leak gate             every event           --backend=llvm --n=100000      4 s here
-  #   leak gate [nightly]   nightly and dispatch  llvm at n = 1000000 (the verdict, can go red),
+  #   leak gate [nightly]   nightly and dispatch  llvm at n = 500000, so the exact counter's pair is
+  #                                               500k against 1M (the verdict, can go red),
   #                                               js and wasm at the same n (NOT GATED, information)
   # They are two jobs and not two steps in one because the job name is what the checks list on a
   # commit shows: one job named `leak gate` that runs a 100,000 leg on a pull request and a
@@ -2451,10 +2452,23 @@ jobs:
           fi
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
-      - name: "Leak check, nightly: llvm at n = 1,000,000 (the verdict)"
+      # THE PAIR MOVED FROM 1M/2M TO 500k/1M FOR HEADROOM, NOT BECAUSE ANYTHING WAS MEASURED WRONG.
+      # The counter's side table is 2^21 = 2,097,152 blocks and it refuses loudly when it fills
+      # (leak-check.mjs turns a saturated or truncated read into "COUNTER SATURATED ... every number
+      # here is void"), so a full table was never a silent green. What was tight is capacity, and the
+      # row that uses it is stringarg: it is a declared leak with no n of its own, so it runs at the
+      # run's n, and its live set is about one block per iteration - 1,000,000 at the bottom of the
+      # pair and 2,000,000 at the top, i.e. load 0.954 at n = 2,000,000, and outright saturation at
+      # n = 4,000,000. Every other leak row is pinned to its own n by leak-check.mjs (rowN =
+      # min(run n, row n): structstring 100k, the five holder rows 200k), and the freed rows hold a
+      # handful of blocks at any n, so stringarg is the one that decides this pair. At 500k against
+      # 1M its top of pair is 0.477 - a factor of two of headroom, the same slope resolution, and a
+      # leak over 500k to 1M is as real as one over 1M to 2M. The peak-RSS leg has no table and stays
+      # where it was, at the n where its page noise is smallest.
+      - name: "Leak check, nightly: llvm at n = 500,000, pair 500k/1M (the verdict)"
         env:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
-        run: node tools/leak-gate.mjs --backend=llvm --n=1000000 --log "$RUNNER_TEMP/leak-nightly-llvm.json"
+        run: node tools/leak-gate.mjs --backend=llvm --n=500000 --log "$RUNNER_TEMP/leak-nightly-llvm.json"
 
       - name: "Leak check, nightly: js at n = 1,000,000 (NOT GATED)"
         env:
