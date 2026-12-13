@@ -77,7 +77,7 @@ fn main() {
 
   var b = gfx::new_canvas(W, H);
   gfx::clear(&mut b, gfx::rgb(255, 255, 255));
-  gfx::draw_text(&mut b, "Wide ii", 10, 24, 4, gfx::rgb(0, 0, 0));
+  gfx::draw_text_bitmap(&mut b, "Wide ii", 10, 24, 4, gfx::rgb(0, 0, 0));
   let bitmap_cs = gfx::checksum(&b);
   let bitmap_grey = grey(&b);
 

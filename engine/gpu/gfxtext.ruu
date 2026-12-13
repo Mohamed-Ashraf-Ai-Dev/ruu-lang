@@ -53,7 +53,7 @@ pub fn loaded() -> bool { return HAVE; }
 // integer scale. A loaded face shapes the line at 7 * scale pixels per em in either direction.
 pub fn text(c: &mut gfx::Canvas, s: string, x: int32, y: int32, scale: int32, color: uint32) {
   if HAVE == false {
-    gfx::draw_text(c, s, x, y, scale, color);
+    gfx::draw_text_bitmap(c, s, x, y, scale, color);
     return;
   }
   let px = (7 * scale) as int64;
