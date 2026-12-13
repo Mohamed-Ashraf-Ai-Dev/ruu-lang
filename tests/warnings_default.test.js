@@ -46,6 +46,25 @@ test('run prints the warning above the output it is about', () => {
   assert.equal(r.stdout, 'hi\n');
 });
 
+test('the interpreter prints the warning, the build prints it, and the artifact cannot', () => {
+  // The positive control for the five suites that run the interpreter with --no-warn: if the
+  // warning stopped being emitted anywhere, this fails. It also pins the asymmetry that made
+  // those suites compare two different things - a compile-time warning reaches the interpreter's
+  // and the build's stderr, and never the artifact's, because the artifact has no front end.
+  const p = file('unused4.ruu', UNUSED);
+  const it = ruu('run', p);
+  assert.equal(it.status, 0, it.stderr);
+  assert.match(it.stderr, /warning\[E0228\]: 'x' is declared here and never used; remove it, or name it '_x' if that is intended/);
+  const out = join(dir, 'unused4-out');
+  const b = ruu('build', p, `--out=${out}`);
+  assert.equal(b.status, 0, b.stderr);
+  assert.match(b.stderr, /warning\[E0228\]/, 'the build prints it, which is where a compiler warning belongs');
+  const artifact = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
+  assert.equal(artifact.status, 0, artifact.stderr);
+  assert.equal(artifact.stderr, '', 'an artifact cannot print a compile-time warning');
+  assert.equal(artifact.stdout, 'hi\n');
+});
+
 test('a module the program imports reports its own dead bindings', () => {
   mkdirSync(join(dir, 'lib'), { recursive: true });
   file('lib/dead.ruu', 'pub fn f() -> int64 {\n  let unused = 1;\n  return 2;\n}\n');
