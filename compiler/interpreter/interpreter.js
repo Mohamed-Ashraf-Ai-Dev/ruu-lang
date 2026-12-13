@@ -489,15 +489,15 @@ export class Interp {
         return;
       }
       case 'While':
-        while (this.eval(s.cond) === true) if (this.iteration(() => this.evalBlock(s.body))) break;
+        while (this.eval(s.cond) === true) if (this.iteration(s, () => this.evalBlock(s.body))) break;
         return;
       case 'Loop':
-        while (!this.iteration(() => this.evalBlock(s.body)));
+        while (!this.iteration(s, () => this.evalBlock(s.body)));
         return;
       case 'For': {
         const it = this.deref(this.eval(s.iter));
         const list = it.$vec ?? (Array.isArray(it) ? it : null);
-        const body = (v) => this.iteration(() => {
+        const body = (v) => this.iteration(s, () => {
           this.scopes.push(new Map());
           try { this.bind(s.name, clone(v), false); this.evalBlock(s.body); } finally { this.scopes.pop(); }
         });
@@ -519,8 +519,14 @@ export class Interp {
   }
 
   // Runs one loop iteration. Returns true when the loop should stop.
-  iteration(fn) {
-    this.tick(this.callNode);
+  //
+  // The tick takes the loop statement, not the call site. A spinning loop is what the reader has
+  // to find, and the call site is the line they wrote, so pointing there spends the report on the
+  // one thing they already know. It also has to carry something: a test is invoked by the runner
+  // with no call site at all, so ticking `this.callNode` made this the one trap in the tree that
+  // could print 0:0, which is indistinguishable from "we do not know".
+  iteration(node, fn) {
+    this.tick(node);
     try { fn(); } catch (e) {
       if (e instanceof BreakSig) return true;
       if (e instanceof ContinueSig) return false;
