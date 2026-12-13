@@ -5,9 +5,11 @@ The suite ships Amiri, which contains neither of these paths, so a green run say
 either. Each fixture is a tiny face carrying exactly one lookup, named in its own comment below.
 
 B - mark ligature under UseMarkFilteringSet (Scheherazade New's rlig lookup 25 is type 4, LookupFlag
-    16, MarkFilteringSet 3, and its set 3 contains uni064E). The fixture copies that arrangement: the
-    mark in the filtering set is ignored while the NEXT component is searched for, so the pair still
-    matches after the marks are reordered to shadda-then-kasra.
+    16, MarkFilteringSet 3, and its set 3 contains uni064E). With the filtering set present HarfBuzz
+    does NOT form the ligature on this face either - both shapers leave beh, shadda, kasra - so this
+    is a PARITY case, not a red one. It exists because the first version of this fixture replaced the
+    GDEF feaLib built with one that had no mark sets, which made HarfBuzz ligate and us not; that
+    difference was the fixture, and the case now records what both shapers actually do.
 
 C - calt nesting a multiple substitution (Scheherazade's calt reaches lookup 97, type 2, 149 entries
     of the form a mark to [itself, absAutoKashida]). The fixture nests a type 2 that appends a
@@ -41,16 +43,20 @@ def build(path, glyphs, cmap, fea, classes):
     fb.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWinAscent=800, usWinDescent=200)
     fb.setupPost()
     addOpenTypeFeaturesFromString(fb.font, fea)
-    gdef = newTable('GDEF')
-    gdef.table = ot.GDEF()
-    gdef.table.Version = 0x00010000
-    gdef.table.GlyphClassDef = ot.GlyphClassDef()
-    gdef.table.GlyphClassDef.classDefs = classes
-    gdef.table.AttachList = None
-    gdef.table.LigCaretList = None
-    gdef.table.MarkAttachClassDef = None
-    gdef.table.MarkGlyphSetsDef = None
-    fb.font['GDEF'] = gdef
+    # Keep the GDEF feaLib built: it carries the MarkGlyphSetsDef that `lookupflag
+    # UseMarkFilteringSet` refers to. Replacing it with a hand-built GDEF that has no mark sets leaves
+    # LookupFlag 16 pointing at a set that does not exist, which changes what the lookup ignores - a
+    # fixture bug whose symptom is exactly a shaper bug: the ligature silently does not fire.
+    if 'GDEF' not in fb.font:
+        fb.font['GDEF'] = newTable('GDEF')
+        fb.font['GDEF'].table = ot.GDEF()
+        fb.font['GDEF'].table.Version = 0x00010000
+    gdef = fb.font['GDEF'].table
+    if getattr(gdef, 'GlyphClassDef', None) is None:
+        gdef.GlyphClassDef = ot.GlyphClassDef()
+        gdef.GlyphClassDef.classDefs = {}
+    for g, c in classes.items():
+        gdef.GlyphClassDef.classDefs[g] = c
     fb.font.save(path)
 
 
