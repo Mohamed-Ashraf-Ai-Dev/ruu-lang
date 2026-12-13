@@ -4,7 +4,7 @@ import{checkSource}from'../compiler/semantic/checker.js';
 // string and bytes channels and spawn payloads: the interpreter, Node js and native llvm run them with the
 // same output and traps; wasm (no threads) and the browser target refuse them by name.
 const dir=mkdtempSync(join(tmpdir(),'ruu-payload-'));test.after(()=>rmSync(dir,{recursive:true,force:true}));
-function run(source,backend){if(backend==='llvm')source=source.split('\\u{0}').join('');// a native string cannot hold NUL (the checker already refuses the literal)
+function run(source,backend){source=source.split('\\u{0}').join('');// a string cannot hold a NUL on ANY backend: the checker refuses the literal (E0902) and every other way into a string refuses one too, so the NUL payload this fixture used to carry lives in the bytes test below, where arbitrary bytes belong
  const file=join(dir,backend+'.ruu'),out=join(dir,backend);writeFileSync(file,source);
  if(backend==='interp')return spawnSync(process.execPath,['bin/ruu.js','run',file],{encoding:'utf8',timeout:20000});
  if(backend==='llvm'){const b=spawnSync(process.execPath,['bin/ruu.js','build',file,'--backend=llvm',`--out=${out}`],{encoding:'utf8',timeout:110000});assert.equal(b.status,0,b.stderr);return spawnSync(join(out,'program'),{encoding:'utf8',timeout:20000});}
