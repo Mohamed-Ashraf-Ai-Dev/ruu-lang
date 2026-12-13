@@ -242,11 +242,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install actionlint 1.7.7 and shellcheck 0.10.0, both by sha256
+      # 1.7.7 ENCODED AN INPUT LIMIT GITHUB HAD ALREADY RAISED. Its `events` rule reported
+      # "maximum number of inputs for workflow_dispatch is 10" for a 21-input workflow that GitHub
+      # dispatches without complaint; GitHub raised the limit to 25 on 4 December 2025 and 1.7.12
+      # knows it. A linter that reds a file the service accepts teaches the next person to distrust
+      # the linter, which costs more than the finding it was there to make. Measured both ways:
+      # 1.7.7 flags the 21-input workflow once, 1.7.12 does not flag it at all, and 1.7.12 still runs
+      # shellcheck and still reports a finding on a workflow that has one.
+      - name: Install actionlint 1.7.12 and shellcheck 0.10.0, both by sha256
         run: |
           set -euo pipefail
-          al_url="https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz"
-          al_want="023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757"
+          al_url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+          al_want="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
           curl -sSL -o "$RUNNER_TEMP/actionlint.tgz" "$al_url"
           echo "$al_want  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
