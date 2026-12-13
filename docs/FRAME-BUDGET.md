@@ -82,11 +82,12 @@ text is drawing rows nobody can see".
       --package=dev.ruu.perf --name="Ruu Perf" --version-code=1 --cap=env --out=out
     SHOTS=shots bash tools/emu-perf.sh out/dev.ruu.perf-debug.apk
 
-or dispatch the `android-perf` workflow. On a host, with a native build of the same app and the
-frame-buffer shim, the same protocol prints the same lines and paces nothing:
+or dispatch the `android-perf` workflow. On a host, with a native build of the same app, the same
+protocol prints the same lines and paces nothing. The build supplies the frame-buffer shim
+(fb/shim_env.c) itself, so there is no flag for it:
 
     RUU_ZIG=<zig> node bin/ruu.js build examples/android-perf/main.ruu --backend=llvm \
-      --link=fb/shim_env.c --android-gfx --cap=env --out=/tmp/perfbuild
+      --android-gfx --cap=env --out=/tmp/perfbuild
     SHIM_W=1080 SHIM_H=2400 /tmp/perfbuild/program
 
 `PERF_FRAMES`, `PERF_WARMUP`, `PERF_CULL` and `PERF_FILTER_REPS` shorten a run so the instrument can
