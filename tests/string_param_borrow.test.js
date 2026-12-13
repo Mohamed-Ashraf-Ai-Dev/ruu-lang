@@ -54,7 +54,14 @@ test('a string a callee only reads is freed by the caller, and one it keeps is n
   // the first adds len(to_string(i)) for i < 4000, the second adds the same plus i.
   const rows = [
     ['string_param', 0, 0, '14890'],
-    ['string_param_kept', 3, 21, '8012890'],
+    // Re-pinned 13 Dec at 4.00 blocks / 26.00 B: the previous 3.00 / 21.00 was recording a SHARED
+    // block. `ruuh_clone_struct$3aHolder` copied the string field's pointer, so the struct and the
+    // caller's local named one block and the row was measuring that. The clone now duplicates the
+    // string (7f35d746), which is what correctness requires - the caller's block dies at the end of
+    // its own body, and a struct that outlived it would have read freed memory. The extra block and
+    // its 5 bytes are that copy; the way back down is ownership transfer, not the shared pointer.
+    // This is the same correction as the three struct-field pins in e9549179, on a fourth fixture.
+    ['string_param_kept', 4, 26, '8012890'],
   ];
   for (const [name, blocks, bytes, out] of rows) {
     const got = perIteration(name, so);
