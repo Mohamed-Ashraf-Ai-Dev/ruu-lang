@@ -105,7 +105,7 @@ if (checkOnly) {
   } else if (r.status === 0) ok('tool exit', '0');
   else {
     fail('tool exit', `exit ${r.status} - ${
-      r.status === 1 ? 'a row is a program red, a declaration is stale, or a row did not run'
+      r.status === 1 ? 'a row is a program red, a declaration is stale, a row did not run, or the counter refused to measure a row'
         : r.status === 2 ? 'the reader refused to answer, which is a red and never a skip'
           : 'the tool did not finish'}; the whole output is at ${logPath}`);
   }
