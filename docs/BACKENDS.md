@@ -42,7 +42,9 @@ is a located `E-BACKEND` error naming the call, and nothing is approximated.
 `fs::` in built artifacts is confined to the runtime current working directory by default.
 Builds are relocatable: no source-directory sandbox path is embedded. An explicit
 `ruu build --fs-root=PATH` bakes a root in; `RUU_FS_ROOT` overrides it at runtime.
-`--fs-open` lifts confinement and ignores that override. For `ruu run` and `ruu test`,
+`--fs-open` lifts confinement and ignores that override. An Android target refuses
+`--fs-root` by name: the baked value is a path on the build machine, and a phone has no such
+directory, so the build stops instead of shipping a program that reads nothing. For `ruu run` and `ruu test`,
 the default remains the entry directory; `RUU_FS_ROOT` or `--fs-root` selects another root.
 The checks are lexical, so a symlink within the root may point outside it.
 

@@ -388,7 +388,10 @@ relocatable and confines `fs::` to the working directory it is started in, unles
 `--fs-root=<dir>` bakes another root in at build time (`RUU_FS_ROOT` overrides it at
 runtime). All three modes accept `--fs-root=<dir>`, which
 replaces the root, and `--fs-open`, which lifts the confinement so relative paths resolve
-against the working directory. A path that leaves the root is `fs::outside_root`, and
+against the working directory. An Android build refuses `--fs-root`: the value is a directory on the
+machine that built the APK, so the artifact would carry a path the phone does not have and every
+`fs::` call under it would fail there. Android builds use `--fs-open` (the app sandbox is the
+boundary) or `RUU_FS_ROOT` set on the device. A path that leaves the root is `fs::outside_root`, and
 `exists`/`is_file`/`is_dir` answer `false` for it.
 
 `fs::read_text` is strict about encoding: a file that is not valid UTF-8 comes back as

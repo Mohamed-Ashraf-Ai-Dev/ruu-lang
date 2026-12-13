@@ -3813,9 +3813,11 @@ export default {
   // binary. All three come back for `ruu build` to write; the binary carries a mode so
   // the CLI can mark it executable.
   emit(unit, opts = {}) {
+    const target = resolveTarget(opts.target);
+    const rootRefusal = bakedRootRefusal(target, opts);
+    if (rootRefusal) throw new UnsupportedByBackend('llvm', null, rootRefusal);
     const zig = findZig();
     if (!zig) throw new UnsupportedByBackend('llvm', null, 'zig cc toolchain not found on this machine');
-    const target = resolveTarget(opts.target);
     opts = { ...opts, srcDir: opts.srcDir ?? sourceDirOf(unit.program) };
     const gen = new Generator(unit.env, { android: !!target && target.kind === 'android' });
     const ll = gen.program(unit.program);
@@ -4153,6 +4155,16 @@ function fsDefines(opts) {
   if (opts.fsOpen) return '#define RUU_FS_OPEN 1\n';
   return '';
 }
+// A filesystem root baked into an Android artifact is a directory on the machine that built it.
+// The phone has no such path, so the build reads files on the host and the same program reads
+// nothing on the device - and a program that handles the miss falls back to its defaults, which is
+// how a device run came back 600 frames instead of the 200 the file asked for. Refuse at build time
+// and name the two ways out, rather than ship a program that cannot read.
+function bakedRootRefusal(target, opts) {
+  if (!target || target.kind !== 'android' || opts.fsOpen || !opts.fsRoot) return null;
+  return `--fs-root=${resolvePath(opts.fsRoot)} is a directory on this machine, and an Android build that bakes it ships a path the phone does not have: every fs:: call under it fails there while this same build reads files here, and a program that handles the miss falls back to its defaults. Build with --fs-open (the app sandbox is the boundary on Android), or leave the root unset and set RUU_FS_ROOT=/data/data/<package>/files on the device at run time - the app's own files directory.`;
+}
+
 // The filesystem root is baked into the program object, not into the runtime source, so one
 // cached runtime object serves every program (see rtCacheDir). A link that pulls in ruu_rt.o
 // must define ruu_fs_root_default or fail at link time; --fs-open never references it.
