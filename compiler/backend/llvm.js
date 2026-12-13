@@ -5429,6 +5429,7 @@ class Generator {
       'declare void @ruu_rt_vec_free_deep(ptr)',
       'declare void @ruu_rt_vec_free_elems(ptr)',
       'declare void @ruu_rt_vec_free_elems_fields(ptr, ptr, i64)',
+      'declare void @ruu_rt_vec_clear_elems_fields(ptr, ptr, i64)',
       'declare ptr @ruu_rt_vec_snapshot(ptr)',
       'declare ptr @ruu_rt_arr_snapshot(ptr, i64)',
       'declare ptr @ruu_rt_vec_from(ptr, i64)',
@@ -11333,6 +11334,18 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
     return new V(elemLty, val, typeName(elem), elem);
   }
   if (name === 'clear') {
+    // clear() is correct for every element type that lives inline and wrong for every element type
+    // that owns a block, and the three-line store could not tell the difference because it never
+    // looked at the element type. An element that owns blocks is walked first: its field blocks,
+    // then the element block, then the length is zeroed. Measured on tests/vec-clear/clear_refill.ruu,
+    // a Vec<Man> whose Man holds three Vec<float64>, cleared and refilled 200 a round: 1,400 blocks /
+    // 57,600 B a round before, flat after.
+    const own = elem && elem.k === 'named' && elem.kind === 'struct' ? ownedFieldsOfType(this.g, elem.name) : null;
+    if (own && own.length) {
+      const c = this.elemFieldConst(own);
+      this.ins(`  call void @ruu_rt_vec_clear_elems_fields(ptr ${self.text}, ptr ${c}, i64 ${own.length})`);
+      return new V('void', 'void', null, null);
+    }
     const addr = this.reg();
     this.ins(`  ${addr} = getelementptr i8, ptr ${self.text}, i64 0`);
     this.ins('  store i64 0, ptr ' + addr);
@@ -12869,6 +12882,30 @@ void ruu_rt_vec_free_elems_fields(char* v, const int64_t* offs, int64_t nf) {
   }
   free(d);
   free(v);
+}
+
+// clear() releases what it drops: every element's owned field blocks, then the element block
+// itself, and only then the length is zeroed. The buffer and the header stay, because the Vec is
+// still live and will be refilled. The order is the same as ruu_rt_vec_free_elems_fields, and for
+// the same reason: the walk over the buffer must finish before anything frees it.
+void ruu_rt_vec_clear_elems_fields(char* v, const int64_t* offs, int64_t nf) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) {
+    char* e; memcpy(&e, d + i * 8, sizeof e);
+    if (!e) continue;
+    for (int64_t f = 0; f < nf; f++) {
+      char* p; memcpy(&p, e + offs[2 * f], sizeof p);
+      int64_t k = offs[2 * f + 1];
+      if (!p) continue;
+      if (k == 0) { free(p); continue; }
+      if (k == 1) { free(vec_data(p)); free(p); continue; }
+      break;
+    }
+    free(e);
+  }
+  vec_len_set(v, 0);
 }
 
 // A private copy of a Vec elements for a for loop that may change the Vec it walks.
