@@ -276,9 +276,21 @@ pub fn gdef_class(data: bytes, gdef: int64, gid: int64) -> int64 {
 }
 
 // Does mark set index si contain gid? (MarkGlyphSetsDef)
+// Does mark glyph set `si` contain gid?
+//
+// The MarkGlyphSetsDef offset lives at GDEF + 12 and only from version 1.2: the header is
+// majorVersion @0, minorVersion @2, glyphClassDef @4, attachList @6, ligCaretList @8,
+// markAttachClassDef @10, markGlyphSetsDef @12. This read +8, the ligCaretList offset, so on a font
+// with no LigCaretList it found 0 and reported every set as missing, and on a font that has one it
+// found a LigCaretList and rejected it on the format check. Either way every mark came back "not in
+// the set", which makes ignored() skip it - which is why a ligature whose second component is a mark
+// in the filtering set never fired. Scheherazade's shadda-kasra ligature is that case, measured.
 pub fn gdef_mark_set_has(data: bytes, gdef: int64, si: int64, gid: int64) -> bool {
   if gdef == 0 { return false; }
-  let mgs = u16(data, gdef + 8);                 // v1.2: offset at +8
+  let major = u16(data, gdef);
+  let minor = u16(data, gdef + 2);
+  if major < 1 || (major == 1 && minor < 2) { return false; }
+  let mgs = u16(data, gdef + 12);                // v1.2 MarkGlyphSetsDef offset
   if mgs == 0 { return false; }
   let base = gdef + mgs;
   if u16(data, base) != 1 { return false; }
