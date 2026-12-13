@@ -30,7 +30,7 @@ import gfx;
 import comp;
 import ttf;
 import shape;
-import shapedraw;
+import font;
 import sprite;
 import gpu;
 
@@ -160,7 +160,7 @@ pub fn draw(t: &mut Text, c: &mut gfx::Canvas, s: string, x_right: int64, y_base
     // being cached, because it is not. This is a rasterization like any other, so it is counted:
     // a fallback that stopped re-rasterizing would show up as a count that stopped growing.
     rasters += 1;
-    shapedraw::draw_rtl(c, &t.font, s, x_right * 256, y_base * 256, px, color);
+    font::draw_face_right(c, &t.font, s, x_right, y_base, px, color);
     return shape::measure_rtl(&t.font, s, px);
   }
   let i = slot as uint64;
@@ -275,7 +275,7 @@ pub fn draw_atlas(t: &mut Text, a: &mut Atlas, b: &mut sprite::Batch, c: &mut gf
   if px <= 0 || len(s) == 0 { return 0; }
   let slot = cache_run(t, c, s, px, color);
   if slot < 0 {
-    shapedraw::draw_rtl(c, &t.font, s, x_right * 256, y_base * 256, px, color);
+    font::draw_face_right(c, &t.font, s, x_right, y_base, px, color);
     return shape::measure_rtl(&t.font, s, px);
   }
   let i = slot as uint64;
@@ -322,7 +322,7 @@ fn bake(c: &mut gfx::Canvas, t: &Text, s: string, w: int64, h: int64, base: int6
   let solid = gfx::with_alpha(color, 255);
   // Pass one: over black.
   gfx::px_fill_rect(c, sx, sy, sx + w as int32, sy + h as int32, gfx::rgb(0, 0, 0));
-  shapedraw::draw_rtl(c, &t.font, s, (sx as int64 + w - 1) * 256, (sy as int64 + base) * 256, px, solid);
+  font::draw_face_right(c, &t.font, s, sx as int64 + w - 1, sy as int64 + base, px, solid);
   var black: Vec<uint32> = Vec::new();
   j = 0;
   while j < w * h {
@@ -331,7 +331,7 @@ fn bake(c: &mut gfx::Canvas, t: &Text, s: string, w: int64, h: int64, base: int6
   }
   // Pass two: over white.
   gfx::px_fill_rect(c, sx, sy, sx + w as int32, sy + h as int32, gfx::rgb(255, 255, 255));
-  shapedraw::draw_rtl(c, &t.font, s, (sx as int64 + w - 1) * 256, (sy as int64 + base) * 256, px, solid);
+  font::draw_face_right(c, &t.font, s, sx as int64 + w - 1, sy as int64 + base, px, solid);
   var white: Vec<uint32> = Vec::new();
   j = 0;
   while j < w * h {
