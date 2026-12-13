@@ -17,7 +17,6 @@ tests/app_icon_channel.test.js
 tests/apps_list_channel.test.js
 tests/arabic.test.js
 tests/arabic_hb.test.js
-tests/arabic_ink.test.js
 tests/async_llvm.test.js
 tests/backend-llvm.test.js
 tests/backend-wasm.test.js
@@ -37,8 +36,6 @@ tests/call_result_literal_field.test.js
 tests/channel_ids.test.js
 tests/channel_poll.test.js
 tests/channel_replies.test.js
-tests/closure_block_env.test.js
-tests/closure_body_append.test.js
 tests/closure_caller_free.test.js
 tests/closure_capture_shared_cell.test.js
 tests/closure_capture_vec_free.test.js
@@ -92,15 +89,9 @@ tests/kitfont_coverage.test.js
 tests/kitfont_device.test.js
 tests/kitfont_ink.test.js
 tests/kitwidgets.test.js
-tests/leak_elem_copy.test.js
-tests/leak_field_store.test.js
-tests/leak_outer_store.test.js
-tests/leak_reassign.test.js
 tests/leak_struct_fields.test.js
 tests/leak_tuple.test.js
-tests/leak_tuple_field.test.js
 tests/leak_tuple_field_binding.test.js
-tests/leak_tuple_vec_field.test.js
 tests/leak_zero.test.js
 tests/live_floor.test.js
 tests/llvm_coerce_opt.test.js
@@ -136,12 +127,8 @@ tests/sdl.test.js
 tests/shadow_silhouette.test.js
 tests/sqlite.test.js
 tests/string_append.test.js
-tests/string_append_shapes.test.js
-tests/string_param_borrow.test.js
 tests/string_passthrough.test.js
-tests/string_return_owner.test.js
 tests/string_second_store.test.js
-tests/struct_field_store.test.js
 tests/struct_field_write.test.js
 tests/struct_literal_field_frees.test.js
 tests/struct_vec_field_scope_end.test.js
@@ -158,7 +145,6 @@ tests/vec_elem_free.test.js
 tests/vec_element_bind_free.test.js
 tests/vec_element_borrow.test.js
 tests/vec_field_assign.test.js
-tests/vec_field_copy.test.js
 tests/vec_header_free.test.js
 tests/vec_nested_field_read_free.test.js
 tests/vec_owned_field_walk.test.js

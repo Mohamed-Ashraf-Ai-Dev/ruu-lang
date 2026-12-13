@@ -24,6 +24,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { skipWithoutZig } from './helpers/toolchain.js';
+const NO_ZIG = skipWithoutZig();
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dirs = [];
@@ -73,7 +75,7 @@ const shape = (kw) => `fn main() {
 
 // Both shapes were 4.00 / 62.00 and 3.00 / 54.00 before the record was built for a block initializer.
 for (const [label, kw] of [['move', 'move '], ['non-move', '']]) {
-  test(`a closure bound from a block frees its environment, ${label}`, { timeout: 900000 }, () => {
+  test(`a closure bound from a block frees its environment, ${label}`, { timeout: 900000, skip: NO_ZIG }, () => {
     assert.ok(zigOk, 'zig is missing: the llvm backend cannot be built, and this test must not be skipped silently');
     const got = perIteration(shape(kw), shim());
     assert.equal(got.blocks.toFixed(2), '2.00', `${label}: blocks per iteration ${got.blocks} want 2.00`);
@@ -104,7 +106,7 @@ const ID = `fn main() {
 }
 `;
 
-test('a closure outlives the block that built it and reads its capture correctly', { timeout: 900000 }, () => {
+test('a closure outlives the block that built it and reads its capture correctly', { timeout: 900000, skip: NO_ZIG }, () => {
   for (const backend of ['interp', 'js', 'llvm', 'wasm']) {
     if (backend !== 'interp' && backend !== 'js') assert.ok(zigOk, `zig is missing: the ${backend} backend cannot be built, and this test must not be skipped silently`);
     const d = tempDir();

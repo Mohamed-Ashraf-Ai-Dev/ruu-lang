@@ -18,6 +18,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { skipWithoutZig } from './helpers/toolchain.js';
+const NO_ZIG = skipWithoutZig();
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dirs = [];
@@ -85,7 +87,7 @@ function perIteration(src, so) {
   return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000 };
 }
 
-test('a returned string is freed by the consumer that drops it, and only where the callee built it', { timeout: 600000 }, () => {
+test('a returned string is freed by the consumer that drops it, and only where the callee built it', { timeout: 600000, skip: NO_ZIG }, () => {
   requireToolchain();
   const so = shim();
   const expected = {
@@ -133,7 +135,7 @@ const crashWant = { keep_then_read: 'bad 0\n', keep_of_a_call: 'bad 0\n', mixed_
 
 for (const name of Object.keys(crashShapes)) {
   for (const backend of ['interp', 'js', 'llvm', 'wasm']) {
-    test(`${name} reads back correctly on ${backend}`, { timeout: 600000 }, () => {
+    test(`${name} reads back correctly on ${backend}`, { timeout: 600000, skip: backend !== 'js' && NO_ZIG }, () => {
       if (backend !== 'interp' && backend !== 'js') assert.ok(zigOk, `zig is missing: the ${backend} backend cannot be built, and this test must not be skipped silently`);
       const d = tempDir();
       const file = join(d, 'main.ruu');

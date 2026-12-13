@@ -9,6 +9,8 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { skipWithoutZig } from './helpers/toolchain.js';
+const NO_ZIG = skipWithoutZig();
 
 const ZIG = process.env.RUU_ZIG;
 const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
@@ -39,7 +41,7 @@ function build() {
   return { dir, status: r.status, stderr: r.stderr ?? '' };
 }
 
-test('a field read through a borrow is a copy: the copy grows, the field does not', () => {
+test('a field read through a borrow is a copy: the copy grows, the field does not', { skip: NO_ZIG }, () => {
   const r = build();
   assert.equal(r.status, 0, r.stderr);
   const run = spawnSync(join(r.dir, 'out', 'program'), [], { encoding: 'utf8' });

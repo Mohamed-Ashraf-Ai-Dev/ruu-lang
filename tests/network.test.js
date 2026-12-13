@@ -126,7 +126,6 @@ test('the js backend gives the interpreter\'s output, and bakes the allow list a
   assert.match(d.stdout.split('\n')[0], /^err net::denied/);
 });
 
-const haveZig = !skipWithoutZig();
 test('the native llvm backend gives the interpreter\'s output, except https speaks TLS', { skip: skipWithoutZig() }, () => {
   writeFileSync(file, program());
   const out = join(dir, 'll');
@@ -157,7 +156,7 @@ test('url parsing, request bytes and reply parsing', () => {
   assert.throws(() => parseReply(Buffer.from('nope')), (e) => e.code === 'net::protocol');
 });
 
-test('a chunked reply is refused with net::protocol on every backend, a plain one still works', { skip: !haveZig && 'llvm and wasm need zig' }, () => {
+test('a chunked reply is refused with net::protocol on every backend, a plain one still works', { skip: skipWithoutZig() }, () => {
   const prog = join(dir, 'chunk.ruu');
   writeFileSync(prog, `fn show(r: Result<string>) {
   match r {

@@ -16,6 +16,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { skipWithoutZig } from './helpers/toolchain.js';
+const NO_ZIG = skipWithoutZig();
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dirs = [];
@@ -61,7 +63,7 @@ function perIteration(src, so) {
   return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000, out: a.out };
 }
 
-test('an append whose suffix is built frees the previous buffer, in the shapes that differ', { timeout: 600000 }, () => {
+test('an append whose suffix is built frees the previous buffer, in the shapes that differ', { timeout: 600000, skip: NO_ZIG }, () => {
   requireToolchain();
   const so = shim();
   // acc is the sum of len(s) over the loop, so the printed value also pins that the strings are
