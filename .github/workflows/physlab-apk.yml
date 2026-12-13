@@ -6,6 +6,10 @@ on:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    # A job with no timeout runs until GitHub's six-hour default, and this workflow has no concurrency
+    # group, so a hung step here burns a runner for six hours and looks like nothing at all.
+    # tests/ci_gate_needs.test.js reads every workflow in this directory and fails on a job without one.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

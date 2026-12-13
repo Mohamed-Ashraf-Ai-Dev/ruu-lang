@@ -1,7 +1,19 @@
-// In-house ZIP writer (STORED entries only). Produces byte ranges the APK
-// signer needs: [entry data][central directory][EOCD].
-// No compression: Android accepts stored entries; the installer extracts the
-// .so because extractNativeLibs defaults to true.
+// In-house ZIP writer. Produces byte ranges the APK signer needs:
+// [entry data][central directory][EOCD].
+//
+// EVERY ENTRY IS STORED, AND THAT IS A DEFAULT NOBODY REVISITED RATHER THAN A DECISION. Measured on
+// the dictionary APK (26,790,048 bytes, 13 entries, all method 0): definitions.ndjson 21,253,652 ->
+// 7,827,768 (2.72x), dictionary.json 2,070,710 -> 648,212 (3.19x), libprogram.so 1,218,136 -> 512,459
+// (2.38x) and 1,246,496 -> 564,915 (2.21x), classes.dex 215,696 -> 98,137 (2.20x), the two DejaVu
+// faces 1.80x and 1.76x, the manifest 2.17x. Deflating everything would have made that APK about
+// 10.1 MB instead of 26.8. The reason it is not done here is that it is not free: a deflated entry
+// cannot be seeked, and Android's AssetManager serves one by inflating from the start, so any data
+// file an app reads in byte ranges has to stay stored. That is an app-level fact the writer cannot
+// see, which is why the change needs a decision about how the caller declares it and not a one-line
+// default here. The numbers are recorded so the next person starts from them.
+//
+// Alignment is only meaningful for a stored entry (an uncompressed .so for extractNativeLibs=false,
+// resources.arsc).
 
 const CRC_TABLE = new Uint32Array(256);
 for (let n = 0; n < 256; n++) {

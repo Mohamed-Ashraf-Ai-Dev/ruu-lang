@@ -215,3 +215,35 @@ Neither job is on the required-status-check list. `leak gate` runs on every pull
 is red on the PR that introduced it, but a red there does not by itself block a merge until that
 list is changed. `leak gate [nightly]` runs only on the schedule and on a dispatch, so a green push
 says nothing about it - the same gap the other `[nightly]` jobs have.
+
+## What the verdict job reads
+
+`test (node 22)` runs no tests. It reads a table of job results, and every row that is not `success`
+is a red line naming the job. The table is in the workflow and the rule is in
+`tests/ci_gate_needs.test.js`: every job in `ci.yml` is either in the verdict job's `needs` or named
+in that test's EXEMPT map with the reason it is outside, so a job cannot be added to the PR path and
+left unread.
+
+That rule exists because two lanes were exactly that. The std differential ran on pull_request from
+13 December and was red on three slices, and nothing read it; conformance was gated to dispatch, the
+schedule and a tag for its whole life, so 693 cases were measured on main or by hand and a pull
+request could go green over a tree they would have failed. Both are read now, and both run on every
+event, because a job the verdict reads has to run wherever the verdict runs.
+
+The cost was measured rather than estimated: conformance is 16.5 minutes against test lanes that
+take 58 to 64, so it runs in parallel and adds nothing to a PR's wall clock. The jobs that need a
+browser, a device or a bench stay off the PR path and are in the EXEMPT map with their reason.
+
+## A new workflow does not register from a branch
+
+Settled 13 December, after an experiment rather than a reading of the docs: a workflow file that
+contains **only** `workflow_dispatch` does not appear in the repository's workflow list when it is
+pushed to a non-default branch, and a dispatch against it answers 404. A file that also carries a
+`push` trigger registers within about three minutes from the same branch. `signed-app.yml` was
+unreachable for twenty minutes on two branches; a six-line dispatch-only probe file pushed beside it
+did not register either; and the same file registered within seconds of the commit that carried it
+reaching `main`, taking the workflow count from 30 to 31 (workflow id 452398040).
+
+So: land a new workflow on `main` before dispatching it. Do not conclude from a 404 that the file is
+malformed, and do not add a push trigger to force registration - that is a second event nobody
+wants, and the default branch is the actual requirement.

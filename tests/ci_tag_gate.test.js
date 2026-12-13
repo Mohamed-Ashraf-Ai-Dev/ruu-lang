@@ -32,12 +32,14 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CI = join(root, '.github/workflows/ci.yml');
 
-// The seven jobs this test exists for, by id, with the reason each one was dispatch-gated.
+// The six jobs this test exists for, by id, with the reason each one was dispatch-gated.
 // `test` is not here: main removed its event gate outright (a pull_request run skipped it and the PR
 // read green), so it runs on every event, a tag push included, and there is no condition to hold. A
 // job that gains a condition again lands in the list above by failing the set assertion below.
+// `conformance` left this list the same way: it is read by the verdict gate now, so it runs wherever
+// that gate runs and its condition had to go. A lane the gate reads cannot be event-gated - that is
+// how 693 conformance cases stayed off the pull_request path for the job's whole life.
 const GATED = {
-  conformance: 'conformance on node 22',
   site: 'the site suite',
   native: 'the native conformance lane',
   fuzz: 'the fuzz suite',
