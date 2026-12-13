@@ -2695,9 +2695,13 @@ function stringParamNotKept(g, fnDecl, name) {
         // A local is what its initializer says it is. An initializer this walk has not seen is
         // unresolved, and unresolved is refused rather than guessed: a refused probe is a visible gap,
         // a walked-through local is an invisible one.
-        if (x.type === 'Path' && x.segments?.length === 1 && depth < 8) {
+        if (x.type === 'Path' && x.segments?.length === 1) {
+          // A chain this walk cannot follow to the end is unresolved in the same sense as a local whose
+          // initializer it never saw, and unresolved is refused. The cap is a correctness boundary, not
+          // an optimisation: past it the walk no longer knows what the local points at.
+          if (depth >= 8) return true;
           const init = locals.get(x.segments[0]);
-          if (init === undefined) return false;
+          if (init === undefined) return false; // not a local of this body, so it cannot be the parameter
           return !!init && reaches(init, depth + 1, seen);
         }
         return Object.entries(x).some(([k, v]) => k !== 'ty' && k !== 'resolved' && k !== 'loc' && reaches(v, depth, seen));
