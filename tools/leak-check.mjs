@@ -175,7 +175,11 @@ function exact(cmd, args) {
   // fixture prints "done ... <n> ..." as its last line, so the row proves it iterated: the run is
   // counted only if the program reached its own end and echoed the n it was given.
   const out = r.stdout || '';
-  const lastArg = String(args[args.length - 1]);
+  // The runner pads numeric arguments to a constant width (see argsFor), so the echo is compared
+  // against the VALUE the fixture parsed, not against the text that carried it: `000000500000` is
+  // the argument, and every fixture prints the n it parsed, which is `50000`.
+  const lastArgRaw = String(args[args.length - 1]);
+  const lastArg = /^\d+$/.test(lastArgRaw) ? String(Number(lastArgRaw)) : lastArgRaw;
   const ran = /(^|\n)done /.test(out) && out.includes(lastArg);
   // THE NUMBER'S HEALTH, not only the number. The counter counts the insertions it dropped and the
   // probe chains it truncated, so a saturated reading is a fact rather than a plausible figure: at
@@ -188,6 +192,7 @@ function exact(cmd, args) {
   };
 }
 
+const sgn = (v) => (typeof v === 'number' && v > 0 ? `+${v}` : String(v));
 const rows = [];
 for (const b of BACKENDS) {
   if (only && b.name !== only) continue;
@@ -205,7 +210,21 @@ for (const b of BACKENDS) {
     // measured at its own, and its line says which - a row asserted above the ceiling is a row
     // whose reading is the instrument, which is exactly what happened at n=1e6 to rebind-push.
     const rowN = s.n ? Math.min(n, s.n) : n;
-    const argsFor = (k) => (s.args ? s.args(k) : [s.shape, String(k)]);
+    // THE ARGUMENT'S LENGTH IS PART OF WHAT IS MEASURED, so every numeric argument is zero-padded to a
+    // constant width. The runtime keeps argv alive for the program's life and the live total at exit
+    // carries 2 bytes for every character of the argument: vecint reads 4237 bytes at argv `500000`,
+    // 4239 at `1000000`, and 4239 again at `0500000` - the same n, one character longer. The exact pair
+    // compares [blocks, bytes] at n and 2n for EQUALITY, so a pair whose two sizes have different digit
+    // counts fails on those 2 bytes alone, and it does so at EVERY decade: 50,000 against 100,000,
+    // 999,999 against 1,000,000, 500,000 against 1,000,000. It is not a leak - blocks stay flat, 8 at
+    // both sizes - and a WARM-UP DOES NOT TOUCH IT, because the two readings are two separate processes
+    // with two different command lines and there is no warm state to reach; the difference is in the
+    // input the instrument feeds each process. Padding makes the pair exact again. The fixtures parse
+    // leading zeros, so `program vecint 000500000` prints "done vecint 500000". DO NOT fix a future red
+    // here by choosing a luckier n: the residual follows the digit count, not the size.
+    const ARG_WIDTH = 12;
+    const padArg = (a) => (/^\d+$/.test(a) ? a.padStart(ARG_WIDTH, '0') : a);
+    const argsFor = (k) => (s.args ? s.args(k) : [s.shape, String(k)]).map(padArg);
     const a = peak(cmd, [...pre, ...argsFor(rowN)]);
     const c = peak(cmd, [...pre, ...argsFor(rowN * 2)]);
     if (typeof a !== 'number' || typeof c !== 'number') {
@@ -215,6 +234,10 @@ for (const b of BACKENDS) {
     const perIter = (c - a) / rowN;
     // The exact pair, native rows only: on node it counts node's heap, which is not the program's.
     let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
+    // THE NUMBER THAT FAILED, undivided. The pair is judged on an exact zero, so the verdict has to
+    // print the residual rather than the two-decimal quotient: a row that prints 0.00 and is called a
+    // leak tells a reader nothing.
+    let exactDeltaBlocks = null, exactDeltaBytes = null;
     let boundedBytes = null, boundedAt = null, exactLoad = null, exactLive = null;
     if (b.name === 'llvm' && s.kind === 'bounded') {
       // A bounded row is not a rate: it asserts a total at a named n, because its per-iteration
@@ -236,6 +259,7 @@ for (const b of BACKENDS) {
         exactLoad = e1.load;
       } else {
         blocksPer = (e2.blocks - e1.blocks) / rowN; bytesPer = (e2.bytes - e1.bytes) / rowN;
+        exactDeltaBlocks = e2.blocks - e1.blocks; exactDeltaBytes = e2.bytes - e1.bytes;
         baselineBlocks = e1.blocks; ran = e1.ran && e2.ran; tail = e1.out;
         exactLoad = e1.load; exactLive = e1.blocks;
       }
@@ -245,7 +269,7 @@ for (const b of BACKENDS) {
     // row the counter cannot reach (the node-hosted ones, where it counts node's heap and is an upper
     // bound). Which instrument judged a row is in the log, per row, so nobody has to infer it.
     const instrument = b.name !== 'llvm' ? 'peak RSS (node heap)' : exactErr ? 'none' : 'exact counter';
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, boundedBytes, boundedAt, exactErr, baselineBlocks, ran, tail });
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, ran, tail });
   }
 }
 
@@ -271,6 +295,10 @@ if (json) {
     // node's heap, which grows lazily and is collected later, so it is an upper bound and never a
     // pass or a failure. The exact wasm figure is tests/wasm_leak.test.js, which reads the wasm heap.
     const exact = r.instrument === 'exact counter';
+    // FULL PRECISION, not two places: String() round-trips the exact double, so a residual of 0.000004
+    // prints as 0.000004 and a smaller one prints in exponent form - never as 0.00 beside a verdict that
+    // says LEAK. Declared here because the verdict chain below uses it.
+    const exactNum = (v) => String(v);
     // Pair equality, not a slope and not a bar: a shape that retains nothing reports the SAME
     // [blocks, bytes] at n and at 2n, because every constant cancels exactly and only a
     // per-iteration term survives. There is no number to derive and no threshold to move.
@@ -282,7 +310,7 @@ if (json) {
       : (r.expect === 'leak' && r.kind !== 'bounded' && r.baselineBlocks !== null && r.baselineBlocks < (r.rowN || n) * 0.5)
         ? `THE SHAPE DID NOT RUN (only ${r.baselineBlocks} blocks live at n=${n}: a shape leaking 1 block per iteration holds about n)`
       : r.expect === 'freed'
-        ? (!exactFreed ? 'LEAK (exact counter)'
+        ? (!exactFreed ? `LEAK (exact counter): ${sgn(r.exactDeltaBlocks)} blocks and ${sgn(r.exactDeltaBytes)} bytes between n=${r.rowN} and 2n, i.e. ${exactNum(r.blocksPer)} blocks/call and ${exactNum(r.bytesPer)} B/call`
           : rssGrew ? 'zero (RSS grew - witness only, see the note below)'
           : 'zero')
       : r.kind === 'bounded'
