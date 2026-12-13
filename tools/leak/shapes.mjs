@@ -23,11 +23,16 @@ export const SHAPES = [
   // string and 45.004 B for a 44-character one, one block either way, so the leaked block's SIZE
   // tracks the string while the struct's own block is freed. The fix is owed; this row flips to
   // 'freed' on the day it lands, and that commit moves this line with its before and after.
-  { shape: 'structstring', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 10, what: 'struct holding a string: the characters are never released (1.00 block / 11.00 B per iteration at n=10000)' },
+  { shape: 'structstring', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 10, declAllocs: 1, what: 'struct holding a string: the characters are never released (1.00 block / 11.00 B per iteration at n=10000)' },
   { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
   { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
-  { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
+  // RED UNTIL THE STRING-STORE DEFECT IS FIXED, and declared rather than fixed here so the gate can
+  // enforce it. Measured on this tree at n=10000 and n=20000: 1.00 block / 7.00 B per iteration at
+  // BOTH sizes, so it is a slope and not a total. The row was green until this commit because the
+  // fixture concatenated two literals and allocated nothing; see examples/leak/leakcheck.ruu.
+  { shape: 'stringarg', expect: 'leak', floorBlocks: 0.9, floor: 6, declAllocs: 1,
+    what: 'a fresh concat string passed to a function' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
   // A DECLARED LEAK HAS A KIND, because a floor on a per-iteration rate is a claim that the growth
   // is linear in iterations and nothing used to say which rows that is true of. Two kinds:
