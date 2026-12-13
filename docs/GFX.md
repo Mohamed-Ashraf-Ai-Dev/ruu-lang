@@ -19,6 +19,32 @@ closures or function values, so it compiles with the interpreter, js and the llv
   `draw_ui` paints it.
 - Output for tests: `checksum` and `ppm` (P3 text).
 
+## Text: font::, and the subpixel layer under it
+
+Draw text with `font` (compiler/stdruu/font.ruu). It is the one implementation of "draw a line of
+text": `font::from_bytes` / `from_bytes_pair` for a face, then `draw`, `measure`, `wrap`, `line_h`,
+in pixels, with `font::REGULAR` and `font::BOLD`. Every draw and every measurement in the standard
+library goes through it, and tests/one_text_path.test.js fails on a new module that reaches the
+shaper directly instead.
+
+`gfx::draw_text` is the 5x7 bitmap fallback behind it, and `font::` uses it when no face is loaded.
+
+Underneath there is a fixed-point layer, on purpose. `shape::layout_ltr` / `layout_rtl` place glyphs
+in 1/256 px because a glyph origin is fractional, and the GPU atlas bakes each glyph at the
+quarter-pixel phase the pen position implies (`text_gpu::phase_of`). Rounding the pen to whole
+pixels before the atlas sees it would lose that phase: glyphs land up to half a pixel off and the
+CPU and GPU renders stop being the same picture. So the boundary is:
+
+  the subpixel layer (fixed point, 1/256 px)   shape::layout_*, shape::*_fp, shapedraw::draw_*_fp,
+                                               glyphatlas, text_gpu::atlas_build, kittext's layout
+                                               widths (which round up by rule)
+  everything else (pixels)                     font::, shapedraw::*_px, kittext::measure's callers,
+                                               every app
+
+The names carry the unit. A change that moves a module across that line has to show
+tests/widget_pixels.test.js (the kit's frame, pinned by checksum) and tests/glyphatlas_gate.test.js
+(the atlas) green before it starts and after.
+
 ## Building a program that draws, on the host
 
 `ruu build <prog> --backend=llvm --module-root=engine/gpu` is the whole command. gfx's framebuffer
