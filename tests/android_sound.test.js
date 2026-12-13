@@ -77,11 +77,20 @@ test('sound module over the channel bridge', { skip: !ZIG && 'needs RUU_ZIG' }, 
     // retrigger: one wrapper call restarts a sound that is already playing, from 0, still playing
     const rb = out.match(/pos-before-retrigger (\d+)/);
     assert.ok(rb, `no pos-before-retrigger line in:\n${out}`);
-    assert.ok(Number(rb[1]) >= 60, `the sound should be ~120 ms in before the retrigger, was ${rb[1]}`);
+    // THE CONTROL FOR THE DISCRIMINATOR BELOW, and it comes first on purpose: the pre-retrigger
+    // position has to be far above the cost of a channel round trip or the comparison cannot tell a
+    // restart from a slow reply. The round trip is about 40 ms on a desktop and was measured at
+    // 120 ms on a loaded CI runner (run 49081501721, "position was 120"), so a 120 ms sleep left the
+    // two the same size. At 600 ms this assertion is what keeps that room from silently disappearing.
+    assert.ok(Number(rb[1]) >= 500, `the sound should be ~600 ms in before the retrigger, was ${rb[1]}`);
     assert.match(out, /retrigger ok/);
     const ra = out.match(/pos-after-retrigger (\d+)/);
     assert.ok(ra, `no pos-after-retrigger line in:\n${out}`);
-    assert.ok(Number(ra[1]) < 60, `retrigger must restart near 0, position was ${ra[1]}`);
+    // NOT a loosened threshold: 300 is still half the pre-retrigger position and five times the
+    // round-trip cost measured here, so a retrigger that did not restart reads 600-plus and fails,
+    // while a restart reads the round trip and passes even on a runner several times slower than
+    // this one. The old 60 was asking the channel to answer faster than the channel costs.
+    assert.ok(Number(ra[1]) < 300, `retrigger must restart near 0, position was ${ra[1]} (the pre-retrigger position was ${rb[1]})`);
     assert.match(out, /playing-after-retrigger=true/);
 
     assert.match(out, /vol ok/);
