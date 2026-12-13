@@ -170,6 +170,11 @@ about what the C side does with it. These four are the ones a person hits, each 
 with the command that shows it. They are open defects in this version, not documented features, so
 the page says what happens today rather than what should.
 
+Each one carries the tracking id of the defect, and `tests/ffi_traps_documented.test.js` reproduces
+all four: it builds the C library, runs the programs and asserts what this page says. That test is a
+drift gate, not a specification - when a defect is fixed it goes red, and the paragraph it covers is
+deleted rather than kept as history.
+
 ### 1. A C function that returns a borrowed string
 
 A `string` result is a `char*` that C allocated and Ruu adopts, and Ruu frees it with `free()`. A C
@@ -205,6 +210,8 @@ There is no diagnostic and no build warning: the declaration is well formed and 
 it was written to do. **What to do:** return memory from `malloc` (or `strdup`) when the result is a
 `string`, or return a length out-parameter and copy the bytes on the Ruu side.
 
+**Status:** open defect, tracked as `todo-01M9QM3AKQ83T8GHVQXR7HE499`.
+
 ### 2. A buffer with NUL bytes comes back truncated
 
 A `string` result is read as a NUL-terminated C string, so a buffer with an embedded NUL is cut at
@@ -235,6 +242,8 @@ It prints `1` and `a`, and exits 0: four bytes in, one byte out, nothing said.
 **What to do:** `string` is for text. For a buffer that may contain NUL, pass a length out-parameter
 (`int64_t*`) and read the bytes with `ffi::` or a `bytes` shape, and do not route binary data
 through a `string` result.
+
+**Status:** open defect, tracked as `todo-01M9QMJCXYGCQVYBGGGD4P7SQV`.
 
 ### 3. `binary::to_utf8` traps on one backend and not the other
 
@@ -269,6 +278,9 @@ exit status 1
 those bytes across the boundary by pointer and length. A program that must behave the same on every
 backend has to assume `to_utf8` can refuse.
 
+**Status:** open defect, tracked as `todo-01M9QNE8MSGZN7EKG27WH0928C`. A fix is written and waiting
+on the gate, so this is the first of the four to go.
+
 ### 4. The Android toolchain ships no bionic headers
 
 `zig cc -target aarch64-linux-android` has no Android system headers, so a C library that includes
@@ -288,6 +300,9 @@ The runtime itself gets around this by declaring the few bionic functions it cal
 in a header of its own, with no `#include` of a system header, and compile it with
 `-fno-sanitize=undefined` as the cross-compiling section below shows. There is no flag that adds the
 missing headers.
+
+**Status:** open, tracked as `todo-01M9QNW7N7DQJ8EX3NW513DK15`. The way out recorded there is one
+shared bionic declaration set for every library that wants Android, not a flag per library.
 
 ## A library chosen at run time
 
