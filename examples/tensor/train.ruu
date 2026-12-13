@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Train 2 -> 2 (square activation) -> 1 on 256 deterministic examples of y = x0*x1.
+import tensor;
+import fmath;
+
+fn loss_for(t: &mut tensor::Tape, x: float64, y: float64, w: &Vec<float64>) -> Result<uint64> {
+  // Parameter nodes come first, so their tape indices match the weight vector.
+  for i in 0..w.len() { tensor::scalar(t, w[i]); }
+  let a = tensor::scalar(t, x);
+  let b = tensor::scalar(t, y);
+  let target = tensor::scalar(t, x * y);
+  let a0 = tensor::scalar_mul(t, 0, a)?;
+  let b0 = tensor::scalar_mul(t, 1, b)?;
+  let h0 = tensor::scalar_add(t, a0, b0)?;
+  let q0 = tensor::scalar_mul(t, h0, h0)?;
+  let a1 = tensor::scalar_mul(t, 2, a)?;
+  let b1 = tensor::scalar_mul(t, 3, b)?;
+  let h1 = tensor::scalar_add(t, a1, b1)?;
+  let q1 = tensor::scalar_mul(t, h1, h1)?;
+  let p0 = tensor::scalar_mul(t, 4, q0)?;
+  let p1 = tensor::scalar_mul(t, 5, q1)?;
+  let pred = tensor::scalar_add(t, p0, p1)?;
+  let err = tensor::scalar_sub(t, pred, target)?;
+  return tensor::scalar_mul(t, err, err);
+}
+
+// Independent forward-only reference for central finite differences on all six weights.
+fn reference(w: &Vec<float64>, x: float64, y: float64) -> float64 {
+  let h0 = w[0] * x + w[1] * y;
+  let h1 = w[2] * x + w[3] * y;
+  let err = w[4] * (h0 * h0) + w[5] * (h1 * h1) - x * y;
+  return err * err;
+}
+
+fn check_gradients(w: &mut Vec<float64>) -> Result<float64> {
+  let x = 0.7;
+  let y = -0.3;
+  var t = tensor::tape();
+  let loss = loss_for(&mut t, x, y, w)?;
+  let ok = tensor::backward(&mut t, loss)?;
+  let step = 1.0e-5;
+  var worst = 0.0;
+  for i in 0..w.len() {
+    let orig = w[i];
+    w[i] = orig + step;
+    let plus = reference(w, x, y);
+    w[i] = orig - step;
+    let minus = reference(w, x, y);
+    w[i] = orig;
+    let err = fmath::abs((plus - minus) / (2.0 * step) - (tensor::grad(&t, i) ?? 1.0e9));
+    if !fmath::is_finite(err) || err > 1.0e-9 {
+      return core::err("gradient", "central difference disagrees at parameter " + to_string(i));
+    }
+    if err > worst { worst = err; }
+  }
+  return core::ok(worst);
+}
+
+fn train() -> Result<bool> {
+  var w: Vec<float64> = Vec::from([0.45, 0.55, 0.48, -0.58, 0.22, -0.11]);
+  let grad_error = check_gradients(&mut w)?;
+  print("gradient max abs diff " + to_string(grad_error));
+  for epoch in 0..16 {
+    var sum: float64 = 0.0;
+    var dw: Vec<float64> = Vec::from([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    for i in 0..16 {
+      let x = (i as float64) / 7.5 - 1.0;
+      for j in 0..16 {
+        let y = (j as float64) / 7.5 - 1.0;
+        var t = tensor::tape();
+        let loss = loss_for(&mut t, x, y, &w)?;
+        sum += tensor::value(&t, loss) ?? 0.0;
+        let ok = tensor::backward(&mut t, loss)?;
+        for k in 0..w.len() { dw[k] = dw[k] + (tensor::grad(&t, k) ?? 0.0); }
+      }
+    }
+    print("epoch " + to_string(epoch) + " mse " + to_string(sum / 256.0));
+    for k in 0..w.len() { w[k] = w[k] - 0.85 * dw[k] / 256.0; }
+  }
+  return core::ok(true);
+}
+
+fn main() {
+  match train() { Ok(done) => { }, Err(e) => print(e.code + ": " + e.message) }
+}
