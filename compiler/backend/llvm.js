@@ -132,6 +132,13 @@ const blkKind = (t) => (t.name === 'Map' ? 0 : t.name === 'StrSet' ? 1 : 2);
 const CONC_HANDLES = new Set(['JoinInt64', 'SenderInt64', 'ReceiverInt64', 'AtomicInt64', 'MutexInt64', 'SenderString', 'ReceiverString', 'SenderBytes', 'ReceiverBytes', 'AtomicBool', 'FutureInt64', 'TaskInt64']);
 const isJoinHandleTy = (t) => !!t && t.k === 'named' && t.kind === 'struct' && CONC_HANDLES.has(t.name);
 const isAggType = (t) => !!t && !isStdBlockTy(t) && !isJoinHandleTy(t) && ((t.k === 'named' && (t.kind === 'struct' || t.kind === 'enum')) || t.k === 'tuple' || t.k === 'array');
+// A string is a `ptr` in a slot but not an aggregate, so the clone generator skipped it and a clone
+// shared the caller's block. Every enum variant with a string payload had that shape - JsonValue::Str
+// and every Result<string> - and a drop on either copy would have been a double free. bytes, proof,
+// verified, secret, secure_id and the decimal types are the same kind of slot (llvmType maps them all
+// to 'ptr') and are NOT covered here yet: each needs a dup of its own block before it can join.
+const DUP_FOR = new Map([['string', 'ruu_rt_str_dup']]);
+const dupFor = (t) => (t && t.k === 'prim' ? DUP_FOR.get(t.name) ?? null : null);
 
 // The LLVM type for a Ruu type in the subset, resolved or in syntax form.
 // proof and verified are held as byte blocks and print and compare as bytes do.
@@ -6725,8 +6732,10 @@ export class Generator {
       if (deep && slotTy.k === 'opt' && (isAggType(slotTy.inner) || isVecTy(slotTy.inner))) throw new BackendRefusal('clone of an optional holding an aggregate is not in the llvm backend yet');
       if (deep && slotTy.k === 'opt' && containsBareDyn(slotTy.inner)) throw new BackendRefusal('clone of an optional holding a trait object is not in the llvm backend yet');
       const dynSlot = slotTy.k === 'dyn';
-      const copied = copies(slotTy) || dynSlot ? f.reg() : val;
+      const dupName = dupFor(slotTy);
+      const copied = copies(slotTy) || dynSlot || dupName ? f.reg() : val;
       if (copies(slotTy)) f.ins(`  ${copied} = call ptr @${this.cloneName(slotTy, deep)}(ptr ${val})`);
+      if (dupName) f.ins(`  ${copied} = call ptr @${dupName}(ptr ${val})`);
       if (dynSlot) f.ins(`  ${copied} = call ptr @${this.dynCloneName(slotTy.name)}(ptr ${val})`);
       const outAddr = f.reg();
       f.ins(`  ${outAddr} = getelementptr i8, ptr %out, i64 ${offset * 8}`);
@@ -6760,14 +6769,14 @@ export class Generator {
       f.ins(`  ${tag} = load i64, ptr ${tagAddr}`);
       const endB = f.block('clone.end');
       info.variants.forEach((variant, k) => {
-        if (!variant.types.some((t) => isAggType(t) || isWideTy(t) || (deep && t.k === 'opt'))) return;
+        if (!variant.types.some((t) => isAggType(t) || isWideTy(t) || (deep && t.k === 'opt') || dupFor(t))) return;
         const c = f.reg();
         f.ins(`  ${c} = icmp eq i64 ${tag}, ${k}`);
         const thisB = f.block('clone.variant'), nextB = f.block('clone.next');
         f.ins(`  br i1 ${c}, label %${thisB}, label %${nextB}`);
         f.terminated = true;
         f.startBlock(thisB);
-        variant.types.forEach((pt, i) => { if (copies(pt) || isWideTy(pt) || (deep && pt.k === 'opt')) cloneSlot(1 + i, pt); });
+        variant.types.forEach((pt, i) => { if (copies(pt) || isWideTy(pt) || (deep && pt.k === 'opt') || dupFor(pt)) cloneSlot(1 + i, pt); });
         f.br(endB);
         f.startBlock(nextB);
       });
