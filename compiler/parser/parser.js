@@ -410,6 +410,13 @@ class Parser {
       const mut = this.eatKw('mut');
       return node('RefType', t, { mut, inner: this.type() });
     }
+    if (this.tok.kind === T.Ident && (this.tok.value === 'owned' || this.tok.value === 'borrowed')) {
+      // An ownership qualifier on a type. Only an extern "C" string return may carry one, where
+      // it says who owns the pointer the C function hands back; the checker refuses it anywhere
+      // else, so it never becomes a value type.
+      const mode = this.next().value;
+      return node('OwnedType', t, { mode, inner: this.type() });
+    }
     if (this.eatOp('[')) {
       const elem = this.type();
       let len = null;

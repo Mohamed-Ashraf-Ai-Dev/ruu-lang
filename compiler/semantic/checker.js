@@ -608,6 +608,7 @@ export class Checker {
     switch (t.type) {
       case 'OptionalType': return ty.opt(this.resolveType(t.inner));
       case 'RefType': return ty.ref(t.mut, this.resolveType(t.inner));
+      case 'OwnedType': return { ...this.resolveType(t.inner), own: t.mode };
       case 'ArrayType': return ty.array(this.resolveType(t.elem), t.len);
       case 'TupleType': return t.elems.length ? ty.tuple(t.elems.map((e) => this.resolveType(e))) : UNIT;
       case 'FnType': return ty.fnType(t.params.map((p) => this.resolveType(p)), t.ret ? this.resolveType(t.ret) : UNIT);
@@ -1432,10 +1433,25 @@ export class Checker {
           if (it.body || it.isAsync || it.requires.length || it.ensures.length) this.err('E0901', 'extern functions must have a semicolon, no body, async marker or contracts', it);
           if (it.name === 'main') this.err('E0901', 'main cannot be an extern function', it);
           const params = sg.params.map(p => cName(p.ty) ?? cbType(p.ty) ?? cStruct(p.ty)), ret = cName(sg.ret) ?? cStruct(sg.ret);
+          // Who owns the pointer a string return hands back is not something the compiler can
+          // prove, so the declaration has to say. `-> owned string` is a fresh allocation Ruu
+          // adopts and frees (strdup, a malloc'd result). `-> borrowed string` is a pointer the
+          // library owns - a static buffer, an interned constant, a field of its own record - and
+          // Ruu copies the bytes and never frees it. A bare `-> string` is refused: the commonest
+          // C getter (sqlite3_libversion, sqlite3_errmsg, strerror, getenv) returns a static
+          // buffer, and adopting one aborts the process in free() instead of typechecking.
+          const retOwn = sg.ret && sg.ret.own;
+          const paramOwn = sg.params.find(p => p.ty && p.ty.own);
+          if (paramOwn) this.err('E0901', `extern "C" parameter '${paramOwn.name ?? ''}' cannot be owned or borrowed: a string parameter is already passed as a pointer and a byte length, and the C side must not keep it after the call`, it);
+          let cRet = ret;
+          if (ret === 'string') {
+            if (retOwn === 'borrowed') cRet = 'cstr';
+            else if (retOwn !== 'owned') this.err('E0901', 'extern "C" return of string must say who owns the pointer: write `-> owned string` when the C side allocated it with its own allocator and Ruu may free it (strdup, a malloc\'d result), or `-> borrowed string` when the library owns it and Ruu only copies it (sqlite3_libversion, sqlite3_errmsg, strerror, getenv). A bare `-> string` is refused because adopting a borrowed pointer aborts the process (exit 134)', it);
+          } else if (retOwn) this.err('E0901', 'owned and borrowed apply to a string return only', it);
           const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || (t && (t.startsWith('callback:') || t.startsWith('struct:')))));
           if (badP >= 0) this.err('E0901', `extern "C" parameter '${sg.params[badP].name ?? badP + 1}' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`, it);
-          else if (!(ret === 'unit' || cScalar.has(ret) || ret === 'string' || (ret && ret.startsWith('struct:')))) this.err('E0901', 'extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, string (an owned, NUL-terminated pointer the C side allocated with the C library\'s own allocator) or a struct with only scalar fields (returned by value)', it);
-          else it.extern = {...it.extern, params, ret};
+          else if (!(cRet === 'unit' || cScalar.has(cRet) || cRet === 'string' || cRet === 'cstr' || (cRet && cRet.startsWith('struct:')))) this.err('E0901', 'extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, string (an owned, NUL-terminated pointer the C side allocated with the C library\'s own allocator), borrowed string (a pointer the library owns; Ruu copies it) or a struct with only scalar fields (returned by value)', it);
+          else it.extern = {...it.extern, params, ret: cRet};
           (this.externC ??= new Set()).add(it.name);
         } else if (it.extern) {
           const allowed = new Set(['bool','string','bytes','int32','uint32','int64','float64']);

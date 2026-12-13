@@ -5606,7 +5606,7 @@ export class Generator {
         const prim = (n) => ({ k: 'prim', name: n });
         for (const n of [...f.extern.params, f.extern.ret]) if (typeof n === 'string' && n.startsWith('struct:')) this.cStructType(n.slice(7));
         const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : prim(n) }));
-        this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : f.extern.ret === 'string' ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
+        this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : (f.extern.ret === 'string' || f.extern.ret === 'cstr') ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : f.extern.ret === 'cstr' ? { k: 'prim', name: 'string' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
         continue;
       }
       if (f.extern && !this.wasmExports) throw new UnsupportedByBackend('llvm', f, 'extern JS functions need a host: build with --backend=wasm (host imports) or --backend=js; the native llvm backend has none');
@@ -6002,6 +6002,7 @@ export class Generator {
       'declare i64 @ruu_rt_c_strlen(ptr)',
       'declare i1 @ruu_rt_c_bool(i64, ptr, i32, i32)',
       'declare ptr @ruu_rt_c_str(ptr, ptr, i32, i32)',
+      'declare ptr @ruu_rt_c_str_copy(ptr, ptr, i32, i32)',
       'declare ptr @ruu_rt_c_strn(ptr, i64, ptr, i32, i32)',
       'declare i1 @ruu_rt_c_bool_arg(i64, ptr, i32, i32)',
       'declare i1 @ruu_rt_c_bool_field(i64, ptr, i32, i32)',
@@ -7167,6 +7168,16 @@ class FnGen {
       this.ins(`  ${r} = call ptr @${this.g.cSym(sig.name)}(${args})`);
       const t = this.reg();
       this.ins(`  ${t} = call ptr @ruu_rt_c_str(ptr ${r}, ptr ${this.loc(e.callee)})`);
+      return fresh(new V('ptr', t, 'string', e.ty));
+    }
+    if (rn === 'cstr') {
+      // A borrowed string: the library owns the pointer, so Ruu copies the bytes into a string of
+      // its own and leaves the C pointer alone. Adopting it would free memory the library owns,
+      // which is what turned a one-line `-> string` declaration of sqlite3_libversion into
+      // "munmap_chunk(): invalid pointer" and exit 134.
+      this.ins(`  ${r} = call ptr @${this.g.cSym(sig.name)}(${args})`);
+      const t = this.reg();
+      this.ins(`  ${t} = call ptr @ruu_rt_c_str_copy(ptr ${r}, ptr ${this.loc(e.callee)})`);
       return fresh(new V('ptr', t, 'string', e.ty));
     }
     if (rn.startsWith('struct:')) {
@@ -13962,6 +13973,25 @@ char* ruu_rt_c_str(char* p, const char* file, int32_t line, int32_t col) {
     ruu_rt_trap(file, line, col, "extern", mbuf);
   }
   return p;
+}
+// A borrowed string return: the pointer belongs to the library (a static buffer, an interned
+// constant, a field of one of its records), so Ruu copies the bytes into a block of its own and
+// never frees the C pointer. Same bounded terminator search and the same traps as the owned path:
+// a null pointer and a buffer with no NUL inside the cap are located errors, not reads.
+char* ruu_rt_c_str_copy(const char* p, const char* file, int32_t line, int32_t col) {
+  if (!p) ruu_rt_trap(file, line, col, "extern", "a C function returned a null string pointer");
+  int64_t cap = ruu_c_str_cap();
+  int64_t i = 0;
+  while (i < cap && p[i]) i++;
+  if (i == cap) {
+    static RUU_TLS char mbuf[160];
+    snprintf(mbuf, sizeof mbuf, "a C function returned a string with no NUL terminator within the cap (%lld bytes; set RUU_C_STRLEN_CAP to raise it)", (long long)cap);
+    ruu_rt_trap(file, line, col, "extern", mbuf);
+  }
+  char* d = (char*)ruu_rt_alloc(i + 1);
+  memcpy(d, p, (size_t)i);
+  d[i] = 0;
+  return d;
 }
 RUU_TLS int ruu_call_depth = 0;
 void ruu_rt_enter_call(const char* file, int32_t line, int32_t col) {
