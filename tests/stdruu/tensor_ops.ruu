@@ -1,0 +1,58 @@
+import tensor;
+import fmath;
+
+fn probe() -> Result<bool> {
+  let a = tensor::from(Vec::from([2, 3]), Vec::from([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))?;
+  let b = tensor::from(Vec::from([3, 2]), Vec::from([7.0, 8.0, 9.0, 10.0, 11.0, 12.0]))?;
+  let y = tensor::matmul(&a, &b)?;
+  let want: Vec<float64> = Vec::from([58.0, 64.0, 139.0, 154.0]);
+  for i in 0..want.len() {
+    if (tensor::flat_at(&y, i) ?? -1.0) != want[i] { return core::err("test", "rectangular matmul"); }
+  }
+  if tensor::rank(&y) != 2 || (tensor::dim(&y, 1) ?? 0) != 2 { return core::err("test", "matmul shape"); }
+  let y3 = tensor::reshape(y, Vec::from([2, 1, 2]))?;
+  let ix: Vec<uint64> = Vec::from([1, 0, 1]);
+  let bad: Vec<uint64> = Vec::from([0, 1, 0]);
+  if (tensor::at(&y3, &ix) ?? -1.0) != 154.0 || tensor::at(&y3, &bad) != none || tensor::at(&y3, &Vec::from([1])) != none {
+    return core::err("test", "rank-three lookup and bounds");
+  }
+  let plus = tensor::add(&a, &a)?;
+  let minus = tensor::sub(&plus, &a)?;
+  let times = tensor::mul(&minus, &a)?;
+  if (tensor::flat_at(&times, 5) ?? -1.0) != 36.0 { return core::err("test", "elementwise"); }
+  let l = tensor::from(Vec::from([2, 1, 2]), Vec::from([1000.0, 1001.0, -1000.0, -1000.0]))?;
+  let p = tensor::softmax(&l)?;
+  if fmath::abs((tensor::flat_at(&p, 0) ?? -1.0) - 0.2689414213699951) > 1.0e-14 ||
+     fmath::abs((tensor::flat_at(&p, 1) ?? -1.0) - 0.7310585786300049) > 1.0e-14 ||
+     (tensor::flat_at(&p, 2) ?? -1.0) != 0.5 || (tensor::flat_at(&p, 3) ?? -1.0) != 0.5 {
+    return core::err("test", "stable row-wise softmax");
+  }
+  let ln = tensor::layernorm(&l, 0.75)?;
+  if (tensor::flat_at(&ln, 0) ?? 99.0) != -0.5 || (tensor::flat_at(&ln, 1) ?? 99.0) != 0.5 || (tensor::flat_at(&ln, 3) ?? 99.0) != 0.0 {
+    return core::err("test", "last-axis layer norm");
+  }
+  let empty: Vec<uint64> = Vec::new();
+  let scalar = tensor::full(empty, 42.0)?;
+  if tensor::rank(&scalar) != 0 || (tensor::at(&scalar, &Vec::new()) ?? 0.0) != 42.0 { return core::err("test", "rank-zero scalar"); }
+  match tensor::full(Vec::from([16777216, 2]), 1.0) { Ok(_) => { return core::err("test", "oversize allowed"); }, Err(e) => { if e.code != "tensor::shape" { return core::err("test", "wrong shape error"); } } }
+  match tensor::full(Vec::from([1, 0]), 1.0) { Ok(_) => { return core::err("test", "zero dimension allowed"); }, Err(_) => { } }
+  match tensor::from(Vec::from([3]), Vec::from([1.0])) { Ok(_) => { return core::err("test", "bad data length allowed"); }, Err(_) => { } }
+  match tensor::add(&a, &b) { Ok(_) => { return core::err("test", "equal length but mismatched shapes allowed"); }, Err(_) => { } }
+  match tensor::matmul(&a, &a) { Ok(_) => { return core::err("test", "bad matmul allowed"); }, Err(_) => { } }
+  match tensor::layernorm(&l, 0.0) { Ok(_) => { return core::err("test", "zero epsilon allowed"); }, Err(_) => { } }
+  var g = tensor::tape();
+  let x = tensor::scalar(&mut g, 3.0);
+  let xx = tensor::scalar_mul(&mut g, x, x)?;
+  let y1 = tensor::scalar_add(&mut g, xx, x)?;
+  let z = tensor::scalar_sub(&mut g, y1, x)?;
+  let dz = tensor::backward(&mut g, z)?;
+  if (tensor::value(&g, z) ?? -1.0) != 9.0 || (tensor::grad(&g, x) ?? -1.0) != 6.0 { return core::err("test", "backprop and repeated parents"); }
+  let dy1 = tensor::backward(&mut g, y1)?;
+  if (tensor::grad(&g, x) ?? -1.0) != 7.0 || (tensor::grad(&g, z) ?? -1.0) != 0.0 { return core::err("test", "backprop reset"); }
+  match tensor::backward(&mut g, 999) { Ok(_) => { return core::err("test", "bad tape ID allowed"); }, Err(_) => { } }
+  return core::ok(true);
+}
+
+fn main() {
+  match probe() { Ok(done) => print("TENSOR PASS"), Err(e) => print(e.code + ": " + e.message) }
+}
