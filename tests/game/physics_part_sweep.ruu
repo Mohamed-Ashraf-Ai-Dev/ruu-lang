@@ -81,7 +81,9 @@ fn main() {
     // speed. The arm that matters is the fast one: before the merge kept the closest speculative point,
     // 60, 120 and 240 passed straight through and ended at x 60, 120 and 240.
     let no_part_ok = fmath::abs(a.x - 5.8500000000000005) < 1.0e-9;
-    let with_part_ok = b.x > 1.80 && b.x < 1.90 && b.vx < 0.05;
+    // vx is signed: a one-sided `b.vx < 0.05` passes a body moving backwards at any speed, which is the
+    // opposite of what this row means.
+    let with_part_ok = b.x > 1.80 && b.x < 1.90 && fmath::abs(b.vx) < 0.05;
     let ok = no_part_ok && with_part_ok;
     if !ok { fails += 1; }
     print((if ok { "PASS " } else { "FAIL " }) + "speed " + to_string(speeds[i]) + " no part: x " + to_string(a.x) +
