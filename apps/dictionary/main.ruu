@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The Android entry point: the surface, the keyboard, the back button and the frame loop.
+// Every pixel and every piece of state lives in app.ruu, which knows nothing about Android, so the
+// same screens render on the host (host_render.ruu) and were checked there before this file ran.
+//
+// The data is not in this program: dictionary.json and definitions.ndjson ship in the APK's
+// assets/ (from apps/dictionary/assets/) and are read at run time with asset::read_range.
+import gfx;
+import touch;
+import android;
+import router;
+import app;
+
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+// A start that fails before it draws leaves a line here, so a black screen on a phone says why.
+fn log_line(s: string) {
+  print("dict: " + s);
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { return; }
+  var prev = "";
+  match fs::read_text(d + "/dict_log.txt") { Ok(t) => { prev = t; } Err(e) => { prev = ""; } }
+  match fs::write_text(d + "/dict_log.txt", prev + s + "\n") { Ok(_) => { } Err(e) => { } }
+}
+
+fn present(sw: int64, sh: int64) {
+  unsafe {
+    ruu_gfx_clear(247, 245, 239);
+    ruu_gfx_blit_rect(0, 0, sw, sh);
+    ruu_gfx_swap();
+  }
+}
+
+// What the screen shows when the database will not open: the error, on the phone, instead of a
+// black window and nothing to go on.
+fn draw_failure(sw: int64, sh: int64, code: string, message: string) {
+  var c = gfx::new_canvas(sw as int32, sh as int32);
+  gfx::clear(&mut c, app::PAPER);
+  gfx::fill_rect(&mut c, 0, 0, sw as int32, (14 * 4) as int32, app::INK);
+  gfx::draw_text(&mut c, "Ruu Dictionary", 12, 16, 4, app::ON_ACCENT);
+  gfx::draw_text(&mut c, "the database did not open", 12, 90, 4, app::INK);
+  gfx::draw_text(&mut c, code, 12, 140, 4, app::ACCENT);
+  let lines = app::wrap(message, (sw / 24) as int64);
+  var i: uint64 = 0;
+  while i < lines.len() && i < 20 {
+    gfx::draw_text(&mut c, lines[i], 12, (190 + (i as int64) * 30) as int32, 4, app::MUTED);
+    i += 1;
+  }
+  present(sw, sh);
+}
+
+fn main() {
+  var up: int64 = 0;
+  var tries: int64 = 0;
+  while up == 0 && tries < 400 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(10) }; }
+    tries += 1;
+  }
+  var sw: int64 = unsafe { ruu_gfx_width() };
+  var sh: int64 = unsafe { ruu_gfx_height() };
+  if sw < 240 { sw = 240; }
+  if sh < 320 { sh = 320; }
+  log_line("surface " + to_string(sw) + "x" + to_string(sh));
+
+  let t0 = time::now_millis();
+  var a = match app::new(sw, sh, "") {
+    Ok(x) => { x }
+    Err(e) => {
+      log_line("database failed: " + e.code + " " + e.message);
+      draw_failure(sw, sh, e.code, e.message);
+      return;
+    }
+  };
+  let loaded = time::now_millis() - t0;
+  log_line("loaded " + to_string(a.db.idx.count) + " entries in " + to_string(loaded) + "ms (from_asset=" + to_string(a.db.idx.from_asset) + ")");
+
+  // Back presses belong to the app: from the entry view they close the entry, from the list they
+  // close the app. Without this the wrapper's back would close the app from anywhere.
+  router::own_back();
+
+  var canvas = gfx::new_canvas(sw as int32, sh as int32);
+  var kb_up = false;
+  var was_open = false;
+  while true {
+    if a.kb && !kb_up {
+      android::keyboard_show();
+      kb_up = true;
+    }
+    if a.kb {
+      // the system keyboard's text is the query: set_query keeps it lower case and re-searches
+      app::set_query(&mut a, android::keyboard_text());
+    }
+    if a.open && !was_open {
+      // an entry replaces the search box, so the keyboard goes away
+      if kb_up { android::keyboard_hide(); kb_up = false; }
+      a.kb = false;
+    }
+    was_open = a.open;
+
+    let evs = touch::poll();
+    var i: uint64 = 0;
+    while i < evs.len() {
+      let e = evs[i];
+      app::on_touch(&mut a, e.kind, e.x, e.y);
+      i += 1;
+    }
+
+    if router::poll_back() {
+      if a.open {
+        app::close_entry(&mut a);
+      } else {
+        router::exit();
+      }
+    }
+
+    app::draw(&mut a, &mut canvas);
+    present(sw, sh);
+    unsafe { ruu_gfx_sleep(16); }
+  }
+}

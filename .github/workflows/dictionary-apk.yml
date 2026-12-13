@@ -1,0 +1,133 @@
+name: Dictionary APK
+
+# Builds the signed RELEASE APK for apps/dictionary and uploads it as an artifact.
+#
+# The delivery signing key never leaves CI: it is the RUU_KEYSTORE_JSON secret the emulator
+# workflows already use. This job writes it to ~/.ruu/keystore/debug.json (the builder's default
+# keystore path), picks the alias that holds the delivery certificate - 'release' when the keystore
+# has it, otherwise the first alias it does have, printed so the log says which - and builds.
+#
+# It also proves the packaged data is really in the APK rather than trusting the build log: the
+# two JSON files the app reads at run time have to be listed in the zip, and the build itself
+# checks both directions of the assets/ packaging (build_android.js verifyProjectAssets).
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'apps/dictionary/**'
+      - 'compiler/stdruu/asset.ruu'
+      - 'compiler/backend/apk/**'
+      - '.github/workflows/dictionary-apk.yml'
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig 0.17.1
+        run: |
+          set -euo pipefail
+          curl -fsSL -o zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+          tar xf zig.tar.xz
+          zig="$PWD/zig-x86_64-linux-0.17.1/zig"
+          v="$("$zig" version)"
+          if [ "$v" != "0.17.1" ]; then
+            echo "::error::the tarball installed zig $v, but this job pins 0.17.1"
+            exit 1
+          fi
+          echo "zig $v"
+          echo "RUU_ZIG=$zig" >> "$GITHUB_ENV"
+
+      - name: Build the database from the pinned public-domain source
+        run: |
+          set -euo pipefail
+          # The source is pinned by hash: if the conversion upstream changes, this fails instead of
+          # shipping a dictionary nobody has looked at. The hash is the one in assets/SOURCE.md.
+          curl -fsSL -o "$RUNNER_TEMP/webster.json" \
+            https://raw.githubusercontent.com/matthewreagan/WebstersEnglishDictionary/master/dictionary.json
+          echo "05f8e3cfe24a22f0e1d512389d21fde91b65149cc6f53b90bde42c2672665e97  $RUNNER_TEMP/webster.json" | sha256sum -c -
+          node apps/dictionary/tools/build_data.mjs "$RUNNER_TEMP/webster.json" apps/dictionary/assets
+          echo "039d62ccaa058aa970e1d237240d4867dbccc4c2d24d933fa784fb63a22030f0  apps/dictionary/assets/dictionary.json" | sha256sum -c -
+          echo "7da0a59f5f4b014fcb86652dc5423fb9dcf1ded9e515a028a08b95b6dfeb04a2  apps/dictionary/assets/definitions.ndjson" | sha256sum -c -
+
+      - name: The database the app ships is coherent
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const idx = JSON.parse(fs.readFileSync("apps/dictionary/assets/dictionary.json", "utf8"));
+            const defs = fs.statSync("apps/dictionary/assets/definitions.ndjson").size;
+            console.log(`index: ${idx.count} entries, source "${idx.source}", licence "${idx.license}"`);
+            console.log(`index bytes ${fs.statSync("apps/dictionary/assets/dictionary.json").size}, definitions bytes ${defs}`);
+            const words = idx.words.split("\n").length;
+            const offs = idx.offsets.split("\n").length;
+            if (words !== idx.count || offs !== idx.count) throw new Error(`index disagrees with itself: ${words} words, ${offs} offsets, count ${idx.count}`);
+          '
+
+      - name: Tests (the app against the real database, and the asset bridge)
+        run: |
+          set -euo pipefail
+          node bin/ruu.js test apps/dictionary/tests.ruu --fs-root=. --cap=env --test-steps=1000000000 --test-timeout-ms=120000
+          node --test tests/android_asset.test.js tests/apk_assets.test.js
+
+      - name: Use the delivery signing key
+        run: |
+          set -euo pipefail
+          if [ -z "${{ secrets.RUU_KEYSTORE_JSON }}" ]; then
+            echo "::error::RUU_KEYSTORE_JSON is empty: a release APK cannot be signed without the delivery key, and this build will not sign one with a throwaway key"
+            exit 1
+          fi
+          mkdir -p ~/.ruu/keystore
+          printf '%s' '${{ secrets.RUU_KEYSTORE_JSON }}' > ~/.ruu/keystore/debug.json
+          chmod 600 ~/.ruu/keystore/debug.json
+          node -e '
+            const fs = require("fs");
+            const k = JSON.parse(fs.readFileSync(process.env.HOME + "/.ruu/keystore/debug.json", "utf8"));
+            const aliases = Object.keys(k.keys ?? {});
+            if (aliases.length === 0) { console.error("::error::the keystore holds no keys"); process.exit(1); }
+            const alias = aliases.includes("release") ? "release" : aliases[0];
+            console.log(`keystore aliases: ${aliases.join(", ")}; signing with "${alias}"`);
+            fs.appendFileSync(process.env.GITHUB_ENV, `RUU_KEY_ALIAS=${alias}\n`);
+          '
+
+      - name: Build the release APK
+        run: |
+          set -euo pipefail
+          node bin/ruu.js build android apps/dictionary/main.ruu \
+            --package=dev.ruu.dictionary --name="Ruu Dictionary" \
+            --type=release-apk --version-code=1 --version-name=1.0.0 \
+            --key-alias="$RUU_KEY_ALIAS" --out=out
+          ls -la out
+          sha256sum out/*.apk | tee "$RUNNER_TEMP/apk.sha256"
+
+      - name: The packaged database is really in the APK
+        run: |
+          set -euo pipefail
+          apk=$(ls out/*.apk)
+          unzip -l "$apk" | tee "$RUNNER_TEMP/apk-entries.txt"
+          for want in assets/dictionary.json assets/definitions.ndjson; do
+            if ! grep -q " $want\$" "$RUNNER_TEMP/apk-entries.txt"; then
+              echo "::error::$want is not in the APK, so the app would start with no database"
+              exit 1
+            fi
+          done
+          # and nothing that is not ours: every assets/ entry came from apps/dictionary/assets
+          grep ' assets/' "$RUNNER_TEMP/apk-entries.txt" | awk '{print $4}' | sort > "$RUNNER_TEMP/in-apk.txt"
+          (cd apps/dictionary/assets && find . -type f | sed 's|^\./|assets/|' | sort) > "$RUNNER_TEMP/on-disk.txt"
+          if ! diff -u "$RUNNER_TEMP/on-disk.txt" "$RUNNER_TEMP/in-apk.txt"; then
+            echo "::error::the APK's assets and the project's assets differ"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RuuDictionary-release-apk
+          path: |
+            out/*.apk
+            out/*.sha256

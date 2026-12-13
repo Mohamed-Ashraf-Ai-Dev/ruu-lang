@@ -548,6 +548,64 @@ export const BUILD_ASSETS = {
   gate: { name: 'assets/ruu_gate', text: 'report gate requested at build time\n' },
 };
 
+// A project's own files, packaged: every file under `assets/` beside the entry .ruu ships as
+// `assets/<the same relative path>` inside the APK, and the program reads it at run time with
+// `asset::read(name)` (compiler/stdruu/asset.ruu). Before this existed a project had no way to
+// ship a data file at all: the only things in assets/ were the build's own markers below, and
+// the only asset reads the wrapper could do were those markers by name. A dictionary, a game
+// with levels, an app with its own font - all of them had to bake their data into .ruu source.
+//
+// A name the wrapper reserves is refused rather than shadowed: an asset called ruu_gate would
+// make the wrapper think a report-gate build was requested.
+export function projectAssets(assetsDir) {
+  if (!existsSync(assetsDir)) return [];
+  const reserved = new Set([...Object.values(BUILD_ASSETS).map((a) => a.name.replace(/^assets\//, '')), 'ruu_widget_ids']);
+  const out = [];
+  const walk = (dir, rel) => {
+    const here = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const e of here) {
+      const abs = join(dir, e.name);
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) { walk(abs, r); continue; }
+      if (!e.isFile()) throw new Error(`assets/${r} is not a regular file: the build packages files and directories, and a symlink or socket here would ship something other than what is on disk`);
+      if (reserved.has(r)) throw new Error(`assets/${r} collides with a name the wrapper reserves (${[...reserved].join(', ')}); rename the file`);
+      out.push({ name: `assets/${r}`, data: readFileSync(abs) });
+    }
+  };
+  walk(assetsDir, '');
+  return out;
+}
+
+// The AAB's half of the same thing: the base module is where bundletool looks for assets/, so the
+// project's files land at base/assets/<same path>. It is a function rather than a loop inside
+// buildAab because the APK list and the AAB payload are assembled in two different places in this
+// file and have drifted before; a writer that maps names itself is a writer that can map them
+// differently.
+export function aabAssetPayload(assets) {
+  return assets.map((a) => ({ name: `base/${a.name}`, data: a.data }));
+}
+
+// Both directions, on the entries that are about to be written:
+//   a file in assets/ that did not reach the package is a failure, and
+//   a packaged assets/ name that did not come from assets/ is a failure.
+// The build's own markers are the only exceptions, and they are named here rather than inferred,
+// so a new marker added without listing it fails this check instead of passing silently.
+export function verifyProjectAssets(entries, assetsDir, prefix = 'assets/') {
+  const fromProject = new Set(projectAssets(assetsDir).map((e) => e.name));
+  const inPackage = new Set(entries.filter((e) => e.name.startsWith(prefix)).map((e) => e.name.slice(prefix.length)));
+  const own = new Set([...Object.values(BUILD_ASSETS).map((a) => a.name.replace(/^assets\//, '')), 'ruu_widget_ids']);
+  const missing = [...fromProject].map((n) => n.replace(/^assets\//, '')).filter((n) => !inPackage.has(n));
+  const extra = [...inPackage].filter((n) => !fromProject.has(`assets/${n}`) && !own.has(n));
+  if (missing.length || extra.length) {
+    const lines = [
+      ...missing.map((n) => `${prefix}${n} is on disk but not in the package`),
+      ...extra.map((n) => `${prefix}${n} is in the package but not on disk`),
+    ];
+    throw new Error(`assets are not packaged as they are on disk: ${lines.join('; ')}`);
+  }
+  return { count: fromProject.size };
+}
+
 // The manifest a build declares, as one object both writers read: the APK's binary AXML writer
 // (axml.js writeManifest) and the AAB's protobuf one (proto.js writeManifestPb).
 //
@@ -639,6 +697,13 @@ export async function buildAndroid(opts) {
   const avail = backend.available();
   if (!avail.ok) throw new Error(`backend 'llvm' is not available here: ${avail.reason}`);
   const buildCtx = await projectFor(appFile);
+  // A project's own files: `assets/` beside the entry program.
+  const assetsDir = join(dirname(appFile), 'assets');
+  const projectAssetEntries = projectAssets(assetsDir);
+  if (projectAssetEntries.length) {
+    const bytes = projectAssetEntries.reduce((n, e) => n + e.data.length, 0);
+    log?.(`assets: ${projectAssetEntries.length} file(s), ${bytes} bytes from ${assetsDir}`);
+  }
   const programModules = loadFile(appFile, buildCtx).modules;
   const capErrs = await capabilityErrors(appFile, programModules);
   if (capErrs.length) throw new Error(capErrs.join('\n'));
@@ -771,7 +836,7 @@ export async function buildAndroid(opts) {
   if (bad.length) throw new Error(`the generated manifest would not work on a device:\n  ${bad.join('\n  ')}`);
   const manifest = writeManifest(resolved);
 
-  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log, splash, resources: resEntries, resourceIds: resTable?.ids ?? null, widget: widgetOn ? { ids: widgetIds, entries: resEntries, files: widgetFiles(widgetIds) } : null });
+  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log, assets: projectAssetEntries, assetsDir, splash, resources: resEntries, resourceIds: resTable?.ids ?? null, widget: widgetOn ? { ids: widgetIds, entries: resEntries, files: widgetFiles(widgetIds) } : null });
 
   const entries = [{ name: 'AndroidManifest.xml', data: manifest, align: 4 }];
   entries.push({ name: 'classes.dex', data: dex, align: 4 });
@@ -793,6 +858,9 @@ export async function buildAndroid(opts) {
     }
   }
   for (const s of soFiles) entries.push({ name: `lib/${s.abi}/libprogram.so`, data: s.contents, align: 16384 });
+  for (const a of projectAssetEntries) entries.push(a);
+  const assetCheck = verifyProjectAssets(entries, assetsDir);
+  if (assetCheck.count) log?.(`assets: ${assetCheck.count} file(s) packaged and checked in both directions`);
 
   const { zip, cdStart, cdEnd } = writeZip(entries);
 
@@ -852,7 +920,7 @@ export function resourcePbEntries(resources, ids) {
   return out;
 }
 
-function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log, splash = null, resources = [], resourceIds = null, widget = null }) {
+function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log, splash = null, resources = [], resourceIds = null, widget = null, assets = [], assetsDir = null }) {
   const manifestPb = writeManifestPb(spec);
   const payload = [
     { name: 'BundleConfig.pb', data: bundleConfigPb() },
@@ -880,7 +948,18 @@ function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, k
       payload.push({ name: 'base/assets/ruu_widget_ids', data: Buffer.from(`layout ${widget.ids.layout}\ntext ${widget.ids.text}\n`) });
     }
   }
+  // The project's own files, in the base module, so every APK bundletool builds from this
+  // bundle carries them at the same assets/ path the APK build writes.
+  for (const a of aabAssetPayload(assets)) payload.push(a);
   for (const s of sos) payload.push({ name: `base/lib/${s.abi}/libprogram.so`, data: s.contents });
+  // The same both-directions check the APK path runs, against the AAB's own names. Without this
+  // the two writers could disagree and only the APK would notice: an AAB whose base module lost the
+  // data would install and then fail on a device, which looks like the app's fault and not the
+  // build's.
+  if (assetsDir) {
+    const aabCheck = verifyProjectAssets(payload, assetsDir, 'base/assets/');
+    if (aabCheck.count) log?.(`assets: ${aabCheck.count} file(s) in the AAB base module, checked in both directions`);
+  }
   const ksPath = keystorePath ?? keystoreDefaultPath();
   const alias = keyAlias ?? 'release';
   if (!existsSync(ksPath)) throw new Error(`release-aab needs a signing key: no keystore at ${ksPath}. Run \`ruu keygen --out=${ksPath} --alias=${alias} --cn="Your Name"\` or pass --keystore/--key-alias/--keystore-pass-file`);

@@ -1,0 +1,3 @@
+# host_render.ruu writes its frames here (P3 PPM, ~7.5 MB each); the three that are worth keeping
+# live in screens/ as PNGs.
+out/
