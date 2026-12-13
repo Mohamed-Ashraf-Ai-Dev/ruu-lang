@@ -1,0 +1,17 @@
+// `?` consumes the wrapper: the Ok edge reads the payload out and the box is dead at that point.
+// A scalar payload lives INSIDE the box, so the order matters - the load must happen before the free.
+// Before the fix this leaked 1.00 block / 16.00 B a call with zero frees in the callee.
+fn r(i: int64) -> Result<int64> { return core::ok(i); }
+fn step(i: int64) -> Result<int64> {
+  let v = r(i)?;
+  return core::ok(v);
+}
+fn main() {
+  var k: int64 = 0;
+  var acc: int64 = 0;
+  while k < CALLS {
+    match step(k) { Ok(v) => { acc = acc + v; } Err(e) => {} }
+    k += 1;
+  }
+  print(to_string(acc));
+}
