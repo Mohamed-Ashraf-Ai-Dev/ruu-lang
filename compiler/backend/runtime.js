@@ -2688,7 +2688,13 @@ function jsonParse(text) {
         if (e === 'u') {
           const hex = text.slice(i + 1, i + 5);
           if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail('bad \\u escape');
-          out += String.fromCharCode(parseInt(hex, 16));
+          // A \u0000 escape is a NUL character, and a Ruu string cannot hold one: it is
+          // NUL-terminated on every compiled backend. This parser and std/json.js are two copies of
+          // the same grammar and both have to refuse it, or the js backend answers differently from
+          // the interpreter it is supposed to match.
+          const cp = parseInt(hex, 16);
+          if (cp === 0) fail('a NUL character cannot be stored in a string');
+          out += String.fromCharCode(cp);
           i += 5;
           continue;
         }

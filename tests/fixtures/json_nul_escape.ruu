@@ -1,0 +1,26 @@
+// A \u0000 escape in a JSON string is a NUL character, and a Ruu string cannot hold one.
+//
+// The llvm parser refused it and the interpreter and js accepted it, so one document parsed on two
+// backends and did not on two - the same one-rule-three-behaviours shape as binary::to_utf8, one
+// stage further from the runtime. Found while checking whether the NUL contract left a trap on a
+// second path; it was not a trap, it was a fifth copy of the same disagreement.
+//
+// The row prints the error code and whether the message is the shared sentence, not the offset: the
+// three parsers count positions in their own way, and pinning an offset would pin an implementation
+// detail instead of the contract.
+fn main() -> int32 {
+  match json::parse("{{\"a\":\"\\u0000\"}}") {
+    Result::Ok(v) => { print("parsed"); }
+    Result::Err(e) => {
+      let starts = string::starts_with(e.message, "a NUL character cannot be stored in a string");
+      print(e.code + " " + to_string(starts));
+    }
+  }
+  // The same document without the escape parses, so the row above is about the NUL and not about
+  // JSON strings in general.
+  match json::parse("{{\"a\":\"ok\"}}") {
+    Result::Ok(v) => { print("parsed"); }
+    Result::Err(e) => { print(e.code); }
+  }
+  return 0;
+}

@@ -128,7 +128,13 @@ function parse(text) {
         if (e === 'u') {
           const hex = text.slice(i + 1, i + 5);
           if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail('bad \\u escape');
-          out += String.fromCharCode(parseInt(hex, 16));
+          // A \u0000 escape is a NUL character, and a Ruu string cannot hold one: it is
+          // NUL-terminated on every compiled backend, so accepting it here would produce a string the
+          // other three runtimes cannot represent. The llvm parser refused it and this one accepted
+          // it, which is the same one-rule-three-behaviours shape binary::to_utf8 had.
+          const cp = parseInt(hex, 16);
+          if (cp === 0) fail('a NUL character cannot be stored in a string');
+          out += String.fromCharCode(cp);
           i += 5;
           continue;
         }

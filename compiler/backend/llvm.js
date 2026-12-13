@@ -5920,9 +5920,9 @@ export class Generator {
   // A UTF-8 string literal as a private global, escaped the way LLVM's c"..." form wants.
   stringGlobal(s) {
     // Strings are NUL-terminated C strings here, so a literal with an embedded NUL would be silently
-    // cut short (and an fs path built from it would name a different file). Refuse it, as
-    // io::read_line and fs::read_text already refuse NUL input.
-    if (s.includes('\0')) throw new UnsupportedByBackend('llvm', null, 'a string literal holds a NUL byte (\\u{0}), which a string cannot hold in the llvm and wasm backends');
+    // cut short (and an fs path built from it would name a different file). That literal never
+    // reaches here: the front end refuses it (checker.js, E0902) before any backend runs, and there
+    // is deliberately no copy of that check in codegen - one rule, one message, one place.
     const hit = this.strings.get(s);
     if (hit) return hit;
     const bytes = Buffer.from(s, 'utf8');
@@ -9197,7 +9197,9 @@ FnGen.prototype.exprInner = function (e) {
     }
     case 'BoolLit': return new V('i1', e.value ? '1' : '0', 'bool', e.ty);
     case 'StringLit':
-      if (e.value.includes('\0')) throw new UnsupportedByBackend('llvm', e, 'a string literal holds a NUL byte, which a string cannot hold in the llvm and wasm backends');
+      // No NUL check here: the front end refuses a NUL in a literal (checker.js, E0902) before any
+      // backend runs, so a codegen copy would be a second message for one rule that could drift and
+      // then disagree with the one people read. tests/nul_literal.test.js asserts all four routes.
       return new V('ptr', this.g.stringGlobal(e.value), 'string', e.ty);
     case 'Interp': {
       // "a={x}": text parts become string globals; expr parts render through the same
@@ -15444,7 +15446,7 @@ static char* js_string(JsP* p) {
           uint32_t lo;
           if (js_hex4(p->t + p->i + 2, &lo) && lo >= 0xDC00 && lo <= 0xDFFF) { u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00); p->i += 6; }
         }
-        if (u == 0) return js_fail(p, "unsupported: a NUL character in a string is not in the llvm and wasm backends");
+        if (u == 0) return js_fail(p, "a NUL character cannot be stored in a string");
         if (u >= 0xD800 && u <= 0xDFFF) return js_fail(p, "unsupported: a lone surrogate in a string is not in the llvm and wasm backends");
         js_utf8_put(&b, u);
         continue;
