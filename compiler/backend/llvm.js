@@ -5382,6 +5382,10 @@ export class Generator {
         for (const n of [...f.extern.params, f.extern.ret]) if (typeof n === 'string' && n.startsWith('struct:')) this.cStructType(n.slice(7));
         const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : prim(n) }));
         this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : f.extern.ret === 'string' ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
+        // An extern "js" call carries its source position into the host import: a missing host
+        // function has to trap where the call is, the way the js runtime does, instead of throwing
+        // a bare JavaScript error with no file, line or column.
+        (this.wasmHostNames ??= new Set()).add(f.name);
         continue;
       }
       if (f.extern && !this.wasmExports) throw new UnsupportedByBackend('llvm', f, 'extern JS functions need a host: build with --backend=wasm (host imports) or --backend=js; the native llvm backend has none');
@@ -5438,6 +5442,10 @@ export class Generator {
         continue;
       }
       this.fnTypes.set(key, { name: this.mangle('ruuf', key), ret: { lty: retLty, ty: retTy }, params });
+      // An extern "js" fn is a host import on the wasm backend: its call sites carry the call's own
+      // file, line and column so a missing host function traps where the call is, the way the js
+      // runtime does. Marked here, where the signature the call site will read is registered.
+      if (f.extern && f.extern.abi !== 'C') (this.wasmHostNames ??= new Set()).add(key);
     }
     this.markDropParams(program, fns);
     if (!this.fnTypes.has('main')) throw new UnsupportedByBackend('llvm', program, 'the program has no main function');
@@ -5501,6 +5509,11 @@ export class Generator {
       ...(this.cStructTypes ? [...this.cStructTypes.values()].map((t) => t.def) : []),
       ...this.decls(),
       ...((this.exportList.length || this.externList.length) ? ['declare void @ruu_rt_flush()'] : []),
+      // The host cannot reach ruu_rt_trap itself (it is internal and noreturn), so a module with
+      // host imports exports one door to it. The host calls this when a host function is missing,
+      // and the trap then prints, unwinds and sets the exit code exactly like any other trap.
+      ...(this.externList.length ? [
+      ] : []),
       ...(this.gc ? ['declare void @ruu_gc_enter()', 'declare void @ruu_gc_leave()'] : []),
       ...this.externDecls,
       ...(this.cThunks ? [...this.cThunks.values()].map((t) => t.def) : []),
@@ -5658,7 +5671,7 @@ export class Generator {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(T.name)) throw new UnsupportedByBackend('llvm', f, `'${T.name}' is not a usable import name`);
       const id = 200 + this.externList.length;
       this.externList.push(ent);
-      this.externDecls.push(`declare ${T.ret === 'unit' ? 'void' : IMP[T.ret]} @ruu_imp_${T.name}(${T.params.map((t) => IMP[t]).join(', ')}) #${id}`,
+      this.externDecls.push(`declare ${T.ret === 'unit' ? 'void' : IMP[T.ret]} @ruu_imp_${T.name}(${[...T.params.map((t) => IMP[t]), 'ptr', 'i32', 'i32'].join(', ')}) #${id}`,
         `attributes #${id} = { "wasm-import-module"="ruu" "wasm-import-name"="${T.name}" }`);
     }
     const lines = ['entry:'];
@@ -5668,8 +5681,8 @@ export class Generator {
       if (t === 'int32' || t === 'uint32') { lines.push(`  %c${i} = trunc i64 %a${i} to i32`); return `i32 %c${i}`; }
       return `${IMP[t]} %a${i}`;
     }).join(', ');
-    const ps = sig.params.map((p, i) => `${p.lty} %a${i}`).join(', ');
-    const call = `@ruu_imp_${T.name}(${args})`;
+    const ps = [...sig.params.map((p, i) => `${p.lty} %a${i}`), 'ptr %__file', 'i32 %__line', 'i32 %__col'].join(', ');
+    const call = `@ruu_imp_${T.name}(${args ? args + ', ' : ''}ptr %__file, i32 %__line, i32 %__col)`;
     const rl = sig.ret.lty;
     if (T.ret === 'unit') lines.push(`  call void ${call}`, '  ret void');
     else {
@@ -10896,12 +10909,15 @@ FnGen.prototype.call = function (e) {
       }
       return `${p.lty} ${v.text}`;
     }).join(', ');
+    // An extern "js" wrapper takes the call's own file, line and column after its arguments, so the
+    // host import can report the call site rather than a JavaScript stack.
+    const callArgs = this.g.wasmHostNames?.has(t.fn) ? `${args ? args + ', ' : ''}ptr ${this.loc(e)}` : args;
     if (sig.ret.lty === 'void') {
-      this.ins(`  call void @${sig.name}(${args})`);
+      this.ins(`  call void @${sig.name}(${callArgs})`);
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
-    this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${callArgs})`);
     const rv = new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
     // A string this callee built belongs to the caller: every return in its body hands out a block
     // the callee built and nobody else holds (freshStringReturn), so the consumers that keep no

@@ -1456,7 +1456,9 @@ class Generator {
       const name = this.fnNames.get(t.fn);
       if (name) {
         const ext=this.env?.fns?.get(t.fn)?.node?.extern;
-        return `${name}(${args}${ext ? (args ? ', ' : '') + this.where(e.callee) : ''})`;
+        // The call's own position, not the callee's: an extern host call that fails has to report
+        // where the call is, the same column the interpreter and the wasm host report.
+        return `${name}(${args}${ext ? (args ? ', ' : '') + this.where(e) : ''})`;
       }
       if (CORE.has(t.fn)) return `R.coreCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e)})`;
       if (CRYPTO.has(t.fn)) return `R.cryptoCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
