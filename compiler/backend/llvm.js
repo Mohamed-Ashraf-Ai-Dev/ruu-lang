@@ -2948,12 +2948,23 @@ function freshFieldValue(g, v, depth) {
       }
       const vm = /^Vec<(.+)>$/.exec(rendered);
       if (!vm || !VEC_ELEM_SCALARS.has(vm[1].trim())) return false;
+      // A local bound once to a call that RETURNS a fresh Vec block (freshVecReturn): the local owns
+      // that block, so the field takes it exactly as it takes a Vec::new(). Without this,
+      // `let v = zeros(n); return T { data: v }` refused the whole return proof and every call
+      // retained the buffer: 4 blocks / 131,112 B a call on tests/tensor/vec_in_callee.ruu, which is
+      // the shape the tensor library has.
+      let callFresh = false;
+      if (decl && decl.init && decl.init.type === 'Call' && decl.init.callee?.type === 'Path'
+        && Array.isArray(decl.init.callee.segments)
+        && !decl.freeVecAtEnd && !decl.freeVecDeepAtEnd && !decl.freeStructAtEnd) {
+        callFresh = !!freshVecReturn(g, g.fnByName?.get(qkey(g, decl.init.callee.segments)), depth + 1);
+      }
       let binds = 0, fresh = false;
       const scan = (n) => {
         if (!n || typeof n !== 'object') return;
         if (Array.isArray(n)) { for (const x of n) scan(x); return; }
         if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(v.segments[0], n)) binds += 99; return; }
-        if ((n.type === 'Let' && n.name === v.segments[0])) { binds++; fresh = isFreshVecNewInit(n.init); }
+        if ((n.type === 'Let' && n.name === v.segments[0])) { binds++; fresh = isFreshVecNewInit(n.init) || callFresh; }
         for (const [k, x] of Object.entries(n)) {
           if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
           if (x && typeof x === 'object') scan(x);
