@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// store: the dictionary database, loaded at run time from JSON files that ship beside the program.
+//
+// Two files, both JSON, built by tools/build_data.mjs from the public-domain Webster's 1913 text:
+//
+//   dictionary.json     the index: source, licence, entry count, the sorted headwords as one
+//                       newline-separated JSON string, and the byte offset of each definition in
+//                       definitions.ndjson as another. Two big strings parse in 10 ms; an array
+//                       of 102,217 strings takes 28 seconds, which is why the index looks like
+//                       this (measured, see README).
+//   definitions.ndjson  one JSON string per line: definition i is the line at offset i. Read with
+//                       a byte range, so opening a word costs one small read and the 21 MB file
+//                       is never in memory.
+//
+// Where the files come from differs by target and this module is the only place that knows:
+// inside an Android app they are packaged in the APK and read with asset::read_range; on the host
+// (interpreter, or a native build for testing) they are files next to the program and read with
+// fs. The asset path answers asset::no_wrapper on the host, which is what selects the fallback.
+import asset;
+
+pub struct Index {
+  pub words: Vec<string>,
+  pub offsets: Vec<int64>,
+  pub source: string,
+  pub license: string,
+  pub count: uint64,
+  pub from_asset: bool,
+}
+
+pub struct Db {
+  pub idx: Index,
+  pub dir: string,
+}
+
+// The index, from the APK's assets when there is a wrapper, otherwise from `dir`.
+pub fn open(dir: string) -> Result<Db> {
+  var raw = "";
+  var from_asset = false;
+  match asset::read("dictionary.json") {
+    Ok(b) => {
+      from_asset = true;
+      raw = binary::to_utf8(b)?;
+    }
+    Err(e) => {
+      if e.code == "asset::no_wrapper" {
+        raw = fs::read_text(dir + "dictionary.json")?;
+      } else {
+        return core::err(e.code, e.message);
+      }
+    }
+  }
+  let doc = json::parse(raw)?;
+  let words_blob = core::unwrap_or(json::as_string(json::get(core::clone(&doc), "words") ?? json::null()), "");
+  let offs_blob = core::unwrap_or(json::as_string(json::get(core::clone(&doc), "offsets") ?? json::null()), "");
+  let source = core::unwrap_or(json::as_string(json::get(core::clone(&doc), "source") ?? json::null()), "");
+  let license = core::unwrap_or(json::as_string(json::get(core::clone(&doc), "license") ?? json::null()), "");
+  let words = string::lines(words_blob);
+  let offs_text = string::lines(offs_blob);
+  if words.len() != offs_text.len() {
+    return core::err("store::bad_index", "the index has " + to_string(words.len()) + " headwords and " + to_string(offs_text.len()) + " offsets");
+  }
+  var offsets: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < offs_text.len() {
+    match string::parse_int(offs_text[i]) {
+      Ok(v) => { offsets.push(v); }
+      Err(e) => { return core::err("store::bad_index", "offset " + to_string(i) + " is not a number: '" + offs_text[i] + "'"); }
+    }
+    i += 1;
+  }
+  let count = words.len() as uint64;
+  return core::ok(Db { idx: Index { words: words, offsets: offsets, source: source, license: license, count: count, from_asset: from_asset }, dir: dir });
+}
+
+// The first index whose word is >= `q`. The word list is sorted, so this is 17 comparisons.
+pub fn lower_bound(idx: &Index, q: string) -> uint64 {
+  var lo: uint64 = 0;
+  var hi: uint64 = idx.words.len();
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2;
+    if idx.words[mid] < q { lo = mid + 1; } else { hi = mid; }
+  }
+  return lo;
+}
+
+pub fn word_at(idx: &Index, i: int64) -> string {
+  if i < 0 || (i as uint64) >= idx.words.len() { return ""; }
+  return idx.words[i as uint64];
+}
+
+fn read_definition(db: &Db, off: int64, len: int64) -> Result<string> {
+  var raw: bytes = binary::zero(0);
+  match asset::read_range("definitions.ndjson", off, len) {
+    Ok(b) => { raw = b; }
+    Err(e) => {
+      if e.code == "asset::no_wrapper" {
+        raw = fs::read_range(db.dir + "definitions.ndjson", off, len)?;
+      } else {
+        return core::err(e.code, e.message);
+      }
+    }
+  }
+  let frag = binary::to_utf8(raw)?;
+  let doc = json::parse(frag)?;
+  return core::ok(core::unwrap_or(json::as_string(doc), ""));
+}
+
+// The definition of entry i, read by byte range: one small read, whatever the file's size.
+pub fn definition(db: &Db, i: int64) -> Result<string> {
+  let n = db.idx.offsets.len();
+  if i < 0 || (i as uint64) >= n { return core::err("store::bad_index", "entry " + to_string(i) + " is out of range"); }
+  let off = db.idx.offsets[i as uint64];
+  if (i as uint64) + 1 < n {
+    let next = db.idx.offsets[(i as uint64) + 1];
+    return read_definition(db, off, next - off);
+  }
+  // The last entry runs to the end of the file, which the wrapper reads with -1.
+  return read_definition(db, off, 0 - 1);
+}

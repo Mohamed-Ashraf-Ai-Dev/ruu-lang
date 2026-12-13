@@ -526,7 +526,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     + "torch immersive media jobsvc biometric call_screen "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close "
-    + "loc video tts contacts sms biokey shortcut widget app_icon app_icon_rgba apps_list app_apk call";
+    + "loc video tts contacts sms biokey shortcut widget app_icon app_icon_rgba apps_list app_apk call asset";
 
   // The sha256 of the APK this process is running from, computed once from the installed file. It is
   // the one identity a device run cannot get wrong: the script reads the same number off the
@@ -1312,6 +1312,79 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         } catch (Throwable t) { out = id + " error " + t.getClass().getName(); }
         atomicWrite("chan_resp.txt", out);
       }, "ruu-gps").start();
+      return;
+    }
+    // The app's own packaged files. `assets/` in the APK is written by the build from the
+    // project's assets/ directory (build_android.js projectAssets), and this service is the only
+    // way a program can read it: Android hands the bytes to Java, and Java hands them back as a
+    // file in the app directory that Ruu's fs can open. Payload is `name` for the whole file, or
+    // `name offset length` for a byte range, which is how a large data file is read without
+    // loading it. The reply carries the file name and the byte count, so the caller never has to
+    // guess either. A missing asset is `error not_found <name>`, not an empty file.
+    if (svc.equals("asset")) {
+      new Thread(() -> {
+        String out;
+        java.io.InputStream in = null;
+        java.io.FileOutputStream fo = null;
+        try {
+          String[] a = rest.trim().split(" +");
+          String name = a.length > 0 ? a[0] : "";
+          if (name.length() == 0 || name.contains("..") || name.startsWith("/")) {
+            out = id + " error bad_name " + (name.length() == 0 ? "(empty)" : name);
+          } else {
+            long off = 0;
+            long want = -1;
+            if (a.length >= 3) { off = Long.parseLong(a[1]); want = Long.parseLong(a[2]); }
+            if (off < 0 || want == 0 || (want < -1)) {
+              out = id + " error bad_range " + off + " " + want;
+            } else {
+              in = getAssets().open(name);
+              long skipped = 0;
+              while (skipped < off) {
+                long n = in.skip(off - skipped);
+                if (n <= 0) break;
+                skipped += n;
+              }
+              if (skipped < off) {
+                in.close(); in = null;
+                out = id + " error short " + skipped + " of " + off;
+              } else {
+                String fn = "asset_" + id.replace('.', '_') + ".bin";
+                fo = new java.io.FileOutputStream(new java.io.File(dir, fn));
+                byte[] buf = new byte[65536];
+                long total = 0;
+                while (true) {
+                  if (want >= 0 && total >= want) break;
+                  int cap = buf.length;
+                  if (want >= 0 && want - total < cap) cap = (int) (want - total);
+                  int n = in.read(buf, 0, cap);
+                  if (n <= 0) break;
+                  fo.write(buf, 0, n);
+                  total += n;
+                }
+                fo.close(); fo = null;
+                in.close(); in = null;
+                if (want >= 0 && total < want) {
+                  // a short read leaves no file behind: an error reply must not hand the caller
+                  // something to clean up, and the Ruu side only deletes a file it was told about
+                  new java.io.File(dir, fn).delete();
+                  out = id + " error short " + total + " of " + want;
+                } else {
+                  out = id + " ok " + fn + " " + total;
+                }
+              }
+            }
+          }
+        } catch (java.io.FileNotFoundException f) {
+          out = id + " error not_found " + rest.trim();
+        } catch (Throwable t) {
+          out = id + " error " + reason(t);
+        } finally {
+          try { if (fo != null) fo.close(); } catch (Throwable ignored) { }
+          try { if (in != null) in.close(); } catch (Throwable ignored) { }
+        }
+        atomicWrite("chan_resp.txt", out);
+      }, "ruu-asset").start();
       return;
     }
     if (svc.equals("notify")) {

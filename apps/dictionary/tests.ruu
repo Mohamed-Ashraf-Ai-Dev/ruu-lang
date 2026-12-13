@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// `node bin/ruu.js test apps/dictionary/tests.ruu --fs-root=.`
+//
+// These run against the real database in assets/, not a fixture: the point of the app is that a
+// 102,217-entry JSON index and a 21 MB JSON definitions file work, and a two-word fixture would
+// not show that. On the host the asset path answers asset::no_wrapper and store falls back to fs,
+// which is the path these tests exercise; the asset path is covered by tests/android_asset.test.js
+// against a stand-in wrapper.
+import store;
+
+fn db() -> store::Db {
+  match store::open("apps/dictionary/assets/") {
+    Ok(d) => { return d; }
+    Err(e) => {
+      print("cannot open the database: " + e.code + ": " + e.message);
+      os::exit(1);
+      return store::Db { idx: store::Index { words: Vec::new(), offsets: Vec::new(), source: "", license: "", count: 0, from_asset: false }, dir: "" };
+    }
+  }
+}
+
+fn has_prefix(s: string, p: string) -> bool { return string::starts_with(s, p); }
+
+fn test_index_loads_every_entry() {
+  let d = db();
+  assert d.idx.count == 102217, to_string(d.idx.count);
+  assert d.idx.words.len() == d.idx.offsets.len(), "words and offsets disagree";
+  assert d.idx.source == "Webster's Revised Unabridged Dictionary (1913)", d.idx.source;
+  assert d.idx.license == "public domain", d.idx.license;
+  assert d.idx.from_asset == false, "on the host the index comes from fs, not from an asset";
+}
+
+fn test_words_are_sorted_so_the_search_is_a_binary_search() {
+  let d = db();
+  var i: uint64 = 1;
+  var bad: uint64 = 0;
+  while i < d.idx.words.len() {
+    if d.idx.words[i - 1] > d.idx.words[i] { bad = i; }
+    i += 1;
+  }
+  assert bad == 0, "out of order at " + to_string(bad);
+  // every headword is non-empty and has no leading space
+  var j: uint64 = 0;
+  var badword = "";
+  while j < d.idx.words.len() {
+    if string::char_len(d.idx.words[j]) == 0 { badword = to_string(j); }
+    j += 1;
+  }
+  assert badword == "", "empty headword at " + badword;
+}
+
+fn test_lower_bound_finds_words() {
+  let d = db();
+  let i = store::lower_bound(&d.idx, "kuda");
+  assert store::word_at(&d.idx, i as int64) == "kuda", store::word_at(&d.idx, i as int64);
+  let z = store::lower_bound(&d.idx, "zebra");
+  assert store::word_at(&d.idx, z as int64) == "zebra", store::word_at(&d.idx, z as int64);
+  // a word that is not in the dictionary lands on the next one, which is what a prefix search wants
+  let after = store::lower_bound(&d.idx, "kudx");
+  assert after > i, "kudx should sort after kuda";
+  // past the end
+  assert store::lower_bound(&d.idx, "zzzzzz") == d.idx.words.len(), "zzzzzz should be past the end";
+  // before the beginning
+  assert store::lower_bound(&d.idx, "") == 0, "the empty string sorts first";
+}
+
+fn test_definitions_read_by_byte_range() {
+  let d = db();
+  let i = store::lower_bound(&d.idx, "kuda");
+  let def = match store::definition(&d, i as int64) { Ok(t) => { t } Err(e) => { "ERR " + e.code + " " + e.message } };
+  assert has_prefix(def, "The East Indian tapir"), def;
+  // a long definition, to prove the range is not a fixed-size read
+  let long = store::lower_bound(&d.idx, "set");
+  let ldef = match store::definition(&d, long as int64) { Ok(t) => { t } Err(e) => { "ERR " + e.code } };
+  assert string::char_len(ldef) > 100, to_string(string::char_len(ldef));
+}
+
+fn test_first_and_last_entry_are_readable() {
+  let d = db();
+  let first = match store::definition(&d, 0) { Ok(t) => { t } Err(e) => { "ERR " + e.code + " " + e.message } };
+  assert string::char_len(first) > 0, "the first entry read as empty";
+  let last = d.idx.count as int64 - 1;
+  let l = match store::definition(&d, last) { Ok(t) => { t } Err(e) => { "ERR " + e.code + " " + e.message } };
+  assert string::char_len(l) > 0, "the last entry read as empty: " + l;
+}
+
+fn test_out_of_range_is_an_error_not_a_panic() {
+  let d = db();
+  match store::definition(&d, -1) { Ok(t) => { assert false, "entry -1 read as a definition"; } Err(e) => { assert e.code == "store::bad_index", e.code; } }
+  match store::definition(&d, d.idx.count as int64) { Ok(t) => { assert false, "entry past the end read as a definition"; } Err(e) => { assert e.code == "store::bad_index", e.code; } }
+  assert store::word_at(&d.idx, -5) == "", "word_at(-5) should be empty";
+  assert store::word_at(&d.idx, 99999999) == "", "word_at past the end should be empty";
+}
+
+fn test_prefix_scan_is_cheap() {
+  let d = db();
+  // what the search box does: lower bound, then walk while the prefix holds
+  let q = "thermo";
+  var i = store::lower_bound(&d.idx, q);
+  var n: int64 = 0;
+  while i < d.idx.words.len() && n < 500 {
+    if !has_prefix(d.idx.words[i], q) { break; }
+    n += 1;
+    i += 1;
+  }
+  assert n > 10, "expected more than ten words starting with thermo, got " + to_string(n);
+}

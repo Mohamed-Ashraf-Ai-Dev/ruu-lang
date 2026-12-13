@@ -1,0 +1,391 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// app: the dictionary's screens and behaviour, with nothing Android in it.
+//
+// Everything the phone does that is not drawing lives in main.ruu (the surface, the keyboard, the
+// back button, the frame loop). This file owns the state, the search, the layout and the pixels, so
+// the same code runs on the host and renders to a PPM (host_render.ruu) exactly as it does on the
+// device. That is how the screens were checked without a phone.
+import gfx;
+import store;
+
+pub const PAPER: uint32 = 0xF7F5EFFF;
+pub const CARD: uint32 = 0xFFFFFFFF;
+pub const INK: uint32 = 0x1C1A18FF;
+pub const MUTED: uint32 = 0x78746CFF;
+pub const RULE: uint32 = 0xDDD8CCFF;
+pub const ACCENT: uint32 = 0x8C3C28FF;
+pub const ON_ACCENT: uint32 = 0xFFF6F0FF;
+
+pub struct App {
+  pub db: store::Db,
+  pub query: string,
+  pub matches: Vec<int64>,
+  pub scroll: int64,
+  pub open: bool,
+  pub entry_word: string,
+  pub entry_lines: Vec<string>,
+  pub entry_scroll: int64,
+  pub w: int64,
+  pub h: int64,
+  pub u: int64,
+  pub kb: bool,
+  pub dragging: bool,
+  pub drag_y: int64,
+  pub drag_total: int64,
+  pub notice: string,
+}
+
+// ---- geometry ------------------------------------------------------------------------------
+
+// One unit is the text scale: everything is a multiple of it, so the layout is the same shape at
+// any surface size. 180 logical pixels wide is the smallest a phone reports.
+fn unit_for(w: int64) -> int64 {
+  var u = w / 180;
+  if u < 2 { u = 2; }
+  if u > 10 { u = 10; }
+  return u;
+}
+
+pub fn pad(a: &App) -> int64 { return 3 * a.u; }
+pub fn header_h(a: &App) -> int64 { return 14 * a.u; }
+pub fn search_y(a: &App) -> int64 { return 17 * a.u; }
+pub fn search_h(a: &App) -> int64 { return 11 * a.u; }
+pub fn list_y(a: &App) -> int64 { return 31 * a.u; }
+pub fn row_h(a: &App) -> int64 { return 9 * a.u; }
+pub fn back_w(a: &App) -> int64 { return 22 * a.u; }
+pub fn back_h(a: &App) -> int64 { return 10 * a.u; }
+pub fn line_h(a: &App) -> int64 { return 10 * a.u; }
+pub fn list_h(a: &App) -> int64 { return a.h - list_y(a) - a.u; }
+
+// 102217 -> 102,217: a dictionary's entry count is read at a glance or not at all.
+pub fn thousands(n: uint64) -> string {
+  let digits = to_string(n);
+  let len = string::char_len(digits);
+  var out = "";
+  var i: uint64 = 0;
+  while i < len {
+    let at = len - i;
+    let ch = match string::slice(digits, i, i + 1) { Ok(s) => { s } Err(e) => { "" } };
+    out = out + ch;
+    if at > 1 && (at - 1) % 3 == 0 { out = out + ","; }
+    i += 1;
+  }
+  return out;
+}
+
+fn in_rect(x: int64, y: int64, rx: int64, ry: int64, rw: int64, rh: int64) -> bool {
+  return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+}
+
+// ---- text ---------------------------------------------------------------------------------
+
+fn cols_for(a: &App, width_px: int64) -> int64 {
+  let c = width_px / (6 * a.u);
+  if c < 8 { return 8; }
+  return c;
+}
+
+// Greedy wrap by words, and a long word is broken by characters so nothing runs off the screen.
+pub fn wrap(text: string, cols: int64) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  let words = string::split_whitespace(text);
+  var line = "";
+  var i: uint64 = 0;
+  while i < words.len() {
+    var wd = words[i];
+    while (string::char_len(wd) as int64) > cols {
+      let head = match string::slice(wd, 0, cols as uint64) { Ok(s) => { s } Err(e) => { wd } };
+      if string::char_len(line) > 0 { out.push(line); line = ""; }
+      out.push(head);
+      wd = match string::slice(wd, cols as uint64, string::char_len(wd)) { Ok(s) => { s } Err(e) => { "" } };
+    }
+    if string::char_len(line) == 0 {
+      line = wd;
+    } else if (string::char_len(line) + 1 + string::char_len(wd)) as int64 <= cols {
+      line = line + " " + wd;
+    } else {
+      out.push(line);
+      line = wd;
+    }
+    i += 1;
+  }
+  if string::char_len(line) > 0 { out.push(line); }
+  return out;
+}
+
+// ---- search -------------------------------------------------------------------------------
+
+const MAX_MATCHES: int64 = 300;
+
+// The search box's effect: from the first word >= the query, take the words that still start with
+// it. One binary search plus a scan of what is on screen; 102,217 entries are never walked.
+pub fn refresh(a: &mut App) {
+  a.matches = Vec::new();
+  a.scroll = 0;
+  let q = a.query;
+  // An empty box shows the dictionary from "a": the first headwords in Webster's 1913 are "-",
+  // "--", "-------", "-able" and their like, which is real data and a poor first screen.
+  var from = q;
+  if string::char_len(from) == 0 { from = "a"; }
+  var i = store::lower_bound(&a.db.idx, from);
+  var n: int64 = 0;
+  while i < a.db.idx.words.len() && n < MAX_MATCHES {
+    let w = a.db.idx.words[i];
+    if string::char_len(q) > 0 && !string::starts_with(w, q) { break; }
+    a.matches.push(i as int64);
+    n += 1;
+    i += 1;
+  }
+  if a.matches.len() == 0 { a.notice = "no word starts with that"; } else { a.notice = ""; }
+}
+
+pub fn type_char(a: &mut App, ch: string) {
+  if string::char_len(ch) == 0 { return; }
+  if string::char_len(a.query) >= 40 { return; }
+  a.query = a.query + string::to_lower(ch);
+  refresh(a);
+}
+
+pub fn backspace(a: &mut App) {
+  let n = string::char_len(a.query);
+  if n == 0 { return; }
+  a.query = match string::slice(a.query, 0, n - 1) { Ok(s) => { s } Err(e) => { "" } };
+  refresh(a);
+}
+
+pub fn set_query(a: &mut App, q: string) {
+  let low = string::to_lower(q);
+  if low == a.query { return; }
+  a.query = low;
+  refresh(a);
+}
+
+// ---- opening an entry ----------------------------------------------------------------------
+
+pub fn open_entry(a: &mut App, word_index: int64) {
+  let word = store::word_at(&a.db.idx, word_index);
+  if string::char_len(word) == 0 { return; }
+  let def = match store::definition(&a.db, word_index) {
+    Ok(t) => { t }
+    Err(e) => { "could not read this entry: " + e.code + " " + e.message }
+  };
+  a.entry_word = word;
+  a.entry_lines = wrap(def, cols_for(a, a.w - 2 * pad(a)));
+  a.entry_scroll = 0;
+  a.open = true;
+}
+
+pub fn close_entry(a: &mut App) {
+  a.open = false;
+  a.entry_word = "";
+  a.entry_lines = Vec::new();
+  a.entry_scroll = 0;
+}
+
+// ---- construction --------------------------------------------------------------------------
+
+pub fn new(w: int64, h: int64, dir: string) -> Result<App> {
+  let db = store::open(dir)?;
+  var a = App {
+    db: db, query: "", matches: Vec::new(), scroll: 0, open: false, entry_word: "",
+    entry_lines: Vec::new(), entry_scroll: 0, w: w, h: h, u: unit_for(w), kb: false,
+    dragging: false, drag_y: 0, drag_total: 0, notice: "",
+  };
+  refresh(&mut a);
+  return core::ok(a);
+}
+
+// ---- input ---------------------------------------------------------------------------------
+
+const TAP_SLOP: int64 = 6;
+
+pub fn on_touch(a: &mut App, kind: string, x: int64, y: int64) {
+  if kind == "down" {
+    a.dragging = true;
+    a.drag_y = y;
+    a.drag_total = 0;
+    return;
+  }
+  if kind == "move" {
+    if a.dragging {
+      let dy = y - a.drag_y;
+      a.drag_y = y;
+      a.drag_total = a.drag_total + dy;
+      if a.open {
+        a.entry_scroll = a.entry_scroll - dy;
+        clamp_entry(a);
+      } else {
+        a.scroll = a.scroll - dy;
+        clamp_list(a);
+      }
+    }
+    return;
+  }
+  if kind == "up" {
+    let was_tap = a.dragging && a.drag_total < TAP_SLOP * a.u && a.drag_total > 0 - TAP_SLOP * a.u;
+    a.dragging = false;
+    if !was_tap { return; }
+    if a.open {
+      // the back pill
+      if in_rect(x, y, pad(a), (header_h(a) - back_h(a)) / 2, back_w(a), back_h(a)) {
+        close_entry(a);
+      }
+      return;
+    }
+    if in_rect(x, y, pad(a), search_y(a), a.w - 2 * pad(a), search_h(a)) {
+      a.kb = true;
+      return;
+    }
+    if y >= list_y(a) {
+      let row = (y - list_y(a) + a.scroll) / row_h(a);
+      if row >= 0 && (row as uint64) < a.matches.len() {
+        let idx = a.matches[row as uint64];
+        open_entry(a, idx);
+      }
+    }
+    return;
+  }
+  if kind == "cancel" {
+    a.dragging = false;
+  }
+}
+
+fn clamp_list(a: &mut App) {
+  let content = (a.matches.len() as int64) * row_h(a);
+  let view = list_h(a);
+  var maxs = content - view;
+  if maxs < 0 { maxs = 0; }
+  if a.scroll > maxs { a.scroll = maxs; }
+  if a.scroll < 0 { a.scroll = 0; }
+}
+
+fn clamp_entry(a: &mut App) {
+  let content = (a.entry_lines.len() as int64) * line_h(a);
+  let view = a.h - (header_h(a) + 6 * a.u) - 4 * a.u;
+  var maxs = content - view;
+  if maxs < 0 { maxs = 0; }
+  if a.entry_scroll > maxs { a.entry_scroll = maxs; }
+  if a.entry_scroll < 0 { a.entry_scroll = 0; }
+}
+
+// ---- drawing -------------------------------------------------------------------------------
+
+fn hairline(c: &mut gfx::Canvas, x: int64, y: int64, w: int64, color: uint32) {
+  gfx::fill_rect(c, x as int32, y as int32, w as int32, 1, color);
+}
+
+fn right_text(c: &mut gfx::Canvas, s: string, right: int64, y: int64, scale: int64, color: uint32) {
+  let tw = gfx::text_width(s, scale as int32) as int64;
+  gfx::draw_text(c, s, (right - tw) as int32, y as int32, scale as int32, color);
+}
+
+pub fn draw(a: &mut App, c: &mut gfx::Canvas) {
+  gfx::clear(c, PAPER);
+  if a.open {
+    draw_entry(a, c);
+    return;
+  }
+  draw_list(a, c);
+}
+
+fn draw_list(a: &mut App, c: &mut gfx::Canvas) {
+  let u = a.u;
+  let p = pad(a);
+  // header
+  gfx::fill_rect(c, 0, 0, a.w as int32, header_h(a) as int32, INK);
+  let ty = (header_h(a) - 7 * u) / 2;
+  gfx::draw_text(c, "Webster 1913", p as int32, ty as int32, u as int32, ON_ACCENT);
+  // the count only when there is room for it beside the title, in a smaller size
+  if u >= 4 {
+    right_text(c, thousands(a.db.idx.count) + " words", a.w - p, ty + u, u - 1, MUTED);
+  }
+
+  // search box
+  let sy = search_y(a);
+  gfx::fill_round_rect(c, p as int32, sy as int32, (a.w - 2 * p) as int32, search_h(a) as int32, (2 * u) as int32, CARD);
+  gfx::stroke_round_rect(c, p as int32, sy as int32, (a.w - 2 * p) as int32, search_h(a) as int32, (2 * u) as int32, 1, RULE);
+  var shown = a.query;
+  var color = INK;
+  if string::char_len(shown) == 0 {
+    shown = "search a word";
+    color = MUTED;
+  }
+  gfx::draw_text(c, shown, (p + 3 * u) as int32, (sy + 2 * u) as int32, u as int32, color);
+  if string::char_len(a.query) > 0 {
+    // the caret, so a phone with the keyboard up shows where the typing lands
+    let tw = gfx::text_width(a.query, u as int32) as int64;
+    gfx::fill_rect(c, (p + 3 * u + tw + u) as int32, (sy + 2 * u) as int32, u as int32, (7 * u) as int32, ACCENT);
+  }
+
+  // rows
+  let ly = list_y(a);
+  let rh = row_h(a);
+  let visible = list_h(a) / rh + 1;
+  var row: int64 = 0;
+  while row < visible {
+    let content_row = (a.scroll / rh) + row;
+    if (content_row as uint64) < a.matches.len() {
+      let idx = a.matches[content_row as uint64];
+      let word = store::word_at(&a.db.idx, idx);
+      let y = ly + row * rh - (a.scroll % rh);
+      if y + rh > ly && y < a.h {
+        if row % 2 == 0 {
+          gfx::fill_rect(c, 0, y as int32, a.w as int32, rh as int32, CARD);
+        }
+        gfx::draw_text(c, word, p as int32, (y + 2 * u) as int32, u as int32, INK);
+        hairline(c, p, y + rh - 1, a.w - 2 * p, RULE);
+      }
+    }
+    row += 1;
+  }
+
+  if string::char_len(a.notice) > 0 {
+    gfx::draw_text(c, a.notice, p as int32, (ly + 2 * u) as int32, u as int32, MUTED);
+  }
+  if a.matches.len() == 0 && string::char_len(a.notice) == 0 {
+    gfx::draw_text(c, "type to search", p as int32, (ly + 2 * u) as int32, u as int32, MUTED);
+  }
+}
+
+fn draw_entry(a: &mut App, c: &mut gfx::Canvas) {
+  let u = a.u;
+  let p = pad(a);
+  gfx::fill_rect(c, 0, 0, a.w as int32, header_h(a) as int32, INK);
+  // the back pill
+  let bx = p;
+  let by = (header_h(a) - back_h(a)) / 2;
+  gfx::fill_round_rect(c, bx as int32, by as int32, back_w(a) as int32, back_h(a) as int32, (2 * u) as int32, ACCENT);
+  gfx::draw_text(c, "back", (bx + 2 * u) as int32, (by + u) as int32, u as int32, ON_ACCENT);
+  if u >= 4 {
+    right_text(c, thousands(a.db.idx.count) + " words", a.w - p, by + u, u - 1, MUTED);
+  }
+
+  // the headword
+  let wy = header_h(a) + 2 * u;
+  gfx::draw_text(c, a.entry_word, p as int32, wy as int32, u as int32, ACCENT);
+  hairline(c, p, wy + 9 * u, a.w - 2 * p, RULE);
+
+  // the definition, scrolled
+  let top = wy + 11 * u;
+  let bottom = a.h - 2 * u;
+  gfx::set_clip(c, 0, top as int32, a.w as int32, (bottom - top) as int32);
+  var i: uint64 = 0;
+  while i < a.entry_lines.len() {
+    let y = top + (i as int64) * line_h(a) - a.entry_scroll;
+    if y > bottom { break; }
+    if y > top - line_h(a) {
+      gfx::draw_text(c, a.entry_lines[i], p as int32, y as int32, u as int32, INK);
+    }
+    i += 1;
+  }
+  gfx::clear_clip(c);
+
+  // how far down the entry you are
+  let content = (a.entry_lines.len() as int64) * line_h(a);
+  if content > bottom - top {
+    let track = bottom - top;
+    let thumb = track * track / content;
+    let pos = top + (a.entry_scroll * (track - thumb)) / (content - track);
+    gfx::fill_round_rect(c, (a.w - 2 * u) as int32, pos as int32, u as int32, thumb as int32, (u / 2) as int32, RULE);
+  }
+}
