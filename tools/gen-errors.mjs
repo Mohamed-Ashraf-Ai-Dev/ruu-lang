@@ -20,6 +20,7 @@ import { readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CODES, BANDS } from '../compiler/semantic/codes.js';
+import { adviceFor } from './error-advice.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DOC = join(ROOT, 'docs', 'ERRORS.md');
@@ -178,6 +179,13 @@ for (const file of walk(join(ROOT, 'compiler'))) {
 }
 
 const sorted = (set) => [...set].sort((a, b) => a.localeCompare(b));
+// Every code has to carry advice: a code with no entry in tools/error-advice.mjs and no family
+// default is a build failure here rather than a gap in the reference that nobody notices.
+function advice(code) {
+  const a = adviceFor(code);
+  if (!a) throw new Error(`no advice for ${code}: add it to tools/error-advice.mjs`);
+  return a;
+}
 const cell = (s) => String(s).replace(/\|/g, '\\|');
 const codeIn = (m) => `\`${m}\``;
 
@@ -200,6 +208,7 @@ function render() {
         for (const m of msgs) out.push(`- ${codeIn(m)}`);
         out.push('');
       } else out.push('Message: (no literal message at the emit site)', '');
+      out.push(`**What to do:** ${advice(code)}`, '');
     }
   }
   if (extra.length) {

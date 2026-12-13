@@ -66,6 +66,7 @@ function buildAndRun(source, name, link) {
 }
 
 test('section 1: a C function returning a borrowed string dies at the free', { skip }, () => {
+  // A failure here means the defect is fixed: delete section 1 of docs/FFI.md and this test.
   const lib = buildLib();
   const r = buildAndRun('extern "C" fn borrowed() -> string;\n\nfn main() {\n  unsafe {\n    print(borrowed());\n    print("after the call");\n  }\n}\n', 'borrow', lib);
   // 134 in a shell is 128 + SIGABRT; node reports the signal instead of the status.
@@ -74,6 +75,7 @@ test('section 1: a C function returning a borrowed string dies at the free', { s
 });
 
 test('section 2: a buffer with NUL bytes comes back truncated to the first one', { skip }, () => {
+  // A failure here means the defect is fixed: delete section 2 of docs/FFI.md and this test.
   const lib = buildLib();
   const r = buildAndRun('extern "C" fn with_nul() -> string;\n\nfn main() {\n  unsafe {\n    let s = with_nul();\n    print(to_string(string::byte_len(s)));\n    print(s);\n  }\n}\n', 'nul', lib);
   assert.equal(r.status, 0, r.stderr);
@@ -91,6 +93,7 @@ test('section 3: binary::to_utf8 accepts a NUL on the interpreter', () => {
 });
 
 test('section 3: binary::to_utf8 traps on a NUL under llvm', { skip }, () => {
+  // A failure here means the defect is fixed: delete section 3 of docs/FFI.md and this test.
   const app = join(dir, 'utf8llvm.ruu');
   writeFileSync(app, TO_UTF8);
   const out = join(dir, 'utf8llvm');
@@ -102,6 +105,7 @@ test('section 3: binary::to_utf8 traps on a NUL under llvm', { skip }, () => {
 });
 
 test('section 4: the Android cross toolchain has no bionic headers', { skip }, () => {
+  // A failure here means the headers arrived: delete section 4 of docs/FFI.md and this test.
   const c = join(dir, 'hdr.c');
   writeFileSync(c, '#include <stdio.h>\nint main(void) { printf("hi\\n"); return 0; }\n');
   const r = sh(zig, ['cc', '-target', 'aarch64-linux-android', '-c', c, '-o', join(dir, 'hdr.o')]);

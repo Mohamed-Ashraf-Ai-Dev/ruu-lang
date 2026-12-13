@@ -87,6 +87,11 @@ except for `os::env` and `os::args`, which trap, because the alternative is hand
 empty environment it cannot tell from a real one. **A missing capability that is checked statically
 is a build error**, and nothing runs.
 
+The two `os::env` messages are worth telling apart, because only one of them can be fixed by
+retrying. The interpreter says `run with --cap=env`: the next run with that flag works. A built
+binary says `this binary was built without the capability: rebuild with --cap=env`: the grant was
+decided at build time and baked into the artifact, so the run has to be replaced, not repeated.
+
 ## What a program can reach
 
 - **The filesystem, inside one root.** The root is the directory the command was run from, or what
