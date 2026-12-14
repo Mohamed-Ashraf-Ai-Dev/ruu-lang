@@ -18519,12 +18519,64 @@ void ruu_gfx_triangle(int64_t x1, int64_t y1, int64_t x2, int64_t y2, int64_t x3
 #define RUU_GL_UNPACK_ALIGNMENT 0x0CF5
 static unsigned char* g_fb = 0;
 static int64_t g_fb_w = 0, g_fb_h = 0;
+// A CANVAS IS A SURFACE, NOT THE ONE BUFFER, and this table is the twin of the one in fb/shim_env.c:
+// same lifetime rules, deliberately, because a difference between the two seams is something a
+// program trips on. Selecting swaps g_fb/g_fb_w/g_fb_h once per OPERATION, never per pixel, so every
+// function below is unchanged and only selection is new. The table grows - a cap on how many
+// canvases a program may hold is an artefact of the table, and a kit screen that paints a label per
+// widget creates dozens.
+static unsigned char** g_surf_px = 0;
+static int64_t* g_surf_w = 0;
+static int64_t* g_surf_h = 0;
+static int64_t g_surf_cap = 0, g_surf_n = 0, g_surf_cur = 0;
+static void ruu_gfx_surf_select(int64_t id) {
+  if (id < 1 || id > g_surf_n || !g_surf_px[id - 1]) return;
+  g_fb = g_surf_px[id - 1]; g_fb_w = g_surf_w[id - 1]; g_fb_h = g_surf_h[id - 1]; g_surf_cur = id;
+}
+static int ruu_gfx_surf_grow(void) {
+  int64_t cap = g_surf_cap ? g_surf_cap * 2 : 8;
+  unsigned char** px = (unsigned char**)realloc(g_surf_px, (size_t)cap * sizeof(*px));
+  if (!px) return 0;
+  g_surf_px = px;
+  int64_t* pw = (int64_t*)realloc(g_surf_w, (size_t)cap * sizeof(*pw));
+  if (!pw) return 0;
+  g_surf_w = pw;
+  int64_t* ph = (int64_t*)realloc(g_surf_h, (size_t)cap * sizeof(*ph));
+  if (!ph) return 0;
+  g_surf_h = ph;
+  for (int64_t i = g_surf_cap; i < cap; i++) { g_surf_px[i] = 0; g_surf_w[i] = 0; g_surf_h[i] = 0; }
+  g_surf_cap = cap;
+  return 1;
+}
+int64_t ruu_gfx_fb_new_canvas(int64_t w, int64_t h) {
+  if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return 0;
+  int64_t id = 0;
+  for (int64_t i = 0; i < g_surf_n; i++) if (!g_surf_px[i]) { id = i + 1; break; }
+  if (!id) {
+    if (g_surf_n >= g_surf_cap && !ruu_gfx_surf_grow()) return 0;
+    id = ++g_surf_n;
+  }
+  g_surf_px[id - 1] = (unsigned char*)malloc((size_t)w * (size_t)h * 4);
+  if (!g_surf_px[id - 1]) return 0;
+  g_surf_w[id - 1] = w; g_surf_h[id - 1] = h;
+  ruu_gfx_surf_select(id);
+  return id;
+}
+void ruu_gfx_fb_use(int64_t id) { ruu_gfx_surf_select(id); }
+void ruu_gfx_fb_free(int64_t id) {
+  if (id < 1 || id > g_surf_n) return;
+  free(g_surf_px[id - 1]); g_surf_px[id - 1] = 0; g_surf_w[id - 1] = 0; g_surf_h[id - 1] = 0;
+  if (g_surf_cur == id) { g_surf_cur = 0; g_fb = 0; g_fb_w = 0; g_fb_h = 0; }
+}
 int64_t ruu_gfx_fb_init(int64_t w, int64_t h) {
   if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return 0;
-  free(g_fb);
+  if (g_surf_cap < 1 && !ruu_gfx_surf_grow()) return 0;
+  if (g_surf_n < 1) g_surf_n = 1;
+  free(g_surf_px[0]);
   g_fb = (unsigned char*)malloc((size_t)w * (size_t)h * 4);
-  if (!g_fb) { g_fb_w = 0; g_fb_h = 0; return 0; }
+  if (!g_fb) { g_fb_w = 0; g_fb_h = 0; g_surf_px[0] = 0; return 0; }
   g_fb_w = w; g_fb_h = h;
+  g_surf_px[0] = g_fb; g_surf_w[0] = w; g_surf_h[0] = h; g_surf_cur = 1;
   return 1;
 }
 int64_t ruu_gfx_fb_width(void) { return g_fb_w; }
