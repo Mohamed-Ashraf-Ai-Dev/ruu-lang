@@ -107,8 +107,10 @@ function drive(env = {}, runs = 5) {
       PATH: `${bin}:${process.env.PATH}`,
       SHOTS: shots,
       RUNS: String(runs),
-      STARTUP_BAR_MS: '2450',
-      STARTUP_LANG_BAR_MS: '650',
+      // The shipped bars, not a private pair: a fixture judged against numbers the workflow no
+      // longer carries proves the driver against a gate nobody runs.
+      STARTUP_BAR_MS: '2525',
+      STARTUP_LANG_BAR_MS: '1175',
       STARTUP_FLOOR_MS: '100',
       STARTUP_CROSS_MS: '600',
       FAKE_MARKS: '1',
@@ -124,7 +126,7 @@ test('a device that reports a cold start inside the bar passes, and the record n
   assert.match(r.text, /startup device api_level=30 release=11 abilist=x86_64,arm64-v8a/);
   assert.match(r.text, /startup install primaryCpuAbi=x86_64/);
   assert.match(r.text, /startup runs=5 values_ms=700 700 700 700 700 min_ms=700 median_ms=700 max_ms=700/);
-  assert.match(r.text, /startup verdict=PASS total_median_ms=700 total_bar_ms=2450 lang_median_ms=9 lang_bar_ms=650/);
+  assert.match(r.text, /startup verdict=PASS total_median_ms=700 total_bar_ms=2525 lang_median_ms=9 lang_bar_ms=1175/);
   assert.match(r.text, /startup steady values_us=250 250 250 250 250 min_us=250 median_us=250 max_us=250 frames_per_batch=1000/);
   // The evidence a reader needs to believe the five runs were five launches, on the log and not only
   // in the code: each run's own pid beside its start_ticks, and the distinct counts.
@@ -136,15 +138,15 @@ test('a total past the ceiling fails, and the failure names the number, the bar 
   const r = drive({ FAKE_COLD: '3000' });
   assert.equal(r.status, 1, r.text);
   assert.match(r.text, /verdict=FAIL total/);
-  assert.match(r.text, /::error::startup regressed: total median 3000 ms against a 2450 ms ceiling/);
+  assert.match(r.text, /::error::startup regressed: total median 3000 ms against a 2525 ms ceiling/);
 });
 
 test('the bar is judged on the median, so one fast run cannot pull a slow instrument under it', () => {
-  // Every run at 3000, against a 2450 ceiling: the median is 3000 and the run must fail. A mean, or
+  // Every run at 3000, against a 2525 ceiling: the median is 3000 and the run must fail. A mean, or
   // a "best of", would find a way to pass it.
   const r = drive({ FAKE_COLD: '3000' });
   assert.equal(r.status, 1, r.text);
-  assert.match(r.text, /verdict=FAIL total: the median cold start is 3000 ms, past the 2450 ms ceiling/);
+  assert.match(r.text, /verdict=FAIL total: the median cold start is 3000 ms, past the 2525 ms ceiling/);
 });
 
 test('a frame that was never presented fails the run instead of being timed', () => {
@@ -267,16 +269,16 @@ test('an entry clock earlier than the process start fails the run', () => {
 // These two tests are the proof that the tight bar is not decoration: in the first, the language's
 // own work regresses by 1.2 s and the total stays green - the exact case a single ceiling would miss.
 test('a language regression goes red on the language bar while the total stays under its ceiling', () => {
-  const r = drive({ FAKE_COLD: '2200', FAKE_PREMAIN: '1200' });
+  const r = drive({ FAKE_COLD: '2200', FAKE_PREMAIN: '1300' });
   assert.equal(r.status, 1, r.text);
-  assert.match(r.text, /verdict=FAIL language: the median language share is 1202 ms, past the 650 ms bar/);
+  assert.match(r.text, /verdict=FAIL language: the median language share is 1302 ms, past the 1175 ms bar/);
   assert.doesNotMatch(r.text, /verdict=FAIL total/, 'the total is under its ceiling, and must not be blamed');
 });
 
 test('a slow total goes red on the ceiling while the language share stays inside its bar', () => {
   const r = drive({ FAKE_COLD: '2600', FAKE_PREMAIN: '500' });
   assert.equal(r.status, 1, r.text);
-  assert.match(r.text, /verdict=FAIL total: the median cold start is 2600 ms, past the 2450 ms ceiling/);
+  assert.match(r.text, /verdict=FAIL total: the median cold start is 2600 ms, past the 2525 ms ceiling/);
   assert.doesNotMatch(r.text, /verdict=FAIL language/, 'the language share is inside its bar, and must not be blamed');
 });
 
