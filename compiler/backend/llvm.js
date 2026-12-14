@@ -10827,7 +10827,12 @@ FnGen.prototype.concurrentCall = function (e) {
   const op = e.callee.segments.length === 2 ? e.callee.segments[1] : '';
   if (this.g.wasm || this.g.noThreads) throw new UnsupportedByBackend('llvm', e, `concurrent::${op || e.callee.segments.join('::')} needs native threads: the wasm target refuses it (the native llvm targets, including Windows and Android, have it, as does the js backend)`);
   if (CONC_OPS[op] === undefined && op !== 'spawn_int64' && op !== 'join_int64') throw new UnsupportedByBackend('llvm', e, `concurrent::${e.callee.segments.slice(1).join('::')} is not in the llvm backend yet (native threads cover spawn_int64, join_int64, int64, string and bytes channels, atomics and mutexes; the structured async task extension is refused)`);
-  if (this.g.globalVars.size) throw new UnsupportedByBackend('llvm', e, 'concurrent workers are refused in a program with module-level variables: a worker starts with its own copy of them, a native thread would share them');
+  // NOT YET, not never. The language has decided the meaning: a module var is a per-worker copy
+  // (REFERENCE.md, module variables and workers). The js backend and the interpreter give a worker
+  // its own copy by running the module initializers again in the new worker; the native-thread
+  // lowering that would do the same has not been written, and the refusal says so rather than
+  // explaining a future the language has decided against.
+  if (this.g.globalVars.size) throw new UnsupportedByBackend('llvm', e, 'concurrent workers are refused in a program with module-level variables for now: a module var is a per-worker copy, and the native-thread lowering that would give a worker its own copy is not written yet');
   if (CONC_OPS[op] !== undefined) return this.concurrentOp(e, op);
   if (op === 'spawn_int64') {
     const w = e.args[0];

@@ -11,6 +11,10 @@ for(const backend of ['interp','js','llvm','wasm']){
  test(`forward global read is located on ${backend}`,skipFor(backend),()=>{const r=run('var a:int64=b;var b:int64=2;fn main(){print(to_string(a));}',backend);assert.equal(r.status,1,r.stderr);assert.match(r.stderr,/1:13: runtime error \[init\] module var 'b' read before initialization/);});
 }
 for(const backend of ['interp','js']){
+ // THE 10-THEN-0 WITNESS, and the sentence REFERENCE.md now states: a module var is a per-worker
+ // copy, so a worker does not see a write its parent made before it started. The parent sets n to
+ // 10 and then starts the worker; the worker reads 0, the parent still reads 10.
+ test(`a worker starts with its own copy: worker 0, parent 10 on ${backend}`,skipFor(backend),()=>{const r=run('var n:int64=0;fn read(x:int64)->int64{return n+x;}fn main(){n=10;let a=concurrent::spawn_int64(read,0);print(to_string(concurrent::join_int64(a)));print(to_string(n));}',backend);assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'0\n10\n');});
  test(`worker globals initialize afresh on ${backend}`,skipFor(backend),()=>{const r=run('var n:int64=4;fn work(x:int64)->int64{n+=x;return n;}fn main(){n=100;let a=concurrent::spawn_int64(work,2);print(to_string(concurrent::join_int64(a)));print(to_string(n));}',backend);assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'6\n100\n');});
  test(`async child interpreters share execution globals on ${backend}`,skipFor(backend),()=>{const r=run('var n:int64=0;async fn work(x:int64)->int64{n+=x;let t=await concurrent::sleep_int64(0);return n;}async fn main(){let a=concurrent::start_int64(work(2));let b=concurrent::start_int64(work(3));let x=await concurrent::task_result(a);let y=await concurrent::task_result(b);print(to_string(n));}',backend);assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'5\n');});
 }
