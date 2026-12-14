@@ -16,7 +16,7 @@
 #      process did not exist before it.
 #   3. checks each run against the instrument's own witnesses, and fails on any of them: swap=1 (the
 #      frame was presented), ready=1 (there was a surface), surface=WxH, and the parser's known
-#      answers (selftest pass=7 fail=0). A number from a run where the frame was never presented is
+#      answers (selftest pass=10 fail=0). A number from a run where the frame was never presented is
 #      a number about nothing.
 #   4. cross-checks the number against the platform's own TotalTime. The two are not the same
 #      measurement - TotalTime starts when the launch is handled, this one at the fork - so the gap
@@ -117,7 +117,21 @@ run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.
   local left
   left=$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r')
   [ -z "$left" ] || die "the app still had pid $left after force-stop, so run $i would not have been a cold start"
+  # A CLEAR THAT IS NOT PROVED IS NOT A CLEAR. Run 2 of this instrument printed run 1's line digit for
+  # digit - same start_ticks, same sub-marks to the millisecond - because `logcat -c` had returned
+  # without emptying the buffer and `head -1` handed back the earlier launch's line. A "median of
+  # five runs" built on that is one run counted five times. So the buffer is read back after the
+  # clear, and the launch does not start until it is empty.
   "$ADB" logcat -c >/dev/null 2>&1
+  local cleared=0 leftover
+  leftover=$("$ADB" logcat -d -s ruu:I 2>/dev/null | tr -d '\r' | grep -c 'startup ' || true)
+  while [ "${leftover:-0}" != "0" ] && [ "$cleared" -lt 25 ]; do
+    sleep 0.2
+    "$ADB" logcat -c >/dev/null 2>&1
+    leftover=$("$ADB" logcat -d -s ruu:I 2>/dev/null | tr -d '\r' | grep -c 'startup ' || true)
+    cleared=$((cleared + 1))
+  done
+  [ "${leftover:-0}" = "0" ] || die "run $i: logcat still holds ${leftover} line(s) from an earlier launch after $cleared clears, so any line read now could be one of them. The run is refused rather than measured against a buffer that cannot be emptied"
   local start_out total wait
   start_out=$("$ADB" shell am start -W -n "$PKG/$ACT" 2>&1 | tr -d '\r')
   total=$(printf '%s\n' "$start_out" | awk -F: '/^TotalTime:/{gsub(/ /,"",$2); print $2}')
@@ -129,6 +143,19 @@ run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.
     sleep 0.2
     tries=$((tries + 1))
   done
+  # THE LINE MUST BE THIS LAUNCH'S. The pid the program prints is the process the driver can see
+  # running right now; two launches cannot share one, so a line from an earlier launch is refused at
+  # the source instead of being caught downstream by an ordering accident.
+  local live
+  live=$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}')
+  [ -n "$live" ] || die "run $i: no process for $PKG is running after the launch, so the line cannot be tied to a live launch"
+  [ -n "$line" ] || die "run $i never printed 'startup cold_start_ms='; the app did not reach its first frame. See $SHOTS/logcat-cold-$i.txt"
+  local linepid
+  linepid=$(field "$line" pid)
+  [ "$linepid" = "$live" ] || die "run $i: the cold-start line says pid=$linepid but the running process is $live, so that line is an earlier launch's and every number on it is stale"
+  RUN_LIVE="$live"
+  RUN_LINEPID="$linepid"
+
   # The instrument's own known-answer test, which runs after the measurement so it cannot move the
   # number. A parser that reads the wrong field still returns a plausible number; this is the check
   # that catches it, and it is why a green here is not just "a number appeared".
@@ -140,7 +167,6 @@ run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.
     t2=$((t2 + 1))
   done
   "$ADB" logcat -d > "$SHOTS/logcat-cold-$i.txt" 2>&1 || true
-  [ -n "$line" ] || die "run $i never printed 'startup cold_start_ms='; the app did not reach its first frame. See $SHOTS/logcat-cold-$i.txt"
   [ -n "$st" ] || die "run $i printed a number but no 'startup selftest' line, so the parser's own known answers were never checked"
   case "$st" in
     *"fail=0"*) ;;
@@ -166,6 +192,9 @@ run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.
     t3=$((t3 + 1))
   done
   [ -n "$steady" ] || die "run $i printed a cold start but no 'startup steady' line, so the per-frame rate was never measured"
+  local steady_pid
+  steady_pid=$(field "$steady" pid)
+  [ "$steady_pid" = "$RUN_LIVE" ] || die "run $i: the steady line says pid=$steady_pid but this launch is pid $RUN_LIVE, so the rate is an earlier launch's"
   printf '%s\n' "$line" > "$SHOTS/cold-$i.line"
   printf '%s\n' "$steady" > "$SHOTS/steady-$i.line"
   RUN_TOTAL="${total:-none}"
@@ -182,6 +211,8 @@ sfs=""
 enters=""
 apps=""
 ours=""
+seen_ticks=""
+seen_pids=""
 i=0
 while [ "$i" -lt "$RUNS" ]; do
   run_cold "$i"
@@ -281,6 +312,18 @@ while [ "$i" -lt "$RUNS" ]; do
     || [ "$surface_mark" -lt "$load_post" ] || [ "$enter" -lt "$surface_mark" ] || [ "$nowms" -lt "$enter" ]; then
     die "run $i: the instants are not in the order a launch must produce them (start=$startms oncreate=$oncreate load_pre=$load_pre load_post=$load_post surface=$surface_mark enter=$enter now=$nowms). The marks are not from this launch, so nothing derived from them can be trusted"
   fi
+
+  # FIVE RUNS HAVE TO BE FIVE RUNS. A repeated start_ticks is the same launch read twice, and a median
+  # over repeats is not a median over runs. This is checked beside the order guard, so a repeated
+  # line is refused for what it is rather than for an ordering accident it happens to cause.
+  for seen in $seen_ticks; do
+    [ "$seen" != "$start_ticks" ] || die "run $i: start_ticks=$start_ticks was already seen in an earlier run, and two launches cannot share it: the same launch was read twice"
+  done
+  for seen in $seen_pids; do
+    [ "$seen" != "$RUN_LINEPID" ] || die "run $i: pid=$RUN_LINEPID was already seen in an earlier run, so the same launch was counted twice"
+  done
+  seen_ticks="$seen_ticks $start_ticks"
+  seen_pids="$seen_pids $RUN_LINEPID"
 
   medians="$medians $cold"
   steadies="$steadies $us"
