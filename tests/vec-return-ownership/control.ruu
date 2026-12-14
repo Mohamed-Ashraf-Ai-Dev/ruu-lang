@@ -1,0 +1,9 @@
+// NO CALL AT ALL: the Vec is built in the loop and only read.
+fn main() -> Result<()> {
+  let a = os::args(); let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0; var acc: int32 = 0;
+  while i < n { let x = Vec::from([i, i + 1, i + 2]); acc += x.len() as int32; i = i + 1; }
+  if acc == 0 { print("never"); }
+  print("done control {n} {acc}");
+  return core::ok(());
+}
