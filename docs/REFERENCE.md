@@ -12,6 +12,11 @@ interpreter runs, the note beside the block quotes the exact refusal.
 every test run, through the interpreter and through the `js` backend, so a block that stops
 matching its output breaks the build.
 
+A quoted diagnostic is a fact about the compiler in the tree this page ships with: the build id
+`ruu --version` prints names it, and a different build may word the same refusal differently. The
+code (`E0701`, `E0213`) is the part that stays the same, which is why the text beside a rule names
+the code as well as quoting the message.
+
 Where this reference disagrees with `docs/GRAMMAR.md`, `docs/TYPES.md`, `docs/BACKENDS.md` or
 `docs/STDLIB.md`, the last section says which document is wrong and why. Those four were read
 first and are followed everywhere they are right.
