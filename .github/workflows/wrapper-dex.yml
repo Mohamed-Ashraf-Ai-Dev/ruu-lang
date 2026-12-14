@@ -8,9 +8,11 @@ name: wrapper-dex
 # Why this exists: tests/apk_wrapper_dex.test.js compares the committed dex with a fresh build
 # byte for byte. That only holds when both were built by the same JDK and d8. This workflow is the
 # way to produce a dex the check agrees with, and it says which case a failure is:
-#   * committed dex matches a fresh build here -> the committed dex was stale, rebuild and commit;
-#   * committed dex differs here while the string test passes -> the byte-identity check is
-#     stricter than the toolchain allows, and the string and structure checks are the real ones.
+#   * committed dex matches a fresh build here -> the committed dex is the one this tree builds;
+#   * committed dex differs here -> the dex in the tree is not the one this tree builds, and this
+#     workflow FAILS. Commit the fresh build from the run's wrapper-dex artifact. If a rebuild on
+#     this same image still differs, pin what differs - the d8 build, the android.jar, the JDK -
+#     and say which, because "not byte-stable" is not a diagnosis.
 on:
   workflow_dispatch:
 
