@@ -12,6 +12,10 @@ extern "C" fn sqlite3_sourceid() -> borrowed string;
 extern "C" fn sqlite3_errstr(code: int32) -> borrowed string;
 extern "C" fn mz_version() -> borrowed string;
 extern "C" fn strerror(errnum: int32) -> borrowed string;
+// A `cstr` parameter is the other half of a C library's string interface: ONE NUL-terminated
+// pointer, with no byte length beside it, so the call pushes exactly the argument the C side reads.
+extern "C" fn sqlite3_complete(sql: cstr) -> int32;
+extern "C" fn strlen(s: cstr) -> int64;
 
 fn main() -> Result<()> {
   var failures: int64 = 0;
@@ -30,6 +34,14 @@ fn main() -> Result<()> {
     if e != "file is not a database" { print("FAIL sqlite errstr"); failures = failures + 1; }
     if !string::starts_with(m, "11.") { print("FAIL miniz version"); failures = failures + 1; }
     if !string::starts_with(z, "No such file") { print("FAIL strerror"); failures = failures + 1; }
+    // A cstr parameter: the library reads the bytes we hand it, and nothing about the shape is guessed.
+    let full = sqlite3_complete("select 1;");
+    let part = sqlite3_complete("select");
+    let n = strlen("hello");
+    print("complete(select 1;) {full}, complete(select) {part}, strlen(hello) {n}");
+    if full != 1 { print("FAIL sqlite3_complete on a complete statement"); failures = failures + 1; }
+    if part != 0 { print("FAIL sqlite3_complete on a fragment"); failures = failures + 1; }
+    if n != 5 { print("FAIL strlen"); failures = failures + 1; }
     // Ten thousand calls through every one of them: a borrowed pointer is copied at the call, so the
     // only cost is the block, and an adopting declaration would have died on the first free.
     var i: int64 = 0;
