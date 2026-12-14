@@ -8,6 +8,13 @@
 // Runs as its own process (spawn it, do not import it) because the tests block the event loop
 // while the program under test runs.
 //
+// It also records HOW LONG IT TOOK TO ANSWER, in <dir>/chan_service_ms.txt: from the moment this
+// process saw the request to the moment the answer was in place. A test that measures the client's
+// round trip can then subtract the responder's own service time and judge the polling overhead
+// against the service measured in the same run, instead of against a constant chosen on a quiet
+// machine. Nothing writes that file when there is no answer, so a test that needs it must fail
+// rather than compare against a missing value.
+//
 //   node tests/fixtures/chan_responder.mjs <dir> [lifetimeMs] [delayMs]
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -31,9 +38,11 @@ function tick() {
   if (text && text !== last) {
     last = text;
     const id = text.split(' ')[0];
+    const seenAt = Date.now();
     setTimeout(() => {
       writeFileSync(tmp, `${id} ok 1`);
       renameSync(tmp, resp);
+      writeFileSync(join(dir, 'chan_service_ms.txt'), String(Date.now() - seenAt));
     }, delayMs);
   }
   setTimeout(tick, 1);
