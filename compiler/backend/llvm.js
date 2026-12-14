@@ -21,7 +21,7 @@
 // Shapes outside the subset (a Vec or array of int128, trait objects by value, Result of
 // a user enum and the rest of the list in docs/BACKENDS.md) are refused with a located error.
 
-import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee } from '../../tools/leak/owned_returns.mjs';
+import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee, freshResultReturn } from '../../tools/leak/owned_returns.mjs';
 import { profile, ModeError } from './modes.js';
 import { writeFileSync, readFileSync, copyFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -3036,7 +3036,7 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
 // the day the result is a view rather than a copy. The two names here are the ones the same pass
 // already treats as reads at the READ_CALLS site, so the file does not hold two opinions about
 // string::byte_len.
-const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len']);
+const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len', 'binary::len', 'binary::byte_len']);
 
 function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
@@ -8324,7 +8324,11 @@ class FnGen {
         // that string too, and the field frees run before the block, the same order the struct path
         // uses, so a skipped free can only ever leak.
         if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
-        if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
+        // `bytes` as well as `string`: both are one heap block this binding owns, and the reads-only
+        // proof above is what decides whether anything else can still name it. A bytes local was
+        // never freed at all, so every fs::read_bytes in a loop leaked its payload.
+        if (process.env.RUU_DBG_LET && s.name === 'b') console.error('DBG b freeAtEnd=' + s.freeAtEnd + ' freshLet=' + v.freshLet + ' fresh=' + v.fresh + ' ty=' + typeName(v.ty) + ' init=' + (s.init && s.init.type));
+        if (s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
         // unreachable - 112 bytes an iteration that only leak_zero's vecvec case can see. The
@@ -9726,9 +9730,15 @@ FnGen.prototype.exprInner = function (e) {
         this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 8`);
         const r = this.reg();
         this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
+        // The wrapper has done its job once the payload is read. It is freed only when it is provably
+        // this call's own block (fresh); a wrapper that came from somewhere else belongs to its owner.
+        if (v.fresh) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
         this.br(joinB);
         this.startBlock(joinB);
-        return new V(lty, r, typeName(pt), pt);
+        const out = new V(lty, r, typeName(pt), pt);
+        // The payload came out of a block this call built, so it is the binding's to free.
+        out.fresh = !!v.fresh;
+        return out;
       }
       if (!v.ty || v.ty.k !== 'opt' || v.lty !== 'ptr') throw new UnsupportedByBackend('llvm', e, '? on this value is not in the llvm backend yet');
       if (!e.trap && (!this.sig.ret.ty || this.sig.ret.ty.k !== 'opt' || this.sig.ret.lty !== 'ptr')) {
@@ -11082,7 +11092,12 @@ FnGen.prototype.call = function (e) {
     // A string the native built belongs to this expression: the consumers that keep no pointer
     // (concatenation, comparison, print, len, a let whose only uses are plain reads) release it.
     // A native the table does not call fresh is handed on unmarked, which leaks rather than frees.
-    return n.ret === 'ptr' && typeName(e.ty) === 'string' && ownedStringReturn(t.fn) ? fresh(rv) : rv;
+    if (n.ret === 'ptr' && typeName(e.ty) === 'string' && ownedStringReturn(t.fn)) return fresh(rv);
+    // A native that builds the Result it returns: the wrapper is this expression's block, and the
+    // payload inside it is what `?` hands on. Without this the wrapper and the payload both leak,
+    // which on wasm is not a leak but a read budget - 2,096 bytes a read out of a fixed region.
+    if (n.ret === 'ptr' && freshResultReturn(t.fn)) return fresh(rv);
+    return rv;
   }
   if (t.native) throw new UnsupportedByBackend('llvm', e, `native '${t.native}' is not in the llvm backend yet`);
   if (t.fn) {

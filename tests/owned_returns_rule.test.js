@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 import { STD_TYPES } from '../std/signatures.js';
-import { OWNED_STRING_RETURNS } from '../tools/leak/owned_returns.mjs';
+import { OWNED_STRING_RETURNS, FRESH_RESULT_RETURNS } from '../tools/leak/owned_returns.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-ownedret-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -147,4 +147,23 @@ fn main() {
   const r = spawnSync(join(borrowed, 'program'), [], { encoding: 'utf8' });
   assert.equal(r.status, 0);
   assert.equal(r.stdout.trim(), 'xenum:EB');
+});
+
+// The second table: natives that return a Result they BUILT. A row here lets the caller free the
+// wrapper (as soon as `?` has read the payload) and take the payload as its own, so a row with no
+// evidence is a claim about who owns two blocks. Two checks: every row says how it was established,
+// and every row names a native this tree actually has and whose declared return is a Result - a row
+// for a name that does not exist would never fire and would read as coverage.
+test('the fresh-Result table covers a real native and carries its evidence', () => {
+  const isResult = (t) => !!t && t.k === 'named' && /^Result</.test(String(t.name ?? ''));
+  const resultNatives = Object.entries(STD_TYPES).filter(([, s]) => isResult(s.ret)).map(([n]) => n);
+  for (const [n, row] of FRESH_RESULT_RETURNS) {
+    assert.ok(resultNatives.includes(n), `${n} is not a native that returns a Result in this tree (${resultNatives.join(', ')})`);
+    assert.ok(row.evidence, `${n} carries no evidence`);
+    assert.ok(row.why, `${n} carries no reason`);
+  }
+  // The count is asserted so a row added without this test changing is a failure rather than a
+  // silent widening of what the compiler may free.
+  assert.equal(FRESH_RESULT_RETURNS.size, 1, `the fresh-Result table has ${FRESH_RESULT_RETURNS.size} rows, not 1 - say why in the table, not here`);
+  console.log(`fresh-Result rows: ${[...FRESH_RESULT_RETURNS.keys()].join(', ')} of ${resultNatives.length} Result-returning natives`);
 });

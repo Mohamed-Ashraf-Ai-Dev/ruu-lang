@@ -1,0 +1,9 @@
+// LEGAL SHAPE: the bytes local is bound to a second name, so it is not the only holder and the
+// reads-only proof must refuse the free. Freeing it here would leave `c` dangling.
+// expect: 1024
+fn main() -> Result<()> {
+  let b = fs::read_bytes("data.bin")?;
+  let c = b;
+  print("{binary::len(c)}");
+  return core::ok(());
+}
