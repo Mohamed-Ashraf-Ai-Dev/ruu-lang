@@ -83,6 +83,13 @@
   parameter named `len` on either side of the arrow - and it exists because a bare `bytes` parameter
   pushes a pointer AND a length, which shifts every argument after it when the callee takes the
   pointer alone. A `bytes(len)` outside an `extern "C"` declaration is refused by E0901.
+- C cannot take a `Vec<uint8>`: use `bytes`. Every buffer shape above is a `bytes` - a bare `bytes`
+  parameter (pointer and length), a `bytes(len)` parameter (one pointer, the count named), and a
+  `bytes(len)` return. `&Vec<uint8>`, `&mut Vec<uint8>` and `Vec<uint8>` are all refused by E0901,
+  and a `Vec<uint8>` has no conversion to `bytes`, so a program that holds its buffer in a Vec
+  cannot lend it to C at all - it has to build a `bytes` (`binary::zero(n)` is the usual way) and
+  keep the row, the image or the payload there. This is a limit of the shape rather than a missing
+  feature: one buffer type crosses, and it is the one whose length the language already carries.
 - A buffer return must carry its length: `-> owned bytes(len)` or `-> borrowed bytes(len)`, where
   `len` names an `&int64` parameter of the same declaration that the C side writes the byte count
   into. A bare `-> bytes` is refused, because a `char*` carries no length and, unlike `string`, it
