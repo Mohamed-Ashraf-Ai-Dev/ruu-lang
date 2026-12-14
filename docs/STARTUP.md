@@ -112,8 +112,8 @@ On the run that first produced a number (49252239872, PR #248, head 6dfcb587, AP
 | `blit_ms` | 368 | the first upload of the canvas |
 | `swap_ms` | 477 | the first present |
 
-So 1444 ms of that total was SwiftShader getting ready to display a frame the language drew in one
-millisecond. A tight bar on the total would go red on the rasteriser's variance; a loose bar on the
+So 1444 ms of that total was SwiftShader getting ready to display a frame whose own drawing was at
+the clock's floor - `draw_ms=1`, which means "under a millisecond", not "one millisecond". A tight bar on the total would go red on the rasteriser's variance; a loose bar on the
 total cannot see the language regress by a second inside a ceiling of two. Hence:
 
 | bar | value | derived from | what it catches |
@@ -124,6 +124,22 @@ total cannot see the language regress by a second inside a ceiling of two. Hence
 `lang_ms = pre_main_ms + draw_ms` is the language's own share, and the line carries it as its own
 field so neither the driver nor a reader has to subtract it out of a sentence. The driver checks that
 the line's arithmetic holds (`lang_ms == pre_main_ms + draw_ms`) before it judges anything.
+
+### What `lang_ms` is not
+
+`lang_ms` was 517 on that run, and 516 of it was `pre_main_ms`. So the language bar measures **how
+long until the runtime is ready to draw** - ART, `System.loadLibrary("program")`, the JNI call, the
+wrapper's surface - and not what a frame costs. The program's own frame was `draw_ms=1`, which is the
+clock's floor: `os::monotonic_ms()` returns whole milliseconds, so "1" means "under one millisecond".
+A regression in drawing would not show at this resolution, and nobody should read 650 ms as the price
+of a frame.
+
+That is a real limit and it is stated rather than papered over. Getting below it needs one of two
+things: a clock finer than a millisecond (a language change - the runtime already reads
+CLOCK_MONOTONIC, but the API truncates to whole ms), or a repetition loop that times N frames and
+divides, which turns the 1 ms floor into a mean with microsecond resolution. Either one would give
+`draw_ms` its own number and its own bound. Neither is in this change, so the language bar above is a
+runtime-initialisation bar, and it is named as one.
 
 **Both bars have been made to go red for their own reason**, because a bar that has never failed is
 the same defect as a fixture that cannot fail. `tests/emu_startup_driver.test.js` drives the driver
