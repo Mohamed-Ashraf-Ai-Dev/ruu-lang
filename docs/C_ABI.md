@@ -41,8 +41,11 @@
   string holds is the pointer C gets, with no copy and no scan. The interpreter and js backends do
   hold NUL bytes in strings, which is why this is a statement about the backend and not about the
   language: `tests/nul_entry_points_native.test.js` is the test that keeps it true. `cstr` is a
-  parameter shape only - as a return it resolves to a string and hits the ownership rule below,
-  because a returned `const char*` still has to say who owns it.
+  parameter shape only: as a return it resolves to a string and hits the ownership rule below,
+  because a returned `const char*` still has to say who owns it, and anywhere else - a Ruu
+  function's parameter, a local's type, a callback's parameter - it is refused by E0901, because
+  there is no C side there to read the one pointer. A shape that typechecked and then died in the
+  backend as "unknown" taught the wrong rule; the refusal names it.
 - An out parameter: `&mut int64` (or `&int64`) crosses as a C `int64_t*`. The argument must be a
   mutable local, and the local IS the slot C writes: there is no copy back, so there is no window
   where the two disagree. The write is unconditional on the normal return path - a C function that

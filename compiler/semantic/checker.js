@@ -614,10 +614,23 @@ export class Checker {
       // A `cstr` parameter IS a string as far as the language is concerned - any Ruu string can be
       // passed, because every Ruu string is NUL-terminated and NUL-free - and the `cstr` flag is
       // what tells the C ABI to cross it as one pointer instead of pointer + length.
-      case 'CStrType': return { k: 'prim', name: 'string', cstr: true };
+      case 'CStrType':
+        // Legal in one place: the parameter list of an extern "C" declaration, where the C side
+        // reads the one pointer. Anywhere else there is no C side, and a type that parses and then
+        // dies in the backend with "unknown" teaches the wrong rule - so it is refused here, by
+        // name. A callback parameter is the same case: its arguments cross as pointer and length.
+        if (!this.cstrOk || this.inFnType) this.err('E0901', '`cstr` is a parameter shape of an `extern "C"` declaration: one NUL-terminated pointer the C side reads, where a `string` would push a pointer and a byte length. There is no C side here to read it, so write `string`. A callback parameter of `fn(cstr) -> ...` is refused for the same reason - a callback\'s arguments cross as a pointer and a byte length, never as one NUL-terminated pointer', t);
+        return { k: 'prim', name: 'string', cstr: true };
       case 'ArrayType': return ty.array(this.resolveType(t.elem), t.len);
       case 'TupleType': return t.elems.length ? ty.tuple(t.elems.map((e) => this.resolveType(e))) : UNIT;
-      case 'FnType': return ty.fnType(t.params.map((p) => this.resolveType(p)), t.ret ? this.resolveType(t.ret) : UNIT);
+      case 'FnType': {
+        // A callback's parameters cross as pointer and length even inside an extern "C" signature,
+        // so `cstr` is refused inside a function type as well as inside a Ruu function.
+        const fnWas = this.inFnType;
+        this.inFnType = true;
+        try { return ty.fnType(t.params.map((p) => this.resolveType(p)), t.ret ? this.resolveType(t.ret) : UNIT); }
+        finally { this.inFnType = fnWas; }
+      }
       case 'DynType': {
         const name = this.typeName(t.name);
         if (!this.traits.has(name)) return this.err('E0101', `unknown trait '${t.name}'${this.didYouMeanTrait(name)}`, t);
@@ -661,6 +674,14 @@ export class Checker {
   }
 
   sigOf(f) {
+    // `cstr` is a parameter shape of an `extern "C"` declaration and nothing else: it exists to push
+    // ONE NUL-terminated pointer where a `string` pushes a pointer and a byte length. A Ruu function
+    // has no C side reading it, so the type is refused there by name instead of reaching codegen as
+    // "unknown" - a shape that is legal in the signature grammar and illegal in the backend is a
+    // contract enforced on some paths and not others, and the message has to carry the rule.
+    const cstrWas = this.cstrOk;
+    this.cstrOk = !!(f.extern && f.extern.abi === 'C');
+    try {
     const params = f.params.map((p) => {
       if (p.name === 'self' && !p.ty) {
         if (!this.selfType) {
@@ -672,6 +693,7 @@ export class Checker {
       return { name: p.name, mut: p.mut, ty: p.ty ? this.resolveType(p.ty) : ERR };
     });
     return { params, ret: f.ret ? this.resolveType(f.ret) : UNIT, node: f };
+    } finally { this.cstrOk = cstrWas; }
   }
 
   resolveImpl(it) {
