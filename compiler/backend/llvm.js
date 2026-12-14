@@ -3557,6 +3557,13 @@ const STD_NATIVES = {
   'img::height': { c: 'ruu_std_img_height', args: ['i64'], ret: 'i64' },
   'img::px': { c: 'ruu_std_img_px', args: ['i64', 'i64', 'i64'], ret: 'i64' },
   'img::free': { c: 'ruu_std_img_free', args: ['i64'], ret: 'i64' },
+  // Writing an image back out: a decoded image becomes PNG or JPEG bytes, through
+  // stbi_write_*_to_func and a growing buffer, so the result is bytes (like zip::gzip) and no stdio
+  // is involved on any backend. The round trip - encode, decode with stb_image, compare the pixels -
+  // is what the test asserts, because an encoder that produces a file nothing can read is a pass
+  // that means nothing.
+  'img::encode_png': { c: 'ruu_std_img_encode_png', args: ['i64'], ret: 'ptr' },
+  'img::encode_jpg': { c: 'ruu_std_img_encode_jpg', args: ['i64', 'i64'], ret: 'ptr' },
   'img::blit': { c: 'ruu_std_img_blit', args: ['i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit_rect': { c: 'ruu_std_img_blit_rect', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit_rect_scaled': { c: 'ruu_std_img_blit_rect_scaled', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
@@ -21526,6 +21533,43 @@ int64_t ruu_std_img_blit_rect_scaled(const char* v, int64_t w, int64_t h, int64_
   return 1;
 }
 #endif // RUU_NO_FB
+// ---- img:: encode (vendored stb_image_write; PNG and JPEG from a decoded image) ----
+// stb_image_write's stdio entry points are never called: the _to_func form appends to this buffer,
+// so the encoder needs no FILE* on any backend, and the Android freestanding target needs no shim
+// for one either.
+// The last parameter is ptrdiff_t, not int. It is the SEVENTH argument, so it travels on the stack,
+// where a 4-byte store leaves the upper 4 bytes of the slot untouched and the callee reads a garbage
+// stride - which is how a 72x72 encode ended up reading pixel rows at an address the caller never
+// meant. Register arguments hide this class; stack arguments do not.
+int stbi_write_png_to_func(void (*)(void*, void*, int), void*, int, int, int, const void*, int64_t);
+int stbi_write_jpg_to_func(void (*)(void*, void*, int), void*, int, int, int, const void*, int);
+typedef struct { unsigned char* p; size_t len, cap; } ruu_wbuf;
+static void ruu_wput(void* ctx, void* data, int size) {
+  ruu_wbuf* b = (ruu_wbuf*)ctx;
+  if (size <= 0) return;
+  if (b->len + (size_t)size > b->cap) {
+    size_t want = (b->len + (size_t)size) * 2;
+    unsigned char* np = (unsigned char*)realloc(b->p, want);
+    if (!np) return;
+    b->p = np;
+    b->cap = want;
+  }
+  memcpy(b->p + b->len, data, (size_t)size);
+  b->len += (size_t)size;
+}
+static char* img_encode(int64_t hd, int jpeg, int64_t quality) {
+  if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px) return std_err("img::bad_handle", "there is no decoded image at that handle");
+  ruu_wbuf b = {0};
+  int ok = jpeg
+    ? stbi_write_jpg_to_func(ruu_wput, &b, g_img[hd].w, g_img[hd].h, 4, g_img[hd].px, (int)(quality < 1 ? 1 : (quality > 100 ? 100 : quality)))
+    : stbi_write_png_to_func(ruu_wput, &b, g_img[hd].w, g_img[hd].h, 4, g_img[hd].px, g_img[hd].w * 4);
+  if (!ok || b.len == 0) { free(b.p); return std_err("img::encode_failed", "the encoder refused the image"); }
+  char* out = bin_from((const char*)b.p, (int64_t)b.len);
+  free(b.p);
+  return std_ok_ptr(out);
+}
+char* ruu_std_img_encode_png(int64_t hd) { return img_encode(hd, 0, 0); }
+char* ruu_std_img_encode_jpg(int64_t hd, int64_t quality) { return img_encode(hd, 1, quality); }
 int64_t ruu_std_img_free(int64_t hd) {
   if (hd > 0 && hd < RUU_IMG_MAX && g_img[hd].px) { stbi_image_free(g_img[hd].px); g_img[hd].px = NULL; g_img[hd].w = g_img[hd].h = 0; }
   return 0;
