@@ -141,6 +141,40 @@ fn draw_first_frame(w: int64, h: int64) {
   }
 }
 
+// ---- steady-state frame cost ---------------------------------------------------------------
+// A DIFFERENT QUESTION FROM THE COLD START, and the two lines must not be confused for each other.
+// cold_start_ms is ONE frame, the first one, measured once and only as precisely as the clock allows.
+// This is the same frame drawn again and again, which is what a program pays per frame once it is
+// running: a rate, not a startup. It runs after the cold-start line has already been printed, so it
+// cannot move that number.
+//
+// The clock is whole milliseconds and one frame is below its resolution, so one frame cannot be
+// timed at all. Timing N frames and dividing turns the floor into a mean: 1000 frames against a
+// 1 ms clock is a microsecond per frame. The count rises until the batch is long enough for the
+// clock to have something to say, and stops, so a fast machine cannot spin here.
+fn steady_state(w: int64, h: int64) {
+  var frames: int64 = 1000;
+  var total: int64 = 0;
+  var done: int64 = 0;
+  while frames <= 64000 {
+    let t0 = os::monotonic_ms();
+    var i: int64 = 0;
+    while i < frames {
+      draw_first_frame(w, h);
+      i += 1;
+    }
+    total = os::monotonic_ms() - t0;
+    done = frames;
+    if total >= 100 { break; }
+    frames = frames * 2;
+  }
+  let us = total * 1000 / done;
+  print("startup steady frames=" + to_string(done)
+    + " total_ms=" + to_string(total)
+    + " us_per_frame=" + to_string(us)
+    + " target_ms=100 max_frames=64000");
+}
+
 // ---- the instrument's own known-answer test ------------------------------------------------
 // A parser is the part of an instrument that fails silently: a wrong field index still returns a
 // number, and a plausible number is the worst kind of wrong. So the exact functions that produce
@@ -247,6 +281,10 @@ fn main() {
 
   // The parser's known answers, printed after the measurement so the test cannot move the number.
   selftest();
+
+  // The steady-state rate, which is a different question from the cold start above and runs after it
+  // has been printed for exactly that reason.
+  steady_state(w, h);
 
   // STARTUP_ONCE=1 makes the program exit after printing, so a host run of this same file in
   // tests/android_startup.test.js finishes instead of being killed and losing its buffered output.

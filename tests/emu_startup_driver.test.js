@@ -63,7 +63,13 @@ case "$1" in
     [ "\${1:-}" = "-c" ] && exit 0
     pre=\${FAKE_PREMAIN:-7}
     echo "12-14 10:00:00.000  1  1 I ruu     : startup cold_start_ms=$base start_ms=1000 now_ms=$((1000+base)) enter_ms=$((1000+base)) pre_main_ms=$pre app_ms=4 lang_ms=$((pre+2)) wait_ms=\${FAKE_WAIT:-0} draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=100 surface=1080x2400 ready=1 fb=\${FAKE_FB:-1} blit=\${FAKE_BLIT:-1} swap=\${FAKE_SWAP:-1}"
-    echo "12-14 10:00:00.000  1  1 I ruu     : startup selftest \${FAKE_ST:-pass=6 fail=0}"
+    echo "12-14 10:00:00.000  1  1 I ruu     : startup selftest \${FAKE_ST:-pass=7 fail=0}"
+    us=\${FAKE_STEADY_US:-250}
+    if [ -n "\${FAKE_STEADY_RUN1:-}" ]; then
+      n=$(cat "$state" 2>/dev/null || echo 0)
+      [ "$n" = "1" ] && us="$FAKE_STEADY_RUN1"
+    fi
+    [ "\${FAKE_STEADY:-1}" = "0" ] || echo "12-14 10:00:00.000  1  1 I ruu     : startup steady frames=\${FAKE_FRAMES:-1000} total_ms=$((us * \${FAKE_FRAMES:-1000} / 1000)) us_per_frame=$us target_ms=100 max_frames=64000"
     exit 0 ;;
 esac
 exit 0
@@ -99,6 +105,7 @@ test('a device that reports a cold start inside the bar passes, and the record n
   assert.match(r.text, /startup install primaryCpuAbi=x86_64/);
   assert.match(r.text, /startup runs=5 values_ms=700 700 700 700 700 min_ms=700 median_ms=700 max_ms=700/);
   assert.match(r.text, /startup verdict=PASS total_median_ms=700 total_bar_ms=2450 lang_median_ms=9 lang_bar_ms=650/);
+  assert.match(r.text, /startup steady values_us=250 250 250 250 250 min_us=250 median_us=250 max_us=250 frames_per_batch=1000/);
 });
 
 test('a total past the ceiling fails, and the failure names the number, the bar and the spread', () => {
@@ -274,6 +281,7 @@ case "$1" in
     [ "\${1:-}" = "-c" ] && exit 0
     echo "startup cold_start_ms=700 start_ms=1000 now_ms=1700 enter_ms=1693 pre_main_ms=7 app_ms=4 lang_ms=99 wait_ms=0 draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=100 surface=1080x2400 ready=1 fb=1 blit=1 swap=1"
     echo "startup selftest pass=7 fail=0"
+    echo "startup steady frames=1000 total_ms=250 us_per_frame=250 target_ms=100 max_frames=64000"
     exit 0 ;;
 esac
 exit 0
@@ -286,4 +294,42 @@ exit 0
   const text = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   assert.equal(r.status, 1, text);
   assert.match(text, /lang_ms=99 is not pre_main_ms=7 \+ draw_ms=2/);
+});
+
+// A RATE IS NOT A STARTUP, AND THE RUN HAS TO SAY SO. The cold-start line times one frame, the first
+// one, at a clock whose resolution is 1 ms - so it cannot resolve the frame at all and reports the
+// floor. The steady-state line times a batch of frames and divides, which is the only way this clock
+// yields a per-frame number. Two lines, two questions; these tests keep them apart.
+test('the steady-state rate is reported beside the cold start, and is not gated until a bar is recorded', () => {
+  const r = drive({ FAKE_STEADY_US: '250' }, 1);
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /startup steady values_us=250 min_us=250 median_us=250 max_us=250 frames_per_batch=1000/);
+  assert.match(r.text, /startup steady verdict=UNGATED median_us=250 no_bar_recorded=1/);
+  assert.doesNotMatch(r.text, /steady bar_us=/, 'no bar is recorded yet, so none may be claimed');
+});
+
+test('a run that measures a cold start but no steady-state rate fails instead of reporting a rate it never took', () => {
+  const r = drive({ FAKE_STEADY: '0' }, 1);
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /printed a cold start but no 'startup steady' line/);
+});
+
+test('a steady-state regression goes red on its own bar while the cold start stays green', () => {
+  // The two numbers are independent: a program can keep its launch time and get slower per frame.
+  // This is the run where exactly that happens, and only the steady bar may be blamed.
+  const r = drive({ FAKE_STEADY_US: '400', STARTUP_STEADY_US: '300' }, 1);
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /steady-state frame cost regressed: median 400 us per frame over 1000-frame batches/);
+  assert.match(r.text, /past the 300 us bar/);
+  assert.doesNotMatch(r.text, /verdict=FAIL total/, 'the cold start is inside its ceiling and must not be blamed');
+  assert.doesNotMatch(r.text, /verdict=FAIL language/, 'the language share is inside its bar and must not be blamed');
+});
+
+test('the steady bar is judged on the median, so one fast batch cannot pull a slow rate under it', () => {
+  // Four of five runs at 400 us against a 300 us bar, one at 50. The median is 400 and the run
+  // fails; a minimum, or a best-of, would pass it.
+  const r = drive({ FAKE_STEADY_US: '400', FAKE_STEADY_RUN1: '50', STARTUP_STEADY_US: '300' });
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /startup steady values_us=50 400 400 400 400 min_us=50 median_us=400 max_us=400/);
+  assert.match(r.text, /steady-state frame cost regressed: median 400 us per frame/);
 });
