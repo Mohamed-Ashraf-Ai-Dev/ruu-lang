@@ -1,6 +1,12 @@
 #ifndef SHIM_SYS_STAT_H
 #define SHIM_SYS_STAT_H
 #include <sys/types.h>
+/* struct stat carries struct timespec (st_atim and friends), so this header has to bring that type
+   in itself. It used to rely on the includer having reached <time.h> first, which held only for the
+   order the vendored libraries happened to use; a probe that includes every header in the set
+   alphabetically reaches sys/stat.h before time.h and dies on an incomplete type. A header that
+   needs a type includes the header that declares it. */
+#include <time.h>
 /* bionic's struct stat (AOSP bionic/libc/include/sys/stat.h, __STAT64_BODY). The layout IS the ABI:
    the device's libc.so writes this struct into the caller's buffer, so a field at the wrong offset
    reads whatever happens to be there, and a struct smaller than the one the platform writes is a
