@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { functions } from './_gfx_copies_parser.js';
 
 // The rasterizer exists once per pixel seam: the pixel buffer, the wasm framebuffer, the GLES
 // framebuffer an APK builds against, and the web canvas. They are meant to be the same drawing
@@ -88,24 +89,6 @@ function canvasFiles(dir = ROOT, out = []) {
     if (readFileSync(p, 'utf8').includes('pub struct Canvas')) out.push(relative(ROOT, p));
   }
   return out.sort();
-}
-
-function functions(path) {
-  const out = new Map();
-  let cur = null;
-  let buf = [];
-  for (const line of readFileSync(join(ROOT, path), 'utf8').split('\n')) {
-    const m = /^(?:pub )?fn ([A-Za-z_0-9]+)/.exec(line);
-    if (m) {
-      if (cur) out.set(cur, buf.join('\n').replace(/\s+$/, ''));
-      cur = m[1];
-      buf = [line];
-    } else if (cur) {
-      buf.push(line);
-    }
-  }
-  if (cur) out.set(cur, buf.join('\n').replace(/\s+$/, ''));
-  return out;
 }
 
 const FILES = canvasFiles();
