@@ -10,7 +10,7 @@ the app directory ($GFX_DIR) every 150 ms and answers with response files. No ne
 | `http_post(url, content_type, body) -> Result<string>` | http_req.txt, http_resp.txt | POST with a verbatim UTF-8 body (spaces are stripped from the content type); same reply rules as http_get |
 | `play_tone(hz, ms) -> Result<bool>` | snd_req.txt, snd_resp.txt | AudioTrack, 22.05 kHz mono; Ok means the playback head reached the end |
 | `accel() -> Result<Accel>` | accel.txt | x, y, z in 1/1000 m/s2 and an event count, about 10 updates per second from onResume |
-| `keyboard_show/hide/clear`, `keyboard_text`, `keyboard_done` | kbd_req.txt, kbd_text.txt | hidden EditText, system IME, Done key sets `keyboard_done` |
+| `keyboard_show/hide/clear`, `keyboard_text`, `keyboard_done`, `keyboard_type(kind)` | kbd_req.txt, kbd_text.txt | hidden EditText, system IME, Done key sets `keyboard_done`; `keyboard_type` asks for text, number, decimal, phone, email, password or multiline, and answers `true` only when the wrapper applied it (the kind is the third field of kbd_text.txt's header, so an old wrapper answers `false` instead of quietly typing into a prose field) |
 | `sleep_ms(ms)` | none | the module owns the `ruu_gfx_sleep` extern |
 
 Also in this change: `ruu build android --net-allow=host[,host]` and `--link=<lib.a|obj.o>` (repeatable).
