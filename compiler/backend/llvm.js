@@ -11145,7 +11145,13 @@ FnGen.prototype.call = function (e) {
         const ownedLocal = !!ent && ent.ownedVec && ent.loopDepth === this.loops.length && !ent.captured &&
           !this.promote?.has(a.segments[0]) && !this.borrowedLocals.has(a.segments[0]) &&
           !e.args.some((o, j) => j !== i && mentionsName(a.segments[0], o));
-        if (!ownedLocal && !isFreshVecInit(a)) {
+        // A CALL whose callee provably builds the Vec it returns is as fresh as a literal: the
+        // callee allocated it for this expression and nothing else can name it. Without this the
+        // call site deep-cloned the result, the callee freed the clone, and the original's header
+        // and buffer leaked - 2.00 blocks / 48.0 B per iteration for `consume(mk(i))` at -O1.
+        const freshCall = !!a && a.type === 'Call' && a.callee?.type === 'Path' && Array.isArray(a.callee.segments)
+          && !!freshVecReturn(this.g, this.g.fnByName?.get(qkey(this.g, a.callee.segments)));
+        if (!ownedLocal && !isFreshVecInit(a) && !freshCall) {
           const c = this.reg();
           this.ins(`  ${c} = call ptr @${this.g.at(a, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
           v = new V('ptr', c, v.ruuTy, v.ty);
@@ -11947,11 +11953,19 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
   if (self.ty && self.ty.k === 'ref') self = this.derefV(self, e.callee.object);
   const elemLty = llvmType(elem);
   const name = t.name;
+  // A Vec this expression BUILT, read only for its header: the block is nobody else's, so it is
+  // released once the read is done. `mk(i).len()` leaked the whole Vec - 2.00 blocks / 48.0 B per
+  // iteration at -O1 - and nothing else could free it, because no binding ever named it.
+  const freshRecv = (VEC_HEADER_READERS.has(name) && e.callee.object.type === 'Call'
+    && e.callee.object.callee?.type === 'Path' && Array.isArray(e.callee.object.callee.segments)
+    && isVecTy(self.ty)
+    && !!freshVecReturn(this.g, this.g.fnByName?.get(qkey(this.g, e.callee.object.callee.segments)))) ? self.text : null;
   if (name === 'len') {
     const addr = this.reg();
     this.ins(`  ${addr} = getelementptr i8, ptr ${self.text}, i64 0`);
     const r = this.reg();
     this.ins(`  ${r} = load i64, ptr ${addr}`);
+    if (freshRecv) this.ins(`  call void @ruu_rt_vec_free(ptr ${freshRecv})`);
     return new V('i64', r, 'uint64', { k: 'prim', name: 'uint64' });
   }
   if (name === 'is_empty') {
@@ -11961,6 +11975,7 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
     this.ins(`  ${n} = load i64, ptr ${addr}`);
     const r = this.reg();
     this.ins(`  ${r} = icmp eq i64 ${n}, 0`);
+    if (freshRecv) this.ins(`  call void @ruu_rt_vec_free(ptr ${freshRecv})`);
     return new V('i1', r, 'bool', { k: 'prim', name: 'bool' });
   }
   if (name === 'push') {
