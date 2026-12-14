@@ -801,13 +801,13 @@ defect in the implementation. A backend that REFUSES a well-formed program with 
 is. Each row below names the clause or the document that establishes the intent, so a reader can
 check the claim rather than take it.
 
-### Defects: the implementation accepts a program and does what the clauses forbid
+### Defects: the implementation does what the clauses forbid
 
 | What happens | Established by | Which side is defective |
 |---|---|---|
 | `binary::to_utf8` on bytes containing U+0000 returns a string on the interpreter and traps on `llvm` | S1.4 (the interpreter is the definition) and S8.5 (a backend MUST reproduce its traps). Run here, and `tests/ffi_traps_documented.test.js` reproduces it | **The implementation**, on the interpreter side: a `string` holds text, and S2.7 refuses a NUL in one at the literal, so returning one at run time is the defect rather than the trap |
-| `binary::copy` on `llvm` aliases its argument instead of copying | S3.7 and S6.1: a copy type is copied, and a move is the exception. Recorded by the independent-testing lane; not reproduced for this page | **The implementation** (`llvm`) |
-| `json::str` aliases the caller's string on `llvm` | S3.1 makes `string` a copy type, and S1.4 makes the interpreter's wrapping the reference. Recorded by the independent-testing lane; not reproduced for this page | **The implementation** (`llvm`) |
+| `binary::copy` on `llvm` returns its argument instead of a copy | S3.7 and S6.1: a copy type is copied, and a move is the exception. Proved here from the generated runtime: the `llvm` mapping is `char* ruu_std_bin_concat0(const char* a) { return (char*)a; }`, and `tests/spec_alias_rows.test.js` holds it to that line. Not observable from a Ruu program at this base: `bytes` is immutable, an extern signature cannot take a mutable pointer to a bytes buffer, `binary::from_utf8` and `binary::to_utf8` both copy, and the runtime does not free the buffer during a run, so a copy that outlives its original prints the same on both backends | **The implementation** (`llvm`), in the shape of the value rather than in a printed result. It becomes a wrong value the first time a bytes buffer can be written through |
+| `json::str` keeps the caller's string instead of copying it | S3.1 makes `string` a copy type, and S1.4 makes the interpreter's wrapping the reference. Run here: a C function that overwrites the caller's buffer after `json::str` makes the value stringify as the overwritten text on `llvm` (`Result::Ok("XXXXXXX")` where the string was `hello 1`), and `tests/spec_alias_rows.test.js` reproduces it | **The implementation** (`llvm`) |
 
 ### Permitted differences: two backends accept different programs, and that is the rule
 
