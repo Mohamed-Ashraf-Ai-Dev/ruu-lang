@@ -822,7 +822,7 @@ fn reorder_marks(cps: Vec<int64>) -> Vec<int64> {
 }
 
 // Joining actions: per codepoint one of isol/fina/medi/init (its mask) or 0 (joins nowhere).
-fn action_masks(cps: Vec<int64>) -> Vec<int64> {
+fn action_masks(cps: &Vec<int64>) -> Vec<int64> {
   let n = cps.len() as int64;
   var ty: Vec<int64> = Vec::new();
   var i: int64 = 0;
@@ -880,18 +880,28 @@ pub fn stage(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, tags: &Vec<int6
   }
 }
 
-// Shape Arabic codepoints to glyph ids. lang from lang_tag(). The proto's stage order:
+// The line's codepoints in the order the shaper lays them down: mark runs sorted by modified
+// combining class. A caller that builds its own buffer (shape.ruu, which shapes the whole line so a
+// lookup can see across a run boundary) has to apply this to the codepoints it feeds, or the
+// marks in its buffer are in a different order than shape_arabic would have put them in.
+pub fn order_marks_of(cps: Vec<int64>) -> Vec<int64> { return reorder_marks(cps); }
+
+// Joining action per codepoint: one of MASK_ISOL/FINA/MEDI/INIT, or 0 when the codepoint joins
+// nowhere. Exposed for a caller that builds its own buffer; the mask a buffer position carries is
+// mask_of(act, run).
+pub fn join_actions(cps: &Vec<int64>) -> Vec<int64> { return action_masks(cps); }
+
+// The feature mask a buffer position carries: the global mask, the joining action of its
+// codepoint, and a run id the caller can read back with run_of_mask. The run id rides in the mask
+// because the mask is the one piece of per-position state a substitution carries forward: a glyph
+// a lookup inserts inherits the mask of the glyph it replaced (buf_replace_seq, buf_del), so after
+// shaping a caller can still say which run each output glyph belongs to.
+pub fn mask_of(act: int64, run: int64) -> int64 { return MASK_GLOBAL + act + 32 * run; }
+pub fn run_of_mask(m: int64) -> int64 { return m / 32; }
+
+// Run the whole shaping stage list over one buffer. lang from lang_tag(). The proto's stage order:
 // ccmp+locl, then isol/fina/medi/init under their action masks, then rlig, then liga+rtlm+mark.
-pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: Vec<int64>, lang: int64) -> Vec<int64> {
-  let cps = reorder_marks(cps0);
-  let n = cps.len() as int64;
-  var gl: Vec<int64> = Vec::new();
-  var i: int64 = 0;
-  while i < n { gl.push(ttf::glyph_id(f, cps[i as uint64])); i += 1; }
-  let act = action_masks(cps);
-  var masks: Vec<int64> = Vec::new();
-  i = 0;
-  while i < n { masks.push(MASK_GLOBAL + act[i as uint64]); i += 1; }
+pub fn shape_buffer(data: bytes, gsub: int64, gdef: int64, gl: Vec<int64>, masks: Vec<int64>, lang: int64) -> Buf {
   var b = buf_new(gl, masks);
   var cc: Vec<int64> = Vec::new();
   cc.push(TAG_CCMP); cc.push(TAG_LOCL);
@@ -910,5 +920,20 @@ pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: 
   var three: Vec<int64> = Vec::new();
   three.push(TAG_LIGA); three.push(TAG_RTLM); three.push(TAG_MARK);
   stage(data, gdef, gsub, &mut b, &three, lang, MASK_GLOBAL);
+  return b;
+}
+
+// Shape Arabic codepoints to glyph ids, one run per call.
+pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: Vec<int64>, lang: int64) -> Vec<int64> {
+  let cps = reorder_marks(cps0);
+  let n = cps.len() as int64;
+  var gl: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < n { gl.push(ttf::glyph_id(f, cps[i as uint64])); i += 1; }
+  let act = action_masks(&cps);
+  var masks: Vec<int64> = Vec::new();
+  i = 0;
+  while i < n { masks.push(MASK_GLOBAL + act[i as uint64]); i += 1; }
+  let b = shape_buffer(data, gsub, gdef, gl, masks, lang);
   return b.g;
 }
