@@ -1971,6 +1971,18 @@ runs: `import lib;` reads `lib.ruu` from the entry file's directory, checks it, 
 items are visible; a private function in the module is not. The same holds for members: a struct field, a method and an associated function of an imported type need `pub` to be used from another module (error E0404 otherwise), and a method in a trait impl follows its trait, so it needs no `pub` of its own. A module's own items shadow a std namespace of the same name, inside the module and out: a `string.ruu` that defines `char_len` makes `string::char_len` mean its own item. A path may have several segments
 (`import a.b;` reads `a/b.ruu`).
 
+A module-level `var` is a per-worker copy. A worker runs the module initializers again and starts
+from the values they give, so it does not see a write its parent made before it started, and its
+own writes are not visible to the parent either. The witness is 10 and 0: a program whose module
+var starts at 0, whose parent sets it to 10 and then starts a worker that returns the var, gets 0
+from the worker and still reads 10 itself. Re-running the initializers is the cost of this
+meaning, and it is worth knowing before it is met: an initializer that opens a file, allocates or
+registers something runs once per worker, not once per process. Ruu has no atomic, no lock and no
+memory order, so a shared module var is not a meaning a program could use safely: any rule that
+let two workers see one slot would need a way to protect it, and the language gives you none.
+Per-worker copy is the only meaning that is safe to state, and the native-thread backends refuse
+a worker in a program with module-level variables until they can give it that meaning.
+
 Where a module is looked for: the entry file's directory, then the module roots the project
 declares, in that order. A root is a directory listed under `"modules"` in `ruu.json` next to
 the entry file, or `--module-root=<dir>` for a program built straight from a file. Nothing
