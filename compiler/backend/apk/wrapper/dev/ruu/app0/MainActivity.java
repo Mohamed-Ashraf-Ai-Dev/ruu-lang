@@ -2833,7 +2833,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     locStopUpdates();
   }
 
+  // STARTUP MARKS. android.os.SystemClock.uptimeMillis() is CLOCK_MONOTONIC in whole milliseconds,
+  // the same clock the program's os::monotonic_ms() reads, so these subtract from its own start_ms,
+  // enter_ms and now_ms with no conversion and no skew. They exist for one reason: pre_main_ms is
+  // the largest part of the language's share of a cold start and nobody could say how much of it is
+  // ART and how much is ours. Four clock reads and one log line per launch; nothing here is on the
+  // render path, and nothing here changes what the wrapper does.
+  private long startupOnCreateMs, startupLoadPreMs, startupLoadPostMs, startupSurfaceMs;
+
   @Override public void onCreate(Bundle b) {
+    startupOnCreateMs = android.os.SystemClock.uptimeMillis();
     super.onCreate(b);
     // A scheduled job asks this to tell "the program is already running" from "nothing is running".
     Work.appLive = true;
@@ -3111,6 +3120,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // bad run shows its report first and loads nothing until Run is tapped, so neither a library
   // fault nor a program fault can take the report off the screen before it has been read.
   private void loadLibrary() {
+    startupLoadPreMs = android.os.SystemClock.uptimeMillis();
     // Load the native library. System.loadLibrary is the supported path and works
     // because the manifest sets extractNativeLibs=true, so the installer unpacks
     // lib/<abi>/libprogram.so into the app's lib directory. If that fails, extract
@@ -3142,6 +3152,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         libLoadError = sb.toString();
       }
     }
+    // The other end of the load: dlopen, relocation of libprogram.so and JNI_OnLoad all happen
+    // between the two marks, so this window is the language's own cost of being loaded.
+    startupLoadPostMs = android.os.SystemClock.uptimeMillis();
   }
 
   private void startLibraryOnly() {
@@ -3645,6 +3658,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
 
   @Override public void surfaceCreated(SurfaceHolder h) {
+    if (startupSurfaceMs == 0) {
+      // Logged once, on the same tag the driver already reads. A surface that is recreated later
+      // must not overwrite the first one: this is the instant the first surface existed.
+      startupSurfaceMs = android.os.SystemClock.uptimeMillis();
+      try {
+        android.util.Log.i("ruu", "startup marks onCreate_ms=" + startupOnCreateMs
+            + " load_pre_ms=" + startupLoadPreMs + " load_post_ms=" + startupLoadPostMs
+            + " surface_ms=" + startupSurfaceMs);
+      } catch (Throwable ignored) { }
+    }
     if (libLoadError != null) { showStatus("library load failed: " + libLoadError); return; }
     if (surfaceOnly) {
       showStatus("surface created ok (" + h.getSurfaceFrame().width() + "x" + h.getSurfaceFrame().height() + "); program not started (tap 3 to run it)");

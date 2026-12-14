@@ -142,6 +142,33 @@ divides, which turns the 1 ms floor into a mean with microsecond resolution. Eit
 `draw_ms` its own number and its own bound. Neither is in this change, so the language bar above is a
 runtime-initialisation bar, and it is named as one.
 
+### What is inside `pre_main_ms`
+
+`pre_main_ms` was one opaque number, and on the runs that first produced a real figure it was also
+the part that moved most (733 to 1113 ms across five runs of the same build). The wrapper now marks
+four instants inside it with `android.os.SystemClock.uptimeMillis()`, which is CLOCK_MONOTONIC in
+whole milliseconds - the same clock `os::monotonic_ms()` reads - so the marks subtract from the
+program's own `start_ms`, `enter_ms` and `now_ms` with no conversion. The driver prints them beside
+the rest, each as the median of the runs:
+
+| part | from | whose work it is |
+| --- | --- | --- |
+| `platform_ms` | `start_ms` to the wrapper's `onCreate` | zygote, ART, the activity being built. Not ours |
+| `wrapper_create_ms` | `onCreate` to the load call | the wrapper's own view tree. Ours, but the wrapper's |
+| `library_load_ms` | the load call to the load returning | `dlopen`, relocations of `libprogram.so`, `JNI_OnLoad`. Ours |
+| `surface_ms` | the load returning to the first surface | the system's surface. Not ours |
+| `handoff_ms` | the surface to `main()` | starting the render thread. Ours, and tiny |
+| `program_ms` | `main()` to the first frame | the fixture's own `app_ms` |
+
+`ours_from_load_ms` is the load to the first frame, and it is the slice a language bar can honestly
+judge: everything before it is ART and the system's surface, neither of which the language can move.
+The language bar above stays where it is until three medians of this split exist with their run ids;
+then it is re-derived on `ours_from_load_ms`, and `pre_main_ms` keeps a loose ceiling of its own.
+
+A marks line that is missing, or whose instants are not in the order a launch must produce them,
+fails the run: a split computed from another launch's marks would be a plausible number about
+nothing. `tests/emu_startup_driver.test.js` pins both, and pins the arithmetic of the parts.
+
 **Both bars have been made to go red for their own reason**, because a bar that has never failed is
 the same defect as a fixture that cannot fail. `tests/emu_startup_driver.test.js` drives the driver
 with two runs built for exactly this:
