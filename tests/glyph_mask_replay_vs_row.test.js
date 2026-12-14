@@ -177,3 +177,94 @@ test('a replayed glyph mask and the native row blend are the same picture, pixel
       'A tolerance is how a fifth copy gets to look correct: if a difference is legitimate, record which pixel ' +
       'and why in this test rather than widening it.');
 });
+
+// ---- (c) the image path: the mask as an RGBA image through comp::blit_img ---------------------
+// This is the leg that answers whether a builtin is needed at all. The app already has a native
+// row blend it can reach: comp::blit_img -> img::blit_rect(&img.px, ...), which owns the
+// framebuffer on the C side and takes the source pixels as a borrow. If a coverage mask expanded
+// to RGBA goes through that path and lands on the same pixels as the replay, then no new FFI and
+// no builtin is required to stop replaying masks cell by cell.
+const BLIT_SRC = `import gfx;
+import comp;
+
+extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+
+fn main() -> int32 {
+  unsafe { ruu_gfx_fb_init(${W}, ${H}); }
+  var c = gfx::new_canvas(${W}, ${H});
+  var y: int32 = 0;
+  while (y < ${H}) {
+    var x: int32 = 0;
+    while (x < ${W}) {
+      let r = (x * 13 + y * 7) & 255;
+      let g = (x * 5 + y * 29) & 255;
+      let b = (x * 3 + y * 11) & 255;
+      unsafe { ruu_gfx_fb_set(x as int64, y as int64, gfx::rgba(r as uint32, g as uint32, b as uint32, 255) as int64); }
+      x = x + 1;
+    }
+    y = y + 1;
+  }
+  // The mask as an image: colour fixed, coverage as alpha, the same formula as the replay.
+  var px: Vec<uint32> = Vec::new();
+  y = 0;
+  while (y < ${H}) {
+    var x3: int32 = 0;
+    while (x3 < ${W}) {
+      let cov = (x3 * 37 + y * 53) & 255;
+      px.push(gfx::rgba(${R} as uint32, ${G} as uint32, ${B} as uint32, cov as uint32));
+      x3 = x3 + 1;
+    }
+    y = y + 1;
+  }
+  let img = comp::Img { w: ${W}, h: ${H}, px: px };
+  comp::blit_img(&mut c, &img, 0, 0);
+  unsafe { ruu_gfx_blit_rect(0, 0, ${W}, ${H}); }
+  return 0;
+}
+`;
+
+function programPath(src, tag) {
+  const app = join(dir, 'app-' + tag);
+  mkdirSync(app);
+  writeFileSync(join(app, 'ruu.json'), JSON.stringify({
+    name: 'glyphmask' + tag, version: '1.0.0', entry: 'main.ruu', modules: [relative(app, join(process.cwd(), 'engine/gpu'))],
+  }, null, 2));
+  writeFileSync(join(app, 'main.ruu'), src);
+  const out = join(dir, 'build-' + tag);
+  const b = spawnSync(process.execPath, ['bin/ruu.js', 'build', join(app, 'main.ruu'), '--backend=llvm', `--link=${shim}`, '--android-gfx', `--out=${out}`], { encoding: 'utf8', env: process.env });
+  assert.equal(b.status, 0, b.stderr);
+  const dump = join(dir, tag + '.ppm');
+  const r = spawnSync(join(out, 'program'), [], {
+    encoding: 'utf8', timeout: 20000,
+    env: { ...process.env, SHIM_W: String(W), SHIM_H: String(H), FB_DUMP: '1', SHIM_FB_DUMP_PATH: dump },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const buf = readFileSync(dump);
+  const m = /^P6\n(\d+) (\d+)\n255\n/.exec(buf.subarray(0, 32).toString('latin1'));
+  assert.ok(m, 'PPM header');
+  const w = Number(m[1]), h = Number(m[2]);
+  const body = buf.subarray(m[0].length);
+  const px = new Map();
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const o = (y * w + x) * 3;
+    px.set(`${x},${y}`, [body[o], body[o + 1], body[o + 2]]);
+  }
+  return px;
+}
+
+test('the mask through the image path is the same picture as the replay, so no builtin is needed', { skip }, () => {
+  const replay = programPath(RUU_SRC, 'replay');
+  const viaImage = programPath(BLIT_SRC, 'image');
+  const differing = [];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const a = replay.get(`${x},${y}`);
+    const b = viaImage.get(`${x},${y}`);
+    if (a[0] !== b[0] || a[1] !== b[1] || a[2] !== b[2]) differing.push({ x, y, replay: a, image: b });
+  }
+  assert.deepEqual(differing.slice(0, 5), [],
+    differing.length === 0 ? '' : `${differing.length} of ${W * H} pixels differ between the replay and ` +
+      `comp::blit_img of the expanded mask. First: at (${differing[0].x},${differing[0].y}) the replay has ` +
+      `${JSON.stringify(differing[0].replay)} and the image path has ${JSON.stringify(differing[0].image)}.`);
+});
