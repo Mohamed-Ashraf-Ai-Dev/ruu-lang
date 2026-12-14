@@ -82,3 +82,26 @@ test('the unshadowed double move still refuses', () => {
   assert.equal(moves.length, 1, `expected one E0701, got ${JSON.stringify(r.diagnostics)}`);
   assert.equal(moves[0].line, 8, `the second move is the refusal: ${JSON.stringify(moves[0])}`);
 });
+
+// The cases directory: programs whose ownership behaviour is pinned as data rather than as a string
+// in this file. `expect-refusal: <line>` in the header names the line that must carry the E0701, and
+// a case with no such line must be accepted outright. It fails when empty, so an empty set cannot
+// make a widening look safe.
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+const CASES = join(import.meta.dirname, 'ownership_move_cases');
+const caseFiles = readdirSync(CASES).filter((f) => f.endsWith('.ruu')).sort();
+assert.ok(caseFiles.length > 0, `no cases in ${CASES}`);
+for (const name of caseFiles) {
+  test(`case: ${name}`, () => {
+    const src = readFileSync(join(CASES, name), 'utf8');
+    const want = [...src.matchAll(/^\/\/ expect-refusal: (\d+)$/gm)].map((m) => Number(m[1]));
+    const r = checkSource(src);
+    const moves = r.diagnostics.filter((d) => d.code === 'E0701' || d.code === 'E0700');
+    if (want.length === 0) {
+      assert.deepEqual(moves, [], `${name} must be accepted: ${JSON.stringify(r.diagnostics)}`);
+      return;
+    }
+    assert.deepEqual(moves.map((d) => d.line), want, `${name} refusals: ${JSON.stringify(r.diagnostics)}`);
+  });
+}
