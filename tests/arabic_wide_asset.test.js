@@ -37,9 +37,11 @@ test('wide subset: coverage counted from the fonts, so the number belongs to the
   // under Unicode 13 and 96 / 38 under Unicode 15 - a number that moved when the toolchain moved. The
   // family's ceiling is what RUU_AMIRI_FULL adds; what is pinned here is what this build carries and
   // what the shipped font carries, and the interpreter's version is printed as provenance only.
-  assert.match(out, /Arabic\s+wide\s+255\s+shipped\s+230\s+added\s+25/, out.slice(-900));
-  assert.match(out, /Arabic Extended-A\s+wide\s+38\s+shipped\s+0\s+added\s+38/, out.slice(-900));
-  assert.match(out, /Arabic Math\s+wide\s+143\s+shipped\s+0\s+added\s+143/, out.slice(-900));
+  // The shipped face is now the --font-full build, so "added" is 0 in every row: the wide asset and
+  // the shipped font carry the same coverage, and this test is what says so if either moves alone.
+  assert.match(out, /Arabic\s+wide\s+255\s+shipped\s+255\s+added\s+0/, out.slice(-900));
+  assert.match(out, /Arabic Extended-A\s+wide\s+38\s+shipped\s+38\s+added\s+0/, out.slice(-900));
+  assert.match(out, /Arabic Math\s+wide\s+143\s+shipped\s+143\s+added\s+0/, out.slice(-900));
   assert.match(out, /Arabic Supplement\s+wide\s+48\s+shipped\s+48\s+added\s+0/, out.slice(-900));
   assert.match(out, /provenance: unicodedata \d+\.\d+\.\d+ \(printed, not counted\)/, out.slice(-900));
 });
