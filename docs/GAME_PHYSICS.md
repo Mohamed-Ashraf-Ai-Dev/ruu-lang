@@ -218,6 +218,15 @@ sleep at 0.0247, 0.0238 and 0.0177. Eleven is the first budget that settles, not
 slide is 1.1x inside the 0.05 the sixteen-box row holds at 16/4, so use 16/8 for towers and read eleven
 as where sleeping begins.
 
+That boundary is a step-count property, not a rounding one. At 600 steps and at 900 steps the
+sixteen-box slide is the same digits at every budget from eleven up - 0.045919 at 11/4, 0.024723 at
+12/4, 0.023845 at 13/4, 0.017711 at 14/4, 0.019667 at 16/4 - because the stack is asleep and its pose
+has stopped moving. At 10/4 the two step counts disagree, 0.0519 still awake at 600 against 0.0670
+asleep at 900, and that disagreement is not noise: perturbing the top box's starting x by 1e-9 moves
+the slide by 1.06e-10 at 10/4, 2.98e-10 at 11/4 and 1.05e-10 at 16/4. Ten is a stack that has not
+stopped, not a solver that cannot make up its mind. So do not hunt for this boundary by tightening a
+tolerance: step the same scene longer and read whether the number moved.
+
 What a stack does when it does not sleep, because that is what an author meets first: at 10/4 sixteen
 boxes are still awake at 600 steps and settle asleep by 900, sliding 0.067 on the way - past the 0.05
 the sixteen-box row holds at 16/4. A stack that has not slept keeps its island awake and keeps
