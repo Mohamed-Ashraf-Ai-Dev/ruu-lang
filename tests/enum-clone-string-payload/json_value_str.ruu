@@ -1,0 +1,12 @@
+// A JsonValue whose Str payload is a block, bound from a call: `json::str` allocates the payload and
+// the binding clones the enum, so this is the program in which the clone either copies that block or
+// shares the pointer. It is deliberately not the aliasing fixture in tests/json-str-alias: that one
+// is about reading a JsonValue after its temporary dies, and this one is about what a clone does with
+// the payload, so neither file depends on the other's shape.
+fn main() {
+  let v = json::str(to_string(41));
+  match json::stringify(v) {
+    Ok(t) => { print(t); }
+    Err(e) => { print("err"); }
+  }
+}
