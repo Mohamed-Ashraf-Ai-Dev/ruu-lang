@@ -21,7 +21,7 @@
 // Shapes outside the subset (a Vec or array of int128, trait objects by value, Result of
 // a user enum and the rest of the list in docs/BACKENDS.md) are refused with a located error.
 
-import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee } from '../../tools/leak/owned_returns.mjs';
+import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee, stringParamRead } from '../../tools/leak/owned_returns.mjs';
 import { profile, ModeError } from './modes.js';
 import { writeFileSync, readFileSync, copyFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -2653,9 +2653,28 @@ function paramOnlyRead(g, fnDecl, name) {
 // is the side that must free it. This proof is what makes that free safe: if the callee stores the
 // parameter into an aggregate, returns it, captures it or passes it to a callee that keeps it, the
 // answer is no and the caller keeps leaking, which is the safe direction.
+// Does this callee KEEP the string it is handed as parameter `i`? One answer for both caller-side
+// rules that free a string: the scope-end free of a local (onlyPlainReads) and the free of a
+// temporary right after the call. print and len read and keep nothing; a native answers through
+// STRING_PARAM_READS, whose rows name the C function each was read from; a Ruu-bodied callee answers
+// through the borrowParams fixed point, the same walk of its body that stringParamNotKept performs.
+// Default is deny: a callee nobody has read keeps the pointer, so the caller leaks rather than
+// freeing a block the callee still holds.
+function stringParamBorrowed(g, callee, i) {
+  const key = Array.isArray(callee) ? callee.join('::') : String(callee ?? '');
+  if (key === 'print' || key === 'len') return true;
+  const body = g.fnByName?.get(key);
+  if (!body) return !!stringParamRead(key);
+  return !!g.fnTypes?.get(key)?.borrowParams?.has(i);
+}
+
 function stringParamNotKept(g, fnDecl, name) {
   let ok = true;
   const seen = new Set();
+  // The initializer of every local the walk has passed, so a borrow of a local can be followed to what
+  // that local holds. Without this a local holding a borrow of the parameter read as "does not keep",
+  // the one answer this walk must never give wrongly: it certifies every row in the table.
+  const locals = new Map();
   const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
@@ -2663,14 +2682,53 @@ function stringParamNotKept(g, fnDecl, name) {
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Closure' || n.type === 'Fn') { ok = false; return; }
     if (n.type === 'Return') { if (isP(n.value)) { ok = false; return; } walk(n.value); return; }
-    if (n.type === 'Borrow') { ok = false; return; }
-    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 && Array.isArray(n.args)) {
-      const cn = n.callee.segments[0];
-      const sig = g.fnTypes?.get(cn);
+    // A borrow is refused only when what is borrowed REACHES the parameter. The checker wraps an
+    // argument in a Borrow node for a `&T` parameter, so refusing every Borrow refused every call that
+    // passed a local container - `collections::contains_string(v, s)` - and rows waited on it.
+    if (n.type === 'Borrow') {
+      const inner = n.operand ?? n.expr ?? n.value ?? null;
+      const reaches = (x, depth = 0, seen = new Set()) => {
+        if (!x || typeof x !== 'object' || seen.has(x)) return false;
+        seen.add(x);
+        if (isP(x)) return true;
+        if (Array.isArray(x)) return x.some((e) => reaches(e, depth, seen));
+        // A local is what its initializer says it is. An initializer this walk has not seen is
+        // unresolved, and unresolved is refused rather than guessed: a refused probe is a visible gap,
+        // a walked-through local is an invisible one.
+        if (x.type === 'Path' && x.segments?.length === 1) {
+          // A chain this walk cannot follow to the end is unresolved in the same sense as a local whose
+          // initializer it never saw, and unresolved is refused. The cap is a correctness boundary, not
+          // an optimisation: past it the walk no longer knows what the local points at.
+          if (depth >= 8) return true;
+          const init = locals.get(x.segments[0]);
+          if (init === undefined) return false; // not a local of this body, so it cannot be the parameter
+          return !!init && reaches(init, depth + 1, seen);
+        }
+        return Object.entries(x).some(([k, v]) => k !== 'ty' && k !== 'resolved' && k !== 'loc' && reaches(v, depth, seen));
+      };
+      if (reaches(inner)) { ok = false; return; }
+      walk(inner);
+      return;
+    }
+    // A concatenation and a comparison READ their operands: the concat copies the bytes into a block of
+    // its own and the compare reads them, and neither keeps the pointer. Without this a helper that
+    // builds `s + ""` - the ordinary way to copy a string - answered "keeps it", and every caller above
+    // it leaked.
+    if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) {
+      for (const side of [n.left, n.right]) if (side && !isP(side)) walk(side);
+      return;
+    }
+    if (n.type === 'Interp' && Array.isArray(n.parts)) {
+      for (const part of n.parts) if (part && part.kind !== 'text' && !isP(part.expr)) walk(part.expr);
+      return;
+    }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments) && n.callee.segments.length && Array.isArray(n.args)) {
+      // A QUALIFIED name is judged too. Before this the walk refused every call whose callee had more
+      // than one segment - `string::byte_len(s)` included - so any helper that measured a string killed
+      // the whole chain and no caller above it ever freed anything.
       n.args.forEach((a, i) => {
         if (!isP(a)) return;
-        if (cn === 'print' || cn === 'len') return;
-        if (!(sig && sig.borrowParams && sig.borrowParams.has(i))) ok = false;
+        if (!stringParamBorrowed(g, n.callee.segments, i)) ok = false;
       });
       for (const [k, v] of Object.entries(n)) {
         if (k === 'callee' || k === 'ty' || k === 'resolved') continue;
@@ -2680,6 +2738,7 @@ function stringParamNotKept(g, fnDecl, name) {
       return;
     }
     if (isP(n)) { ok = false; return; }
+    if (n.type === 'Let' && n.name) locals.set(n.name, n.init ?? null);
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (v && typeof v === 'object') walk(v);
@@ -3049,10 +3108,11 @@ function onlyPlainReads(name, nodes, argOk = null) {
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
-    else if (argOk && n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 && Array.isArray(n.args)) {
+    else if (argOk && n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments) && n.callee.segments.length && Array.isArray(n.args)) {
       // A string handed to a callee that does not keep it is a borrow, not a transfer: the caller
       // still owns the block, so the mention is a plain read and the scope-end free stays.
-      n.args.forEach((a, i) => { if (isS(a) && argOk(n.callee.segments[0], i)) allowed++; });
+      const key = n.callee.segments.join('::');
+      n.args.forEach((a, i) => { if (isS(a) && argOk(key, i)) allowed++; });
     }
     else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
       && STRING_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
@@ -7489,7 +7549,7 @@ class FnGen {
       if (st.type !== 'Let' || st.pattern || !st.init || st.shield || typeof st.name !== 'string') continue;
       (this.letNodes ??= new Map()).set(st.name, st);
       const rest = stmts.slice(i + 1);
-      st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest, (cn, i) => !!this.g.fnTypes?.get(cn)?.borrowParams?.has(i));
+      st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest, (cn, i) => stringParamBorrowed(this.g, cn, i));
       st.ownedVecLet = ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest);
       // The header is one allocation with no elements in it, so whether it may be freed has
       // nothing to do with the element type: a fresh Vec::new() that is only used through the
@@ -11032,6 +11092,10 @@ FnGen.prototype.call = function (e) {
       const hot = this.hotMathCall(e, t.fn);
       if (hot) return hot;
     }
+    // A string temporary this expression BUILT and hands to a std native that provably only reads it has
+    // no owner once the native returns. The row in STRING_PARAM_READS is the proof; a native that keeps
+    // the pointer, returns it or hands it on has no row, and the block leaks rather than dangling.
+    const nativeArgTemps = [];
     const argv = e.args.map((a, i) => {
       // A shared borrow of a Vec is the Vec's own pointer; these natives only read it.
       // (Borrow in general is lowered elsewhere; this unwraps it only for a std native.)
@@ -11056,6 +11120,8 @@ FnGen.prototype.call = function (e) {
         return `i32 ${w}`;
       }
       if (v.lty !== n.args[i]) throw new UnsupportedByBackend('llvm', e, `'${t.fn}' argument ${i + 1} is not a ${n.args[i]} here`);
+      if (n.args[i] === 'ptr' && v.lty === 'ptr' && typeName(a.ty) === 'string' && v.fresh && !v.aliased &&
+          stringParamBorrowed(this.g, t.fn, i)) nativeArgTemps.push(v.text);
       if (n.scalarElems && isVecTy(v.ty)) {
         const el = this.g.vecElemOf(v.ty);
         if (!el || isAggType(el) || el.k === 'opt') throw new UnsupportedByBackend('llvm', e, `'${t.fn}' over a Vec of this element type is not in the llvm backend yet`);
@@ -11064,16 +11130,19 @@ FnGen.prototype.call = function (e) {
     }).join(', ') + (n.loc ? `${e.args.length ? ', ' : ''}ptr ${this.loc(e.callee).replace(', i32 ', ', i32 ')}` : '');
     if (n.ret === 'void') {
       this.ins(`  call void @${n.c}(${argv})`);
+      for (const tmp of nativeArgTemps) this.ins(`  call void @ruu_rt_free(ptr ${tmp})`);
       return new V('void', 'void', 'unit', e.ty);
     }
     const r = this.reg();
     if (n.ret === 'bool') {
       this.ins(`  ${r} = call i32 @${n.c}(${argv})`);
+      for (const tmp of nativeArgTemps) this.ins(`  call void @ruu_rt_free(ptr ${tmp})`);
       const b = this.reg();
       this.ins(`  ${b} = icmp ne i32 ${r}, 0`);
       return new V('i1', b, 'bool', e.ty);
     }
     this.ins(`  ${r} = call ${n.ret} @${n.c}(${argv})`);
+    for (const tmp of nativeArgTemps) this.ins(`  call void @ruu_rt_free(ptr ${tmp})`);
     const rv = new V(n.ret, r, typeName(e.ty), e.ty);
     // A string the native built belongs to this expression: the consumers that keep no pointer
     // (concatenation, comparison, print, len, a let whose only uses are plain reads) release it.
@@ -11096,6 +11165,11 @@ FnGen.prototype.call = function (e) {
       throw new UnsupportedByBackend('llvm', e, `no function is compiled for '${t.fn}' (a Vec constructor or a std call this backend does not handle)`);
     }
     if (sig.cabi) return this.cCall(sig, e);
+    // A string this expression BUILT and hands to a callee that provably does not keep it has no owner
+    // once the call returns: the temporary cannot be read again, so the free belongs right here. The
+    // proof is the same stringParamBorrowed answer the local rule uses; a callee that stores the
+    // pointer, returns it or captures it answers no, and the block leaks rather than dangling.
+    const freshArgTemps = [];
     const args = sig.params.map((p, i) => {
       let v = this.expr(e.args[i]);
       // Passing a plain value where the parameter is ?T wraps it as some; a concrete
@@ -11119,14 +11193,17 @@ FnGen.prototype.call = function (e) {
           v = new V('ptr', c, v.ruuTy, v.ty);
         }
       }
+      if (p.lty === 'ptr' && typeName(p.ty) === 'string' && v.fresh && !v.aliased && stringParamBorrowed(this.g, t.fn, i)) freshArgTemps.push(v.text);
       return `${p.lty} ${v.text}`;
     }).join(', ');
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      for (const tmp of freshArgTemps) this.ins(`  call void @ruu_rt_free(ptr ${tmp})`);
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    for (const tmp of freshArgTemps) this.ins(`  call void @ruu_rt_free(ptr ${tmp})`);
     const rv = new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
     // A string this callee built belongs to the caller: every return in its body hands out a block
     // the callee built and nobody else holds (freshStringReturn), so the consumers that keep no
@@ -12091,6 +12168,8 @@ extern void* stderr;
 double strtod(const char*, char**);
 int atoi(const char*);
 char* getenv(const char*);
+// bionic has it, the freestanding unit has no header to say so: the poison needs a block's size.
+size_t malloc_usable_size(void*);
 int __android_log_write(int, const char*, const char*);
 struct timespec { long tv_sec; long tv_nsec; };
 int clock_gettime(int, struct timespec*);
@@ -12403,6 +12482,15 @@ char* dlerror(void);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+// The poison needs a block's size after it is freed, and no header is portable for that: glibc has
+// malloc_usable_size in <malloc.h>, Apple has malloc_size in <malloc/malloc.h> and no <malloc.h> at
+// all. The cross target that compiles this runtime is why the include is guarded - an unguarded
+// <malloc.h> is a build break on macOS, which is a required check.
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#else
+#include <malloc.h>
+#endif
 #include <time.h>
 // Exit-time cleanup for manual handles (sql::, img::, text::): armed lazily the first time a
 // handle is opened, run by atexit. Defined after the handle tables below.
@@ -13354,9 +13442,55 @@ static char* dup_range(const char* s, size_t n) {
   return out;
 }
 
-// Frees a string the generator knows is a private, unaliased temporary (a fresh concat or
-// int/bool to_string result that was just consumed by a concat, which copies).
-void ruu_rt_free(void* p) { free(p); }
+// THE POISON. MALLOC_PERTURB_ does not reach the blocks that matter here: glibc 2.35 perturbs a
+// chunk only when it is NOT going to a tcache bin, so every block of 1032 bytes or less - which is
+// every string, enum box and clone payload this compiler frees - keeps its old bytes after free and
+// a stale read returns them as if nothing happened. Measured on this toolchain: size 32/64/200/1000
+// read back 0x41 after free under MALLOC_PERTURB_=165, while 4000 and 70000 read back 0xA5.
+// So the runtime poisons its own frees, in check mode only: RUU_POISON_FREE=1 in the environment.
+// Unset, this is one predictable branch on a global and no other cost, and nothing about the
+// program's behaviour changes.
+// WHAT IT CATCHES: a read after the free now returns 0xA5 bytes instead of the old value, so any
+// fixture that asserts what it printed becomes a stale-read detector with no compiler change. What
+// it does NOT do is REPORT the read - a read leaves no trace, so the report is the wrong output and,
+// for a string, usually a missing NUL and a crash past the end. A write after the free is the case
+// that can be named, and it is named at reuse: see ruu_poison_check. The other limit is reuse: a
+// block that has been handed out again carries new bytes, and the poison is gone.
+static int ruu_poison_mode = -1;
+// THE POISON HAS TO OUTLIVE free(). A block handed straight back to glibc has its first 16 bytes
+// overwritten with the tcache next/key words, so a poison applied before free is gone by the time a
+// stale read looks at it - and 16 bytes is longer than most of the strings this compiler frees.
+// So the block is held out of the allocator for a window and poisoned there. The window is bounded
+// so a 100k-iteration fixture does not grow without end; when it wraps, the oldest block is really
+// freed, which is also the point at which a stale read of THAT block stops being caught.
+#define RUU_POISON_KEEP 4096
+static void* ruu_poison_q[RUU_POISON_KEEP];
+static size_t ruu_poison_n = 0, ruu_poison_i = 0;
+void ruu_rt_free(void* p) {
+  if (!p) return;
+  if (ruu_poison_mode < 0) {
+    const char* e = getenv("RUU_POISON_FREE");
+    ruu_poison_mode = (e && *e && *e != '0') ? 1 : 0;
+  }
+  if (ruu_poison_mode) {
+    // The size is libc's to know on a host; the wasm heap keeps it in the block header.
+#if defined(__wasm__)
+    size_t n = *(size_t*)((unsigned char*)p - RUU_HDR);
+#elif defined(__APPLE__)
+    size_t n = malloc_size(p);
+#else
+    size_t n = malloc_usable_size(p);
+#endif
+    memset(p, 0xA5, n);
+    if (ruu_poison_n < RUU_POISON_KEEP) { ruu_poison_q[ruu_poison_n++] = p; return; }
+    void* old = ruu_poison_q[ruu_poison_i];
+    ruu_poison_q[ruu_poison_i] = p;
+    ruu_poison_i = (ruu_poison_i + 1) % RUU_POISON_KEEP;
+    free(old);
+    return;
+  }
+  free(p);
+}
 char* ruu_rt_concat(const char* a, const char* b) {
   size_t na = strlen(a), nb = strlen(b);
   char* out = (char*)malloc(na + nb + 1);
