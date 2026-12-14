@@ -87,11 +87,12 @@ page is built against, so the run refuses to report one unless every one of thes
 | check | what it rules out |
 | --- | --- |
 | `swap=1`, `blit=1`, `ready=1`, `surface=WxH`, `fb=1` | the frame was never presented, or there was no surface, or the software framebuffer was never allocated and the frame was drawn into nothing. The second emulator run of this instrument printed `blit=0, swap=1` for exactly that reason: a swap that presents an empty buffer is a green that measured nothing |
-| `startup selftest pass=6 fail=0` on every launch | the parser reading the wrong field. The known answers include a command name with a space and a closing parenthesis, a truncated line, an empty line, and an uptime fraction that is not two digits |
+| `startup selftest pass=7 fail=0` on every launch | the parser reading the wrong field. The known answers include a command name with a space and a closing parenthesis, a truncated line, an empty line, and an uptime fraction that is not two digits |
 | no pid after `am force-stop` | a warm start reported as a cold one |
 | `cold_start_ms` at or above the floor (100 ms) | a process that was not cold, or a start that was not read |
 | `pre_main_ms >= 0` | the ticks-per-second scale: the clock at entry cannot be earlier than the process start |
 | `pre_activity_ms` inside `-600 .. pre_main_ms + 600` | a clock scaled wrong, or the two clocks not measuring the same thing. The offset is printed, not subtracted into a "gap" |
+| a `startup steady` line on every launch | a run that measured the cold start and then silently skipped the rate. A missing rate is refused, not reported as "no rate this time" |
 | the printed `cold_start_ms` equals `now_ms - start_ms` | a number that is not the difference of the instants it prints (pinned in `tests/android_startup.test.js`) |
 
 The parser's known answers run on every launch, after the measurement has already been printed, so
@@ -155,6 +156,45 @@ exist, each is re-derived from the highest of those medians, with the run ids wr
 workflow beside the number. A bar that is never re-derived from measurement is a bar that proves
 nothing.
 
+## The steady-state rate, and the question it answers
+
+Two lines now, and they answer different questions. Neither can stand in for the other:
+
+- `startup cold_start_ms=1961 ...` answers **what a launch costs**: one frame, the first one, from
+  the instant the kernel created the process to the instant that frame was presented.
+- `startup steady frames=1000 total_ms=438 us_per_frame=438 ...` answers **what a running program
+  pays to produce a frame**: the same frame drawn a thousand times and divided by the count. It is a
+  rate, and it says nothing about starting up.
+
+The rate exists because the cold start cannot resolve a frame. `os::monotonic_ms()` is whole
+milliseconds, so `draw_ms=1` in the line above means "under one millisecond" - the clock's floor, not
+a measurement of drawing. Timing 1000 frames and dividing turns that floor into a mean good to a
+microsecond. The fixture doubles the batch from 1000 up to 64000 until the batch lasts at least
+100 ms, so a faster machine still gets a resolved mean instead of a single tick, and a slow one does
+not spin here. It runs after the cold-start line has already been printed, which is why it cannot
+move the number above it.
+
+**What the rate includes, and what it leaves out.** It draws into the framebuffer - the clear and the
+four bars - and does not upload or present. On this emulator the first upload was 368 ms and the
+first present 477 ms, both SwiftShader; a thousand of those would be a fifteen-minute run that
+measured the rasteriser. So this number is the language's own per-frame work, and a frame-to-screen
+cost on this image is this number plus whatever the present path costs, which is not measured here.
+On a host at 1080x2400 the loop reports 438 us per frame; that validates the loop, it is not a device
+number, and the device number is recorded when the loop first runs there.
+
+**Its bar is not recorded yet, on purpose.** It follows the same rule as the other two: the highest
+of three medians, with the run ids written beside the number. Until the third median exists the
+driver prints `startup steady verdict=UNGATED` and fails nothing, because a bar typed from one run
+would be a guess wearing a bar's clothes. The gate is already wired (`STARTUP_STEADY_US`), and
+`tests/emu_startup_driver.test.js` proves it can go red for its own reason: a run where the rate
+regresses to 400 us against a 300 us bar fails while the cold start and the language share both stay
+green, and a run where one fast batch sits among four slow ones still fails, because the bar is
+judged on the median.
+
+A mean hides what a single frame did: 1000 frames averaged cannot show one slow frame, and the
+difference between the first frame and the thousandth is not measured. The batch is drawn after the
+surface is up, so it does not include the cost of bringing the surface up either.
+
 ## What runs it
 
 `.github/workflows/android-startup.yml` runs on every pull request, every push to `main`, and on
@@ -171,8 +211,8 @@ instrument under the bar.
 `tools/emu-startup.sh` is itself tested without a device: `tests/emu_startup_driver.test.js` drives
 it with a stand-in `adb` and asserts that each way the measurement can be wrong - a frame never
 presented, a parser that fails its known answers, an app clock that disagrees with the platform, a
-launch that was not cold, a number under the floor, a number past the bar - ends the run with a
-message naming it.
+launch that was not cold, a number under the floor, a number past the bar, a rate that was never
+measured, a rate past its bar - ends the run with a message naming it.
 
 ## Repeat it
 
@@ -205,6 +245,8 @@ host default confines `fs::` to a root directory) and `--cap=env` is what `START
   image, and with nothing else. A phone number needs a phone.
 - **It is a floor, not an app.** No font, no shaping, no layout in the frame. See above.
 - **10 ms resolution**, from the kernel's own centisecond fields.
+- **The steady rate is drawing only.** It excludes the upload and the present, which are the
+  emulator's SwiftShader on this image and would swamp anything the language does.
 - **Five runs, median.** The spread is reported with it (min and max in `startup.txt`), because an
   emulator's cold start varies run to run and one run is not a number.
 - **One process per run.** A run whose process survived `am force-stop` fails rather than being
