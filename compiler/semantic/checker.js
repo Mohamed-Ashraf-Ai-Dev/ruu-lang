@@ -693,13 +693,6 @@ export class Checker {
         const gt = this.genericTypes.get(t.name);
         if (gt) return this.instantiateType(gt, t.args.map((a) => this.resolveType(a)), t);
         if (t.args.length) return this.err('E0232', `type '${t.name}' takes no type arguments`, t);
-        // cstr is a C string argument: one NUL-terminated pointer in an extern "C" parameter list.
-        // Anywhere else a C string the program holds is a `string`, because the language would
-        // otherwise hold a buffer whose lifetime nobody owns.
-        if (t.name === 'cstr') {
-          if (!this.inExternSig) return this.err('E0101', 'cstr is an extern "C" parameter type only; a C string the program holds is a string', t);
-          return prim('cstr');
-        }
         if (ty.PRIM_NAMES.has(t.name)) return prim(t.name);
         if (this.structs.has(t.name)) return ty.named('struct', t.name);
         if (this.enums.has(t.name)) return ty.named('enum', t.name);
