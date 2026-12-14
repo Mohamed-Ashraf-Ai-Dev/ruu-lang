@@ -35,7 +35,8 @@ state=${join(dir, 'state')}
 base=\${FAKE_COLD:-700}
 gap=\${FAKE_GAP:-60}
 case "$1" in
-  get-state) echo device; exit 0 ;;
+  get-state) echo "\${FAKE_GETSTATE:-device}"; exit 0 ;;
+  devices) printf '%s\n' "List of devices attached" "\${FAKE_DEVICES:-}"; exit 0 ;;
   install) echo Success; exit 0 ;;
   shell)
     shift
@@ -149,4 +150,41 @@ test('an even number of runs takes the mean of the two middle values', () => {
   const r = drive({ FAKE_COLD: '700' }, 4);
   assert.equal(r.status, 0, r.text);
   assert.match(r.text, /startup runs=4 .*median_ms=700/);
+});
+
+// The first emulator run of this instrument died on "adb has no device; boot the emulator first"
+// while the emulator was up: the step that ran it did not inherit the SDK's PATH from the boot
+// script, so `adb` was not there at all. The driver now resolves adb from ANDROID_HOME and says
+// which of the two failures happened. Both are pinned here, because one sentence for two causes is
+// what cost that run its diagnosis.
+test('a missing adb is named as a missing binary, not as a missing device', () => {
+  const emptySdk = mkdtempSync(join(dir, 'sdk-'));
+  const shots = mkdtempSync(join(dir, 'shots-'));
+  const r = spawnSync('bash', [join(root, 'tools/emu-startup.sh'), apk], {
+    encoding: 'utf8',
+    cwd: root,
+    timeout: 60000,
+    env: { ...process.env, PATH: '/usr/bin:/bin', ANDROID_HOME: emptySdk, SHOTS: shots, RUNS: '1' },
+  });
+  const text = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  assert.equal(r.status, 1, text);
+  assert.match(text, /adb is not on PATH and not at .*platform-tools\/adb/);
+  assert.match(text, /PATH=/);
+  assert.match(text, /ANDROID_HOME=/);
+  assert.doesNotMatch(text, /no usable device/, 'a missing binary must not be reported as an absent device');
+});
+
+test('an adb that answers and reports no device says so, with what it answered', () => {
+  const r = drive({ FAKE_GETSTATE: 'error: no devices/emulators found' });
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /adb at .* runs and reports no usable device/);
+  assert.match(r.text, /get-state said 'error: no devices\/emulators found'/);
+  assert.doesNotMatch(r.text, /adb is not on PATH/, 'an absent device must not be reported as a missing binary');
+});
+
+test('the run header carries which adb it used, so the next red does not need a post-mortem', () => {
+  const r = drive({ FAKE_COLD: '700' }, 1);
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /startup adb=.* resolved=.* android_home=/);
+  assert.match(r.text, /startup adb serial=/);
 });
