@@ -90,19 +90,33 @@ child.stdout.on('data', (chunk) => {
 child.on('close', (code, signal) => {
   const tests = tail.match(/^# tests (\d+)$/m);
   const fails = tail.match(/^# fail (\d+)$/m);
-  // A pass over zero cases measured nothing, whatever the TAP says.
+  // A pass over zero cases measured nothing, whatever the TAP says - unless the suite said why it
+  // counted nothing. The two markers here are the two tests/helpers/cases.js already honours: a
+  // skipped count, and a named nothing-to-count reason. Both are checked for their marker AND their
+  // reason, because a zero with no reason is the silent hole this refusal exists to catch: a bare
+  // zero, a bare `skipped`, or `nothing-to-count` with no words after it still refuses.
   const refused = [];
+  const exempt = [];
   for (const line of caseLines) {
-    const m = /^# cases (\S+) (\d+) floor (\d+)/.exec(line);
+    const m = /^# cases (\S+) (\d+) floor (\d+)(.*)$/.exec(line);
     if (!m) continue;
     const n = Number(m[2]);
     const floor = Number(m[3]);
-    if (n === 0 || n < floor) refused.push(`${m[1]} executed ${n} case(s), floor ${floor}`);
+    const why = m[4].trim();
+    const nothing = /^nothing-to-count\s+\S/.test(why);
+    if (n === 0 && (why === 'skipped' || nothing)) {
+      exempt.push(`${m[1]} (${why})`);
+      continue;
+    }
+    if (n === 0 || n < floor) refused.push(`${m[1]} executed ${n} case(s), floor ${floor}${why ? ` (${why})` : ''}`);
   }
   const reported = new Set(caseLines.map((l) => (/^# cases (\S+)/.exec(l) || [])[1]).filter(Boolean));
   const silent = files.length - reported.size;
   const complete = code === 0 && tests !== null && fails !== null && fails[1] === '0' && refused.length === 0;
-  const counted = `RUU-RUN: case counts - ${reported.size} of ${files.length} files reported one, ${silent} did not (a file that reports no count is not yet refused at lane level: only the suites that adopted tests/helpers/cases.js print one)\n`;
+  const counted =
+    `RUU-RUN: case counts - ${reported.size} of ${files.length} files reported one, ${silent} did not ` +
+    `(a file that reports no count is not yet refused at lane level: only the suites that adopted tests/helpers/cases.js print one)\n` +
+    (exempt.length ? `RUU-RUN: zero by declaration - ${exempt.join('; ')}\n` : '');
   // The census line is the item's progress figure: how many of the census's own files this lane ran,
   // and how many of those reported a count. When the second number is zero the runner can start
   // refusing silence for that set, which is the finish line.
