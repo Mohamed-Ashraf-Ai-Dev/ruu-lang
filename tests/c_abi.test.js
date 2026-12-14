@@ -508,3 +508,39 @@ test('extern "C": a bytes(len) declaration is refused by name on run, js and was
     assert.match(b.stderr, re, backend);
   }
 });
+
+test('extern "C": bytes(len) passes the count ONCE, whatever position the buffer is in', opts, () => {
+  // Measured on a tree that predates the parameter form, these four declarations returned the C
+  // side's view of a signature with the length pushed TWICE - `bytes(n)` parsed, resolved to a plain
+  // bytes, and crossed as pointer plus length, with the declared `n` pushed again after it. So every
+  // later argument shifted, the last one was dropped, and a trailing `&mut int64` received the length
+  // as a pointer and dereferenced it: exit 139. This test pins the values the C functions report, at
+  // every position, so the failure cannot be re-measured a third time on a tree that has it or
+  // mistaken for a bug in a tree that does not.
+  const c = join(dir, 'pos.c');
+  writeFileSync(c, '#include <stdint.h>\n' +
+    'int64_t pos3(const char *row, int64_t n, int64_t k) { (void)row; return n * 100 + k; }\n' +
+    'int64_t pos4(const char *row, int64_t n, int64_t k, int64_t j) { (void)row; return n * 1000000 + k * 1000 + j; }\n' +
+    'int64_t posb(int64_t n, const char *row, int64_t k) { (void)row; return n * 100 + k; }\n' +
+    'int64_t posout(const char *row, int64_t n, int64_t *out) { (void)row; *out = n; return 0; }\n');
+  const o = join(dir, 'pos.o'), a = join(dir, 'libpos.a');
+  assert.equal(run(zigPath, ['cc', '-fno-sanitize=undefined', '-c', c, '-o', o]).status, 0);
+  assert.equal(run(zigPath, ['ar', 'rcs', a, o]).status, 0);
+  const f = join(dir, 'pos.ruu');
+  writeFileSync(f, 'extern "C" fn pos3(row: bytes(n), n: int64, k: int64) -> int64;\n' +
+    'extern "C" fn pos4(row: bytes(n), n: int64, k: int64, j: int64) -> int64;\n' +
+    'extern "C" fn posb(n: int64, row: bytes(n), k: int64) -> int64;\n' +
+    'extern "C" fn posout(row: bytes(n), n: int64, out: &mut int64) -> int64;\n' +
+    'fn main() {\n  let row = binary::zero(4);\n' +
+    '  let a = unsafe { pos3(row, 4, 9) };\n  let b = unsafe { pos4(row, 4, 9, 3) };\n' +
+    '  let c = unsafe { posb(4, row, 9) };\n  var out: int64 = 0;\n' +
+    '  let rc = unsafe { posout(row, 4, &mut out) };\n' +
+    '  print("{a} {b} {c} {rc} {out}");\n}\n');
+  const out = join(dir, 'pos');
+  const b = ruu('build', f, '--backend=llvm', `--link=${a}`, `--out=${out}`);
+  assert.equal(b.status, 0, b.stderr);
+  const r = run(join(out, 'program'), []);
+  assert.equal(r.status, 0, r.stderr);
+  // 409 = C saw (n=4, k=9); 404 would be (4, 4). 4009003 = (4, 9, 3); 4004009 would be (4, 4, 9).
+  assert.equal(r.stdout.trim(), '409 4009003 409 0 4');
+});
