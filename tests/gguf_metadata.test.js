@@ -10,7 +10,7 @@ import { getBackend } from '../compiler/backend/index.js';
 const dir = mkdtempSync(join(tmpdir(), 'ruu-gguf-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const sample = 'version=3\narchitecture=test\nalignment=32\nmetadata=2\ntensor_count=1\ndata_offset=192\n' +
-  'kv general.architecture type=8\nkv tokenizer.ggml.tokens type=9\ntensor weight 2x3 type=0\nvocab=2\nfirst_token_utf8_hex=61';
+  'kv general.architecture type=8\nkv tokenizer.ggml.tokens type=9\ntensor weight 2x3 type=0 offset=192\nvocab=2\nfirst_token_hex=61';
 const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
 const u64 = n => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
 const str = s => Buffer.concat([u64(Buffer.byteLength(s)), Buffer.from(s)]);
@@ -25,7 +25,11 @@ const badMagic = Buffer.from(padded); badMagic[0] = 0;
 const badVersion = Buffer.from(padded); badVersion.writeUInt32LE(2, 4);
 const badCount = Buffer.from(padded); badCount.writeBigUInt64LE(0xffffffffffffffffn, 8);
 const badOffset = Buffer.from(padded); badOffset.writeBigUInt64LE(1n, metadata.length - 8);
+const nul = Buffer.from(padded);
+const tokAt = nul.indexOf(Buffer.from('tokenizer.ggml.tokens')) + Buffer.byteLength('tokenizer.ggml.tokens') + 4 + 4 + 8 + 8;
+nul[tokAt] = 0;
 const cases = [
+  ['raw_nul', nul, sample.replace('first_token_hex=61', 'first_token_hex=00')],
   ['valid', padded, sample],
   ['magic', badMagic, 'gguf::magic'],
   ['version', badVersion, 'gguf::version'],
@@ -64,14 +68,14 @@ for (const b of ['interp', 'js', 'llvm', 'wasm']) {
       assert.match(output, /version=3\narchitecture=llama\nalignment=32\nmetadata=19\ntensor_count=48\ndata_offset=14176/);
       assert.match(output, /tensor token_embd\.weight 64x512 type=0/);
       assert.equal(output.split('\n').filter(line => line.startsWith('tensor ')).length, 48);
-      assert.match(output, /tokenizer=llama\nbos_token_id=1\nvocab=512\nfirst_token_utf8_hex=3c756e6b3e$/);
+      assert.match(output, /tokenizer=llama\nbos_token_id=1\nvocab=512\nfirst_token_hex=3c756e6b3e$/);
       if (realFirst === undefined) realFirst = output;
       else assert.equal(output, realFirst, 'the full real header must agree byte-for-byte');
     }
     if (gpt) {
       assert.ok(existsSync(gpt));
       const output = inspect(gpt, resolve(gpt, '..'));
-      assert.match(output, /tokenizer=gpt2\nbos_token_id=50256\nvocab=50257\nfirst_token_utf8_hex=21\nmerges=50000$/);
+      assert.match(output, /tokenizer=gpt2\nbos_token_id=50256\nvocab=50257\nfirst_token_hex=21\nmerges=50000$/);
       if (gptFirst === undefined) gptFirst = output;
       else assert.equal(output, gptFirst, 'the full vocabulary header must agree byte-for-byte');
     }
