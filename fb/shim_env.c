@@ -77,7 +77,13 @@ int64_t ruu_gfx_blit(int64_t x, int64_t y) {
 // Scaled blit, mirroring the device path: the canvas (fw x fh) is nearest-neighbour scaled into
 // a SHIM_W x SHIM_H surface at (x, y) with size (dw, dh), and the dump is that surface, so a
 // host run at SHIM_W=1080 SHIM_H=2400 shows exactly the picture a phone of that size shows.
-int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
+//
+// THE FILTER IS AN ARGUMENT, and the host implements both so the difference can be seen in pixels:
+// with `linear` the sample is bilinear - the four nearest source pixels weighted by the fractional
+// position of the destination pixel's centre - which is what the GLES present does with
+// RUU_GL_LINEAR. Without it, nearest, which is what this call always did. Both use the same source
+// coordinate rule, so the two dumps differ in the filter and in nothing else.
+static int64_t ruu_gfx_blit_rect_impl(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear) {
   s_up = 1;
   if (!fb || fw <= 0 || fh <= 0 || dw <= 0 || dh <= 0) return 0;
   if (!s_surf || s_sw != fw * 0 + env_dim("SHIM_W", 512) || s_sh != env_dim("SHIM_H", 512)) {
@@ -91,16 +97,38 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   for (int64_t r = 0; r < dh; r++) {
     int64_t dy = y + r;
     if (dy < 0 || dy >= s_sh) continue;
-    int64_t sy = (r * fh) / dh;
-    if (sy < 0 || sy >= fh) continue;
     for (int64_t c = 0; c < dw; c++) {
       int64_t dx = x + c;
       if (dx < 0 || dx >= s_sw) continue;
-      int64_t sx = (c * fw) / dw;
-      if (sx < 0 || sx >= fw) continue;
-      unsigned char* src = fb + (sy * fw + sx) * 4;
       unsigned char* dst = s_surf + (dy * s_sw + dx) * 4;
-      dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; dst[3] = 255;
+      if (!linear) {
+        int64_t sy = (r * fh) / dh;
+        int64_t sx = (c * fw) / dw;
+        if (sy < 0 || sy >= fh || sx < 0 || sx >= fw) continue;
+        unsigned char* src = fb + (sy * fw + sx) * 4;
+        dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; dst[3] = 255;
+        continue;
+      }
+      // The centre of destination pixel c, in 16.16 source coordinates: ((2c + 1) * fw * 32768)/dw - 32768.
+      int64_t fx = ((2 * c + 1) * fw * 32768) / dw - 32768;
+      int64_t fy = ((2 * r + 1) * fh * 32768) / dh - 32768;
+      int64_t x0 = fx >> 16, y0 = fy >> 16;
+      int64_t wx = fx & 0xffff, wy = fy & 0xffff;
+      if (x0 < 0) { x0 = 0; wx = 0; }
+      if (y0 < 0) { y0 = 0; wy = 0; }
+      int64_t x1 = x0 + 1, y1 = y0 + 1;
+      if (x1 >= fw) { x1 = fw - 1; x0 = fw - 1; wx = 0; }
+      if (y1 >= fh) { y1 = fh - 1; y0 = fh - 1; wy = 0; }
+      const unsigned char* p00 = fb + (y0 * fw + x0) * 4;
+      const unsigned char* p10 = fb + (y0 * fw + x1) * 4;
+      const unsigned char* p01 = fb + (y1 * fw + x0) * 4;
+      const unsigned char* p11 = fb + (y1 * fw + x1) * 4;
+      for (int k = 0; k < 3; k++) {
+        int64_t top = (int64_t)p00[k] * (65536 - wx) + (int64_t)p10[k] * wx;
+        int64_t bot = (int64_t)p01[k] * (65536 - wx) + (int64_t)p11[k] * wx;
+        dst[k] = (unsigned char)((top * (65536 - wy) + bot * wy) >> 32);
+      }
+      dst[3] = 255;
     }
   }
   // Written to a temp file and renamed, so a dump is never half a file when the run is killed.
@@ -121,6 +149,10 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   }
   return 1;
 }
+// The two names a program sees: NEAREST is what this call always did, so every existing present is
+// unchanged; the filtered one is what a logical-size canvas scaled up asks for.
+int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) { return ruu_gfx_blit_rect_impl(x, y, dw, dh, 0); }
+int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear) { return ruu_gfx_blit_rect_impl(x, y, dw, dh, linear); }
 char* ruu_gfx_hash_rgb(int64_t x, int64_t y, int64_t w, int64_t h) {
   // Ruu adopts the returned pointer as the string and frees it at scope end,
   // so this MUST be a fresh allocation, never a static buffer.

@@ -40,7 +40,7 @@ import { join, relative } from 'node:path';
 // The pixel seam: this is the whole point of having four copies, so they are expected to differ.
 const SEAM = new Set([
   'new_canvas', 'px_get', 'px_set', 'px_fill_rect', 'plot', 'checksum', 'ppm',
-  'blend_span', 'surface_probe',
+  'blend_span', 'surface_probe', 'present_rect', 'present_rect_nearest',
 ]);
 
 // Deliberate per-file differences: an optimised path or an older widget layer. Each one is a

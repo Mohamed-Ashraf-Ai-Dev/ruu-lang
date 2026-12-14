@@ -31,7 +31,6 @@ import font_data;
 import shapedraw;
 
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
-extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_ready() -> int64;
 // A pixel-level check of what actually reached the surface: a black screen cannot read as a pass.
 extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string;
@@ -363,7 +362,7 @@ fn run_ui() {
       let dh = 640 * k;
       let bgk = th.bg;
       ruu_gfx_clear((bgk / 65536) % 256, (bgk / 256) % 256, bgk % 256);
-      ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+      gfx::present_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
       ruu_gfx_swap();
       ruu_gfx_sleep(16);
     }
