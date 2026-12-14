@@ -2,10 +2,9 @@
 // (engine/gpu/gfx.llvm.ruu) and read back through the same surface it draws into, so these are the
 // pixels the phone produces rather than a second renderer's idea of them.
 //
-// ONE CANVAS ONLY, and that is not a style choice: new_canvas calls ruu_gfx_fb_init, which frees and
-// reallocates the single framebuffer behind every canvas in this copy. A second canvas destroys the
-// first - every later draw lands in the new one - so the source patterns below are generated
-// procedurally instead of drawn into a scratch canvas.
+// The source patterns below are generated procedurally rather than drawn into a scratch canvas. That
+// is a choice about how the patterns are made, not a limit: canvases carry their own surface now
+// (Canvas.fb and the seam's table), and tests/gfx_two_canvases.test.js is the case that pins it.
 import gfx;
 
 fn label(c: &mut gfx::Canvas, s: string, x: int32, y: int32) {
