@@ -147,6 +147,18 @@ The run before it reported 757 ms for `lang_ms` and failed the bar, and that sam
 stale-line defect inflated. Neither bar was re-derived from it, which is why the language bar is
 still the provisional 650 ms rather than a number fitted to a measurement that could not be trusted.
 
+**The same head then failed the same bar.** Run 49266221869 (`a9663912`, the same tree plus the pid
+printing) reported a `lang_ms` median of 679 ms against the 650 ms bar, with a per-run value at
+843 ms, and five distinct launches again. Two runs of one tree, medians 565 and 679 ms, one green and
+one red: the instrument is sound and the bar is the thing that is wrong. That is why the derivation
+rule above changed to the maximum per-run value.
+
+**What causes the swing is open.** 340 ms between two medians of the same code on the same image is
+not noise anyone should wave at. The split from the pre_main marks is the cheap way to find it: if
+`platform_ms` moves by roughly the swing while `library_load_ms` stays flat, the time is ART starting
+under whatever load the runner has, and not the language; if `library_load_ms` moves, it is ours and
+it is a real regression to chase. That comparison is the next thing to read, not a new instrument.
+
 ### What `lang_ms` is not
 
 `lang_ms` was 517 on that run, and 516 of it was `pre_main_ms`. So the language bar measures **how
@@ -199,10 +211,24 @@ with two runs built for exactly this:
 - the total goes to 2600 ms while the language share stays at 502 ms: the ceiling goes red and the
   language bar stays green, so the two are not the same check wearing two names.
 
-**They are provisional in one specific way.** Each is one measurement x 1.25. Once three medians
-exist, each is re-derived from the highest of those medians, with the run ids written in the
-workflow beside the number. A bar that is never re-derived from measurement is a bar that proves
-nothing.
+**They are provisional in one specific way.** Each is one measurement x 1.25, and the language bar
+has since been shown to sit inside the noise of its own instrument (see below), so neither value is
+trusted as a gate yet.
+
+**How a bar is derived, and it is not from a median.** Three recorded runs, the **maximum per-run
+value** across them, plus a stated margin, with the run ids written beside the bar. A median hides
+the spread that matters: on this image the same head produced language medians of 565 ms (inside the
+bar) and 679 ms (outside it), with one run at 843 ms. A bar set from medians would pass or fail on
+which three runs happened to be picked, and the gate would flap on unchanged code - which is exactly
+what the 650 ms bar does now.
+
+So every run prints the spread and not only the middle: `startup runs=... values_ms=... min_ms=...
+median_ms=... max_ms=...` for the total and `startup lang_values_ms=... lang_min_ms=...
+lang_median_ms=... lang_max_ms=...` for the language share. The spread is what made this bar wrong,
+and it has to be visible in the log or the next person sets another bar against one number.
+
+No bar has been re-derived under this rule yet. The steady-state rate waits for the same three runs,
+and it gets a bar by the same rule or it gets none.
 
 ## The steady-state rate, and the question it answers
 
