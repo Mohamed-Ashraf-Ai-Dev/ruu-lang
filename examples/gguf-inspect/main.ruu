@@ -15,8 +15,8 @@ fn print_tokenizer(meta: &gguf::Header, data: bytes) -> Result<bool> {
   if tokens != none {
     var a = gguf::string_array(data, &meta.metadata[tokens ?? 0])?;
     print("vocab=" + to_string(gguf::remaining_strings(&a)));
-    let first = gguf::next_string(data, &mut a)?;
-    if first != none { print("first_token_utf8_hex=" + binary::hex_encode(binary::from_utf8(first ?? ""))); }
+    let first = gguf::next_string_bytes(data, &mut a)?;
+    if first != none { print("first_token_hex=" + binary::hex_encode(first ?? binary::zero(0))); }
   }
   let merges = gguf::find_metadata(meta, "tokenizer.ggml.merges");
   if merges != none {
@@ -45,7 +45,7 @@ fn run(path: string) -> Result<bool> {
       if j != 0 { shape += "x"; }
       shape += to_string(meta.tensors[i].dimensions[j]);
     }
-    print("tensor " + meta.tensors[i].name + " " + shape + " type=" + to_string(meta.tensors[i].storage_type));
+    print("tensor " + meta.tensors[i].name + " " + shape + " type=" + to_string(meta.tensors[i].storage_type) + " offset=" + to_string(gguf::tensor_file_offset(&meta, i) ?? 0));
   }
   return print_tokenizer(&meta, data);
 }
