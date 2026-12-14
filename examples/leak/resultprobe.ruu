@@ -1,0 +1,30 @@
+// Four natives whose every return path builds a new Result block, matched at the call site. Before they
+// were marked fresh, the block leaked; the mark is what lets the match free it.
+fn main() -> Result<()> {
+  let args = os::args();
+  let mode = args[0];
+  let n = string::parse_int(args[1])?;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  var s: string = "hello";
+  while i < n {
+    if mode == "rand-int-in" {
+      match rand::int_in(0, 10) { Ok(x) => { acc += x; }, Err(e) => { acc += 0; } }
+    } else if mode == "rand-pick" {
+      match rand::pick(10) { Ok(x) => { acc += x; }, Err(e) => { acc += 0; } }
+    } else if mode == "str-insert" {
+      match string::insert(s, 1, "z") { Ok(v) => { acc += string::char_len(v) as int64; }, Err(e) => { acc += 0; } }
+    } else if mode == "str-remove" {
+      match string::remove(s, 1, 2) { Ok(v) => { acc += string::char_len(v) as int64; }, Err(e) => { acc += 0; } }
+    } else {
+      print("unknown mode: " + mode);
+      return core::ok(());
+    }
+    i += 1;
+  }
+  print("acc=" + to_string(acc));
+  // The gate proves a row iterated by finding a last line that starts with "done " and carries the n
+  // it was given, so a row cannot go green over a program that returned before the loop.
+  print("done " + mode + " " + to_string(n));
+  return core::ok(());
+}
