@@ -2,10 +2,13 @@
 // program, so they survive a change to the generator's draw.
 //
 // 1. A trait object built from a primitive. The interpreter prints `i32 7`; llvm and wasm refuse the
-//    program at build with a located E-BACKEND; js BUILDS it and then dies at run with
+//    program at build with a located E-BACKEND; js used to BUILD it and then die at run with
 //    `[internal] no implementation of 'show' for this value`. A backend that accepts a program at
 //    build and then dies inside its own runtime is worse than one that refuses: the refusal is a
 //    compile error the author sees before shipping, the run-time death is a crash after it.
+//    FIXED on js: the reference now carries the primitive's own name, so the `Show|int32` row the
+//    backend already built is the row dispatch finds, and js prints the interpreter's answer. The
+//    struct case beside it (trait_struct.ruu) is the negative case and must keep running everywhere.
 //
 // 2. A `move` closure that assigns to its capture. The interpreter, llvm and wasm print `11` then
 //    `12`; js builds the program and then dies with the raw JavaScript error `Assignment to constant
@@ -31,7 +34,7 @@ const MOVE = join(import.meta.dirname, 'jsdiv/move_capture.ruu');
 const firstLine = (r) => (r.err ?? '').trim().split('\n')[0];
 const jsTrap = (stderr) => /runtime error \[[a-z]+\]/.test(stderr);
 
-test('a trait object from a primitive: the interpreter runs it, llvm and wasm refuse it, js dies at run', () => {
+test('a trait object from a primitive: the interpreter runs it, llvm and wasm refuse it, js agrees with the interpreter', () => {
   const i = interp(TRAIT);
   assert.equal(i.status, 0, `interpreter: ${firstLine(i)}`);
   assert.equal(i.out, 'i32 7\n', 'the interpreter runs the program');
@@ -49,15 +52,32 @@ test('a trait object from a primitive: the interpreter runs it, llvm and wasm re
       `${backend} refuses it at the trait object, located: ${firstLine(b)}`);
   }
 
+  // js used to die here at run; it now prints the interpreter's answer. Both the old refusal and
+  // the new agreement are allowed by the property above, so this asserts the stronger of the two
+  // when js accepts the program, and still accepts a located build refusal if js ever withdraws.
   const js = built(TRAIT, 'js', dir);
   if (js.buildFailed) {
-    // The fix: js refuses at build like the other two. Then the property above is what remains.
     assert.match(firstLine(js), /E-BACKEND/, `js refused at build: ${firstLine(js)}`);
     return;
   }
-  assert.equal(js.status, 1, 'js dies at run rather than printing an answer');
-  assert.equal(js.out, '', 'js prints nothing before it dies');
-  assert.match(firstLine(js), /\[internal\] no implementation of 'show'/, `js: ${firstLine(js)}`);
+  assert.equal(js.status, 0, `js ran the program: ${firstLine(js)}`);
+  assert.equal(js.out, i.out, 'js prints the same answer as the interpreter');
+});
+
+// THE NEGATIVE CASE, and it is required: a program whose trait object DOES dispatch must still run
+// on every backend that accepts it. Without this, "fix the primitive case" could be satisfied by
+// refusing trait objects generally, and the test above would not notice.
+test('a trait object from a struct still dispatches on every backend', () => {
+  const STRUCT = join(import.meta.dirname, 'jsdiv/trait_struct.ruu');
+  const i = interp(STRUCT);
+  assert.equal(i.status, 0, `interpreter: ${firstLine(i)}`);
+  assert.equal(i.out, 'widget 5\n', 'the interpreter runs the program');
+  for (const backend of ['js', 'llvm', 'wasm']) {
+    const b = built(STRUCT, backend, dir);
+    assert.ok(!b.buildFailed, `${backend} accepts it: ${firstLine(b)}`);
+    assert.equal(b.status, 0, `${backend} exited ${b.status}: ${firstLine(b)}`);
+    assert.equal(b.out, i.out, `${backend} prints the interpreter's answer`);
+  }
 });
 
 test('a move closure that mutates its capture: js never prints an answer the interpreter did not', () => {

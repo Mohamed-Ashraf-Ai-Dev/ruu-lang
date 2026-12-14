@@ -1,0 +1,16 @@
+// THE NEGATIVE CASE beside trait_primitive.ruu: the same trait, the same &dyn parameter, but the
+// implementing type is a struct, which carries its own name at run time. Every backend must run
+// this one and print the interpreter's answer - a fix for the primitive case may not turn the
+// working case into a refusal or a trap.
+trait Show { fn show(&self) -> string; }
+
+struct Widget { n: int32 }
+
+impl Show for Widget { fn show(&self) -> string { return "widget " + to_string(self.n); } }
+
+fn describe(v: &Show) -> string { return v.show(); }
+
+fn main() {
+  let w = Widget { n: 5 };
+  print(describe(&w));
+}
