@@ -11,7 +11,7 @@
 #   build.sh <zig> <target-triple> <out.a>
 #     One archive for one target, written to the path <out.a> (the compiler builds into a cache
 #     directory, so this form must not write here). An Android triple also gets the freestanding
-#     flags and the shim include, because that is what an Android archive is:
+#     flags and the bionic include, because that is what an Android archive is:
 #     build.sh "$RUU_ZIG" aarch64-linux-android /tmp/libminiz-android-arm64.a
 #
 # Needs zig ($RUU_ZIG or on PATH). The compiler links libminiz-host.a for a host build,
@@ -21,7 +21,8 @@
 # A missing archive is also built on first use into the per-user cache, the way stb_image's is, so
 # a fresh checkout does not have to run this by hand.
 #
-# The Android object is built freestanding against vendor/bionic/include, the one shared set that declares the bionic ABI by hand
+# The Android object is built freestanding against ../bionic/include, which declares the bionic
+# ABI by hand
 # (zig ships no bionic headers); the device's libc.so resolves every symbol at load, the same trick
 # the runtime in llvm.js and the sqlite archive use. libminiz-android.a (the bare `android` name) is
 # never written here: it is the arm64 archive under the old name every archive built before the
@@ -49,7 +50,7 @@ DIR=$(cd "$(dirname "$0")" && pwd)
 DEFS="-include $DIR/miniz_ruu_config.h"
 
 # What one target needs beyond the common flags: a freestanding Android object cannot see bionic
-# headers (zig ships none), so it declares them from shim/ the way the sqlite and BearSSL archives do.
+# headers (zig ships none), so it declares them from ../bionic/include, the one shared set.
 extra_for() { # <triple>
   case "$1" in
     *android*) printf '%s' "-ffreestanding -isystem $DIR/../bionic/include" ;;

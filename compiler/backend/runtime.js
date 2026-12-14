@@ -1574,6 +1574,14 @@ const str = {
 // program typechecks and fails with the same error the interpreter stub raises.
 export function nativeCall(name, where) {
   const ns = String(name).split('::')[0];
+  // sdl3:: is the vendored SDL3 engine. The native behind it is registered from std/sdl.js, which
+  // throws, and `safe` turns that throw into Err(std::internal, <that sentence>); the interpreter
+  // then traps it at the call site, because every sdl3:: function returns a plain int64 or string.
+  // This runtime is copied verbatim into every build and cannot import that module, so the sentence
+  // is repeated here word for word. tests/std_differential.test.js is what keeps the two from
+  // drifting: it runs the same generated sdl3 call on both sides and compares the trap, so a
+  // one-character difference in this string is a failing test rather than two answers nobody read.
+  if (ns === 'sdl3') return valueOnly(name, errRes('std::internal', `${name} is Err(sdl::unsupported_backend): it needs the llvm backend, because the vendored SDL3 is host-only (SDL3's browser target is Emscripten, not wasi, and its Android build expects the NDK)`), where);
   const what = ns === 'img' ? 'img::decode needs the llvm backend (stb_image is native there)'
     : ns === 'text' ? 'text:: needs the llvm backend (FreeType + HarfBuzz + SheenBidi are native there)'
     : ns === 'sql' ? 'sql:: needs the llvm backend (SQLite is a native C library there; the interpreter and the js backend have no engine)'

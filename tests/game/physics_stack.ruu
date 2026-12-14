@@ -85,16 +85,19 @@ fn main() {
   // 1-2. six boxes hold at both iteration counts. The top box of a 6-stack rests at 9.0 - 5.0 =
   // 4.0 and the offsets cost a few thousandths.
   let s6a = run_stack(6, 10, 4, steps);
-  fails += check("stack 6 at 10/4 holds and sleeps", s6a.0 < 0.05 && s6a.3 && glmath::abs(s6a.1 - 4.0) < 0.02, detail("10/4", s6a));
+  // The slide rows below are two-sided. A one-sided `slide < 0.05` passes a stack that slid 0.05 the other
+  // way, which is the same distance and the same failure; the 16-box row was fixed this way and its four
+  // neighbours were left signed.
+  fails += check("stack 6 at 10/4 holds and sleeps", glmath::abs(s6a.0) < 0.05 && s6a.3 && glmath::abs(s6a.1 - 4.0) < 0.02, detail("10/4", s6a));
   let s6b = run_stack(6, 16, 8, steps);
-  fails += check("stack 6 at 16/8 holds and sleeps", s6b.0 < 0.05 && s6b.3 && glmath::abs(s6b.1 - 4.0) < 0.02, detail("16/8", s6b));
+  fails += check("stack 6 at 16/8 holds and sleeps", glmath::abs(s6b.0) < 0.05 && s6b.3 && glmath::abs(s6b.1 - 4.0) < 0.02, detail("16/8", s6b));
 
   // 3-4. ten boxes still hold. This is the height the old committed test asserted, and it holds at
   // both counts, so ten is not where the solver gives out.
   let s10a = run_stack(10, 10, 4, steps);
-  fails += check("stack 10 at 10/4 holds and sleeps", s10a.0 < 0.05 && s10a.3, detail("10/4", s10a));
+  fails += check("stack 10 at 10/4 holds and sleeps", glmath::abs(s10a.0) < 0.05 && s10a.3, detail("10/4", s10a));
   let s10b = run_stack(10, 16, 8, steps);
-  fails += check("stack 10 at 16/8 holds and sleeps", s10b.0 < 0.05 && s10b.3, detail("16/8", s10b));
+  fails += check("stack 10 at 16/8 holds and sleeps", glmath::abs(s10b.0) < 0.05 && s10b.3, detail("16/8", s10b));
 
   // 5-6. sixteen boxes used to be the threshold, and the iteration count decided which side of it
   // you were on: at 10/4 the stack toppled and the top box ended on its side on the floor (angle
@@ -124,13 +127,13 @@ fn main() {
   // So the assertion is the defect read backwards - inside the world, not toppled, asleep - and
   // the measured slide stays in the detail line.
   let s20a = run_stack(20, 10, 4, steps);
-  fails += check("stack 20 stays in the world and sleeps at 10/4", s20a.4 < 50.0 && s20a.0 < 1.0 && s20a.3 && glmath::abs(s20a.2) < 0.1, detail("10/4", s20a));
+  fails += check("stack 20 stays in the world and sleeps at 10/4", s20a.4 < 50.0 && glmath::abs(s20a.0) < 1.0 && s20a.3 && glmath::abs(s20a.2) < 0.1, detail("10/4", s20a));
   let s20b = run_stack(20, 16, 8, steps);
-  fails += check("stack 20 stays in the world and sleeps at 16/8", s20b.4 < 50.0 && s20b.0 < 1.0 && s20b.3 && glmath::abs(s20b.2) < 0.1, detail("16/8", s20b));
+  fails += check("stack 20 stays in the world and sleeps at 16/8", s20b.4 < 50.0 && glmath::abs(s20b.0) < 1.0 && s20b.3 && glmath::abs(s20b.2) < 0.1, detail("16/8", s20b));
   let s24a = run_stack(24, 10, 4, steps);
-  fails += check("stack 24 stays in the world and sleeps at 10/4", s24a.4 < 50.0 && s24a.0 < 1.0 && s24a.3 && glmath::abs(s24a.2) < 0.1, detail("10/4", s24a));
+  fails += check("stack 24 stays in the world and sleeps at 10/4", s24a.4 < 50.0 && glmath::abs(s24a.0) < 1.0 && s24a.3 && glmath::abs(s24a.2) < 0.1, detail("10/4", s24a));
   let s24b = run_stack(24, 16, 8, steps);
-  fails += check("stack 24 stays in the world and sleeps at 16/8", s24b.4 < 50.0 && s24b.0 < 1.0 && s24b.3 && glmath::abs(s24b.2) < 0.1, detail("16/8", s24b));
+  fails += check("stack 24 stays in the world and sleeps at 16/8", s24b.4 < 50.0 && glmath::abs(s24b.0) < 1.0 && s24b.3 && glmath::abs(s24b.2) < 0.1, detail("16/8", s24b));
 
   print("FAILS " + to_string(fails));
 }

@@ -110,15 +110,10 @@ jobs:
 
       # The reference faces two suites compare against are distribution files, not repo files, so a
       # runner has to install them or those tests skip.
+      # One home for this: .github/actions/reference-fonts installs the faces AND asserts they are
+      # there, so a lane can never skip the suites that open them and still report green.
       - name: Install the reference fonts
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-dejavu-core fonts-noto-cjk
-          mkdir -p /tmp/realfont
-          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /tmp/realfont/DejaVuSans.ttf
-          cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /tmp/realfont/NotoSansCJK-Regular.ttc
-          ls -l /tmp/realfont
+        uses: ./.github/actions/reference-fonts
 
       - name: This job builds the vendored archives for x86_64 Linux only
         run: |
@@ -286,12 +281,15 @@ jobs:
         run: node conformance/run.js
 
       # The same floor on the tag's own tree, so the release number is produced by CI on the exact
-      # candidate instead of a one-off run on someone's box. ci.yml carries the note on why n is
-      # pinned at 1,000,000, and on what this does and does not measure.
+      # candidate instead of a one-off run on someone's box. ci.yml carries the note on what this does
+      # and does not measure, and on why n is a LOAD POINT: at 1,000,000 the exact counter's pair tops
+      # out at 2,000,000, where stringarg - a declared leak with no n of its own, so it runs at the
+      # run's n - sits at load 0.954, one leak-step from saturation, and a saturated read is a refusal
+      # rather than a measurement. 500,000 keeps the pair at 500k against 1M with its top at 0.477.
       - name: Leak shapes (native, exact, n pinned)
         id: leak
         continue-on-error: true
-        run: node tools/leak-check.mjs --backend=llvm --n=1000000
+        run: node tools/leak-check.mjs --backend=llvm --n=500000
 
       # The one place this job's status comes from, so one red lane never costs us the rest of the
       # picture and never lets a skipped lane pass as a green one. Same shape as ci.yml's lane gate,

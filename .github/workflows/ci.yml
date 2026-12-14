@@ -41,8 +41,10 @@ on:
 
 # Tag gate: a tag push runs the whole gate; a push to a branch does not.
 #
-# The eight jobs below that carry a `github.event_name` condition were gated on dispatch and schedule
-# because a push to a branch must stay cheap. A tag push is a `push` event too, so before this note
+# The seven jobs below that carry a `github.event_name` condition were gated on dispatch and schedule
+# because a push to a branch must stay cheap. The std differential used to be the eighth, and it is
+# not any more: see the note above the std-differential job for why a lane the verdict gate reads
+# cannot itself be event-gated. A tag push is a `push` event too, so before this note
 # existed a release tag ran none of them: v1.0.0's own tag-push run (47735244015) skipped test, both
 # conformance lanes, the std differential, the fuzz suite, the site suite and the physics bench, and
 # completed with those jobs skipped. The tree that produced the tag was verified only because a
@@ -56,6 +58,11 @@ on:
 
 permissions:
   contents: read
+  # Read-only, and only for the identity check below: it lists this pull request's commits
+  # through the API rather than through git, because a pull_request checkout is depth 1 and
+  # carries one commit - the merge commit - so a `git log` over the branch would either need a
+  # full clone or silently check nothing.
+  pull-requests: read
 
 # The group carries the event kind, so an event can only ever reach a run of its own kind on its own
 # ref. One cancellation is right and the rest are not:
@@ -240,11 +247,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install actionlint 1.7.7 and shellcheck 0.10.0, both by sha256
+      # 1.7.7 ENCODED AN INPUT LIMIT GITHUB HAD ALREADY RAISED. Its `events` rule reported
+      # "maximum number of inputs for workflow_dispatch is 10" for a 21-input workflow that GitHub
+      # dispatches without complaint; GitHub raised the limit to 25 on 4 December 2025 and 1.7.12
+      # knows it. A linter that reds a file the service accepts teaches the next person to distrust
+      # the linter, which costs more than the finding it was there to make. Measured both ways:
+      # 1.7.7 flags the 21-input workflow once, 1.7.12 does not flag it at all, and 1.7.12 still runs
+      # shellcheck and still reports a finding on a workflow that has one.
+      - name: Install actionlint 1.7.12 and shellcheck 0.10.0, both by sha256
         run: |
           set -euo pipefail
-          al_url="https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz"
-          al_want="023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757"
+          al_url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+          al_want="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
           curl -sSL -o "$RUNNER_TEMP/actionlint.tgz" "$al_url"
           echo "$al_want  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
@@ -260,7 +274,68 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$RUNNER_TEMP/shellcheck-v0.10.0:$PATH"
+          # THE INSTRUMENT IS PROVED LIVE BEFORE ITS SILENCE IS TRUSTED. actionlint runs shellcheck only
+          # when it finds it on PATH, and when it does not it reports nothing and exits 0 - a clean lint
+          # that linted nothing, which is the defect this repository keeps finding. So a workflow with a
+          # known shellcheck finding is linted first, and this job fails by name when that finding does
+          # not come back. The probe carries the violation on purpose; a probe with nothing wrong with it
+          # would prove only that actionlint can read a file.
+          probe="$RUNNER_TEMP/lint-probe.yml"
+          printf '%s\n' \
+            'name: lint probe' \
+            'on: workflow_dispatch' \
+            'jobs:' \
+            '  probe:' \
+            '    runs-on: ubuntu-latest' \
+            '    steps:' \
+            '      - run: |' \
+            '          set -euo pipefail' \
+            "          echo \$(date)" > "$probe"
+          "$RUNNER_TEMP/actionlint" -no-color "$probe" > "$RUNNER_TEMP/lint-probe.out" 2>&1 || true
+          if grep -q 'shellcheck reported issue' "$RUNNER_TEMP/lint-probe.out"; then
+            echo "the probe's word-splitting expansion came back reported, so shellcheck is in use"
+          else
+            echo "::error::actionlint did not report the shellcheck finding this job put in its probe, so shellcheck is not being used and the lint below would report nothing while looking clean"
+            cat "$RUNNER_TEMP/lint-probe.out"
+            exit 1
+          fi
           "$RUNNER_TEMP/actionlint" -no-color .github/workflows/*.yml
+
+      # THE IDENTITY IS CHECKED, NOT REMEMBERED. Every commit this repository lands must read
+      # "Mohamed Ashraf <255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com>" in BOTH the author
+      # and the committer column; his personal address must never appear in either. Until 13 December
+      # 2026 that was a rule people followed, which means it was a rule that could be forgotten - and
+      # a lane's bundle arrived with a placeholder identity more than once.
+      # It reads the commits through the API rather than through git: a pull_request checkout is depth
+      # 1 and holds one commit, the merge commit, whose author is GitHub, so a `git log` here would
+      # either need a full clone or check nothing at all while looking green.
+      - name: Every commit in this pull request carries the noreply identity
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          want='255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com'
+          # The filter is single-quoted on purpose: $want is a jq variable bound by --arg and the shell
+          # must not expand it. shellcheck reads a $ in single quotes as an expression that never
+          # expands, which is true and is the point here, so the rule is disabled by name with the
+          # reason beside it rather than by widening the shellcheck exclusions for the whole job.
+          # shellcheck disable=SC2016
+          # gh api --jq takes ONE argument and has no --arg, so the first version of this line passed
+          # four and died with "accepts 1 arg(s), received 4" on its first real run - the static lint
+          # could not see it, because a wrong argument list is a fact about the tool, not about the text.
+          # The filter is evaluated by jq instead, which does bind --arg.
+          bad=$(gh api "/repos/$GH_REPO/pulls/$PR/commits?per_page=100" \
+            | jq -r --arg want "$want" '.[] | select((.commit.author.email != $want) or (.commit.committer.email != $want)) | "\(.sha[0:8]) author=\(.commit.author.email) committer=\(.commit.committer.email)"')
+          if [ -n "$bad" ]; then
+            echo "::error::these commits do not carry the noreply identity, so they are not landable:"
+            printf '%s\n' "$bad"
+            echo "the rule is Mohamed Ashraf <$want> on BOTH the author and the committer column, and never a personal address"
+            exit 1
+          fi
+          echo "every commit in this pull request carries the noreply identity"
 
   # std_differential runs about 130 s whole, which is longer than a job should pay for one suite.
   # The suite takes RUU_STD_DIFF_SLICE=i/n and splits its names by index over one list, so the
@@ -268,9 +343,17 @@ jobs:
   # itself (strategy.job-total), so adding a slice is one line here and nothing else changes: a
   # count written in two places is how the next person ends up running half the names and reading
   # it as full coverage.
+  #
+  # This job has no event condition, and that is deliberate. It used to be gated to dispatch, the
+  # nightly and a tag, which meant a push and a pull request never ran it - and until run 49083133149
+  # on 13 December 2026 nothing else ran it either, because the verdict job did not depend on it. The
+  # js backend had been unable to lower sdl3::init, sdl3::quit and sdl3::driver_count for as long as
+  # that gate had existed, and every push and every pull request read green anyway. A differential
+  # nobody runs is not a differential, and a gate that reads a lane the event never starts is the
+  # same hole one level up: the verdict job now depends on this one (see its `needs`), so this job
+  # has to run wherever that gate runs, which is every event.
   std-differential:
     name: std differential ${{ matrix.slice }} of ${{ strategy.job-total }}
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -422,15 +505,10 @@ jobs:
       # metrics against HarfBuzz on the CJK collection, and the sysfont chain tests open it. They
       # are distribution files, not repo files, so a runner has to install them or those tests
       # skip - and a test that only runs on a machine with the fonts is a test that runs nowhere.
+      # One home for this: .github/actions/reference-fonts installs the faces AND asserts they are
+      # there, so a lane can never skip the suites that open them and still report green.
       - name: Install the reference fonts
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-dejavu-core fonts-noto-cjk
-          mkdir -p /tmp/realfont
-          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /tmp/realfont/DejaVuSans.ttf
-          cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /tmp/realfont/NotoSansCJK-Regular.ttc
-          ls -l /tmp/realfont
+        uses: ./.github/actions/reference-fonts
 
       # The llvm backend links vendored C archives for net::/TLS, img::, sql::, text:: and the
       # APK toolchain. They are not committed (they are large and target-specific), so a runner
@@ -639,11 +717,16 @@ jobs:
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/lane.tap"
 
       # The release's leak floor stays on one lane: it takes 0.1 minutes, and moving it into `test`
-      # would give the gate job a toolchain it otherwise does not need. n stays pinned at 1,000,000 for
-      # the reason the old single-job step gave: at 20,000 the same tool exits 1 on page noise alone.
+      # would give the gate job a toolchain it otherwise does not need. n is a LOAD POINT, not a
+      # coverage claim. 20,000 stays wrong because the same tool exits 1 on page noise alone at that
+      # n, and 1,000,000 became too high: the exact counter's pair then tops out at 2,000,000, where
+      # stringarg - a declared leak with no n of its own, so it runs at the run's n - sits at load
+      # 0.954, one leak-step from saturation, and a saturated read is a refusal rather than a
+      # measurement. 500,000 keeps the pair exact at 500k against 1M with its top at 0.477. Same
+      # reasoning as the nightly leg, and no row's own n is touched.
       - name: Leak shapes (native, exact, n pinned)
         if: matrix.lane == 0
-        run: node tools/leak-check.mjs --backend=llvm --n=1000000
+        run: node tools/leak-check.mjs --backend=llvm --n=500000
 
       - name: Upload this lane's record
         if: always()
@@ -919,7 +1002,7 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3]
+    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3, std-differential]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -963,6 +1046,7 @@ jobs:
           kit='${{ needs['kitfont-device'].result }}'
           phys='${{ needs['physlab'].result }}'
           sdl='${{ needs['sdl3'].result }}'
+          stddiff='${{ needs['std-differential'].result }}'
           {
             echo "| what | outcome |"
             echo "| --- | --- |"
@@ -973,8 +1057,9 @@ jobs:
             echo "| kitfont device artifact | $kit |"
             echo "| physlab example | $phys |"
             echo "| sdl3 archive | $sdl |"
+            echo "| std differential | $stddiff |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl"
+          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl stddiff=$stddiff"
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
@@ -1002,6 +1087,14 @@ jobs:
           fi
           if [ "$sdl" != success ]; then
             echo "::error::the sdl3 archive job did not succeed (needs.sdl3 = $sdl), so this is not a pass"
+            bad=1
+          fi
+          # The std differential is in this gate because nothing read it for as long as it existed.
+          # A skipped slice is red here like a failed one: the lane running on every event is what
+          # makes that rule safe, and a skip then means something cancelled it, not that this event
+          # is exempt.
+          if [ "$stddiff" != success ]; then
+            echo "::error::the std differential did not succeed (needs.std-differential = $stddiff), so this is not a pass"
             bad=1
           fi
           exit $bad
@@ -1871,6 +1964,11 @@ jobs:
       #                                                                      says it measured nothing
       #   RED          measured, and the product failed                     -> the job fails
       #   PRECONDITION our own wiring was wrong, so nothing was measured    -> the job fails
+      #   UNPROVEN     measured, and a row could not be proven while not on
+      #                the expected-unproven ledger                          -> the job fails
+      # The fifth word exists because the counts alone are prose: the gate reads one word, so a run
+      # with unproven rows and no failures used to write GREEN and pass. GREEN now means every
+      # unproven row is on the expected-unproven ledger, and the reason prints that ledger's size.
       # Only GREEN and INVALID may let a release through. They are never summarised together: an
       # INVALID run makes no claim about the product, a RED one does, and the release turns on that
       # difference. One success in 34 attempts on this job is why the bar is written this way: a gate
@@ -1911,6 +2009,7 @@ jobs:
               INVALID) echo "The emulator refused to be measured. This run makes no claim about the product, and it is not a green measurement." ;;
               RED) echo "Measured, and the product failed." ;;
               PRECONDITION) echo "Harness precondition not met: nothing was measured, and this is a defect in our wiring, not a product failure." ;;
+              UNPROVEN) echo "Measured, and at least one row could not be proven - and it is not on the expected-unproven ledger. A hole with no owner fails the run." ;;
               *) echo "Unknown verdict state, so this is treated as a failure." ;;
             esac
           } >> "$GITHUB_STEP_SUMMARY"
@@ -1919,6 +2018,7 @@ jobs:
             INVALID) echo "::warning::INVALID RUN: the emulator refused to be measured, so this run makes no claim about the product and is not a green"; exit 0 ;;
             RED) echo "::error::RED: the product was measured and failed"; exit 1 ;;
             PRECONDITION) echo "::error::PRECONDITION: nothing was measured, and this is a defect in our wiring"; exit 1 ;;
+            UNPROVEN) echo "::error::UNPROVEN: a row could not be proven and it is not on the expected-unproven ledger"; exit 1 ;;
             *) echo "::error::unknown verdict '$state'"; exit 1 ;;
           esac
           # DEVICE GATE END
@@ -2238,7 +2338,8 @@ jobs:
   #
   # TWO JOBS, at the counts the reader is valid at rather than the counts that fit in a second.
   #   leak gate             every event           --backend=llvm --n=100000      4 s here
-  #   leak gate [nightly]   nightly and dispatch  llvm at n = 1000000 (the verdict, can go red),
+  #   leak gate [nightly]   nightly and dispatch  llvm at n = 500000, so the exact counter's pair is
+  #                                               500k against 1M (the verdict, can go red),
   #                                               js and wasm at the same n (NOT GATED, information)
   # They are two jobs and not two steps in one because the job name is what the checks list on a
   # commit shows: one job named `leak gate` that runs a 100,000 leg on a pull request and a
@@ -2351,10 +2452,23 @@ jobs:
           fi
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
-      - name: "Leak check, nightly: llvm at n = 1,000,000 (the verdict)"
+      # THE PAIR MOVED FROM 1M/2M TO 500k/1M FOR HEADROOM, NOT BECAUSE ANYTHING WAS MEASURED WRONG.
+      # The counter's side table is 2^21 = 2,097,152 blocks and it refuses loudly when it fills
+      # (leak-check.mjs turns a saturated or truncated read into "COUNTER SATURATED ... every number
+      # here is void"), so a full table was never a silent green. What was tight is capacity, and the
+      # row that uses it is stringarg: it is a declared leak with no n of its own, so it runs at the
+      # run's n, and its live set is about one block per iteration - 1,000,000 at the bottom of the
+      # pair and 2,000,000 at the top, i.e. load 0.954 at n = 2,000,000, and outright saturation at
+      # n = 4,000,000. Every other leak row is pinned to its own n by leak-check.mjs (rowN =
+      # min(run n, row n): structstring 100k, the five holder rows 200k), and the freed rows hold a
+      # handful of blocks at any n, so stringarg is the one that decides this pair. At 500k against
+      # 1M its top of pair is 0.477 - a factor of two of headroom, the same slope resolution, and a
+      # leak over 500k to 1M is as real as one over 1M to 2M. The peak-RSS leg has no table and stays
+      # where it was, at the n where its page noise is smallest.
+      - name: "Leak check, nightly: llvm at n = 500,000, pair 500k/1M (the verdict)"
         env:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
-        run: node tools/leak-gate.mjs --backend=llvm --n=1000000 --log "$RUNNER_TEMP/leak-nightly-llvm.json"
+        run: node tools/leak-gate.mjs --backend=llvm --n=500000 --log "$RUNNER_TEMP/leak-nightly-llvm.json"
 
       - name: "Leak check, nightly: js at n = 1,000,000 (NOT GATED)"
         env:

@@ -88,7 +88,20 @@ const litFor = (n, p, i) => (SIGNATURES[n].roles && ROLE_LITS[SIGNATURES[n].role
 // honest: a difference that is not the directory itself must still fail, or the normalisation would
 // have silenced the sweep instead of narrowing it.
 const OWN_ROOT = new Set(['fs::temp_dir', 'fs::temp_file', 'fs::read_link', 'os::cwd']);
-const normalize = (name, text, dir) => (OWN_ROOT.has(name) ? text.split(dir).join('<root>') : text);
+// An fs:: call that fails says where the filesystem is rooted ("(fs:: is rooted at /tmp/s-js-...)"),
+// and the two sides are rooted in different directories on purpose - identical contents, different
+// path - so that clause can never be equal and is not a difference in behaviour. It is rewritten for
+// every name, not a hand-kept list of the names whose error text happens to quote it: fs::rename,
+// fs::read_range and fs::entry_kind were red here for exactly that reason, and a list that has to be
+// extended every time a native learns to mention its root is the kind of list that goes stale.
+// Nothing else about the message is touched: the code, the operation, the relative path and the
+// errno text all still have to match, and the control below fails if this rewrite hides anything
+// that is not the directory itself.
+const ROOTED = /\(fs:: is rooted at [^)]*\)/g;
+const normalize = (name, text, dir) => {
+  const t = text.replace(ROOTED, '(fs:: is rooted at <root>)');
+  return OWN_ROOT.has(name) ? t.split(dir).join('<root>') : t;
+};
 
 const reachable = Object.keys(SIGNATURES).filter((n) => !SKIP.test(n) && paramsOf(n).every((p, i) => litFor(n, p, i)));
 const names = reachable.filter((n) => !FILTER || FILTER.test(n));
@@ -118,6 +131,16 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 
 test('the generator covers a meaningful share of the std surface', () => {
   assert.ok(reachable.length >= 100, `only ${reachable.length} functions are generated`);
+});
+
+// A filter that selects nothing makes every test below pass while comparing nothing, and the floor
+// above cannot catch it: that floor measures the unfiltered set on purpose. A green a zero-length run
+// could also produce is not a measurement, so a filtered run has to fail here, and a real one has to
+// say how many names it compared - the count is what stops this returning as a silent pass.
+test('a filter selects at least one name, and says how many', () => {
+  if (!FILTER) return;
+  assert.ok(names.length > 0, `RUU_STD_DIFF_FILTER=${FILTER.source} selects none of the ${reachable.length} reachable names: this run would compare nothing and pass`);
+  console.log(`filter ${FILTER.source}: comparing ${names.length} of ${reachable.length} names`);
 });
 
 test('interpreter and js agree on every generated std call', () => {
@@ -226,4 +249,12 @@ test('the comparison is narrowed by the normalisation, not silenced by it', () =
   differs('fs::temp_cleanup', 'Result::Ok(0)', 'Result::Ok(1)');
   // A name that is not on the list is compared byte for byte, so a path in its answer is a difference.
   differs('fs::read_text', 'Result::Ok(hello)', 'Result::Ok(hellp)');
+  // The rooted-at clause is the side's own directory and nothing else. Two sides rooted elsewhere
+  // answer the same thing; the same message with a different code, a different relative path or a
+  // different errno still differs, which is what stops the rewrite from silencing fs:: failures.
+  const rename = (code, op, root) => `Result::Err(StdError { code: ${code}, message: no such file or directory: ${op} (fs:: is rooted at ${root}) })`;
+  assert.equal(normalize('fs::rename', rename('fs::not_found', 'missing.txt -> missing.txt', one), one), normalize('fs::rename', rename('fs::not_found', 'missing.txt -> missing.txt', two), two));
+  differs('fs::rename', rename('fs::not_found', 'missing.txt -> missing.txt', one), rename('fs::exists', 'missing.txt -> missing.txt', two));
+  differs('fs::rename', rename('fs::not_found', 'missing.txt -> missing.txt', one), rename('fs::not_found', 'a.txt -> sub', two));
+  differs('fs::read_range', rename('fs::not_found', 'missing.txt', one), rename('fs::not_found', 'missing.txt', two).replace('no such file or directory', 'is a directory'));
 });
