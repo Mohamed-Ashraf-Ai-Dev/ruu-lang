@@ -1426,6 +1426,13 @@ function assignedOwnedStringField(g, tyName, name, field, nodes) {
 // carries the reason the last onlyFieldReadsOrDroppedArg call refused, so a refusal that comes from
 // a field write says which field instead of leaving the empty list unexplained.
 let FIELD_VETO = null;
+// The call site that HANDS this local's block to a callee which drops that parameter, when the
+// argument carries $owned. The move is real - the callee frees the block - but it is CONDITIONAL on
+// the call running, and a path that leaves the block before it still owns the block. Recording the
+// handover is what lets the free be registered exit-only instead of dropped outright: right for the
+// path that hands over, wrong for the path that does not. Reset at the top of every predicate
+// evaluation, so it can never outlive the call that set it.
+let HANDOVER = null;
 const FIELD_DBG = process.env.RUU_DBG_FIELD === '1' ? (...a) => console.error('[structfree]', ...a) : null;
 // A capture free the emitter drops because the captured local's name is out of scope at the moment
 // the free is flushed. It is counted rather than thrown because these programs run today and turning
@@ -1437,6 +1444,7 @@ const FIELD_DBG = process.env.RUU_DBG_FIELD === '1' ? (...a) => console.error('[
 let CAP_FREE_DROPPED = 0;
 function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
   let mentions = 0, allowed = 0, ok = true;
+  HANDOVER = null;
   let info = null;
   if (tyName) { try { info = g.structInfo(tyName); } catch { info = null; } }
   const seen = new Set();
@@ -1466,7 +1474,14 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // A dropped argument is a transfer the callee frees, and a by-value aggregate argument is a
         // copy the call site made, so neither hands the caller's block out. An $owned argument is a
         // move, and that one still vetoes: the caller must not free a block it handed over.
-        if (isP(n.args[i]) && !n.args[i].$owned && (droppedStructArg(g, n, i) || byValueAggArg(g, n, i))) { mentions++; allowed++; took = true; continue; }
+        if (isP(n.args[i]) && (droppedStructArg(g, n, i) || byValueAggArg(g, n, i))) {
+          // An $owned argument is a MOVE the callee frees. Its reasoning is right for the path that
+          // reaches the call and wrong for the path that leaves first, so the veto is replaced by a
+          // record of where the handover is: the caller keeps an exit-only free and clears it at
+          // the handover. A by-value aggregate is a copy the call site made, so it is no handover.
+          if (n.args[i].$owned && droppedStructArg(g, n, i)) HANDOVER = n;
+          mentions++; allowed++; took = true; continue;
+        }
         // A passthrough callee gives the block back unchanged and never frees the parameter, so the
         // $owned annotation on this argument is not a transfer the caller has to account for.
         if (isP(n.args[i]) && passthroughArg(g, n, i)) { mentions++; allowed++; took = true; continue; }
@@ -7637,9 +7652,13 @@ class FnGen {
       // through the Vec whitelist, so freeing the value cannot pull memory out from under anyone.
       // A struct local built by its literal owns a fresh block; free it when only its fields are read.
       const bcLet = (cn, i) => borrowClearedAt(this.g, cn, i);
-      if (st.init.type === 'StructLit' && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name)) {
+      const litReads = st.init.type === 'StructLit' && !movedFieldLocal(this.g, this.curFn, st.name)
+        && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name);
+      const litHandover = litReads ? HANDOVER : null;
+      if (litReads) {
         st.freeStructAtEnd = true;
         st.freeStructBorrowCleared = true;
+        if (litHandover) st.freeStructExitOnly = true;
         // The block alone is not the whole value: a field that holds a Vec owns a block and a
         // buffer of its own, and freeing only the struct leaked both on every pass.
         const scope = tail ? [rest, tail] : rest;
@@ -7723,9 +7742,13 @@ class FnGen {
       // reach it. That is the case isScalarVecAliasRead already frees for a Vec of scalars, and it
       // is the same rule; onlyFieldReadsOrDroppedArg is the refusal, so a binding that is carried
       // out of the block keeps its block.
-      if (!this.elemBorrowLets?.has(st) && this.isAggAliasRead(st.init) && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name)) {
+      const aliasReads = !this.elemBorrowLets?.has(st) && this.isAggAliasRead(st.init) && !movedFieldLocal(this.g, this.curFn, st.name)
+        && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name);
+      const aliasHandover = aliasReads ? HANDOVER : null;
+      if (aliasReads) {
         st.freeStructAtEnd = true;
         st.freeStructBorrowCleared = true;
+        if (aliasHandover) st.freeStructExitOnly = true;
         st.freeStructFields = ownedStructFieldFreesFromType(this.g, st.init.ty.name, st.name, tail ? [rest, tail] : rest);
       }
       // The same rule one expression shape further out: a block whose tail is a local the block
@@ -7780,6 +7803,8 @@ class FnGen {
           const bc2 = (cn, i) => borrowClearedAt(this.g, cn, i);
           FIELD_VETO = null;
           const okReads = onlyFieldReadsOrDroppedArg(this.g, st.name, scope2, bc2, proofTy);
+          // The handover this proof saw, if any: the free it licenses is exit-only.
+          const handoverAt = okReads ? HANDOVER : null;
           const movedF = movedFieldLocal(this.g, this.curFn, st.name);
           const takeFree = (!!proof || !!pt || !!builtinRow) && !movedF && okReads;
           if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, proof ? proof.tyName : '-', 'free=' + takeFree,
@@ -7787,6 +7812,7 @@ class FnGen {
           if (takeFree) {
             st.freeStructAtEnd = true;
             st.freeStructBorrowCleared = true;
+            if (handoverAt) st.freeStructExitOnly = true;
             // The proof's literal fields when every return was a literal; otherwise the struct
             // definition's, which the returned-local proof has already shown are all owned.
             st.freeStructFields = proof && proof.litFields
@@ -8022,6 +8048,8 @@ class FnGen {
     const st = this.frees();
     for (let i = st.length - 1; i >= downTo; i--) {
       const f = st[i];
+      // The handover ran on this path: the callee freed the block, so the caller's record is spent.
+      if (f.consumed) continue;
       const slot = this.scope.get(f.name);
       // An append cell is not released on an early exit: the value leaving the frame may be the
       // one the cell still holds, and the cell cannot tell that from a value nobody kept. Leaking
@@ -8068,6 +8096,10 @@ class FnGen {
     if (this.terminated) { this.frees().length = mark; return; }
     while (this.frees().length > mark) {
       const f = this.frees().pop();
+      // An exit-only record belongs to the paths that LEAVE the block without handing the block
+      // over. The block end is the path that did hand it over, so the callee already freed it and
+      // this is the one place the free must not fire.
+      if (f.exitOnly) continue;
       const name = f.name;
       const slot = this.scope.get(name);
       if (f.appendCell) {
@@ -8369,7 +8401,17 @@ class FnGen {
           const mv = isMoveInit && this.lastClosureEnv ? this.lastClosureEnv.map((n) => { const c = s.closureFree.caps.find((x) => x.name === n); return { vec: !!(c && c.vec) }; }) : null;
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
-        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared });
+        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) {
+          const fe = { name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared };
+          // An exit-only record is this binding's, not the block end's: the callee frees the block
+          // on the path that hands it over, so only the paths that leave WITHOUT the handover owe
+          // it. The record carries its own identity (this object) so the handover site marks THE
+          // binding that made it rather than any binding that happens to share the name.
+          if (s.freeStructExitOnly) fe.exitOnly = true;
+          this.frees().push(fe);
+          const bent = this.scope.get(s.name);
+          if (bent) bent.freeEntry = fe;
+        }
         // The copy the initializer handed over is this binding's, so it is released where the
         // binding dies, under the reads-only proof markFreeLets already ran (s.freeOwnedCopy is that
         // proof's answer). The emitter's own mark is the second gate: no clone, no free.
@@ -11181,6 +11223,16 @@ FnGen.prototype.call = function (e) {
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       const aliasedArg = !!v.aliased;
       v = this.maybeClone(v); // by-value arguments are copies
+      // THE HANDOVER RUNS HERE. A callee that drops this parameter frees the block it is handed, so
+      // the caller's exit-only record for that block is spent on every path that reaches this call.
+      // Marked on the BINDING's own record (not looked up by name), because two bindings in one
+      // function can share a name in different scopes and the wrong one would free twice.
+      if (sig.dropStructParams?.has(i) && !aliasedArg) {
+        const a = e.args[i];
+        const nm = a && a.type === 'Path' && a.segments?.length === 1 ? a.segments[0] : null;
+        const bent = nm ? this.scope.get(nm) : null;
+        if (bent && bent.freeEntry && bent.freeEntry.exitOnly) bent.freeEntry.consumed = true;
+      }
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
         // only use: a Vec::new()/from() expression, or a local made by one (or by an S0 copy) that is never
