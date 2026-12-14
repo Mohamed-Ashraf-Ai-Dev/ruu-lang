@@ -37,8 +37,14 @@ PKG=${PKG:-dev.ruu.startup}
 APK=${1:-}
 ACT=${ACT:-dev.ruu.app0.MainActivity}
 RUNS=${RUNS:-5}
-BAR_MS=${STARTUP_BAR_MS:-2450}
-LANG_BAR_MS=${STARTUP_LANG_BAR_MS:-650}
+# NO DEFAULT FOR EITHER BAR, on purpose. A default is a second place the bar lives, and the first
+# time one moves in docs/STARTUP.md and in the workflow the default would quietly keep measuring
+# against the old number - a run that looks green against a bar nobody chose. So a run that has not
+# been told which bar it is measuring against is refused instead.
+: "${STARTUP_BAR_MS:?set STARTUP_BAR_MS to the total cold-start ceiling stated in docs/STARTUP.md (currently 2525 ms, derived from three recorded runs) - refusing rather than defaulting, because a default would measure against a bar nobody chose}"
+: "${STARTUP_LANG_BAR_MS:?set STARTUP_LANG_BAR_MS to the language-share bar stated in docs/STARTUP.md (currently 1175 ms) - refusing rather than defaulting, because a default would measure against a bar nobody chose}"
+BAR_MS=$STARTUP_BAR_MS
+LANG_BAR_MS=$STARTUP_LANG_BAR_MS
 FLOOR_MS=${STARTUP_FLOOR_MS:-100}
 CROSS_MS=${STARTUP_CROSS_MS:-600}
 LOG="$SHOTS/startup.txt"
@@ -352,7 +358,7 @@ lang_hi=$(printf '%s\n' $langs | sort -n | tail -1)
 # defect as the stale line it was added to catch, so the two tokens that make five runs five runs are
 # printed: the start_ticks and the pid of every run, and how many distinct values each list holds.
 say "startup launches start_ticks=$(echo $seen_ticks | sed 's/^ //') pids=$(echo $seen_pids | sed 's/^ //') distinct_start_ticks=$(echo $seen_ticks | tr ' ' '\n' | sort -u | wc -l | tr -d ' ') distinct_pids=$(echo $seen_pids | tr ' ' '\n' | sort -u | wc -l | tr -d ' ')"
-say "startup runs=$RUNS values_ms=$(echo $medians | sed 's/^ //') min_ms=$lo median_ms=$median max_ms=$hi"
+say "startup runs=$RUNS values_ms=$(echo $medians | sed 's/^ //') min_ms=$lo median_ms=$median max_ms=$hi api_level=${api_level:-unknown} abilist=${abilist:-unknown}"
 say "startup lang_values_ms=$(echo $langs | sed 's/^ //') lang_min_ms=$lang_lo lang_median_ms=$lang_median lang_max_ms=$lang_hi"
 say "startup bars total_ms=$BAR_MS language_ms=$LANG_BAR_MS floor_ms=$FLOOR_MS cross_bound_ms=$CROSS_MS"
 
@@ -372,7 +378,7 @@ fi
 if [ "$fail" -ne 0 ]; then
   die "startup regressed: total median ${median} ms against a ${BAR_MS} ms ceiling (min $lo, max $hi), language share median ${lang_median} ms against a ${LANG_BAR_MS} ms bar (min $lang_lo, max $lang_hi). Both bars move only with a recorded run id and a reason, in docs/STARTUP.md"
 fi
-say "startup verdict=PASS total_median_ms=$median total_bar_ms=$BAR_MS lang_median_ms=$lang_median lang_bar_ms=$LANG_BAR_MS"
+say "startup verdict=PASS total_median_ms=$median total_bar_ms=$BAR_MS lang_median_ms=$lang_median lang_bar_ms=$LANG_BAR_MS api_level=${api_level:-unknown} abilist=${abilist:-unknown}"
 
 # --- 3a. what pre_main_ms is made of ---------------------------------------------------------
 # pre_main_ms is the largest part of the language's share of a cold start, and until now it was one
