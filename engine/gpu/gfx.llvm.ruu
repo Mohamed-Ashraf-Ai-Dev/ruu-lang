@@ -202,6 +202,55 @@ pub fn px_fill_rect(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, 
   if e > a && f > b { unsafe { ruu_gfx_fb_use(c.fb); } unsafe { ruu_gfx_fb_rect(a as int64, b as int64, (e - a) as int64, (f - b) as int64, v as int64); } }
 }
 
+// ---- transforms ----
+
+// Nearest-neighbour scaled blit: the rectangle [sx, sx+sw) x [sy, sy+sh) of this canvas, drawn
+// into [dx, dx+dw) x [dy, dy+dh). Each destination pixel takes the source pixel its centre falls
+// in - source column (i * sw) / dw, the rule img::blit uses, so the two agree pixel for pixel - so
+// an integer scale is pixel-exact (every source pixel becomes a dw/sw block) and a fractional one
+// repeats or drops source rows and columns instead of blending them. Source and destination must
+// NOT overlap: the blit reads and writes one buffer, so an overlapping destination consumes its
+// own output.
+pub fn blit_scaled(c: &mut Canvas, sx: int32, sy: int32, sw: int32, sh: int32, dx: int32, dy: int32, dw: int32, dh: int32) {
+  if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 { return; }
+  var j: int32 = 0;
+  while j < dh {
+    let syy = sy + (j * sh) / dh;
+    var i: int32 = 0;
+    while i < dw {
+      let sxx = sx + (i * sw) / dw;
+      px_set(c, dx + i, dy + j, px_get(c, sxx, syy));
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+}
+
+// Rotates the square region of side `size` centred at (cx, cy) by the fixed-point rotation
+// (cosfp, sinfp) - 16.16, so 65536 is 1.0 - into the square of the same side centred at (dx, dy).
+// Each destination pixel maps BACK to the source pixel its centre falls on (nearest), so a straight
+// edge stays straight and one step of the angle moves it by at most one pixel at the rim. cos and
+// sin come from the caller: the rasterizer has no trig and wants none, and the caller is the only
+// one that knows the angle. Source and destination must NOT overlap, for the reason blit_scaled
+// gives.
+pub fn rotate_region(c: &mut Canvas, cx: int32, cy: int32, size: int32, cosfp: int32, sinfp: int32, dx: int32, dy: int32) {
+  if size <= 0 { return; }
+  let h = size / 2;
+  var j: int32 = 0;
+  while j < size {
+    let oy = (j - h) as int64;
+    var i: int32 = 0;
+    while i < size {
+      let ox = (i - h) as int64;
+      let u = (ox * (cosfp as int64) + oy * (sinfp as int64)) >> 16;
+      let v = (-ox * (sinfp as int64) + oy * (cosfp as int64)) >> 16;
+      px_set(c, dx + i, dy + j, px_get(c, cx + (u as int32), cy + (v as int32)));
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+}
+
 // ---- clipping ----
 
 // Later drawing only changes pixels inside this rectangle (cut to the canvas).
