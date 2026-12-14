@@ -32,6 +32,12 @@
   - Neither spelling carries a length, so a return that can contain a NUL byte inside its
     bytes is still truncated at the first NUL: use a struct or an out-parameter shape for
     binary results.
+- A `cstr` parameter is ONE NUL-terminated pointer - the C side's own string shape - so
+  `sqlite3_complete(sql: cstr)` pushes exactly the one argument the C side reads, where a `string`
+  parameter would push a pointer and a byte length. Any Ruu string can be passed: every Ruu string is
+  already NUL-terminated and NUL-free, so the pointer the program holds is the pointer C gets, with
+  no copy and no scan. `cstr` is a parameter shape only - as a return it resolves to a string and
+  hits the ownership rule below, because a returned `const char*` still has to say who owns it.
 - An out parameter: `&mut int64` (or `&int64`) crosses as a C `int64_t*`. The argument must be a
   mutable local, and the local IS the slot C writes: there is no copy back, so there is no window
   where the two disagree. The write is unconditional on the normal return path - a C function that

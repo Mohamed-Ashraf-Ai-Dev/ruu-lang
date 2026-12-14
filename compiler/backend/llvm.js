@@ -5392,7 +5392,7 @@ export class Generator {
         this.cExterns.push(f);
         const prim = (n) => ({ k: 'prim', name: n });
         for (const n of [...f.extern.params, f.extern.ret]) if (typeof n === 'string' && n.startsWith('struct:')) this.cStructType(n.slice(7));
-        const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n === 'bytes' || n === 'out:i64' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n === 'out:i64' ? { k: 'ref', mut: true, inner: prim('int64') } : n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : prim(n) }));
+        const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n === 'bytes' || n === 'zstr' || n === 'out:i64' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n === 'zstr' ? { k: 'prim', name: 'string' } : n === 'out:i64' ? { k: 'ref', mut: true, inner: prim('int64') } : n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : prim(n) }));
         this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : (f.extern.ret === 'string' || f.extern.ret === 'cstr' || f.extern.ret.startsWith('bytes:')) ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : f.extern.ret === 'cstr' ? { k: 'prim', name: 'string' } : f.extern.ret.startsWith('bytes:') ? { k: 'prim', name: 'bytes' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
         continue;
       }
@@ -6936,6 +6936,13 @@ class FnGen {
         return;
       }
       const v = this.expr(e.args[i]);
+      if (pn === 'zstr') {
+        // One NUL-terminated pointer and nothing else: the C side's own string shape. A Ruu string
+        // is already NUL-terminated and NUL-free, so the pointer it holds is the pointer C gets -
+        // no copy, no scan, and no second argument for a length the callee would not read.
+        parts.push({ t: 'ptr', v: v.text });
+        return;
+      }
       if (pn === 'bytes') {
         // A bytes parameter crosses exactly like a string one - pointer and byte length - but the
         // length is the block's own, not a strlen: a payload with NUL bytes arrives whole. The

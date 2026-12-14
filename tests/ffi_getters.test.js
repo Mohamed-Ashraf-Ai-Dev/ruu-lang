@@ -48,8 +48,9 @@ test('ffi getters: five borrowed returns from three libraries, 10k rounds, exit 
   assert.equal(lines[2], 'sqlite errstr(26) file is not a database');
   assert.match(lines[3], /^miniz \d+\.\d+\.\d+$/);
   assert.equal(lines[4], 'strerror(2) No such file or directory');
-  assert.equal(lines[5], '10000 rounds, 10000 identical');
-  assert.equal(lines[6], 'ok');
+  assert.equal(lines[5], 'complete(select 1;) 1, complete(select) 0, strlen(hello) 5');
+  assert.equal(lines[6], '10000 rounds, 10000 identical');
+  assert.equal(lines[7], 'ok');
 });
 
 test('ffi getters: the same declaration spelled owned dies in free(), which is the control', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
@@ -64,6 +65,18 @@ test('ffi getters: the same declaration spelled owned dies in free(), which is t
   const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8' });
   assert.notEqual(r.status, 0, 'adopting a borrowed pointer must not be a clean exit');
   assert.equal(r.signal, 'SIGABRT', 'the adopting spelling must die in the allocator');
+});
+
+test('cstr: a return spelled cstr is refused, and it names both return spellings', () => {
+  const f = join(dir, 'badret.ruu');
+  writeFileSync(f, 'extern "C" fn f() -> cstr;\nfn main() { unsafe { print("x"); } }\n');
+  const r = spawnSync(process.execPath, [ruu, 'check', f], { encoding: 'utf8', cwd: root });
+  assert.notEqual(r.status, 0);
+  // `cstr` resolves to a string type, so the refusal a reader gets is the general one - which is the
+  // right message: it says the return must name an owner and prints both spellings.
+  assert.match(r.stdout + r.stderr, /E0901.*return of string must say who owns the pointer/);
+  assert.match(r.stdout + r.stderr, /-> owned string/);
+  assert.match(r.stdout + r.stderr, /-> borrowed string/);
 });
 
 test('ffi getters: the interpreter refuses extern "C" by name', () => {
