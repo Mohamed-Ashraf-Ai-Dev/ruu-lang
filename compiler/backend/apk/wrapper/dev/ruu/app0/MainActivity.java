@@ -325,8 +325,29 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // reads only head[1] is unaffected, and a new program can tell whether the wrapper it is running
   // inside knows the type command at all: an old wrapper writes two fields, so the new program sees
   // no kind and keyboard_type() answers false instead of pretending the field is numeric.
+  // "<seq> <done 0|1> <kind> <selStart> <selEnd>\n<text>". The selection is written in the same
+  // atomic write as the text it belongs to, so the two cannot drift: a reader that opens the file
+  // once has a caret that is an offset into the text in that same file, and the seq says which
+  // version it read. A selection published on its own would be a second source of truth and would
+  // disagree with the text the first time either one was trimmed or replaced.
   private void kbWrite(String text, boolean done) {
-    atomicWrite("kbd_text.txt", (++kbSeq) + " " + (done ? 1 : 0) + " " + kbTypeName + "\n" + text);
+    int ss = kb == null ? 0 : Math.max(0, kb.getSelectionStart());
+    int se = kb == null ? 0 : Math.max(0, kb.getSelectionEnd());
+    atomicWrite("kbd_text.txt", (++kbSeq) + " " + (done ? 1 : 0) + " " + kbTypeName + " " + ss + " " + se + "\n" + text);
+  }
+
+  private int lastSelStart = -1, lastSelEnd = -1;
+
+  // The EditText has no selection-changed callback, and a subclass would change the dex for one
+  // method; the poll loop already runs every 150 ms, so the selection is compared there and the file
+  // is rewritten when the user moves the caret.
+  private void pollSelection() {
+    if (kb == null) return;
+    int s = kb.getSelectionStart(), e = kb.getSelectionEnd();
+    if (s < 0 || e < 0) return;
+    if (s == lastSelStart && e == lastSelEnd) return;
+    lastSelStart = s; lastSelEnd = e;
+    kbWrite(kb.getText().toString(), false);
   }
 
   private String kbTypeName = "text";
@@ -445,6 +466,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
 
   private void handleKbd() {
+    pollSelection();
     String req = readFile("kbd_req.txt").trim();
     if (req.length() == 0 || req.equals(lastKbdReq) || kb == null) return;
     lastKbdReq = req;
@@ -457,6 +479,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         else if (p[1].equals("hide")) imm.hideSoftInputFromWindow(kb.getWindowToken(), 0);
         else if (p[1].equals("clear")) { kb.setText(""); kbWrite("", false); }
         else if (p[1].equals("type") && p.length >= 3) { kbSetType(p[2]); kbWrite(kb.getText().toString(), false); }
+        else if (p[1].equals("sel") && p.length >= 4) {
+          int a = Integer.parseInt(p[2]), z = Integer.parseInt(p[3]);
+          int n = kb.getText().length();
+          if (a < 0) a = 0; if (a > n) a = n;
+          if (z < a) z = a; if (z > n) z = n;
+          kb.setSelection(a, z);
+          lastSelStart = a; lastSelEnd = z;
+          kbWrite(kb.getText().toString(), false);
+        }
       } catch (Throwable ignored) { }
     });
   }
