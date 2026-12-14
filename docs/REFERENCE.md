@@ -472,6 +472,42 @@ item 3
 
 ### Optionals
 
+A present value is built by writing the value where an optional is expected, and an absent one by
+writing `none`; there is no constructor call. The pattern side is spelled in lower case as well,
+`some(x)` and `none`. Both halves of that spelling are easy to get wrong in the same way, and the two
+diagnostics below are what the mistake looks like:
+
+```ruu-fail
+fn f() -> ?int64 { return Some(1); }
+
+fn main() { print(to_string(f() ?? 0)); }
+```
+
+```text
+1:27: error[E0100]: unknown name 'Some'
+   |
+ 1 | fn f() -> ?int64 { return Some(1); }
+   |                           ^
+```
+
+```ruu-fail
+fn f(v: ?int64) -> int64 {
+  match v {
+    Some(_) => { return 1; }
+    none => { return 0; }
+  }
+}
+
+fn main() { print(to_string(f(1))); }
+```
+
+```text
+3:5: error[E0212]: an enum variant pattern cannot match ?int64
+   |
+ 3 |     Some(_) => { return 1; }
+   |     ^
+```
+
 `?T` is an optional: either a `T` or `none`. A plain `T` may be used where `?T` is expected, so
 `let p: ?Point = Point { x: 4, y: 5 };` is the way to build a present value. `x?` unwraps an
 optional and returns `none` from the enclosing function when it is `none`; `x?.field` reads a
