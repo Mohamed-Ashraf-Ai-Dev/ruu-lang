@@ -134,6 +134,14 @@ pub fn new_canvas(w: int32, h: int32) -> Canvas {
   return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
+// A canvas that is geometry only: a full clip and no framebuffer behind it. For code that needs the
+// canvas coordinate system without drawing anything (a hit test, a layout pass, the screen's box).
+// The counterpart of gfx::surface_probe in the engine copy, and the constructor to reach for instead
+// of writing a Canvas literal, which has to name every field and breaks when one is added.
+pub fn surface_probe(w: int32, h: int32) -> Canvas {
+  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
+}
+
 // The pixel at (x, y); 0 outside the canvas.
 pub fn px_get(c: &Canvas, x: int32, y: int32) -> uint32 {
   if x < 0 || y < 0 || x >= c.w || y >= c.h { return 0; }
