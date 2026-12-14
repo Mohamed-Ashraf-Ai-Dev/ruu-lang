@@ -1,0 +1,14 @@
+// A clone of an enum whose payload is BYTES must copy the contents, not the length word.
+// A bytes block is length-prefixed - an i64 length at offset 0 and the bytes at offset 8 - so a
+// string copy routine reading it as NUL-terminated text copies the LENGTH WORD and leaves the
+// contents zero: the copy keeps the right length and holds zeros, which is a wrong value, not a
+// crash. The shape that reaches it is an ordinary one: a call result passed by value to a
+// function, which the caller copies.
+fn show(r: Result<bytes>) {
+  match r { Ok(b) => print("ok " + binary::hex_encode(b)), Err(e) => print("err " + to_string(e)) }
+}
+fn main() {
+  show(binary::hex_decode("00 ff 10"));
+  show(binary::hex_decode("68656c6c6f"));
+  show(binary::base64_decode("aGVsbG8="));
+}
