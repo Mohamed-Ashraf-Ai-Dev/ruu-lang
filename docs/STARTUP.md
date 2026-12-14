@@ -256,6 +256,16 @@ proved distinct by `start_ticks` and `pid`, both printed):
 | 49264274147 | `4d8e5429` | 2020 1520 1496 1379 1414 | 2020 | 367 680 760 417 565 | 760 |
 | 49265304053 | `4d8e5429` | 1793 1892 1576 1498 1352 | 1892 | 777 843 641 679 559 | 843 |
 | 49266221869 | `a9663912` | 1580 1893 1650 1882 1593 | 1893 | 767 937 631 725 634 | 937 |
+| 49267894445 | `72fa6d7a` | 2183 1864 1107 1223 1081 | 2183 | 987 871 451 766 507 | 987 |
+| 49268907149 | `217e7a0d` | 2815 1830 1696 1490 1869 | 2815 | 1628 786 898 645 1040 | 1628 |
+
+The first three rows are the ones the bars were derived from. The last two were recorded after the
+derivation and are shown beside it rather than folded into it: a run inside the bar is not a reason to
+re-derive, and neither is a run whose maximum is outside it. Both of the later runs passed, because
+**the gate judges the median**, and that is what a median is for - the claim it makes is "the typical
+startup is under the bar", not "no launch is ever over it". Run 49268907149 carried a single launch at
+1628 ms of `lang_ms` and 2815 ms of `cold_start_ms`, both over their bars, and a median of 898 and 1830
+inside them. Judge the maximum and the gate would flap on exactly the 2.2x spread this tree shows.
 
 The arithmetic, so nobody has to re-derive it: `STARTUP_BAR_MS = 2020 x 1.25 = 2525`, and
 `STARTUP_LANG_BAR_MS = 937 x 1.25 = 1171.25`, rounded up to the next 5 ms = 1175. The margin is 1.25,
