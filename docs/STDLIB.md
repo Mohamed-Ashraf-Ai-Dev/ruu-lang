@@ -997,6 +997,50 @@ builds, and the wasm backend has no filesystem at all, so the test harness skips
 `tests/stdruu/files_tree.ruu` builds a nested tree, writes, rewrites, reads, copies, walks, sizes
 and removes it, and checks that the temp files are gone and that a failed write leaves nothing.
 
+## Bundled Ruu modules: `stream`
+
+A reader that walks a file a chunk at a time (`import stream;`), so a file larger than memory can be
+read line by line. `files::read_lines` loads the whole file and is the right answer for a small one;
+this holds a bounded window instead, so the memory a program needs is set by the chunk size rather
+than by the file size.
+
+`open(path)` and `open_with(path, chunk)` give a `Reader`; `read_line(&mut r)` returns `?string` and
+`none` at the end. `each_line(path, f)` and `count_lines(path)` are the two conveniences, and
+`count`, `failed`, `max_chunk`, `longest` and `bytes_read` report what happened. A line comes back
+without its `\n` and without a trailing `\r`, the last line of a file with no trailing newline is
+still a line, and a chunk boundary that lands inside a multi-byte character is put back and read
+again with the next chunk rather than replaced with U+FFFD. A file that is not UTF-8 fails the reader
+(`failed` is true) instead of yielding mojibake.
+
+```ruu
+import stream;
+
+fn main() {
+  let path = "stream-demo.txt";
+  match fs::write_text(path, "first line\nsecond line\nthird line\n") { Ok(u) => {} Err(e) => { print(e.code) } }
+  var r = stream::open_with(path, 8);
+  while true {
+    let line = stream::read_line(&mut r);
+    match line { some(s) => { print("[" + s + "]") } none => { break; } }
+  }
+  print(to_string(stream::count(&r)) + " lines, largest chunk " + to_string(stream::max_chunk(&r)));
+  match fs::remove_file(path) { Ok(u) => {} Err(e) => { print(e.code) } }
+}
+```
+
+```text
+[first line]
+[second line]
+[third line]
+3 lines, largest chunk 8
+```
+
+An 8-byte chunk is deliberately smaller than the lines: it is the case that gets the boundaries
+wrong. `tests/stream_reader.test.js` reads a 100000-line, 3.98 MB file generated from a seed with a
+4096-byte chunk and checks the line count, the byte total and a checksum of every line against both a
+whole-file pass and a checksum the test computes itself, so the reader is shown to agree with the
+file rather than only with another Ruu path.
+
 ## Bundled Ruu modules: `csv`
 
 RFC 4180 in pure Ruu (`import csv;`), the same on all four backends. The format looks trivial until
