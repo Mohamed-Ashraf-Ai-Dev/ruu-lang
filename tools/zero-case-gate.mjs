@@ -13,6 +13,12 @@
 // gate. The count is necessary and not sufficient - the per-case assertion (the shape PR #225 added to
 // the std differential) is still what makes an individual case real. Do not read a green count as a
 // proof of coverage; read it as proof that the collection was not empty.
+//
+// AND THE SAME LIMIT ONE LEVEL UP: a count proves the collection the suite WRAPPED was not empty, not
+// that the suite has no empty collection. A file with five for-of loops and one wrapped collection can
+// report a count and still pass over nothing in the other four. The census carries the accounting for
+// each adopted suite - collections wrapped against for-of loops in the file - so a partly covered suite
+// says so rather than reading like a covered one.
 import { spawnSync } from 'node:child_process';
 
 // A suite has to run as a top-level run, not as a nested one: when this gate is itself invoked from
