@@ -31,9 +31,22 @@ function shimLib() {
 }
 const RUU = join(process.cwd(), 'bin', 'ruu.js');
 
-// The first literal chunk of each bundled face, from examples/apkraf/font_plex.ruu and font_data.ruu.
-const PLEX = 'AAEAAAALAIAAAwAwT1MvMmiDomUAAAE4AAAAYGNtYXD9XQ3C';
-const AMIRI = 'XtYAAV7uAAFfDAABXyoAAV9CAAFfWAABX24';
+// THE SENTINEL IS DERIVED, NOT COPIED. A hardcoded chunk of a generated face goes stale the moment
+// the face is regenerated, and it fails a control whose artifact is correct: the shipped face
+// became the --font-full build, font_data.ruu was rewritten, and the copy of the old chunk matched
+// nothing in the new face - so the control reported that a build which does import font_data
+// carried none of it. Reading the chunk out of the face the compiler reads makes the probe follow
+// the face instead of remembering one.
+function faceChunk(path, at) {
+  const text = readFileSync(join(process.cwd(), path), 'utf8');
+  const lits = [...text.matchAll(/"([A-Za-z0-9+/]{200,})"/g)].map((m) => m[1]);
+  assert.ok(lits.length > 0, path + ': no long base64 literal to derive a sentinel from');
+  const lit = lits[0];
+  const start = Math.floor(lit.length * at);
+  return lit.slice(start, start + 48);
+}
+const PLEX = faceChunk('examples/apkraf/font_plex.ruu', 0);
+const AMIRI = faceChunk('examples/apkraf/font_data.ruu', 0.5);
 
 function build(entry, out) {
   const r = spawnSync(process.execPath, [RUU, 'build', entry, '--backend=llvm',

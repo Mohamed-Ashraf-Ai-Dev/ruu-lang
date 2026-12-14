@@ -560,6 +560,27 @@ arabic_assertions() { # <assert log> - prints one line per assertion the capture
   grep -qx 'checksums_differ true' "$f" || echo "::error::arabic: the shaped canvas is the bitmap canvas, so the shaped path did not run"
   grep -qx 'checksum_stable true' "$f" || echo "::error::arabic: the shaped checksum moved between two draws of the same word"
   grep -qx 'dispatch_equals_draw_rtl true' "$f" || echo "::error::arabic: gfxtext::text is not shapedraw::draw_rtl at the same box, anchor and px"
+  # The marks: the ayah ring and a U+0600 sign, each through the same call as the word.
+  grep -qE '^ayah_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed ayah_checksum - the ayah string was not drawn"
+  grep -qx 'ayah_checksums_differ true' "$f" || echo "::error::arabic: the ayah string's shaped canvas is its bitmap canvas, so it did not take the shaped path"
+  grep -qx 'ayah_checksum_stable true' "$f" || echo "::error::arabic: the ayah checksum moved between two draws"
+  grep -qE '^sanah_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed sanah_checksum - the U+0600 string was not drawn"
+  grep -qx 'sanah_checksums_differ true' "$f" || echo "::error::arabic: the U+0600 string's shaped canvas is its bitmap canvas"
+  # The one assertion here about the picture rather than a relationship: the digits' ink lies inside
+  # the ring's own advance span. When the font's placement rule does not fire, the number is drawn
+  # beside an empty ring - which is exactly what a person sees - and this fails on the pixels.
+  grep -qx 'ayah_number_inside_ring true' "$f" || echo "::error::arabic: the ayah number's ink is not inside the ring's span: the number is drawn beside the ring, not in it"
+  grep -qE '^ayah_ink_lo [0-9-]+ ayah_ink_hi [0-9-]+ ring_x [0-9-]+ ring_w [0-9-]+' "$f" || echo "::error::arabic: the ink assertion printed no numbers, so a pass cannot be read"
+  # The control: the number drawn as its own run after the ring's advance, which is the old defect.
+  # It must FAIL the same test, or the test cannot see the thing it exists to see.
+  grep -qE '^ayah_control_ink_lo [0-9-]+ ayah_control_ink_hi [0-9-]+' "$f" || echo "::error::arabic: the ink assertion printed no control span, so nothing shows it can fail"
+  grep -qx 'ayah_control_inside_ring false' "$f" || echo "::error::arabic: the control (number beside the ring) passed the inside-the-ring test, so that test cannot fail and proves nothing"
+  # The instrument checks. A span wider than 200 px is the scan reading the background as ink: gfx's
+  # cleared pixel is 0x000000FF, not 0, and comparing against 0 made the whole band ink. And a case
+  # whose span equals its control's span is not evidence in either direction.
+  grep -qE '^ayah_scan_span_px [0-9]+' "$f" || echo "::error::arabic: the scan printed no span width, so a broken scan cannot be told from a layout red"
+  awk '/^ayah_scan_span_px /{ if ($2 + 0 > 200) { print "::error::arabic: the ayah ink span is " $2 " px wide; a number drawn at x 60..95 cannot cover that, so the scan is reading the background as ink" } }' "$f"
+  grep -qx 'case_and_control_differ true' "$f" || echo "::error::arabic: the case and the control report the same ink span, so the measurement cannot tell the ring from the number beside it"
 }
 
 arabic_stage() {
@@ -571,6 +592,13 @@ arabic_stage() {
     dump_state "$pkg" arabic-fail
     FAILED=1
     return 1
+  fi
+  # The picture is taken after the app says its final frame is up. checksum_stable comes from the
+  # assertions, which run before the timing loops and long before the frame is composed, so a
+  # screencap taken then photographs whatever surface the app had at that moment - not the frame with
+  # the word, the ayah ring and the U+0600 sign on it.
+  if ! wait_for_log "$pkg" "frame_shown" 180; then
+    echo "arabic: the app never printed frame_shown, so the screenshot below is not the frame the app draws" | tee -a "$SHOTS/taps.txt"
   fi
   # The picture this stage paints, best effort. A screencap that fails is logged and the stage
   # carries on: a missing screenshot is not a failing assertion about Arabic.
