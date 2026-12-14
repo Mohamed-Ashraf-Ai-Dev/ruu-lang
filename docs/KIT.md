@@ -178,6 +178,12 @@ rather than approximated. `shape::is_mark` classifies the 44 Extended-A code poi
 marks (U+08D3-U+08E1, U+08E3-U+08FF; U+08E2 is a format character, not a mark), so they stack on
 their base instead of drawing at the pen.
 
+What that coverage costs, in bytes, because it is the question a shipping app asks: the
+`--font-full` face is 414,336 B against 319,412 B for the default kit charset (+94,924 B, +29.7%), and
+`font_data.ruu` is 553,638 B against 426,822 B (+126,816 B, +29.7%). The cost lands in the module an
+APK embeds, once, not per instance, and an app that must ship small builds its own copy with the
+default charset - the charset is an argument to the generator, not a property of the language.
+
 The font ships in nine places (four `amiri_subset.ttf`, five `font_data.ruu`, and
 `engine/gpu/android/amiri_subset.ttf` is the copy an APK embeds). `shape.ruu` decides whether the
 Arabic tables apply by comparing the face's identity - glyph count plus two cmap lookups - with the
