@@ -17,6 +17,32 @@ fork, ART start-up, `System.loadLibrary("program")` loading and relocating a 600
 the JNI call, the wrapper building its view and waiting for a surface. So the start comes from
 `/proc/self/stat`, which the kernel wrote when the process was created, before any of our code ran.
 
+### What the number is made of
+
+`cold_start_ms` is not one thing, and most of it is not Ruu. Split it with the fields the line
+already carries:
+
+| part | what it is | range across the three recorded runs (per run, 15 launches) |
+| --- | --- | --- |
+| `lang_ms` = `pre_main_ms` + `draw_ms` | the language's own share: ART and `System.loadLibrary` before `main()`, plus the program's frame work | 367 to 937 ms |
+| `cold_start_ms - lang_ms` = `wait_ms` + `blit_ms` + `swap_ms` | the emulator's graphics bring-up: EGL, the first upload, the first present | 736 to 1653 ms |
+
+So the number this workflow gates is mostly SwiftShader, the emulator's software rasteriser, doing
+the first present. The largest single spread in the recorded set is inside that phase - 917 ms
+between five launches of one run - which is why the bars are set from the maximum per-run value and
+why a tighter instrument would buy nothing: the variance is in a phase that is not ours and cannot be
+made quiet from inside the language.
+
+**A device number will differ, and it will be smaller.** A phone presents through a real GPU, which
+does not pay SwiftShader's cost. This measurement bounds the emulator: it says what a regression in
+our own work looks like on a machine whose graphics path is software, and it does not predict a
+phone's first frame. A phone number needs a phone, and the same instrument.
+
+The 340 ms swing between two medians of one tree is unresolved and bounded by that: the graphics
+phase moves more than the language share does, so the swing is the machine, not one phase of ours.
+Recorded as an open question rather than chased further, because a quieter runner is not something
+this repository can arrange.
+
 ## The two ends, exactly
 
     start_ms  field 22 of /proc/self/stat: the process start time in clock ticks since boot,
@@ -366,9 +392,12 @@ host default confines `fs::` to a root directory) and `--cap=env` is what `START
 
 ## Limits, stated plainly
 
-- **The emulator is not a phone.** SwiftShader software-rasterises the surface, so the present step
-  is the emulator's cost. The number is comparable with another run of this workflow on the same
-  image, and with nothing else. A phone number needs a phone.
+- **The emulator is not a phone, and most of the number is the emulator.** SwiftShader
+  software-rasterises the surface, and the graphics bring-up (`wait_ms + blit_ms + swap_ms`) ran 736
+  to 1653 ms per run across the recorded runs while the language share ran 367 to 937 ms. The number
+  is comparable with another run of this workflow on the same image, and with nothing else. A phone
+  presents through a real GPU and will be faster; this bounds the emulator, it does not predict a
+  phone.
 - **It is a floor, not an app.** No font, no shaping, no layout in the frame. See above.
 - **10 ms resolution**, from the kernel's own centisecond fields.
 - **The steady rate is drawing only.** It excludes the upload and the present, which are the
