@@ -12,7 +12,7 @@
 // run (a single fast run cannot pull a slow instrument under the bar).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, chmodSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, chmodSync, mkdirSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -94,6 +94,16 @@ esac
 exit 0
 `);
 chmodSync(join(bin, 'adb'), 0o755);
+// ANDROID_HOME IS PART OF THE FIXTURE, NOT OF THE MACHINE. tools/emu-startup.sh prepends
+// $ANDROID_HOME/platform-tools to PATH before it looks for adb, and a hosted runner exports
+// ANDROID_HOME pointing at a real SDK whose adb answers "error: no devices/emulators found" - so the
+// real adb shadowed the stand-in above and thirty cases went red on a box that has no device, for a
+// reason that had nothing to do with the driver. The stand-in is installed at both places the script
+// looks, and ANDROID_HOME is pointed at the fixture, so which adb it resolves cannot depend on the box.
+const sdk = join(dir, 'sdk');
+mkdirSync(join(sdk, 'platform-tools'), { recursive: true });
+copyFileSync(join(bin, 'adb'), join(sdk, 'platform-tools', 'adb'));
+chmodSync(join(sdk, 'platform-tools', 'adb'), 0o755);
 
 function drive(env = {}, runs = 5) {
   const shots = mkdtempSync(join(dir, 'shots-'));
@@ -105,6 +115,7 @@ function drive(env = {}, runs = 5) {
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
+      ANDROID_HOME: sdk,
       SHOTS: shots,
       RUNS: String(runs),
       // The shipped bars, not a private pair: a fixture judged against numbers the workflow no
@@ -317,9 +328,14 @@ esac
 exit 0
 `);
   chmodSync(join(bad, 'adb'), 0o755);
+  // This case is ABOUT a bad adb, so ANDROID_HOME points at this one: the script prepends
+  // $ANDROID_HOME/platform-tools to PATH, and a good stand-in there would answer before the bad one.
+  mkdirSync(join(bad, 'platform-tools'), { recursive: true });
+  copyFileSync(join(bad, 'adb'), join(bad, 'platform-tools', 'adb'));
+  chmodSync(join(bad, 'platform-tools', 'adb'), 0o755);
   const r = spawnSync('bash', [join(root, 'tools/emu-startup.sh'), apk], {
     encoding: 'utf8', cwd: root, timeout: 60000,
-    env: { ...process.env, PATH: `${bad}:${process.env.PATH}`, SHOTS: shots, RUNS: '1', BAD_STATE: join(dir, 'bad-launched'), STARTUP_BAR_MS: '2525', STARTUP_LANG_BAR_MS: '1175' },
+    env: { ...process.env, PATH: `${bad}:${process.env.PATH}`, ANDROID_HOME: bad, SHOTS: shots, RUNS: '1', BAD_STATE: join(dir, 'bad-launched'), STARTUP_BAR_MS: '2525', STARTUP_LANG_BAR_MS: '1175' },
   });
   const text = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   assert.equal(r.status, 1, text);
@@ -332,7 +348,7 @@ exit 0
 // against a bar nobody chose. Both halves are pinned - the refusal, and that it names what to set.
 test('a run with no bar in the environment is refused, and the message names what to set', () => {
   const shots = mkdtempSync(join(dir, 'shots-'));
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, SHOTS: shots, RUNS: '1' };
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, ANDROID_HOME: sdk, SHOTS: shots, RUNS: '1' };
   delete env.STARTUP_BAR_MS;
   delete env.STARTUP_LANG_BAR_MS;
   const r = spawnSync('bash', [join(root, 'tools/emu-startup.sh'), apk], { encoding: 'utf8', cwd: root, timeout: 60000, env });
