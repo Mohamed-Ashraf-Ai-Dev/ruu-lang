@@ -88,4 +88,12 @@ test('a Map<string, string> built and dropped in a loop does not leak per iterat
     `the Map leaks ${perBlocks} blocks per iteration and this stage pins ${STAGE_BLOCKS}. If it fell, the ` +
     'drop landed: move STAGE_BLOCKS and the number beside it in this comment in the same commit. If it ' +
     'rose, the container is adding a leak of its own.');
+  // The bytes are the same defect counted differently, and a blocks-only pin lets the byte figure
+  // drift on its own - a change that holds the same number of blocks while each one gets bigger is
+  // exactly the kind of movement this row should catch. Pinned to the stage it is at, like the blocks,
+  // and moved in the same commit that lands a drop.
+  const STAGE_BYTES = 2908;   // next: measured again when the blocks move; it falls with them
+  assert.equal(perBytes, STAGE_BYTES,
+    `the Map leaks ${perBytes} B per iteration and this stage pins ${STAGE_BYTES}. The byte figure ` +
+    'moves with the block figure; when a drop lands, measure both and move both.');
 });
