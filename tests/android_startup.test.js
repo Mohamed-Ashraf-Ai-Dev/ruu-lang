@@ -30,7 +30,7 @@ const skip = zig && shim && existsSync(shim) ? false : 'no zig, or no host shim,
 // test fails on it first rather than leaving that to the emulator.
 const FIELDS = [
   'cold_start_ms', 'start_ms', 'now_ms', 'enter_ms', 'pre_main_ms', 'app_ms', 'lang_ms',
-  'draw_ms', 'blit_ms', 'swap_ms', 'ticks_hz', 'resolution_ms', 'start_ticks',
+  'draw_ms', 'blit_ms', 'swap_ms', 'ticks_hz', 'resolution_ms', 'start_ticks', 'pid',
   'surface', 'ready', 'fb', 'blit', 'swap',
 ];
 
@@ -87,7 +87,12 @@ test('the startup fixture prints a whole measurement line and its parser passes 
 
   const st = text.split('\n').find((l) => l.startsWith('startup selftest '));
   assert.ok(st, `the parser's known answers were not printed: ${text}`);
-  assert.match(st, /pass=7 fail=0/, `the parser failed its own known answers: ${st}`);
+  // The count is pinned on purpose: a known answer that silently disappears is a parser check that
+  // stops checking. It is the one number that has to be updated in two places when a case is added,
+  // so the fixture says so beside its selftest too. This line was left at 7 when the pid cases took
+  // the fixture to 10, and #264's lane 1 went red on it while the same test skipped locally for
+  // want of RUU_ZIG - which is why the count is checked on every lane that has a zig.
+  assert.match(st, /pass=10 fail=0/, `the parser failed its own known answers: ${st}`);
 });
 
 // The parse is the part that can be wrong while still returning a number, so the known answers are
