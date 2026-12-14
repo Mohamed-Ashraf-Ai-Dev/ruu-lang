@@ -297,7 +297,8 @@ re-borrow it in a conflicting way (`E0702`, `E0704`, `E0705`).
 **S6.3** A borrow ends at the last use of the reference, so a temporary borrow lasts one statement.
 A reference MUST NOT outlive the value it borrows: returning one from the function that owns the
 value is `E0703`, and letting one outlive its block (directly, through a struct field, or through a
-closure capture) is `E0707`.
+closure capture) is `E0707`. Storing a borrow of the callee's own local into a place that outlives the
+call, reached through a parameter, is also `E0703`, refused where the borrow is stored.
 
 **S6.4** The control-flow rules are part of the definition: a move inside one branch is visible after
 the branch unless that branch returns; a move inside a loop body does not escape the loop; and
@@ -804,7 +805,6 @@ check the claim rather than take it.
 
 | What happens | Established by | Which side is defective |
 |---|---|---|
-| A reference to a frame local, stored through a reference parameter, is accepted | S6.3 and S6.9: a reference MUST NOT outlive the value it borrows, and S6.6 does not list this shape among its holes. Recorded by the independent-testing lane; not reproduced for this page | **The implementation.** The ownership pass accepts a program the clauses refuse; on `llvm` it reads memory the frame no longer owns |
 | `binary::to_utf8` on bytes containing U+0000 returns a string on the interpreter and traps on `llvm` | S1.4 (the interpreter is the definition) and S8.5 (a backend MUST reproduce its traps). Run here, and `tests/ffi_traps_documented.test.js` reproduces it | **The implementation**, on the interpreter side: a `string` holds text, and S2.7 refuses a NUL in one at the literal, so returning one at run time is the defect rather than the trap |
 | `binary::copy` on `llvm` aliases its argument instead of copying | S3.7 and S6.1: a copy type is copied, and a move is the exception. Recorded by the independent-testing lane; not reproduced for this page | **The implementation** (`llvm`) |
 | `json::str` aliases the caller's string on `llvm` | S3.1 makes `string` a copy type, and S1.4 makes the interpreter's wrapping the reference. Recorded by the independent-testing lane; not reproduced for this page | **The implementation** (`llvm`) |
