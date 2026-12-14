@@ -32,6 +32,9 @@ export const named = (kind, name) => ({ k: 'named', kind, name }); // kind: 'str
 // A trait object: holds any value whose type implements `name`, dispatched at run time.
 export const dynType = (name) => ({ k: 'dyn', name });
 export const rangeType = (elem) => ({ k: 'range', elem });
+// A raw pointer to a foreign type (`*sqlite3`). One word, nominal, never allocated or freed by
+// this language: `name` is the foreign type's name, so *a and *b are different types.
+export const fptr = (name) => ({ k: 'fptr', name });
 
 export const isInt = (t) => t.k === 'prim' && INTS.has(t.name);
 export const isFloat = (t) => t.k === 'prim' && (t.name === 'float32' || t.name === 'float64');
@@ -57,6 +60,7 @@ export function equal(a, b) {
     case 'fn': return a.params.length === b.params.length && a.params.every((p, i) => equal(p, b.params[i])) && equal(a.ret, b.ret);
     case 'range': return equal(a.elem, b.elem);
     case 'dyn': return a.name === b.name;
+    case 'fptr': return a.name === b.name;
     case 'unit': case 'never': return true;
     // Every kind the type system builds has a case above. An unknown kind is not "equal to
     // anything": answering `true` here makes two different types compare equal, and `assignable`
@@ -91,5 +95,6 @@ export function show(t) {
     case 'fn': return `fn(${t.params.map(show).join(', ')}) -> ${show(t.ret)}`;
     case 'range': return `range<${show(t.elem)}>`;
     case 'dyn': return `dyn ${t.name}`;
+    case 'fptr': return `*${t.name}`;
   }
 }
