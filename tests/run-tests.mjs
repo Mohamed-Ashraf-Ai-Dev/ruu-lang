@@ -58,17 +58,46 @@ const child = spawn(process.execPath, ['--test', '--test-concurrency=1', ...node
   env,
 });
 let tail = '';
+// THE CASE COUNT IS READ OFF THE RUN ITSELF, not from a second run of the same files. Every suite
+// that uses tests/helpers/cases.js prints `# cases <suite> <n> floor <floor>`; a suite that printed
+// a count of zero, or a count under the floor it declared, is a pass over nothing and this refuses
+// it here. Re-running the files through tools/zero-case-gate.mjs would enforce the same rule and
+// double every lane's wall clock, and this lane already carries a 623 s file.
+const caseLines = [];
 child.stdout.on('data', (chunk) => {
   process.stdout.write(chunk);
-  tail = (tail + chunk.toString()).slice(-16384);
+  const text = chunk.toString();
+  tail = (tail + text).slice(-16384);
+  // node's TAP reporter escapes a leading '#' printed by a test, so the line arrives as '# \# cases'.
+  for (const line of text.split('\n')) {
+    const l = line.replace(/^# \\# cases /, '# cases ');
+    if (l.startsWith('# cases ')) caseLines.push(l.trim());
+  }
 });
 child.on('close', (code, signal) => {
   const tests = tail.match(/^# tests (\d+)$/m);
   const fails = tail.match(/^# fail (\d+)$/m);
-  const complete = code === 0 && tests !== null && fails !== null && fails[1] === '0';
+  // A pass over zero cases measured nothing, whatever the TAP says.
+  const refused = [];
+  for (const line of caseLines) {
+    const m = /^# cases (\S+) (\d+) floor (\d+)/.exec(line);
+    if (!m) continue;
+    const n = Number(m[2]);
+    const floor = Number(m[3]);
+    if (n === 0 || n < floor) refused.push(`${m[1]} executed ${n} case(s), floor ${floor}`);
+  }
+  const reported = new Set(caseLines.map((l) => (/^# cases (\S+)/.exec(l) || [])[1]).filter(Boolean));
+  const silent = files.length - reported.size;
+  const complete = code === 0 && tests !== null && fails !== null && fails[1] === '0' && refused.length === 0;
+  const counted = `RUU-RUN: case counts - ${reported.size} of ${files.length} files reported one, ${silent} did not (a file that reports no count is not yet refused at lane level: only the suites that adopted tests/helpers/cases.js print one)\n`;
   if (complete) {
+    process.stdout.write(counted);
     process.stdout.write(`RUU-RUN: COMPLETE - ${tests[1]} tests, 0 fail, ${files.length} files asked\n`);
     process.exit(0);
+  }
+  process.stdout.write(counted);
+  if (refused.length) {
+    process.stdout.write(`RUU-RUN: REFUSED - a pass over zero cases measures nothing: ${refused.join('; ')}\n`);
   }
   const why = signal ? `killed by ${signal}` : `exit ${code}`;
   process.stdout.write(
