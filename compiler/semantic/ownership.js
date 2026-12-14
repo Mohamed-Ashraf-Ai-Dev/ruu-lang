@@ -140,6 +140,7 @@ export class Ownership {
 
   // ---- driver ----
   program(program) {
+    this.storingRefParams = computeStoringRefParams(program);
     for (const it of program.items) {
       if(it.type==='GlobalVar')this.fn({params:[],body:{type:'Block',stmts:[{type:'Let',name:'$global_init',init:it.value}],tail:null}});
       else if (it.type === 'Fn') this.fn(it);
@@ -1264,11 +1265,125 @@ export class Ownership {
     }
     this.expr(c, false);
     for (const a of e.args) this.expr(a, true);
+    // A callee that stores its reference parameter outlives this frame, so a reference to a value
+    // THIS call owns may not be handed to it. The fact is per callee and computed to a fixed point,
+    // so a chain of any depth is refused at the first hand-off, which is where the borrow is made.
+    // This is the half the store-site rule above cannot see: there the store is in THIS function,
+    // here it is in a callee and only the callee's summary says so.
+    if (c.type === 'Path' && Array.isArray(e.args)) {
+      const segs = c.resolvedSegs ?? c.segments;
+      const stored = this.storingRefParams?.get(segs.join('::')) ?? (segs.length === 1 ? this.storingRefParams?.get(segs[0]) : null);
+      if (stored && stored.size) {
+        e.args.forEach((a, j) => {
+          if (!stored.has(j)) return;
+          const bare = a && a.type === 'Borrow' ? a.operand : a;
+          if (!bare || bare.type !== 'Path' || bare.segments?.length !== 1) return;
+          const b = this.locals.get(bare.segments[0]);
+          if (!b || !b.isParam || b.isRef) return;
+          this.report('E0703',
+            `cannot hand a reference to '${bare.segments[0]}' to '${segs.join('::')}', which stores it in a container: it is a parameter this call owns, so it dies when the call returns and the container would hold a dead reference`,
+            a);
+        });
+      }
+    }
   }
 }
 
 // Whether a type is a copy type, by the same rule the ownership pass applies (see the
 // model at the top of this file). Exported so the IR's copy elision asks one place.
+// WHICH REFERENCE PARAMETERS A FUNCTION STORES, to a fixed point. A reference handed to a callee that
+// pushes it into a container outlives the frame that borrowed it, so the caller has to know the
+// answer for its callee before it can refuse anything - and a callee may itself hand the reference on.
+// The answer therefore grows until it stops growing, the way markDropParams computes which struct
+// parameters a function frees.
+//
+// A local bound from a reference parameter carries that parameter's provenance: `let b = p` makes `b`
+// the parameter, so a store of `b` into a container is a store of the parameter and must be reported
+// as one. Without that the summary says "this function stores a local", which is true and useless:
+// nothing in it names a parameter, so no caller can be refused. The map is iterated because a chain
+// of bindings is as easy to write as one (`let b = p; let c = b;`).
+function paramIndexOf(a, names) {
+  let x = a && a.type === 'Borrow' ? a.operand : a;
+  while (x && x.type === 'Paren') x = x.expr;
+  if (!x || x.type !== 'Path' || x.segments?.length !== 1) return -1;
+  return names.indexOf(x.segments[0]);
+}
+
+function computeStoringRefParams(program) {
+  const fns = new Map();
+  for (const it of program.items) {
+    if (it.type === 'Fn' && it.body) fns.set(it.name, it);
+    else if (it.type === 'Impl') {
+      for (const m of it.methods) {
+        if (!m.body) continue;
+        const owner = it.targetTy?.name ?? it.target;
+        fns.set(owner ? `${owner}::${m.name}` : m.name, m);
+      }
+    }
+  }
+  const stores = new Map([...fns.keys()].map((k) => [k, new Set()]));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [key, f] of fns) {
+      const names = (f.params ?? []).map((p) => p.name);
+      const refParam = (i) => i >= 0 && names[i] !== 'self' && isRefNode(f.params[i]);
+      const set = stores.get(key);
+      const mark = (i) => { if (refParam(i) && !set.has(i)) { set.add(i); changed = true; } };
+      const prov = new Map();
+      const provOf = (n) => {
+        if (!n) return -1;
+        const direct = paramIndexOf(n, names);
+        if (direct >= 0) return direct;
+        if (n.type === 'Path' && Array.isArray(n.segments) && n.segments.length === 1) {
+          const k = prov.get(n.segments[0]);
+          return k === undefined ? -1 : k;
+        }
+        return -1;
+      };
+      for (let again = true; again;) {
+        again = false;
+        const seenBind = new Set();
+        const scan = (n) => {
+          if (!n || typeof n !== 'object' || seenBind.has(n)) return;
+          seenBind.add(n);
+          if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+          if (n.type === 'Let' && typeof n.name === 'string' && n.init) {
+            const k = provOf(n.init);
+            if (k >= 0 && prov.get(n.name) !== k) { prov.set(n.name, k); again = true; }
+          }
+          for (const [bk, v] of Object.entries(n)) {
+            if (bk === 'ty' || bk === 'resolved' || bk === 'loc' || bk === 'line' || bk === 'col') continue;
+            if (v && typeof v === 'object') scan(v);
+          }
+        };
+        scan(f.body);
+      }
+      const seen = new Set();
+      const visit = (n) => {
+        if (!n || typeof n !== 'object' || seen.has(n)) return;
+        seen.add(n);
+        if (Array.isArray(n)) { for (const x of n) visit(x); return; }
+        const mname = n.name ?? (n.callee && n.callee.type === 'Field' ? n.callee.name : null);
+        if (mname && STORING_METHODS.has(mname) && Array.isArray(n.args)) for (const a of n.args) mark(provOf(a));
+        if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.args)) {
+          const segs = n.callee.resolvedSegs ?? n.callee.segments;
+          const callee = stores.get(segs.join('::')) ?? (segs.length === 1 ? stores.get(segs[0]) : null);
+          if (callee && callee.size) n.args.forEach((a, j) => { if (callee.has(j)) mark(provOf(a)); });
+        }
+        for (const [k, v] of Object.entries(n)) {
+          if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+          if (v && typeof v === 'object') visit(v);
+        }
+      };
+      visit(f.body);
+    }
+  }
+  return stores;
+}
+
+// Container methods that STORE the argument they are given.
+const STORING_METHODS = new Set(['push', 'insert', 'append']);
+
 // The expression kinds each visitor dispatches. A kind in neither set and not a literal stops
 // the compiler in unhandledKind instead of being skipped silently.
 const READ_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Await', 'Binary', 'Block', 'Borrow', 'Call', 'Cast', 'Closure', 'Field', 'If', 'Index', 'Interp', 'Match', 'Old', 'OptRecv', 'OptionalField', 'Paren', 'Path', 'Range', 'StructLit', 'Try', 'TupleLit', 'Unary', 'UnsafeBlock']);
