@@ -362,7 +362,7 @@ pub fn build_device(title_texts: &Vec<string>, ty_title: int64, ty_body: int64, 
 // read twice gives the same number, two different faces do not. -1 means there is no face.
 fn face_ident(f: &ttf::Font) -> int64 {
   if !f.ok { return -1; }
-  return ttf::face_identity(f.data, f.face);
+  return f.identity;
 }
 
 // Build over a chain the CALLER supplies: chain[0] is the primary face, and the first face in the
