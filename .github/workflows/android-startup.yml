@@ -59,8 +59,8 @@ jobs:
       # TWO BARS, because the total here is two things. On the run that first produced a number
       # (49252239872, PR #248, head 6dfcb587, API 30, x86_64, google_apis) the split of
       # cold_start_ms=1961 was pre_main 516, wait 599, draw 1, blit 368, swap 477. So 1444 ms of
-      # that total was SwiftShader getting ready to display a frame the language drew in a
-      # millisecond. A tight bar on the total would go red on the rasteriser's variance; a loose bar
+      # that total was SwiftShader getting ready to display a frame whose own drawing was at the
+      # clock's floor (draw_ms=1 means under a millisecond, not one). A tight bar on the total would go red on the rasteriser's variance; a loose bar
       # on the total cannot see the language regress by a second inside a ceiling of two.
       #
       # So: the total keeps a loose ceiling, and the language's own share (lang_ms = pre_main_ms +
