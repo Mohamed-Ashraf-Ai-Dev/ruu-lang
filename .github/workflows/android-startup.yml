@@ -171,6 +171,14 @@ jobs:
       - name: Measure cold start to first frame
         run: |
           set -uo pipefail
+          # A PATH set inside emu-boot.sh does not reach this step, and emu-startup.sh reports a
+          # missing adb as "adb has no device", which reads like a dead emulator. Resolve the SDK
+          # here, say which adb this step is using, and start the server so a stale or absent one
+          # is this step's problem and not a silent one.
+          export PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools:${ANDROID_HOME:-/usr/local/lib/android/sdk}/emulator:$PATH"
+          echo "adb: $(command -v adb || echo MISSING)"
+          adb start-server
+          adb devices
           SHOTS=shots bash tools/emu-startup.sh "$(find out -maxdepth 1 -type f -name "*.apk" | sort | sed -n "1p")"
 
       - name: Screenshot the first frame
