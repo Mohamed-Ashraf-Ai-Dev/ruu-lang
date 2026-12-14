@@ -12486,7 +12486,15 @@ char* dlerror(void);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+// The poison needs a block's size after it is freed, and no header is portable for that: glibc has
+// malloc_usable_size in <malloc.h>, Apple has malloc_size in <malloc/malloc.h> and no <malloc.h> at
+// all. The cross target that compiles this runtime is why the include is guarded - an unguarded
+// <malloc.h> is a build break on macOS, which is a required check.
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#else
 #include <malloc.h>
+#endif
 #include <time.h>
 // Exit-time cleanup for manual handles (sql::, img::, text::): armed lazily the first time a
 // handle is opened, run by atexit. Defined after the handle tables below.
@@ -13470,8 +13478,10 @@ void ruu_rt_free(void* p) {
   }
   if (ruu_poison_mode) {
     // The size is libc's to know on a host; the wasm heap keeps it in the block header.
-#ifdef __wasm__
+#if defined(__wasm__)
     size_t n = *(size_t*)((unsigned char*)p - RUU_HDR);
+#elif defined(__APPLE__)
+    size_t n = malloc_size(p);
 #else
     size_t n = malloc_usable_size(p);
 #endif
