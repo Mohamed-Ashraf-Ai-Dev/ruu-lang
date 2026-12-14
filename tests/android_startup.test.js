@@ -29,8 +29,9 @@ const skip = zig && shim && existsSync(shim) ? false : 'no zig, or no host shim,
 // The fields the driver parses. A line missing one of them is a run the driver must fail, so the
 // test fails on it first rather than leaving that to the emulator.
 const FIELDS = [
-  'cold_start_ms', 'start_ms', 'now_ms', 'enter_ms', 'draw_ms', 'blit_ms', 'swap_ms',
-  'ticks_hz', 'resolution_ms', 'start_ticks', 'surface', 'ready', 'blit', 'swap',
+  'cold_start_ms', 'start_ms', 'now_ms', 'enter_ms', 'pre_main_ms', 'app_ms',
+  'draw_ms', 'blit_ms', 'swap_ms', 'ticks_hz', 'resolution_ms', 'start_ticks',
+  'surface', 'ready', 'fb', 'blit', 'swap',
 ];
 
 function fieldsOf(line) {
@@ -64,6 +65,7 @@ test('the startup fixture prints a whole measurement line and its parser passes 
   assert.equal(f.ticks_hz, '100', 'USER_HZ is 100: the parse and the reported resolution must agree');
   assert.equal(f.resolution_ms, '10');
   assert.equal(f.ready, '1', 'the surface was not ready when main() ran, so the frame measured nothing');
+  assert.equal(f.fb, '1', 'the software framebuffer was never allocated, so the frame was drawn into nothing');
   assert.equal(f.blit, '1', 'the frame was not uploaded');
   assert.equal(f.swap, '1', 'the frame was not presented, so cold_start_ms would time the wrong thing');
   assert.match(f.surface, /^[1-9][0-9]*x[1-9][0-9]*$/, `surface is not a size: ${f.surface}`);
@@ -71,12 +73,16 @@ test('the startup fixture prints a whole measurement line and its parser passes 
   const start = Number(f.start_ticks);
   assert.ok(start > 0, `the process start was not read from /proc/self/stat: start_ticks=${f.start_ticks}`);
   assert.ok(Number(f.now_ms) >= Number(f.start_ms), 'the frame was timed before the process started');
+  // The USER_HZ witness: the clock at entry is after the process start, so the difference is the
+  // time this process spent before main(). A wrong ticks-per-second scale makes it negative.
+  assert.ok(Number(f.pre_main_ms) >= 0, `the clock at entry is before the process start: pre_main_ms=${f.pre_main_ms}, so the ticks scale is wrong`);
+  assert.equal(Number(f.app_ms), Number(f.now_ms) - Number(f.enter_ms), 'app_ms is not the difference of the instants it prints');
   assert.equal(Number(f.cold_start_ms), Number(f.now_ms) - Number(f.start_ms),
     'the printed cold start is not the difference of the two instants the line prints');
 
   const st = text.split('\n').find((l) => l.startsWith('startup selftest '));
   assert.ok(st, `the parser's known answers were not printed: ${text}`);
-  assert.match(st, /pass=6 fail=0/, `the parser failed its own known answers: ${st}`);
+  assert.match(st, /pass=7 fail=0/, `the parser failed its own known answers: ${st}`);
 });
 
 // The parse is the part that can be wrong while still returning a number, so the known answers are
