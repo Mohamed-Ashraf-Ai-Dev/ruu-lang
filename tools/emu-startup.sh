@@ -165,6 +165,7 @@ while [ "$i" -lt "$RUNS" ]; do
   fb=$(field "$line" fb)
   pre_main=$(field "$line" pre_main_ms)
   app=$(field "$line" app_ms)
+  waitms=$(field "$line" wait_ms)
   surface=$(field "$line" surface)
   ticks=$(field "$line" ticks_hz)
   res=$(field "$line" resolution_ms)
@@ -185,19 +186,35 @@ while [ "$i" -lt "$RUNS" ]; do
   [ "$ticks" = "100" ] || die "run $i printed ticks_hz=$ticks, but the parse assumes USER_HZ=100; the number and its own stated resolution disagree"
   case "$surface" in *x*) ;; *) die "run $i printed surface='$surface', which is not a size" ;; esac
 
-  # The platform's own total, for the same launch. Both numbers are real; they start at different
-  # instants, so the gap is allowed to be positive and small, never negative and never huge.
+  # THE TWO NUMBERS, SIDE BY SIDE, AND WHERE THE PLATFORM'S WINDOW BEGINS.
+  #
+  # `am start -W` reports TotalTime for the same launch, and the first version of this driver
+  # subtracted it from the app's number and failed when the result was negative - on the assumption
+  # that TotalTime starts before the process exists. Run 49252239872 disproved that assumption with
+  # arithmetic: the app measured 1961 ms from fork to frame, the platform 1703 ms, and the platform's
+  # window therefore began 258 ms AFTER the fork. That is not an error: the platform records the
+  # launch when the activity is launched in the process, which is after ART init and before main()
+  # (pre_main_ms was 516 on that run), so its window is a sub-interval of the process's life.
+  #
+  # So this prints the difference as a signed quantity with its meaning named, pre_activity_ms:
+  # positive means the platform's window began inside this process's life, negative means it began
+  # before the fork. It is not a "gap" that is subtracted and then judged for having the wrong sign.
+  #
+  # What is checked is the reconciliation: the platform cannot begin more than CROSS_MS before the
+  # fork, and cannot begin after main() was reached (the activity is launched before main runs), so
+  # pre_activity_ms has to sit between -CROSS_MS and pre_main_ms + CROSS_MS. A clock scaled wrong by
+  # even a factor of 1.5 leaves that window; a real run on this image sits well inside it.
   if [ "$total" = "none" ]; then
-    say "startup run=$i cold_start_ms=$cold am_start_total_ms=none pre_main_ms=$pre_main app_ms=$app draw_ms=$draw blit_ms=$blitms swap_ms=$swapms"
-    say "startup warning: the platform printed no TotalTime for run $i, so the cross-check could not run"
+    say "startup run=$i cold_start_ms=$cold am_start_total_ms=none pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms"
+    say "startup warning: the platform printed no TotalTime for run $i, so the two clocks could not be reconciled"
   else
-    gap=$((total - cold))
-    say "startup run=$i cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait gap_ms=$gap pre_main_ms=$pre_main app_ms=$app draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks resolution_ms=$res"
-    if [ "$gap" -lt 0 ]; then
-      die "run $i: the app's own cold start ($cold ms) is LARGER than the platform's TotalTime ($total ms). TotalTime starts before the process exists, so this is impossible: the app's clock and the platform's are not measuring the same thing"
+    pre_activity=$((cold - total))
+    say "startup run=$i cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait pre_activity_ms=$pre_activity pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks resolution_ms=$res"
+    if [ "$pre_activity" -lt "-$CROSS_MS" ]; then
+      die "run $i: the platform's TotalTime ($total ms) is more than $CROSS_MS ms longer than this process's whole life ($cold ms). A launch can precede the fork by a little, not by that much, so one of the two clocks is scaled wrong"
     fi
-    if [ "$gap" -gt "$CROSS_MS" ]; then
-      die "run $i: TotalTime ($total ms) is $gap ms above the app's own number ($cold ms), past the $CROSS_MS ms bound. Either the launch spent that long before the fork or the app's number is scaled wrong"
+    if [ "$pre_activity" -gt "$((pre_main + CROSS_MS))" ]; then
+      die "run $i: the platform's window begins $pre_activity ms into this process's life, but main() was reached after $pre_main ms and the activity is launched before main runs. The two clocks cannot be reconciled, so one of them is wrong"
     fi
   fi
   if [ "$cold" -lt "$FLOOR_MS" ]; then

@@ -38,6 +38,12 @@
 // `am start -W` TotalTime, which the driver records beside this number and refuses a run where the
 // two disagree by more than a stated bound.
 //
+// WHERE THE TIME GOES, in the line itself: wait_ms is the surface wait plus the first
+// ruu_gfx_ready() (which brings EGL up), app_ms is main() to the frame, pre_main_ms is fork to
+// main(). On the emulator the graphics bring-up dominates: the run that first produced a number had
+// wait_ms ~846, blit_ms 368 and swap_ms 477 against draw_ms 1 - the language drew a frame in a
+// millisecond and the software rasteriser spent 1.7 s getting ready to show it.
+//
 // WHAT IS IN THE FIRST FRAME: a clear and four filled bars, drawn into the runtime's software
 // framebuffer, blitted and swapped. No font, no shaping, no layout. This is the floor the language
 // starts from; the text path's cost belongs to the instrument that measures it, and a number from
@@ -213,6 +219,7 @@ fn main() {
     + " enter_ms=" + to_string(enter)
     + " pre_main_ms=" + to_string(pre_main)
     + " app_ms=" + to_string(app_ms)
+    + " wait_ms=" + to_string(t_draw0 - enter)
     + " draw_ms=" + to_string(t_draw1 - t_draw0)
     + " blit_ms=" + to_string(t_blit - t_draw1)
     + " swap_ms=" + to_string(now_ms - t_blit)
