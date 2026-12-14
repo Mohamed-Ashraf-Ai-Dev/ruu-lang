@@ -7,11 +7,11 @@ extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
 extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
 
-// One canvas, because there is one framebuffer: ruu_gfx_fb_init frees and reallocates the single
-// surface behind every canvas, so a second new_canvas takes the picture out from under the first
-// and every later draw lands in the new one, silently. This flag turns that into a refusal with
-// a message instead of a blank sheet. See new_canvas.
-var canvas_made: bool = false;
+// One framebuffer, and every canvas is a view of it: ruu_gfx_fb_init frees and reallocates the single
+// surface behind every canvas, so a second new_canvas takes the picture out from under the first and
+// every later draw lands in the new one. That is a limitation of this copy and it is written on
+// new_canvas; it is not a refusal, because a program that compares two renders does it sequentially
+// and needs the second canvas. See new_canvas.
 
 // gfx (android seam): same drawing code as gfx_fb.ruu; only the pixel seam differs.
 // only new_canvas, px_get, px_set, px_fill_rect, plot, checksum and ppm differ. Not for the js backend.
@@ -143,14 +143,21 @@ pub fn blend(dst: uint32, src: uint32, cover: uint32) -> uint32 {
 
 
 pub fn new_canvas(w: int32, h: int32) -> Canvas {
-  // A LIMITATION, NOT A RULE: this copy has ONE framebuffer behind every canvas, so a second canvas
-  // destroys the first silently. Refused here, out loud, until canvases carry handles - a handle per
-  // canvas in the seam and every px_* call through it.
-  if canvas_made {
-    print("gfx: a second canvas was refused. This is a LIMITATION of this copy, not a rule: the GLES copy has one framebuffer behind every canvas, so a second new_canvas would silently destroy the first. Canvases with handles remove this; until then, draw into one canvas.");
-    assert(false);
-  }
-  canvas_made = true;
+  // A LIMITATION, NOT A RULE, and one a program can work with: this copy has ONE framebuffer behind
+  // every canvas, and this call re-initialises it. So creating a canvas DISCARDS the pixels of the
+  // canvas before it - the earlier Canvas value keeps its dimensions and its clip, but it is a view
+  // of the same memory, now cleared and the size of the new one. A program that needs two renders
+  // reads the first one out before creating the second (checksum, compare, then move on); a program
+  // that needs two canvases LIVE at once is stopped by this, and that is what
+  // tests/gfx_two_canvases.test.js marks as todo.
+  //
+  // Refusing the second creation here, as this did for one commit, was too broad: it refused the
+  // sequential pattern too, which is the only way to compare two renders in one process, and four
+  // suites (gfxtext, kitfont_ink, physlab_face, itemize) do exactly that. A limitation that stops
+  // programs which never needed two live canvases is a bug with a good error message.
+  //
+  // Canvases with handles remove the limitation: a handle per canvas in the seam and every px_* call
+  // through it. Until then the honest statement is the one above, not a refusal.
   assert(w > 0 && h > 0 && w <= 8192 && h <= 8192);
   assert(unsafe { ruu_gfx_fb_init(w as int64, h as int64) } == 1);
   unsafe { ruu_gfx_fb_fill(255); }
