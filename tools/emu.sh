@@ -733,6 +733,13 @@ arabic_stage() {
     FAILED=1
     return 1
   fi
+  # The picture is taken after the app says its final frame is up. checksum_stable comes from the
+  # assertions, which run before the timing loops and long before the frame is composed, so a
+  # screencap taken then photographs whatever surface the app had at that moment - not the frame with
+  # the word, the ayah ring and the U+0600 sign on it.
+  if ! wait_for_log "$pkg" "frame_shown" 180; then
+    echo "arabic: the app never printed frame_shown, so the screenshot below is not the frame the app draws" | tee -a "$SHOTS/taps.txt"
+  fi
   # The picture this stage paints, best effort. A screencap that fails is logged and the stage
   # carries on: a missing screenshot is not a failing assertion about Arabic.
   if ! adb exec-out screencap -p > "$SHOTS/arabic.png" 2>/dev/null || [ ! -s "$SHOTS/arabic.png" ]; then
