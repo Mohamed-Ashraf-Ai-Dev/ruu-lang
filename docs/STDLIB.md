@@ -909,11 +909,14 @@ Ruu: `%s`, `%d`, `%f`, `%%`, with the flags, width and precision a Java or Kotli
 
 ```ruu
 import fmt;
-var a: Vec<fmt::Arg> = Vec::new();
-a.push(fmt::text("widgets"));
-a.push(fmt::int(7));
-a.push(fmt::num(3.14159));
-match fmt::format("%s: %04d at %.2f (100%%)", a) { Ok(s) => { print(s) } Err(e) => { print(e.code) } }
+
+fn main() {
+  var a: Vec<fmt::Arg> = Vec::new();
+  a.push(fmt::text("widgets"));
+  a.push(fmt::int(7));
+  a.push(fmt::num(3.14159));
+  match fmt::format("%s: %04d at %.2f (100%%)", a) { Ok(s) => { print(s) } Err(e) => { print(e.code) } }
+}
 ```
 
 Arguments are typed - `fmt::text`, `fmt::int`, `fmt::num`, `fmt::flag` - because Ruu has no varargs. A
