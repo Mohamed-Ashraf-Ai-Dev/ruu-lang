@@ -2023,6 +2023,18 @@ name means one file for the whole build, whatever directory the module that impo
 A name that resolves to two files is error E0402, which names both. An import that resolves
 nowhere is E0401, which lists the files it looked for and says how to declare a root.
 
+The entry file's directory is searched first, which has one consequence worth knowing before it
+bites: a program named after a module it imports imports **itself**. A `foo.ruu` that contains
+`import foo;` resolves to `foo.ruu`, so the import succeeds and the module it brings in is the file
+doing the importing, which exports nothing. The symptom is a visibility error rather than a
+missing-module one, because the import itself worked:
+
+```text
+foo.ruu:3:29: error[E0404]: 'helper' is not exported by module 'foo'
+```
+
+Rename the file (`foo_test.ruu`, `try_foo.ruu`) rather than changing the import.
+
 One module can have one file per target. Next to the portable `gfx.ruu`, a module may ship
 `gfx.llvm.ruu`, `gfx.wasm.ruu`, `gfx.js.ruu` (backend) and `gfx.canvas.ruu` (surface). `import
 gfx;` reads the file for the backend the build is for, and for the surface its target draws on
