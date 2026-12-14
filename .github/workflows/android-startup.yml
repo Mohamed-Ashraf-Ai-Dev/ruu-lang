@@ -1,0 +1,191 @@
+name: android-startup
+
+# Cold start to first frame, measured by the language itself, on the emulator.
+#
+# THE NUMBER. examples/android-startup is a minimal Ruu program: it reads the instant the kernel
+# created its process from /proc/self/stat (field 22), draws one frame, presents it, and reads
+# /proc/uptime immediately after the swap returned. The difference is the number this workflow
+# exists for - the language's cold start, including everything before main(): the zygote fork, ART
+# start-up, System.loadLibrary("program"), the JNI call, the wrapper's surface. tools/emu-startup.sh
+# installs it, runs it cold five times, records the ABI and API level it ran on, and judges the
+# median.
+#
+# WHY IT RUNS ON EVERY PULL REQUEST. A startup regression that is found after the merge is a
+# regression that shipped. This job costs an emulator boot (roughly 10-12 minutes with the cached
+# toolchain) and it gates a merge on a number, which is the whole point: the axis had no number at
+# all until this job existed, and a number nobody is allowed to regress is the only kind that stays
+# true.
+#
+# THE BAR is $STARTUP_BAR_MS, and it is stated in this file rather than in a document so that
+# changing it is a change with a diff. It moves only with a recorded run id and a reason, written in
+# docs/STARTUP.md. The run also fails below $STARTUP_FLOOR_MS: a cold start under 100 ms on this
+# emulator is not a fast program, it is a process that was not cold or a start that was not read.
+#
+# WHAT IT IS NOT. SwiftShader software-rasterises the surface, so this is an emulator number and not
+# a phone number; it is comparable with another run of this workflow on the same image. And the
+# fixture draws a clear and four bars with no font and no layout, so this is the language's floor,
+# not a real app's first frame - the text path's cost is measured by its own instrument.
+#
+# Artifacts: android-startup (startup.txt with every run's line and the device facts, the per-run
+# logcats, install.txt, a screenshot of the first frame).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A pull request supersedes its own earlier run: the head it measured is gone. Nothing else cancels
+# anything - a push to main and a dispatch are runs whose number somebody is waiting for.
+concurrency:
+  group: emu-startup-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  ZIG_VERSION: 0.17.1
+  NDK_VERSION: r27c
+  ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+  NDK_URL: https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+
+jobs:
+  startup:
+    name: startup (emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # The bar. 1200 ms is the provisional bar: it is above every number this image has produced
+      # for a bare Ruu app (747 / 899 / 981 ms app-side share, docs/FRAME-BUDGET.md) plus the
+      # process start that this instrument adds, and it is deliberately loose until the first three
+      # recorded runs exist. It tightens to the highest of those medians x 1.25 with the run ids
+      # written down; see docs/STARTUP.md. It is a ceiling on the language, not a target.
+      STARTUP_BAR_MS: '1200'
+      STARTUP_FLOOR_MS: '100'
+      STARTUP_CROSS_MS: '600'
+      RUNS: '5'
+      PKG: dev.ruu.startup
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+          # Existing is not enough: a runner whose user cannot open it read-write is a runner with
+          # no KVM, and the emulator would then be launched without acceleration and die on the
+          # clock instead of on a number.
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::error::this runner cannot open /dev/kvm read-write, so the emulator would run without the KVM accelerator and this job would time out instead of measuring anything"
+            exit 1
+          fi
+
+      - uses: ./.github/actions/android-toolchain
+
+      # One debug key for every run. A fresh key per run means an APK that cannot install over the
+      # one an earlier run left behind.
+      - name: Cache the debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-debug-keystore-v1
+
+      - name: Use the persistent signing key when present
+        run: |
+          if [ -n "${{ secrets.RUU_KEYSTORE_JSON }}" ]; then
+            mkdir -p ~/.ruu/keystore
+            printf '%s' '${{ secrets.RUU_KEYSTORE_JSON }}' > ~/.ruu/keystore/debug.json
+            chmod 600 ~/.ruu/keystore/debug.json
+            echo "signing with the persistent device key"
+          fi
+
+      - name: Build the startup APK
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          # No --report-gate: this is built the way a real app is built, so the first frame is the
+          # program's first frame and not a menu's.
+          node bin/ruu.js build android examples/android-startup/main.ruu \
+            --package="$PKG" --name="Ruu Startup" --version-code=1 --type=debug-apk --out=out
+          ls -l out
+          sha256sum out/*.apk
+
+      # A run whose APK has no x86_64 library would measure the ARM translation layer, not this
+      # code. The machine is read from the ELF header, not from the file's name.
+      - name: Assert both ABIs are real libraries
+        run: |
+          set -euo pipefail
+          apk=$(find out -maxdepth 1 -type f -name "*.apk" | sort | sed -n "1p")
+          want_arm64=b700   # EM_AARCH64 (183) little-endian
+          want_x86_64=3e00  # EM_X86_64 (62) little-endian
+          for abi in arm64-v8a x86_64; do
+            got=$(unzip -p "$apk" "lib/$abi/libprogram.so" 2>/dev/null | od -An -tx1 -N20 | tr -d ' \n' | cut -c37-40)
+            case "$abi" in
+              arm64-v8a) want=$want_arm64 ;;
+              x86_64) want=$want_x86_64 ;;
+            esac
+            if [ "$got" != "$want" ]; then
+              echo "::error::$apk lib/$abi/libprogram.so reads machine '$got', expected $want; this APK is not the artifact this run is about" >&2
+              exit 1
+            fi
+            echo "$apk: lib/$abi/libprogram.so is machine $got (ok)"
+          done
+
+      - name: Create the AVD
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(find "$ANDROID_HOME"/cmdline-tools -maxdepth 3 -path '*/bin/sdkmanager' 2>/dev/null | sort | sed -n '1p')"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          IMAGE="system-images;android-30;google_apis;x86_64"
+          echo "system image: $IMAGE"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$AVDMANAGER" create avd -n test -k "$IMAGE" --device pixel_5 --path "$ANDROID_AVD_HOME/test.avd" --force
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          [ -x "$EMULATOR" ] || EMULATOR="$(command -v emulator || true)"
+          if ! "$EMULATOR" -list-avds 2>/dev/null | grep -qx test; then
+            echo "::error::avdmanager did not create the AVD test, so the emulator has nothing to boot" >&2
+            exit 1
+          fi
+
+      - name: Boot the emulator
+        env:
+          # The same software-rasterised surface the correctness run uses, so a number from here is
+          # comparable with one from there. No snapshot: a restored snapshot's system server dies at
+          # install, and a cold boot is the only boot that has ever installed cleanly.
+          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          EMU_SYSIMG: system-images;android-30;google_apis;x86_64
+        run: |
+          bash .github/ci/emu-boot.sh
+
+      - name: Measure cold start to first frame
+        run: |
+          set -uo pipefail
+          SHOTS=shots bash tools/emu-startup.sh "$(find out -maxdepth 1 -type f -name "*.apk" | sort | sed -n "1p")"
+
+      - name: Screenshot the first frame
+        if: always()
+        run: |
+          set -uo pipefail
+          mkdir -p shots
+          adb exec-out screencap -p > shots/startup.png 2>/dev/null || true
+          ls -l shots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-startup
+          path: |
+            shots
+            /tmp/emulator.log
+          if-no-files-found: warn
