@@ -7,7 +7,7 @@
 // A parser that returns a zeroed or default-shaped value passes an error-only check and fails this.
 //
 // COVERED HERE: ttf::parse, ttf::parse_face, img::decode, mz::open, mz::gunzip, mz::inflate,
-// json::parse, httpmsg::parse.
+// json::parse, httpmsg::parse, and sqlite::open with the vendored archive built.
 //
 // NOT COVERED HERE, and why - a test file that says what it does not cover is honest, one that
 // silently covers 8 of 11 is not. Extend this file when each unblocks, so the count grows in one
@@ -17,8 +17,6 @@
 //                              this environment. fontdraw::from_bytes and glyphatlas::from_bytes
 //                              wrap it and also fail to resolve `import gfx` from a standalone
 //                              program, so they need an entry point that does not pull the canvas.
-//   sqlite::open (row parser)  llvm: the vendored SQLite archive is not built here; js answers
-//                              sql::unsupported_backend. Needs the archive or a target that has it.
 //   sound::load (audio header) os::denied on both backends: the run needs --cap before the header
 //                              parser is reached at all.
 import test from 'node:test';
@@ -154,6 +152,52 @@ for (const def of PARSERS) {
     });
   }
 }
+
+
+// sqlite::open, the row parser, swept with the archive built. Its contract is not the others': SQLite
+// opens LAZILY, so a corrupt file opens and the refusal lands on the first statement with a named sql
+// code - asserting a refusal at open would be asserting something SQLite does not do. An empty file is
+// a valid empty database by SQLite's own rules, and a plain truncation is not a wrong input when the
+// retained prefix still holds every page the query needs (measured: rows=1), so neither is asserted as
+// a refusal here.
+test('sqlite::open defers a corrupt file to the first statement, with a named code', (t) => {
+  if (!hasZig) return t.skip('RUU_ZIG is not set: no llvm toolchain in this environment');
+  const db = join(dir, 'sweep.db');
+  const mk = `import sqlite;\nfn main() {\n  match sqlite::open("${db}") {\n    Ok(d) => { match d.exec("create table t(a integer)") { Ok(n) => { print("made") } Err(e) => { print("ERR " + e.code) } } }\n    Err(e) => { print("ERR " + e.code) }\n  }\n}\n`;
+  const m = run('llvm', mk, 'sqlite-make');
+  if (m.build && /vendored SQLite archive is not built/.test(m.text)) {
+    return t.skip('the vendored SQLite archive is not built in this environment: run compiler/backend/vendor/sqlite/build.sh');
+  }
+  assert.ok(!m.build, m.text);
+  assert.match(m.text, /made/, `the control database must be created: ${m.text.slice(0, 200)}`);
+
+  const good = readFileSync(db);
+  const flip = (from, n) => { const c = Buffer.from(good); for (let i = from; i < from + n && i < c.length; i++) c[i] ^= 0xff; return c; };
+  const cases = {
+    valid: good,
+    magic: flip(0, 4),
+    table: flip(Math.floor(good.length * 0.4), 16),
+    pageheader: flip(16, 8),   // page size, write/read version, reserved byte, fractions
+    empty: Buffer.alloc(0),
+  };
+  const src = (file) => `import sqlite;\nfn main() {\n  match sqlite::open("${file}") {\n    Ok(d) => { match d.query("select count(*) from t", Vec::new()) { Ok(rows) => { print("VAL rows=" + to_string(rows.len())) } Err(e) => { print("VAL opened=1 code=" + e.code) } } }\n    Err(e) => { print("ERR " + e.code) }\n  }\n}\n`;
+  const out = {};
+  for (const [name, bytes] of Object.entries(cases)) {
+    const f = join(dir, `sql-${name}.bin`);
+    writeFileSync(f, bytes);
+    const r = run('llvm', src(f), `sqlite-${name}`);
+    assert.ok(!r.build, r.text);
+    out[name] = r.text.trim();
+  }
+  assert.match(out.valid, /^VAL rows=1$/, `the valid database must answer the query: ${out.valid}`);
+  // `table` is measured but NOT asserted as a refusal: 16 flipped bytes at 40% of the file land in
+  // pages this query never reads, so SQLite answers rows=1 correctly and the fixture is not a wrong
+  // input for this parser. It stays in the table above so the measurement is visible.
+  for (const name of ['magic', 'pageheader', 'empty']) {
+    assert.match(out[name], /^VAL opened=1 code=sql::/,
+      `a corrupt ${name} database must be refused with a named sql code at the first statement: ${out[name]}`);
+  }
+});
 
 // Pinned, with the reason it is not a defect: raw DEFLATE has no checksum, so corruption inside the
 // stream cannot be detected by the decoder. mz::gunzip over the same corruption refuses (CRC32), so
