@@ -800,6 +800,7 @@ Emitted from: `compiler/semantic/checker.js`, `compiler/semantic/ownership.js`
 Messages:
 
 - `a global borrow requires a non-escaping leaf function with no closures or indirect calls`
+- `cannot hand a reference to '...' to '...', which stores it in a container: it is a parameter this call owns, so it dies when the call returns and the container would hold a dead reference`
 - `cannot store a borrow of '...' through '...': the borrow belongs to this call and the place it is stored in outlives the call`
 - `explicit references to module vars cannot escape; pass the global place directly to a borrowing function`
 - `module vars cannot store references`

@@ -297,8 +297,9 @@ re-borrow it in a conflicting way (`E0702`, `E0704`, `E0705`).
 **S6.3** A borrow ends at the last use of the reference, so a temporary borrow lasts one statement.
 A reference MUST NOT outlive the value it borrows: returning one from the function that owns the
 value is `E0703`, and letting one outlive its block (directly, through a struct field, or through a
-closure capture) is `E0707`. Storing a borrow of the callee's own local into a place that outlives the
-call, reached through a parameter, is also `E0703`, refused where the borrow is stored.
+closure capture) is `E0707`. Storing a borrow into a place that outlives the value's block, reached
+through a parameter, is also `E0703`: it is refused where the borrow is stored, or where it is handed
+to a call that stores it.
 
 **S6.4** The control-flow rules are part of the definition: a move inside one branch is visible after
 the branch unless that branch returns; a move inside a loop body does not escape the loop; and
