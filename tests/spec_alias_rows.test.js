@@ -1,13 +1,9 @@
-// A drift gate for the two aliasing rows of the section 15 defect table in docs/SPEC.md.
+// A drift gate for the `binary::copy` aliasing row of the section 15 defect table in docs/SPEC.md.
 //
-// Both rows came from the independent-testing lane and neither had a repro in this tree. This file
-// is the repro. It says which of the two is observable from a Ruu program and which is not, and it
-// fails when either answer changes, because a failure here means "update docs/SPEC.md", never
-// "the fix is wrong".
+// The row came from the independent-testing lane with no repro in this tree. This file is the repro.
+// It says what the row claims and fails when the claim stops being true, because a failure here
+// means "update docs/SPEC.md", never "the fix is wrong".
 //
-//   json::str        the value keeps the caller's string: overwriting the caller's buffer through C
-//                    after json::str makes the value stringify as the overwritten text on llvm.
-//                    Observable, and the test pins the wrong output.
 //   binary::copy     the llvm mapping is a function that returns its argument, so the copy is an
 //                    alias at the machine level - and no Ruu program can see it, because bytes are
 //                    immutable, an extern signature cannot take a mutable pointer to a bytes
@@ -15,8 +11,13 @@
 //                    not free the buffer during a run. The test pins both halves: the runtime line
 //                    and the fact that a copy survives its original on both backends.
 //
-// todo-01M9G1PXJGXNHXF8EMB86DSN7J tracks the alias class. Without zig the llvm half of both tests
-// skips with that reason rather than passing.
+// The json::str row that used to live beside it is gone: the copy is fixed in #300, and its
+// assertion pinned the wrong output, so it was deleted with the row rather than left asserting a
+// defect that no longer exists. #300's tests/json_str_mutation.test.js and
+// tests/json_str_owns_its_text.test.js are the gates for it now.
+//
+// todo-01M9G1PXJGXNHXF8EMB86DSN7J tracks the alias class. Without zig the llvm half skips with that
+// reason rather than passing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -33,26 +34,8 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 const zig = process.env.RUU_ZIG;
 const skip = zig ? false : 'no RUU_ZIG, so zig cc and the llvm backend are unavailable';
 
-// The C side: writes X into the caller's buffer, length given by the caller.
-const POKE = `
-#include <stdlib.h>
-void poke(char *s, long n) { for (long i = 0; i < n; i++) s[i] = 'X'; }
-`;
-
 function sh(cmd, args, opts = {}) {
   return spawnSync(cmd, args, { encoding: 'utf8', timeout: 120000, ...opts });
-}
-
-function buildPokeLib() {
-  const c = join(dir, 'poke.c');
-  const o = join(dir, 'poke.o');
-  const a = join(dir, 'libpoke.a');
-  writeFileSync(c, POKE);
-  const cc = sh(zig, ['cc', '-c', c, '-o', o]);
-  assert.equal(cc.status, 0, cc.stderr);
-  const ar = sh(zig, ['ar', 'rcs', a, o]);
-  assert.equal(ar.status, 0, ar.stderr);
-  return a;
 }
 
 function buildAndRun(source, name, link) {
@@ -65,33 +48,6 @@ function buildAndRun(source, name, link) {
   assert.equal(built.status, 0, `build: ${built.stderr}`);
   return sh(join(out, 'program'), [], { cwd: dir, timeout: 20000 });
 }
-
-// "hello 1" is built from a runtime length so the string is heap-allocated rather than folded into
-// a read-only literal, which is what makes the write below land in the caller's buffer.
-const JSON_STR_ALIAS = `extern "C" fn poke(s: string, n: int64);
-
-fn main() -> Result<()> {
-  let s = "hello " + to_string(binary::len(binary::from_utf8("x")));
-  let n = binary::len(binary::from_utf8(s)) as int64;
-  let v = json::str(s);
-  unsafe { poke(s, n); }
-  print(to_string(json::stringify(v)));
-  return core::ok(());
-}
-`;
-
-test('json::str keeps the caller\'s string, so a write through C reaches the value', { skip }, () => {
-  // A failure here means the alias is fixed: delete the json::str row of the section 15 defect
-  // table in docs/SPEC.md, and delete this test with it.
-  const lib = buildPokeLib();
-  const r = buildAndRun(JSON_STR_ALIAS, 'jsonstr', lib);
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(
-    r.stdout,
-    'Result::Ok("XXXXXXX")\n',
-    'json::str copied its argument, so the value still says "hello 1"'
-  );
-});
 
 // A copy that outlives its original, with the original's frame gone before the value is read.
 const COPY_OUTLIVES = `fn fill(out: &mut Vec<bytes>) {
