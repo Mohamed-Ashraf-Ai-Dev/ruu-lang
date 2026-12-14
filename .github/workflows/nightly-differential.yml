@@ -87,6 +87,21 @@ jobs:
           esac
           exit "$rc"
 
+      # Known-red on purpose, and therefore not required: the wasm read path starts failing reads of
+      # a file that is there at about 8 MB of reads, so this step is expected to exit 1 until the
+      # compiler lane lands the budget fix. It runs with --assert so its exit code is honest rather
+      # than an instrument's 0, it keeps its log, and it cannot fail the night: the day the sweep
+      # reaches "done <n> fails 0" this step becomes required and the assertions move back into
+      # tests/wasm_read_loop.test.js in the lane pool.
+      - name: wasm read loop (known-red, not required)
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          node tools/wasm-read-gate.mjs --cap=16384 --assert 2>&1 | tee wasm-read-gate.log
+          rc=${PIPESTATUS[0]}
+          echo "wasm read loop exit=$rc (1 means the gate is still red, which is expected)" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+
       - name: Keep the findings
         if: always()
         uses: actions/upload-artifact@v4
@@ -94,5 +109,6 @@ jobs:
           name: indep-nightly-${{ github.run_id }}
           path: |
             indep-nightly.log
+            wasm-read-gate.log
             indep-findings/
           if-no-files-found: warn
