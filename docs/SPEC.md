@@ -690,7 +690,7 @@ fn main() {
 ```
 
 ```text
-2:19: error[E0100]: unknown name 'nope'
+2:19: error[E0100]: unknown name 'nope'; define it with `fn nope(...)`, import the module that provides it, or check the spelling
    |
  2 |   print(to_string(nope));
    |                   ^
