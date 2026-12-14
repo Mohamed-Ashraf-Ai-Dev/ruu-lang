@@ -146,6 +146,14 @@ run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.
     *"fail=0"*) ;;
     *) die "run $i: the instrument failed its own known-answer test ($st), so its number cannot be trusted" ;;
   esac
+  # THE WRAPPER'S MARKS: four instants inside pre_main_ms, on the same monotonic clock the program
+  # reads. Without them pre_main_ms is one opaque number and nobody can say how much of it is ART.
+  local marks
+  marks=$("$ADB" logcat -d -s ruu:I 2>/dev/null | tr -d '\r' | grep -o 'startup marks .*' | head -1)
+  [ -n "$marks" ] || die "run $i has no 'startup marks' line from the wrapper, so pre_main_ms cannot be split into ART and our own work. The wrapper dex in the APK does not carry the marks: it was built from Java older than the tree (tools/build-wrapper.sh)"
+  printf '%s\n' "$marks" > "$SHOTS/marks-$i.line"
+  RUN_MARKS="$marks"
+
   # THE STEADY-STATE RATE, A DIFFERENT QUESTION FROM THE COLD START. cold_start_ms is one frame,
   # the first one, measured once and only as precisely as a 1 ms clock allows. This is the same frame
   # drawn again and again, which is what a program pays per frame once it is running. The fixture
@@ -167,6 +175,13 @@ run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.
 medians=""
 langs=""
 steadies=""
+ocs=""
+lps=""
+lpos=""
+sfs=""
+enters=""
+apps=""
+ours=""
 i=0
 while [ "$i" -lt "$RUNS" ]; do
   run_cold "$i"
@@ -174,9 +189,15 @@ while [ "$i" -lt "$RUNS" ]; do
   wait=$RUN_WAIT
   line=$(cat "$SHOTS/cold-$i.line")
   steady=$(cat "$SHOTS/steady-$i.line")
+  marks=$RUN_MARKS
   us=$(field "$steady" us_per_frame)
   frames=$(field "$steady" frames)
   case "$us" in ''|*[!0-9]*) die "run $i printed us_per_frame='$us', which is not a number: $steady" ;; esac
+
+  oncreate=$(field "$marks" onCreate_ms)
+  load_pre=$(field "$marks" load_pre_ms)
+  load_post=$(field "$marks" load_post_ms)
+  surface_mark=$(field "$marks" surface_ms)
 
   cold=$(field "$line" cold_start_ms)
   ready=$(field "$line" ready)
@@ -191,6 +212,9 @@ while [ "$i" -lt "$RUNS" ]; do
   ticks=$(field "$line" ticks_hz)
   res=$(field "$line" resolution_ms)
   start_ticks=$(field "$line" start_ticks)
+  startms=$(field "$line" start_ms)
+  nowms=$(field "$line" now_ms)
+  enter=$(field "$line" enter_ms)
   draw=$(field "$line" draw_ms)
   blitms=$(field "$line" blit_ms)
   swapms=$(field "$line" swap_ms)
@@ -247,9 +271,27 @@ while [ "$i" -lt "$RUNS" ]; do
   if [ "$cold" -lt "$FLOOR_MS" ]; then
     die "run $i: cold_start_ms=$cold is below the $FLOOR_MS ms floor, so the process was not cold or the start was not read"
   fi
+  # THE MARKS MUST BE IN ORDER AND INSIDE THIS PROCESS'S LIFE. If they are not, they came from a
+  # different launch or a different clock, and every number derived from them would be fiction.
+  for pair in "oncreate:$oncreate" "load_pre:$load_pre" "load_post:$load_post" "surface:$surface_mark" "enter:$enter"; do
+    v=${pair#*:}
+    case "$v" in ''|*[!0-9]*) die "run $i: the marks line has ${pair%%:*}_ms='$v', which is not a number: $marks" ;; esac
+  done
+  if [ "$oncreate" -lt "$startms" ] || [ "$load_pre" -lt "$oncreate" ] || [ "$load_post" -lt "$load_pre" ] \
+    || [ "$surface_mark" -lt "$load_post" ] || [ "$enter" -lt "$surface_mark" ] || [ "$nowms" -lt "$enter" ]; then
+    die "run $i: the instants are not in the order a launch must produce them (start=$startms oncreate=$oncreate load_pre=$load_pre load_post=$load_post surface=$surface_mark enter=$enter now=$nowms). The marks are not from this launch, so nothing derived from them can be trusted"
+  fi
+
   medians="$medians $cold"
   steadies="$steadies $us"
   langs="$langs $lang"
+  ocs="$ocs $oncreate"
+  lps="$lps $load_pre"
+  lpos="$lpos $load_post"
+  sfs="$sfs $surface_mark"
+  enters="$enters $enter"
+  apps="$apps $app"
+  ours="$ours $((nowms - load_pre))"
   i=$((i + 1))
 done
 
@@ -284,6 +326,28 @@ if [ "$fail" -ne 0 ]; then
   die "startup regressed: total median ${median} ms against a ${BAR_MS} ms ceiling (min $lo, max $hi), language share median ${lang_median} ms against a ${LANG_BAR_MS} ms bar (min $lang_lo, max $lang_hi). Both bars move only with a recorded run id and a reason, in docs/STARTUP.md"
 fi
 say "startup verdict=PASS total_median_ms=$median total_bar_ms=$BAR_MS lang_median_ms=$lang_median lang_bar_ms=$LANG_BAR_MS"
+
+# --- 3a. what pre_main_ms is made of ---------------------------------------------------------
+# pre_main_ms is the largest part of the language's share of a cold start, and until now it was one
+# opaque number. These are the medians of the runs' own instants, all on CLOCK_MONOTONIC:
+#   platform_ms        fork to onCreate: zygote, ART, the activity being built. Not ours.
+#   wrapper_create_ms  onCreate to the load call: the wrapper's own view tree. Ours, but the wrapper's.
+#   library_load_ms    the load itself: dlopen, relocations of libprogram.so, JNI_OnLoad. Ours.
+#   surface_ms         the load returning to the first surface existing. The platform's.
+#   handoff_ms         the surface to main(): starting the render thread. Ours, and tiny.
+#   program_ms         main() to the first frame presented: the fixture's own app_ms.
+#   ours_from_load_ms  the load to the first frame: the slice a language bar can honestly judge,
+#                      because everything before it is ART and the system's surface.
+first=$(cat "$SHOTS/cold-0.line")
+start_ms0=$(field "$first" start_ms)
+oc_med=$(median_of $ocs)
+lp_med=$(median_of $lps)
+lpo_med=$(median_of $lpos)
+sf_med=$(median_of $sfs)
+enter_med=$(median_of $enters)
+ours_med=$(median_of $ours)
+say "startup pre_main_split start_ms=$start_ms0 oncreate_ms=$oc_med load_pre_ms=$lp_med load_post_ms=$lpo_med surface_ms=$sf_med enter_ms=$enter_med"
+say "startup pre_main_parts platform_ms=$((oc_med - start_ms0)) wrapper_create_ms=$((lp_med - oc_med)) library_load_ms=$((lpo_med - lp_med)) surface_ms=$((sf_med - lpo_med)) handoff_ms=$((enter_med - sf_med)) program_ms=$(median_of $apps) ours_from_load_ms=$ours_med"
 
 # --- 3b. the steady-state rate: a rate, not a startup ----------------------------------------
 # THE TWO NUMBERS ANSWER DIFFERENT QUESTIONS AND MUST NOT BE READ AS EACH OTHER. cold_start_ms is

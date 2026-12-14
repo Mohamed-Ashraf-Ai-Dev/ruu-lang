@@ -69,6 +69,7 @@ case "$1" in
       n=$(cat "$state" 2>/dev/null || echo 0)
       [ "$n" = "1" ] && us="$FAKE_STEADY_RUN1"
     fi
+    [ "$FAKE_MARKS" = "0" ] || echo "12-14 10:00:00.000  1  1 I ruu     : startup marks onCreate_ms=$FAKE_OC load_pre_ms=$FAKE_LP load_post_ms=$FAKE_LPO surface_ms=$FAKE_SF"
     [ "\${FAKE_STEADY:-1}" = "0" ] || echo "12-14 10:00:00.000  1  1 I ruu     : startup steady frames=\${FAKE_FRAMES:-1000} total_ms=$((us * \${FAKE_FRAMES:-1000} / 1000)) us_per_frame=$us target_ms=100 max_frames=64000"
     exit 0 ;;
 esac
@@ -92,6 +93,11 @@ function drive(env = {}, runs = 5) {
       STARTUP_LANG_BAR_MS: '650',
       STARTUP_FLOOR_MS: '100',
       STARTUP_CROSS_MS: '600',
+      FAKE_MARKS: '1',
+      FAKE_OC: '1200',
+      FAKE_LP: '1300',
+      FAKE_LPO: '1400',
+      FAKE_SF: '1600',
       ...env,
     },
   });
@@ -282,6 +288,7 @@ case "$1" in
     echo "startup cold_start_ms=700 start_ms=1000 now_ms=1700 enter_ms=1693 pre_main_ms=7 app_ms=4 lang_ms=99 wait_ms=0 draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=100 surface=1080x2400 ready=1 fb=1 blit=1 swap=1"
     echo "startup selftest pass=7 fail=0"
     echo "startup steady frames=1000 total_ms=250 us_per_frame=250 target_ms=100 max_frames=64000"
+    echo "startup marks onCreate_ms=1200 load_pre_ms=1300 load_post_ms=1400 surface_ms=1600"
     exit 0 ;;
 esac
 exit 0
@@ -332,4 +339,30 @@ test('the steady bar is judged on the median, so one fast batch cannot pull a sl
   assert.equal(r.status, 1, r.text);
   assert.match(r.text, /startup steady values_us=50 400 400 400 400 min_us=50 median_us=400 max_us=400/);
   assert.match(r.text, /steady-state frame cost regressed: median 400 us per frame/);
+});
+
+// pre_main_ms IS THE BIGGEST PART OF THE LANGUAGE'S SHARE AND NOBODY COULD SAY WHAT WAS IN IT. The
+// wrapper now marks four instants inside it, on the same monotonic clock the program reads, and the
+// driver prints the parts. These tests pin the arithmetic, and pin the two ways the marks can be
+// wrong: absent, and out of order.
+test('the wrapper marks split pre_main_ms into the platform share and our own', () => {
+  const r = drive({ FAKE_COLD: '700' }, 1);
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /startup pre_main_split start_ms=1000 oncreate_ms=1200 load_pre_ms=1300 load_post_ms=1400 surface_ms=1600 enter_ms=1700/);
+  assert.match(r.text, /startup pre_main_parts platform_ms=200 wrapper_create_ms=100 library_load_ms=100 surface_ms=200 handoff_ms=100 program_ms=4 ours_from_load_ms=400/);
+});
+
+test('a run with no marks line fails, rather than reporting a split it does not have', () => {
+  const r = drive({ FAKE_COLD: '700', FAKE_MARKS: '0' }, 1);
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /no 'startup marks' line from the wrapper/);
+  assert.match(r.text, /tools\/build-wrapper.sh/);
+});
+
+test('marks that are not in launch order fail, instead of being subtracted from each other', () => {
+  // A surface instant after main() cannot have come from this launch. Subtracting it anyway would
+  // produce a negative handoff and a plausible-looking split of a launch that never happened.
+  const r = drive({ FAKE_COLD: '700', FAKE_SF: '1750' }, 1);
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /not in the order a launch must produce them/);
 });
