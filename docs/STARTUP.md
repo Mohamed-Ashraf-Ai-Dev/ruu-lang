@@ -22,10 +22,18 @@ the JNI call, the wrapper building its view and waiting for a surface. So the st
     start_ms  field 22 of /proc/self/stat: the process start time in clock ticks since boot,
               multiplied by 10 ms. USER_HZ is 100 in the Linux userspace ABI on every Android
               ABI this builds for (sysconf(_SC_CLK_TCK) answers 100).
-    now_ms    field 1 of /proc/uptime: seconds since boot, in milliseconds, read immediately
-              after ruu_gfx_swap() returned 1 - after the buffer holding the first frame was
-              queued for the display.
+    now_ms    os::monotonic_ms(): CLOCK_MONOTONIC, whose fixed point on the native backends is
+              boot (std/os.js says so), read immediately after ruu_gfx_swap() returned 1 - after
+              the buffer holding the first frame was queued for the display.
     cold_start_ms = now_ms - start_ms
+
+**Why not /proc/uptime, which is the obvious partner for field 22.** Because an app cannot read it
+on the device. The instrument's first emulator run read field 22 without trouble (`start_ticks=3150`)
+and got `-1` from `/proc/uptime` on both of its reads, in the same process, through the same `fs::`
+call: the per-process file is allowed to an app and the system-wide one is not. `os::monotonic_ms`
+is a syscall, needs no file, and has no such permission. It is also the *better* clock: field 22 is
+measured in the CLOCK_MONOTONIC base, and `/proc/uptime` is CLOCK_BOOTTIME, which would have drifted
+from it across a suspend.
 
 Field 22 is read the way `tools/device-epoch-selftest.sh` reads it for launch epochs, and for the
 same reason: field 2 is the command name in parentheses and may itself contain spaces and
@@ -37,12 +45,18 @@ its inputs, and the run says so rather than implying a stopwatch. This matters f
 regression: a bar has to be well above 10 ms to mean anything, which is why the bar is a fraction of
 the number and not a handful of milliseconds.
 
-**The one assumption, and how it is checked.** That starttime is in USER_HZ ticks. If that were
-wrong, this number would be off by a factor, not by a few percent. The check is the platform's own
-`am start -W` TotalTime, recorded beside it for the same launch: TotalTime starts when the launch is
-handled, before the process exists, so the app's number must be *smaller* and within a few hundred
-milliseconds. A negative gap, or one past the bound, fails the run. The app's clock and the
-platform's clock have to agree about what a millisecond is.
+**The one assumption, and its two witnesses.** That starttime is in USER_HZ ticks. If that were
+wrong, this number would be off by a factor, not by a few percent.
+
+The first witness is the program's own: it reads the monotonic clock at entry as well, so
+`pre_main_ms = enter_ms - start_ms` is the time this process spent before `main()` - which cannot be
+negative. A wrong ticks-per-second scale makes it negative, and the driver fails on that before it
+looks at the number.
+
+The second is the platform's own `am start -W` TotalTime, recorded beside it for the same launch:
+TotalTime starts when the launch is handled, before the process exists, so the app's number must be
+*smaller* and within a few hundred milliseconds. A negative gap, or one past the bound, fails the
+run. The app's clock and the platform's clock have to agree about what a millisecond is.
 
 ## What is in the frame, and what is not
 
@@ -62,10 +76,11 @@ page is built against, so the run refuses to report one unless every one of thes
 
 | check | what it rules out |
 | --- | --- |
-| `swap=1`, `blit=1`, `ready=1`, `surface=WxH` | the frame was never presented, or there was no surface: the number would time the wrong instant |
+| `swap=1`, `blit=1`, `ready=1`, `surface=WxH`, `fb=1` | the frame was never presented, or there was no surface, or the software framebuffer was never allocated and the frame was drawn into nothing. The second emulator run of this instrument printed `blit=0, swap=1` for exactly that reason: a swap that presents an empty buffer is a green that measured nothing |
 | `startup selftest pass=6 fail=0` on every launch | the parser reading the wrong field. The known answers include a command name with a space and a closing parenthesis, a truncated line, an empty line, and an uptime fraction that is not two digits |
 | no pid after `am force-stop` | a warm start reported as a cold one |
 | `cold_start_ms` at or above the floor (100 ms) | a process that was not cold, or a start that was not read |
+| `pre_main_ms >= 0` | the ticks-per-second scale: the clock at entry cannot be earlier than the process start |
 | `TotalTime - cold_start_ms` inside 0..600 ms | a units error, or the two clocks not measuring the same thing |
 | the printed `cold_start_ms` equals `now_ms - start_ms` | a number that is not the difference of the instants it prints (pinned in `tests/android_startup.test.js`) |
 

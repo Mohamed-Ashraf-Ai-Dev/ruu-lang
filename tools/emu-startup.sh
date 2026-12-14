@@ -89,7 +89,7 @@ say "startup device api_level=$api_level release=${release:-unknown} abilist=${a
 say "startup image fingerprint=${fingerprint:-unknown} system_image=${image:-unknown}"
 apk_abis=$(unzip -l "$APK" 2>/dev/null | awk '/lib\/[^/]+\/libprogram.so$/ { n = split($4, p, "/"); printf "%s ", p[2] }')
 say "startup apk sha256=$(sha256sum "$APK" | cut -d' ' -f1) abis=$(echo "$apk_abis" | sed 's/ *$//')"
-say "startup method cold_start_ms = /proc/uptime (field 1, ms) - /proc/self/stat field 22 (ticks x 10), read by the program itself after its first ruu_gfx_swap() returned 1"
+say "startup method cold_start_ms = os::monotonic_ms() (CLOCK_MONOTONIC, boot-based on native) - /proc/self/stat field 22 (ticks x 10), read by the program itself after its first ruu_gfx_swap() returned 1"
 
 # --- 2. install, then RUNS cold starts -------------------------------------------------------
 "$ADB" install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { sed -n 1,20p "$SHOTS/install.txt" | tee -a "$LOG"; die "the APK did not install"; }
@@ -162,6 +162,9 @@ while [ "$i" -lt "$RUNS" ]; do
   ready=$(field "$line" ready)
   swap=$(field "$line" swap)
   blit=$(field "$line" blit)
+  fb=$(field "$line" fb)
+  pre_main=$(field "$line" pre_main_ms)
+  app=$(field "$line" app_ms)
   surface=$(field "$line" surface)
   ticks=$(field "$line" ticks_hz)
   res=$(field "$line" resolution_ms)
@@ -174,17 +177,22 @@ while [ "$i" -lt "$RUNS" ]; do
   [ "$ready" = "1" ] || die "run $i printed ready=$ready: there was no surface when main() ran, so nothing was measured"
   [ "$swap" = "1" ] || die "run $i printed swap=$swap: the frame was never presented, so cold_start_ms timed the wrong instant"
   [ "$blit" = "1" ] || die "run $i printed blit=$blit: the frame was never uploaded"
+  [ "$fb" = "1" ] || die "run $i printed fb=$fb: the software framebuffer was never allocated, so the frame the program drew went nowhere"
+  case "$pre_main" in ''|*[!0-9-]*) die "run $i printed pre_main_ms='$pre_main', which is not a number: $line" ;; esac
+  if [ "$pre_main" -lt 0 ]; then
+    die "run $i: the clock at entry (enter_ms) is EARLIER than the process start from /proc/self/stat field 22. That is impossible unless the ticks-per-second scale is wrong, so the number would be built on a wrong scale"
+  fi
   [ "$ticks" = "100" ] || die "run $i printed ticks_hz=$ticks, but the parse assumes USER_HZ=100; the number and its own stated resolution disagree"
   case "$surface" in *x*) ;; *) die "run $i printed surface='$surface', which is not a size" ;; esac
 
   # The platform's own total, for the same launch. Both numbers are real; they start at different
   # instants, so the gap is allowed to be positive and small, never negative and never huge.
   if [ "$total" = "none" ]; then
-    say "startup run=$i cold_start_ms=$cold am_start_total_ms=none draw_ms=$draw blit_ms=$blitms swap_ms=$swapms"
+    say "startup run=$i cold_start_ms=$cold am_start_total_ms=none pre_main_ms=$pre_main app_ms=$app draw_ms=$draw blit_ms=$blitms swap_ms=$swapms"
     say "startup warning: the platform printed no TotalTime for run $i, so the cross-check could not run"
   else
     gap=$((total - cold))
-    say "startup run=$i cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait gap_ms=$gap draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks resolution_ms=$res"
+    say "startup run=$i cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait gap_ms=$gap pre_main_ms=$pre_main app_ms=$app draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks resolution_ms=$res"
     if [ "$gap" -lt 0 ]; then
       die "run $i: the app's own cold start ($cold ms) is LARGER than the platform's TotalTime ($total ms). TotalTime starts before the process exists, so this is impossible: the app's clock and the platform's are not measuring the same thing"
     fi
@@ -225,7 +233,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "| abilist / primaryCpuAbi | ${abilist:-unknown} / ${primary:-unknown} |"
     echo "| system image | ${image:-unknown} |"
     echo "| resolution | ${res:-?} ms, both ends are kernel centisecond fields |"
-    echo "| measured by | the program, /proc/uptime minus /proc/self/stat field 22, after its first swap |"
+    echo "| measured by | the program, os::monotonic_ms() minus /proc/self/stat field 22, after its first swap |"
     echo
     echo "Emulator with a software rasteriser, not a phone. The number is comparable with another run of this workflow on the same image."
   } >> "$GITHUB_STEP_SUMMARY"
