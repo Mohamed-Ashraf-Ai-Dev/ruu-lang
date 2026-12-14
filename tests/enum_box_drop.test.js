@@ -127,7 +127,10 @@ test('an enum box is freed at the end of its block, and two values in one scope 
   assert.equal(s.out, 'box 1000 sink 5780', 'the program answer moved: the fix changes what is freed, not what is computed');
   // One box a round is freed: `b` is only matched, `a` is also mentioned as `b`'s initialiser and the
   // proof declines it. The payload string is not freed by this change, so the slope is not zero.
-  assert.equal(s.blocks, 5, `the box slope moved: ${s.blocks} blocks per iteration`);
+  // 5.00 -> 4.00 when the payload drop landed: the clone copies a payload, which made this 5.00
+  // where main is 4.00, and the drop takes it back to main's 4.00 with 11.0 fewer bytes per
+  // iteration. The pin is main's number, and the commit that moved it says so.
+  assert.equal(s.blocks, 4, `the box slope moved: ${s.blocks} blocks per iteration`);
 });
 
 test('a value carried out of its block is declined, and declining it does not abort', { timeout: 900000 }, () => {
@@ -135,5 +138,5 @@ test('a value carried out of its block is declined, and declining it does not ab
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const s = slope(CARRY, shim());
   assert.equal(s.out, 'carry 1000 sink 2890', 'the carried-out fixture answer moved');
-  assert.equal(s.blocks, 5, `the carried-out shape changed: ${s.blocks} blocks per iteration`);
+  assert.equal(s.blocks, 4, `the carried-out shape changed: ${s.blocks} blocks per iteration`);
 });
