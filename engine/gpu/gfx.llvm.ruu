@@ -1,17 +1,18 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Android seam: gfx_fb.ruu with the pixel seam on the GLES framebuffer externs.
 extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_fb_new_canvas(w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_fb_use(id: int64);
 extern "C" fn ruu_gfx_fb_fill(v: int64);
 extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
 extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
 
-// One framebuffer, and every canvas is a view of it: ruu_gfx_fb_init frees and reallocates the single
-// surface behind every canvas, so a second new_canvas takes the picture out from under the first and
-// every later draw lands in the new one. That is a limitation of this copy and it is written on
-// new_canvas; it is not a refusal, because a program that compares two renders does it sequentially
-// and needs the second canvas. See new_canvas.
+// A canvas owns a surface: new_canvas asks the seam for a new one and keeps its id, and every seam
+// call below selects that id first. So two canvases hold their own pixels, which they did not until
+// the seam grew a surface table - the one buffer was reallocated by the second new_canvas and the
+// first canvas quietly became a view of it. tests/gfx_two_canvases.test.js is the case that pins it.
 
 // gfx (android seam): same drawing code as gfx_fb.ruu; only the pixel seam differs.
 // only new_canvas, px_get, px_set, px_fill_rect, plot, checksum and ppm differ. Not for the js backend.
@@ -43,6 +44,10 @@ extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
 pub struct Canvas {
   pub w: int32,
   pub h: int32,
+  // THE SURFACE this canvas draws into, an id from the seam (fb/shim_env.c on the host, the same
+  // contract on the phone). 0 means geometry only: surface_probe answers one, and every seam
+  // function below returns early for it rather than drawing into whatever surface was current.
+  pub fb: int64,
   pub cx0: int32,
   pub cy0: int32,
   pub cx1: int32,
@@ -159,26 +164,31 @@ pub fn new_canvas(w: int32, h: int32) -> Canvas {
   // Canvases with handles remove the limitation: a handle per canvas in the seam and every px_* call
   // through it. Until then the honest statement is the one above, not a refusal.
   assert(w > 0 && h > 0 && w <= 8192 && h <= 8192);
-  assert(unsafe { ruu_gfx_fb_init(w as int64, h as int64) } == 1);
+  let id = unsafe { ruu_gfx_fb_new_canvas(w as int64, h as int64) };
+  assert(id > 0);
   unsafe { ruu_gfx_fb_fill(255); }
-  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
+  return Canvas { w: w, h: h, fb: id, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
 // A canvas that is geometry only: a full clip and no framebuffer behind it. For code that needs the
 // canvas coordinate system without drawing anything (rasterising a path into a coverage mask).
 pub fn surface_probe(w: int32, h: int32) -> Canvas {
-  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
+  return Canvas { w: w, h: h, fb: 0, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
 // The pixel at (x, y); 0 outside the canvas.
 pub fn px_get(c: &Canvas, x: int32, y: int32) -> uint32 {
+  if c.fb == 0 { return 0; }
   if x < 0 || y < 0 || x >= c.w || y >= c.h { return 0; }
+  unsafe { ruu_gfx_fb_use(c.fb); }
   return (unsafe { ruu_gfx_fb_get(x as int64, y as int64) }) as uint32;
 }
 
 // Sets one pixel, inside the clip rectangle only.
 pub fn px_set(c: &mut Canvas, x: int32, y: int32, v: uint32) {
+  if c.fb == 0 { return; }
   if x < c.cx0 || y < c.cy0 || x >= c.cx1 || y >= c.cy1 { return; }
+  unsafe { ruu_gfx_fb_use(c.fb); }
   unsafe { ruu_gfx_fb_set(x as int64, y as int64, v as int64); }
 }
 
@@ -188,7 +198,8 @@ pub fn px_fill_rect(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, 
   let b = imax(y0, c.cy0);
   let e = imin(x1, c.cx1);
   let f = imin(y1, c.cy1);
-  if e > a && f > b { unsafe { ruu_gfx_fb_rect(a as int64, b as int64, (e - a) as int64, (f - b) as int64, v as int64); } }
+  if c.fb == 0 { return; }
+  if e > a && f > b { unsafe { ruu_gfx_fb_use(c.fb); } unsafe { ruu_gfx_fb_rect(a as int64, b as int64, (e - a) as int64, (f - b) as int64, v as int64); } }
 }
 
 // ---- clipping ----
@@ -203,6 +214,8 @@ pub fn blend_span(c: &mut Canvas, x: int32, y: int32, len: int32, color: uint32)
   if xa < c.cx0 { xa = c.cx0; }
   if xb > c.cx1 { xb = c.cx1; }
   if xb <= xa { return; }
+  if c.fb == 0 { return; }
+  unsafe { ruu_gfx_fb_use(c.fb); }
   unsafe { ruu_gfx_fb_blend_span(xa as int64, y as int64, (xb - xa) as int64, color as int64); }
 }
 
@@ -280,6 +293,8 @@ pub fn plot(c: &mut Canvas, x: int32, y: int32, color: uint32, cover: uint32) {
     cv = (cover * (clip_frac(c, x, y) as uint32) + 128) / 256;
     if cv == 0 { return; }
   }
+  if c.fb == 0 { return; }
+  unsafe { ruu_gfx_fb_use(c.fb); }
   unsafe { ruu_gfx_fb_set(x as int64, y as int64, blend((unsafe { ruu_gfx_fb_get(x as int64, y as int64) }) as uint32, color, cv) as int64); }
 }
 
@@ -688,6 +703,8 @@ pub fn draw_text_centered(c: &mut Canvas, s: string, x: int32, y: int32, w: int3
 
 // A checksum of the whole buffer (position-sensitive, no overflow), for tests.
 pub fn checksum(c: &Canvas) -> uint64 {
+  if c.fb == 0 { return 1; }
+  unsafe { ruu_gfx_fb_use(c.fb); }
   var h: uint64 = 1;
   var y: int32 = 0;
   while y < c.h {
@@ -704,6 +721,7 @@ pub fn checksum(c: &Canvas) -> uint64 {
 // The buffer as an ASCII PPM (P3): look at it by converting to PNG.
 pub fn ppm(c: &Canvas) -> string {
   var rows: Vec<string> = Vec::new();
+  if c.fb != 0 { unsafe { ruu_gfx_fb_use(c.fb); } }
   rows.push("P3");
   rows.push("{c.w} {c.h}");
   rows.push("255");
