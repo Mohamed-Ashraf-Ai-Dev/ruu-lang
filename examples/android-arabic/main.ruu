@@ -181,7 +181,10 @@ fn main() {
   }
   let ring_lo = ring_x - 2;                          // two px of AA slack on each side
   let ring_hi = ring_x + ring_w + 2;
-  let inside = lo >= ring_lo && hi <= ring_hi;
+  // lo and hi are pixel columns (int32) and the ring's span is layout arithmetic (int64). Widen the
+  // pixels rather than narrowing the span: an int32 to int64 is always exact, and narrowing a span is
+  // the conversion that would quietly wrap on a canvas wider than the int32 range.
+  let inside = (lo as int64) >= ring_lo && (hi as int64) <= ring_hi;
   print("ayah_ink_lo " + to_string(lo as int64) + " ayah_ink_hi " + to_string(hi as int64)
         + " ring_x " + to_string(ring_x) + " ring_w " + to_string(ring_w));
   print("ayah_number_inside_ring " + to_string(inside));
