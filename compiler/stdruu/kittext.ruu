@@ -247,8 +247,8 @@ pub fn measure(m: &Metrics, t: string) -> int64 {
   let px = px_of(m, t);
   let rtl = bidi::is_rtl(t) && m.rtl_ok;
   var id: int64 = 0;
-  if rtl { id = ttf::face_identity(m.fr.data, m.fr.face); }
-  else { id = ttf::face_identity(m.f.data, m.f.face); }
+  if rtl { id = m.fr.identity; }
+  else { id = m.f.identity; }
   wc_ready();
   // One key per call: both folds and the byte length are computed here, then handed to the slot fold
   // and to the comparison, so a measure never hashes the same text twice.
