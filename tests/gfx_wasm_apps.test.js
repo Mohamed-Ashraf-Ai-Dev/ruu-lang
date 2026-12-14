@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 import { compileFileToIr } from '../compiler/ir/run.js';
 import { chromeBin, withPage, sleep } from './chrome_driver.mjs';
+import { cases, reportCases } from './helpers/cases.js';
 
 const wasm = getBackend('wasm');
 
@@ -111,7 +112,7 @@ function driver(app, script) {
   return L.join('\n') + '\n';
 }
 
-for (const name of Object.keys(APPS)) {
+for (const name of cases('gfx_wasm_apps', Object.keys(APPS))) {
   if (ONLY.length && !ONLY.includes(name)) continue;
   const sliceLabel = SLICED ? ` [split run: checkpoints ${FROM || 1}..${TO || 'end'}${MAX_OPS ? `, first ${MAX_OPS} ops` : ''}]` : '';
   test(`${name} live app: real mouse and key events in Chrome match the interpreter picture at every checkpoint${sliceLabel}`, { skip, timeout: 240000 }, async () => {
@@ -181,3 +182,4 @@ for (const name of Object.keys(APPS)) {
     }
   });
 }
+test.after(() => reportCases('gfx_wasm_apps', { skipped: Boolean(skip) }));

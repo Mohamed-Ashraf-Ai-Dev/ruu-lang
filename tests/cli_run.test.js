@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync, readdirSync, existsSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { cases, reportCases } from './helpers/cases.js';
 
 // Everything here goes through bin/ruu.js, because the lowering and the IR pipeline are
 // only in that path. A bug there is invisible to a test that calls the interpreter.
@@ -19,7 +20,7 @@ function ruu(cmd, src, extra = []) {
 
 test('every example runs through the CLI without an internal error', () => {
   const exDir = join(process.cwd(), 'examples');
-  for (const name of readdirSync(exDir).filter((f) => f.endsWith('.ruu')).sort()) {
+  for (const name of cases('cli_run', readdirSync(exDir).filter((f) => f.endsWith('.ruu')).sort())) {
     const path = join(exDir, name);
     const r = spawnSync(process.execPath, ['bin/ruu.js', 'run', path], { encoding: 'utf8' });
     assert.doesNotMatch(r.stderr, /internal error/, `${name} ran cleanly`);
@@ -113,3 +114,4 @@ test('ruu build takes -o as the short spelling of --out, and refuses an option i
   assert.equal(noValue.status, 2);
   assert.match(noValue.err, /-o needs the directory/);
 });
+test.after(() => reportCases('cli_run'));
