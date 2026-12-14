@@ -48,10 +48,12 @@ case "$1" in
       "getprop ro.build.fingerprint") echo "google/sdk_gphone64_x86_64:11/RQ3A/7474174:userdebug/dev-keys" ;;
       "getprop ro.build.flavor") echo sdk_gphone64_x86_64-userdebug ;;
       dumpsys\\ package*) echo "    primaryCpuAbi=x86_64" ;;
-      pidof*) echo "\${FAKE_PID:-}" ;;
-      am\\ force-stop*) exit 0 ;;
+      pidof*) if [ -n "\${FAKE_PID:-}" ]; then echo "$FAKE_PID"; else cat "$state.live" 2>/dev/null; fi ;;
+      am\\ force-stop*) rm -f "$state.live"; exit 0 ;;
       am\\ start\\ -W*)
         n=$(cat "$state" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$state"
+        echo $((4000 + n)) > "$state.live"
+        [ "\${FAKE_NOCLEAR:-0}" = "1" ] || echo $n > "$state.bufn"
         echo "TotalTime: $((base + gap))"
         echo "WaitTime: $((base + 80))"
         ;;
@@ -60,17 +62,33 @@ case "$1" in
     exit 0 ;;
   logcat)
     shift
-    [ "\${1:-}" = "-c" ] && exit 0
+    if [ "\${1:-}" = "-c" ]; then
+      # A clear that does not clear is the defect this stand-in exists to reproduce: run 2 of the
+      # instrument read run 1's line, digit for digit, because the buffer was never emptied.
+      [ "\${FAKE_NOCLEAR:-0}" = "1" ] || rm -f "$state.bufn"
+      exit 0
+    fi
+    # Nothing to read until a launch has filled the buffer, and nothing after a clear that worked.
+    # bufn names the launch whose lines the buffer holds, which with a broken clear is still the
+    # previous one - exactly what head -1 handed back in the run that found this.
+    [ -f "$state.bufn" ] || exit 0
+    n=$(cat "$state.bufn" 2>/dev/null || echo 1)
+    pid=$((4000 + n))
+    ticks=$((1000 + n))
+    if [ "\${FAKE_STALE:-0}" = "1" ]; then pid=$((pid - 1)); ticks=$((ticks - 1)); fi
+    [ "\${FAKE_SAME_TICKS:-0}" = "1" ] && ticks=1000
+    s0=$((ticks * 10))
+    sf=$((s0 + 600)); [ -n "\${FAKE_SF:-}" ] && sf=$FAKE_SF
     pre=\${FAKE_PREMAIN:-7}
-    echo "12-14 10:00:00.000  1  1 I ruu     : startup cold_start_ms=$base start_ms=1000 now_ms=$((1000+base)) enter_ms=$((1000+base)) pre_main_ms=$pre app_ms=4 lang_ms=$((pre+2)) wait_ms=\${FAKE_WAIT:-0} draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=100 surface=1080x2400 ready=1 fb=\${FAKE_FB:-1} blit=\${FAKE_BLIT:-1} swap=\${FAKE_SWAP:-1}"
-    echo "12-14 10:00:00.000  1  1 I ruu     : startup selftest \${FAKE_ST:-pass=7 fail=0}"
+    echo "12-14 10:00:00.000  1  1 I ruu     : startup cold_start_ms=$base start_ms=$s0 now_ms=$((s0+base)) enter_ms=$((s0+base)) pre_main_ms=$pre app_ms=4 lang_ms=$((pre+2)) wait_ms=\${FAKE_WAIT:-0} draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=$ticks pid=$pid surface=1080x2400 ready=1 fb=\${FAKE_FB:-1} blit=\${FAKE_BLIT:-1} swap=\${FAKE_SWAP:-1}"
+    echo "12-14 10:00:00.000  1  1 I ruu     : startup selftest \${FAKE_ST:-pass=10 fail=0}"
     us=\${FAKE_STEADY_US:-250}
     if [ -n "\${FAKE_STEADY_RUN1:-}" ]; then
       n=$(cat "$state" 2>/dev/null || echo 0)
       [ "$n" = "1" ] && us="$FAKE_STEADY_RUN1"
     fi
-    [ "$FAKE_MARKS" = "0" ] || echo "12-14 10:00:00.000  1  1 I ruu     : startup marks onCreate_ms=$FAKE_OC load_pre_ms=$FAKE_LP load_post_ms=$FAKE_LPO surface_ms=$FAKE_SF"
-    [ "\${FAKE_STEADY:-1}" = "0" ] || echo "12-14 10:00:00.000  1  1 I ruu     : startup steady frames=\${FAKE_FRAMES:-1000} total_ms=$((us * \${FAKE_FRAMES:-1000} / 1000)) us_per_frame=$us target_ms=100 max_frames=64000"
+    [ "$FAKE_MARKS" = "0" ] || echo "12-14 10:00:00.000  1  1 I ruu     : startup marks onCreate_ms=$((s0 + 200)) load_pre_ms=$((s0 + 300)) load_post_ms=$((s0 + 400)) surface_ms=$sf"
+    [ "\${FAKE_STEADY:-1}" = "0" ] || echo "12-14 10:00:00.000  1  1 I ruu     : startup steady frames=\${FAKE_FRAMES:-1000} total_ms=$((us * \${FAKE_FRAMES:-1000} / 1000)) us_per_frame=$us target_ms=100 max_frames=64000 pid=$pid"
     exit 0 ;;
 esac
 exit 0
@@ -94,10 +112,6 @@ function drive(env = {}, runs = 5) {
       STARTUP_FLOOR_MS: '100',
       STARTUP_CROSS_MS: '600',
       FAKE_MARKS: '1',
-      FAKE_OC: '1200',
-      FAKE_LP: '1300',
-      FAKE_LPO: '1400',
-      FAKE_SF: '1600',
       ...env,
     },
   });
@@ -277,17 +291,18 @@ case "$1" in
     shift
     case "$*" in
       "getprop ro.build.version.sdk") echo 30 ;;
-      pidof*) echo "" ;;
-      "am start -W"*) echo "TotalTime: 760" ;;
+      pidof*) [ -f "\${BAD_STATE}" ] && echo 4242 || true ;;
+      "am start -W"*) touch "\${BAD_STATE}"; echo "TotalTime: 760" ;;
       *) exit 0 ;;
     esac
     exit 0 ;;
   logcat)
     shift
-    [ "\${1:-}" = "-c" ] && exit 0
-    echo "startup cold_start_ms=700 start_ms=1000 now_ms=1700 enter_ms=1693 pre_main_ms=7 app_ms=4 lang_ms=99 wait_ms=0 draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=100 surface=1080x2400 ready=1 fb=1 blit=1 swap=1"
+    if [ "\${1:-}" = "-c" ]; then rm -f "\${BAD_STATE}"; exit 0; fi
+    [ -f "\${BAD_STATE}" ] || exit 0
+    echo "startup cold_start_ms=700 start_ms=1000 now_ms=1700 enter_ms=1693 pre_main_ms=7 app_ms=4 lang_ms=99 wait_ms=0 draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=100 pid=4242 surface=1080x2400 ready=1 fb=1 blit=1 swap=1"
     echo "startup selftest pass=7 fail=0"
-    echo "startup steady frames=1000 total_ms=250 us_per_frame=250 target_ms=100 max_frames=64000"
+    echo "startup steady frames=1000 total_ms=250 us_per_frame=250 target_ms=100 max_frames=64000 pid=4242"
     echo "startup marks onCreate_ms=1200 load_pre_ms=1300 load_post_ms=1400 surface_ms=1600"
     exit 0 ;;
 esac
@@ -296,7 +311,7 @@ exit 0
   chmodSync(join(bad, 'adb'), 0o755);
   const r = spawnSync('bash', [join(root, 'tools/emu-startup.sh'), apk], {
     encoding: 'utf8', cwd: root, timeout: 60000,
-    env: { ...process.env, PATH: `${bad}:${process.env.PATH}`, SHOTS: shots, RUNS: '1' },
+    env: { ...process.env, PATH: `${bad}:${process.env.PATH}`, SHOTS: shots, RUNS: '1', BAD_STATE: join(dir, 'bad-launched') },
   });
   const text = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   assert.equal(r.status, 1, text);
@@ -348,7 +363,7 @@ test('the steady bar is judged on the median, so one fast batch cannot pull a sl
 test('the wrapper marks split pre_main_ms into the platform share and our own', () => {
   const r = drive({ FAKE_COLD: '700' }, 1);
   assert.equal(r.status, 0, r.text);
-  assert.match(r.text, /startup pre_main_split start_ms=1000 oncreate_ms=1200 load_pre_ms=1300 load_post_ms=1400 surface_ms=1600 enter_ms=1700/);
+  assert.match(r.text, /startup pre_main_split start_ms=10010 oncreate_ms=10210 load_pre_ms=10310 load_post_ms=10410 surface_ms=10610 enter_ms=10710/);
   assert.match(r.text, /startup pre_main_parts platform_ms=200 wrapper_create_ms=100 library_load_ms=100 surface_ms=200 handoff_ms=100 program_ms=4 ours_from_load_ms=400/);
 });
 
@@ -362,7 +377,32 @@ test('a run with no marks line fails, rather than reporting a split it does not 
 test('marks that are not in launch order fail, instead of being subtracted from each other', () => {
   // A surface instant after main() cannot have come from this launch. Subtracting it anyway would
   // produce a negative handoff and a plausible-looking split of a launch that never happened.
-  const r = drive({ FAKE_COLD: '700', FAKE_SF: '1750' }, 1);
+  const r = drive({ FAKE_COLD: '700', FAKE_SF: '20000' }, 1);
   assert.equal(r.status, 1, r.text);
   assert.match(r.text, /not in the order a launch must produce them/);
 });
+
+// A CLEAR THAT DID NOT CLEAR. Run 2 of this instrument printed run 1's line digit for digit - same
+// start_ticks, same sub-marks - and the order guard refused it only by luck. A "median of five runs"
+// built on that is one run counted five times, so the defect is refused at the source three ways:
+// the buffer is proved empty before the launch, the line must carry the pid of the process that is
+// running now, and no two runs may share a start_ticks.
+test('a line from an earlier launch is refused because its pid is not the running process', () => {
+  const r = drive({ FAKE_STALE: '1' }, 1);
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /says pid=4000 but the running process is 4001/);
+  assert.match(r.text, /every number on it is stale/);
+});
+
+test('two runs that share a start_ticks are refused: the same launch cannot be counted twice', () => {
+  const r = drive({ FAKE_SAME_TICKS: '1' }, 2);
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /start_ticks=1000 was already seen in an earlier run/);
+});
+
+test('a buffer that cannot be emptied stops the run before the launch, not after', () => {
+  const r = drive({ FAKE_NOCLEAR: '1' }, 2);
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /still holds \d+ line\(s\) from an earlier launch after 25 clears/);
+});
+

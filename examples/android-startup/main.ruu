@@ -121,6 +121,23 @@ fn stat_start_ticks(stat: string) -> int64 {
   return int_or(fields.get(19) ?? "");
 }
 
+// The process's own pid, field 1 of the same file: the token that makes a printed line impossible
+// to confuse with a line from an earlier launch. This is not decoration. A logcat buffer that was
+// cleared but did not clear handed the driver the previous launch's line digit for digit, and two
+// launches cannot share a pid, so the driver refuses a line whose pid is not the process it can see.
+fn stat_pid(stat: string) -> int64 {
+  let n = string::byte_len(stat) as int64;
+  if n == 0 { return -1; }
+  var i: int64 = 0;
+  while i < n {
+    let c = slice_or(stat, i, i + 1);
+    if c == " " || c == "(" { break; }
+    i += 1;
+  }
+  if i == 0 { return -1; }
+  return int_or(slice_or(stat, 0, i));
+}
+
 // The headline number, as one function so it can be tested with known answers: now minus the
 // process start, and -1 rather than arithmetic on a failed read. A failed read that produced a huge
 // number would look like a slow start; -1 is a value the driver's floor check names for what it is.
@@ -152,7 +169,7 @@ fn draw_first_frame(w: int64, h: int64) {
 // timed at all. Timing N frames and dividing turns the floor into a mean: 1000 frames against a
 // 1 ms clock is a microsecond per frame. The count rises until the batch is long enough for the
 // clock to have something to say, and stops, so a fast machine cannot spin here.
-fn steady_state(w: int64, h: int64) {
+fn steady_state(w: int64, h: int64, pid: int64) {
   var frames: int64 = 1000;
   var total: int64 = 0;
   var done: int64 = 0;
@@ -172,7 +189,7 @@ fn steady_state(w: int64, h: int64) {
   print("startup steady frames=" + to_string(done)
     + " total_ms=" + to_string(total)
     + " us_per_frame=" + to_string(us)
-    + " target_ms=100 max_frames=64000");
+    + " target_ms=100 max_frames=64000 pid=" + to_string(pid));
 }
 
 // ---- the instrument's own known-answer test ------------------------------------------------
@@ -208,12 +225,18 @@ fn selftest() {
   st_eq("cold_500", 500, cold_of(1000, 50));
   st_eq("cold_no_start", -1, cold_of(1000, -1));
   st_eq("cold_no_now", -1, cold_of(-1, 50));
+  // The pid token: field 1 of the same lines the starttime tests use.
+  st_eq("pid_plain", 99, stat_pid("99 (plain) S 1 99 99 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 4242 1234567 100 0"));
+  st_eq("pid_comm_with_space", 1307, stat_pid("1307 (foo) bar) S 1 1307 1307 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 28222 1234567 100 0"));
+  st_eq("pid_empty", -1, stat_pid(""));
   print("startup selftest pass=" + to_string(st_pass) + " fail=" + to_string(st_fail));
 }
 
 fn main() {
   // The earliest instant this process can observe about itself, read first, before any work.
-  let start_ticks = stat_start_ticks(read_proc("/proc/self/stat"));
+  let stat = read_proc("/proc/self/stat");
+  let start_ticks = stat_start_ticks(stat);
+  let pid = stat_pid(stat);
   let enter = os::monotonic_ms();
 
   // Wait for the surface, bounded, before drawing. main() runs on the wrapper's render thread,
@@ -273,6 +296,7 @@ fn main() {
     + " ticks_hz=" + to_string(ticks_hz())
     + " resolution_ms=" + to_string(tick_ms())
     + " start_ticks=" + to_string(start_ticks)
+    + " pid=" + to_string(pid)
     + " surface=" + to_string(w) + "x" + to_string(h)
     + " ready=" + to_string(ready)
     + " fb=" + to_string(fb)
@@ -284,7 +308,7 @@ fn main() {
 
   // The steady-state rate, which is a different question from the cold start above and runs after it
   // has been printed for exactly that reason.
-  steady_state(w, h);
+  steady_state(w, h, pid);
 
   // STARTUP_ONCE=1 makes the program exit after printing, so a host run of this same file in
   // tests/android_startup.test.js finishes instead of being killed and losing its buffered output.
