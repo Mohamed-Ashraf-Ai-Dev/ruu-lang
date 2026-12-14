@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# emu-startup: run the cold-start instrument (examples/android-startup) in the emulator and print
+# the one number it exists for - from the instant the kernel created the process to the instant the
+# first frame was presented - beside the facts that make the number mean something: the ABI the
+# library was loaded from, the API level, the system image, and the platform's own `am start -W`
+# TotalTime for the same launch.
+#
+#   tools/emu-startup.sh out/dev.ruu.startup-debug.apk
+#
+# What it does, in order:
+#   1. records the device: API level, release, abilist, the installed app's primaryCpuAbi, the
+#      system image's fingerprint, and the APK's own ABIs. A number without the ABI it ran on is a
+#      number nobody can compare with anything.
+#   2. installs, then runs the app cold RUNS times (default 5): force-stop, clear logcat, launch with
+#      `am start -W`, and read the app's own `startup cold_start_ms=` line. A cold run is a run whose
+#      process did not exist before it.
+#   3. checks each run against the instrument's own witnesses, and fails on any of them: swap=1 (the
+#      frame was presented), ready=1 (there was a surface), surface=WxH, and the parser's known
+#      answers (selftest pass=6 fail=0). A number from a run where the frame was never presented is
+#      a number about nothing.
+#   4. cross-checks the number against the platform's own TotalTime. The two are not the same
+#      measurement - TotalTime starts when the launch is handled, this one at the fork - so the gap
+#      is allowed to be positive and small, and a gap outside the bound fails the run. That is what
+#      catches a units error: a wrong USER_HZ would put this number 2.5x away from the platform's.
+#   5. judges the MEDIAN of the runs against $STARTUP_BAR_MS and fails past it, and against
+#      $STARTUP_FLOOR_MS, because a cold start below the floor means the process was not cold or the
+#      start was not read.
+#
+# Everything it prints is also written to $SHOTS/startup.txt, with the per-run logcats beside it, so
+# a number can be traced back to the run that produced it. On GitHub Actions the table also goes to
+# the step summary, so the number is on the run page and not only in an artifact.
+
+set -uo pipefail
+
+SHOTS=${SHOTS:-shots}
+PKG=${PKG:-dev.ruu.startup}
+APK=${1:-}
+ACT=${ACT:-dev.ruu.app0.MainActivity}
+RUNS=${RUNS:-5}
+BAR_MS=${STARTUP_BAR_MS:-1200}
+FLOOR_MS=${STARTUP_FLOOR_MS:-100}
+CROSS_MS=${STARTUP_CROSS_MS:-600}
+LOG="$SHOTS/startup.txt"
+mkdir -p "$SHOTS"
+: > "$LOG"
+
+say() { echo "$@" | tee -a "$LOG"; }
+die() { echo "::error::$*" | tee -a "$LOG"; exit 1; }
+
+[ -n "$APK" ] || die "usage: tools/emu-startup.sh <apk> [SHOTS=dir]"
+[ -f "$APK" ] || die "no APK at $APK"
+adb get-state >/dev/null 2>&1 || die "adb has no device; boot the emulator first"
+
+# --- 1. the facts the number is only comparable with -----------------------------------------
+prop() { adb shell getprop "$1" 2>/dev/null | tr -d '\r' | head -1; }
+api_level=$(prop ro.build.version.sdk)
+release=$(prop ro.build.version.release)
+abilist=$(prop ro.product.cpu.abilist)
+model=$(prop ro.product.model)
+fingerprint=$(prop ro.build.fingerprint)
+image=${EMU_SYSIMG:-$(prop ro.build.flavor)}
+[ -n "$api_level" ] || die "could not read ro.build.version.sdk off the device; the API level would be a guess"
+say "startup device api_level=$api_level release=${release:-unknown} abilist=${abilist:-unknown} model=${model:-unknown}"
+say "startup image fingerprint=${fingerprint:-unknown} system_image=${image:-unknown}"
+apk_abis=$(unzip -l "$APK" 2>/dev/null | awk '/lib\/[^/]+\/libprogram.so$/ { n = split($4, p, "/"); printf "%s ", p[2] }')
+say "startup apk sha256=$(sha256sum "$APK" | cut -d' ' -f1) abis=$(echo "$apk_abis" | sed 's/ *$//')"
+say "startup method cold_start_ms = /proc/uptime (field 1, ms) - /proc/self/stat field 22 (ticks x 10), read by the program itself after its first ruu_gfx_swap() returned 1"
+
+# --- 2. install, then RUNS cold starts -------------------------------------------------------
+adb install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { sed -n 1,20p "$SHOTS/install.txt" | tee -a "$LOG"; die "the APK did not install"; }
+# The ABI the system actually loaded the library from, not the one the APK carries. An APK that
+# installed through ARM translation would report a number from translated code.
+primary=$(adb shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' | awk -F= '/primaryCpuAbi=/{print $2; exit}')
+say "startup install primaryCpuAbi=${primary:-unknown}"
+[ -n "$primary" ] || say "startup warning: the package reports no primaryCpuAbi, so the ABI this ran on is not recorded"
+
+field() { # field <line> <name> -> value, or empty
+  printf '%s\n' "$1" | sed -nE "s/.*[ ]$2=([^ ]+).*/\1/p" | head -1
+}
+
+# Set by run_cold. Globals rather than command substitution on purpose: a failure inside $( ) runs
+# in a subshell, so its ::error:: annotation would be captured into a variable and the job would
+# fail with nothing on the log to say why.
+RUN_TOTAL=""
+RUN_WAIT=""
+
+run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.line
+  local i=$1
+  adb shell am force-stop "$PKG" >/dev/null 2>&1
+  # A process that survived the force-stop would make this a warm start and the number a lie.
+  local left
+  left=$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r')
+  [ -z "$left" ] || die "the app still had pid $left after force-stop, so run $i would not have been a cold start"
+  adb logcat -c >/dev/null 2>&1
+  local start_out total wait
+  start_out=$(adb shell am start -W -n "$PKG/$ACT" 2>&1 | tr -d '\r')
+  total=$(printf '%s\n' "$start_out" | awk -F: '/^TotalTime:/{gsub(/ /,"",$2); print $2}')
+  wait=$(printf '%s\n' "$start_out" | awk -F: '/^WaitTime:/{gsub(/ /,"",$2); print $2}')
+  local line="" tries=0
+  while [ "$tries" -lt 150 ]; do
+    line=$(adb logcat -d -s ruu:I 2>/dev/null | tr -d '\r' | grep -o 'startup cold_start_ms=[^ ]* .*' | head -1)
+    [ -n "$line" ] && break
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+  # The instrument's own known-answer test, which runs after the measurement so it cannot move the
+  # number. A parser that reads the wrong field still returns a plausible number; this is the check
+  # that catches it, and it is why a green here is not just "a number appeared".
+  local st="" t2=0
+  while [ "$t2" -lt 50 ]; do
+    st=$(adb logcat -d -s ruu:I 2>/dev/null | tr -d '\r' | grep -o 'startup selftest .*' | head -1)
+    [ -n "$st" ] && break
+    sleep 0.2
+    t2=$((t2 + 1))
+  done
+  adb logcat -d > "$SHOTS/logcat-cold-$i.txt" 2>&1 || true
+  [ -n "$line" ] || die "run $i never printed 'startup cold_start_ms='; the app did not reach its first frame. See $SHOTS/logcat-cold-$i.txt"
+  [ -n "$st" ] || die "run $i printed a number but no 'startup selftest' line, so the parser's own known answers were never checked"
+  case "$st" in
+    *"fail=0"*) ;;
+    *) die "run $i: the instrument failed its own known-answer test ($st), so its number cannot be trusted" ;;
+  esac
+  printf '%s\n' "$line" > "$SHOTS/cold-$i.line"
+  RUN_TOTAL="${total:-none}"
+  RUN_WAIT="${wait:-none}"
+}
+
+medians=""
+i=0
+while [ "$i" -lt "$RUNS" ]; do
+  run_cold "$i"
+  total=$RUN_TOTAL
+  wait=$RUN_WAIT
+  line=$(cat "$SHOTS/cold-$i.line")
+
+  cold=$(field "$line" cold_start_ms)
+  ready=$(field "$line" ready)
+  swap=$(field "$line" swap)
+  blit=$(field "$line" blit)
+  surface=$(field "$line" surface)
+  ticks=$(field "$line" ticks_hz)
+  res=$(field "$line" resolution_ms)
+  start_ticks=$(field "$line" start_ticks)
+  draw=$(field "$line" draw_ms)
+  blitms=$(field "$line" blit_ms)
+  swapms=$(field "$line" swap_ms)
+
+  case "$cold" in ''|*[!0-9-]*) die "run $i printed cold_start_ms='$cold', which is not a number: $line" ;; esac
+  [ "$ready" = "1" ] || die "run $i printed ready=$ready: there was no surface when main() ran, so nothing was measured"
+  [ "$swap" = "1" ] || die "run $i printed swap=$swap: the frame was never presented, so cold_start_ms timed the wrong instant"
+  [ "$blit" = "1" ] || die "run $i printed blit=$blit: the frame was never uploaded"
+  [ "$ticks" = "100" ] || die "run $i printed ticks_hz=$ticks, but the parse assumes USER_HZ=100; the number and its own stated resolution disagree"
+  case "$surface" in *x*) ;; *) die "run $i printed surface='$surface', which is not a size" ;; esac
+
+  # The platform's own total, for the same launch. Both numbers are real; they start at different
+  # instants, so the gap is allowed to be positive and small, never negative and never huge.
+  if [ "$total" = "none" ]; then
+    say "startup run=$i cold_start_ms=$cold am_start_total_ms=none draw_ms=$draw blit_ms=$blitms swap_ms=$swapms"
+    say "startup warning: the platform printed no TotalTime for run $i, so the cross-check could not run"
+  else
+    gap=$((total - cold))
+    say "startup run=$i cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait gap_ms=$gap draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks resolution_ms=$res"
+    if [ "$gap" -lt 0 ]; then
+      die "run $i: the app's own cold start ($cold ms) is LARGER than the platform's TotalTime ($total ms). TotalTime starts before the process exists, so this is impossible: the app's clock and the platform's are not measuring the same thing"
+    fi
+    if [ "$gap" -gt "$CROSS_MS" ]; then
+      die "run $i: TotalTime ($total ms) is $gap ms above the app's own number ($cold ms), past the $CROSS_MS ms bound. Either the launch spent that long before the fork or the app's number is scaled wrong"
+    fi
+  fi
+  if [ "$cold" -lt "$FLOOR_MS" ]; then
+    die "run $i: cold_start_ms=$cold is below the $FLOOR_MS ms floor, so the process was not cold or the start was not read"
+  fi
+  medians="$medians $cold"
+  i=$((i + 1))
+done
+
+# --- 3. the median, and the bar ---------------------------------------------------------------
+median=$(printf '%s\n' $medians | sort -n | python3 -c 'import sys; v=[int(x) for x in sys.stdin.read().split()]; n=len(v); print(v[n//2] if n%2 else (v[n//2-1]+v[n//2])//2)')
+lo=$(printf '%s\n' $medians | sort -n | head -1)
+hi=$(printf '%s\n' $medians | sort -n | tail -1)
+say "startup runs=$RUNS values_ms=$(echo $medians | sed 's/^ //') min_ms=$lo median_ms=$median max_ms=$hi"
+say "startup bar_ms=$BAR_MS floor_ms=$FLOOR_MS cross_bound_ms=$CROSS_MS"
+
+if [ "$median" -gt "$BAR_MS" ]; then
+  say "startup verdict=FAIL the median cold start is $median ms, past the $BAR_MS ms bar"
+  die "cold start regressed: median ${median} ms over $RUNS cold runs, bar ${BAR_MS} ms (min $lo, max $hi). The bar moves only with a recorded run id and a reason, in docs/STARTUP.md"
+fi
+say "startup verdict=PASS median_ms=$median bar_ms=$BAR_MS"
+
+# --- 4. the record, on the run page as well as in the artifact ---------------------------------
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  {
+    echo "### cold start to first frame: ${median} ms (median of ${RUNS})"
+    echo
+    echo "| what | value |"
+    echo "| --- | --- |"
+    echo "| cold_start_ms (median / min / max) | ${median} / ${lo} / ${hi} |"
+    echo "| bar | ${BAR_MS} ms |"
+    echo "| API level | ${api_level} |"
+    echo "| abilist / primaryCpuAbi | ${abilist:-unknown} / ${primary:-unknown} |"
+    echo "| system image | ${image:-unknown} |"
+    echo "| resolution | ${res:-?} ms, both ends are kernel centisecond fields |"
+    echo "| measured by | the program, /proc/uptime minus /proc/self/stat field 22, after its first swap |"
+    echo
+    echo "Emulator with a software rasteriser, not a phone. The number is comparable with another run of this workflow on the same image."
+  } >> "$GITHUB_STEP_SUMMARY"
+fi
