@@ -129,6 +129,24 @@ total cannot see the language regress by a second inside a ceiling of two. Hence
 field so neither the driver nor a reader has to subtract it out of a sentence. The driver checks that
 the line's arithmetic holds (`lang_ms == pre_main_ms + draw_ms`) before it judges anything.
 
+### The first run whose five launches were five launches
+
+Run 49264274147 (base `4d8e5429`, API 30, x86_64, `google_apis`, five runs) is the first whose five
+launches were proved distinct before its median was computed: `start_ticks` 7043, 7846, 8476, 9026,
+9528, each with its own pid, which the driver prints beside it (`startup run=... pid=... live_pid=...`)
+and summarises on one line (`startup launches start_ticks=... pids=... distinct_start_ticks=5
+distinct_pids=5`). The proof is in the log, not only in the code that enforces it.
+
+| number | value | against its bar |
+| --- | --- | --- |
+| `cold_start_ms` median | 1496 ms | inside the 2450 ms ceiling |
+| `lang_ms` median | 565 ms | inside the 650 ms bar |
+| steady-state rate median | 979 us per frame | no bar yet: the rule is the third recorded median |
+
+The run before it reported 757 ms for `lang_ms` and failed the bar, and that sample is the one the
+stale-line defect inflated. Neither bar was re-derived from it, which is why the language bar is
+still the provisional 650 ms rather than a number fitted to a measurement that could not be trusted.
+
 ### What `lang_ms` is not
 
 `lang_ms` was 517 on that run, and 516 of it was `pre_main_ms`. So the language bar measures **how

@@ -291,7 +291,7 @@ while [ "$i" -lt "$RUNS" ]; do
     say "startup warning: the platform printed no TotalTime for run $i, so the two clocks could not be reconciled"
   else
     pre_activity=$((cold - total))
-    say "startup run=$i cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait pre_activity_ms=$pre_activity pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks resolution_ms=$res"
+    say "startup run=$i cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait pre_activity_ms=$pre_activity pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks pid=$RUN_LINEPID live_pid=$RUN_LIVE resolution_ms=$res"
     if [ "$pre_activity" -lt "-$CROSS_MS" ]; then
       die "run $i: the platform's TotalTime ($total ms) is more than $CROSS_MS ms longer than this process's whole life ($cold ms). A launch can precede the fork by a little, not by that much, so one of the two clocks is scaled wrong"
     fi
@@ -348,6 +348,10 @@ lang_median=$(median_of $langs)
 lang_lo=$(printf '%s\n' $langs | sort -n | head -1)
 lang_hi=$(printf '%s\n' $langs | sort -n | tail -1)
 
+# THE EVIDENCE, NOT ONLY THE VERDICT. A refusal that cannot be read in the log is the same class of
+# defect as the stale line it was added to catch, so the two tokens that make five runs five runs are
+# printed: the start_ticks and the pid of every run, and how many distinct values each list holds.
+say "startup launches start_ticks=$(echo $seen_ticks | sed 's/^ //') pids=$(echo $seen_pids | sed 's/^ //') distinct_start_ticks=$(echo $seen_ticks | tr ' ' '\n' | sort -u | wc -l | tr -d ' ') distinct_pids=$(echo $seen_pids | tr ' ' '\n' | sort -u | wc -l | tr -d ' ')"
 say "startup runs=$RUNS values_ms=$(echo $medians | sed 's/^ //') min_ms=$lo median_ms=$median max_ms=$hi"
 say "startup lang_values_ms=$(echo $langs | sed 's/^ //') lang_min_ms=$lang_lo lang_median_ms=$lang_median lang_max_ms=$lang_hi"
 say "startup bars total_ms=$BAR_MS language_ms=$LANG_BAR_MS floor_ms=$FLOOR_MS cross_bound_ms=$CROSS_MS"
