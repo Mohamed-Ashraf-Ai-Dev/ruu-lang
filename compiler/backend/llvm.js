@@ -6073,6 +6073,7 @@ export class Generator {
       'declare void @ruu_rt_local_take(ptr, ptr)',
       'declare i32 @ruu_rt_streq(ptr, ptr)',
       'declare ptr @ruu_rt_str_dup(ptr)',
+      'declare void @ruu_rt_enum_free_payload(ptr, ptr, i64)',
       'declare i64 @ruu_rt_len(ptr)',
       'declare i64 @ruu_rt_check_index(i64, i64, ptr, i32, i32)',
       'declare i64 @ruu_rt_intop(i32, i64, i64, ptr, ptr, i32, i32)',
@@ -6916,7 +6917,7 @@ export class Generator {
     };
     // `enumPayload` is true only from the ENUM branch below. The string/bytes copy is for an enum
     // payload; a STRUCT clone shares the block its field points at and the field's original owner
-    // frees it once - copying it there adds a block nobody owns, which measured +1.00 block /
+    // frees it once - copying it there adds a block nobody owns, which showed up as +1.00 block /
     // +11.0 B per iteration on six ownership rows.
     const cloneSlot = (offset, slotTy, enumPayload = false) => {
       const lty = slotTy && slotTy.k === 'never' ? 'i64' : llvmType(slotTy); // a never slot holds the zero placeholder
@@ -7724,6 +7725,20 @@ class FnGen {
           && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
         st.freeStructAtEnd = true;
         st.freeStructFields = [];
+        // The box is not the whole value: a variant whose payload is a block owns that block, so the
+        // drop frees the payload first. The tag is an i64 at offset 0 and the payload of variant i
+        // sits at 8*(1+i) - one slot per payload position, shared between variants that have one
+        // there. Only variants whose payload is a POINTER get an entry; anything else is a value in
+        // the slot and freeing it would be a free of something that was never allocated.
+        const tags = [];
+        try {
+          this.g.enumInfo(enumTy.name).variants.forEach((v, i) => {
+            (v.types ?? []).forEach((pt, j) => {
+              if (pt && pt.k === 'prim' && llvmType(pt) === 'ptr') tags.push(i, 8 * (1 + j));
+            });
+          });
+        } catch { tags.length = 0; }
+        if (tags.length) st.enumPayloadTags = tags;
       }
       // Site 2: the same free when the value arrives as a call result, behind the callee proof.
       // The fields come from the callee's literal, because that is where the blocks are allocated.
@@ -7933,6 +7948,19 @@ class FnGen {
     return `call void @ruu_rt_free(ptr ${v0})`;
   }
 
+  // The (tag, payload-offset) table for one enum's block payloads, emitted once per module.
+  enumPayloadConst(tags) {
+    const g = this.g;
+    g.enumPayloadConsts = g.enumPayloadConsts || new Map();
+    const key = tags.join(',');
+    const have = g.enumPayloadConsts.get(key);
+    if (have) return have;
+    const name = `@.enumpayload.${g.enumPayloadConsts.size}`;
+    g.globals.push(`${name} = private unnamed_addr constant [${tags.length} x i64] [${tags.map((v) => `i64 ${v}`).join(', ')}]`);
+    g.enumPayloadConsts.set(key, name);
+    return name;
+  }
+
   // The constant field-offset list for one element type, emitted once per module.
   elemFieldConst(fields) {
     const g = this.g;
@@ -8086,6 +8114,11 @@ class FnGen {
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
+      if (f.enumPayloadTags && f.enumPayloadTags.length) {
+        const c = this.elemFieldConst2 ? null : null;
+        const name = this.enumPayloadConst(f.enumPayloadTags);
+        this.ins(`  call void @ruu_rt_enum_free_payload(ptr ${r}, ptr ${name}, i64 ${f.enumPayloadTags.length / 2})`);
+      }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
     }
@@ -8346,7 +8379,7 @@ class FnGen {
           const mv = isMoveInit && this.lastClosureEnv ? this.lastClosureEnv.map((n) => { const c = s.closureFree.caps.find((x) => x.name === n); return { vec: !!(c && c.vec) }; }) : null;
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
-        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared });
+        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], enumPayloadTags: s.enumPayloadTags ?? null, borrowCleared: !!s.freeStructBorrowCleared });
         // The copy the initializer handed over is this binding's, so it is released where the
         // binding dies, under the reads-only proof markFreeLets already ran (s.freeOwnedCopy is that
         // proof's answer). The emitter's own mark is the second gate: no clone, no free.
@@ -13481,6 +13514,22 @@ int32_t ruu_rt_streq(const char* a, const char* b) { return strcmp(a, b) == 0; }
 // independently of the original. The allocation is exactly strlen+1 bytes: a Ruu string has no
 // header in front of its characters, which is why the number a caller measures is len+1 and not
 // len+1 plus a prefix.
+// An enum box is { i64 tag, i64 payload slots... }: the tag at offset 0, and one slot per payload
+// position, shared between the variants that have one there. A variant whose payload is a block OWNS
+// that block, so dropping the value frees the payload and then the box. The table is (tag, byte
+// offset) pairs for exactly the variants whose payload is a block; a tag with no entry is left alone,
+// which is why a missing entry is a leak and never a wrong free.
+void ruu_rt_enum_free_payload(char* b, const int64_t* tags, int64_t n) {
+  if (!b) return;
+  int64_t tag; memcpy(&tag, b, sizeof tag);
+  for (int64_t i = 0; i < n; i++) {
+    if (tags[2 * i] != tag) continue;
+    char* p; memcpy(&p, b + tags[2 * i + 1], sizeof p);
+    if (p) free(p);
+    return;
+  }
+}
+
 char* ruu_rt_str_dup(const char* s) {
   size_t n = strlen(s);
   char* d = (char*)ruu_rt_alloc((int64_t)(n + 1));
