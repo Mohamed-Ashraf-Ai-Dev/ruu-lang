@@ -1,0 +1,158 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// SentencePiece-style BPE for stories260K's Llama vocabulary, for plain UTF-8 text.
+import binio;
+import gguf;
+import unicode;
+
+pub struct Model {
+  words: Vec<string>,
+  scores: Vec<int64>,
+  slots: Vec<int64>,
+  bytes_to_id: Vec<int64>,
+  pub bos: int64,
+  pub eos: int64,
+  pub unknown: int64,
+  pub separator: int64,
+}
+
+fn key(word: string, n: int64) -> uint64 {
+  let h = string::hash(word, 1099511628211) % n;
+  return ((h + n) % n) as uint64;
+}
+
+fn lookup(m: &Model, word: string) -> int64 {
+  let n = m.slots.len();
+  var p = key(word, n as int64);
+  while m.slots[p] >= 0 {
+    let i = m.slots[p];
+    if m.words[i as uint64] == word { return i; }
+    p = (p + 1) % n;
+  }
+  return -1;
+}
+
+fn array_start(data: bytes, e: &gguf::Entry, typ: int64, count: uint64) -> Result<uint64> {
+  if e.kind != 9 || e.start > e.end || e.end > binary::len(data) || e.end - e.start != 12 + count * 4 {
+    return core::err("spm::metadata", "wrong numeric array length");
+  }
+  if (binio::u32_le_at(data, e.start as int64) ?? -1) != typ ||
+     (binio::u64_le_at(data, (e.start + 4) as int64) ?? 0) != count {
+    return core::err("spm::metadata", "wrong numeric array type or count");
+  }
+  return core::ok(e.start + 12);
+}
+
+fn special(data: bytes, h: &gguf::Header, name: string, count: uint64) -> Result<int64> {
+  let entry_id = gguf::find_metadata(h, name);
+  if entry_id == none { return core::ok(-1); }
+  let id = gguf::metadata_u32(data, &h.metadata[entry_id ?? 0])?;
+  // GGUF writes the absent ID as UINT32_MAX; the sample uses it for separator/padding.
+  if id == 4294967295 { return core::ok(-1); }
+  if id < 0 || (id as uint64) >= count { return core::err("spm::special", "special token outside the vocabulary"); }
+  return core::ok(id);
+}
+
+pub fn load(data: bytes, h: &gguf::Header) -> Result<Model> {
+  let family = gguf::find_metadata(h, "tokenizer.ggml.model");
+  let tokens = gguf::find_metadata(h, "tokenizer.ggml.tokens");
+  let scores_at = gguf::find_metadata(h, "tokenizer.ggml.scores");
+  let types_at = gguf::find_metadata(h, "tokenizer.ggml.token_type");
+  if family == none || tokens == none || scores_at == none || types_at == none {
+    return core::err("spm::metadata", "missing tokenizer model, tokens, scores or types");
+  }
+  let name = gguf::metadata_string(data, &h.metadata[family ?? 0])?;
+  if name != "llama" { return core::err("spm::model", "only the stories260K Llama tokenizer is supported"); }
+  // The sample uses defaults. Reject overrides rather than silently tokenizing them incorrectly.
+  if gguf::find_metadata(h, "tokenizer.ggml.add_space_prefix") != none ||
+     gguf::find_metadata(h, "tokenizer.ggml.remove_extra_whitespaces") != none ||
+     gguf::find_metadata(h, "tokenizer.ggml.add_bos_token") != none ||
+     gguf::find_metadata(h, "tokenizer.ggml.add_eos_token") != none ||
+     gguf::find_metadata(h, "tokenizer.ggml.pre") != none {
+    return core::err("spm::model", "non-default tokenization options are not supported");
+  }
+  var words = gguf::string_array(data, &h.metadata[tokens ?? 0])?;
+  let count = gguf::remaining_strings(&words);
+  if count < 256 || count > 262144 { return core::err("spm::limit", "unsupported vocabulary size"); }
+  let si = array_start(data, &h.metadata[scores_at ?? 0], 6, count)?;
+  let ti = array_start(data, &h.metadata[types_at ?? 0], 5, count)?;
+  let bos = special(data, h, "tokenizer.ggml.bos_token_id", count)?;
+  let eos = special(data, h, "tokenizer.ggml.eos_token_id", count)?;
+  let unk = special(data, h, "tokenizer.ggml.unknown_token_id", count)?;
+  // The serialized key is misspelled by GGUF and llama.cpp; do not correct it.
+  let sep = special(data, h, "tokenizer.ggml.seperator_token_id", count)?;
+  if bos < 0 || eos < 0 || unk < 0 { return core::err("spm::special", "model requires BOS, EOS and unknown tokens"); }
+  let capacity = count * 2 + 1;
+  var slots: Vec<int64> = Vec::new();
+  for i in 0..capacity { slots.push(-1); }
+  var m = Model { words: Vec::new(), scores: Vec::new(), slots: slots, bytes_to_id: Vec::new(), bos: bos, eos: eos, unknown: unk, separator: sep };
+  for i in 0..count {
+    let word = (gguf::next_string(data, &mut words)?) ?? "";
+    if word == "" || lookup(&m, word) >= 0 { return core::err("spm::token", "empty or duplicate vocabulary token"); }
+    let bits = binio::u32_le_at(data, (si + i * 4) as int64) ?? 0;
+    // Order finite IEEE-754 binary32 scores by sign and magnitude, without rounding or casts.
+    let magnitude = bits % 2147483648;
+    if magnitude >= 2139095040 { return core::err("spm::score", "non-finite merge score"); }
+    var score = magnitude;
+    if bits >= 2147483648 { score = -magnitude; }
+    let kind = binio::u32_le_at(data, (ti + i * 4) as int64) ?? 0;
+    if kind < 1 || kind > 6 { return core::err("spm::token", "unsupported vocabulary token type"); }
+    var p = key(word, capacity as int64);
+    while m.slots[p] >= 0 { p = (p + 1) % capacity; }
+    m.slots[p] = i as int64;
+    m.words.push(word);
+    m.scores.push(score);
+  }
+  let hex = "0123456789ABCDEF";
+  for i in 0..256 {
+    let hi = (i / 16) as uint64;
+    let lo = (i % 16) as uint64;
+    let a = string::slice(hex, hi, hi + 1)?;
+    let b = string::slice(hex, lo, lo + 1)?;
+    let id = lookup(&m, "<0x" + a + b + ">");
+    if id < 0 { return core::err("spm::token", "model does not cover all fallback bytes"); }
+    m.bytes_to_id.push(id);
+  }
+  return core::ok(m);
+}
+
+pub fn encode(m: &Model, text: string, add_bos: bool) -> Result<Vec<int64>> {
+  if string::byte_len(text) > 4096 { return core::err("spm::limit", "prompt exceeds 4096 bytes"); }
+  var ids: Vec<int64> = Vec::new();
+  if add_bos { ids.push(m.bos); }
+  if text == "" { return core::ok(ids); }
+  let cps = unicode::code_points("▁" + string::replace_all(text, " ", "▁"));
+  var symbols: Vec<string> = Vec::new();
+  for i in 0..cps.len() { symbols.push(unicode::from_code_point(cps[i])); }
+  // Globally strongest adjacent pair first; on a tie keep the leftmost pair.
+  while symbols.len() >= 2 {
+    var best: int64 = -1;
+    var index: uint64 = 0;
+    for i in 0..(symbols.len() - 1) {
+      let id = lookup(m, symbols[i] + symbols[i + 1]);
+      if id >= 0 && (best < 0 || m.scores[id as uint64] > m.scores[best as uint64]) {
+        best = id;
+        index = i;
+      }
+    }
+    if best < 0 { break; }
+    var merged: Vec<string> = Vec::new();
+    var i: uint64 = 0;
+    while i < symbols.len() {
+      if i == index { merged.push(m.words[best as uint64]); i += 2; }
+      else { merged.push(symbols[i]); i += 1; }
+    }
+    symbols = merged;
+  }
+  for i in 0..symbols.len() {
+    let id = lookup(m, symbols[i]);
+    if id >= 0 { ids.push(id); }
+    else {
+      let raw = binary::from_utf8(symbols[i]);
+      for j in 0..binary::len(raw) {
+        let byte = binary::get(raw, j)?;
+        ids.push(m.bytes_to_id[byte as uint64]);
+      }
+    }
+  }
+  return core::ok(ids);
+}
