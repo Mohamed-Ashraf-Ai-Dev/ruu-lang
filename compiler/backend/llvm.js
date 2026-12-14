@@ -6952,8 +6952,15 @@ export class Generator {
       if (deep && slotTy.k === 'opt' && (isAggType(slotTy.inner) || isVecTy(slotTy.inner))) throw new BackendRefusal('clone of an optional holding an aggregate is not in the llvm backend yet');
       if (deep && slotTy.k === 'opt' && containsBareDyn(slotTy.inner)) throw new BackendRefusal('clone of an optional holding a trait object is not in the llvm backend yet');
       if (enumPayload && blockPrim(slotTy)) {
+        // A string is NUL-terminated and a BYTES block is length-prefixed: an i64 length at offset
+        // 0 and the bytes at offset 8. str_dup on a bytes block copies from the block's START, so it
+        // copies the LENGTH WORD as if it were text - the copy keeps the right length (the first
+        // byte of the length word, the rest zero) and holds ZERO bytes. That is a wrong value, not a
+        // crash: binary_all printed "ok 000000" where the interpreter prints "ok 00ff15". The
+        // length-aware copy is the one the crypto surface already uses.
         const dup = f.reg();
-        f.ins(`  ${dup} = call ptr @ruu_rt_str_dup(ptr ${val})`);
+        const copyFn = slotTy.name === 'bytes' ? 'ruu_std_crypto_copy_block' : 'ruu_rt_str_dup';
+        f.ins(`  ${dup} = call ptr @${copyFn}(ptr ${val})`);
         const dupAddr = f.reg();
         f.ins(`  ${dupAddr} = getelementptr i8, ptr %out, i64 ${offset * 8}`);
         f.ins(`  store ptr ${dup}, ptr ${dupAddr}`);
