@@ -49,6 +49,10 @@ jobs:
           sha256sum "$RUNNER_TEMP/classes.dex" | tee "$RUNNER_TEMP/sha.txt"
           sha256sum compiler/backend/apk/wrapper/classes.dex
 
+      # REQUIRED, not a report: the difference between a committed dex and a fresh build of the
+      # same Java is the failure this workflow exists to catch. Reporting it and exiting 0 made a
+      # green run that meant nothing - on 2026-12-14 a run at 488e3797 printed a 924-byte
+      # difference and still passed.
       - name: Compare with the committed dex
         run: |
           set -euo pipefail
@@ -60,7 +64,8 @@ jobs:
           if cmp -s "$RUNNER_TEMP/classes.dex" "$committed"; then
             echo "VERDICT: the committed dex is byte-identical to a fresh build on this runner"
           else
-            echo "VERDICT: the committed dex differs from a fresh build on this runner ($(stat -c %s "$committed") B committed, $(stat -c %s "$RUNNER_TEMP/classes.dex") B fresh); d8 is not byte-stable across toolchain versions"
+            echo "::error::the committed dex is not the dex this tree builds: $(stat -c %s "$committed") B committed, $(stat -c %s "$RUNNER_TEMP/classes.dex") B fresh, from the same Java. A dex the repo cannot reproduce silently ignores the next Java edit, so this is a failure and not a report. Commit the fresh build from this run's wrapper-dex artifact."
+            exit 1
           fi
 
 
