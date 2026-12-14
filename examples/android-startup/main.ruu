@@ -229,6 +229,8 @@ fn selftest() {
   st_eq("pid_plain", 99, stat_pid("99 (plain) S 1 99 99 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 4242 1234567 100 0"));
   st_eq("pid_comm_with_space", 1307, stat_pid("1307 (foo) bar) S 1 1307 1307 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 28222 1234567 100 0"));
   st_eq("pid_empty", -1, stat_pid(""));
+  // A known answer added here has to be added to the count pinned in tests/android_startup.test.js,
+  // which holds it so a case cannot silently disappear. Two places, and the test says so too.
   print("startup selftest pass=" + to_string(st_pass) + " fail=" + to_string(st_fail));
 }
 
