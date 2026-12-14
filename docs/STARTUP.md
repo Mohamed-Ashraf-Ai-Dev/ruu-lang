@@ -97,29 +97,47 @@ page is built against, so the run refuses to report one unless every one of thes
 The parser's known answers run on every launch, after the measurement has already been printed, so
 the test cannot move the number it is testing.
 
-## The bar
+## The bars
 
-`STARTUP_BAR_MS` in `.github/workflows/android-startup.yml`. It is in the workflow and not in this
-page on purpose: moving it is then a change with a diff, reviewed like any other.
+Two bars, because the total here is two things.
 
-**The bar today is 2450 ms, set from the first measurement rather than guessed.** Run 49252239872
-(PR #248, head 6dfcb587, API 30, x86_64, `google_apis`) measured `cold_start_ms=1961` on its first
-cold run, and 1961 x 1.25 = 2451.
+On the run that first produced a number (49252239872, PR #248, head 6dfcb587, API 30, x86_64,
+`google_apis`), `cold_start_ms=1961` split like this:
 
-**That number is mostly the emulator, and the line says so.** On that run the split was
-`wait_ms=846` (surface wait plus the first `ruu_gfx_ready()`, which brings EGL up), `blit_ms=368`,
-`swap_ms=477`, and `draw_ms=1`. The language drew the frame in one millisecond; SwiftShader spent
-about 1.7 s getting ready to show it. So this bar is a ceiling on an emulator number. It catches a
-real regression in the startup path, and it cannot tell you what a phone does - for that the same
-APK has to be run on one.
+| field | ms | what it is |
+| --- | --- | --- |
+| `pre_main_ms` | 516 | fork to `main()`: ART, `System.loadLibrary("program")`, JNI, the wrapper's surface |
+| `wait_ms` | 599 | `main()` to the first instant the program can draw: the surface wait plus the first `ruu_gfx_ready()`, which brings EGL up |
+| `draw_ms` | 1 | the program's own frame: canvas allocation, clear, four bars |
+| `blit_ms` | 368 | the first upload of the canvas |
+| `swap_ms` | 477 | the first present |
 
-**It tightens, and that is not optional.** Once three runs of this workflow are recorded, the bar
-becomes the highest of their medians x 1.25, with the run ids written in the workflow beside the
-number. A bar that is never re-derived from measurement is a bar that proves nothing.
+So 1444 ms of that total was SwiftShader getting ready to display a frame the language drew in one
+millisecond. A tight bar on the total would go red on the rasteriser's variance; a loose bar on the
+total cannot see the language regress by a second inside a ceiling of two. Hence:
 
-**It moves only with evidence.** Raising it needs a recorded run id, the number that run measured,
-and a reason that is not "the machine was busy". Lowering it needs a run that came in under the new
-value. The rule is the same one the leak gate uses: a number changes when a measurement says so.
+| bar | value | derived from | what it catches |
+| --- | --- | --- | --- |
+| total ceiling, `STARTUP_BAR_MS` | 2450 ms | 1961 x 1.25 | a catastrophe: the whole cold start doubling |
+| language bar, `STARTUP_LANG_BAR_MS` | 650 ms | 517 x 1.25, where 517 = `pre_main_ms` 516 + `draw_ms` 1 | a regression in our own work: the library, the engine, the program's first frame |
+
+`lang_ms = pre_main_ms + draw_ms` is the language's own share, and the line carries it as its own
+field so neither the driver nor a reader has to subtract it out of a sentence. The driver checks that
+the line's arithmetic holds (`lang_ms == pre_main_ms + draw_ms`) before it judges anything.
+
+**Both bars have been made to go red for their own reason**, because a bar that has never failed is
+the same defect as a fixture that cannot fail. `tests/emu_startup_driver.test.js` drives the driver
+with two runs built for exactly this:
+
+- the language's own work regresses to 1202 ms while the total stays at 2200 ms: the language bar
+  goes red and the total ceiling stays green, which is the case a single ceiling would miss;
+- the total goes to 2600 ms while the language share stays at 502 ms: the ceiling goes red and the
+  language bar stays green, so the two are not the same check wearing two names.
+
+**They are provisional in one specific way.** Each is one measurement x 1.25. Once three medians
+exist, each is re-derived from the highest of those medians, with the run ids written in the
+workflow beside the number. A bar that is never re-derived from measurement is a bar that proves
+nothing.
 
 ## What runs it
 

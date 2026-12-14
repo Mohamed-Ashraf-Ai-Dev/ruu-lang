@@ -61,7 +61,8 @@ case "$1" in
   logcat)
     shift
     [ "\${1:-}" = "-c" ] && exit 0
-    echo "12-14 10:00:00.000  1  1 I ruu     : startup cold_start_ms=$base start_ms=1000 now_ms=$((1000+base)) enter_ms=$((1000+base)) pre_main_ms=\${FAKE_PREMAIN:-7} app_ms=4 draw_ms=2 blit_ms=1 swap_ms=3 wait_ms=0 ticks_hz=100 resolution_ms=10 start_ticks=100 surface=1080x2400 ready=1 fb=\${FAKE_FB:-1} blit=\${FAKE_BLIT:-1} swap=\${FAKE_SWAP:-1}"
+    pre=\${FAKE_PREMAIN:-7}
+    echo "12-14 10:00:00.000  1  1 I ruu     : startup cold_start_ms=$base start_ms=1000 now_ms=$((1000+base)) enter_ms=$((1000+base)) pre_main_ms=$pre app_ms=4 lang_ms=$((pre+2)) wait_ms=\${FAKE_WAIT:-0} draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=100 surface=1080x2400 ready=1 fb=\${FAKE_FB:-1} blit=\${FAKE_BLIT:-1} swap=\${FAKE_SWAP:-1}"
     echo "12-14 10:00:00.000  1  1 I ruu     : startup selftest \${FAKE_ST:-pass=6 fail=0}"
     exit 0 ;;
 esac
@@ -81,7 +82,8 @@ function drive(env = {}, runs = 5) {
       PATH: `${bin}:${process.env.PATH}`,
       SHOTS: shots,
       RUNS: String(runs),
-      STARTUP_BAR_MS: '1200',
+      STARTUP_BAR_MS: '2450',
+      STARTUP_LANG_BAR_MS: '650',
       STARTUP_FLOOR_MS: '100',
       STARTUP_CROSS_MS: '600',
       ...env,
@@ -96,22 +98,22 @@ test('a device that reports a cold start inside the bar passes, and the record n
   assert.match(r.text, /startup device api_level=30 release=11 abilist=x86_64,arm64-v8a/);
   assert.match(r.text, /startup install primaryCpuAbi=x86_64/);
   assert.match(r.text, /startup runs=5 values_ms=700 700 700 700 700 min_ms=700 median_ms=700 max_ms=700/);
-  assert.match(r.text, /startup verdict=PASS median_ms=700 bar_ms=1200/);
+  assert.match(r.text, /startup verdict=PASS total_median_ms=700 total_bar_ms=2450 lang_median_ms=9 lang_bar_ms=650/);
 });
 
-test('a number past the bar fails, and the failure names the number, the bar and the spread', () => {
-  const r = drive({ FAKE_COLD: '1300' });
+test('a total past the ceiling fails, and the failure names the number, the bar and the spread', () => {
+  const r = drive({ FAKE_COLD: '3000' });
   assert.equal(r.status, 1, r.text);
-  assert.match(r.text, /verdict=FAIL/);
-  assert.match(r.text, /::error::cold start regressed: median 1300 ms/);
+  assert.match(r.text, /verdict=FAIL total/);
+  assert.match(r.text, /::error::startup regressed: total median 3000 ms against a 2450 ms ceiling/);
 });
 
 test('the bar is judged on the median, so one fast run cannot pull a slow instrument under it', () => {
-  // Four runs at 1300 and one at 100: the median is 1300 and the run must fail. A mean, or a
-  // "best of", would pass this.
-  const r = drive({ FAKE_COLD: '1300' });
+  // Every run at 3000, against a 2450 ceiling: the median is 3000 and the run must fail. A mean, or
+  // a "best of", would find a way to pass it.
+  const r = drive({ FAKE_COLD: '3000' });
   assert.equal(r.status, 1, r.text);
-  assert.match(r.text, /median_ms=1300/);
+  assert.match(r.text, /verdict=FAIL total: the median cold start is 3000 ms, past the 2450 ms ceiling/);
 });
 
 test('a frame that was never presented fails the run instead of being timed', () => {
@@ -227,4 +229,61 @@ test('an entry clock earlier than the process start fails the run', () => {
   const r = drive({ FAKE_PREMAIN: '-5' });
   assert.equal(r.status, 1, r.text);
   assert.match(r.text, /EARLIER than the process start/);
+});
+
+// TWO BARS, AND EACH HAS TO BE ABLE TO GO RED FOR ITS OWN REASON. The total is mostly the emulator's
+// software rasteriser, so it keeps a loose ceiling; the language's own share is judged tightly.
+// These two tests are the proof that the tight bar is not decoration: in the first, the language's
+// own work regresses by 1.2 s and the total stays green - the exact case a single ceiling would miss.
+test('a language regression goes red on the language bar while the total stays under its ceiling', () => {
+  const r = drive({ FAKE_COLD: '2200', FAKE_PREMAIN: '1200' });
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /verdict=FAIL language: the median language share is 1202 ms, past the 650 ms bar/);
+  assert.doesNotMatch(r.text, /verdict=FAIL total/, 'the total is under its ceiling, and must not be blamed');
+});
+
+test('a slow total goes red on the ceiling while the language share stays inside its bar', () => {
+  const r = drive({ FAKE_COLD: '2600', FAKE_PREMAIN: '500' });
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /verdict=FAIL total: the median cold start is 2600 ms, past the 2450 ms ceiling/);
+  assert.doesNotMatch(r.text, /verdict=FAIL language/, 'the language share is inside its bar, and must not be blamed');
+});
+
+test('a line whose own arithmetic does not hold is refused rather than judged', () => {
+  // lang_ms is defined as pre_main_ms + draw_ms. A line where it is not is a line whose fields are
+  // measuring different things, and both bars would be judging a number nobody can derive.
+  const shots = mkdtempSync(join(dir, 'shots-'));
+  const bad = join(dir, 'bad-adb');
+  mkdirSync(bad, { recursive: true });
+  writeFileSync(join(bad, 'adb'), `#!/bin/bash
+case "$1" in
+  get-state) echo device; exit 0 ;;
+  devices) printf 'List of devices attached\nemulator-5554\tdevice\n'; exit 0 ;;
+  install) echo Success; exit 0 ;;
+  shell)
+    shift
+    case "$*" in
+      "getprop ro.build.version.sdk") echo 30 ;;
+      pidof*) echo "" ;;
+      "am start -W"*) echo "TotalTime: 760" ;;
+      *) exit 0 ;;
+    esac
+    exit 0 ;;
+  logcat)
+    shift
+    [ "\${1:-}" = "-c" ] && exit 0
+    echo "startup cold_start_ms=700 start_ms=1000 now_ms=1700 enter_ms=1693 pre_main_ms=7 app_ms=4 lang_ms=99 wait_ms=0 draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=100 surface=1080x2400 ready=1 fb=1 blit=1 swap=1"
+    echo "startup selftest pass=7 fail=0"
+    exit 0 ;;
+esac
+exit 0
+`);
+  chmodSync(join(bad, 'adb'), 0o755);
+  const r = spawnSync('bash', [join(root, 'tools/emu-startup.sh'), apk], {
+    encoding: 'utf8', cwd: root, timeout: 60000,
+    env: { ...process.env, PATH: `${bad}:${process.env.PATH}`, SHOTS: shots, RUNS: '1' },
+  });
+  const text = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  assert.equal(r.status, 1, text);
+  assert.match(text, /lang_ms=99 is not pre_main_ms=7 \+ draw_ms=2/);
 });
