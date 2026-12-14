@@ -101,3 +101,20 @@ test('bionic: the same C source built for the host runs through the binding', { 
   // strlen("7abc") = 4, isdigit('7') = 1, buf[0] = '7' so the last term is 1: 6.
   assert.equal(r.stdout.trim(), '6');
 });
+
+test('bionic: every header in the set is self-contained, compiled alone', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  // The probe above includes every name in one file, which tests the set as a UNIT - and a unit
+  // passes as long as some order works. Two headers were already relying on that: sys/stat.h needed
+  // <time.h> for struct timespec and utime.h needed it for time_t, and both only ever worked because
+  // a caller happened to reach <time.h> first. A library that includes one of them first is the
+  // ordinary case, not an exotic one, so the property that matters is per header: this compiles each
+  // one ALONE, and a header that needs another has to say so itself.
+  const broken = [];
+  for (const name of NAMES) {
+    const c = join(dir, `alone-${name.replace(/[^A-Za-z0-9]/g, '_')}.c`);
+    writeFileSync(c, `#include <${name}>\nint bionic_alone_${name.replace(/[^A-Za-z0-9]/g, '_')}(void) { return 0; }\n`);
+    const r = spawnSync(ZIG, ['cc', '-target', 'aarch64-linux-android', '-ffreestanding', '-fno-sanitize=undefined', '-isystem', include, '-c', c, '-o', c + '.o'], { encoding: 'utf8' });
+    if (r.status !== 0) broken.push(`${name}: ${(r.stderr || '').split('\n').filter((l) => /error:/.test(l)).slice(0, 2).join(' | ')}`);
+  }
+  assert.deepEqual(broken, [], `\n${broken.join('\n')}\n`);
+});
