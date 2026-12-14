@@ -90,3 +90,49 @@ for (const name of caseFiles) {
     assert.equal(i.out, expected.map((l) => l + '\n').join(''), `${name} prints what its header says`);
   });
 }
+
+// THE DEPTH CASES, and they are the reason the fact is computed to a fixed point rather than read in
+// one frame. Both were ACCEPTED before the fixed point and both printed a freed block read back as a
+// number on llvm, where the interpreter printed 41: depth 2 printed 140401539282496 and depth 3
+// printed 140222891283984, exit 0 both, check exit 0 both. A crash-shaped test would have passed on
+// either of them, which is why these assert the refusal and not a crash.
+const DEPTH2 = `struct P { n: int32 }
+fn store(v: &mut Vec<&P>, r: &P) { v.push(r); }
+fn keep(p: P, out: &mut Vec<&P>) { store(out, &p); }
+fn main() {
+  var v: Vec<&P> = Vec::new();
+  let p = P { n: 41 };
+  keep(p, &mut v);
+  print(to_string(v.len()));
+  let r = v[0];
+  print(to_string(r.n));
+}
+`;
+
+const DEPTH3 = `struct P { n: int32 }
+fn sink(v: &mut Vec<&P>, r: &P) { v.push(r); }
+fn store(v: &mut Vec<&P>, r: &P) { sink(v, r); }
+fn keep(p: P, out: &mut Vec<&P>) { store(out, &p); }
+fn main() {
+  var v: Vec<&P> = Vec::new();
+  let p = P { n: 41 };
+  keep(p, &mut v);
+  print(to_string(v.len()));
+  let r = v[0];
+  print(to_string(r.n));
+}
+`;
+
+for (const [label, src, line] of [
+  ['two frames', DEPTH2, 3],
+  ['three frames', DEPTH3, 4],
+]) {
+  test(`a borrow handed through ${label} to a callee that stores it is refused at the hand-off`, () => {
+    const r = checkSource(src);
+    const d = r.diagnostics.filter((x) => x.code === 'E0703');
+    assert.equal(d.length, 1, `expected one E0703, got ${JSON.stringify(r.diagnostics)}`);
+    assert.match(d[0].message, /cannot hand a reference to 'p' to 'store'/);
+    // Located at the hand-off in the frame that owns the value, not at the push two frames down.
+    assert.equal(d[0].line, line, `located at the hand-off: ${JSON.stringify(d[0])}`);
+  });
+}

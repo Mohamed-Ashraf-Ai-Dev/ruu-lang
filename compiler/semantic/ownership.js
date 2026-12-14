@@ -140,6 +140,7 @@ export class Ownership {
 
   // ---- driver ----
   program(program) {
+    this.storingRefParams = computeStoringRefParams(program);
     for (const it of program.items) {
       if(it.type==='GlobalVar')this.fn({params:[],body:{type:'Block',stmts:[{type:'Let',name:'$global_init',init:it.value}],tail:null}});
       else if (it.type === 'Fn') this.fn(it);
@@ -1290,6 +1291,25 @@ export class Ownership {
     }
     this.expr(c, false);
     for (const a of e.args) this.expr(a, true);
+    // A callee that stores its reference parameter outlives this frame, so a reference to a value
+    // THIS call owns may not be handed to it. The fact is per callee and computed to a fixed point,
+    // so a chain of any depth is refused at the first hand-off, which is where the borrow is made.
+    if (c.type === 'Path' && Array.isArray(e.args)) {
+      const segs = c.resolvedSegs ?? c.segments;
+      const stored = this.storingRefParams?.get(segs.join('::')) ?? (segs.length === 1 ? this.storingRefParams?.get(segs[0]) : null);
+      if (stored && stored.size) {
+        e.args.forEach((a, j) => {
+          if (!stored.has(j)) return;
+          const bare = a && a.type === 'Borrow' ? a.operand : a;
+          if (!bare || bare.type !== 'Path' || bare.segments?.length !== 1) return;
+          const b = this.locals.get(bare.segments[0]);
+          if (!b || !b.isParam || b.isRef) return;
+          this.report('E0703',
+            `cannot hand a reference to '${bare.segments[0]}' to '${segs.join('::')}', which stores it in a container: it is a parameter this call owns, so it dies when the call returns and the container would hold a dead reference`,
+            a);
+        });
+      }
+    }
   }
 }
 
@@ -1298,6 +1318,65 @@ export class Ownership {
 // The expression kinds each visitor dispatches. A kind in neither set and not a literal stops
 // the compiler in unhandledKind instead of being skipped silently.
 const READ_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Await', 'Binary', 'Block', 'Borrow', 'Call', 'Cast', 'Closure', 'Field', 'If', 'Index', 'Interp', 'Match', 'Old', 'OptRecv', 'OptionalField', 'Paren', 'Path', 'Range', 'StructLit', 'Try', 'TupleLit', 'Unary', 'UnsafeBlock']);
+// WHICH REFERENCE PARAMETERS A FUNCTION STORES, to a fixed point. A reference handed to a callee
+// that pushes it into a container outlives the frame that borrowed it, so the caller has to know
+// the answer for its callee before it can refuse anything - and a callee may itself hand the
+// reference on. The answer therefore grows until it stops growing, the way markDropParams computes
+// which struct parameters a function frees. The condition in one place could not see past the first
+// frame: measured on llvm, `store(v, r) { v.push(r) }` called as `store(out, &p)` from a function
+// whose `p` is a by-value parameter printed 140401539282496 where the interpreter printed 41, and a
+// third frame printed 140222891283984 - three different garbage values from three builds of the
+// same program, all accepted at check time.
+function paramIndexOf(a, names) {
+  let x = a && a.type === 'Borrow' ? a.operand : a;
+  while (x && x.type === 'Paren') x = x.expr;
+  if (!x || x.type !== 'Path' || x.segments?.length !== 1) return -1;
+  return names.indexOf(x.segments[0]);
+}
+
+function computeStoringRefParams(program) {
+  const fns = new Map();
+  for (const it of program.items) {
+    if (it.type === 'Fn' && it.body) fns.set(it.name, it);
+    else if (it.type === 'Impl') {
+      for (const m of it.methods) {
+        if (!m.body) continue;
+        const owner = it.targetTy?.name ?? it.target;
+        fns.set(owner ? `${owner}::${m.name}` : m.name, m);
+      }
+    }
+  }
+  const stores = new Map([...fns.keys()].map((k) => [k, new Set()]));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [key, f] of fns) {
+      const names = (f.params ?? []).map((p) => p.name);
+      const refParam = (i) => i >= 0 && names[i] !== 'self' && isRefNode(f.params[i]);
+      const set = stores.get(key);
+      const mark = (i) => { if (refParam(i) && !set.has(i)) { set.add(i); changed = true; } };
+      const seen = new Set();
+      const visit = (n) => {
+        if (!n || typeof n !== 'object' || seen.has(n)) return;
+        seen.add(n);
+        if (Array.isArray(n)) { for (const x of n) visit(x); return; }
+        const mname = n.name ?? (n.callee && n.callee.type === 'Field' ? n.callee.name : null);
+        if (mname && STORING_METHODS.has(mname) && Array.isArray(n.args)) for (const a of n.args) mark(paramIndexOf(a, names));
+        if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.args)) {
+          const segs = n.callee.resolvedSegs ?? n.callee.segments;
+          const callee = stores.get(segs.join('::')) ?? (segs.length === 1 ? stores.get(segs[0]) : null);
+          if (callee && callee.size) n.args.forEach((a, j) => { if (callee.has(j)) mark(paramIndexOf(a, names)); });
+        }
+        for (const [k, v] of Object.entries(n)) {
+          if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+          if (v && typeof v === 'object') visit(v);
+        }
+      };
+      visit(f.body);
+    }
+  }
+  return stores;
+}
+
 // Container methods that STORE the argument they are given. A reference stored through one of
 // these outlives the call, so it may not point at a value the call owns (see `call`).
 const STORING_METHODS = new Set(['push', 'insert', 'append']);
