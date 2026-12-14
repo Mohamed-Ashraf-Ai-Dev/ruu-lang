@@ -1,6 +1,7 @@
-// THE REMAINING HOLE, recorded rather than fixed: the borrow and the destination reach a helper
-// together, and the pass does not follow a store through another function's parameters. llvm
-// segfaults on this today; the test asserts the current answer so closing the hole updates it.
+// A HOLE THAT WAS FILLED: the borrow and the destination reach a helper together. Until 14 Dec the
+// pass did not follow a store through another function's parameters, so this compiled and llvm read
+// freed memory. The fixed-point pass over which reference parameters a function stores refuses it
+// now, and tests/borrow_into_ref_param.test.js asserts that refusal by its message.
 struct P { n: int64, xs: [float64; 8] }
 fn stash(p: &P, o: &mut Vec<&P>) { o.push(p); }
 fn keep(p: P, out: &mut Vec<&P>) { stash(&p, out); }
