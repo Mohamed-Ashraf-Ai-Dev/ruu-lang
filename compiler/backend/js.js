@@ -1511,32 +1511,45 @@ class Generator {
   }
 
   // A reference to a place, as the runtime models it.
+  // A reference object, carrying the value's own type name when the value is a primitive.
+  // A struct or an enum carries its name on the value itself ($s / $e), so tagOf reads the tag a
+  // trait object dispatches on straight off it. A primitive carries nothing: `&7` used as a
+  // `&Show` reached R.dynCall with no tag, found no row, and trapped at run time with
+  // "[internal] no implementation of 'show' for 'this value'" in a program the checker accepted
+  // (the by-value form of the same program is refused, E0602, for exactly this reason). The name
+  // is emitted here, so the vtable row the backend already builds - `Show|int32` - is the row the
+  // call finds.
+  refOf(get, set, ty) {
+    const tag = ty && ty.k === 'prim' ? typeName(ty) : null;
+    return tag ? `R.ref(${get}, ${set}, ${JSON.stringify(tag)})` : `R.ref(${get}, ${set})`;
+  }
+
   lend(n) {
     if (n.type === 'Path') {
       const hit = this.scope.get(n.segments[0]);
       if (hit && hit.ref) return hit.id;
       const v = this.place(n);
-      return `R.ref(() => ${v}, ($x) => { ${v} = $x; })`;
+      return this.refOf(`() => ${v}`, `($x) => { ${v} = $x; }`, n.ty);
     }
     if (n.type === 'Field') {
       const obj = n.object.ty && n.object.ty.k === 'ref' ? `R.deref(${this.expr(n.object)})` : this.expr(n.object);
       const get = `${obj}${this.fieldKey(n)}`;
-      return `R.ref(() => ${get}, ($x) => { ${get} = $x; })`;
+      return this.refOf(`() => ${get}`, `($x) => { ${get} = $x; }`, n.ty);
     }
     if (n.type === 'Index') {
       const get = this.expr(n);
-      return `R.ref(() => ${get}, ($x) => { ${this.write(n, '$x')}; })`;
+      return this.refOf(`() => ${get}`, `($x) => { ${this.write(n, '$x')}; }`, n.ty);
     }
     if (n.type === 'Unary' && n.op === '*') return this.expr(n.operand);
     // `&5` or `&make()`: a reference to a temporary, which lives as long as the reference.
     const tmp = this.tmp('tmp');
-    return `(() => { let ${tmp} = ${this.expr(n)}; return R.ref(() => ${tmp}, ($x) => { ${tmp} = $x; }); })()`;
+    return `(() => { let ${tmp} = ${this.expr(n)}; return ${this.refOf(`() => ${tmp}`, `($x) => { ${tmp} = $x; }`, n.ty)}; })()`;
   }
 
   borrow(e) {
     if (e.operand.type === 'Path') {
       const v = this.place(e.operand);
-      return `R.ref(() => ${v}, ($x) => { ${v} = $x; })`;
+      return this.refOf(`() => ${v}`, `($x) => { ${v} = $x; }`, e.operand.ty);
     }
     return this.lend(e.operand);
   }
