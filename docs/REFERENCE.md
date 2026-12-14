@@ -489,7 +489,7 @@ fn main() { print(to_string(f() ?? 0)); }
 ```
 
 ```text
-1:27: error[E0100]: unknown name 'Some'
+1:27: error[E0100]: unknown name 'Some'; define it with `fn Some(...)`, import the module that provides it, or check the spelling
    |
  1 | fn f() -> ?int64 { return Some(1); }
    |                           ^

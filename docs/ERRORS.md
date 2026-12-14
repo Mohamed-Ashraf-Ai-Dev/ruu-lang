@@ -371,7 +371,6 @@ Messages:
 - `'to_string' takes one argument`
 - `core::ok takes one argument`
 - `expected ... argument(s), found ...`
-- `expected 1 argument(s), found ...`
 
 **What to do:** The call passes the wrong number of arguments: count the parameters in the declaration, including `&self` when you call a method as a function.
 
@@ -801,6 +800,7 @@ Emitted from: `compiler/semantic/checker.js`, `compiler/semantic/ownership.js`
 Messages:
 
 - `a global borrow requires a non-escaping leaf function with no closures or indirect calls`
+- `cannot store a borrow of '...' through '...': the borrow belongs to this call and the place it is stored in outlives the call`
 - `explicit references to module vars cannot escape; pass the global place directly to a borrowing function`
 - `module vars cannot store references`
 
