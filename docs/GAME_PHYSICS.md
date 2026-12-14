@@ -189,7 +189,10 @@ change the 36-body cliff, so it is a positional-stability question and not a spe
 Those cells are not a separate measurement: they are the detail lines
 `tests/game/physics_stack.ruu` prints on 849dbdf5 (`node bin/ruu.js build tests/game/physics_stack.ruu
 --backend=js`), eleven rows, `FAILS 0`, so this table and the fixture read the same run. The
-sixteen-box cells were re-measured on 425564d9 and are identical. An earlier version of this table
+sixteen-box cells were re-measured on 425564d9 and are identical. Every cell was read again on
+the re-cut tree `a0cca276` after main moved past 425564d9, and all eleven detail lines are identical
+there too: main did not touch `compiler/stdruu/physics.ruu` between the two commits, so no cell in
+this table moved. An earlier version of this table
 said sixteen boxes topple at 10/4 (slide 12.8, angle 1.57), twenty slide 2.56 without sleeping, and
 twenty-four explode at 10/4 and stand at 16/8 (slide 0.96). The sixteen-box topple is real but it
 belongs to the tree before `d6057ecb` (adaptive velocity iterations per island): at `67bf09b6`, 900
@@ -730,21 +733,17 @@ one unit and returns nothing. That failure is silent - an empty result from a ca
 anything looks exactly like a cast that missed - so a probe that measures cast cost must assert its hit
 count before it measures anything.
 
-A cast returns `?RayHit`, and there is no `!= null` test for it: unwrap with `?? physics::no_ray()` and
-read the miss from `body == -1`. `no_ray()` is the same value in every place a cast can miss, so a caller
-that wants to tell a hit from a miss compares the body id, not the optional.
-
 `raycast_all` returns all of them, nearest first, as a
 `Vec<RayHit>`, and `raycast_all_mask` is the same with a layer mask: a shotgun pellet, a laser that
 passes through two enemies, a line of sight with several candidates. Both go through the same per-body
-A cast returns `?RayHit` and there is no `!= null` test: unwrap with `?? physics::no_ray()` and read the
-miss from `body == -1`. That is the form every fixture uses and it is not the form someone reaches for
-first - `if c != null` does not compile, which is a discoverability gap rather than a bug.
-
 test, so the first entry of `raycast_all` is exactly what `raycast` returns. Measured in
 `tests/game/physics_platform.ruu`: three boxes on layers 1, 2 and 4 with near faces at x 9, 19 and 29
 give three hits at 9.0, 19.0, 29.0 with bodies 0, 1 and 2, the first equal to what `raycast` returns,
 and mask 4 gives one hit at 29.0.
+
+A cast returns `?RayHit` and there is no `!= null` test: unwrap with `?? physics::no_ray()` and read the
+miss from `body == -1`. That is the form every fixture uses and it is not the form someone reaches for
+first - `if c != null` does not compile, which is a discoverability gap rather than a bug.
 
 The sort is an insertion sort with a strict comparison, so it is stable: two surfaces hit at the same
 fraction come back in body order, and the lower body id is first. "Nearest" at a tie is therefore
