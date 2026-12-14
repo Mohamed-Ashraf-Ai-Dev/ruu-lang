@@ -1,0 +1,66 @@
+// THE HANDOVER IS CONDITIONAL, AND THE FREE MUST COVER ITS COMPLEMENT.
+//
+// A struct local's block is freed by the callee it is handed to (`len_of` drops its parameter), so
+// the caller registers no free of its own. Two exits are then possible and they disagree:
+//   handover-then-tail  the handover RUNS and the function returns afterwards. The callee freed the
+//                       block; a free on the return path would free it twice.
+//   bypass-then-handover  an exit edge leaves BEFORE the handover. Nothing has freed the block, and
+//                       only the caller can.
+// One rule cannot serve both, which is why the fix registers the free as exit-only and marks it
+// consumed where the handover is emitted. This fixture is the guard on the FIRST case: with the
+// consumed mark missing, the tail return frees a block the callee already freed and the run aborts
+// under MALLOC_CHECK_=3.
+//
+// NOT A GATE ROW YET, on purpose: it is a crash guard, not a leak floor. Its row lands with the
+// exit-only registration it guards, because a floor written now would pin the leak the fix removes
+// and then have to move in the same commit - the re-pin churn we are clearing out, not adding to.
+// Baseline on step3/copy-and-release before the change (n=100000 and 200000, exact counter):
+//   handover-then-tail    2.00 blocks / 21.0 B per call, exit 0 under MALLOC_CHECK_=3
+//   bypass-then-handover  2.002 blocks / 21.02 B per call, exit 0 - the once-in-a-thousand bypass
+//                         path leaks one block, which is what the exit-only free is for
+struct Holder { s: string }
+
+fn make(s: string) -> Holder { return Holder { s: s }; }
+
+fn len_of(h: Holder) -> int64 { return len(h.s) as int64; }
+
+fn handover_then_tail(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let n = len_of(h);
+  // An exit edge AFTER the handover: it must not free the block a second time either.
+  if n < 0 { return -1; }
+  return n;
+}
+
+fn bypass_then_handover(i: int64) -> int64 {
+  let s = to_string(i) + "-owned";
+  let h = make(s);
+  let want = to_string(i) + "-owned";
+  // An exit edge BEFORE the handover, taken once in a thousand iterations so BOTH paths run in one
+  // process: the bypassing call must free the block, the other 999 must not, and a missing consumed
+  // mark aborts in the same run that the bypassing path would otherwise leak.
+  if h.s == want && i % 1000 == 0 { return -1; }
+  return len_of(h);
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let mode = a[0];
+  let n = string::parse_int(a[1])?;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  var bad: int64 = 0;
+  while i < n {
+    if mode == "handover-then-tail" {
+      let r = handover_then_tail(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    } else {
+      let r = bypass_then_handover(i);
+      if r < 0 { bad += 1; } else { acc += r; }
+    }
+    i += 1;
+  }
+  print("done " + mode + " " + to_string(n) + " bad " + to_string(bad));
+  return core::ok(());
+}
