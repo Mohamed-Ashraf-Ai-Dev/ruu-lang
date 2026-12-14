@@ -17,7 +17,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -93,27 +93,34 @@ test('a TODO the allowlist does not name fails the gate', () => {
   });
 });
 
-test('the tree todo entry names its test, and the gate passes that todo', () => {
-  const entry = readFileSync(ALLOW, 'utf8').split('\n').map((l) => l.trim())
-    .find((l) => l.startsWith('todo '))?.slice(5).split('  #')[0].trim();
-  assert.ok(entry, 'tests/skip-allowlist.txt carries the todo entry');
-  const source = readFileSync(join(ROOT, 'tests', 'gfx_two_canvases.test.js'), 'utf8');
-  assert.ok(source.includes(`test('${entry}'`), `the entry names a test that exists: ${entry}`);
-  withTempDir((dir) => {
-    const lane = tap(dir, entry, 'todo');
-    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: ALLOW });
+test('a todo the allowlist names passes the gate, and every entry in the tree names a test that exists', () => {
+  // The tree carries no todo entries today, so the mechanism is proved against a temporary allowlist:
+  // an entry naming the test, and the TAP for that test, and the gate lets it through. Then the
+  // tree's own entries (however many) are held to naming a test that exists, which is the half that
+  // catches a renamed test leaving its entry behind.
+  withAllowlist('todo a known-broken thing  # the item that owns it\n', (file, dir) => {
+    const lane = tap(dir, 'a known-broken thing', 'todo');
+    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: file });
     assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
     assert.match(r.stdout, /1 todo across 1 lane file\(s\), 1 named in tests\/skip-allowlist.txt/);
+    assert.match(r.stdout, /every todo is named there too, and no entry outlived its todo/);
   });
+  const entries = readFileSync(ALLOW, 'utf8').split('\n').map((l) => l.trim())
+    .filter((l) => l.startsWith('todo ')).map((l) => l.slice(5).split('  #')[0].trim());
+  const sources = readdirSync(join(ROOT, 'tests')).filter((f) => f.endsWith('.test.js'))
+    .map((f) => readFileSync(join(ROOT, 'tests', f), 'utf8')).join('\n');
+  for (const entry of entries) {
+    assert.ok(sources.includes(`test('${entry}'`), `the entry names a test that exists: ${entry}`);
+  }
 });
 
 test('an entry that outlives its todo fails the gate', () => {
-  withTempDir((dir) => {
-    const lane = tap(dir, 'two canvases each hold their own pixels', 'pass');
-    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: ALLOW });
+  withAllowlist('todo a defect that got fixed  # the item that owned it\n', (file, dir) => {
+    const lane = tap(dir, 'a defect that got fixed', 'pass');
+    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: file });
     assert.equal(r.status, 1, 'the defect is fixed and the entry stayed: that is a lie the gate must catch');
     assert.match(r.stderr, /outlived their todo/);
-    assert.match(r.stderr, /two canvases each hold their own pixels/);
+    assert.match(r.stderr, /a defect that got fixed/);
   });
 });
 
