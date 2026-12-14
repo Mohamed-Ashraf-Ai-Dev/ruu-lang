@@ -339,27 +339,65 @@ shot_when_present() { # shot_when_present <name> <what> <predicate...>
 # assertion is inverted to the true one - a stage that does not draw must leave the screen alone. If
 # the screen does change, that is a finding and it fails here. No picture is written, because a
 # picture nobody can tell apart from its predecessor is the thing being fixed.
+# A single capture cannot tell "this stage drew something" from "the screen was still moving when the
+# photograph was taken". Run 48251688482 failed "the screen changed during a stage that does not
+# draw" on main's own push at c8d608d4, while dispatch 48246577310 passed the same assertion at
+# dddefe52: two answers on similar trees, from a check that is supposed to be evidence. So the
+# comparison settles first - poll until two consecutive captures are byte-identical, bounded by a
+# stated count and a stated interval - and then compares THAT frame with the previous stage's
+# picture. An exhausted bound is a red that names the count, never a skip.
+NO_SHOT_POLLS=20
+NO_SHOT_POLL_SECONDS=1
+settle_screen() { # settle_screen: 0 when two consecutive captures match; sets SETTLE_POLLS and SETTLE_FRAME
+  local i=0 a="$OUT/.settle-a.png" b="$OUT/.settle-b.png"
+  SETTLE_POLLS=0
+  SETTLE_FRAME=""
+  mkdir -p "$OUT"
+  "$ADB" exec-out screencap -p > "$a" 2>/dev/null || true
+  while [ "$i" -lt "$NO_SHOT_POLLS" ]; do
+    i=$((i+1))
+    sleep "$NO_SHOT_POLL_SECONDS"
+    "$ADB" exec-out screencap -p > "$b" 2>/dev/null || true
+    if [ -s "$a" ] && [ -s "$b" ] && cmp -s "$a" "$b"; then
+      SETTLE_POLLS=$i
+      SETTLE_FRAME="$b"
+      rm -f "$a"
+      return 0
+    fi
+    mv "$b" "$a" 2>/dev/null || true
+  done
+  SETTLE_POLLS=$i
+  [ -s "$b" ] && SETTLE_FRAME="$b"
+  return 1
+}
+
 no_shot() { # no_shot <name> <why this stage cannot change the screen>
-  local name=$1 why=$2 prev probe
+  local name=$1 why=$2 prev settled prev_kept
   if [ "${CHECKS:-0}" -le "${SECTION_CHECKS:-0}" ]; then
     fail "shot $name: this stage has not recorded a verdict yet, so a screenshot now would be the previous stage's screen"
     return 0
   fi
   prev=$(ls "$OUT"/*.png 2>/dev/null | tail -1)
-  probe="$OUT/.probe.png"
-  "$ADB" exec-out screencap -p > "$probe" 2>/dev/null || true
-  if [ ! -s "$probe" ]; then
-    fail "shot $name: the screen could not be read, so whether this stage changed it is unknown"
-    rm -f "$probe"
+  if ! settle_screen; then
+    settled="$OUT/settle-$name.png"
+    [ -n "${SETTLE_FRAME:-}" ] && cp "$SETTLE_FRAME" "$settled" 2>/dev/null
+    prev_kept="$OUT/settle-$name-previous.png"
+    [ -n "$prev" ] && [ -s "$prev" ] && cp "$prev" "$prev_kept" 2>/dev/null
+    fail "shot $name: the screen did not settle in $NO_SHOT_POLLS poll(s) of ${NO_SHOT_POLL_SECONDS}s, so whether this stage changed it is unknown - the last frame is $(basename "$settled") and the previous stage's picture is $(basename "$prev_kept")"
+    rm -f "$OUT"/.settle-*.png
     return 0
   fi
-  if [ -n "$prev" ] && [ -s "$prev" ] && ! cmp -s "$probe" "$prev"; then
-    fail "shot $name: the screen changed during a stage that does not draw ($why), so this stage is putting something on the display that the check did not expect"
-    rm -f "$probe"
+  if [ -n "$prev" ] && [ -s "$prev" ] && ! cmp -s "$SETTLE_FRAME" "$prev"; then
+    settled="$OUT/settle-$name.png"
+    cp "$SETTLE_FRAME" "$settled" 2>/dev/null
+    prev_kept="$OUT/settle-$name-previous.png"
+    cp "$prev" "$prev_kept" 2>/dev/null
+    fail "shot $name: the screen changed during a stage that does not draw ($why) and settled in $SETTLE_POLLS poll(s), so this stage is putting something on the display that the check did not expect - the settled frame is $(basename "$settled") and the previous stage's picture is $(basename "$prev_kept")"
+    rm -f "$OUT"/.settle-*.png
     return 0
   fi
-  rm -f "$probe"
-  pass "shot $name: no screenshot, because $why - the screen is unchanged, and the answers above are this stage's evidence"
+  rm -f "$OUT"/.settle-*.png
+  pass "shot $name: no screenshot, because $why - the screen settled in $SETTLE_POLLS poll(s) and matched $(basename "${prev:-nothing}"), and the answers above are this stage's evidence"
 }
 
 want_check() { # want_check <name>: run this check at all?
