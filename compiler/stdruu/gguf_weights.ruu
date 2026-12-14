@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Bounded weight reads for the unquantized F32 stories260K model.
+import binio;
+import gguf;
+
+pub fn find(h: &gguf::Header, name: string) -> ?uint64 {
+  for i in 0..h.tensors.len() { if h.tensors[i].name == name { return i; } }
+  return none;
+}
+
+pub fn f32_bytes(path: string, h: &gguf::Header, index: uint64, limit: uint64) -> Result<bytes> {
+  if index >= h.tensors.len() { return core::err("gguf_weights::index", "tensor index is not in the header"); }
+  let t = &h.tensors[index];
+  if t.storage_type != 0 { return core::err("gguf_weights::type", "only GGML_TYPE_F32 is supported"); }
+  if limit == 0 || limit > 67108864 { return core::err("gguf_weights::limit", "read limit must be in 1..67108864 bytes"); }
+  if t.dimensions.len() == 0 || t.dimensions.len() > 4 { return core::err("gguf_weights::shape", "invalid rank"); }
+  var count: uint64 = 1;
+  for i in 0..t.dimensions.len() {
+    let d = t.dimensions[i];
+    if d == 0 || d > (limit / 4) / count {
+      return core::err("gguf_weights::limit", "tensor exceeds the byte limit or has a zero dimension");
+    }
+    count *= d;
+  }
+  let length = count * 4;
+  let at = gguf::tensor_file_offset(h, index);
+  if at == none { return core::err("gguf_weights::offset", "invalid tensor offset"); }
+  let start = at ?? 0;
+  let size = fs::size(path)?;
+  var end = size;
+  if index + 1 < h.tensors.len() {
+    end = gguf::tensor_file_offset(h, index + 1) ?? 0;
+    if end > size { return core::err("gguf_weights::offset", "next tensor starts beyond file"); }
+  }
+  if start > 9007199254740991 || start > end || length > end - start {
+    return core::err("gguf_weights::offset", "tensor extends beyond its file region");
+  }
+  let weight = fs::read_range(path, start as int64, length as int64)?;
+  if binary::len(weight) != length { return core::err("gguf_weights::truncated", "short tensor read"); }
+  return core::ok(weight);
+}
+
+pub fn f32_at(payload: bytes, index: uint64) -> Result<float64> {
+  if index >= binary::len(payload) / 4 { return core::err("gguf_weights::index", "element index is outside tensor payload"); }
+  let bits = binio::u32_le_at(payload, (index * 4) as int64) ?? 0;
+  let sign = bits / 2147483648;
+  let expo = (bits / 8388608) % 256;
+  let frac = bits % 8388608;
+  if expo == 255 { return core::err("gguf_weights::non_finite", "non-finite F32 weight"); }
+  var value = frac as float64;
+  var power = -149;
+  if expo != 0 {
+    value += 8388608.0;
+    power = (expo as int32) - 150;
+  }
+  if power < 0 {
+    for i in power..0 { value *= 0.5; }
+  } else {
+    for i in 0..power { value *= 2.0; }
+  }
+  if sign == 1 { value = -value; }
+  return core::ok(value);
+}
