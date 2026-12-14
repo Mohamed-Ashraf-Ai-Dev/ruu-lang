@@ -12,7 +12,12 @@ export const SHAPES = [
   { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
   { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
-  { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
+  // DECLARED AGAINST todo-01M9GX7G5QR6R2A5N7532KPBCD, the string-parameter leak. The row was `freed`
+  // and green for as long as its fixture concatenated two literals, which folds to a static string and
+  // allocates nothing per iteration - a green that proved nothing. Measured on this tree at two sizes:
+  // 1.00 block / 7.00 B per iteration. It goes back to `freed` in the commit that fixes the parameter,
+  // and not before: the floor below turns the fix into LEAK MISSING if the row is left declared.
+  { shape: 'stringarg', expect: 'leak', floorBlocks: 0.9, floor: 6, what: 'a heap-built string passed to a function (the parameter leaks one block a call)' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
   // A DECLARED LEAK HAS A KIND, because a floor on a per-iteration rate is a claim that the growth
   // is linear in iterations and nothing used to say which rows that is true of. Two kinds:
