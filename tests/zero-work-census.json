@@ -14,27 +14,52 @@
   {
    "path": "tests/aab_option_matrix.test.js",
    "status": "proved_silent",
-   "evidence": "proved by hand: 2 tests 2 pass 0 fail 0 skipped with its list emptied"
+   "evidence": "proved by hand: 2 tests 2 pass 0 fail 0 skipped with its list emptied",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 7,
+    "note": "1 of 7 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
   },
   {
    "path": "tests/aab_options.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 12, \"pass\": 12, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 12, \"pass\": 12, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 12, \"pass\": 12, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 12, \"pass\": 12, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 6,
+    "note": "1 of 6 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
   },
   {
    "path": "tests/android_dex.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 3, \"pass\": 2, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 3, \"pass\": 2, \"fail\": 0, \"skipped\": 1}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 3, \"pass\": 2, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 3, \"pass\": 2, \"fail\": 0, \"skipped\": 1}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
   },
   {
    "path": "tests/android_manifest_permissions.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 5,
+    "note": "1 of 5 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
   },
   {
    "path": "tests/android_no_emutls.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 4, \"pass\": 0, \"fail\": 0, \"skipped\": 4} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 4, \"pass\": 0, \"fail\": 0, \"skipped\": 4} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
   },
   {
    "path": "tests/arabic_hb.test.js",
@@ -64,12 +89,22 @@
   {
    "path": "tests/call_screen_manifest.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}",
+   "adopted": {
+    "collections_wrapped": 0,
+    "for_of_loops_in_file": 1,
+    "note": "0 of 1 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
   },
   {
    "path": "tests/ci_tag_gate.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 2 collection(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 2 collection(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 2,
+    "note": "1 of 2 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
   },
   {
    "path": "tests/cli_flags.test.js",
@@ -79,7 +114,12 @@
   {
    "path": "tests/cli_run.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 8, \"pass\": 8, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 8, \"pass\": 8, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 8, \"pass\": 8, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 8, \"pass\": 8, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
   },
   {
    "path": "tests/colls_iter_bounds.test.js",
@@ -109,12 +149,22 @@
   {
    "path": "tests/crypto.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 22, \"pass\": 22, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 22, \"pass\": 22, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 22, \"pass\": 22, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 22, \"pass\": 22, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 6,
+    "note": "1 of 6 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
   },
   {
    "path": "tests/debugfont_glyphs.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
   },
   {
    "path": "tests/device_front_guard.test.js",
@@ -124,7 +174,12 @@
   {
    "path": "tests/device_gate.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 15, \"pass\": 15, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 15, \"pass\": 15, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 15, \"pass\": 15, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 15, \"pass\": 15, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 2,
+    "note": "1 of 2 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
   },
   {
    "path": "tests/dispatcher_enumeration.test.js",
@@ -144,12 +199,22 @@
   {
    "path": "tests/fmt_idempotent.test.js",
    "status": "proved_silent",
-   "evidence": "proved by hand: 5 tests 5 pass 0 fail 0 skipped with the examples directory read emptied"
+   "evidence": "proved by hand: 5 tests 5 pass 0 fail 0 skipped with the examples directory read emptied",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
   },
   {
    "path": "tests/fontdraw_atlas.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
   },
   {
    "path": "tests/fs_list_meta.test.js",
@@ -174,7 +239,12 @@
   {
    "path": "tests/gfx_wasm_apps.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 3, \"pass\": 0, \"fail\": 0, \"skipped\": 3} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 3, \"pass\": 0, \"fail\": 0, \"skipped\": 3} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 7,
+    "note": "1 of 7 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
   },
   {
    "path": "tests/gl.test.js",
@@ -204,12 +274,22 @@
   {
    "path": "tests/no_network_imports.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 2 collection(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 2 collection(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 2,
+    "note": "1 of 2 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
   },
   {
    "path": "tests/os_args.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 8, \"pass\": 6, \"fail\": 0, \"skipped\": 2} -> mutated {\"tests\": 8, \"pass\": 6, \"fail\": 0, \"skipped\": 2}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 8, \"pass\": 6, \"fail\": 0, \"skipped\": 2} -> mutated {\"tests\": 8, \"pass\": 6, \"fail\": 0, \"skipped\": 2}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 4,
+    "note": "1 of 4 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
   },
   {
    "path": "tests/os_platform.test.js",
@@ -219,7 +299,12 @@
   {
    "path": "tests/package.test.js",
    "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep"
+   "evidence": "no run completed for this file in the sweep",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
   },
   {
    "path": "tests/ports.test.js",
