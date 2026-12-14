@@ -38,11 +38,16 @@
 // `am start -W` TotalTime, which the driver records beside this number and refuses a run where the
 // two disagree by more than a stated bound.
 //
-// WHERE THE TIME GOES, in the line itself: wait_ms is the surface wait plus the first
-// ruu_gfx_ready() (which brings EGL up), app_ms is main() to the frame, pre_main_ms is fork to
-// main(). On the emulator the graphics bring-up dominates: the run that first produced a number had
-// wait_ms ~846, blit_ms 368 and swap_ms 477 against draw_ms 1 - the language drew a frame in a
-// millisecond and the software rasteriser spent 1.7 s getting ready to show it.
+// WHERE THE TIME GOES, in the line itself. In order: pre_main_ms is fork to main(); wait_ms is
+// main() to the first instant the program can draw, which is the surface wait plus the first
+// ruu_gfx_ready() that brings EGL up; draw_ms is the program's own frame work, the canvas allocation
+// and the drawing; blit_ms is the first upload; swap_ms is the first present.
+//
+// lang_ms = pre_main_ms + draw_ms is THE LANGUAGE'S OWN SHARE: everything in the cold start that is
+// this artifact and its engine rather than the emulator's software rasteriser, which is wait, blit
+// and swap. On the run that first produced a number: pre_main 516 + draw 1 = lang 517, inside a
+// total of 1961, so 1444 ms of that total was SwiftShader getting ready to display a frame the
+// language drew in a millisecond. The two are judged by two bars for exactly that reason.
 //
 // WHAT IS IN THE FIRST FRAME: a clear and four filled bars, drawn into the runtime's software
 // framebuffer, blitted and swapped. No font, no shaping, no layout. This is the floor the language
@@ -186,6 +191,8 @@ fn main() {
     if ready == 0 { unsafe { ruu_gfx_sleep(1); } }
     spins += 1;
   }
+  // From here on the time is the program's own work, which is what lang_ms measures.
+  let t_draw0 = os::monotonic_ms();
   let w = unsafe { ruu_gfx_width() };
   let h = unsafe { ruu_gfx_height() };
 
@@ -194,7 +201,6 @@ fn main() {
   // the instrument's second emulator run measured before this line existed (blit=0, swap=1).
   let fb = unsafe { ruu_gfx_fb_init(w, h) };
 
-  let t_draw0 = os::monotonic_ms();
   draw_first_frame(w, h);
   let t_draw1 = os::monotonic_ms();
   let blit = unsafe { ruu_gfx_blit(0, 0) };
@@ -210,6 +216,10 @@ fn main() {
   // the driver fails on it rather than reporting a number built on a wrong scale.
   let pre_main = enter - start_ms;
   let app_ms = now_ms - enter;
+  // The language's own share: fork to main, plus the program's own frame work. Everything else in
+  // the total is the emulator's graphics bring-up (wait, blit, swap), which is why there are two
+  // bars rather than one.
+  let lang_ms = pre_main + (t_draw1 - t_draw0);
 
   // One line, `startup <name>=<value> ...`, so the driver can require every field instead of
   // reading a missing one as a zero.
@@ -219,6 +229,7 @@ fn main() {
     + " enter_ms=" + to_string(enter)
     + " pre_main_ms=" + to_string(pre_main)
     + " app_ms=" + to_string(app_ms)
+    + " lang_ms=" + to_string(lang_ms)
     + " wait_ms=" + to_string(t_draw0 - enter)
     + " draw_ms=" + to_string(t_draw1 - t_draw0)
     + " blit_ms=" + to_string(t_blit - t_draw1)

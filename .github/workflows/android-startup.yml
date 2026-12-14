@@ -56,14 +56,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      # The bar. 2450 ms is the first measured value x 1.25: run 49252239872 (PR #248, head
-      # 6dfcb587, API 30, x86_64, google_apis) measured cold_start_ms=1961 on its first cold run,
-      # and 1961 x 1.25 = 2451. That run is also the reason the number is what it is: wait_ms 846,
-      # blit_ms 368 and swap_ms 477 against draw_ms 1 - the language drew the frame in a
-      # millisecond and SwiftShader spent 1.7 s getting ready to show it. So this bar is a ceiling
-      # on an emulator number, and it will move again when three medians exist; see docs/STARTUP.md
-      # for the rule and for what the number does and does not say about a phone.
+      # TWO BARS, because the total here is two things. On the run that first produced a number
+      # (49252239872, PR #248, head 6dfcb587, API 30, x86_64, google_apis) the split of
+      # cold_start_ms=1961 was pre_main 516, wait 599, draw 1, blit 368, swap 477. So 1444 ms of
+      # that total was SwiftShader getting ready to display a frame the language drew in a
+      # millisecond. A tight bar on the total would go red on the rasteriser's variance; a loose bar
+      # on the total cannot see the language regress by a second inside a ceiling of two.
+      #
+      # So: the total keeps a loose ceiling, and the language's own share (lang_ms = pre_main_ms +
+      # draw_ms) is judged tightly. Both come from the same five runs.
+      #   total     2450 = 1961 x 1.25  (a catastrophe ceiling, not a regression bar)
+      #   language   650 = 517 x 1.25   (a regression bar: 517 was pre_main 516 + draw 1)
+      # Both are provisional until three medians exist, then each is re-derived from the highest of
+      # them with the run ids written here. See docs/STARTUP.md for the rule.
       STARTUP_BAR_MS: '2450'
+      STARTUP_LANG_BAR_MS: '650'
       STARTUP_FLOOR_MS: '100'
       STARTUP_CROSS_MS: '600'
       RUNS: '5'

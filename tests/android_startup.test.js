@@ -29,7 +29,7 @@ const skip = zig && shim && existsSync(shim) ? false : 'no zig, or no host shim,
 // The fields the driver parses. A line missing one of them is a run the driver must fail, so the
 // test fails on it first rather than leaving that to the emulator.
 const FIELDS = [
-  'cold_start_ms', 'start_ms', 'now_ms', 'enter_ms', 'pre_main_ms', 'app_ms',
+  'cold_start_ms', 'start_ms', 'now_ms', 'enter_ms', 'pre_main_ms', 'app_ms', 'lang_ms',
   'draw_ms', 'blit_ms', 'swap_ms', 'ticks_hz', 'resolution_ms', 'start_ticks',
   'surface', 'ready', 'fb', 'blit', 'swap',
 ];
@@ -77,6 +77,11 @@ test('the startup fixture prints a whole measurement line and its parser passes 
   // time this process spent before main(). A wrong ticks-per-second scale makes it negative.
   assert.ok(Number(f.pre_main_ms) >= 0, `the clock at entry is before the process start: pre_main_ms=${f.pre_main_ms}, so the ticks scale is wrong`);
   assert.equal(Number(f.app_ms), Number(f.now_ms) - Number(f.enter_ms), 'app_ms is not the difference of the instants it prints');
+  // lang_ms is the language's own share, and it is judged by its own bar. It is defined as
+  // pre_main_ms + draw_ms, so the line's arithmetic has to hold or the bar judges a number nobody
+  // can derive.
+  assert.equal(Number(f.lang_ms), Number(f.pre_main_ms) + Number(f.draw_ms),
+    'lang_ms is not pre_main_ms + draw_ms, so the language bar would judge a number the line does not support');
   assert.equal(Number(f.cold_start_ms), Number(f.now_ms) - Number(f.start_ms),
     'the printed cold start is not the difference of the two instants the line prints');
 
