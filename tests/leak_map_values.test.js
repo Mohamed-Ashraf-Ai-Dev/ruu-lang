@@ -78,5 +78,14 @@ test('a Map<string, string> built and dropped in a loop does not leak per iterat
   // must not grow, and the Map may never cost more than the struct it is built on.
   assert.ok(perBlocks <= ctrlBlocks + 10,
     `the Map leaks ${perBlocks} blocks per iteration against the control's ${ctrlBlocks}: the container is adding a leak of its own on top of the Vec<string> one`);
-  assert.ok(perBlocks <= 206, `the Map leak grew past the pinned 206 blocks per iteration (was 206, now ${perBlocks})`);
+  // A PIN, NOT A CEILING. The prediction for this row is 206 -> 6 -> 0: 6 when the struct-local drop
+  // lands (the Map's own two Vec headers), 0 when the struct-field drop lands under it. A ceiling of
+  // 206 would let every one of those movements pass without a word, which is the opposite of what
+  // this row is for. So the number is pinned to the stage it is at, and the stage after it is named
+  // here so the person who sees this go red knows which commit to expect.
+  const STAGE_BLOCKS = 206;   // next: 6 (struct-local drop), then 0 (struct-field drop)
+  assert.equal(perBlocks, STAGE_BLOCKS,
+    `the Map leaks ${perBlocks} blocks per iteration and this stage pins ${STAGE_BLOCKS}. If it fell, the ` +
+    'drop landed: move STAGE_BLOCKS and the number beside it in this comment in the same commit. If it ' +
+    'rose, the container is adding a leak of its own.');
 });
