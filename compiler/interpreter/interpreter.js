@@ -6,7 +6,8 @@
 // first, so the IR/LLVM backends have something to be tested against.
 
 import { writeSync } from 'node:fs';
-import {spawnInt64,atomicBool,cloneAtomicBool,atomicLoadBool,atomicStoreBool,atomicSwapBool,atomicCompareSwapBool,mutexTryUpdate,channelString,sendString,recvString,trySendString,tryRecvString,cloneSenderString,closeSenderString,closeReceiverString,channelBytes,sendBytes,recvBytes,trySendBytes,tryRecvBytes,cloneSenderBytes,closeSenderBytes,closeReceiverBytes,joinInt64,channelInt64,sendInt64,recvInt64,closeSender,closeReceiver,atomicInt64,cloneAtomic,atomicLoad,atomicStore,atomicAdd,mutexInt64,cloneMutex,mutexUpdate,lazyInt64,awaitInt64,sleepInt64,startInt64,taskResult,cancelTask,cloneSender,trySendInt64,tryRecvInt64} from './concurrency.js';
+import { dirname, resolve } from 'node:path';
+import {setEntryDir,spawnInt64,atomicBool,cloneAtomicBool,atomicLoadBool,atomicStoreBool,atomicSwapBool,atomicCompareSwapBool,mutexTryUpdate,channelString,sendString,recvString,trySendString,tryRecvString,cloneSenderString,closeSenderString,closeReceiverString,channelBytes,sendBytes,recvBytes,trySendBytes,tryRecvBytes,cloneSenderBytes,closeSenderBytes,closeReceiverBytes,joinInt64,channelInt64,sendInt64,recvInt64,closeSender,closeReceiver,atomicInt64,cloneAtomic,atomicLoad,atomicStore,atomicAdd,mutexInt64,cloneMutex,mutexUpdate,lazyInt64,awaitInt64,sleepInt64,startInt64,taskResult,cancelTask,cloneSender,trySendInt64,tryRecvInt64} from './concurrency.js';
 import { parse } from '../parser/parser.js';
 import { withPrelude } from '../semantic/prelude.js';
 import { check } from '../semantic/checker.js';
@@ -1026,6 +1027,9 @@ export function load(src) {
 // Compiles a file and everything it imports into one checked program.
 // `roots` carries package roots from the package manager (see compiler/package/).
 export function loadFile(path, opts = {}) {
+  // A worker's message spells its file the way the trap line above it does: relative to the
+  // program's own directory.
+  setEntryDir(dirname(resolve(path)));
   const loaded = loadModules(path, opts);
   loaded.program = withPrelude(loaded.program);
   const res = check(loaded.program, { file: path, warnings: !!opts.warnings });

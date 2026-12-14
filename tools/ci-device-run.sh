@@ -51,6 +51,15 @@ precondition() { # precondition <what>: our own wiring is wrong, and nothing was
   exit 2
 }
 
+counts_line() { # counts_line: every row the run produced, and the unproven ones by name
+  local passed=$((agg_checks - agg_fail - agg_skip - agg_unproven))
+  local line="checks=${agg_checks} pass=${passed} fail=${agg_fail} skip=${agg_skip} unproven=${agg_unproven}"
+  if [ "$agg_unproven" -gt 0 ]; then
+    line="$line unproven_rows:$(printf '%s' "$agg_unproven_names" | sed 's/^ *//' | cut -c1-400)"
+  fi
+  printf '%s' "$line"
+}
+
 finish() { # finish: the one place a run that got to the end becomes a verdict
   if [ -n "$invalid" ]; then
     echo "RESULT: INVALID RUN ($invalid); the device verdicts above were produced anyway and are not evidence"
@@ -60,11 +69,12 @@ finish() { # finish: the one place a run that got to the end becomes a verdict
   fi
   if [ "${failed:-0}" -ne 0 ]; then
     echo "::error::${failed} device script(s) failed; the evidence is in the device-tests-evidence artifact"
-    write_verdict RED "${failed} device script(s) failed"
+    echo "RESULT: RED ($(counts_line))"
+    write_verdict RED "${failed} device script(s) failed; $(counts_line)"
     exit 1
   fi
-  echo "RESULT: GREEN (${ran:-0} device script(s) ran, and every one passed)"
-  write_verdict GREEN "${ran:-0} device script(s) ran, and every one passed"
+  echo "RESULT: GREEN (${ran:-0} device script(s) ran; $(counts_line))"
+  write_verdict GREEN "${ran:-0} device script(s) ran; $(counts_line)"
   exit 0
 }
 
@@ -336,6 +346,12 @@ echo "== the app's files/ right after launch"
 
 ran=0
 failed=0
+# The aggregate. A run's last line has to be tellable from an all-pass run: eleven passes and three
+# unproven is not the same run as fourteen passes, and the gate reads one word, so the word carries
+# the counts and names the unproven rows. Without this a green verdict was identical whether every
+# row was observed or a third of them were not, which is how "a check that could not run" became a
+# pass in the first place.
+agg_checks=0; agg_fail=0; agg_skip=0; agg_unproven=0; agg_unproven_names=""
 for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh; do
   if [ ! -f "$s" ]; then
     echo "SKIP $s (not in this tree)"
@@ -419,6 +435,21 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/devi
     > "$out/$(basename "$s" .sh).log"
   rc=${PIPESTATUS[0]}
   cat "$out/$(basename "$s" .sh).log"
+  # This script's own summary line is the one place it states what it observed. A script that
+  # reached no summary at all is not zero of everything: it is one unproven row, named.
+  slog="$out/$(basename "$s" .sh).log"
+  summary=$(grep -aE '[0-9]+ assertions, [0-9]+ failed, [0-9]+ skipped, [0-9]+ unproven' "$slog" 2>/dev/null | tail -1)
+  if [ -n "$summary" ]; then
+    agg_checks=$((agg_checks + $(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) assertions.*/\1/')))
+    agg_fail=$((agg_fail + $(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) failed.*/\1/')))
+    agg_skip=$((agg_skip + $(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) skipped.*/\1/')))
+    agg_unproven=$((agg_unproven + $(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) unproven.*/\1/')))
+  else
+    agg_unproven=$((agg_unproven + 1))
+    agg_unproven_names="$agg_unproven_names $(basename "$s" .sh):no-summary-line"
+  fi
+  unames=$(grep -a 'UNPROVEN ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +UNPROVEN +//' | head -3 | tr '\n' ';')
+  [ -n "$unames" ] && agg_unproven_names="$agg_unproven_names $unames"
   # A script that ignored OUT and wrote ./device-evidence still gets its evidence into the artifact.
   if [ -d "device-evidence" ]; then
     cp -a "device-evidence/." "$out/" 2>/dev/null || true

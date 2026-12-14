@@ -19,7 +19,7 @@ fn main() {
   // and names it in wall_id.
   var w = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut w, 1.0 / 60.0);
-  let floor = physics::add_static_box(&mut w, 0.0, 0.5, 60.0, 1.0);
+  let _floor = physics::add_static_box(&mut w, 0.0, 0.5, 60.0, 1.0);
   let zone = physics::add_static_box(&mut w, 2.5, -6.0, 1.0, 12.0);
   let marked = physics::set_sensor(&mut w, zone, true);
   var c = physics::character(0.0, -0.6, 0.4);
@@ -41,7 +41,7 @@ fn main() {
 
   var s = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut s, 1.0 / 60.0);
-  let sfloor = physics::add_static_box(&mut s, 0.0, 0.5, 60.0, 1.0);
+  let _sfloor = physics::add_static_box(&mut s, 0.0, 0.5, 60.0, 1.0);
   let solid = physics::add_static_box(&mut s, 2.5, -6.0, 1.0, 12.0);
   var d = physics::character(0.0, -0.6, 0.4);
   d.step_up = 0.0;
@@ -72,7 +72,7 @@ fn main() {
   // passes 3.0 (x 3.4). Both frames are asserted as numbers, not as "eventually".
   var e = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut e, 1.0 / 60.0);
-  let efloor = physics::add_static_box(&mut e, 0.0, 0.5, 60.0, 1.0);
+  let _efloor = physics::add_static_box(&mut e, 0.0, 0.5, 60.0, 1.0);
   let ezone = physics::add_static_box(&mut e, 2.5, -0.5, 1.0, 1.0);
   let emark = physics::set_sensor(&mut e, ezone, true);
   var ec = physics::character(0.0, -0.6, 0.4);
@@ -109,7 +109,7 @@ fn main() {
   // inside it on the first step that asks with no transition to observe: the query has no history.
   var o = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut o, 1.0 / 60.0);
-  let ofloor = physics::add_static_box(&mut o, 0.0, 0.5, 60.0, 1.0);
+  let _ofloor = physics::add_static_box(&mut o, 0.0, 0.5, 60.0, 1.0);
   let oa = physics::add_static_box(&mut o, 2.5, -0.5, 1.0, 1.0);
   let ob = physics::add_static_box(&mut o, 2.7, -0.5, 0.4, 1.0);
   let oma = physics::set_sensor(&mut o, oa, true);

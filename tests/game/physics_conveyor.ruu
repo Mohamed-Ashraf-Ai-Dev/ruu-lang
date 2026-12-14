@@ -86,7 +86,7 @@ fn main() {
   physics::set_fixed_dt(&mut wd, 1.0 / 60.0);
   let belt_d = physics::add_static_box(&mut wd, 0.0, 0.0, 20.0, 1.0);
   physics::set_conveyor(&mut wd, belt_d, 5.0);
-  let wall = physics::add_static_box(&mut wd, 3.0, -2.0, 1.0, 4.0);
+  let _wall = physics::add_static_box(&mut wd, 3.0, -2.0, 1.0, 4.0);
   var dc = physics::character(-1.0, -1.0, 0.4);
   var di: int64 = 0;
   while di < 30 {

@@ -1,0 +1,12 @@
+# One identity in the author column, without touching a single commit.
+#
+# Commits made before 13 December 2026 carry a personal address in the author column. Nothing in the
+# history is rewritten, on purpose: rewriting main would change every sha after the first rewritten
+# commit, invalidate every clone and fork, move the release tags, and withdraw nothing - the address is
+# already public in those clones and in the events API. This file changes what `git log` DISPLAYS and
+# only that; the commit objects are untouched.
+#
+# Going forward the identity is checked rather than remembered: the "Every commit in this pull request
+# carries the noreply identity" step in .github/workflows/ci.yml refuses a pull request whose commits
+# carry anything else, in either column.
+<255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com> <mohamedashrafaidev@gmail.com>

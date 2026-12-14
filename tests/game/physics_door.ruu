@@ -100,7 +100,7 @@ fn main() {
   // (dr-c) The sliding door has the same closed-at-the-lower-bound case, and it was the same defect.
   let pc = slide(false, 0.0, 1.0);
   var wc = pc.0;
-  let panelc = pc.1;
+  let _panelc = pc.1;
   let jc = pc.2;
   i = 0;
   while i < 240 { physics::step(&mut wc, 1.0 / 60.0); i += 1; }
