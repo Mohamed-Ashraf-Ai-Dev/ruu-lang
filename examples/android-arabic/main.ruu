@@ -295,6 +295,15 @@ fn main() {
   shapedraw::draw_rtl(&mut vs, &f, WORD, 1040 * 256, (560 + ttf::ascent_px(&f, 63)) * 256, 63, ink);
   gfx::draw_text(&mut vs, "shaped median " + to_string(smed) + " / bitmap median " + to_string(bmed) + " (1/100 ms per draw)", 30, 760, 2, dim);
   gfx::draw_text(&mut vs, "20 draws re-shaped and re-rasterized each time, no atlas", 30, 800, 2, dim);
+  // The frame that gets photographed has to show what this stage exists to check. Without these two
+  // lines the screenshot is the word and nothing else, and a person looking at it would be told the
+  // ayah ring was verified by a picture that does not contain a ring. Right-anchored like the rest,
+  // at a size a person can read: the ring with its number inside it, then the U+0600 sign.
+  let wayah = shape::measure_rtl(&f, AYAH, 63);
+  gfxtext::text(&mut vs, AYAH, 1040 - ((wayah / 256) as int32), 620, 9, ink);
+  let wsanah = shape::measure_rtl(&f, SANAH, 63);
+  gfxtext::text(&mut vs, SANAH, 1040 - ((wsanah / 256) as int32), 700, 9, ink);
+  print("frame_shown true");
   unsafe {
     ruu_gfx_blit(0, 0);
     ruu_gfx_swap();
