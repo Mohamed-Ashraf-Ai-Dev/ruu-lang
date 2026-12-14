@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Reads one small file N times in a loop and says where a read stops working.
+//
+// This is the model-free version of the stories260K graph failure: the graph read its 48
+// weight ranges out of one GGUF file, and somewhere past thirty reads the wasm build started
+// failing them. No model, no tensor and no GGUF here - one 1 KiB file and a loop - so the
+// failure names itself.
+//
+// N comes from the first argument (default 12000). Every read prints its own line, so a run
+// that dies without finishing still says exactly where: the last "read <i> ok" names the last
+// read that worked, and a failure prints "read <i> failed <code>". The last line is
+// "done <n> fails <f>".
+fn count(args: &Vec<string>, i: int64, d: int64) -> int64 {
+  match string::parse_int(args.get(i as uint64) ?? "") { Ok(n) => { return n; }, Err(e) => { return d; } }
+}
+
+fn main() {
+  let args = os::args();
+  let n = count(&args, 0, 12000);
+  var body = "";
+  for k in 0..(1024 as int64) { body += "x"; }
+  match fs::write_text("small.bin", body) {
+    Ok(_) => { },
+    Err(e) => print("prepare failed " + e.code)
+  }
+  var fails: int64 = 0;
+  for i in 0..n {
+    match fs::read_range("small.bin", 0, 1024) {
+      Ok(b) => print("read " + to_string(i) + " ok " + to_string(binary::len(b))),
+      Err(e) => {
+        fails += 1;
+        print("read " + to_string(i) + " failed " + e.code)
+      }
+    }
+  }
+  print("done " + to_string(n) + " fails " + to_string(fails));
+}
