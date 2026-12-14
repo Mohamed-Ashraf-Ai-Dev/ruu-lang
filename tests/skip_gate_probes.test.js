@@ -26,6 +26,16 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const GATE = join(ROOT, 'tools', 'skip-gate.mjs');
 const ALLOW = join(ROOT, 'tests', 'skip-allowlist.txt');
 const gate = (env = {}) => spawnSync(process.execPath, [GATE], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env } });
+const gateWith = (lanes, env = {}) => spawnSync(process.execPath, [GATE, ...lanes], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env } });
+// One line of TAP, which is all the gate reads: a todo, a pass, or a skip.
+function tap(dir, name, kind) {
+  const file = join(dir, `lane-${kind}.tap`);
+  const line = kind === 'todo' ? `not ok 1 - ${name} # TODO canvases have no handles yet`
+    : kind === 'skip' ? `ok 1 - ${name} # SKIP some reason`
+    : `ok 1 - ${name}`;
+  writeFileSync(file, `${line}\n1..1\n`);
+  return file;
+}
 
 // The two entries the tree used to carry, with their probes. They are no longer true of a hosted
 // runner, which is why they are not in the real file; as a temporary allowlist they are exactly what
@@ -52,15 +62,59 @@ function withAllowlist(text, fn) {
   });
 }
 
-test('the tree carries no allowlist entries, and the gate says so', () => {
-  const entries = readFileSync(ALLOW, 'utf8')
+test('the tree carries no skip entries, and the gate says so', () => {
+  const lines = readFileSync(ALLOW, 'utf8')
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#'));
-  assert.deepEqual(entries, [], 'tests/skip-allowlist.txt excuses nothing: every entry that was there was proven false');
+  // Two classes now: a skip entry promises a missing capability and needs a probe, a todo entry names
+  // a known defect and needs the item that owns it. The skip class stays empty - every entry that was
+  // there was proven false - and the todo class is allowed but has to say what owns it.
+  assert.deepEqual(lines.filter((line) => !line.startsWith('todo ')), [],
+    'tests/skip-allowlist.txt excuses no skip: every entry that was there was proven false');
+  for (const line of lines.filter((l) => l.startsWith('todo '))) {
+    const note = line.split('  #')[1]?.trim() ?? '';
+    assert.ok(note.length > 10, `a todo entry names the item that owns the defect: ${line}`);
+  }
   const r = gate();
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
   assert.match(r.stdout, /skip-gate: no TAP files given, so only the allowlist probes were checked/);
+});
+
+test('a TODO the allowlist does not name fails the gate', () => {
+  withTempDir((dir) => {
+    const lane = tap(dir, 'a test nobody owns', 'todo');
+    const empty = join(dir, 'empty-allow.txt');
+    writeFileSync(empty, '');
+    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: empty });
+    assert.equal(r.status, 1, 'a todo with no entry must fail the lane, not pass quietly');
+    assert.match(r.stderr, /these tests are TODO/);
+    assert.match(r.stderr, /a test nobody owns/);
+  });
+});
+
+test('the tree todo entry names its test, and the gate passes that todo', () => {
+  const entry = readFileSync(ALLOW, 'utf8').split('\n').map((l) => l.trim())
+    .find((l) => l.startsWith('todo '))?.slice(5).split('  #')[0].trim();
+  assert.ok(entry, 'tests/skip-allowlist.txt carries the todo entry');
+  const source = readFileSync(join(ROOT, 'tests', 'gfx_two_canvases.test.js'), 'utf8');
+  assert.ok(source.includes(`test('${entry}'`), `the entry names a test that exists: ${entry}`);
+  withTempDir((dir) => {
+    const lane = tap(dir, entry, 'todo');
+    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: ALLOW });
+    assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /1 todo across 1 lane file\(s\), 1 named in tests\/skip-allowlist.txt/);
+  });
+});
+
+test('an entry that outlives its todo fails the gate', () => {
+  withTempDir((dir) => {
+    const lane = tap(dir, 'two canvases each hold their own pixels', 'pass');
+    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: ALLOW });
+    assert.equal(r.status, 1, 'the defect is fixed and the entry stayed: that is a lie the gate must catch');
+    assert.match(r.stderr, /outlived their todo/);
+    assert.match(r.stderr, /two canvases each hold their own pixels/);
+  });
 });
 
 test('with the capability really absent the entry stands, and the proof is printed', () => {
