@@ -49,10 +49,35 @@ die() { echo "::error::$*" | tee -a "$LOG"; exit 1; }
 
 [ -n "$APK" ] || die "usage: tools/emu-startup.sh <apk> [SHOTS=dir]"
 [ -f "$APK" ] || die "no APK at $APK"
-adb get-state >/dev/null 2>&1 || die "adb has no device; boot the emulator first"
+
+# adb, resolved here rather than trusted from PATH. A workflow step that ran .github/ci/emu-boot.sh
+# does NOT inherit that script's PATH - it resolves the SDK for its own shell and exits - so a driver
+# that calls a bare `adb` in the next step talks to nothing. That is exactly how this instrument's
+# first run died: "adb has no device; boot the emulator first" while the emulator was up and healthy
+# (run 49249183126, whose boot log ends "Boot completed in 37799 ms"). The same one sentence covered
+# a missing adb and an absent device, so the log could not say which it was.
+#
+# Two things follow. The SDK is resolved the way tools/emu.sh resolves it, and the check after it
+# separates the two failures: a missing binary is named with the paths that were searched, and "no
+# device" is only said when adb itself answers and reports none.
+if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+  ANDROID_HOME="$ANDROID_SDK_ROOT"
+fi
+ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+ADB="$(command -v adb 2>/dev/null || true)"
+say "startup adb=$(command -v adb 2>/dev/null || echo 'not on PATH') resolved=${ADB:-none} android_home=$ANDROID_HOME"
+[ -n "$ADB" ] || die "adb is not on PATH and not at $ANDROID_HOME/platform-tools/adb, so nothing here can talk to a device even if one is running. PATH=$PATH ANDROID_HOME=$ANDROID_HOME"
+adb_state=$("$ADB" get-state 2>&1 | tr -d '\r')
+if [ "$adb_state" != "device" ]; then
+  adb_devs=$("$ADB" devices 2>&1 | tr -d '\r' | tr '\n' ';')
+  say "startup adb_state='$adb_state' adb_devices='$adb_devs'"
+  die "adb at $ADB runs and reports no usable device: get-state said '$adb_state', adb devices said '$adb_devs'. The emulator was not booted, or it is registered with a different adb server"
+fi
+say "startup adb serial=$("$ADB" devices 2>/dev/null | tr -d '\r' | awk 'NR>1 && $2=="device" {printf "%s ", $1}')"
 
 # --- 1. the facts the number is only comparable with -----------------------------------------
-prop() { adb shell getprop "$1" 2>/dev/null | tr -d '\r' | head -1; }
+prop() { "$ADB" shell getprop "$1" 2>/dev/null | tr -d '\r' | head -1; }
 api_level=$(prop ro.build.version.sdk)
 release=$(prop ro.build.version.release)
 abilist=$(prop ro.product.cpu.abilist)
@@ -67,10 +92,10 @@ say "startup apk sha256=$(sha256sum "$APK" | cut -d' ' -f1) abis=$(echo "$apk_ab
 say "startup method cold_start_ms = /proc/uptime (field 1, ms) - /proc/self/stat field 22 (ticks x 10), read by the program itself after its first ruu_gfx_swap() returned 1"
 
 # --- 2. install, then RUNS cold starts -------------------------------------------------------
-adb install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { sed -n 1,20p "$SHOTS/install.txt" | tee -a "$LOG"; die "the APK did not install"; }
+"$ADB" install -r "$APK" > "$SHOTS/install.txt" 2>&1 || { sed -n 1,20p "$SHOTS/install.txt" | tee -a "$LOG"; die "the APK did not install"; }
 # The ABI the system actually loaded the library from, not the one the APK carries. An APK that
 # installed through ARM translation would report a number from translated code.
-primary=$(adb shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' | awk -F= '/primaryCpuAbi=/{print $2; exit}')
+primary=$("$ADB" shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' | awk -F= '/primaryCpuAbi=/{print $2; exit}')
 say "startup install primaryCpuAbi=${primary:-unknown}"
 [ -n "$primary" ] || say "startup warning: the package reports no primaryCpuAbi, so the ABI this ran on is not recorded"
 
@@ -86,19 +111,19 @@ RUN_WAIT=""
 
 run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.line
   local i=$1
-  adb shell am force-stop "$PKG" >/dev/null 2>&1
+  "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
   # A process that survived the force-stop would make this a warm start and the number a lie.
   local left
-  left=$(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r')
+  left=$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r')
   [ -z "$left" ] || die "the app still had pid $left after force-stop, so run $i would not have been a cold start"
-  adb logcat -c >/dev/null 2>&1
+  "$ADB" logcat -c >/dev/null 2>&1
   local start_out total wait
-  start_out=$(adb shell am start -W -n "$PKG/$ACT" 2>&1 | tr -d '\r')
+  start_out=$("$ADB" shell am start -W -n "$PKG/$ACT" 2>&1 | tr -d '\r')
   total=$(printf '%s\n' "$start_out" | awk -F: '/^TotalTime:/{gsub(/ /,"",$2); print $2}')
   wait=$(printf '%s\n' "$start_out" | awk -F: '/^WaitTime:/{gsub(/ /,"",$2); print $2}')
   local line="" tries=0
   while [ "$tries" -lt 150 ]; do
-    line=$(adb logcat -d -s ruu:I 2>/dev/null | tr -d '\r' | grep -o 'startup cold_start_ms=[^ ]* .*' | head -1)
+    line=$("$ADB" logcat -d -s ruu:I 2>/dev/null | tr -d '\r' | grep -o 'startup cold_start_ms=[^ ]* .*' | head -1)
     [ -n "$line" ] && break
     sleep 0.2
     tries=$((tries + 1))
@@ -108,12 +133,12 @@ run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.
   # that catches it, and it is why a green here is not just "a number appeared".
   local st="" t2=0
   while [ "$t2" -lt 50 ]; do
-    st=$(adb logcat -d -s ruu:I 2>/dev/null | tr -d '\r' | grep -o 'startup selftest .*' | head -1)
+    st=$("$ADB" logcat -d -s ruu:I 2>/dev/null | tr -d '\r' | grep -o 'startup selftest .*' | head -1)
     [ -n "$st" ] && break
     sleep 0.2
     t2=$((t2 + 1))
   done
-  adb logcat -d > "$SHOTS/logcat-cold-$i.txt" 2>&1 || true
+  "$ADB" logcat -d > "$SHOTS/logcat-cold-$i.txt" 2>&1 || true
   [ -n "$line" ] || die "run $i never printed 'startup cold_start_ms='; the app did not reach its first frame. See $SHOTS/logcat-cold-$i.txt"
   [ -n "$st" ] || die "run $i printed a number but no 'startup selftest' line, so the parser's own known answers were never checked"
   case "$st" in
