@@ -212,7 +212,7 @@ test('sqlite::open defers a corrupt file to the first statement, with a named co
 // The two bundled modules that wrap text:: and ttf:: need the canvas: they import gfx and comp, so the
 // build needs --module-root=<repo>/engine/gpu and the framebuffer shim the compiler asks for. One
 // program covers all five fixtures so the module compile is paid once.
-test('fontdraw::from_bytes and glyphatlas::from_bytes inherit the ttf::parse hole', (t) => {
+test('fontdraw::from_bytes and glyphatlas::from_bytes refuse what ttf::parse refuses', (t) => {
   if (!hasZig) return t.skip('RUU_ZIG is not set: no llvm toolchain in this environment');
   writeFixtures('ttf');
   const shim = join(dir, 'libshimenv.a');
@@ -244,13 +244,17 @@ fn main() {
   const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', timeout: 120000, cwd: dir });
   assert.equal(r.status, 0, r.stderr);
   const text = r.stdout;
-  // The empty file is refused with a named code by both wrappers.
-  assert.match(text, /^ERR fd empty fontdraw::parse$/m, text);
-  assert.match(text, /^ERR ga empty glyphatlas::parse$/m, text);
-  // Everything else loads, INCLUDING a flipped sfnt magic: both wrappers inherit ttf::parse's missing
-  // version check, which is the defect pinned for ttf::parse itself. When that is fixed these four
-  // lines go red, and that is the point - the blast radius of the hole is two bundled modules.
-  for (const fx of ['valid', 'trunc', 'magic', 'table']) {
+  // Every entry point that takes font bytes agrees on the same input: a flipped sfnt version and a
+  // truncation are refused by name from both wrappers, which is what the version check in ttf::parse
+  // buys - one check, three call sites, one answer.
+  for (const fx of ['trunc', 'magic', 'empty']) {
+    assert.match(text, new RegExp(`^ERR fd ${fx} fontdraw::parse$`, 'm'), `${fx}: ${text}`);
+    assert.match(text, new RegExp(`^ERR ga ${fx} glyphatlas::parse$`, 'm'), `${fx}: ${text}`);
+  }
+  // The valid face loads, and so does the file whose 16 corrupted bytes are inside a table's data
+  // rather than in the directory: a structural reader cannot see that, and saying otherwise would be
+  // claiming a validator that reads every glyph.
+  for (const fx of ['valid', 'table']) {
     assert.match(text, new RegExp(`^VAL fd ${fx} upe=1000$`, 'm'), `${fx}: ${text}`);
     assert.match(text, new RegExp(`^VAL ga ${fx} upe=1000$`, 'm'), `${fx}: ${text}`);
   }
@@ -291,30 +295,34 @@ test('mz::inflate cannot detect corruption inside a raw deflate stream, and gzip
   assert.match(r.text, /^VAL len=\d+$/m, `a raw deflate decoder must not claim to detect this: ${r.text.slice(0, 200)}`);
 });
 
-// KNOWN-RED, and pinned as today's wrong answer rather than as correct behaviour: ttf::parse and
-// ttf::parse_face never look at the sfnt version, so a truncated file, a flipped-magic file and a
-// file with a corrupted table directory all yield the same face as the valid file. The fix is a
-// shape decision owned elsewhere (return a Result); when it lands these assertions go red, which is
-// the point - the defect cannot be quietly forgotten.
+// ttf::parse and ttf::parse_face validate the sfnt version and the directory bounds, so a flipped
+// magic and a truncation are refused with the same empty face an unreadable file gets. The 16 bytes
+// corrupted at 40% are inside a table's DATA rather than in the directory, so a reader that validates
+// structure cannot see them - that one is pinned with its reason instead of being called a defect.
 for (const name of ['ttf::parse', 'ttf::parse_face']) {
-  test(`${name} answers wrong bytes with the valid face (known defect, pinned)`, () => {
+  test(`${name} refuses a file whose sfnt version is absent, and a truncated one`, () => {
     writeFixtures('ttf');
     const def = { name, seed: 'ttf', imports: ['ttf'], mode: 'bytes',
       body: name === 'ttf::parse'
         ? 'let f = ttf::parse(d);\n  print("VAL upe=" + to_string(f.upe) + " glyphs=" + to_string(f.num_glyphs))'
         : 'let f = ttf::parse_face(d, 0);\n  print("VAL upe=" + to_string(f.upe) + " glyphs=" + to_string(f.num_glyphs))' };
-    const valid = run('js', program(def, 'valid'), `${name.replace('::', '-')}-valid-pin`);
-    assert.ok(!valid.build, valid.text);
-    const good = (valid.text.match(/^VAL .*$/m) || [''])[0];
-    assert.match(good, /upe=1000/, 'the valid control must be the real face');
-    for (const fx of ['trunc', 'magic', 'table']) {
-      const r = run('js', program(def, fx), `${name.replace('::', '-')}-${fx}-pin`);
-      assert.ok(!r.build, r.text);
-      assert.equal((r.text.match(/^VAL .*$/m) || [''])[0], good,
-        `${name} no longer answers the ${fx} input with the valid face: if it now refuses, this pin has done its job - replace it with a refusal assertion`);
+    for (const backend of ['js', 'llvm']) {
+      if (backend === 'llvm' && !hasZig) continue;
+      const valid = run(backend, program(def, 'valid'), `${name.replace('::', '-')}-valid-${backend}`);
+      assert.ok(!valid.build, valid.text);
+      const good = (valid.text.match(/^VAL .*$/m) || [''])[0];
+      assert.match(good, /upe=1000/, `the valid control must be the real face on ${backend}`);
+      for (const fx of ['trunc', 'magic', 'empty']) {
+        const r = run(backend, program(def, fx), `${name.replace('::', '-')}-${fx}-${backend}`);
+        assert.ok(!r.build, r.text);
+        assert.match(r.text, /upe=0 glyphs=0/,
+          `${name} must answer the empty face for the ${fx} input on ${backend}: ${r.text.slice(0, 200)}`);
+      }
+      const table = run(backend, program(def, 'table'), `${name.replace('::', '-')}-table-${backend}`);
+      assert.ok(!table.build, table.text);
+      assert.equal((table.text.match(/^VAL .*$/m) || [''])[0], good,
+        `${name} reads a face whose table DATA is corrupted, because the directory is intact: if that ` +
+        `changed, this pin has done its job`);
     }
-    const empty = run('js', program(def, 'empty'), `${name.replace('::', '-')}-empty-pin`);
-    assert.ok(!empty.build, empty.text);
-    assert.match(empty.text, /upe=0 glyphs=0/, 'the empty file must not produce a face');
   });
 }
