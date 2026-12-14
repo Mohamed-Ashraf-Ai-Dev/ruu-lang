@@ -2664,6 +2664,19 @@ function stringParamNotKept(g, fnDecl, name) {
     if (n.type === 'Closure' || n.type === 'Fn') { ok = false; return; }
     if (n.type === 'Return') { if (isP(n.value)) { ok = false; return; } walk(n.value); return; }
     if (n.type === 'Borrow') { ok = false; return; }
+    // A native that reads the string and hands back a NUMBER cannot keep the block: the same list
+    // the caller-side reads proof uses (STRING_VALUE_READS), and it is a list rather than a wildcard
+    // for the same reason - string::trim, string::to_upper and string::slice return a string, and a
+    // callee that hands one of those back may be handing back a view of this buffer. Until this arm
+    // existed the two-segment natives fell through to the generic walk, which vetoed on the bare
+    // argument, so a callee whose whole body is `string::byte_len(s)` was judged to KEEP s. The
+    // caller then refused its own scope-end free: measured on the bound-string shape at 1.00 block /
+    // 7.00 bytes per iteration at n=20000 and n=50000, against a flat control that reads the same
+    // string through the same native without the call. A literal handed to the same callee leaks
+    // nothing, which is how the copy at the call site was ruled out as the cause.
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+        && n.callee.segments.length > 1 && STRING_VALUE_READS.has(n.callee.segments.join('::'))
+        && Array.isArray(n.args) && n.args.length === 1 && isP(n.args[0])) return;
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 && Array.isArray(n.args)) {
       const cn = n.callee.segments[0];
       const sig = g.fnTypes?.get(cn);

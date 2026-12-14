@@ -8,7 +8,7 @@
 // the check reports their cost instead of pretending it is zero.
 //
 // usage: leakcheck <shape> <n>          (needs --cap=args)
-// shapes: vecint string vecstring structstring closurevec movevec vecgrow vecvec stringarg veccallback
+// shapes: vecint string vecstring structstring closurevec movevec vecgrow vecvec stringarg stringparam veccallback
 
 struct Point {
   label: string,
@@ -85,6 +85,19 @@ fn stringarg(n: int32) {
   if takes_string("a" + "b") == 0 { print("never"); }
 }
 
+// A string built from n, bound to a local, then passed to a callee that reads it through a VALUE
+// native (string::byte_len returns a number, so the callee cannot keep the block). Declared freed:
+// on main this row leaks 1 block / 7 bytes per iteration, because the callee-side keeps-nothing
+// proof refused a two-segment native call and the caller then refused its own scope-end free.
+fn takes_byte_len(s: string) -> int32 {
+  return string::byte_len(s) as int32;
+}
+
+fn stringparam(n: int32) {
+  let s = to_string(100000 + (n % 900000));
+  if takes_byte_len(s) == 0 { print("never"); }
+}
+
 // Unmeasured: a Vec passed to a callback.
 fn veccallback(n: int32) {
   let take = |v: Vec<int32>| { return v.len(); };
@@ -120,6 +133,8 @@ fn main() -> Result<()> {
     while i < n { vecvec(i); i += 1; }
   } else if shape == "stringarg" {
     while i < n { stringarg(i); i += 1; }
+  } else if shape == "stringparam" {
+    while i < n { stringparam(i); i += 1; }
   } else if shape == "veccallback" {
     while i < n { veccallback(i); i += 1; }
   } else {

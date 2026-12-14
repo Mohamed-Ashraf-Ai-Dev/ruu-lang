@@ -13,6 +13,7 @@ export const SHAPES = [
   { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
   { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
+  { shape: 'stringparam', expect: 'freed', what: 'a string built from n, bound to a local, then passed to a callee that reads it through string::byte_len - measured on main at 1.00 block / 7.00 bytes per iteration, and this row is what makes the fix visible: the caller free depends on the callee-side keeps-nothing proof, which refused the two-segment native call' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
   // A DECLARED LEAK HAS A KIND, because a floor on a per-iteration rate is a claim that the growth
   // is linear in iterations and nothing used to say which rows that is true of. Two kinds:
