@@ -46,8 +46,10 @@
 // lang_ms = pre_main_ms + draw_ms is THE LANGUAGE'S OWN SHARE: everything in the cold start that is
 // this artifact and its engine rather than the emulator's software rasteriser, which is wait, blit
 // and swap. On the run that first produced a number: pre_main 516 + draw 1 = lang 517, inside a
-// total of 1961, so 1444 ms of that total was SwiftShader getting ready to display a frame the
-// language drew in a millisecond. The two are judged by two bars for exactly that reason.
+// total of 1961, so 1444 ms of that total was SwiftShader getting ready to display a frame whose
+// own drawing was at the clock's floor (draw_ms=1 means under a millisecond). The two are judged by
+// two bars for exactly that reason, and the language bar is a runtime-initialisation bar: 516 of its
+// 517 was getting the runtime ready, not drawing.
 //
 // WHAT IS IN THE FIRST FRAME: a clear and four filled bars, drawn into the runtime's software
 // framebuffer, blitted and swapped. No font, no shaping, no layout. This is the floor the language
