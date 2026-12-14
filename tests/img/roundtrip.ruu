@@ -1,0 +1,41 @@
+// The img:: encoder's round trip: decode a PNG, encode it back to PNG bytes, decode those bytes
+// again, and compare every pixel of the two decodes. An encoder that produces a file nothing can
+// read is a pass that means nothing, so the assertion is on the pixels, not on the byte count.
+//
+// Two images, because a solid colour round-trips through almost any bug: a small icon with alpha and
+// a UI screenshot with hundreds of distinct colours.
+fn check(path: string) -> Result<int64> {
+  let raw = fs::read_bytes(path)?;
+  let a = img::decode(raw);
+  if a == 0 { return core::err("img::decode_failed", path); }
+  let png = img::encode_png(a)?;
+  let b = img::decode(png);
+  if b == 0 { return core::err("img::roundtrip_decode_failed", path); }
+  let w = img::width(a);
+  let h = img::height(a);
+  var bad: int64 = 0;
+  var first: string = "";
+  var y: int64 = 0;
+  while y < h {
+    var x: int64 = 0;
+    while x < w {
+      if img::px(a, x, y) != img::px(b, x, y) {
+        if bad == 0 { first = to_string(x) + "," + to_string(y); }
+        bad = bad + 1;
+      }
+      x = x + 1;
+    }
+    y = y + 1;
+  }
+  print(path + " " + to_string(w) + "x" + to_string(h) + " png=" + to_string(binary::len(png)) + " mismatches=" + to_string(bad) + (if bad == 0 { "" } else { " first " + first }));
+  img::free(a);
+  img::free(b);
+  return core::ok(bad);
+}
+
+pub fn main() -> Result<()> {
+  let one = check("examples/bench-game/coin.png")?;
+  let two = check("tools/webharness/baselines/ui-demo-canvas.png")?;
+  if one != 0 || two != 0 { return core::err("img::roundtrip", "an encode/decode round trip changed pixels"); }
+  return core::ok(());
+}
