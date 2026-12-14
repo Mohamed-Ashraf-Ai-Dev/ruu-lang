@@ -152,7 +152,7 @@ embeds), and `wasm.js` 6, because wasm reuses the llvm lowering and then refuses
 
 Three gates matter, and they are the three the release workflow runs:
 
-```console
+```console illustrative
 $ npm test                 # tests/*.test.js
 $ node conformance/run.js  # every conformance program through every backend
 $ npm pack                 # then install the tarball into a throwaway prefix
