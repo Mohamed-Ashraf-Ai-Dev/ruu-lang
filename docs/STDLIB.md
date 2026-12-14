@@ -1374,3 +1374,46 @@ Adding a function to an existing module is a change in two files: the implementa
 `std/<module>.js` and its signature in `std/signatures.js`. `tests/stdlib_registry.test.js`
 fails if the two disagree, and `tests/stdlib_ruu.test.js` runs Ruu source that calls the
 library, so a signature that the checker cannot use is caught there.
+
+## Bundled Ruu modules: `tz`
+
+Zone-aware time (`import tz;`): what the clock on a wall in a named zone reads at an instant, and
+which instant a local time means. The `### time` section above says there is no local-time zone
+handling, and that was true until this module: a zone needs a database that changes several times a
+year, and reading the host's means the same instant formats to two different wall clocks on two
+devices with nothing failing. So the rules are data this repository owns.
+`tools/tzgen.py` reads the IANA TZif files and writes `compiler/stdruu/tz_table.ruu`, and `tz` is a
+binary search over that table in Ruu, so js, llvm, wasm and the interpreter compute the same offset.
+
+`offset_at`, `abbreviation_at`, `local_seconds`, `to_utc`, `to_utc_with`, `format_iso`, `has_zone`,
+`zones`, and `tzdata_version`, which prints the rules a build is using. A local time that does not
+exist is refused as `tz::gap`, never shifted forward into a time that never happened. A local time
+that happens twice resolves to the earlier occurrence, and `to_utc_with(zone, local, preferred_offset)`
+reaches the later one when the caller names the offset it means.
+
+```ruu
+import tz;
+
+fn main() {
+  print(tz::tzdata_version());
+  let when: int64 = 1782907200;
+  match tz::format_iso("Africa/Cairo", when) { Ok(s) => { print(s) } Err(e) => { print(e.code) } }
+  match tz::format_iso("Asia/Kolkata", when) { Ok(s) => { print(s) } Err(e) => { print(e.code) } }
+  match tz::to_utc("Africa/Cairo", 1776990600) { Ok(v) => { print(to_string(v)) } Err(e) => { print(e.code) } }
+}
+```
+
+```text
+2025b
+2026-07-01T15:00:00+03:00
+2026-07-01T17:30:00+05:30
+tz::gap
+```
+
+The zone set is five: UTC, Africa/Cairo, Europe/London, America/New_York and Asia/Kolkata. Cairo is
+there because Egypt moves its clocks at local midnight, so a whole hour of local times does not exist
+on the spring date; Kolkata is there for its +05:30 offset, which no hours-based arithmetic gets
+right. A zone whose rules change after a build keeps the old rules until the table is regenerated,
+which is the same trade as vendoring PCRE2 or miniz, and `tz::tzdata_version` is how an old build says
+so. `tests/tz_zone_time.test.js` pins a fixed instant in five zones, the gap, both occurrences of the
+repeated hour, and compares the committed table byte for byte with a fresh run of the generator.
