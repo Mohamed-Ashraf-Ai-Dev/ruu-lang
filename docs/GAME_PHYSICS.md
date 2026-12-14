@@ -180,11 +180,23 @@ change the 36-body cliff, so it is a positional-stability question and not a spe
 
 | boxes | 10/4 (default) | 16/8 |
 | --- | --- | --- |
-| 6 | settles, sleeps, slide 0.005 | settles, sleeps, slide 0.017 |
-| 10 | settles, sleeps, slide 0.025 | settles, sleeps, slide 0.032 |
-| 16 | settles, sleeps, slide 0.067 (still awake at 600 steps) | holds, sleeps, slide 0.023 |
-| 20 | slide 2.56, never sleeps | not measured |
-| 24 | explodes: top body leaves the world | stands, slide 0.96, still awake |
+| 6 | settles, sleeps, slide 0.0115 | settles, sleeps, slide 0.0099 |
+| 10 | settles, sleeps, slide 0.0236 | settles, sleeps, slide 0.0178 |
+| 16 | settles, sleeps, slide 0.0670 (still awake at 600 steps, slide 0.0519) | holds, sleeps, slide 0.0227 |
+| 20 | settles, sleeps, slide 0.0643, 9.98 from the origin | settles, sleeps, slide 0.0290 |
+| 24 | settles, sleeps, slide 0.1355, 13.98 from the origin | settles, sleeps, slide 0.0667 |
+
+Those cells are not a separate measurement: they are the detail lines
+`tests/game/physics_stack.ruu` prints on 849dbdf5 (`node bin/ruu.js build tests/game/physics_stack.ruu
+--backend=js`), eleven rows, `FAILS 0`, so this table and the fixture read the same run. The
+sixteen-box cells were re-measured on 425564d9 and are identical. An earlier version of this table
+said sixteen boxes topple at 10/4 (slide 12.8, angle 1.57), twenty slide 2.56 without sleeping, and
+twenty-four explode at 10/4 and stand at 16/8 (slide 0.96). The sixteen-box topple is real but it
+belongs to the tree before `d6057ecb` (adaptive velocity iterations per island): at `67bf09b6`, 900
+steps, 10/4 reads slide 12.841, angle 1.5686, the top box on the floor at y 9.0. The twenty- and
+twenty-four-box cells do not reproduce on any tree this repository builds: at `67bf09b6` both are
+thrown out of the world at both counts (20 boxes 65.0, tops at y 136.7; 24 boxes 57.8, tops at y
+86.0; 16/8 blows up as well), and from `7ee7631f` on they settle and sleep.
 
 Cost of 16/8 against 10/4 on the 100-body pile: 60 ms/step against 56, about 7%. So the default
 stays 10/4, and a game that builds towers taller than about ten boxes should call

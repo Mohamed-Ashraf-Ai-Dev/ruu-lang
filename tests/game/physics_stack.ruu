@@ -138,8 +138,10 @@ fn main() {
   // 7-10. twenty and twenty-four boxes used to be past what this solver held at EITHER iteration
   // count: the pile was thrown out of the world (bodies 85 to 206 units away), not merely slid.
   // That defect stopped reproducing with adaptive per-island iterations, and these four were the
-  // red test the header above asks for: 20 boxes now end 9.97 from the origin asleep at both
-  // counts (slides 0.281 and 0.214), 24 boxes end 13.96 and 13.95 asleep (slides 0.121 and 0.328).
+  // red test the header above asks for: 20 boxes now end 9.98 from the origin asleep at both
+  // counts (slides 0.0643 and 0.0290), 24 boxes end 13.98 and 13.98 asleep (slides 0.1355 and 0.0667).
+  // Those four slides are the detail lines this file prints on 849dbdf5; the earlier pair (0.281, 0.214,
+  // 0.121, 0.328) came from a tree before d6057ecb and had gone stale inside a comment no assertion reads.
   // So the assertion is the defect read backwards - inside the world, not toppled, asleep - and
   // the measured slide stays in the detail line.
   let s20a = run_stack(20, 10, 4, steps);
