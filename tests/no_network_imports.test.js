@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { cases, reportCases } from './helpers/cases.js';
 
 const root = new URL('..', import.meta.url).pathname;
 const walk = (d) => readdirSync(d).flatMap((f) => {
@@ -15,7 +16,7 @@ const walk = (d) => readdirSync(d).flatMap((f) => {
 
 test('no example imports a module or script from an http(s) URL', () => {
   const bad = [];
-  for (const f of walk(join(root, 'examples')).filter((p) => p.endsWith('.ruu'))) {
+  for (const f of cases('no_network_imports', walk(join(root, 'examples')).filter((p) => p.endsWith('.ruu')))) {
     const src = readFileSync(f, 'utf8');
     if (/(import_module|load_script|import_script)\s*\(\s*"https?:/.test(src)) bad.push(f);
   }
@@ -44,3 +45,4 @@ test('the interop example points at the vendored copy and the VENDORED notes lis
   assert.match(readFileSync(join(root, 'examples/js/interop_test.ruu'), 'utf8'), /import_module\("\.\/nanoid\/index\.browser\.js"/);
   assert.match(readFileSync(join(root, 'examples/js/VENDORED.md'), 'utf8'), /nanoid\/ {2}nanoid 5\.0\.4/);
 });
+test.after(() => reportCases('no_network_imports'));

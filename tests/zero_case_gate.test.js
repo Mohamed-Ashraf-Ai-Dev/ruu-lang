@@ -36,3 +36,9 @@ test('a suite that reports no count at all is refused, because silence is not ev
   assert.equal(r.status, 1, `expected a refusal for an unreporting suite, got ${r.status}`);
   assert.match(r.stdout, /REFUSED .*error_names_its_fix\.test\.js: the run reported no case count/);
 });
+
+test('a suite that skipped its cases is neither a pass nor a refusal, and it says which', () => {
+  const r = gate('tests/fixtures/zero-case/skipped.test.js');
+  assert.equal(r.status, 0, `expected the skip to be accepted as a skip, got ${r.status}: ${r.stdout}`);
+  assert.match(r.stdout, /SKIPPED tests\/fixtures\/zero-case\/skipped\.test\.js: zero-case-skipped executed 0 case\(s\) and reported the skip/);
+});

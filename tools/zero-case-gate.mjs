@@ -5,7 +5,14 @@
 //
 //   node tools/zero-case-gate.mjs tests/fmt_idempotent.test.js
 //
-// Exit 0 only when every suite in the file printed `# cases <suite> <n> floor <floor>` with n >= floor.
+// Exit 0 only when every suite in the file printed `# cases <suite> <n> floor <floor>` with n >= floor,
+// or printed a skip marker, or named a nothing-to-count exemption with a reason.
+//
+// WHAT THIS DOES NOT COVER, and it matters: a count proves the loop ran its length, not that each
+// iteration asserted anything. A suite that reports 18 cases with a gutted loop body still passes this
+// gate. The count is necessary and not sufficient - the per-case assertion (the shape PR #225 added to
+// the std differential) is still what makes an individual case real. Do not read a green count as a
+// proof of coverage; read it as proof that the collection was not empty.
 import { spawnSync } from 'node:child_process';
 
 // A suite has to run as a top-level run, not as a nested one: when this gate is itself invoked from
@@ -37,7 +44,7 @@ for (const file of files) {
     continue;
   }
   for (const line of lines) {
-    const m = /^# cases (\S+) (\d+) floor (\d+)/.exec(line);
+    const m = /^# cases (\S+) (\d+) floor (\d+)( skipped| nothing-to-count (.+))?/.exec(line);
     if (!m) {
       console.log(`REFUSED ${file}: unreadable case line: ${line}`);
       bad += 1;
@@ -45,6 +52,20 @@ for (const file of files) {
     }
     const n = Number(m[2]);
     const floor = Number(m[3]);
+    if (m[5]) {
+      const why = (m[5] || '').trim();
+      if (!why) {
+        console.log(`REFUSED ${file}: ${m[1]} claims nothing to count without saying why`);
+        bad += 1;
+      } else {
+        console.log(`NOTHING-TO-COUNT ${file}: ${m[1]} (${why})`);
+      }
+      continue;
+    }
+    if (m[4]) {
+      console.log(`SKIPPED ${file}: ${m[1]} executed ${n} case(s) and reported the skip - not a pass, not a refusal`);
+      continue;
+    }
     if (n < floor || n === 0) {
       console.log(`REFUSED ${file}: ${m[1]} executed ${n} case(s), floor ${floor} - a pass over ${n} cases measured nothing`);
       bad += 1;

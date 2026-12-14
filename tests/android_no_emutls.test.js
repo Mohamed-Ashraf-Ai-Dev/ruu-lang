@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { llvmInternals } from '../compiler/backend/llvm.js';
+import { cases, reportCases } from './helpers/cases.js';
 
 const ZIG = (() => { try { return llvmInternals.findZig(); } catch { return null; } })();
 const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
@@ -42,7 +43,7 @@ function emutlsUndefined(apk) {
   return re.stdout.split('\n').filter((l) => /\bUND\b/.test(l) && /__emutls/.test(l));
 }
 
-for (const name of Object.keys(PROGRAMS)) {
+for (const name of cases('android_no_emutls', Object.keys(PROGRAMS))) {
   test(`android .so for the ${name} program has no undefined __emutls_* symbol`, skip, () => {
     const b = build(name);
     assert.equal(b.r.status, 0, (b.r.stdout + b.r.stderr).slice(-800));
@@ -59,3 +60,4 @@ test('the builder refuses to package a library that was lowered with emulated TL
   assert.match(b.r.stdout + b.r.stderr, /__emutls_get_address/);
   assert.ok(!existsSync(b.apk), 'no apk may be written for it');
 });
+test.after(() => reportCases('android_no_emutls', { skipped: Boolean(skip) }));
