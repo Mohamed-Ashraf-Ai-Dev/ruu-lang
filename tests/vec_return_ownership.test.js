@@ -13,7 +13,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -68,12 +68,34 @@ test('a Vec returned from a callee is freed by the caller that binds it', { time
   assert.equal(control.blocks.toFixed(2), '0.00', `control: ${control.blocks} blocks per iteration, want 0`);
   assert.equal(control.bytes.toFixed(2), '0.00', `control: ${control.bytes} B per iteration, want 0`);
 
-  // STILL OPEN, pinned at what they measure: the returned Vec passed straight on to a callee, and the
-  // one dropped in the same expression. Both need the call site to mark a returned Vec as fresh and the
-  // consumers that drop it to honour that mark; the binding path does not cover them.
+  // MOVED: the returned Vec passed straight on to a callee, and the one read for its header in the
+  // same expression. Both were pinned at 2.00 blocks / 48.00 B per iteration on a0cca276; each is now
+  // 0.00, and each moved for its own reason and only its own reason - reverting the argument guard
+  // puts `inline` back at 2.00 and leaves `unbound` at 0.00, reverting the receiver guard does the
+  // reverse. Both fixtures are named here because the pin moved on both.
   for (const name of ['inline', 'unbound']) {
     const r = per(name, so);
-    assert.equal(r.blocks.toFixed(2), '2.00', `${name}: ${r.blocks} blocks per iteration`);
-    assert.equal(r.bytes.toFixed(2), '48.00', `${name}: ${r.bytes} B per iteration`);
+    assert.equal(r.blocks.toFixed(2), '0.00', `${name}: ${r.blocks} blocks per iteration, want 0`);
+    assert.equal(r.bytes.toFixed(2), '0.00', `${name}: ${r.bytes} B per iteration, want 0`);
+    assert.match(r.out, new RegExp(`^done ${name} 4000 `), `${name} output: ${r.out}`);
   }
+
+  // THE LEGAL SHAPES. A widening that frees every returned Vec would free one somebody else still
+  // holds; these are the shapes that say it does not. The directory must never be empty: a legal-shape
+  // suite that passes because it found nothing to run is the failure mode this guard exists for.
+  const legal = readdirSync(fixtures).filter((f) => f.endsWith('.ruu'));
+  assert.ok(legal.length >= 6, `tests/vec-return-ownership holds ${legal.length} fixtures: a legal-shape suite that runs nothing passes for the wrong reason`);
+
+  // The caller that reads the same returned Vec twice. Freeing after the FIRST read turns the leak
+  // into a use-after-free, so the answer itself is the assertion: 4000 iterations of three reads.
+  const twice = per('caller_reads_twice', so);
+  assert.equal(twice.blocks.toFixed(2), '0.00', `caller_reads_twice: ${twice.blocks} blocks per iteration, want 0`);
+  assert.match(twice.out, /^done twice 4000 8026000$/, `caller_reads_twice output: ${twice.out}`);
+
+  // A callee that KEEPS the Vec it returns cannot be written in Ruu: storing and returning the same
+  // value is a double move and the ownership pass refuses it. That refusal is the guarantee that the
+  // argument guard cannot free a block somebody else still holds - so it is asserted, not assumed.
+  const kept = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'check', join(fixtures, 'callee_keeps_and_returns.ruu')], { encoding: 'utf8' });
+  assert.notEqual(kept.status, 0, 'a callee that keeps and returns the same Vec was accepted; the argument guard would free a live block');
+  assert.match(kept.stdout + kept.stderr, /E0701/, `expected E0701, got: ${kept.stdout}${kept.stderr}`);
 });
