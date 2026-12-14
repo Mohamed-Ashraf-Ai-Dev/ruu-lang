@@ -12,9 +12,11 @@
 # comparison read the same way. A pair that looks reversed is the same result, not a defect.
 # DFLT - the same context-nesting-single rule, but the face declares ONLY the DFLT script, which
 #   the spec defines as the fallback for text in a script the font has no record for.
-# font-sha256 marklig 675268ee8bda1189ad0c2dceb065f9faf0d74a2c4e193de883241133cdaf681d
+# font-sha256 marklig 0d8ad1550294dff3c85b710a2f1cc1b0415a97c2edd28e1b0dacabfeca23b24e
 # font-sha256 calt    c298e1f150a3f684f3493d8f2669fa5ce8072df866700792d633de75ca626ea8
 # font-sha256 dflt    8dc3400653ac449128b0d6ae082d8ef58f462d452f580e832c7eb9bbcce3951b
+# font-sha256 nest    82849857390f01f501bdaa8467792505bfdf25bfeb7c1f68e418f1ea16f2d1c8
 MARKLIG 1 4
 CALT 1 2 3
 DFLT 1 3
+NEST 1 3 4
