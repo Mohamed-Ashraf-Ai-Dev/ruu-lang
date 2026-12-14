@@ -63,7 +63,14 @@ function zigMajorMinor(v) {
 }
 const ZIG_REQUIRED = '0.17';
 
+// A DECLARED ABSENCE, so a test can ask what this machine without a toolchain prints and get the
+// same answer on every machine. Without it the answer is a property of where the checkout sits:
+// the candidates below include <repo>/zig/zig and <repo>/../zig/zig, so a worktree that happens to
+// live beside a zig distribution reports the backend as ready while a machine with no zig reports
+// it unavailable, and a test of the documented output goes red for a reason that is about the box.
+// Set only by a test that is proving the no-toolchain path; nothing in the tool sets it.
 function findZig() {
+  if (process.env.RUU_NO_TOOLCHAIN === '1') return null;
   const candidates = [];
   if (process.env.RUU_ZIG) candidates.push(process.env.RUU_ZIG);
   for (const dir of (process.env.PATH ?? '').split(':')) {
