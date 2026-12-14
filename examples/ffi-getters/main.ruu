@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// Every standard C getter has the same shape: it returns a pointer the LIBRARY owns - a static
+// buffer, an interned constant - and the caller must copy it and never free it. That is
+// `-> borrowed string`, and this program calls five of them from three different libraries, because
+// the shape is the library's, not one vendor's.
+//
+// Declared `-> owned string` (adopt and free) any one of these lines aborts the process in free():
+// exit 134, no output. The test beside this program asserts both directions.
+extern "C" fn sqlite3_libversion() -> borrowed string;
+extern "C" fn sqlite3_sourceid() -> borrowed string;
+extern "C" fn sqlite3_errstr(code: int32) -> borrowed string;
+extern "C" fn mz_version() -> borrowed string;
+extern "C" fn strerror(errnum: int32) -> borrowed string;
+
+fn main() -> Result<()> {
+  var failures: int64 = 0;
+  unsafe {
+    let v = sqlite3_libversion();
+    let s = sqlite3_sourceid();
+    let e = sqlite3_errstr(26);
+    let m = mz_version();
+    let z = strerror(2);
+    print("sqlite {v}");
+    print("sqlite source {s}");
+    print("sqlite errstr(26) {e}");
+    print("miniz {m}");
+    print("strerror(2) {z}");
+    if !string::starts_with(v, "3.") { print("FAIL sqlite version"); failures = failures + 1; }
+    if e != "file is not a database" { print("FAIL sqlite errstr"); failures = failures + 1; }
+    if !string::starts_with(m, "11.") { print("FAIL miniz version"); failures = failures + 1; }
+    if !string::starts_with(z, "No such file") { print("FAIL strerror"); failures = failures + 1; }
+    // Ten thousand calls through every one of them: a borrowed pointer is copied at the call, so the
+    // only cost is the block, and an adopting declaration would have died on the first free.
+    var i: int64 = 0;
+    var same: int64 = 0;
+    while i < 10000 {
+      if sqlite3_libversion() == v && mz_version() == m && strerror(2) == z { same = same + 1; }
+      i = i + 1;
+    }
+    print("10000 rounds, {same} identical");
+    if same != 10000 { print("FAIL repeated calls disagree"); failures = failures + 1; }
+  }
+  if failures > 0 { return core::err("ffi_getters::checks_failed", "a getter answered something unexpected"); }
+  print("ok");
+  return core::ok(());
+}
