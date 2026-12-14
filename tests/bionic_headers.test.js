@@ -12,7 +12,7 @@
 // with the real libc runs, so the binding is proven by a run and not only by a build.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -25,9 +25,19 @@ const include = join(root, 'compiler/backend/vendor/bionic/include');
 const dir = mkdtempSync(join(tmpdir(), 'ruu-bionic-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
-const NAMES = ['assert.h', 'ctype.h', 'dlfcn.h', 'errno.h', 'fcntl.h', 'math.h', 'stdio.h',
-  'stdlib.h', 'string.h', 'time.h', 'unistd.h', 'utime.h', 'sys/file.h', 'sys/ioctl.h',
-  'sys/mman.h', 'sys/param.h', 'sys/stat.h', 'sys/time.h', 'sys/types.h'];
+// The list is READ FROM THE DIRECTORY, not written down here: a hand-written list is the same defect
+// this whole file exists to prevent, one level up. It had 19 names and missed inttypes.h, which main
+// added to the set - so a header could join the set and no test would ever include it. Now a header
+// added to the directory is included by the probe on the next run, and a header deleted from it fails
+// the build of the probe instead of passing as a name nobody checks.
+const NAMES = (function walk(dir, prefix = '') {
+  const out = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.isDirectory()) out.push(...walk(join(dir, e.name), `${prefix}${e.name}/`));
+    else if (e.name.endsWith('.h')) out.push(`${prefix}${e.name}`);
+  }
+  return out.sort();
+})(include);
 
 // A C file that includes every name in the set and uses one thing from each, so a header that
 // declares nothing would not pass by being merely findable.
@@ -42,6 +52,9 @@ int64_t bionic_probe(const char* s) {
   (void)st;
   struct timespec ts;
   (void)ts;
+  int64_t wide = (int64_t)(uint64_t)n;
+  char nb[32];
+  snprintf(nb, sizeof nb, "%" PRId64, wide);
   return (int64_t)(n + (isdigit((int)(unsigned char)s[0]) != 0 ? 1 : 0) + (buf[0] != 0 ? 1 : 0));
 }
 `;
@@ -87,4 +100,21 @@ test('bionic: the same C source built for the host runs through the binding', { 
   assert.equal(r.status, 0, r.stderr);
   // strlen("7abc") = 4, isdigit('7') = 1, buf[0] = '7' so the last term is 1: 6.
   assert.equal(r.stdout.trim(), '6');
+});
+
+test('bionic: every header in the set is self-contained, compiled alone', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  // The probe above includes every name in one file, which tests the set as a UNIT - and a unit
+  // passes as long as some order works. Two headers were already relying on that: sys/stat.h needed
+  // <time.h> for struct timespec and utime.h needed it for time_t, and both only ever worked because
+  // a caller happened to reach <time.h> first. A library that includes one of them first is the
+  // ordinary case, not an exotic one, so the property that matters is per header: this compiles each
+  // one ALONE, and a header that needs another has to say so itself.
+  const broken = [];
+  for (const name of NAMES) {
+    const c = join(dir, `alone-${name.replace(/[^A-Za-z0-9]/g, '_')}.c`);
+    writeFileSync(c, `#include <${name}>\nint bionic_alone_${name.replace(/[^A-Za-z0-9]/g, '_')}(void) { return 0; }\n`);
+    const r = spawnSync(ZIG, ['cc', '-target', 'aarch64-linux-android', '-ffreestanding', '-fno-sanitize=undefined', '-isystem', include, '-c', c, '-o', c + '.o'], { encoding: 'utf8' });
+    if (r.status !== 0) broken.push(`${name}: ${(r.stderr || '').split('\n').filter((l) => /error:/.test(l)).slice(0, 2).join(' | ')}`);
+  }
+  assert.deepEqual(broken, [], `\n${broken.join('\n')}\n`);
 });
