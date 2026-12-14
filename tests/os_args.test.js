@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
+import { cases as counted, reportCases } from './helpers/cases.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-args-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -77,7 +78,7 @@ test('a second file given to build or check is refused, not ignored', () => {
     ['build', file, other, `--out=${join(dir, 'out')}`],
     ['check', file, other],
   ];
-  for (const args of cases) {
+  for (const args of counted('os_args', cases)) {
     const r = ruu(...args);
     assert.notEqual(r.status, 0, `${args[0]} must not ignore the second file`);
     assert.match(r.stderr, /would be dropped/);
@@ -122,3 +123,4 @@ test('a built artifact keeps a spaced word, an empty string, dashes and non-ASCI
     assert.equal(r.stdout, want, backend);
   }
 });
+test.after(() => reportCases('os_args'));

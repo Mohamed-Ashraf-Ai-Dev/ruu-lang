@@ -15,6 +15,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { llvmInternals } from '../compiler/backend/llvm.js';
+import { cases, reportCases } from './helpers/cases.js';
 
 const zig = llvmInternals.findZig();
 const shim = hostShim();
@@ -35,7 +36,7 @@ test('the atlas path draws the same pixels as the canvas path', opts, () => {
   // both paths drew: the ink counts are pixels that are not the background
   const ink = [...out.matchAll(/ink_canvas=(\d+) ink_atlas=(\d+)/g)];
   assert.equal(ink.length, 3, out);
-  for (const m of ink) {
+  for (const m of cases('fontdraw_atlas', ink)) {
     assert.equal(m[1], m[2], `the two paths covered different pixels: ${m[0]}`);
     assert.ok(Number(m[1]) > 200, `nothing was drawn, so the comparison proves nothing: ${m[0]}`);
   }
@@ -48,3 +49,4 @@ test('the atlas path draws the same pixels as the canvas path', opts, () => {
   assert.match(out, /draw_calls=1/);
   assert.match(out, /atlas_check PASS/);
 });
+test.after(() => reportCases('fontdraw_atlas', { skipped: true }));
