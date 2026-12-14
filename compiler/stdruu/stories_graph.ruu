@@ -1,0 +1,187 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// CPU reference graph for the unquantized stories260K Llama model only.
+import gguf;
+import gguf_weights;
+import fmath;
+
+fn zeros(n: uint64) -> Vec<float64> {
+  var v: Vec<float64> = Vec::new();
+  for i in 0..n { v.push(0.0); }
+  return v;
+}
+
+fn weights(blob: bytes, h: &gguf::Header, name: string, width: uint64, height: uint64) -> Result<Vec<float64>> {
+  let at = gguf_weights::find(h, name);
+  if at == none { return core::err("stories::weight", "missing weight: " + name); }
+  let id = at ?? 0;
+  let dims = &h.tensors[id].dimensions;
+  if dims.len() == 0 || dims.len() > 2 || dims[0] != width || (dims.len() == 1 && height != 1) || (dims.len() == 2 && dims[1] != height) {
+    return core::err("stories::shape", "wrong shape: " + name);
+  }
+  if h.tensors[id].storage_type != 0 { return core::err("stories::type", "expected F32: " + name); }
+  let start = gguf::tensor_file_offset(h, id) ?? binary::len(blob);
+  let n = width * height * 4;
+  var end = binary::len(blob);
+  if id + 1 < h.tensors.len() { end = gguf::tensor_file_offset(h, id + 1) ?? 0; }
+  if end > binary::len(blob) || start > end || n > end - start {
+    return core::err("stories::bounds", "weight outside model: " + name);
+  }
+  let raw = binary::slice(blob, start, start + n)?;
+  var out: Vec<float64> = Vec::new();
+  for i in 0..(width * height) { out.push(gguf_weights::f32_at(raw, i)?); }
+  return core::ok(out);
+}
+
+fn row(weights: &Vec<float64>, token: uint64, out: &mut Vec<float64>) {
+  for i in 0..(64 as uint64) { out.push(weights[token * 64 + i]); }
+}
+
+fn rms(x: &Vec<float64>, scale: &Vec<float64>) -> Vec<float64> {
+  var out: Vec<float64> = Vec::new();
+  for r in 0..(x.len() / 64) {
+    let base = r * 64;
+    var squared = 0.0;
+    for i in 0..(64 as uint64) { squared += x[base + i] * x[base + i]; }
+    let d = 1.0 / fmath::sqrt(squared / 64.0 + 1.0e-5);
+    for i in 0..(64 as uint64) { out.push(x[base + i] * d * scale[i]); }
+  }
+  return out;
+}
+
+// GGUF stores one logical output row contiguously (ne[0] is the input width).
+fn project(x: &Vec<float64>, w: &Vec<float64>, width: uint64, height: uint64) -> Vec<float64> {
+  var out: Vec<float64> = Vec::new();
+  for r in 0..(x.len() / width) {
+    let x0 = r * width;
+    for j in 0..height {
+      let w0 = j * width;
+      var acc = 0.0;
+      for k in 0..width { acc += x[x0 + k] * w[w0 + k]; }
+      out.push(acc);
+    }
+  }
+  return out;
+}
+
+fn rope(x: &mut Vec<float64>, heads: uint64) {
+  let dim = heads * 8;
+  // RoPE base 10000, head dim 8: angles pos * (1, 1/10, 1/100, 1/1000).
+  for r in 1..(x.len() / dim) {
+    var theta = r as float64;
+    for j in 0..(4 as uint64) {
+      let c = fmath::cos(theta);
+      let s = fmath::sin(theta);
+      for head in 0..heads {
+        let p = r * dim + head * 8 + j * 2;
+        let a = x[p];
+        let b = x[p + 1];
+        x[p] = a * c - b * s;
+        x[p + 1] = a * s + b * c;
+      }
+      theta /= 10.0;
+    }
+  }
+}
+
+fn attention(q: &Vec<float64>, k: &Vec<float64>, v: &Vec<float64>) -> Vec<float64> {
+  let seq = q.len() / 64;
+  var out = zeros(seq * 64);
+  for r in 0..seq {
+    for head in 0..(8 as uint64) {
+      let q0 = r * 64 + head * 8;
+      let kv = (head / 2) * 8;
+      var scores: Vec<float64> = Vec::new();
+      var peak = -1.0e300;
+      for col in 0..(r + 1) {
+        let k0 = col * 32 + kv;
+        var dot = 0.0;
+        for j in 0..(8 as uint64) { dot += q[q0 + j] * k[k0 + j]; }
+        let score = dot / fmath::sqrt(8.0);
+        if score > peak { peak = score; }
+        scores.push(score);
+      }
+      var total = 0.0;
+      for col in 0..scores.len() {
+        scores[col] = fmath::exp(scores[col] - peak);
+        total += scores[col];
+      }
+      for col in 0..scores.len() {
+        let prob = scores[col] / total;
+        let v0 = col * 32 + kv;
+        for j in 0..(8 as uint64) { out[q0 + j] += prob * v[v0 + j]; }
+      }
+    }
+  }
+  return out;
+}
+
+fn add_in_place(x: &mut Vec<float64>, y: &Vec<float64>) {
+  for i in 0..x.len() { x[i] += y[i]; }
+}
+
+fn emit(stage: string, values: &Vec<float64>) {
+  var line = stage;
+  for i in 0..values.len() { line += " " + to_string(values[i]); }
+  print(line);
+}
+
+pub fn trace(blob: bytes, h: &gguf::Header, ids: &Vec<uint64>, through: int64) -> Result<bool> {
+  if h.architecture != "llama" || h.tensors.len() != 48 || ids.len() == 0 || ids.len() > 32 || through < 0 || through > 3 {
+    return core::err("stories::model", "expected stories260K, one to 32 tokens, stage zero to three");
+  }
+  var x: Vec<float64> = Vec::new();
+  for i in 0..ids.len() {
+    if ids[i] >= 512 { return core::err("stories::token", "token ID must be less than 512"); }
+  }
+  let emb = weights(blob, h, "token_embd.weight", 64, 512)?;
+  for i in 0..ids.len() { row(&emb, ids[i], &mut x); }
+  emit("embedding", &x);
+  if through == 0 { return core::ok(true); }
+  for layer in 0..5 {
+    let p = "blk." + to_string(layer) + ".";
+    let anorm = weights(blob, h, p + "attn_norm.weight", 64, 1)?;
+    let xn = rms(&x, &anorm);
+    let wq = weights(blob, h, p + "attn_q.weight", 64, 64)?;
+    let wk = weights(blob, h, p + "attn_k.weight", 64, 32)?;
+    let wv = weights(blob, h, p + "attn_v.weight", 64, 32)?;
+    var q = project(&xn, &wq, 64, 64);
+    var k = project(&xn, &wk, 64, 32);
+    let v = project(&xn, &wv, 64, 32);
+    rope(&mut q, 8);
+    rope(&mut k, 4);
+    let context = attention(&q, &k, &v);
+    if layer == 0 {
+      var head0: Vec<float64> = Vec::new();
+      for r in 0..ids.len() { for j in 0..(8 as uint64) { head0.push(context[r * 64 + j]); } }
+      emit("head0", &head0);
+      if through == 1 { return core::ok(true); }
+    }
+    let wo = weights(blob, h, p + "attn_output.weight", 64, 64)?;
+    let a = project(&context, &wo, 64, 64);
+    add_in_place(&mut x, &a);
+    let fnorm = weights(blob, h, p + "ffn_norm.weight", 64, 1)?;
+    let n = rms(&x, &fnorm);
+    let wg = weights(blob, h, p + "ffn_gate.weight", 64, 172)?;
+    let wu = weights(blob, h, p + "ffn_up.weight", 64, 172)?;
+    let wd = weights(blob, h, p + "ffn_down.weight", 172, 64)?;
+    var g = project(&n, &wg, 64, 172);
+    let u = project(&n, &wu, 64, 172);
+    for i in 0..g.len() { g[i] = (g[i] / (1.0 + fmath::exp(-g[i]))) * u[i]; }
+    let d = project(&g, &wd, 172, 64);
+    add_in_place(&mut x, &d);
+    if layer == 0 {
+      emit("layer0", &x);
+      if through == 2 { return core::ok(true); }
+    }
+  }
+  let final_norm = weights(blob, h, "output_norm.weight", 64, 1)?;
+  let last = ids.len() - 1;
+  var hidden: Vec<float64> = Vec::new();
+  row(&x, last, &mut hidden);
+  let normed = rms(&hidden, &final_norm);
+  emit("norm", &normed);
+  let lm_head = weights(blob, h, "output.weight", 64, 512)?;
+  let logits = project(&normed, &lm_head, 64, 512);
+  emit("logits", &logits);
+  return core::ok(true);
+}
