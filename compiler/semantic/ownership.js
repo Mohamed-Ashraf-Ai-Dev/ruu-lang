@@ -1260,6 +1260,32 @@ export class Ownership {
         }
       }
       for (const a of e.args) this.expr(a, true);
+      // A container method STORES its argument, and the container outlives this call: a reference
+      // pushed into it must not point at a value that dies when this frame returns. The other three
+      // store paths were already refused - returning the reference, storing it in a module var,
+      // storing it in a field of something that outlives the block - and this one was not, so
+      // `fn keep(p: P, out: &mut Vec<&P>) { out.push(&p); }` compiled, ran, and read a freed block:
+      // measured on llvm, the program prints 41 through the interpreter and 140611283842624 through
+      // the compiled binary, because the by-value parameter is freed when the callee returns and the
+      // reference outlives it. A reference to a REFERENCE parameter is a different thing and stays
+      // legal: it points at the caller's value, which outlives this call.
+      // Only when the container does NOT belong to this frame. `var v: Vec<&P> = Vec::new(); let p =
+      // P { .. }; v.push(&p)` is legal - the container and the value die together - and refusing it
+      // was a false positive of the first cut of this rule, which is worse than the hole it closes
+      // because it stops a build. A reference receiver is storage owned by someone else.
+      if (STORING_METHODS.has(e.callee.name) && c.object.ty?.k === 'ref') {
+        for (const a of e.args) {
+          const origins = this.origins(a);
+          for (const o of origins ?? []) {
+            if (!o.isParam) continue;
+            const binding = this.locals.get(String(o.place).split('.')[0]);
+            if (binding && binding.isRef) continue;
+            this.report('E0703',
+              `cannot store a reference to '${o.place}' in a container: it is a parameter this call owns, so it dies when the call returns and the container would hold a dead reference`,
+              o.node ?? a);
+          }
+        }
+      }
       return;
     }
     this.expr(c, false);
@@ -1272,6 +1298,10 @@ export class Ownership {
 // The expression kinds each visitor dispatches. A kind in neither set and not a literal stops
 // the compiler in unhandledKind instead of being skipped silently.
 const READ_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Await', 'Binary', 'Block', 'Borrow', 'Call', 'Cast', 'Closure', 'Field', 'If', 'Index', 'Interp', 'Match', 'Old', 'OptRecv', 'OptionalField', 'Paren', 'Path', 'Range', 'StructLit', 'Try', 'TupleLit', 'Unary', 'UnsafeBlock']);
+// Container methods that STORE the argument they are given. A reference stored through one of
+// these outlives the call, so it may not point at a value the call owns (see `call`).
+const STORING_METHODS = new Set(['push', 'insert', 'append']);
+
 const ORIGIN_KINDS = new Set(['ArrayLit', 'Assign', 'Await', 'Block', 'Closure', 'Old', 'OptRecv', 'OptionalField', 'Range', 'AtomicBlock', 'Binary', 'Borrow', 'Call', 'Cast', 'Field', 'If', 'Index', 'Interp', 'Match', 'Paren', 'Path', 'StructLit', 'Try', 'TupleLit', 'Unary', 'UnsafeBlock']);
 
 // Expression kinds that carry no place: nothing inside them can be moved or borrowed.
