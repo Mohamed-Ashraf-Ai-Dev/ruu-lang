@@ -29,4 +29,6 @@ export function register(reg) {
   reg.define('img::blit_rect', 8, safe(native));
   reg.define('img::blit_rect_scaled', 11, safe(native));
   reg.define('img::free', 1, safe(native));
+  reg.define('img::encode_png', 1, safe(native));
+  reg.define('img::encode_jpg', 2, safe(native));
 }
