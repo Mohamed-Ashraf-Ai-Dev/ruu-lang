@@ -138,8 +138,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 408 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
-img 8, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sdl 7,
+function. 410 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
+img 10, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sdl 7,
 sql 24, string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -631,7 +631,15 @@ rectangle of a `Vec<uint32>` of `r<<24|g<<16|b<<8|a` pixels (the path `comp::bli
 per sprite instead of one per pixel, through the same row blend, with the clip arithmetic left in Ruu),
 `img::blit_rect_scaled(px, w, h, dw, dh, c0, r0, cols, rows, x, y)` does the same for a
 nearest-neighbour scaled draw (source column `(c * w) / dw`, the rule `img::blit` uses), and
-`img::free(h)` releases the pixels. Decoding is native (vendored
+`img::free(h)` releases the pixels.
+`img::encode_png(h)` and `img::encode_jpg(h, quality)` go the other way: they take a decoded image and
+answer its bytes as a PNG or a JPEG (`bytes`, or `Err(img::encode_failed)` when the encoder refuses,
+`Err(img::bad_handle)` for a handle that is not there). The result is a bytes block, not a string: a
+PNG carries NUL bytes by nature, and a string would stop at the first one. The encoder writes through
+`stbi_write_png_to_func` into a growing buffer, so it needs no `FILE*` and no stdio on any target.
+Encoding is native (the same vendored stb_image_write) and llvm-only, with the same refusals as
+decoding: the interpreter and the js backend trap with `img::unsupported_backend` and the wasm
+backend refuses at build time. Decoding is native (vendored
 stb_image) and only the llvm backend has it: the interpreter and the js backend trap with
 `img::unsupported_backend`, and the wasm backend refuses the call at build time with a located
 `E-BACKEND` naming it (a wasm module cannot call a native archive). A handle left unclosed is the
