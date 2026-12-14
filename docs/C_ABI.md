@@ -29,9 +29,17 @@
     64 MB, set in the environment at process start. A buffer with no terminator inside the cap
     is a located `[extern]` trap instead of an unbounded read, and a NULL return is a located
     `[extern]` trap, like a bool that is not 0 or 1.
-  - Neither spelling carries a length, so a return that can contain a NUL byte inside its
-    bytes is still truncated at the first NUL: use a struct or an out-parameter shape for
-    binary results.
+  - Neither spelling carries a length, so a return that can contain a NUL byte inside its bytes
+    is still truncated at the first NUL - silently, exit 0, with a string one byte long where the
+    library returned four. That is the contract of a string, not a bug, and it is why a payload
+    that can hold a zero is declared `-> owned bytes(len)` or `-> borrowed bytes(len)`, where
+    `len` names an `&mut int64` parameter of the same declaration that the library writes the
+    count into: the copy takes exactly that count, never strlen, so "A\0BC" arrives as four
+    bytes. A NULL return is an empty block when the length is zero and a located `[extern]` trap
+    when it is not, and a negative length is a located trap too. The pair that proves the two
+    spellings behave differently - one C function returning "A\0BC", declared both ways - is
+    `tests/c_abi.test.js`, "an &mut int64 out parameter and a bytes(len) return carry binary data
+    whole".
 - A `cstr` parameter is ONE NUL-terminated pointer - the C side's own string shape - so
   `sqlite3_complete(sql: cstr)` pushes exactly the one argument the C side reads, where a `string`
   parameter would push a pointer and a byte length. Any Ruu string can be passed: on the native
