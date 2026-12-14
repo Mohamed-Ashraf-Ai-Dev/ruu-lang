@@ -3669,6 +3669,15 @@ const STD_NATIVES = {
   'string::is_lowercase': { c: 'ruu_std_str_is_lowercase', args: ['ptr'], ret: 'bool' },
   'string::is_punctuation': { c: 'ruu_std_str_is_punctuation', args: ['ptr'], ret: 'bool' },
   'wasm::fb_init': { c: 'ruu_std_wasm_fb_init', args: ['i64', 'i64'], ret: 'void', loc: true },
+  'wasm::fb_new': { c: 'ruu_std_wasm_fb_new', args: ['i64', 'i64'], ret: 'i64', loc: true },
+  'wasm::fb_use': { c: 'ruu_std_wasm_fb_use', args: ['i64'], ret: 'void', loc: true },
+  'wasm::fb_free': { c: 'ruu_std_wasm_fb_free', args: ['i64'], ret: 'void', loc: true },
+  'wasm::fb_present': { c: 'ruu_std_wasm_fb_present', args: ['i64'], ret: 'void', loc: true },
+  'wasm::fb_count': { c: 'ruu_std_wasm_fb_count', args: [], ret: 'i64' },
+  'wasm::fb_presented_ptr': { c: 'ruu_std_wasm_fb_presented_ptr', args: [], ret: 'i64' },
+  'wasm::fb_presented_width': { c: 'ruu_std_wasm_fb_presented_width', args: [], ret: 'i64' },
+  'wasm::fb_presented_height': { c: 'ruu_std_wasm_fb_presented_height', args: [], ret: 'i64' },
+  'wasm::fb_bytes': { c: 'ruu_std_wasm_fb_bytes', args: [], ret: 'i64' },
   'wasm::fb_width': { c: 'ruu_std_wasm_fb_width', args: [], ret: 'i64' },
   'wasm::fb_height': { c: 'ruu_std_wasm_fb_height', args: [], ret: 'i64' },
   'wasm::fb_ptr': { c: 'ruu_std_wasm_fb_ptr', args: [], ret: 'i64' },
@@ -5761,9 +5770,11 @@ export class Generator {
     ].join('\n'));
   }
 
-  // The page finds the framebuffer through these: ruu_fb_ptr, ruu_fb_width, ruu_fb_height.
+  // The page finds the framebuffer through these: ruu_fb_ptr, ruu_fb_width, ruu_fb_height for the
+  // surface the program draws into, and the presented_* trio for the surface it asks to be shown.
+  // They are different surfaces now that the framebuffer is a table.
   fbExports() {
-    return ['ptr', 'width', 'height'].map((n, i) => [
+    return ['ptr', 'width', 'height', 'presented_ptr', 'presented_width', 'presented_height'].map((n, i) => [
       `define i32 @ruu_export_fb_${n}() #${90 + i} {`,
       'entry:',
       `  %r = call i64 @ruu_std_wasm_fb_${n}()`,
@@ -20181,6 +20192,51 @@ static char* t_fmt(const char* fmt, long long a, long long b, long long c, long 
 /* ---- wasm:: framebuffer and persistent state (see std/wasm.js for the contract) ---- */
 static uint8_t* ruu_fb_data = 0;
 static int64_t ruu_fb_w = 0, ruu_fb_h = 0, ruu_fb_cap = 0;
+/* THE FRAMEBUFFER IS A TABLE OF SURFACES, and the three globals above are the CURRENT one: every
+   fb_* call reads and writes them, so nothing in the drawing path changed when the table arrived.
+   Id 0 is the geometry surface wasm::fb_init has always meant, which is why every program written
+   before the table existed keeps working unchanged. fb_new adds a surface, fb_use makes one
+   current, fb_present names the one the page shows, fb_free releases one for reuse.
+   This is the generalisation of the comment on fb_init below - "memory is never freed, so a
+   program that calls fb_init on every event must not take a new buffer each time" was the
+   one-buffer version of the same idea.
+   PRESENTING A SURFACE THAT IS NOT LIVE IS A LOCATED TRAP, NOT A FALLBACK. A quiet fallback would
+   draw a surface the program did not ask for and report success: one thing asked for, another
+   shown, nothing said - the silent-wrong-result class this tree keeps removing. The trap names the
+   id and says it was freed or never made. */
+typedef struct { uint8_t* data; int64_t cap; int64_t w; int64_t h; int32_t live; } ruu_fb_surf;
+static ruu_fb_surf* ruu_fb_tab = 0;
+static int32_t ruu_fb_tab_n = 0;
+static int32_t ruu_fb_cur = 0;
+static int32_t ruu_fb_show = 0;
+static void ruu_fb_tab_need(int32_t id) {
+  if (id < ruu_fb_tab_n) return;
+  int32_t want = ruu_fb_tab_n ? ruu_fb_tab_n : 4;
+  while (want <= id) want *= 2;
+  ruu_fb_surf* t = (ruu_fb_surf*)ruu_rt_alloc((int64_t)want * (int64_t)sizeof(ruu_fb_surf));
+  for (int32_t i = 0; i < want; i++) { t[i].data = 0; t[i].cap = 0; t[i].w = 0; t[i].h = 0; t[i].live = 0; }
+  for (int32_t i = 0; i < ruu_fb_tab_n; i++) t[i] = ruu_fb_tab[i];
+  ruu_fb_tab = t;
+  ruu_fb_tab_n = want;
+}
+static void ruu_fb_store(int32_t id) {
+  ruu_fb_tab_need(id);
+  ruu_fb_tab[id].data = ruu_fb_data; ruu_fb_tab[id].cap = ruu_fb_cap;
+  ruu_fb_tab[id].w = ruu_fb_w; ruu_fb_tab[id].h = ruu_fb_h;
+}
+static void ruu_fb_switch(int32_t id) {
+  ruu_fb_store(ruu_fb_cur);
+  ruu_fb_cur = id;
+  ruu_fb_tab_need(id);
+  ruu_fb_data = ruu_fb_tab[id].data; ruu_fb_cap = ruu_fb_tab[id].cap;
+  ruu_fb_w = ruu_fb_tab[id].w; ruu_fb_h = ruu_fb_tab[id].h;
+}
+static int32_t ruu_fb_live(int64_t id) { return id >= 0 && id < ruu_fb_tab_n && ruu_fb_tab[id].live; }
+static void ruu_fb_gone(int64_t id, const char* what, const char* file, int32_t line, int32_t col) {
+  char msg[256];
+  snprintf(msg, sizeof msg, "wasm::%s: surface %lld is not live - it was freed, or it was never made", what, (long long)id);
+  ruu_rt_trap(file, line, col, "wasm", msg);
+}
 static int64_t ruu_state_i[4096];
 static double ruu_state_f[4096];
 static int64_t* ruu_arrs[1024];
@@ -20197,6 +20253,8 @@ static void ruu_fb_put(int64_t o, uint32_t v) {
 void ruu_std_wasm_fb_init(int64_t w, int64_t h, const char* file, int32_t line, int32_t col) {
   ruu_main_only("the wasm:: framebuffer and state");
   if (w < 1 || h < 1 || w * h > 16777216) ruu_rt_trap(file, line, col, "wasm", "the framebuffer must be 1..16777216 pixels");
+  /* fb_init always means surface 0, whatever surface the program is drawing into. */
+  ruu_fb_switch(0);
   /* Memory is never freed, so a program that calls fb_init on every event (a redraw that builds a
      canvas) must not take a new buffer each time: reuse the one it has when the new size fits. */
   if (!ruu_fb_data || w * h * 4 > ruu_fb_cap) {
@@ -20205,6 +20263,70 @@ void ruu_std_wasm_fb_init(int64_t w, int64_t h, const char* file, int32_t line, 
   }
   memset(ruu_fb_data, 0, (size_t)(w * h * 4));
   ruu_fb_w = w; ruu_fb_h = h;
+  ruu_fb_store(0);
+  ruu_fb_tab[0].live = 1;
+  ruu_fb_show = 0;
+}
+/* A new surface, from a free slot when there is one and from a grown table otherwise. Memory is
+   never freed, so a slot keeps its buffer and a later fb_new of the same size reuses it. */
+int64_t ruu_std_wasm_fb_new(int64_t w, int64_t h, const char* file, int32_t line, int32_t col) {
+  ruu_main_only("the wasm:: framebuffer and state");
+  if (w < 1 || h < 1 || w * h > 16777216) ruu_rt_trap(file, line, col, "wasm", "a surface must be 1..16777216 pixels");
+  int32_t id = -1;
+  for (int32_t i = 1; i < ruu_fb_tab_n; i++) if (!ruu_fb_tab[i].live) { id = i; break; }
+  if (id < 0) { id = ruu_fb_tab_n < 1 ? 1 : ruu_fb_tab_n; ruu_fb_tab_need(id); }
+  ruu_fb_surf* sp = &ruu_fb_tab[id];
+  if (!sp->data || w * h * 4 > sp->cap) { sp->data = (uint8_t*)ruu_rt_alloc(w * h * 4); sp->cap = w * h * 4; }
+  memset(sp->data, 0, (size_t)(w * h * 4));
+  sp->w = w; sp->h = h; sp->live = 1;
+  return (int64_t)id;
+}
+void ruu_std_wasm_fb_use(int64_t id, const char* file, int32_t line, int32_t col) {
+  ruu_main_only("the wasm:: framebuffer and state");
+  if (id == 0) { ruu_fb_switch(0); return; }
+  if (!ruu_fb_live(id)) ruu_fb_gone(id, "fb_use", file, line, col);
+  ruu_fb_switch((int32_t)id);
+}
+void ruu_std_wasm_fb_free(int64_t id, const char* file, int32_t line, int32_t col) {
+  ruu_main_only("the wasm:: framebuffer and state");
+  if (id == 0) ruu_rt_trap(file, line, col, "wasm", "wasm::fb_free: surface 0 is the geometry surface wasm::fb_init means, and it cannot be freed");
+  if (!ruu_fb_live(id)) ruu_fb_gone(id, "fb_free", file, line, col);
+  if ((int32_t)id == ruu_fb_cur) ruu_rt_trap(file, line, col, "wasm", "wasm::fb_free: that surface is the one the fb_* calls draw into; wasm::fb_use another surface first");
+  if ((int32_t)id == ruu_fb_show) ruu_rt_trap(file, line, col, "wasm", "wasm::fb_free: that surface is the one being presented; present another surface first");
+  ruu_fb_tab[id].live = 0;
+}
+void ruu_std_wasm_fb_present(int64_t id, const char* file, int32_t line, int32_t col) {
+  ruu_main_only("the wasm:: framebuffer and state");
+  if (!ruu_fb_live(id)) ruu_fb_gone(id, "fb_present", file, line, col);
+  ruu_fb_show = (int32_t)id;
+}
+/* What the page shows. The page reads these every frame, so presenting a different surface needs
+   no call into the page. */
+int64_t ruu_std_wasm_fb_presented_ptr(void) {
+  ruu_main_only("the wasm:: framebuffer and state");
+  return ruu_fb_live(ruu_fb_show) ? (int64_t)(uintptr_t)ruu_fb_tab[ruu_fb_show].data : 0;
+}
+int64_t ruu_std_wasm_fb_presented_width(void) {
+  ruu_main_only("the wasm:: framebuffer and state");
+  return ruu_fb_live(ruu_fb_show) ? ruu_fb_tab[ruu_fb_show].w : 0;
+}
+int64_t ruu_std_wasm_fb_presented_height(void) {
+  ruu_main_only("the wasm:: framebuffer and state");
+  return ruu_fb_live(ruu_fb_show) ? ruu_fb_tab[ruu_fb_show].h : 0;
+}
+/* Live surfaces and the bytes they hold: what a test counts, so a table that grows without reusing
+   a slot cannot pass as a table that reuses. */
+int64_t ruu_std_wasm_fb_count(void) {
+  ruu_main_only("the wasm:: framebuffer and state");
+  int64_t n = 0;
+  for (int32_t i = 0; i < ruu_fb_tab_n; i++) if (ruu_fb_tab[i].live) n++;
+  return n;
+}
+int64_t ruu_std_wasm_fb_bytes(void) {
+  ruu_main_only("the wasm:: framebuffer and state");
+  int64_t n = 0;
+  for (int32_t i = 0; i < ruu_fb_tab_n; i++) if (ruu_fb_tab[i].live) n += ruu_fb_tab[i].cap;
+  return n;
 }
 int64_t ruu_std_wasm_fb_width(void) { ruu_main_only("the wasm:: framebuffer and state"); return ruu_fb_w; }
 int64_t ruu_std_wasm_fb_height(void) { ruu_main_only("the wasm:: framebuffer and state"); return ruu_fb_h; }
