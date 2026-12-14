@@ -37,7 +37,8 @@ PKG=${PKG:-dev.ruu.startup}
 APK=${1:-}
 ACT=${ACT:-dev.ruu.app0.MainActivity}
 RUNS=${RUNS:-5}
-BAR_MS=${STARTUP_BAR_MS:-1200}
+BAR_MS=${STARTUP_BAR_MS:-2450}
+LANG_BAR_MS=${STARTUP_LANG_BAR_MS:-650}
 FLOOR_MS=${STARTUP_FLOOR_MS:-100}
 CROSS_MS=${STARTUP_CROSS_MS:-600}
 LOG="$SHOTS/startup.txt"
@@ -151,6 +152,7 @@ run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.
 }
 
 medians=""
+langs=""
 i=0
 while [ "$i" -lt "$RUNS" ]; do
   run_cold "$i"
@@ -166,6 +168,7 @@ while [ "$i" -lt "$RUNS" ]; do
   pre_main=$(field "$line" pre_main_ms)
   app=$(field "$line" app_ms)
   waitms=$(field "$line" wait_ms)
+  lang=$(field "$line" lang_ms)
   surface=$(field "$line" surface)
   ticks=$(field "$line" ticks_hz)
   res=$(field "$line" resolution_ms)
@@ -185,6 +188,12 @@ while [ "$i" -lt "$RUNS" ]; do
   fi
   [ "$ticks" = "100" ] || die "run $i printed ticks_hz=$ticks, but the parse assumes USER_HZ=100; the number and its own stated resolution disagree"
   case "$surface" in *x*) ;; *) die "run $i printed surface='$surface', which is not a size" ;; esac
+  case "$lang" in ''|*[!0-9-]*) die "run $i printed lang_ms='$lang', which is not a number: $line" ;; esac
+  # The language's own share is defined as fork-to-main plus the program's own frame work. If the
+  # line's arithmetic disagrees with that definition, one of the fields is measuring something else.
+  if [ "$lang" -ne "$((pre_main + draw))" ]; then
+    die "run $i: lang_ms=$lang is not pre_main_ms=$pre_main + draw_ms=$draw. The line's own arithmetic does not hold, so the two bars would be judging numbers nobody can derive"
+  fi
 
   # THE TWO NUMBERS, SIDE BY SIDE, AND WHERE THE PLATFORM'S WINDOW BEGINS.
   #
@@ -221,21 +230,41 @@ while [ "$i" -lt "$RUNS" ]; do
     die "run $i: cold_start_ms=$cold is below the $FLOOR_MS ms floor, so the process was not cold or the start was not read"
   fi
   medians="$medians $cold"
+  langs="$langs $lang"
   i=$((i + 1))
 done
 
 # --- 3. the median, and the bar ---------------------------------------------------------------
-median=$(printf '%s\n' $medians | sort -n | python3 -c 'import sys; v=[int(x) for x in sys.stdin.read().split()]; n=len(v); print(v[n//2] if n%2 else (v[n//2-1]+v[n//2])//2)')
+median_of() { printf '%s\n' "$@" | sort -n | python3 -c 'import sys; v=[int(x) for x in sys.stdin.read().split()]; n=len(v); print(v[n//2] if n%2 else (v[n//2-1]+v[n//2])//2)'; }
+
+median=$(median_of $medians)
 lo=$(printf '%s\n' $medians | sort -n | head -1)
 hi=$(printf '%s\n' $medians | sort -n | tail -1)
-say "startup runs=$RUNS values_ms=$(echo $medians | sed 's/^ //') min_ms=$lo median_ms=$median max_ms=$hi"
-say "startup bar_ms=$BAR_MS floor_ms=$FLOOR_MS cross_bound_ms=$CROSS_MS"
+lang_median=$(median_of $langs)
+lang_lo=$(printf '%s\n' $langs | sort -n | head -1)
+lang_hi=$(printf '%s\n' $langs | sort -n | tail -1)
 
+say "startup runs=$RUNS values_ms=$(echo $medians | sed 's/^ //') min_ms=$lo median_ms=$median max_ms=$hi"
+say "startup lang_values_ms=$(echo $langs | sed 's/^ //') lang_min_ms=$lang_lo lang_median_ms=$lang_median lang_max_ms=$lang_hi"
+say "startup bars total_ms=$BAR_MS language_ms=$LANG_BAR_MS floor_ms=$FLOOR_MS cross_bound_ms=$CROSS_MS"
+
+# TWO BARS, because one number here is two things. The total is mostly the emulator's software
+# rasteriser (wait + blit + swap), so a tight bar on it would go red on SwiftShader's variance and a
+# loose bar on it cannot see the language regress by a second inside a ceiling of two. The language's
+# own share is judged tightly; the total keeps a ceiling that catches a catastrophe.
+fail=0
 if [ "$median" -gt "$BAR_MS" ]; then
-  say "startup verdict=FAIL the median cold start is $median ms, past the $BAR_MS ms bar"
-  die "cold start regressed: median ${median} ms over $RUNS cold runs, bar ${BAR_MS} ms (min $lo, max $hi). The bar moves only with a recorded run id and a reason, in docs/STARTUP.md"
+  say "startup verdict=FAIL total: the median cold start is $median ms, past the $BAR_MS ms ceiling"
+  fail=1
 fi
-say "startup verdict=PASS median_ms=$median bar_ms=$BAR_MS"
+if [ "$lang_median" -gt "$LANG_BAR_MS" ]; then
+  say "startup verdict=FAIL language: the median language share is $lang_median ms, past the $LANG_BAR_MS ms bar"
+  fail=1
+fi
+if [ "$fail" -ne 0 ]; then
+  die "startup regressed: total median ${median} ms against a ${BAR_MS} ms ceiling (min $lo, max $hi), language share median ${lang_median} ms against a ${LANG_BAR_MS} ms bar (min $lang_lo, max $lang_hi). Both bars move only with a recorded run id and a reason, in docs/STARTUP.md"
+fi
+say "startup verdict=PASS total_median_ms=$median total_bar_ms=$BAR_MS lang_median_ms=$lang_median lang_bar_ms=$LANG_BAR_MS"
 
 # --- 4. the record, on the run page as well as in the artifact ---------------------------------
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -245,7 +274,9 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "| what | value |"
     echo "| --- | --- |"
     echo "| cold_start_ms (median / min / max) | ${median} / ${lo} / ${hi} |"
-    echo "| bar | ${BAR_MS} ms |"
+    echo "| total ceiling | ${BAR_MS} ms |"
+    echo "| language share lang_ms (median / min / max) | ${lang_median} / ${lang_lo} / ${lang_hi} |"
+    echo "| language bar | ${LANG_BAR_MS} ms |"
     echo "| API level | ${api_level} |"
     echo "| abilist / primaryCpuAbi | ${abilist:-unknown} / ${primary:-unknown} |"
     echo "| system image | ${image:-unknown} |"
