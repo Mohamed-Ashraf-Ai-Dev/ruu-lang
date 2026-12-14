@@ -37,11 +37,16 @@ cd ruu-lang
 node tools/dist.mjs --platforms=linux-x64 --out=dist
 ```
 
-```console illustrative
+```console needs=checkout,toolchain,network
 $ node tools/dist.mjs --platforms=linux-x64 --out=dist
-ruu-lang-1.0.0-linux-x64.tar.gz  64.4 MB
-SHA256SUMS.txt written for 1 artifact(s) in dist
+...
+$ echo $?
+0
 ```
+
+The two lines that build prints name the artefact, its size and the directory it wrote to. The size
+depends on the machine and the directory on where the checkout sits, so both lines are elided above
+with `...`; what the session checks is that the build runs and exits 0.
 
 `--platforms` takes `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win-x64`, or
 `all`. Each Node.js distribution it downloads is checked against the `SHASUMS256.txt` published
@@ -52,18 +57,19 @@ Then unpack it and check it, from the directory that holds both files:
 ```sh
 cd dist
 sha256sum -c SHA256SUMS.txt
-tar xzf ruu-lang-1.0.0-linux-x64.tar.gz
-cd ruu-lang-1.0.0-linux-x64
+tar xzf ruu-lang-*-linux-x64.tar.gz
+cd ruu-lang-*-linux-x64
 bin/ruu --version
 bin/ruu run lib/examples/fib.ruu
 ```
 
-```console illustrative
-$ sha256sum -c SHA256SUMS.txt
-ruu-lang-1.0.0-linux-x64.tar.gz: OK
-$ bin/ruu --version
-ruu 1.0.0 (build 1.0.0-235a777)
-$ bin/ruu run lib/examples/fib.ruu
+```console needs=checkout,dist
+$ cd dist && sha256sum -c SHA256SUMS.txt
+ruu-lang-1.0.3-linux-x64.tar.gz: OK
+$ cd dist && tar xzf ruu-lang-*-linux-x64.tar.gz
+$ cd dist/ruu-lang-*-linux-x64 && bin/ruu --version
+ruu 1.0.3 (build 1.0.0-235a777)
+$ cd dist/ruu-lang-*-linux-x64 && bin/ruu run lib/examples/fib.ruu
 55
 2880067194370816120
 ```

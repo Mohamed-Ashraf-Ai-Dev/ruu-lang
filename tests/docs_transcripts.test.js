@@ -63,7 +63,11 @@ const LABELS = ['console', 'console illustrative', 'console restages'];
 //              toolchain, and the ambient RUU_ZIG is passed through.
 //   dist       a built release beside the checkout (dist/SHA256SUMS.txt), which is what the
 //              verification step on INSTALL.md reads.
-const NEEDS = ['checkout', 'toolchain', 'dist'];
+//   network    a Node.js distribution already in .dist-cache, or RUU_ALLOW_NETWORK=1. The release
+//              build downloads one for the target platform when the cache is empty, and a smoke run
+//              must never depend on the network: the cache is read, never a handshake timed, so the
+//              answer is deterministic. A developer with network opts in with the variable.
+const NEEDS = ['checkout', 'toolchain', 'dist', 'network'];
 const needsOf = (lang) => {
   const m = / needs=([a-z,]+)$/.exec(lang);
   return m ? m[1].split(',').filter(Boolean) : [];
@@ -82,7 +86,18 @@ function steps(body) {
 }
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-transcripts-'));
-test.after(() => rmSync(work, { recursive: true, force: true }));
+// A `console needs=checkout` session runs in the tree, and the release build on INSTALL.md writes
+// dist/ there. Whatever the checkout gained while this file ran is removed at the end - only the
+// entries that were not there when it started, never a blanket clean and never a reset, so a run
+// cannot take away anything it did not make. The sessions on one page share the tree, which is why
+// this is one cleanup for the whole file and not one per session.
+const checkoutBefore = new Set(readdirSync(process.cwd()));
+test.after(() => {
+  rmSync(work, { recursive: true, force: true });
+  for (const entry of readdirSync(process.cwd())) {
+    if (!checkoutBefore.has(entry)) rmSync(join(process.cwd(), entry), { recursive: true, force: true });
+  }
+});
 
 // `ruu` inside a transcript is this tree's own bin/ruu.js, whatever the machine has installed.
 const shimDir = join(work, 'bin');
@@ -203,6 +218,12 @@ const MET = {
     : 'no package.json and bin/ruu.js in the tree this test runs from'),
   toolchain: () => (toolchainPath() ? null : 'the compiler found no zig (RUU_ZIG is unset and there is none on the PATH or beside the checkout)'),
   dist: () => (existsSync(join(process.cwd(), 'dist', 'SHA256SUMS.txt')) ? null : 'no dist/SHA256SUMS.txt beside the checkout, so no release has been built'),
+  network: () => {
+    if (process.env.RUU_ALLOW_NETWORK === '1') return null;
+    const cache = join(process.cwd(), '.dist-cache');
+    const cached = existsSync(cache) && readdirSync(cache).some((f) => /^node-v.*-linux-x64\.(tar\.xz|zip)$/.test(f));
+    return cached ? null : 'no Node.js distribution for linux-x64 in .dist-cache and RUU_ALLOW_NETWORK is not 1, so the release build would have to download one';
+  },
 };
 
 for (const { doc, transcripts } of sessions) {
