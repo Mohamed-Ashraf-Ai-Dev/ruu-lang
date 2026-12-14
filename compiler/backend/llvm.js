@@ -15484,7 +15484,11 @@ char* ruu_std_json_float(double v, const char* file, int32_t line, int32_t col) 
   int64_t w; memcpy(&w, &v, 8);
   return js_new(3, w);
 }
-char* ruu_std_json_str(const char* s) { return js_new(4, (int64_t)(intptr_t)s); }
+// A JsonValue::Str owns its text: the caller's block can die the moment this returns (a temporary
+// passed straight in), so the payload is a copy of it, not the caller's pointer. The interpreter
+// wraps a string VALUE and cannot dangle, which is the contract this matches.
+static char* js_str_dup(const char* s) { size_t n = strlen(s); char* c = (char*)ruu_rt_alloc(n + 1); memcpy(c, s, n + 1); return c; }
+char* ruu_std_json_str(const char* s) { return js_new(4, (int64_t)(intptr_t)js_str_dup(s)); }
 char* ruu_std_json_arr(const char* items) {
   char* st = (char*)ruu_rt_alloc(8);
   char* c = js_vec_copy(items);
