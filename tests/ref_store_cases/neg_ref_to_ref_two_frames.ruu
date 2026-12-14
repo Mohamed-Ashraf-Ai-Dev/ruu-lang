@@ -1,0 +1,8 @@
+// LEGAL SHAPE: a reference to a REFERENCE parameter, stored through two callee frames. The value
+// belongs to main's frame, which outlives every call here, so nothing dangles.
+// expect: 1
+// expect: 41
+struct P { n: int32 }
+fn store(v: &mut Vec<&P>, r: &P) { v.push(r); }
+fn relay(v: &mut Vec<&P>, r: &P) { store(v, r); }
+fn main() { var v: Vec<&P> = Vec::new(); let p = P { n: 41 }; relay(&mut v, &p); print(to_string(v.len())); print(to_string(v[0].n)); }

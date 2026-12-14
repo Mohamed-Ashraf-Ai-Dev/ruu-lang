@@ -1,0 +1,6 @@
+// LEGAL SHAPE: a borrow of a local pushed into a container the CALLEE owns. The container and the
+// value die in the same frame, so the reference cannot outlive what it points at.
+// expect: 3
+struct P { n: int32 }
+fn local_ok() { var v: Vec<&P> = Vec::new(); let x = P { n: 3 }; v.push(&x); print(to_string(v[0].n)); }
+fn main() { local_ok(); }

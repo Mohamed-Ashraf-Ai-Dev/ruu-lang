@@ -1,0 +1,7 @@
+// LEGAL SHAPE: a borrow of a FIELD of a by-value parameter into a container the same frame owns.
+// The field lives as long as the parameter, and both die in this frame.
+// expect: 9
+struct P { n: int32 }
+struct H { p: P }
+fn within(h: H) -> int32 { var v: Vec<&P> = Vec::new(); v.push(&h.p); return v[0].n; }
+fn main() { let h = H { p: P { n: 9 } }; print(to_string(within(h))); }

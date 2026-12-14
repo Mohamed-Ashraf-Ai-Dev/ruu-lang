@@ -1,0 +1,6 @@
+// LEGAL SHAPE: a borrow of a BY-VALUE parameter pushed into a container the same frame owns. This is
+// the shape the first cut of the rule refused, and it is legal: both die at the end of `within`.
+// expect: 7
+struct P { n: int32 }
+fn within(p: P) -> int32 { var v: Vec<&P> = Vec::new(); v.push(&p); return v[0].n; }
+fn main() { let q = P { n: 7 }; print(to_string(within(q))); }
