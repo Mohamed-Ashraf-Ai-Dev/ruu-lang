@@ -1490,6 +1490,14 @@ names the place rather than the variable on purpose: a rule keyed by the variabl
 read through a field that is perfectly alive, and a false rejection costs a user more than a missed
 one, because there is no way around it and no way to tell it is wrong.
 
+A reference handed to a callee whose body the analysis cannot read is kept alive by the caller. The
+analysis frees a value only when it can prove nothing keeps it, and a call it cannot read is not a
+proof, so the caller keeps the block rather than freeing something the callee might have stored.
+The cost is measurable rather than theoretical: a closure that stores a reference, or a call through
+a trait object, keeps six blocks and 128 bytes per iteration that a readable callee would not. The
+rule is a boundary and not an oversight - widening it to guess at a callee nobody can read would
+free a parameter for exactly the callers that cannot be checked.
+
 What E0707 does not refuse, and what that costs. A live reference passed to a function is allowed:
 nothing a callee can do extends a borrow's life except return it or store it through a reference,
 and the second is refused (`fn stash(h: &mut Holder, r: &Vec<int32>) { h.r = r; }` is E0707).
