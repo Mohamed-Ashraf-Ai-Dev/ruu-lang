@@ -12172,6 +12172,8 @@ extern void* stderr;
 double strtod(const char*, char**);
 int atoi(const char*);
 char* getenv(const char*);
+// bionic has it, the freestanding unit has no header to say so: the poison needs a block's size.
+size_t malloc_usable_size(void*);
 int __android_log_write(int, const char*, const char*);
 struct timespec { long tv_sec; long tv_nsec; };
 int clock_gettime(int, struct timespec*);
@@ -12484,6 +12486,7 @@ char* dlerror(void);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <malloc.h>
 #include <time.h>
 // Exit-time cleanup for manual handles (sql::, img::, text::): armed lazily the first time a
 // handle is opened, run by atexit. Defined after the handle tables below.
@@ -13435,9 +13438,53 @@ static char* dup_range(const char* s, size_t n) {
   return out;
 }
 
-// Frees a string the generator knows is a private, unaliased temporary (a fresh concat or
-// int/bool to_string result that was just consumed by a concat, which copies).
-void ruu_rt_free(void* p) { free(p); }
+// THE POISON. MALLOC_PERTURB_ does not reach the blocks that matter here: glibc 2.35 perturbs a
+// chunk only when it is NOT going to a tcache bin, so every block of 1032 bytes or less - which is
+// every string, enum box and clone payload this compiler frees - keeps its old bytes after free and
+// a stale read returns them as if nothing happened. Measured on this toolchain: size 32/64/200/1000
+// read back 0x41 after free under MALLOC_PERTURB_=165, while 4000 and 70000 read back 0xA5.
+// So the runtime poisons its own frees, in check mode only: RUU_POISON_FREE=1 in the environment.
+// Unset, this is one predictable branch on a global and no other cost, and nothing about the
+// program's behaviour changes.
+// WHAT IT CATCHES: a read after the free now returns 0xA5 bytes instead of the old value, so any
+// fixture that asserts what it printed becomes a stale-read detector with no compiler change. What
+// it does NOT do is REPORT the read - a read leaves no trace, so the report is the wrong output and,
+// for a string, usually a missing NUL and a crash past the end. A write after the free is the case
+// that can be named, and it is named at reuse: see ruu_poison_check. The other limit is reuse: a
+// block that has been handed out again carries new bytes, and the poison is gone.
+static int ruu_poison_mode = -1;
+// THE POISON HAS TO OUTLIVE free(). A block handed straight back to glibc has its first 16 bytes
+// overwritten with the tcache next/key words, so a poison applied before free is gone by the time a
+// stale read looks at it - and 16 bytes is longer than most of the strings this compiler frees.
+// So the block is held out of the allocator for a window and poisoned there. The window is bounded
+// so a 100k-iteration fixture does not grow without end; when it wraps, the oldest block is really
+// freed, which is also the point at which a stale read of THAT block stops being caught.
+#define RUU_POISON_KEEP 4096
+static void* ruu_poison_q[RUU_POISON_KEEP];
+static size_t ruu_poison_n = 0, ruu_poison_i = 0;
+void ruu_rt_free(void* p) {
+  if (!p) return;
+  if (ruu_poison_mode < 0) {
+    const char* e = getenv("RUU_POISON_FREE");
+    ruu_poison_mode = (e && *e && *e != '0') ? 1 : 0;
+  }
+  if (ruu_poison_mode) {
+    // The size is libc's to know on a host; the wasm heap keeps it in the block header.
+#ifdef __wasm__
+    size_t n = *(size_t*)((unsigned char*)p - RUU_HDR);
+#else
+    size_t n = malloc_usable_size(p);
+#endif
+    memset(p, 0xA5, n);
+    if (ruu_poison_n < RUU_POISON_KEEP) { ruu_poison_q[ruu_poison_n++] = p; return; }
+    void* old = ruu_poison_q[ruu_poison_i];
+    ruu_poison_q[ruu_poison_i] = p;
+    ruu_poison_i = (ruu_poison_i + 1) % RUU_POISON_KEEP;
+    free(old);
+    return;
+  }
+  free(p);
+}
 char* ruu_rt_concat(const char* a, const char* b) {
   size_t na = strlen(a), nb = strlen(b);
   char* out = (char*)malloc(na + nb + 1);
