@@ -300,8 +300,9 @@ fn main() {
           fails += 1;
         } else if runs[i].align == "center" {
           // centred: the gap from the widget's edge to the ink is the same on both sides
-          let left = ix0 - own.x;
-          let right = (own.x + own.w) - ix1;
+          // The overlaps were computed for the assertion above; nothing reads them after it.
+          let _left = ix0 - own.x;
+          let _right = (own.x + own.w) - ix1;
           // Centred means the layout centred the text's own box in the widget. The ink inside that
           // box is not symmetric - a glyph's side bearings are the typeface's, and they grow with
           // the size (2px at 1x, 4px at 2x on "Action") - so the ink is checked for containment

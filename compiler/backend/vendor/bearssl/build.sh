@@ -16,7 +16,7 @@
 # archive built before x86_64 existed carries it - but nothing here writes that name any more: two
 # files called "the android one" is how an arm64 object ends up in an x86_64 library.
 #
-# The Android archives are built freestanding against vendor/bionic/include, the one shared set that declares the libc symbols
+# The Android archives are built freestanding against ../bionic/include, which declares the libc symbols
 # BearSSL needs by hand (zig ships no bionic headers); the device's libc.so resolves them at load,
 # the same trick the runtime in llvm.js uses. rand/sysrng.c is excluded: entropy comes from
 # ruu_rt.c's getrandom shim.
@@ -40,7 +40,7 @@ one() { # <zig> <target-triple> <out.a>
   for f in "$DIR"/src/*/*.c; do
     case "$f" in */rand/sysrng.c) continue;; esac
     "$z" cc -target "$target" -ffreestanding -fPIC -O2 -ffunction-sections -fdata-sections \
-      -I"$DIR/inc" -I"$DIR/src" -isystem "$DIR/../bionic/include" -c "$f" -o "$obj/$(basename "$f" .c).o"
+      -I"$DIR/inc" -I"$DIR/src" -I"$DIR/../bionic/include" -c "$f" -o "$obj/$(basename "$f" .c).o"
   done
   # rm first: `ar rcs` replaces members by name and keeps any it was not given, so an archive left
   # over from an older source list would keep objects this build no longer has.

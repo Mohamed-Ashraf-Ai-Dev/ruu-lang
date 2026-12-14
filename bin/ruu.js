@@ -144,7 +144,7 @@ const FLAGS = {
   // a switch: no value, and `--name=<anything>` is refused
   switch: ['-v', '-h', '--help', '--wasm', '--version', '--emit-ir', '--lto', '--check', '--quiet',
     '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen',
-    '--report-gate', '--full-bleed', '--force', '--warn', '--allow-backup', '--no-allow-backup', '--large-heap'],
+    '--report-gate', '--full-bleed', '--force', '--warn', '--no-warn', '--allow-backup', '--no-allow-backup', '--large-heap'],
   // a value flag: written `--name=<value>`, and a bare `--name` is refused by name
   value: ['--backend', '--out', '--mode', '--target', '--jni-class', '--link', '--advisories', '--allow',
     '--fs-root', '--cap', '--net-allow', '--module-root', '--registry', '--rev', '--name', '--port',
@@ -264,7 +264,8 @@ flags: --emit-ir  print the optimized IR,  --emit-ir=raw  print it before optimi
        --backend=<id>  (build) which backend,  --out=<dir>  (build) where to write,  -o <dir> is the same,
        --mode=<m>  (build, llvm) debug, release (default), audit or hardened (wasm: debug keeps the debug info and function names, any other mode strips them);  --lto  (build, llvm) link-time optimization,
        --target=<t>  (build, llvm/wasm) host (default), aarch64-linux-android, x86_64-linux-android, x86_64-windows, aarch64-linux, armv7-linux, x86_64-linux;  --jni-class=<a.b.C>  (android) JNI class,
-       --check  (fmt) report instead of writing,  --quiet  (clean) print nothing
+       --check  (fmt) report instead of writing,  --quiet  (clean) print nothing,
+       --no-warn  (check, run, test, build) hide the unused-binding, no-effect and unresolved-import warnings a program and its modules raise; they print by default. The dropped-Result warning always prints, because that program fails without saying so
        --deps-only  (audit) only the dependency audit,  --advisories=<file>  (audit) local advisory list (also ruu-advisories.json in the project)
        --allow=<cap,cap>  (check, run, test, build) the only std capabilities any package may use; ruu.caps.json grants per package
        --fs-root=<dir>  let fs:: reach this directory (default: the working directory, for run, test and a built artifact alike)
@@ -510,11 +511,34 @@ try {
     process.exit(2);
   }
 
+  // A run or a build prints a program's warnings above its output, at most this many per file,
+  // and then a line that carries the true number left and how to see them: a program with forty
+  // unused bindings must not print forty lines before its own output, and a cap that hides the
+  // total would be the same defect as a gate that reports success over a skip. `ruu check`
+  // prints every one, because that is the command for reading them.
+  const WARN_CAP = 10;
+  const printWarnings = (file, diagnostics) => {
+    const byFile = new Map();
+    for (const d of diagnostics) {
+      if (d.severity !== 'warning') continue;
+      const key = d.file ?? file;
+      if (!byFile.has(key)) byFile.set(key, []);
+      byFile.get(key).push(d);
+    }
+    for (const [where, list] of byFile) {
+      for (const d of list.slice(0, WARN_CAP)) console.error(render(file, d));
+      const rest = list.length - WARN_CAP;
+      if (rest > 0) {
+        console.error(`${where}: ${rest} more warning${rest === 1 ? '' : 's'} in this file, not shown; \`ruu check ${where}\` lists every one`);
+      }
+    }
+  };
+
   if (cmd === 'check' || cmd === 'run' || cmd === 'test') {
     if (!file) usage();
     if (cmd === 'check') noExtra(2, '`ruu check <file.ruu>` reads one program');
     const ctx = await projectFor(file);
-    const r = loadFile(file, { ...ctx, warnings: argv.includes('--warn') });
+    const r = loadFile(file, { ...ctx, warnings: !argv.includes('--no-warn') });
     for (const note of r.notes ?? []) console.error(`ruu: ${note}`);
     const errors = r.diagnostics.filter((d) => d.severity === 'error');
     const capErrors = await capabilityErrors(file, r.modules);
@@ -534,7 +558,7 @@ try {
     // A warning that survives the check is printed before the program runs, so it sits above
     // the output it is about instead of being lost in it. E0235 (a dropped Result) is here
     // because the program it describes can fail without saying so.
-    for (const d of r.diagnostics) if (d.severity === 'warning') console.error(render(file, d));
+    printWarnings(file, r.diagnostics);
     if (cmd === 'test') {
       const positive = (flag, fallback) => {
         const raw = flagValue(flag);
@@ -726,13 +750,13 @@ try {
       process.exit(1);
     }
     const buildCtx = await projectFor(file);
-    const preloaded = loadFile(file, { ...buildCtx, warnings: argv.includes('--warn') });
+    const preloaded = loadFile(file, { ...buildCtx, warnings: !argv.includes('--no-warn') });
     for (const note of preloaded.notes ?? []) console.error(`ruu: ${note}`);
     const buildCaps = await capabilityErrors(file, preloaded.modules);
     if (buildCaps.length) { for (const l of buildCaps) console.error(l); process.exit(1); }
     // The same warning the run path prints, so a program that can fail silently does not ship
     // quietly: the artifact would carry the dropped failure into whatever runs it.
-    for (const d of preloaded.diagnostics) if (d.severity === 'warning') console.error(render(file, d));
+    printWarnings(file, preloaded.diagnostics);
     const { optimized } = compileFileToIr(file, buildCtx);
     // A build produces something meant to run, so it needs an entry point. Without this the
     // js backend emitted `R.runMain(undefined)` and the artifact died with a ReferenceError

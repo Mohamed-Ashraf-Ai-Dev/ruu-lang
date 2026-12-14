@@ -49,6 +49,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SHAPES } from './leak/shapes.mjs';
+import { judge, pairResidual } from './leak/verdict.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // The shapes that must never disappear from the tool's table. Presence only: this is what catches a
@@ -105,7 +106,7 @@ if (checkOnly) {
   } else if (r.status === 0) ok('tool exit', '0');
   else {
     fail('tool exit', `exit ${r.status} - ${
-      r.status === 1 ? 'a row is a program red, a declaration is stale, or a row did not run'
+      r.status === 1 ? 'a row is a program red, a declaration is stale, a row did not run, or the counter refused to measure a row'
         : r.status === 2 ? 'the reader refused to answer, which is a red and never a skip'
           : 'the tool did not finish'}; the whole output is at ${logPath}`);
   }
@@ -138,15 +139,11 @@ if (doc) {
       // The tool refuses it; this line repeats the reason rather than calling it "no measurement".
       return r.exactErr ? `NOT JUDGED: ${String(r.exactErr).slice(0, 200)}` : 'NOT JUDGED: no exact measurement';
     }
-    if (r.expect === 'freed') return r.blocksPer === 0 && r.bytesPer === 0 ? 'zero' : 'LEAK (exact counter)';
-    if (r.kind === 'bounded') {
-      return typeof r.boundedBytes === 'number' && r.boundedBytes <= r.capBytes
-        ? `bounded, declared (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`
-        : `LEAK OVER ITS CAP (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`;
-    }
-    const row = ROW_OF.get(r.shape) || {};
-    const over = r.bytesPer >= (row.floor ?? 0) && r.blocksPer >= (row.floorBlocks ?? 0);
-    return over ? `leak, declared (floor ${row.floor} B)` : 'DECLARATION STALE (under its floor, so the leak is gone: a human moves the row)';
+    // THE VERDICT IS THE SHARED ONE (tools/leak/verdict.mjs). This file judges the same rows as
+    // tools/leak-check.mjs from that tool's JSON, and the two copies had drifted: this one printed a
+    // bare "LEAK (exact counter)" beside a row reading 0.00, because only the other copy printed the
+    // residual. The floors come from the same table for the same reason.
+    return judge(r, ROW_OF.get(r.shape) || {});
   };
   for (const r of rows) {
     console.log(`${String(r.backend).padEnd(12)} ${String(r.shape).padEnd(14)} ${String(r.expect).padEnd(7)} ${judged(r).padEnd(17)} ${n2(r.blocksPer)} ${n2(r.bytesPer)}  ${verdictOf(r)}`);
@@ -212,10 +209,16 @@ if (doc) {
     if (!overCap.length) ok('no bounded row over its cap', 'every bounded row is at or under the total it declares');
     else fail('no bounded row over its cap', `over the total they declare: ${overCap.map((r) => `${r.shape} ${r.boundedBytes} B at n=${r.boundedAt} against cap ${r.capBytes} B`).join(', ')}`);
     if (!freedLeaks.length) ok('no program red', 'every row the table says frees reports the same [blocks, bytes] at n and 2n');
-    else fail('no program red', `leaking where the table says freed: ${freedLeaks.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration`).join(', ')}`);
+    else fail('no program red', `leaking where the table says freed: ${freedLeaks.map((r) => `${r.shape}: ${pairResidual(r)}`).join('; ')}`);
+    // THE CEILING IS THE SHARED JUDGE'S VERDICT, not a second comparison here: after the verdict moved
+    // into tools/leak/verdict.mjs, a rule about what a row's verdict is has exactly one home, and a
+    // check that re-derived the comparison would be the drift that refactor removed.
+    const ceilBreach = nativeRows.filter((r) => String(verdictOf(r)).startsWith('CEILING BREACHED'));
+    if (!ceilBreach.length) ok('no ceiling breached', 'every row that declares a ceiling is at or under it');
+    else fail('no ceiling breached', `over the ceiling they declare, so a construct measured clean has started leaking: ${ceilBreach.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against ceiling ${(ROW_OF.get(r.shape) || {}).ceilBlocks} blocks / ${(ROW_OF.get(r.shape) || {}).ceil} B`).join(', ')} - this is not a stale declaration: nothing about it is expected to move`);
     if (!staleDecl.length) ok('no stale declaration', 'every declared-leak row is at or above its floor');
     else fail('no stale declaration', `under its floor, so the leak it declares is gone: ${staleDecl.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against floor ${(ROW_OF.get(r.shape) || {}).floor} B`).join(', ')} - move the row in tools/leak/shapes.mjs with a reason that names the commit`);
-    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
+    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
     // NOT A VERDICT, AND NOT NOTHING. Peak RSS growing by more than the row's own bytes, over the same
     // window, while the exact counter read flat is the one thing the counter cannot report about
     // itself: either it stopped seeing something real or it stopped interposing. It must not red - it

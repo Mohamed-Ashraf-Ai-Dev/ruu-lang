@@ -1,0 +1,50 @@
+name: Reference fonts
+description: >-
+  Install the fonts the fallback, sysfont and shaping suites open, and assert they are really there.
+  A step that returns 0 without installing them makes those tests SKIP, and a lane that skips a class
+  of tests still reports green - so the install is followed by an assertion, never by trust.
+
+runs:
+  using: composite
+  steps:
+    - name: Install and assert the reference fonts
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        # A THIRD-PARTY APT SOURCE CAN BREAK THIS FOR REASONS THAT HAVE NOTHING TO DO WITH THIS
+        # REPOSITORY. On 2026-12-13 a GitHub-hosted ubuntu-26.04 runner's `apt-get update` exited 100
+        # on "packages.microsoft.com/ubuntu/26.04/prod resolute InRelease 403 Forbidden ... is no
+        # longer signed", and every step behind it was skipped, so the whole test lane reported
+        # nothing. Nothing here needs a Microsoft package - the JDK comes from setup-java - so those
+        # sources go before the update runs, and the update stays strict for the archive that matters.
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+                   /etc/apt/sources.list.d/azure-cli.list \
+                   /etc/apt/sources.list.d/*microsoft*.list \
+                   /etc/apt/sources.list.d/*azure-cli*.list
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq fontconfig fonts-dejavu-core fonts-noto-cjk
+
+        mkdir -p /tmp/realfont
+        cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /tmp/realfont/DejaVuSans.ttf
+        cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /tmp/realfont/NotoSansCJK-Regular.ttc
+        ls -l /tmp/realfont
+
+        # AN INSTALL THAT RETURNED 0 AND DID NOTHING IS NOT AN INSTALL. Assert the two files the
+        # suites open, then assert fontconfig lists the family, and name the font that is missing.
+        for f in /tmp/realfont/DejaVuSans.ttf /tmp/realfont/NotoSansCJK-Regular.ttc; do
+          if [ ! -s "$f" ]; then
+            echo "::error::the reference font $f is missing or empty after apt-get install, so the tests that open it would skip and this lane would test less than it claims"
+            exit 1
+          fi
+        done
+        if ! command -v fc-list >/dev/null 2>&1; then
+          echo "::error::fc-list is not on PATH after installing fontconfig, so the sysfont tests cannot be shown to have a font to open"
+          exit 1
+        fi
+        faces=$(fc-list 2>/dev/null | grep -ci 'dejavu' || true)
+        echo "fontconfig lists ${faces:-0} DejaVu faces"
+        if [ "${faces:-0}" -lt 1 ]; then
+          echo "::error::fontconfig lists no DejaVu face, so the sysfont chain tests would skip"
+          exit 1
+        fi
