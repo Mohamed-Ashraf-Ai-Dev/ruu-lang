@@ -67,12 +67,16 @@ const LABELS = ['console', 'console illustrative', 'console restages'];
 //              build downloads one for the target platform when the cache is empty, and a smoke run
 //              must never depend on the network: the cache is read, never a handshake timed, so the
 //              answer is deterministic. A developer with network opts in with the variable.
-const NEEDS = ['checkout', 'toolchain', 'dist', 'network'];
+//   fresh-cache  the session must build the runtime as a first build, because the page shows the
+//              notice a first build prints. The harness gives it a HOME of its own, so the runtime
+//              cache under ~/.cache/ruu/rt starts empty and the notice is certain rather than
+//              depending on whether this machine happens to have built before.
+const NEEDS = ['checkout', 'toolchain', 'dist', 'network', 'fresh-cache'];
 const needsOf = (lang) => {
-  const m = / needs=([a-z,]+)$/.exec(lang);
+  const m = / needs=([a-z,-]+)$/.exec(lang);
   return m ? m[1].split(',').filter(Boolean) : [];
 };
-const bareLabel = (lang) => lang.replace(/ needs=[a-z,]+$/, '');
+const bareLabel = (lang) => lang.replace(/ needs=[a-z,-]+$/, '');
 
 // "$ cmd" starts a step; everything up to the next one is that step's output.
 function steps(body) {
@@ -144,15 +148,40 @@ function matchStream(want, got, label) {
   if (segments.at(-1).length) assert.equal(at, got.length, `${label}: nothing after the last line the page shows`);
 }
 
+// One expected line against one produced line. A `...` INSIDE the page's line stands for the part
+// the machine decides - a cache name, a size - and matches any run of characters, so a line that
+// carries a hash can still be shown and checked.
+function lineMatches(want, got) {
+  if (!want.includes('...')) return want === got;
+  const parts = want.split('...').map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(`^${parts.join('.*')}$`).test(got);
+}
+
 // Two streams: the page shows them as one session, but stdout and stderr are separate pipes, so
-// which of the two arrives first is a buffering detail. Each stream keeps its own order, and
-// every line the page shows has to come from one of them.
+// which of the two arrives first is a buffering detail. Each stream keeps its own order, every line
+// the page shows has to come from one of them, and a line that is exactly `...` leaves out whatever
+// came next in BOTH streams - which is how a first-build notice can be elided where it does not
+// print. Nothing is dropped silently: the elision is the page saying a line was left out.
 function matchBoth(want, out, err, label) {
   let o = 0;
   let e = 0;
-  for (const line of want) {
-    if (out[o] === line) o++;
-    else if (err[e] === line) e++;
+  for (let i = 0; i < want.length; i++) {
+    const line = want[i];
+    if (line === '...') {
+      let j = i + 1;
+      while (j < want.length && want[j] === '...') j++;
+      if (j >= want.length) {
+        o = out.length;
+        e = err.length;
+        break;
+      }
+      const next = want[j];
+      while (o < out.length && !lineMatches(next, out[o])) o++;
+      while (e < err.length && !lineMatches(next, err[e])) e++;
+      continue;
+    }
+    if (o < out.length && lineMatches(line, out[o])) o++;
+    else if (e < err.length && lineMatches(line, err[e])) e++;
     else assert.fail(`${label}: ${JSON.stringify(line)} is not the next line of stdout or stderr: ${JSON.stringify({ out: out.slice(o), err: err.slice(e) })}`);
   }
   assert.deepEqual(out.slice(o), [], `${label}: stdout has lines the page does not show`);
@@ -218,6 +247,7 @@ const MET = {
     : 'no package.json and bin/ruu.js in the tree this test runs from'),
   toolchain: () => (toolchainPath() ? null : 'the compiler found no zig (RUU_ZIG is unset and there is none on the PATH or beside the checkout)'),
   dist: () => (existsSync(join(process.cwd(), 'dist', 'SHA256SUMS.txt')) ? null : 'no dist/SHA256SUMS.txt beside the checkout, so no release has been built'),
+  'fresh-cache': () => null,
   network: () => {
     if (process.env.RUU_ALLOW_NETWORK === '1') return null;
     const cache = join(process.cwd(), '.dist-cache');
@@ -242,7 +272,12 @@ for (const { doc, transcripts } of sessions) {
       // A checkout session runs where the repository is, because that is what the page shows; every
       // other session runs in its own directory so a `$ cat` cannot write into the tree.
       const runCwd = needs.includes('checkout') ? process.cwd() : cwd;
-      const runEnv = needs.includes('toolchain') ? { ...process.env, PATH: `${shimDir}:${noZigPath}` } : ENV;
+      let runEnv = needs.includes('toolchain') ? { ...process.env, PATH: `${shimDir}:${noZigPath}` } : ENV;
+      if (needs.includes('fresh-cache')) {
+        const home = join(root, 'home');
+        mkdirSync(home, { recursive: true });
+        runEnv = { ...runEnv, HOME: home };
+      }
       let status = 0;
       const declaredHere = new Set();
       for (const s of steps(t.src)) {
@@ -261,8 +296,7 @@ for (const { doc, transcripts } of sessions) {
         const strip = needs.includes('checkout') ? process.cwd() : root;
         const out = normal(r.stdout, strip).replace(/\n$/, '').split('\n').filter((l, i, a) => !(l === '' && a.length === 1));
         const err = normal(r.stderr, strip).replace(/\n$/, '').split('\n').filter((l, i, a) => !(l === '' && a.length === 1));
-        if (s.want.includes('...')) matchStream(s.want, out, where);
-        else matchBoth(s.want, out, err, where);
+        matchBoth(s.want, out, err, where);
       }
     });
   }

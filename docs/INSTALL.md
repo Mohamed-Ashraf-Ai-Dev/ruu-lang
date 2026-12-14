@@ -232,8 +232,9 @@ node bin/ruu.js build examples/fib.ruu --backend=wasm --out=wasm
 node wasm/program.mjs
 ```
 
-```console needs=checkout,toolchain
+```console needs=checkout,toolchain,fresh-cache
 $ node bin/ruu.js build examples/fib.ruu --backend=llvm --out=native
+ruu: compiling the runtime for this build (first build with these flags, cache ...)
 wrote native/program.ll
 wrote native/program.o
 wrote native/program
@@ -252,6 +253,10 @@ $ node wasm/program.mjs
 55
 2880067194370816120
 ```
+
+The first native build on a machine compiles the runtime and says so on stderr; the name after
+`cache` is a hash of the build's flags, the zig version and the runtime sources, so it is elided
+above. A later build finds that cache and prints only the `wrote` lines.
 
 Those two builds took 0.4 s and 2.9 s on the machine this page was checked on.
 
