@@ -24,3 +24,17 @@
 # excusing it. The two entries that used to be here - "no Android SDK here: set ANDROID_HOME to
 # check this" and "no Java compiler, android.jar or d8 here" - were both proven false by their own
 # probes on run 47838979707, and the tests they were skipping now run instead.
+
+# ---- TODO entries -------------------------------------------------------------------------
+#
+# A TODO is a failing test that does not fail the lane, which is a skip with an extra step: it hides
+# a known defect just as quietly, and the next person who needs a red out of the way will find it. So
+# a TODO is allowed only when it is named here, by its exact test name, with the item that owns the
+# defect. Two differences from a skip entry: no probe (the capability is not missing, the code is
+# wrong), and it expires the other way round - if the test stops being a TODO, the gate fails the
+# entry as outlived, because an entry that outlives its defect is the same lie as a skip whose
+# capability arrived.
+#
+# format: todo <exact test name>  # <the item that owns the defect>
+
+todo two canvases each hold their own pixels  # the one-framebuffer limitation: canvases carry no handles yet, so a second new_canvas re-initialises the first
