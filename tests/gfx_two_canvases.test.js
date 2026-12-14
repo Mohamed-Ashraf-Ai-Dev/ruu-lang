@@ -7,18 +7,18 @@ import { spawnSync } from 'node:child_process';
 import { hostShim } from './_shim.js';
 
 // THE BEHAVIOUR, NOT THE REFUSAL. Two canvases, one drawn red and one green, each still holding its
-// own pixels afterwards. That is what a canvas should do, and it is the assertion that should pass
-// unchanged on the day canvases carry handles.
+// own pixels afterwards. That is what a canvas should do, and it is what this asserts now that the
+// seam gives a canvas its own surface.
 //
-// It is marked todo because today it fails at the ASSERTION: engine/gpu has one framebuffer behind
-// every canvas, so creating the second one re-initialises it and canvas a's pixel reads back as the
-// second canvas's. The day canvases carry handles this goes green with no edit - delete the todo
-// marker then, and nothing else.
+// It was a todo while engine/gpu had one framebuffer behind every canvas: creating the second
+// re-initialised it, so canvas a's pixel read back as the second canvas's (measured then as
+// "a=0,255 b=0,255 a-at-b=255"). The marker came off in the change that made it pass - the seam's
+// surface table and Canvas.fb - and the todo entry left tests/skip-allowlist.txt with it.
 //
-// It was briefly marked todo for a different reason: a commit refused the second new_canvas outright,
-// so the program stopped at the creation with a message. That refusal was too broad and is gone - it
-// also stopped the four suites that compare two renders sequentially, which is the only way to do
-// that in one process on this copy. See the comment on new_canvas in engine/gpu/gfx.llvm.ruu.
+// It was briefly a todo for a different reason before that: a commit refused the second new_canvas
+// outright, so the program stopped at the creation with a message. That refusal was too broad and is
+// gone - it also stopped the four suites that compare two renders sequentially, which is the only way
+// to do that in one process on a copy with one framebuffer.
 const ZIG = process.env.RUU_ZIG;
 // The host shim the same way every other gfx suite takes it: RUU_SHIMENV when it names a file, and
 // otherwise built here from fb/shim_env.c with the zig the llvm backend already uses. Reading a
@@ -44,7 +44,6 @@ fn main() {
 `;
 
 test('two canvases each hold their own pixels', {
-  todo: 'canvases have no handles yet: the second new_canvas re-initialises the one framebuffer',
   skip: (!ZIG || !SHIM) && 'the llvm backend needs a toolchain and a host shim, and this machine has neither',
 }, () => {
   const file = join(dir, 'two.ruu');

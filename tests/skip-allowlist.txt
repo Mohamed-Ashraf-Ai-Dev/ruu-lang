@@ -37,4 +37,3 @@
 #
 # format: todo <exact test name>  # <the item that owns the defect>
 
-todo two canvases each hold their own pixels  # the one-framebuffer limitation: canvases carry no handles yet, so a second new_canvas re-initialises the first
