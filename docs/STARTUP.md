@@ -236,6 +236,22 @@ The arithmetic, so nobody has to re-derive it: `STARTUP_BAR_MS = 2020 x 1.25 = 2
 the same margin the first bars used, stated here rather than implied. The 340 ms swing that made the
 old bar wrong is still open as an investigation; this bounds it, it does not explain it.
 
+**Where the swing actually is, from the numbers already recorded.** `cold_start_ms - lang_ms` is
+exactly `wait_ms + blit_ms + swap_ms`, the emulator's graphics bring-up, because `lang_ms` is
+`pre_main_ms + draw_ms`. Subtract it per run and the picture is not one phase moving:
+
+| run | `lang_ms` per run | spread | `cold - lang` per run (wait+blit+swap) | spread |
+| --- | --- | --- | --- | --- |
+| 49264274147 | 367 680 760 417 565 | 393 | 1653 840 736 962 849 | 917 |
+| 49265304053 | 777 843 641 679 559 | 284 | 1016 1049 935 819 793 | 256 |
+| 49266221869 | 767 937 631 725 634 | 306 | 813 956 1019 1157 959 | 344 |
+
+The largest single swing in the whole set is the emulator's graphics bring-up inside run
+49264274147 - 917 ms between its own five runs - and that is SwiftShader, not the language. So the
+340 ms between medians is the machine moving, not one phase of ours: the hypothesis worth one cheap
+test is runner CPU contention, and the split's `platform_ms` and `library_load_ms` would say how much
+of it reaches `pre_main`. This is recorded as evidence, not as a conclusion, and it does not change
+either bar: the bars are set from the maximum per-run value, which is what a noisy machine requires.
 **The derived value is a baseline, not a formula that recomputes.** A later run over 2525 ms or
 1175 ms is a red that has to be explained - what changed, in which commit, on which backend - and it
 is never a signal to re-derive the bar. Re-deriving is a deliberate act with a stated reason and a
@@ -249,6 +265,14 @@ the price of bounding the environment's noise with a single threshold. The way t
 back is to shrink the swing - which is why the open investigation above is the thing that would make
 this gate good rather than merely green - and not to narrow the bar below the spread it has to
 survive.
+
+**A fourth run, recorded and not used to move anything.** Run 49267894445 (head `72fa6d7a`, the first
+run under the derived bars) reported `lang_ms` 987 871 451 766 507 - a largest per-run value of 987
+against the 937 the bars were derived from, with a median of 766 inside 1175 and a total median of
+1223 inside 2525. So the swing is wider than three runs showed (451 to 987 on one tree) and the 1175
+bar now carries 19 per cent of headroom over the worst observation rather than the 25 per cent the
+derivation assumed. Neither bar moves: a run inside the bar is not a reason to re-derive, and the
+number that needs fixing is the swing.
 
 So every run prints the spread and not only the middle: `startup runs=... values_ms=... min_ms=...
 median_ms=... max_ms=...` for the total and `startup lang_values_ms=... lang_min_ms=...
