@@ -215,6 +215,14 @@ class Parser {
           const abi = this.tok;
           if (abi.kind !== T.String || abi.parts) throw new ParseError('extern needs a literal ABI name, such as "js"', abi);
           this.next();
+          // `extern "C" type sqlite3;` declares a foreign opaque type: a name that stands for a
+          // C object this program never lays out, holds or frees. It crosses as one pointer word.
+          if (this.isKw('type')) {
+            this.next();
+            const name = this.ident().value;
+            this.expectOp(';');
+            return node('ExternType', start, { pub, abi: abi.value, name });
+          }
           const f = this.fn(start, pub, true);
           f.extern = {abi:abi.value, name:f.name};
           return f;
@@ -406,6 +414,9 @@ class Parser {
   typeInner() {
     const t = this.tok;
     if (this.eatOp('?')) return node('OptionalType', t, { inner: this.type() });
+    // `*sqlite3`: a raw pointer to a foreign type. It is one word, and the only things a program
+    // can do with it are pass it, receive it through `&mut`, and compare it with `none`.
+    if (this.eatOp('*')) return node('PtrType', t, { inner: this.type() });
     if (this.eatOp('&')) {
       const mut = this.eatKw('mut');
       return node('RefType', t, { mut, inner: this.type() });

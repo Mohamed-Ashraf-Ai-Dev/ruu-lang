@@ -105,6 +105,9 @@ export class Ownership {
     switch (t.k) {
       case 'prim': return true;
       case 'unit': case 'never': case 'err': case 'ref': case 'fn': case 'range': return true;
+      // A raw pointer to a foreign type is one word the language neither owns nor frees: a copy of
+      // it is not a second owner, so it is a copy in exactly the sense this pass asks about.
+      case 'fptr': return true;
       case 'opt': return this.isCopy(t.inner, seen);
       case 'tuple': return t.elems.every((x) => this.isCopy(x, seen));
       case 'array': return this.isCopy(t.elem, seen);
