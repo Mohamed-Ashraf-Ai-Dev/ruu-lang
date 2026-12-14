@@ -87,11 +87,14 @@ page is built against, so the run refuses to report one unless every one of thes
 | check | what it rules out |
 | --- | --- |
 | `swap=1`, `blit=1`, `ready=1`, `surface=WxH`, `fb=1` | the frame was never presented, or there was no surface, or the software framebuffer was never allocated and the frame was drawn into nothing. The second emulator run of this instrument printed `blit=0, swap=1` for exactly that reason: a swap that presents an empty buffer is a green that measured nothing |
-| `startup selftest pass=7 fail=0` on every launch | the parser reading the wrong field. The known answers include a command name with a space and a closing parenthesis, a truncated line, an empty line, and an uptime fraction that is not two digits |
+| `startup selftest pass=10 fail=0` on every launch | the parser reading the wrong field. The known answers include a command name with a space and a closing parenthesis, a truncated line, an empty line, and an uptime fraction that is not two digits |
 | no pid after `am force-stop` | a warm start reported as a cold one |
 | `cold_start_ms` at or above the floor (100 ms) | a process that was not cold, or a start that was not read |
 | `pre_main_ms >= 0` | the ticks-per-second scale: the clock at entry cannot be earlier than the process start |
 | `pre_activity_ms` inside `-600 .. pre_main_ms + 600` | a clock scaled wrong, or the two clocks not measuring the same thing. The offset is printed, not subtracted into a "gap" |
+| the line's `pid=` equals the process `pidof` reports | a line read from an earlier launch. Run 2 of this instrument printed run 1's line digit for digit after a `logcat -c` that did not empty the buffer, and a median of five such runs is one run counted five times |
+| a distinct `start_ticks` in every run | the same launch counted twice, checked beside the order guard so a repeat is refused for what it is |
+| the logcat buffer proved empty before each launch | the clear above: the driver reads the buffer back and does not launch until it holds nothing |
 | a `startup steady` line on every launch | a run that measured the cold start and then silently skipped the rate. A missing rate is refused, not reported as "no rate this time" |
 | the printed `cold_start_ms` equals `now_ms - start_ms` | a number that is not the difference of the instants it prints (pinned in `tests/android_startup.test.js`) |
 
