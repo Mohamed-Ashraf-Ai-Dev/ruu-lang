@@ -571,6 +571,10 @@ arabic_assertions() { # <assert log> - prints one line per assertion the capture
   # beside an empty ring - which is exactly what a person sees - and this fails on the pixels.
   grep -qx 'ayah_number_inside_ring true' "$f" || echo "::error::arabic: the ayah number's ink is not inside the ring's span: the number is drawn beside the ring, not in it"
   grep -qE '^ayah_ink_lo [0-9-]+ ayah_ink_hi [0-9-]+ ring_x [0-9-]+ ring_w [0-9-]+' "$f" || echo "::error::arabic: the ink assertion printed no numbers, so a pass cannot be read"
+  # The control: the number drawn as its own run after the ring's advance, which is the old defect.
+  # It must FAIL the same test, or the test cannot see the thing it exists to see.
+  grep -qE '^ayah_control_ink_lo [0-9-]+ ayah_control_ink_hi [0-9-]+' "$f" || echo "::error::arabic: the ink assertion printed no control span, so nothing shows it can fail"
+  grep -qx 'ayah_control_inside_ring false' "$f" || echo "::error::arabic: the control (number beside the ring) passed the inside-the-ring test, so that test cannot fail and proves nothing"
 }
 
 arabic_stage() {

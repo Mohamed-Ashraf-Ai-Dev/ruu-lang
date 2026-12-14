@@ -161,14 +161,28 @@ fn main() {
   var mg: uint64 = 0;
   while mg + 2 < mlay.len() + 1 && mg < mlay.len() { mgids.push(mlay[mg]); mg += 3; }
   let mpos = ttf::gpos_place(&f, &mgids, px, true);
+  // Clear the surface before drawing: gfx has ONE framebuffer and new_canvas re-initialises it, but
+  // the previous draws in this program left ink on it, and the first device run read a span of 0..1079
+  // - the whole 1080-pixel canvas - which is the scan measuring somebody else's pixels. The scan is
+  // also restricted to the rows the ayah can occupy, so a stray mark elsewhere cannot widen the span.
+  //
+  // The band: the line is drawn with its baseline at (BOX_Y + ascent_px) * 256 at 28 px per em, and
+  // this face measures ascent_px 31, descent_px 17 at that size, so the glyphs occupy rows
+  // BOX_Y .. BOX_Y + 48 = 300..348. Four pixels of margin each side for the ring's own overshoot and
+  // for antialiasing gives 296..352. A wrong band shows up two ways: too narrow and the ring's edge
+  // is missed, too wide and a neighbour's ink is counted - both print their span, so the next reader
+  // sees which happened.
+  let band_lo: int32 = BOX_Y - 4;
+  let band_hi: int32 = BOX_Y + 52;
   var cm = gfx::new_canvas(1080, 400);
+  gfx::clear(&mut cm, gfx::rgb(0, 0, 0));
   shapedraw::draw_rtl(&mut cm, &f, AYAH, mright, mbase, px, ink);
   let ring_x = mlay[1] / 256;                       // the ring's left edge, px
   let ring_w = mpos.adv[0] / 256;                   // its advance, px
   var lo: int32 = 20000;
   var hi: int32 = -1;
-  var yy: int32 = 0;
-  while yy < 400 {
+  var yy: int32 = band_lo;
+  while yy < band_hi {
     var xx: int32 = 0;
     while xx < 1080 {
       if gfx::px_get(&cm, xx, yy) != 0 {
@@ -188,6 +202,34 @@ fn main() {
   print("ayah_ink_lo " + to_string(lo as int64) + " ayah_ink_hi " + to_string(hi as int64)
         + " ring_x " + to_string(ring_x) + " ring_w " + to_string(ring_w));
   print("ayah_number_inside_ring " + to_string(inside));
+
+  // THE CONTROL, so the assertion can fail for its own reason and not only because a scan went wrong.
+  // This draws what the OLD path produced: the number shaped as its own run, placed after the ring's
+  // advance, with no ring on the canvas - the number beside an empty ring, which is the defect. Its
+  // ink span must start at the ring's right edge (ring_x + ring_w) and therefore fail the same test.
+  // A control that passed here would mean the test cannot see the thing it exists to see.
+  let num = "١٢٣";
+  let wnum = shape::measure_rtl(&f, num, px);
+  var cc = gfx::new_canvas(1080, 400);
+  gfx::clear(&mut cc, gfx::rgb(0, 0, 0));
+  shapedraw::draw_rtl(&mut cc, &f, num, ((ring_x + ring_w) * 256) + wnum, mbase, px, ink);
+  var clo: int32 = 20000;
+  var chi: int32 = -1;
+  var cy: int32 = band_lo;
+  while cy < band_hi {
+    var cx: int32 = 0;
+    while cx < 1080 {
+      if gfx::px_get(&cc, cx, cy) != 0 {
+        if cx < clo { clo = cx; }
+        if cx > chi { chi = cx; }
+      }
+      cx += 1;
+    }
+    cy += 1;
+  }
+  let control_inside = (clo as int64) >= ring_lo && (chi as int64) <= ring_hi;
+  print("ayah_control_ink_lo " + to_string(clo as int64) + " ayah_control_ink_hi " + to_string(chi as int64));
+  print("ayah_control_inside_ring " + to_string(control_inside));
 
   // Warm-up, both paths, so the first-draw costs do not land in a sample.
   var warm: int64 = 0;
