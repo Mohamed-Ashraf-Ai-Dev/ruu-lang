@@ -122,8 +122,8 @@ total cannot see the language regress by a second inside a ceiling of two. Hence
 
 | bar | value | derived from | what it catches |
 | --- | --- | --- | --- |
-| total ceiling, `STARTUP_BAR_MS` | 2450 ms | 1961 x 1.25 | a catastrophe: the whole cold start doubling |
-| language bar, `STARTUP_LANG_BAR_MS` | 650 ms | 517 x 1.25, where 517 = `pre_main_ms` 516 + `draw_ms` 1 | a regression in our own work: the library, the engine, the program's first frame |
+| total ceiling, `STARTUP_BAR_MS` | 2525 ms | 2020 x 1.25, where 2020 is the largest per-run `cold_start_ms` across the three runs in "How a bar is derived" below | a catastrophe: the whole cold start doubling |
+| language bar, `STARTUP_LANG_BAR_MS` | 1175 ms | 937 x 1.25 rounded up to the next 5 ms, where 937 is the largest per-run `lang_ms` across the same three runs | a regression in our own work: the library, the engine, the program's first frame |
 
 `lang_ms = pre_main_ms + draw_ms` is the language's own share, and the line carries it as its own
 field so neither the driver nor a reader has to subtract it out of a sentence. The driver checks that
@@ -139,8 +139,8 @@ distinct_pids=5`). The proof is in the log, not only in the code that enforces i
 
 | number | value | against its bar |
 | --- | --- | --- |
-| `cold_start_ms` median | 1496 ms | inside the 2450 ms ceiling |
-| `lang_ms` median | 565 ms | inside the 650 ms bar |
+| `cold_start_ms` median | 1496 ms | inside the 2525 ms ceiling |
+| `lang_ms` median | 565 ms | inside the 1175 ms bar |
 | steady-state rate median | 979 us per frame | no bar yet: the rule is the third recorded median |
 
 The run before it reported 757 ms for `lang_ms` and failed the bar, and that sample is the one the
@@ -211,9 +211,9 @@ with two runs built for exactly this:
 - the total goes to 2600 ms while the language share stays at 502 ms: the ceiling goes red and the
   language bar stays green, so the two are not the same check wearing two names.
 
-**They are provisional in one specific way.** Each is one measurement x 1.25, and the language bar
-has since been shown to sit inside the noise of its own instrument (see below), so neither value is
-trusted as a gate yet.
+**They were provisional in one specific way, and that is now fixed.** Each started as one
+measurement x 1.25, and the language bar was shown to sit inside the noise of its own instrument (see
+below). Both are now derived by the rule that follows, from three recorded runs.
 
 **How a bar is derived, and it is not from a median.** Three recorded runs, the **maximum per-run
 value** across them, plus a stated margin, with the run ids written beside the bar. A median hides
@@ -221,6 +221,20 @@ the spread that matters: on this image the same head produced language medians o
 bar) and 679 ms (outside it), with one run at 843 ms. A bar set from medians would pass or fail on
 which three runs happened to be picked, and the gate would flap on unchanged code - which is exactly
 what the 650 ms bar does now.
+
+The three runs the current bars are derived from, all with the fixed instrument (five launches each,
+proved distinct by `start_ticks` and `pid`, both printed):
+
+| run | base | `cold_start_ms` per run | max | `lang_ms` per run | max |
+| --- | --- | --- | --- | --- | --- |
+| 49264274147 | `4d8e5429` | 2020 1520 1496 1379 1414 | 2020 | 367 680 760 417 565 | 760 |
+| 49265304053 | `4d8e5429` | 1793 1892 1576 1498 1352 | 1892 | 777 843 641 679 559 | 843 |
+| 49266221869 | `a9663912` | 1580 1893 1650 1882 1593 | 1893 | 767 937 631 725 634 | 937 |
+
+The arithmetic, so nobody has to re-derive it: `STARTUP_BAR_MS = 2020 x 1.25 = 2525`, and
+`STARTUP_LANG_BAR_MS = 937 x 1.25 = 1171.25`, rounded up to the next 5 ms = 1175. The margin is 1.25,
+the same margin the first bars used, stated here rather than implied. The 340 ms swing that made the
+old bar wrong is still open as an investigation; this bounds it, it does not explain it.
 
 So every run prints the spread and not only the middle: `startup runs=... values_ms=... min_ms=...
 median_ms=... max_ms=...` for the total and `startup lang_values_ms=... lang_min_ms=...
