@@ -217,9 +217,12 @@ function runReactor(instance, emit) {
   const main = guard(ex.ruu_main);
   if (main !== undefined) code = main;
   if (dead) code = 134;
-  // The framebuffer size is read again on every frame: a program may call fb_init with a new size
-  // at any time, and one that first calls it from frame() has no buffer when main returns.
-  const size = () => [dead || !ex.ruu_fb_width ? 0 : ex.ruu_fb_width(), dead || !ex.ruu_fb_height ? 0 : ex.ruu_fb_height()];
+  // The size and the pointer are the PRESENTED surface's, read again on every frame: a program may
+  // call fb_init with a new size at any time, may present a different surface at any time, and one
+  // that first calls either from frame() has nothing when main returns. The surface the program
+  // draws into is a different one now that the framebuffer is a table, so the page never assumes
+  // they are the same buffer.
+  const size = () => [dead || !ex.ruu_fb_presented_width ? 0 : ex.ruu_fb_presented_width(), dead || !ex.ruu_fb_presented_height ? 0 : ex.ruu_fb_presented_height()];
   let [w, h] = size();
   if ((w > 0 && h > 0) || typeof ex.frame === "function") {
     const ctx = canvas.getContext("2d");
@@ -274,7 +277,7 @@ function runReactor(instance, emit) {
     const draw = () => {
       fit();
       if (!(w > 0 && h > 0)) return;
-      const ptr = ex.ruu_fb_ptr();
+      const ptr = ex.ruu_fb_presented_ptr();
       if (ptr + w * h * 4 > ex.memory.buffer.byteLength) throw new Error("the framebuffer lies outside the program's memory");
       const px = new Uint8ClampedArray(ex.memory.buffer.slice(ptr, ptr + w * h * 4));
       const img = new ImageData(px, w, h);
