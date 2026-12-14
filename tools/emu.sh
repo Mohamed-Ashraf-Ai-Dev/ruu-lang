@@ -575,6 +575,12 @@ arabic_assertions() { # <assert log> - prints one line per assertion the capture
   # It must FAIL the same test, or the test cannot see the thing it exists to see.
   grep -qE '^ayah_control_ink_lo [0-9-]+ ayah_control_ink_hi [0-9-]+' "$f" || echo "::error::arabic: the ink assertion printed no control span, so nothing shows it can fail"
   grep -qx 'ayah_control_inside_ring false' "$f" || echo "::error::arabic: the control (number beside the ring) passed the inside-the-ring test, so that test cannot fail and proves nothing"
+  # The instrument checks. A span wider than 200 px is the scan reading the background as ink: gfx's
+  # cleared pixel is 0x000000FF, not 0, and comparing against 0 made the whole band ink. And a case
+  # whose span equals its control's span is not evidence in either direction.
+  grep -qE '^ayah_scan_span_px [0-9]+' "$f" || echo "::error::arabic: the scan printed no span width, so a broken scan cannot be told from a layout red"
+  awk '/^ayah_scan_span_px /{ if ($2 + 0 > 200) { print "::error::arabic: the ayah ink span is " $2 " px wide; a number drawn at x 60..95 cannot cover that, so the scan is reading the background as ink" } }' "$f"
+  grep -qx 'case_and_control_differ true' "$f" || echo "::error::arabic: the case and the control report the same ink span, so the measurement cannot tell the ring from the number beside it"
 }
 
 arabic_stage() {
