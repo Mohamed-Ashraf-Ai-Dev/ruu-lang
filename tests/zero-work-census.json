@@ -5,10 +5,9 @@
  "statuses": {
   "never_attempted": 13,
   "no_emptyable_loop_found": 2,
-  "not_finished": 10,
+  "not_finished": 18,
   "proved_silent": 19,
-  "proved_unable": 8,
-  "red_before_mutation": 8
+  "proved_unable": 8
  },
  "total": 60,
  "entries": [
@@ -39,13 +38,13 @@
   },
   {
    "path": "tests/arabic_hb.test.js",
-   "status": "red_before_mutation",
-   "evidence": "already failing on this box before any mutation, so the delta says nothing: baseline {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0}"
+   "status": "not_finished",
+   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (2 tests 2 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
   },
   {
    "path": "tests/arabic_ink.test.js",
-   "status": "red_before_mutation",
-   "evidence": "already failing on this box before any mutation, so the delta says nothing: baseline {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0}"
+   "status": "not_finished",
+   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (1 test 1 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
   },
   {
    "path": "tests/bignum.test.js",
@@ -54,8 +53,8 @@
   },
   {
    "path": "tests/bounds_extra.test.js",
-   "status": "red_before_mutation",
-   "evidence": "already failing on this box before any mutation, so the delta says nothing: baseline {\"tests\": 4, \"pass\": 2, \"fail\": 2, \"skipped\": 0}"
+   "status": "not_finished",
+   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (4 tests 4 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
   },
   {
    "path": "tests/build_modes.test.js",
@@ -89,13 +88,13 @@
   },
   {
    "path": "tests/colls_iter_more.test.js",
-   "status": "red_before_mutation",
-   "evidence": "already failing on this box before any mutation, so the delta says nothing: baseline {\"tests\": 4, \"pass\": 2, \"fail\": 2, \"skipped\": 0}"
+   "status": "not_finished",
+   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (4 tests 4 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
   },
   {
    "path": "tests/colls_numeric.test.js",
-   "status": "red_before_mutation",
-   "evidence": "already failing on this box before any mutation, so the delta says nothing: baseline {\"tests\": 4, \"pass\": 2, \"fail\": 2, \"skipped\": 0}"
+   "status": "not_finished",
+   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (4 tests 4 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
   },
   {
    "path": "tests/conformance-sweep.test.js",
@@ -104,8 +103,8 @@
   },
   {
    "path": "tests/contract_name_matrix.test.js",
-   "status": "red_before_mutation",
-   "evidence": "already failing on this box before any mutation, so the delta says nothing: baseline {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0}"
+   "status": "not_finished",
+   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (6 tests 6 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
   },
   {
    "path": "tests/crypto.test.js",
@@ -139,8 +138,8 @@
   },
   {
    "path": "tests/fmath_bounds.test.js",
-   "status": "red_before_mutation",
-   "evidence": "already failing on this box before any mutation, so the delta says nothing: baseline {\"tests\": 8, \"pass\": 4, \"fail\": 4, \"skipped\": 0}"
+   "status": "not_finished",
+   "evidence": "did not finish inside the 22 s cap used to check it, with or without the toolchain; unknown, not exempt"
   },
   {
    "path": "tests/fmt_idempotent.test.js",
@@ -159,8 +158,8 @@
   },
   {
    "path": "tests/game_collide.test.js",
-   "status": "red_before_mutation",
-   "evidence": "already failing on this box before any mutation, so the delta says nothing: baseline {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0}"
+   "status": "not_finished",
+   "evidence": "did not finish inside the 22 s cap used to check it, with or without the toolchain; unknown, not exempt"
   },
   {
    "path": "tests/gfx-backends.test.js",
