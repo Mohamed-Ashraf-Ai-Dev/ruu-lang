@@ -5612,7 +5612,7 @@ export class Generator {
         this.cExterns.push(f);
         const prim = (n) => ({ k: 'prim', name: n });
         for (const n of [...f.extern.params, f.extern.ret]) if (typeof n === 'string' && n.startsWith('struct:')) this.cStructType(n.slice(7));
-        const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n === 'bytes' || n === 'zstr' || n === 'out:i64' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n === 'zstr' ? { k: 'prim', name: 'string' } : n === 'out:i64' ? { k: 'ref', mut: true, inner: prim('int64') } : n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : prim(n) }));
+        const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n === 'bytes' || n === 'bytesptr' || n === 'zstr' || n === 'out:i64' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n === 'zstr' ? { k: 'prim', name: 'string' } : n === 'out:i64' ? { k: 'ref', mut: true, inner: prim('int64') } : n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : prim(n) }));
         this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : (f.extern.ret === 'string' || f.extern.ret === 'cstr' || f.extern.ret.startsWith('bytes:')) ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : f.extern.ret === 'cstr' ? { k: 'prim', name: 'string' } : f.extern.ret.startsWith('bytes:') ? { k: 'prim', name: 'bytes' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
         continue;
       }
@@ -7166,6 +7166,18 @@ class FnGen {
         // is already NUL-terminated and NUL-free, so the pointer it holds is the pointer C gets -
         // no copy, no scan, and no second argument for a length the callee would not read.
         parts.push({ t: 'ptr', v: v.text });
+        return;
+      }
+      if (pn === 'bytesptr') {
+        // ONE pointer and nothing else, the block's data without its header: the count travels in
+        // the parameter named by bytes(len), which is its own argument on this declaration. This is
+        // the shape a C function taking `(char *p, size_t *n, ...)` needs - zlib's compress and
+        // uncompress, read, write - where a bare `bytes` would push an extra length argument and
+        // shift every argument after it. The block is not copied: C writes into Ruu's own buffer,
+        // so the write is visible to the program when the call returns.
+        const bp = this.reg();
+        this.ins(`  ${bp} = getelementptr i8, ptr ${v.text}, i64 8`);
+        parts.push({ t: 'ptr', v: bp });
         return;
       }
       if (pn === 'bytes') {
