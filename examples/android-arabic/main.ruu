@@ -174,8 +174,13 @@ fn main() {
   // sees which happened.
   let band_lo: int32 = BOX_Y - 4;
   let band_hi: int32 = BOX_Y + 52;
+  // THE BACKGROUND IS NOT ZERO. gfx::rgb(r, g, b) is rgba(r, g, b, 255), so a cleared pixel reads
+  // 0x000000FF, not 0 - and the first device run compared against 0, which made every pixel of the
+  // band count as ink. That is why the case and the control both reported the full canvas width
+  // (0..1079) and why the assertion could never pass: it was not measuring the ayah at all.
+  let bg = gfx::rgb(0, 0, 0);
   var cm = gfx::new_canvas(1080, 400);
-  gfx::clear(&mut cm, gfx::rgb(0, 0, 0));
+  gfx::clear(&mut cm, bg);
   shapedraw::draw_rtl(&mut cm, &f, AYAH, mright, mbase, px, ink);
   let ring_x = mlay[1] / 256;                       // the ring's left edge, px
   let ring_w = mpos.adv[0] / 256;                   // its advance, px
@@ -185,7 +190,7 @@ fn main() {
   while yy < band_hi {
     var xx: int32 = 0;
     while xx < 1080 {
-      if gfx::px_get(&cm, xx, yy) != 0 {
+      if gfx::px_get(&cm, xx, yy) != bg {
         if xx < lo { lo = xx; }
         if xx > hi { hi = xx; }
       }
@@ -219,7 +224,7 @@ fn main() {
   while cy < band_hi {
     var cx: int32 = 0;
     while cx < 1080 {
-      if gfx::px_get(&cc, cx, cy) != 0 {
+      if gfx::px_get(&cc, cx, cy) != bg {
         if cx < clo { clo = cx; }
         if cx > chi { chi = cx; }
       }
@@ -230,6 +235,17 @@ fn main() {
   let control_inside = (clo as int64) >= ring_lo && (chi as int64) <= ring_hi;
   print("ayah_control_ink_lo " + to_string(clo as int64) + " ayah_control_ink_hi " + to_string(chi as int64));
   print("ayah_control_inside_ring " + to_string(control_inside));
+
+  // THE INSTRUMENT CHECKS, before the layout answer means anything. A number drawn at x 60..95 cannot
+  // cover a 1080-pixel canvas, so a span wider than 200 px is the scan reading the background as ink
+  // and not a statement about the drawing - that is exactly how the first device run failed, and it
+  // failed wearing a layout red's clothes. And a case whose span equals its control's span is not
+  // evidence in either direction: the control is the number beside an empty ring, so its span must
+  // start at the ring's right edge (95) where the case's starts inside the ring.
+  let case_span = (hi - lo) as int64;
+  let case_and_control_differ = !(lo == clo && hi == chi);
+  print("ayah_scan_span_px " + to_string(case_span));
+  print("case_and_control_differ " + to_string(case_and_control_differ));
 
   // Warm-up, both paths, so the first-draw costs do not land in a sample.
   var warm: int64 = 0;
