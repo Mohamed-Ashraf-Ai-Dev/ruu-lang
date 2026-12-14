@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// map: an ordered map from any key type to any value type, in pure Ruu, so one implementation runs
+// on every backend.
+//
+// The built-in Map (std/prelude.js) is a string-keyed map of int64 and StrMap is string to string.
+// That covers two cases and nothing else: a map of floats, of a struct, of a handle is not writable
+// today. This is the general one.
+//
+//   var m = map::new::<string, float64>();
+//   map::put(&mut m, "pi", 3.14159, map::cmp_string);
+//   map::get(&m, "pi", map::cmp_string)        // some(3.14159)
+//
+// WHY THE COMPARATOR IS PASSED AT EVERY CALL. The Kotlin shape would be `Map<K: Comparable, V>` and
+// this was written that way first: a trait OrdKey with impls for int64, string and float64, and
+// `K: OrdKey` on the struct. It does not work on more than one backend, and the failure is not a
+// detail:
+//   - a trait method cannot be called on a type parameter at all (`K::cmp_key` is not a name), and
+//   - viewing the key as `&dyn OrdKey` and dispatching through the vtable runs on the interpreter and
+//     nowhere else: the js backend answers "no implementation of 'cmp_key' for 'this value'", and the
+//     llvm and wasm backends refuse at build time with "a trait object from this value is not in the
+//     llvm backend yet".
+// So a trait-bounded map would be a map that compiles and then works on one backend of four, which is
+// the exact shape this library spent a day removing. The comparator is the honest spelling until
+// static trait dispatch on a type parameter exists; when it does, `cmp_string` and friends become the
+// default argument this API should have had.
+//
+// The comparator stays a parameter after that lands, too. The default argument is the convenience and
+// the parameter is the contract: an API whose shape changes when the compiler improves is an API
+// nobody should build on, so what changes later is that callers may omit the comparator, never that
+// they have to rewrite the calls they already wrote.
+//
+// Keys stay sorted, so lookup is a binary search: O(log n) per get, O(n) per insert because a Vec
+// insert moves the tail. The built-in Map is a persistent tree and pays O(log n) for both. The
+// measured numbers are in docs/STDLIB.md rather than left to a guess.
+//
+// Nothing traps: a missing key is none, and removing a missing key is a no-op.
+
+pub struct Map<K, V> {
+  pub keys: Vec<K>,
+  pub vals: Vec<V>,
+}
+
+pub fn new<K, V>() -> Map<K, V> {
+  return Map { keys: Vec::new(), vals: Vec::new() };
+}
+
+pub fn len<K, V>(m: &Map<K, V>) -> uint64 { return m.keys.len(); }
+pub fn is_empty<K, V>(m: &Map<K, V>) -> bool { return m.keys.len() == 0; }
+
+// The three comparators a key type needs, so the common cases do not write one by hand.
+pub fn cmp_int64(a: int64, b: int64) -> int64 {
+  if a < b { return -1; }
+  if a > b { return 1; }
+  return 0;
+}
+
+pub fn cmp_string(a: string, b: string) -> int64 { return string::compare(a, b); }
+
+// Floats order with NaN after every number and equal to itself, so a NaN key is a stable entry
+// rather than a key that can never be found again. This is a total order for a map key, not IEEE
+// comparison, and it is the same order on every backend.
+pub fn cmp_float64(a: float64, b: float64) -> int64 {
+  let an = float::is_nan(a);
+  let bn = float::is_nan(b);
+  if an && bn { return 0; }
+  if an { return 1; }
+  if bn { return -1; }
+  if a < b { return -1; }
+  if a > b { return 1; }
+  return 0;
+}
+
+// The index of k, or -(insertion point) - 1 when it is not there, so put and get share one search.
+fn find<K, V>(m: &Map<K, V>, k: K, cmp: fn(K, K) -> int64) -> int64 {
+  var lo: int64 = 0;
+  var hi: int64 = m.keys.len() as int64 - 1;
+  while lo <= hi {
+    let mid = lo + (hi - lo) / 2;
+    let c = cmp(m.keys[mid as uint64], k);
+    if c == 0 { return mid; }
+    if c < 0 { lo = mid + 1; } else { hi = mid - 1; }
+  }
+  return -lo - 1;
+}
+
+pub fn has<K, V>(m: &Map<K, V>, k: K, cmp: fn(K, K) -> int64) -> bool { return find(m, k, cmp) >= 0; }
+
+pub fn get<K, V>(m: &Map<K, V>, k: K, cmp: fn(K, K) -> int64) -> ?V {
+  let i = find(m, k, cmp);
+  if i < 0 { return none; }
+  return m.vals[i as uint64];
+}
+
+// Insert or replace. Returns the value that was there, so a caller can tell the two apart.
+pub fn put<K, V>(m: &mut Map<K, V>, k: K, v: V, cmp: fn(K, K) -> int64) -> ?V {
+  let i = find(m, k, cmp);
+  if i >= 0 {
+    let prev = m.vals[i as uint64];
+    m.vals[i as uint64] = v;
+    return prev;
+  }
+  let at = (-i - 1) as uint64;
+  m.keys.insert(at, k);
+  m.vals.insert(at, v);
+  return none;
+}
+
+// Remove a key. Returns the value it held, or none when it was not there.
+pub fn remove<K, V>(m: &mut Map<K, V>, k: K, cmp: fn(K, K) -> int64) -> ?V {
+  let i = find(m, k, cmp);
+  if i < 0 { return none; }
+  let at = i as uint64;
+  let prev = m.vals[at];
+  m.keys.remove(at);
+  m.vals.remove(at);
+  return prev;
+}
+
+pub fn clear<K, V>(m: &mut Map<K, V>) {
+  m.keys = Vec::new();
+  m.vals = Vec::new();
+}
+
+// Keys in order, as a fresh Vec: the map stays the map.
+pub fn keys<K, V>(m: &Map<K, V>) -> Vec<K> {
+  var out: Vec<K> = Vec::new();
+  var i: uint64 = 0;
+  while i < m.keys.len() { out.push(m.keys[i]); i = i + 1; }
+  return out;
+}
+
+pub fn values<K, V>(m: &Map<K, V>) -> Vec<V> {
+  var out: Vec<V> = Vec::new();
+  var i: uint64 = 0;
+  while i < m.vals.len() { out.push(m.vals[i]); i = i + 1; }
+  return out;
+}

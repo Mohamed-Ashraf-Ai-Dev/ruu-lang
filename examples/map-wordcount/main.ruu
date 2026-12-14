@@ -1,0 +1,59 @@
+// Word frequency with map::Map<string, int64>: the kind of thing the library survey measured, and
+// the smallest real program that needs a map the built-in one cannot hold (this one needs a map of
+// counts keyed by a word, and the built-in Map is keyed by string to int64 - the same shape - so the
+// point here is the API being usable for real work, not the key type).
+//
+//   node bin/ruu.js run examples/map-wordcount/main.ruu
+//
+// The text is embedded so the example runs with no arguments and can be a test; a real tool would
+// call fs::read_text(path) instead, which is one line and needs no capability.
+import map;
+
+const SAMPLE: string = "the quick brown fox jumps over the lazy dog the fox barks and the dog sleeps";
+
+// Split on spaces and punctuation, lowercased, so "Fox" and "fox" count together.
+fn words(text: string) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  var cur = "";
+  var i: uint64 = 0;
+  let cs = string::chars(string::to_lower(text));
+  while i < cs.len() {
+    let ch = cs[i];
+    let is_word = (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") || ch == "'";
+    if is_word {
+      cur = cur + ch;
+    } else {
+      if string::byte_len(cur) > 0 { out.push(cur); }
+      cur = "";
+    }
+    i = i + 1;
+  }
+  if string::byte_len(cur) > 0 { out.push(cur); }
+  return out;
+}
+
+fn main() {
+  let text = SAMPLE;
+  var counts = map::new::<string, int64>();
+  let ws = words(text);
+  var i: uint64 = 0;
+  while i < ws.len() {
+    let w = ws[i];
+    // The match's borrow ends before the put: a get and a put cannot both hold the map.
+    var next: int64 = 1;
+    match map::get(&counts, w, map::cmp_string) { some(n) => { next = n + 1; } none => { } }
+    map::put(&mut counts, w, next, map::cmp_string);
+    i = i + 1;
+  }
+  print("distinct " + to_string(map::len(&counts)));
+  // Every distinct word with its count, in key order, so the output is stable across runs.
+  let ks = map::keys(&counts);
+  var j: uint64 = 0;
+  while j < ks.len() {
+    match map::get(&counts, ks[j], map::cmp_string) {
+      some(n) => { print(ks[j] + " " + to_string(n)); }
+      none => { }
+    }
+    j = j + 1;
+  }
+}

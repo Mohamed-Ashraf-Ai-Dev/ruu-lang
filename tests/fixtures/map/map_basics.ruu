@@ -1,0 +1,23 @@
+import map;
+fn main() {
+  var m = map::new::<string, int64>();
+  map::put(&mut m, "b", 2, map::cmp_string);
+  map::put(&mut m, "a", 1, map::cmp_string);
+  map::put(&mut m, "c", 3, map::cmp_string);
+  map::put(&mut m, "a", 10, map::cmp_string);
+  print("len " + to_string(map::len(&m)));
+  match map::get(&m, "a", map::cmp_string) { some(v) => { print("a " + to_string(v)); } none => { print("a none"); } }
+  match map::get(&m, "zz", map::cmp_string) { some(v) => { print("zz " + to_string(v)); } none => { print("zz none"); } }
+  print("has b " + to_string(map::has(&m, "b", map::cmp_string)));
+  print("keys " + to_string(map::keys(&m)));
+  match map::remove(&mut m, "b", map::cmp_string) { some(v) => { print("removed " + to_string(v)); } none => { print("removed none"); } }
+  print("len2 " + to_string(map::len(&m)));
+  var f = map::new::<float64, string>();
+  map::put(&mut f, 2.5, "two", map::cmp_float64);
+  map::put(&mut f, 1.5, "one", map::cmp_float64);
+  match map::get(&f, 1.5, map::cmp_float64) { some(s) => { print("f " + s); } none => { print("f none"); } }
+  var p = map::new::<int64, int64>();
+  var i: int64 = 0;
+  while i < 5 { map::put(&mut p, i * 10, i, map::cmp_int64); i = i + 1; }
+  match map::get(&p, 30, map::cmp_int64) { some(v) => { print("int " + to_string(v)); } none => { print("int none"); } }
+}

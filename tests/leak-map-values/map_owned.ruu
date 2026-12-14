@@ -1,0 +1,23 @@
+// A generic Map holding owned values, built and dropped in a loop: the aggregate-with-an-owned-field
+// shape that leaked three times in one day (a returned struct's field, a struct local built in a
+// loop, a closure environment). The keys and the values here are both strings, so every insert puts
+// two owned blocks into the container and dropping the container must free both.
+//
+// tests/leak_map_values.test.js runs this at two iteration counts and pins the per-iteration cost.
+import map;
+
+fn fill(n: int64) {
+  var m = map::new::<string, string>();
+  var i: int64 = 0;
+  while i < n {
+    map::put(&mut m, "k" + to_string(i), "v" + to_string(i), map::cmp_string);
+    i = i + 1;
+  }
+  // m goes out of scope here with n keys and n values in it.
+}
+
+fn main() {
+  var i: int64 = 0;
+  while i < 2000 { fill(100); i = i + 1; }
+  print("done");
+}
