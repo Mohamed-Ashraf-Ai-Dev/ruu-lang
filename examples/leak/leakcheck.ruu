@@ -82,7 +82,12 @@ fn takes_string(s: string) -> int32 {
 }
 
 fn stringarg(n: int32) {
-  if takes_string("a" + "b") == 0 { print("never"); }
+  // THE ARGUMENT IS BUILT AT RUN TIME ON PURPOSE. With two literals (`"a" + "b"`) the concat is folded
+  // before codegen, so the shape allocated NOTHING per iteration and the row read 0.00 blocks / 0.00 B
+  // - a green that proved nothing, and the reason this row was declared against
+  // todo-01M9GX7G5QR6R2A5N7532KPBCD. n is read from argv, so the concat cannot fold and the row
+  // measures the shape it names: a heap-built string passed to a function, one block per call.
+  if takes_string("a" + to_string(n)) == 0 { print("never"); }
 }
 
 // Unmeasured: a Vec passed to a callback.
