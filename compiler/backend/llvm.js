@@ -6612,6 +6612,7 @@ export class Generator {
     try { info = this.structInfo(ty.name); } catch { return false; }
     return info.fields.some((f) => this.ownsBlockField(f.ty, depth + 1));
   }
+
   invName(structName) {
     return this.helper(`inv_${structName}`, (fname) => this.makeInv(fname, structName));
   }
@@ -11288,6 +11289,17 @@ FnGen.prototype.call = function (e) {
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       const aliasedArg = !!v.aliased;
+      // A BINDING PASSED TWICE. The last read of a local is marked $owned and moves its block into
+      // the callee, which frees it as an owned parameter - but the binding's own scope-end free
+      // still fires, so one block is freed twice and a correct program aborts in free(). The other
+      // occurrence of the same binding is an earlier read and is copied, which is why exactly one
+      // of the two paths was safe. When the same binding appears in more than one argument, every
+      // occurrence is a copy: the callee owns what it is given, and the binding keeps its own.
+      const a0 = e.args[i];
+      const argName = a0 && a0.type === 'Path' && a0.segments?.length === 1 ? a0.segments[0] : null;
+      if (v.owned && argName && e.args.some((o, j) => j !== i && mentionsName(argName, o))) {
+        v = new V(v.lty, v.text, v.ruuTy, v.ty);
+      }
       v = this.maybeClone(v); // by-value arguments are copies
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
