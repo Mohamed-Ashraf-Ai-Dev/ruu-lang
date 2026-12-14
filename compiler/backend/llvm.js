@@ -9033,6 +9033,21 @@ class FnGen {
       // A plain value assigned to an optional place wraps as some; a concrete value
       // assigned to a trait-typed place becomes a fat block.
       v = this.coerceForTarget(v, p.ty, value);
+      // A STRING OR BYTES FIELD OWNS ITS BLOCK, and the aggregate's drop frees it - the element
+      // descriptor does exactly that for a Vec element. An assignment into a field therefore takes
+      // its own copy, or the field ends up holding somebody else's block: a literal (static bytes,
+      // freed at drop - "free(): invalid pointer") or a local's (freed twice). gfx's
+      // `l.text = text` with a literal is the shape that aborted. Same predicate as the push:
+      // ownsBlockField. A value this body built already owns its block and is not duplicated.
+      // Consequence, recorded rather than discovered: on today's compiler a struct LOCAL's string
+      // field is never freed, so for a struct that is not a Vec element this turns a dangling
+      // pointer into a retained copy - a leak with an owner (todo-01M9D6FXNF6FTT5FE4B4JW6R7G)
+      // rather than a wrong answer.
+      if (p.struct && this.g.ownsBlockField(p.ty) && !(value && freshStringValue(this.g, this.curFn, value, 0))) {
+        const dup = this.reg();
+        this.ins(`  ${dup} = call ptr @ruu_rt_str_dup(ptr ${v.text})`);
+        v = new V('ptr', dup, v.ruuTy, v.ty);
+      }
       // The value this slot held is replaced here, and the block owns it: free what it holds before
       // the store, fields first so a freed block never leaves its fields behind. The proof on the
       // binding is that every store into it was a value this block owns, so the old block cannot be
