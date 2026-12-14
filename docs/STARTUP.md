@@ -53,10 +53,20 @@ The first witness is the program's own: it reads the monotonic clock at entry as
 negative. A wrong ticks-per-second scale makes it negative, and the driver fails on that before it
 looks at the number.
 
-The second is the platform's own `am start -W` TotalTime, recorded beside it for the same launch:
-TotalTime starts when the launch is handled, before the process exists, so the app's number must be
-*smaller* and within a few hundred milliseconds. A negative gap, or one past the bound, fails the
-run. The app's clock and the platform's clock have to agree about what a millisecond is.
+The second is the platform's own `am start -W` TotalTime, recorded beside it for the same launch.
+
+The first version of this check assumed TotalTime begins before the process exists, and failed when
+the app's number was larger. Run 49252239872 disproved that with arithmetic: the app measured 1961 ms
+from fork to frame, the platform 1703 ms, so the platform's window began 258 ms *into* the process's
+life - which is where the activity is launched, after ART init and before `main()` (that run's
+`pre_main_ms` was 516). A window inside the process's life is not an error, so the check no longer
+subtracts and judges a sign.
+
+What it does instead: it prints both numbers and `pre_activity_ms = cold_start_ms - am_total_ms`, the
+offset of the platform's window from the fork, positive when the window began inside this process's
+life and negative when it began before the fork. It fails only when that offset is outside
+`-600 .. pre_main_ms + 600`, which a clock scaled wrong by 1.5 or more cannot survive and a real run
+on this image sits well inside.
 
 ## What is in the frame, and what is not
 
@@ -81,7 +91,7 @@ page is built against, so the run refuses to report one unless every one of thes
 | no pid after `am force-stop` | a warm start reported as a cold one |
 | `cold_start_ms` at or above the floor (100 ms) | a process that was not cold, or a start that was not read |
 | `pre_main_ms >= 0` | the ticks-per-second scale: the clock at entry cannot be earlier than the process start |
-| `TotalTime - cold_start_ms` inside 0..600 ms | a units error, or the two clocks not measuring the same thing |
+| `pre_activity_ms` inside `-600 .. pre_main_ms + 600` | a clock scaled wrong, or the two clocks not measuring the same thing. The offset is printed, not subtracted into a "gap" |
 | the printed `cold_start_ms` equals `now_ms - start_ms` | a number that is not the difference of the instants it prints (pinned in `tests/android_startup.test.js`) |
 
 The parser's known answers run on every launch, after the measurement has already been printed, so
@@ -92,15 +102,20 @@ the test cannot move the number it is testing.
 `STARTUP_BAR_MS` in `.github/workflows/android-startup.yml`. It is in the workflow and not in this
 page on purpose: moving it is then a change with a diff, reviewed like any other.
 
-**The bar today is 1200 ms, and it is provisional.** It was set from the only emulator evidence that
-existed when the instrument landed: a bare Ruu app drawing one line cold-started in 747 / 899 / 981
-ms min / median / max app-side share on this image (`docs/FRAME-BUDGET.md`), and this instrument
-adds the process start in front of that share. A minimal program must come in under that, so 1200 ms
-cannot fail a correct tree, and it does fail a tree that doubles.
+**The bar today is 2450 ms, set from the first measurement rather than guessed.** Run 49252239872
+(PR #248, head 6dfcb587, API 30, x86_64, `google_apis`) measured `cold_start_ms=1961` on its first
+cold run, and 1961 x 1.25 = 2451.
+
+**That number is mostly the emulator, and the line says so.** On that run the split was
+`wait_ms=846` (surface wait plus the first `ruu_gfx_ready()`, which brings EGL up), `blit_ms=368`,
+`swap_ms=477`, and `draw_ms=1`. The language drew the frame in one millisecond; SwiftShader spent
+about 1.7 s getting ready to show it. So this bar is a ceiling on an emulator number. It catches a
+real regression in the startup path, and it cannot tell you what a phone does - for that the same
+APK has to be run on one.
 
 **It tightens, and that is not optional.** Once three runs of this workflow are recorded, the bar
 becomes the highest of their medians x 1.25, with the run ids written in the workflow beside the
-number. A provisional bar that is never tightened is a bar that proves nothing.
+number. A bar that is never re-derived from measurement is a bar that proves nothing.
 
 **It moves only with evidence.** Raising it needs a recorded run id, the number that run measured,
 and a reason that is not "the machine was busy". Lowering it needs a run that came in under the new

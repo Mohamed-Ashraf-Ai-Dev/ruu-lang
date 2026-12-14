@@ -61,7 +61,7 @@ case "$1" in
   logcat)
     shift
     [ "\${1:-}" = "-c" ] && exit 0
-    echo "12-14 10:00:00.000  1  1 I ruu     : startup cold_start_ms=$base start_ms=1000 now_ms=$((1000+base)) enter_ms=$((1000+base)) pre_main_ms=\${FAKE_PREMAIN:-7} app_ms=4 draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=100 surface=1080x2400 ready=1 fb=\${FAKE_FB:-1} blit=\${FAKE_BLIT:-1} swap=\${FAKE_SWAP:-1}"
+    echo "12-14 10:00:00.000  1  1 I ruu     : startup cold_start_ms=$base start_ms=1000 now_ms=$((1000+base)) enter_ms=$((1000+base)) pre_main_ms=\${FAKE_PREMAIN:-7} app_ms=4 draw_ms=2 blit_ms=1 swap_ms=3 wait_ms=0 ticks_hz=100 resolution_ms=10 start_ticks=100 surface=1080x2400 ready=1 fb=\${FAKE_FB:-1} blit=\${FAKE_BLIT:-1} swap=\${FAKE_SWAP:-1}"
     echo "12-14 10:00:00.000  1  1 I ruu     : startup selftest \${FAKE_ST:-pass=6 fail=0}"
     exit 0 ;;
 esac
@@ -126,11 +126,28 @@ test('a parser that fails its own known answers fails the run', () => {
   assert.match(r.text, /failed its own known-answer test/);
 });
 
-test('an app clock that disagrees with the platform fails the run', () => {
-  // The app's own number larger than TotalTime is impossible: TotalTime starts before the fork.
-  const r = drive({ FAKE_GAP: '-200' });
+// The platform's TotalTime and the app's own number start at different instants, and the first
+// version of this driver assumed the wrong relation between them: it failed when the app's number
+// was larger, on the theory that TotalTime starts before the fork. Run 49252239872 disproved that
+// (app 1961 ms, platform 1703 ms, so the platform's window began 258 ms into a life whose pre-main
+// part was 516 ms). These three tests pin the reconciliation that replaced it.
+test('the two clocks are reported as two numbers, with where the platform window begins, not as a gap', () => {
+  const r = drive({ FAKE_COLD: '700', FAKE_GAP: '60' });
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /cold_start_ms=700 am_start_total_ms=760 am_start_wait_ms=\d+ pre_activity_ms=-60/);
+  assert.doesNotMatch(r.text, /gap_ms=/, 'a subtracted gap is what the check could not defend');
+});
+
+test('a platform total far longer than the process life fails the run', () => {
+  const r = drive({ FAKE_COLD: '700', FAKE_GAP: '800' });
   assert.equal(r.status, 1, r.text);
-  assert.match(r.text, /LARGER than the platform's TotalTime/);
+  assert.match(r.text, /more than 600 ms longer than this process's whole life/);
+});
+
+test('a platform window that begins after main() fails the run', () => {
+  const r = drive({ FAKE_COLD: '2000', FAKE_GAP: '-1200' });
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /begins 1200 ms into this process's life, but main\(\) was reached after 7 ms/);
 });
 
 test('a launch that was not cold fails the run', () => {
