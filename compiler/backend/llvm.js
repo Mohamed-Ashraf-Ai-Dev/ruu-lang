@@ -2831,7 +2831,20 @@ function freshVecReturn(g, fnDecl, depth = 0) {
     if (r && r.type === 'Path' && r.segments?.length === 1) {
       t = freshVecLocal(g, fnDecl, r.segments[0]);
     } else if (r && r.type === 'Call' && r.callee?.type === 'Path' && Array.isArray(r.callee.segments)) {
-      t = freshVecReturn(g, g.fnByName?.get(r.callee.segments.join('::')), depth + 1);
+      const seg = r.callee.segments;
+      // `Vec::new()` AND `Vec::from([...])` BUILD THE VEC IN THE RETURN EXPRESSION, which is the
+      // freshest case there is and the one this proof did not know. It accepted a local built by
+      // Vec::new() (freshVecLocal) and a call to another proven function, so a helper that returned a
+      // literal-built Vec had no proof at all: the caller bound it, read it, and never freed the header
+      // or the buffer - 2.00 blocks / 48.0 B per iteration on all three caller shapes. The argument is
+      // restricted to an ARRAY LITERAL on purpose: `Vec::from(v)` on an existing Vec may share v's
+      // buffer, and freeing the result would then free a block the caller's argument still owns.
+      if (seg.length === 2 && seg[0] === 'Vec'
+        && (seg[1] === 'new' || (seg[1] === 'from' && r.args?.[0]?.type === 'ArrayLit'))) {
+        t = 'vec';
+      } else {
+        t = freshVecReturn(g, g.fnByName?.get(seg.join('::')), depth + 1);
+      }
     }
     if (!t) return null;
     if (ty === null) ty = t;
