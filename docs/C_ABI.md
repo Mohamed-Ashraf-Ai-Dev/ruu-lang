@@ -29,9 +29,17 @@
     64 MB, set in the environment at process start. A buffer with no terminator inside the cap
     is a located `[extern]` trap instead of an unbounded read, and a NULL return is a located
     `[extern]` trap, like a bool that is not 0 or 1.
-  - Neither spelling carries a length, so a return that can contain a NUL byte inside its
-    bytes is still truncated at the first NUL: use a struct or an out-parameter shape for
-    binary results.
+  - Neither spelling carries a length, so a return that can contain a NUL byte inside its bytes
+    is still truncated at the first NUL - silently, exit 0, with a string one byte long where the
+    library returned four. That is the contract of a string, not a bug, and it is why a payload
+    that can hold a zero is declared `-> owned bytes(len)` or `-> borrowed bytes(len)`, where
+    `len` names an `&mut int64` parameter of the same declaration that the library writes the
+    count into: the copy takes exactly that count, never strlen, so "A\0BC" arrives as four
+    bytes. A NULL return is an empty block when the length is zero and a located `[extern]` trap
+    when it is not, and a negative length is a located trap too. The pair that proves the two
+    spellings behave differently - one C function returning "A\0BC", declared both ways - is
+    `tests/c_abi.test.js`, "an &mut int64 out parameter and a bytes(len) return carry binary data
+    whole".
 - A `cstr` parameter is ONE NUL-terminated pointer - the C side's own string shape - so
   `sqlite3_complete(sql: cstr)` pushes exactly the one argument the C side reads, where a `string`
   parameter would push a pointer and a byte length. Any Ruu string can be passed: on the native
@@ -41,8 +49,11 @@
   string holds is the pointer C gets, with no copy and no scan. The interpreter and js backends do
   hold NUL bytes in strings, which is why this is a statement about the backend and not about the
   language: `tests/nul_entry_points_native.test.js` is the test that keeps it true. `cstr` is a
-  parameter shape only - as a return it resolves to a string and hits the ownership rule below,
-  because a returned `const char*` still has to say who owns it.
+  parameter shape only: as a return it resolves to a string and hits the ownership rule below,
+  because a returned `const char*` still has to say who owns it, and anywhere else - a Ruu
+  function's parameter, a local's type, a callback's parameter - it is refused by E0901, because
+  there is no C side there to read the one pointer. A shape that typechecked and then died in the
+  backend as "unknown" taught the wrong rule; the refusal names it.
 - An out parameter: `&mut int64` (or `&int64`) crosses as a C `int64_t*`. The argument must be a
   mutable local, and the local IS the slot C writes: there is no copy back, so there is no window
   where the two disagree. The write is unconditional on the normal return path - a C function that
