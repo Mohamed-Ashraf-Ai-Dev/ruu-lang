@@ -18,6 +18,7 @@ import { readZip } from '../compiler/backend/apk/project.js';
 import { manifestOf } from './helpers/axml-read.mjs';
 import { readProtoManifest, flatten, attrOf } from './helpers/proto-read.mjs';
 import { build, protoPairs, axmlPairs, readStoredEntry, walk, resMap } from './helpers/aab_artifacts.js';
+import { cases as counted, reportCases } from './helpers/cases.js';
 
 const FAKE_SO = Buffer.from('a stand-in for the arm64 library the llvm backend emits\n');
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
@@ -81,7 +82,7 @@ test('every build option has the same effect in the APK and the bundle', async (
     ['--net-allow', { netAllow: ['api.example.com'], permissions: ['android.permission.INTERNET'] }, ['uses-permission|name=str:android.permission.INTERNET']],
     ['--no-allow-backup', { allowBackup: false }, ['application|allowBackup=bool:false']],
   ];
-  for (const [name, opts, expected] of cases) {
+  for (const [name, opts, expected] of counted('aab_option_matrix', cases)) {
     const apk = await buildWith(p, opts, 'release-apk');
     const aab = await buildWith(p, opts, 'release-aab');
     const fromApk = axmlPairs(apk.outPath);
@@ -187,3 +188,4 @@ test('the capabilities added on 6 December reach both outputs, and reach them id
   assert.ok(apkData, 'the APK manifest has a data element with a mimeType');
   assert.equal(resMap(apkXml)[apkData.attrs.mimeType.nameIdx], 0x01010026, 'the APK writes android:mimeType with its id');
 });
+test.after(() => reportCases('aab_option_matrix'));

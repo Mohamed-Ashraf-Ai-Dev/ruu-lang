@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { cases, reportCases } from './helpers/cases.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -232,9 +233,10 @@ test('every device script in the tree is one the runner actually runs', () => {
   // Each one also needs a case entry, or the loop hands it the package the job installed rather than
   // its own example's - which is how the lifecycle suite once reported "0 passed, 0 failed, 0
   // unproven (skipped)" and was read as a pass.
-  for (const f of inTree) {
+  for (const f of cases('device_gate', inTree)) {
     const label = f.replace(/^tools\//, '').replace(/\./g, '\\.');
     assert.match(runner, new RegExp(`\\n\\s+${label}\\) script_example="examples/`),
       `${f} is in the runner's list but has no case entry naming the example it drives`);
   }
 });
+test.after(() => reportCases('device_gate'));

@@ -28,8 +28,21 @@ export function cases(suite, collection, { floor = 1 } = {}) {
   return collection;
 }
 
-export function reportCases(suite) {
+// A suite whose precondition was missing skips its cases rather than failing them, and says so:
+// reportCases(suite, { skipped: true }) prints the count with a skip marker and does not throw.
+// The distinction the gate needs is between "ran nothing and passed" (the defect) and "ran nothing
+// and skipped" (honest, and already governed by the skip gate's allowlist). Without the marker the
+// two would look identical in the output, which is how the defect hid in the first place.
+export function reportCases(suite, { skipped = false } = {}) {
   const entry = counts.get(suite);
+  if (!entry && skipped) {
+    console.log(`# cases ${suite} 0 floor 1 skipped`);
+    return 0;
+  }
+  if (skipped && entry && entry.n === 0) {
+    console.log(`# cases ${suite} 0 floor ${entry.floor} skipped`);
+    return 0;
+  }
   if (!entry) {
     throw new Error(`${suite}: no cases were recorded - call cases() at the loop, so the run can ` +
       `say how many it executed`);
@@ -43,4 +56,14 @@ export function reportCases(suite) {
 
 export function recordedCases() {
   return Object.fromEntries([...counts].map(([k, v]) => [k, v.n]));
+}
+
+// A suite that exists to check one fixed thing has no collection to count, and inventing one would be
+// ceremony. It says so instead of staying silent, and it has to give a reason: the gate prints every
+// exemption it uses, so an exempt suite is named in the output rather than becoming a silent hole.
+export function nothingToCount(suite, why) {
+  if (!why || !why.trim()) {
+    throw new Error(`${suite}: nothingToCount needs a reason - an unnamed exemption is a silent hole`);
+  }
+  console.log(`# cases ${suite} 0 floor 0 nothing-to-count ${why.trim()}`);
 }

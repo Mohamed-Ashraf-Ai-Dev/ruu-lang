@@ -28,6 +28,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cases, reportCases } from './helpers/cases.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CI = join(root, '.github/workflows/ci.yml');
@@ -172,7 +173,7 @@ test('the device tests keep running on a push to main as well as on a tag', () =
 test('a dispatch and the nightly schedule still satisfy every gated job', () => {
   const dispatch = { github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main', ref_type: 'branch', event: { head_commit: { message: 'manual' } } } };
   const schedule = { github: { event_name: 'schedule', ref: 'refs/heads/main', ref_type: 'branch', event: { head_commit: { message: '' } } } };
-  for (const id of Object.keys(GATED)) {
+  for (const id of cases('ci_tag_gate', Object.keys(GATED))) {
     const j = table.find((x) => x.id === id);
     assert.ok(j && j.cond, `${id} is missing from ci.yml or has no condition`);
     assert.equal(evaluate(j.cond.text, dispatch), true, `${id} would not run on a workflow_dispatch: ${j.cond.text}`);
@@ -194,3 +195,4 @@ test('the evaluator refuses a condition it cannot read instead of guessing', () 
   assert.equal(evaluate("contains(github.event.head_commit.message || '', '[bench]')", TAG), false);
   assert.equal(evaluate("github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'", MAIN), true);
 });
+test.after(() => reportCases('ci_tag_gate'));

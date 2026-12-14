@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { writeManifest } from '../compiler/backend/apk/axml.js';
 import { CHANNEL_NEEDS, wrapperNeeds } from '../compiler/backend/apk/build_android.js';
 import { walk, readPool } from './helpers/axml-read.mjs';
+import { cases, reportCases } from './helpers/cases.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PLATFORM = new Set(
@@ -61,7 +62,7 @@ test('the permission names the wrapper needs are platform constants', () => {
   const unknown = tablePermissions().filter((p) => !PLATFORM.has(p));
   assert.deepEqual(unknown, [], `not platform permissions: ${unknown.join(', ')}`);
   // Every one of them is in the android namespace; a bare name like "CAMERA" is granted nothing.
-  for (const p of tablePermissions()) assert.match(p, /^android\.permission\.[A-Z0-9_]+$/);
+  for (const p of cases('android_manifest_permissions', tablePermissions())) assert.match(p, /^android\.permission\.[A-Z0-9_]+$/);
   // The table is where a typo would hide, so name the ones this build actually relies on.
   for (const p of ['android.permission.POST_NOTIFICATIONS', 'android.permission.CAMERA']) {
     assert.ok(PLATFORM.has(p), `${p} is a platform constant`);
@@ -119,3 +120,4 @@ test('the permission a program does not use is not declared', () => {
   const buf = writeManifest({ ...SPEC, permissions: need.permissions });
   assert.equal(walk(buf).filter((e) => e.name === 'uses-permission').length, 0);
 });
+test.after(() => reportCases('android_manifest_permissions'));

@@ -12,6 +12,7 @@ import { mkdtempSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { nothingToCount } from './helpers/cases.js';
 
 const root = new URL('..', import.meta.url).pathname;
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || '';
@@ -45,3 +46,4 @@ test('the APK declares the screening service the platform binds', { timeout: 300
   assert.match(xml, /android:exported\(0x01010010\)=true/, 'the telecom process is another app: a non-exported service can never be bound by it');
   assert.match(xml, /android\.telecom\.CallScreeningService/, 'without the action the system never finds the service');
 });
+test.after(() => nothingToCount('call_screen_manifest', 'builds one APK and inspects one manifest; there is no collection to iterate'));
