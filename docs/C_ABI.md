@@ -73,7 +73,13 @@
   `len`. That parameter must be in the same declaration: `&mut int64` when the C side writes the
   count (`destLen`), a plain `int64` when it only reads one (`sourceLen`). The buffer is Ruu's own
   block, not a copy, so what C writes through the pointer is visible to the program when the call
-  returns. This is the mirror of the return shape below - `bytes(len)` means the count lives in the
+  returns. WHICH OF THE TWO FORMS IS NOT A STYLE CHOICE: with a plain `int64` the count cannot come
+  back, because the C side receives a copy of the value and writes its answer into that copy. A
+  declaration of a function that writes the length - zlib's `compress` and `uncompress`, any
+  `read`/`write` - with a plain `int64` compiles, returns 0, and leaves the caller believing the
+  output is as long as the input. Use `&mut int64` for every count the callee writes. The compiler
+  cannot see the C signature, so this is the one part of the shape that is a rule rather than a
+  check. This is the mirror of the return shape below - `bytes(len)` means the count lives in the
   parameter named `len` on either side of the arrow - and it exists because a bare `bytes` parameter
   pushes a pointer AND a length, which shifts every argument after it when the callee takes the
   pointer alone. A `bytes(len)` outside an `extern "C"` declaration is refused by E0901.
