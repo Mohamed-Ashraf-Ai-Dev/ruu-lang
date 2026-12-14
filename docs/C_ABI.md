@@ -325,3 +325,41 @@ There are two ways to build a real C library for Android, and they cost differen
 
 The honest sentence for a user: Ruu can bind a C library that has been built against bionic
 declarations or an NDK sysroot. It cannot yet take an arbitrary C library's build as it stands.
+
+## Handles: `*T`, and the slot a C library writes one into
+
+A C library that hands out a resource returns a pointer to a type this language never defines:
+SQLite's `sqlite3`, a decoded image, an open socket. Declare that type as a foreign handle and
+carry it as `*T`. A handle is one pointer word. This language never allocates, frees or
+dereferences one: only the C library that produced it may do any of that, which is why a handle
+cannot be stored in a struct field, converted to an integer, formatted, compared to anything but
+`none`, dereferenced, or passed to a Ruu function.
+
+```ruu
+extern "C" type thing;
+
+extern "C" fn thing_new() -> *thing;
+extern "C" fn thing_value(t: *thing) -> int64;
+extern "C" fn thing_free(t: *thing);
+
+fn main() -> int32 {
+  let t: *thing = none;
+  unsafe {
+    t = thing_new();
+    if t is none { return 1; }
+    print("{thing_value(t)}");
+    thing_free(t);
+  }
+  return 0;
+}
+```
+
+Two directions carry a handle back out of a call:
+
+- as the result, `-> *T`;
+- through an out parameter, `&mut *T`, the slot the C side writes one word into:
+  `extern "C" fn thing_open(name: cstr, out: &mut *thing) -> int32;`
+
+`none` is the null handle in both directions: a C call that returns null comes back as `none`, and
+a `none` handle is passed to C as null. `*T` also covers a fixed-width scalar (`*uint8`) where a C
+interface hands back a raw buffer pointer.
