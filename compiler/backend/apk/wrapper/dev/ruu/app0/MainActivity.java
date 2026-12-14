@@ -3237,7 +3237,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     root.setOnApplyWindowInsetsListener((v, wi) -> {
       int l, t, r, b;
       if (android.os.Build.VERSION.SDK_INT >= 30) {
-        android.graphics.Insets in = wi.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+        // The soft keyboard is an inset of its own, and on API 30+ an edge-to-edge window is not
+        // resized for it: without ime() here the surface stayed full height under the keyboard and
+        // a program drawing a text field had it covered the moment the user typed. getInsets over
+        // the union answers the larger of the navigation bar and the keyboard on each side, so the
+        // padding is the keyboard height while it is up and the bar height when it is not.
+        android.graphics.Insets in = wi.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout() | android.view.WindowInsets.Type.ime());
         l = in.left; t = in.top; r = in.right; b = in.bottom;
       } else {
         l = wi.getSystemWindowInsetLeft(); t = wi.getSystemWindowInsetTop();
@@ -3245,7 +3250,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       }
       insL = l; insT = t; insR = r; insB = b;
       if (!bleed) v.setPadding(l, t, r, b); else v.setPadding(0, 0, 0, 0);
-      step("insets l=" + l + " t=" + t + " r=" + r + " b=" + b + (bleed ? " (full bleed: not applied)" : " applied as padding"));
+      step("insets l=" + l + " t=" + t + " r=" + r + " b=" + b + (bleed ? " (full bleed: not applied)" : " applied as padding") + " (b includes the soft keyboard)");
       return wi;
     });
     sv.addOnLayoutChangeListener((v, a, b2, c, d, e, f, g, h) -> publishScreen(root, sv, bleed));
