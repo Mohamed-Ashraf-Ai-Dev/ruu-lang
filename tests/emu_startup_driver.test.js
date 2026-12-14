@@ -216,7 +216,9 @@ test('a missing adb is named as a missing binary, not as a missing device', () =
     encoding: 'utf8',
     cwd: root,
     timeout: 60000,
-    env: { ...process.env, PATH: '/usr/bin:/bin', ANDROID_HOME: emptySdk, SHOTS: shots, RUNS: '1' },
+    // The bars are set even here: without them the script refuses before it looks for adb, and this
+    // case would be testing the bar refusal instead of the missing binary it is about.
+    env: { ...process.env, PATH: '/usr/bin:/bin', ANDROID_HOME: emptySdk, SHOTS: shots, RUNS: '1', STARTUP_BAR_MS: '2525', STARTUP_LANG_BAR_MS: '1175' },
   });
   const text = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   assert.equal(r.status, 1, text);
@@ -317,11 +319,27 @@ exit 0
   chmodSync(join(bad, 'adb'), 0o755);
   const r = spawnSync('bash', [join(root, 'tools/emu-startup.sh'), apk], {
     encoding: 'utf8', cwd: root, timeout: 60000,
-    env: { ...process.env, PATH: `${bad}:${process.env.PATH}`, SHOTS: shots, RUNS: '1', BAD_STATE: join(dir, 'bad-launched') },
+    env: { ...process.env, PATH: `${bad}:${process.env.PATH}`, SHOTS: shots, RUNS: '1', BAD_STATE: join(dir, 'bad-launched'), STARTUP_BAR_MS: '2525', STARTUP_LANG_BAR_MS: '1175' },
   });
   const text = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   assert.equal(r.status, 1, text);
   assert.match(text, /lang_ms=99 is not pre_main_ms=7 \+ draw_ms=2/);
+});
+
+// A RUN THAT HAS NOT BEEN TOLD WHICH BAR IT IS MEASURING AGAINST IS REFUSED, not defaulted. A default
+// in the script is a second place the bar lives: the first time one moves in docs/STARTUP.md and the
+// workflow, the default would keep judging against the old number and the run would look green
+// against a bar nobody chose. Both halves are pinned - the refusal, and that it names what to set.
+test('a run with no bar in the environment is refused, and the message names what to set', () => {
+  const shots = mkdtempSync(join(dir, 'shots-'));
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, SHOTS: shots, RUNS: '1' };
+  delete env.STARTUP_BAR_MS;
+  delete env.STARTUP_LANG_BAR_MS;
+  const r = spawnSync('bash', [join(root, 'tools/emu-startup.sh'), apk], { encoding: 'utf8', cwd: root, timeout: 60000, env });
+  const text = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  assert.equal(r.status, 1, text);
+  assert.match(text, /STARTUP_BAR_MS: set STARTUP_BAR_MS to the total cold-start ceiling/);
+  assert.doesNotMatch(text, /startup runs=/, 'a refused run must not have measured anything');
 });
 
 // A RATE IS NOT A STARTUP, AND THE RUN HAS TO SAY SO. The cold-start line times one frame, the first
