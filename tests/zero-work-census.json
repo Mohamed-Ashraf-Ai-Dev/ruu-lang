@@ -1,0 +1,318 @@
+{
+ "what": "Candidate suites that can report a pass having executed nothing, with what the census knows about each.",
+ "rule": "A suite NOT in this list is exempt by a rule, not by a list: it has no collection to iterate, so it has no zero-iteration pass to report. The census found these 60 from 570 suite files (tests/*.test.js): 98 have a for-of loop inside a test over a runtime-derived collection, and 60 of those have no assertion that the collection was non-empty.",
+ "how": "Each status comes from a run, not from reading the source: the suite ran unchanged, then again with its runtime-derived loop collections emptied, and the two results were compared. A suite is proved_silent only when emptying its loops left it green; proved_unable when emptying turned it red.",
+ "statuses": {
+  "never_attempted": 13,
+  "no_emptyable_loop_found": 18,
+  "not_finished": 11,
+  "proved_silent": 11,
+  "proved_unable": 5,
+  "red_before_mutation": 2
+ },
+ "total": 60,
+ "entries": [
+  {
+   "path": "tests/aab_option_matrix.test.js",
+   "status": "proved_silent",
+   "evidence": "proved by hand: 2 tests 2 pass 0 fail 0 skipped with its list emptied"
+  },
+  {
+   "path": "tests/aab_options.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/android_dex.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/android_manifest_permissions.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 loop(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0}"
+  },
+  {
+   "path": "tests/android_no_emutls.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 loop(s): baseline {\"tests\": 4, \"pass\": 0, \"fail\": 0, \"skipped\": 4} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}"
+  },
+  {
+   "path": "tests/arabic_hb.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/arabic_ink.test.js",
+   "status": "red_before_mutation",
+   "evidence": "already failing on this box before any mutation, so the delta says nothing: {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0}"
+  },
+  {
+   "path": "tests/bignum.test.js",
+   "status": "proved_unable",
+   "evidence": "emptied 1 loop(s): baseline {\"tests\": 6, \"pass\": 4, \"fail\": 0, \"skipped\": 2} -> mutated {\"tests\": 6, \"pass\": 2, \"fail\": 2, \"skipped\": 2} (turns red)"
+  },
+  {
+   "path": "tests/bounds_extra.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/build_modes.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/call_screen_manifest.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 loop(s): baseline {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}"
+  },
+  {
+   "path": "tests/ci_tag_gate.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 2 loop(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0}"
+  },
+  {
+   "path": "tests/cli_flags.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used (18 s without a compiler, 25-40 s with one); unknown, not exempt"
+  },
+  {
+   "path": "tests/cli_run.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 loop(s): baseline {\"tests\": 8, \"pass\": 8, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 8, \"pass\": 8, \"fail\": 0, \"skipped\": 0}"
+  },
+  {
+   "path": "tests/colls_iter_bounds.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used (18 s without a compiler, 25-40 s with one); unknown, not exempt"
+  },
+  {
+   "path": "tests/colls_iter_more.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/colls_numeric.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/conformance-sweep.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/contract_name_matrix.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/crypto.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/debugfont_glyphs.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 loop(s): baseline {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}"
+  },
+  {
+   "path": "tests/device_front_guard.test.js",
+   "status": "proved_unable",
+   "evidence": "emptied 1 loop(s): baseline {\"tests\": 12, \"pass\": 12, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 12, \"pass\": 11, \"fail\": 1, \"skipped\": 0} (turns red)"
+  },
+  {
+   "path": "tests/device_gate.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 loop(s): baseline {\"tests\": 15, \"pass\": 15, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 15, \"pass\": 15, \"fail\": 0, \"skipped\": 0}"
+  },
+  {
+   "path": "tests/dispatcher_enumeration.test.js",
+   "status": "proved_unable",
+   "evidence": "emptied 1 loop(s): baseline {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+  },
+  {
+   "path": "tests/extern_callbacks_scalar.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/fmath_bounds.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/fmt_idempotent.test.js",
+   "status": "proved_silent",
+   "evidence": "proved by hand: 5 tests 5 pass 0 fail 0 skipped with the examples directory read emptied"
+  },
+  {
+   "path": "tests/fontdraw_atlas.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/fs_list_meta.test.js",
+   "status": "proved_unable",
+   "evidence": "emptied 1 loop(s): baseline {\"tests\": 5, \"pass\": 3, \"fail\": 0, \"skipped\": 2} -> mutated {\"tests\": 5, \"pass\": 1, \"fail\": 2, \"skipped\": 2} (turns red)"
+  },
+  {
+   "path": "tests/game_collide.test.js",
+   "status": "red_before_mutation",
+   "evidence": "already failing on this box before any mutation, so the delta says nothing: {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0}"
+  },
+  {
+   "path": "tests/gfx-backends.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used (18 s without a compiler, 25-40 s with one); unknown, not exempt"
+  },
+  {
+   "path": "tests/gfx_copies.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/gfx_wasm_apps.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 loop(s): baseline {\"tests\": 3, \"pass\": 0, \"fail\": 0, \"skipped\": 3} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+  },
+  {
+   "path": "tests/gl.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used (18 s without a compiler, 25-40 s with one); unknown, not exempt"
+  },
+  {
+   "path": "tests/ir.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/iter_adapters.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used (18 s without a compiler, 25-40 s with one); unknown, not exempt"
+  },
+  {
+   "path": "tests/kitfont_coverage.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/leak_zero.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/no_network_imports.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 2 loop(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0}"
+  },
+  {
+   "path": "tests/os_args.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/os_platform.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/package.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/ports.test.js",
+   "status": "proved_unable",
+   "evidence": "emptied 2 loop(s): baseline {\"tests\": 3, \"pass\": 3, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 3, \"pass\": 2, \"fail\": 1, \"skipped\": 0} (turns red)"
+  },
+  {
+   "path": "tests/result_payload_safety.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged this file but the mutator found no runtime-derived collection to empty; not proof of safety"
+  },
+  {
+   "path": "tests/runtime_includes.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/shape_corpus.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/shape_split.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used (18 s without a compiler, 25-40 s with one); unknown, not exempt"
+  },
+  {
+   "path": "tests/slot_collision.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used (18 s without a compiler, 25-40 s with one); unknown, not exempt"
+  },
+  {
+   "path": "tests/sqlite_shim_abi.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/stack_slots_native.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/std_llvm.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used (18 s without a compiler, 25-40 s with one); unknown, not exempt"
+  },
+  {
+   "path": "tests/stdruu_ext.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used (18 s without a compiler, 25-40 s with one); unknown, not exempt"
+  },
+  {
+   "path": "tests/string_hash.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/string_passthrough.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/string_return_owner.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used (18 s without a compiler, 25-40 s with one); unknown, not exempt"
+  },
+  {
+   "path": "tests/vec_drop.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used (18 s without a compiler, 25-40 s with one); unknown, not exempt"
+  },
+  {
+   "path": "tests/vendor_source_lists.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/wasm_refusals.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/widget_resources.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/width_cache.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  }
+ ],
+ "requirement": "Every path in this file must report a case count (or a nothingToCount exemption with a reason). A status here is what the census knows about the file, NOT an exemption: not_finished, never_attempted and no_emptyable_loop_found are unknown, and unknown is a reason to finish the run, not to skip the file.",
+ "exempt_by_rule": "A suite that is not in this file has no collection to iterate, so it has no zero-iteration pass to report. That is the rule that keeps this list at 60 instead of the tree's 578 files."
+}
