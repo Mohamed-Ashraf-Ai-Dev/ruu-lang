@@ -12,13 +12,13 @@
 // NOT COVERED HERE, and why - a test file that says what it does not cover is honest, one that
 // silently covers 8 of 11 is not. Extend this file when each unblocks, so the count grows in one
 // place:
-//   text::font_load            llvm: "text:: (shaping and glyph rendering) is not available on this
-//                              target" - the vendored FreeType/HarfBuzz archives are not built in
-//                              this environment. fontdraw::from_bytes and glyphatlas::from_bytes
-//                              wrap it and also fail to resolve `import gfx` from a standalone
-//                              program, so they need an entry point that does not pull the canvas.
-//   sound::load (audio header) os::denied on both backends: the run needs --cap before the header
-//                              parser is reached at all.
+//   fontdraw::from_bytes and   they wrap text::font_load, which is covered below, but neither
+//   glyphatlas::from_bytes     resolves `import gfx` from a standalone program: they need an entry
+//                              point that does not pull the canvas before they can be swept at all.
+//   sound::load (audio header) unreachable on a host in any form: with the capability it asks for
+//                              (`--cap=env`, a BUILD flag) every fixture answers sound::no_wrapper,
+//                              because it delegates to the Android wrapper and a host build has none.
+//                              It needs a device or emulator run. Not a parser defect.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -123,6 +123,12 @@ const PARSERS = [
     // directory at the end of the file, which is what miniz reads; the local header magic is not
     // needed to list entries. Truncated, corrupted-directory and empty must refuse.
     wrong: 'zip::', only: ['trunc', 'table', 'empty'], backends: ['llvm'] },
+  { name: 'text::font_load', seed: 'ttf', imports: [], mode: 'bytes',
+    body: 'let h = text::font_load(d);\n  if h == 0 { print("VAL zero=1") } else { print("VAL height=" + to_string(text::font_height(h, 16))) }',
+    // 0 is this API's refusal ("0 when the bytes are not a font"), so a wrong magic and an empty file
+    // must give 0. Truncation and table corruption are pinned below instead: FreeType validates the
+    // sfnt version and then reads only the tables the requested metric needs.
+    zero: true, only: ['magic', 'empty'], backends: ['llvm'] },
   { name: 'img::decode', seed: 'png', imports: [], mode: 'bytes',
     body: 'let h = img::decode(d);\n  if h == 0 { print("VAL zero=1") } else { print("VAL w=" + to_string(img::width(h)) + " h=" + to_string(img::height(h))) }',
     // img::decode's contract is "a handle, or 0 when the bytes are not an image", so 0 IS its
@@ -196,6 +202,28 @@ test('sqlite::open defers a corrupt file to the first statement, with a named co
   for (const name of ['magic', 'pageheader', 'empty']) {
     assert.match(out[name], /^VAL opened=1 code=sql::/,
       `a corrupt ${name} database must be refused with a named sql code at the first statement: ${out[name]}`);
+  }
+});
+
+// Pinned with its reason, and it is not a defect in the loader: FreeType checks the sfnt version (a
+// flipped magic gives 0) and then reads only the tables the requested metric needs, so a truncated file
+// and a file with 16 corrupted bytes at 40% still answer a real height. What that means for a program
+// is the point of pinning it: a non-zero font handle says the metrics it read are sound, not that the
+// file is intact.
+test('text::font_load reads only the tables it needs, so damage elsewhere still loads', (t) => {
+  if (!hasZig) return t.skip('RUU_ZIG is not set: no llvm toolchain in this environment');
+  writeFixtures('ttf');
+  const def = { name: 'text::font_load', seed: 'ttf', imports: [], mode: 'bytes',
+    body: 'let h = text::font_load(d);\n  if h == 0 { print("VAL zero=1") } else { print("VAL height=" + to_string(text::font_height(h, 16))) }' };
+  const valid = run('llvm', program(def, 'valid'), 'fontload-valid');
+  assert.ok(!valid.build, valid.text);
+  const good = (valid.text.match(/^VAL height=\d+$/m) || [''])[0];
+  assert.notEqual(good, '', `the valid control must load: ${valid.text.slice(0, 200)}`);
+  for (const fx of ['trunc', 'table']) {
+    const r = run('llvm', program(def, fx), `fontload-${fx}`);
+    assert.ok(!r.build, r.text);
+    assert.equal((r.text.match(/^VAL .*$/m) || [''])[0], good,
+      `text::font_load no longer loads the ${fx} file the way it used to: if it now refuses, this pin has done its job - move it to the refusal table`);
   }
 });
 
