@@ -705,6 +705,18 @@ arabic_assertions() { # <assert log> - prints one line per assertion the capture
   grep -qx 'dispatch_equals_font_draw_right true' "$f" || echo "::error::arabic: gfxtext::text is not font::draw_right at the same box, anchor and px - the dispatch is on another draw path, or bidi sent this word down the left-anchored branch"
   grep -qx 'dispatch_control_differs true' "$f" || echo "::error::arabic: the left-anchored draw at the same box produced the dispatch's own pixels - the comparison cannot tell draw from draw_right, so the equality above proves nothing"
   grep -qx 'dispatch_anchor_is_floor true' "$f" || echo "::error::arabic: the pixel width is not the floor of the fixed-point width - the rounding rule moved by at least 1/256 px"
+  grep -qx 'dispatch_equals_draw_rtl true' "$f" || echo "::error::arabic: gfxtext::text is not shapedraw::draw_rtl at the same box, anchor and px"
+  # The marks: the ayah ring and a U+0600 sign, each through the same call as the word.
+  grep -qE '^ayah_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed ayah_checksum - the ayah string was not drawn"
+  grep -qx 'ayah_checksums_differ true' "$f" || echo "::error::arabic: the ayah string's shaped canvas is its bitmap canvas, so it did not take the shaped path"
+  grep -qx 'ayah_checksum_stable true' "$f" || echo "::error::arabic: the ayah checksum moved between two draws"
+  grep -qE '^sanah_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed sanah_checksum - the U+0600 string was not drawn"
+  grep -qx 'sanah_checksums_differ true' "$f" || echo "::error::arabic: the U+0600 string's shaped canvas is its bitmap canvas"
+  # The one assertion here about the picture rather than a relationship: the digits' ink lies inside
+  # the ring's own advance span. When the font's placement rule does not fire, the number is drawn
+  # beside an empty ring - which is exactly what a person sees - and this fails on the pixels.
+  grep -qx 'ayah_number_inside_ring true' "$f" || echo "::error::arabic: the ayah number's ink is not inside the ring's span: the number is drawn beside the ring, not in it"
+  grep -qE '^ayah_ink_lo [0-9-]+ ayah_ink_hi [0-9-]+ ring_x [0-9-]+ ring_w [0-9-]+' "$f" || echo "::error::arabic: the ink assertion printed no numbers, so a pass cannot be read"
 }
 
 arabic_stage() {
