@@ -16,7 +16,7 @@
 #      process did not exist before it.
 #   3. checks each run against the instrument's own witnesses, and fails on any of them: swap=1 (the
 #      frame was presented), ready=1 (there was a surface), surface=WxH, and the parser's known
-#      answers (selftest pass=6 fail=0). A number from a run where the frame was never presented is
+#      answers (selftest pass=7 fail=0). A number from a run where the frame was never presented is
 #      a number about nothing.
 #   4. cross-checks the number against the platform's own TotalTime. The two are not the same
 #      measurement - TotalTime starts when the launch is handled, this one at the fork - so the gap
@@ -146,19 +146,37 @@ run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.
     *"fail=0"*) ;;
     *) die "run $i: the instrument failed its own known-answer test ($st), so its number cannot be trusted" ;;
   esac
+  # THE STEADY-STATE RATE, A DIFFERENT QUESTION FROM THE COLD START. cold_start_ms is one frame,
+  # the first one, measured once and only as precisely as a 1 ms clock allows. This is the same frame
+  # drawn again and again, which is what a program pays per frame once it is running. The fixture
+  # prints it after the cold-start line on purpose, so it cannot move that number.
+  local steady="" t3=0
+  while [ "$t3" -lt 150 ]; do
+    steady=$("$ADB" logcat -d -s ruu:I 2>/dev/null | tr -d '\r' | grep -o 'startup steady .*' | head -1)
+    [ -n "$steady" ] && break
+    sleep 0.2
+    t3=$((t3 + 1))
+  done
+  [ -n "$steady" ] || die "run $i printed a cold start but no 'startup steady' line, so the per-frame rate was never measured"
   printf '%s\n' "$line" > "$SHOTS/cold-$i.line"
+  printf '%s\n' "$steady" > "$SHOTS/steady-$i.line"
   RUN_TOTAL="${total:-none}"
   RUN_WAIT="${wait:-none}"
 }
 
 medians=""
 langs=""
+steadies=""
 i=0
 while [ "$i" -lt "$RUNS" ]; do
   run_cold "$i"
   total=$RUN_TOTAL
   wait=$RUN_WAIT
   line=$(cat "$SHOTS/cold-$i.line")
+  steady=$(cat "$SHOTS/steady-$i.line")
+  us=$(field "$steady" us_per_frame)
+  frames=$(field "$steady" frames)
+  case "$us" in ''|*[!0-9]*) die "run $i printed us_per_frame='$us', which is not a number: $steady" ;; esac
 
   cold=$(field "$line" cold_start_ms)
   ready=$(field "$line" ready)
@@ -230,6 +248,7 @@ while [ "$i" -lt "$RUNS" ]; do
     die "run $i: cold_start_ms=$cold is below the $FLOOR_MS ms floor, so the process was not cold or the start was not read"
   fi
   medians="$medians $cold"
+  steadies="$steadies $us"
   langs="$langs $lang"
   i=$((i + 1))
 done
@@ -266,6 +285,25 @@ if [ "$fail" -ne 0 ]; then
 fi
 say "startup verdict=PASS total_median_ms=$median total_bar_ms=$BAR_MS lang_median_ms=$lang_median lang_bar_ms=$LANG_BAR_MS"
 
+# --- 3b. the steady-state rate: a rate, not a startup ----------------------------------------
+# THE TWO NUMBERS ANSWER DIFFERENT QUESTIONS AND MUST NOT BE READ AS EACH OTHER. cold_start_ms is
+# one frame, the first one, measured once at the clock's floor - it is what a launch costs. This is
+# the same frame drawn again and again, divided by the count - it is what a running program costs
+# per frame. Neither is a substitute for the other.
+steady_median=$(median_of $steadies)
+steady_lo=$(printf '%s\n' $steadies | sort -n | head -1)
+steady_hi=$(printf '%s\n' $steadies | sort -n | tail -1)
+say "startup steady values_us=$(echo $steadies | sed 's/^ //') min_us=$steady_lo median_us=$steady_median max_us=$steady_hi frames_per_batch=$frames"
+if [ -n "${STARTUP_STEADY_US:-}" ]; then
+  say "startup steady bar_us=$STARTUP_STEADY_US"
+  if [ "$steady_median" -gt "$STARTUP_STEADY_US" ]; then
+    die "steady-state frame cost regressed: median ${steady_median} us per frame over ${frames}-frame batches (min $steady_lo, max $steady_hi), past the ${STARTUP_STEADY_US} us bar. The bar moves only with a recorded run id, in docs/STARTUP.md"
+  fi
+  say "startup steady verdict=PASS median_us=$steady_median bar_us=$STARTUP_STEADY_US"
+else
+  say "startup steady verdict=UNGATED median_us=$steady_median no_bar_recorded=1 (a bar lands with the third recorded median; see docs/STARTUP.md)"
+fi
+
 # --- 4. the record, on the run page as well as in the artifact ---------------------------------
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
@@ -277,6 +315,8 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "| total ceiling | ${BAR_MS} ms |"
     echo "| language share lang_ms (median / min / max) | ${lang_median} / ${lang_lo} / ${lang_hi} |"
     echo "| language bar | ${LANG_BAR_MS} ms |"
+    echo "| steady-state frame cost (median / min / max) | ${steady_median} / ${steady_lo} / ${steady_hi} us per frame over ${frames}-frame batches |"
+    echo "| steady-state bar | ${STARTUP_STEADY_US:-none recorded yet} us |"
     echo "| API level | ${api_level} |"
     echo "| abilist / primaryCpuAbi | ${abilist:-unknown} / ${primary:-unknown} |"
     echo "| system image | ${image:-unknown} |"
