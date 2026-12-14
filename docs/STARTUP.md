@@ -236,6 +236,20 @@ The arithmetic, so nobody has to re-derive it: `STARTUP_BAR_MS = 2020 x 1.25 = 2
 the same margin the first bars used, stated here rather than implied. The 340 ms swing that made the
 old bar wrong is still open as an investigation; this bounds it, it does not explain it.
 
+**The derived value is a baseline, not a formula that recomputes.** A later run over 2525 ms or
+1175 ms is a red that has to be explained - what changed, in which commit, on which backend - and it
+is never a signal to re-derive the bar. Re-deriving is a deliberate act with a stated reason and a
+fresh three-run baseline recorded in this section with its run ids: the environment changed, the
+runner image changed, the emulator image changed. "It went red, so the number moved" is how a
+performance gate stops being one.
+
+**What the width costs, stated rather than discovered later.** 937 ms against 565 ms on the same tree
+is a 66 per cent swing, so a 1175 ms bar will not notice a real regression smaller than that. That is
+the price of bounding the environment's noise with a single threshold. The way to get the sensitivity
+back is to shrink the swing - which is why the open investigation above is the thing that would make
+this gate good rather than merely green - and not to narrow the bar below the spread it has to
+survive.
+
 So every run prints the spread and not only the middle: `startup runs=... values_ms=... min_ms=...
 median_ms=... max_ms=...` for the total and `startup lang_values_ms=... lang_min_ms=...
 lang_median_ms=... lang_max_ms=...` for the language share. The spread is what made this bar wrong,
