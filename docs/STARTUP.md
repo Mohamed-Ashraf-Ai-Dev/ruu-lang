@@ -308,6 +308,18 @@ and it has to be visible in the log or the next person sets another bar against 
 No bar has been re-derived under this rule yet. The steady-state rate waits for the same three runs,
 and it gets a bar by the same rule or it gets none.
 
+### It is not a required check, so a red does not block a merge
+
+Everything above is about the job's behaviour, and the job does what it says: it runs on every pull
+request and every push to `main`, and it fails when either bar is exceeded. What it is **not** is a
+required status check on `main`. Making one required needs repository admin rights, which the
+automation that maintains this lane does not hold, so a red does not stop a merge until somebody with
+those rights marks `startup (emulator)` as required.
+
+Until then the honest statement of what protects this number is: a person reads the check on every
+pull request. That is one setting short of "the number cannot regress unnoticed", and it is written
+here rather than left to be discovered by whoever merges a regression.
+
 ## The steady-state rate, and the question it answers
 
 Two lines now, and they answer different questions. Neither can stand in for the other:
@@ -404,5 +416,8 @@ host default confines `fs::` to a root directory) and `--cap=env` is what `START
   emulator's SwiftShader on this image and would swamp anything the language does.
 - **Five runs, median.** The spread is reported with it (min and max in `startup.txt`), because an
   emulator's cold start varies run to run and one run is not a number.
+- **Not a required check yet.** The job fails on a regression and does not block a merge, because a
+  required status check needs repository admin rights this lane does not have. See "It is not a
+  required check" above.
 - **One process per run.** A run whose process survived `am force-stop` fails rather than being
   reported as cold.
