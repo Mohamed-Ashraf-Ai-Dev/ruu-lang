@@ -35,6 +35,15 @@ fn strings() -> Vec<string> {
   v.push("وَالْعَصْرِ ۝١");
   v.push("خُسْرٍ ۝٢");
   v.push("وَالْعَصْرِ ۝١ خُسْرٍ ۝٢");
+  // the other prepended concatenation marks of the Arabic block: U+0600-U+0604, each with a
+  // number. Same rule family as the ayah ring - the mark is drawn and the number goes inside it -
+  // and the same defect hid them: they were listed as default-ignorable, so the mark was deleted
+  // before the shaper saw it and the number stayed plain digits.
+  v.push("؀١");
+  v.push("؁١٢");
+  v.push("؂١٢٣");
+  v.push("؃١٢٣٤");
+  v.push("؄١٢٣٤٥");
   return v;
 }
 
