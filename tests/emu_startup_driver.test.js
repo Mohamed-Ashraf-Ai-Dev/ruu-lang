@@ -61,7 +61,7 @@ case "$1" in
   logcat)
     shift
     [ "\${1:-}" = "-c" ] && exit 0
-    echo "12-14 10:00:00.000  1  1 I ruu     : startup cold_start_ms=$base start_ms=1000 now_ms=$((1000+base)) enter_ms=$((1000+base)) draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=100 surface=1080x2400 ready=1 blit=\${FAKE_BLIT:-1} swap=\${FAKE_SWAP:-1}"
+    echo "12-14 10:00:00.000  1  1 I ruu     : startup cold_start_ms=$base start_ms=1000 now_ms=$((1000+base)) enter_ms=$((1000+base)) pre_main_ms=\${FAKE_PREMAIN:-7} app_ms=4 draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=100 surface=1080x2400 ready=1 fb=\${FAKE_FB:-1} blit=\${FAKE_BLIT:-1} swap=\${FAKE_SWAP:-1}"
     echo "12-14 10:00:00.000  1  1 I ruu     : startup selftest \${FAKE_ST:-pass=6 fail=0}"
     exit 0 ;;
 esac
@@ -187,4 +187,27 @@ test('the run header carries which adb it used, so the next red does not need a 
   assert.equal(r.status, 0, r.text);
   assert.match(r.text, /startup adb=.* resolved=.* android_home=/);
   assert.match(r.text, /startup adb serial=/);
+});
+
+// The second emulator run of this instrument printed blit=0 and swap=1: the frame was never
+// uploaded because the software framebuffer had never been allocated, and the swap happily
+// presented an empty one. That is a number about nothing, so the driver refuses it.
+test('a frame that was never uploaded fails the run', () => {
+  const r = drive({ FAKE_BLIT: '0' });
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /blit=0: the frame was never uploaded/);
+});
+
+test('a framebuffer that was never allocated fails the run', () => {
+  const r = drive({ FAKE_FB: '0' });
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /fb=0: the software framebuffer was never allocated/);
+});
+
+// The USER_HZ witness: the clock at entry cannot be earlier than the process start. If it is, the
+// ticks-per-second scale the parse assumes is wrong, and every number from the run is wrong with it.
+test('an entry clock earlier than the process start fails the run', () => {
+  const r = drive({ FAKE_PREMAIN: '-5' });
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /EARLIER than the process start/);
 });

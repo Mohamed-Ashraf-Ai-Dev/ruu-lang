@@ -6,42 +6,53 @@
 // Everything before main() is inside it - zygote fork, ART start-up, System.loadLibrary("program"),
 // the JNI call, the wrapper's view and surface setup - because the start time comes from
 // /proc/self/stat, not from a clock the program reads when it begins. A clock read at entry would
-// measure the program's own work and call the platform's share nothing, which is the mistake this
-// fixture exists to not make.
+// measure the program's own work and call the platform's share nothing, and the platform's share is
+// most of a cold start.
 //
 // THE TWO ENDS, named:
 //   start_ms  field 22 of /proc/self/stat: the process start time in clock ticks since boot,
-//             multiplied by 10 ms (USER_HZ is 100 in the Linux userspace ABI, Android included;
-//             sysconf(_SC_CLK_TCK) answers 100 on every Android ABI this builds for).
-//   now_ms    field 1 of /proc/uptime: seconds since boot, in milliseconds, read immediately after
-//             ruu_gfx_swap() returned 1 - that is, after the buffer holding the first frame was
-//             queued for the display.
+//             multiplied by 10 ms. USER_HZ is 100 in the Linux userspace ABI on every Android ABI
+//             this builds for (sysconf(_SC_CLK_TCK) answers 100).
+//   now_ms    os::monotonic_ms(), read immediately after ruu_gfx_swap() returned 1 - after the
+//             buffer holding the first frame was queued for the display. On the native backends
+//             that clock's fixed point is BOOT (std/os.js says so), and it is CLOCK_MONOTONIC, the
+//             same clock the kernel measures a process's starttime with, so the two subtract
+//             directly.
 //   cold_start_ms = now_ms - start_ms.
 //
-// RESOLUTION, stated so nobody reads more into it than is there: both ends are kernel centisecond
-// fields, so the subtraction is quantised to 10 ms. This is not a stopwatch average; it is one
-// process's own two readings, and the driver runs it several times and reports the median and the
-// spread rather than pretending a single run is the number.
+// WHY NOT /proc/uptime, which would have been the obvious partner for field 22: it is not readable
+// from an app on the device. The instrument's first emulator run read field 22 without trouble
+// (start_ticks=3150) and got -1 from /proc/uptime on both of its reads, on the same process, with
+// the same fs:: call. Android denies that file to an app; the per-process file is allowed and the
+// system-wide one is not. os::monotonic_ms is a syscall, needs no file, and has no such permission.
 //
-// THE ASSUMPTION, where it can be checked: starttime is in USER_HZ ticks. A wrong USER_HZ would
-// make this number disagree with the platform's own `am start -W` TotalTime, which the driver
-// records beside it and refuses a run where the two disagree by more than a stated bound. The
-// cross-check is the reason the assumption is allowed to be an assumption.
+// RESOLUTION, stated so nobody reads more into it than is there: the start is a kernel centisecond
+// field, so the subtraction is quantised to 10 ms even though the end of it is a 1 ms clock. This is
+// not a stopwatch average; it is one process's own two readings, and the driver runs it several
+// times and reports the median and the spread rather than pretending a single run is the number.
 //
-// WHAT IS IN THE FIRST FRAME: a clear and four filled bars, drawn straight into the runtime's
+// THE ASSUMPTION, and its two witnesses. The assumption is that starttime is in USER_HZ ticks. A
+// wrong scale would make start_ms too large, and the program can see that without being told: it
+// reads the monotonic clock at entry too, so pre_main_ms = enter_ms - start_ms must be positive and
+// small, and a wrong scale makes it negative. The second witness is the platform's own
+// `am start -W` TotalTime, which the driver records beside this number and refuses a run where the
+// two disagree by more than a stated bound.
+//
+// WHAT IS IN THE FIRST FRAME: a clear and four filled bars, drawn into the runtime's software
 // framebuffer, blitted and swapped. No font, no shaping, no layout. This is the floor the language
 // starts from; the text path's cost belongs to the instrument that measures it, and a number from
 // here is the language's cold start, not an app's.
 //
 //   host:   RUU_ZIG=<zig> node bin/ruu.js build examples/android-startup/main.ruu --backend=llvm \
-//             --link=fb/shim_env.c --cap=env --out=/tmp/startupbuild
-//           SHIM_W=1080 SHIM_H=2400 /tmp/startupbuild/program
+//             --android-gfx --fs-open --cap=env,args --link=fb/shim_env.c --out=/tmp/startupbuild
+//           SHIM_W=1080 SHIM_H=2400 STARTUP_ONCE=1 /tmp/startupbuild/program
 //   device: built, installed and launched by tools/emu-startup.sh (see docs/STARTUP.md).
 
 extern "C" fn ruu_gfx_ready() -> int64;
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
 extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
@@ -53,8 +64,8 @@ fn tick_ms() -> int64 { return 10; }
 fn ticks_hz() -> int64 { return 1000 / tick_ms(); }
 
 // A proc file, or "" when it cannot be read. The empty string is the failure value on purpose: the
-// parsers below turn it into -1, the line says so, and the driver fails on a number that is not a
-// number. A silent 0 would read as a cold start of zero.
+// parser turns it into -1, the line says so, and the driver fails on a number that is not a number.
+// A silent 0 would read as a cold start of zero.
 fn read_proc(path: string) -> string {
   return match fs::read_text(path) {
     Ok(t) => { t }
@@ -97,31 +108,12 @@ fn stat_start_ticks(stat: string) -> int64 {
   return int_or(fields.get(19) ?? "");
 }
 
-// Field 1 of /proc/uptime ("12345.67") in milliseconds. The fraction is scaled by its own digit
-// count rather than assumed to be two digits, so a kernel that prints more precision is read
-// correctly instead of being off by a factor of ten.
-fn uptime_ms() -> int64 { return uptime_of(read_proc("/proc/uptime")); }
-
-fn uptime_of(text: string) -> int64 {
-  let parts = string::split_whitespace(text);
-  let first = parts.get(0) ?? "";
-  let dot = match string::find(first, ".") {
-    some(i) => { i as int64 }
-    none => { return -1; }
-  };
-  let sec = int_or(slice_or(first, 0, dot));
-  if sec < 0 { return -1; }
-  let frac_text = slice_or(first, dot + 1, string::byte_len(first) as int64);
-  if string::byte_len(frac_text) == 0 { return sec * 1000; }
-  let frac = int_or(frac_text);
-  if frac < 0 { return -1; }
-  var scale: int64 = 1;
-  var k: int64 = 0;
-  while k < string::byte_len(frac_text) as int64 {
-    scale = scale * 10;
-    k += 1;
-  }
-  return sec * 1000 + frac * 1000 / scale;
+// The headline number, as one function so it can be tested with known answers: now minus the
+// process start, and -1 rather than arithmetic on a failed read. A failed read that produced a huge
+// number would look like a slow start; -1 is a value the driver's floor check names for what it is.
+fn cold_of(now_ms: int64, start_ticks: int64) -> int64 {
+  if start_ticks < 0 || now_ms <= 0 { return -1; }
+  return now_ms - start_ticks * tick_ms();
 }
 
 // The first frame: a clear and four bars. Nothing here loads a file, shapes text or lays anything
@@ -164,16 +156,18 @@ fn selftest() {
   // Too few fields to hold a starttime is a refusal, not a zero.
   st_eq("truncated_stat", -1, stat_start_ticks("99 (plain) S 1 99 99 0 -1"));
   st_eq("empty_stat", -1, stat_start_ticks(""));
-  // /proc/uptime in milliseconds, including a fraction that is not two digits.
-  st_eq("uptime_centiseconds", 12345670, uptime_of("12345.67 98765.43"));
-  st_eq("uptime_leading_zero", 50, uptime_of("0.05 0.10"));
+  // The headline arithmetic, including the sentinel: 50 ticks is 500 ms, and a failed read on
+  // either side is -1 rather than a number nobody can tell from a fast start.
+  st_eq("cold_500", 500, cold_of(1000, 50));
+  st_eq("cold_no_start", -1, cold_of(1000, -1));
+  st_eq("cold_no_now", -1, cold_of(-1, 50));
   print("startup selftest pass=" + to_string(st_pass) + " fail=" + to_string(st_fail));
 }
 
 fn main() {
   // The earliest instant this process can observe about itself, read first, before any work.
   let start_ticks = stat_start_ticks(read_proc("/proc/self/stat"));
-  let t_enter = uptime_ms();
+  let enter = os::monotonic_ms();
 
   // Wait for the surface, bounded, before drawing. main() runs on the wrapper's render thread,
   // which it starts once the SurfaceView reports a surface, so this is normally already true; a
@@ -189,28 +183,36 @@ fn main() {
   let w = unsafe { ruu_gfx_width() };
   let h = unsafe { ruu_gfx_height() };
 
-  let t_draw0 = uptime_ms();
+  // The software framebuffer the program draws into and blits. It is allocated here and nowhere
+  // else, and a frame drawn without it is a no-op that the blit then reports as 0 - which is what
+  // the instrument's second emulator run measured before this line existed (blit=0, swap=1).
+  let fb = unsafe { ruu_gfx_fb_init(w, h) };
+
+  let t_draw0 = os::monotonic_ms();
   draw_first_frame(w, h);
-  let t_draw1 = uptime_ms();
+  let t_draw1 = os::monotonic_ms();
   let blit = unsafe { ruu_gfx_blit(0, 0) };
-  let t_blit = uptime_ms();
+  let t_blit = os::monotonic_ms();
   let swapped = unsafe { ruu_gfx_swap() };
   // Read after the swap returned, so the frame this measures is a frame the display was given.
-  let now_ms = uptime_ms();
+  let now_ms = os::monotonic_ms();
 
   let start_ms = start_ticks * tick_ms();
-  // A failed read is -1 from either end. Printing -1 rather than the arithmetic's answer keeps the
-  // two failures distinguishable: a huge number would look like a slow start, and the driver's floor
-  // check says exactly what a -1 means.
-  var cold = now_ms - start_ms;
-  if start_ticks < 0 || now_ms < 0 { cold = -1; }
+  let cold = cold_of(now_ms, start_ticks);
+  // The USER_HZ witness: the clock at entry minus the process start is the time this process spent
+  // before main(), which cannot be negative. A wrong ticks-per-second scale makes it negative, and
+  // the driver fails on it rather than reporting a number built on a wrong scale.
+  let pre_main = enter - start_ms;
+  let app_ms = now_ms - enter;
 
   // One line, `startup <name>=<value> ...`, so the driver can require every field instead of
   // reading a missing one as a zero.
   print("startup cold_start_ms=" + to_string(cold)
     + " start_ms=" + to_string(start_ms)
     + " now_ms=" + to_string(now_ms)
-    + " enter_ms=" + to_string(t_enter)
+    + " enter_ms=" + to_string(enter)
+    + " pre_main_ms=" + to_string(pre_main)
+    + " app_ms=" + to_string(app_ms)
     + " draw_ms=" + to_string(t_draw1 - t_draw0)
     + " blit_ms=" + to_string(t_blit - t_draw1)
     + " swap_ms=" + to_string(now_ms - t_blit)
@@ -219,6 +221,7 @@ fn main() {
     + " start_ticks=" + to_string(start_ticks)
     + " surface=" + to_string(w) + "x" + to_string(h)
     + " ready=" + to_string(ready)
+    + " fb=" + to_string(fb)
     + " blit=" + to_string(blit)
     + " swap=" + to_string(swapped));
 
