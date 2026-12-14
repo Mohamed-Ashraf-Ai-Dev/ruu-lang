@@ -8,8 +8,8 @@
 // nature, so a `string` return truncates it at the first zero - 4 bytes in, 1 byte out, exit 0 -
 // and the program then inflates a fragment and reports success. `-> owned bytes(out_len)` keeps
 // both the pointer and the length, and the copy takes exactly that length, never strlen.
-extern "C" fn tdefl_compress_mem_to_heap(src: bytes, out_len: &mut int64, flags: int64) -> owned bytes(out_len);
-extern "C" fn tinfl_decompress_mem_to_heap(src: bytes, out_len: &mut int64, flags: int64) -> owned bytes(out_len);
+extern "C" fn tdefl_compress_mem_to_heap(src: bytes, out_len: &mut int64, flags: int32) -> owned bytes(out_len);
+extern "C" fn tinfl_decompress_mem_to_heap(src: bytes, out_len: &mut int64, flags: int32) -> owned bytes(out_len);
 
 fn main() -> Result<()> {
   var failures: int64 = 0;
