@@ -9,10 +9,15 @@ import { spawnSync } from 'node:child_process';
 // own pixels afterwards. That is what a canvas should do, and it is the assertion that should pass
 // unchanged on the day canvases carry handles.
 //
-// It is marked todo rather than left red because today it fails at the CREATION, not at the
-// assertion: engine/gpu has one framebuffer behind every canvas, so new_canvas refuses a second one
-// by name (see the comment on new_canvas in engine/gpu/gfx.llvm.ruu). The day that refusal goes, this
-// test goes green with no edit - delete the todo marker then, and nothing else.
+// It is marked todo because today it fails at the ASSERTION: engine/gpu has one framebuffer behind
+// every canvas, so creating the second one re-initialises it and canvas a's pixel reads back as the
+// second canvas's. The day canvases carry handles this goes green with no edit - delete the todo
+// marker then, and nothing else.
+//
+// It was briefly marked todo for a different reason: a commit refused the second new_canvas outright,
+// so the program stopped at the creation with a message. That refusal was too broad and is gone - it
+// also stopped the four suites that compare two renders sequentially, which is the only way to do
+// that in one process on this copy. See the comment on new_canvas in engine/gpu/gfx.llvm.ruu.
 const ZIG = process.env.RUU_ZIG;
 const dir = mkdtempSync(join(tmpdir(), 'ruu-two-canvas-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -32,7 +37,7 @@ fn main() {
 }
 `;
 
-test('two canvases each hold their own pixels', { todo: 'canvases have no handles yet: a second new_canvas is refused by name in engine/gpu' }, (t) => {
+test('two canvases each hold their own pixels', { todo: 'canvases have no handles yet: the second new_canvas re-initialises the one framebuffer' }, (t) => {
   if (!ZIG || !process.env.RUU_SHIM) return t.skip('set RUU_ZIG and RUU_SHIM (fb/shim_env.o)');
   const file = join(dir, 'two.ruu');
   writeFileSync(file, PROGRAM);
