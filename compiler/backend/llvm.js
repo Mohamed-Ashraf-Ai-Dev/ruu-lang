@@ -143,7 +143,7 @@ function llvmType(t) {
     if (WIDE_INTS.has(name)) return 'i128';
     if (FLOAT_TYPES.has(name)) return 'double';
     if (name === 'bool') return 'i1';
-    if (name === 'string' || name === 'secure_id' || name === 'proof' || name === 'verified' || name === 'bytes' || name === 'secret' || DEC_TYPES.has(name)) return 'ptr';
+    if (name === 'string' || name === 'cstr' || name === 'secure_id' || name === 'proof' || name === 'verified' || name === 'bytes' || name === 'secret' || DEC_TYPES.has(name)) return 'ptr';
     if (t.k === 'named' && (name === 'Map' || name === 'StrSet' || name === 'StrMap')) return 'ptr'; // the std Map, StrMap and StrSet blocks
     if (t.k === 'named' && (t.kind === 'struct' || t.kind === 'enum')) return 'ptr';
     if (t.type === 'NamedType') return 'ptr'; // a named aggregate; validated against the env later
@@ -154,6 +154,8 @@ function llvmType(t) {
   if (t.k === 'tuple' || t.k === 'array') return 'ptr';
   if (t.k === 'ref' || t.k === 'opt' || t.k === 'dyn') return 'ptr';
   if (t.k === 'fn' || t.type === 'FnType') return 'ptr'; // closure value: [fnptr, captured cells...]
+  // A raw pointer to a foreign type: one machine word. The language never dereferences it.
+  if (t.k === 'fptr' || t.type === 'PtrType') return 'ptr';
   return null;
 }
 
@@ -5612,8 +5614,8 @@ export class Generator {
         this.cExterns.push(f);
         const prim = (n) => ({ k: 'prim', name: n });
         for (const n of [...f.extern.params, f.extern.ret]) if (typeof n === 'string' && n.startsWith('struct:')) this.cStructType(n.slice(7));
-        const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n === 'bytes' || n === 'zstr' || n === 'out:i64' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n === 'zstr' ? { k: 'prim', name: 'string' } : n === 'out:i64' ? { k: 'ref', mut: true, inner: prim('int64') } : n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : prim(n) }));
-        this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : (f.extern.ret === 'string' || f.extern.ret === 'cstr' || f.extern.ret.startsWith('bytes:')) ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : f.extern.ret === 'cstr' ? { k: 'prim', name: 'string' } : f.extern.ret.startsWith('bytes:') ? { k: 'prim', name: 'bytes' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
+        const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n === 'bytes' || n === 'zstr' || n.startsWith('ptr:') || n.startsWith('out:') || n === 'out:i64' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n === 'zstr' ? { k: 'prim', name: 'string' } : n === 'out:i64' ? { k: 'ref', mut: true, inner: prim('int64') } : n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : n.startsWith('ptr:') ? { k: 'fptr', name: n.slice(4) } : n.startsWith('out:') ? { k: 'ref', mut: true, inner: { k: 'fptr', name: n.slice(4) } } : prim(n) }));
+        this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : (f.extern.ret === 'string' || f.extern.ret === 'cstr' || f.extern.ret.startsWith('bytes:') || f.extern.ret.startsWith('ptr:')) ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : f.extern.ret === 'cstr' ? { k: 'prim', name: 'string' } : f.extern.ret.startsWith('bytes:') ? { k: 'prim', name: 'bytes' } : f.extern.ret.startsWith('ptr:') ? { k: 'fptr', name: f.extern.ret.slice(4) } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
         continue;
       }
       if (f.extern && !this.wasmExports) throw new UnsupportedByBackend('llvm', f, 'extern JS functions need a host: build with --backend=wasm (host imports) or --backend=js; the native llvm backend has none');
@@ -5991,10 +5993,10 @@ export class Generator {
       uniq.push(f);
     }
     return uniq.map((f) => {
-      const ext = (n) => (n === 'bool' ? 'zeroext i8' : n === 'string' ? 'ptr' : n.startsWith('struct:') ? (this.cStructTypes.get(n.slice(7).replace(/[^A-Za-z0-9_]/g, '_')).size > 16 ? 'void' : this.cStructType(n.slice(7))) : /^u?int(8|16)$/.test(n) ? `${n.startsWith('u') ? 'zeroext' : 'signext'} i${n.replace(/\D/g, '')}` : /^u?int32$/.test(n) ? 'i32' : /^u?int64$/.test(n) ? 'i64' : n === 'float32' ? 'float' : 'double');
+      const ext = (n) => (n === 'bool' ? 'zeroext i8' : n === 'string' || n === 'cstr' || n === 'zstr' || n.startsWith('ptr:') ? 'ptr' : n.startsWith('struct:') ? (this.cStructTypes.get(n.slice(7).replace(/[^A-Za-z0-9_]/g, '_')).size > 16 ? 'void' : this.cStructType(n.slice(7))) : /^u?int(8|16)$/.test(n) ? `${n.startsWith('u') ? 'zeroext' : 'signext'} i${n.replace(/\D/g, '')}` : /^u?int32$/.test(n) ? 'i32' : /^u?int64$/.test(n) ? 'i64' : n === 'float32' ? 'float' : 'double');
       const pext = (n) => { const e = ext(n); const m = /^(zeroext|signext) (i\d+)$/.exec(e); return m ? `${m[2]} ${m[1]}` : e; };
       const sret = typeof f.extern.ret === 'string' && f.extern.ret.startsWith('struct:') && this.cStructTypes.get(f.extern.ret.slice(7).replace(/[^A-Za-z0-9_]/g, '_')).size > 16;
-      const params = f.extern.params.flatMap((n) => (n === 'string' ? ['ptr', this.ptr32 ? 'i32' : 'i64'] : n.startsWith('callback:') ? ['ptr'] : n.startsWith('struct:') ? [this.cStructParam(n.slice(7))] : [pext(n)]));
+      const params = f.extern.params.flatMap((n) => (n === 'zstr' ? ['ptr'] : n.startsWith('ptr:') || n.startsWith('out:') ? ['ptr'] : n === 'string' ? ['ptr', this.ptr32 ? 'i32' : 'i64'] : n.startsWith('callback:') ? ['ptr'] : n.startsWith('struct:') ? [this.cStructParam(n.slice(7))] : [pext(n)]));
       if (sret) params.unshift(`ptr sret(${this.cStructType(f.extern.ret.slice(7))}) align ${this.cStructTypes.get(f.extern.ret.slice(7).replace(/[^A-Za-z0-9_]/g, '_')).align}`);
       return `declare ${f.extern.ret === 'unit' ? 'void' : ext(f.extern.ret)} @${this.cSym(f.name)}(${params.join(', ')})`;
     });
@@ -6193,6 +6195,9 @@ export class Generator {
       return { k: 'prim', name: t.name === name ? t.name : name };
     }
     if (t.type === 'RefType') return { k: 'ref', mut: !!t.mut, inner: this.resolveSyntax(t.inner, subst) };
+    // A raw pointer to a foreign type: one word. A Ruu function can take and return one, so a
+    // handle a program opened can be handed to its own helpers without going through C.
+    if (t.type === 'PtrType') { const inner = t.inner; return inner && inner.type === 'NamedType' ? { k: 'fptr', name: inner.name } : null; }
     if (t.type === 'OptionalType') return { k: 'opt', inner: this.resolveSyntax(t.inner, subst) };
     if (t.type === 'TupleType') return { k: 'tuple', elems: t.elems.map((x) => this.resolveSyntax(x, subst)) };
     if (t.type === 'DynType') return { k: 'dyn', name: t.name };
@@ -6205,6 +6210,11 @@ export class Generator {
   ltyChecked(ty, node, what) {
     const lty = llvmType(ty);
     if (!lty || lty === 'void') throw new UnsupportedByBackend('llvm', node, `${what} has a type this backend cannot represent (${describeType(ty)})`);
+    // A cstr is a parameter type only: a C string the program holds is a `string`, because the
+    // language would otherwise hold a buffer whose lifetime nobody owns.
+    if (ty?.k === 'prim' && ty.name === 'cstr') {
+      throw new UnsupportedByBackend('llvm', node, `${what}: cstr is an extern "C" parameter type only; a C string the program holds is a string`);
+    }
     if (ty?.k === 'prim' && !INT_TYPES.has(ty.name) && !WIDE_INTS.has(ty.name) && ty.name !== 'timestamp' && !['bool', 'string', 'secure_id', 'proof', 'verified', 'bytes', 'secret', ...DEC_TYPES, ...FLOAT_TYPES].includes(ty.name)) {
       throw new UnsupportedByBackend('llvm', node, `${what}: ${ty.name} is not in the llvm backend yet`);
     }
@@ -7187,6 +7197,14 @@ class FnGen {
         let lenT = 'i64', lenV = len;
         if (this.g.ptr32) { lenV = this.reg(); this.ins(`  ${lenV} = trunc i64 ${len} to i32`); lenT = 'i32'; }
         parts.push({ t: 'ptr', v: v.text }, { t: lenT, v: lenV });
+      } else if (pn === 'zstr') {
+        // One NUL-terminated pointer: a Ruu string is NUL-free and NUL-terminated, so the pointer the
+        // language already holds is a valid C string. No length, no copy, no scan.
+        parts.push({ t: 'ptr', v: v.text });
+      } else if (pn.startsWith('ptr:') || pn.startsWith('out:')) {
+        // A handle, or the address of the caller's slot for one: a `*T` value is already a pointer,
+        // and `&mut handle` is the slot's address. Both are one pointer word.
+        parts.push({ t: 'ptr', v: v.text });
       } else if (pn === 'bool') {
         const z = this.reg();
         this.ins(`  ${z} = zext i1 ${v.text} to i8`);
@@ -7225,6 +7243,12 @@ class FnGen {
       return new V('double', d, 'float32', e.ty);
     }
     if (rn === 'float64') { this.ins(`  ${r} = call double @${this.g.cSym(sig.name)}(${args})`); return new V('double', r, 'float64', e.ty); }
+    if (rn.startsWith('ptr:')) {
+      // A foreign handle comes back as a pointer word. The language does not own it: nothing is
+      // adopted or freed, and a null is a value the program can compare with `none`.
+      this.ins(`  ${r} = call ptr @${this.g.cSym(sig.name)}(${args})`);
+      return new V('ptr', r, rn, e.ty);
+    }
     if (rn === 'string') {
       // Ownership moves to Ruu: the pointer is adopted as the string (no copy), and the scope-end
       // free machinery treats it like a fresh concat result. A null is a located trap.
@@ -9976,6 +10000,11 @@ FnGen.prototype.binary = function (e, leftV) {
       this.ins(`  ${c} = call i32 @ruu_std_bytes_eq(ptr ${l.text}, ptr ${r.text})`);
       eq = this.reg();
       this.ins(`  ${eq} = icmp ne i32 ${c}, 0`);
+    } else if (l.lty === 'ptr' && ((l.ty && l.ty.k === 'fptr') || (r.ty && r.ty.k === 'fptr'))) {
+      // A foreign handle is an address: equality is the pointer word itself, never a read of what
+      // it points at. The string path below would call strlen on a C object and crash.
+      eq = this.reg();
+      this.ins(`  ${eq} = icmp eq ptr ${l.text}, ${r.text}`);
     } else if (l.lty === 'ptr') {
       const c = this.reg();
       this.ins(`  ${c} = call i32 @ruu_rt_streq(ptr ${l.text}, ptr ${r.text})`);
@@ -10340,6 +10369,12 @@ FnGen.prototype.castExpr = function (e) {
   // int64 <-> timestamp: the same 64 bits, only the type changes (no range check, like the interpreter).
   if (toName === 'timestamp' && v.lty === 'i64' && v.ruuTy === 'int64') return new V('i64', v.text, 'timestamp', to);
   if (toName === 'int64' && v.lty === 'i64' && v.ruuTy === 'timestamp') return new V('i64', v.text, 'int64', to);
+  // `handle as int64`: the address itself, for a log line or a comparison. Nothing converts back.
+  if (to && to.k === 'prim' && INT_TYPES.has(to.name) && v.lty === 'ptr' && v.ty && v.ty.k === 'fptr') {
+    const r = this.reg();
+    this.ins(`  ${r} = ptrtoint ptr ${v.text} to i64`);
+    return new V('i64', r, toName, to);
+  }
   if (toName && (INT_TYPES.has(toName) || WIDE_INTS.has(toName))) {
     if (v.lty === 'i128') {
       const [cLo, cHi] = this.split128(v.text);

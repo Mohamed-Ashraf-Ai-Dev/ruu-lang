@@ -119,29 +119,34 @@ const CHECKER_EXPR_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Await'
 
 // The type kinds this switch dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
-const CHECKER_TYPEWALK_KINDS = new Set(['ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+// The scalar targets a raw pointer may name, so `*int8` (a C `char**` out slot) can be spelled.
+// A pointer to string or bytes is deliberately absent: those are Ruu blocks, and a C `char*` is
+// not one.
+const PTR_PRIMS = new Set(['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64', 'float32', 'float64', 'bool']);
+
+const CHECKER_TYPEWALK_KINDS = new Set(['ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'PtrType', 'RefType', 'TupleType']);
 
 // The item kinds this switch dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
-const CHECKER_ITEM_KINDS = new Set(['Const', 'Enum', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
+const CHECKER_ITEM_KINDS = new Set(['Const', 'Enum', 'ExternType', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
 
 // The type kinds this switch dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
-const CHECKER_RESOLVE_KINDS = new Set(['ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+const CHECKER_RESOLVE_KINDS = new Set(['ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'PtrType', 'RefType', 'TupleType']);
 
 // The type kinds this switch dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
-const CHECKER_INFER_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+const CHECKER_INFER_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'OptionalType', 'PtrType', 'RefType', 'TupleType']);
 
 // The type kinds this switch dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
-const CHECKER_MENTIONS_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+const CHECKER_MENTIONS_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'OptionalType', 'PtrType', 'RefType', 'TupleType']);
 
 // The item kinds resolveSignature dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
 // Import and Module carry no signature to resolve: they are listed so they are skipped on
 // purpose rather than by falling out of the switch.
-const CHECKER_SIGNATURE_KINDS = new Set(['Const', 'Enum', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
+const CHECKER_SIGNATURE_KINDS = new Set(['Const', 'Enum', 'ExternType', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
 
 export class Checker {
   constructor(opts = {}) {
@@ -286,6 +291,28 @@ export class Checker {
     }
   }
   // A function value, bare or inside a tuple, array, optional, reference, struct or enum.
+  // Whether a type holds a raw pointer anywhere inside it.
+  containsFptr(t, seen = new Set()) {
+    if (!t) return false;
+    switch (t.k) {
+      case 'fptr': return true;
+      case 'opt': case 'ref': return this.containsFptr(t.inner, seen);
+      case 'array': return this.containsFptr(t.elem, seen);
+      case 'tuple': return t.elems.some((x) => this.containsFptr(x, seen));
+      case 'named': {
+        if (seen.has(t.name)) return false;
+        seen.add(t.name);
+        if (t.kind === 'struct') {
+          const info = this.structs.get(t.name);
+          return !!info && [...info.fields.values()].some((x) => this.containsFptr(x, seen));
+        }
+        const info = this.enums.get(t.name);
+        return !!info && [...info.variants.values()].some((vs) => vs.some((x) => this.containsFptr(x, seen)));
+      }
+      default: return false;
+    }
+  }
+
   containsFn(t, seen = new Set()) {
     switch (t.k) {
       case 'fn': return true;
@@ -337,6 +364,10 @@ export class Checker {
   }
   checkStringValue(t, n) {
     if(this.containsJoin(t))this.err('E0800','worker handles cannot be converted to strings',n);
+    // A foreign handle is an address this language does not own and cannot read. Formatting one
+    // would print a number at best and dereference at worst, so it is refused like a secret;
+    // `handle as int64` is the audited way to get a number out of it.
+    if (this.containsFptr(t)) this.err('E0303', 'a foreign handle (*T) cannot be converted to a string; write `handle as int64` to log the address', n);
     if (this.containsSecret(t)) this.err('E0303', "values containing a 'secret' cannot be converted to a string", n);
     if (this.containsBorrowedVec(t)) this.err('E0200', 'borrowed Vec values cannot be converted to a string; format their elements instead', n);
   }
@@ -513,6 +544,7 @@ export class Checker {
           // rather than a skip. If dyn types ever grow nested contents, this case has to walk them.
           case 'DynType': return;
           case 'RefType': go(t.inner); return;
+          case 'PtrType': go(t.inner); return;
           case 'ArrayType': go(t.elem); return;
           case 'TupleType': (t.elems ?? []).forEach(go); return;
           case 'FnType': (t.params ?? []).forEach(go); go(t.ret); return;
@@ -574,6 +606,11 @@ export class Checker {
         if (this.typeNameTaken(it.name)) return dupType(it);
         this.aliases.set(it.name, { node: it, resolving: false, ty: null });
         break;
+      case 'ExternType':
+        if (it.abi !== 'C') return this.err('E0901', 'a foreign type is declared with `extern "C" type Name;`; no other ABI names a type', it);
+        if (this.typeNameTaken(it.name)) return dupType(it);
+        (this.foreignTypes ??= new Set()).add(it.name);
+        break;
       case 'Fn':
         if (this.globals.has(it.name)||this.fns.has(it.name) || this.genericFns.has(it.name)) return this.err('E0102', `function '${it.name}' is already defined`, it);
         if (it.extern && it.generics.length) return this.err('E0901', 'extern functions cannot be generic', it);
@@ -618,6 +655,17 @@ export class Checker {
       case 'ArrayType': return ty.array(this.resolveType(t.elem), t.len);
       case 'TupleType': return t.elems.length ? ty.tuple(t.elems.map((e) => this.resolveType(e))) : UNIT;
       case 'FnType': return ty.fnType(t.params.map((p) => this.resolveType(p)), t.ret ? this.resolveType(t.ret) : UNIT);
+      case 'PtrType': {
+        // A raw pointer names a foreign opaque type or a fixed-width scalar. It is not a general C
+        // pointer: there is no arithmetic, no dereference and no cast into it but `none`, so the
+        // type system cannot express a dangling read.
+        const inner = t.inner;
+        if (!(inner && inner.type === 'NamedType') || inner.args?.length)
+          return this.err('E0101', 'a raw pointer names one type: `*sqlite3` for a type declared `extern "C" type sqlite3;`, or `*int8`', t);
+        if ((this.foreignTypes ??= new Set()).has(inner.name)) return ty.fptr(inner.name);
+        if (PTR_PRIMS.has(inner.name)) return ty.fptr(inner.name);
+        return this.err('E0101', `'*${inner.name}' is not a pointer type: the target must be a type declared \`extern "C" type ${inner.name};\`, or a fixed-width number or bool`, t);
+      }
       case 'DynType': {
         const name = this.typeName(t.name);
         if (!this.traits.has(name)) return this.err('E0101', `unknown trait '${t.name}'${this.didYouMeanTrait(name)}`, t);
@@ -632,6 +680,13 @@ export class Checker {
         const gt = this.genericTypes.get(t.name);
         if (gt) return this.instantiateType(gt, t.args.map((a) => this.resolveType(a)), t);
         if (t.args.length) return this.err('E0232', `type '${t.name}' takes no type arguments`, t);
+        // cstr is a C string argument: one NUL-terminated pointer in an extern "C" parameter list.
+        // Anywhere else a C string the program holds is a `string`, because the language would
+        // otherwise hold a buffer whose lifetime nobody owns.
+        if (t.name === 'cstr') {
+          if (!this.inExternSig) return this.err('E0101', 'cstr is an extern "C" parameter type only; a C string the program holds is a string', t);
+          return prim('cstr');
+        }
         if (ty.PRIM_NAMES.has(t.name)) return prim(t.name);
         if (this.structs.has(t.name)) return ty.named('struct', t.name);
         if (this.enums.has(t.name)) return ty.named('enum', t.name);
@@ -671,7 +726,16 @@ export class Checker {
       }
       return { name: p.name, mut: p.mut, ty: p.ty ? this.resolveType(p.ty) : ERR };
     });
-    return { params, ret: f.ret ? this.resolveType(f.ret) : UNIT, node: f };
+    const ret = f.ret ? this.resolveType(f.ret) : UNIT;
+    // A raw pointer crosses an extern "C" boundary and nothing else. A Ruu function's parameters
+    // are its own values, passed by this language's own convention, and the backend lowers a
+    // foreign handle only at a C call site.
+    if (!this.inExternSig) {
+      const bad = params.findIndex((p) => this.containsFptr(p.ty));
+      if (bad >= 0) this.err('E0901', `parameter '${params[bad].name ?? bad + 1}' is a raw pointer; a foreign handle is a parameter of an extern "C" function only`, f.params[bad] ?? f);
+      else if (this.containsFptr(ret)) this.err('E0901', 'a raw pointer cannot be a result; receive a handle through an `&mut *T` parameter of the extern "C" function that makes it', f);
+    }
+    return { params, ret, node: f };
   }
 
   resolveImpl(it) {
@@ -1118,6 +1182,7 @@ export class Checker {
       }
       case 'OptionalType': return actual.k === 'opt' && this.infer(tn.inner, actual.inner, params, binds, selfNode);
       case 'RefType': return actual.k === 'ref' && this.infer(tn.inner, actual.inner, params, binds, selfNode);
+      case 'PtrType': return actual.k === 'fptr' && tn.inner.type === 'NamedType' && actual.name === tn.inner.name;
       case 'ArrayType': return actual.k === 'array' && this.infer(tn.elem, actual.elem, params, binds, selfNode);
       case 'TupleType':
         return actual.k === 'tuple' && actual.elems.length === tn.elems.length &&
@@ -1143,7 +1208,7 @@ export class Checker {
         if (params.has(tn.name) || tn.name === 'Self') out.add(tn.name);
         tn.args.forEach((a) => this.mentions(a, params, out));
         break;
-      case 'OptionalType': case 'RefType': this.mentions(tn.inner, params, out); break;
+      case 'OptionalType': case 'RefType': case 'PtrType': this.mentions(tn.inner, params, out); break;
       case 'ArrayType': this.mentions(tn.elem, params, out); break;
       case 'TupleType': tn.elems.forEach((x) => this.mentions(x, params, out)); break;
       case 'FnType': tn.params.forEach((x) => this.mentions(x, params, out)); this.mentions(tn.ret, params, out); break;
@@ -1374,7 +1439,12 @@ export class Checker {
         if (!info || info.node !== it) return;
         for (const f of it.fields) {
           if (info.fields.has(f.name)) this.err('E0102', `duplicate field '${f.name}'`, it);
-          info.fields.set(f.name, this.resolveType(f.ty));
+          const ft = this.resolveType(f.ty);
+          // A Ruu struct is an 8-byte-slot block and a struct that crosses to C carries scalars
+          // only, so a raw pointer stored in one would have to be converted to a word and back.
+          // Refuse it rather than smuggle it: pass the handle to the C function as a parameter.
+          if (this.containsFptr(ft)) this.err('E0901', `field '${f.name}' of '${it.name}' is a raw pointer; a foreign handle cannot be stored in a struct - pass it to the C function as a parameter`, f.ty ?? f);
+          info.fields.set(f.name, ft);
         }
         break;
       }
@@ -1390,7 +1460,12 @@ export class Checker {
       }
       case 'Fn': {
         if (it.generics.length){if(it.isAsync)this.err('E0800','generic async functions are not supported',it);return;}
+        // The one place a cstr is legal is an extern "C" parameter list, so the flag is set for
+        // exactly this signature's resolution and nothing else.
+        const wasExternSig = this.inExternSig;
+        if (it.extern?.abi === 'C') this.inExternSig = true;
         const sg = this.sigOf(it);
+        this.inExternSig = wasExternSig;
         if(it.isAsync){
           if(it.name.startsWith('test_'))this.err('E0800','async test functions are not supported by the synchronous test runner',it);
           if(it.requires.length||it.ensures.length||sg.params.some(p=>!ty.isPrim(p.ty,'int64'))||(it.name==='main'?sg.ret.k!=='unit':!ty.isPrim(sg.ret,'int64')))this.err('E0800','async gate requires int64 parameters/results, unit main and no contracts',it);
@@ -1443,15 +1518,21 @@ export class Checker {
           // Only the extern "C" boundary has this; a Ruu function has returns, and that is a
           // different decision with a different cost.
           const outType = t => (t && t.k === 'ref' && t.inner && t.inner.k === 'prim' && t.inner.name === 'int64') ? 'out:i64' : null;
-          const badRef = sg.params.find(p => p.ty && p.ty.k === 'ref' && !outType(p.ty));
-          if (badRef) this.err('E0901', `extern "C" parameter '${badRef.name ?? ''}' is a borrow of a type that cannot cross: only &int64 crosses, as a C int64_t* the C side may write through`, it);
+          // A handle: `*T`, for a foreign type or a fixed-width scalar. One pointer word that this
+          // language never allocates, frees or dereferences.
+          const cPtr = t => t && t.k === 'fptr' ? 'ptr:' + t.name : null;
+          // An out parameter: `&mut *T`. C writes one word into the caller's slot, the same machinery
+          // `&mut int64` uses above. A handle comes back this way or as a `*T` result; no other route.
+          const cOut = t => t && t.k === 'ref' && t.mut && t.inner && t.inner.k === 'fptr' ? 'out:' + t.inner.name : null;
+          const badRef = sg.params.find(p => p.ty && p.ty.k === 'ref' && !outType(p.ty) && !cOut(p.ty));
+          if (badRef) this.err('E0901', `extern "C" parameter '${badRef.name ?? ''}' is a borrow of a type that cannot cross: only &int64 crosses, as a C int64_t* the C side may write through, and &mut *T as the slot for a handle`, it);
           // A `cstr` parameter is one NUL-terminated pointer: the C side's own string shape, with no
           // byte length beside it, so `sqlite3_open(filename: cstr, ...)` pushes exactly the one
           // argument the C side reads. The ABI token is `zstr`, because `cstr` already names a
           // borrowed string RETURN a few lines below and one token with two meanings is a bug
           // waiting to be written.
           const zstr = t => (t && t.k === 'prim' && t.cstr) ? 'zstr' : null;
-          const params = sg.params.map(p => outType(p.ty) ?? zstr(p.ty) ?? cName(p.ty) ?? cbType(p.ty) ?? cStruct(p.ty)), ret = cName(sg.ret) ?? cStruct(sg.ret);
+          const params = sg.params.map(p => outType(p.ty) ?? zstr(p.ty) ?? cName(p.ty) ?? cPtr(p.ty) ?? cOut(p.ty) ?? cbType(p.ty) ?? cStruct(p.ty)), ret = cName(sg.ret) ?? cPtr(sg.ret) ?? cStruct(sg.ret);
           // A buffer return with its length: `-> owned bytes(len)` or `-> borrowed bytes(len)`,
           // where `len` names an &int64 parameter of this declaration that the library writes the
           // byte count into. The copy takes exactly that length, never strlen, so a payload full
@@ -1484,9 +1565,9 @@ export class Checker {
             if (retOwn === 'borrowed') cRet = 'cstr';
             else if (retOwn !== 'owned') this.err('E0901', 'extern "C" return of string must say who owns the pointer: write `-> owned string` when the C side allocated it with its own allocator and Ruu may free it (strdup, a malloc\'d result), or `-> borrowed string` when the library owns it and Ruu only copies it (sqlite3_libversion, sqlite3_errmsg, strerror, getenv). A bare `-> string` is refused because adopting a borrowed pointer aborts the process (exit 134)', it);
           } else if (retOwn) this.err('E0901', 'owned and borrowed apply to a string return only', it);
-          const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || t === 'bytes' || t === 'zstr' || t === 'out:i64' || (t && (t.startsWith('callback:') || t.startsWith('struct:')))));
-          if (badP >= 0) this.err('E0901', `extern "C" parameter '${sg.params[badP].name ?? badP + 1}' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), bytes (the same, without a NUL requirement), &mut int64 (a C int64_t* the C side writes through), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`, it);
-          else if (!(cRet === 'unit' || cScalar.has(cRet) || cRet === 'string' || cRet === 'cstr' || (cRet && (cRet.startsWith('struct:') || cRet.startsWith('bytes:'))))) this.err('E0901', 'extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, string (an owned, NUL-terminated pointer the C side allocated with the C library\'s own allocator), borrowed string (a pointer the library owns; Ruu copies it) or a struct with only scalar fields (returned by value)', it);
+          const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || t === 'bytes' || t === 'zstr' || t === 'out:i64' || (t && (t.startsWith('callback:') || t.startsWith('struct:') || t.startsWith('ptr:') || t.startsWith('out:')))));
+          if (badP >= 0) this.err('E0901', `extern "C" parameter '${sg.params[badP].name ?? badP + 1}' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), bytes (the same, without a NUL requirement), &mut int64 (a C int64_t* the C side writes through), a raw pointer *T to a foreign type or a fixed-width scalar, an out parameter &mut *T for a handle, a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`, it);
+          else if (!(cRet === 'unit' || cScalar.has(cRet) || cRet === 'string' || cRet === 'cstr' || (cRet && (cRet.startsWith('struct:') || cRet.startsWith('bytes:') || cRet.startsWith('ptr:'))))) this.err('E0901', 'extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, string (an owned, NUL-terminated pointer the C side allocated with the C library\'s own allocator), borrowed string (a pointer the library owns; Ruu copies it), a raw pointer *T (a foreign handle) or a struct with only scalar fields (returned by value)', it);
           else it.extern = {...it.extern, params, ret: cRet};
           (this.externC ??= new Set()).add(it.name);
         } else if (it.extern) {
@@ -1515,6 +1596,8 @@ export class Checker {
         if (this.consts.get(it.name) === null) this.consts.set(it.name, this.resolveType(it.ty));
         break;
       case 'TypeAlias': this.resolveType({ type: 'NamedType', name: it.name, args: [], line: it.line, col: it.col }); break;
+      // A foreign type carries no signature to resolve: its name is its whole declaration.
+      case 'ExternType': break;
     }
     // A kind with no case here is not a no-op: its signature is never resolved. Fail loudly.
     if (!CHECKER_SIGNATURE_KINDS.has(it.type)) {
@@ -1847,6 +1930,8 @@ export class Checker {
       case 'BoolLit': return prim('bool');
       case 'NoneLit':
         if (exp && exp.k === 'opt') return exp;
+        // `none` is also a raw pointer's null: it lowers to a null pointer either way.
+        if (exp && exp.k === 'fptr') return exp;
         if (exp && exp.k === 'err') return ERR; // the expected type already failed; not a second error
         return this.err('E0202', "cannot infer the type of 'none' here", e);
       case 'Paren': return this.expr(e.expr, exp);
@@ -2421,6 +2506,14 @@ export class Checker {
     if (ty.isPrim(from, 'secret') || ty.isPrim(to, 'secret')) {
       return this.err('E0303', "'secret' values cannot be converted with 'as'", e), to;
     }
+    // A raw pointer converts two ways and no others: `none` is its null, and `as int64` is its
+    // address, for a log line or a comparison. No number becomes a pointer, so a program cannot
+    // invent one, and `*A as *B` is refused: two foreign types are never the same type.
+    if (to.k === 'fptr') {
+      if (from.k === 'fptr' && from.name === to.name) return to;
+      return this.err('E0207', `cannot convert ${ty.show(from)} to ${ty.show(to)}: a raw pointer takes only 'none' or its own type`, e), to;
+    }
+    if (from.k === 'fptr' && ty.isInt(to)) return to;
     const num = (t) => ty.isInt(t) || ty.isFloat(t);
     const ok =
       (num(from) && num(to)) ||
