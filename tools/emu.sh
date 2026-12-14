@@ -560,6 +560,17 @@ arabic_assertions() { # <assert log> - prints one line per assertion the capture
   grep -qx 'checksums_differ true' "$f" || echo "::error::arabic: the shaped canvas is the bitmap canvas, so the shaped path did not run"
   grep -qx 'checksum_stable true' "$f" || echo "::error::arabic: the shaped checksum moved between two draws of the same word"
   grep -qx 'dispatch_equals_draw_rtl true' "$f" || echo "::error::arabic: gfxtext::text is not shapedraw::draw_rtl at the same box, anchor and px"
+  # The marks: the ayah ring and a U+0600 sign, each through the same call as the word.
+  grep -qE '^ayah_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed ayah_checksum - the ayah string was not drawn"
+  grep -qx 'ayah_checksums_differ true' "$f" || echo "::error::arabic: the ayah string's shaped canvas is its bitmap canvas, so it did not take the shaped path"
+  grep -qx 'ayah_checksum_stable true' "$f" || echo "::error::arabic: the ayah checksum moved between two draws"
+  grep -qE '^sanah_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed sanah_checksum - the U+0600 string was not drawn"
+  grep -qx 'sanah_checksums_differ true' "$f" || echo "::error::arabic: the U+0600 string's shaped canvas is its bitmap canvas"
+  # The one assertion here about the picture rather than a relationship: the digits' ink lies inside
+  # the ring's own advance span. When the font's placement rule does not fire, the number is drawn
+  # beside an empty ring - which is exactly what a person sees - and this fails on the pixels.
+  grep -qx 'ayah_number_inside_ring true' "$f" || echo "::error::arabic: the ayah number's ink is not inside the ring's span: the number is drawn beside the ring, not in it"
+  grep -qE '^ayah_ink_lo [0-9-]+ ayah_ink_hi [0-9-]+ ring_x [0-9-]+ ring_w [0-9-]+' "$f" || echo "::error::arabic: the ink assertion printed no numbers, so a pass cannot be read"
 }
 
 arabic_stage() {
