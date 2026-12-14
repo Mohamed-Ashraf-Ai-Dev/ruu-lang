@@ -1,0 +1,28 @@
+// THE SAME OWNED VEC FIELD ONE LEVEL DOWN, AND THE CONTAINER. One shape call per iteration, n from
+// argv. What this measures is the field's buffer never being freed (2 blocks / 48 B per iteration)
+// plus the container's own block, which costs one more block here than flat because the record
+// carries a second struct level (2 blocks / 24 B), so 4 blocks / 72 B in total.
+//
+// THE COPY IS NOT THE MECHANISM, checked the same way: with `let copy = items[0].inner;` removed the
+// numbers are byte-identical, re-run here at n=100,000 and 200,000 (400,007 blocks / 7,204,230 B at
+// 100,000 either way). It stays in the program so this is the program that was measured.
+//
+// TWO COUNTERS, TWO CLASSES: the shim reads 4 blocks / 72 B per iteration, the site counter reads 3
+// aggregate blocks. A number quoted without its class is not quotable.
+struct Inner { xs: Vec<int32> }
+struct Outer { n: int64, inner: Inner }
+
+fn nestedcopy(n: int32) {
+  let items: Vec<Outer> = Vec::from([Outer { n: 1, inner: Inner { xs: Vec::from([1 as int32, 2 as int32, 3 as int32]) } }]);
+  let copy = items[0].inner;
+  if copy.xs.len() == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0;
+  while i < n { nestedcopy(i); i += 1; }
+  print("done copy-nested-owned-vec {n}");
+  return core::ok(());
+}

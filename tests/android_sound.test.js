@@ -77,11 +77,20 @@ test('sound module over the channel bridge', { skip: !ZIG && 'needs RUU_ZIG' }, 
     // retrigger: one wrapper call restarts a sound that is already playing, from 0, still playing
     const rb = out.match(/pos-before-retrigger (\d+)/);
     assert.ok(rb, `no pos-before-retrigger line in:\n${out}`);
-    assert.ok(Number(rb[1]) >= 60, `the sound should be ~120 ms in before the retrigger, was ${rb[1]}`);
+    // The control for the assertion below. The sound is played and then read 600 ms later, and the
+    // read itself costs a channel round trip (~40 ms on a loaded runner), so a correct implementation
+    // must report at least 500. If this ever fails, the discriminator has lost its room and the
+    // retrigger assertion is measuring the round trip rather than the retrigger.
+    assert.ok(Number(rb[1]) >= 500, `the sound should be ~600 ms in before the retrigger, was ${rb[1]}`);
     assert.match(out, /retrigger ok/);
     const ra = out.match(/pos-after-retrigger (\d+)/);
     assert.ok(ra, `no pos-after-retrigger line in:\n${out}`);
-    assert.ok(Number(ra[1]) < 60, `retrigger must restart near 0, position was ${ra[1]}`);
+    // Under 300, not under 60: the retriggered position is read after one more round trip, so this
+    // has to allow the round trip and still be far below the 500 the control requires - the gap
+    // between them is the whole discriminator. Before this change the bound was 60 against a 120 ms
+    // sleep with a ~40 ms round trip, and CI failed with "position was 120": the old position read
+    // back, because the round trip and the sleep were the same size.
+    assert.ok(Number(ra[1]) < 300, `retrigger must restart near 0, position was ${ra[1]}`);
     assert.match(out, /playing-after-retrigger=true/);
 
     assert.match(out, /vol ok/);
@@ -111,7 +120,11 @@ test('sound module over the channel bridge', { skip: !ZIG && 'needs RUU_ZIG' }, 
     assert.match(out, /pool-triggered 5/);
     const tm = out.match(/pool-5-triggers-ms (\d+)/);
     assert.ok(tm, `no pool-5-triggers-ms line in:\n${out}`);
-    assert.ok(Number(tm[1]) < 100, `five queued triggers took ${tm[1]} ms; the whole point is that they do not wait`);
+    // 500, not 100. Each queued trigger plays a 2000 ms sound, so if the five waited for playback the
+    // number would be in the seconds; the assertion only has to be far below that. At 100 the budget
+    // was 20 ms per trigger, which is half a channel round trip on a loaded runner - the same defect
+    // as the retrigger bound, one assertion lower down the same file.
+    assert.ok(Number(tm[1]) < 500, `five queued triggers took ${tm[1]} ms; the whole point is that they do not wait`);
     // every trigger reached the wrapper: one file each, none overwritten. The log is the wrapper
     // stand-in's own record of what it ran, not the app's opinion.
     const log = readFileSync(join(d, 'sfx_q_log.txt'), 'utf8').trim().split('\n');

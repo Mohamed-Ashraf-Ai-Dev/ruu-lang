@@ -1,0 +1,13 @@
+// A field of a by-value parameter is part of the frame's copy, so borrowing it out is the same
+// hole one field down.
+struct Q { n: int64, xs: [float64; 8] }
+struct P { q: Q }
+fn keep(p: P, out: &mut Vec<&Q>) { out.push(&p.q); }
+fn main() -> Result<()> {
+  var v: Vec<&Q> = Vec::new();
+  let x = P { q: Q { n: 7, xs: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] } };
+  keep(x, &mut v);
+  let r = v[0];
+  print("read back {r.n} {r.xs[3]}");
+  return core::ok(());
+}

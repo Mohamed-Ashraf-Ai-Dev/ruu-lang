@@ -285,3 +285,35 @@ when that happens, instead of printing linker output. On Termux itself, build th
 ABI (aarch64) and link that archive; do not mix a desktop Linux archive in. The result is a
 shared object and is loaded by the app (System.loadLibrary), it is not run on the build machine.
 Libraries that need libc symbols the device's libc.so lacks fail at load time, not at build time.
+
+**A C file that includes a libc header cannot be built for the Android target as it stands**, and
+this is the first thing a person trying a C library hits. Measured on zig 0.17.1, with a one-line
+file whose only content is `#include <stdlib.h>`:
+
+    zig cc -target aarch64-linux-android -fno-sanitize=undefined -c t.c
+      t.c:1:10: fatal error: 'stdlib.h' file not found
+    zig cc -target aarch64-linux-android -ffreestanding -fno-sanitize=undefined -c t.c
+      t.c:1:10: fatal error: 'stdlib.h' file not found
+
+So it is the toolchain and not a flag: `-ffreestanding` changes the language rules, not the header
+search path, and the toolchain ships no bionic include directory at all (there is no `android` entry
+under its `lib/libc/include/`). Substituting a Linux header set does not work either - pointing
+`-isystem` at the toolchain's glibc headers fails inside `bits/types.h`, because those headers
+describe a different libc.
+
+There are two ways to build a real C library for Android, and they cost different things:
+
+1. **An NDK sysroot.** `--sysroot=<ndk>/toolchains/llvm/prebuilt/<host>/sysroot` supplies the bionic
+   headers. Nothing is added to the APK by doing this: bionic is on every device and the shared object
+   leaves its symbols undefined for the loader to resolve, which is what the vendored miniz archive
+   already does - the APK built from it imports 148 symbols, all of them bionic (`malloc`, `free`,
+   `fstat`, `pread`, ...), and carries no libc of its own. The cost is an NDK on the build machine,
+   which is the dependency this project has otherwise avoided. Not measured here: no NDK on this box.
+2. **Hand-written bionic declarations**, which is what the vendored libraries do today: the SQLite
+   archive builds against 13 headers totalling 509 lines, miniz against 4 headers totalling 72. The
+   union of the two is 14 header names - `assert, ctype, dlfcn, errno, fcntl, math, stdio, stdlib,
+   string, sys/*, time, unistd, utime` - which is the whole surface a portable C library normally
+   needs. Today that set is written once per library; it could be written once.
+
+The honest sentence for a user: Ruu can bind a C library that has been built against bionic
+declarations or an NDK sysroot. It cannot yet take an arbitrary C library's build as it stands.

@@ -191,6 +191,27 @@ stays 10/4, and a game that builds towers taller than about ten boxes should cal
 `set_iterations(&mut w, 16, 8)`. That is a stated limit, not a fix: the real answer for very tall
 stacks is a block solver over the whole stack, which is not in this module.
 
+A stack's resting pose is a function of the velocity-iteration budget, not something that converges as
+the budget rises. Sixteen boxes, the same scene as the table above, 600 steps, js: slide 0.0519 at
+10/4, 0.0177 at 14/4, 0.0061 at 18/4, 0.0247 at 22/4. That sequence is not monotonic, and why 22/4 is
+worse than 18/4 is not established. Read those four as four different equilibria rather than as a
+curve, and do not read "more iterations" as "better": 18/4 is the best of the four measured, not a
+floor, and a budget above it has to be measured rather than assumed. `iterations(&w)` returns the
+budget a world is actually solving with, so a test or a debug overlay can print it instead of
+remembering what it passed in.
+
+The boundary is one iteration wide, measured the same way: at 600 steps and four position iterations,
+16 boxes at 10/4 are still awake with slide 0.0519, while 11/4 sleeps at 0.0459 and 12/4, 13/4 and 14/4
+sleep at 0.0247, 0.0238 and 0.0177. Eleven is the first budget that settles, not a recommendation: its
+slide is 1.1x inside the 0.05 the sixteen-box row holds at 16/4, so use 16/8 for towers and read eleven
+as where sleeping begins.
+
+What a stack does when it does not sleep, because that is what an author meets first: at 10/4 sixteen
+boxes are still awake at 600 steps and settle asleep by 900, sliding 0.067 on the way - past the 0.05
+the sixteen-box row holds at 16/4. A stack that has not slept keeps its island awake and keeps
+sliding; it does not fall over immediately, which is why the reading is easy to miss and why the row
+above is recorded as current behaviour rather than as a target.
+
 ## What a body rests at
 
 A resting contact does not always settle in the same place, and the difference is 0.005 world units,
@@ -681,9 +702,20 @@ a body; a level that wants one to hold wants friction above 1.0.
 
 ## Every hit along a ray
 
-`raycast` returns the nearest body a ray meets. `raycast_all` returns all of them, nearest first, as a
+`raycast` returns the nearest body a ray meets. The direction arguments are a vector whose LENGTH IS
+THE RAY'S LENGTH, not a unit direction with a separate distance: `raycast(&w, 0.0, 1.0, 0.0, 8.0)` is a
+ray from (0, 1) that reaches eight units up, and passing `0.0, 1.0` for a wall four units away casts
+one unit and returns nothing. That failure is silent - an empty result from a cast that never reached
+anything looks exactly like a cast that missed - so a probe that measures cast cost must assert its hit
+count before it measures anything.
+
+`raycast_all` returns all of them, nearest first, as a
 `Vec<RayHit>`, and `raycast_all_mask` is the same with a layer mask: a shotgun pellet, a laser that
 passes through two enemies, a line of sight with several candidates. Both go through the same per-body
+A cast returns `?RayHit` and there is no `!= null` test: unwrap with `?? physics::no_ray()` and read the
+miss from `body == -1`. That is the form every fixture uses and it is not the form someone reaches for
+first - `if c != null` does not compile, which is a discoverability gap rather than a bug.
+
 test, so the first entry of `raycast_all` is exactly what `raycast` returns. Measured in
 `tests/game/physics_platform.ruu`: three boxes on layers 1, 2 and 4 with near faces at x 9, 19 and 29
 give three hits at 9.0, 19.0, 29.0 with bodies 0, 1 and 2, the first equal to what `raycast` returns,

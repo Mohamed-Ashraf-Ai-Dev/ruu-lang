@@ -1473,6 +1473,12 @@ fn main() {
    |                   ^
 ```
 
+A call can be the way out too. When a callee stores a `&` parameter into memory reached through a
+`&mut` parameter - `out.push(v)` - the borrow lands in the caller's container. The call is refused
+when the borrowed value's block ends before the block that owns the container, and allowed when the
+borrowed value outlives it. The same function called from two places can be refused at one and
+allowed at the other, because the answer depends on where the two blocks are, not on the function.
+
 `out` names a dead value from the moment the block ends, so the read is `error[E0707]`. Reading it
 inside the block, declaring `b` outside it, or rebinding `out` before the first read are all fine.
 
