@@ -51,6 +51,25 @@ const FENCE = /^```([^\n`]*)\n([\s\S]*?)^```[ \t]*$/gm;
 const docs = ['README.md', ...readdirSync(join(process.cwd(), 'docs')).filter((f) => f.endsWith('.md')).map((f) => join('docs', f))];
 const LABELS = ['console', 'console illustrative', 'console restages'];
 
+// WHAT A SESSION NEEDS, declared on the fence: "console needs=checkout,toolchain". A session that
+// needs something this machine does not have is REFUSED, with what was looked for printed, rather
+// than passing silently: a transcript that cannot run must not read as green. The needs are
+//   checkout   the session runs against the repository checkout, so it runs in this tree instead of
+//              the page's own temporary directory, and it may not stage files with `$ cat`
+//              (that would write into the tree). Every command in such a session is the page
+//              showing a real checkout, which no temporary directory can imitate.
+//   toolchain  a zig the compiler can find. REFERENCE.md's two blocks depend on the declared
+//              absence RUU_NO_TOOLCHAIN=1, so it is lifted only for a session that says it needs a
+//              toolchain, and the ambient RUU_ZIG is passed through.
+//   dist       a built release beside the checkout (dist/SHA256SUMS.txt), which is what the
+//              verification step on INSTALL.md reads.
+const NEEDS = ['checkout', 'toolchain', 'dist'];
+const needsOf = (lang) => {
+  const m = / needs=([a-z,]+)$/.exec(lang);
+  return m ? m[1].split(',').filter(Boolean) : [];
+};
+const bareLabel = (lang) => lang.replace(/ needs=[a-z,]+$/, '');
+
 // "$ cmd" starts a step; everything up to the next one is that step's output.
 function steps(body) {
   const out = [];
@@ -152,26 +171,63 @@ test('every transcript says whether it runs', () => {
   const unknown = [];
   for (const { doc, transcripts } of sessions) {
     for (const t of transcripts) {
-      if (!LABELS.includes(t.lang)) unknown.push(`${doc} fence ${t.i + 1} (${t.lang})`);
+      if (!LABELS.includes(bareLabel(t.lang))) unknown.push(`${doc} fence ${t.i + 1} (${t.lang})`);
+      for (const need of needsOf(t.lang)) {
+        if (!NEEDS.includes(need)) unknown.push(`${doc} fence ${t.i + 1} (unknown need ${need})`);
+      }
+      if (needsOf(t.lang).includes('checkout') && steps(t.src).some((st) => /^cat [^\s|>&;]+$/.test(st.cmd))) {
+        unknown.push(`${doc} fence ${t.i + 1} (a checkout session stages files with $ cat, which would write into the tree)`);
+      }
       if (!steps(t.src).length) unknown.push(`${doc} fence ${t.i + 1} (no command)`);
     }
   }
   assert.deepEqual(unknown, [], `transcripts this test cannot read: ${unknown.join(', ')}`);
 });
 
+// IS A DECLARED NEED MET HERE? Each answer names what it looked for, so a refusal to run can say
+// why rather than reading as a pass. The toolchain answer is asked of the compiler itself with the
+// declared absence lifted, so it is the same verdict the build would reach.
+let toolchainAnswer;
+function toolchainPath() {
+  if (toolchainAnswer !== undefined) return toolchainAnswer;
+  const probe = join(work, 'findzig-needs.mjs');
+  writeFileSync(probe, `import { llvmInternals } from ${JSON.stringify(join(process.cwd(), 'compiler', 'backend', 'llvm.js'))};\nprocess.stdout.write(String(llvmInternals.findZig()));\n`);
+  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', cwd: process.cwd(), env: { ...process.env, RUU_NO_TOOLCHAIN: '' } });
+  const found = r.status === 0 ? r.stdout.trim() : '';
+  toolchainAnswer = found && found !== 'null' ? found : null;
+  return toolchainAnswer;
+}
+const MET = {
+  checkout: () => (existsSync(join(process.cwd(), 'package.json')) && existsSync(join(process.cwd(), 'bin', 'ruu.js'))
+    ? null
+    : 'no package.json and bin/ruu.js in the tree this test runs from'),
+  toolchain: () => (toolchainPath() ? null : 'the compiler found no zig (RUU_ZIG is unset and there is none on the PATH or beside the checkout)'),
+  dist: () => (existsSync(join(process.cwd(), 'dist', 'SHA256SUMS.txt')) ? null : 'no dist/SHA256SUMS.txt beside the checkout, so no release has been built'),
+};
+
 for (const { doc, transcripts } of sessions) {
   const root = join(work, doc.replace(/[\\/.]/g, '_'));
   const cwd = join(root, 'proj');
   mkdirSync(cwd, { recursive: true });
   for (const t of transcripts) {
-    if (t.lang === 'console illustrative') continue;
-    test(`${doc} fence ${t.i + 1}: the session prints what the page shows`, () => {
+    if (bareLabel(t.lang) === 'console illustrative') continue;
+    test(`${doc} fence ${t.i + 1}: the session prints what the page shows`, (tc) => {
+      const needs = needsOf(t.lang);
+      const missing = needs.filter((n) => MET[n]());
+      if (missing.length) {
+        tc.skip(`not run, this session needs ${missing.join(' and ')}: ${missing.map((n) => MET[n]()).join('; ')}`);
+        return;
+      }
+      // A checkout session runs where the repository is, because that is what the page shows; every
+      // other session runs in its own directory so a `$ cat` cannot write into the tree.
+      const runCwd = needs.includes('checkout') ? process.cwd() : cwd;
+      const runEnv = needs.includes('toolchain') ? { ...process.env, PATH: `${shimDir}:${noZigPath}` } : ENV;
       let status = 0;
       const declaredHere = new Set();
       for (const s of steps(t.src)) {
         const where = `${doc} fence ${t.i + 1}: $ ${s.cmd}`;
         const declared = /^cat ([^\s|>&;]+)$/.exec(s.cmd);
-        const path = declared && resolve(cwd, declared[1]);
+        const path = declared && resolve(runCwd, declared[1]);
         if (declared && !path.startsWith(root)) assert.fail(`${where} names a file outside the session`);
         if (declared && !declaredHere.has(path)) {
           declaredHere.add(path);
@@ -179,10 +235,11 @@ for (const { doc, transcripts } of sessions) {
           writeFileSync(path, `${s.want.join('\n')}\n`);
         }
         // $? is the status of the command above it, which a fresh shell cannot know.
-        const r = spawnSync('sh', ['-c', s.cmd.replaceAll('$?', String(status))], { cwd, env: ENV, encoding: 'utf8' });
+        const r = spawnSync('sh', ['-c', s.cmd.replaceAll('$?', String(status))], { cwd: runCwd, env: runEnv, encoding: 'utf8' });
         status = r.status;
-        const out = normal(r.stdout, root).replace(/\n$/, '').split('\n').filter((l, i, a) => !(l === '' && a.length === 1));
-        const err = normal(r.stderr, root).replace(/\n$/, '').split('\n').filter((l, i, a) => !(l === '' && a.length === 1));
+        const strip = needs.includes('checkout') ? process.cwd() : root;
+        const out = normal(r.stdout, strip).replace(/\n$/, '').split('\n').filter((l, i, a) => !(l === '' && a.length === 1));
+        const err = normal(r.stderr, strip).replace(/\n$/, '').split('\n').filter((l, i, a) => !(l === '' && a.length === 1));
         if (s.want.includes('...')) matchStream(s.want, out, where);
         else matchBoth(s.want, out, err, where);
       }

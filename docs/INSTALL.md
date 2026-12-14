@@ -37,7 +37,7 @@ cd ruu-lang
 node tools/dist.mjs --platforms=linux-x64 --out=dist
 ```
 
-```console
+```console illustrative
 $ node tools/dist.mjs --platforms=linux-x64 --out=dist
 ruu-lang-1.0.0-linux-x64.tar.gz  64.4 MB
 SHA256SUMS.txt written for 1 artifact(s) in dist
@@ -58,7 +58,7 @@ bin/ruu --version
 bin/ruu run lib/examples/fib.ruu
 ```
 
-```console
+```console illustrative
 $ sha256sum -c SHA256SUMS.txt
 ruu-lang-1.0.0-linux-x64.tar.gz: OK
 $ bin/ruu --version
@@ -100,9 +100,9 @@ node bin/ruu.js build examples/fib.ruu --out=build
 node build/program.mjs
 ```
 
-```console
+```console needs=checkout
 $ node bin/ruu.js --version
-ruu 1.0.0 (build 1.0.0-235a777)
+ruu 1.0.3 (build 1.0.0-235a777)
 $ node bin/ruu.js run examples/fib.ruu
 55
 2880067194370816120
@@ -110,6 +110,8 @@ $ node bin/ruu.js test examples/shapes.ruu
 ok   test_areas
 1 passed, 0 failed
 $ node bin/ruu.js build examples/fib.ruu --out=build
+wrote build/program.mjs
+wrote build/ruu-runtime.mjs
 program.mjs imports ./ruu-runtime.mjs from the same directory
 run it with: node build/program.mjs
 $ node build/program.mjs
@@ -133,7 +135,7 @@ export PATH="/tmp/prefix/bin:$PATH"
 cd /tmp && ruu --version
 ```
 
-```console
+```console illustrative
 $ npm pack --pack-destination /tmp/pk
 ruu-lang-1.0.0.tgz
 $ npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.0.tgz
@@ -161,7 +163,7 @@ tar xf zig-x86_64-linux-0.17.1.tar.xz
 ./zig-x86_64-linux-0.17.1/zig version
 ```
 
-```console
+```console illustrative
 $ ./zig-x86_64-linux-0.17.1/zig version
 0.17.1
 ```
@@ -181,22 +183,38 @@ export RUU_ZIG=/tmp/tc/zig-x86_64-linux-0.17.1/zig
 node bin/ruu.js backends
 ```
 
-```console
+```console needs=checkout,toolchain
 $ node bin/ruu.js backends
 interpreted  works              ready
+             target: the IR, executed in this process
+             Interprets the optimized IR. Covers every construct the front end accepts.
 js           works              ready
+             target: a standalone JavaScript program for node
+             Compiles to JavaScript you can run with node, for a documented subset of the language.
 llvm         works              ready
+             target: a native executable for this machine, through LLVM IR and zig cc
+             Compiles to LLVM IR and links a native binary with zig cc, for a documented subset of the language.
 wasm         works              ready
+             target: a WebAssembly module (wasm32-wasi) plus a node harness that runs it
+             Compiles to WebAssembly through the llvm backend's lowering; runs on node:wasi.
 ```
 
 Without zig the same command reports the two native backends honestly rather than failing:
 
-```console
+```console needs=checkout
 $ node bin/ruu.js backends
 interpreted  works              ready
+             target: the IR, executed in this process
+             Interprets the optimized IR. Covers every construct the front end accepts.
 js           works              ready
+             target: a standalone JavaScript program for node
+             Compiles to JavaScript you can run with node, for a documented subset of the language.
 llvm         works              unavailable: zig cc not found (set RUU_ZIG, put zig on the PATH, or see docs/BACKENDS.md for the download)
+             target: a native executable for this machine, through LLVM IR and zig cc
+             Compiles to LLVM IR and links a native binary with zig cc, for a documented subset of the language.
 wasm         works              unavailable: zig cc not found (set RUU_ZIG, put zig on the PATH, or see docs/BACKENDS.md for the download)
+             target: a WebAssembly module (wasm32-wasi) plus a node harness that runs it
+             Compiles to WebAssembly through the llvm backend's lowering; runs on node:wasi.
 ```
 
 Then a native binary and a WebAssembly module:
@@ -208,8 +226,10 @@ node bin/ruu.js build examples/fib.ruu --backend=wasm --out=wasm
 node wasm/program.mjs
 ```
 
-```console
+```console needs=checkout,toolchain
 $ node bin/ruu.js build examples/fib.ruu --backend=llvm --out=native
+wrote native/program.ll
+wrote native/program.o
 wrote native/program
 program is a native executable for this machine; program.ll is the LLVM IR it was built from
 run it with: native/program
@@ -217,6 +237,8 @@ $ ./native/program
 55
 2880067194370816120
 $ node bin/ruu.js build examples/fib.ruu --backend=wasm --out=wasm
+wrote wasm/program.ll
+wrote wasm/program.wasm
 wrote wasm/program.mjs
 program.mjs runs program.wasm on node:wasi (node 20+); stdout, stderr and the exit code pass through
 run it with: node wasm/program.mjs

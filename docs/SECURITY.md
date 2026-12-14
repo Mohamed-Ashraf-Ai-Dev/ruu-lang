@@ -35,17 +35,23 @@ The check is opt-in through `ruu.caps.json`, and `--allow=<cap,...>` is a ceilin
 file grants. A violation stops the build before anything runs:
 
 ```console
+$ cat app.ruu
+fn main() -> Result<()> {
+  let t = fs::read_text("a.txt")?;
+  print(t);
+  return core::ok(());
+}
 $ cat ruu.caps.json
 { "root": [] }
 $ ruu run app.ruu
-../sec/app.ruu:2:11: error[E-C001]: (root program) uses fs::read_text and needs the 'fs.read' capability, which it was not granted (../sec/ruu.caps.json); grant it by adding "fs.read" to "root" in ruu.caps.json, or pass --allow=fs.read
+app.ruu:2:11: error[E-C001]: (root program) uses fs::read_text and needs the 'fs.read' capability, which it was not granted (ruu.caps.json); grant it by adding "fs.read" to "root" in ruu.caps.json, or pass --allow=fs.read
 ```
 
 A ceiling beats a grant, which is what makes `--allow` usable in a wrapper script:
 
 ```console
 $ ruu run app.ruu --allow=io.stdout
-../sec/app.ruu:2:11: error[E-C001]: (root program) uses fs::read_text and needs the 'fs.read' capability, which it was not granted (../sec/ruu.caps.json); grant it by adding "fs.read" to "root" in ruu.caps.json, or pass --allow=fs.read
+app.ruu:2:11: error[E-C001]: (root program) uses fs::read_text and needs the 'fs.read' capability, which it was not granted (ruu.caps.json); grant it by adding "fs.read" to "root" in ruu.caps.json, or pass --allow=fs.read
 ```
 
 An unknown capability is a usage error, and the message lists what exists:
