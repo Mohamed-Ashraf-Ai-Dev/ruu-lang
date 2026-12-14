@@ -70,15 +70,21 @@ const shimDir = join(work, 'bin');
 mkdirSync(shimDir, { recursive: true });
 writeFileSync(join(shimDir, 'ruu'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(process.cwd(), 'bin', 'ruu.js'))} "$@"\n`);
 chmodSync(join(shimDir, 'ruu'), 0o755);
-// No zig on the PATH and no RUU_ZIG, on every machine: two blocks on REFERENCE.md state what a machine without a
-// native toolchain prints (\`ruu backends\`, and the llvm build that refuses), and that claim is
-// only checkable if the run is the same everywhere. A checkout that carries a zig at zig/zig
-// defeats this, because the tool finds that one without the PATH; the two blocks then fail with
-// "ready" where the page says "unavailable", which is the honest outcome rather than a skip. So does
-// a checkout that merely sits next to a toolchain: findZig also probes <checkout>/../zig/zig, so a
-// worktree under /tmp with a zig at /tmp/zig reads "ready" here and CI, which has neither, does not.
+// No toolchain, ON EVERY MACHINE, INCLUDING THE PROBES THE PATH CANNOT REACH. Two blocks on
+// REFERENCE.md state what a machine without a native toolchain prints (`ruu backends`, and the llvm
+// build that refuses), and that claim is only checkable if the run is the same everywhere.
+// Filtering the PATH and deleting RUU_ZIG was not enough: findZig (compiler/backend/llvm.js) also
+// probes <repo>/zig/zig and <repo>/../zig/zig, so a worktree that merely sits beside a toolchain -
+// /tmp/land2 with a zig at /tmp/zig, or a checkout that carries zig/zig - reported "ready" where
+// the page says "unavailable", and this test went red for a reason that was about the box rather
+// than the code. The declared absence RUU_NO_TOOLCHAIN=1 short-circuits every candidate, so the
+// verdict is a property of the code. What a wrong answer looks like on each machine: on a box with
+// no zig anywhere it is invisible, because the probes find nothing either way, and on a box with a
+// zig beside the checkout it is the transcript diff itself - "ready" where the page says
+// "unavailable". The assertion below is what gives the declaration teeth on BOTH machines, because
+// it plants a discoverable toolchain and requires the declaration to win.
 const noZigPath = process.env.PATH.split(':').filter((d) => d && !existsSync(join(d, 'zig'))).join(':');
-const ENV = { ...process.env, PATH: `${shimDir}:${noZigPath}` };
+const ENV = { ...process.env, PATH: `${shimDir}:${noZigPath}`, RUU_NO_TOOLCHAIN: '1' };
 delete ENV.RUU_ZIG;
 
 // The path a command prints depends on where the session lives, so it comes off before the
@@ -249,3 +255,32 @@ function existsAt(path) {
     return false;
   }
 }
+
+// THE DECLARED ABSENCE HAS TEETH ON EVERY MACHINE, not only on the one that happens to have a zig
+// beside the checkout. The two REFERENCE.md blocks above depend on findZig reporting nothing, so it
+// is asked directly here: with a stand-in toolchain planted in RUU_ZIG and the declaration set, it
+// must find nothing; with the declaration absent it must find the stand-in. The second half is the
+// control that keeps the first from passing on a machine where nothing is discoverable anyway, and
+// the stand-in answers `version` the way a real zig does, which is all findZig asks of a candidate.
+test('the declared absence beats a toolchain that is right there', () => {
+  const fake = join(work, 'fake-zig');
+  writeFileSync(fake, '#!/bin/sh\nif [ "$1" = version ]; then echo 0.17.1; exit 0; fi\nexit 0\n');
+  chmodSync(fake, 0o755);
+  const probe = join(work, 'findzig.mjs');
+  writeFileSync(probe,
+    `import { llvmInternals } from ${JSON.stringify(join(process.cwd(), 'compiler', 'backend', 'llvm.js'))};\n` +
+    'process.stdout.write(String(llvmInternals.findZig()));\n');
+  const run = (extra) => spawnSync(process.execPath, [probe], {
+    encoding: 'utf8',
+    cwd: process.cwd(),
+    env: { ...process.env, RUU_ZIG: fake, ...extra },
+  });
+  const declared = run({ RUU_NO_TOOLCHAIN: '1' });
+  assert.equal(declared.status, 0, declared.stderr);
+  assert.equal(declared.stdout, 'null',
+    `RUU_NO_TOOLCHAIN=1 must find no toolchain even with one named in RUU_ZIG, and it found ${declared.stdout}`);
+  const control = run({ RUU_NO_TOOLCHAIN: '' });
+  assert.equal(control.status, 0, control.stderr);
+  assert.equal(control.stdout, fake,
+    `the control must find the stand-in in RUU_ZIG, or the assertion above is measuring nothing: ${control.stdout}`);
+});
