@@ -56,12 +56,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      # The bar. 1200 ms is the provisional bar: it is above every number this image has produced
-      # for a bare Ruu app (747 / 899 / 981 ms app-side share, docs/FRAME-BUDGET.md) plus the
-      # process start that this instrument adds, and it is deliberately loose until the first three
-      # recorded runs exist. It tightens to the highest of those medians x 1.25 with the run ids
-      # written down; see docs/STARTUP.md. It is a ceiling on the language, not a target.
-      STARTUP_BAR_MS: '1200'
+      # The bar. 2450 ms is the first measured value x 1.25: run 49252239872 (PR #248, head
+      # 6dfcb587, API 30, x86_64, google_apis) measured cold_start_ms=1961 on its first cold run,
+      # and 1961 x 1.25 = 2451. That run is also the reason the number is what it is: wait_ms 846,
+      # blit_ms 368 and swap_ms 477 against draw_ms 1 - the language drew the frame in a
+      # millisecond and SwiftShader spent 1.7 s getting ready to show it. So this bar is a ceiling
+      # on an emulator number, and it will move again when three medians exist; see docs/STARTUP.md
+      # for the rule and for what the number does and does not say about a phone.
+      STARTUP_BAR_MS: '2450'
       STARTUP_FLOOR_MS: '100'
       STARTUP_CROSS_MS: '600'
       RUNS: '5'
