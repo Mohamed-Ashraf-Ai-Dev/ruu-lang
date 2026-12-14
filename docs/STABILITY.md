@@ -111,8 +111,12 @@ as usable with a fallback, not as load-bearing.
   `--cap=env`, baked in at build time on `llvm` and `wasm` (docs/REFERENCE.md). Without the
   grant they trap with `os::denied`. This is an allow-list for the program's own calls, not a
   sandbox.
-- **Native and wasm free every allocation shape the leak check measures: ten shapes, zero on
-  both backends.** The `llvm` and `wasm` backends
+- **Native and wasm free eight of the ten allocation shapes the leak check measures, and two are
+  declared leaking with their owners.** The two are a struct holding a string built at run time
+  (1.00 block / 10.0 B per iteration, todo-01M96JYQFA97) and a fresh concat string passed to a
+  function (1.00 block / 6.0 B, todo-01M9H7PR3W); every row is declared in
+  `tools/leak/shapes.mjs`, which is where "freed" or "leaking, by this much, owed to this item" is
+  written. The `llvm` and `wasm` backends
   share one lowering. They free plain string temporaries, and, for `Vec` of `int`, `uint`,
   `float` or `bool`: locals in function bodies and loop bodies, including on `return`,
   `break` and `continue` exits; the copies made when an aliased read is bound by `let`; and
@@ -128,8 +132,10 @@ as usable with a fallback, not as load-bearing.
   outer's; and a `Vec` handed to a closure whose body only reads it through the same whitelist -
   the closure takes ownership of that parameter and frees it on every exit, and a call site passes
   a block it owns or a private copy, so the block is freed once and never under a caller that
-  still holds it. What is left, and still assumed to leak: a `Vec` passed to a callback or a method the freeing
-  rule does not cover, and the web page's own allocations on wasm.
+  still holds it. What is left: the two shapes above, and the web page's own allocations on wasm. Every shape in the
+  file is now built from a runtime value, so a row that reads zero is a row that allocated and freed
+  rather than a row that did nothing: the checker prints an allocation total beside the live count,
+  and the eight freed shapes allocate 2.00 to 7.00 blocks per iteration.
   Re-measured on this tree (2026-12-05) with `node tools/leak-check.mjs --n=1000000
   --backend=llvm`: every shape the tool covers now costs about nothing per iteration on native -
   a `Vec<int>` local 0.11 B, a grown `Vec<int>` 0.07 B, a concat string 0.06 B, a `Vec<string>`
