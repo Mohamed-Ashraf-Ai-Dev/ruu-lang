@@ -41,6 +41,12 @@ extern "C" fn ruu_gfx_sleep(ms: int64);
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 
 pub const WORD: string = "محمد أشرف";
+// The marks the Arabic fixes are about, drawn through the same call as WORD. AYAH is U+06DD END OF
+// AYAH followed by its number: the ring is a drawn glyph and the digits are zero-advance forms that
+// GPOS places inside it. SANAH is U+0600 ARABIC NUMBER SIGN with a number, the same rule family, and
+// it is here because that whole mark class was hidden before the shaper saw it.
+pub const AYAH: string = "۝١٢٣";
+pub const SANAH: string = "؀١٢";
 const BOX_X: int32 = 60;
 const BOX_Y: int32 = 300;
 const SCALE: int32 = 4;      // the bitmap path's scale; gfxtext shapes at 7 * scale = 28 px per em
@@ -113,6 +119,72 @@ fn main() {
                       ((BOX_Y as int64) + ttf::ascent_px(&f, px)) * 256, px, ink);
   let draw_cs = gfx::checksum(&cr);
   print("dispatch_equals_draw_rtl " + to_string(draw_cs == shaped_cs));
+
+  // THE MARKS, on the device, through the same call. Each string gets its own checksum pair - shaped
+  // against the bitmap path, and shaped twice - so a device run says these reached the shaped path
+  // too, not only the word above. Read before the next canvas exists: gfx has ONE framebuffer.
+  var ma = gfx::new_canvas(1080, 400);
+  gfxtext::text(&mut ma, AYAH, BOX_X, BOX_Y, SCALE, ink);
+  let ayah_cs = gfx::checksum(&ma);
+  var mb = gfx::new_canvas(1080, 400);
+  gfx::draw_text(&mut mb, AYAH, BOX_X, BOX_Y, SCALE, ink);
+  let ayah_bitmap_cs = gfx::checksum(&mb);
+  var ma2 = gfx::new_canvas(1080, 400);
+  gfxtext::text(&mut ma2, AYAH, BOX_X, BOX_Y, SCALE, ink);
+  let ayah_cs2 = gfx::checksum(&ma2);
+  print("ayah_checksum " + to_string(ayah_cs));
+  print("ayah_bitmap_checksum " + to_string(ayah_bitmap_cs));
+  print("ayah_checksums_differ " + to_string(ayah_cs != ayah_bitmap_cs));
+  print("ayah_checksum_stable " + to_string(ayah_cs2 == ayah_cs));
+
+  var ms = gfx::new_canvas(1080, 400);
+  gfxtext::text(&mut ms, SANAH, BOX_X, BOX_Y, SCALE, ink);
+  let sanah_cs = gfx::checksum(&ms);
+  var msb = gfx::new_canvas(1080, 400);
+  gfx::draw_text(&mut msb, SANAH, BOX_X, BOX_Y, SCALE, ink);
+  let sanah_bitmap_cs = gfx::checksum(&msb);
+  print("sanah_checksum " + to_string(sanah_cs));
+  print("sanah_bitmap_checksum " + to_string(sanah_bitmap_cs));
+  print("sanah_checksums_differ " + to_string(sanah_cs != sanah_bitmap_cs));
+
+  // THE ASSERTION ABOUT THE PICTURE, not about a relationship. The digits of an ayah number are
+  // zero-advance forms that the font's GPOS places inside the ring; when that rule does not fire, the
+  // number is drawn at the pen BESIDE an empty ring, which is what a person sees. So this one reads
+  // pixels: every inked column of the ayah string must lie inside the ring glyph's own advance span.
+  // The layout is the same one the draw uses (dispatch_equals_draw_rtl above says so), anchored the
+  // same way, so the glyph x's below are the pixel columns the ring and its number occupy.
+  let mw = shape::measure_rtl(&f, AYAH, px);
+  let mright = (BOX_X as int64) * 256 + mw;
+  let mbase = ((BOX_Y as int64) + ttf::ascent_px(&f, px)) * 256;
+  let mlay = shape::layout_rtl(&f, AYAH, mright, mbase, px);
+  var mgids: Vec<int64> = Vec::new();
+  var mg: uint64 = 0;
+  while mg + 2 < mlay.len() + 1 && mg < mlay.len() { mgids.push(mlay[mg]); mg += 3; }
+  let mpos = ttf::gpos_place(&f, &mgids, px, true);
+  var cm = gfx::new_canvas(1080, 400);
+  shapedraw::draw_rtl(&mut cm, &f, AYAH, mright, mbase, px, ink);
+  let ring_x = mlay[1] / 256;                       // the ring's left edge, px
+  let ring_w = mpos.adv[0] / 256;                   // its advance, px
+  var lo: int32 = 20000;
+  var hi: int32 = -1;
+  var yy: int32 = 0;
+  while yy < 400 {
+    var xx: int32 = 0;
+    while xx < 1080 {
+      if gfx::px_get(&cm, xx, yy) != 0 {
+        if xx < lo { lo = xx; }
+        if xx > hi { hi = xx; }
+      }
+      xx += 1;
+    }
+    yy += 1;
+  }
+  let ring_lo = ring_x - 2;                          // two px of AA slack on each side
+  let ring_hi = ring_x + ring_w + 2;
+  let inside = lo >= ring_lo && hi <= ring_hi;
+  print("ayah_ink_lo " + to_string(lo as int64) + " ayah_ink_hi " + to_string(hi as int64)
+        + " ring_x " + to_string(ring_x) + " ring_w " + to_string(ring_w));
+  print("ayah_number_inside_ring " + to_string(inside));
 
   // Warm-up, both paths, so the first-draw costs do not land in a sample.
   var warm: int64 = 0;
