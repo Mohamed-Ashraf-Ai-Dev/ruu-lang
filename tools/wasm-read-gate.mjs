@@ -5,12 +5,23 @@
 // The program is tests/fixtures/wasm/read_loop.ruu; it prints a line per read, so the last line
 // that reached the host says which read worked last. Nothing here needs a model or a tensor.
 //
-//   RUU_ZIG=/path/to/zig node tools/wasm-read-gate.mjs            # 1, 2, 4, ... up to 16384
+//   RUU_ZIG=/path/to/zig node tools/wasm-read-gate.mjs              # 1, 2, 4, ... up to 16384
 //   RUU_ZIG=/path/to/zig node tools/wasm-read-gate.mjs --cap=65536
 //   RUU_ZIG=/path/to/zig node tools/wasm-read-gate.mjs --reads=12000   # one run, no sweep
+//   RUU_ZIG=/path/to/zig node tools/wasm-read-gate.mjs --assert        # exit 1 on any failure
 //
-// It is an instrument, not a gate: it prints what each run did and exits 0 either way, so a red
-// result reads as evidence rather than as a broken test.
+// WHY THIS IS NOT IN THE TEST LANE POOL
+// It is red on purpose, and a red-by-design test in the pool is a lane that goes red for being
+// red. So it lives here, out of the pool, and runs when someone asks for it. Owner of the fix:
+// the compiler lane, which owns the wasm/LLVM runtime's file path. State change: the day this
+// sweep reaches its cap with "done <n> fails 0" on a default build, the assertions move back into
+// tests/wasm_read_loop.test.js in the lane pool, with no skip and no skip-allowlist entry - the
+// allowlist is not a place to park a known-red test.
+//
+// WHAT IT MEASURES TODAY (default build, stack 16 MB, initial memory 32 MB, node 22.24.0, Zig
+// 0.17.1): reads of one 1 KiB file start failing at read 7,997 with fs::not_found for a file that
+// is there. At N=8192 the program exits 0 having failed 195 reads - a silent wrong answer - and at
+// N=16384 it traps with RuntimeError: memory access out of bounds.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -24,6 +35,7 @@ const flag = (name) => {
 };
 const CAP = Number(flag('cap') ?? 16384);
 const ONE = flag('reads') ? Number(flag('reads')) : undefined;
+const ASSERT = process.argv.includes('--assert');
 const dir = mkdtempSync(join(tmpdir(), 'ruu-wasm-read-gate-'));
 const out = join(dir, 'wasm');
 
@@ -64,3 +76,6 @@ if (ONE) {
 if (smallestBad === undefined) console.log(`every N up to ${ONE ?? CAP} read the file the whole way`);
 else console.log(`smallest failing N=${smallestBad}; the run before it passed`);
 rmSync(dir, { force: true, recursive: true });
+// Off by default: an instrument prints and exits 0. --assert is for the day this becomes a job
+// again, so the same file can be the gate without anyone rewriting it.
+if (ASSERT && smallestBad !== undefined) process.exit(1);
