@@ -6140,11 +6140,16 @@ export class Generator {
   block(p) { return `${p}${++this.labelN}`; }
 
   // A UTF-8 string literal as a private global, escaped the way LLVM's c"..." form wants.
-  stringGlobal(s) {
-    // Strings are NUL-terminated C strings here, so a literal with an embedded NUL would be silently
-    // cut short (and an fs path built from it would name a different file). Refuse it, as
-    // io::read_line and fs::read_text already refuse NUL input.
-    if (s.includes('\0')) throw new UnsupportedByBackend('llvm', null, 'a string literal holds a NUL byte (\\u{0}), which a string cannot hold in the llvm and wasm backends');
+  //
+  // THE ONE REFUSAL FOR A LITERAL WITH AN EMBEDDED NUL, in the function every literal reaches.
+  // Strings are NUL-terminated C strings here, so such a literal would be silently cut short (and
+  // an fs path built from it would name a different file); io::read_line and fs::read_text refuse
+  // NUL input the same way. This check used to be written twice - here and again at the StringLit
+  // case, which is the caller below - so opening one of them left the other holding the invariant
+  // and an edit to either looked safe. One refusal, one place: tests/nul_entry_points_native.test.js
+  // is the test, and breaking this line takes every literal path red together.
+  stringGlobal(s, node) {
+    if (s.includes('\0')) throw new UnsupportedByBackend('llvm', node ?? null, 'a string literal holds a NUL byte (\\u{0}), which a string cannot hold in the llvm and wasm backends');
     const hit = this.strings.get(s);
     if (hit) return hit;
     const bytes = Buffer.from(s, 'utf8');
@@ -9494,8 +9499,8 @@ FnGen.prototype.exprInner = function (e) {
     }
     case 'BoolLit': return new V('i1', e.value ? '1' : '0', 'bool', e.ty);
     case 'StringLit':
-      if (e.value.includes('\0')) throw new UnsupportedByBackend('llvm', e, 'a string literal holds a NUL byte, which a string cannot hold in the llvm and wasm backends');
-      return new V('ptr', this.g.stringGlobal(e.value), 'string', e.ty);
+      // The NUL refusal lives in stringGlobal, which this call reaches: one rule, one place.
+      return new V('ptr', this.g.stringGlobal(e.value, e), 'string', e.ty);
     case 'Interp': {
       // "a={x}": text parts become string globals; expr parts render through the same
       // to_string lowering print() uses, then concat left to right.
