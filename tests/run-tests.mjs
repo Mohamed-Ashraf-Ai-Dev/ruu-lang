@@ -11,6 +11,19 @@
 //
 // Exit 0 only for a complete, fully passing run.
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+
+// THE CENSUS OF FILES THAT CAN PASS HAVING RUN NOTHING, read from its own file so this list and the
+// evidence cannot drift. A file that is not in the census is exempt by a rule and not by a list: it
+// has no collection to iterate, so it has no zero-iteration pass to report. A status inside the
+// census is what the census KNOWS about a file, never an exemption - not_finished, never_attempted
+// and no_emptyable_loop_found are unknown, and unknown is a reason to finish the run.
+let census = null;
+try {
+  census = JSON.parse(readFileSync(new URL('./zero-work-census.json', import.meta.url), 'utf8'));
+} catch {
+  census = null;
+}
 
 const argv = process.argv.slice(2);
 const split = argv.indexOf('--');
@@ -90,12 +103,33 @@ child.on('close', (code, signal) => {
   const silent = files.length - reported.size;
   const complete = code === 0 && tests !== null && fails !== null && fails[1] === '0' && refused.length === 0;
   const counted = `RUU-RUN: case counts - ${reported.size} of ${files.length} files reported one, ${silent} did not (a file that reports no count is not yet refused at lane level: only the suites that adopted tests/helpers/cases.js print one)\n`;
+  // The census line is the item's progress figure: how many of the census's own files this lane ran,
+  // and how many of those reported a count. When the second number is zero the runner can start
+  // refusing silence for that set, which is the finish line.
+  let censusLine = '';
+  if (census && Array.isArray(census.entries)) {
+    const actual = {};
+    for (const e of census.entries) actual[e.status] = (actual[e.status] || 0) + 1;
+    const stated = census.statuses || {};
+    const drift = [...new Set([...Object.keys(actual), ...Object.keys(stated)])].filter((k) => (stated[k] || 0) !== (actual[k] || 0));
+    const stem = (f) => f.replace(/^.*\//, '').replace(/\.test\.js$/, '');
+    const inLane = census.entries.map((e) => e.path).filter((p) => files.some((f) => f.endsWith(p)));
+    const missing = inLane.filter((p) => !reported.has(stem(p)));
+    censusLine =
+      `RUU-RUN: zero-work census - ${inLane.length - missing.length} of ${inLane.length} census files in this lane reported a count, ` +
+      `${missing.length} did not${missing.length === 0 ? ' (a strict runner can now refuse silence for the census set)' : ''}\n` +
+      (drift.length
+        ? `RUU-RUN: census counts disagree with its own entries for ${drift.join(', ')} - the file and the tree do not match, and nothing here picks one\n`
+        : '');
+  }
   if (complete) {
     process.stdout.write(counted);
+    process.stdout.write(censusLine);
     process.stdout.write(`RUU-RUN: COMPLETE - ${tests[1]} tests, 0 fail, ${files.length} files asked\n`);
     process.exit(0);
   }
   process.stdout.write(counted);
+  process.stdout.write(censusLine);
   if (refused.length) {
     process.stdout.write(`RUU-RUN: REFUSED - a pass over zero cases measures nothing: ${refused.join('; ')}\n`);
   }
