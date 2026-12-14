@@ -42,3 +42,10 @@ examples/android-lifecycle/runs.txt
 # The leak gate writes its captured log beside the tool it read (tools/leak-gate.mjs --log defaults
 # to leak-gate-<backend>.json at the repo root). It is evidence for one run, not part of the tree.
 leak-gate-*.json
+
+# Compiled output from `ruu build --out=DIR`. The directory name is whatever the run chose, so the
+# entry is the artifact itself: a stray `git add -A` can no longer commit a 600 KB binary and its IR.
+program
+program.ll
+program.o
+*.o
