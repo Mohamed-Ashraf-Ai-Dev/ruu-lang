@@ -315,6 +315,98 @@ pub fn rotate_region(c: &mut Canvas, cx: int32, cy: int32, size: int32, cosfp: i
   }
 }
 
+// The side of the square a rotated square of side `size` actually needs: the bounding box of the
+// rotated shape, ceil(size * (|cos| + |sin|)). A destination smaller than this CROPS the corners, and
+// rotate_region_into refuses rather than cropping silently - the number a caller needs is right here.
+pub fn rotate_bbox(size: int32, cosfp: int32, sinfp: int32) -> int32 {
+  if size <= 0 { return 0; }
+  var c = cosfp;
+  if c < 0 { c = 0 - c; }
+  var s = sinfp;
+  if s < 0 { s = 0 - s; }
+  let span = (size as int64) * ((c as int64) + (s as int64));
+  return ((span + 65535) / 65536) as int32;
+}
+
+// Rotates the square region of side `size` centred at (cx, cy) into a destination square of side
+// `dst_side` centred at (dx, dy), and REFUSES when `dst_side` is smaller than the rotated bounding box:
+// a caller who passes a source-sized destination would otherwise get the corners quietly missing and no
+// diagnostic, which is the failure this function exists to make impossible. `filter` is 0 for nearest
+// (one source pixel per destination pixel) or 1 for the bilinear sample mixed in LINEAR LIGHT through
+// the same tables blend() uses. Source and destination must not overlap, for the reason blit_scaled
+// gives.
+pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cosfp: int32, sinfp: int32, dx: int32, dy: int32, dst_side: int32, filter: int64) {
+  if size <= 0 || dst_side <= 0 { return; }
+  let need = rotate_bbox(size, cosfp, sinfp);
+  assert dst_side >= need, "gfx::rotate_region_into: the destination is " + to_string(dst_side as int64) + " px but a " + to_string(size as int64) + " px square at this angle needs " + to_string(need as int64) + " px - a smaller destination crops the corners, and that crop is not silent here";
+  build_blend_tables();
+  let hs = size / 2;
+  let hd = dst_side / 2;
+  var j: int32 = 0;
+  while j < dst_side {
+    let oy = (j - hd) as int64;
+    var i: int32 = 0;
+    while i < dst_side {
+      let ox = (i - hd) as int64;
+      // ox and cos are both fixed point, so the product is already 16.16 pixels: no shift, and the
+      // fraction survives into tx/ty below. Shifting here was the bug that made this nearest.
+      let u = ox * (cosfp as int64) + oy * (sinfp as int64);
+      let v = -ox * (sinfp as int64) + oy * (cosfp as int64);
+      let fx = u + (hs as int64) * 65536;
+      let fy = v + (hs as int64) * 65536;
+      let x0 = (fx >> 16) as int32;
+      let y0 = (fy >> 16) as int32;
+      if x0 < 0 || y0 < 0 || x0 >= size || y0 >= size {
+        px_set(c, dx + i, dy + j, rgb(0, 0, 0));
+      } else if filter == 0 {
+        px_set(c, dx + i, dy + j, px_get(c, cx - hs + x0, cy - hs + y0));
+      } else {
+        let tx = ((fx >> 8) & 255) as int32;
+        let ty = ((fy >> 8) & 255) as int32;
+        // Taps are read from the CANVAS, not clamped to the source square: a tap just outside the
+        // square is the background, and that is the blend that antialiases the rotated edge. Clamping
+        // to the square was the second bug here - it turned every boundary pixel into an inside pixel
+        // and left the edge hard.
+        var sx0 = cx - hs + x0;
+        var sy0 = cy - hs + y0;
+        var sx1 = cx - hs + x0 + 1;
+        var sy1 = cy - hs + y0 + 1;
+        if sx0 < 0 { sx0 = 0; }
+        if sy0 < 0 { sy0 = 0; }
+        if sx1 < 0 { sx1 = 0; }
+        if sy1 < 0 { sy1 = 0; }
+        if sx0 >= c.w { sx0 = c.w - 1; }
+        if sy0 >= c.h { sy0 = c.h - 1; }
+        if sx1 >= c.w { sx1 = c.w - 1; }
+        if sy1 >= c.h { sy1 = c.h - 1; }
+        let p00 = px_get(c, sx0, sy0);
+        let p10 = px_get(c, sx1, sy0);
+        let p01 = px_get(c, sx0, sy1);
+        let p11 = px_get(c, sx1, sy1);
+        let r = bilin_channel(red(p00), red(p10), red(p01), red(p11), tx, ty);
+        let g = bilin_channel(green(p00), green(p10), green(p01), green(p11), tx, ty);
+        let b = bilin_channel(blue(p00), blue(p10), blue(p01), blue(p11), tx, ty);
+        px_set(c, dx + i, dy + j, rgb(r, g, b));
+      }
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+}
+
+// ---- presenting ----
+
+// Presents this canvas into the surface rect [x, x+w) x [y, y+h), FILTERED: the four nearest
+// source pixels weighted by where the destination pixel's centre falls. This is what a canvas
+// drawn at a logical size needs when the screen is a multiple of it. NEAREST, which is what the
+// present used to do and the only thing it could do, turns every 1px anti-aliased ramp into a
+// k x k block at k = screen/canvas, so the anti-aliasing the engine spends its time on is thrown
+// away at the last step. A 1:1 present is unaffected either way: the sample lands on a pixel
+// centre and the four neighbours weigh the same as one.
+
+// The blocky path, kept by name for pixel art scaled up exactly, and for anyone who wants the old
+// picture. Two names rather than one default that changed under existing apps.
+
 // ---- clipping ----
 
 // Later drawing only changes pixels inside this rectangle (cut to the canvas).
