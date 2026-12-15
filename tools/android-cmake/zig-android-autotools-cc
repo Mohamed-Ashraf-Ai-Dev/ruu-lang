@@ -1,0 +1,14 @@
+#!/bin/sh
+# zig cc for an autotools configure. Two differences from zig-android-cc, both forced:
+#
+# - `-nostdlib -shared`: AC_PROG_CC compiles AND LINKS a test executable before anything else can
+#   be told otherwise, and zig cannot provide a libc for an Android target at all - it answers
+#   `error: unable to provide libc for target "aarch64-linux.5.10...7.2-android.29"` and names the
+#   gnu and musl targets it could do instead. With -nostdlib -shared the link test produces a
+#   shared object, which links fine with undefined symbols, and nothing ever runs it.
+# - nothing else. The flags are the same ones the CMake wrapper uses.
+set -e
+ZIG=${ZIG_ANDROID_CC:-zig}
+INC=${BIONIC_INCLUDE:?set BIONIC_INCLUDE to the shared bionic declaration set}
+exec "$ZIG" cc -target aarch64-linux-android -ffreestanding -fno-sanitize=undefined -fPIC \
+  -nostdlib -shared -isystem "$INC" "$@"
