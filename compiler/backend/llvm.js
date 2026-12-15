@@ -2998,59 +2998,6 @@ function freshFieldValue(g, v, depth) {
   }
 }
 
-// A Result value is a 16-byte block that the C helper `std_res` allocates on every construction
-// (`Result::Ok`/`Result::Err` lower to it), and nothing in the language frees one: measured on the
-// Arabic redraw page, 18,140,811 allocated and 0 freed in a single run. These two predicates are
-// the narrow rule that starts closing that: a local bound directly to a constructor owns the block.
-// A callee whose every return is `core::ok(<value>)` or `core::err(<value>)` hands the caller a fresh
-// 16-byte box, exactly as a direct constructor does. When the payload is a SCALAR it lives INSIDE the
-// box, so the box is the whole value and the binding owns it - the rule isResultCtorCall already
-// applies, reached through the callee instead of through the constructor. Measured before this:
-// Result<int64> returned from a function and matched cost 1.00 block / 16.00 B a call with zero frees
-// in the IR, and the direct constructor was already flat.
-//
-// A POINTER-SHAPED payload is a second allocation with its own lifetime (the box holds a pointer to a
-// block the caller must free separately, after the payload is moved out). That is NOT covered here:
-// freeing the box while the payload is still owned, or freeing the payload twice, is a double free
-// rather than a leak, and it needs its own proof and its own control.
-function freshResultReturn(g, fnDecl, depth = 0) {
-  if (!fnDecl || depth > 6) return null;
-  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
-  if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
-  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return null;
-  const rets = [];
-  const seen = new Set();
-  const walk = (n) => {
-    if (!n || typeof n !== 'object' || seen.has(n)) return;
-    seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
-    if (n.type === 'Closure' || n.type === 'Fn') return;
-    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
-    for (const [k, v] of Object.entries(n)) {
-      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (v && typeof v === 'object') walk(v);
-    }
-  };
-  walk(fnDecl.body);
-  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
-  if (!rets.length) return null;
-  let scalar = true;
-  for (const r of rets) {
-    if (!r || r.type !== 'Call' || !r.callee || r.callee.type !== 'Path' || !Array.isArray(r.callee.segments)) return null;
-    const seg = r.callee.segments;
-    const ctor = (seg.length === 2 && seg[0] === 'core' && (seg[1] === 'ok' || seg[1] === 'err'))
-      || (seg.length === 2 && seg[0] === 'Result' && (seg[1] === 'Ok' || seg[1] === 'Err'));
-    if (!ctor) return null;
-    const a = (r.args ?? [])[0];
-    if (!a) return null;
-    const at = a.ty;
-    const rendered = String(typeName(at) ?? at?.name ?? '');
-    // A scalar payload is the box's own second word. Anything else - a string, a Vec, a struct, a
-    // tuple, an array - is a separate block and is refused.
-    if (!at || at.k !== 'prim' || /^(string|bytes|proof|verified|secret|secure_id)$/.test(rendered) || /^decimal|^money/.test(rendered)) scalar = false;
-  }
-  return { scalar };
-}
 
 function isResultCtorCall(n) {
   return !!n && n.type === 'Call' && n.callee && n.callee.type === 'Path'
@@ -7798,7 +7745,7 @@ class FnGen {
       // fire for a call, and freshStructReturn refuses a Result-returning callee - and nothing owned
       // the box at all: zero frees in the IR, 1.00 block / 16.00 B a call.
       if (!st.freeStructAtEnd && st.init.type === 'Call' && st.init.callee?.type === 'Path' && Array.isArray(st.init.callee.segments)) {
-        const fr = freshResultReturn(this.g, this.g.fnByName?.get(st.init.callee.segments.join('::')));
+        const fr = freshResultShape(this.g, this.g.fnByName?.get(st.init.callee.segments.join('::')));
         if (process.env.RUU_DBG_FIELD === '1') console.error('[result]', st.name, 'fr=' + JSON.stringify(fr), 'reads=' + onlyResultReads(st.name, tail ? [rest, tail] : rest), 'callee=' + st.init.callee.segments.join('::'));
         if (fr && fr.scalar && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
           st.freeStructAtEnd = true;
@@ -12058,6 +12005,60 @@ FnGen.prototype.fround32 = function (valText) {
   return r;
 };
 
+
+// A Result value is a 16-byte block that the C helper `std_res` allocates on every construction
+// (`Result::Ok`/`Result::Err` lower to it), and nothing in the language frees one: measured on the
+// Arabic redraw page, 18,140,811 allocated and 0 freed in a single run. These two predicates are
+// the narrow rule that starts closing that: a local bound directly to a constructor owns the block.
+// A callee whose every return is `core::ok(<value>)` or `core::err(<value>)` hands the caller a fresh
+// 16-byte box, exactly as a direct constructor does. When the payload is a SCALAR it lives INSIDE the
+// box, so the box is the whole value and the binding owns it - the rule isResultCtorCall already
+// applies, reached through the callee instead of through the constructor. Measured before this:
+// Result<int64> returned from a function and matched cost 1.00 block / 16.00 B a call with zero frees
+// in the IR, and the direct constructor was already flat.
+//
+// A POINTER-SHAPED payload is a second allocation with its own lifetime (the box holds a pointer to a
+// block the caller must free separately, after the payload is moved out). That is NOT covered here:
+// freeing the box while the payload is still owned, or freeing the payload twice, is a double free
+// rather than a leak, and it needs its own proof and its own control.
+function freshResultShape(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return null;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return null;
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
+  if (!rets.length) return null;
+  let scalar = true;
+  for (const r of rets) {
+    if (!r || r.type !== 'Call' || !r.callee || r.callee.type !== 'Path' || !Array.isArray(r.callee.segments)) return null;
+    const seg = r.callee.segments;
+    const ctor = (seg.length === 2 && seg[0] === 'core' && (seg[1] === 'ok' || seg[1] === 'err'))
+      || (seg.length === 2 && seg[0] === 'Result' && (seg[1] === 'Ok' || seg[1] === 'Err'));
+    if (!ctor) return null;
+    const a = (r.args ?? [])[0];
+    if (!a) return null;
+    const at = a.ty;
+    const rendered = String(typeName(at) ?? at?.name ?? '');
+    // A scalar payload is the box's own second word. Anything else - a string, a Vec, a struct, a
+    // tuple, an array - is a separate block and is refused.
+    if (!at || at.k !== 'prim' || /^(string|bytes|proof|verified|secret|secure_id)$/.test(rendered) || /^decimal|^money/.test(rendered)) scalar = false;
+  }
+  return { scalar };
+}
 
 // clear() drops every element and keeps the buffer and the header, so the walkers it calls stop
 // before the two frees at the end. The free rests on the container rule: a Vec cannot hold a
