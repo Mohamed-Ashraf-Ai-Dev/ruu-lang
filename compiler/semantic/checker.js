@@ -861,6 +861,36 @@ export class Checker {
     return t;
   }
 
+
+  // `fn(borrow string) -> int32` promises the callee neither keeps nor hands back parameter 0. The call
+  // site frees the argument on that promise, so the promise is proved against the value's own body, or
+  // the program is refused. Both shapes are asked the same question: a named function and a closure
+  // differ in where the body is, not in what "keeps" means.
+  proveBorrow(syn, init, at) {
+    if (!init) return this.err('E0713', 'a fn type that promises a borrowed parameter needs a value whose body the compiler can read', at);
+    let body = null;
+    let params = null;
+    if (init.type === 'Path' && Array.isArray(init.segments) && init.segments.length === 1) {
+      const sg = this.fns.get(init.segments[0]);
+      const node = sg && (sg.node ?? sg);
+      body = node && node.body;
+      params = node && node.params;
+    } else if (init.type === 'Closure') {
+      body = init.body;
+      params = init.params;
+    } else {
+      return this.err('E0713', `this fn type promises a borrowed parameter, but the value is ${init.type === 'Path' ? 'a local' : 'an expression'} whose body the compiler cannot see, so the promise cannot be proved`, init);
+    }
+    if (!body || !Array.isArray(params)) return this.err('E0713', 'this fn type promises a borrowed parameter, but the value has no body the compiler can read', init);
+    for (const i of syn.borrows) {
+      const pm = params[i];
+      if (!pm) return this.err('E0713', `this fn type promises a borrowed parameter at index ${i}, but the value takes no such parameter`, init);
+      if (!paramNeverKept(body, pm.name)) {
+        return this.err('E0713', `this fn type promises parameter ${i + 1} ('${pm.name}') is borrowed, but the value's body keeps it: it is returned, stored, captured or passed on, and the caller would free a block that is still in use`, init);
+      }
+    }
+    return null;
+  }
   // A place of type `T` where `&T` or `&mut T` is expected is borrowed implicitly, so a
   // function that only reads its argument does not take it away from the caller. This is
   // the same courtesy a method receiver already gets: `json::kind(v)` leaves `v` usable.
@@ -1632,6 +1662,12 @@ export class Checker {
           break;
         }
         const ann = s.ty ? this.resolveType(s.ty) : null;
+        // A fn type may promise that a parameter is borrowed (fn(borrow string) -> int32), and the call
+        // site acts on that promise by freeing the argument after the call. A promise nobody checks is a
+        // use after free waiting to happen, so it is PROVED here or refused: the value's own body is
+        // asked whether it keeps the parameter, and a binding whose body cannot be seen is refused
+        // rather than trusted.
+        if (s.ty && s.ty.type === 'FnType' && s.ty.borrows && s.ty.borrows.length) this.proveBorrow(s.ty, s.init, s);
         // An annotation that failed to resolve must not type the initialiser too, or
         // one bad type name turns into two unrelated errors.
         const want = ann && hasErr(ann) ? ERR : ann;
@@ -3209,4 +3245,37 @@ export function check(program, opts = {}) {
 
 export function checkSource(src, opts = {}) {
   return check(parse(src), opts);
+}
+
+// Whether a function body never keeps its parameter: the only uses allowed are passing it to print or
+// len, which keep no pointer. Anything else - a return, a store, a capture, a borrow, a pass to another
+// callee - counts as keeping it, because this answers a question about a free the caller will perform
+// and a wrong "no" corrupts memory.
+function paramNeverKept(body, name) {
+  let ok = true;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && Array.isArray(n.segments) && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') { ok = false; return; }
+    if (n.type === 'Borrow') { ok = false; return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+        && n.callee.segments.length === 1 && (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len')) {
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'callee' || k === 'ty' || k === 'resolved') continue;
+        if (Array.isArray(v)) { for (const x of v) if (!isP(x)) walk(x); continue; }
+        if (v && typeof v === 'object') walk(v);
+      }
+      return;
+    }
+    if (isP(n)) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(body);
+  return ok;
 }
