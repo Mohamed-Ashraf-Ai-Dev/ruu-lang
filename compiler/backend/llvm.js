@@ -171,7 +171,7 @@ function cloneDupFieldFrees(g, tyName, depth = 0) {
 // keeping either one would drop the other's sub-fields - a double free turned into a leak, which no
 // slope would show. When both sides carry a sub-list the sub-lists merge by the same rule, so the
 // result frees every field exactly once and drops none.
-function mergeFieldFrees(a, b) {
+export function mergeFieldFrees(a, b) {
   const out = a.map((e) => (e.sub && e.sub.length ? { ...e, sub: [...e.sub] } : { ...e }));
   for (const e of b) {
     const i = out.findIndex((x) => x.index === e.index);
