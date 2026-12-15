@@ -1,0 +1,243 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// stream: a reader that walks a file a chunk at a time, so a file bigger than memory can still be
+// read line by line.
+//
+// files::read_lines answers the common case by loading the whole file and splitting it. That is the
+// wrong shape for a log, a dump or a data file: the peak memory is the file size, and a 2 GB file
+// simply fails. This module holds a bounded window instead - one chunk of bytes and the lines inside
+// it - so the memory a program needs is set by the chunk size, not by the file:
+//
+//   var r = stream::open("access.log");
+//   var n: int64 = 0;
+//   while true {
+//     let line = stream::read_line(&mut r);
+//     match line { some(s) => { n = n + 1; } none => { break; } }
+//   }
+//
+// Three properties this reader is written to keep, each pinned in tests/stream_reader.test.js:
+//
+//   - The text is decoded as UTF-8 per chunk and the decode is STRICT. A chunk boundary can land in
+//     the middle of a multi-byte character; when that happens the bytes of that character are put
+//     back and read again as part of the next chunk, so a line is never cut in the wrong place and a
+//     split character is never replaced with U+FFFD. A file that is not UTF-8 at all fails loudly
+//     (failed() becomes true) rather than yielding mojibake.
+//   - A line is returned without its "\n" and without a trailing "\r", so a CRLF file reads the same
+//     as an LF file. That is the one place this reader is lenient, and it is what a caller means.
+//   - The last line of a file that does not end with a newline is still a line. An empty file has
+//     no lines, and a file ending in a newline does not report an extra empty line at the end.
+//
+// It runs on the interpreter, the js backend and native builds, because it is built on fs::read_range
+// and nothing else. The wasm backend has no filesystem, so it refuses it like the rest of fs::.
+
+// The chunk size when the caller does not pick one. 64 KiB is the usual buffer size: large enough
+// that the per-chunk cost disappears next to the reading, small enough that peak memory stays flat.
+const DEFAULT_CHUNK: int64 = 65536;
+
+// A chunk smaller than this cannot hold the longest UTF-8 character plus a newline, so a line would
+// have to be assembled across many fills; that still works, but a caller asking for it has almost
+// certainly made a mistake, so open_with refuses it rather than reading a file 1 byte at a time.
+const MIN_CHUNK: int64 = 8;
+
+pub struct Reader {
+  pub path: string,
+  pub chunk: int64,
+  pub pos: int64,      // byte offset of the next chunk to read
+  pub lines: Vec<string>, // the complete lines of the current chunk
+  pub at: uint64,      // how many of those lines have been handed out
+  pub carry: string,   // the unfinished last line of the previous chunk, or ""
+  pub text: string,    // the current chunk decoded, kept for length accounting only
+  pub done: bool,      // the file has been read to its end
+  pub failed: bool,    // a read or a decode failed; read_line then reports no more lines
+  pub read_bytes: int64,   // bytes handed to the decoder, before any carry went back
+  pub max_chunk: int64,    // the largest single chunk this reader ever held
+  pub longest: int64,      // the longest line seen, in bytes
+  pub count: int64,        // lines handed out so far
+}
+
+// A reader over path with the default chunk size. A path that cannot be opened comes back with
+// failed() already true, so a caller has one error path instead of two.
+pub fn open(path: string) -> Reader {
+  return open_with(path, DEFAULT_CHUNK);
+}
+
+pub fn open_with(path: string, chunk: int64) -> Reader {
+  var r = Reader {
+    path: path, chunk: chunk, pos: 0,
+    lines: Vec::new(), at: 0, carry: "",
+    text: "", done: false, failed: false,
+    read_bytes: 0, max_chunk: 0, longest: 0, count: 0,
+  };
+  if chunk < MIN_CHUNK { r.failed = true; r.done = true; }
+  return r;
+}
+
+// True when the reader stopped because something went wrong, not because the file ended. A caller
+// that only loops until read_line gives none still wants to ask this once, because a truncated read
+// and a clean end look the same from inside the loop.
+pub fn failed(r: &Reader) -> bool { return r.failed; }
+
+// Read the next chunk into r. Three outcomes: a chunk of complete lines, a chunk whose last line is
+// unfinished (kept in carry), or the end of the file.
+fn fill(r: &mut Reader) {
+  if r.done { return; }
+  let want = r.chunk;
+  let got = match fs::read_range(r.path, r.pos, want) {
+    Ok(b) => { b }
+    Err(e) => { r.failed = true; r.done = true; return; }
+  };
+  let n = binary::len(got) as int64;
+  if n == 0 { r.done = true; return; }
+  let eof = n < want;
+  // At the end of the file every byte must decode: a short tail that will not decode is a truncated
+  // character, which is a broken file rather than a boundary to carry across.
+  var cut: int64 = 0;
+  var decoded = "";
+  var ok = false;
+  if eof {
+    match binary::to_utf8(got) {
+      Ok(t) => { decoded = t; ok = true; }
+      Err(e) => { r.failed = true; r.done = true; return; }
+    }
+  } else {
+    while cut <= 3 {
+      let part = match binary::slice(got, 0, (n - cut) as uint64) {
+        Ok(p) => { p }
+        Err(e) => { r.failed = true; r.done = true; return; }
+      };
+      match binary::to_utf8(part) {
+        Ok(t) => { decoded = t; ok = true; break; }
+        Err(e) => { cut = cut + 1; }
+      }
+    }
+    if !ok { r.failed = true; r.done = true; return; }
+  }
+  let kept = n - cut;
+  r.pos = r.pos + kept;
+  r.read_bytes = r.read_bytes + kept;
+  if kept > r.max_chunk { r.max_chunk = kept; }
+  r.text = decoded;
+  if eof { r.done = true; }
+  var parts = string::split(decoded, "\n");
+  var last = parts.len() as uint64;
+  var tail = "";
+  if last > 0 && string::ends_with(decoded, "\n") {
+    // A chunk that ends with a newline leaves an empty piece behind; it is not a line.
+    last = last - 1;
+  } else if !r.done && last > 0 {
+    // The chunk ended in the middle of a line: that piece is not a line yet, it is the front of the
+    // next chunk's first line. At the end of the file it IS the last line, so it stays here.
+    tail = parts[last - 1];
+    last = last - 1;
+  }
+  var kept_lines: Vec<string> = Vec::new();
+  if last == 0 {
+    // Nothing complete in this chunk at all: one unfinished line, or one empty chunk. Keep
+    // accumulating the line and come back for more.
+    r.carry = r.carry + tail;
+    r.lines = kept_lines;
+    r.at = 0;
+    return;
+  }
+  var i: uint64 = 0;
+  while i < last {
+    var piece = parts[i];
+    // The unfinished line from the previous chunk is the front of THIS chunk's first line. It is
+    // joined here, inside the fill, so that a line handed out is always a whole line: joining it in
+    // read_line instead would put the tail of a chunk in front of the first line of the same chunk.
+    if i == 0 && r.carry != "" {
+      piece = r.carry + piece;
+      r.carry = "";
+    }
+    kept_lines.push(piece);
+    i = i + 1;
+  }
+  if tail != "" { r.carry = tail; }
+  r.lines = kept_lines;
+  r.at = 0;
+}
+
+fn strip_cr(s: string) -> string {
+  if !string::ends_with(s, "\r") { return s; }
+  let n = string::char_len(s) as uint64;
+  match string::slice(s, 0, n - 1) {
+    Ok(t) => { return t; }
+    Err(e) => { return s; }
+  }
+  return s;
+}
+
+// The next line, without its terminator, or none at the end of the file. A line longer than the chunk
+// is assembled across chunks and comes back whole; it is the one case where memory grows with the
+// line rather than with the chunk, which is the honest limit of reading text by line.
+pub fn read_line(r: &mut Reader) -> ?string {
+  while true {
+    if r.at < r.lines.len() {
+      var line = strip_cr(r.lines[r.at]);
+      r.at = r.at + 1;
+      let b = string::byte_len(line) as int64;
+      if b > r.longest { r.longest = b; }
+      r.count = r.count + 1;
+      return line;
+    }
+    if r.done {
+      if r.carry != "" {
+        let line = strip_cr(r.carry);
+        r.carry = "";
+        let b = string::byte_len(line) as int64;
+        if b > r.longest { r.longest = b; }
+        r.count = r.count + 1;
+        return line;
+      }
+      return none;
+    }
+    fill(r);
+    if r.failed { return none; }
+  }
+  return none;
+}
+
+// Every line, one at a time, to a callback. The line is passed by value: it is immutable and the
+// language does not copy string bytes on assignment, so a caller pays for a handle rather than for the
+// text. Returns the number of lines, the same number count() reports afterwards, so a caller can use
+// whichever reads better.
+pub fn each_line(path: string, f: fn(string)) -> int64 {
+  var r = open(path);
+  var n: int64 = 0;
+  while true {
+    let line = read_line(&mut r);
+    match line {
+      some(s) => { f(s); n = n + 1; }
+      none => { break; }
+    }
+  }
+  return n;
+}
+
+// The number of lines in a file without holding any of them. A file that cannot be read, or is not
+// UTF-8, counts the lines up to the failure; failed_after says which happened, so a caller that cares
+// uses a Reader instead.
+pub fn count_lines(path: string) -> int64 {
+  var r = open(path);
+  var n: int64 = 0;
+  while true {
+    let line = read_line(&mut r);
+    match line {
+      some(s) => { n = n + 1; }
+      none => { break; }
+    }
+  }
+  return n;
+}
+
+// How many lines have been handed out so far.
+pub fn count(r: &Reader) -> int64 { return r.count; }
+
+// The largest chunk the reader ever held, in bytes. This is the number that makes "it streams"
+// checkable rather than asserted: it stays at the chunk size however large the file is.
+pub fn max_chunk(r: &Reader) -> int64 { return r.max_chunk; }
+
+// The longest line handed out, in bytes.
+pub fn longest(r: &Reader) -> int64 { return r.longest; }
+
+// How many bytes of the file have been decoded.
+pub fn bytes_read(r: &Reader) -> int64 { return r.read_bytes; }

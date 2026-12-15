@@ -10,10 +10,10 @@ on Linux x86_64, node 22.23.5 and zig 0.17.1. Paths in the output are the ones f
 
 ## 1. Install
 
-    $ npm i -g ./ruu-lang-1.0.0.tgz
+    $ npm i -g ./ruu-lang-1.0.3.tgz
     added 1 package in 1s
     $ ruu --version
-    ruu 1.0.0 (build 1.0.0-<short sha>)
+    ruu 1.0.3 (build 1.0.0-<short sha>)
 
 If `ruu` is not on your `PATH`, `npm config get prefix` prints the prefix and `<prefix>/bin`
 is the directory to add. The validation run installed with `--prefix /tmp/qsprefix` so it did
@@ -222,7 +222,8 @@ check can and cannot see. `--allow=` (empty) grants nothing.
 
 ## Where to go next
 
-- `docs/TUTORIAL.md` - the language in twenty minutes, every program run to produce its output.
+- `docs/TUTORIAL.md` - one program built up in six steps, run on the interpreter and on the `llvm`
+  backend, with `tests/tutorial_llvm.test.js` comparing the two.
 - `docs/REFERENCE.md` - the language and the CLI in full.
 - `docs/BACKENDS.md` - what each backend accepts and refuses.
 - `docs/WEB.md` and `docs/SITE.md` - the browser library and sites.
