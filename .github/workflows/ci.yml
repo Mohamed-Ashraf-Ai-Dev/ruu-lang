@@ -2393,6 +2393,17 @@ jobs:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: node tools/leak-gate.mjs --backend=llvm --n=100000 --log "$RUNNER_TEMP/leak-pr-llvm.json"
 
+      # THE OTHER HALF OF THE LEAK GATE, and it is here because a leak count cannot see it: a double
+      # free LOWERS the live-block count, so the row above reads as a better result right up to the
+      # abort. `e3c2cfb6` merged two ownership records for one binding by concatenating their field
+      # lists, freeing index 12 and index 13 twice each, and every leak row stayed green while
+      # theme_rtl aborted. tools/leak/dfree.c is the detector; this step is the first CI lane to run
+      # it. Proved red on that commit (theme_rtl fires) and green on main before it landed.
+      - name: "Double free, every event: the fixtures that free struct fields"
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: node --test tests/dfree_gate.test.js
+
       - name: Keep the leak gate's log
         if: always()
         uses: actions/upload-artifact@v4
