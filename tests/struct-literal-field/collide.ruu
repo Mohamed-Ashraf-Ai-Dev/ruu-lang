@@ -1,0 +1,32 @@
+// THE PAIR, KEPT BEFORE THE FIX SO IT CANNOT BE LOST AGAIN. The local is named `s` and the struct
+// field is named `s`: the two share a string, so any proof that reads names by string equality sees
+// a mention it did not intend.
+//
+// Measured 15 Dec on main 25113b9f and on the ownership chain head 4baf97fd, host x86_64, llvm,
+// mtrack_live, MALLOC_CHECK_=3 MALLOC_PERTURB_=170, n=2,000 and n=4,000:
+//   2,007 -> 4,007 blocks and 25,116 -> 47,116 B = 1.00 block / 11.00 B per iteration LEAKED,
+//   identical to the nocollide fixture below, so the collision is NOT the cause.
+// The cause is that a struct-literal field value the emitter copies is not counted as a read, so no
+// string local passed into a struct field ever gets its scope-end free. On the chain head the literal
+// duplicates (`ruu_rt_str_dup` appears once, 3 allocs / 10 frees), so the field owns its own copy and
+// the free this fixture is waiting for is sound rather than a double free.
+// A1: a struct literal built in the loop, read through its fields, and dropped in the same block -
+// never moved into a callee and never returned. usage: a1_local <n>
+struct Holder { s: string, }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])?;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  var bad: int64 = 0;
+  while i < n {
+    let s = to_string(i) + "-owned";
+    let h = Holder { s: s };
+    acc += len(h.s) as int64;
+    if len(h.s) < 1 { bad += 1; }
+    i += 1;
+  }
+  print("acc {acc} bad {bad}");
+  print("done {n}");
+  return core::ok(());
+}
