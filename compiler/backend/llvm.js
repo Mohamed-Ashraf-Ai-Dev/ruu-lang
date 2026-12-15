@@ -5544,6 +5544,25 @@ export class Generator {
       if (drop.size) sig.dropParams = drop;
     }
     }
+    // Taking a function's address does not change whether its own body keeps a string parameter, so the
+    // borrow answer is computed for those functions too. Skipping them made a DIRECT call stop freeing
+    // the argument the moment any other function mentioned the callee as a value - a row's meaning
+    // changed by a program shape that never calls through it. Drop parameters stay skipped: those are
+    // about who frees a block, and a call through a value cannot be reasoned about from here.
+    for (const f of fns) {
+      if (f.kind === 'method' || f.extern || f.name === 'main' || f.name.includes('<')) continue;
+      if (!valueUsed.has(f.name)) continue; // already answered by the loop above
+      if (!f.body || f.body.type !== 'Block' || (f.requires ?? []).length || (f.ensures ?? []).length) continue;
+      const sig = this.fnTypes?.get(f.name);
+      if (!sig) continue;
+      const borrow = new Set(sig.borrowParams ?? []);
+      f.params.forEach((pm, i) => {
+        const t = sig.params[i]?.ty;
+        if (typeName(t) !== 'string') return;
+        if (stringParamNotKept(this, f, pm.name)) borrow.add(i);
+      });
+      if (borrow.size) sig.borrowParams = borrow;
+    }
   }
 
   // An async fn, in the subset this backend has: the body is a normal function, a thunk runs
@@ -6182,7 +6201,7 @@ export class Generator {
     if (t.type === 'OptionalType') return { k: 'opt', inner: this.resolveSyntax(t.inner, subst) };
     if (t.type === 'TupleType') return { k: 'tuple', elems: t.elems.map((x) => this.resolveSyntax(x, subst)) };
     if (t.type === 'DynType') return { k: 'dyn', name: t.name };
-    if (t.type === 'FnType') return { k: 'fn', params: t.params.map((x) => this.resolveSyntax(x, subst)), ret: t.ret ? this.resolveSyntax(t.ret, subst) : { k: 'unit' } };
+    if (t.type === 'FnType') return { k: 'fn', params: t.params.map((x) => this.resolveSyntax(x, subst)), ret: t.ret ? this.resolveSyntax(t.ret, subst) : { k: 'unit' }, borrows: t.borrows && t.borrows.length ? new Set(t.borrows) : undefined };
     if (t.type === 'ArrayType') return { k: 'array', elem: this.resolveSyntax(t.elem, subst), len: t.len };
     return null;
   }
@@ -8250,6 +8269,10 @@ class FnGen {
           // A plain value stored into an optional binding wraps as some, like a return.
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
           if (declTy) v = this.coerceForTarget(v, declTy, s.init);
+          // The DECLARED type is the promise: `fn(borrow string) -> int32` says the callee neither keeps
+          // nor returns parameter 0. The initializer carries the callee's own type, which says nothing
+          // about borrowing, so the annotation has to survive the initializer rather than be replaced by it.
+          if (declTy && declTy.k === 'fn' && v.ty && v.ty.k === 'fn' && declTy.borrows) v.ty = declTy;
           // the very pointer the initializer allocated, untouched by clone or coercion
           v.freshLet = !!v0.fresh && v.text === v0.text && v.lty === 'ptr';
           v.freshVecLet = (v.text === v0.text || (!!v0.aliased && isVecTy(v0.ty) && v.text !== v0.text)) && v.lty === 'ptr';
@@ -11726,6 +11749,11 @@ FnGen.prototype.callFnValue = function (e) {
   const cname0 = e.callee && e.callee.type === 'Path' && e.callee.segments && e.callee.segments.length === 1 ? e.callee.segments[0] : null;
   const cent0 = cname0 ? this.scope.get(cname0) : null;
   const cdrop = cent0 && cent0.closureDrop;
+  // A fn type may carry the borrow promise for a parameter (fn(borrow string) -> ...): the callee
+  // neither keeps the pointer nor hands it back, so a string THIS block built is still ours and is
+  // freed once the call returns. A type with no annotation has no promise, and absence means keeps -
+  // the conservative reading, which is what every unannotated call through a value does.
+  const argFrees = [];
   const args = fnty.params.map((pt, i) => {
     let v = this.expr(e.args[i]);
     if (pt && pt.k === 'opt') v = this.wrapOpt(v, e.args[i], pt);
@@ -11746,14 +11774,22 @@ FnGen.prototype.callFnValue = function (e) {
       return `${paramLtys[i]} ${v.text}`;
     }
     v = this.maybeClone(v); // by-value arguments are copies
+    if (fnty.borrows?.has(i) && typeName(v.ty) === 'string' && e.args[i] && e.args[i].type !== 'Path'
+        && freshStringValue(this.g, this.curFn, e.args[i], 0)) argFrees.push(v.text);
     return `${paramLtys[i]} ${v.text}`;
   });
   if (retLty === 'void') {
     this.ins(`  call void ${fp}(ptr ${cv.text}${args.length ? ', ' : ''}${args.join(', ')})`);
+    for (const a of argFrees) this.ins(`  call void @ruu_rt_free(ptr ${a})`);
     return new V('void', 'void', null, null);
   }
   const r = this.reg();
   this.ins(`  ${r} = call ${retLty} ${fp}(ptr ${cv.text}${args.length ? ', ' : ''}${args.join(', ')})`);
+  // A string result can BE the borrowed argument (a callee that hands its parameter back), and then the
+  // block has an owner again, so it is not freed here: the promise covers keeping, not returning.
+  if (!(retLty === 'ptr' && typeName(fnty.ret) === 'string')) {
+    for (const a of argFrees) this.ins(`  call void @ruu_rt_free(ptr ${a})`);
+  }
   const rv = new V(retLty, r, typeName(fnty.ret), fnty.ret);
   // A closure whose body builds the string it returns hands the caller that block, exactly as a named
   // function does: the consumers that keep no pointer release it.
