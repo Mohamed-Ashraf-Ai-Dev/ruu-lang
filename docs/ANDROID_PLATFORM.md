@@ -867,7 +867,7 @@ Then, on a bundle this toolchain produced:
 universal APK is inside the `.apks` zip as `universal.apk`; unpack it and compare its manifest with
 the APK `--type=release-apk` produced from the same program: every attribute should match, and the
 only additions are bundletool's own `meta-data` (`com.android.dynamic.apk.fused.modules`). That
-comparison is how the opt-in `<application>` attributes (`allowBackup`, `largeHeap`,
+comparison is how the `<application>` attributes the project sets (`allowBackup`, `largeHeap`,
 `windowSoftInputMode`) were shown to survive the bundle-to-APK path.
 
 One trap for the test helpers: bundletool deflates `AndroidManifest.xml`, and `readStoredEntry` in
@@ -1198,7 +1198,7 @@ correctly in a dump and is ignored on the device.
 | `android:extractNativeLibs` | `true` | The installer unpacks `lib/<abi>/*.so`. Without it a library can end up never extracted and `System.loadLibrary` fails at run time with nothing at install time to show for it. |
 | `android:debuggable` | `true` for `--type=debug-apk`, `false` otherwise | `adb shell run-as` is how a CI run reads the app's own files; a release build must not carry it. The same resolved value now goes to both writers, so a release bundle is not debuggable while the APK is not. |
 | `android:requestLegacyExternalStorage` | `true` only when `WRITE_EXTERNAL_STORAGE` is declared | That permission carries `maxSdkVersion="28"`, so 29 is the one level where the flag means anything. |
-| `android:allowBackup` | not written unless asked | Whether an app's state follows the user to a new phone is the app author's call. `--allow-backup` / `--no-allow-backup`, or `"allowBackup": true\|false` in `ruu.json`, states it either way; without it the platform default stands. |
+| `android:allowBackup` | `false` unless the project asks for `true` | Whether an app's state follows the user to a new phone is the app author's call, but the default is off: the wrapper's files directory holds `kbd_text.txt`, so a project that said nothing about backup was shipping whatever was last typed to the user's next phone. `--allow-backup` / `--no-allow-backup`, or `"allowBackup": true\|false` in `ruu.json`, states it either way, and asking for `true` still gets `true`. |
 | `android:largeHeap` | not written unless asked | `--large-heap`, or `"largeHeap": true`. |
 | `android:windowSoftInputMode` | not written unless asked | `--soft-input=<mode>` takes the platform's numeric value (`0x10` is `adjustResize`), or `"windowSoftInputMode": 16` in `ruu.json`. |
 
