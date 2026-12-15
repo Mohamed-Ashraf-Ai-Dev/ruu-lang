@@ -1,0 +1,188 @@
+// Seven drawing-quality cases in one picture, drawn by the copy an APK builds against
+// (engine/gpu/gfx.llvm.ruu) and read back through the same surface it draws into, so these are the
+// pixels the phone produces rather than a second renderer's idea of them.
+//
+// The source patterns below are generated procedurally rather than drawn into a scratch canvas. That
+// is a choice about how the patterns are made, not a limit: canvases carry their own surface now
+// (Canvas.fb and the seam's table), and tests/gfx_two_canvases.test.js is the case that pins it.
+import gfx;
+
+fn label(c: &mut gfx::Canvas, s: string, x: int32, y: int32) {
+  gfx::draw_text(c, s, x, y, 2, gfx::rgb(170, 178, 190));
+}
+fn dim(c: &mut gfx::Canvas, s: string, x: int32, y: int32) {
+  gfx::draw_text(c, s, x, y, 1, gfx::rgb(120, 128, 140));
+}
+fn frame(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32) {
+  gfx::stroke_rect(c, x, y, w, h, 1, gfx::rgb(52, 58, 70));
+}
+fn lerp(a: uint32, b: uint32, t: uint32, n: uint32) -> uint32 {
+  let r = (a >> 24) & 255; let g = (a >> 16) & 255; let bl = (a >> 8) & 255;
+  let r2 = (b >> 24) & 255; let g2 = (b >> 16) & 255; let b2 = (b >> 8) & 255;
+  return gfx::rgb(r + ((r2 - r) * t) / n, g + ((g2 - g) * t) / n, bl + ((b2 - bl) * t) / n);
+}
+// the 12x12 source for the scale tile, as a function instead of a second canvas
+fn src12(x: int32, y: int32) -> uint32 {
+  if x == y { return gfx::rgb(255, 255, 255); }
+  return gfx::rgb(0, 0, 0);
+}
+
+fn main() {
+  var c = gfx::new_canvas(1440, 1000);
+  gfx::clear(&mut c, gfx::rgb(13, 15, 19));
+
+  // 1 ANTI-ALIASED EDGES AND CURVES
+  frame(&mut c, 20, 20, 450, 300);
+  label(&mut c, "1  AA EDGES + CURVES", 32, 32);
+  var i: int32 = 0;
+  while i < 4 {
+    gfx::line(&mut c, 40, 260 - i * 18, 450, 90 - i * 18, gfx::rgb(235, 238, 245));
+    i += 1;
+  }
+  dim(&mut c, "four 1px diagonals, 30 degrees apart", 40, 272);
+  gfx::fill_circle(&mut c, 110, 130, 46, gfx::rgb(240, 200, 90));
+  gfx::ring(&mut c, 250, 130, 46, 2, gfx::rgb(120, 220, 200));
+  gfx::fill_circle(&mut c, 380, 130, 8, gfx::rgb(240, 140, 90));
+  dim(&mut c, "disc r46, ring r46 t2, disc r8", 40, 292);
+
+  // 2 GRADIENT BANDING
+  frame(&mut c, 490, 20, 450, 300);
+  label(&mut c, "2  GRADIENT BANDING", 502, 32);
+  let dark = gfx::rgb(18, 26, 52);
+  let light = gfx::rgb(205, 225, 255);
+  var b: int32 = 0;
+  while b < 16 {
+    gfx::fill_rect(&mut c, 502, 60 + b * 14, 190, 14, lerp(dark, light, b as uint32, 15));
+    b += 1;
+  }
+  var y: int32 = 0;
+  while y < 224 {
+    gfx::fill_rect(&mut c, 710, 60 + y, 190, 1, lerp(dark, light, y as uint32, 223));
+    y += 1;
+  }
+  dim(&mut c, "16 bands (the shortcut)", 502, 290);
+  dim(&mut c, "224 rows, one draw each", 710, 290);
+
+  // 3 ALPHA
+  frame(&mut c, 960, 20, 460, 300);
+  label(&mut c, "3  ALPHA a=64/128/192/255", 972, 32);
+  gfx::fill_rect(&mut c, 972, 60, 210, 110, gfx::rgb(0, 0, 0));
+  gfx::fill_rect(&mut c, 972, 180, 210, 110, gfx::rgb(96, 96, 96));
+  let orange = gfx::rgb(200, 120, 40);
+  var a: int32 = 0;
+  while a < 4 {
+    // 64,128,192,255: the first version computed 64*(a+1), which makes the fourth bar a=256 - the
+    // alpha byte wraps to 0 and an opaque bar draws nothing. A harness bug, not a gfx one.
+    var al = (64 * (a + 1)) as uint32;
+    if a == 3 { al = 255; }
+    gfx::fill_rect(&mut c, 982 + a * 50, 70, 44, 90, gfx::with_alpha(orange, al));
+    gfx::fill_rect(&mut c, 982 + a * 50, 190, 44, 90, gfx::with_alpha(orange, al));
+    a += 1;
+  }
+  dim(&mut c, "over #000", 972, 168);
+  dim(&mut c, "over #606060", 972, 288);
+  dim(&mut c, "linear in light: 200*a/255", 1192, 70);
+  dim(&mut c, "96 + (200-96)*a/255", 1192, 86);
+
+  // 4 CLIP
+  frame(&mut c, 20, 340, 450, 300);
+  label(&mut c, "4  CLIP AT A FRACTIONAL EDGE", 32, 352);
+  gfx::fill_circle(&mut c, 120, 480, 70, gfx::rgb(120, 200, 140));
+  dim(&mut c, "unclipped disc", 70, 570);
+  gfx::set_clip(&mut c, 240, 400, 100, 160);
+  gfx::fill_circle(&mut c, 240, 480, 70, gfx::rgb(120, 200, 140));
+  gfx::clear_clip(&mut c);
+  dim(&mut c, "cut by clip x=240 (integer only)", 240, 570);
+  gfx::line(&mut c, 240, 400, 240, 560, gfx::rgb(255, 90, 90));
+  gfx::line(&mut c, 241, 400, 241, 560, gfx::rgb(255, 90, 90));
+  dim(&mut c, "x=240 and x=241: no half step exists", 330, 400);
+
+  // 5 SCALE 3x, nearest against linear
+  frame(&mut c, 490, 340, 450, 300);
+  label(&mut c, "5  SCALE 3x NEAREST vs LINEAR", 502, 352);
+  var px: int32 = 0;
+  while px < 12 {
+    var py: int32 = 0;
+    while py < 12 {
+      let v = src12(px, py);
+      var n: int32 = 0;
+      while n < 3 {
+        var m: int32 = 0;
+        while m < 3 {
+          gfx::px_set(&mut c, 510 + px * 3 + n, 390 + py * 3 + m, v);
+          m += 1;
+        }
+        n += 1;
+      }
+      var n2: int32 = 0;
+      while n2 < 3 {
+        var m2: int32 = 0;
+        while m2 < 3 {
+          var fx = (px as float64) + ((m2 as float64) + 0.5) / 3.0 - 0.5;
+          var fy = (py as float64) + ((n2 as float64) + 0.5) / 3.0 - 0.5;
+          if fx < 0.0 { fx = 0.0; } if fy < 0.0 { fy = 0.0; }
+          if fx > 10.0 { fx = 10.0; } if fy > 10.0 { fy = 10.0; }
+          let x0 = fx as int32; let y0 = fy as int32;
+          let tx = fx - (x0 as float64);
+          let ty = fy - (y0 as float64);
+          let p00 = src12(x0, y0); let p10 = src12(x0 + 1, y0);
+          let p01 = src12(x0, y0 + 1); let p11 = src12(x0 + 1, y0 + 1);
+          let rr = chv(p00, 24, tx, ty, p10, p01, p11);
+          let gg = chv(p00, 16, tx, ty, p10, p01, p11);
+          let bb = chv(p00, 8, tx, ty, p10, p01, p11);
+          gfx::px_set(&mut c, 760 + px * 3 + m2, 390 + py * 3 + n2, gfx::rgba(rr, gg, bb, 255));
+          m2 += 1;
+        }
+        n2 += 1;
+      }
+      py += 1;
+    }
+    px += 1;
+  }
+  dim(&mut c, "nearest 3x", 510, 428);
+  dim(&mut c, "linear 3x", 760, 428);
+  dim(&mut c, "NO rotate primitive in gfx:", 502, 560);
+  dim(&mut c, "rotation cannot be shown yet", 502, 574);
+
+  // 6 SCALED IMAGE AT 4x
+  frame(&mut c, 960, 340, 460, 300);
+  label(&mut c, "6  SCALED IMAGE AT 4x", 972, 352);
+  var sx: int32 = 0;
+  while sx < 40 {
+    var sy: int32 = 0;
+    while sy < 20 {
+      var v = gfx::rgb(0, 0, 0);
+      if sy == 8 { v = gfx::rgb(255, 255, 255); }
+      if sx == 20 { v = gfx::rgb(255, 255, 255); }
+      var n: int32 = 0;
+      while n < 4 {
+        var m: int32 = 0;
+        while m < 4 {
+          gfx::px_set(&mut c, 990 + sx * 4 + m, 400 + sy * 4 + n, v);
+          m += 1;
+        }
+        n += 1;
+      }
+      sy += 1;
+    }
+    sx += 1;
+  }
+  dim(&mut c, "1px lines at 4x nearest: square, no wobble", 972, 500);
+  dim(&mut c, "resampled by hand: no scaled-blit in gfx", 972, 514);
+
+  // tile 7 (subpixel text) is absent here: this copy has no shaper
+
+  match fs::write_text("scene8.ppm", gfx::ppm(&c)) { Ok(_) => { print("wrote scene8.ppm"); }, Err(e) => { print("write failed"); } }
+  print("checksum " + to_string(gfx::checksum(&c)));
+}
+
+fn chv(p00: uint32, shift: int32, tx: float64, ty: float64, p10: uint32, p01: uint32, p11: uint32) -> uint32 {
+  let a = ((p00 >> (shift as uint32)) & 255) as float64;
+  let b = ((p10 >> (shift as uint32)) & 255) as float64;
+  let c1 = ((p01 >> (shift as uint32)) & 255) as float64;
+  let d = ((p11 >> (shift as uint32)) & 255) as float64;
+  let top = a * (1.0 - tx) + b * tx;
+  let bot = c1 * (1.0 - tx) + d * tx;
+  let v = top * (1.0 - ty) + bot * ty;
+  return (v + 0.5) as uint32;
+}

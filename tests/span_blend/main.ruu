@@ -1,0 +1,43 @@
+// span_blend: the same colour at the same alpha, drawn once as a span (a rect fill) and once as a
+// path (a disc), must land on the same pixel. One canvas, one blend rule.
+//
+// A translucent rect takes gfx::blend_span -> the C seam (ruu_gfx_fb_blend_span). A disc takes
+// plot -> gfx::blend, which mixes in linear light. The disc's centre pixel is fully covered, so its
+// coverage is the alpha exactly: any difference here is the two blends mixing in different spaces,
+// not coverage.
+//
+// The disc's value is the REFERENCE and is printed at four alphas, so the test can pin the
+// direction: the span must move to the path's value, never the path to the span's. Over black with
+// rgba(200,120,40,64/128/192/255) the reference reads (106,61,16) / (147,87,26) / (176,105,34) /
+// (200,120,40).
+//
+// ONE CANVAS for the whole sweep, cleared between steps: a second new_canvas is refused by name in
+// this copy, and a harness that makes a canvas per case stops there.
+import gfx;
+
+fn main() {
+  var c = gfx::new_canvas(64, 64);
+  var bad: int64 = 0;
+  var checked: int64 = 0;
+  var first_bad: int64 = 0 - 1;
+  var a: int64 = 1;
+  while a < 256 {
+    gfx::fill_rect(&mut c, 0, 0, 64, 64, gfx::rgba(0, 0, 0, 255));
+    let col = gfx::rgba(200, 120, 40, a as uint32);
+    gfx::fill_rect(&mut c, 2, 20, 28, 9, col);
+    gfx::fill_circle(&mut c, 46, 24, 9, col);
+    let pr = gfx::px_get(&c, 12, 24);
+    let pd = gfx::px_get(&c, 46, 24);
+    checked += 1;
+    if pr != pd {
+      bad += 1;
+      if first_bad < 0 { first_bad = a; print("mismatch a=" + to_string(a) + " span=" + to_string(pr) + " path=" + to_string(pd)); }
+    }
+    if a == 64 || a == 128 || a == 192 || a == 255 {
+      print("ref a=" + to_string(a) + " " + to_string(pd));
+    }
+    a += 1;
+  }
+  print("checked " + to_string(checked) + " bad " + to_string(bad) + " first " + to_string(first_bad));
+  if bad == 0 { print("SPAN-OK"); } else { print("SPAN-BAD"); }
+}

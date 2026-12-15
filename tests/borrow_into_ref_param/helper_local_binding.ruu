@@ -1,0 +1,13 @@
+// THE SECOND PATH INTO A CONTAINER: the borrow is bound to a local before it is handed on. The fixed
+// point summarises what a function stores from its PARAMETERS, and here the value stored is `b`, a
+// local, so a summary without provenance says nothing about parameter 1 and the shape compiles.
+struct P { n: int32 }
+fn put(o: &mut Vec<&P>, r: &P) { o.push(r); }
+fn helper(o: &mut Vec<&P>, p: &P) { let b: &P = p; put(o, b); }
+fn outer(p: P, o: &mut Vec<&P>) { helper(o, &p); }
+fn main() {
+  var v: Vec<&P> = Vec::new();
+  let q = P { n: 41 };
+  outer(q, &mut v);
+  print(to_string(v[0].n));
+}
