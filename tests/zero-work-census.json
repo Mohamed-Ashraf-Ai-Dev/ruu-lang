@@ -18,7 +18,8 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 7,
     "note": "1 of 7 for-of loops wrapped; the rest are unguarded and the count does not cover them"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/aab_options.test.js",
@@ -28,7 +29,8 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 6,
     "note": "1 of 6 for-of loops wrapped; the rest are unguarded and the count does not cover them"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/android_dex.test.js",
@@ -38,7 +40,8 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 1,
     "note": "every for-of in this file is wrapped"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/android_manifest_permissions.test.js",
@@ -48,7 +51,8 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 5,
     "note": "1 of 5 for-of loops wrapped; the rest are unguarded and the count does not cover them"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/android_no_emutls.test.js",
@@ -58,32 +62,38 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 1,
     "note": "every for-of in this file is wrapped"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/arabic_hb.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 2, \"pass\": 2, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 2, \"pass\": 2, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/arabic_ink.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/bignum.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 6, \"pass\": 4, \"fail\": 0, \"skipped\": 2} -> mutated {\"tests\": 6, \"pass\": 2, \"fail\": 2, \"skipped\": 2} (turns red)"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 6, \"pass\": 4, \"fail\": 0, \"skipped\": 2} -> mutated {\"tests\": 6, \"pass\": 2, \"fail\": 2, \"skipped\": 2} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/bounds_extra.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}",
+   "category": "proved silent"
   },
   {
    "path": "tests/build_modes.test.js",
    "status": "no_emptyable_loop_found",
-   "evidence": "the static rule flagged the file, but no loop collection could be emptied by either mutator; not proof of safety"
+   "evidence": "the static rule flagged the file, but no loop collection could be emptied by either mutator; not proof of safety",
+   "category": "unproven - no emptyable loop"
   },
   {
    "path": "tests/call_screen_manifest.test.js",
@@ -93,7 +103,8 @@
     "collections_wrapped": 0,
     "for_of_loops_in_file": 1,
     "note": "0 of 1 for-of loops wrapped; the rest are unguarded and the count does not cover them"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/ci_tag_gate.test.js",
@@ -103,12 +114,14 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 2,
     "note": "1 of 2 for-of loops wrapped; the rest are unguarded and the count does not cover them"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/cli_flags.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 3, \"pass\": 3, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 3, \"pass\": 3, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 3, \"pass\": 3, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 3, \"pass\": 3, \"fail\": 0, \"skipped\": 0}",
+   "category": "proved silent"
   },
   {
    "path": "tests/cli_run.test.js",
@@ -118,32 +131,38 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 1,
     "note": "every for-of in this file is wrapped"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/colls_iter_bounds.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 20, \"pass\": 20, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 20, \"pass\": 20, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}",
+   "category": "proved silent"
   },
   {
    "path": "tests/colls_iter_more.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}",
+   "category": "proved silent"
   },
   {
    "path": "tests/colls_numeric.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}",
+   "category": "proved silent"
   },
   {
    "path": "tests/conformance-sweep.test.js",
    "status": "no_emptyable_loop_found",
-   "evidence": "the static rule flagged the file, but no loop collection could be emptied by either mutator; not proof of safety"
+   "evidence": "the static rule flagged the file, but no loop collection could be emptied by either mutator; not proof of safety",
+   "category": "unproven - no emptyable loop"
   },
   {
    "path": "tests/contract_name_matrix.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}",
+   "category": "proved silent"
   },
   {
    "path": "tests/crypto.test.js",
@@ -153,7 +172,8 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 6,
     "note": "1 of 6 for-of loops wrapped; the rest are unguarded and the count does not cover them"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/debugfont_glyphs.test.js",
@@ -163,12 +183,14 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 1,
     "note": "every for-of in this file is wrapped"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/device_front_guard.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 12, \"pass\": 12, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 12, \"pass\": 11, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 12, \"pass\": 12, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 12, \"pass\": 11, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/device_gate.test.js",
@@ -178,22 +200,26 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 2,
     "note": "1 of 2 for-of loops wrapped; the rest are unguarded and the count does not cover them"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/dispatcher_enumeration.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/extern_callbacks_scalar.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 22, \"pass\": 14, \"fail\": 0, \"skipped\": 8} -> mutated {\"tests\": 22, \"pass\": 14, \"fail\": 0, \"skipped\": 8}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 22, \"pass\": 14, \"fail\": 0, \"skipped\": 8} -> mutated {\"tests\": 22, \"pass\": 14, \"fail\": 0, \"skipped\": 8}",
+   "category": "proved silent"
   },
   {
    "path": "tests/fmath_bounds.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 8, \"pass\": 8, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 8, \"pass\": 8, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}",
+   "category": "proved silent"
   },
   {
    "path": "tests/fmt_idempotent.test.js",
@@ -203,7 +229,8 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 1,
     "note": "every for-of in this file is wrapped"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/fontdraw_atlas.test.js",
@@ -213,27 +240,32 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 1,
     "note": "every for-of in this file is wrapped"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/fs_list_meta.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 5, \"pass\": 3, \"fail\": 0, \"skipped\": 2} -> mutated {\"tests\": 5, \"pass\": 1, \"fail\": 2, \"skipped\": 2} (turns red)"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 5, \"pass\": 3, \"fail\": 0, \"skipped\": 2} -> mutated {\"tests\": 5, \"pass\": 1, \"fail\": 2, \"skipped\": 2} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/game_collide.test.js",
    "status": "not_finished",
-   "evidence": "did not finish inside the cap used; game_collide costs 146.3 s in tools/test-lane-weights.json, so any cap under that cannot sweep it. Unknown, not exempt."
+   "evidence": "did not finish inside the cap used; game_collide costs 146.3 s in tools/test-lane-weights.json, so any cap under that cannot sweep it. Unknown, not exempt.",
+   "category": "unproven - not finished"
   },
   {
    "path": "tests/gfx-backends.test.js",
    "status": "no_emptyable_loop_found",
-   "evidence": "no loop collection could be emptied by either mutator; not proof of safety"
+   "evidence": "no loop collection could be emptied by either mutator; not proof of safety",
+   "category": "unproven - no emptyable loop"
   },
   {
    "path": "tests/gfx_copies.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 3 collection(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 3, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 3 collection(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 3, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/gfx_wasm_apps.test.js",
@@ -243,32 +275,38 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 7,
     "note": "1 of 7 for-of loops wrapped; the rest are unguarded and the count does not cover them"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/gl.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/ir.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 2 collection(s): baseline {\"tests\": 15, \"pass\": 15, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 2 collection(s): baseline {\"tests\": 15, \"pass\": 15, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/iter_adapters.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}",
+   "category": "proved silent"
   },
   {
    "path": "tests/kitfont_coverage.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 3, \"pass\": 3, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 3, \"pass\": 3, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/leak_zero.test.js",
    "status": "proved_silent",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 3, \"pass\": 0, \"fail\": 0, \"skipped\": 3} -> mutated {\"tests\": 3, \"pass\": 0, \"fail\": 0, \"skipped\": 3}"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 3, \"pass\": 0, \"fail\": 0, \"skipped\": 3} -> mutated {\"tests\": 3, \"pass\": 0, \"fail\": 0, \"skipped\": 3}",
+   "category": "proved silent"
   },
   {
    "path": "tests/no_network_imports.test.js",
@@ -278,7 +316,8 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 2,
     "note": "1 of 2 for-of loops wrapped; the rest are unguarded and the count does not cover them"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/os_args.test.js",
@@ -288,12 +327,14 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 4,
     "note": "1 of 4 for-of loops wrapped; the rest are unguarded and the count does not cover them"
-   }
+   },
+   "category": "proved silent"
   },
   {
    "path": "tests/os_platform.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 7, \"pass\": 7, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 7, \"pass\": 7, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/package.test.js",
@@ -303,97 +344,116 @@
     "collections_wrapped": 1,
     "for_of_loops_in_file": 1,
     "note": "every for-of in this file is wrapped"
-   }
+   },
+   "category": "proved unable"
   },
   {
    "path": "tests/ports.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 2 collection(s): baseline {\"tests\": 3, \"pass\": 3, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 3, \"pass\": 2, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 2 collection(s): baseline {\"tests\": 3, \"pass\": 3, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 3, \"pass\": 2, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/result_payload_safety.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s): baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/runtime_includes.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 2, \"pass\": 2, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 2, \"pass\": 1, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 2, \"pass\": 2, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 2, \"pass\": 1, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/shape_corpus.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 5, \"pass\": 5, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 5, \"pass\": 5, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/shape_split.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 5, \"pass\": 5, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 5, \"pass\": 5, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/slot_collision.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 2, \"pass\": 2, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 2, \"pass\": 2, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/sqlite_shim_abi.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/stack_slots_native.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 20, \"pass\": 20, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 20, \"pass\": 20, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/std_llvm.test.js",
    "status": "not_finished",
-   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt",
+   "category": "unproven - not finished"
   },
   {
    "path": "tests/stdruu_ext.test.js",
    "status": "not_finished",
-   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt",
+   "category": "unproven - not finished"
   },
   {
    "path": "tests/string_hash.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/string_passthrough.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/string_return_owner.test.js",
    "status": "not_finished",
-   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt",
+   "category": "unproven - not finished"
   },
   {
    "path": "tests/vec_drop.test.js",
    "status": "not_finished",
-   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt",
+   "category": "unproven - not finished"
   },
   {
    "path": "tests/vendor_source_lists.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/wasm_refusals.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/widget_resources.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 6, \"pass\": 4, \"fail\": 2, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 6, \"pass\": 4, \"fail\": 2, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   },
   {
    "path": "tests/width_cache.test.js",
    "status": "proved_unable",
-   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 2, \"pass\": 2, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 2, \"pass\": 2, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
+   "category": "proved unable"
   }
  ],
  "requirement": "Every path in this file must report a case count (or a nothingToCount exemption with a reason). A status here is what the census knows about the file, NOT an exemption: not_finished, never_attempted and no_emptyable_loop_found are unknown, and unknown is a reason to finish the run, not to skip the file.",
@@ -428,5 +488,14 @@
    }
   ]
  },
- "swept": "27 of 60 candidates walked"
+ "swept": "27 of 60 candidates walked",
+ "coverage": {
+  "proved silent": 26,
+  "proved unable": 26,
+  "unproven - no emptyable loop": 3,
+  "unproven - not finished": 5,
+  "headline": "52 of 60 proved (26 silent, 26 unable)",
+  "rule": "The headline counts only the two proved categories. A suite the mutator cannot empty is neither proved safe nor proved unable: it is unproven, and it is a gap in the instrument rather than an exemption. Folding it into the proved total would let a reader take the number as coverage when part of it is a hole."
+ },
+ "least_comfortable": "gfx-backends is the suite where the unproven answer costs most: it has gone red in CI twice this week for real reasons, and the sweep cannot say whether it can pass with zero work because its for-of loops iterate literals and inside expressions. That is a mutator gap, not an exemption."
 }
