@@ -1,0 +1,17 @@
+import screen;
+
+// The soft keyboard is an inset of the surface, not a thing drawn over it: when the keyboard comes
+// up the wrapper publishes a shorter surface and a bottom inset, and a program lays out again with
+// screen::area() and keeps its field clear with screen::insets(). This is the reading side of that;
+// the wrapper's publishing side is MainActivity.setupInsets.
+fn main() {
+  let a = screen::area();
+  let i = screen::insets();
+  print("area=" + to_string(a.w) + "x" + to_string(a.h));
+  print("insets=" + to_string(i.l) + "," + to_string(i.t) + "," + to_string(i.r) + "," + to_string(i.b));
+  let p = screen::poll();
+  match p {
+    some(v) => { print("poll=" + to_string(v.w) + "x" + to_string(v.h)); }
+    none => { print("poll=none"); }
+  }
+}
