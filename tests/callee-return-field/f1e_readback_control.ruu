@@ -1,0 +1,25 @@
+// THE NEGATIVE CONTROL for the read-back: the same program with the expected value deliberately wrong.
+// If the comparison could not fail, `bad 0` above would prove nothing.
+//   n=2,000: readback 2000 bad 2000      n=4,000: readback 4000 bad 4000
+// Every iteration fails, which is what a working assertion looks like when the answer is wrong.
+struct Inner { a: int64, s: string }
+struct Outer { inner: Inner }
+fn mk(i: int64) -> Inner {
+  let o = Outer { inner: Inner { a: i, s: to_string(i) + "-owned" } };
+  return o.inner;
+}
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var bad: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    let g = mk(i);
+    let want = to_string(i) + "-WRONG";
+    if g.s != want { bad = bad + 1; }
+    if g.a != i { bad = bad + 1; }
+    i = i + 1;
+  }
+  print("readback " + to_string(n) + " bad " + to_string(bad));
+  return core::ok(());
+}
