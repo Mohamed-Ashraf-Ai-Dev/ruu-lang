@@ -3,11 +3,10 @@
  "rule": "A suite NOT in this list is exempt by a rule, not by a list: it has no collection to iterate, so it has no zero-iteration pass to report. The census found these 60 from 570 suite files (tests/*.test.js): 98 have a for-of loop inside a test over a runtime-derived collection, and 60 of those have no assertion that the collection was non-empty.",
  "how": "Each status comes from a run, not from reading the source: the suite ran unchanged, then again with the collections it iterates emptied - at the loop when the collection was written inline, at the binding when the loop named a constant - and the two results were compared. A suite is proved_silent only when emptying its collections left it green; proved_unable when emptying turned it red.",
  "statuses": {
-  "never_attempted": 13,
   "no_emptyable_loop_found": 2,
-  "not_finished": 18,
-  "proved_silent": 19,
-  "proved_unable": 8
+  "not_finished": 10,
+  "proved_silent": 25,
+  "proved_unable": 23
  },
  "total": 60,
  "entries": [
@@ -63,13 +62,13 @@
   },
   {
    "path": "tests/arabic_hb.test.js",
-   "status": "not_finished",
-   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (2 tests 2 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
+   "status": "proved_unable",
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 2, \"pass\": 2, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/arabic_ink.test.js",
-   "status": "not_finished",
-   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (1 test 1 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/bignum.test.js",
@@ -78,8 +77,8 @@
   },
   {
    "path": "tests/bounds_extra.test.js",
-   "status": "not_finished",
-   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (4 tests 4 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
+   "status": "proved_silent",
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
   },
   {
    "path": "tests/build_modes.test.js",
@@ -123,18 +122,18 @@
   },
   {
    "path": "tests/colls_iter_bounds.test.js",
-   "status": "not_finished",
-   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+   "status": "proved_silent",
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 20, \"pass\": 20, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
   },
   {
    "path": "tests/colls_iter_more.test.js",
-   "status": "not_finished",
-   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (4 tests 4 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
   },
   {
    "path": "tests/colls_numeric.test.js",
-   "status": "not_finished",
-   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (4 tests 4 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
+   "status": "proved_silent",
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
   },
   {
    "path": "tests/conformance-sweep.test.js",
@@ -143,8 +142,8 @@
   },
   {
    "path": "tests/contract_name_matrix.test.js",
-   "status": "not_finished",
-   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (6 tests 6 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
   },
   {
    "path": "tests/crypto.test.js",
@@ -193,8 +192,8 @@
   },
   {
    "path": "tests/fmath_bounds.test.js",
-   "status": "not_finished",
-   "evidence": "did not finish inside the 22 s cap used to check it, with or without the toolchain; unknown, not exempt"
+   "status": "proved_silent",
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 8, \"pass\": 8, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
   },
   {
    "path": "tests/fmt_idempotent.test.js",
@@ -224,7 +223,7 @@
   {
    "path": "tests/game_collide.test.js",
    "status": "not_finished",
-   "evidence": "did not finish inside the 22 s cap used to check it, with or without the toolchain; unknown, not exempt"
+   "evidence": "ran under an asserted zig 0.17.1 toolchain and did not finish inside a 45 s cap; unknown, not exempt"
   },
   {
    "path": "tests/gfx-backends.test.js",
@@ -263,8 +262,8 @@
   },
   {
    "path": "tests/kitfont_coverage.test.js",
-   "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep"
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 3, \"pass\": 3, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/leak_zero.test.js",
@@ -293,13 +292,13 @@
   },
   {
    "path": "tests/os_platform.test.js",
-   "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep"
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 7, \"pass\": 7, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/package.test.js",
-   "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep",
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 15, \"pass\": 15, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)",
    "adopted": {
     "collections_wrapped": 1,
     "for_of_loops_in_file": 1,
@@ -318,13 +317,13 @@
   },
   {
    "path": "tests/runtime_includes.test.js",
-   "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep"
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 2, \"pass\": 2, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 2, \"pass\": 1, \"fail\": 1, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/shape_corpus.test.js",
-   "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep"
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 5, \"pass\": 5, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/shape_split.test.js",
@@ -338,13 +337,13 @@
   },
   {
    "path": "tests/sqlite_shim_abi.test.js",
-   "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep"
+   "status": "proved_unable",
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/stack_slots_native.test.js",
-   "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep"
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 20, \"pass\": 20, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/std_llvm.test.js",
@@ -358,13 +357,13 @@
   },
   {
    "path": "tests/string_hash.test.js",
-   "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep"
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/string_passthrough.test.js",
-   "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep"
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/string_return_owner.test.js",
@@ -378,23 +377,23 @@
   },
   {
    "path": "tests/vendor_source_lists.test.js",
-   "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep"
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/wasm_refusals.test.js",
-   "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep"
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/widget_resources.test.js",
-   "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep"
+   "status": "proved_unable",
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 6, \"pass\": 4, \"fail\": 2, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/width_cache.test.js",
-   "status": "never_attempted",
-   "evidence": "no run completed for this file in the sweep"
+   "status": "proved_unable",
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 2, \"pass\": 2, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
   }
  ],
  "requirement": "Every path in this file must report a case count (or a nothingToCount exemption with a reason). A status here is what the census knows about the file, NOT an exemption: not_finished, never_attempted and no_emptyable_loop_found are unknown, and unknown is a reason to finish the run, not to skip the file.",
