@@ -139,21 +139,33 @@ what a checkout gives you with one more step:
 cd ruu-lang
 npm pack --pack-destination /tmp/pk
 npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.3.tgz
-export PATH="/tmp/prefix/bin:$PATH"
-cd /tmp && ruu --version
+cd /tmp && PATH="/tmp/prefix/bin:$PATH" ruu --version
 ```
 
-```console illustrative
+```console needs=checkout
 $ npm pack --pack-destination /tmp/pk
+...
 ruu-lang-1.0.3.tgz
+$ echo $?
+0
 $ npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.3.tgz
-added 1 package in 3s
-$ cd /tmp && ruu --version
-ruu 1.0.3 (build 1.0.0-235a777)
-$ ruu run /tmp/prefix/lib/node_modules/ruu-lang/examples/fib.ruu
+...
+$ echo $?
+0
+$ cd /tmp && PATH="/tmp/prefix/bin:$PATH" ruu --version
+ruu 1.0.3 (build ...)
+$ cd /tmp && PATH="/tmp/prefix/bin:$PATH" ruu run /tmp/prefix/lib/node_modules/ruu-lang/examples/fib.ruu
 55
 2880067194370816120
 ```
+
+This block is executed rather than illustrated, which is the point of it: `npm pack` runs in the tree,
+the install names the file the page says it wrote, and the version line comes from the installed copy.
+If the page ever names a tarball npm does not write, the install fails with ENOENT naming the file, on
+the pull request that changed the version, instead of surviving three releases. The `...` lines are
+npm's notices, which vary by npm version and are left out on purpose; the tarball name and the
+`ruu <version> (build ...)` line are pinned. Each `$` line is its own shell, which is why `PATH` is set
+on the command rather than exported above it.
 
 The package is self-locating: the standard library, the docs and the examples are found next to
 the installed `lib/`, not next to your working directory, which is why `ruu` works from `/tmp`.
