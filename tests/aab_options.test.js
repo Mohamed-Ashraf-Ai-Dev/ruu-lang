@@ -206,12 +206,17 @@ test('the opt-in application attributes reach both outputs', async () => {
   assert.equal(attrOf(fromBundle, 'windowSoftInputMode').resId, 0x0101022b);
 });
 
-test('an attribute nobody asked for is in neither output, and --no-allow-backup says so out loud', async () => {
+test('allowBackup is false when nobody asked, the other opt-ins are absent, and --no-allow-backup says so out loud', async () => {
   const p = project();
   const plain = await build(p, { type: 'release-aab' });
   const plainEls = flatten(readProtoManifest(aabFiles(plain).get('base/manifest/AndroidManifest.xml')));
   const plainApp = plainEls.find((e) => e.name === 'application');
-  assert.equal(attrOf(plainApp, 'allowBackup'), undefined, 'the platform default stands when nothing is asked');
+  // allowBackup used to be left out here, so the platform default (true) stood. The wrapper writes
+  // what a program typed into kbd_text.txt in its own files directory, which meant every project
+  // that said nothing about backup was shipping its users' keystrokes to their next phone. So the
+  // default is now false, written rather than left to the platform, and asking for true still gets
+  // true (the test above). The other two opt-ins are still absent when nobody asks for them.
+  assert.equal(attrOf(plainApp, 'allowBackup').bool, false, 'backup is off unless the project asks for it');
   assert.equal(attrOf(plainApp, 'largeHeap'), undefined);
   assert.equal(attrOf(plainApp, 'windowSoftInputMode'), undefined);
   const off = await build(p, { allowBackup: false, type: 'release-aab' });
