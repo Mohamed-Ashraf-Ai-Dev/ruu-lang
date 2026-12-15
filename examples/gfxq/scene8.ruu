@@ -37,17 +37,20 @@
 //   removed a whole column and introduced no partial one, which is also the proof that a fractional
 //   clip edge cannot be expressed yet (that is the fractional-clip patch, not this scene).
 //   tests/clip_cases/clip.ruu prints both columns.
-// 5 SCALE 3x - that nearest and linear magnification differ exactly where they should, counted over
-//   the two 36x36 blocks at (510,390) and (760,390): nearest holds 2 distinct values (0 and 255) and
-//   linear holds 8 - 0, 28, 57, 85, 113, 142, 170, 255 - with 212 of the 1296 pixels neither black
-//   nor white, so the gradient is a sixth of the block in eight levels rather than a smooth ramp.
-//   Both are written through px_set because gfx has no scaled blit to call, and the resampler ROUNDS
-//   (v + 0.5) rather than truncating: a truncated copy reads 84, 141, 56 and 169 instead of 85, 142,
-//   57 and 170 and differs on 104 of the 1296 pixels, which is the hour this sentence saves.
-// 6 SCALED IMAGE AT 4x - that a 1px line survives 4x magnification as a 4px band with no wobble and
-//   no row doubled twice, which is the failure a naive integer scale produces. Counted over the 160x80
-//   block at (990,400): exactly 2 values, the horizontal line occupying rows 432-435 and the vertical
-//   one columns 1070-1073, four rows and four columns with nothing doubled and nothing half-covered.
+// 5 SCALE 3x - that the ENGINE's two magnifications differ exactly where they should, counted over the
+//   two 36x36 blocks at (510,390) and (760,390): blit_scaled holds 2 distinct values (0 and 255) with
+//   nothing intermediate, and blit_scaled_filtered holds 8 - 0, 94, 130, 156, 178, 197, 213, 255 - with
+//   220 of the 1296 pixels neither black nor white. Those filtered values are the linear-light ones:
+//   an encoded-space interpolation of the same source gives 0, 28, 57, 85, 113, 142, 170, 255 with 212
+//   intermediate, which is what this tile showed while it carried its own sampling loop, and the
+//   difference is the 52-level-dark error the module's blend comment records. The tile calls the
+//   engine now, so it is a statement about the renderer rather than about the test's arithmetic.
+// 6 SCALED IMAGE AT 4x - that a 1px line survives 4x magnification by the ENGINE's blit_scaled as a
+//   4px band with no wobble and no row doubled twice, which is the failure a naive integer scale
+//   produces. Counted over the 160x80 block at (990,400): exactly 2 values, the horizontal line
+//   occupying rows 432-435 and the vertical one columns 1070-1073, four rows and four columns with
+//   nothing doubled and nothing half-covered. These numbers did not move when the tile stopped
+//   sampling by hand and started calling the engine, which is what an integer nearest scale should do.
 // 7 SUBPIXEL TEXT - that the pen's fraction reaches the rasteriser and the picture moves by it: one
 //   "H" at 26px drawn at x + 0, 64, 128 and 192/256 has an x centroid of 48.9315, 49.2155, 49.4469
 //   and 49.6915 px - 0.760 px over a requested 0.75, monotone - and a coverage mass of 287.43,
@@ -168,54 +171,26 @@ fn main() {
   gfx::line(&mut c, 241, 400, 241, 560, gfx::rgb(255, 90, 90));
   dim(&mut c, "x=240 and x=241: no half step exists", 330, 400);
 
-  // 5 SCALE 3x, nearest against linear
+  // 5 SCALE 3x, nearest against linear - THROUGH THE ENGINE
   frame(&mut c, 490, 340, 450, 300);
   label(&mut c, "5  SCALE 3x NEAREST vs LINEAR", 502, 352);
-  var px: int32 = 0;
-  while px < 12 {
-    var py: int32 = 0;
-    while py < 12 {
-      let v = src12(px, py);
-      var n: int32 = 0;
-      while n < 3 {
-        var m: int32 = 0;
-        while m < 3 {
-          gfx::px_set(&mut c, 510 + px * 3 + n, 390 + py * 3 + m, v);
-          m += 1;
-        }
-        n += 1;
-      }
-      var n2: int32 = 0;
-      while n2 < 3 {
-        var m2: int32 = 0;
-        while m2 < 3 {
-          var fx = (px as float64) + ((m2 as float64) + 0.5) / 3.0 - 0.5;
-          var fy = (py as float64) + ((n2 as float64) + 0.5) / 3.0 - 0.5;
-          if fx < 0.0 { fx = 0.0; } if fy < 0.0 { fy = 0.0; }
-          if fx > 10.0 { fx = 10.0; } if fy > 10.0 { fy = 10.0; }
-          let x0 = fx as int32; let y0 = fy as int32;
-          let tx = fx - (x0 as float64);
-          let ty = fy - (y0 as float64);
-          let p00 = src12(x0, y0); let p10 = src12(x0 + 1, y0);
-          let p01 = src12(x0, y0 + 1); let p11 = src12(x0 + 1, y0 + 1);
-          let rr = chv(p00, 24, tx, ty, p10, p01, p11);
-          let gg = chv(p00, 16, tx, ty, p10, p01, p11);
-          let bb = chv(p00, 8, tx, ty, p10, p01, p11);
-          gfx::px_set(&mut c, 760 + px * 3 + m2, 390 + py * 3 + n2, gfx::rgba(rr, gg, bb, 255));
-          m2 += 1;
-        }
-        n2 += 1;
-      }
-      py += 1;
-    }
-    px += 1;
+  // The 12x12 source, drawn once into the corner of this canvas because blit_scaled reads the canvas
+  // it writes to. The two magnifications are the engine's, not this file's: a sampling loop here
+  // would be measuring the test, which is what this tile did until the transform path landed.
+  var sx0: int32 = 0;
+  while sx0 < 12 {
+    var sy0: int32 = 0;
+    while sy0 < 12 { gfx::px_set(&mut c, 1400 + sx0, 980 + sy0, src12(sx0, sy0)); sy0 += 1; }
+    sx0 += 1;
   }
-  dim(&mut c, "nearest 3x", 510, 428);
-  dim(&mut c, "linear 3x", 760, 428);
-  dim(&mut c, "NO rotate primitive in gfx:", 502, 560);
-  dim(&mut c, "rotation cannot be shown yet", 502, 574);
+  gfx::blit_scaled(&mut c, 1400, 980, 12, 12, 510, 390, 36, 36);
+  gfx::blit_scaled_filtered(&mut c, 1400, 980, 12, 12, 760, 390, 36, 36);
+  dim(&mut c, "nearest 3x: blit_scaled", 510, 428);
+  dim(&mut c, "linear 3x: blit_scaled_filtered", 760, 428);
+  dim(&mut c, "rotate_region exists; 16.16 cos/sin", 502, 560);
+  dim(&mut c, "from the caller, no tile yet", 502, 574);
 
-  // 6 SCALED IMAGE AT 4x
+  // 6 SCALED IMAGE AT 4x - THROUGH THE ENGINE
   frame(&mut c, 960, 340, 460, 300);
   label(&mut c, "6  SCALED IMAGE AT 4x", 972, 352);
   var sx: int32 = 0;
@@ -225,21 +200,14 @@ fn main() {
       var v = gfx::rgb(0, 0, 0);
       if sy == 8 { v = gfx::rgb(255, 255, 255); }
       if sx == 20 { v = gfx::rgb(255, 255, 255); }
-      var n: int32 = 0;
-      while n < 4 {
-        var m: int32 = 0;
-        while m < 4 {
-          gfx::px_set(&mut c, 990 + sx * 4 + m, 400 + sy * 4 + n, v);
-          m += 1;
-        }
-        n += 1;
-      }
+      gfx::px_set(&mut c, 1400 + sx, 940 + sy, v);
       sy += 1;
     }
     sx += 1;
   }
-  dim(&mut c, "1px lines at 4x nearest: square, no wobble", 972, 500);
-  dim(&mut c, "resampled by hand: no scaled-blit in gfx", 972, 514);
+  gfx::blit_scaled(&mut c, 1400, 940, 40, 20, 990, 400, 160, 80);
+  dim(&mut c, "1px lines at 4x, blit_scaled: square, no wobble", 972, 500);
+  dim(&mut c, "the engine scales; nothing is resampled by hand", 972, 514);
 
   // 7 SUBPIXEL TEXT
   frame(&mut c, 20, 660, 1400, 320);
