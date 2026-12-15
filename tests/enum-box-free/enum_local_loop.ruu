@@ -1,3 +1,21 @@
+// An enum local WITH A PAYLOAD bound, matched and dropped in a loop - the evidence for the enum-local
+// box free, which no subject line can carry. Measured 15 Dec on fix/free-list-union, host x86_64,
+// llvm, mtrack_live built from this tree, n=2,000 and n=4,000:
+//   with 4ab0ef15 (this branch): 7 blocks / 4,226 B FLAT at both sizes, acc 1999000 / acc 7998000
+//   without the rule (#203 head, same fixtures): 1.00 block / 16.00 B per iteration LEAKED
+// The FLAT side is the one re-measured on this branch head today and it reads 4,226 in every
+// allocator environment tried. This header said 4,220 until this commit; that figure is not
+// reproducible here and the correction is 4,220 -> 4,226, nothing else moved. The repo lane read
+// 4,226 independently on the merged head, so the two harnesses now agree digit for digit.
+// RUN IT RIGHT - and what a run that never ran looks like.
+//   build  node bin/ruu.js build --cap=args tests/enum-box-free/enum_local_loop.ruu --backend=llvm --out=<dir>
+//          --cap=args IS REQUIRED. The program takes its iteration count from os::args(). Built without
+//          it, the binary prints `os::args needs the capability ... rebuild with --cap=args` and exits 1
+//          BEFORE the loop body runs. A block count taken from that run is the runtime's startup
+//          allocation and says nothing about this fixture - 1 block / 288 B is exactly that shape.
+//          A REFUSAL IS NOT A MEASUREMENT: read the exit status and the `acc` line before the number.
+//   run    LD_PRELOAD=<mtrack_live built from this tree> MALLOC_CHECK_=3 MALLOC_PERTURB_=170 <dir>/program <n>
+//   expect exit 0, a line `acc <n>`, and a `LIVE total=...` line from the counter.
 // An enum local bound, matched and dropped in a loop - the evidence for the enum-local box free, which
 // no subject line can carry. Measured 15 Dec, host x86_64, llvm, mtrack_live, MALLOC_CHECK_=3,
 // MALLOC_PERTURB_=170, at n=2,000 and n=4,000:
