@@ -1,28 +1,22 @@
-// The scale instrument: tile 5's 12x12 diagonal magnified 3x two ways, with the number of distinct
-// values each way printed. tests/scale_resample.test.js asserts them; the tile's sentence now carries
-// them instead of the word "gradient".
+// Tiles 5 and 6 THROUGH THE ENGINE: blit_scaled and blit_scaled_filtered, the operations the scene
+// now calls. This file used to carry its own sampling loops, which meant the tiles were measuring the
+// test's arithmetic and px_set's coverage rather than a renderer.
+//
+// The filtered values are the interesting ones: an encoded-space interpolation of black and white
+// gives 0, 28, 57, 85, 113, 142, 170, 255; the engine gives 0, 94, 130, 156, 178, 197, 213, 255
+// because it mixes in LINEAR LIGHT like every other blend in the module.
 import gfx;
 
 fn src12(x: int32, y: int32) -> uint32 {
   if x == y { return gfx::rgb(255, 255, 255); }
   return gfx::rgb(0, 0, 0);
 }
-fn chv(p00: uint32, shift: int32, tx: float64, ty: float64, p10: uint32, p01: uint32, p11: uint32) -> uint32 {
-  let a = ((p00 >> (shift as uint32)) & 255) as float64;
-  let b = ((p10 >> (shift as uint32)) & 255) as float64;
-  let c1 = ((p01 >> (shift as uint32)) & 255) as float64;
-  let d = ((p11 >> (shift as uint32)) & 255) as float64;
-  let top = a * (1.0 - tx) + b * tx;
-  let bot = c1 * (1.0 - tx) + d * tx;
-  let v = top * (1.0 - ty) + bot * ty;
-  return (v + 0.5) as uint32;
-}
-fn distinct(c: &gfx::Canvas, x0: int32, y0: int32) -> string {
+fn distinct_count(c: &gfx::Canvas, x0: int32, y0: int32, ww: int32, hh: int32) -> int64 {
   var seen: Vec<uint32> = Vec::new();
   var n: int32 = 0;
-  while n < 36 {
+  while n < hh {
     var m: int32 = 0;
-    while m < 36 {
+    while m < ww {
       let p = gfx::px_get(c, x0 + m, y0 + n);
       var found = false;
       var i: uint64 = 0;
@@ -32,67 +26,65 @@ fn distinct(c: &gfx::Canvas, x0: int32, y0: int32) -> string {
     }
     n += 1;
   }
-  var s = "count=" + to_string(seen.len() as int64) + " values=";
-  var i2: uint64 = 0;
-  while i2 < seen.len() { s = s + to_string((seen[i2] >> 24) as int64) + ","; i2 += 1; }
-  return s;
+  return seen.len() as int64;
 }
-fn mid(c: &gfx::Canvas, x0: int32, y0: int32) -> int64 {
-  var n: int32 = 0; var count: int64 = 0;
-  while n < 36 {
+fn stats(c: &gfx::Canvas, x0: int32, y0: int32, side: int32) -> string {
+  var seen: Vec<uint32> = Vec::new();
+  var mid: int64 = 0;
+  var n: int32 = 0;
+  while n < side {
     var m: int32 = 0;
-    while m < 36 {
-      let r = (gfx::px_get(c, x0 + m, y0 + n) >> 24) as int64;
-      if r > 0 && r < 255 { count = count + 1; }
+    while m < side {
+      let p = gfx::px_get(c, x0 + m, y0 + n);
+      let r = (p >> 24) as int64;
+      if r > 0 && r < 255 { mid = mid + 1; }
+      var found = false;
+      var i: uint64 = 0;
+      while i < seen.len() { if seen[i] == p { found = true; } i += 1; }
+      if !found { seen.push(p); }
       m += 1;
     }
     n += 1;
   }
-  return count;
+  var s = "count=" + to_string(seen.len() as int64) + " mid=" + to_string(mid) + " values=";
+  var k: uint64 = 0;
+  while k < seen.len() { s = s + to_string((seen[k] >> 24) as int64) + ","; k += 1; }
+  return s;
 }
 fn main() {
-  var c = gfx::new_canvas(600, 120);
-  var px: int32 = 0;
-  while px < 12 {
-    var py: int32 = 0;
-    while py < 12 {
-      let v = src12(px, py);
-      var n: int32 = 0;
-      while n < 3 {
-        var m: int32 = 0;
-        while m < 3 {
-          gfx::px_set(&mut c, 10 + px * 3 + n, 10 + py * 3 + m, v);
-          m += 1;
-        }
-        n += 1;
-      }
-      var n2: int32 = 0;
-      while n2 < 3 {
-        var m2: int32 = 0;
-        while m2 < 3 {
-          var fx = (px as float64) + ((m2 as float64) + 0.5) / 3.0 - 0.5;
-          var fy = (py as float64) + ((n2 as float64) + 0.5) / 3.0 - 0.5;
-          if fx < 0.0 { fx = 0.0; } if fy < 0.0 { fy = 0.0; }
-          if fx > 10.0 { fx = 10.0; } if fy > 10.0 { fy = 10.0; }
-          let x0 = fx as int32; let y0 = fy as int32;
-          let tx = fx - (x0 as float64);
-          let ty = fy - (y0 as float64);
-          let p00 = src12(x0, y0); let p10 = src12(x0 + 1, y0);
-          let p01 = src12(x0, y0 + 1); let p11 = src12(x0 + 1, y0 + 1);
-          let rr = chv(p00, 24, tx, ty, p10, p01, p11);
-          let gg = chv(p00, 16, tx, ty, p10, p01, p11);
-          let bb = chv(p00, 8, tx, ty, p10, p01, p11);
-          gfx::px_set(&mut c, 300 + px * 3 + m2, 10 + py * 3 + n2, gfx::rgba(rr, gg, bb, 255));
-          m2 += 1;
-        }
-        n2 += 1;
-      }
-      py += 1;
+  var c = gfx::new_canvas(600, 240);
+  gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+  var x: int32 = 0;
+  while x < 12 { var y: int32 = 0; while y < 12 { gfx::px_set(&mut c, 10 + x, 10 + y, src12(x, y)); y += 1; } x += 1; }
+  gfx::blit_scaled(&mut c, 10, 10, 12, 12, 100, 10, 36, 36);
+  gfx::blit_scaled_filtered(&mut c, 10, 10, 12, 12, 200, 10, 36, 36);
+  print("nearest " + stats(&c, 100, 10, 36));
+  print("filtered " + stats(&c, 200, 10, 36));
+
+  var sx: int32 = 0;
+  while sx < 40 {
+    var sy: int32 = 0;
+    while sy < 20 {
+      var v = gfx::rgb(0, 0, 0);
+      if sy == 8 { v = gfx::rgb(255, 255, 255); }
+      if sx == 20 { v = gfx::rgb(255, 255, 255); }
+      gfx::px_set(&mut c, 10 + sx, 100 + sy, v);
+      sy += 1;
     }
-    px += 1;
+    sx += 1;
   }
-  match fs::write_text("scale3x.ppm", gfx::ppm(&c)) { Ok(_) => { print("wrote"); }, Err(e) => { print("write failed"); } }
-  print("nearest " + distinct(&c, 10, 10));
-  print("linear " + distinct(&c, 300, 10));
-  print("linear_mid=" + to_string(mid(&c, 300, 10)));
+  gfx::blit_scaled(&mut c, 10, 100, 40, 20, 100, 100, 160, 80);
+  var rs = "rows=";
+  var j: int32 = 0;
+  while j < 80 {
+    if gfx::px_get(&c, 110, 100 + j) == gfx::rgb(255, 255, 255) { rs = rs + to_string(j as int64) + ","; }
+    j += 1;
+  }
+  var cs = "cols=";
+  var i2: int32 = 0;
+  while i2 < 160 {
+    if gfx::px_get(&c, 100 + i2, 105) == gfx::rgb(255, 255, 255) { cs = cs + to_string(i2 as int64) + ","; }
+    i2 += 1;
+  }
+  print("x4 " + rs + " " + cs + " distinct=" + to_string(distinct_count(&c, 100, 100, 160, 80)));
 }
