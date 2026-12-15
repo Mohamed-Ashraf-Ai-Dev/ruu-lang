@@ -2511,6 +2511,7 @@ const bin = {
   // Strict UTF-8: a byte sequence that is not valid UTF-8 is an error, not U+FFFD.
   'binary::to_utf8': safeNative((b) => {
     const buf = bytesOf(b);
+    if (buf.includes(0)) throw new BadArg('binary::nul_in_string', 'a string cannot carry a NUL byte; use bytes');
     try {
       return okRes(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf));
     } catch {
