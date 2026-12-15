@@ -11096,6 +11096,11 @@ FnGen.prototype.call = function (e) {
       throw new UnsupportedByBackend('llvm', e, `no function is compiled for '${t.fn}' (a Vec constructor or a std call this backend does not handle)`);
     }
     if (sig.cabi) return this.cCall(sig, e);
+    // A string argument this callee never keeps, and that this block built, is the caller's block:
+    // it is freed once the call returns. sig.borrowParams is computed from the callee's own body
+    // (stringParamNotKept), so "the callee cannot keep it" is proved rather than assumed, and a
+    // value the caller did not build is left alone.
+    const argFrees = [];
     const args = sig.params.map((p, i) => {
       let v = this.expr(e.args[i]);
       // Passing a plain value where the parameter is ?T wraps it as some; a concrete
@@ -11119,14 +11124,22 @@ FnGen.prototype.call = function (e) {
           v = new V('ptr', c, v.ruuTy, v.ty);
         }
       }
+      if (sig.borrowParams?.has(i) && typeName(v.ty) === 'string' && e.args[i] && e.args[i].type !== 'Path'
+          && freshStringValue(this.g, this.curFn, e.args[i], 0)) argFrees.push(v.text);
       return `${p.lty} ${v.text}`;
     }).join(', ');
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      for (const a of argFrees) this.ins(`  call void @ruu_rt_free(ptr ${a})`);
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    // The result can BE one of the arguments when the callee hands a parameter straight back, and
+    // then the block has an owner again; freeing it here would be a use after free.
+    if (passthroughParam(this.g, this.g.fnByName?.get(t.fn)) < 0) {
+      for (const a of argFrees) this.ins(`  call void @ruu_rt_free(ptr ${a})`);
+    }
     const rv = new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
     // A string this callee built belongs to the caller: every return in its body hands out a block
     // the callee built and nobody else holds (freshStringReturn), so the consumers that keep no

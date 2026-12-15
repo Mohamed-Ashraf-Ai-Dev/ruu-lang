@@ -12,7 +12,7 @@ export const SHAPES = [
   { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
   { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
-  { shape: 'stringarg', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 5, tracks: 'todo-01M9H7PR3WFTEXEYPW5Q0Z88CE', what: 'a fresh concat string passed to a function: one block per call, not one per parameter (measured by this gate at n=20000 on 0746e044: 1.00 block / 7.00 B per iteration, once the fixture built the argument at run time)' },
+  { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function: the caller built the block, the callee never keeps it (sig.borrowParams), so the call site frees it - it leaked 1.00 block / 6.00 B per iteration until that free existed' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
   // A DECLARED LEAK HAS A KIND, because a floor on a per-iteration rate is a claim that the growth
   // is linear in iterations and nothing used to say which rows that is true of. Two kinds:
