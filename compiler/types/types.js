@@ -27,7 +27,11 @@ export const opt = (inner) => ({ k: 'opt', inner });
 export const ref = (mut, inner) => ({ k: 'ref', mut, inner });
 export const array = (elem, len = null) => ({ k: 'array', elem, len });
 export const tuple = (elems) => ({ k: 'tuple', elems });
-export const fnType = (params, ret) => ({ k: 'fn', params, ret });
+// `borrows` is a Set of parameter indices the fn type promises are borrowed for the whole call (the
+// callee neither keeps nor returns them). Absent means every parameter may be kept, which is the
+// conservative reading and the one every type built without an annotation keeps.
+export const fnType = (params, ret, borrows) =>
+  borrows && borrows.length ? { k: 'fn', params, ret, borrows: new Set(borrows) } : { k: 'fn', params, ret };
 export const named = (kind, name) => ({ k: 'named', kind, name }); // kind: 'struct' | 'enum'
 // A trait object: holds any value whose type implements `name`, dispatched at run time.
 export const dynType = (name) => ({ k: 'dyn', name });

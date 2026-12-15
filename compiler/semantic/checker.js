@@ -610,7 +610,7 @@ export class Checker {
       case 'RefType': return ty.ref(t.mut, this.resolveType(t.inner));
       case 'ArrayType': return ty.array(this.resolveType(t.elem), t.len);
       case 'TupleType': return t.elems.length ? ty.tuple(t.elems.map((e) => this.resolveType(e))) : UNIT;
-      case 'FnType': return ty.fnType(t.params.map((p) => this.resolveType(p)), t.ret ? this.resolveType(t.ret) : UNIT);
+      case 'FnType': return ty.fnType(t.params.map((p) => this.resolveType(p)), t.ret ? this.resolveType(t.ret) : UNIT, t.borrows);
       case 'DynType': {
         const name = this.typeName(t.name);
         if (!this.traits.has(name)) return this.err('E0101', `unknown trait '${t.name}'${this.didYouMeanTrait(name)}`, t);
@@ -789,7 +789,7 @@ export class Checker {
     if (t.k === 'opt') return ty.opt(this.substTvar(t.inner, map, at));
     if (t.k === 'array') return ty.array(this.substTvar(t.elem, map, at), t.len);
     if (t.k === 'tuple') return ty.tuple(t.elems.map((x) => this.substTvar(x, map, at)));
-    if (t.k === 'fn') return ty.fnType(t.params.map((x) => this.substTvar(x, map, at)), this.substTvar(t.ret, map, at));
+    if (t.k === 'fn') return ty.fnType(t.params.map((x) => this.substTvar(x, map, at)), this.substTvar(t.ret, map, at), t.borrows);
     if (t.k === 'named' && t.kind === 'tvar') return map.get(t.name) ?? ERR;
     if (t.k === 'named' && t.name.includes('<') && this.hasTvar(t)) {
       const { base, args } = this.instanceParts(t);

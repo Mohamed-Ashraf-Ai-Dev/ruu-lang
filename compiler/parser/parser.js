@@ -433,13 +433,22 @@ class Parser {
     if (this.eatKw('fn')) {
       this.expectOp('(');
       const params = [];
+      const borrows = [];
       while (!this.isOp(')')) {
+        // `fn(borrow string) -> int32` promises that parameter i is borrowed for the whole call: the
+        // callee neither keeps the pointer nor hands it back, so the caller still owns the block and
+        // releases it after the call. Two tokens are required for the marker, so a type NAMED `borrow`
+        // (`fn(borrow)`) keeps exactly the meaning it had before this existed.
+        if (this.tok.kind === T.Ident && this.tok.value === 'borrow' && startsTypeTok(this.peekTok())) {
+          this.next();
+          borrows.push(params.length);
+        }
         params.push(this.type());
         if (!this.eatOp(',')) break;
       }
       this.expectOp(')');
       const ret = this.eatOp('->') ? this.type() : null;
-      return node('FnType', t, { params, ret });
+      return node('FnType', t, { params, ret, borrows });
     }
     if (this.eatKw('dyn')) {
       // `dyn Shape` is a trait object: a value of any type implementing Shape.
@@ -1037,4 +1046,13 @@ export function parseExpression(src) {
   const e = p.expr();
   if (p.tok.kind !== T.EOF) throw new ParseError(`unexpected ${p.describe()}`, p.tok);
   return e;
+}
+
+// A token that can begin a type, used to tell `fn(borrow string)` from a parameter whose type is
+// named `borrow`. The marker never changes the meaning of a program that compiled before it existed.
+function startsTypeTok(k) {
+  if (!k) return false;
+  if (k.kind === T.Ident) return true;
+  if (k.kind === T.Keyword) return k.value === 'fn' || k.value === 'dyn';
+  return k.kind === T.Op && (k.value === '&' || k.value === '[' || k.value === '(' || k.value === '?');
 }
