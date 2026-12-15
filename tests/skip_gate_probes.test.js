@@ -62,16 +62,22 @@ function withAllowlist(text, fn) {
   });
 }
 
-test('the tree carries no skip entries, and the gate says so', () => {
+test('the tree carries only the two release-procedure skip entries and no unnamed todo, and the gate says so', () => {
   const lines = readFileSync(ALLOW, 'utf8')
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#'));
   // Two classes now: a skip entry promises a missing capability and needs a probe, a todo entry names
-  // a known defect and needs the item that owns it. The skip class stays empty - every entry that was
-  // there was proven false - and the todo class is allowed but has to say what owns it.
-  assert.deepEqual(lines.filter((line) => !line.startsWith('todo ')), [],
-    'tests/skip-allowlist.txt excuses no skip: every entry that was there was proven false');
+  // a known defect and needs the item that owns it. The skip class keeps exactly two, both release
+  // procedure on INSTALL.md: a hosted runner has no network and no cache, so the build cannot run
+  // there and the verification has nothing to check. Both are printed as exemptions on every run,
+  // which is what keeps them visible. The todo class is allowed but has to say what owns it, and the
+  // gate fails an entry that outlives its todo - the tests below pin that side.
+  const skips = lines.filter((line) => !line.startsWith('todo '));
+  assert.equal(skips.length, 2, `tests/skip-allowlist.txt carries ${skips.length} skip entries, and the tree keeps two: the release build and its verification`);
+  for (const line of skips) {
+    assert.match(line, /  # capability: .+; probe: [A-Za-z0-9-]+; ci-exempt: .+/, `an entry has to name a capability, a probe and why CI cannot have it: ${line}`);
+  }
   for (const line of lines.filter((l) => l.startsWith('todo '))) {
     const note = line.split('  #')[1]?.trim() ?? '';
     assert.ok(note.length > 10, `a todo entry names the item that owns the defect: ${line}`);

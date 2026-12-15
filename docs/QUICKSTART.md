@@ -222,7 +222,8 @@ check can and cannot see. `--allow=` (empty) grants nothing.
 
 ## Where to go next
 
-- `docs/TUTORIAL.md` - the language in twenty minutes, every program run to produce its output.
+- `docs/TUTORIAL.md` - one program built up in six steps, run on the interpreter and on the `llvm`
+  backend, with `tests/tutorial_llvm.test.js` comparing the two.
 - `docs/REFERENCE.md` - the language and the CLI in full.
 - `docs/BACKENDS.md` - what each backend accepts and refuses.
 - `docs/WEB.md` and `docs/SITE.md` - the browser library and sites.
