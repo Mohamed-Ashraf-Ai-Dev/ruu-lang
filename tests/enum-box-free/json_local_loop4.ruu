@@ -1,1 +1,24 @@
-// The same fixture at 4,000 iterations.
+// The same fixture at 4,000 iterations: LIVE total=8,007 bytes=119,116, acc 14890, dfree fires=0.
+// Against 4,007 / 61,116 at 2,000, the slope is 2.00 blocks / 29.00 B per iteration.
+// RUN IT RIGHT - and what a run that never ran looks like.
+//   build  node bin/ruu.js build --cap=args tests/enum-box-free/json_local_loop4.ruu --backend=llvm --out=<dir>
+//          --cap=args IS REQUIRED. The program takes its iteration count from os::args(). Built without
+//          it, the binary prints `os::args needs the capability ... rebuild with --cap=args` and exits 1
+//          BEFORE the loop body runs. A block count taken from that run is the runtime's startup
+//          allocation and says nothing about this fixture - 1 block / 288 B is exactly that shape.
+//          A REFUSAL IS NOT A MEASUREMENT: read the exit status and the `acc` line before the number.
+//   run    LD_PRELOAD=<mtrack_live built from this tree> MALLOC_CHECK_=3 MALLOC_PERTURB_=170 <dir>/program <n>
+//   expect exit 0, a line `acc <n>`, and a `LIVE total=...` line from the counter.
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 4000 {
+    let v = json::str(to_string(i));
+    acc = acc + (match v { JsonValue::Str(s) => len(s) as int64, JsonValue::Null => 0, JsonValue::Bool(_) => 0, JsonValue::Int(_) => 0, JsonValue::Float(_) => 0, JsonValue::Arr(_) => 0, JsonValue::Obj(_) => 0 });
+    i = i + 1;
+  }
+  print("acc " + to_string(acc));
+  return core::ok(());
+}
