@@ -976,6 +976,56 @@ nothing left
 `tests/stdruu/heap_queue.ruu` covers the ordering both ways, tie stability, heapify, push_pop,
 top_k and a 5000-item insert-and-drain.
 
+## Channels, a mutex, and the two examples
+
+Concurrency is not a bundled module: the primitives are language functions (`concurrent::`), and the
+two shapes a program usually needs are `examples/concurrency_counter.ruu` and
+`examples/concurrency_pipeline.ruu`, which `tests/concurrency_examples.test.js` builds and runs on js
+and llvm.
+
+`concurrent::channel_int64(capacity)` returns a `(SenderInt64, ReceiverInt64)` pair;
+`send_int64(&tx, v)` blocks while the channel is full, `recv_int64(&rx)` blocks while it is empty,
+`try_send_int64` and `try_recv_int64` do not, `clone_sender` makes another counted sender, and the
+endpoints close explicitly or when the worker holding them ends. `concurrent::mutex_int64(v)` makes a
+`MutexInt64`; `clone_mutex(&m)` shares it, and `mutex_update(&m, f)` holds the lock for a top-level
+`fn(int64) -> int64` and stores what it returns. A callback that traps poisons the lock. `atomic_int64`
+with `atomic_load`, `atomic_store` and `atomic_add` covers the counter that needs no lock at all.
+Workers are real: Node worker threads on js, pthreads on llvm.
+
+```ruu
+fn add_one(v: int64) -> int64 {
+  return v + 1;
+}
+
+fn bump(count: MutexInt64) -> int64 {
+  var i: int64 = 0;
+  while i < 500 {
+    concurrent::mutex_update(&count, add_one);
+    i = i + 1;
+  }
+  return 0;
+}
+
+fn main() {
+  let count = concurrent::mutex_int64(0);
+  let a = concurrent::spawn_mutex_int64(bump, concurrent::clone_mutex(&count));
+  let b = concurrent::spawn_mutex_int64(bump, concurrent::clone_mutex(&count));
+  concurrent::join_int64(a);
+  concurrent::join_int64(b);
+  print(to_string(concurrent::mutex_update(&count, add_one) - 1));
+}
+```
+
+```text
+1000
+```
+
+Two workers adding one five hundred times each is exactly 1000; a lost update gives less, which is
+what the lock is for. Two limits are worth knowing before you write this shape. `mutex_update` takes
+a top-level function, never a closure, and a join handle is move-only and cannot be stored in a Vec,
+so a worker count read at run time is not expressible yet: the example names its handles instead of
+looping over them. `docs/CONCURRENCY.md` has the full contract.
+
 ## Bundled Ruu modules: `calendar`
 
 Civil dates in pure Ruu (`import calendar;`), the same on all four backends. `time::` answers the
