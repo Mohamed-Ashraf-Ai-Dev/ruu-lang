@@ -130,6 +130,19 @@ test('a struct field built by the callee costs what the record says per iteratio
     // than deleted so the shape stays measured: if a later change stops walking into the nested
     // Vec, this row goes red instead of quietly disappearing.
     vec_nested_owned: { blocks: 0, bytes: 0 },
+    // A string field a LOCAL STRUCT filled after it was built, with a value the body built
+    // (`l.text = to_string(i)`). THIS ROW WAS A LEAK AND IS NOW ZERO: it read 1.00 block / 5.00 B per
+    // iteration on this chain and on main 698d0217, because the field free list comes from the value
+    // the struct was BUILT with - a literal, which owns nothing - and the copy the assignment takes
+    // was then orphaned. The assignment proof already said the block fills that field; what it could
+    // not say was whether the fill runs before every exit, so the string free was skipped on every
+    // exit path. It says it now (fillsFieldBeforeEveryExit), and the row is zero. The control below
+    // keeps it honest.
+    field_string_assigned_runtime: { blocks: 0, bytes: 0 },
+    // THE CONTROL for the row above: the same shape with a return the block can reach BEFORE the
+    // assignment. Freeing here would free the literal's static bytes, so this row must stay at
+    // 1.00 / 5.00 and a change that makes it zero is a crash waiting for a program to hit that path.
+    field_string_assigned_after_exit: { blocks: 1, bytes: 5 },
     // The same shape with a string field built at runtime: the element's string buffer, which the
     // element walk does not free. Whether the element or the local owns that buffer is the ownership
     // question share.ruu keeps open, so this is a pin and not a target.
