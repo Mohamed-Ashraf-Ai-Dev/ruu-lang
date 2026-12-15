@@ -28,9 +28,15 @@
 //   both are written through px_set because gfx has no scaled blit to call.
 // 6 SCALED IMAGE AT 4x - that a 1px line survives 4x magnification as a 4px band with no wobble and
 //   no row doubled twice, which is the failure a naive integer scale produces.
-// 7 SUBPIXEL TEXT - that text position resolves to 1/256 px: the same string at x + 0, 64, 128 and
-//   192/256 keeps its glyph shapes and moves by that fraction at 26px, and the text band holds 17
-//   distinct colours between the text and the background, so the glyphs are antialiased.
+// 7 SUBPIXEL TEXT - that the pen's fraction reaches the rasteriser and the picture moves by it: one
+//   "H" at 26px drawn at x + 0, 64, 128 and 192/256 has an x centroid of 48.9315, 49.2155, 49.4469
+//   and 49.6915 px - 0.760 px over a requested 0.75, monotone - and a coverage mass of 287.43,
+//   287.28, 287.55 and 287.10, constant to 0.16%, so the ink is preserved while it moves. BOTH
+//   numbers are measured in LINEAR light, which is what the plot blends in: summed as raw encoded
+//   bytes the same render reports 5% of the glyph appearing and vanishing and the centroid stepping
+//   backwards at 192/256, and tile 3 is the tile that says why. The text band also holds 17 distinct
+//   colours between the text and the background, so the glyphs are antialiased. The four numbers are
+//   printed by tests/subpixel_cases/phases.ruu - run it and read them, rather than trusting this.
 //
 // TWO CANVASES, now that the seam has a surface per canvas. This scene was written when it did not:
 // the host seam had one buffer, new_canvas reallocated it, and a second canvas took the picture out
