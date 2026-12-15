@@ -140,6 +140,25 @@ const PROBES = {
     }
     return { absent: !present, how: tried.join(', ') };
   },
+  // "not run, this session needs network: ...": the release build reads a Node.js distribution out of
+  // .dist-cache and otherwise downloads one from nodejs.org. The probe is the cache and only the
+  // cache: RUU_ALLOW_NETWORK is a permission to download, not the capability, so a lane that sets it
+  // still has no distribution here and the entry still stands - the session simply runs instead of
+  // skipping, and an unused entry is not a false one.
+  'node-dist-cache': () => {
+    const cache = join(process.cwd(), '.dist-cache');
+    const hit = existsSync(cache) ? readdirSync(cache).find((f) => /^node-v.*-linux-x64\.(tar\.xz|zip)$/.test(f)) ?? null : null;
+    return {
+      absent: !hit,
+      how: hit ? `${join(cache, hit)} exists` : `${cache} holds no Node.js distribution for linux-x64`,
+    };
+  },
+  // "not run, this session needs dist: ...": the verification step checks the release the build above
+  // writes. Absent means nothing has been built beside the checkout.
+  'release-artefact': () => {
+    const sums = join(process.cwd(), 'dist', 'SHA256SUMS.txt');
+    return { absent: !existsSync(sums), how: `${sums} ${existsSync(sums) ? 'exists' : 'absent'}` };
+  },
   // "no Java compiler, android.jar or d8 here": the three pieces the Android dex tests need together.
   'jdk-android-jar': () => {
     const tried = [];
