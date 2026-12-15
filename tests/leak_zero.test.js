@@ -54,7 +54,7 @@ test('freed allocation shapes cost nothing per iteration on the native backend',
 // change makes the zero claim true; it does not weaken it.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-const FREED_SHAPES = ['vecint', 'vecgrow', 'string', 'vecstring', 'closurevec', 'movevec', 'vecvec', 'veccallback'];
+const FREED_SHAPES = ['vecint', 'vecgrow', 'string', 'vecstring', 'closurevec', 'movevec', 'vecvec', 'veccallback', 'stringarg', 'stringarg-fnvalue'];
 // The number in each entry is what tools/leak-check.mjs counted, at n=20000 on 0746e044, once the
 // fixture built the shape at run time. minBytesPerIter is the bar this file holds the shape to: well
 // under the counted number, because the peak-RSS measure below is a noisy witness and the counter is
@@ -68,12 +68,13 @@ const DECLARED_LEAKS = [
     why: 'a struct holding a string built at run time: a string field matches no branch in ownedStructFieldFrees, so it is never freed',
   },
   {
-    shape: 'stringarg',
+    shape: 'stringarg-fnvalue-noborrow',
     minBytesPerIter: 2,
     counted: '1.00 block / 6.00-7.00 B per iteration at n=20000 (tools/leak/shapes.mjs)',
-    tracks: 'todo-01M9H7PR3WFTEXEYPW5Q0Z88CE',
-    why: 'a fresh concat string passed to a function: one block per call, not one per parameter',
+    tracks: 'todo-01M9HDAKN730R66FHEJ0TXE82N',
+    why: 'the control for stringarg-fnvalue: the same call through a fn value whose type says nothing about borrowing, so absence means keeps and the block is still stranded',
   },
+
 ];
 const RU = 'import resource,subprocess,sys\nr=subprocess.run(sys.argv[1:],capture_output=True)\nif r.returncode!=0: sys.exit(r.returncode)\nprint("maxrss",resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n';
 const rss = (cmd, args) => {
