@@ -17897,7 +17897,10 @@ char* ruu_std_bin_to_utf8(const char* b, const char* file, int32_t line, int32_t
     if (i + w > n) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8");
     for (int k = 1; k < w; k++) { if ((p[i + k] & 0xc0) != 0x80) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8"); cp = (cp << 6) | (p[i + k] & 63); }
     if (w > 1 && (cp < mn || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8");
-    if (cp == 0) ruu_rt_trap(file, line, col, "std", "binary::to_utf8: a NUL character in a string is not supported on this backend");
+    // A NUL is a valid codepoint the STRING representation cannot carry, so it is one more way the
+    // input is not acceptable to this fallible function - an Err, not a trap. The four backends agree
+    // on the value, and a program that reads bytes from a file can branch on it instead of dying.
+    if (cp == 0) return std_err("binary::nul_in_string", "a string cannot carry a NUL byte; use bytes");
     i += w;
   }
   return std_ok_ptr(dup_range((const char*)p, n));
