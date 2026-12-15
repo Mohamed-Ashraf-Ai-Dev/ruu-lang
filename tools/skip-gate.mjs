@@ -45,20 +45,38 @@ function namesAnEnvironmentVariable(reason) {
   return /\b(?:set|export|needs?|missing|unset|not set)\b/i.test(reason) && /\b[A-Z][A-Z0-9_]{2,}\b/.test(reason);
 }
 
-function readAllow() {
+// Two kinds of line, because a skip and a todo are two different excuses and only one of them is
+// about a missing capability.
+//
+//   <skip reason>                        a capability this environment cannot have; needs a probe
+//   todo <exact test name>               a known defect; needs the item that owns it, no probe
+//
+// A TODO is a failing test that does not fail the lane - the same shape as a skip with an extra
+// step, and the next person who needs a red out of the way will find it. So it is accounted for the
+// same way, and it expires in the other direction: a skip entry dies when the capability arrives, a
+// todo entry dies when the test stops being a todo. Both are lies the moment they outlive what they
+// describe, and both are caught below.
+function readAllowlist() {
   if (!existsSync(ALLOW_FILE)) {
     console.error(`skip-gate: ${ALLOW_FILE} is missing, so no skip can be allowed`);
     process.exit(2);
   }
   const allow = new Map();
+  const todos = new Map();
   for (const raw of readFileSync(ALLOW_FILE, 'utf8').split('\n')) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
-    const [reason, note] = line.split('  #').map((s) => s.trim());
-    if (!reason) continue;
-    allow.set(reason, { note: note ?? '', ciExempt: /ci-exempt:/i.test(note ?? '') });
+    const [text, note] = line.split('  #').map((s) => s.trim());
+    if (!text) continue;
+    if (text.startsWith('todo ')) {
+      const name = text.slice(5).trim();
+      if (!name) continue;
+      todos.set(name, { note: note ?? '' });
+      continue;
+    }
+    allow.set(text, { note: note ?? '', ciExempt: /ci-exempt:/i.test(note ?? '') });
   }
-  return allow;
+  return { allow, todos };
 }
 
 // ---- the allowlist proves its own entries -------------------------------------------------
@@ -196,7 +214,7 @@ function checkAllowlistProbes(allow) {
 
 const lanes = process.argv.slice(2);
 
-const allow = readAllow();
+const { allow, todos } = readAllowlist();
 const probeFailures = checkAllowlistProbes(allow);
 if (!lanes.length) {
   if (probeFailures) process.exit(1);
@@ -206,8 +224,15 @@ if (!lanes.length) {
 const offenders = new Map();
 const envOffenders = new Map();
 const exempted = new Set();
+// A TODO is a red the lane does not report, so it is held to the same standard as a skip: named in
+// the allowlist by its exact test name, or the gate is red. And an entry that outlives its todo - the
+// test passes now - is the same lie as a skip whose capability arrived.
+const todoOffenders = new Map();
+const todoStale = new Map();
 let total = 0;
 let allowed = 0;
+let todosSeen = 0;
+let todosNamed = 0;
 
 for (const lane of lanes) {
   if (!existsSync(lane)) {
@@ -216,6 +241,25 @@ for (const lane of lanes) {
   }
   const text = readFileSync(lane, 'utf8');
   for (const line of text.split('\n')) {
+    // A TODO, before the skip branch: `not ok 1 - name # TODO reason`. The marker is required, so a
+    // plain failure is not mistaken for one.
+    const td = /^\s*not ok \d+ - (.*?) # TODO(?: (.*))?\s*$/.exec(line);
+    if (td) {
+      const name = td[1].trim();
+      todosSeen++;
+      if (todos.has(name)) { todosNamed++; continue; }
+      if (!todoOffenders.has(name)) todoOffenders.set(name, []);
+      todoOffenders.get(name).push(`${basename(lane)}: ${name}`);
+      continue;
+    }
+    // A test that used to be a todo and now passes: the entry outlived its defect. Only a bare `ok`
+    // counts - a skip is not a pass, and a TODO is handled above.
+    const pass = /^\s*ok \d+ - ([^#]+?)\s*$/.exec(line);
+    if (pass && todos.has(pass[1].trim())) {
+      const name = pass[1].trim();
+      if (!todoStale.has(name)) todoStale.set(name, []);
+      todoStale.get(name).push(`${basename(lane)}: ${name}`);
+    }
     const m = /^\s*ok \d+ - (.*?)(?: # SKIP(?: (.*))?)?\s*$/.exec(line);
     if (!m || m[2] === undefined) continue;
     total++;
@@ -257,6 +301,27 @@ for (const lane of lanes) {
 if (total) {
   console.log(`skip-gate: ${total} skip${total === 1 ? '' : 's'} across ${lanes.length} lane file(s), ${allowed} allowed`);
 }
+if (todosSeen) {
+  console.log(`skip-gate: ${todosSeen} todo${todosSeen === 1 ? '' : 's'} across ${lanes.length} lane file(s), ${todosNamed} named in tests/skip-allowlist.txt`);
+}
+if (todoOffenders.size) {
+  console.error('skip-gate: these tests are TODO, so they fail without failing the lane, and the allowlist');
+  console.error('does not name them. A TODO is a skip with an extra step: name it in tests/skip-allowlist.txt');
+  console.error('as `todo <exact test name>  # <the item that owns the defect>`, or fix the defect.');
+  for (const [name, where] of todoOffenders) {
+    console.error(`  - ${name}`);
+    for (const w of where.slice(0, 5)) console.error(`      ${w}`);
+    if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
+  }
+}
+if (todoStale.size) {
+  console.error('skip-gate: these allowlist todo entries outlived their todo - the test passes now, so the');
+  console.error('entry is a lie and the defect it described is fixed. Delete the line.');
+  for (const [name, where] of todoStale) {
+    console.error(`  - ${name}`);
+    for (const w of where.slice(0, 5)) console.error(`      ${w}`);
+  }
+}
 if (exempted.size) {
   console.log(`skip-gate: ${exempted.size} reason(s) exempt in CI by tests/skip-allowlist.txt: ${[...exempted].map((r) => `"${r}"`).join(', ')}`);
 }
@@ -283,8 +348,9 @@ if (offenders.size) {
     if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
   }
 }
-if (!offenders.size && !envOffenders.size && !probeFailures) {
+if (!offenders.size && !envOffenders.size && !probeFailures && !todoOffenders.size && !todoStale.size) {
   console.log('skip-gate: every skip is accounted for in tests/skip-allowlist.txt, and every entry there proves its own absence');
+  if (todosSeen) console.log('skip-gate: every todo is named there too, and no entry outlived its todo');
   process.exit(0);
 }
 process.exit(1);

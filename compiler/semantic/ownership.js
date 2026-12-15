@@ -47,6 +47,13 @@ export function checkOwnership(program, env, opts = {}) {
 
 // The statement kinds the ownership pass dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
+// The binding a path key names: `outer.inner.xs` roots at `outer`, `v[0].f` at `v`. state.moved is
+// keyed by path string, so this is the only thing that ties a key back to a binding.
+function rootName(key) {
+  const cut = key.search(/[.[]/);
+  return cut < 0 ? key : key.slice(0, cut);
+}
+
 const OWNERSHIP_STMT_KINDS = new Set(['Assert', 'Break', 'Continue', 'ExprStmt', 'For', 'Let', 'Loop', 'Return', 'Verify', 'While']);
 
 export class Ownership {
@@ -408,6 +415,7 @@ export class Ownership {
   // ---- blocks and statements ----
   block(b) {
     const savedLocals = this.locals;
+    const outerMoved = new Map(this.state.moved);
     (this.blockStarts ??= []).push(savedLocals);
     this.locals = new Map(savedLocals);
     const savedLast = this.lastUse;
@@ -417,6 +425,17 @@ export class Ownership {
       this.endStatement(i);
     });
     if (b.tail) { this.expr(b.tail, true); this.refValues.set(b, this.origins(b.tail)); this.tupleValues.set(b, this.tupleParts(b.tail)); this.targetValues.set(b, this.targets(b.tail)); }
+    // A move of a place this block DECLARED dies with the block, and a binding the block shadowed
+    // gets its own moved state back: without both halves the inner binding's move poisoned the outer
+    // one and the outer field's move on the next pass went through unnoticed.
+    for (const [name, binding] of this.locals) {
+      if (savedLocals.get(name) === binding) continue;
+      for (const k of [...this.state.moved.keys()]) {
+        if (rootName(k) !== name) continue;
+        this.state.moved.delete(k);
+        if (outerMoved.has(k)) this.state.moved.set(k, outerMoved.get(k));
+      }
+    }
     // A borrow owned by a binding this block declared dies with the block: nothing outside can
     // name that binding, so nothing outside can read through the borrow. Keeping it was a false
     // positive - `{ let r = &x; } x = 2;` refused the write - because a binding the block never
@@ -613,6 +632,13 @@ export class Ownership {
         if (s.init?.type === 'Path' && s.init.segments.length === 1) {
           const src = this.locals.get(s.init.segments[0]);
           if (src && (src.isParam && src.isRef || this.referentAliases.has(src))) this.referentAliases.add(binding);
+        }
+        // A declaration starts clean. The moved state of a binding this one HIDES is not its own, and
+        // keeping it refused a legal program: `let outer = make(); { let outer = make(); eat(outer.x) }`
+        // reported "outer.x was already moved" on the inner binding, because both bindings share one
+        // key. The outer binding's own state is restored when the block ends (see block()).
+        for (const k of [...this.state.moved.keys()]) {
+          if (rootName(k) === s.name) this.state.moved.delete(k);
         }
         // `let r = &x` keeps x borrowed until r's last use. Marked after the binding exists, so the
         // borrow records the binding itself: a shadowing declaration is then a different owner, and
