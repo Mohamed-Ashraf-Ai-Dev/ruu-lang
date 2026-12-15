@@ -335,6 +335,10 @@ pub fn rotate_bbox(size: int32, cosfp: int32, sinfp: int32) -> int32 {
 // (one source pixel per destination pixel) or 1 for the bilinear sample mixed in LINEAR LIGHT through
 // the same tables blend() uses. Source and destination must not overlap, for the reason blit_scaled
 // gives.
+// The two values `filter` takes, named so a call reads as a choice rather than as a magic 0.
+pub const FILTER_NEAREST: int64 = 0;
+pub const FILTER_LINEAR: int64 = 1;
+
 pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cosfp: int32, sinfp: int32, dx: int32, dy: int32, dst_side: int32, filter: int64) {
   if size <= 0 || dst_side <= 0 { return; }
   let need = rotate_bbox(size, cosfp, sinfp);
