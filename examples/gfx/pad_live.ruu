@@ -32,8 +32,11 @@ fn build_ui() -> gfx_fb::Ui {
 }
 
 // The screen's canvas, without touching the framebuffer.
+// The screen's canvas, without touching the framebuffer. A constructor, not a literal: a literal has
+// to name every field Canvas has, so adding one to the struct breaks every literal in the tree, which
+// is what happened when the fractional clip fields landed.
 fn screen() -> gfx_fb::Canvas {
-  return gfx_fb::Canvas { w: 240, h: 320, cx0: 0, cy0: 0, cx1: 240, cy1: 320 };
+  return gfx_fb::surface_probe(240, 320);
 }
 
 fn abs32(a: int32) -> int32 { if a < 0 { return -a; } return a; }

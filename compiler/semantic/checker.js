@@ -189,6 +189,17 @@ export class Checker {
   }
   err(code, message, n) { this.report('error', code, message, n); return ERR; }
 
+  // An arity refusal used to say how many were wanted and how many arrived, which is a fact about
+  // the call and not an action. A call has to match the declaration, and for the builtins that take
+  // one value the answer is a format string or a join rather than a second argument, so the message
+  // says which of those it is.
+  arityErr(want, got, n) {
+    const fix = want === 1 && got > 1
+      ? '; this takes one value: join with `+` or use a "{a} {b}" format string'
+      : `; pass exactly ${want} argument(s), or change the declaration to take ${got}`;
+    return this.err('E0216', `expected ${want} argument(s), found ${got}${fix}`, n);
+  }
+
   // Member privacy mirrors the top-level E0404 rule: a struct field or an impl
   // method crosses a module (file) boundary only when it is marked `pub`.
   sameModule(defNode, n) {
@@ -794,7 +805,7 @@ export class Checker {
   // arguments, then the parameters and the result are instantiated for that T.
   genericStdCall(e, sig) {
     if (e.args.length !== sig.params.length) {
-      this.err('E0216', `expected ${sig.params.length} argument(s), found ${e.args.length}`, e);
+      this.arityErr(sig.params.length, e.args.length, e);
       e.args.forEach((a) => this.expr(a, null));
       return ERR;
     }
@@ -984,7 +995,7 @@ export class Checker {
     const arity = (n) => {
       if (e.args.length === n) return false;
       e.args.forEach((a) => this.expr(a, null));
-      this.err('E0216', `expected ${n} argument(s), found ${e.args.length}`, e);
+      this.arityErr(n, e.args.length, e);
       return true;
     };
     if (name === 'new') {
@@ -1193,7 +1204,7 @@ export class Checker {
     if (!this.explicitArgs(node, c, binds, e)) { e.args.forEach((a) => this.expr(a, null)); return ERR; }
     if (e.args.length !== node.params.length) {
       e.args.forEach((a) => this.expr(a, null));
-      return this.err('E0216', `expected ${node.params.length} argument(s), found ${e.args.length}`, e);
+      return this.arityErr(node.params.length, e.args.length, e);
     }
     const types = this.inferArgs(e.args, node.params.map((p) => p.ty), params, binds, null);
     if (node.ret && exp) this.infer(node.ret, exp, params, binds);
@@ -1248,7 +1259,7 @@ export class Checker {
     const arity = (n) => {
       if (e.args.length === n) return false;
       typed();
-      this.err('E0216', `expected ${n} argument(s), found ${e.args.length}`, e);
+      this.arityErr(n, e.args.length, e);
       return true;
     };
     const variant = g.type === 'Enum' ? g.variants.find((v) => v.name === name) : null;
@@ -2079,7 +2090,10 @@ export class Checker {
         if(f.node?.isAsync&&!e.directExternCall)return this.err('E0800','async functions must be called directly in this gate',e);
         return ty.fnType(f.params.map((p) => p.ty), f.node?.isAsync?ty.named('struct','FutureInt64'):f.ret);
       }
-      return this.err('E0100', `unknown name '${name}'${this.didYouMean(name)}`, e);
+      // A name that is not found and has no near neighbour leaves a fact and no action. Name the
+      // three things a reader can do: define it, import what provides it, or fix the spelling.
+      const near = this.didYouMean(name);
+      return this.err('E0100', `unknown name '${name}'${near || "; define it with `fn " + name + "(...)`, import the module that provides it, or check the spelling"}`, e);
     }
     if (segs.length >= 2) {
       const key = segs.join('::');
@@ -2294,7 +2308,15 @@ export class Checker {
 
   binResult(op, lt, rt, n) {
     if (lt.k === 'err' || rt.k === 'err') return COMPARE.has(op) || op === '==' || op === '!=' ? prim('bool') : ERR;
-    const bad = (hint = '') => this.err('E0201', `operator '${op}' cannot be applied to ${ty.show(lt)} and ${ty.show(rt)}${hint}`, n);
+    // string against a number is the first mistake a beginner makes with operators, and the old
+    // sentence named the two types without naming either way out. Both conversions are named.
+    const convert = () => {
+      const l = ty.show(lt), r = ty.show(rt);
+      if (l === 'string' && r !== 'string') return '; convert the number with `to_string(x)` to join text, or parse the text with `string::parse_int(s)` to do arithmetic';
+      if (r === 'string' && l !== 'string') return '; convert the number with `to_string(x)` to join text, or parse the text with `string::parse_int(s)` to do arithmetic';
+      return '';
+    };
+    const bad = (hint = '') => this.err('E0201', `operator '${op}' cannot be applied to ${ty.show(lt)} and ${ty.show(rt)}${hint || convert()}`, n);
 
     if (op === '==' || op === '!=') {
       if (!ty.equal(lt, rt)) return bad(' (convert one side with `as`)'), prim('bool');
@@ -2547,7 +2569,7 @@ export class Checker {
     if (c.type === 'Path' && c.segments.join('::') === 'core::clone') {
       if (e.args.length !== 1) {
         e.args.forEach((a) => this.expr(a, null));
-        return this.err('E0216', `expected 1 argument(s), found ${e.args.length}`, e);
+        return this.arityErr(1, e.args.length, e);
       }
       const value = this.expr(e.args[0], null);
       if(this.containsJoin(value))return this.err('E0800','concurrency handles cannot be cloned',e);
@@ -2701,7 +2723,7 @@ export class Checker {
     const rest = node.params.filter((p) => p.name !== 'self');
     if (e.args.length !== rest.length) {
       untyped();
-      return this.err('E0216', `expected ${rest.length} argument(s), found ${e.args.length}`, e);
+      return this.arityErr(rest.length, e.args.length, e);
     }
     const params = new Set(node.generics.map((g) => g.name));
     const binds = new Map();
@@ -2803,7 +2825,7 @@ export class Checker {
 
   builtin(e, params, ret) {
     if (e.args.length !== params.length) {
-      this.err('E0216', `expected ${params.length} argument(s), found ${e.args.length}`, e);
+      this.arityErr(params.length, e.args.length, e);
       e.args.forEach((a) => this.expr(a, null));
       return ret;
     }

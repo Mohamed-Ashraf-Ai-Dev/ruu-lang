@@ -66,7 +66,7 @@ jobs:
           # and this job only put zig on PATH.
           echo "RUU_ZIG=$RUNNER_TEMP/zig/zig" >> "$GITHUB_ENV"
 
-      - name: The tag matches package.json
+      - name: The tag matches package.json, and the build id was sealed for it
         if: github.ref_type == 'tag'
         run: |
           set -euo pipefail
@@ -75,6 +75,22 @@ jobs:
             echo "tag $GITHUB_REF_NAME does not match package.json version $version" >&2
             exit 1
           fi
+          # The build id names the commit the full gate ran on, so it starts with the version the
+          # tag carries. Nothing enforced that, and three releases shipped the id the 1.0.0 seal
+          # wrote: v1.0.1, v1.0.2 and v1.0.3 all carry 1.0.0-235a777, so a 1.0.3 binary reported a
+          # build id naming a 1.0.0 commit. `node tools/seal-build-id.mjs` writes it; this refuses
+          # the tag when it was not run. It checks that the id names the tag's own version, not
+          # that the commit it names is an ancestor: this job checks out shallow and has no
+          # history to walk, so the ancestry half is left to the seal step in docs/RELEASING.md.
+          build=$(node -p "require('./package.json').buildId || ''")
+          case "$build" in
+            "$version"-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
+            *)
+              echo "build id '$build' does not start with '$version-<short sha>': run node tools/seal-build-id.mjs before tagging" >&2
+              exit 1
+              ;;
+          esac
+          echo "build id $build"
 
       # Everything below is what ci.yml's test job sets up before it runs this same suite. This job
       # ran it in a thinner environment and failed 25 tests at v1.0.0 for missing pieces rather than
@@ -110,15 +126,10 @@ jobs:
 
       # The reference faces two suites compare against are distribution files, not repo files, so a
       # runner has to install them or those tests skip.
+      # One home for this: .github/actions/reference-fonts installs the faces AND asserts they are
+      # there, so a lane can never skip the suites that open them and still report green.
       - name: Install the reference fonts
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-dejavu-core fonts-noto-cjk
-          mkdir -p /tmp/realfont
-          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /tmp/realfont/DejaVuSans.ttf
-          cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /tmp/realfont/NotoSansCJK-Regular.ttc
-          ls -l /tmp/realfont
+        uses: ./.github/actions/reference-fonts
 
       - name: This job builds the vendored archives for x86_64 Linux only
         run: |
@@ -286,12 +297,15 @@ jobs:
         run: node conformance/run.js
 
       # The same floor on the tag's own tree, so the release number is produced by CI on the exact
-      # candidate instead of a one-off run on someone's box. ci.yml carries the note on why n is
-      # pinned at 1,000,000, and on what this does and does not measure.
+      # candidate instead of a one-off run on someone's box. ci.yml carries the note on what this does
+      # and does not measure, and on why n is a LOAD POINT: at 1,000,000 the exact counter's pair tops
+      # out at 2,000,000, where stringarg - a declared leak with no n of its own, so it runs at the
+      # run's n - sits at load 0.954, one leak-step from saturation, and a saturated read is a refusal
+      # rather than a measurement. 500,000 keeps the pair at 500k against 1M with its top at 0.477.
       - name: Leak shapes (native, exact, n pinned)
         id: leak
         continue-on-error: true
-        run: node tools/leak-check.mjs --backend=llvm --n=1000000
+        run: node tools/leak-check.mjs --backend=llvm --n=500000
 
       # The one place this job's status comes from, so one red lane never costs us the rest of the
       # picture and never lets a skipped lane pass as a green one. Same shape as ci.yml's lane gate,

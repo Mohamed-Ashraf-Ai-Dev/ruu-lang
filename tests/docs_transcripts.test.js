@@ -51,6 +51,33 @@ const FENCE = /^```([^\n`]*)\n([\s\S]*?)^```[ \t]*$/gm;
 const docs = ['README.md', ...readdirSync(join(process.cwd(), 'docs')).filter((f) => f.endsWith('.md')).map((f) => join('docs', f))];
 const LABELS = ['console', 'console illustrative', 'console restages'];
 
+// WHAT A SESSION NEEDS, declared on the fence: "console needs=checkout,toolchain". A session that
+// needs something this machine does not have is REFUSED, with what was looked for printed, rather
+// than passing silently: a transcript that cannot run must not read as green. The needs are
+//   checkout   the session runs against the repository checkout, so it runs in this tree instead of
+//              the page's own temporary directory, and it may not stage files with `$ cat`
+//              (that would write into the tree). Every command in such a session is the page
+//              showing a real checkout, which no temporary directory can imitate.
+//   toolchain  a zig the compiler can find. REFERENCE.md's two blocks depend on the declared
+//              absence RUU_NO_TOOLCHAIN=1, so it is lifted only for a session that says it needs a
+//              toolchain, and the ambient RUU_ZIG is passed through.
+//   dist       a built release beside the checkout (dist/SHA256SUMS.txt), which is what the
+//              verification step on INSTALL.md reads.
+//   network    a Node.js distribution already in .dist-cache, or RUU_ALLOW_NETWORK=1. The release
+//              build downloads one for the target platform when the cache is empty, and a smoke run
+//              must never depend on the network: the cache is read, never a handshake timed, so the
+//              answer is deterministic. A developer with network opts in with the variable.
+//   fresh-cache  the session must build the runtime as a first build, because the page shows the
+//              notice a first build prints. The harness gives it a HOME of its own, so the runtime
+//              cache under ~/.cache/ruu/rt starts empty and the notice is certain rather than
+//              depending on whether this machine happens to have built before.
+const NEEDS = ['checkout', 'toolchain', 'dist', 'network', 'fresh-cache'];
+const needsOf = (lang) => {
+  const m = / needs=([a-z,-]+)$/.exec(lang);
+  return m ? m[1].split(',').filter(Boolean) : [];
+};
+const bareLabel = (lang) => lang.replace(/ needs=[a-z,-]+$/, '');
+
 // "$ cmd" starts a step; everything up to the next one is that step's output.
 function steps(body) {
   const out = [];
@@ -63,22 +90,39 @@ function steps(body) {
 }
 
 const work = mkdtempSync(join(tmpdir(), 'ruu-transcripts-'));
-test.after(() => rmSync(work, { recursive: true, force: true }));
+// A `console needs=checkout` session runs in the tree, and the release build on INSTALL.md writes
+// dist/ there. Whatever the checkout gained while this file ran is removed at the end - only the
+// entries that were not there when it started, never a blanket clean and never a reset, so a run
+// cannot take away anything it did not make. The sessions on one page share the tree, which is why
+// this is one cleanup for the whole file and not one per session.
+const checkoutBefore = new Set(readdirSync(process.cwd()));
+test.after(() => {
+  rmSync(work, { recursive: true, force: true });
+  for (const entry of readdirSync(process.cwd())) {
+    if (!checkoutBefore.has(entry)) rmSync(join(process.cwd(), entry), { recursive: true, force: true });
+  }
+});
 
 // `ruu` inside a transcript is this tree's own bin/ruu.js, whatever the machine has installed.
 const shimDir = join(work, 'bin');
 mkdirSync(shimDir, { recursive: true });
 writeFileSync(join(shimDir, 'ruu'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(process.cwd(), 'bin', 'ruu.js'))} "$@"\n`);
 chmodSync(join(shimDir, 'ruu'), 0o755);
-// No zig on the PATH and no RUU_ZIG, on every machine: two blocks on REFERENCE.md state what a machine without a
-// native toolchain prints (\`ruu backends\`, and the llvm build that refuses), and that claim is
-// only checkable if the run is the same everywhere. A checkout that carries a zig at zig/zig
-// defeats this, because the tool finds that one without the PATH; the two blocks then fail with
-// "ready" where the page says "unavailable", which is the honest outcome rather than a skip. So does
-// a checkout that merely sits next to a toolchain: findZig also probes <checkout>/../zig/zig, so a
-// worktree under /tmp with a zig at /tmp/zig reads "ready" here and CI, which has neither, does not.
+// No toolchain, ON EVERY MACHINE, INCLUDING THE PROBES THE PATH CANNOT REACH. Two blocks on
+// REFERENCE.md state what a machine without a native toolchain prints (`ruu backends`, and the llvm
+// build that refuses), and that claim is only checkable if the run is the same everywhere.
+// Filtering the PATH and deleting RUU_ZIG was not enough: findZig (compiler/backend/llvm.js) also
+// probes <repo>/zig/zig and <repo>/../zig/zig, so a worktree that merely sits beside a toolchain -
+// /tmp/land2 with a zig at /tmp/zig, or a checkout that carries zig/zig - reported "ready" where
+// the page says "unavailable", and this test went red for a reason that was about the box rather
+// than the code. The declared absence RUU_NO_TOOLCHAIN=1 short-circuits every candidate, so the
+// verdict is a property of the code. What a wrong answer looks like on each machine: on a box with
+// no zig anywhere it is invisible, because the probes find nothing either way, and on a box with a
+// zig beside the checkout it is the transcript diff itself - "ready" where the page says
+// "unavailable". The assertion below is what gives the declaration teeth on BOTH machines, because
+// it plants a discoverable toolchain and requires the declaration to win.
 const noZigPath = process.env.PATH.split(':').filter((d) => d && !existsSync(join(d, 'zig'))).join(':');
-const ENV = { ...process.env, PATH: `${shimDir}:${noZigPath}` };
+const ENV = { ...process.env, PATH: `${shimDir}:${noZigPath}`, RUU_NO_TOOLCHAIN: '1' };
 delete ENV.RUU_ZIG;
 
 // The path a command prints depends on where the session lives, so it comes off before the
@@ -104,15 +148,40 @@ function matchStream(want, got, label) {
   if (segments.at(-1).length) assert.equal(at, got.length, `${label}: nothing after the last line the page shows`);
 }
 
+// One expected line against one produced line. A `...` INSIDE the page's line stands for the part
+// the machine decides - a cache name, a size - and matches any run of characters, so a line that
+// carries a hash can still be shown and checked.
+function lineMatches(want, got) {
+  if (!want.includes('...')) return want === got;
+  const parts = want.split('...').map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(`^${parts.join('.*')}$`).test(got);
+}
+
 // Two streams: the page shows them as one session, but stdout and stderr are separate pipes, so
-// which of the two arrives first is a buffering detail. Each stream keeps its own order, and
-// every line the page shows has to come from one of them.
+// which of the two arrives first is a buffering detail. Each stream keeps its own order, every line
+// the page shows has to come from one of them, and a line that is exactly `...` leaves out whatever
+// came next in BOTH streams - which is how a first-build notice can be elided where it does not
+// print. Nothing is dropped silently: the elision is the page saying a line was left out.
 function matchBoth(want, out, err, label) {
   let o = 0;
   let e = 0;
-  for (const line of want) {
-    if (out[o] === line) o++;
-    else if (err[e] === line) e++;
+  for (let i = 0; i < want.length; i++) {
+    const line = want[i];
+    if (line === '...') {
+      let j = i + 1;
+      while (j < want.length && want[j] === '...') j++;
+      if (j >= want.length) {
+        o = out.length;
+        e = err.length;
+        break;
+      }
+      const next = want[j];
+      while (o < out.length && !lineMatches(next, out[o])) o++;
+      while (e < err.length && !lineMatches(next, err[e])) e++;
+      continue;
+    }
+    if (o < out.length && lineMatches(line, out[o])) o++;
+    else if (e < err.length && lineMatches(line, err[e])) e++;
     else assert.fail(`${label}: ${JSON.stringify(line)} is not the next line of stdout or stderr: ${JSON.stringify({ out: out.slice(o), err: err.slice(e) })}`);
   }
   assert.deepEqual(out.slice(o), [], `${label}: stdout has lines the page does not show`);
@@ -146,26 +215,75 @@ test('every transcript says whether it runs', () => {
   const unknown = [];
   for (const { doc, transcripts } of sessions) {
     for (const t of transcripts) {
-      if (!LABELS.includes(t.lang)) unknown.push(`${doc} fence ${t.i + 1} (${t.lang})`);
+      if (!LABELS.includes(bareLabel(t.lang))) unknown.push(`${doc} fence ${t.i + 1} (${t.lang})`);
+      for (const need of needsOf(t.lang)) {
+        if (!NEEDS.includes(need)) unknown.push(`${doc} fence ${t.i + 1} (unknown need ${need})`);
+      }
+      if (needsOf(t.lang).includes('checkout') && steps(t.src).some((st) => /^cat [^\s|>&;]+$/.test(st.cmd))) {
+        unknown.push(`${doc} fence ${t.i + 1} (a checkout session stages files with $ cat, which would write into the tree)`);
+      }
       if (!steps(t.src).length) unknown.push(`${doc} fence ${t.i + 1} (no command)`);
     }
   }
   assert.deepEqual(unknown, [], `transcripts this test cannot read: ${unknown.join(', ')}`);
 });
 
+// IS A DECLARED NEED MET HERE? Each answer names what it looked for, so a refusal to run can say
+// why rather than reading as a pass. The toolchain answer is asked of the compiler itself with the
+// declared absence lifted, so it is the same verdict the build would reach.
+let toolchainAnswer;
+function toolchainPath() {
+  if (toolchainAnswer !== undefined) return toolchainAnswer;
+  const probe = join(work, 'findzig-needs.mjs');
+  writeFileSync(probe, `import { llvmInternals } from ${JSON.stringify(join(process.cwd(), 'compiler', 'backend', 'llvm.js'))};\nprocess.stdout.write(String(llvmInternals.findZig()));\n`);
+  const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', cwd: process.cwd(), env: { ...process.env, RUU_NO_TOOLCHAIN: '' } });
+  const found = r.status === 0 ? r.stdout.trim() : '';
+  toolchainAnswer = found && found !== 'null' ? found : null;
+  return toolchainAnswer;
+}
+const MET = {
+  checkout: () => (existsSync(join(process.cwd(), 'package.json')) && existsSync(join(process.cwd(), 'bin', 'ruu.js'))
+    ? null
+    : 'no package.json and bin/ruu.js in the tree this test runs from'),
+  toolchain: () => (toolchainPath() ? null : 'the compiler found no zig (RUU_ZIG is unset and there is none on the PATH or beside the checkout)'),
+  dist: () => (existsSync(join(process.cwd(), 'dist', 'SHA256SUMS.txt')) ? null : 'no dist/SHA256SUMS.txt beside the checkout, so no release has been built'),
+  'fresh-cache': () => null,
+  network: () => {
+    if (process.env.RUU_ALLOW_NETWORK === '1') return null;
+    const cache = join(process.cwd(), '.dist-cache');
+    const cached = existsSync(cache) && readdirSync(cache).some((f) => /^node-v.*-linux-x64\.(tar\.xz|zip)$/.test(f));
+    return cached ? null : 'no Node.js distribution for linux-x64 in .dist-cache and RUU_ALLOW_NETWORK is not 1, so the release build would have to download one';
+  },
+};
+
 for (const { doc, transcripts } of sessions) {
   const root = join(work, doc.replace(/[\\/.]/g, '_'));
   const cwd = join(root, 'proj');
   mkdirSync(cwd, { recursive: true });
   for (const t of transcripts) {
-    if (t.lang === 'console illustrative') continue;
-    test(`${doc} fence ${t.i + 1}: the session prints what the page shows`, () => {
+    if (bareLabel(t.lang) === 'console illustrative') continue;
+    test(`${doc} fence ${t.i + 1}: the session prints what the page shows`, (tc) => {
+      const needs = needsOf(t.lang);
+      const missing = needs.filter((n) => MET[n]());
+      if (missing.length) {
+        tc.skip(`not run, this session needs ${missing.join(' and ')}: ${missing.map((n) => MET[n]()).join('; ')}`);
+        return;
+      }
+      // A checkout session runs where the repository is, because that is what the page shows; every
+      // other session runs in its own directory so a `$ cat` cannot write into the tree.
+      const runCwd = needs.includes('checkout') ? process.cwd() : cwd;
+      let runEnv = needs.includes('toolchain') ? { ...process.env, PATH: `${shimDir}:${noZigPath}` } : ENV;
+      if (needs.includes('fresh-cache')) {
+        const home = join(root, 'home');
+        mkdirSync(home, { recursive: true });
+        runEnv = { ...runEnv, HOME: home };
+      }
       let status = 0;
       const declaredHere = new Set();
       for (const s of steps(t.src)) {
         const where = `${doc} fence ${t.i + 1}: $ ${s.cmd}`;
         const declared = /^cat ([^\s|>&;]+)$/.exec(s.cmd);
-        const path = declared && resolve(cwd, declared[1]);
+        const path = declared && resolve(runCwd, declared[1]);
         if (declared && !path.startsWith(root)) assert.fail(`${where} names a file outside the session`);
         if (declared && !declaredHere.has(path)) {
           declaredHere.add(path);
@@ -173,12 +291,12 @@ for (const { doc, transcripts } of sessions) {
           writeFileSync(path, `${s.want.join('\n')}\n`);
         }
         // $? is the status of the command above it, which a fresh shell cannot know.
-        const r = spawnSync('sh', ['-c', s.cmd.replaceAll('$?', String(status))], { cwd, env: ENV, encoding: 'utf8' });
+        const r = spawnSync('sh', ['-c', s.cmd.replaceAll('$?', String(status))], { cwd: runCwd, env: runEnv, encoding: 'utf8' });
         status = r.status;
-        const out = normal(r.stdout, root).replace(/\n$/, '').split('\n').filter((l, i, a) => !(l === '' && a.length === 1));
-        const err = normal(r.stderr, root).replace(/\n$/, '').split('\n').filter((l, i, a) => !(l === '' && a.length === 1));
-        if (s.want.includes('...')) matchStream(s.want, out, where);
-        else matchBoth(s.want, out, err, where);
+        const strip = needs.includes('checkout') ? process.cwd() : root;
+        const out = normal(r.stdout, strip).replace(/\n$/, '').split('\n').filter((l, i, a) => !(l === '' && a.length === 1));
+        const err = normal(r.stderr, strip).replace(/\n$/, '').split('\n').filter((l, i, a) => !(l === '' && a.length === 1));
+        matchBoth(s.want, out, err, where);
       }
     });
   }
@@ -249,3 +367,32 @@ function existsAt(path) {
     return false;
   }
 }
+
+// THE DECLARED ABSENCE HAS TEETH ON EVERY MACHINE, not only on the one that happens to have a zig
+// beside the checkout. The two REFERENCE.md blocks above depend on findZig reporting nothing, so it
+// is asked directly here: with a stand-in toolchain planted in RUU_ZIG and the declaration set, it
+// must find nothing; with the declaration absent it must find the stand-in. The second half is the
+// control that keeps the first from passing on a machine where nothing is discoverable anyway, and
+// the stand-in answers `version` the way a real zig does, which is all findZig asks of a candidate.
+test('the declared absence beats a toolchain that is right there', () => {
+  const fake = join(work, 'fake-zig');
+  writeFileSync(fake, '#!/bin/sh\nif [ "$1" = version ]; then echo 0.17.1; exit 0; fi\nexit 0\n');
+  chmodSync(fake, 0o755);
+  const probe = join(work, 'findzig.mjs');
+  writeFileSync(probe,
+    `import { llvmInternals } from ${JSON.stringify(join(process.cwd(), 'compiler', 'backend', 'llvm.js'))};\n` +
+    'process.stdout.write(String(llvmInternals.findZig()));\n');
+  const run = (extra) => spawnSync(process.execPath, [probe], {
+    encoding: 'utf8',
+    cwd: process.cwd(),
+    env: { ...process.env, RUU_ZIG: fake, ...extra },
+  });
+  const declared = run({ RUU_NO_TOOLCHAIN: '1' });
+  assert.equal(declared.status, 0, declared.stderr);
+  assert.equal(declared.stdout, 'null',
+    `RUU_NO_TOOLCHAIN=1 must find no toolchain even with one named in RUU_ZIG, and it found ${declared.stdout}`);
+  const control = run({ RUU_NO_TOOLCHAIN: '' });
+  assert.equal(control.status, 0, control.stderr);
+  assert.equal(control.stdout, fake,
+    `the control must find the stand-in in RUU_ZIG, or the assertion above is measuring nothing: ${control.stdout}`);
+});

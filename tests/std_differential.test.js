@@ -133,6 +133,16 @@ test('the generator covers a meaningful share of the std surface', () => {
   assert.ok(reachable.length >= 100, `only ${reachable.length} functions are generated`);
 });
 
+// A filter that selects nothing makes every test below pass while comparing nothing, and the floor
+// above cannot catch it: that floor measures the unfiltered set on purpose. A green a zero-length run
+// could also produce is not a measurement, so a filtered run has to fail here, and a real one has to
+// say how many names it compared - the count is what stops this returning as a silent pass.
+test('a filter selects at least one name, and says how many', () => {
+  if (!FILTER) return;
+  assert.ok(names.length > 0, `RUU_STD_DIFF_FILTER=${FILTER.source} selects none of the ${reachable.length} reachable names: this run would compare nothing and pass`);
+  console.log(`filter ${FILTER.source}: comparing ${names.length} of ${reachable.length} names`);
+});
+
 test('interpreter and js agree on every generated std call', () => {
   const bad = [];
   for (const n of swept) {
