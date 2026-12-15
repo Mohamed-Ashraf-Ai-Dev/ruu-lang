@@ -121,14 +121,15 @@ test('a struct field built by the callee costs what the record says per iteratio
     // The same call with a string field: no rule frees a string field, so this stays at the
     // documented 2.00 / 48.00. It is here so a change to the string rule has a row that moves.
     keep_return_str: { blocks: 2, bytes: 48 },
-    // A Vec of structs whose element has a nested owned field. The element walk frees the outer Vec's
-    // block and not what the element owns, so the row is 4.00 blocks / 112.00 B per element with the
-    // element's inner Vec holding two entries, and 3.00 / 48.00 with it empty: the block count
-    // follows the element's own buffer, which is how we know the counter sees the element's storage
-    // and not a constant. The assertion is equality in both directions on purpose - if this ever
-    // reads 0.00 the leak was fixed, and the row has to be replaced with the reason rather than
-    // quietly deleted.
-    vec_nested_owned: { blocks: 4, bytes: 112 },
+    // A Vec of structs whose element has a nested owned field. THIS ROW WAS A LEAK AND IS NOW ZERO:
+    // it read 4.00 blocks / 112.00 B per element with the element's inner Vec holding two entries
+    // (3.00 / 48.00 with it empty), because the element walk freed the outer Vec's block and not
+    // what the element owned. The const that describes the walk was two words - offset and kind -
+    // and could not say "a Vec inside the block"; the commit that took it to three words, with kind
+    // 3 for exactly that case, is the one that moved this row to zero. It is kept at zero rather
+    // than deleted so the shape stays measured: if a later change stops walking into the nested
+    // Vec, this row goes red instead of quietly disappearing.
+    vec_nested_owned: { blocks: 0, bytes: 0 },
     // The same shape with a string field built at runtime: the element's string buffer, which the
     // element walk does not free. Whether the element or the local owns that buffer is the ownership
     // question share.ruu keeps open, so this is a pin and not a target.
