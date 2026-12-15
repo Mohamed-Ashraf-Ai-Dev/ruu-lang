@@ -609,3 +609,117 @@ pub fn upper_bound_ints(v: &Vec<int64>, x: int64) -> uint64 {
   }
   return lo;
 }
+
+// ---- the Kotlin operations that were missing ----
+// groupBy, associateBy, distinctBy, sortedWith, joinToString with a transform, zipWithNext.
+// The keyed operations return pairs rather than a Map so they do not depend on a generic map: the
+// order is the key order a program prints in, and a caller that wants a map builds one from the pairs.
+
+// Groups by a string key, groups in key order. Each item is visited once per distinct key, which is
+// fine for the sizes a grouped report has and keeps the code free of an index map.
+pub fn group_by_string<T>(v: &Vec<T>, key: fn(T) -> string) -> Vec<(string, Vec<T>)> {
+  var keys: Vec<string> = Vec::new();
+  var i: uint64 = 0;
+  while i < v.len() {
+    let k = key(v[i]);
+    if !contains(&keys, k) { keys.push(k); }
+    i = i + 1;
+  }
+  let order = sorted_strings(&keys);
+  var out: Vec<(string, Vec<T>)> = Vec::new();
+  var j: uint64 = 0;
+  while j < order.len() {
+    let k = order[j];
+    var g: Vec<T> = Vec::new();
+    var m: uint64 = 0;
+    while m < v.len() {
+      if string::compare(key(v[m]), k) == 0 { g.push(v[m]); }
+      m = m + 1;
+    }
+    out.push((k, g));
+    j = j + 1;
+  }
+  return out;
+}
+
+// The first item for each key, in the order the keys first appear. Kotlin's distinctBy.
+pub fn distinct_by_string<T>(v: &Vec<T>, key: fn(T) -> string) -> Vec<T> {
+  var seen: Vec<string> = Vec::new();
+  var out: Vec<T> = Vec::new();
+  var i: uint64 = 0;
+  while i < v.len() {
+    let k = key(v[i]);
+    if !contains(&seen, k) { seen.push(k); out.push(v[i]); }
+    i = i + 1;
+  }
+  return out;
+}
+
+pub fn distinct_by_int<T>(v: &Vec<T>, key: fn(T) -> int64) -> Vec<T> {
+  var seen: Vec<int64> = Vec::new();
+  var out: Vec<T> = Vec::new();
+  var i: uint64 = 0;
+  while i < v.len() {
+    let k = key(v[i]);
+    if !contains(&seen, k) { seen.push(k); out.push(v[i]); }
+    i = i + 1;
+  }
+  return out;
+}
+
+// One pair per key in key order; the LAST item for a key wins, which is Kotlin's associateBy.
+pub fn associate_by_string<T>(v: &Vec<T>, key: fn(T) -> string) -> Vec<(string, T)> {
+  var keys: Vec<string> = Vec::new();
+  var i: uint64 = 0;
+  while i < v.len() {
+    let k = key(v[i]);
+    if !contains(&keys, k) { keys.push(k); }
+    i = i + 1;
+  }
+  let order = sorted_strings(&keys);
+  var out: Vec<(string, T)> = Vec::new();
+  var j: uint64 = 0;
+  while j < order.len() {
+    let k = order[j];
+    var at: uint64 = 0;
+    var m: uint64 = 0;
+    while m < v.len() {
+      if string::compare(key(v[m]), k) == 0 { at = m; }
+      m = m + 1;
+    }
+    out.push((k, v[at]));
+    j = j + 1;
+  }
+  return out;
+}
+
+// A three-way comparator, the shape Kotlin's Comparator has: negative, zero or positive. sort_by takes
+// a less-than predicate; this is the same sort with the comparator a program already has.
+pub fn sorted_with<T>(v: &Vec<T>, cmp: fn(T, T) -> int64) -> Vec<T> {
+  return sort_by(v, |a: T, b: T| cmp(a, b) < 0);
+}
+
+// Items joined by `sep`, each rendered by `f`. An empty Vec gives "", and one item is its own text
+// with no separator - the two cases Kotlin's joinToString also gets right.
+pub fn join_to_string<T>(v: &Vec<T>, sep: string, f: fn(T) -> string) -> string {
+  var out = "";
+  var i: uint64 = 0;
+  while i < v.len() {
+    if i > 0 { out = out + sep; }
+    out = out + f(v[i]);
+    i = i + 1;
+  }
+  return out;
+}
+
+// Consecutive pairs: n items give n-1 pairs, and fewer than two items give none.
+pub fn zip_with_next<T>(v: &Vec<T>) -> Vec<(T, T)> {
+  var out: Vec<(T, T)> = Vec::new();
+  if v.len() < 2 { return out; }
+  var i: uint64 = 0;
+  while i + 1 < v.len() {
+    out.push((v[i], v[i + 1]));
+    i = i + 1;
+  }
+  return out;
+}
