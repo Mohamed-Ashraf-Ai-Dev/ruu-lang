@@ -75,9 +75,11 @@ test('native libraries are extracted on install in both manifests', () => {
   assert.equal(app(aab).extractNativeLibs, 'true');
 });
 
-test('allowBackup is absent by default and follows the project when set', () => {
-  // Absent means the platform default applies. A build that writes allowBackup="true" unasked has
-  // made a privacy decision for the app author.
+test('allowBackup is absent when the spec omits it, and follows the project when set', () => {
+  // At THIS level absent means absent: these two writers emit what the spec carries and nothing
+  // else. The default that matters for a Ruu app is applied one level up, in androidBuildArgs, and
+  // is asserted there: false unless the project asks for true, because the wrapper publishes the
+  // keyboard's text to a file in the app's files directory and Auto Backup would take it.
   const plain = both(BASE);
   assert.equal(app(plain.apk).allowBackup, undefined);
   assert.equal(app(plain.aab).allowBackup, undefined);
