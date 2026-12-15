@@ -19,8 +19,28 @@
 # that the capability is absent. If what is missing is really something a hosted runner cannot have,
 # say that in the reason and mark the line `ci-exempt: <why>`; the gate prints every exemption it uses.
 #
-# There are no entries below, and that is the state this file should stay in: every skip reason the
+# The two entries below are the release procedure on INSTALL.md, and they are one capability rather
+# than two: the build downloads a Node.js distribution, and the verification checks the release that
+# build wrote. A hosted runner has no network and no cache, so the build refuses there and the
+# verification cannot run; the page keeps both sessions executable, and each refusal is printed by
+# the gate on every run that uses it rather than passing as a green. Every other skip reason the
 # suite can produce names a capability a hosted runner has, so the gate fails the lane rather than
 # excusing it. The two entries that used to be here - "no Android SDK here: set ANDROID_HOME to
 # check this" and "no Java compiler, android.jar or d8 here" - were both proven false by their own
 # probes on run 47838979707, and the tests they were skipping now run instead.
+
+not run, this session needs network: no Node.js distribution for linux-x64 in .dist-cache and RUU_ALLOW_NETWORK is not 1, so the release build would have to download one  # capability: a Node.js distribution for the release build; probe: node-dist-cache; ci-exempt: a hosted runner has no network and no cache, so the release build cannot run there - the page keeps the session executable and this refusal is printed on every run
+not run, this session needs dist: no dist/SHA256SUMS.txt beside the checkout, so no release has been built  # capability: a built release beside the checkout, which only the build above produces; probe: release-artefact; ci-exempt: the release it verifies is the one the build session writes, so when that build refuses this one cannot run either
+
+# ---- TODO entries -------------------------------------------------------------------------
+#
+# A TODO is a failing test that does not fail the lane, which is a skip with an extra step: it hides
+# a known defect just as quietly, and the next person who needs a red out of the way will find it. So
+# a TODO is allowed only when it is named here, by its exact test name, with the item that owns the
+# defect. Two differences from a skip entry: no probe (the capability is not missing, the code is
+# wrong), and it expires the other way round - if the test stops being a TODO, the gate fails the
+# entry as outlived, because an entry that outlives its defect is the same lie as a skip whose
+# capability arrived.
+#
+# format: todo <exact test name>  # <the item that owns the defect>
+

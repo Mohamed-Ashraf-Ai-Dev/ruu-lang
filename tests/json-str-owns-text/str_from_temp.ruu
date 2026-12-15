@@ -1,0 +1,15 @@
+// json::str wraps its argument, and on the llvm backend it used to store the caller's POINTER. This
+// program builds a JsonValue from a temporary and reads it afterwards, which is where a kept pointer
+// and a copy differ: under MALLOC_PERTURB_=165 the pointer version printed a control byte instead of
+// the number. The interpreter wraps a string value and cannot dangle, so the two backends must agree.
+fn main() {
+  var i: int64 = 0;
+  while i < 3 {
+    let v = json::str(to_string(i));
+    match json::stringify(v) {
+      Ok(t) => { print(t); }
+      Err(e) => { print("err"); }
+    }
+    i += 1;
+  }
+}
