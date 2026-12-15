@@ -901,6 +901,44 @@ answers, so a change of one unit in the last place fails on all four backends.
 `colls` (take `&Vec<T>`): `min_string`, `max_string`, `mean_float`. All give `none` for an empty
 Vec. `examples/lib/fmath_colls.ruu` uses every function.
 
+## Bundled Ruu modules: `fmt`
+
+A format string in printf syntax (`import fmt;`), identical on all four backends because it is pure
+Ruu: `%s`, `%d`, `%f`, `%%`, with the flags, width and precision a Java or Kotlin program writes -
+`String.format("%s: %04d at %.2f", name, n, x)`.
+
+```ruu
+import fmt;
+
+fn main() {
+  var a: Vec<fmt::Arg> = Vec::new();
+  a.push(fmt::text("widgets"));
+  a.push(fmt::int(7));
+  a.push(fmt::num(3.14159));
+  match fmt::format("%s: %04d at %.2f (100%%)", a) { Ok(s) => { print(s) } Err(e) => { print(e.code) } }
+}
+```
+
+Arguments are typed - `fmt::text`, `fmt::int`, `fmt::num`, `fmt::flag` - because Ruu has no varargs. A
+conversion that does not fit its argument is `Err(fmt::bad_arg)`, never a silent coercion.
+
+**Why printf and not `{0}`.** A `{` inside a Ruu string literal starts an interpolation hole, so
+MessageFormat's `{1:04d}` is a compile error in the caller's own source ("unexpected ':' in this
+interpolation"). `%` is an ordinary character, so printf is the familiar syntax that can be written here.
+
+**Floats are formatted by integer arithmetic**, not by the host's `printf` or `toFixed`: scale by
+10^p, round half away from zero, then format the whole and fractional parts separately. The host
+routines round differently in the last place between backends, and a formatter that answers differently
+per backend is the defect the rest of this library spends its tests removing. Precision is capped at 9
+places, because 10^p stops fitting an int64 at 10 and a template asking for more is a template bug
+(`fmt::bad_spec`).
+
+**The template is checked at run, not at build.** A string literal's content is not part of its type and
+Ruu has no compile-time evaluation, so nothing at build time can see how many verbs a template has; a
+literal and a computed template both answer `Err` with a code (`fmt::bad_template`, `fmt::bad_spec`,
+`fmt::bad_arg`, `fmt::missing_arg`). Making the literal case a build error needs a general facility, not
+a rule about this one function.
+
 ## Bundled Ruu modules: `heap`
 
 A priority queue in pure Ruu (`import heap;`), identical on all four backends. A Vec kept sorted
