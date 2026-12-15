@@ -12,6 +12,11 @@ interpreter runs, the note beside the block quotes the exact refusal.
 every test run, through the interpreter and through the `js` backend, so a block that stops
 matching its output breaks the build.
 
+A quoted diagnostic is a fact about the compiler in the tree this page ships with: the build id
+`ruu --version` prints names it, and a different build may word the same refusal differently. The
+code (`E0701`, `E0213`) is the part that stays the same, which is why the text beside a rule names
+the code as well as quoting the message.
+
 Where this reference disagrees with `docs/GRAMMAR.md`, `docs/TYPES.md`, `docs/BACKENDS.md` or
 `docs/STDLIB.md`, the last section says which document is wrong and why. Those four were read
 first and are followed everywhere they are right.
@@ -471,6 +476,42 @@ item 3
 ```
 
 ### Optionals
+
+A present value is built by writing the value where an optional is expected, and an absent one by
+writing `none`; there is no constructor call. The pattern side is spelled in lower case as well,
+`some(x)` and `none`. Both halves of that spelling are easy to get wrong in the same way, and the two
+diagnostics below are what the mistake looks like:
+
+```ruu-fail
+fn f() -> ?int64 { return Some(1); }
+
+fn main() { print(to_string(f() ?? 0)); }
+```
+
+```text
+1:27: error[E0100]: unknown name 'Some'; define it with `fn Some(...)`, import the module that provides it, or check the spelling
+   |
+ 1 | fn f() -> ?int64 { return Some(1); }
+   |                           ^
+```
+
+```ruu-fail
+fn f(v: ?int64) -> int64 {
+  match v {
+    Some(_) => { return 1; }
+    none => { return 0; }
+  }
+}
+
+fn main() { print(to_string(f(1))); }
+```
+
+```text
+3:5: error[E0212]: an enum variant pattern cannot match ?int64
+   |
+ 3 |     Some(_) => { return 1; }
+   |     ^
+```
 
 `?T` is an optional: either a `T` or `none`. A plain `T` may be used where `?T` is expected, so
 `let p: ?Point = Point { x: 4, y: 5 };` is the way to build a present value. `x?` unwraps an
@@ -1210,9 +1251,11 @@ fn main() {
    | ^
 ```
 
-Trait objects run on the interpreter and on `js`: the program above prints the same four lines
-through `ruu run` and through a program built with `ruu build --backend=js`. `llvm` and `wasm`
-refuse a `&dyn` parameter, with `parameter 'animal' has a type this backend cannot represent`.
+Trait objects run on every backend: the program above prints the same four lines through `ruu run`,
+through a program built with `ruu build --backend=js`, through a native `llvm` build and through the
+`wasm` module. A `&dyn` parameter is not an exception and is not refused anywhere: `fn
+describe(animal: &dyn Named) -> string` builds and runs on all four backends and prints what the
+interpreter prints.
 
 ## 8. Generics
 
@@ -1489,6 +1532,14 @@ refused too, because the copy carries the dead reference somewhere nothing can s
 names the place rather than the variable on purpose: a rule keyed by the variable would refuse a
 read through a field that is perfectly alive, and a false rejection costs a user more than a missed
 one, because there is no way around it and no way to tell it is wrong.
+
+A reference handed to a callee whose body the analysis cannot read is kept alive by the caller. The
+analysis frees a value only when it can prove nothing keeps it, and a call it cannot read is not a
+proof, so the caller keeps the block rather than freeing something the callee might have stored.
+The cost is measurable rather than theoretical: a closure that stores a reference, or a call through
+a trait object, keeps six blocks and 128 bytes per iteration that a readable callee would not. The
+rule is a boundary and not an oversight - widening it to guess at a callee nobody can read would
+free a parameter for exactly the callers that cannot be checked.
 
 What E0707 does not refuse, and what that costs. A live reference passed to a function is allowed:
 nothing a callee can do extends a borrow's life except return it or store it through a reference,
@@ -1984,6 +2035,18 @@ above the entry directory is searched, and never the importing file's own direct
 name means one file for the whole build, whatever directory the module that imports it sits in.
 A name that resolves to two files is error E0402, which names both. An import that resolves
 nowhere is E0401, which lists the files it looked for and says how to declare a root.
+
+The entry file's directory is searched first, which has one consequence worth knowing before it
+bites: a program named after a module it imports imports **itself**. A `foo.ruu` that contains
+`import foo;` resolves to `foo.ruu`, so the import succeeds and the module it brings in is the file
+doing the importing, which exports nothing. The symptom is a visibility error rather than a
+missing-module one, because the import itself worked:
+
+```text
+foo.ruu:3:29: error[E0404]: 'helper' is not exported by module 'foo'
+```
+
+Rename the file (`foo_test.ruu`, `try_foo.ruu`) rather than changing the import.
 
 One module can have one file per target. Next to the portable `gfx.ruu`, a module may ship
 `gfx.llvm.ruu`, `gfx.wasm.ruu`, `gfx.js.ruu` (backend) and `gfx.canvas.ruu` (surface). `import

@@ -85,12 +85,22 @@ test('sound module over the channel bridge', { skip: !ZIG && 'needs RUU_ZIG' }, 
     assert.match(out, /retrigger ok/);
     const ra = out.match(/pos-after-retrigger (\d+)/);
     assert.ok(ra, `no pos-after-retrigger line in:\n${out}`);
-    // Under 300, not under 60: the retriggered position is read after one more round trip, so this
-    // has to allow the round trip and still be far below the 500 the control requires - the gap
-    // between them is the whole discriminator. Before this change the bound was 60 against a 120 ms
-    // sleep with a ~40 ms round trip, and CI failed with "position was 120": the old position read
-    // back, because the round trip and the sleep were the same size.
-    assert.ok(Number(ra[1]) < 300, `retrigger must restart near 0, position was ${ra[1]}`);
+    // THE BOUND IS MEASURED IN THIS RUN, not chosen on a quiet machine. A position read is a channel
+    // round trip, so the first read after the retrigger reports the round trip itself: under 300 was
+    // still a claim about the runner, and on 14 Dec a lane failed it with "position was 385" - a
+    // 385 ms round trip, with the retrigger having done exactly what it promises. The fixture now
+    // reads the position a second time immediately afterwards, so the gap between the two reads is
+    // one round trip measured here, and the first read must be within that gap plus a slack for
+    // jitter. A retrigger that did NOT reset the sound reports the position it had reached (the 600
+    // ms of playback plus a round trip), which is hundreds of milliseconds past this bound.
+    const rb2 = out.match(/pos-after-retrigger-again (\d+)/);
+    assert.ok(rb2, `no pos-after-retrigger-again line in:\n${out}`);
+    const roundTrip = Number(rb2[1]) - Number(ra[1]);
+    assert.ok(Number(ra[1]) <= roundTrip + 250,
+      `retrigger must restart near 0: position after it was ${ra[1]} ms, and the round trip measured ` +
+      `in this same run was ${roundTrip} ms (the second read was ${rb2[1]}), so the retriggered ` +
+      `position should be within one round trip of zero`);
+    assert.ok(Number(ra[1]) < Number(rb[1]), `the retrigger must move the position back: before ${rb[1]}, after ${ra[1]}`);
     assert.match(out, /playing-after-retrigger=true/);
 
     assert.match(out, /vol ok/);

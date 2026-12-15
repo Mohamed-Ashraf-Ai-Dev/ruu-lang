@@ -134,9 +134,12 @@ package manager:
     curl -sL -o zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
     tar xf zig.tar.xz        # about 55 MB
 
-The backend looks for `zig` in this order: `$RUU_ZIG`, the `PATH`, then
-`/tmp/tc/zig-x86_64-linux-0.17.1/zig`. `ruu backends` and `ruu build` both report honestly
-when none of them exists.
+The backend looks for `zig` in this order: `$RUU_ZIG`, then `<dir>/zig` in every directory on
+the `PATH`, then `<repo>/zig/zig` in a checkout or `<install>/zig/zig` in a standalone
+distribution (a zig distribution unpacked beside `lib/`). There is no other fallback: unpacking
+zig at `/tmp/tc/zig-x86_64-linux-0.17.1/` does not make it found unless you point `RUU_ZIG` at it
+or put it on the `PATH` (docs/INSTALL.md has the three ways). `ruu backends` and `ruu build` both
+report honestly when none of them exists.
 
 ### What it accepts
 
@@ -333,7 +336,9 @@ What changes in the runtime for a non-host target:
   existed an x86_64 image ran the APK only through Google's ARM translation layer, and a
   `google_atd` image (no translation layer, no launcher to ANR) refused it with
   `INSTALL_FAILED_NO_MATCHING_ABIS`. There is no flag for it: both libraries always ship,
-  arm64 first, and `ruu build android` takes exactly the arguments it took before. The
+  arm64 first, and no flag turns it off. `ruu build android` refuses `--cap` and `--jni-class` by
+  name rather than ignoring them: an app has no command line, so its capability policy is fixed,
+  and the wrapper's dex calls one fixed class (docs/ANDROID.md has both messages). The
   vendored C archives are per ABI - `lib<name>-android.a` is arm64 and
   `lib<name>-android-x86_64.a` is the emulator's, built by the same `build.sh` in
   `compiler/backend/vendor/` - and a checkout that has only the arm64 ones still builds the
