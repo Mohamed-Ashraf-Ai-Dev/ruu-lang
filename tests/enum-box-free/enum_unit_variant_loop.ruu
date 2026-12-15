@@ -1,9 +1,35 @@
-// A PAYLOAD-LESS enum local: `enum E { A, B }` with `let e: E = E::A` in a loop, matched and dropped.
-// Measured 15 Dec on fix/free-list-union, host x86_64, llvm, mtrack_live built from the tree,
-// MALLOC_CHECK_=3 MALLOC_PERTURB_=170, n=2,000: LIVE total=2,007 bytes=20,220 = 1.00 block / 10.00 B
-// per iteration LEAKED, printing acc 2000.
-// The payload variant (enum_local_loop.ruu, `let e: E = E::A(i)`) is FLAT at 7 blocks / 4,220 B at
-// both sizes on the same branch. So the rule frees the box for an enum built by a constructor call
-// and not for a unit variant bound directly - a rule whose statement ("the box of ANY enum local") is
-// wider than its condition. The binding does not even reach the guard: instrumented at
+// A PAYLOAD-LESS enum local: `enum E { A, B }` with `let e: E = E::A` matched and dropped in a loop.
+// Measured 15 Dec on fix/free-list-union, host x86_64, llvm, mtrack_live built from this tree:
+//   n=2,000: LIVE total=2,007 bytes=20,226, acc 2000
+//   n=4,000: LIVE total=4,007 bytes=36,226, acc 4000
+//   slope 2,000 blocks / 16,000 B over 2,000 iterations = 1.00 block / 8.00 B per iteration LEAKED
+// (this header said 10.00 B per iteration before this commit; that came from a total whose flat base
+// was 6 bytes off and from not differencing the two sizes - the two-size slope is the number.)
+// The payload variant (enum_local_loop.ruu, `let e: E = E::A(i)`) is FLAT at 7 blocks / 4,226 B at
+// both sizes on the same branch. So the rule frees the box for an enum built by a constructor call and
+// not for a unit variant bound directly - a rule whose statement ("the box of ANY enum local") is wider
+// than its condition. The binding does not even reach the guard: instrumented at
 // `const enumTy = st.init?.ty ?? st.ty`, the build prints lines for a, n and i and nothing for e.
+// RUN IT RIGHT - and what a run that never ran looks like.
+//   build  node bin/ruu.js build --cap=args tests/enum-box-free/enum_unit_variant_loop.ruu --backend=llvm --out=<dir>
+//          --cap=args IS REQUIRED. The program takes its iteration count from os::args(). Built without
+//          it, the binary prints `os::args needs the capability ... rebuild with --cap=args` and exits 1
+//          BEFORE the loop body runs. A block count taken from that run is the runtime's startup
+//          allocation and says nothing about this fixture - 1 block / 288 B is exactly that shape.
+//          A REFUSAL IS NOT A MEASUREMENT: read the exit status and the `acc` line before the number.
+//   run    LD_PRELOAD=<mtrack_live built from this tree> MALLOC_CHECK_=3 MALLOC_PERTURB_=170 <dir>/program <n>
+//   expect exit 0, a line `acc <n>`, and a `LIVE total=...` line from the counter.
+enum E { A, B }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 2000 {
+    let e: E = E::A;
+    acc = acc + (match e { E::A => 1, E::B => 0 });
+    i = i + 1;
+  }
+  print("acc " + to_string(acc));
+  return core::ok(());
+}
