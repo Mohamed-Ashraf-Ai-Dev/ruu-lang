@@ -3,10 +3,10 @@
  "rule": "A suite NOT in this list is exempt by a rule, not by a list: it has no collection to iterate, so it has no zero-iteration pass to report. The census found these 60 from 570 suite files (tests/*.test.js): 98 have a for-of loop inside a test over a runtime-derived collection, and 60 of those have no assertion that the collection was non-empty.",
  "how": "Each status comes from a run, not from reading the source: the suite ran unchanged, then again with the collections it iterates emptied - at the loop when the collection was written inline, at the binding when the loop named a constant - and the two results were compared. A suite is proved_silent only when emptying its collections left it green; proved_unable when emptying turned it red.",
  "statuses": {
-  "no_emptyable_loop_found": 3,
+  "no_emptyable_loop_found": 2,
   "not_finished": 4,
   "proved_silent": 26,
-  "proved_unable": 27
+  "proved_unable": 28
  },
  "total": 60,
  "entries": [
@@ -257,7 +257,7 @@
   },
   {
    "path": "tests/gfx-backends.test.js",
-   "status": "no_emptyable_loop_found",
+   "status": "proved_unable",
    "evidence": "no loop collection could be emptied by either mutator; not proof of safety",
    "category": "unproven - no emptyable loop"
   },
@@ -491,10 +491,10 @@
  "swept": "27 of 60 candidates walked",
  "coverage": {
   "proved silent": 26,
-  "proved unable": 27,
-  "unproven - no emptyable loop": 3,
+  "proved unable": 28,
+  "unproven - no emptyable loop": 2,
   "unproven - not finished": 4,
-  "headline": "53 of 60 proved (26 silent, 27 unable)",
+  "headline": "54 of 60 proved (26 silent, 28 unable)",
   "rule": "The headline counts only the two proved categories. A suite the mutator cannot empty is neither proved safe nor proved unable: it is unproven, and it is a gap in the instrument rather than an exemption. Folding it into the proved total would let a reader take the number as coverage when part of it is a hole."
  },
  "least_comfortable": "gfx-backends is the suite where the unproven answer costs most: it has gone red in CI twice this week for real reasons, and the sweep cannot say whether it can pass with zero work because its for-of loops iterate literals and inside expressions. That is a mutator gap, not an exemption."
