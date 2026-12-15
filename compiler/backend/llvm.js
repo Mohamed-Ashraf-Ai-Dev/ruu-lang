@@ -9807,9 +9807,11 @@ FnGen.prototype.exprInner = function (e) {
         this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 8`);
         const r = this.reg();
         this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
-        // The wrapper has done its job once the payload is read. It is freed only when it is provably
-        // this call's own block (fresh); a wrapper that came from somewhere else belongs to its owner.
-        if (v.fresh) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
+        // The wrapper has done its job once the payload is read, and it is freed on either proof:
+        // the value is marked fresh, or the callee is one the Result proof names as handing back a
+        // block it built (isFreshResultCall, which knows the body-walking spelling too). A wrapper
+        // that came from somewhere else belongs to its owner and is freed where that owner dies.
+        if (freeBox || v.fresh) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
         this.br(joinB);
         this.startBlock(joinB);
         const out = new V(lty, r, typeName(pt), pt);
