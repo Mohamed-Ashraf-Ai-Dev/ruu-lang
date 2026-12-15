@@ -66,7 +66,7 @@ jobs:
           # and this job only put zig on PATH.
           echo "RUU_ZIG=$RUNNER_TEMP/zig/zig" >> "$GITHUB_ENV"
 
-      - name: The tag matches package.json
+      - name: The tag matches package.json, and the build id was sealed for it
         if: github.ref_type == 'tag'
         run: |
           set -euo pipefail
@@ -75,6 +75,22 @@ jobs:
             echo "tag $GITHUB_REF_NAME does not match package.json version $version" >&2
             exit 1
           fi
+          # The build id names the commit the full gate ran on, so it starts with the version the
+          # tag carries. Nothing enforced that, and three releases shipped the id the 1.0.0 seal
+          # wrote: v1.0.1, v1.0.2 and v1.0.3 all carry 1.0.0-235a777, so a 1.0.3 binary reported a
+          # build id naming a 1.0.0 commit. `node tools/seal-build-id.mjs` writes it; this refuses
+          # the tag when it was not run. It checks that the id names the tag's own version, not
+          # that the commit it names is an ancestor: this job checks out shallow and has no
+          # history to walk, so the ancestry half is left to the seal step in docs/RELEASING.md.
+          build=$(node -p "require('./package.json').buildId || ''")
+          case "$build" in
+            "$version"-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
+            *)
+              echo "build id '$build' does not start with '$version-<short sha>': run node tools/seal-build-id.mjs before tagging" >&2
+              exit 1
+              ;;
+          esac
+          echo "build id $build"
 
       # Everything below is what ci.yml's test job sets up before it runs this same suite. This job
       # ran it in a thinner environment and failed 25 tests at v1.0.0 for missing pieces rather than

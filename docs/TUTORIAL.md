@@ -1,357 +1,468 @@
-# Learn Ruu in twenty minutes
+# Build a program in Ruu: a spending report
 
-Every program on this page was run to produce the output shown under it, with the compiler in
-this repository. If a block and its output ever disagree, the block is wrong and it is a bug.
+Created by Mohamed Ashraf. https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
 
-Ruu is a small language with four things it takes seriously: values are copied unless you say
-otherwise, money is exact, failures are values instead of exceptions, and a program can be run
-three ways - interpreted, compiled to JavaScript, or compiled to a native binary.
+One program, built one step at a time. It starts as a program that prints a line and ends as a
+command-line tool that reads a file of purchases, adds them up exactly, and prints a report by
+category.
 
-## 1. Hello
+Every program on this page was run to produce the output printed under it, and
+`tests/tutorial.test.js` runs each one again on every push: the output under a block is what that
+program prints, byte for byte, on the interpreter and through the js backend. The last program,
+which reads a file and takes its path from the command line, is compiled here and run by
+`tests/tutorial_llvm.test.js` with the flags it needs, on both the interpreter and the llvm
+backend.
+
+What you need: Node.js 20 or newer for the interpreter, and a zig distribution for the native half
+(`docs/INSTALL.md` has both, and `ruu backends` says which backends your machine can run).
+
+## Step 1: a program that prints
 
 ```ruu
 fn main() {
-  let name = "world";
-  let n = 3;
-  print("hello " + name);
-  print(to_string(n * 7));
+  print("spend: a report from a file of purchases");
 }
 ```
 
 ```text
-hello world
-21
+spend: a report from a file of purchases
 ```
 
-`print` takes exactly one string, so numbers go through `to_string`. A string can also carry
-`{...}` holes: the lexer fills each hole with the value of the expression inside, formatted the
-way `to_string` formats it, and `{{` and `}}` write a literal brace.
+`fn main()` is the entry point. `print` takes exactly one string, which is why a number later has to
+go through `to_string`. There is no `return` at the end: a function that falls off its end returns
+unit, and `main` is allowed to.
+
+## Step 2: give the data a shape
+
+The input is one purchase per line: an amount, a comma, a category. Hold it in a `const` first, so
+the program can be run without a file, and print it back a line at a time:
 
 ```ruu
-fn main() {
-  let name = "world";
-  let n = 3;
-  print("hello {name}, {n} times {n * 2}");
-  print("braces {{ and }} stay");
-}
-```
-
-```text
-hello world, 3 times 6
-braces { and } stay
-```
-
-A hole takes an expression, not a statement, and a string literal inside one is a lexer error
-(`unterminated interpolation`), so bind the string to a name first.
-
-`let` binds once. `var` binds a name you intend to change.
-
-## 2. Functions, loops, ranges
-
-```ruu
-fn fib(n: int64) -> int64 {
-  if n < 2 { return n; }
-  return fib(n - 1) + fib(n - 2);
-}
+const SAMPLE: string = "12.50, food\n3.20,coffee\nnonsense\n40.00, books\n7.30,coffee";
 
 fn main() {
-  var i: int64 = 0;
-  while i < 5 {
-    print(to_string(fib(i)));
-    i += 1;
-  }
-  for k in 0..3 {
-    print("k=" + to_string(k as int64));
+  for line in string::lines(SAMPLE) {
+    print(line);
   }
 }
 ```
 
 ```text
-0
-1
-1
+12.50, food
+3.20,coffee
+nonsense
+40.00, books
+7.30,coffee
+```
+
+`string::lines` splits on `\n` and `\r\n` and gives the lines without their endings. A trailing
+newline does not produce an empty last line.
+
+A line becomes two fields with `string::split`, and `string::trim` takes the spaces off the ends:
+
+```ruu
+fn main() {
+  let parts = string::split("  12.50 , food ", ",");
+  print(to_string(parts.len()));
+  print("[" + string::trim(parts[0]) + "]");
+  print("[" + string::trim(parts[1]) + "]");
+}
+```
+
+```text
 2
-3
-k=0
-k=1
-k=2
+[12.50]
+[food]
 ```
 
-The last expression of a block is its value, so `fib` could also be written `if n < 2 { n } else
-{ fib(n - 1) + fib(n - 2) }`. A range `0..3` is three values, and its element type is `int32`,
-which is why the example casts.
+## Step 3: give a line a type
 
-## 3. Structs, methods, contracts
+A line is either a purchase or it is not. That is an optional, `?Expense`, and the parse returns
+`none` for a line that does not fit instead of trapping.
 
 ```ruu
-struct Account {
-  owner: string,
-  balance: int64,
-  invariant balance >= 0
-}
+const SAMPLE: string = "12.50, food\n3.20,coffee\nnonsense\n40.00, books\n7.30,coffee";
 
-impl Account {
-  fn deposit(&mut self, amount: int64)
-    require amount > 0
-    ensure self.balance == old(self.balance) + amount
-  {
-    self.balance = self.balance + amount;
+struct Expense { amount: money, category: string }
+
+fn parse_line(line: string) -> ?Expense {
+  let parts = string::split(line, ",");
+  if parts.len() != 2 { return none; }
+  match math::decimal_parse(string::trim(parts[0])) {
+    Ok(d) => { return Expense { amount: d as money, category: string::trim(parts[1]) }; }
+    Err(_) => { return none; }
   }
 }
 
 fn main() {
-  var a = Account { owner: "Mona", balance: 10 };
-  a.deposit(5);
-  print(a.owner + ": " + to_string(a.balance));
+  for line in string::lines(SAMPLE) {
+    match parse_line(line) {
+      some(e) => { print(e.category + " " + to_string(e.amount)); }
+      none => { print("skipped: " + line); }
+    }
+  }
 }
 ```
 
 ```text
-Mona: 15
+food 12.50
+coffee 3.20
+skipped: nonsense
+books 40.00
+coffee 7.30
 ```
 
-`require` and `ensure` sit between the signature and the body. `invariant` is checked on every
-change to the struct, and `old(...)` in an `ensure` refers to the value before the call. A
-violated contract traps with the file, line and column of the statement that broke it, and
-exits 1.
+Four rules are doing the work here:
 
-`deposit` needs `&mut self` because it changes the account, so the account has to be declared
-`var`.
-
-## 4. Enums and match
+- **A plain value is allowed where an optional is expected.** `return Expense { ... }` needs no
+  wrapper; `?Expense` accepts it. `none` is the other value of the type.
+- **`match` on an optional has arms `some(x)` and `none`.** It has to cover both; the checker
+  refuses a `match` that leaves one out (`E0213`).
+- **`math::decimal_parse` returns a `Result`, not an optional,** because it has a reason to report.
+  `Err(_)` throws the reason away; `Err(e)` would give you `e.code` and `e.message`. What that looks
+  like is step 5.
+- **`money` is exact.** It is stored as digits and a scale, never as a binary float:
 
 ```ruu
-enum Shape {
-  Circle(int64),
-  Square(int64),
+fn main() {
+  print(to_string(0.10d + 0.20d));
+  print(to_string(0.1 + 0.2));
+}
+```
+
+```text
+0.30
+0.30000000000000004
+```
+
+The `d` suffix is a decimal literal, and `d as money` is the one conversion from one to an amount.
+A `money` keeps its scale, so a total of seventy-three and a half prints as `73.50`:
+
+```ruu
+fn main() {
+  var grand: money = 0.00d;
+  let a: money = 10.50d;
+  let b: money = 63.00d;
+  grand = a + b;
+  print(to_string(grand));
+}
+```
+
+```text
+73.50
+```
+
+## Step 4: add up by category
+
+One more struct holds a category and its running total, and one function adds an expense to the
+group it belongs to, creating the group the first time it sees it. `report` takes the text, so the
+same function can be handed a file later.
+
+```ruu
+const SAMPLE: string = "12.50, food\n3.20,coffee\nnonsense\n40.00, books\n7.30,coffee";
+
+struct Expense { amount: money, category: string }
+struct Bucket { name: string, total: money }
+
+fn parse_line(line: string) -> ?Expense {
+  let parts = string::split(line, ",");
+  if parts.len() != 2 { return none; }
+  match math::decimal_parse(string::trim(parts[0])) {
+    Ok(d) => { return Expense { amount: d as money, category: string::trim(parts[1]) }; }
+    Err(_) => { return none; }
+  }
 }
 
-fn area(s: Shape) -> int64 {
-  return match s {
-    Shape::Circle(r) => 3 * r * r,
-    Shape::Square(a) => a * a,
+fn add_to(buckets: &mut Vec<Bucket>, e: Expense) {
+  var i: uint64 = 0;
+  while i < buckets.len() {
+    if buckets[i].name == e.category {
+      buckets[i].total = buckets[i].total + e.amount;
+      return;
+    }
+    i = i + 1;
+  }
+  buckets.push(Bucket { name: e.category, total: e.amount });
+}
+
+fn report(text: string) {
+  var buckets: Vec<Bucket> = Vec::new();
+  var skipped = 0;
+  for line in string::lines(text) {
+    match parse_line(line) {
+      some(e) => { add_to(&mut buckets, e); }
+      none => { skipped = skipped + 1; }
+    }
+  }
+  var grand: money = 0.00d;
+  for b in buckets {
+    print(string::pad_right(b.name, 10, " ") + string::pad_left(to_string(b.total), 8, " "));
+    grand = grand + b.total;
+  }
+  print(string::pad_right("total", 10, " ") + string::pad_left(to_string(grand), 8, " "));
+  if skipped > 0 { print(to_string(skipped) + " line(s) skipped"); }
+}
+
+fn main() {
+  report(SAMPLE);
+}
+```
+
+```text
+food         12.50
+coffee       10.50
+books        40.00
+total        63.00
+1 line(s) skipped
+```
+
+The rules worth stopping on:
+
+- **`&mut Vec<Bucket>` is a borrow.** The function writes into the caller's vector and returns
+  nothing; without the `&mut` it would move the vector in and leave the caller without it.
+- **The index is `uint64`.** `buckets.len()` is `uint64` and indexing takes an unsigned integer, so
+  `var i = 0` (an `int32`) is refused on both `i < buckets.len()` (`E0201`) and `buckets[i]`
+  (`E0209`) rather than converted for you.
+- **`pad_left` and `pad_right` take a fill of exactly one code point,** which is why the space is
+  written out.
+- **Money adds exactly.** The total is `63.00`, not a float's `62.99999999999999`.
+
+The same function on a second, smaller report, where nothing is skipped:
+
+```ruu
+struct Expense { amount: money, category: string }
+struct Bucket { name: string, total: money }
+
+fn parse_line(line: string) -> ?Expense {
+  let parts = string::split(line, ",");
+  if parts.len() != 2 { return none; }
+  match math::decimal_parse(string::trim(parts[0])) {
+    Ok(d) => { return Expense { amount: d as money, category: string::trim(parts[1]) }; }
+    Err(_) => { return none; }
+  }
+}
+
+fn add_to(buckets: &mut Vec<Bucket>, e: Expense) {
+  var i: uint64 = 0;
+  while i < buckets.len() {
+    if buckets[i].name == e.category {
+      buckets[i].total = buckets[i].total + e.amount;
+      return;
+    }
+    i = i + 1;
+  }
+  buckets.push(Bucket { name: e.category, total: e.amount });
+}
+
+fn report(text: string) {
+  var buckets: Vec<Bucket> = Vec::new();
+  var skipped = 0;
+  for line in string::lines(text) {
+    match parse_line(line) {
+      some(e) => { add_to(&mut buckets, e); }
+      none => { skipped = skipped + 1; }
+    }
+  }
+  var grand: money = 0.00d;
+  for b in buckets {
+    print(string::pad_right(b.name, 10, " ") + string::pad_left(to_string(b.total), 8, " "));
+    grand = grand + b.total;
+  }
+  print(string::pad_right("total", 10, " ") + string::pad_left(to_string(grand), 8, " "));
+  if skipped > 0 { print(to_string(skipped) + " line(s) skipped"); }
+}
+
+fn main() {
+  report("3.00, tea");
+}
+```
+
+```text
+tea           3.00
+total         3.00
+```
+
+## Step 5: the two ways a value can be absent
+
+An optional says "there may be nothing here"; a `Result` says "either a value or a reason". They are
+different types because they answer different questions, and a function that has a reason to report
+returns a `Result`.
+
+```ruu
+struct Expense { amount: money, category: string }
+
+fn describe(e: ?Expense) -> string {
+  match e {
+    some(x) => { return x.category + " " + to_string(x.amount); }
+    none => { return "no expense"; }
+  }
+}
+
+fn main() {
+  print(describe(Expense { amount: 1.25d, category: "tea" }));
+  print(describe(none));
+}
+```
+
+```text
+tea 1.25
+no expense
+```
+
+`??` is the short form: the value if there is one, the right-hand side if there is not.
+
+```ruu
+fn pick(args: Vec<string>) -> string {
+  return args.get(0) ?? "spending.txt";
+}
+
+fn main() {
+  print(pick(Vec::new()));
+  print(pick(Vec::from(["report.txt"])));
+}
+```
+
+```text
+spending.txt
+report.txt
+```
+
+And a `Result` carries its reason, which is the difference that makes it worth a separate type:
+
+```ruu
+fn main() {
+  match math::decimal_parse("nonsense") {
+    Ok(d) => { print(to_string(d)); }
+    Err(e) => { print(e.code); print(e.message); }
+  }
+}
+```
+
+```text
+std::bad_decimal
+"nonsense" is not a decimal number
+```
+
+## Step 6: read the file and take the path
+
+Now the same program with its input where it belongs. `fs::read_text` returns a `Result`: the text,
+or an error that carries a stable code such as `fs::not_found`. `os::args()` is the arguments after
+a bare `--`, and the first of them is index 0.
+
+```ruu check
+struct Expense { amount: money, category: string }
+struct Bucket { name: string, total: money }
+
+fn parse_line(line: string) -> ?Expense {
+  let parts = string::split(line, ",");
+  if parts.len() != 2 { return none; }
+  match math::decimal_parse(string::trim(parts[0])) {
+    Ok(d) => { return Expense { amount: d as money, category: string::trim(parts[1]) }; }
+    Err(_) => { return none; }
+  }
+}
+
+fn add_to(buckets: &mut Vec<Bucket>, e: Expense) {
+  var i: uint64 = 0;
+  while i < buckets.len() {
+    if buckets[i].name == e.category {
+      buckets[i].total = buckets[i].total + e.amount;
+      return;
+    }
+    i = i + 1;
+  }
+  buckets.push(Bucket { name: e.category, total: e.amount });
+}
+
+fn report(text: string) {
+  var buckets: Vec<Bucket> = Vec::new();
+  var skipped = 0;
+  for line in string::lines(text) {
+    match parse_line(line) {
+      some(e) => { add_to(&mut buckets, e); }
+      none => { skipped = skipped + 1; }
+    }
+  }
+  var grand: money = 0.00d;
+  for b in buckets {
+    print(string::pad_right(b.name, 10, " ") + string::pad_left(to_string(b.total), 8, " "));
+    grand = grand + b.total;
+  }
+  print(string::pad_right("total", 10, " ") + string::pad_left(to_string(grand), 8, " "));
+  if skipped > 0 { print(to_string(skipped) + " line(s) skipped"); }
+}
+
+fn main() {
+  let path = os::args().get(0) ?? "spending.txt";
+  let text = match fs::read_text(path) {
+    Ok(t) => t,
+    Err(e) => { print("cannot read " + path + ": " + e.code); os::exit(1); return; }
   };
-}
-
-fn main() {
-  print(to_string(area(Shape::Circle(2))));
-  print(to_string(area(Shape::Square(3))));
+  report(text);
 }
 ```
 
 ```text
-12
-9
+food         12.50
+coffee       10.50
+books        40.00
+total        63.00
+1 line(s) skipped
 ```
-
-`match` is an expression and the checker requires it to be exhaustive: a missing variant is a
-compile error, not a runtime surprise.
-
-## 5. Failures are values
-
-```ruu
-fn read_number(text: string) -> Result<int64> {
-  let n = string::parse_int(text)?;
-  return Result::Ok(n * 2);
-}
-
-fn main() {
-  match read_number("21") {
-    Result::Ok(n) => { print("ok " + to_string(n)); }
-    Result::Err(e) => { print("error " + core::error_message(e)); }
-  }
-  match read_number("x") {
-    Result::Ok(n) => { print("ok " + to_string(n)); }
-    Result::Err(e) => { print("error " + core::error_message(e)); }
-  }
-}
-```
-
-```text
-ok 42
-error "x" is not an integer
-```
-
-`?` unwraps a `Result`, or returns its error from the enclosing function. Nothing throws:
-a function that can fail says so in its type, and the caller has to deal with it.
-
-`match` binds `Result::Err(e)` to the error itself, so `e.code` and `e.message` are fields, and
-`core::error_code` / `core::error_message` accept either the error or the whole `Result`.
-
-`Option` works the same way: `?int64` is an optional, `?.` reads a field of one or calls a
-method on it, and `??` supplies a fallback.
-
-## 6. Collections
-
-```ruu
-fn main() {
-  var v: Vec<int64> = Vec::new();
-  v.push(3);
-  v.push(7);
-  v.push(11);
-  var total: int64 = 0;
-  for x in &v {
-    total += x;
-  }
-  print("count " + to_string(v.len()) + ", total " + to_string(total));
-}
-```
-
-```text
-count 3, total 21
-```
-
-`&v` borrows the vector for the loop; `for x in v` would move it and the `v.len()` afterwards
-would be a compile error. That is the ownership check doing its job, not a quirk.
-
-## 7. Traits and dispatch
-
-```ruu
-trait Named {
-  fn name(&self) -> string;
-}
-
-struct Cat { label: string }
-struct Dog { label: string }
-
-impl Named for Cat {
-  fn name(&self) -> string { return "cat " + self.label; }
-}
-
-impl Named for Dog {
-  fn name(&self) -> string { return "dog " + self.label; }
-}
-
-fn describe(animal: &dyn Named) -> string {
-  return "a " + animal.name();
-}
-
-fn main() {
-  let c = Cat { label: "Tom" };
-  let d = Dog { label: "Rex" };
-  print(describe(&c));
-  print(describe(&d));
-}
-```
-
-```text
-a cat Tom
-a dog Rex
-```
-
-`&dyn Named` is a trait object: one function, two types, dispatch at run time. Without `dyn`,
-the same code is monomorphised instead - one copy per concrete type.
-
-## 8. Generics
-
-```ruu
-fn largest<T>(a: T, b: T) -> T {
-  if a > b { return a; }
-  return b;
-}
-
-fn main() {
-  print(to_string(largest(3, 9)));
-  print(largest("apple", "pear"));
-}
-```
-
-```text
-9
-pear
-```
-
-Generics are monomorphised: `largest::<int32>` and `largest::<string>` are two concrete
-functions, each checked on its own. A type argument that cannot do what the body asks is
-reported at the instantiation.
-
-## 9. Closures
-
-```ruu
-fn apply(xs: &Vec<int64>, f: fn(int64) -> int64) -> Vec<int64> {
-  var out: Vec<int64> = Vec::new();
-  for x in xs {
-    out.push(f(x));
-  }
-  return out;
-}
-
-fn main() {
-  var v: Vec<int64> = Vec::new();
-  v.push(1);
-  v.push(2);
-  v.push(3);
-  let doubled = apply(&v, |x: int64| x * 2);
-  for x in &doubled {
-    print(to_string(x));
-  }
-}
-```
-
-```text
-2
-4
-6
-```
-
-`|x: int64| x * 2` is a closure. It captures the variables it uses by reference; `move |...|`
-copies what it captures at the moment it is created.
-
-## 10. Money is exact
-
-```ruu
-fn main() {
-  let price = 19.99d;
-  let qty = 3;
-  let total = price * qty as decimal;
-  print(to_string(total));
-  print(to_string(total + 0.01d));
-}
-```
-
-```text
-59.97
-59.98
-```
-
-A decimal literal ends in `d` and is never a float: `19.99d + 0.01d` is exactly `20.00d`, not
-the `20.000000000000004` that a binary float produces. Rounding is explicit -
-`div_round(a, b, places, mode)` - so an amount never changes because of an implicit one.
-
-## 11. Three ways to run the same program
-
-Interpreted, which is the fastest way to iterate:
 
 ```sh
-ruu run hello.ruu
+$ ruu run spend.ruu --cap=args --fs-open -- spending.txt
+$ ruu build spend.ruu --backend=llvm --cap=args --fs-open --out=build && ./build/program spending.txt
 ```
 
-Compiled to JavaScript, for node:
+Two things to notice, because both are decisions the language makes for you rather than things you
+configure:
+
+- **`fs::` and `os::args` are capabilities.** Without `--fs-open` (or `--fs-root=<dir>`) and
+  `--cap=args` the calls are refused before they run, with a message naming the grant each needs.
+  The interpreter and the compiled binary take the same flags, because a built artifact carries the
+  policy it was built with.
+- **A relative path is resolved against the directory you run the command from,** not the directory
+  the source file is in. That is what a shipped binary does, so a program behaves the same from
+  source and from a build.
+
+**A failure you handle is an exit status you choose.** The `Err` arm prints one line and exits 1:
 
 ```sh
-ruu build hello.ruu --backend=js --out=build
-node build/program.mjs
+$ ruu run spend.ruu --cap=args --fs-open -- nope.txt
 ```
 
-Compiled to a native binary, through LLVM IR and a C toolchain:
+```text
+cannot read nope.txt: fs::not_found
+```
+
+## Step 7: ship it
+
+The same source builds to a native binary, to a JavaScript program, and to a wasm module:
 
 ```sh
-ruu build hello.ruu --backend=llvm --out=build
-./build/program
+$ ruu build spend.ruu --backend=llvm --cap=args --fs-open --out=build
+$ ./build/program spending.txt
+$ ruu build spend.ruu --backend=js --cap=args --fs-open --out=jsbuild
+$ node jsbuild/program.mjs spending.txt
 ```
 
-`ruu backends` prints which backends can run on this machine and why. The interpreter covers
-the whole language. The `js` backend covers most of it. The native backend covers a smaller
-subset - integers, strings, control flow, functions, traps - and refuses everything else with
-a located error rather than compiling something it cannot represent. `conformance/` holds a
-matrix that runs the same programs on every backend and compares the output, the exit code and
-the trap position, so the differences are written down instead of discovered.
+All three print the same five lines; the native build is the one `tests/tutorial_llvm.test.js`
+compares against the interpreter.
 
-## 12. What is not there yet
+The capability flags are build flags as well as run flags, because a built artifact carries its
+policy: a binary built without `--cap=args` traps at the call with "this binary was built without
+the capability: rebuild with --cap=args".
 
-async beyond the int64 gate (CONCURRENCY.md), `seal`, `rule`, generic traits, associated types, where-clauses, const
-generics and a language server. Each of them is a compile error with a code, never a silent
-wrong answer. String interpolation is not on that list because it works (section 1), and neither
-is the package manager: `ruu add`, `ruu.json`, `ruu.lock` and `deps/` are described in
-`docs/PACKAGES.md`.
+## Where to go next
 
+- `docs/SPEC.md` is the normative language: every clause here has a numbered rule there.
+- `docs/SYNTAX.md` is the one-table-per-category lookup for the surface syntax.
+- `docs/ERRORS.md` has every diagnostic with the message it prints and what to do about it.
+- `docs/FFI.md` is the next step if the program has to call a C library.
+- `docs/STABILITY.md` says which of the language is stable and which parts are newer and narrower.
+
+What this tutorial deliberately does not cover: concurrency (threads, channels, atomics), the FFI
+boundary, and the graphics and UI kits. Each of those has its own page, and each has limits worth
+reading before you depend on it. If you want to check your own understanding, `ruu test` runs every
+`fn test_*()` in a file, and `docs/REFERENCE.md` has a runnable snippet under every rule.
