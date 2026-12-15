@@ -8405,7 +8405,12 @@ class FnGen {
       if (!this.elemBorrowLets?.has(st) && this.isAggAliasRead(st.init) && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name)) {
         st.freeStructAtEnd = true;
         st.freeStructBorrowCleared = true;
-        st.freeStructFields = ownedStructFieldFreesFromType(this.g, st.init.ty.name, st.name, tail ? [rest, tail] : rest);
+        // THE CLONE OWNS WHAT IT DUPLICATED, so the binding's field frees are the type's own owned
+        // fields - not the ones an assignment inside the block proved, which is what the previous
+        // line asked for and why a nested string was duplicated and then never freed. A deep clone
+        // copies every field that owns a block (a string, a Vec, a nested struct), so every one of
+        // them is the binding's to release when the binding dies.
+        st.freeStructFields = ownedFieldsOfType(this.g, st.init.ty.name) ?? [];
       }
       // The same rule one expression shape further out: a block whose tail is a local the block
       // owns, an if whose branches each yield such a copy, or a call whose callee returns a copy of
