@@ -81,9 +81,12 @@ test('a local stored into a literal field is not freed at the store', (t) => {
   assert.equal(freesReg(ir, 'ruuf_mk', src), false, 'the local is the block-end walk\'s to free, not the store\'s');
 });
 
-// A THIRD SHAPE IS NOT ASSERTED HERE, AND THAT IS DELIBERATE. A nested literal in a field
-// (`Outer { inner: Inner { a: i, b: i } }`) does clone, and the block the clone was handed is NOT
-// freed in the callee: the assertion for it fails on this tree. So either the rule does not reach the
-// literal shape or the clone there is not the clone I think it is, and neither is settled. A test that
-// passes for the wrong reason is worse than a missing one, so this file asserts the two shapes that
-// are measured, and the nested-literal question is carried as an open item rather than pinned green.
+// A THIRD SHAPE, ANSWERED RATHER THAN ASSERTED. A nested literal in a field
+// (`Outer { inner: Inner { a: i, b: i } }`) was the one shape whose clone I could not account for, so
+// the assertion for it was dropped rather than written green. The IR answers it, and the answer is
+// that there is NO clone at that field store: the nested literal's own block is stored straight into
+// the slot (`store ptr %t30, ptr %t35`), so the store is already a take and this rule has nothing to
+// free there. The clone the eye finds in that function is a DIFFERENT one, `ruuh_dclone_struct` at the
+// RETURN (`return o.inner`), which is the return path copying a field read out of a live place. That
+// clone belongs to the return-path question and not to this file, so it is not asserted here and it is
+// not a second field-store site.
