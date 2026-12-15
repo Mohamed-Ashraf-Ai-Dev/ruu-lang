@@ -12,7 +12,12 @@ export const SHAPES = [
   { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
   { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
-  { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
+  // MOVED from 'freed' to a declared leak, with its reason: the fixture used to pass `"a" + "b"`,
+  // which folds to a constant, so the row allocated nothing per iteration and its green proved
+  // nothing - the gate's allocs count refused it. Built from the loop variable it reads 1.00 block /
+  // 6.00 B per iteration (2,008/15,126 at n=2,000 against 4,008/27,126 at n=4,000), so the row now
+  // declares what it measures. The leak itself is a separate item; the row is honest first.
+  { shape: 'stringarg', kind: 'linear', expect: 'leak', floorBlocks: 0.9, floor: 5, what: 'a fresh concat string passed to a function (measured 1 block / 6 B per iteration)' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
   // A DECLARED LEAK HAS A KIND, because a floor on a per-iteration rate is a claim that the growth
   // is linear in iterations and nothing used to say which rows that is true of. Two kinds:

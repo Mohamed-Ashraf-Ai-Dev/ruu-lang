@@ -25,7 +25,10 @@ fn vecint(n: int32) {
 
 // Freed: a string built by a concat and compared right away.
 fn string(n: int32) {
-  let s = "left" + "right";
+  // BUILT AT RUN TIME, because a literal concat is folded at compile time and the row then measures
+  // nothing: the gate's allocs count found this one at 0 allocations per iteration, and a row that
+  // allocates nothing cannot leak, cannot fail, and must not report green.
+  let s = to_string(n) + "right";
   if s == "leftright" { }
 }
 
@@ -82,7 +85,9 @@ fn takes_string(s: string) -> int32 {
 }
 
 fn stringarg(n: int32) {
-  if takes_string("a" + "b") == 0 { print("never"); }
+  // BUILT AT RUN TIME for the same reason as `string`: `"a" + "b"` folds to a constant, so the row
+  // measured nothing and the gate's allocs count refused it.
+  if takes_string(to_string(n) + "b") == 0 { print("never"); }
 }
 
 // Unmeasured: a Vec passed to a callback.
