@@ -333,7 +333,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private void kbWrite(String text, boolean done) {
     int ss = kb == null ? 0 : Math.max(0, kb.getSelectionStart());
     int se = kb == null ? 0 : Math.max(0, kb.getSelectionEnd());
-    atomicWrite("kbd_text.txt", (++kbSeq) + " " + (done ? 1 : 0) + " " + kbTypeName + " " + ss + " " + se + "\n" + text);
+    // A password field's characters never reach the file. The header still moves - the seq, the done
+    // flag, the kind and the selection are all published - but the text is written empty and the
+    // characters are answered from memory instead, through Bridge's "S" op (secretText below). This
+    // is the whole fix: kbd_text.txt is a file in the app's files directory, and a password typed
+    // into a Ruu app was being written to it on every keystroke.
+    String body = "password".equals(kbTypeName) ? "" : text;
+    atomicWrite("kbd_text.txt", (++kbSeq) + " " + (done ? 1 : 0) + " " + kbTypeName + " " + ss + " " + se + "\n" + body);
   }
 
   private int lastSelStart = -1, lastSelEnd = -1;
@@ -2920,6 +2926,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       public void ask(String permission, int code) { requestPermissions(new String[]{ permission }, code); }
       public Object context() { return MainActivity.this; }
       public String permState(String permission) { return permStateOf(permission); }
+      // Only for a password field: every other kind keeps the file protocol, which is the one that
+      // works before the bridge is initialised and the one a program already knows.
+      public String secretText() {
+        if (kb == null || !"password".equals(kbTypeName)) return null;
+        return kb.getText().toString();
+      }
     });
     try {
       init(b);
