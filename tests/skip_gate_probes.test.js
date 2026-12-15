@@ -26,7 +26,19 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const GATE = join(ROOT, 'tools', 'skip-gate.mjs');
 const ALLOW = join(ROOT, 'tests', 'skip-allowlist.txt');
 const gate = (env = {}) => spawnSync(process.execPath, [GATE], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env } });
-const gateWith = (lanes, env = {}) => spawnSync(process.execPath, [GATE, ...lanes], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env } });
+// The lanes below are hand-written TAP for the allowlist rules, not a real run of a file, and the gate
+// now refuses lane TAP with no --files: a lane whose file list is unknown is a lane the empty-file
+// rule cannot audit, and a half-audited lane must not report clean. The list handed here names a file
+// that is not in these TAPs, so the empty-file rule is deliberately vacuous and this file's subject
+// stays the allowlist. Both directions of the empty-file rule are pinned in
+// tests/empty_file_gate.test.js, against real node output.
+const NOT_IN_THESE_TAPS = 'tests/not-in-this-tap.test.js';
+const gateWith = (lanes, env = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-skip-gate-'));
+  const files = join(dir, 'lane.files');
+  writeFileSync(files, `${NOT_IN_THESE_TAPS}\n`);
+  return spawnSync(process.execPath, [GATE, ...lanes, '--files', files], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env } });
+};
 // One line of TAP, which is all the gate reads: a todo, a pass, or a skip.
 function tap(dir, name, kind) {
   const file = join(dir, `lane-${kind}.tap`);
