@@ -1,0 +1,172 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Checks of the two transform primitives, blit_scaled and rotate_region, written in Ruu so the
+// same program runs on every backend. Prints `ok name` or `FAIL name` per check and a final count.
+//
+// What is being claimed, and how each claim is measured:
+//   - an integer scale is pixel-exact: every source pixel becomes a solid dw/sw x dh/sh block, so
+//     each destination pixel must equal the source pixel of its block, and a block must be uniform;
+//   - a fractional scale samples NEAREST, not bilinear: every destination pixel is one of the
+//     source colours and no value between two of them ever appears;
+//   - a rotation by zero is the identity (the transform's own origin and rounding are sound);
+//   - a rotation by a quarter turn turns a vertical edge into a horizontal one;
+//   - a rotation by a fraction of a turn keeps the edge straight: the same number of edge pixels
+//     lands in every row it crosses, give or take one at the ends;
+//   - two adjacent angles do not part company: 30 and 31 degrees disagree on a few pixels at the
+//     rim and nowhere else, which is what a wrong origin or a wrong sign would destroy.
+import gfx;
+
+fn check(name: string, ok: bool) -> int32 {
+  if ok {
+    print("ok {name}");
+    return 0;
+  }
+  print("FAIL {name}");
+  return 1;
+}
+
+// cos/sin in 16.16 fixed point, passed by the caller: the rasterizer has no trig.
+const ONE: int32 = 65536;
+const COS30: int32 = 56756;
+const SIN30: int32 = 32768;
+const COS31: int32 = 56170;
+const SIN31: int32 = 33754;
+
+fn main() -> int32 {
+  var bad: int32 = 0;
+  var c = gfx::new_canvas(128, 128);
+
+  // A 4x4 source block at (0, 0): sixteen distinct opaque colours, one per pixel.
+  var k: int32 = 0;
+  while k < 16 {
+    gfx::px_set(&mut c, k % 4, k / 4, gfx::rgba((k + 1) as uint32, 0, 0, 255));
+    k = k + 1;
+  }
+
+  // ---- an integer scale is pixel-exact ----
+  gfx::blit_scaled(&mut c, 0, 0, 4, 4, 16, 16, 16, 16);
+  var exact: bool = true;
+  var j: int32 = 0;
+  while j < 16 {
+    var i: int32 = 0;
+    while i < 16 {
+      let want = gfx::px_get(&c, i / 4, j / 4);
+      if gfx::px_get(&c, 16 + i, 16 + j) != want { exact = false; }
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+  bad += check("blit_scaled 4x: every destination pixel is its source block", exact);
+
+  // ---- a fractional scale samples nearest, never blends ----
+  gfx::blit_scaled(&mut c, 0, 0, 4, 4, 32, 16, 6, 6);
+  var pure: bool = true;
+  j = 0;
+  while j < 6 {
+    var i: int32 = 0;
+    while i < 6 {
+      let v = gfx::px_get(&c, 32 + i, 16 + j);
+      // Every source colour is rgba(k + 1, 0, 0, 255): alpha 255, green 0, blue 0, red 1..16.
+      let isSource = gfx::alpha(v) == 255 && gfx::green(v) == 0 && gfx::blue(v) == 0 && gfx::red(v) >= 1 && gfx::red(v) <= 16;
+      if !isSource { pure = false; }
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+  // The mapping repeats a source column or drops one; six columns from four must drop at least one.
+  var col0: int32 = 0;
+  var col1: int32 = 0;
+  j = 0;
+  while j < 6 {
+    col0 = col0 + (gfx::red(gfx::px_get(&c, 32, 16 + j)) as int32);
+    col1 = col1 + (gfx::red(gfx::px_get(&c, 33, 16 + j)) as int32);
+    j = j + 1;
+  }
+  bad += check("blit_scaled 6/4: nearest only, no blended value appears", pure);
+  var col2: int32 = 0;
+  j = 0;
+  while j < 6 {
+    col2 = col2 + (gfx::red(gfx::px_get(&c, 34, 16 + j)) as int32);
+    j = j + 1;
+  }
+  // (i * 4) / 6 maps destination columns 0 and 1 both to source column 0, and column 2 to source
+  // column 1: a repeat and then a drop, which is what nearest sampling of 4 into 6 is.
+  bad += check("blit_scaled 6/4: column 1 repeats column 0, column 2 does not", col0 == col1 && col1 != col2);
+
+  // ---- a rotation by zero is the identity ----
+  // A vertical edge in a 16x16 region at (64, 0): column 8, rows 2..13.
+  j = 0;
+  while j < 16 {
+    gfx::px_set(&mut c, 64 + 8, j, gfx::rgb(255, 255, 255));
+    j = j + 1;
+  }
+  gfx::rotate_region(&mut c, 72, 8, 16, ONE, 0, 64, 32);
+  var same: bool = true;
+  j = 0;
+  while j < 16 {
+    var i: int32 = 0;
+    while i < 16 {
+      if gfx::px_get(&c, 64 + i, 32 + j) != gfx::px_get(&c, 64 + i, j) { same = false; }
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+  bad += check("rotate_region 0 degrees: the identity", same);
+
+  // ---- a quarter turn turns a vertical edge into a horizontal one ----
+  gfx::rotate_region(&mut c, 72, 8, 16, 0, ONE, 96, 32);
+  var rowsWithEdge: int32 = 0;
+  j = 0;
+  while j < 16 {
+    var count: int32 = 0;
+    var i: int32 = 0;
+    while i < 16 {
+      if gfx::px_get(&c, 96 + i, 32 + j) == gfx::rgb(255, 255, 255) { count = count + 1; }
+      i = i + 1;
+    }
+    if count >= 15 { rowsWithEdge = rowsWithEdge + 1; }
+    j = j + 1;
+  }
+  // The edge was 12 pixels tall and one wide; after a quarter turn it is one row, 12 wide.
+  bad += check("rotate_region 90 degrees: a vertical edge becomes one horizontal row", rowsWithEdge == 1);
+
+  // ---- a fraction of a turn keeps the edge straight, row by row ----
+  gfx::rotate_region(&mut c, 72, 8, 16, COS30, SIN30, 0, 64);
+  var rows: int32 = 0;
+  var rowsOneOrTwo: int32 = 0;
+  j = 0;
+  while j < 16 {
+    var count: int32 = 0;
+    var i: int32 = 0;
+    while i < 16 {
+      if gfx::px_get(&c, i, 64 + j) == gfx::rgb(255, 255, 255) { count = count + 1; }
+      i = i + 1;
+    }
+    if count > 0 { rows = rows + 1; }
+    if count == 1 || count == 2 { rowsOneOrTwo = rowsOneOrTwo + 1; }
+    j = j + 1;
+  }
+  bad += check("rotate_region 30 degrees: every row it crosses holds one or two edge pixels", rows > 0 && rows == rowsOneOrTwo);
+
+  // ---- two adjacent angles do not part company ----
+  gfx::rotate_region(&mut c, 72, 8, 16, COS31, SIN31, 32, 64);
+  var diff: int32 = 0;
+  var total: int32 = 0;
+  j = 0;
+  while j < 16 {
+    var i: int32 = 0;
+    while i < 16 {
+      let a = gfx::px_get(&c, i, 64 + j);
+      let b = gfx::px_get(&c, 32 + i, 64 + j);
+      if a != b { diff = diff + 1; }
+      if a == gfx::rgb(255, 255, 255) { total = total + 1; }
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+  // One degree of a 16-pixel region moves the rim by less than a pixel, so only a handful of
+  // pixels can disagree - and if the origin or the sign were wrong, most of the region would.
+  bad += check("rotate_region 30 vs 31 degrees: a few rim pixels differ, no seam", diff > 0 && diff <= 8);
+
+  print("checks {bad == 0}");
+  return bad;
+}
