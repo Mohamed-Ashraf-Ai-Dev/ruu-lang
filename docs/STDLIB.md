@@ -539,6 +539,40 @@ with `Z`, a `±HH:MM` or `±HHMM` offset, or no zone (which means UTC), and vali
 calendar date (2023-02-29 is `time::bad_format`). A fraction finer than a millisecond is
 refused rather than truncated.
 
+## Bundled Ruu modules: `duration`
+
+A span of time as an exact number of milliseconds (`import duration;`), pure Ruu, so the same value
+prints the same on every backend. `Duration` has `from_millis`, `from_seconds`, `from_minutes`,
+`from_hours`, `from_days`, `plus`, `minus`, `negate`, `abs`, `is_zero`, `compare` (negative, zero or
+positive, so `colls::sorted_with` takes it with no adapter) and `between_millis(from_ms, to_ms)` for
+two instants that stay plain int64 from `time::now_millis`. Two text forms: `to_string` writes
+`1h 30m`, `2s 250ms`, `-1m 5s` and `0ms`, and `to_compact` writes `1h2m5s250ms`. Millisecond
+arithmetic is the language's checked arithmetic, so a duration that overflows an int64 is an error
+rather than a wrapped number.
+
+```ruu
+import duration;
+
+fn main() {
+  let a = duration::from_hours(1);
+  let b = duration::from_minutes(45);
+  print(duration::to_string(&duration::plus(&a, &b)));
+  print(duration::to_compact(&duration::minus(&a, &b)));
+  print(to_string(duration::compare(&a, &b)));
+  let start: int64 = 1767225600000;
+  print(duration::to_string(&duration::between_millis(start, start + 90000)));
+}
+```
+
+```text
+1h 45m
+15m
+1
+1m 30s
+```
+
+`tests/duration_type.test.js` pins every text form and every unit on js and llvm, byte-identical.
+
 ### json
 
 `parse`, `stringify`, `stringify_pretty`, `kind`, `null`, `bool`, `int`, `float`, `str`,
