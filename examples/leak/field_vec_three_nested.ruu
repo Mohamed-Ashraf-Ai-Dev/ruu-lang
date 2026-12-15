@@ -6,16 +6,22 @@
 struct In3 { n: int64, xs: Vec<int32> }
 struct Out3 { tag: int64, inner: In3 }
 
-fn f(n: int32) {
+fn f(n: int32) -> int32 {
   let it = Out3 { tag: 1, inner: In3 { n: 2, xs: Vec::from([1 as int32, 2 as int32, 3 as int32]) } };
-  if it.tag == 0 { print("never"); }
+  var bad: int32 = 0;
+  if it.tag != 1 { bad += 1; }
+  if it.inner.n != 2 { bad += 1; }
+  if it.inner.xs.len() != 3 { bad += 1; }
+  if it.inner.xs[1] != 2 { bad += 1; }
+  return bad;
 }
 
 fn main() -> Result<()> {
   let a = os::args();
   let n = string::parse_int(a[0])? as int32;
   var i: int32 = 0;
-  while i < n { f(i); i += 1; }
-  print("done fld-three-nested {n}");
+  var bad: int32 = 0;
+  while i < n { bad += f(i); i += 1; }
+  print("done fld-three-nested {n} bad {bad}");
   return core::ok(());
 }

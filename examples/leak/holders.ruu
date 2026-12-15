@@ -4,9 +4,14 @@ fn main() -> Result<()> {
   let mode = args[0];
   let n = string::parse_int(args[1])?;
   var acc: int64 = 0;
+  // What the loop's own arithmetic says acc must be: the mode decides how many of its string
+  // comparisons are true, so a wrong answer anywhere in the loop shows up as a mismatch here even
+  // when the block count reads like a win.
+  var mul: int64 = 0;
   var i: int64 = 0;
   while i < n {
     if mode == "source-first" {
+      mul = 3;
       var right_outer: Vec<Tag> = Vec::new();
       {
         var s: string = to_string(12);
@@ -18,6 +23,7 @@ fn main() -> Result<()> {
       };
       if right_outer[0].s == "12xxxxxxxxxxxxxxxx" { acc += 2; }
     } else if mode == "copy-first" {
+      mul = 7;
       var left_outer: Vec<Tag> = Vec::new();
       var s: string = to_string(12);
       s = s + "xxxxxxxxxxxxxxxx";
@@ -30,6 +36,7 @@ fn main() -> Result<()> {
       if left_outer[0].s == "12xxxxxxxxxxxxxxxx" { acc += 1; }
       if s == "12xxxxxxxxxxxxxxxx" { acc += 4; }
     } else if mode == "literal" {
+      mul = 3;
       var first: Vec<Tag> = Vec::new();
       first.push(Tag { n: 1, s: "12xxxxxxxxxxxxxxxx" });
       {
@@ -41,6 +48,8 @@ fn main() -> Result<()> {
     }
     i += 1;
   }
-  print("done {mode} {n} {acc}");
+  var bad: int64 = 0;
+  if acc != mul * n { bad += 1; }
+  print("done {mode} {n} bad {bad}");
   return core::ok(());
 }
