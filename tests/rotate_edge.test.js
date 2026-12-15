@@ -1,19 +1,11 @@
-// Tile 8's numbers: the first claim rotation has ever had, in three parts.
+// Tile 8's numbers, on the re-laid tile: bounding-box destinations, a filtered row beside the nearest
+// one, and the white area that no longer falls.
 //
-// rotate_region maps each destination pixel back to a source pixel (nearest), so:
-//   1. the leading edge of a rotated square is monotone NON-INCREASING in y and steps by 0 or -1 in
-//      every row, for every angle up to 45 degrees - which is where tan(45) = 1 px per row stops
-//      being true, so the range is part of the claim and not an accident;
-//   2. the block holds exactly two values at 15 and 16 degrees and one at 0 - white and background,
-//      no blend - because a nearest rotation is ALIASED. At 30 and 45 degrees this instrument's small
-//      canvas makes a corner sample fall outside the canvas, which reads as black and makes a third
-//      value; that is the instrument's canvas size, not the rotation, and the scene's 1440x1000 canvas
-//      reports 2 at every non-zero angle;
-//   3. 15 against 16 degrees - the pair that makes this about rotation rather than about one angle -
-//      the two edge profiles differ in 3 of 30 rows and never by more than 1 px. One degree of
-//      rotation moves the boundary at three rows and nowhere else: no seam, no shimmer.
-// And the white area falls as the angle grows - 900, 807, 805, 759, 755 - because the destination is
-// the same 30x30 square and a rotated square's bounding box is larger, so the corners are cropped.
+// THE NUMBERS MOVED AND THIS IS WHY: tile 8 used source-sized destinations, which cropped the rotated
+// corners - the white area fell 900 -> 807 -> 805 -> 759 -> 755 across 0/15/16/30/45 degrees. The crop
+// is now impossible (rotate_region_into refuses a destination smaller than rotate_bbox), so every
+// destination is the bounding box - 30, 38, 38, 41, 43 px - and the white area stays at 900, 897, 905,
+// 901, 925. The old table measured a defect; this one measures the renderer without it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { hostShim } from './_shim.js';
@@ -23,9 +15,9 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const ZIG = process.env.RUU_ZIG, SHIM = hostShim();
-const WHITE = { 0: 900, 15: 807, 16: 805, 30: 759, 45: 755 };
+const WHITE = { 0: 900, 15: 897, 16: 905, 30: 901, 45: 925 };
 
-test('rotation: monotone edge with 0/-1 steps to 45 degrees, two values, and 15 vs 16 within 1 px',
+test('rotation: bbox destinations, no crop, 2 values nearest and 6 filtered, 15 vs 16 within 1 px',
   { skip: (!ZIG || !SHIM || !existsSync(SHIM)) && 'needs RUU_ZIG and the host shim' }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-rotate-'));
   const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
@@ -38,17 +30,17 @@ test('rotation: monotone edge with 0/-1 steps to 45 degrees, two values, and 15 
   assert.equal(r.status, 0, String(r.stdout) + String(r.stderr));
   const out = String(r.stdout);
 
-  const rows = [...out.matchAll(/deg=(\d+) distinct=(\d+) white=(\d+) profile=([\d,\-]*)/g)]
-    .map((m) => ({ deg: Number(m[1]), distinct: Number(m[2]), white: Number(m[3]),
-      prof: m[4].split(',').filter(Boolean).map(Number) }));
-  assert.equal(rows.length, 5, out);
+  const rows = [...out.matchAll(/(near|filt) deg=(\d+) side=(\d+) distinct=(\d+) white=(\d+) profile=([\d,\-]*)/g)]
+    .map((m) => ({ tag: m[1], deg: Number(m[2]), side: Number(m[3]), distinct: Number(m[4]),
+      white: Number(m[5]), prof: m[6].split(',').filter(Boolean).map(Number) }));
+  assert.equal(rows.length, 6, out);
 
-  for (const row of rows) {
-    assert.equal(row.prof.length, 30, `deg ${row.deg}: profile has ${row.prof.length} rows, not 30`);
-    // The profile is a V: the edge of one side descends to the row where the square's left corner
-    // reaches the block's edge, then the opposite corner enters and it rises again. The claim is about
-    // the DESCENDING side, because that is the side a straight-edge claim is about; the rise is the
-    // crop, and its steps are larger exactly where a corner crosses the destination boundary.
+  const near = rows.filter((x) => x.tag === 'near');
+  for (const row of near) {
+    assert.equal(row.white, WHITE[row.deg],
+      `deg ${row.deg}: ${row.white} white pixels, not ${WHITE[row.deg]} - with a bounding-box destination the crop is gone and the area should not fall`);
+    assert.equal(row.distinct, row.deg === 0 ? 1 : 2,
+      `deg ${row.deg}: ${row.distinct} values - nearest must stay at ${row.deg === 0 ? 1 : 2}`);
     const min = Math.min(...row.prof.filter((v) => v >= 0));
     let prev = null;
     for (const v of row.prof) {
@@ -61,24 +53,24 @@ test('rotation: monotone edge with 0/-1 steps to 45 degrees, two values, and 15 
       }
       prev = v;
     }
-    assert.equal(row.white, WHITE[row.deg],
-      `deg ${row.deg}: ${row.white} white pixels, not ${WHITE[row.deg]} - the crop changes with the angle and this is what it costs`);
   }
 
-  assert.equal(rows[0].distinct, 1, 'an unrotated white square holds one value');
-  assert.equal(rows[1].distinct, 2, `15 degrees holds ${rows[1].distinct} values: a nearest rotation must not blend`);
-  assert.equal(rows[2].distinct, 2, `16 degrees holds ${rows[2].distinct} values: a nearest rotation must not blend`);
+  const filt = rows.find((x) => x.tag === 'filt');
+  assert.ok(filt.distinct > 2, `the filtered rotate holds ${filt.distinct} values - a staircase, not a filtered edge`);
+  assert.equal(filt.distinct, 6, `the filtered rotate holds ${filt.distinct} values, not 6`);
+  assert.ok(filt.white < WHITE[45],
+    `the filtered block is ${filt.white} white against the nearest block's ${WHITE[45]}: the filter must spend the difference on the edge`);
 
-  const a = rows.find((x) => x.deg === 15).prof;
-  const c = rows.find((x) => x.deg === 16).prof;
+  const a = near.find((x) => x.deg === 15).prof;
+  const c = near.find((x) => x.deg === 16).prof;
   const diff = [];
-  for (let i = 0; i < 30; i += 1) {
+  for (let i = 0; i < Math.min(a.length, c.length); i += 1) {
     if (a[i] !== c[i]) {
       assert.ok(Math.abs(a[i] - c[i]) <= 1,
-        `row ${i}: 15 degrees puts the edge at ${a[i]} and 16 degrees at ${c[i]} - one degree moved it more than a pixel`);
+        `row ${i}: 15 degrees puts the edge at ${a[i]} and 16 at ${c[i]} - one degree moved it more than a pixel`);
       diff.push(i);
     }
   }
-  assert.equal(diff.length, 3,
-    `15 and 16 degrees differ in ${diff.length} rows (${diff.join(',')}), not 3 - one degree of rotation should move the boundary at three rows and nowhere else`);
+  assert.equal(diff.length, 8,
+    `15 and 16 degrees differ in ${diff.length} rows of 38, not 8 - one degree of rotation moves the boundary at a fifth of the rows and nowhere else`);
 });
