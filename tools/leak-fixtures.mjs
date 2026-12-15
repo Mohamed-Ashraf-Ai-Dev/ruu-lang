@@ -78,6 +78,29 @@ for (let i = 0; i < lines.length; i += 1) {
   else worse.push(`${name} (no numeric pair in the assertion; treated as worse, because an unreadable failure is not an improvement)`);
 }
 
+// A SUITE THAT PRODUCED NO RESULT IS NOT A SUITE THAT PASSED. Both of today's wrong readings came
+// from a program that never ran its body: 1 block / 288 B from a build without --cap=args, and three
+// fixtures that were headers with no body at all. A fixture that fails to build, refuses a
+// capability, or dies before its loop either fails a test (caught above) or produces no test at all -
+// so every suite must show at least one result line, and a number is only recorded from an assertion
+// that actually ran.
+const suitesSeen = new Set();
+for (const line of lines) {
+  const m = /^(?:ok|not ok) \d+ - (.*)$/.exec(line);
+  if (m) suitesSeen.add(m[1]);
+}
+const silent = [];
+for (const f of FIXTURES) {
+  const stem = f.replace(/^tests\//, '').replace(/\.test\.js$/, '');
+  if (![...suitesSeen].some((n) => n.includes(stem))) silent.push(f);
+}
+if (silent.length) {
+  console.error('NO RESULT: these suites produced no test at all, so their pins were not checked:');
+  for (const f of silent) console.error(`  ${f}`);
+  console.error(r.stdout.slice(-4000));
+  process.exit(1);
+}
+
 if (better.length) {
   console.log('BETTER - these moved in the right direction and pass, but the pin is now stale and should be re-recorded:');
   for (const b of better) console.log(`  ${b}`);
