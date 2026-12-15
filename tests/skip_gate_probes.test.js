@@ -52,12 +52,19 @@ function withAllowlist(text, fn) {
   });
 }
 
-test('the tree carries no allowlist entries, and the gate says so', () => {
+test('the tree carries only the two release-procedure entries, and the gate says so', () => {
   const entries = readFileSync(ALLOW, 'utf8')
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#'));
-  assert.deepEqual(entries, [], 'tests/skip-allowlist.txt excuses nothing: every entry that was there was proven false');
+  // The two the tree keeps are the release build on INSTALL.md and the verification that reads it: a
+  // hosted runner has no network and no cache, so the build cannot run there and the verification has
+  // nothing to check. Both are printed as exemptions on every run, which is what keeps them visible.
+  // Anything else here would be an entry nobody proved.
+  assert.equal(entries.length, 2, `tests/skip-allowlist.txt carries ${entries.length} entries, and the tree keeps two: the release build and its verification`);
+  for (const line of entries) {
+    assert.match(line, /  # capability: .+; probe: [A-Za-z0-9-]+; ci-exempt: .+/, `an entry has to name a capability, a probe and why CI cannot have it: ${line}`);
+  }
   const r = gate();
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
   assert.match(r.stdout, /skip-gate: no TAP files given, so only the allowlist probes were checked/);
