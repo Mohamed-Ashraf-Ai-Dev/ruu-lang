@@ -38,15 +38,29 @@ anything is attached.
 
    Both need `zig` on the PATH for the llvm and wasm backends. Without it part of the suite
    is skipped, which is not a release check.
-4. Land the tree on `main` through a pull request with the full CI, and cut the tag on a commit
-   whose own full run is green - not on a commit whose green belongs to an earlier one. The tag is
-   annotated and its message records that run's URL, so the release head and the run that measured
-   it are both readable from the tag:
+4. Land the tree on `main` through a pull request with the full CI. That merge is the gate
+   commit, and the run that measured it is the run the release names.
+
+5. Seal the build id on top of the gate commit, in a commit that carries only the seal edits:
+
+       node tools/seal-build-id.mjs
+       node bin/ruu.js --version      # ruu <version> (build <version>-<short sha>)
+
+   The seal names the commit the gate ran on, and it is what a support conversation reads back off
+   a user's machine. It used to be a paragraph on this page with no command behind it, and three
+   releases shipped the value the 1.0.0 seal wrote: v1.0.1, v1.0.2 and v1.0.3 all carry
+   `buildId: 1.0.0-235a777`, so a 1.0.3 binary printed `ruu 1.0.3 (build 1.0.0-235a777)`. The
+   workflow in the next step refuses a tag whose build id does not start with the tag's own
+   version, so this cannot be skipped again.
+
+6. Cut the tag on that seal commit - not on a commit whose green belongs to an earlier one. The tag
+   is annotated and its message records the gate run's URL, so the release head and the run that
+   measured it are both readable from the tag:
 
        git tag -a v<version> -m "Ruu <version>; full run: <run url>"
        git push origin v<version>
 
-5. The `Release` workflow (`.github/workflows/release.yml`) then refuses to continue unless
+7. The `Release` workflow (`.github/workflows/release.yml`) then refuses to continue unless
    the tag matches `package.json`, installs zig 0.17.1, runs `npm test` and
    `node conformance/run.js`, packs the tarball and checks that it carries `crypto/` and none
    of `tests/`, `conformance/`, `.github/`, `node_modules/` or a stray `*.rej`/`*.orig`, writes
@@ -67,6 +81,11 @@ names the commit the full gate ran on, `<version>-<short sha>`, and the tagged r
 differs from that one only by the seal edits: the build id, version text, counts, the changelog
 and the regenerated conformance matrix. The source archive of the tag carries its own sha256
 next to the tarball's.
+
+`node tools/seal-build-id.mjs` writes it, against `HEAD` or a commit you name, and
+`node tools/seal-build-id.mjs --check` exits 1 when `package.json` is not sealed for the commit it
+is run on. The `Release` workflow refuses a tag whose build id does not start with the tag's own
+version, which is what makes this a step rather than a paragraph.
 
 ## What a user does
 
