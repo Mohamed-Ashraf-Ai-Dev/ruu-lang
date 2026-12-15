@@ -1154,7 +1154,9 @@ const errorField = (v, field) => {
 };
 
 let structFieldTable = {};
+let structFieldTypeTable = {};
 export function setStructFields(t) { structFieldTable = t; }
+export function setStructFieldTypes(t) { structFieldTypeTable = t; }
 export const core = {
   'reflect::field_names': ([v]) => {
     const x = deref(v);
@@ -1164,8 +1166,11 @@ export const core = {
   },
   // Same refusal as the interpreter: the js runtime is dynamically typed, so it has no static
   // field types to report. The compiled backends do.
-  'reflect::field_types': () => {
-    throw new BadArg('std::bad_arg', 'reflect::field_types is not in the js backend yet; the llvm and wasm backends have it');
+  'reflect::field_types': ([v]) => {
+    const x = deref(v);
+    const types = x && typeof x === 'object' && x.$s ? structFieldTypeTable[x.$s] : null;
+    if (!types) throw new BadArg('std::bad_arg', 'reflect::field_types needs a struct value');
+    return { $vec: types.slice() };
   },
   'reflect::variant_name': ([v]) => {
     const x = deref(v);

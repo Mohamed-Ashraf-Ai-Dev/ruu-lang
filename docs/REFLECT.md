@@ -6,10 +6,10 @@ field by a name chosen at run time, or finds a type by name.
 - `reflect::field_names(s)` - the field names of a struct value, in declaration order.
 - `reflect::field_types(s)` - the static type of each field, in the same order.
 
-`field_types` is decided from the checked type, so it says what the struct declares rather than what
-a value happens to hold: a `?int64` field reports `?int64`. The llvm and wasm backends have it; the
-interpreter and the js runtime have no static field types and refuse by name
-(`std::bad_arg: reflect::field_types is not in the interpreter yet`).
+`field_types` says what the struct declares rather than what a value happens to hold: a `?int64`
+field reports `?int64`. All four backends have it: llvm and wasm decide it from the checked type,
+and the interpreter and the js backend read the same declaration out of a table the compiler
+already emits for `field_names`.
 
 **The limit that matters for tools:** a nested struct reports its own name (`WeatherArgs`), not its
 fields, so a schema built on this pair describes FLAT parameter structs only. A nested parameter

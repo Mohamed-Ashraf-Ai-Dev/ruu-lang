@@ -23,6 +23,7 @@ import { VALUE_ONLY } from './value_only.js';
 import { dirname, resolve, relative } from 'node:path';
 import { UnsupportedByBackend } from './errors.js';
 import { takesValue, movesValue } from '../ir/takes.js';
+import { syntaxTypeText } from '../types/types.js';
 import { pipeGone } from './pipe_gone.js';
 
 const CONCURRENCY = readFileSync(new URL('../interpreter/concurrency.js',import.meta.url),'utf8');
@@ -390,10 +391,15 @@ class Generator {
     // net:: reaches only the hosts --net-allow named at build time; none by default.
     {
       const table = {};
+      const typeTable = {};
       for (const [n, info] of (this.env?.structs ?? new Map())) {
-        if (info && info.node && info.node.fields && !info.node.builtin) table[n] = info.node.fields.map((f) => f.name);
+        if (info && info.node && info.node.fields && !info.node.builtin) {
+          table[n] = info.node.fields.map((f) => f.name);
+          typeTable[n] = info.node.fields.map((f) => syntaxTypeText(f.ty));
+        }
       }
       lines.push(`R.setStructFields(${JSON.stringify(table)});`);
+      lines.push(`R.setStructFieldTypes(${JSON.stringify(typeTable)});`);
     }
     lines.push(`R.setCaps(${JSON.stringify(this.caps ?? [])});`);
     lines.push(`R.setNetAllow(${JSON.stringify(this.netAllow ?? [])});`, '');
