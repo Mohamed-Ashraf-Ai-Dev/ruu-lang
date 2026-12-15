@@ -143,11 +143,11 @@ cd /tmp && PATH="/tmp/prefix/bin:$PATH" ruu --version
 ```
 
 ```console needs=checkout
-$ npm pack --pack-destination /tmp/pk
-...
-ruu-lang-1.0.3.tgz
+$ npm pack --pack-destination /tmp/pk >/dev/null 2>&1
 $ echo $?
 0
+$ test -f /tmp/pk/ruu-lang-1.0.3.tgz && echo packed
+packed
 $ npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.3.tgz
 ...
 $ echo $?
@@ -162,9 +162,9 @@ $ cd /tmp && PATH="/tmp/prefix/bin:$PATH" ruu run /tmp/prefix/lib/node_modules/r
 This block is executed rather than illustrated, which is the point of it: `npm pack` runs in the tree,
 the install names the file the page says it wrote, and the version line comes from the installed copy.
 If the page ever names a tarball npm does not write, the install fails with ENOENT naming the file, on
-the pull request that changed the version, instead of surviving three releases. The `...` lines are
-npm's notices, which vary by npm version and are left out on purpose; the tarball name and the
-`ruu <version> (build ...)` line are pinned. Each `$` line is its own shell, which is why `PATH` is set
+the pull request that changed the version, instead of surviving three releases. npm's notices vary by npm version and by log level, so the block does not quote them: it asserts the
+file npm wrote under the exact name the install uses, and the `ruu <version> (build ...)` line is
+pinned. Each `$` line is its own shell, which is why `PATH` is set
 on the command rather than exported above it.
 
 The package is self-locating: the standard library, the docs and the examples are found next to
