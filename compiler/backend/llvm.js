@@ -10424,7 +10424,15 @@ FnGen.prototype.enumConstruct = function (enumName, variantName, args, node) {
   for (let i = 1 + args.length; i < nslots; i++) {
     this.storeSlot(ptr, i, new V('i64', '0', 'int64', null));
   }
-  return new V('ptr', ptr, enumName, { k: 'named', kind: 'enum', name: enumName });
+  // A CONSTRUCTION IS FRESH: it allocates the box right here and nothing else can reference it, so
+  // the value is the consumer's and maybeClone must not copy it. Without this mark the asymmetry is
+  // invisible until you count blocks: `let e: E = E::A(i)` was marked `$owned` by the takes pass and
+  // handed over, while `let e: E = E::A` (a unit variant, a Path rather than a Call) was not, so the
+  // binding was bound to a CLONE of the box it had just allocated and only the clone was freed -
+  // 1.00 block / 8.00 B an iteration, with the free rule firing correctly on both.
+  const out = new V('ptr', ptr, enumName, { k: 'named', kind: 'enum', name: enumName });
+  out.owned = true;
+  return out;
 };
 
 // core:: functions that take any type. Each is lowered for the argument types it can
