@@ -12,6 +12,7 @@
 //   android::play_tone(440, 400)?;                 // blocks about 400 ms
 //   let a = android::accel()?;                     // a.x, a.y, a.z in 1/1000 m/s2, a.count events so far
 //   android::keyboard_show(); ... android::keyboard_text() ... android::keyboard_hide();
+//   let secret = android::keyboard_secret()?;        // a password field's text, never from a file
 //
 // Rules: http_get and http_post answer Ok(full body) for a 2xx reply, Err("android::status", "HTTP n")
 // otherwise, Err("android::net", java exception) for a network or TLS failure; TLS is the
@@ -20,6 +21,8 @@
 // network policy for new apps (use Ruu's own net:: with --net-allow for plain http).
 // play_tone: 1..20000 Hz, 1..3000 ms, mono 22.05 kHz; Ok means the platform's playback head
 // reached the end, not that anyone heard it.
+import androidapi;
+
 fn dir_inner() -> Result<string> {
   let d = os::env("GFX_DIR") ?? "";
   if string::char_len(d) == 0 { return core::err("android::no_dir", "GFX_DIR is not set: not running inside the Android wrapper"); }
@@ -234,6 +237,29 @@ pub fn keyboard_set_sel(start: int64, end: int64) -> bool {
         Err(e) => { return false; }
       }
     }
+  }
+}
+
+// A password field's text, from memory and never from a file.
+//
+// Every other keyboard call works through kbd_text.txt, and for a password field that meant the
+// characters were written to the app's files directory on every keystroke. This answers them over
+// the direct bridge instead, which returns a string straight into memory, and it refuses rather
+// than fall back to the file channel: a wrong answer here is a password on disk.
+//
+// The wrapper writes an EMPTY text for a password field, so keyboard_text() answers "" for one -
+// that is the file being honest about what it holds. Use this function to read the characters.
+pub fn keyboard_secret() -> Result<string> {
+  if androidapi::transport() != "direct" {
+    return core::err("android::no_bridge", "a password field can only be read over the direct bridge, and this program is on the file channel: refusing rather than writing the characters to a file");
+  }
+  let rs = androidapi::run(Vec::from(["S"]));
+  if rs.len() == 0 {
+    return core::err("android::no_secret", "the wrapper did not answer");
+  }
+  match rs[0] {
+    Ok(r) => { return androidapi::as_string(r); }
+    Err(e) => { return core::err("android::no_secret", "no password field is open, or the wrapper has no bridge"); }
   }
 }
 
