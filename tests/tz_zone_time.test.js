@@ -51,7 +51,7 @@ fn main() {
 `;
 
 const WANT = [
-  '2025b',
+  '2026f',
   '2026-07-01T15:00:00+03:00',
   '2026-07-01T12:00:00+00:00',
   '2026-07-01T13:00:00+01:00',
@@ -137,10 +137,42 @@ test('the diff message names the zone, the row and the field', () => {
   assert.match(msg, /offset_seconds/, msg);
 });
 
-test('the committed table is exactly what tools/tzgen.py produces', (t) => {
-  const gen = spawnSync('python3', [join(root, 'tools/tzgen.py')], { encoding: 'utf8', timeout: 120000 });
-  if (gen.error || gen.status !== 0) return t.skip('python3 with zoneinfo is not available in this environment');
-  const committed = readFileSync(join(root, 'compiler/stdruu/tz_table.ruu'), 'utf8');
+// The generator reads compiler/stdruu/tzdata/, never the host's /usr/share/zoneinfo. That distinction is
+// the point of the pin: with the host as the input this test went red because a CI runner's image had a
+// newer tzdata than the committed table, which is a false red and would have been turned off. The two
+// tests below are the two directions: the table must match a fresh generation from the pinned input, and
+// the generation must not change when the machine's zone database is pointed somewhere else.
+const GENERATOR = join(root, 'tools/tzgen.py');
+const TABLE = join(root, 'compiler/stdruu/tz_table.ruu');
+
+function generate(env) {
+  return spawnSync('python3', [GENERATOR], { encoding: 'utf8', timeout: 120000, env: { ...process.env, ...env } });
+}
+
+test('the committed table is exactly what tools/tzgen.py produces from the pinned tzdata', (t) => {
+  const gen = generate({});
+  if (gen.error || gen.status !== 0) return t.skip('python3 is not available in this environment');
+  const committed = readFileSync(TABLE, 'utf8');
   const diff = firstDifference(committed, gen.stdout);
   assert.equal(diff, null, `compiler/stdruu/tz_table.ruu is not what tools/tzgen.py produces: ${diff}`);
+});
+
+test('the generation does not depend on the machine\'s zone database', (t) => {
+  // TZPATH is what python's zoneinfo searches; pointing it at nothing proves the generator is not
+  // reading the host. TZ picks the machine's own zone for anything that asks the process for local time.
+  const base = generate({});
+  if (base.error || base.status !== 0) return t.skip('python3 is not available in this environment');
+  const moved = generate({ TZPATH: '/nonexistent-zoneinfo', TZ: 'Asia/Tokyo', PYTHONTZPATH: '/nonexistent-zoneinfo' });
+  assert.equal(moved.status, 0, moved.stderr);
+  assert.equal(moved.stdout, base.stdout, 'the table changed when the machine\'s zone database was moved, so the machine is an input');
+});
+
+test('the version line and the pinned VERSION file agree', () => {
+  const version = readFileSync(join(root, 'compiler/stdruu/tzdata/VERSION'), 'utf8').trim();
+  const table = readFileSync(TABLE, 'utf8');
+  assert.match(version, /^\d{4}[a-z]$/, `VERSION should hold a release like 2026f, not ${JSON.stringify(version)}`);
+  assert.ok(table.includes(`pub const TZDATA_VERSION: string = "${version}";`), `tz_table.ruu does not carry the pinned version ${version}`);
+  const generator = readFileSync(GENERATOR, 'utf8');
+  assert.ok(generator.includes('ZoneInfo.from_file'), 'tools/tzgen.py should read the vendored files with ZoneInfo.from_file');
+  assert.ok(!/from zoneinfo import[^\n]*TZPATH/.test(generator), 'tools/tzgen.py imports TZPATH, which searches the host zone database');
 });
