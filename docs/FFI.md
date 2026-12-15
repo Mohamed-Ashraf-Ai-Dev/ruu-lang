@@ -107,7 +107,8 @@ adopted and freed.
   scalars. `Vec`, `Result`, `secret`, raw pointers, generics and nested aggregates are refused with
   `E0901`.
 - **`bytes` does not cross to C, and nothing else carries a buffer either.** A `bytes` parameter or
-  result, `&mut int64` and `&Vec<uint32>` are refused with that same `E0901`. Measured on 15 Dec:
+  result, `&mut int64` and `&Vec<uint32>` are refused with that same `E0901`. Measured on 15 Dec at 25113b9f and again at 1678a534, where both
+  still refuse:
   `extern "C" fn f(b: bytes)` and `extern "C" fn f(out: &mut int64)` each fail with `extern "C"
   parameter 'b' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer
   and a byte length), ... or a struct with only scalar fields`. `bytes` is in the `extern "js"` row
@@ -253,7 +254,12 @@ fn main() {
 
 It prints `1` and `a`, and exits 0: four bytes in, one byte out, nothing said.
 
-**What to do:** a `-> string` result is a NUL-terminated read by contract, so keep binary data off that path. At this base there is no length-carrying return to use instead: an extern result is unit, a bool, a fixed-width integer, `float32` or `float64`, a `string`, or a struct with only scalar fields, and a struct of `{p: int64, n: int64}` gives Ruu a pointer it has no way to read. A length out-parameter and a `bytes` buffer are refused in an `extern "C"` declaration too (see "`bytes` does not cross to C" above). So a buffer that may contain a NUL has to be split on the C side into NUL-free pieces, or kept on the C side and fetched one piece at a time - and the shape that works is a handle: a C function that allocates the buffer and returns an `int64`, plus a getter that returns one `int64` per call, with the Ruu side assembling the `bytes` from those.
+**What to do:** a `-> string` result is a NUL-terminated read by contract, so keep binary data off
+that path. At this base there is no length-carrying return to use instead: an extern result is unit,
+a bool, a fixed-width integer, `float32` or `float64`, a `string`, or a struct with only scalar
+fields, and a struct of `{p: int64, n: int64}` gives Ruu a pointer it has no way to read. A buffer
+that may contain a NUL has to be split on the C side into NUL-free pieces, or kept on the C side and
+fetched one piece at a time.
 
 **Status:** not a defect in the compiler: it is what a NUL-terminated read means, and the silence is
 the hazard rather than the cut. It was tracked as `todo-01M9QMJCXYGCQVYBGGGD4P7SQV`, and that item
