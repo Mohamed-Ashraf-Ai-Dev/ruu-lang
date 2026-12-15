@@ -143,6 +143,21 @@ const isAggType = (t) => !!t && !isStdBlockTy(t) && !isJoinHandleTy(t) && ((t.k 
 // The LLVM type for a Ruu type in the subset, resolved or in syntax form.
 // proof and verified are held as byte blocks and print and compare as bytes do.
 const BYTES_LIKE = new Set(['bytes', 'proof', 'verified']);
+
+// THE PRIMS A `let` OWNS AS ONE HEAP BLOCK, stated once because it is one property and it used to be
+// written twice. Both call sites release such a binding with a single free of the binding itself, so
+// they have to agree about which types those are; as two inline name tests they did not - `bytes` was
+// added to the free at the let and not to the site that decides the append cell, which is exactly the
+// drift a single predicate prevents.
+//
+// IT IS A NAMED SET AND NOT A SHAPE TEST, and that is deliberate rather than laziness. Every prim whose
+// LLVM slot is a `ptr` looks the same: string, bytes, proof, verified, secret, secure_id and the
+// decimal types. Shape says nothing about OWNERSHIP, and nothing yet proves that a `let` of proof,
+// verified, secret, secure_id or a decimal owns what it holds - some are views over a block the value
+// does not own. A shape test here would free types nobody has measured, so the set names the two whose
+// ownership the reads-only proof and tests/bytes_free_cases/ actually establish.
+const OWNED_BLOCK_PRIMS = new Set(['string', 'bytes']);
+const isOwnedBlockPrim = (t) => !!t && t.k === 'prim' && OWNED_BLOCK_PRIMS.has(t.name);
 function llvmType(t) {
   const name = syntaxTypeName(t);
   if (name) {
@@ -8343,11 +8358,10 @@ class FnGen {
         // that string too, and the field frees run before the block, the same order the struct path
         // uses, so a skipped free can only ever leak.
         if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
-        // `bytes` as well as `string`: both are one heap block this binding owns, and the reads-only
-        // proof above is what decides whether anything else can still name it. A bytes local was
-        // never freed at all, so every fs::read_bytes in a loop leaked its payload.
-        if (process.env.RUU_DBG_LET && s.name === 'b') console.error('DBG b freeAtEnd=' + s.freeAtEnd + ' freshLet=' + v.freshLet + ' fresh=' + v.fresh + ' ty=' + typeName(v.ty) + ' init=' + (s.init && s.init.type));
-        if (s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield) this.frees().push({ name: s.name });
+        // `string` and the other owned-block prims: one heap block this binding owns, and the
+        // reads-only proof above is what decides whether anything else can still name it. A bytes
+        // local was never freed at all, so every fs::read_bytes in a loop leaked its payload.
+        if (s.freeAtEnd && s.init && v.freshLet && isOwnedBlockPrim(v.ty) && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
         // unreachable - 112 bytes an iteration that only leak_zero's vecvec case can see. The
@@ -8366,7 +8380,7 @@ class FnGen {
         // itself is freed at the end, which is the same block by another route.
         {
           const cell = this.scope.get(s.name);
-          const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield);
+          const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && isOwnedBlockPrim(v.ty) && !s.shield);
           // A promoted local's record is inside its cell, and the cell may outlive this frame (that
           // is what promotion is for), so the release belongs to whoever frees the cell, not here.
           if (cell && cell.append && !slotFree && !this.promote?.has(s.name)) this.frees().push({ name: s.name, appendCell: true });
