@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// What a FILTERED rotate costs over a nearest one, per operation.
+//
+// NOT A TEST. It asserts nothing and has no bound, so in CI it would be a flaky test that the second
+// person who sees it red on a busy runner deletes. It lives in tools/ so that the next person deciding
+// whether to filter a sprite rotation re-runs it rather than re-derives it.
+//
+//   node bin/ruu.js build tools/rotate_cost.ruu --backend=llvm --link=$SHIM --module-root=engine/gpu --out=/tmp/rcost
+//   for m in nearest500 nearest5000 filtered500 filtered5000; do /tmp/rcost/program $m; done
+//
+// Time each mode three times, keep the minimum, and take (t_big - t_small) / (n_big - n_small) so the
+// process startup cancels. Both modes rotate the same 30 px square by the same 45 degrees into the same
+// 43 px bounding box; the checksums DIFFER on purpose, because the filtered path blends the edge.
+//
+// MEASURED, host x86_64, llvm backend, zig 0.17.1, 43x43 destination, best of three:
+//
+//   nearest    42.4 us per rotate   23 ns per destination pixel   checksum 2947537244
+//   filtered   87.8 us per rotate   48 ns per destination pixel   checksum 2524525094
+//
+//   ratio 2.07x. Both modes are dominated by the seam call per pixel - px_get and px_set cross into C
+//   once each - so the filter's marginal cost is the four taps and three channel mixes, not memory
+//   traffic. 500 nearest rotations cost 21 ms against 44 ms filtered, so a 60 fps budget holds about
+//   1,100 nearest rotations a frame and about half that filtered.
+import gfx;
+
+fn main() {
+  let a = os::args();
+  let mode = if a.len() > 0 { a[0] } else { "nearest500" };
+  var n: int64 = 0;
+  var filter: int64 = 0;
+  if mode == "nearest500" { n = 500; filter = gfx::FILTER_NEAREST; }
+  else if mode == "nearest5000" { n = 5000; filter = gfx::FILTER_NEAREST; }
+  else if mode == "filtered500" { n = 500; filter = gfx::FILTER_LINEAR; }
+  else if mode == "filtered5000" { n = 5000; filter = gfx::FILTER_LINEAR; }
+  else { print("unknown mode " + mode); return; }
+
+  var c = gfx::new_canvas(400, 400);
+  gfx::clear(&mut c, gfx::rgb(13, 15, 19));
+  var y: int32 = 60;
+  while y < 90 { var x: int32 = 60; while x < 90 { gfx::px_set(&mut c, x, y, gfx::rgb(255, 255, 255)); x += 1; } y += 1; }
+  var k: int64 = 0;
+  while k < n {
+    gfx::rotate_region_into(&mut c, 75, 75, 30, 46341, 46341, 200, 200, 43, filter);
+    k = k + 1;
+  }
+  print("mode " + mode + " n=" + to_string(n) + " sum=" + to_string(gfx::checksum(&c) as int64));
+}
