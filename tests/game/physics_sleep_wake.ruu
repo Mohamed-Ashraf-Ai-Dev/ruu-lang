@@ -1,0 +1,175 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// What a sleeper is allowed to notice.
+//
+// THIS FILE IS A GUARD, NOT A RED, and the reason is measured rather than assumed. The relative-speed
+// gate it was written for is already on main - `wake_moving` in collect_pairs, 20302468:2127, landed as
+// 3767c930 - so nothing here fixes it. Its readings, js, one session, three trees:
+//   5a2a472, gate absent:   FAILS 1, "4x10 ... awake 40 asleep 0". That is the red this file was written
+//                           against, and it is real on that tree.
+//   0a05c37b, gate present: FAILS 0, awake 0 asleep 40.
+//   the same tree with the gate forced fully open (threshold -1): still FAILS 0 on the pile row, while
+//                           the creep rows move 31/60 to 30/60 - so the mutation was live and the pile
+//                           row is not passing because the mutation missed.
+// The pile-cycling defect was closed by something else on the way to main: the drift rule and the
+// displacement-based sleep admission changed when a body may be admitted, and the batch-wake cascade no
+// longer stops a shuffled pile from sleeping. So sw-a's value now is a regression guard against the
+// cascade coming back.
+// What sw-b and sw-c catch, and what they do not: the range is 0 < asleep_at <= 45, so a row FAILS if a
+// sleeper stops sleeping at all - asleep_at is 0, which is the batch-wake cascade returning - and it does
+// not distinguish 31 from 30, one step of creep admission. The lower bound is the property and the upper
+// bound is a sanity edge. It is deliberately not pinned to 31: a pin is a reading on one tree, and it
+// fails the next time admission moves for an unrelated reason.
+//
+// The pair list is rebuilt from scratch every step, so "these two bodies touch" is re-asserted every
+// step whether or not anything moved. A sleeper must not be woken by that re-assertion: only a
+// neighbour moving relative to it, faster than the sleep bar, disturbs it. The bar is sleep_lin
+// (0.05 by default), the same "motion nobody can see" number the sleep test itself uses.
+//
+// Three things follow, and all three are asserted here:
+//   sw-a  a 4x10 pile built in a shuffled order reaches asleep 40. A pile that crosses the quiet
+//         window in batches used to be mass-woken by its own awake neighbours and never settled.
+//   sw-b  a neighbour creeping at 0.049 - just under the bar - beside a sleeper does NOT wake it,
+//         even though that neighbour is awake for every one of the 60 steps.
+//   sw-c  a body creeping at 0.049 over two sleepers does not escape sleeping itself: all three end
+//         asleep.
+//   sw-d  the control: the same scene as sw-b with the neighbour at 1.0, twenty times the bar, must
+//         wake the sleeper. Without sw-d, sw-b would pass on an engine that never wakes anything.
+import physics;
+import fmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+fn lcg_order(n: int64, seed: int64) -> Vec<int64> {
+  var order: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < n { order.push(i); i += 1; }
+  var state: int64 = seed;
+  var k: int64 = n - 1;
+  while k > 0 {
+    state = (state * 1103515245 + 12345) % 2147483648;
+    let j = state % (k + 1);
+    let t = order[k as uint64];
+    order[k as uint64] = order[j as uint64];
+    order[j as uint64] = t;
+    k -= 1;
+  }
+  return order;
+}
+
+// sw-a: the pile, built in the fixed shuffle.
+fn shuffled_pile(steps: int64) -> (int64, int64) {
+  let cols: int64 = 4;
+  let n: int64 = 40;
+  let order = lcg_order(n, 12345);
+  var w = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
+  var oi: uint64 = 0;
+  while oi < order.len() {
+    let cell = order[oi];
+    let col = cell % cols;
+    let row = cell / cols;
+    physics::add_box(&mut w, -4.5 + (col as float64) * 1.02, 9.0 - (row as float64), 1.0, 1.0, 1.0);
+    oi += 1;
+  }
+  var s: int64 = 0;
+  while s < steps {
+    physics::step(&mut w, 1.0 / 60.0);
+    s += 1;
+  }
+  return (physics::awake_bodies(&w), physics::sleeping_bodies(&w));
+}
+
+// Settles a floor and one box on it until that box is asleep, then adds a second box resting on the
+// sleeper and gives it a sideways velocity of `speed` ONCE. It is not re-driven: re-applying a
+// velocity calls wake(), which resets that body's own timer, so a driven body can never sleep and
+// the case would measure the driver rather than the gate. Returns how many steps the sleeper spent
+// awake after the neighbour arrived, and how many steps the run took to reach both asleep (-1 if it
+// never did).
+fn creep_beside_sleeper(speed: float64, steps: int64) -> (int64, int64) {
+  var w = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
+  let sleeper = physics::add_box(&mut w, 0.0, 9.0, 1.0, 1.0, 1.0);
+  var s: int64 = 0;
+  var settled: bool = false;
+  while s < 120 && !settled {
+    settled = physics::is_sleeping(&w, sleeper);
+    if !settled {
+      physics::step(&mut w, 1.0 / 60.0);
+      s += 1;
+    }
+  }
+  if !settled { return (-1, -1); }
+  let creeper = physics::add_box(&mut w, 0.0, 8.0, 1.0, 1.0, 1.0);
+  physics::set_velocity(&mut w, creeper, speed, 0.0);
+  var awake_steps: int64 = 0;
+  var both: int64 = -1;
+  var i: int64 = 0;
+  while i < steps {
+    physics::step(&mut w, 1.0 / 60.0);
+    if !physics::is_sleeping(&w, sleeper) { awake_steps += 1; }
+    if both < 0 && physics::is_sleeping(&w, sleeper) && physics::is_sleeping(&w, creeper) { both = i + 1; }
+    i += 1;
+  }
+  return (awake_steps, both);
+}
+
+// sw-c: the same creep with two sleepers under it, so the creep passes through two pairs. All three
+// must end asleep: the creep neither disturbs the sleepers nor keeps its own timer from running out.
+// (A ramp would be the natural home for this case. It is not used here because a box dropped on a
+// static polygon falls straight through it in this build - a separate defect, measured, not this
+// patch's subject.)
+fn creep_above_two_sleepers(speed: float64, steps: int64) -> (int64, int64) {
+  var w = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
+  let lower = physics::add_box(&mut w, 0.0, 9.0, 1.0, 1.0, 1.0);
+  let upper = physics::add_box(&mut w, 0.0, 8.0, 1.0, 1.0, 1.0);
+  var s: int64 = 0;
+  var settled: bool = false;
+  while s < 180 && !settled {
+    settled = physics::is_sleeping(&w, lower) && physics::is_sleeping(&w, upper);
+    if !settled {
+      physics::step(&mut w, 1.0 / 60.0);
+      s += 1;
+    }
+  }
+  if !settled { return (-1, -1); }
+  let creeper = physics::add_box(&mut w, 0.0, 7.0, 1.0, 1.0, 1.0);
+  physics::set_velocity(&mut w, creeper, speed, 0.0);
+  var awake_steps: int64 = 0;
+  var all: int64 = -1;
+  var i: int64 = 0;
+  while i < steps {
+    physics::step(&mut w, 1.0 / 60.0);
+    if !physics::is_sleeping(&w, lower) || !physics::is_sleeping(&w, upper) { awake_steps += 1; }
+    if all < 0 && physics::is_sleeping(&w, lower) && physics::is_sleeping(&w, upper) && physics::is_sleeping(&w, creeper) { all = i + 1; }
+    i += 1;
+  }
+  return (awake_steps, all);
+}
+
+fn main() {
+  var fails: int64 = 0;
+  let p = shuffled_pile(300);
+  fails += check("4x10 built in a fixed shuffle sleeps at 10/4", p.0 == 0, "awake " + to_string(p.0) + " asleep " + to_string(p.1));
+
+  let b = creep_beside_sleeper(0.049, 60);
+  fails += check("a neighbour creeping at 0.049 does not keep a sleeper awake", b.1 > 0 && b.1 <= 45,
+    "sleeper awake on " + to_string(b.0) + "/60 steps, both asleep at step " + to_string(b.1));
+
+  let c = creep_above_two_sleepers(0.049, 60);
+  fails += check("a creep at 0.049 over two sleepers lets all three sleep", c.1 > 0 && c.1 <= 45,
+    "sleepers awake on " + to_string(c.0) + "/60 steps, all three asleep at step " + to_string(c.1));
+
+  let d = creep_beside_sleeper(1.0, 60);
+  fails += check("a neighbour moving at 1.0 does wake a sleeper (control)", d.0 > 0,
+    "sleeper awake on " + to_string(d.0) + "/60 steps, both asleep at step " + to_string(d.1));
+
+  print("FAILS " + to_string(fails));
+}
