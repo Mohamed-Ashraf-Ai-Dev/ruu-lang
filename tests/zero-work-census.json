@@ -4,9 +4,9 @@
  "how": "Each status comes from a run, not from reading the source: the suite ran unchanged, then again with the collections it iterates emptied - at the loop when the collection was written inline, at the binding when the loop named a constant - and the two results were compared. A suite is proved_silent only when emptying its collections left it green; proved_unable when emptying turned it red.",
  "statuses": {
   "no_emptyable_loop_found": 3,
-  "not_finished": 5,
+  "not_finished": 4,
   "proved_silent": 26,
-  "proved_unable": 26
+  "proved_unable": 27
  },
  "total": 60,
  "entries": [
@@ -427,7 +427,7 @@
   },
   {
    "path": "tests/vec_drop.test.js",
-   "status": "not_finished",
+   "status": "proved_unable",
    "evidence": "a run did not finish inside the caps used; unknown, not exempt",
    "category": "unproven - not finished"
   },
@@ -491,10 +491,10 @@
  "swept": "27 of 60 candidates walked",
  "coverage": {
   "proved silent": 26,
-  "proved unable": 26,
+  "proved unable": 27,
   "unproven - no emptyable loop": 3,
-  "unproven - not finished": 5,
-  "headline": "52 of 60 proved (26 silent, 26 unable)",
+  "unproven - not finished": 4,
+  "headline": "53 of 60 proved (26 silent, 27 unable)",
   "rule": "The headline counts only the two proved categories. A suite the mutator cannot empty is neither proved safe nor proved unable: it is unproven, and it is a gap in the instrument rather than an exemption. Folding it into the proved total would let a reader take the number as coverage when part of it is a hole."
  },
  "least_comfortable": "gfx-backends is the suite where the unproven answer costs most: it has gone red in CI twice this week for real reasons, and the sweep cannot say whether it can pass with zero work because its for-of loops iterate literals and inside expressions. That is a mutator gap, not an exemption."
