@@ -10,9 +10,13 @@
 // (1440x1000, the host render of this scene at main 720d831) with PIL, each over the region named,
 // so a sentence here is a measurement and not a description of the source above it.
 //
-// 1 AA EDGES + CURVES - that coverage is a fraction and not a threshold: the disc's edge carries 28
-//   distinct blends between its fill and the background and the 2px ring's edges carry 67, so a
-//   curve is drawn at sub-pixel coverage instead of as a staircase.
+// 1 AA EDGES + CURVES - that coverage is a fraction and not a threshold, counted on shapes that are
+//   alone on their canvas because the diagonals below cross both of them here: the disc's edge band
+//   (r 45.5..46.5) carries 25 distinct blends between its fill and the background and the 2px ring's
+//   two edge bands (r 43.5..46.5) carry 45, counting distinct values other than the shape's own
+//   colour, so a curve is drawn at sub-pixel coverage instead of as a staircase. An earlier sentence
+//   said 28 and 67 over a region it did not state and over shapes it could not separate from the
+//   lines crossing them; tests/edge_cases/edges.ruu draws them alone and prints 25 and 45.
 // 2 GRADIENT BANDING - that a 224-level span is continuous when every row is its own draw, counted
 //   over the box the tile draws (x 710..899, y 60..283, 190x224, distinct colours over every pixel):
 //   220 distinct colours, and down the column at x=800 the green channel takes 200 distinct values
@@ -27,9 +31,12 @@
 //   96+(200-96)*a/255 - is wrong by up to 56/255 and is the model the gate rejects; alpha is measured
 //   in light because that is what gfx::plot blends in, and tests/alpha_cases/bars.ruu prints the eight
 //   pixels so anyone can re-read them.
-// 4 CLIP - that the clip edge is a hard column with no half-covered one: background at x=239, full
-//   fill at x=240, nothing in between, which is also the proof that a fractional clip edge cannot
-//   be expressed yet (that is the fractional-clip patch, not this scene).
+// 4 CLIP - that the clip edge is a hard column with no half-covered one, stated as two comparisons
+//   over rows 30..170: with the clip's left edge at x=240, x=239 is the background colour in all 141
+//   rows, and x=240 is identical, value for value, to the unclipped disc's centre column - so the clip
+//   removed a whole column and introduced no partial one, which is also the proof that a fractional
+//   clip edge cannot be expressed yet (that is the fractional-clip patch, not this scene).
+//   tests/clip_cases/clip.ruu prints both columns.
 // 5 SCALE 3x - that nearest and linear magnification differ exactly where they should, counted over
 //   the two 36x36 blocks at (510,390) and (760,390): nearest holds 2 distinct values (0 and 255) and
 //   linear holds 8 - 0, 28, 57, 85, 113, 142, 170, 255 - with 212 of the 1296 pixels neither black
