@@ -10483,8 +10483,30 @@ FnGen.prototype.structLit = function (e) {
     // A plain value assigned to an optional field wraps as some, as the interpreter
     // does; a concrete value in a trait-typed field becomes a fat block.
     v = this.coerceForTarget(v, field.ty, src);
+    const ownText = v.text;
+    const ownTy = v.ty;
+    const movedField = !!v.owned; // $owned: the store takes the block itself, nothing is copied
+    const aliasedField = !!v.aliased;
     v = this.maybeClone(v);
     this.storeSlot(ptr, i, v, src);
+    // THE SAME RULE AS THE CALL SITE, one consumer over. A field whose value is a call result this
+    // expression built is copied by maybeClone above, the literal's slot takes the copy, and the
+    // callee's own block is then named by nothing - no local, no field, no pattern - so nothing can
+    // free it. Measured on f1e: `let o = Outer { inner: mkInner(i) }` stranded 16 B a call.
+    // The free runs after the store that took the copy, and it releases only what a shallow clone
+    // did not copy (tempAggFieldFrees), exactly as the call-site free does, because the list is a
+    // property of makeClone rather than of either site. The proof that the original is this
+    // expression's own is freshFieldValue's Call case, which is freshStructReturn - the same proof
+    // the call site uses. Taking the block instead of copying it is not reachable here for the same
+    // reason it is not reachable there: the literal's field free list is built from the literal's own
+    // nodes and does not include a call-result field, so a store that took the block would leave it
+    // owned by a struct that never frees it, which is a leak moved, not a leak removed.
+    if (!movedField && !aliasedField && v.text !== ownText && ownTy && ownTy.k === 'named' && ownTy.kind === 'struct'
+      && freshFieldValue(this.g, src, 0)) {
+      const fields = tempAggFieldFrees(this.g, ownTy.name);
+      if (fields.length) this.emitStructFieldFrees(ownText, fields);
+      this.ins(`  call void @ruu_rt_free(ptr ${ownText})`);
+    }
   });
   if (info.invariants.length) this.invariantCheck(ty.name, ptr, e);
   return new V('ptr', ptr, ty.name, ty);
