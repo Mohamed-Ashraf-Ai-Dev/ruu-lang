@@ -1,0 +1,55 @@
+// Device probe: does the caret move where the program says, and does an edit land there?
+//
+// This is the test that separates a working caret from a wrapper and a program agreeing with each
+// other while the caret sits in the wrong place: it asserts the TEXT after an edit, not the selection
+// numbers. A setter that records a request without the wrapper acting on it passes every assertion
+// about selection values and fails this one.
+//
+// THE RUN, exactly, in this order:
+//   1. launch, let the probe print "seeded" (it has put "abcd" into the field through the keyboard)
+//   2. adb shell input text 'X'      - types one character, which lands at the caret
+// PASS means the app prints "after=[abXcd]": the caret was at 2 when X was typed, so X is third.
+//   FAIL shapes and what each one means:
+//     after=[abcdX]  the caret was at the end: the setter did not move it, or moved it and the
+//                    wrapper did not act (the request was recorded and ignored)
+//     after=[Xabcd]  the caret was at 0: the selection was published but never applied
+//     after=[abcd]   the character never arrived: the field lost focus when the caret was set
+// The probe also prints the published selection before and after, so a failure shows whether the
+// numbers and the text disagreed - which is the failure this probe exists to catch.
+import android;
+
+fn main() {
+  print("type=" + to_string(android::keyboard_type("text")));
+  print("show=" + to_string(android::keyboard_show()));
+  print("clear=" + to_string(android::keyboard_clear()));
+  // Seed the field the way a program would: a program that owns the text writes it and says where
+  // the caret should be.
+  // Through the wrapper's own directory, which is GFX_DIR: an Android app has no cwd to resolve a
+  // relative path against.
+  let dir = os::env("GFX_DIR") ?? "";
+  match fs::write_text(dir + "/kbd_text.txt", "1 0 text 4 4\nabcd") {
+    Ok(_) => { print("seeded"); }
+    Err(e) => { print("seed=ERR " + e.code); }
+  }
+  print("set=" + to_string(android::keyboard_set_sel(2, 2)));
+  var waited: int64 = 0;
+  var sel = android::keyboard_sel();
+  match sel {
+    Ok(s) => { print("sel_before=" + to_string(s.start) + "," + to_string(s.end) + " seq=" + to_string(s.seq)); }
+    Err(e) => { print("sel_before=ERR " + e.code); }
+  }
+  // Wait for the character the device job types.
+  var text = android::keyboard_text();
+  while text == "abcd" && waited < 5000 {
+    os::sleep(100);
+    waited = waited + 100;
+    text = android::keyboard_text();
+  }
+  print("waited_ms=" + to_string(waited));
+  print("after=[" + text + "]");
+  match android::keyboard_sel() {
+    Ok(s) => { print("sel_after=" + to_string(s.start) + "," + to_string(s.end) + " seq=" + to_string(s.seq)); }
+    Err(e) => { print("sel_after=ERR " + e.code); }
+  }
+  print("hide=" + to_string(android::keyboard_hide()));
+}
