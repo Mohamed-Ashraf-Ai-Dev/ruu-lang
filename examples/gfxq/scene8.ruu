@@ -17,9 +17,13 @@
 //   distinct colours over the ramp box, and down the column at x=800 the green channel takes 197
 //   distinct values across 220 rows with a maximum step of 1. The 16-band column beside it is the
 //   shortcut this tile exists to reject.
-// 3 ALPHA - that alpha is linear in light and not in encoded sRGB: the four bars over #000 and the
-//   four over #606060 have to land on 200*a/255 and 96+(200-96)*a/255, which is the check that
-//   caught the translucent rect blending in sRGB while the disc beside it blended in light.
+// 3 ALPHA - that alpha is linear in LIGHT and not in encoded sRGB, stated in the right space: over
+//   #000 the bars at a=64/128/192/255 read 106, 147, 176 and 200 on the red channel and over #606060
+//   they read 132, 159, 181 and 200, which is the linear-light interpolation encode(lin(f)*a +
+//   lin(bg)*(1-a)) to within 1/255. The encoded interpolation this tile used to name - 200*a/255 and
+//   96+(200-96)*a/255 - is wrong by up to 56/255 and is the model the gate rejects; alpha is measured
+//   in light because that is what gfx::plot blends in, and tests/alpha_cases/bars.ruu prints the eight
+//   pixels so anyone can re-read them.
 // 4 CLIP - that the clip edge is a hard column with no half-covered one: background at x=239, full
 //   fill at x=240, nothing in between, which is also the proof that a fractional clip edge cannot
 //   be expressed yet (that is the fractional-clip patch, not this scene).
