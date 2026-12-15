@@ -69,7 +69,7 @@ fn main() {
   //    on the floor and stays there, and nothing goes non-finite. 300 * 8 = 2400 steps of
   //    simulation, which is 40 s of game time, plenty to settle.
   var w2 = physics::new(0.0, 10.0);
-  let floor = physics::add_static_box(&mut w2, 0.0, 10.0, 40.0, 1.0);
+  let _floor = physics::add_static_box(&mut w2, 0.0, 10.0, 40.0, 1.0);
   let box = physics::add_box(&mut w2, 0.0, 4.0, 0.5, 0.5, 1.0);
   var total: int64 = 0;
   var bad: int64 = 0;
@@ -234,7 +234,8 @@ fn main() {
   physics::set_velocity(&mut wc, bb1, 0.0, 600.0);         // 10 px per step, 200 of its own extents
   var i1: int64 = 0;
   while i1 < 30 { physics::step(&mut wc, dt); i1 += 1; }
-  fails += check("a bullet over the cap does not tunnel through a thin wall", physics::y(&wc, bb1) < 5.0, "y " + to_string(physics::y(&wc, bb1)) + " capped " + to_string(physics::capped_steps(&wc)));
+  // Two-sided for the same reason as the case below it: a bullet that ended far below the wall is the same escape.
+  fails += check("a bullet over the cap does not tunnel through a thin wall", glmath::abs(physics::y(&wc, bb1)) < 5.0, "y " + to_string(physics::y(&wc, bb1)) + " capped " + to_string(physics::capped_steps(&wc)));
 
   // starting already overlapping: the swept test must still put the bullet on the near side
   var wd = physics::new(0.0, 0.0);
@@ -243,7 +244,9 @@ fn main() {
   physics::set_velocity(&mut wd, bb2, 0.0, 600.0);
   i1 = 0;
   while i1 < 10 { physics::step(&mut wd, dt); i1 += 1; }
-  fails += check("a bullet starting inside the wall ends on the near side", physics::y(&wd, bb2) < 5.0, "y " + to_string(physics::y(&wd, bb2)));
+  // The bar is two-sided: a bullet that ended at y -500 would pass a one-sided "under 5.0" and it is the
+  // same escape from the near side.
+  fails += check("a bullet starting inside the wall ends on the near side", glmath::abs(physics::y(&wd, bb2)) < 5.0, "y " + to_string(physics::y(&wd, bb2)));
 
   // a bullet in the world must not change anyone else's numbers: the substep count is the world's,
   // and a body over the cap is handled on its own, not by slowing the whole world down

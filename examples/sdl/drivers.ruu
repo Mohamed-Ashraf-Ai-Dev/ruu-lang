@@ -15,7 +15,8 @@ pub fn main() -> Result<()> {
     print("  " + sdl::driver_name(i));
     i = i + 1;
   }
-  let started = sdl::init()?;
+  // init returns what it started; this program only needs it to have run.
+  let _ = sdl::init()?;
   print("current video driver: " + sdl::current());
   print("version: " + sdl::version());
   sdl::quit();

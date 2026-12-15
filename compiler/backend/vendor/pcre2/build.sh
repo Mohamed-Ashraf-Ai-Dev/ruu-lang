@@ -7,7 +7,7 @@
 #   build.sh <zig> <target-triple> <out.a>
 #     One archive for one target, written to the path <out.a> (the compiler builds into a cache
 #     directory, so this form must not write here). An Android triple also gets the freestanding
-#     flags and the shim include, because that is what an Android archive is.
+#     flags and the bionic include, because that is what an Android archive is.
 #
 # Needs zig ($RUU_ZIG or on PATH). This is the "build it by hand" path PCRE2 documents in
 # NON-AUTOTOOLS-BUILD: config.h and pcre2.h are the distributed .generic files (config.h edited to
@@ -21,7 +21,7 @@
 # the dummy functions PCRE2 expects. JIT would mean writable-executable memory, which Android
 # refuses for an app's own pages on many devices and which the wasm target has no notion of.
 #
-# The Android objects are freestanding against shim/ (bionic declared by hand), like every other
+# The Android objects are freestanding against ../bionic/include (bionic declared by hand), like every other
 # vendored archive here; the device's libc.so resolves the symbols at load.
 set -e
 Z=${RUU_ZIG:-zig}
@@ -31,7 +31,7 @@ SRCS="pcre2_auto_possess pcre2_chkdint pcre2_chartables pcre2_compile pcre2_comp
 
 extra_for() { # <triple>: what an Android object needs beyond the common flags
   case "$1" in
-    *android*) printf '%s' "-ffreestanding -isystem $DIR/shim" ;;
+    *android*) printf '%s' "-ffreestanding -isystem $DIR/../bionic/include" ;;
     *) printf '' ;;
   esac
 }

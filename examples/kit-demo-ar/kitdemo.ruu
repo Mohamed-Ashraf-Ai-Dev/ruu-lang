@@ -28,6 +28,7 @@ import comp;
 import kitfaces;
 import font_plex;
 import font_data;
+import shapedraw;
 
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
@@ -272,6 +273,19 @@ fn run_ui() {
   var btnok: int64 = 0;
   if btn0.pad.l >= 12 { btnok = 1; }
   var frames: int64 = 0;
+  // RUU_FRAMES=N draws N frames and stops, and prints the glyph-mask footprint at frame 2. Three
+  // visual items on the board need a frame rendered and looked at without a keyboard - drawing
+  // quality judged on pixels, the two-canvas item, and label collapse - and a demo that only runs
+  // interactively cannot be part of any of them. Unset means the old behaviour, unchanged: the loop
+  // runs until the wrapper closes it.
+  let cap_s = os::env("RUU_FRAMES") ?? "";
+  var frame_cap: int64 = 0;
+  if len(cap_s) > 0 {
+    match string::parse_int(cap_s) {
+      Ok(n) => { frame_cap = n; }
+      Err(e) => { frame_cap = 0; }
+    }
+  }
   var last_tap: int64 = 0;
   while true {
     let evs = touch::poll();
@@ -280,7 +294,8 @@ fn run_ui() {
       let e = evs[i];
       let invp = kitscroll::in_viewport(&sc, e.x, e.y);
       if invp {
-        let used = kitscroll::on_event(&mut sc, e);
+        // Dispatch is the point; whether the scroll claimed the event is not read here.
+        let _ = kitscroll::on_event(&mut sc, e);
         kitbutton::on_event_in(&mut st, &content, kitscroll::viewport(&sc), e);
         // the token button row carries plain kit ids (no kitbutton state): hit-test directly
         if e.kind == "down" {
@@ -354,6 +369,8 @@ fn run_ui() {
     }
     frames += 1;
     if frames <= 3 { mark("frame " + to_string(frames)); }
+    if frame_cap > 0 && (frames == 2 || frames >= frame_cap) { print("MASKSTAT f" + to_string(frames) + " " + shapedraw::mask_stats()); }
+    if frame_cap > 0 && frames >= frame_cap { return; }
   }
 }
 

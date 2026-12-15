@@ -39,6 +39,21 @@ if (files.length === 0) {
 const env = { ...process.env };
 delete env.NODE_TEST_CONTEXT;
 
+// POISON WHAT WE FREE, FOR EVERY FILE, NOT ONLY THE ONES THAT ASKED FOR IT. MALLOC_PERTURB_ makes
+// glibc overwrite a block with a byte pattern when it is freed, so a use-after-free READ returns
+// garbage instead of the value that used to be there. Every fixture in this suite asserts its
+// program's own printed answer beside the leak slope, so with the pattern set a stale read stops
+// being invisible and becomes a wrong number in a test that was already checking.
+//
+// It is weaker than AddressSanitizer and the limits are worth stating: only blocks libc owns (a Ruu
+// block carved from its own arena is invisible), and it catches a read after a FREE, not a read
+// after the block was reused. It needs no compiler and no instrumentation, which is why it runs
+// here and ASAN does not - zig 0.17.1 ships no ASAN runtime and this box has no clang.
+//
+// A file that wants its own value still wins: an explicit MALLOC_PERTURB_ in the environment is
+// left alone, and `RUU_NO_PERTURB=1` turns it off for a bisect.
+if (!env.MALLOC_PERTURB_ && process.env.RUU_NO_PERTURB !== '1') env.MALLOC_PERTURB_ = '165';
+
 // A PER-TEST CEILING, sized from the slowest single file on record rather than from a round number.
 // tools/test-lane-weights.json has tests/conformance-sweep.test.js at 623.0 s, so three times that is
 // 1,869 s: three rather than two because a shared runner's variance on a 623 s file is not small, and
