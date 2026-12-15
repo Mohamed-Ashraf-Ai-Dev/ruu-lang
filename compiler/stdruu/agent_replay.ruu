@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Deterministic replay for agent runs: every model call and every tool call is recorded with its
+// result, and a replay reproduces the run step by step from the transcript alone - without calling
+// the model or running the tool again.
+//
+// The transcript is one line per step: <kind>\t<payload>\t<result>. A tab or a newline in a kind,
+// payload or result is refused at the call rather than escaped, so a transcript cannot be misread.
+//
+// A replay that tolerates a step the transcript does not have is not a replay, so the refusals are
+// distinct and each names the step: replay::diverged (a different kind or payload at that step),
+// replay::short (a step the transcript does not have), replay::extra (recorded steps left over),
+// replay::format (a line that is not three fields).
+pub struct Session {
+  path: string,
+  recording: bool,
+  lines: Vec<string>,
+  next: uint64,
+  pending: string,
+}
+
+pub fn recording(s: &Session) -> bool { return s.recording; }
+pub fn steps(s: &Session) -> uint64 { return s.next; }
+
+fn bad_text(s: string) -> bool {
+  return string::contains(s, "\t") || string::contains(s, "\n");
+}
+
+// Record mode: the transcript is emptied, then each request/response pair appends one line.
+pub fn record(path: string) -> Result<Session> {
+  fs::write_text(path, "")?;
+  return core::ok(Session { path: path, recording: true, lines: Vec::new(), next: 0, pending: "" });
+}
+
+// Replay mode: the transcript is read once, and every step is checked against it in order.
+pub fn replay(path: string) -> Result<Session> {
+  let text = fs::read_text(path)?;
+  var lines: Vec<string> = Vec::new();
+  let raw = string::lines(text);
+  for i in 0..raw.len() {
+    if len(string::trim(raw[i])) > 0 { lines.push(raw[i]); }
+  }
+  return core::ok(Session { path: path, recording: false, lines: lines, next: 0, pending: "" });
+}
+
+// A step is announced before it is taken. Recording opens the line; replaying checks that the
+// transcript has this exact step here.
+pub fn request(s: &mut Session, kind: string, payload: string) -> Result<uint64> {
+  if bad_text(kind) || bad_text(payload) {
+    return core::err("replay::text", "a step kind or payload cannot contain a tab or a newline");
+  }
+  let step = s.next;
+  if s.recording {
+    s.pending = kind + "\t" + payload;
+    s.next = s.next + 1;
+    return core::ok(step);
+  }
+  if step >= s.lines.len() {
+    return core::err("replay::short", "step " + to_string(step) + ": the transcript has " + to_string(s.lines.len()) + " steps and the run asked for " + kind + " / " + payload);
+  }
+  let parts = string::split(s.lines[step], "\t");
+  if parts.len() != 3 {
+    return core::err("replay::format", "step " + to_string(step) + " is not a three-field line");
+  }
+  if parts[0] != kind || parts[1] != payload {
+    return core::err("replay::diverged", "step " + to_string(step) + ": the transcript has " + parts[0] + " / " + parts[1] + " and the run asked for " + kind + " / " + payload);
+  }
+  s.next = s.next + 1;
+  return core::ok(step);
+}
+
+// The result of the step just announced. Recording writes the line and returns what it was given;
+// replaying returns what the transcript recorded and ignores the argument, because in a replay the
+// tool is not run at all.
+pub fn response(s: &mut Session, step: uint64, result: string) -> Result<string> {
+  if bad_text(result) {
+    return core::err("replay::text", "a step result cannot contain a tab or a newline");
+  }
+  if s.recording {
+    if step + 1 != s.next { return core::err("replay::order", "the response for step " + to_string(step) + " came out of order"); }
+    fs::append_text(s.path, s.pending + "\t" + result + "\n")?;
+    return core::ok(result);
+  }
+  if step >= s.lines.len() { return core::err("replay::short", "no recorded result for step " + to_string(step)); }
+  let parts = string::split(s.lines[step], "\t");
+  if parts.len() != 3 { return core::err("replay::format", "step " + to_string(step) + " is not a three-field line"); }
+  return core::ok(parts[2]);
+}
+
+// The run is over. Recording closes the transcript; replaying refuses a transcript with steps the
+// run never asked for, because a run that stopped early is a different run, not a shorter one.
+pub fn finish(s: &mut Session) -> Result<bool> {
+  if s.recording { return core::ok(true); }
+  if s.next < s.lines.len() {
+    return core::err("replay::extra", "the run finished at step " + to_string(s.next) + " and the transcript has " + to_string(s.lines.len()) + " steps");
+  }
+  return core::ok(true);
+}
