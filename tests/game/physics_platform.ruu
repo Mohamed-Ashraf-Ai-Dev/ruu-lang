@@ -2061,7 +2061,7 @@ fn main() {
   physics::add_static_box(&mut wstack, 0.0, 0.0, 40.0, 1.0);
   let sk1 = physics::add_box(&mut wstack, 0.0, 4.0, 1.0, 1.0, 1.0);
   let sk2 = physics::add_box(&mut wstack, 0.02, 3.0, 1.0, 1.0, 1.0);
-  let sk3 = physics::add_box(&mut wstack, -0.03, 2.0, 1.0, 1.0, 1.0);
+  let _sk3 = physics::add_box(&mut wstack, -0.03, 2.0, 1.0, 1.0, 1.0);
   let sk4 = physics::add_box(&mut wstack, 0.01, 1.0, 1.0, 1.0, 1.0);
   svk = 0;
   while svk < 80 { physics::step(&mut wstack, 1.0 / 60.0); svk += 1; }

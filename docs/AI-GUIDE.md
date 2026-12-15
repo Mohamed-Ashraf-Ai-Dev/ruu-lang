@@ -35,10 +35,13 @@ backends:
 7. `docs/KIT.md` - the widget set: themes, tokens, buttons, lists, inputs, chips, scrolling.
 8. `examples/kit-demo/kitdemo.ruu` - a complete kit app: layout, touch events, scrolling, buttons.
 9. `docs/GFX.md` and `examples/android-project/main.ruu` - a canvas, drawing, and presenting it.
-10. `docs/ANDROID_PLATFORM.md` - project fields, the APK, the wrapper, permissions, verification.
+10. `docs/ANDROID.md` - Android from a clean machine to an APK: the project, the build, signing,
+    permissions, and the evidence level behind each claim. `docs/ANDROID_PLATFORM.md` beside it is
+    the services reference: the `android` module, the wrapper, the manifest decisions, verification.
 
-Then `docs/GRAMMAR.md` if you want the grammar itself, and `docs/CAPABILITIES.md` for what the
-compiler refuses and why.
+Then `docs/SYNTAX.md` as the one-table-per-category lookup, `docs/ERRORS.md` when a diagnostic needs
+the whole story, `docs/GRAMMAR.md` if you want the grammar itself, and `docs/CAPABILITIES.md` for
+what the compiler refuses and why.
 
 ## 3. One-page syntax cheat sheet
 

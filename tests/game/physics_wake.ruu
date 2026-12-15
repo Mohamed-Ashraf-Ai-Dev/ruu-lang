@@ -17,8 +17,8 @@ fn nap_x(allow_sleep: bool, speed: float64, mu: float64) -> float64 {
   physics::set_iterations(&mut w, 10, 4);
   let fl = physics::add_static_box(&mut w, 0.0, 100.0, 400.0, 20.0);
   let crate = physics::add_box(&mut w, 0.0, 89.0, 10.0, 10.0, 1.0);
-  let f1 = physics::set_friction(&mut w, fl, mu);
-  let f2 = physics::set_friction(&mut w, crate, mu);
+  let _f1 = physics::set_friction(&mut w, fl, mu);
+  let _f2 = physics::set_friction(&mut w, crate, mu);
   if !allow_sleep { physics::set_allow_sleep(&mut w, crate, false); }
   var i: int64 = 0;
   while i < 120 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
