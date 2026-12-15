@@ -6127,6 +6127,9 @@ export class Generator {
       'declare void @ruu_rt_vec_free_deep(ptr)',
       'declare void @ruu_rt_vec_free_elems(ptr)',
       'declare void @ruu_rt_vec_free_elems_fields(ptr, ptr, i64)',
+      'declare void @ruu_rt_vec_clear_elems_fields(ptr, ptr, i64)',
+      'declare void @ruu_rt_vec_clear_elems(ptr)',
+      'declare void @ruu_rt_vec_clear_deep(ptr)',
       'declare ptr @ruu_rt_vec_snapshot(ptr)',
       'declare ptr @ruu_rt_arr_snapshot(ptr, i64)',
       'declare ptr @ruu_rt_vec_from(ptr, i64)',
@@ -11956,6 +11959,36 @@ FnGen.prototype.fround32 = function (valText) {
 };
 
 
+// clear() drops every element and keeps the buffer and the header, so the walkers it calls stop
+// before the two frees at the end. The free rests on the container rule: a Vec cannot hold a
+// borrow - a reference reaching a container is refused at the hand-off, at any depth - so
+// everything a Vec holds is owned by it, a copy or a moved value, and clearing it cannot release
+// anything the caller still owns. Which walker runs depends on what the elements own; when they own
+// nothing there is nothing to walk and the length store is the whole of clear().
+FnGen.prototype.clearPlan = function (elem) {
+  if (!elem || elem.k !== 'named' || typeof elem.name !== 'string') return null;
+  const name = elem.name;
+  // A Vec of Vecs: each inner block and its buffer.
+  if (/^Vec</.test(name)) return 'call void @ruu_rt_vec_clear_deep(ptr $V)';
+  const fields = ownedFieldsOfType(this.g, name);
+  if (fields && fields.length) {
+    // The same restriction the free walker makes: one level, and every field a block it can free.
+    // A nested struct with owned fields of its own would need a recursive walk, so it stays a leak.
+    for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec') || (f.sub && f.sub.length)) return null;
+    return `call void @ruu_rt_vec_clear_elems_fields(ptr $V, ptr ${this.elemFieldConst(fields)}, i64 ${fields.length})`;
+  }
+  // A struct of scalars: the element blocks are the only thing under the Vec.
+  let info;
+  try { info = this.g.structInfo(name); } catch { return null; }
+  if (!info || !Array.isArray(info.fields) || info.fields.length === 0) return null;
+  for (const f of info.fields) {
+    const t = f.ty;
+    const rendered = String(typeName(t) ?? t?.name ?? '');
+    if (!(t && t.k === 'prim' && !/^bytes$/.test(rendered))) return null;
+  }
+  return 'call void @ruu_rt_vec_clear_elems(ptr $V)';
+};
+
 // Vec method calls. The value is a pointer to its {len, cap, data} block, so &self and
 // &mut self both pass it straight through; the ownership pass has already proven the
 // mutation legal.
@@ -12087,6 +12120,11 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
     return new V(elemLty, val, typeName(elem), elem);
   }
   if (name === 'clear') {
+    const plan = this.clearPlan(elem);
+    if (plan) {
+      this.ins(`  ${plan.replace('$V', self.text)}`);
+      return new V('void', 'void', null, null);
+    }
     const addr = this.reg();
     this.ins(`  ${addr} = getelementptr i8, ptr ${self.text}, i64 0`);
     this.ins('  store i64 0, ptr ' + addr);
@@ -13647,6 +13685,49 @@ void ruu_rt_vec_free_elems_fields(char* v, const int64_t* offs, int64_t nf) {
   }
   free(d);
   free(v);
+}
+
+// clear(): every element goes, the buffer and the header stay. Same walk and same order as
+// ruu_rt_vec_free_elems_fields above - fields first, then the element block - and it stops there,
+// because the capacity is the Vec's and is about to be reused. Without this, clear() stored 0 into
+// the length word and nothing else: a program that cleared every round cost exactly what one that
+// never cleared cost, 24.00 blocks / 448.0 B per round on tests/vec_clear_cases/clear_vec.ruu.
+void ruu_rt_vec_clear_elems_fields(char* v, const int64_t* offs, int64_t nf) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) {
+    char* e; memcpy(&e, d + i * 8, sizeof e);
+    if (!e) continue;
+    for (int64_t f = 0; f < nf; f++) {
+      char* p; memcpy(&p, e + offs[2 * f], sizeof p);
+      int64_t k = offs[2 * f + 1];
+      if (!p) continue;
+      if (k == 0) { free(p); continue; }
+      if (k == 1) { free(vec_data(p)); free(p); continue; }
+      break;
+    }
+    free(e);
+  }
+  vec_len_set(v, 0);
+}
+
+// clear() for a Vec<S> of scalar-only structs: the element blocks go, nothing under them does.
+void ruu_rt_vec_clear_elems(char* v) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) { char* e; memcpy(&e, d + i * 8, sizeof e); if (e) free(e); }
+  vec_len_set(v, 0);
+}
+
+// clear() for a Vec<Vec<...>>: each inner block and its buffer go, the outer two do not.
+void ruu_rt_vec_clear_deep(char* v) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) { char* e; memcpy(&e, d + i * 8, sizeof e); if (e) { free(vec_data(e)); free(e); } }
+  vec_len_set(v, 0);
 }
 
 // A private copy of a Vec elements for a for loop that may change the Vec it walks.
