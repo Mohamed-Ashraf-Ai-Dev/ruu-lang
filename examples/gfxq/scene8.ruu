@@ -45,6 +45,21 @@
 //   intermediate, which is what this tile showed while it carried its own sampling loop, and the
 //   difference is the 52-level-dark error the module's blend comment records. The tile calls the
 //   engine now, so it is a statement about the renderer rather than about the test's arithmetic.
+// 8 ROTATION - the first sentence rotation has ever had. A 30x30 square rotated by 0, 15, 16, 30 and
+//   45 degrees through rotate_region, counted over each 30x30 destination block at (520,560),
+//   (580,560), (760,560), (640,560) and (700,560):
+//     exactly 2 values at every non-zero angle - white and background, no blend - because
+//     rotate_region is nearest-only, so a rotated edge is ALIASED, stated as a number rather than
+//     hidden behind the word "rotate";
+//     the white area falls as the angle grows - 900 px at 0, 807 at 15, 805 at 16, 759 at 30, 755 at
+//     45 - because the destination is the same 30x30 square and a rotated square's bounding box is
+//     larger, so the corners are cropped. The leading edge is a V for that reason: one side descends
+//     by 0 or 1 px per row to the row where the square's left corner reaches the block's edge (0/-1 at
+//     every angle up to 45 degrees, where tan45 = 1 px per row is the limit), then the opposite corner
+//     enters and the edge rises again by as much as 4 px in a row - the crop, not the rotation;
+//     and 15 against 16 degrees - the pair that makes this about rotation rather than about one angle
+//     - the two edge profiles differ in 3 of 30 rows and never by more than 1 px, so one degree of
+//     rotation moves the boundary by a pixel at three rows and nowhere else. No seam, no shimmer.
 // 6 SCALED IMAGE AT 4x - that a 1px line survives 4x magnification by the ENGINE's blit_scaled as a
 //   4px band with no wobble and no row doubled twice, which is the failure a naive integer scale
 //   produces. Counted over the 160x80 block at (990,400): exactly 2 values, the horizontal line
@@ -187,8 +202,23 @@ fn main() {
   gfx::blit_scaled_filtered(&mut c, 1400, 980, 12, 12, 760, 390, 36, 36);
   dim(&mut c, "nearest 3x: blit_scaled", 510, 428);
   dim(&mut c, "linear 3x: blit_scaled_filtered", 760, 428);
-  dim(&mut c, "rotate_region exists; 16.16 cos/sin", 502, 560);
-  dim(&mut c, "from the caller, no tile yet", 502, 574);
+  // ROTATION: the last axis and the first time it has had a sentence. A 30x30 square rotated by
+  // 0/15/30/45 degrees through rotate_region, cos/sin from this file because the rasteriser has no
+  // trig, and the source square at (1400,880) because source and destination must not overlap.
+  // Each destination is exactly 30x30, which is also the crop: a rotated square's bounding box is
+  // larger than its side, so the corners fall outside the destination and are not drawn.
+  var ry: int32 = 880;
+  while ry < 910 {
+    var rx: int32 = 1400;
+    while rx < 1430 { gfx::px_set(&mut c, rx, ry, gfx::rgb(255, 255, 255)); rx += 1; }
+    ry += 1;
+  }
+  gfx::rotate_region(&mut c, 1415, 895, 30, 65536, 0, 520, 560);
+  gfx::rotate_region(&mut c, 1415, 895, 30, 63307, 16962, 580, 560);
+  gfx::rotate_region(&mut c, 1415, 895, 30, 56756, 32768, 640, 560);
+  gfx::rotate_region(&mut c, 1415, 895, 30, 46341, 46341, 700, 560);
+  // 16 degrees beside 15: the pair is what makes this about ROTATION rather than about one angle.
+  gfx::rotate_region(&mut c, 1415, 895, 30, 62992, 18064, 760, 560);
 
   // 6 SCALED IMAGE AT 4x - THROUGH THE ENGINE
   frame(&mut c, 960, 340, 460, 300);
