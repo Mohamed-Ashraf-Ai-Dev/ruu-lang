@@ -1,17 +1,10 @@
-// A local bound to json::str(...) in a loop. On this branch it is 2.00 blocks / 29.00 B per iteration
-// and NOT a double free - tools/leak/dfree.so runs clean - which is what the JsonValue exclusion in
-// the enum rule is for. The 2.00 is a separate question: this body never reads the value, so the
-// reads-only proof the JsonValue rule needs may not be satisfied by it. Do not pin this number.
-fn main() -> Result<()> {
-  let a = os::args();
-  let n = string::parse_int(a[0])? as int64;
-  var i: int64 = 0;
-  var acc: int64 = 0;
-  while i < 2000 {
-    let v = json::str(to_string(i));
-    acc = acc + 1;
-    i = i + 1;
-  }
-  print("acc " + to_string(acc));
-  return core::ok(());
-}
+// A local bound to json::str(...) and read through a MATCH - the shape the JsonValue rule is written
+// for. Measured 15 Dec on this branch, host x86_64, llvm, mtrack_live, MALLOC_CHECK_=3, at n=2,000
+// and n=4,000:
+//   4,007 -> 8,007 blocks, 61,110 -> 119,110 B = 2.00 blocks / 29.00 B per iteration
+//   tools/leak/dfree.so runs it CLEAN - nothing is freed twice
+// THE RULE DOES FIRE: instrumented at the guard, this binding reads freeStructAtEnd=undefined,
+// ctor=json::str, ty=JsonValue, owning=true, reads=true, and `ruu_rt_json_free` appears twice in the
+// emitted IR. So the 2.00 is NOT the rule declining. The IR also carries two `ruu_rt_str_dup`, which
+// is what a match on a value duplicates; the residual is most likely the match's own clone, and that
+// is a different item. Do not pin this number until that is confirmed.

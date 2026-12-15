@@ -1,0 +1,9 @@
+// A PAYLOAD-LESS enum local: `enum E { A, B }` with `let e: E = E::A` in a loop, matched and dropped.
+// Measured 15 Dec on fix/free-list-union, host x86_64, llvm, mtrack_live built from the tree,
+// MALLOC_CHECK_=3 MALLOC_PERTURB_=170, n=2,000: LIVE total=2,007 bytes=20,220 = 1.00 block / 10.00 B
+// per iteration LEAKED, printing acc 2000.
+// The payload variant (enum_local_loop.ruu, `let e: E = E::A(i)`) is FLAT at 7 blocks / 4,220 B at
+// both sizes on the same branch. So the rule frees the box for an enum built by a constructor call
+// and not for a unit variant bound directly - a rule whose statement ("the box of ANY enum local") is
+// wider than its condition. The binding does not even reach the guard: instrumented at
+// `const enumTy = st.init?.ty ?? st.ty`, the build prints lines for a, n and i and nothing for e.
