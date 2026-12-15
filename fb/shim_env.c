@@ -14,6 +14,65 @@ static int64_t s_sw = 0, s_sh = 0;
 // (tris/fringe/img/blur writes) are cut to it. Reads and the blit/present
 // path are not. s_blend_px is the single rasterization seam.
 static int64_t s_cx0 = 0, s_cy0 = 0, s_cx1 = 1 << 30, s_cy1 = 1 << 30;
+// A CANVAS IS A SURFACE, NOT THE ONE BUFFER. fb/fw/fh above are the surface the id-less functions act
+// on, and the table below is every surface a program holds, so two canvases keep their own pixels
+// instead of the second one re-initialising the first. Selecting is per OPERATION, not per pixel:
+// ruu_gfx_fb_use(id) swaps fb/fw/fh once and every function below then works unchanged.
+static unsigned char** s_px = 0;
+static int64_t* s_pw = 0;
+static int64_t* s_ph = 0;
+static int64_t s_cap = 0;
+static int64_t s_nsurf = 0;
+static int64_t s_cur = 0; // 1-based id of the surface fb points at, 0 when there is none
+static void ruu_surf_select(int64_t id) {
+  if (id < 1 || id > s_nsurf || !s_px[id - 1]) return;
+  fb = s_px[id - 1]; fw = s_pw[id - 1]; fh = s_ph[id - 1]; s_cur = id;
+}
+// The table grows: a cap on how many canvases a program may hold is an artefact of the table, and the
+// honest limit is memory. A kit screen that paints a label per widget creates dozens of canvases.
+static int ruu_surf_grow(void) {
+  int64_t cap = s_cap ? s_cap * 2 : 8;
+  unsigned char** px = (unsigned char**)realloc(s_px, (size_t)cap * sizeof(*px));
+  if (!px) return 0;
+  s_px = px;
+  int64_t* pw = (int64_t*)realloc(s_pw, (size_t)cap * sizeof(*pw));
+  if (!pw) return 0;
+  s_pw = pw;
+  int64_t* ph = (int64_t*)realloc(s_ph, (size_t)cap * sizeof(*ph));
+  if (!ph) return 0;
+  s_ph = ph;
+  for (int64_t i = s_cap; i < cap; i++) { s_px[i] = 0; s_pw[i] = 0; s_ph[i] = 0; }
+  s_cap = cap;
+  return 1;
+}
+// A new surface, made current. Returns its id, or 0 when the allocation failed.
+int64_t ruu_gfx_fb_new_canvas(int64_t w, int64_t h) {
+  if (w <= 0 || h <= 0) return 0;
+  int64_t id = 0;
+  for (int64_t i = 0; i < s_nsurf; i++) if (!s_px[i]) { id = i + 1; break; }
+  if (!id) {
+    if (s_nsurf >= s_cap && !ruu_surf_grow()) return 0;
+    id = ++s_nsurf;
+  }
+  s_px[id - 1] = (unsigned char*)malloc((size_t)(w * h * 4));
+  if (!s_px[id - 1]) return 0;
+  s_pw[id - 1] = w; s_ph[id - 1] = h;
+  ruu_surf_select(id);
+  s_cx0 = 0; s_cy0 = 0; s_cx1 = 1 << 30; s_cy1 = 1 << 30;
+  return id;
+}
+void ruu_gfx_fb_use(int64_t id) { ruu_surf_select(id); }
+void ruu_gfx_fb_free(int64_t id) {
+  if (id < 1 || id > s_nsurf) return;
+  free(s_px[id - 1]); s_px[id - 1] = 0; s_pw[id - 1] = 0; s_ph[id - 1] = 0;
+  if (s_cur == id) { s_cur = 0; fb = 0; fw = 0; fh = 0; }
+}
+// The id-less contract, kept exactly: one surface, re-made in place, 1 on success. The present and
+// resolve paths and the two example programs that call this directly still mean "the screen".
+static int64_t ruu_gfx_fb_init_inner(int64_t w, int64_t h) {
+  free(fb); fb = malloc(w * h * 4); if (!fb) return 0; fw = w; fh = h;
+  s_cx0 = 0; s_cy0 = 0; s_cx1 = 1 << 30; s_cy1 = 1 << 30; return 1;
+}
 void ruu_gfx_set_clip(int64_t x, int64_t y, int64_t w, int64_t h) {
   s_cx0 = x < 0 ? 0 : x; s_cy0 = y < 0 ? 0 : y;
   s_cx1 = x + w > fw ? fw : x + w; s_cy1 = y + h > fh ? fh : y + h;
@@ -61,14 +120,64 @@ int64_t ruu_gfx_swap(void) {
   if (fb && getenv("FB_DUMP_SWAP")) { FILE* f = fopen("/tmp/fb_dump.ppm", "wb"); fprintf(f, "P6\n%lld %lld\n255\n", (long long)fw, (long long)fh); for (int64_t i = 0; i < fw * fh; i++) fwrite(fb + i * 4, 1, 3, f); fclose(f); }
   return 1;
 }
-int64_t ruu_gfx_fb_init(int64_t w, int64_t h) { free(fb); fb = malloc(w * h * 4); if (!fb) return 0; fw = w; fh = h; s_cx0 = 0; s_cy0 = 0; s_cx1 = 1 << 30; s_cy1 = 1 << 30; return 1; }
+int64_t ruu_gfx_fb_init(int64_t w, int64_t h) {
+  if (s_cap < 1 && !ruu_surf_grow()) return 0;
+  if (s_nsurf < 1) s_nsurf = 1;
+  int64_t ok = ruu_gfx_fb_init_inner(w, h);
+  if (!ok) return 0;
+  s_px[0] = fb; s_pw[0] = w; s_ph[0] = h; s_cur = 1;
+  return 1;
+}
 void ruu_gfx_fb_fill(int64_t v) { unsigned char* p = fb; for (int64_t i = 0; i < fw * fh; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } }
 void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) { if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return; unsigned char* p = fb + (y * fw + x) * 4; p[0] = (v >> 24) & 255; p[1] = (v >> 16) & 255; p[2] = (v >> 8) & 255; p[3] = v & 255; }
 int64_t ruu_gfx_fb_get(int64_t x, int64_t y) { if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return 0; unsigned char* p = fb + (y * fw + x) * 4; return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3]; }
 #include "../compiler/backend/fbrow/blend_row.h"
 void ruu_gfx_fb_blend_row(int64_t x, int64_t y, int64_t len, const unsigned char* src) { ruu_fb_blend_row_impl(fb, fw, fh, x, y, len, src); }
 void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) { if (!fb) return; if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; } if (x + w > fw) w = fw - x; if (y + h > fh) h = fh - y; if (w <= 0 || h <= 0) return; for (int64_t r = y; r < y + h; r++) { unsigned char* p = fb + (r * fw + x) * 4; for (int64_t i = 0; i < w; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } } }
-void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) { if (!fb || len <= 0 || y < 0 || y >= fh) return; if (x < 0) { len += x; x = 0; } if (x + len > fw) len = fw - x; if (len <= 0) return; unsigned sa = (unsigned)(v & 255); if (sa == 0) return; unsigned sr = (unsigned)((v >> 24) & 255), sg = (unsigned)((v >> 16) & 255), sb = (unsigned)((v >> 8) & 255); unsigned char* p = fb + (y * fw + x) * 4; if (sa >= 255) { for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)sr; p[1] = (unsigned char)sg; p[2] = (unsigned char)sb; p[3] = 255; p += 4; } return; } for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)((sr * sa + p[0] * (255 - sa) + 127) / 255); p[1] = (unsigned char)((sg * sa + p[1] * (255 - sa) + 127) / 255); p[2] = (unsigned char)((sb * sa + p[2] * (255 - sa) + 127) / 255); p[3] = 255; p += 4; } }
+// A span is a row of pixels and every other primitive mixes in linear light, so this does too. It
+// lerped the ENCODED values, and one frame then held two rules: over black at a=64 the same
+// rgba(200,120,40,64) read (50,30,10) as a rect and (106,61,16) as a disc, which is
+// tests/span_blend/main.ruu. The tables and the mix come from blend_row.h, included above, so this
+// adds no second copy of them - it stops being the sixth place with its own arithmetic.
+//
+// The mix is a function of (source channel, destination channel, alpha), and a span carries ONE
+// source colour and ONE alpha, so the destination channel is the only variable: one 256-entry table
+// per channel, rebuilt only when the (colour, alpha) pair changes, moves the arithmetic to the
+// once-per-fill setup and leaves one byte load per channel in the loop.
+static unsigned char s_span_tab[3][256];
+static unsigned s_span_sr, s_span_sg, s_span_sb, s_span_sa;
+static int s_span_tab_valid = 0;
+void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
+  if (!fb || len <= 0 || y < 0 || y >= fh) return;
+  if (x < 0) { len += x; x = 0; }
+  if (x + len > fw) len = fw - x;
+  if (len <= 0) return;
+  unsigned sa = (unsigned)(v & 255);
+  if (sa == 0) return;
+  unsigned sr = (unsigned)((v >> 24) & 255), sg = (unsigned)((v >> 16) & 255), sb = (unsigned)((v >> 8) & 255);
+  unsigned char* p = fb + (y * fw + x) * 4;
+  if (sa >= 255) {
+    for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)sr; p[1] = (unsigned char)sg; p[2] = (unsigned char)sb; p[3] = 255; p += 4; }
+    return;
+  }
+  if (!s_span_tab_valid || s_span_sr != sr || s_span_sg != sg || s_span_sb != sb || s_span_sa != sa) {
+    unsigned d = 0;
+    while (d < 256) {
+      s_span_tab[0][d] = (unsigned char)ruu_mix_channel(sr, d, sa);
+      s_span_tab[1][d] = (unsigned char)ruu_mix_channel(sg, d, sa);
+      s_span_tab[2][d] = (unsigned char)ruu_mix_channel(sb, d, sa);
+      d += 1;
+    }
+    s_span_sr = sr; s_span_sg = sg; s_span_sb = sb; s_span_sa = sa; s_span_tab_valid = 1;
+  }
+  for (int64_t i = 0; i < len; i++) {
+    p[0] = s_span_tab[0][p[0]];
+    p[1] = s_span_tab[1][p[1]];
+    p[2] = s_span_tab[2][p[2]];
+    p[3] = 255;
+    p += 4;
+  }
+}
 int64_t ruu_gfx_blit(int64_t x, int64_t y) {
   (void)x; (void)y;
   if (fb && getenv("FB_DUMP")) { FILE* f = fopen("/tmp/fb_dump.ppm", "wb"); fprintf(f, "P6\n%lld %lld\n255\n", (long long)fw, (long long)fh); for (int64_t i = 0; i < fw * fh; i++) fwrite(fb + i * 4, 1, 3, f); fclose(f); }

@@ -685,8 +685,9 @@ fn main() {
   if rh < cdh { cdh = rh; }
   let ox: int64 = (sw - rw) / 2;
   let oy: int64 = (sh - rh) / 2;
-  let oxf = ox as float64;
-  let oyf = oy as float64;
+  // ox/oy feed the draw calls below as int64; the float conversions had no reader.
+  let _oxf = ox as float64;
+  let _oyf = oy as float64;
 
   status(dir, "canvas-new", to_string(sw) + "x" + to_string(sh));
   var c = gfx::new_canvas(sw as int32, sh as int32);
@@ -766,7 +767,8 @@ fn main() {
   // right-aligned inside it, both drawn from the same rects the glyph atlas uses.
   let lasc = ttf::ascent_px(&fnt, tpx);
   let ldesc = ttf::descent_px(&fnt, tpx);
-  let ladv1 = shape::measure_ltr(&fnt, "Ruu GPU", tpx);
+  // measure_ltr had no reader: the LTR line below is snapped from measure_rtl's numbers.
+  let _ladv1 = shape::measure_ltr(&fnt, "Ruu GPU", tpx);
   let ladv2 = shape::measure_rtl(&fnt, "العربية", tpx);
   // LTR line snapped to whole device px: subpixel phase 0, so the GPU atlas
   // draw must match the CPU reference texel-for-texel (the Arabic line below
@@ -902,7 +904,8 @@ fn main() {
   let ok0 = unsafe { ruu_gfx_blit(0, 0) };
   status(dir, "blit-done", "ok=" + to_string(ok0));
   let surfh_cpu = unsafe { ruu_gfx_hash_rgb(ox, oy, rw, cdh) };
-  let ge0 = unsafe { ruu_gfx_gl_error() };
+  // Reading the GL error clears it, which is the point of the call here.
+  let _ge0 = unsafe { ruu_gfx_gl_error() };
   unsafe { ruu_gfx_swap(); }
   status(dir, "first-swap", "");
   // RUU_DUMP_CPU=1 writes the CPU frame - the one that holds the widget card - as an ASCII PPM
@@ -965,7 +968,8 @@ fn main() {
     if text_gpu::atlas_upload(&at) == 1 {
       let d1 = text_gpu::draw_layout(&at, &lay1, tcol);
       let d2 = text_gpu::draw_layout(&at, &lay2, tcol);
-      let d3 = text_gpu::draw_layout(&at, &lablay, tcol);
+      // The third run is drawn for its effect on the frame; its length is not used here.
+      let _ = text_gpu::draw_layout(&at, &lablay, tcol);
       gpu::solid();
       if d1 > 0 && d2 > 0 { txtcode = 1; }
     }

@@ -44,14 +44,25 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 function ensureArchive(a) {
   const path = join(VENDOR, a.archive);
   const sources = [join(VENDOR, 'build.sh')];
-  for (const d of ['src', 'inc', 'shim']) {
+  // THE DIRECTORIES THIS WALKS ARE THE ONES build.sh READS, taken from build.sh rather than listed
+  // here. The list used to be ['src', 'inc', 'shim'] and the shared-bionic change moved the two
+  // shim headers to ../bionic/include and deleted shim/, so this walked a directory that no longer
+  // existed and died with ENOENT on a tree where the archive itself was fine. A directory that
+  // build.sh names and that is not in the tree is a named failure here, because the archive would
+  // then be built without it and a change to it would never rebuild the archive - which is the only
+  // question this walk exists to answer.
+  const includeDirs = [...readFileSync(join(VENDOR, 'build.sh'), 'utf8').matchAll(/-I"\$DIR\/([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(includeDirs.length >= 3, `build.sh names ${includeDirs.length} include directories and this walk reads the ones it names: a rewrite that changes that shape has to be read here, not covered by nothing`);
+  for (const d of includeDirs) {
+    const root = join(VENDOR, d);
+    assert.ok(existsSync(root), `build.sh compiles with -I ${d}, which is not in the tree, so the archive is built without it and a change to it would never rebuild the archive`);
     const walk = (p) => {
       for (const e of readdirSync(p, { withFileTypes: true })) {
         const f = join(p, e.name);
         if (e.isDirectory()) walk(f); else sources.push(f);
       }
     };
-    walk(join(VENDOR, d));
+    walk(root);
   }
   const newest = Math.max(...sources.map((f) => statSync(f).mtimeMs));
   if (!existsSync(path) || statSync(path).mtimeMs < newest) {

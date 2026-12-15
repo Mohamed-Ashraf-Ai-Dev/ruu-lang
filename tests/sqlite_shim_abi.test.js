@@ -13,11 +13,21 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const shim = join(root, 'compiler/backend/vendor/sqlite/shim');
+// The headers this archive is compiled against, taken from build.sh rather than written here.
+// The shared-bionic change moved them from vendor/sqlite/shim to vendor/bionic/include and
+// deleted the old directory; a path written here by hand outlived it and turned this test into
+// a pile of compiler errors about a missing <time.h> on a tree where the shim was fine.
+const sqliteVendor = join(root, 'compiler/backend/vendor/sqlite');
+const shimDir = (() => {
+  const m = /-isystem\s+"?\$DIR\/([^"\s]+)"?/.exec(readFileSync(join(sqliteVendor, 'build.sh'), 'utf8'));
+  return m ? join(sqliteVendor, m[1]) : null;
+})();
+const shim = shimDir;
 const zig = process.env.RUU_ZIG || 'zig';
 const have = (() => { try { execFileSync(zig, ['version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
 test('the sqlite shim lays bionic struct stat out where the device does', { skip: !have, timeout: 180000 }, () => {
+  assert.ok(shim && existsSync(shim), `the include directory build.sh names must exist: ${shim}`);
   const dir = mkdtempSync(join(tmpdir(), 'ruu-shim-'));
   try {
     // A freestanding program cannot print, so the probe writes its answer into a global the host

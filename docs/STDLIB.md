@@ -539,6 +539,40 @@ with `Z`, a `±HH:MM` or `±HHMM` offset, or no zone (which means UTC), and vali
 calendar date (2023-02-29 is `time::bad_format`). A fraction finer than a millisecond is
 refused rather than truncated.
 
+## Bundled Ruu modules: `duration`
+
+A span of time as an exact number of milliseconds (`import duration;`), pure Ruu, so the same value
+prints the same on every backend. `Duration` has `from_millis`, `from_seconds`, `from_minutes`,
+`from_hours`, `from_days`, `plus`, `minus`, `negate`, `abs`, `is_zero`, `compare` (negative, zero or
+positive, so `colls::sorted_with` takes it with no adapter) and `between_millis(from_ms, to_ms)` for
+two instants that stay plain int64 from `time::now_millis`. Two text forms: `to_string` writes
+`1h 30m`, `2s 250ms`, `-1m 5s` and `0ms`, and `to_compact` writes `1h2m5s250ms`. Millisecond
+arithmetic is the language's checked arithmetic, so a duration that overflows an int64 is an error
+rather than a wrapped number.
+
+```ruu
+import duration;
+
+fn main() {
+  let a = duration::from_hours(1);
+  let b = duration::from_minutes(45);
+  print(duration::to_string(&duration::plus(&a, &b)));
+  print(duration::to_compact(&duration::minus(&a, &b)));
+  print(to_string(duration::compare(&a, &b)));
+  let start: int64 = 1767225600000;
+  print(duration::to_string(&duration::between_millis(start, start + 90000)));
+}
+```
+
+```text
+1h 45m
+15m
+1
+1m 30s
+```
+
+`tests/duration_type.test.js` pins every text form and every unit on js and llvm, byte-identical.
+
 ### json
 
 `parse`, `stringify`, `stringify_pretty`, `kind`, `null`, `bool`, `int`, `float`, `str`,
@@ -848,6 +882,8 @@ triples in 1/256 px), `measure_rtl`, `measure_ltr`, `wrap_ltr`, `wrap_rtl`, `sha
 
 `shapedraw` (imports `shape`, `gfx`, `paths`; llvm targets only): `draw_rtl`, `draw_ltr`,
 `draw_paragraph_ltr`, `draw_paragraph_rtl`. These were `shape::draw_*`; the ink is byte-identical.
+A text size is 1 to 65535 px. The glyph mask cache packs the size into 16 bits of its key, so a
+size outside that range is refused by name, before anything is drawn, rather than packed.
 `ttf` helpers `gb`, `i16`, `i32`, `rdiv`, `isqrt64`, `subr_bias`, `idx_count`, `idx_start`, `idx_len` and `cff_private` are `pub` only so `ttfpath` can call them. They are the module's internal surface, exposed for `ttfpath`, not API: do not call them from a program, and expect their signatures to change without notice.
 
 `ttfpath` (imports `ttf` and `paths`): `glyph_path`, `cff_glyph_path`, `cff_glyph_ok`, the outline of a glyph as
@@ -899,6 +935,44 @@ answers, so a change of one unit in the last place fails on all four backends.
 `colls` (take `&Vec<T>`): `min_string`, `max_string`, `mean_float`. All give `none` for an empty
 Vec. `examples/lib/fmath_colls.ruu` uses every function.
 
+## Bundled Ruu modules: `fmt`
+
+A format string in printf syntax (`import fmt;`), identical on all four backends because it is pure
+Ruu: `%s`, `%d`, `%f`, `%%`, with the flags, width and precision a Java or Kotlin program writes -
+`String.format("%s: %04d at %.2f", name, n, x)`.
+
+```ruu
+import fmt;
+
+fn main() {
+  var a: Vec<fmt::Arg> = Vec::new();
+  a.push(fmt::text("widgets"));
+  a.push(fmt::int(7));
+  a.push(fmt::num(3.14159));
+  match fmt::format("%s: %04d at %.2f (100%%)", a) { Ok(s) => { print(s) } Err(e) => { print(e.code) } }
+}
+```
+
+Arguments are typed - `fmt::text`, `fmt::int`, `fmt::num`, `fmt::flag` - because Ruu has no varargs. A
+conversion that does not fit its argument is `Err(fmt::bad_arg)`, never a silent coercion.
+
+**Why printf and not `{0}`.** A `{` inside a Ruu string literal starts an interpolation hole, so
+MessageFormat's `{1:04d}` is a compile error in the caller's own source ("unexpected ':' in this
+interpolation"). `%` is an ordinary character, so printf is the familiar syntax that can be written here.
+
+**Floats are formatted by integer arithmetic**, not by the host's `printf` or `toFixed`: scale by
+10^p, round half away from zero, then format the whole and fractional parts separately. The host
+routines round differently in the last place between backends, and a formatter that answers differently
+per backend is the defect the rest of this library spends its tests removing. Precision is capped at 9
+places, because 10^p stops fitting an int64 at 10 and a template asking for more is a template bug
+(`fmt::bad_spec`).
+
+**The template is checked at run, not at build.** A string literal's content is not part of its type and
+Ruu has no compile-time evaluation, so nothing at build time can see how many verbs a template has; a
+literal and a computed template both answer `Err` with a code (`fmt::bad_template`, `fmt::bad_spec`,
+`fmt::bad_arg`, `fmt::missing_arg`). Making the literal case a build error needs a general facility, not
+a rule about this one function.
+
 ## Bundled Ruu modules: `heap`
 
 A priority queue in pure Ruu (`import heap;`), identical on all four backends. A Vec kept sorted
@@ -935,6 +1009,56 @@ nothing left
 
 `tests/stdruu/heap_queue.ruu` covers the ordering both ways, tie stability, heapify, push_pop,
 top_k and a 5000-item insert-and-drain.
+
+## Channels, a mutex, and the two examples
+
+Concurrency is not a bundled module: the primitives are language functions (`concurrent::`), and the
+two shapes a program usually needs are `examples/concurrency_counter.ruu` and
+`examples/concurrency_pipeline.ruu`, which `tests/concurrency_examples.test.js` builds and runs on js
+and llvm.
+
+`concurrent::channel_int64(capacity)` returns a `(SenderInt64, ReceiverInt64)` pair;
+`send_int64(&tx, v)` blocks while the channel is full, `recv_int64(&rx)` blocks while it is empty,
+`try_send_int64` and `try_recv_int64` do not, `clone_sender` makes another counted sender, and the
+endpoints close explicitly or when the worker holding them ends. `concurrent::mutex_int64(v)` makes a
+`MutexInt64`; `clone_mutex(&m)` shares it, and `mutex_update(&m, f)` holds the lock for a top-level
+`fn(int64) -> int64` and stores what it returns. A callback that traps poisons the lock. `atomic_int64`
+with `atomic_load`, `atomic_store` and `atomic_add` covers the counter that needs no lock at all.
+Workers are real: Node worker threads on js, pthreads on llvm.
+
+```ruu
+fn add_one(v: int64) -> int64 {
+  return v + 1;
+}
+
+fn bump(count: MutexInt64) -> int64 {
+  var i: int64 = 0;
+  while i < 500 {
+    concurrent::mutex_update(&count, add_one);
+    i = i + 1;
+  }
+  return 0;
+}
+
+fn main() {
+  let count = concurrent::mutex_int64(0);
+  let a = concurrent::spawn_mutex_int64(bump, concurrent::clone_mutex(&count));
+  let b = concurrent::spawn_mutex_int64(bump, concurrent::clone_mutex(&count));
+  concurrent::join_int64(a);
+  concurrent::join_int64(b);
+  print(to_string(concurrent::mutex_update(&count, add_one) - 1));
+}
+```
+
+```text
+1000
+```
+
+Two workers adding one five hundred times each is exactly 1000; a lost update gives less, which is
+what the lock is for. Two limits are worth knowing before you write this shape. `mutex_update` takes
+a top-level function, never a closure, and a join handle is move-only and cannot be stored in a Vec,
+so a worker count read at run time is not expressible yet: the example names its handles instead of
+looping over them. `docs/CONCURRENCY.md` has the full contract.
 
 ## Bundled Ruu modules: `calendar`
 
@@ -994,6 +1118,50 @@ builds, and the wasm backend has no filesystem at all, so the test harness skips
 
 `tests/stdruu/files_tree.ruu` builds a nested tree, writes, rewrites, reads, copies, walks, sizes
 and removes it, and checks that the temp files are gone and that a failed write leaves nothing.
+
+## Bundled Ruu modules: `stream`
+
+A reader that walks a file a chunk at a time (`import stream;`), so a file larger than memory can be
+read line by line. `files::read_lines` loads the whole file and is the right answer for a small one;
+this holds a bounded window instead, so the memory a program needs is set by the chunk size rather
+than by the file size.
+
+`open(path)` and `open_with(path, chunk)` give a `Reader`; `read_line(&mut r)` returns `?string` and
+`none` at the end. `each_line(path, f)` and `count_lines(path)` are the two conveniences, and
+`count`, `failed`, `max_chunk`, `longest` and `bytes_read` report what happened. A line comes back
+without its `\n` and without a trailing `\r`, the last line of a file with no trailing newline is
+still a line, and a chunk boundary that lands inside a multi-byte character is put back and read
+again with the next chunk rather than replaced with U+FFFD. A file that is not UTF-8 fails the reader
+(`failed` is true) instead of yielding mojibake.
+
+```ruu
+import stream;
+
+fn main() {
+  let path = "stream-demo.txt";
+  match fs::write_text(path, "first line\nsecond line\nthird line\n") { Ok(u) => {} Err(e) => { print(e.code) } }
+  var r = stream::open_with(path, 8);
+  while true {
+    let line = stream::read_line(&mut r);
+    match line { some(s) => { print("[" + s + "]") } none => { break; } }
+  }
+  print(to_string(stream::count(&r)) + " lines, largest chunk " + to_string(stream::max_chunk(&r)));
+  match fs::remove_file(path) { Ok(u) => {} Err(e) => { print(e.code) } }
+}
+```
+
+```text
+[first line]
+[second line]
+[third line]
+3 lines, largest chunk 8
+```
+
+An 8-byte chunk is deliberately smaller than the lines: it is the case that gets the boundaries
+wrong. `tests/stream_reader.test.js` reads a 100000-line, 3.98 MB file generated from a seed with a
+4096-byte chunk and checks the line count, the byte total and a checksum of every line against both a
+whole-file pass and a checksum the test computes itself, so the reader is shown to agree with the
+file rather than only with another Ruu path.
 
 ## Bundled Ruu modules: `csv`
 
@@ -1372,3 +1540,46 @@ Adding a function to an existing module is a change in two files: the implementa
 `std/<module>.js` and its signature in `std/signatures.js`. `tests/stdlib_registry.test.js`
 fails if the two disagree, and `tests/stdlib_ruu.test.js` runs Ruu source that calls the
 library, so a signature that the checker cannot use is caught there.
+
+## Bundled Ruu modules: `tz`
+
+Zone-aware time (`import tz;`): what the clock on a wall in a named zone reads at an instant, and
+which instant a local time means. The `### time` section above says there is no local-time zone
+handling, and that was true until this module: a zone needs a database that changes several times a
+year, and reading the host's means the same instant formats to two different wall clocks on two
+devices with nothing failing. So the rules are data this repository owns.
+`tools/tzgen.py` reads the IANA TZif files and writes `compiler/stdruu/tz_table.ruu`, and `tz` is a
+binary search over that table in Ruu, so js, llvm, wasm and the interpreter compute the same offset.
+
+`offset_at`, `abbreviation_at`, `local_seconds`, `to_utc`, `to_utc_with`, `format_iso`, `has_zone`,
+`zones`, and `tzdata_version`, which prints the rules a build is using. A local time that does not
+exist is refused as `tz::gap`, never shifted forward into a time that never happened. A local time
+that happens twice resolves to the earlier occurrence, and `to_utc_with(zone, local, preferred_offset)`
+reaches the later one when the caller names the offset it means.
+
+```ruu
+import tz;
+
+fn main() {
+  print(tz::tzdata_version());
+  let when: int64 = 1782907200;
+  match tz::format_iso("Africa/Cairo", when) { Ok(s) => { print(s) } Err(e) => { print(e.code) } }
+  match tz::format_iso("Asia/Kolkata", when) { Ok(s) => { print(s) } Err(e) => { print(e.code) } }
+  match tz::to_utc("Africa/Cairo", 1776990600) { Ok(v) => { print(to_string(v)) } Err(e) => { print(e.code) } }
+}
+```
+
+```text
+2026f
+2026-07-01T15:00:00+03:00
+2026-07-01T17:30:00+05:30
+tz::gap
+```
+
+The zone set is five: UTC, Africa/Cairo, Europe/London, America/New_York and Asia/Kolkata. Cairo is
+there because Egypt moves its clocks at local midnight, so a whole hour of local times does not exist
+on the spring date; Kolkata is there for its +05:30 offset, which no hours-based arithmetic gets
+right. A zone whose rules change after a build keeps the old rules until the table is regenerated,
+which is the same trade as vendoring PCRE2 or miniz, and `tz::tzdata_version` is how an old build says
+so. `tests/tz_zone_time.test.js` pins a fixed instant in five zones, the gap, both occurrences of the
+repeated hour, and compares the committed table byte for byte with a fresh run of the generator.

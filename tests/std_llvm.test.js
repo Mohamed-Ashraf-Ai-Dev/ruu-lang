@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { stripWarnings } from './strip_warnings.mjs';
 import { mkdtempSync, rmSync, readdirSync, existsSync, readFileSync, mkdirSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -55,14 +56,16 @@ for (const f of readdirSync(root).filter((x) => x.endsWith('.ruu'))) {
       assert.equal(b.status, 0, b.stderr);
       const run = backend === 'js' ? [process.execPath, join(out, 'program.mjs')] : backend === 'llvm' ? [join(out, 'program')] : [process.execPath, join(out, 'program.mjs')];
       const c = spawnSync(run[0], run.slice(1), { encoding: 'utf8', input, ...(isFs ? {cwd:work} : {}) });
-      const plain = (t) => t.split('\n').filter((l) => !/Warning|trace-warnings|runtime error|^\s+(at |\^)|^\s*$/.test(l)).join('\n');
+      // The interpreter prints the checker's warnings and a built artifact cannot, so the warning
+      // blocks come out of both sides before this comparison. tests/warnings_stripped.test.js is
+      // the control for that drop: a different reason still differs through it.
+      const plain = (t) => stripWarnings(t).split('\n').filter((l) => !/Warning|trace-warnings|runtime error|^\s+(at |\^)|^\s*$/.test(l)).join('\n');
       assert.equal(plain(c.stderr), plain(a.stderr));
       // An outside-root refusal reads the same on every backend: a8b17119 took the build-time
       // parenthetical out of the built message so all four say one sentence, and
       // tests/fs_root_message.test.js pins that. There is no allowance here to hide a difference.
       assert.equal(mask(c.stdout), a.stdout);
       assert.equal(c.status, a.status);
-      // The js backend gives the crypto trap no line and column: known gap, see the fixture.
       // A built binary cannot be handed a capability at run time the way `ruu run --cap=` can, so
       // its capability trap says "this binary was built without the capability: rebuild with
       // --cap=env" where the interpreter says "run with --cap=env". That one sentence is the only
@@ -72,8 +75,12 @@ for (const f of readdirSync(root).filter((x) => x.endsWith('.ruu'))) {
       const INTERP_CAP_HINT = 'run with --cap=env';
       const capAllowance = f === 'cap_denied_trap.ruu' && backend !== 'js';
       const norm = (t) => (capAllowance ? t.split(BUILT_CAP_HINT).join(INTERP_CAP_HINT) : t);
-      if (!(backend === 'js' && /^crypto_.*trap\.ruu$/.test(f))) assert.equal(norm(trap(c.stderr)), trap(a.stderr));
-      else assert.match(c.stderr, /runtime error \[crypto\] /);
+      // The js backend used to give a crypto trap no line and column, and this comparison was
+      // skipped for those fixtures on that backend. It reports the same position now - checked on
+      // all three crypto_*trap fixtures, which print byte-identical `file:line:col: runtime error
+      // [crypto] ...` on the interpreter and on js - so the skip is gone and every backend is
+      // compared the same way. An allowance that outlives its gap is a test that can only pass.
+      assert.equal(norm(trap(c.stderr)), trap(a.stderr));
       // Prove the allowance is in use rather than incidental: if the built trap ever stops saying
       // it was built without the capability, this goes red so the allowance gets removed with it.
       if (capAllowance) assert.ok(trap(c.stderr).includes(BUILT_CAP_HINT), `the built trap no longer carries the built-binary hint, remove the allowance: ${trap(c.stderr)}`);

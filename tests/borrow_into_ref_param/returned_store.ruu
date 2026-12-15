@@ -1,0 +1,10 @@
+// Already refused before this rule: the borrow goes out in the return value.
+struct P { n: int64, xs: [float64; 8] }
+struct Holder { r: &P }
+fn keep(p: P) -> Holder { return Holder { r: &p }; }
+fn main() -> Result<()> {
+  let x = P { n: 1, xs: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] };
+  let h = keep(x);
+  print("n {h.r.n}");
+  return core::ok(());
+}

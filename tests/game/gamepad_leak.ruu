@@ -19,7 +19,7 @@ fn main() {
     let r4 = gamepad::read(99);
     match r4 { Ok(p) => { oks += 1; } Err(e) => { errs += 1; } }
     if gamepad::available() { av += 1; }
-    let n = gamepad::count();
+    let _n = gamepad::count();
     i += 1;
   }
   print("ok " + to_string(oks) + " err " + to_string(errs) + " available " + to_string(av));

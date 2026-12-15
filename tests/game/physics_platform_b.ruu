@@ -530,8 +530,8 @@ fn lift_limit(gy: float64, h: float64, rounds: int64) -> float64 {
 fn kerb_climbs(h: float64, v: float64) -> bool {
   var w = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut w, 1.0 / 60.0);
-  let fl = physics::add_static_box(&mut w, 0.0, 0.5, 40.0, 1.0);
-  let kerb = physics::add_static_box(&mut w, 3.0, -h / 2.0, 2.0, h);
+  let _fl = physics::add_static_box(&mut w, 0.0, 0.5, 40.0, 1.0);
+  let _kerb = physics::add_static_box(&mut w, 3.0, -h / 2.0, 2.0, h);
   let bx = physics::add_box(&mut w, 0.0, -0.51, 1.0, 1.0, 1.0);
   var i: int64 = 0;
   while i < 20 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
@@ -691,7 +691,9 @@ fn main() {
   while bck < 60 { physics::step(&mut wbc, 1.0 / 60.0); bck += 1; }
   let bc_y = physics::y(&wbc, bcl);
   let bc_ctl = physics::is_joint_alive(&wbc, bcj0) && near(physics::y(&wbc, bcc), 4.0, 1.0e-2);
-  let bc_ok = near(bc_imp, 0.8175, 1.0e-9) && bc_n == 1 && bc_id == bcj && bc_dead && bc_y < 1.0 && bc_ctl;
+  // bc_y is signed: a body that ended far below the floor would pass a one-sided upper bound, so both sides
+  // are the bar.
+  let bc_ok = near(bc_imp, 0.8175, 1.0e-9) && bc_n == 1 && bc_id == bcj && bc_dead && fmath::abs(bc_y) < 1.0 && bc_ctl;
   print((if bc_ok { "PASS " } else { "FAIL " }) +
     "a joint that has gone quiet still reports its load: after four hundred settled steps it reads " +
     to_string(bc_imp) + " and a threshold of 0.4 set then breaks it on the next step: " + to_string(bc_n) +
@@ -752,7 +754,7 @@ fn main() {
   physics::set_sleep(&mut wbs2, false, 0.05, 0.05, 0.5);
   let bsa2 = physics::add_static_box(&mut wbs2, 0.0, 0.0, 0.2, 0.2);
   let bsb2 = physics::add_box(&mut wbs2, 0.0, 4.0, 0.5, 0.5, 1.0);
-  let bsj2 = physics::add_spring_joint(&mut wbs2, bsa2, bsb2, 0.0, 0.0, 0.0, 4.0, 4.0, 2.0, 1.0);
+  let _bsj2 = physics::add_spring_joint(&mut wbs2, bsa2, bsb2, 0.0, 0.0, 0.0, 4.0, 4.0, 2.0, 1.0);
   bdk = 0;
   var bs_low2 = 4.0;
   while bdk < 400 {
@@ -830,7 +832,7 @@ fn main() {
   physics::set_fixed_dt(&mut wbf, 1.0 / 60.0);
   physics::set_max_steps(&mut wbf, 64);
   let bf_clamp_ok = physics::set_max_frame(&mut wbf, 1.0);
-  let bf_ground = physics::add_static_box(&mut wbf, 0.0, 0.0, 20.0, 0.2);
+  let _bf_ground = physics::add_static_box(&mut wbf, 0.0, 0.0, 20.0, 0.2);
   let bf_ball = physics::add_box(&mut wbf, 0.0, 10.0, 0.4, 0.4, 1.0);
   // Moving sideways as well as falling, so the interpolated x has something to be between.
   let bf_vel_ok = physics::set_velocity(&mut wbf, bf_ball, 6.0, 0.0);
@@ -882,16 +884,16 @@ fn main() {
   physics::set_fixed_dt(&mut wbf_fast, 0.25);
   physics::set_max_steps(&mut wbf_fast, 64);
   physics::set_max_frame(&mut wbf_fast, 1.0);
-  let bf_fast_ground = physics::add_static_box(&mut wbf_fast, 0.0, 0.0, 20.0, 0.2);
-  let bf_fast_ball = physics::add_box(&mut wbf_fast, 0.0, 10.0, 0.4, 0.4, 1.0);
+  let _bf_fast_ground = physics::add_static_box(&mut wbf_fast, 0.0, 0.0, 20.0, 0.2);
+  let _bf_fast_ball = physics::add_box(&mut wbf_fast, 0.0, 10.0, 0.4, 0.4, 1.0);
   let bf_fast_steps = physics::step_frame(&mut wbf_fast, 1.0);
   var wbf_slow = physics::new(0.0, -9.81);
   physics::set_fixed_dt(&mut wbf_slow, 0.25);
   physics::set_max_steps(&mut wbf_slow, 64);
   physics::set_max_frame(&mut wbf_slow, 1.0);
   let bf_scale_ok = physics::set_time_scale(&mut wbf_slow, 0.5);
-  let bf_slow_ground = physics::add_static_box(&mut wbf_slow, 0.0, 0.0, 20.0, 0.2);
-  let bf_slow_ball = physics::add_box(&mut wbf_slow, 0.0, 10.0, 0.4, 0.4, 1.0);
+  let _bf_slow_ground = physics::add_static_box(&mut wbf_slow, 0.0, 0.0, 20.0, 0.2);
+  let _bf_slow_ball = physics::add_box(&mut wbf_slow, 0.0, 10.0, 0.4, 0.4, 1.0);
   let bf_slow_steps = physics::step_frame(&mut wbf_slow, 1.0);
   let bf_scale_read = physics::time_scale(&wbf_slow);
   // A ten second frame under a 0.1 s clamp is six steps at 60 Hz, not six hundred.
@@ -899,8 +901,8 @@ fn main() {
   physics::set_fixed_dt(&mut wbf_clamp, 1.0 / 60.0);
   physics::set_max_steps(&mut wbf_clamp, 1000);
   let bf_clamp_set = physics::set_max_frame(&mut wbf_clamp, 0.1);
-  let bf_clamp_ground = physics::add_static_box(&mut wbf_clamp, 0.0, 0.0, 20.0, 0.2);
-  let bf_clamp_ball = physics::add_box(&mut wbf_clamp, 0.0, 10.0, 0.4, 0.4, 1.0);
+  let _bf_clamp_ground = physics::add_static_box(&mut wbf_clamp, 0.0, 0.0, 20.0, 0.2);
+  let _bf_clamp_ball = physics::add_box(&mut wbf_clamp, 0.0, 10.0, 0.4, 0.4, 1.0);
   let bf_clamp_steps = physics::step_frame(&mut wbf_clamp, 10.0);
   let bf_clamp_read = physics::max_frame(&wbf_clamp);
   let bf_ok = bf_vel_ok && bf_clamp_ok && bf_half_steps == 0 && bf_half_alpha > 0.49 && bf_half_alpha < 0.51 &&
@@ -930,7 +932,7 @@ fn main() {
   var wbg = physics::new(0.0, -9.81);
   physics::set_fixed_dt(&mut wbg, 1.0 / 60.0);
   let bg_floor = physics::add_static_box(&mut wbg, 0.0, 0.0, 20.0, 0.2);
-  let bg_wall = physics::add_static_box(&mut wbg, 5.0, 2.0, 0.2, 4.0);
+  let _bg_wall = physics::add_static_box(&mut wbg, 5.0, 2.0, 0.2, 4.0);
   let bg_box = physics::add_box(&mut wbg, 0.0, 4.0, 1.0, 1.0, 1.0);
   let bg_air = physics::add_box(&mut wbg, -3.0, 8.0, 0.5, 0.5, 1.0);
   let bg_air_ground = physics::ground_id(&wbg, bg_air, 0.7);
@@ -953,7 +955,7 @@ fn main() {
   let bg_side_flag = physics::is_grounded(&wbg, bg_side, 0.7);
   // With no gravity there is no up, so there is no ground, even with the floor still under the box.
   var wbg_float = physics::new(0.0, 0.0);
-  let bg_ffloor = physics::add_static_box(&mut wbg_float, 0.0, 0.0, 20.0, 0.2);
+  let _bg_ffloor = physics::add_static_box(&mut wbg_float, 0.0, 0.0, 20.0, 0.2);
   let bg_fbox = physics::add_box(&mut wbg_float, 0.0, 0.6, 1.0, 1.0, 1.0);
   physics::step(&mut wbg_float, 1.0 / 60.0);
   let bg_float_flag = physics::is_grounded(&wbg_float, bg_fbox, 0.7);
@@ -1045,7 +1047,7 @@ fn main() {
   // (sin 0.3, cos 0.3) up to sign; a body in the air is (0, 0); and a y-down world pushes the other way.
   var wbi = physics::new(0.0, -9.81);
   physics::set_fixed_dt(&mut wbi, 1.0 / 60.0);
-  let bi_floor = physics::add_static_box(&mut wbi, 0.0, 0.0, 20.0, 0.2);
+  let _bi_floor = physics::add_static_box(&mut wbi, 0.0, 0.0, 20.0, 0.2);
   let bi_box = physics::add_box(&mut wbi, 0.0, 2.0, 1.0, 1.0, 1.0);
   // Off the end of the floor, so it is still in the air after the loop rather than landing on it.
   let bi_air = physics::add_box(&mut wbi, -15.0, 9.0, 0.5, 0.5, 1.0);
@@ -1061,7 +1063,7 @@ fn main() {
   // A ramp: the normal should be the ramp's own up, cos 0.3 = 0.955336 and sin 0.3 = 0.295520.
   var wbi_s = physics::new(0.0, -9.81);
   physics::set_fixed_dt(&mut wbi_s, 1.0 / 60.0);
-  let bi_ramp = physics::add_static_box_rot(&mut wbi_s, 0.0, 0.0, 12.0, 0.4, 0.3);
+  let _bi_ramp = physics::add_static_box_rot(&mut wbi_s, 0.0, 0.0, 12.0, 0.4, 0.3);
   let bi_sbox = physics::add_box(&mut wbi_s, 0.0, 1.5, 0.8, 0.8, 1.0);
   physics::set_friction(&mut wbi_s, bi_sbox, 0.9);
   var bik_s: int64 = 0;
@@ -1075,7 +1077,7 @@ fn main() {
   // A y-down world: gravity (0, 9.8), so the floor is above the body and pushes it toward -y.
   var wbi_d = physics::new(0.0, 9.8);
   physics::set_fixed_dt(&mut wbi_d, 1.0 / 60.0);
-  let bi_dfloor = physics::add_static_box(&mut wbi_d, 0.0, 0.0, 20.0, 0.2);
+  let _bi_dfloor = physics::add_static_box(&mut wbi_d, 0.0, 0.0, 20.0, 0.2);
   let bi_dbox = physics::add_box(&mut wbi_d, 0.0, -2.0, 1.0, 1.0, 1.0);
   var bik_d: int64 = 0;
   while bik_d < 120 {
@@ -1194,8 +1196,8 @@ fn main() {
   // because a regression should look like that again if it comes back.
   var wbm = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut wbm, 1.0 / 60.0);
-  let bm_floor = physics::add_static_box(&mut wbm, -1.5, 1.0, 4.0, 0.4);
-  let bm_slope = physics::add_static_slope(&mut wbm, 1.5, -0.2, 2.0, 2.0, physics::SLOPE_RISES_RIGHT);
+  let _bm_floor = physics::add_static_box(&mut wbm, -1.5, 1.0, 4.0, 0.4);
+  let _bm_slope = physics::add_static_slope(&mut wbm, 1.5, -0.2, 2.0, 2.0, physics::SLOPE_RISES_RIGHT);
   var bm_c = physics::character(-1.5, 0.5, 0.3);
   var bm_grounded: int64 = 0;
   var bmk: int64 = 0;
@@ -1209,8 +1211,8 @@ fn main() {
   // climb it, which is what makes the bracket a bracket and not just a number that went up.
   var wbm2 = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut wbm2, 1.0 / 60.0);
-  let bm2_floor = physics::add_static_box(&mut wbm2, -1.5, 1.0, 4.0, 0.4);
-  let bm2_slope = physics::add_static_slope(&mut wbm2, 0.5 + 1.6783 * 0.5, 0.8 - 1.0, 1.6783, 2.0, physics::SLOPE_RISES_RIGHT);
+  let _bm2_floor = physics::add_static_box(&mut wbm2, -1.5, 1.0, 4.0, 0.4);
+  let _bm2_slope = physics::add_static_slope(&mut wbm2, 0.5 + 1.6783 * 0.5, 0.8 - 1.0, 1.6783, 2.0, physics::SLOPE_RISES_RIGHT);
   var bm2_c = physics::character(-1.5, 0.5, 0.3);
   var bm2_grounded: int64 = 0;
   var bmk2: int64 = 0;
@@ -1224,7 +1226,8 @@ fn main() {
   // the climb rather than for a handful of frames.
   let bm45_ok = bm_c.x > 4.5 && bm_grounded > 100;
   // A 50 degree face: it is stopped at the foot of the face and never gets past x 1.0.
-  let bm50_ok = bm2_c.x < 1.0 && bm2_grounded < 60;
+  // bm2_c.x is signed, so both sides are the bar; bm2_grounded is a count and cannot be negative.
+  let bm50_ok = fmath::abs(bm2_c.x) < 1.0 && bm2_grounded < 60;
   let bm_ok = bm45_ok && bm50_ok;
   print((if bm_ok { "PASS " } else { "FAIL " }) +
     "a character climbs a 45 degree slope and is stopped by a 50 degree one: on 45 degrees it ends at x " +
@@ -1323,7 +1326,7 @@ fn main() {
   // manifold normal, so the pair is not built at all from below - no contact, no impulse, no push.
   var wbp = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut wbp, 1.0 / 60.0);
-  let bp_platform = physics::add_oneway_box(&mut wbp, 0.0, 0.0, 4.0, 1.0);
+  let _bp_platform = physics::add_oneway_box(&mut wbp, 0.0, 0.0, 4.0, 1.0);
   let bp_drop = physics::add_box(&mut wbp, 0.0, -3.0, 0.5, 0.5, 1.0);
   let bp_rise = physics::add_box(&mut wbp, 0.5, 3.0, 0.5, 0.5, 1.0);
   physics::set_velocity(&mut wbp, bp_rise, 0.0, -12.0);
@@ -1436,7 +1439,7 @@ fn main() {
   // are two different numbers.
   var wbu = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut wbu, 1.0 / 60.0);
-  let bu_platform = physics::add_oneway_box(&mut wbu, 0.0, 0.0, 4.0, 1.0);
+  let _bu_platform = physics::add_oneway_box(&mut wbu, 0.0, 0.0, 4.0, 1.0);
   let bu_floor = physics::add_static_box(&mut wbu, 0.0, 5.0, 20.0, 1.0);
   let bu_crate = physics::add_box(&mut wbu, 0.0, -0.76, 0.5, 0.5, 1.0);
   var bui: int64 = 0;
@@ -1457,8 +1460,8 @@ fn main() {
   // which is what the platform is for.
   var wbx = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut wbx, 1.0 / 60.0);
-  let bx_platform = physics::add_oneway_box(&mut wbx, 0.0, 0.0, 4.0, 1.0);
-  let bx_floor = physics::add_static_box(&mut wbx, 0.0, 5.0, 20.0, 1.0);
+  let _bx_platform = physics::add_oneway_box(&mut wbx, 0.0, 0.0, 4.0, 1.0);
+  let _bx_floor = physics::add_static_box(&mut wbx, 0.0, 5.0, 20.0, 1.0);
   let bx_crate = physics::add_box(&mut wbx, 0.0, -0.76, 0.5, 0.5, 1.0);
   bui = 0;
   while bui < 135 { physics::step(&mut wbx, 1.0 / 60.0); bui += 1; }
