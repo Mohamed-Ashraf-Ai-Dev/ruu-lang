@@ -57,12 +57,34 @@ function build(name, iterations, so) {
   assert.equal(r.status, 0, `${name} crashed: ${r.stdout}${r.stderr}`);
   const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
   assert.ok(m, `${name}: no counter line: ${r.stderr}`);
-  return { blocks: Number(m[1]), bytes: Number(m[2]) };
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim() };
 }
 
 function perIteration(name, so) {
   const a = build(name, 2000, so), b = build(name, 4000, so);
-  return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000 };
+  return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000, outSmall: a.out, outBig: b.out };
+}
+
+// THE VALUE, NOT ONLY THE SLOPE. A row that counts blocks cannot see a wrong answer: a tree that
+// frees a block something still reads satisfies every number in the table above and prints garbage.
+// Each fixture here accumulates something once per iteration and prints it, so the answer must
+// GROW WITH THE LOOP - the same value at 4,000 iterations as at 2,000 means the loop stopped
+// doing its work, and a value that is not a number at all means the accumulation is broken. The one
+// fixture that prints a constant (append_cell prints the string it rebuilt, "s 12x") is asserted
+// against that constant instead, and says so in its own branch below.
+function valueGrows(name, small, big) {
+  const tail = (text) => (text.split('\n').pop() || '').trim();
+  const num = (text) => {
+    const m = /(-?\d+)$/.exec(tail(text));
+    return m ? Number(m[1]) : null;
+  };
+  const a = num(small), b = num(big);
+  if (a === null || b === null) {
+    assert.equal(tail(small), 's 12x', `${name}: printed ${JSON.stringify(small)} at 2,000 iterations; this row prints the string it rebuilt, so the tree says "s 12x"`);
+    assert.equal(tail(big), 's 12x', `${name}: printed ${JSON.stringify(tail(big))} at 4,000 iterations, want "s 12x"`);
+    return;
+  }
+  assert.equal(b, 2 * a, `${name}: printed ${JSON.stringify(tail(big))} at 4,000 iterations and ${JSON.stringify(tail(small))} at 2,000, so the value does not grow with the loop`);
 }
 
 test('a struct field built by the callee costs what the record says per iteration', { timeout: 600000 }, () => {
@@ -138,6 +160,7 @@ test('a struct field built by the callee costs what the record says per iteratio
     const got = perIteration(name, so);
     assert.equal(got.blocks.toFixed(2), want.blocks.toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want.blocks}`);
     assert.equal(got.bytes.toFixed(2), want.bytes.toFixed(2), `${name}: bytes per iteration ${got.bytes} want ${want.bytes}`);
+    valueGrows(name, got.outSmall, got.outBig);
   }
 });
 
