@@ -18,6 +18,17 @@
 //
 // The fixtures' own headers carry the number and the instrument, so a failure names the pair that
 // moved rather than saying "a leak test failed".
+//
+// A NEW FIXTURE SHOULD MEASURE THROUGH tools/leak/measured.mjs, not through its own build-and-run.
+// That tool builds, runs under a freshly built mtrack_live with a named environment, and refuses to
+// print a block count unless the run built, exited 0, printed its `acc <n>` line and the counter
+// loaded - four refusals, each naming which. It is the rule this runner applies one level up.
+//
+// THE SEVEN ARE NOT ON IT, and that is deliberate rather than an omission: this runner runs TEST
+// FILES, and each of those builds and runs its own program, so a tool that builds and runs a program
+// cannot wrap them. Rewriting them onto it would be a second author on files whose whole value is
+// their provenance, and it would buy nothing that the assertion below does not already buy. Do not
+// "fix" that by converting them.
 import { spawnSync } from 'node:child_process';
 import { readdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
