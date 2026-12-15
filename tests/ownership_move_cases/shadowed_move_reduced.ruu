@@ -1,0 +1,26 @@
+// PLACEHOLDER FOR A SHAPE NOBODY HAS PRODUCED YET, and it says so on purpose: a fixture that admits
+// it is a placeholder is better than one that implies coverage.
+//
+// This is the 10 Dec program reduced to one pass. What it pins TODAY is the direction that exists:
+// the inner binding's move is its own and is not refused, and the outer field's move is refused.
+// What it is here FOR is the other half the record claims - a program where the path-string key
+// hides a double move across two same-named bindings. Three attempts to build that shape are all
+// caught on main (a shadow that moves its own field, a shadow that assigns a field first, and the
+// same inside a loop), so the hiding half is not reproducible and binding identity stays option A.
+// If somebody produces it, it goes here, and the test that walks this directory will run it.
+//
+// expect-refusal: 24
+struct Inner { xs: Vec<int32> }
+struct Outer { inner: Inner }
+fn make() -> Outer { return Outer { inner: Inner { xs: Vec::from([1, 2]) } }; }
+fn eat(xs: Vec<int32>) -> int32 { return xs.len() as int32; }
+fn main() {
+  let outer = make();
+  var acc: int32 = eat(outer.inner.xs);
+  {
+    let outer = make();
+    acc += eat(outer.inner.xs);
+  }
+  acc += eat(outer.inner.xs);
+  print("done {acc}");
+}

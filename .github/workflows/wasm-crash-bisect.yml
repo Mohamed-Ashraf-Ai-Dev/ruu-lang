@@ -99,6 +99,18 @@ jobs:
           if command -v gdb >/dev/null 2>&1; then
             gdb --version | head -1
           else
+            # A THIRD-PARTY APT SOURCE CAN BREAK THIS FOR REASONS THAT HAVE NOTHING TO DO WITH THIS
+            # REPOSITORY. On 2026-12-13 a hosted ubuntu-26.04 runner's `apt-get update` exited 100 on
+            # "packages.microsoft.com/ubuntu/26.04/prod resolute InRelease 403 Forbidden ... is no
+            # longer signed", and every step behind it was skipped. Nothing here needs a Microsoft
+            # package, so those sources go before the update runs and the update stays strict for the
+            # archive that matters - the same shape .github/actions/reference-fonts/action.yml uses.
+            # Dropping the update instead would leave the gdb install reading a stale index, which is
+            # the failure it looks like it avoids.
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+                       /etc/apt/sources.list.d/azure-cli.list \
+                       /etc/apt/sources.list.d/*microsoft*.list \
+                       /etc/apt/sources.list.d/*azure-cli*.list
             sudo apt-get update -qq
             sudo apt-get install -y -qq gdb
             gdb --version | head -1

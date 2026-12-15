@@ -1,0 +1,18 @@
+// VEC::CLEAR() ON A VEC OF STRUCTS THAT EACH HOLD A VEC, cleared and refilled every round.
+struct Item { xs: Vec<int32> }
+fn round(v: &mut Vec<Item>, k: int32) {
+  v.clear();
+  var i: int32 = 0;
+  while i < k { v.push(Item { xs: Vec::from([i, i + 1, i + 2]) }); i = i + 1; }
+}
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var v: Vec<Item> = Vec::new();
+  var r: int32 = 0;
+  var acc: int32 = 0;
+  while r < n { round(&mut v, 8); acc += v.len() as int32; r = r + 1; }
+  if acc == 0 { print("never"); }
+  print("done clear {n} {acc}");
+  return core::ok(());
+}
