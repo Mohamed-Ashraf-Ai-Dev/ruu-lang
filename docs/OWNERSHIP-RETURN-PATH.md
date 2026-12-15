@@ -72,6 +72,14 @@ the read rather than at the return.
 **What proves it.** A fixture pair: the built value goes flat, the read-out value still answers correctly
 and is not freed by the callee. The second is the control that can fail.
 
+**Measured, so this decision is a record rather than a proposal (16 Dec).** `a_flat` is the built value
+going flat: 6.00 blocks / 304.0 B a call before the call-site free, 3.00 / 152.0 after it, at n=200 and
+n=400, host x86_64, LLVM, the tree's own counter, MALLOC_PERTURB_=170. `b_after_use` is the read-out
+value answering correctly and not being freed by the callee: 3.00 / 152.0 before and after, acc 39,800
+and 159,600 exact. The remaining 3.00 in `a_flat` is the clone, which the callee frees, and the two rows
+are the same number with different causes: the allocation counts separate them (2,410 at n=400 for
+`a_flat`, 1,210 for the moved-local control).
+
 ### 3. What the value carries
 
 **Decision.** The free list is the type's owned fields, or the fields some assignment mentioned?
@@ -106,6 +114,22 @@ moved field's owner is whoever received it.
 
 **What proves it.** A fixture where the container is also freed at block end, with exactly one free of
 the container's block and exactly one of the field's, and a read-back of both values.
+
+**Answered from the IR on 16 Dec, and the answer was neither of the two this page allowed.** On the f1e
+shape (`let o = Outer { inner: mkInner(i) }; return o.inner;`) the callee emits ZERO frees: no record
+frees the container's block, and none frees the field's. But the field's block does not stay in the
+container either. The return value IS that block: `%t43 = load ptr, ptr %t42` off the container's slot,
+`ret ptr %t43`. So the correction here is not a list, it is the ownership split: the container's block
+and the field's block have different owners the moment the field is moved out, and "what the container
+keeps" is a question about the container's block only. The field's block leaves, and the caller owns it.
+
+Measured on that shape at n=200 and n=400: 3.00 blocks / 40.0 B a call, and the 40 bytes are three
+owners, by arithmetic on the IR (8 + 16 + 16): the container's block, 8 B, the only part a return-path
+rule owns; a stranded call result at the field store, 16 B, which is a separate item and the same rule
+one site over (`todo-01M9MSXNE61JCEDZDR4ADWYCMP`); and the returned field block, 16 B, the caller's to
+free, which the caller does not. A free at the callee exit would be wrong here, because the value that
+leaves is that block, so decision 6 applies to decision 4 directly. This page allowed two answers and
+reality gave a third; the page was a hypothesis and this is the edit.
 
 ### 5. What a reassigned local means
 
@@ -150,9 +174,16 @@ was freed; it says nothing about whether the caller can still read it.
   2.00 / 21.00, 4.00 / 53.00.
 - The value that leaves a container: decision 4, which is the one decision with no code today at all.
 
-## What this page does not settle
+## What is settled now, and what it leaves open
 
-One thing has to be answered before the rule can be written, and it is not a wording question: on the
-`f1e` shape, which record frees `o`'s field block at the callee exit? If the answer is "the container's
-exit free", decision 4 is a correction to that list. If the answer is "nothing", decision 4 is a new free
-and needs its own proof. The page is written so that either answer fits, and it does not guess which.
+The f1e question is answered: nothing frees the container's field block at the callee exit, and the
+field block is not the container's to free because it leaves. What that leaves open is smaller and
+sharper than the question it replaces:
+
+- The container's own block has no owner at the exit on that shape. That is the part a return-path rule
+  would own, and it is 8 bytes on f1e, which means a fixture for it has to count blocks rather than bytes
+  to be believed.
+- The stranded call result at a field store is not this page's rule. It is the same rule one site over
+  (a clone was made and the original is named by nothing), with the same freshness proof and the same
+  emission point relative to the consumer, so it belongs in the same commit as the call-site free rather
+  than in a return-path rule.
