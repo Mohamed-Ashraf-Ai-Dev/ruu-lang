@@ -1670,6 +1670,7 @@ export class Checker {
         break;
       case 'While':
         this.expectBool(s.cond);
+        this.warnConstCond(s.cond, 'while');
         this.loopBody(s.body);
         break;
       case 'Loop': this.loopBody(s.body); break;
@@ -2207,8 +2208,51 @@ export class Checker {
     return ERR;
   }
 
+  // E0236: a condition the source already fixes. Three shapes and no more - a bool literal, a bare
+  // name whose innermost binding is an immutable `let` initialised with a bool literal, and a
+  // comparison of two literals of the same type. Anything wider (a call, arithmetic, a mutable
+  // binding, a parameter) is left alone on purpose: a warning that fires on working code costs more
+  // than the silence it replaces.
+  constCond(n) {
+    const lit = (x) => (x && x.type === 'BoolLit' ? x.value : undefined);
+    const b = lit(n);
+    if (b !== undefined) return b;
+    if (n && n.type === 'Path' && n.segments && n.segments.length === 1) {
+      const bind = this.lookup(n.segments[0]);
+      const d = bind && bind.node;
+      if (bind && bind.mutable === false && d && d.type === 'Let' && d.init) {
+        const v = lit(d.init);
+        if (v !== undefined) return v;
+      }
+      return undefined;
+    }
+    if (n && n.type === 'Binary' && (n.op === '==' || n.op === '!=') && n.left && n.right) {
+      const L = n.left, R = n.right;
+      const SAME = L.type === R.type && ['IntLit', 'FloatLit', 'DecimalLit', 'StringLit', 'BoolLit'].includes(L.type);
+      if (SAME && L.value !== undefined && R.value !== undefined) {
+        const eq = String(L.value) === String(R.value);
+        return n.op === '==' ? eq : !eq;
+      }
+    }
+    return undefined;
+  }
+
+  warnConstCond(n, what) {
+    if (!this.warnings) return;
+    const v = this.constCond(n);
+    if (v === undefined) return;
+    this.quiet.push({
+      severity: 'warning', code: 'E0236',
+      message: v
+        ? `this ${what} condition is always true, so the body always runs; if that is deliberate, say why in a comment`
+        : `this ${what} condition is always false, so the body never runs; if that is deliberate, say why in a comment or delete the branch`,
+      line: n.line ?? 0, col: n.col ?? 0, ...((n.file ?? this.file) ? { file: n.file ?? this.file } : {}),
+    });
+  }
+
   ifExpr(e, exp) {
     this.expectBool(e.cond);
+    this.warnConstCond(e.cond, 'if');
     const a = this.block(e.then, exp);
     if (!e.otherwise) {
       // A branch that produces a value needs an else to produce the other one. Without the

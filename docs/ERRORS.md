@@ -555,6 +555,18 @@ Messages:
 
 **What to do:** A `Result` is being dropped, so a failure would be silent: handle it with `?`, `match`, or say it is deliberate with `let _ = ...`.
 
+#### `E0236` a condition is fixed by the source, so the body never runs or always runs
+
+Emitted from: `compiler/semantic/checker.js`
+
+Messages:
+
+- `this if condition is always false, so the body never runs; if that is deliberate, say why in a comment or delete the branch`
+- `this if condition is always true, so the body always runs; if that is deliberate, say why in a comment`
+- the same two with `while` in place of `if`
+
+**What to do:** The condition cannot change, so one of the two branches is dead. Delete it, or say in a comment why it is there. Three shapes are recognised and nothing wider: a bool literal, a bare name bound by an immutable `let` to a bool literal, and a comparison of two literals of the same type. A value that came back from a call, a parameter, a mutable binding and a comparison against a name are all left alone on purpose - a warning that fires on working code costs more than the silence it replaces.
+
 ### E03xx: mutability, secret values, unsafe
 
 #### `E0300` cannot mutate or borrow through a shared reference
