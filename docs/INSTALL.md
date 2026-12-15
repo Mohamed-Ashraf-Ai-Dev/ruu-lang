@@ -143,6 +143,7 @@ cd /tmp && PATH="/tmp/prefix/bin:$PATH" ruu --version
 ```
 
 ```console needs=checkout
+$ mkdir -p /tmp/pk
 $ npm pack --pack-destination /tmp/pk >/dev/null 2>&1
 $ echo $?
 0
@@ -164,7 +165,8 @@ the install names the file the page says it wrote, and the version line comes fr
 If the page ever names a tarball npm does not write, the install fails with ENOENT naming the file, on
 the pull request that changed the version, instead of surviving three releases. npm's notices vary by npm version and by log level, so the block does not quote them: it asserts the
 file npm wrote under the exact name the install uses, and the `ruu <version> (build ...)` line is
-pinned. Each `$` line is its own shell, which is why `PATH` is set
+pinned. The destination directory has to exist - npm does not create it, and `npm pack` exits
+non-zero with ENOENT when it is missing, which is why the block makes it first. Each `$` line is its own shell, which is why `PATH` is set
 on the command rather than exported above it.
 
 The package is self-locating: the standard library, the docs and the examples are found next to
