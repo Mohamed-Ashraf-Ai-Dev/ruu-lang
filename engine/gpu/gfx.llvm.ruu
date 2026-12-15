@@ -233,6 +233,9 @@ pub fn blit_scaled(c: &mut Canvas, sx: int32, sy: int32, sw: int32, sh: int32, d
 // that interpolates ENCODED channels gets a different picture, and the difference is largest at the
 // dark end - the same 52-level error the module's blend comment records. A 1:1 blit lands on pixel
 // centres, so every weight falls on one tap and the source comes back unchanged.
+// SOURCE AND DESTINATION MUST NOT OVERLAP, for the reason blit_scaled gives in its own comment: this
+// reads and writes one buffer, so an overlapping destination consumes its own output and the picture
+// is wrong with no error. A caller with no spare corner needs a second surface.
 pub fn blit_scaled_filtered(c: &mut Canvas, sx: int32, sy: int32, sw: int32, sh: int32, dx: int32, dy: int32, dw: int32, dh: int32) {
   if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 { return; }
   build_blend_tables();
