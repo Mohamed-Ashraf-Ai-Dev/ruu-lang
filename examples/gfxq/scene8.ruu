@@ -13,10 +13,13 @@
 // 1 AA EDGES + CURVES - that coverage is a fraction and not a threshold: the disc's edge carries 28
 //   distinct blends between its fill and the background and the 2px ring's edges carry 67, so a
 //   curve is drawn at sub-pixel coverage instead of as a staircase.
-// 2 GRADIENT BANDING - that a 224-level span is continuous when every row is its own draw: 217
-//   distinct colours over the ramp box, and down the column at x=800 the green channel takes 197
-//   distinct values across 220 rows with a maximum step of 1. The 16-band column beside it is the
-//   shortcut this tile exists to reject.
+// 2 GRADIENT BANDING - that a 224-level span is continuous when every row is its own draw, counted
+//   over the box the tile draws (x 710..899, y 60..283, 190x224, distinct colours over every pixel):
+//   220 distinct colours, and down the column at x=800 the green channel takes 200 distinct values
+//   across 224 rows with a maximum step of 1, which is what "no banding" means as a number. An earlier
+//   sentence said 217 and 197 over a region it did not state; re-measured inside a stated region the
+//   numbers are 220 and 200, and tests/ramp_cases/ramp.ruu prints them. The 16-band column beside it
+//   is the shortcut this tile exists to reject.
 // 3 ALPHA - that alpha is linear in LIGHT and not in encoded sRGB, stated in the right space: over
 //   #000 the bars at a=64/128/192/255 read 106, 147, 176 and 200 on the red channel and over #606060
 //   they read 132, 159, 181 and 200, which is the linear-light interpolation encode(lin(f)*a +
