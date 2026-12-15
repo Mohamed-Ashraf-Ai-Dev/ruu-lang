@@ -33,15 +33,25 @@ test('an immutable binding initialised with false warns where it is used as the 
   assert.match(r.out, /always false, so the body never runs/);
 });
 
-test('a comparison of two literals warns, and a true one says the body always runs', () => {
+test('a comparison of two literals warns when the body is dead', () => {
   assert.equal(check('eq', 'fn main() { if 1 == 2 { print("x"); } }\n').warns, true);
-  const r = check('ne', 'fn main() { if 1 != 2 { print("y"); } }\n');
-  assert.equal(r.warns, true, r.out);
-  assert.match(r.out, /always true, so the body always runs/);
 });
 
 test('a while with a literal false condition warns too', () => {
   assert.equal(check('wh', 'fn main() { while false { print("z"); } }\n').warns, true);
+});
+
+// Only the dead body warns. A constant-true condition is how a loop with its exit inside it is
+// written, and this repository has 52 of them - 28 in the standard library - so the true form would
+// fire on every program that imports channel.ruu.
+test('a constant-true condition stays silent: while true with a break is an idiom, not a mistake', () => {
+  const r = check('wt', 'fn main() { var n = 0; while true { n = n + 1; if n > 2 { break; } } print(to_string(n)); }\n');
+  assert.equal(r.warns, false, r.out);
+});
+
+test('a module-level const switch stays silent, because a build flag is deliberate', () => {
+  const r = check('flag', 'const DIAG: bool = false;\nfn main() { if DIAG { print("diag"); } print("ok"); }\n');
+  assert.equal(r.warns, false, r.out);
 });
 
 // ---- the shapes that must stay silent -------------------------------------------------------

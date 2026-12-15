@@ -2237,15 +2237,16 @@ export class Checker {
     return undefined;
   }
 
+  // Only the FALSE form warns. A constant-true condition is an idiom, not a mistake: `while true {
+  // ... break ... }` is how a loop with its exit inside it is written, and there are 52 of them in
+  // this repository's own code, 28 in the standard library alone - a warning there would fire on
+  // every program that imports channel.ruu. The dead body is the defect; the live one is the design.
   warnConstCond(n, what) {
     if (!this.warnings) return;
-    const v = this.constCond(n);
-    if (v === undefined) return;
+    if (this.constCond(n) !== false) return;
     this.quiet.push({
       severity: 'warning', code: 'E0236',
-      message: v
-        ? `this ${what} condition is always true, so the body always runs; if that is deliberate, say why in a comment`
-        : `this ${what} condition is always false, so the body never runs; if that is deliberate, say why in a comment or delete the branch`,
+      message: `this ${what} condition is always false, so the body never runs; if that is deliberate, say why in a comment or delete the branch`,
       line: n.line ?? 0, col: n.col ?? 0, ...((n.file ?? this.file) ? { file: n.file ?? this.file } : {}),
     });
   }
