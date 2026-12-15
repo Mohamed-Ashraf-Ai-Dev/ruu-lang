@@ -187,6 +187,31 @@ program runs (docs/STDLIB.md, section ffi):
   not run on a device here). `ruu run`, `--backend=js` and `--backend=wasm` answer
   `Err(ffi::unsupported_backend)` or refuse at build time, because they cannot load a library.
 
+## Building a C library for Android
+
+zig ships no bionic headers, so a C file that says `#include <stdlib.h>` for an
+`aarch64-linux-android` target fails on its first line - with or without `-ffreestanding`, which
+changes the language rules and not the header search path. The language therefore carries the
+declarations itself, once, at `compiler/backend/vendor/bionic/include`: 18 names, 509 lines, the
+union of what the vendored SQLite, miniz and BearSSL archives used to each declare separately.
+
+    zig cc -target aarch64-linux-android -ffreestanding -fno-sanitize=undefined \
+      -isystem <ruu>/compiler/backend/vendor/bionic/include -c mylib.c -o mylib.o
+    zig ar rcs libmylib.a mylib.o
+    ruu build prog.ruu --backend=llvm --target=aarch64-linux-android --link=libmylib.a
+
+Every symbol stays undefined in the archive and the device's `libc.so` resolves it at load, so an
+APK carries no libc of its own. `-fno-sanitize=undefined` is not optional: `zig cc` compiles C with
+UBSan in Debug mode and there is no UBSan runtime for the Android target, so a library built
+without the flag carries `__ubsan_handle_*` references the device's linker cannot resolve.
+
+What that buys, and where it stops: a library whose needs fit those 18 names builds for Android
+with no SDK - SQLite, miniz, stb, BearSSL and PCRE2 all do, which is most portable C. A library
+that includes a header outside the set, or needs a declaration only a real sysroot carries, still
+needs one: `--sysroot=<ndk>/toolchains/llvm/prebuilt/<host>/sysroot`. The honest sentence is that
+Ruu can bind a C library built against bionic declarations or an NDK sysroot, and cannot yet take
+an arbitrary C library's build as it stands.
+
 ## Termux and Android
 Build the library for the Android target with the same toolchain
 (`zig cc -target aarch64-linux-android -fno-sanitize=undefined -c ...`), then
