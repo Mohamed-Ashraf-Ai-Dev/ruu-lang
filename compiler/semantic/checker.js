@@ -124,6 +124,25 @@ const CHECKER_EXPR_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Await'
 // stops the compiler instead of being skipped.
 const CHECKER_TYPEWALK_KINDS = new Set(['ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
 
+// The literal kinds a struct field default may be. A default is copied into every literal that
+// omits the field, so it has to be a value with no names in it: anything that names a function,
+// a constant or a type would be resolved in the module that writes the literal instead of the
+// module that declares the field. E0236 is the refusal. A leading minus is part of a number
+// rather than an operation on one, so `-1` is allowed too.
+const CONST_DEFAULT_KINDS = new Set(['IntLit', 'FloatLit', 'DecimalLit', 'StringLit', 'BoolLit', 'NoneLit']);
+const CONST_DEFAULT_OPERAND_KINDS = new Set(['IntLit', 'FloatLit', 'DecimalLit']);
+const isConstDefault = (n) => CONST_DEFAULT_KINDS.has(n.type)
+  || (n.type === 'Unary' && n.op === '-' && !!n.operand && CONST_DEFAULT_OPERAND_KINDS.has(n.operand.type));
+
+// A copy of a default's declaration node, for the literal that omits the field. Only the kind and
+// the value travel: the checker's annotations (`.ty`) belong to the declaration site, and the
+// literal site types the copy itself.
+const defaultCopy = (n) => {
+  if (n.type === 'NoneLit') return { type: 'NoneLit', line: n.line, col: n.col };
+  if (n.type === 'Unary') return { type: 'Unary', op: n.op, line: n.line, col: n.col, operand: defaultCopy(n.operand) };
+  return { type: n.type, line: n.line, col: n.col, value: n.value };
+};
+
 // The item kinds this switch dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
 const CHECKER_ITEM_KINDS = new Set(['Const', 'Enum', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
@@ -563,7 +582,7 @@ export class Checker {
         if(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].includes(it.name)){this.err('E0800','this name is reserved for opaque concurrency handles',it);break;}
         if (this.typeNameTaken(it.name)) return dupType(it);
         if (it.generics.length) this.genericTypes.set(it.name, it);
-        else this.structs.set(it.name, { node: it, fields: new Map(), pubFields: new Set(it.fields.filter((f) => f.pub).map((f) => f.name)) });
+        else this.structs.set(it.name, { node: it, fields: new Map(), defaults: new Map(), pubFields: new Set(it.fields.filter((f) => f.pub).map((f) => f.name)) });
         break;
       case 'Enum':
         if (this.typeNameTaken(it.name)) return dupType(it);
@@ -1379,12 +1398,31 @@ export class Checker {
   resolveSignature(it) {
     switch (it.type) {
       case 'Struct': {
-        if (it.generics.length) return;
+        if (it.generics.length) {
+          // A default is a value the declaration supplies. A generic declaration's field types
+          // are not known until it is instantiated, so there is no type to check a default
+          // against and no order in which to instantiate one. Refuse it by name rather than
+          // inventing either.
+          for (const f of it.fields) if (f.def) this.err('E0238', `field '${f.name}' of generic struct '${it.name}' cannot have a default value: a default is a value the declaration supplies, and a generic declaration's field types are only known once it is instantiated`, f.def);
+          return;
+        }
         const info = this.structs.get(it.name);
         if (!info || info.node !== it) return;
         for (const f of it.fields) {
           if (info.fields.has(f.name)) this.err('E0102', `duplicate field '${f.name}'`, it);
-          info.fields.set(f.name, this.resolveType(f.ty));
+          const ft = this.resolveType(f.ty);
+          info.fields.set(f.name, ft);
+          if (!f.def) continue;
+          // Only a constant literal may be a default: it names nothing, so copying it into a
+          // literal in another module cannot resolve a name in the wrong module, and there is
+          // no evaluation order to define.
+          if (!isConstDefault(f.def)) {
+            this.err('E0237', `the default for field '${f.name}' of '${it.name}' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the literal is written`, f.def);
+            continue;
+          }
+          const dt = this.expr(f.def, ft);
+          if (!this.fits(dt, ft)) this.mismatch(ft, dt, f.def);
+          else info.defaults.set(f.name, f.def);
         }
         break;
       }
@@ -2250,10 +2288,22 @@ export class Checker {
     }
     e.resolved = sname;
     const info = this.structs.get(sname);
+    // A field with a declared default may be omitted from the literal. The omitted fields are
+    // filled in here, once, so that every backend sees one complete literal and none of them
+    // has to know that defaults exist. Named fields keep their source order and their own
+    // expressions: only a field the literal does not name is filled.
+    if (info.defaults && info.defaults.size) {
+      for (const [name, decl] of info.defaults) {
+        if (!e.fields.some((f) => f.name === name)) e.fields.push({ name, value: defaultCopy(decl), fromDefault: true });
+      }
+    }
     const seen = new Set();
     for (const f of e.fields) {
       if (!info.fields.has(f.name)) { this.err('E0208', `struct '${e.path[0]}' has no field '${f.name}'${this.didYouMeanField(sname, f.name)}`, e); this.expr(f.value, null); continue; }
-      if (info.pubFields && !info.pubFields.has(f.name) && !this.sameModule(info.node, e)) { seen.add(f.name); this.memberPrivate(`field '${f.name}'`, sname, e); this.expr(f.value, null); continue; }
+      // A filled default is the declaration's own value, not the literal naming a private field,
+      // so it is not a visibility question: the module that may not write the field is not the
+      // one that chose its value.
+      if (!f.fromDefault && info.pubFields && !info.pubFields.has(f.name) && !this.sameModule(info.node, e)) { seen.add(f.name); this.memberPrivate(`field '${f.name}'`, sname, e); this.expr(f.value, null); continue; }
       if (seen.has(f.name)) this.err('E0102', `field '${f.name}' given twice`, e);
       seen.add(f.name);
       const want = info.fields.get(f.name);

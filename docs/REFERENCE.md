@@ -866,10 +866,36 @@ source position as anywhere else. The structured task extension (`concurrent::st
 
 ## 5. Structs and invariants
 
-A struct is a list of named fields. A literal names every field: `Account { owner: "Mona",
-balance: 0 }`. Fields are read with `.name` and written with `.name = value` on a `var`. A
+A struct is a list of named fields. A field may declare a default, `balance: int64 = 0`, and a
+literal may then leave that field out: `Account { owner: "Mona" }` is
+`Account { owner: "Mona", balance: 0 }`. A field with no default must still be named (E0215), and
+a field the literal does name keeps the value it is given, even when that value is the default.
+A default is a constant literal the declaration supplies, written once and evaluated nowhere, so
+it cannot call a function or name a constant (E0237), and a generic struct cannot declare one
+(E0238) because its field types are only known once it is instantiated. Fields are read with
+`.name` and written with `.name = value` on a `var`. A
 struct whose fields are all copy types is itself a copy type (section 10); a struct holding a
 `Vec`, a `&dyn` trait object or another move type is a move type.
+
+```ruu
+struct Card {
+  pub title: string,
+  pub radius: int32 = 12,
+  pub shadow: bool = true,
+}
+
+fn main() {
+  let plain = Card { title: "note" };
+  let sharp = Card { title: "note", radius: 0 };
+  print(plain.title + " " + to_string(plain.radius) + " " + to_string(plain.shadow));
+  print(sharp.title + " " + to_string(sharp.radius) + " " + to_string(sharp.shadow));
+}
+```
+
+```text
+note 12 true
+note 0 true
+```
 
 Inside `impl Type { ... }` a method may take `self` (by value, copied if the type is a copy
 type), `mut self` (by value into a mutable local, so changes do not reach the caller), `&self`
