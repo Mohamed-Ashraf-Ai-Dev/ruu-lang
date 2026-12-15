@@ -196,6 +196,47 @@ pub fn keyboard_type(kind: string) -> bool {
   }
 }
 
+// The caret and the selection, with the sequence number of the text they are an offset into.
+pub struct Sel { pub start: int64, pub end: int64, pub seq: int64 }
+
+// Where the caret is, and what is selected, as the wrapper last published it. The wrapper writes
+// the selection in the same atomic write as the text, so `start` and `end` are offsets into the
+// text in the same file, and `seq` says which version of it: a program that cached the text can
+// compare the seq it holds with this one and know whether the caret still belongs to its copy.
+// Err("android::no_sel") from an old wrapper that writes text only, so a program is told it cannot
+// see a caret rather than being handed 0,0 and believing the caret is at the start.
+pub fn keyboard_sel() -> Result<Sel> {
+  match dir_inner() {
+    Err(e) => { return core::err("android::no_dir", "GFX_DIR is not set: not running inside the Android wrapper"); }
+    Ok(dir) => {
+      match fs::read_text(dir + "/kbd_text.txt") {
+        Err(e) => { return core::err("android::no_sel", "the wrapper has not published the keyboard text yet"); }
+        Ok(t) => {
+          let lines = string::split(t, "\n");
+          let head = string::split(lines[0], " ");
+          if head.len() < 5 { return core::err("android::no_sel", "this wrapper publishes the text only, so there is no caret to read"); }
+          return core::ok(Sel { start: pint(head[3]), end: pint(head[4]), seq: pint(head[0]) });
+        }
+      }
+    }
+  }
+}
+
+// Put the caret at `start`, with `end` as the other end of a selection. Clamped to the text by the
+// wrapper. True when the request was written: unlike keyboard_type there is no answer to wait for,
+// because the wrapper publishes the result in the next kbd_text.txt write, which keyboard_sel reads.
+pub fn keyboard_set_sel(start: int64, end: int64) -> bool {
+  match dir_inner() {
+    Err(e) => { return false; }
+    Ok(dir) => {
+      match fs::write_text(dir + "/kbd_req.txt", to_string(time::now_millis()) + " sel " + to_string(start) + " " + to_string(end)) {
+        Ok(_) => { return true; }
+        Err(e) => { return false; }
+      }
+    }
+  }
+}
+
 // True once the user pressed the keyboard's action key (Done/Enter) for the current text.
 pub fn keyboard_done() -> bool {
   match dir_inner() {
