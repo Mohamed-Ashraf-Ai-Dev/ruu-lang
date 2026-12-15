@@ -1,0 +1,19 @@
+// The control for the row above, and the reason the string free is skipped on an exit path at all.
+// The block can reach `return 0` while the field still holds the literal it was built with, and a
+// string literal is static bytes: freeing those is a crash, not a leak. So this row must stay at
+// 1.00 block / 5.00 B per iteration - the safe direction - and a change that makes it zero has
+// started freeing read-only data on a path the assignment never ran.
+struct L { text: string, n: int64 }
+fn one(i: int64) -> int64 {
+  var l: L = L { text: "a", n: 0 };
+  if i < 0 { return 0; }
+  l.text = to_string(i);
+  return len(l.text) as int64;
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 2000 { acc = acc + one(i); i = i + 1; }
+  print("acc " + to_string(acc));
+  return core::ok(());
+}
