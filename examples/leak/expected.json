@@ -41,5 +41,11 @@
  "ownership-edge-nested-block-yield": "done nested-block-yield {n} bad 0",
  "ownership-edge-closure-return": "done closure-return {n} bad 0",
  "ownership-edge-loop-break-nested": "done loop-break-nested {n} bad 0",
- "callee-local-string": "done callee-local-string {n} bad 0"
+ "callee-local-string": "done callee-local-string {n} bad 0",
+ "_excluded": {
+  "_why": "Which leak rows this oracle does NOT cover, and why, so the sweep has a written boundary instead of an assertion of completeness.",
+  "tests/leak_result_natives.test.js": "its fixture is examples/leak/resultprobe.ruu, whose value question is asked in the table above (the result-* rows), not in that file",
+  "tests/string_param_borrow.test.js": "a borrow test over tests/leak-param, not a leak row; its fixtures print an accumulator that nothing reads",
+  "covered elsewhere": "tests/leak_tuple*, leak_elem_copy, leak_field_store, leak_outer_store and leak_ownership_interaction already assert a printed value; tests/leak_struct_fields and tests/leak_reassign assert it through the growth rule (the answer at 4,000 iterations must be twice the answer at 2,000)"
+ }
 }

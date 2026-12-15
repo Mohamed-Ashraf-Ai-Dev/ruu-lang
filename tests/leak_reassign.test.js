@@ -61,12 +61,38 @@ function build(name, iterations, so) {
   assert.equal(r.status, 0, `${name} exited ${r.status}: the store freed a block something else still owns: ${r.stdout}${r.stderr}`);
   const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
   assert.ok(m, `${name}: no counter line: ${r.stderr}`);
-  return { blocks: Number(m[1]), bytes: Number(m[2]) };
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim() };
 }
 
 function perIteration(name, so) {
   const a = build(name, 2000, so), b = build(name, 4000, so);
-  return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000 };
+  return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000, outSmall: a.out, outBig: b.out };
+}
+
+// THE VALUE, NOT ONLY THE SLOPE. Every number above would be satisfied by a compiler that freed the
+// block while something still read it - that is exactly how the leak number improved on #88 while
+// the program printed garbage - so each row's own answer is asserted too. Four fixtures accumulate
+// once per iteration and print the total, so the answer must GROW with the loop: the same total at
+// 4,000 iterations as at 2,000 means the loop stopped doing its work. var_read_after is the one
+// fixture that prints a single element rather than a total (c.v[7], the value the reassigned store
+// left in the Vec), so it is asserted against that element instead - 8.0 at both sizes, which is the
+// value the fixture builds, and a change there is a semantic change a person has to declare.
+const CONSTANT_ANSWERS = { var_read_after: '8.0' };
+function valueGrows(name, small, big) {
+  const want = CONSTANT_ANSWERS[name];
+  if (want !== undefined) {
+    assert.equal(small, want, `${name}: printed ${JSON.stringify(small)} at 2,000 iterations, and this row prints the element it built: want ${want}`);
+    assert.equal(big, want, `${name}: printed ${JSON.stringify(big)} at 4,000 iterations, want ${want}`);
+    return;
+  }
+  const a = Number(small), b = Number(big);
+  assert.ok(small !== '' && Number.isFinite(a) && Number.isFinite(b), `${name}: printed ${JSON.stringify(small)} at 2,000 and ${JSON.stringify(big)} at 4,000, and that is not a number the loop accumulated`);
+  // NOT ZERO, and this is not decoration: the first version of this rule accepted 0 at both sizes,
+  // because 0 === 2 * 0. A fixture that printed a constant zero passed it - the mutation that made
+  // var_lit print "0" went green, which is how the hole was found. Every accumulator here counts
+  // something, so a zero total means the loop did nothing.
+  assert.ok(a > 0, `${name}: printed 0 at 2,000 iterations, and this row accumulates once per iteration`);
+  assert.equal(b, 2 * a, `${name}: printed ${b} at 4,000 iterations and ${a} at 2,000, so the value does not grow with the loop`);
 }
 
 test('the value an assignment replaces is freed, on all three shapes that produce one', { timeout: 900000 }, () => {
@@ -83,5 +109,6 @@ test('the value an assignment replaces is freed, on all three shapes that produc
     const got = perIteration(name, so);
     assert.equal(got.blocks.toFixed(2), want.blocks.toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want.blocks}`);
     assert.equal(got.bytes.toFixed(2), want.bytes.toFixed(2), `${name}: bytes per iteration ${got.bytes} want ${want.bytes}`);
+    valueGrows(name, got.outSmall, got.outBig);
   }
 });
