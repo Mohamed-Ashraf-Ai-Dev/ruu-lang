@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Tools defined by the type of their arguments.
+//
+// The description a model needs is read out of the parameter struct's own declaration - its field
+// names and their declared types - so nothing is written beside the handler that could drift from
+// it. The handler takes the same struct, so the checker keeps the two the same thing: change a
+// field's type and the schema changes with it; change the handler's parameter and it stops
+// compiling.
+//
+// LIMIT, and it is the first thing a caller will hit: the parameter struct must be FLAT. A nested
+// struct reports its own name, not its fields, so its shape cannot be described yet.
+
+fn base(t: string) -> string {
+  let parts = string::split(t, "<");
+  return parts[0];
+}
+
+// The JSON Schema type for a declared Ruu type. An optional is reported by its inner type, and the
+// caller marks it not-required.
+pub fn json_type(t: string) -> string {
+  var declared = t;
+  if string::contains(declared, "?") { declared = string::replace(declared, "?", ""); }
+  let b = base(declared);
+  if b == "string" { return "string"; }
+  if b == "bool" { return "boolean"; }
+  if b == "float32" || b == "float64" || b == "decimal" || b == "money" { return "number"; }
+  if b == "int8" || b == "int16" || b == "int32" || b == "int64" { return "integer"; }
+  if b == "uint8" || b == "uint16" || b == "uint32" || b == "uint64" { return "integer"; }
+  if b == "Vec" { return "array"; }
+  if string::contains(declared, "[") { return "array"; }
+  return "object";
+}
+
+pub fn required_field(t: string) -> bool {
+  return !string::contains(t, "?");
+}
+
+// The JSON Schema object for a flat parameter struct, built from its declared fields in order.
+pub fn parameters<T>(args: T) -> string {
+  let names = reflect::field_names(args);
+  let types = reflect::field_types(args);
+  var props = "";
+  var req = "";
+  for i in 0..names.len() {
+    if i > 0 { props += ","; }
+    props += "\"" + names[i] + "\":\{\"type\":\"" + json_type(types[i]) + "\"\}";
+    if required_field(types[i]) {
+      if len(req) > 0 { req += ","; }
+      req += "\"" + names[i] + "\"";
+    }
+  }
+  return "\{\"type\":\"object\",\"properties\":\{" + props + "\},\"required\":[" + req + "]}";
+}
+
+// The whole tool description a model is given: name, what it does, and the parameters read from the
+// handler's own argument type.
+pub fn tool<T>(name: string, description: string, args: T) -> string {
+  return "\{\"name\":\"" + name + "\",\"description\":\"" + description + "\",\"parameters\":" + parameters(args) + "\}";
+}
