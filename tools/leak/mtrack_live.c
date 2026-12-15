@@ -17,6 +17,10 @@ static int ready;
 // blocks per iteration for a shape that produces 2.00. Counting the losses makes that a fact the
 // tool can refuse on instead of a convention about how many blocks are allowed to be live.
 static unsigned long long lost_insert, lost_chain;
+// HOW MANY ALLOCATIONS HAPPENED, not how many are still live. A row can read flat because the shape
+// frees everything, and it can read flat because it never allocated: the live count cannot tell
+// those apart, and only the second one means the row measured nothing.
+static unsigned long long allocs;
 
 static void init(void) {
   rmalloc = dlsym(RTLD_NEXT, "malloc");
@@ -46,9 +50,9 @@ static unsigned int del(void *p) {
   lost_chain++;
   return 0;
 }
-void *malloc(size_t n) { if (!ready) init(); void *p = rmalloc(n); put(p, (unsigned)n); return p; }
-void *calloc(size_t a, size_t b) { if (!ready) init(); void *p = rcalloc(a, b); put(p, (unsigned)(a*b)); return p; }
-void *realloc(void *q, size_t n) { if (!ready) init(); del(q); void *p = rrealloc(q, n); put(p, (unsigned)n); return p; }
+void *malloc(size_t n) { if (!ready) init(); void *p = rmalloc(n); allocs++; put(p, (unsigned)n); return p; }
+void *calloc(size_t a, size_t b) { if (!ready) init(); void *p = rcalloc(a, b); allocs++; put(p, (unsigned)(a*b)); return p; }
+void *realloc(void *q, size_t n) { if (!ready) init(); del(q); void *p = rrealloc(q, n); allocs++; put(p, (unsigned)n); return p; }
 void free(void *p) { if (!ready) init(); del(p); rfree(p); }
 
 __attribute__((destructor)) static void report(void) {
@@ -63,8 +67,8 @@ __attribute__((destructor)) static void report(void) {
   // THE NUMBER AND ITS HEALTH, on one line. Load factor is slots used over slots available, so a
   // reading at 0.95 is one whose insertions were competing for the last few slots even when nothing
   // was lost yet. lost_insert and lost_chain are exact: they count the probe budgets that ran out.
-  fprintf(stderr, "LIVE total=%llu bytes=%llu load=%.3f lost_insert=%llu lost_chain=%llu\n",
-          tot, totb, (double)tot / (double)CAP, lost_insert, lost_chain);
+  fprintf(stderr, "LIVE total=%llu bytes=%llu allocs=%llu load=%.3f lost_insert=%llu lost_chain=%llu\n",
+          tot, totb, allocs, (double)tot / (double)CAP, lost_insert, lost_chain);
   if (lost_insert || lost_chain) {
     fprintf(stderr, "LIVE SATURATED: this counter dropped %llu insertion(s) and truncated %llu probe chain(s); every number on this line is void\n",
             lost_insert, lost_chain);

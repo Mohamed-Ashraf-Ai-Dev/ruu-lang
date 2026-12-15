@@ -165,7 +165,7 @@ const mtrackBuild = (() => {
 function exact(cmd, args) {
   if (mtrackBuild) return { err: mtrackBuild };
   const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: mtrackSo } });
-  const m = /LIVE total=(\d+) bytes=(\d+) load=([\d.]+) lost_insert=(\d+) lost_chain=(\d+)/.exec(r.stderr || '');
+  const m = /LIVE total=(\d+) bytes=(\d+) allocs=(\d+) load=([\d.]+) lost_insert=(\d+) lost_chain=(\d+)/.exec(r.stderr || '');
   if (r.status !== 0 || !m) {
     const why = ((r.stderr || '') + (r.stdout || '')).trim().split('\n').slice(-2).join(' | ');
     return { err: `exit ${r.status} under the counter: ${why}` };
@@ -185,10 +185,10 @@ function exact(cmd, args) {
   // THE NUMBER'S HEALTH, not only the number. The counter counts the insertions it dropped and the
   // probe chains it truncated, so a saturated reading is a fact rather than a plausible figure: at
   // its ceiling it used to report 0.10 blocks per iteration for a shape that produces 2.00.
-  const lostInsert = Number(m[4]), lostChain = Number(m[5]);
+  const lostInsert = Number(m[5]), lostChain = Number(m[6]);
   const saturated = /LIVE SATURATED/.test(r.stderr || '');
   return {
-    blocks: Number(m[1]), bytes: Number(m[2]), load: Number(m[3]), lostInsert, lostChain, saturated,
+    blocks: Number(m[1]), bytes: Number(m[2]), allocs: Number(m[3]), load: Number(m[4]), lostInsert, lostChain, saturated,
     ran, out: out.trim().split('\n').slice(-1)[0] || '',
   };
 }
@@ -233,7 +233,7 @@ for (const b of BACKENDS) {
     }
     const perIter = (c - a) / rowN;
     // The exact pair, native rows only: on node it counts node's heap, which is not the program's.
-    let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
+    let blocksPer = null, bytesPer = null, allocsPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
     // THE NUMBER THAT FAILED, undivided. The pair is judged on an exact zero, so the verdict has to
     // print the residual rather than the two-decimal quotient: a row that prints 0.00 and is called a
     // leak tells a reader nothing.
@@ -259,6 +259,9 @@ for (const b of BACKENDS) {
         exactLoad = e1.load;
       } else {
         blocksPer = (e2.blocks - e1.blocks) / rowN; bytesPer = (e2.bytes - e1.bytes) / rowN;
+        // HOW MANY ALLOCATIONS THE ROW MADE, per iteration. A row that allocates nothing is not a
+        // clean row, it is a row that measured nothing, and the live count cannot say which it is.
+        allocsPer = (e2.allocs - e1.allocs) / rowN;
         exactDeltaBlocks = e2.blocks - e1.blocks; exactDeltaBytes = e2.bytes - e1.bytes;
         baselineBlocks = e1.blocks; ran = e1.ran && e2.ran; tail = e1.out;
         exactLoad = e1.load; exactLive = e1.blocks;
@@ -269,7 +272,7 @@ for (const b of BACKENDS) {
     // row the counter cannot reach (the node-hosted ones, where it counts node's heap and is an upper
     // bound). Which instrument judged a row is in the log, per row, so nobody has to infer it.
     const instrument = b.name !== 'llvm' ? 'peak RSS (node heap)' : exactErr ? 'none' : 'exact counter';
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, ran, tail });
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, allocsPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, ran, tail });
   }
 }
 
@@ -342,7 +345,18 @@ const rssWitness = native.filter((r) => !r.exactErr && typeof r.bytesPer === 'nu
 // The other direction of vacuity: a shape declared to leak (or to retain) that stopped showing its
 // number. Without this, the fixture can quietly stop exercising what it was written for and every
 // line still reads green.
-const vacuous = native.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.kind !== 'bounded' && r.blocksPer !== null && r.blocksPer < r.floorBlocks);
+// THE VACUOUS ROW, NAMED. Two different failures were one filter, and the filter read one floor:
+//   DID NOT ALLOCATE    the row made no allocation between n and 2n, so there was nothing to leak and
+//                       nothing to measure. Its [blocks, bytes] pair is whatever the program's own
+//                       start-up left behind, and a green from it is the stringarg row's story.
+//   ALLOCATED NOTHING   a row declared to leak is under BOTH floors - its blocks and its bytes - so
+//                       the leak it declares is gone. Reading only the block floor let a row with the
+//                       right block count and no bytes through as neither red nor vacuous.
+const didNotAllocate = native.filter((r) => typeof r.allocsPer === 'number' && r.allocsPer === 0);
+const vacuous = native.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.kind !== 'bounded'
+  && r.blocksPer !== null && r.blocksPer < r.floorBlocks && r.bytesPer !== null && r.bytesPer < (r.floor ?? 0));
+const byteFloorOnly = native.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.kind !== 'bounded'
+  && r.blocksPer !== null && r.blocksPer < r.floorBlocks && r.bytesPer !== null && r.bytesPer >= (r.floor ?? 0));
 // A row that did not run is neither a leak nor a clean shape: it is a fixture that stopped
 // exercising anything, and it is the one failure mode that looks exactly like a fix.
 const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false
@@ -359,7 +373,15 @@ for (const r of rssWitness) {
   const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped`;
+for (const r of didNotAllocate) {
+  const note = `${r.shape}: DID NOT ALLOCATE - ${r.allocsPer} allocations per iteration between n=${r.rowN} and n=${r.rowN * 2}, so this row measured nothing whatever its [blocks, bytes] pair says`;
+  if (json) console.error(`refused: ${note}`); else console.log(`refused: ${note}`);
+}
+for (const r of byteFloorOnly) {
+  const note = `${r.shape}: ALLOCATED NOTHING - ${r.blocksPer.toFixed(2)} blocks per iteration is under its block floor of ${r.floorBlocks}, and ${r.bytesPer.toFixed(2)} B is under its byte floor of ${r.floor ?? 0}`;
+  if (json) console.error(`refused: ${note}`); else console.log(`refused: ${note}`);
+}
+const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking), ${didNotAllocate.length} did not allocate, ${byteFloorOnly.length} allocated nothing, ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
-process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skipped.length ? 1 : 0);
+process.exit(programRed.length || vacuous.length || didNotAllocate.length || byteFloorOnly.length || refused.length || didNotRun.length || skipped.length ? 1 : 0);
