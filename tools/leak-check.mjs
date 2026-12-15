@@ -134,21 +134,40 @@ const BACKENDS = [];
   else BACKENDS.push({ name: 'llvm', error: llvmErr });
 }
 
-const RUSAGE = 'import resource,subprocess,sys\n' +
-  'r = subprocess.run(sys.argv[1:])\n' +
+// The child's stdout is KEPT, not thrown away. A row has to prove the value the program printed and
+// not only the memory it used - a use-after-free satisfies a block count perfectly while printing
+// garbage - and running each program twice to get both would double the cost of every row. So the
+// wrapper writes the child's stdout to $RUU_LEAK_OUT and prints only the RSS figure itself.
+const RUSAGE = 'import os,resource,subprocess,sys\n' +
+  'out = open(os.environ["RUU_LEAK_OUT"], "wb")\n' +
+  'r = subprocess.run(sys.argv[1:], stdout=out)\n' +
+  'out.close()\n' +
   'if r.returncode != 0: sys.exit(r.returncode)\n' +
   'print("maxrss", resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n';
 
-// Peak RSS in bytes for one run: the kernel's max resident set for that child, in kB on Linux.
+// Peak RSS in bytes for one run - the kernel's max resident set for that child, in kB on Linux -
+// and the bytes the child printed, because a row is judged on both.
+let stdoutSeq = 0;
 function peak(cmd, args) {
-  const r = spawnSync('python3', ['-c', RUSAGE, cmd, ...args], { encoding: 'utf8' });
+  const outPath = join(work, `stdout-${stdoutSeq++}.txt`);
+  const r = spawnSync('python3', ['-c', RUSAGE, cmd, ...args], { encoding: 'utf8', env: { ...process.env, RUU_LEAK_OUT: outPath } });
   const m = /maxrss (\d+)/.exec(r.stdout || '');
   if (r.status !== 0 || !m) {
     const why = ((r.stderr || '') + (r.stdout || '')).trim().split('\n').slice(-2).join(' | ');
     return { err: `exit ${r.status}: ${why}` };
   }
-  return Number(m[1]) * 1024;
+  return { bytes: Number(m[1]) * 1024, out: existsSync(outPath) ? readFileSync(outPath, 'utf8') : '' };
 }
+
+// THE VALUE ORACLE, and it is the tree's own text rather than a number computed here.
+// examples/leak/expected.json holds one line per row - the exact stdout the program must print, with
+// {n} standing for the iteration count the row ran at. The interpreter is the ground truth the file
+// was recorded from, because it is the backend nobody's free logic can corrupt, and every other
+// backend must match it byte for byte. A row with no entry is an ERROR, not a pass: an oracle that
+// can be absent is an oracle that will be.
+const EXPECTED = JSON.parse(readFileSync(join(root, 'examples/leak/expected.json'), 'utf8'));
+// What the interpreter printed for a row, so the other backends can be held to it.
+const interpOut = new Map();
 
 // The exact counter. mtrack_live.c interposes the allocator and prints "LIVE total=<blocks>
 // bytes=<bytes>" for what is still outstanding at exit. If it will not build, this gate cannot
@@ -227,11 +246,24 @@ for (const b of BACKENDS) {
     const argsFor = (k) => (s.args ? s.args(k) : [s.shape, String(k)]).map(padArg);
     const a = peak(cmd, [...pre, ...argsFor(rowN)]);
     const c = peak(cmd, [...pre, ...argsFor(rowN * 2)]);
-    if (typeof a !== 'number' || typeof c !== 'number') {
+    if (a.err || c.err) {
       rows.push({ backend: b.name, ...s, error: (a.err || c.err || 'run failed') });
       continue;
     }
-    const perIter = (c - a) / rowN;
+    const perIter = (c.bytes - a.bytes) / rowN;
+    // WHAT IT PRINTED, against the tree and against the interpreter. Both directions matter: the
+    // file catches a program whose answer changed, and the interpreter catches a backend that
+    // disagrees with the one implementation nobody's free logic can reach.
+    const printed = (a.out || '').trim();
+    const wantRow = EXPECTED[s.shape];
+    const wantText = typeof wantRow === 'string' ? wantRow.split('{n}').join(String(rowN)) : null;
+    let valueErr = null;
+    if (wantText === null) valueErr = 'no entry for this row in examples/leak/expected.json, so nothing pins what it prints';
+    else if (printed !== wantText) valueErr = `printed ${JSON.stringify(printed)} where the tree expects ${JSON.stringify(wantText)}`;
+    if (!valueErr && b.name !== 'interpreter' && interpOut.has(s.shape) && printed !== interpOut.get(s.shape)) {
+      valueErr = `printed ${JSON.stringify(printed)} where the interpreter printed ${JSON.stringify(interpOut.get(s.shape))}`;
+    }
+    if (b.name === 'interpreter') interpOut.set(s.shape, printed);
     // The exact pair, native rows only: on node it counts node's heap, which is not the program's.
     let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
     // THE NUMBER THAT FAILED, undivided. The pair is judged on an exact zero, so the verdict has to
@@ -269,7 +301,7 @@ for (const b of BACKENDS) {
     // row the counter cannot reach (the node-hosted ones, where it counts node's heap and is an upper
     // bound). Which instrument judged a row is in the log, per row, so nobody has to infer it.
     const instrument = b.name !== 'llvm' ? 'peak RSS (node heap)' : exactErr ? 'none' : 'exact counter';
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, ran, tail });
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a.bytes, peak2N: c.bytes, printed, valueErr, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, ran, tail });
   }
 }
 
@@ -302,7 +334,8 @@ if (json) {
     // counter at all, and shadowing the import made the shared judge unreachable at runtime.
     const pairIsZero = exact && exactFreed(r);
     const rssGrew = r.perIter > threshold;
-    const result = !exact ? (r.backend === 'llvm' ? `NOT A MEASUREMENT: ${String(r.exactErr || 'no exact reading').slice(0, 160)}` : 'upper bound (node GC)')
+    const result = r.valueErr ? `WRONG VALUE: ${r.valueErr}`
+      : !exact ? (r.backend === 'llvm' ? `NOT A MEASUREMENT: ${String(r.exactErr || 'no exact reading').slice(0, 160)}` : 'upper bound (node GC)')
       : r.exactErr ? `COULD NOT MEASURE EXACTLY: ${r.exactErr}`
       : r.ran === false ? `THE SHAPE DID NOT RUN (its last line was "${r.tail}")`
       : (r.expect === 'leak' && r.kind !== 'bounded' && r.baselineBlocks !== null && r.baselineBlocks < (r.rowN || n) * 0.5)
@@ -351,6 +384,9 @@ const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false
 // missing fixture all read as "nothing to report" otherwise, which is how a gate measures nothing
 // and still passes. Node-hosted rows are exempt only because they are never judged.
 const skipped = rows.filter((r) => r.error && r.backend === 'llvm');
+// A row that printed a different answer from the one in the tree, or from the interpreter's, is a
+// wrong program whatever its block count says: this is the bucket the counter cannot fill.
+const valueRed = rows.filter((r) => !r.error && r.valueErr);
 // A row the counter refused to measure is neither a red nor a green: it is a run that proved
 // nothing, and it must fail. Without this bucket a saturated row on a declared-leak row fell through
 // every other filter and the tool exited 0 on a number it had already called void.
@@ -359,7 +395,7 @@ for (const r of rssWitness) {
   const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped`;
+const summary = `${programRed.length} program red, ${valueRed.length} wrong value, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
-process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skipped.length ? 1 : 0);
+process.exit(programRed.length || valueRed.length || vacuous.length || refused.length || didNotRun.length || skipped.length ? 1 : 0);

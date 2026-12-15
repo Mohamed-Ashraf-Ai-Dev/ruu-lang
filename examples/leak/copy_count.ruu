@@ -35,6 +35,8 @@ fn main() -> Result<()> {
     i += 1;
   }
   unsafe { ruu_probe_phase(12); }
-  print("done {mode} {n} {reads} {acc}");
+  var bad: int64 = 0;
+  if acc != 4 * reads * n { bad += 1; }
+  print("done {mode} {n} {reads} bad {bad}");
   return core::ok(());
 }

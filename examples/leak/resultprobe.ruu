@@ -5,26 +5,34 @@ fn main() -> Result<()> {
   let mode = args[0];
   let n = string::parse_int(args[1])?;
   var acc: int64 = 0;
+  var bad: int64 = 0;
   var i: int64 = 0;
   var s: string = "hello";
   while i < n {
     if mode == "rand-int-in" {
-      match rand::int_in(0, 10) { Ok(x) => { acc += x; }, Err(e) => { acc += 0; } }
+      match rand::int_in(0, 10) { Ok(x) => { if x < 0 || x > 10 { bad += 1; } acc += x; }, Err(e) => { bad += 1; } }
     } else if mode == "rand-pick" {
-      match rand::pick(10) { Ok(x) => { acc += x; }, Err(e) => { acc += 0; } }
+      match rand::pick(10) { Ok(x) => { if x < 0 || x > 10 { bad += 1; } acc += x; }, Err(e) => { bad += 1; } }
     } else if mode == "str-insert" {
-      match string::insert(s, 1, "z") { Ok(v) => { acc += string::char_len(v) as int64; }, Err(e) => { acc += 0; } }
+      match string::insert(s, 1, "z") { Ok(v) => { if string::char_len(v) != 6 { bad += 1; } acc += string::char_len(v) as int64; }, Err(e) => { bad += 1; } }
     } else if mode == "str-remove" {
-      match string::remove(s, 1, 2) { Ok(v) => { acc += string::char_len(v) as int64; }, Err(e) => { acc += 0; } }
+      match string::remove(s, 1, 2) { Ok(v) => { if string::char_len(v) != 3 { bad += 1; } acc += string::char_len(v) as int64; }, Err(e) => { bad += 1; } }
     } else {
       print("unknown mode: " + mode);
       return core::ok(());
     }
     i += 1;
   }
-  print("acc=" + to_string(acc));
+  // THE BOUNDS ARE THE DOCUMENTED ONES, and they are inclusive: docs/STDLIB.md says int_in(lo, hi) is
+  // uniform and inclusive, so 10 is a legal answer and a check that rejected it reported a correct
+  // program as wrong - it did, at n=8, before this line was fixed.
+  // acc is NOT printed: two of the four modes answer a random number, so a line carrying the sum
+  // would change on every run and could not be pinned in the tree. The value question is asked of
+  // the answers themselves - every one in range, every string length what the operation says - and
+  // `bad` is the count that failed.
+  if acc < 0 { bad += 1; }
   // The gate proves a row iterated by finding a last line that starts with "done " and carries the n
   // it was given, so a row cannot go green over a program that returned before the loop.
-  print("done " + mode + " " + to_string(n));
+  print("done " + mode + " " + to_string(n) + " bad " + to_string(bad));
   return core::ok(());
 }

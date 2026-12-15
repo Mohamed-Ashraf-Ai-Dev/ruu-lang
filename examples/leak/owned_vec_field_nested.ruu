@@ -12,17 +12,26 @@
 struct Inner { xs: Vec<int32> }
 struct Outer { n: int64, inner: Inner }
 
-fn nestedcopy(n: int32) {
+fn nestedcopy(n: int32) -> int32 {
   let items: Vec<Outer> = Vec::from([Outer { n: 1, inner: Inner { xs: Vec::from([1 as int32, 2 as int32, 3 as int32]) } }]);
+  var bad: int32 = 0;
+  if items.len() != 1 { bad += 1; }
+  if items[0].n != 1 { bad += 1; }
+  // The copy comes after the reads of `items`: `let copy = items[0].inner` moves the inner struct
+  // out of the element, so anything reading `items` after it is a use-after-move and the fixture
+  // would not compile - which is the compiler being right, not a leak.
   let copy = items[0].inner;
-  if copy.xs.len() == 0 { print("never"); }
+  if copy.xs.len() != 3 { bad += 1; }
+  if copy.xs[2] != 3 { bad += 1; }
+  return bad;
 }
 
 fn main() -> Result<()> {
   let a = os::args();
   let n = string::parse_int(a[0])? as int32;
   var i: int32 = 0;
-  while i < n { nestedcopy(i); i += 1; }
-  print("done copy-nested-owned-vec {n}");
+  var bad: int32 = 0;
+  while i < n { bad += nestedcopy(i); i += 1; }
+  print("done copy-nested-owned-vec {n} bad {bad}");
   return core::ok(());
 }

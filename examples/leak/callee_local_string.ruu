@@ -23,8 +23,17 @@ fn main() -> Result<()> {
   let n = string::parse_int(a[0])? as int32;
   var i: int32 = 0;
   var acc: int32 = 0;
-  while i < n { acc += callee_string(i); i += 1; }
-  if acc == 0 { print("never"); }
-  print("done callee-local-string {n}");
+  var bad: int32 = 0;
+  while i < n {
+    let r = callee_string(i);
+    // THE VALUE: the payload is six digits by construction, so a byte length of 6 is the answer and
+    // anything else is a wrong one. A callee whose string local is freed while it is still read
+    // prints a different length here, not a different block count.
+    if r != 6 { bad += 1; }
+    acc += r;
+    i += 1;
+  }
+  if acc != 6 * n { bad += 1; }
+  print("done callee-local-string {n} bad {bad}");
   return core::ok(());
 }

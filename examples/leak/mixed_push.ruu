@@ -21,6 +21,8 @@ fn main() -> Result<()> {
     k += 1;
   }
   if lit == "keep-me-intact" { acc += 4; }
-  print("done mixed {n} {acc}");
+  var bad: int64 = 0;
+  if acc != 2 * n + 4 { bad += 1; }
+  print("done mixed {n} bad {bad}");
   return core::ok(());
 }

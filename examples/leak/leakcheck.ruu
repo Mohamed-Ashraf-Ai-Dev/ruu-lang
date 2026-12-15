@@ -16,64 +16,90 @@ struct Point {
 }
 
 // Freed: a Vec<int> local in a function body, with its buffer.
-fn vecint(n: int32) {
+fn vecint(n: int32) -> int32 {
   var v: Vec<int32> = Vec::new();
   var i: int32 = 0;
   while i < 8 { v.push(i); i += 1; }
-  if v.len() == 0 { print("never"); }
+  var bad: int32 = 0;
+  if v.len() != 8 { bad += 1; }
+  if v[0] != 0 { bad += 1; }
+  if v[7] != 7 { bad += 1; }
+  return bad;
 }
 
 // Freed: a string built by a concat and compared right away.
-fn string(n: int32) {
+fn string(n: int32) -> int32 {
   let s = "left" + "right";
-  if s == "leftright" { }
+  var bad: int32 = 0;
+  if s != "leftright" { bad += 1; }
+  if len(s) as int32 != 9 { bad += 1; }
+  return bad;
 }
 
 // Freed: the old buffer each time a Vec<int32> grows.
-fn vecgrow(n: int32) {
+fn vecgrow(n: int32) -> int32 {
   var v: Vec<int32> = Vec::new();
   var k: int32 = 0;
   while k < 64 { v.push(k); k += 1; }
-  if v.len() == 0 { print("never"); }
+  var bad: int32 = 0;
+  if v.len() != 64 { bad += 1; }
+  if v[63] != 63 { bad += 1; }
+  return bad;
 }
 
 // Leaks (docs/STABILITY.md): a Vec<string> with one fresh push.
-fn vecstring(n: int32) {
+fn vecstring(n: int32) -> int32 {
   var v: Vec<string> = Vec::new();
   v.push("x");
-  if v.len() == 0 { print("never"); }
+  var bad: int32 = 0;
+  if v.len() != 1 { bad += 1; }
+  if v[0] != "x" { bad += 1; }
+  return bad;
 }
 
 // Leaks: a struct holding a string.
-fn structstring(n: int32) {
+fn structstring(n: int32) -> int32 {
   let p = Point { label: "hello", n: 1 };
-  if p.n == 0 { print("never"); }
+  var bad: int32 = 0;
+  if p.n != 1 { bad += 1; }
+  if p.label != "hello" { bad += 1; }
+  return bad;
 }
 
 // Leaks: a closure capturing a Vec.
-fn closurevec(n: int32) {
+fn closurevec(n: int32) -> int32 {
   var seen: int32 = 0;
   let v: Vec<int32> = Vec::from([1, 2, 3]);
   let cb = |x: int32| { seen += x; };
   cb(v.len() as int32);
-  if seen == 0 { print("never"); }
+  var bad: int32 = 0;
+  if seen != 3 { bad += 1; }
+  if v.len() != 3 { bad += 1; }
+  return bad;
 }
 
 // A `move` closure copies the Vec it captures; both the original and the copy must be freed.
-fn movevec(n: int32) {
+fn movevec(n: int32) -> int32 {
   var c: Vec<int32> = Vec::new();
   c.push(n); c.push(2); c.push(3);
   let f = move || { return c.len(); };
-  if f() == 0 { print("never"); }
+  var bad: int32 = 0;
+  if f() != 3 { bad += 1; }
+  if c.len() != 3 { bad += 1; }
+  return bad;
 }
 
 // Unmeasured in docs/STABILITY.md: a Vec of Vec (nested owned values).
-fn vecvec(n: int32) {
+fn vecvec(n: int32) -> int32 {
   var outer: Vec<Vec<int32>> = Vec::new();
   var inner: Vec<int32> = Vec::new();
   inner.push(n);
   outer.push(inner);
-  if outer.len() == 0 { print("never"); }
+  var bad: int32 = 0;
+  if outer.len() != 1 { bad += 1; }
+  if outer[0].len() != 1 { bad += 1; }
+  if outer[0][0] != n { bad += 1; }
+  return bad;
 }
 
 // Unmeasured: a string passed to a function.
@@ -81,16 +107,22 @@ fn takes_string(s: string) -> int32 {
   return len(s) as int32;
 }
 
-fn stringarg(n: int32) {
-  if takes_string("a" + "b") == 0 { print("never"); }
+fn stringarg(n: int32) -> int32 {
+  var bad: int32 = 0;
+  if takes_string("a" + "b") != 2 { bad += 1; }
+  return bad;
 }
 
 // Unmeasured: a Vec passed to a callback.
-fn veccallback(n: int32) {
+fn veccallback(n: int32) -> int32 {
   let take = |v: Vec<int32>| { return v.len(); };
   var v: Vec<int32> = Vec::new();
   v.push(n);
-  if take(v) == 0 { print("never"); }
+  var bad: int32 = 0;
+  // Before the call: `take` takes the Vec by value, so the local is moved into it.
+  if v.len() != 1 { bad += 1; }
+  if take(v) != 1 { bad += 1; }
+  return bad;
 }
 
 fn main() -> Result<()> {
@@ -102,30 +134,34 @@ fn main() -> Result<()> {
   let shape = args[0];
   let n = string::parse_int(args[1])? as int32;
   var i: int32 = 0;
+  // The value the program prints is part of what is measured: every shape answers with the number of
+  // its own checks that failed, so a tree that frees a block something still reads reports a wrong
+  // answer here even when its block count reads like a win. examples/leak/expected.json pins it.
+  var bad: int32 = 0;
   if shape == "vecint" {
-    while i < n { vecint(i); i += 1; }
+    while i < n { bad += vecint(i); i += 1; }
   } else if shape == "string" {
-    while i < n { string(i); i += 1; }
+    while i < n { bad += string(i); i += 1; }
   } else if shape == "vecgrow" {
-    while i < n { vecgrow(i); i += 1; }
+    while i < n { bad += vecgrow(i); i += 1; }
   } else if shape == "vecstring" {
-    while i < n { vecstring(i); i += 1; }
+    while i < n { bad += vecstring(i); i += 1; }
   } else if shape == "structstring" {
-    while i < n { structstring(i); i += 1; }
+    while i < n { bad += structstring(i); i += 1; }
   } else if shape == "closurevec" {
-    while i < n { closurevec(i); i += 1; }
+    while i < n { bad += closurevec(i); i += 1; }
   } else if shape == "movevec" {
-    while i < n { movevec(i); i += 1; }
+    while i < n { bad += movevec(i); i += 1; }
   } else if shape == "vecvec" {
-    while i < n { vecvec(i); i += 1; }
+    while i < n { bad += vecvec(i); i += 1; }
   } else if shape == "stringarg" {
-    while i < n { stringarg(i); i += 1; }
+    while i < n { bad += stringarg(i); i += 1; }
   } else if shape == "veccallback" {
-    while i < n { veccallback(i); i += 1; }
+    while i < n { bad += veccallback(i); i += 1; }
   } else {
     print("unknown shape {shape}");
     return core::err("shape", "unknown shape");
   }
-  print("done {shape} {n}");
+  print("done {shape} {n} bad {bad}");
   return core::ok(());
 }
