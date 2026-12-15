@@ -84,6 +84,10 @@ function valueGrows(name, small, big) {
     assert.equal(tail(big), 's 12x', `${name}: printed ${JSON.stringify(tail(big))} at 4,000 iterations, want "s 12x"`);
     return;
   }
+  // NOT ZERO: 0 === 2 * 0, so a fixture that printed a constant zero would pass a rule that only
+  // asked for doubling. The mutation that made var_lit print "0" in tests/leak_reassign.test.js went
+  // green on the first version of this rule and found the hole; the check is here for the same reason.
+  assert.ok(a > 0, `${name}: printed 0 at 2,000 iterations, and this row accumulates once per iteration`);
   assert.equal(b, 2 * a, `${name}: printed ${JSON.stringify(tail(big))} at 4,000 iterations and ${JSON.stringify(tail(small))} at 2,000, so the value does not grow with the loop`);
 }
 
