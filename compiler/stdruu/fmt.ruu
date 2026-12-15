@@ -1,0 +1,166 @@
+// A format string in the syntax a Java or Kotlin programmer already knows: {0}, {1:04d}, {2:.2f}.
+// The argument list is typed - Ruu has no varargs, so the caller names what each argument IS rather
+// than relying on the formatter to guess, and a variant that does not fit the conversion is an error
+// with a code instead of a silent coercion.
+//
+// This module is pure Ruu on purpose: one implementation runs on every backend, so the same template
+// and the same arguments cannot print differently on js, llvm, wasm and Android.
+
+pub enum Arg { Text(string), Int(int64), Float(float64), Flag(bool) }
+
+pub fn text(s: string) -> Arg { return Arg::Text(s); }
+pub fn int(v: int64) -> Arg { return Arg::Int(v); }
+pub fn num(v: float64) -> Arg { return Arg::Float(v); }
+pub fn flag(v: bool) -> Arg { return Arg::Flag(v); }
+
+fn bad(msg: string) -> Result<string> { return core::err("fmt::bad_template", msg); }
+fn miss(i: int64) -> Result<string> { return core::err("fmt::missing_arg", "the template asks for argument " + to_string(i) + " and fewer were given"); }
+
+fn plain(a: &Arg) -> string {
+  return match a {
+    Arg::Text(s) => { s },
+    Arg::Int(v) => { to_string(v) },
+    Arg::Float(v) => { to_string(v) },
+    Arg::Flag(v) => { if v { "true" } else { "false" } },
+  };
+}
+
+fn pad(s: string, width: int64, left: bool, zero: bool) -> string {
+  let n = string::char_len(s) as int64;
+  if n >= width { return s; }
+  let fill = if zero { "0" } else { " " };
+  var out = "";
+  var i = n;
+  while i < width { out = out + fill; i = i + 1; }
+  if left { return s + out; }
+  return out + s;
+}
+
+// A float at a fixed number of places, by integer arithmetic so every backend rounds the same way:
+// scale, round half away from zero, then format the whole and fractional parts separately. places is
+// capped at 9 because 10^10 does not fit an int64 and a template asking for more is a template bug.
+fn fixed(v: float64, places: int64) -> Result<string> {
+  if places < 0 || places > 9 { return core::err("fmt::bad_spec", "a float precision must be 0..9, not " + to_string(places)); }
+  var neg = false;
+  var a = v;
+  if a < 0.0 { neg = true; a = 0.0 - a; }
+  var scale: int64 = 1;
+  var i: int64 = 0;
+  while i < places { scale = scale * 10; i = i + 1; }
+  let scaled = float::round(a * (scale as float64)) as int64;
+  var whole = scaled / scale;
+  var frac = scaled % scale;
+  var body = to_string(whole);
+  if places > 0 {
+    var fs = to_string(frac);
+    var j = string::char_len(fs) as int64;
+    while j < places { fs = "0" + fs; j = j + 1; }
+    body = body + "." + fs;
+  }
+  if neg && (whole > 0 || frac > 0) { body = "-" + body; }
+  return core::ok(body);
+}
+
+// Renders one argument under a spec: flags, width, precision, conversion - printf's shape without the
+// leading %, because Java writes {2:.2f} and not {2:%.2f}.
+fn render(a: &Arg, spec: string) -> Result<string> {
+  var left = false;
+  var zero = false;
+  var width: int64 = 0;
+  var prec: int64 = 0 - 1;
+  var conv = "";
+  let cs = string::chars(spec);
+  var k: uint64 = 0;
+  let n = string::char_len(spec);
+  while k < n {
+    let ch = cs[k];
+    if ch == "-" { left = true; k = k + 1; }
+    else if ch == "0" { zero = true; k = k + 1; }
+    else { k = n; }
+  }
+  // width and precision, then the conversion letter, read from the flag-free tail
+  var start: uint64 = 0;
+  if left { start = start + 1; }
+  if zero { start = start + 1; }
+  var i = start;
+  var wtext = "";
+  while i < n {
+    let ch = cs[i];
+    if string::is_digit(ch) { wtext = wtext + ch; i = i + 1; } else { i = n; }
+  }
+  if wtext != "" { width = match string::parse_int(wtext) { Ok(v) => { v }, Err(e) => { 0 } }; }
+  var j = start + (string::char_len(wtext) as uint64);
+  if j < n {
+    if cs[j] == "." {
+      var ptext = "";
+      var q = j + 1;
+      while q < n {
+        let ch = cs[q];
+        if string::is_digit(ch) { ptext = ptext + ch; q = q + 1; } else { q = n; }
+      }
+      if ptext != "" { prec = match string::parse_int(ptext) { Ok(v) => { v }, Err(e) => { 0 - 1 } }; }
+      j = j + 1 + (string::char_len(ptext) as uint64);
+    }
+  }
+  if j < n { conv = cs[j]; }
+  var body = "";
+  if conv == "" || conv == "s" {
+    body = plain(a);
+    if prec >= 0 {
+      let len = string::char_len(body) as int64;
+      if len > prec {
+        body = match string::slice(body, 0, prec as uint64) { Ok(x) => { x } Err(e) => { body } };
+      }
+    }
+  } else if conv == "d" {
+    body = match a {
+      Arg::Int(v) => { to_string(v) },
+      Arg::Flag(v) => { if v { "1" } else { "0" } },
+      Arg::Float(v) => { return core::err("fmt::bad_arg", "d needs an integer argument"); },
+      Arg::Text(s) => { return core::err("fmt::bad_arg", "d needs an integer argument"); },
+    };
+  } else if conv == "f" {
+    body = match a {
+      Arg::Float(v) => { match fixed(v, if prec < 0 { 6 } else { prec }) { Ok(x) => { x } Err(e) => { return core::err(e.code, e.message); } } },
+      Arg::Int(v) => { match fixed(v as float64, if prec < 0 { 6 } else { prec }) { Ok(x) => { x } Err(e) => { return core::err(e.code, e.message); } } },
+      Arg::Flag(v) => { return core::err("fmt::bad_arg", "f needs a number argument"); },
+      Arg::Text(s) => { return core::err("fmt::bad_arg", "f needs a number argument"); },
+    };
+  } else {
+    return core::err("fmt::bad_spec", "unknown conversion '" + conv + "' (use d, f or s)");
+  }
+  return core::ok(pad(body, width, left, zero && !left));
+}
+
+pub fn format(template: string, args: Vec<Arg>) -> Result<string> {
+  let cs = string::chars(template);
+  let n = string::char_len(template);
+  var out = "";
+  var i: uint64 = 0;
+  var next: uint64 = 0;
+  while i < n {
+    let ch = cs[i];
+    if ch != "%" { out = out + ch; i = i + 1; }
+    else if i + 1 < n && cs[i + 1] == "%" { out = out + "%"; i = i + 2; }
+    else {
+      // %[flags][width][.precision]conv, the shape java.lang.String.format and Kotlin's
+      // String.format take. A '%' in a Ruu string literal is just a character, which is why this
+      // syntax is the familiar one that can actually be written here.
+      var j = i + 1;
+      var spec = "";
+      var scanning = true;
+      while j < n && scanning {
+        let c = cs[j];
+        if c == "-" || c == "0" || string::is_digit(c) || c == "." { spec = spec + c; j = j + 1; } else { scanning = false; }
+      }
+      if j >= n { return bad("a '%' at " + to_string(i as int64) + " has no conversion letter (use d, f or s)"); }
+      let conv = cs[j];
+      if conv != "d" && conv != "f" && conv != "s" { return core::err("fmt::bad_spec", "unknown conversion '" + conv + "' at " + to_string(j as int64) + " (use d, f or s)"); }
+      if next >= args.len() { return miss(next as int64); }
+      out = out + match render(&args[next], spec + conv) { Ok(x) => { x } Err(e) => { return core::err(e.code, e.message); } };
+      next = next + 1;
+      i = j + 1;
+    }
+  }
+  return core::ok(out);
+}

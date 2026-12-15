@@ -122,18 +122,25 @@ jobs:
           echo "dispatched run $run_id"
           echo "RUN_ID=$run_id" >> "$GITHUB_ENV"
 
-      - name: Wait for it and fail with it
+      # THE DISPATCHED WORKFLOW PROVES MORE THAN THIS CANARY NEEDS, AND ITS OTHER PROOFS GO RED.
+      # masrofy.yml runs the frame bench and the emulator screen walk beside the rebuild, and both can
+      # be red for reasons that say nothing about the key or the bytes: run 577 was red on "Bench this
+      # head" and on "Install the APK and drive every screen" while the rebuild, the sha and the
+      # certificate were fine. A canary that adopts that conclusion is red every night for a reason
+      # that will never be the key, and the morning the key IS gone looks exactly like every other
+      # morning. So this step waits and records; it does not judge.
+      - name: Wait for it, without taking its verdict
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh run watch "$RUN_ID" --exit-status --interval 30 || {
-            echo "::error::the delivery rebuild failed; see run $RUN_ID"
-            exit 1
-          }
+          gh run watch "$RUN_ID" --interval 30 >/dev/null || true
+          conclusion=$(gh run view "$RUN_ID" --json conclusion --jq '.conclusion // "unknown"')
+          echo "dispatched run $RUN_ID finished: $conclusion"
+          echo "DISPATCHED_CONCLUSION=$conclusion" >> "$GITHUB_ENV"
 
-      - name: Print the runner image, the NDK version and the sha beside each other
+      - name: Judge the key facts, and report the rest as facts beside them
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -163,12 +170,48 @@ jobs:
               exit 1
             fi
           done
+          # THE KEY FACTS, EACH BY NAME. These four decide this canary's verdict and nothing else
+          # does: the keystore came back from the cache entry rather than being generated on the
+          # runner, the release APK was built, the run drove the delivered artifact, and the
+          # certificate is the delivery one. Everything else in the dispatched run is a fact about
+          # masrofy-app and is printed below without touching the verdict.
+          key_failed=0
+          if ! grep -qF 'Cache restored from key: ruu-masrofy-keystore-v1' "$log"; then
+            echo "::error::the rebuild did not restore the delivery keystore from ruu-masrofy-keystore-v1. A keystore generated on the runner signs with a new key, and no installed app could ever be updated again. See run $RUN_ID."
+            key_failed=1
+          fi
+          jobs=$(gh run view "$RUN_ID" --json jobs)
+          for step in 'Build the release APK' 'Assert this run drives the delivered artifact' 'Assert the delivery signing certificate'; do
+            conclusion=$(printf '%s' "$jobs" | jq -r --arg s "$step" \
+              '[.jobs[] | select(.name == "emulator") | .steps[] | select(.name == $s) | .conclusion] | first // "missing"')
+            if [ "$conclusion" != 'success' ]; then
+              echo "::error::the dispatched run did not complete '$step' successfully (it reports '$conclusion'), so this canary measured nothing about the key or the bytes. See run $RUN_ID."
+              key_failed=1
+            fi
+          done
           got=$(grep -hoE 'APK sha256 [0-9a-f]{64}' "$log" | head -1 | awk '{print $3}')
           if [ "$got" != "$DELIVERY_SHA256" ]; then
             echo "::error::the rebuilt APK is $got, not the delivered $DELIVERY_SHA256 - the delivery sha is no longer re-derivable from its commit with this toolchain"
+            key_failed=1
+          fi
+
+          # EVERYTHING ELSE, NAMED AND SEPARATE. Two outcomes are reported side by side and never
+          # averaged: the key and the bytes, which is this canary's verdict, and whatever else the
+          # dispatched run found, which is a fact about masrofy-app that rides beside it.
+          {
+            echo ""
+            echo "### the dispatched run's other jobs"
+            echo ""
+            printf '%s' "$jobs" | jq -r '.jobs[] | "- \(.name): \(.conclusion // "skipped")"'
+          } | tee -a canary-facts.txt
+          printf '%s' "$jobs" | jq -r --arg run "$RUN_ID" \
+            '.jobs[] | .name as $job | .steps[] | select(.conclusion == "failure") | "::warning::\($job) / \(.name) failed in run \($run); that is a fact about masrofy-app, not about the delivery key or its bytes, so it does not change this canary"'
+
+          if [ "$key_failed" -ne 0 ]; then
+            echo "::error::the delivery key or its bytes are not intact. This is the fact this canary exists for."
             exit 1
           fi
-          echo "::notice::the delivered bytes still rebuild from $DELIVERY_COMMIT with this toolchain"
+          echo "::notice::the delivery key is intact and the delivered bytes still rebuild from $DELIVERY_COMMIT with this toolchain (dispatched run $RUN_ID finished $DISPATCHED_CONCLUSION)"
 
       - uses: actions/upload-artifact@v4
         if: always()
