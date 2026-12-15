@@ -136,18 +136,18 @@ what a checkout gives you with one more step:
 ```sh
 cd ruu-lang
 npm pack --pack-destination /tmp/pk
-npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.0.tgz
+npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.3.tgz
 export PATH="/tmp/prefix/bin:$PATH"
 cd /tmp && ruu --version
 ```
 
 ```console illustrative
 $ npm pack --pack-destination /tmp/pk
-ruu-lang-1.0.0.tgz
-$ npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.0.tgz
+ruu-lang-1.0.3.tgz
+$ npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.3.tgz
 added 1 package in 3s
 $ cd /tmp && ruu --version
-ruu 1.0.0 (build 1.0.0-235a777)
+ruu 1.0.3 (build 1.0.0-235a777)
 $ ruu run /tmp/prefix/lib/node_modules/ruu-lang/examples/fib.ruu
 55
 2880067194370816120
@@ -266,7 +266,7 @@ Four commands, four answers. If they all behave, the installation is good:
 
 | Command | What it proves |
 |---|---|
-| `ruu --version` | the launcher, the package and the runtime agree: `ruu 1.0.0 (build 1.0.0-235a777)` |
+| `ruu --version` | the launcher, the package and the runtime agree: `ruu 1.0.3 (build 1.0.0-235a777)` |
 | `ruu run lib/examples/fib.ruu` | the front end, the IR, the optimizer and the interpreter work |
 | `ruu build lib/examples/fib.ruu --out=out && node out/program.mjs` | the js backend works and produces a program that runs on its own |
 | `ruu backends` | which backends this machine can actually run, and why the others cannot |

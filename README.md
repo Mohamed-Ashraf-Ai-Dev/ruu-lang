@@ -31,9 +31,9 @@ is the installation page**: all three paths, the zig setup that `--backend=llvm`
 On a machine that already has Node.js 20 or newer, the package tarball works too. Build it with
 `npm pack`, then install it:
 
-    $ npm i -g ./ruu-lang-1.0.0.tgz
+    $ npm i -g ./ruu-lang-1.0.3.tgz
     $ ruu --version
-    ruu 1.0.0 (build 1.0.0-<short sha>)
+    ruu 1.0.3 (build 1.0.0-<short sha>)
 
 Either way `ruu` is the only executable, and it works from any directory once installed: the
 standard library, the examples and the docs are found relative to the installed package, not to
@@ -48,11 +48,11 @@ To build that tarball yourself and check it the way the release workflow does be
 attaches one:
 
     $ npm pack
-    ruu-lang-1.0.0.tgz
-    $ npm i -g --prefix /tmp/prefix ./ruu-lang-1.0.0.tgz
+    ruu-lang-1.0.3.tgz
+    $ npm i -g --prefix /tmp/prefix ./ruu-lang-1.0.3.tgz
     $ export PATH=/tmp/prefix/bin:$PATH
     $ cd /tmp && ruu --version
-    ruu 1.0.0 (build 1.0.0-<short sha>)
+    ruu 1.0.3 (build 1.0.0-<short sha>)
 
 What ships in the package is `bin/`, `compiler/`, `std/`, `crypto/`, `examples/`, `docs/`,
 `engine/`, `README.md`, `CONTRIBUTING.md`, `LICENSE` and `CHANGELOG.md`. `crypto/` is in there because `std/` imports it;
