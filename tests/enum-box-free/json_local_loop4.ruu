@@ -1,0 +1,14 @@
+// The same fixture at 4,000 iterations.
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 4000 {
+    let v = json::str(to_string(i));
+    acc = acc + 1;
+    i = i + 1;
+  }
+  print("acc " + to_string(acc));
+  return core::ok(());
+}
