@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The pen advance after every glyph, printed, so a collapsed label is a number and not a picture:
+// if every glyph after the first has the same x, the advance being APPLIED is zero; if the advances
+// themselves are zero, the advance being COMPUTED is. Those are different fixes.
+//
+// The cause of the reported collapse is known and fixed in shape.ruu: lig2_cp/lig3_cp answer 0 for
+// "not a ligature", 0 was passed to ttf::glyph_id as U+0000, and a face that maps U+0000 answered
+// with a glyph. The faces that show it are the ones this tree does not embed - Carlito, Droid Sans
+// Fallback, the Noto family - so this probe is the instrument you point at a face, not a fixture
+// that reproduces the bug:
+//
+//   FONTCOLLAPSE_FONT=/path/to/font.ttf program
+//
+// Then the same two strings are drawn to a canvas and dumped as a PPM, so the render is judged on
+// pixels: the frame in #180's done condition is this picture taken with the phone's face.
+import gfx;
+import ttf;
+import shape;
+import shapedraw;
+import sysfont;
+
+fn report(tag: string, f: &ttf::Font, s: string, px: int64) {
+  print("face " + tag + " ok=" + to_string(f.ok) + " upe=" + to_string(f.upe) + " num_hm=" + to_string(f.num_hm) + " hmtx=" + to_string(f.hmtx) + " glyphs=" + to_string(f.num_glyphs) + " gpos=" + to_string(f.gpos));
+  let lay = shape::layout_ltr(f, s, 0, 0, px);
+  var i: uint64 = 0;
+  var n: int64 = 0;
+  var distinct_x: int64 = 0;
+  var last_x: int64 = -999999;
+  while i < lay.len() {
+    let gid = lay[i];
+    let x = lay[i + 1];
+    let av = ttf::advance_fp(f, gid, px);
+    print("glyph " + tag + " n=" + to_string(n) + " gid=" + to_string(gid) + " x=" + to_string(x) + " adv=" + to_string(av));
+    if x != last_x { distinct_x = distinct_x + 1; last_x = x; }
+    n = n + 1;
+    i += 3;
+  }
+  print("summary " + tag + " glyphs=" + to_string(n) + " distinct_x=" + to_string(distinct_x));
+}
+
+extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+
+fn main() -> int32 {
+  let path = os::env("FONTCOLLAPSE_FONT") ?? "";
+  if path == "" {
+    print("FAIL no FONTCOLLAPSE_FONT");
+    return 1;
+  }
+  var bad: int32 = 0;
+  match fs::read_bytes(path) {
+    Ok(b) => {
+      let f = ttf::parse(b);
+      if !f.ok {
+        print("FAIL parse ok=false");
+        return 1;
+      }
+      bad = run(path, &f);
+    }
+    Err(e) => { print("FAIL read " + e.code + " " + e.message); return 1; }
+  }
+  return bad;
+}
+
+fn run(path: string, f: &ttf::Font) -> int32 {
+  let latin = "Hello";
+  let arabic = "\u{633}\u{644}\u{627}\u{645}";
+  report("latin", f, latin, 32);
+  report("arabic", f, arabic, 32);
+
+  // THE PATH THE PHONE TAKES: five table reads rebuilt into a face, not the whole file. If the
+  // advances collapse here and not above, the defect is in the rebuild and not in the parser.
+  let cand = sysfont::Candidate { path: path, index: 0 };
+  match sysfont::open_metrics(&cand) {
+    Ok(op) => {
+      print("metrics bytes_read=" + to_string(op.bytes_read) + " metrics=" + to_string(op.metrics));
+      report("latin_metrics", &op.font, latin, 32);
+      report("arabic_metrics", &op.font, arabic, 32);
+    }
+    Err(e) => { print("FAIL metrics " + e.code + " " + e.message); }
+  }
+
+  // fb_init FIRST: it is what makes the canvas the surface, and calling it after drawing would clear
+  // the picture (which is how the first version of this probe dumped a blank page).
+  unsafe { ruu_gfx_fb_init(400, 160); }
+  var c = gfx::new_canvas(400, 160);
+  gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+  shapedraw::draw_ltr(&mut c, f, latin, 10, 50, 32, gfx::rgb(255, 255, 255));
+  shapedraw::draw_rtl(&mut c, f, arabic, 390, 120, 32, gfx::rgb(255, 255, 255));
+  print("checksum " + to_string(gfx::checksum(&c)));
+  unsafe { ruu_gfx_blit_rect(0, 0, 400, 160); }
+  return 0;
+}
