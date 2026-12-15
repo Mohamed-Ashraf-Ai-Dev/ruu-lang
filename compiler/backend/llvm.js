@@ -4173,7 +4173,12 @@ function auditFreestandingRun(zig, rt, dir) {
   // third one is not optional politeness: the zip glue is C the phone compiles, and without it in
   // the audit a miniz header the phone cannot find would only surface as a build failure on the
   // device build, which is the exact failure this audit exists to move to the host.
-  for (const defs of [['-DRUU_ANDROID'], ['-DRUU_ANDROID', '-DRUU_GFX'], ['-DRUU_ANDROID', '-DRUU_MINIZ'], ['-DRUU_ANDROID', '-DRUU_PCRE2']]) {
+  // The fifth configuration is the img:: ENCODE glue, which is C the phone compiles only when the
+  // program encodes. Before it existed, that glue was never compiled in the freestanding
+  // configuration at all: it sat behind RUU_VENDOR_STB, which this audit never defines. Same reason
+  // as the zip one - a name the RUU_ANDROID block does not declare would otherwise surface as a
+  // device build failure, which is the failure this audit exists to move to the host.
+  for (const defs of [['-DRUU_ANDROID'], ['-DRUU_ANDROID', '-DRUU_GFX'], ['-DRUU_ANDROID', '-DRUU_MINIZ'], ['-DRUU_ANDROID', '-DRUU_PCRE2'], ['-DRUU_ANDROID', '-DRUU_VENDOR_STB', '-DRUU_IMG_WRITE']]) {
     // A throwaway object, not -fsyntax-only: zig's syntax-only mode still insists on providing a
     // libc for an Android target it has none of, while a plain -c compile with -ffreestanding
     // needs none and is the same translation unit.
@@ -4894,7 +4899,18 @@ function textStackNote(target, probe = vendorArchive) {
 // vendored archives are linked for this target (requireVendor has already refused a program
 // that needs a feature whose archive the target lacks).
 function vendorDefines(target, ll, probe = vendorArchive) {
-  return (stbLink(target).length ? '#define RUU_VENDOR_STB 1\n' : '') + (textLink(target, ll, probe).length ? '#define RUU_VENDOR_TEXT 1\n' : '');
+  // RUU_IMG_WRITE compiles the img:: ENCODE glue in, and it is separate from RUU_VENDOR_STB on
+  // purpose: the encoder's two references (stbi_write_png_to_func, stbi_write_jpg_to_func) force
+  // the linker to pull stb_image_write.o out of the archive, and ruu_rt.o is linked into every
+  // program. Measured on the encoder branch before this split: a hello-world binary went from
+  // 599,032 to 636,192 bytes (+37,160, +6.20%) - 35,513 of it the pulled member and 890 the glue
+  // itself - for a feature the program never calls. With the glue compiled in only when the
+  // program's IR actually calls img::encode, a program that never encodes has no write reference,
+  // pulls no write member, and pays none of it.
+  // A CALL, not a mention: the emitted IR declares every std native it knows about, so a bare
+  // symbol match would define this in every program and measure nothing.
+  const imgWrite = /\bcall\s[^\n]*@ruu_std_img_encode_(png|jpg)\(/.test(ll) ? '#define RUU_IMG_WRITE 1\n' : '';
+  return (stbLink(target).length ? '#define RUU_VENDOR_STB 1\n' : '') + (textLink(target, ll, probe).length ? '#define RUU_VENDOR_TEXT 1\n' : '') + imgWrite;
 }
 // Vendored SQLite (sql:: database): one amalgamation, one archive per target in
 // compiler/backend/vendor/sqlite (build.sh). Linked only when the program names sql::, and a
@@ -21779,6 +21795,7 @@ int64_t ruu_std_img_blit_rect_scaled(const char* v, int64_t w, int64_t h, int64_
 // where a 4-byte store leaves the upper 4 bytes of the slot untouched and the callee reads a garbage
 // stride - which is how a 72x72 encode ended up reading pixel rows at an address the caller never
 // meant. Register arguments hide this class; stack arguments do not.
+#ifdef RUU_IMG_WRITE
 int stbi_write_png_to_func(void (*)(void*, void*, int), void*, int, int, int, const void*, int64_t);
 int stbi_write_jpg_to_func(void (*)(void*, void*, int), void*, int, int, int, const void*, int);
 typedef struct { unsigned char* p; size_t len, cap; } ruu_wbuf;
@@ -21808,6 +21825,7 @@ static char* img_encode(int64_t hd, int jpeg, int64_t quality) {
 }
 char* ruu_std_img_encode_png(int64_t hd) { return img_encode(hd, 0, 0); }
 char* ruu_std_img_encode_jpg(int64_t hd, int64_t quality) { return img_encode(hd, 1, quality); }
+#endif // RUU_IMG_WRITE
 int64_t ruu_std_img_free(int64_t hd) {
   if (hd > 0 && hd < RUU_IMG_MAX && g_img[hd].px) { stbi_image_free(g_img[hd].px); g_img[hd].px = NULL; g_img[hd].w = g_img[hd].h = 0; }
   return 0;
