@@ -43,6 +43,17 @@ document; this section is the record for someone with existing code.
 
 ## Unreleased (build 53)
 
+- **A struct field can declare a default, so adding a field stops breaking every literal.** A field
+  written `pub fx0: int32 = 0` may be left out of a struct literal, and the omitted field then holds
+  the declared value; a field with no default must still be named (E0215, unchanged). This is
+  additive: every literal that names every field compiles exactly as before, and a field the literal
+  does name keeps the value it names even when that value is the default. The default is a constant
+  literal the declaration supplies, so it is copied into the literal rather than evaluated there:
+  anything that calls or names something is E0236, and a generic struct cannot declare one (E0237).
+  `tests/struct_field_defaults.test.js` runs the gates on all four backends;
+  `tests/leak_struct_defaults.test.js` pins what a default costs (nothing: the same 7 blocks /
+  4,226 B and the same site totals as naming the field, `DFREE fires=0`).
+
 - **`os::` answers the four questions a program could not ask.** `os::cwd()` gives the directory
   a relative path resolves against (`Err(os::no_cwd)` on wasm, which has no filesystem of its
   own); `os::home_dir()` gives `?string` from `HOME`, `USERPROFILE` or `HOMEDRIVE` + `HOMEPATH`
