@@ -1148,6 +1148,38 @@ function droppedStructArg(g, callNode, i) {
 
 // The local a Borrow roots at, through parentheses, fields and indices (`&p`, `&p.xs[0]` both
 // root at `p`). Null when the borrow does not root at a single-segment path.
+// Every borrow of `name` in this body is a borrow the callee it is handed to provably keeps nothing
+// of. The emitter asks this to decide whether a borrow vetoes the free of the value it borrows, and
+// the drop analysis already asked the same question with the same predicate (borrowClearedAt) to
+// decide whether the value may be freed at all - so the two can no longer answer differently.
+function paramBorrowsCleared(g, fnDecl, name) {
+  let saw = false;
+  let ok = true;
+  const seen = new Set();
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Call' && Array.isArray(n.args)) {
+      n.args.forEach((a, i) => {
+        if (a && a.type === 'Borrow' && borrowRootName(a) === name) {
+          saw = true;
+          if (!borrowClearedAt(g, n, i)) ok = false;
+        }
+      });
+    }
+    // A borrow that is not a call argument hands the pointer to something that is not a callee with a
+    // body to read - a binding, a store, a return - and none of those can be cleared here.
+    if (n.type === 'Borrow' && borrowRootName(n) === name && !(n.__argOfCall)) { /* judged above when it is an arg */ }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  return saw && ok;
+}
+
 function borrowRootName(n) {
   let x = n && n.type === 'Borrow' ? n.operand : n;
   while (x && ['Paren', 'Field', 'Index'].includes(x.type)) x = x.object ?? x.expr;
@@ -7373,10 +7405,14 @@ class FnGen {
       // comes from the struct definition through the same builder the Let rules use, so a field this
       // callee hands out is refused there and stays with the copy rather than being freed twice.
       const pty = this.sig.params[i]?.ty;
+      // A borrow of this parameter that the callee provably keeps nothing of does not veto its free.
+      // The drop analysis reached the same answer to admit the parameter here; without this flag the
+      // emitter asked a second, blunter question (`is it borrowed at all`) and leaked the copy.
+      const borrowCleared = paramBorrowsCleared(this.g, f, f.params[i].name);
       const fields = pty && pty.k === 'named' && pty.kind === 'struct'
-        ? ownedStructFieldFreesFromType(this.g, pty.name, f.params[i].name, [f.body])
+        ? ownedStructFieldFreesFromType(this.g, pty.name, f.params[i].name, [f.body], (cn, j) => borrowClearedAt(this.g, cn, j))
         : [];
-      this.frees().push({ name: f.params[i].name, structFields: fields });
+      this.frees().push({ name: f.params[i].name, structFields: fields, borrowCleared });
     }
     // Contracts, as the interpreter's callFn does them: requires at entry (a failure
     // traps `precondition failed in '<name>'` at the condition's position), then the
