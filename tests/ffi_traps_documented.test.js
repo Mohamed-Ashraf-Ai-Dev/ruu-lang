@@ -71,7 +71,12 @@ test('section 1: a C function returning a borrowed string dies at the free', { s
   const r = buildAndRun('extern "C" fn borrowed() -> string;\n\nfn main() {\n  unsafe {\n    print(borrowed());\n    print("after the call");\n  }\n}\n', 'borrow', lib);
   // 134 in a shell is 128 + SIGABRT; node reports the signal instead of the status.
   assert.ok(r.status === 134 || r.signal === 'SIGABRT', `expected the documented abort, got status ${r.status} signal ${r.signal}: ${r.stdout}${r.stderr}`);
-  assert.match(`${r.stdout}${r.stderr}`, /free\(\): invalid pointer|invalid pointer|corrupted/);
+  // The wording is glibc's, and which word it prints depends on what it finds in the block header:
+  // `free(): invalid pointer` and `free(): invalid size` are the same event, so the family is what
+  // is asserted and the actual line is carried into the failure. The abort above is what keeps this
+  // from passing on a program that exits cleanly.
+  const output = `${r.stdout}${r.stderr}`;
+  assert.match(output, /free\(\): /, `expected glibc to report the bad free, and it printed: ${JSON.stringify(output)}`);
 });
 
 test('section 2: a buffer with NUL bytes comes back truncated to the first one', { skip }, () => {
