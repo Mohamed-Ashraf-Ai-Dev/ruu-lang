@@ -308,7 +308,14 @@ function elemStructWithArrayFields(g, ty) {
   for (const f of fields) {
     if (f.kind !== 'struct' && f.kind !== 'vec') return null;
     if (f.sub && f.sub.length) {
-      if (f.kind !== 'struct' || f.sub.length !== 1 || f.sub[0].kind !== 'struct') continue;
+      // One level, and only when the nested struct owns exactly one thing: a single block (a string
+      // built at run time) or a Vec (its buffer and header). Two owned fields, or a nested struct
+      // inside a nested struct, keeps the veto - the const describes one level.
+      if (f.kind !== 'struct' || f.sub.length !== 1 || (f.sub[0].kind !== 'struct' && f.sub[0].kind !== 'vec')) continue;
+      if (f.sub[0].kind === 'vec') {
+        plan.push({ index: f.index, kind: 'struct', nested: f.sub[0].index * 8, nestedVec: true });
+        continue;
+      }
       const innerSyn = elemInfo?.fields?.[f.index]?.ty;
       const innerTyName = String(innerSyn?.name ?? typeName(innerSyn) ?? '');
       let innerInfo = null;
@@ -8056,19 +8063,21 @@ class FnGen {
   elemFieldConst(fields) {
     const g = this.g;
     g.elemFieldConsts = g.elemFieldConsts || new Map();
-    // One pair per field: the slot's byte offset, then what the walker must do with the pointer it
-    // finds there. The kind travels with the offset because the free site cannot tell a Vec field
-    // from a single block, and freeing a Vec header with the plain free leaks its buffer while
+    // THREE WORDS per field: the slot's byte offset, what the slot holds, and the inner offset for
+    // the one nested case. The kind travels with the offset because the free site cannot tell a Vec
+    // field from a single block, and freeing a Vec header with the plain free leaks its buffer while
     // freeing a single block as a Vec reads a header that is not there.
-    // k = 0 one block, 1 a Vec (buffer and header), >= 2 a nested block whose own field at (k - 2)
-    // is one block: free that, then the block.
-    const kindOf = (f) => (f.kind === 'vec' ? 1 : f.nested != null ? 2 + f.nested : 0);
-    const key = fields.map((f) => `${f.index}:${kindOf(f)}`).join(',');
+    // k = 0 one block; 1 a Vec (buffer and header); 2 a nested block whose own field at the third
+    // word is one block; 3 the same where that field is a Vec. The third word is why a nested Vec is
+    // expressible at all - it was a two-word list, and "a block inside the block" and "a Vec inside
+    // the block" both wanted the second word.
+    const kindOf = (f) => (f.kind === 'vec' ? 1 : f.nested == null ? 0 : f.nestedVec ? 3 : 2);
+    const key = fields.map((f) => `${f.index}:${kindOf(f)}:${f.nested ?? 0}`).join(',');
     const have = g.elemFieldConsts.get(key);
     if (have) return have;
     const name = `@.elemfields.${g.elemFieldConsts.size}`;
-    const vals = fields.map((f) => `i64 ${f.index * 8}, i64 ${kindOf(f)}`).join(', ');
-    g.globals.push(`${name} = private unnamed_addr constant [${fields.length * 2} x i64] [${vals}]`);
+    const vals = fields.map((f) => `i64 ${f.index * 8}, i64 ${kindOf(f)}, i64 ${f.nested ?? 0}`).join(', ');
+    g.globals.push(`${name} = private unnamed_addr constant [${fields.length * 3} x i64] [${vals}]`);
     g.elemFieldConsts.set(key, name);
     return name;
   }
@@ -13812,16 +13821,17 @@ void ruu_rt_vec_free_elems_fields(char* v, const int64_t* offs, int64_t nf) {
     char* e; memcpy(&e, d + i * 8, sizeof e);
     if (!e) continue;
     for (int64_t f = 0; f < nf; f++) {
-      char* p; memcpy(&p, e + offs[2 * f], sizeof p);
-      int64_t k = offs[2 * f + 1];
+      char* p; memcpy(&p, e + offs[3 * f], sizeof p);
+      int64_t k = offs[3 * f + 1];
+      int64_t inner = offs[3 * f + 2];
       if (!p) continue;
       if (k == 0) { free(p); continue; }
       if (k == 1) { free(vec_data(p)); free(p); continue; }
-      if (k >= 2) {
+      if (k == 2 || k == 3) {
         // A nested block whose own field at (k - 2) is a single block the element owns: free that,
         // then the block. One level, which is what the const list can describe.
-        char* q; memcpy(&q, p + (k - 2), sizeof q);
-        if (q) free(q);
+        char* q; memcpy(&q, p + inner, sizeof q);
+        if (q) { if (k == 3) free(vec_data(q)); free(q); }
         free(p);
         continue;
       }
