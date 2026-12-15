@@ -6,7 +6,8 @@
 // first, so the IR/LLVM backends have something to be tested against.
 
 import { writeSync } from 'node:fs';
-import {spawnInt64,atomicBool,cloneAtomicBool,atomicLoadBool,atomicStoreBool,atomicSwapBool,atomicCompareSwapBool,mutexTryUpdate,channelString,sendString,recvString,trySendString,tryRecvString,cloneSenderString,closeSenderString,closeReceiverString,channelBytes,sendBytes,recvBytes,trySendBytes,tryRecvBytes,cloneSenderBytes,closeSenderBytes,closeReceiverBytes,joinInt64,channelInt64,sendInt64,recvInt64,closeSender,closeReceiver,atomicInt64,cloneAtomic,atomicLoad,atomicStore,atomicAdd,mutexInt64,cloneMutex,mutexUpdate,lazyInt64,awaitInt64,sleepInt64,startInt64,taskResult,cancelTask,cloneSender,trySendInt64,tryRecvInt64} from './concurrency.js';
+import { dirname, resolve } from 'node:path';
+import {setEntryDir,spawnInt64,atomicBool,cloneAtomicBool,atomicLoadBool,atomicStoreBool,atomicSwapBool,atomicCompareSwapBool,mutexTryUpdate,channelString,sendString,recvString,trySendString,tryRecvString,cloneSenderString,closeSenderString,closeReceiverString,channelBytes,sendBytes,recvBytes,trySendBytes,tryRecvBytes,cloneSenderBytes,closeSenderBytes,closeReceiverBytes,joinInt64,channelInt64,sendInt64,recvInt64,closeSender,closeReceiver,atomicInt64,cloneAtomic,atomicLoad,atomicStore,atomicAdd,mutexInt64,cloneMutex,mutexUpdate,lazyInt64,awaitInt64,sleepInt64,startInt64,taskResult,cancelTask,cloneSender,trySendInt64,tryRecvInt64} from './concurrency.js';
 import { parse } from '../parser/parser.js';
 import { withPrelude } from '../semantic/prelude.js';
 import { check } from '../semantic/checker.js';
@@ -14,6 +15,7 @@ import { loadModules } from '../modules/loader.js';
 import * as ty from '../types/types.js';
 import { STD_IMPL as CRYPTO_IMPL } from '../../std/crypto.js';
 import { VALUE_ONLY } from '../backend/value_only.js';
+import { pipeGone } from '../backend/pipe_gone.js';
 
 // The standard library's own registry (std/registry.js) is optional: a checkout without
 // std/ still compiles and runs, it just has no extra natives. It is merged over the
@@ -21,11 +23,12 @@ import { VALUE_ONLY } from '../backend/value_only.js';
 // A write to a closed pipe ends the program the way SIGPIPE ends a native one: exit 141 and say
 // nothing. A closed stderr is ignored, so a program whose stderr reader left still runs. The
 // interpreter, the js runtime and the wasm harnesses all do this, so a pipeline sees the same
-// exit status whichever backend produced the binary.
+// exit status whichever backend produced the binary. Which errors count as a closed reader is
+// decided in one place, compiler/backend/pipe_gone.js.
 export const pipeSink = (fd, write) => (s) => {
   try { return write(s); }
   catch (error) {
-    if (error?.code === 'EPIPE') { if (fd === 1) process.exit(141); return undefined; }
+    if (pipeGone(error)) { if (fd === 1) process.exit(141); return undefined; }
     throw error;
   }
 };
@@ -301,6 +304,12 @@ export class Interp {
   callFn(sig, args) {
     if (sig.native) return VEC_NATIVE[sig.native](this, args);
     const f = sig.node;
+    // A method's full name is `Type::method`, the expression the js backend prints and the llvm
+    // backend builds its keys from: a bare `bump` prints half the name and cannot say which
+    // type's contract failed. A free function's full name is its bare name, which is the
+    // fallback here - `kind` is absent on an AST node, so a path that never sees the IR takes
+    // the else branch rather than printing `undefined::name`.
+    const contractName = f.kind === 'method' ? `${f.owner}::${f.name}` : f.name;
     if(f.isAsync){const child=new Interp(this.program,this.env,this.out,{globals:this.globals});child.callDepth=this.callDepth;return lazyInt64(()=>child.callAsyncFn(sig,args));}
     if (f.extern && f.extern.abi === 'C') throw new Trap('extern', 'extern "C" functions need the native llvm backend; build with --backend=llvm --link=<library>', this.callNode ?? f);
     if (f.extern) throw new Trap('extern', 'extern JS functions require the JS backend; build with --backend=js', this.callNode ?? f);
@@ -321,7 +330,7 @@ export class Interp {
     try {
       f.params.forEach((p, i) => this.bind(p.name, args[i], p.mut));
       f.requires.forEach((r) => {
-        if (this.eval(r) !== true) throw new Trap('contract', `precondition failed in '${f.name}'`, r);
+        if (this.eval(r) !== true) throw new Trap('contract', `precondition failed in '${contractName}'`, r);
       });
       const olds = [];
       walkOld(f.ensures, olds);
@@ -332,7 +341,7 @@ export class Interp {
         this.scopes.push(new Map());
         if (sig.ret.k !== 'unit') this.bind('result', result, false);
         f.ensures.forEach((c) => {
-          if (this.eval(c) !== true) throw new Trap('contract', `postcondition failed in '${f.name}'`, c);
+          if (this.eval(c) !== true) throw new Trap('contract', `postcondition failed in '${contractName}'`, c);
         });
         this.scopes.pop();
       }
@@ -775,8 +784,13 @@ export class Interp {
       case 'OptionalPattern': return v !== null && this.matches(p.elems[0], v, own);
       case 'VariantPattern':
         return v.tag === p.path[p.path.length - 1] && p.elems.every((sp, i) => this.matches(sp, v.vals[i], own));
+      // A pattern kind the interpreter does not know used to answer "does not match", which is an
+      // answer about the value when the truth is that nobody asked the pattern. The arm then falls
+      // through to another arm, or to the non-exhaustive trap, and the program reports a value the
+      // author never wrote. Stop instead: the kinds are closed in the parser.
+      default:
+        throw new Trap('match', `the interpreter has no case for a '${p?.type}' pattern: add one, because a pattern nobody evaluates answers "does not match" for every value`, p);
     }
-    return false;
   }
 
   unary(e) {
@@ -1013,6 +1027,9 @@ export function load(src) {
 // Compiles a file and everything it imports into one checked program.
 // `roots` carries package roots from the package manager (see compiler/package/).
 export function loadFile(path, opts = {}) {
+  // A worker's message spells its file the way the trap line above it does: relative to the
+  // program's own directory.
+  setEntryDir(dirname(resolve(path)));
   const loaded = loadModules(path, opts);
   loaded.program = withPrelude(loaded.program);
   const res = check(loaded.program, { file: path, warnings: !!opts.warnings });

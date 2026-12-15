@@ -40,15 +40,15 @@ fn main() {
     }
   };
   scene(0.5); many(0.5);
-  let p0 = gl::pixel_text(80, 60);
+  let _p0 = gl::pixel_text(80, 60);
   let t0 = gl::gl_time();
   var f: int32 = 0;
   while f < 100 { scene((f as float64) * 0.05); f += 1; }
-  let p1 = gl::pixel_text(80, 60);
+  let _p1 = gl::pixel_text(80, 60);
   let t1 = gl::gl_time();
   f = 0;
   while f < 40 { many((f as float64) * 0.05); f += 1; }
-  let p2 = gl::pixel_text(80, 60);
+  let _p2 = gl::pixel_text(80, 60);
   let t2 = gl::gl_time();
   print("scene ms/frame {(t1 - t0) / 100.0}");
   print("cubes200 ms/frame {(t2 - t1) / 40.0}");

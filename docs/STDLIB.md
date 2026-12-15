@@ -136,9 +136,9 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 368 functions in total across 21 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 19,
-img 8, io 7, json 23, math 41, net 17, os 5, path 9, process 2, rand 6, reflect 2, sql 24, string 45, testing 11,
-text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
+function. 408 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
+img 8, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sdl 7,
+sql 24, string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
 
@@ -230,9 +230,16 @@ Case mapping is the Unicode default mapping (table-driven on every backend, veri
 all four by `tests/stdruu/case_sweep.ruu`), so `ß` becomes `SS` and the length can change. Grapheme clusters (an emoji with a skin tone, a letter plus a combining
 mark) still count as several code points.
 
+`hash(text, seed)` is FNV-1a over the text's UTF-8 bytes: start from `seed`, and for each byte
+`h = (h ^ byte) * 1099511628211`, wrapping to 64 bits, returned as the language's one 64-bit integer.
+It is for table keys and cheap comparison and it is not a cryptographic hash - `crypto::sha256` is
+that. Hashing bytes rather than code points is deliberate: two texts that share code points and
+differ in encoding must not share a key. The accumulator wraps on purpose, so the value is a bit
+pattern, and a negative result is not an error.
+
 `split`, `split_whitespace`, `join`, `trim`, `trim_matches`, `trim_start`, `trim_end`, `insert`, `remove`, `replace`,
 `replace_all`, `find`, `rfind`,
-`contains`, `starts_with`, `ends_with`, `count`, `to_upper`, `to_lower`, `repeat`, `slice`,
+`contains`, `starts_with`, `ends_with`, `count`, `hash`, `to_upper`, `to_lower`, `repeat`, `slice`,
 `char_len`, `byte_len`, `chars`, `reverse`, `is_empty`, `pad_left`, `pad_right`, `parse_int`,
 `parse_float`, `format_int`, `compare`, `lines`, `is_alphabetic`, `is_digit`, `is_alphanumeric`,
 `is_whitespace`, `is_uppercase`, `is_lowercase`, `is_punctuation`. The last seven are Unicode
@@ -532,6 +539,40 @@ with `Z`, a `±HH:MM` or `±HHMM` offset, or no zone (which means UTC), and vali
 calendar date (2023-02-29 is `time::bad_format`). A fraction finer than a millisecond is
 refused rather than truncated.
 
+## Bundled Ruu modules: `duration`
+
+A span of time as an exact number of milliseconds (`import duration;`), pure Ruu, so the same value
+prints the same on every backend. `Duration` has `from_millis`, `from_seconds`, `from_minutes`,
+`from_hours`, `from_days`, `plus`, `minus`, `negate`, `abs`, `is_zero`, `compare` (negative, zero or
+positive, so `colls::sorted_with` takes it with no adapter) and `between_millis(from_ms, to_ms)` for
+two instants that stay plain int64 from `time::now_millis`. Two text forms: `to_string` writes
+`1h 30m`, `2s 250ms`, `-1m 5s` and `0ms`, and `to_compact` writes `1h2m5s250ms`. Millisecond
+arithmetic is the language's checked arithmetic, so a duration that overflows an int64 is an error
+rather than a wrapped number.
+
+```ruu
+import duration;
+
+fn main() {
+  let a = duration::from_hours(1);
+  let b = duration::from_minutes(45);
+  print(duration::to_string(&duration::plus(&a, &b)));
+  print(duration::to_compact(&duration::minus(&a, &b)));
+  print(to_string(duration::compare(&a, &b)));
+  let start: int64 = 1767225600000;
+  print(duration::to_string(&duration::between_millis(start, start + 90000)));
+}
+```
+
+```text
+1h 45m
+15m
+1
+1m 30s
+```
+
+`tests/duration_type.test.js` pins every text form and every unit on js and llvm, byte-identical.
+
 ### json
 
 `parse`, `stringify`, `stringify_pretty`, `kind`, `null`, `bool`, `int`, `float`, `str`,
@@ -620,6 +661,118 @@ failure). `grep -rn 'a missing one is a named build error' docs` finds this sent
 when the archives are committed. These are the plumbing of the `sqlite` module below; programs
 should `import sqlite;` rather than call `sql::` directly. On the interpreter and the js backend
 every one answers `Err(sql::unsupported_backend)`; the wasm backend refuses the build.
+
+### zip
+
+`gzip`, `gunzip`, `zlib`, `deflate`, `inflate`, plus `open`, `count`, `name`, `size`, `find`,
+`read`, `close`, `create`, `add`, `finish`, `abort` for zip archives. A program calls the module
+(`import zip; zip::gunzip(body)?`); the `mz::` names under it are the engine calls it is written on,
+and they are in `std/signatures.js` for the same reason `sql::` is: the module defaults the level
+and turns the codes into Results, and a program that needs a level or a handle can reach them.
+
+The engine is miniz 3.0.2 (public domain, one amalgamation) in `compiler/backend/vendor/miniz`,
+linked by the llvm backend on the host and on both Android ABIs and by the wasm backend for
+wasm32-wasi, so host, wasm and Android run the same C. That last column is a run and not a
+build: CI's device job runs `examples/android-zip` on an emulator and checks that the phone's
+decompressed bytes are the host build's own - 114 of them, sha256 `8d988046e50a...` (run
+48867713591). gzip is the one container miniz does not
+carry ("No support for gzip headers" in its manual), so the 10-byte header and the CRC32/ISIZE
+trailer are written and read around miniz's raw deflate, with miniz's `mz_crc32`; reading verifies
+both trailer fields, so a corrupt or truncated download fails as `Err(zip::truncated)` or
+`Err(zip::bad_data)` instead of yielding the wrong bytes. `gunzip` sniffs the two-byte magic, so an
+HTTP `Content-Encoding: gzip` body and a zlib blob (what PNG carries) both go through it.
+
+MINIZ_NO_TIME is part of the build: a gzip header carries mtime 0 and a zip entry carries
+1980-01-01, so the same call produces the same bytes on every backend and every run. `tests/zip.test.js`
+compares the host's and wasm's compressed bytes character for character on that. Decompression is
+capped at 256 MiB of output, and a zip entry is checked against its DECLARED size before anything
+is decompressed (a zip bomb is a small archive whose entry claims four gigabytes).
+
+The archives are not committed (`build.sh` writes `libminiz-<target>.a` next to it); a missing one
+is built on first use into the per-user cache the way stb's is, and a target with no archive gets
+the build instruction instead of a linker error.
+
+The five stream functions work on all four backends: the interpreter and the js backend run node's
+zlib, a different encoder of the same format, so their compressed bytes are not identical to
+miniz's and nothing compares them across that line - either side reads the other's output. The
+archive functions (`open`, `count`, `name`, `size`, `find`, `read`, `close`, `create`, `add`,
+`finish`, `abort`) need miniz's central-directory reader, and on the interpreter and the js backend
+they answer `Err(zip::unsupported_backend)`; `tests/zip.test.js` pins that code on both.
+
+### sdl
+
+`init`, `quit`, `driver_count`, `driver_name`, `current`, `version`, `error` over the vendored SDL3
+3.4.22 in `compiler/backend/vendor/sdl3`. A program calls the module (`import sdl; sdl::init()?`);
+the `sdl3::` names under it are the engine calls it is written on, in `std/signatures.js` for the
+same reason `mz::` and `sql::` are.
+
+**This one is host-only, and that is the vendor's limit rather than a missing archive.** SDL3's
+browser target is Emscripten rather than wasi, and its Android build expects the NDK, so the vendored
+tree carries one configuration and it is Linux. A cross target is refused with a sentence naming
+that; the interpreter and the js backend answer with a located error naming
+`sdl::unsupported_backend`. Nothing here is proved on a phone or in a browser, and the column in
+`docs/STDLIB-GAPS.md` says so.
+
+What the run proves is the driver column: four video drivers compiled in (x11, offscreen, dummy,
+evdev), `sdl::init()` succeeding under `SDL_VIDEODRIVER=offscreen`, `sdl::current()` answering
+`offscreen`, and `sdl::version()` answering `3.4.22`. **A window is a documented gap, not a claim**:
+opening one needs a display, this machine has no X server and no `libX11.so.6`, and the X11 driver is
+therefore present in the list and never initialised here.
+
+X11 is loaded at run time rather than linked: the archive has no undefined Xlib symbol, a program
+links it with no `-lX11`, and `SDL_VIDEO_DRIVER_X11_DYNAMIC` names `libX11.so.6`.
+
+### regex
+
+`compile`, `compile_with` (options `CASELESS`, `MULTILINE`, `DOTALL`, `EXTENDED`), and on a compiled
+pattern `find`, `find_from`, `is_match`, `group`, `group_named`, `groups`, `free`; plus `find_all`,
+`replace_all` and one-off `is_match`/`find` written in Ruu. Spans are BYTE offsets, which is what
+`string::slice` takes, so a match never splits a character.
+
+The engine is PCRE2 10.45 (8-bit code units, Unicode on) in `compiler/backend/vendor/pcre2`, built by
+PCRE2's own documented no-autotools path - the distributed `config.h` and `pcre2.h`, the distributed
+character tables, the source list from `NON-AUTOTOOLS-BUILD` - so there is no configure, no CMake and
+no header generated at build time. Four archives build in about 28 s (host 1.72 MB, android-arm64
+1.58 MB, android-x86_64 1.72 MB, wasm32-wasi 0.96 MB). JIT is off: it needs writable-executable
+memory, which Android refuses for an app's own pages on many devices and which wasm has no notion of.
+
+**The dialect is PCRE2 syntax, and that is a language decision.** The ten constructs below are
+accepted by PCRE2 and rejected by ECMAScript's RegExp, which is the only other engine involved:
+
+| PCRE2-only | what it is |
+| --- | --- |
+| `a++` | possessive quantifier |
+| `(?>a+)b` | atomic group |
+| `[[:alpha:]]+` | POSIX character class |
+| `(?i)abc` | inline flags (use `compile_with` and `CASELESS` instead) |
+| `a\Kb` | `\K`, reset the match start |
+| `(?R)` | recursion |
+| `\Qa.b\E` | literal quoting |
+| `(?s).+` | inline dot-all (use `DOTALL`) |
+| `\h+` | horizontal whitespace |
+| `\Aabc\z` | absolute anchors |
+
+The shared core - literals, classes, greedy and lazy quantifiers, groups, alternation, `^` `$`,
+`\d` `\w` `\s` `\b`, named groups with `\k<name>`, backreferences, lookahead, lookbehind and
+`\p{...}` - behaves the same in both. On the interpreter and the js backend every `regex::` call
+answers `Err(rx::unsupported_backend)` rather than running node's engine: with it, those ten would
+match differently on two backends instead of failing, and a silent difference between backends is
+worse than a stated refusal. `tests/regex.test.js` pins both halves.
+
+**`\w`, `\d` and `\b` are ASCII on every backend, on purpose.** PCRE2 is compiled with
+`PCRE2_UTF` and without `PCRE2_UCP`. With UCP, `\w` would match Arabic letters on the native
+backends and not in the js backend - right on one, wrong on the other, with nothing to say so.
+`\p{L}` is the explicit way to ask for a Unicode class and it behaves the same in both engines.
+
+The Android column is the same idea on a phone: CI's device job runs `examples/android-regex` on an
+emulator and gets `records=3`, `arabic_word=true`, `arabic_w=false`, `masked=a#b#c#` - `\p{L}`
+matching Arabic while `\w` does not is `PCRE2_UCP` off in the device build exactly as it is on the
+host, which is the one result a build-verified claim could not have produced (run 48867713591).
+
+**A quantifier is written with doubled braces.** A Ruu string interpolates `{expr}`, so `\d{4}` in a
+pattern is `\d{{4}}` in source. This is the same rule that makes a diagnostic point at an
+interpolation hole, seen from the other side; write `{{` and `}}` for literal braces anywhere in a
+string.
 
 ### float
 
@@ -729,6 +882,8 @@ triples in 1/256 px), `measure_rtl`, `measure_ltr`, `wrap_ltr`, `wrap_rtl`, `sha
 
 `shapedraw` (imports `shape`, `gfx`, `paths`; llvm targets only): `draw_rtl`, `draw_ltr`,
 `draw_paragraph_ltr`, `draw_paragraph_rtl`. These were `shape::draw_*`; the ink is byte-identical.
+A text size is 1 to 65535 px. The glyph mask cache packs the size into 16 bits of its key, so a
+size outside that range is refused by name, before anything is drawn, rather than packed.
 `ttf` helpers `gb`, `i16`, `i32`, `rdiv`, `isqrt64`, `subr_bias`, `idx_count`, `idx_start`, `idx_len` and `cff_private` are `pub` only so `ttfpath` can call them. They are the module's internal surface, exposed for `ttfpath`, not API: do not call them from a program, and expect their signatures to change without notice.
 
 `ttfpath` (imports `ttf` and `paths`): `glyph_path`, `cff_glyph_path`, `cff_glyph_ok`, the outline of a glyph as
@@ -780,6 +935,44 @@ answers, so a change of one unit in the last place fails on all four backends.
 `colls` (take `&Vec<T>`): `min_string`, `max_string`, `mean_float`. All give `none` for an empty
 Vec. `examples/lib/fmath_colls.ruu` uses every function.
 
+## Bundled Ruu modules: `fmt`
+
+A format string in printf syntax (`import fmt;`), identical on all four backends because it is pure
+Ruu: `%s`, `%d`, `%f`, `%%`, with the flags, width and precision a Java or Kotlin program writes -
+`String.format("%s: %04d at %.2f", name, n, x)`.
+
+```ruu
+import fmt;
+
+fn main() {
+  var a: Vec<fmt::Arg> = Vec::new();
+  a.push(fmt::text("widgets"));
+  a.push(fmt::int(7));
+  a.push(fmt::num(3.14159));
+  match fmt::format("%s: %04d at %.2f (100%%)", a) { Ok(s) => { print(s) } Err(e) => { print(e.code) } }
+}
+```
+
+Arguments are typed - `fmt::text`, `fmt::int`, `fmt::num`, `fmt::flag` - because Ruu has no varargs. A
+conversion that does not fit its argument is `Err(fmt::bad_arg)`, never a silent coercion.
+
+**Why printf and not `{0}`.** A `{` inside a Ruu string literal starts an interpolation hole, so
+MessageFormat's `{1:04d}` is a compile error in the caller's own source ("unexpected ':' in this
+interpolation"). `%` is an ordinary character, so printf is the familiar syntax that can be written here.
+
+**Floats are formatted by integer arithmetic**, not by the host's `printf` or `toFixed`: scale by
+10^p, round half away from zero, then format the whole and fractional parts separately. The host
+routines round differently in the last place between backends, and a formatter that answers differently
+per backend is the defect the rest of this library spends its tests removing. Precision is capped at 9
+places, because 10^p stops fitting an int64 at 10 and a template asking for more is a template bug
+(`fmt::bad_spec`).
+
+**The template is checked at run, not at build.** A string literal's content is not part of its type and
+Ruu has no compile-time evaluation, so nothing at build time can see how many verbs a template has; a
+literal and a computed template both answer `Err` with a code (`fmt::bad_template`, `fmt::bad_spec`,
+`fmt::bad_arg`, `fmt::missing_arg`). Making the literal case a build error needs a general facility, not
+a rule about this one function.
+
 ## Bundled Ruu modules: `heap`
 
 A priority queue in pure Ruu (`import heap;`), identical on all four backends. A Vec kept sorted
@@ -816,6 +1009,56 @@ nothing left
 
 `tests/stdruu/heap_queue.ruu` covers the ordering both ways, tie stability, heapify, push_pop,
 top_k and a 5000-item insert-and-drain.
+
+## Channels, a mutex, and the two examples
+
+Concurrency is not a bundled module: the primitives are language functions (`concurrent::`), and the
+two shapes a program usually needs are `examples/concurrency_counter.ruu` and
+`examples/concurrency_pipeline.ruu`, which `tests/concurrency_examples.test.js` builds and runs on js
+and llvm.
+
+`concurrent::channel_int64(capacity)` returns a `(SenderInt64, ReceiverInt64)` pair;
+`send_int64(&tx, v)` blocks while the channel is full, `recv_int64(&rx)` blocks while it is empty,
+`try_send_int64` and `try_recv_int64` do not, `clone_sender` makes another counted sender, and the
+endpoints close explicitly or when the worker holding them ends. `concurrent::mutex_int64(v)` makes a
+`MutexInt64`; `clone_mutex(&m)` shares it, and `mutex_update(&m, f)` holds the lock for a top-level
+`fn(int64) -> int64` and stores what it returns. A callback that traps poisons the lock. `atomic_int64`
+with `atomic_load`, `atomic_store` and `atomic_add` covers the counter that needs no lock at all.
+Workers are real: Node worker threads on js, pthreads on llvm.
+
+```ruu
+fn add_one(v: int64) -> int64 {
+  return v + 1;
+}
+
+fn bump(count: MutexInt64) -> int64 {
+  var i: int64 = 0;
+  while i < 500 {
+    concurrent::mutex_update(&count, add_one);
+    i = i + 1;
+  }
+  return 0;
+}
+
+fn main() {
+  let count = concurrent::mutex_int64(0);
+  let a = concurrent::spawn_mutex_int64(bump, concurrent::clone_mutex(&count));
+  let b = concurrent::spawn_mutex_int64(bump, concurrent::clone_mutex(&count));
+  concurrent::join_int64(a);
+  concurrent::join_int64(b);
+  print(to_string(concurrent::mutex_update(&count, add_one) - 1));
+}
+```
+
+```text
+1000
+```
+
+Two workers adding one five hundred times each is exactly 1000; a lost update gives less, which is
+what the lock is for. Two limits are worth knowing before you write this shape. `mutex_update` takes
+a top-level function, never a closure, and a join handle is move-only and cannot be stored in a Vec,
+so a worker count read at run time is not expressible yet: the example names its handles instead of
+looping over them. `docs/CONCURRENCY.md` has the full contract.
 
 ## Bundled Ruu modules: `calendar`
 
@@ -875,6 +1118,50 @@ builds, and the wasm backend has no filesystem at all, so the test harness skips
 
 `tests/stdruu/files_tree.ruu` builds a nested tree, writes, rewrites, reads, copies, walks, sizes
 and removes it, and checks that the temp files are gone and that a failed write leaves nothing.
+
+## Bundled Ruu modules: `stream`
+
+A reader that walks a file a chunk at a time (`import stream;`), so a file larger than memory can be
+read line by line. `files::read_lines` loads the whole file and is the right answer for a small one;
+this holds a bounded window instead, so the memory a program needs is set by the chunk size rather
+than by the file size.
+
+`open(path)` and `open_with(path, chunk)` give a `Reader`; `read_line(&mut r)` returns `?string` and
+`none` at the end. `each_line(path, f)` and `count_lines(path)` are the two conveniences, and
+`count`, `failed`, `max_chunk`, `longest` and `bytes_read` report what happened. A line comes back
+without its `\n` and without a trailing `\r`, the last line of a file with no trailing newline is
+still a line, and a chunk boundary that lands inside a multi-byte character is put back and read
+again with the next chunk rather than replaced with U+FFFD. A file that is not UTF-8 fails the reader
+(`failed` is true) instead of yielding mojibake.
+
+```ruu
+import stream;
+
+fn main() {
+  let path = "stream-demo.txt";
+  match fs::write_text(path, "first line\nsecond line\nthird line\n") { Ok(u) => {} Err(e) => { print(e.code) } }
+  var r = stream::open_with(path, 8);
+  while true {
+    let line = stream::read_line(&mut r);
+    match line { some(s) => { print("[" + s + "]") } none => { break; } }
+  }
+  print(to_string(stream::count(&r)) + " lines, largest chunk " + to_string(stream::max_chunk(&r)));
+  match fs::remove_file(path) { Ok(u) => {} Err(e) => { print(e.code) } }
+}
+```
+
+```text
+[first line]
+[second line]
+[third line]
+3 lines, largest chunk 8
+```
+
+An 8-byte chunk is deliberately smaller than the lines: it is the case that gets the boundaries
+wrong. `tests/stream_reader.test.js` reads a 100000-line, 3.98 MB file generated from a seed with a
+4096-byte chunk and checks the line count, the byte total and a checksum of every line against both a
+whole-file pass and a checksum the test computes itself, so the reader is shown to agree with the
+file rather than only with another Ruu path.
 
 ## Bundled Ruu modules: `csv`
 
@@ -1253,3 +1540,46 @@ Adding a function to an existing module is a change in two files: the implementa
 `std/<module>.js` and its signature in `std/signatures.js`. `tests/stdlib_registry.test.js`
 fails if the two disagree, and `tests/stdlib_ruu.test.js` runs Ruu source that calls the
 library, so a signature that the checker cannot use is caught there.
+
+## Bundled Ruu modules: `tz`
+
+Zone-aware time (`import tz;`): what the clock on a wall in a named zone reads at an instant, and
+which instant a local time means. The `### time` section above says there is no local-time zone
+handling, and that was true until this module: a zone needs a database that changes several times a
+year, and reading the host's means the same instant formats to two different wall clocks on two
+devices with nothing failing. So the rules are data this repository owns.
+`tools/tzgen.py` reads the IANA TZif files and writes `compiler/stdruu/tz_table.ruu`, and `tz` is a
+binary search over that table in Ruu, so js, llvm, wasm and the interpreter compute the same offset.
+
+`offset_at`, `abbreviation_at`, `local_seconds`, `to_utc`, `to_utc_with`, `format_iso`, `has_zone`,
+`zones`, and `tzdata_version`, which prints the rules a build is using. A local time that does not
+exist is refused as `tz::gap`, never shifted forward into a time that never happened. A local time
+that happens twice resolves to the earlier occurrence, and `to_utc_with(zone, local, preferred_offset)`
+reaches the later one when the caller names the offset it means.
+
+```ruu
+import tz;
+
+fn main() {
+  print(tz::tzdata_version());
+  let when: int64 = 1782907200;
+  match tz::format_iso("Africa/Cairo", when) { Ok(s) => { print(s) } Err(e) => { print(e.code) } }
+  match tz::format_iso("Asia/Kolkata", when) { Ok(s) => { print(s) } Err(e) => { print(e.code) } }
+  match tz::to_utc("Africa/Cairo", 1776990600) { Ok(v) => { print(to_string(v)) } Err(e) => { print(e.code) } }
+}
+```
+
+```text
+2026f
+2026-07-01T15:00:00+03:00
+2026-07-01T17:30:00+05:30
+tz::gap
+```
+
+The zone set is five: UTC, Africa/Cairo, Europe/London, America/New_York and Asia/Kolkata. Cairo is
+there because Egypt moves its clocks at local midnight, so a whole hour of local times does not exist
+on the spring date; Kolkata is there for its +05:30 offset, which no hours-based arithmetic gets
+right. A zone whose rules change after a build keeps the old rules until the table is regenerated,
+which is the same trade as vendoring PCRE2 or miniz, and `tz::tzdata_version` is how an old build says
+so. `tests/tz_zone_time.test.js` pins a fixed instant in five zones, the gap, both occurrences of the
+repeated hour, and compares the committed table byte for byte with a fresh run of the generator.

@@ -1,0 +1,7 @@
+fn main() -> Result<()> {
+  match net::https_get("https://example.com/") {
+    Ok(_) => { print("ok"); }
+    Err(e) => { print("err " + e.code); }
+  }
+  return core::ok(());
+}

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { stripWarnings } from './strip_warnings.mjs';
 import { mkdtempSync, writeFileSync, chmodSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname } from 'node:path';
@@ -324,7 +325,10 @@ function sameAll(src, why) {
   }
   const b = spawnSync(join(dir, artifact.entry), [], { encoding: 'utf8' });
   assert.equal(b.stdout, a.stdout, `${why ?? ''}: stdout`);
-  assert.equal(b.stderr, a.stderr, `${why ?? ''}: stderr (trap message and position)`);
+  // A built artifact cannot carry a compile-time warning and the interpreter now prints one, so
+  // the warning blocks come out of both sides. tests/warnings_stripped.test.js is the control for
+  // that drop: the reason is still compared, and two different reasons still differ.
+  assert.equal(stripWarnings(b.stderr), stripWarnings(a.stderr), `${why ?? ''}: stderr (trap message and position)`);
   assert.equal(b.status, a.status, `${why ?? ''}: exit status`);
 }
 

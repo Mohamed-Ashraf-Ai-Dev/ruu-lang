@@ -67,7 +67,7 @@ fn main() {
   });
   // delegation: items added later still fire; e.current() is the matched li
   let items = web::query("#items") ?? web::root();
-  let d = web::delegate(items, "click", "li.it", |e: web::Event| { rec(lg, "delegate", e.current().text() + " target=" + e.target().tag()); });
+  let _ = web::delegate(items, "click", "li.it", |e: web::Event| { rec(lg, "delegate", e.current().text() + " target=" + e.target().tag()); });
   let extra = web::create("li");
   extra.add_class("it");
   extra.set_text("late");

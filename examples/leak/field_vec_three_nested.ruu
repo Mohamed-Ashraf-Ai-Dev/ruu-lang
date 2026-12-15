@@ -1,0 +1,21 @@
+// THE SAME OWNED VEC FIELD ONE LEVEL DOWN, with no container and no copy: the field sits inside a
+// struct that is itself inside another struct. fld_three isolates the field at the flat level and
+// measures 2 blocks / 48 B; this one asks whether the field costs the same when the walk has to see
+// through a struct level to reach it. It is the field's own isolating fixture, so a fix credited to
+// it is a fix to the field and not to anything that holds it.
+struct In3 { n: int64, xs: Vec<int32> }
+struct Out3 { tag: int64, inner: In3 }
+
+fn f(n: int32) {
+  let it = Out3 { tag: 1, inner: In3 { n: 2, xs: Vec::from([1 as int32, 2 as int32, 3 as int32]) } };
+  if it.tag == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0;
+  while i < n { f(i); i += 1; }
+  print("done fld-three-nested {n}");
+  return core::ok(());
+}

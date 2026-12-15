@@ -21,7 +21,7 @@
 // Shapes outside the subset (a Vec or array of int128, trait objects by value, Result of
 // a user enum and the rest of the list in docs/BACKENDS.md) are refused with a located error.
 
-import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee } from '../../tools/leak/owned_returns.mjs';
+import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee, freshResultReturn } from '../../tools/leak/owned_returns.mjs';
 import { profile, ModeError } from './modes.js';
 import { writeFileSync, readFileSync, copyFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -63,7 +63,14 @@ function zigMajorMinor(v) {
 }
 const ZIG_REQUIRED = '0.17';
 
+// A DECLARED ABSENCE, so a test can ask what this machine without a toolchain prints and get the
+// same answer on every machine. Without it the answer is a property of where the checkout sits:
+// the candidates below include <repo>/zig/zig and <repo>/../zig/zig, so a worktree that happens to
+// live beside a zig distribution reports the backend as ready while a machine with no zig reports
+// it unavailable, and a test of the documented output goes red for a reason that is about the box.
+// Set only by a test that is proving the no-toolchain path; nothing in the tool sets it.
 function findZig() {
+  if (process.env.RUU_NO_TOOLCHAIN === '1') return null;
   const candidates = [];
   if (process.env.RUU_ZIG) candidates.push(process.env.RUU_ZIG);
   for (const dir of (process.env.PATH ?? '').split(':')) {
@@ -177,7 +184,14 @@ function collectCaptured(node, out) {
 // break, continue, ?, closure or other construct that could leave early or keep s. Anything
 // else, and any other mention of the name (shadowing, assignment, borrow, call argument,
 // struct or Vec store), leaves the string to leak as before.
-const FREE_DENY = new Set(['Return', 'Break', 'Continue', 'Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
+// A return is deliberately not in this set. It can hand a local out of the frame only through the
+// value it returns, and the generic walk counts that mention and refuses when it is there: `return t`
+// is one mention with no allowance. Denying the node itself refused every local in a block that
+// ended in a return, which is the shape of every helper that builds a string out of an intermediate -
+// `let t = to_string(n); let u = t + ":"; return u;` left t unfreed, 32 B a call, because the return
+// names u and never t. The free is emitted on the return path by emitExitFrees, not at the block's
+// end, so it runs before the ret.
+const FREE_DENY = new Set(['Break', 'Continue', 'Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
 const VEC_DENY = new Set(['Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
 
 // The owned-return rule, string half. A native whose body BUILDS the block hands it to the caller,
@@ -261,15 +275,52 @@ function elemStructWithArrayFields(g, ty) {
 // A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
 // part of the proof fails. Same question as the push rule asks about an element, asked about a field:
 // who owns the block the slot is holding.
-function fieldVecStorePlan(g, stmts, idx, wName, asg) {
-  const wDecl = stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === wName && x.init);
-  if (!wDecl || wDecl.init.type !== 'StructLit') { return null; }
+function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
+  let wDecl = stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === wName && x.init);
+  // The binding may live in an ENCLOSING block: `var w = W { ... }` before a loop, with the store
+  // inside the loop body. That is the commonest shape there is, and looking only at the store's own
+  // block refused it, so the whole old list leaked every pass. The declaration is taken only when
+  // the name is bound exactly once in the function, so there is no shadowing to reason about, and
+  // the escape walk below then covers the whole function body rather than one block.
+  let outerDecl = false;
+  if (!wDecl && curFn && curFn.body) {
+    const found = [];
+    const scan = (n) => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+      if (n.type === 'Let' && !n.pattern && n.name === wName && n.init) found.push(n);
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object') scan(v);
+      }
+    };
+    scan(curFn.body);
+    if (found.length === 1) { wDecl = found[0]; outerDecl = true; }
+  }
+  // Who the store is writing through. A struct literal in this block was the only shape the first
+  // version could see, which left `w.pairs = np` - the commonest shape there is, a field of a `&mut`
+  // parameter - with no free at all. A `&mut` parameter is exclusive for the length of the call
+  // (the checker refuses an overlapping borrow), so the field it names is the only owner of the
+  // block the slot holds, exactly as a local's field is.
+  let structName = null;
+  if (wDecl) {
+    if (wDecl.init.type !== 'StructLit') { return null; }
+    structName = wDecl.init.ty?.name ?? null;
+  } else {
+    const prm = (curFn?.params ?? []).find((x) => x.name === wName);
+    const pt = prm?.ty;
+    if (!pt || pt.type !== 'RefType' || !pt.mut) { return null; }
+    let rt = null;
+    try { rt = g.resolveSyntax(pt.inner, null); } catch { return null; }
+    if (!rt || rt.k !== 'named' || rt.kind !== 'struct') { return null; }
+    structName = rt.name;
+  }
   // The target node carries no resolved type at this pass, so the field's type comes from the struct
-  // definition the literal names.
+  // definition the struct names.
   let fty = asg.target.ty;
-  if (!fty && wDecl.init.ty?.name) {
+  if (!fty && structName) {
     try {
-      const info = g.structInfo(wDecl.init.ty.name);
+      const info = g.structInfo(structName);
       const f = (info.fields ?? []).find((x) => x.name === asg.target.name);
       if (f) fty = f.ty;
     } catch { return null; }
@@ -282,24 +333,51 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg) {
     const fields = ownedFieldsOfType(g, inner);
     if (fields && fields.length && fields.every((f) => f.kind === 'struct' && !(f.sub && f.sub.length))) plan = { name: inner, fields };
   }
+  // A Vec of scalars holds its elements inside the element buffer, so the whole free is the buffer
+  // and the header: no element blocks, no field offsets. The plan above cannot express it, because
+  // ownedFieldsOfType has no struct to read for an element type like int64, and refusing it left the
+  // commonest Vec field store - `w.pairs = np` where pairs is a Vec<int64> - freeing nothing at all.
+  if (!plan && fty && /^Vec<.+>$/.test(String(fty.name ?? '')) && VEC_ELEM_SCALARS.has(String(fty.name).slice(4, -1).trim())) {
+    plan = { name: String(fty.name).slice(4, -1).trim(), fields: [], scalarElems: true };
+  }
   if (!plan) { return null; }
   // Nothing in the block may hand the struct out: a borrow or a bare mention that is not the object
   // of a field would let someone else keep the block this store is about to free.
+  //
+  // A `&mut` parameter is mentioned by every call that keeps working on the same struct, so for that
+  // shape a bare mention as a call argument is allowed when the callee's own parameter is a borrow
+  // that keeps nothing and replaces no aggregate field - nonRetainingBorrowParam, the proof the
+  // field-borrow rules already use. Any other call, a binding of the name, or a borrow of it still
+  // refuses, and the local-literal shape keeps the strict walk it has always had.
+  const viaParam = !wDecl;
   let escapes = false;
   const seen = new Set();
+  const allowedArgs = new Set();
   const walk = (n, asFieldBase) => {
     if (escapes || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) walk(x, false); return; }
-    if (n.type === 'Borrow') { escapes = true; return; }
-    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === wName) { if (!asFieldBase) escapes = true; return; }
+    // A borrow only matters when it roots at the struct being stored into: `&ba` of a local copy
+    // hands nothing out, `&mut w.pairs` hands out the field this store is about to free.
+    if (n.type === 'Borrow') { if (borrowRootName(n) === wName) { escapes = true; } return; }
+    if (n.type === 'Call' && viaParam && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+      const key = qkey(g, n.callee.segments);
+      (n.args ?? []).forEach((a, i) => {
+        if (!a || a.type !== 'Path' || a.segments?.length !== 1 || a.segments[0] !== wName) return;
+        let ok = false;
+        try { ok = nonRetainingBorrowParam(g, key, i, 0, new Set()); } catch { ok = false; }
+        if (ok) allowedArgs.add(a); else { escapes = true; }
+      });
+    }
+    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === wName) { if (!asFieldBase && !allowedArgs.has(n)) { escapes = true; } return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (typeof v === 'string') continue;
       walk(v, n.type === 'Field' && k === 'object');
     }
   };
-  for (const st2 of stmts) if (st2 !== stmts[idx]) walk(st2, false);
+  const walkOver = outerDecl ? [curFn.body] : stmts;
+  for (const st2 of walkOver) if (st2 !== stmts[idx]) walk(st2, false);
   if (escapes) { return null; }
   // The field may already have been moved out earlier in this block (`let v = s.pairs;`). The value
   // it held belongs to the binding that took it, so freeing it here would free a live block.
@@ -312,6 +390,29 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg) {
   for (let k = 0; k < idx; k++) {
     const st3 = stmts[k];
     if (st3.type === 'Let' && st3.init && movedOut(st3.init)) { return null; }
+  }
+  // An alias taken in an enclosing block before the store (`let keep = w.pairs;`) is live across the
+  // store, so the field it names is not this store's to free. The walk above cannot see that as an
+  // escape - it is a field read - so it is checked here by name.
+  if (outerDecl) {
+    const aliased = (n) => {
+      let x = n;
+      while (x && (x.type === 'Paren' || x.type === 'Cast')) x = x.expr;
+      return !!x && x.type === 'Field' && x.object?.type === 'Path' && x.object.segments?.length === 1
+        && x.object.segments[0] === wName && x.name === asg.target.name;
+    };
+    let hit = false;
+    const scan2 = (n) => {
+      if (hit || !n || typeof n !== 'object') return;
+      if (Array.isArray(n)) { for (const x of n) scan2(x); return; }
+      if (n.type === 'Let' && !n.pattern && n.init && aliased(n.init)) { hit = true; return; }
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object') scan2(v);
+      }
+    };
+    scan2(curFn.body);
+    if (hit) { return null; }
   }
   const rhs = asg.value;
   if (isFreshVecNewInit(rhs)) { return plan; }
@@ -337,6 +438,90 @@ function isFreshVecNewInit(init) {
 // fresh Vec::new() expression, or a local declared in the same block with a fresh Vec init that
 // nothing else moves. An index read or get() would hand out an inner block the program could
 // keep, and a for loop would walk it, so both stay out, as does anything that could leave the block.
+// A Vec<string> whose every element is a string this block built and nobody else holds, freed
+// element by element at the end of the block. The runtime walker already exists
+// (ruu_rt_vec_free_elems frees each 8-byte slot as a flat block); what was missing was the proof
+// that the elements are this Vec's to free. Two things make it true and both are checked here:
+// every push argument is a string the callee built (freshStringValue - to_string, a concat, a
+// string::new result) and not a borrowed or static one, and every other mention of the local is a
+// read-only method call, so no element can be reachable from anywhere else when the walk runs.
+// A literal is refused on purpose: `"alpha"` is a static pointer and freeing it would be a crash in
+// the program, not a leak fixed.
+function onlyVecOwnedStringSafe(g, name, nodes) {
+  let mentions = 0, allowed = 0, ok = true;
+  const seen = new Set();
+  const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  // A string local this body built, handed to this Vec exactly once and never mentioned again, is
+  // the Vec's to free: the block that bound it does not drop a value a Vec keeps, so if the Vec does
+  // not free it nobody does. "One mention, and it is this push" is the whole safety condition - a
+  // read, a return, a second push or an alias each make it two mentions and refuse the shape.
+  const freshLets = new Set();
+  const pathMentions = new Map();
+  const boundInits = new Set();
+  const scan = (n, seenScan) => {
+    if (!n || typeof n !== 'object') return;
+    if (seenScan.has(n)) return;
+    seenScan.add(n);
+    if (Array.isArray(n)) { for (const x of n) scan(x, seenScan); return; }
+    if (n.type === 'Let' && typeof n.name === 'string' && n.init && n.init.type !== 'Path' &&
+        freshStringValue(g, null, n.init, 0)) freshLets.add(n.name);
+    if (n.type === 'Path' && n.segments && n.segments.length === 1) {
+      const k = n.segments[0];
+      pathMentions.set(k, (pathMentions.get(k) ?? 0) + 1);
+    }
+    if ((n.type === 'Let' || n.type === 'Assign') && n.init && typeof n.init === 'object') boundInits.add(n.init);
+    if (n.type === 'Assign' && n.value && typeof n.value === 'object') boundInits.add(n.value);
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') scan(v, seenScan);
+    }
+  };
+  scan(nodes, new Set());
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (n.type === 'Closure') { ok = false; return; }
+    if (VEC_DENY.has(n.type)) { ok = false; return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) &&
+        (n.callee.name === 'push' || n.callee.name === 'len' || n.callee.name === 'is_empty')) {
+      mentions++; allowed++;
+      if (n.callee.name === 'push') {
+        const a = (n.args ?? [])[0];
+        // The pushed string has to be one this block built. freshStringValue answers exactly that
+        // and nothing else: a literal, a parameter, a field read or a borrow all come back false.
+        // A Path argument is a local the block may keep elsewhere; freshStringValue's Path branch
+        // also reads fnDecl.body, so a null declaration crashes it. Refuse the form outright and
+        // call freshStringValue only for expressions that build a block here.
+        if (a && a.type === 'Path' && a.segments && a.segments.length === 1 &&
+            freshLets.has(a.segments[0]) && pathMentions.get(a.segments[0]) === 1) { walk(a); return; }
+        if (!a || a.type === 'Path' || !freshStringValue(g, null, a, 0)) { ok = false; return; }
+        walk(a);
+        return;
+      }
+      for (const x of n.args ?? []) walk(x);
+      return;
+    }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && (n.callee.segments ?? []).length === 1 &&
+        n.callee.segments[0] === 'len' && (n.args ?? []).length === 1 && isV(n.args[0])) { mentions++; allowed++; return; }
+    // v[i]: an element read. The Vec frees its slots at its own block end, after this read, so the
+    // read is safe as long as its value is not kept - a read bound to a name is in boundInits.
+    if (n.type === 'Index' && isV(n.object)) {
+      if (boundInits.has(n)) { ok = false; return; }
+      mentions++; allowed++;
+      if (n.index) walk(n.index);
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') { if (v === name) mentions++; }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  return { ok: ok && mentions === allowed };
+}
+
 function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null, gen = null) {
   let mentions = 0, allowed = 0, ok = true;
   const pushed = [];
@@ -1273,6 +1458,11 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
     if (n.type === 'Field' && isP(n.object)) { mentions++; allowed++; return; }
+    // A destructuring let that takes this local as its source copies the parts out and keeps no
+    // pointer to the block, so it is a read of the whole value and the block is still this
+    // binding's to free. Without this a tuple whose only use is `let (x, y) = p` never got a free
+    // and leaked 1 block / 16 B per iteration.
+    if (n.type === 'Let' && n.pattern && n.pattern.type === 'TuplePattern' && isP(n.init)) { mentions++; allowed++; return; }
     if (n.type === 'Call' && Array.isArray(n.args)) {
       let took = false;
       const consumed = [];
@@ -1314,6 +1504,20 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // list decides it here, so the veto and the free can never disagree about one field.
         if (assignedOwnedStringField(g, tyName, name, ft.name, nodes)) { mentions++; allowed++; walk(n.value); return; }
         FIELD_VETO = 'assign-to-field ' + ft.name + ' (' + rendered + ')';
+      } else if (ft && ft.type === 'Index') {
+        // `p.arr[k] = v` on an owned copy: an element store into an ARRAY field of the block. The
+        // array's own block belongs to the copy and the store cannot orphan it, so a scalar (or
+        // enum) element is the same kind of mention as a scalar field write above. An element type
+        // that owns memory replaces a value the block held, so it keeps the veto, and so does an
+        // unresolved field type: a veto is a leak, and a leak is the safe direction.
+        let base = ft.object;
+        while (base && base.type === 'Paren') base = base.expr;
+        const bf = base && base.type === 'Field' && isP(base.object) ? info?.fields?.find((f) => f.name === base.name)?.ty : null;
+        const elem = bf && bf.k === 'array' ? bf.elem : (bf && bf.k === 'vec' ? bf.elem : null);
+        const erendered = String(typeName(elem) ?? elem?.name ?? '');
+        const escalar = !!elem && (elem.k === 'enum' || (elem.k === 'prim' && !/^(string|bytes)$/.test(erendered)));
+        if (escalar) { mentions++; allowed++; walk(n.value); walk(ft.index ?? ft.idx ?? null); return; }
+        FIELD_VETO = 'assign-to-elem ' + (base?.name ?? '?') + ' (' + erendered + ')';
       } else {
         FIELD_VETO = 'assign-to-local';
       }
@@ -1394,10 +1598,21 @@ function onlyFieldReads(name, nodes) {
 // another aggregate, a push, a return, a borrow, a capture - vetoes, and the field is left unfreed.
 // A leak wastes memory; a double free corrupts it, so every uncertain case keeps the leak.
 function onlyFieldInnerReads(name, field, nodes, methods = VEC_METHODS, borrowCleared) {
+  // `field` is a path: ['inner'] for a field of the struct itself, ['inner', 'xs'] for a field of a
+  // nested struct field. A nested struct's own fields are freed by the same walk, so the reads that
+  // reach them go through the outer field and have to be recognised here.
+  const path = Array.isArray(field) ? field : [field];
   let ok = true, mentions = 0, allowed = 0;
   const seen = new Set();
   const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
-  const isF = (n) => n && n.type === 'Field' && isP(n.object) && n.name === field;
+  const isF = (n) => {
+    let x = n;
+    for (let i = path.length - 1; i >= 0; i--) {
+      if (!x || x.type !== 'Field' || x.name !== path[i]) return false;
+      x = x.object;
+    }
+    return isP(x);
+  };
   const walk = (n, parent) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
@@ -1413,7 +1628,10 @@ function onlyFieldInnerReads(name, field, nodes, methods = VEC_METHODS, borrowCl
       // parent is a Field naming a Vec method; `s.v.len()` arrives the same way.
       const pIsMethod = (p && (p.type === 'MethodCall' || p.type === 'Call') && p.object === n && methods.has(p.name))
         || (p && p.type === 'Field' && methods.has(p.name));
-      if (pIsIndex || pIsMethod) allowed++; else ok = false;
+      // A read one field deeper (`c.inner.xs`) is a mention of the outer field that keeps nothing:
+      // the deeper level has its own entry in the same free list and is judged there.
+      const pIsDeeper = p && p.type === 'Field' && p.object === n;
+      if (pIsIndex || pIsMethod || pIsDeeper) allowed++; else ok = false;
       return;
     }
     if (n.type === 'Closure') { ok = false; return; }
@@ -1483,6 +1701,83 @@ function fieldElementsBuiltHere(name, field, nodes) {
   return ok;
 }
 
+// A tuple binding owns its block; a struct field that received it by copy BORROWS the pointer; the
+// binding frees at the end of the block when the struct that received it does not escape the same
+// block. Written down here because the next person to widen the veto needs it first:
+// `onlyFieldReadsOrDroppedArg` refuses a store into an aggregate because the old block may be
+// visible somewhere else. For a tuple field that visibility is a borrowed pointer into a block this
+// same block still owns, so the free is safe exactly while two things hold - the struct does not
+// escape (a return, a store into another aggregate, a callee that keeps it), and the struct's own
+// free list does not free the field, which would free the block twice. The escape case is the one
+// that turns this from a leak into a use-after-free, so both checks are required, not defensive.
+// tests/leak-tuple/tuple_field_escape.ruu is the case that fails when the first check is removed.
+function tupleStoredOnlyIntoNonEscapingLiteral(g, name, nodes) {
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  // A mention is a Path, not any string: `h.t.0` carries the field name 't' as a string, and a
+  // string match would read every field access on a struct with a field called `t` as a use of the
+  // tuple binding `t`. That is how this rule first read the accumulator line as an escape.
+  const mentions = (n) => {
+    const seen = new Set();
+    const walk = (x) => {
+      if (!x || typeof x !== 'object' || seen.has(x)) return false;
+      seen.add(x);
+      if (Array.isArray(x)) return x.some(walk);
+      if (isP(x)) return true;
+      for (const [k, v] of Object.entries(x)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object' && walk(v)) return true;
+      }
+      return false;
+    };
+    return walk(n);
+  };
+  const list = Array.isArray(nodes) ? nodes.flat() : (nodes ? [nodes] : []);
+  let stored = 0;
+  for (const nd of list) {
+    // the binding's own declaration names it; that is not a use
+    if (nd && nd.type === 'Let' && nd.name === name && !nd.pattern) continue;
+    if (!mentions(nd)) continue;
+    // The one shape this rule adds: a struct literal taking the binding by copy into one field.
+    const lit = (nd && nd.type === 'Let' && !nd.pattern && nd.name && nd.init && nd.init.type === 'StructLit') ? nd : null;
+    const took = lit ? (lit.init.fields ?? []).filter((f) => f && isP(f.value)) : [];
+    if (took.length === 1) {
+      // A statement that both stores the binding into one field and reads it somewhere else needs a
+      // finer answer than this rule gives, so it refuses.
+      if ((lit.init.fields ?? []).some((f) => f !== took[0] && mentions(f))) return false;
+      // The struct escapes when a LATER statement uses it in a way that is not a field read: a
+      // return, a store into another aggregate, a callee that keeps it. Its own declaration names
+      // it, so the declaration is not part of the question.
+      const later = list.filter((x) => x !== lit && !(x && x.type === 'Let' && x.name === lit.name && !x.pattern));
+      const usesOfStruct = later.filter((x) => {
+        const seen = new Set();
+        const walk = (y) => {
+          if (!y || typeof y !== 'object' || seen.has(y)) return false;
+          seen.add(y);
+          if (Array.isArray(y)) return y.some(walk);
+          if (y.type === 'Path' && y.segments && y.segments.length === 1 && y.segments[0] === lit.name) return true;
+          for (const [k, v] of Object.entries(y)) {
+            if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+            if (v && typeof v === 'object' && walk(v)) return true;
+          }
+          return false;
+        };
+        return walk(x);
+      });
+      if (usesOfStruct.length && !onlyFieldReadsOrDroppedArg(g, lit.name, usesOfStruct, null, null)) return false;
+      // The struct must not free the field either, or the block is freed twice.
+      const idx = (lit.init.fields ?? []).indexOf(took[0]);
+      const frees = ownedStructFieldFrees(g, lit.init.ty?.name, lit.init.fields, lit.name, list, null);
+      if (frees.some((f) => f.index === idx)) return false;
+      stored++;
+      continue;
+    }
+    if (took.length > 1) return false;
+    if (onlyFieldReadsOrDroppedArg(g, name, [nd], null, null)) continue;
+    return false;
+  }
+  return stored > 0;
+}
+
 function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared, proofBacked = false) {
   let info;
   try { info = g.structInfo(tyName); } catch { return []; }
@@ -1522,7 +1817,11 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // non-scalar element type), so it is asked here rather than reimplemented. Without it the
       // literal path refused every Vec field built by push and freed nothing at all: the same
       // struct with a call in the middle leaked 536 B an iteration less than this one.
-      if (!isFreshVecNewInit(src) && !proofBacked && !(src.type === 'Path' && freshFieldValue(g, src, 0))) return;
+      // A Vec MOVED into the field: the checker refuses any later read of the source (E0700), so the
+      // binding gave the block up and the field is the only owner left. A Vec copied into the field
+      // is a different block and stays out of this rule, which is what freshFieldValue decides.
+      const movedIn = src.type === 'Path';
+      if (!isFreshVecNewInit(src) && !proofBacked && !movedIn && !(src.type === 'Path' && freshFieldValue(g, src, 0))) return;
       // A Vec of structs whose elements own array fields: the element block is not the whole value,
       // so the field needs the element-fields free. The proof has to be stronger than for a Vec of
       // scalars, because an element built somewhere else would have its fields freed here: the field
@@ -1587,6 +1886,17 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       if (!src || src.type !== 'Path' || !Array.isArray(src.segments) || src.segments.length !== 1) return;
       if (usesNameAsPath(nodes, src.segments[0])) return;
       out.push({ index, kind: 'closure' });
+      return;
+    }
+    // A tuple is a block of its own, allocated where the literal that built it was written. A tuple
+    // LITERAL in the field is therefore this block's to free, and the struct's own free did not
+    // reach it: the fixture read 1.00 block / 16.00 B per iteration at edc66974. A tuple arriving
+    // as a path is a borrowed pointer into a block a binding still owns, so it is NOT freed here -
+    // that free belongs to the binding, and freeing it from both places is a double free.
+    if (t && t.k === 'tuple') {
+      if (!Array.isArray(t.elems) || !t.elems.length) return;
+      if (!t.elems.every((e) => e && (e.k === 'prim' || e.k === 'enum'))) return;
+      if (src.type === 'TupleLit') out.push({ index, kind: 'tuple' });
       return;
     }
     // A string field the block itself filled: one predicate decides both the veto above and this
@@ -1677,26 +1987,29 @@ function onlyOwnedStoresAndFieldReads(g, name, tyName, nodes) {
   return ok;
 }
 
-function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared) {
+function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared, prefix = []) {
   let info;
   try { info = g.structInfo(tyName); } catch { return []; }
   const out = [];
   info.fields.forEach((field, index) => {
     const t = field.ty;
     const rendered = String(typeName(t) ?? t?.name ?? '');
+    const here = [...prefix, field.name];
     const vm = /^Vec<(.+)>$/.exec(rendered);
     if (vm) {
       const inner = vm[1].trim();
       const innerIsVec = /^Vec</.test(inner);
       if (innerIsVec ? !/^Vec<[^<>]+>$/.test(inner) : !VEC_ELEM_SCALARS.has(inner)) return;
       const methods = innerIsVec ? new Set(['len', 'is_empty']) : VEC_METHODS;
-      if (!onlyFieldInnerReads(name, field.name, nodes, methods, borrowCleared)) return;
+      if (!onlyFieldInnerReads(name, here, nodes, methods, borrowCleared)) return;
       out.push({ index, kind: innerIsVec ? 'deep' : 'vec' });
       return;
     }
     if (t && t.k === 'named' && t.kind === 'struct') {
-      if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
-      out.push({ index, kind: 'struct', sub: ownedStructFieldFreesFromType(g, t.name, name, nodes, borrowCleared) });
+      if (!onlyFieldInnerReads(name, here, nodes, VEC_METHODS, borrowCleared)) return;
+      // The nested struct's own owned fields are read through this field (`c.inner.xs`), so the
+      // recursion carries the path rather than looking for `c.xs`, which nothing mentions.
+      out.push({ index, kind: 'struct', sub: ownedStructFieldFreesFromType(g, t.name, name, nodes, borrowCleared, here) });
       return;
     }
     // An array field is one block of its own, and every copy of the struct owns its own: the
@@ -1705,7 +2018,7 @@ function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared) {
     // the block it sits in. The read guard is the Vec one: the field may be indexed or passed to a
     // Vec method, and handing the whole array out vetoes, because then the block is somebody else's.
     if (t && t.k === 'array' && t.elem && (t.elem.k === 'prim' || t.elem.k === 'enum')) {
-      if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
+      if (!onlyFieldInnerReads(name, here, nodes, VEC_METHODS, borrowCleared)) return;
       out.push({ index, kind: 'struct' });
       return;
     }
@@ -2208,6 +2521,46 @@ function freshClosureReturn(g, node, depth = 0) {
   return true;
 }
 
+// A callee that returns a read out of one of its own parameters hands the caller a copy: the read
+// is from a place that outlives the call, so the return path deep-clones it (retValue's maybeClone
+// on an aliased aggregate). That copy belongs to the caller, so a binding that takes it releases it
+// at the end of its block. Every return must be such a read, and no return may hand back a parameter
+// itself - that is passthroughParamReturn, the caller's own block, which must not be freed twice.
+function clonedAggReturn(g, fnDecl) {
+  if (!fnDecl || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return null;
+  const sig = g.fnTypes?.get(fnDecl.name);
+  const retTy = sig?.ret?.ty;
+  if (!retTy || retTy.k !== 'named' || retTy.kind !== 'struct' || isVecTy(retTy)) return null;
+  const params = new Set((fnDecl.params ?? []).map((p) => p && p.name).filter(Boolean));
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Return') { rets.push(n); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (!rets.length) return null;
+  for (const r of rets) {
+    let v = r.value;
+    while (v && (v.type === 'Paren')) v = v.expr;
+    if (!v) return null;
+    if (!['Index', 'Field'].includes(v.type) && !(v.type === 'Unary' && v.op === '*')) return null;
+    let root = v.type === 'Unary' ? v.operand : v.object;
+    while (root && ['Index', 'Field', 'Paren'].includes(root.type)) root = root.object ?? root.expr;
+    if (!root || root.type !== 'Path' || root.segments?.length !== 1 || !params.has(root.segments[0])) return null;
+  }
+  return { tyName: retTy.name };
+}
+
 // A callee that hands back a by-value struct parameter unchanged returns the block the CALLER
 // allocated for that argument: the call site copied the value (or moved it), the callee owns it for
 // the call, and `return p` gives that same ownership back. That is a fourth fresh shape, and it is
@@ -2299,6 +2652,77 @@ function paramOnlyRead(g, fnDecl, name) {
   };
   walk(fnDecl.body);
   return ok;
+}
+
+// A string PARAMETER the callee never keeps: read through len, print, a comparison or a concat, or
+// handed to another callee that does not keep it either. The checker treats a string argument as a
+// borrow - a caller may read its own string after the call - so the caller still owns the block and
+// is the side that must free it. This proof is what makes that free safe: if the callee stores the
+// parameter into an aggregate, returns it, captures it or passes it to a callee that keeps it, the
+// answer is no and the caller keeps leaking, which is the safe direction.
+function stringParamNotKept(g, fnDecl, name) {
+  let ok = true;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') { ok = false; return; }
+    if (n.type === 'Return') { if (isP(n.value)) { ok = false; return; } walk(n.value); return; }
+    if (n.type === 'Borrow') { ok = false; return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 && Array.isArray(n.args)) {
+      const cn = n.callee.segments[0];
+      const sig = g.fnTypes?.get(cn);
+      n.args.forEach((a, i) => {
+        if (!isP(a)) return;
+        if (cn === 'print' || cn === 'len') return;
+        if (!(sig && sig.borrowParams && sig.borrowParams.has(i))) ok = false;
+      });
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'callee' || k === 'ty' || k === 'resolved') continue;
+        if (Array.isArray(v)) { for (const x of v) if (!isP(x)) walk(x); continue; } // the bare name was judged above
+        if (v && typeof v === 'object') walk(v);
+      }
+      return;
+    }
+    if (isP(n)) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  return ok;
+}
+
+// Every way out of the callee hands back a tuple block it built itself, so a binding that takes the
+// result can take that block instead of cloning it. Without this the callee's block is orphaned on
+// every call, and it is the second of the two blocks a returned tuple leaked: measured at 2 blocks
+// / 32 B per iteration, one from the callee and one from the clone at the binding.
+function freshTupleReturn(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return false;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's returns are its own
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  // A function whose last statement is its value has no Return node; the block's tail is the exit.
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
+  if (!rets.length) return false;
+  return rets.every((r) => !!r && r.type === 'TupleLit');
 }
 
 function freshStructReturn(g, fnDecl, depth = 0) {
@@ -2414,7 +2838,20 @@ function freshVecReturn(g, fnDecl, depth = 0) {
     if (r && r.type === 'Path' && r.segments?.length === 1) {
       t = freshVecLocal(g, fnDecl, r.segments[0]);
     } else if (r && r.type === 'Call' && r.callee?.type === 'Path' && Array.isArray(r.callee.segments)) {
-      t = freshVecReturn(g, g.fnByName?.get(r.callee.segments.join('::')), depth + 1);
+      const seg = r.callee.segments;
+      // `Vec::new()` AND `Vec::from([...])` BUILD THE VEC IN THE RETURN EXPRESSION, which is the
+      // freshest case there is and the one this proof did not know. It accepted a local built by
+      // Vec::new() (freshVecLocal) and a call to another proven function, so a helper that returned a
+      // literal-built Vec had no proof at all: the caller bound it, read it, and never freed the header
+      // or the buffer - 2.00 blocks / 48.0 B per iteration on all three caller shapes. The argument is
+      // restricted to an ARRAY LITERAL on purpose: `Vec::from(v)` on an existing Vec may share v's
+      // buffer, and freeing the result would then free a block the caller's argument still owns.
+      if (seg.length === 2 && seg[0] === 'Vec'
+        && (seg[1] === 'new' || (seg[1] === 'from' && r.args?.[0]?.type === 'ArrayLit'))) {
+        t = 'vec';
+      } else {
+        t = freshVecReturn(g, g.fnByName?.get(seg.join('::')), depth + 1);
+      }
     }
     if (!t) return null;
     if (ty === null) ty = t;
@@ -2612,7 +3049,16 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
   return ok && seen > 0;
 }
 
-function onlyPlainReads(name, nodes) {
+// Natives that read a string and hand back a NUMBER: the block they read cannot leave the frame
+// through them, so a local read only through one of these may still be freed at scope end. This is a
+// list and not a wildcard on purpose - string::trim, string::to_upper, string::slice and their
+// relatives return a string, and freeing the source under one of them is a use-after-free waiting for
+// the day the result is a view rather than a copy. The two names here are the ones the same pass
+// already treats as reads at the READ_CALLS site, so the file does not hold two opinions about
+// string::byte_len.
+const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len', 'binary::len', 'binary::byte_len']);
+
+function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
   const isS = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
@@ -2623,6 +3069,13 @@ function onlyPlainReads(name, nodes) {
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    else if (argOk && n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 && Array.isArray(n.args)) {
+      // A string handed to a callee that does not keep it is a borrow, not a transfer: the caller
+      // still owns the block, so the mention is a plain read and the scope-end free stays.
+      n.args.forEach((a, i) => { if (isS(a) && argOk(n.callee.segments[0], i)) allowed++; });
+    }
+    else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+      && STRING_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
     else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
@@ -2791,15 +3244,12 @@ export function parseShownType(name, isStruct = () => false, isEnum = () => fals
 // source itself (RUU_RT_C below): every `char*` function whose every `return` is `std_res(...)`,
 // `std_ok_*(...)` or `std_err*(...)`. Regenerate with compiler/backend/fresh-result-natives.mjs;
 // a native that is not on this list keeps its leak, which is the safe direction.
+// Every name here is a native a Ruu call can actually name (STD_NATIVES routes to it) AND a function
+// whose every return path builds a new Result block. Both halves are checked by
+// compiler/backend/fresh-result-natives.mjs; the 28 names that failed the first half - helpers and
+// macros like std_err, std_ok_ptr and fs_getcwd, which no native maps to - were removed rather than
+// left in as claims nothing could ever consult.
 const FRESH_RESULT_NATIVES = new Set([
-  'ffi_err2',
-  'fs_errv',
-  'fs_getcwd',
-  'fs_unit',
-  'js_stringify',
-  'js_wrong',
-  'net_err',
-  'process_err2',
   'ruu_std_abs_int',
   'ruu_std_bin_b64_decode',
   'ruu_std_bin_get',
@@ -2810,14 +3260,6 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_bin_u64_from_be',
   'ruu_std_bin_xor',
   'ruu_std_clamp_int',
-  'ruu_std_core_bad_arg',
-  'ruu_std_core_err',
-  'ruu_std_core_ok_f',
-  'ruu_std_core_ok_f_i',
-  'ruu_std_core_ok_f_u',
-  'ruu_std_core_ok_i64',
-  'ruu_std_core_to_int_f',
-  'ruu_std_core_to_int_u',
   'ruu_std_dec_trunc',
   'ruu_std_div_rem',
   'ruu_std_ffi_call_f64',
@@ -2842,21 +3284,28 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_testing_fail',
   'ruu_std_time_add_millis',
   'ruu_std_time_days_in_month',
+  'ruu_std_rand_int_in',
+  'ruu_std_rand_pick',
+  'ruu_std_str_insert',
+  'ruu_std_str_remove',
   'ruu_std_vec_get',
   'ruu_std_vec_slice',
   'ruu_std_vec_sum_int',
-  'std_bad_mode',
-  'std_div_q',
-  'std_div_r',
-  'std_err',
-  'std_err_fmt',
-  'std_ok_i64',
-  'std_ok_pair',
-  'std_ok_ptr',
-  't_bad_format',
-  't_range_err',
-  'tst_fail',
-  'tst_ok',
+]);
+// The same rule for a bytes block: a `char*` native whose EVERY return builds a new bin block
+// (bin_from / bin_new / crypto_block) hands its caller a block nobody else holds, so the caller's
+// binding may free it at scope end. Derived by compiler/backend/fresh-result-natives.mjs, which diffs
+// this table against the runtime source and reports every difference by name. Four entries, not every
+// allocating bytes builtin: a native that builds its block in a local and returns the local is not
+// derived, and that under-approximation is deliberate - an unmarked fresh native leaks, a wrongly
+// marked one is freed twice. The natives outside it are bin_concat, bin_copy, bin_xor, hex_encode,
+// base64_encode and base64_decode: each builds its block in a local and returns the local, which the
+// derivation cannot see. They stay leaks until a helper-return rule exists.
+const FRESH_BYTES_NATIVES = new Set([
+  'ruu_std_bin_from_utf8',
+  'ruu_std_bin_u32_be',
+  'ruu_std_bin_u64_be',
+  'ruu_std_bin_u8',
 ]);
 
 const STD_NATIVES = {
@@ -2912,6 +3361,11 @@ const STD_NATIVES = {
   'fs::is_dir': { c: 'ruu_std_fs_is_dir', args: ['ptr'], ret: 'bool' },
   'fs::size': { c: 'ruu_std_fs_size', args: ['ptr'], ret: 'ptr' },
   'fs::list_dir': { c: 'ruu_std_fs_list_dir', args: ['ptr'], ret: 'ptr' },
+  'fs::entry_kind': { c: 'ruu_std_fs_entry_kind', args: ['ptr'], ret: 'ptr' },
+  'fs::read_link': { c: 'ruu_std_fs_read_link', args: ['ptr'], ret: 'ptr' },
+  'fs::temp_cleanup': { c: 'ruu_std_fs_temp_cleanup', args: [], ret: 'ptr' },
+  'fs::temp_dir': { c: 'ruu_std_fs_temp_dir', args: [], ret: 'ptr' },
+  'fs::temp_file': { c: 'ruu_std_fs_temp_file', args: ['ptr'], ret: 'ptr' },
   'fs::create_dir': { c: 'ruu_std_fs_create_dir', args: ['ptr'], ret: 'ptr' },
   'fs::create_dir_all': { c: 'ruu_std_fs_create_dir_all', args: ['ptr'], ret: 'ptr' },
   'fs::remove_file': { c: 'ruu_std_fs_remove_file', args: ['ptr'], ret: 'ptr' },
@@ -3146,6 +3600,52 @@ const STD_NATIVES = {
   'sql::changes': { c: 'ruu_std_sql_changes', args: ['i64'], ret: 'ptr' },
   'sql::last_insert_id': { c: 'ruu_std_sql_last_insert_id', args: ['i64'], ret: 'ptr' },
   'sql::libversion': { c: 'ruu_std_sql_libversion', args: [], ret: 'ptr' },
+
+  // ---- mz:: compression and zip archives (vendored miniz; host, android and wasm) ----
+  // The engine under compiler/stdruu/zip.ruu: bytes in, bytes out; level 0-10 (0 stores, 6 the
+  // default). gunzip reads gzip OR zlib.
+  'mz::gzip': { c: 'ruu_std_zip_gzip', args: ['ptr', 'i64'], ret: 'ptr' },
+  'mz::gunzip': { c: 'ruu_std_zip_gunzip', args: ['ptr'], ret: 'ptr' },
+  'mz::zlib': { c: 'ruu_std_zip_zlib', args: ['ptr', 'i64'], ret: 'ptr' },
+  'mz::deflate': { c: 'ruu_std_zip_deflate', args: ['ptr', 'i64'], ret: 'ptr' },
+  'mz::inflate': { c: 'ruu_std_zip_inflate', args: ['ptr'], ret: 'ptr' },
+  'mz::open': { c: 'ruu_std_zip_open', args: ['ptr'], ret: 'ptr' },
+  'mz::count': { c: 'ruu_std_zip_count', args: ['i64'], ret: 'i64' },
+  'mz::name': { c: 'ruu_std_zip_name', args: ['i64', 'i64'], ret: 'ptr' },
+  'mz::size': { c: 'ruu_std_zip_size', args: ['i64', 'i64'], ret: 'i64' },
+  'mz::find': { c: 'ruu_std_zip_find', args: ['i64', 'ptr'], ret: 'i64' },
+  'mz::read': { c: 'ruu_std_zip_read', args: ['i64', 'i64'], ret: 'ptr' },
+  'mz::close': { c: 'ruu_std_zip_close', args: ['i64'], ret: 'i64' },
+  'mz::create': { c: 'ruu_std_zip_create', args: [], ret: 'ptr' },
+  'mz::add': { c: 'ruu_std_zip_add', args: ['i64', 'ptr', 'ptr'], ret: 'ptr' },
+  'mz::finish': { c: 'ruu_std_zip_finish', args: ['i64'], ret: 'ptr' },
+  'mz::abort': { c: 'ruu_std_zip_abort', args: ['i64'], ret: 'i64' },
+
+  // ---- rx:: regular expressions (vendored PCRE2; host, android and wasm) ----
+  // A compiled pattern is a handle; a match stores its spans on the handle and the group accessors
+  // read them. opts is a bitmask: 1 case-insensitive, 2 multiline, 4 dot matches newline,
+  // 8 extended (whitespace ignored). Spans are BYTE offsets into the subject.
+  'rx::compile': { c: 'ruu_std_rx_compile', args: ['ptr', 'i64'], ret: 'ptr' },
+  'rx::match': { c: 'ruu_std_rx_match', args: ['i64', 'ptr', 'i64'], ret: 'ptr' },
+  'rx::groups': { c: 'ruu_std_rx_groups', args: ['i64'], ret: 'i64' },
+  'rx::start': { c: 'ruu_std_rx_start', args: ['i64', 'i64'], ret: 'i64' },
+  'rx::end': { c: 'ruu_std_rx_end', args: ['i64', 'i64'], ret: 'i64' },
+  'rx::name_index': { c: 'ruu_std_rx_name_index', args: ['i64', 'ptr'], ret: 'i64' },
+  'rx::free': { c: 'ruu_std_rx_free', args: ['i64'], ret: 'i64' },
+
+  // ---- sdl:: window and video (vendored SDL3; HOST ONLY) ----
+  // The engine under compiler/stdruu/sdl.ruu. There is no Android or wasm configuration for this
+  // vendor: SDL3's browser target is Emscripten rather than wasi, and its Android build expects the
+  // NDK, so a cross target gets the sentence from requireVendor rather than a half-built archive.
+  // Strings are owned copies: SDL's own storage outlives no call, and the driver list is static
+  // inside SDL but a caller may hold one across a quit.
+  'sdl3::init': { c: 'ruu_std_sdl_init', args: [], ret: 'i64' },
+  'sdl3::quit': { c: 'ruu_std_sdl_quit', args: [], ret: 'i64' },
+  'sdl3::driver_count': { c: 'ruu_std_sdl_driver_count', args: [], ret: 'i64' },
+  'sdl3::driver_name': { c: 'ruu_std_sdl_driver_name', args: ['i64'], ret: 'ptr' },
+  'sdl3::current': { c: 'ruu_std_sdl_current', args: [], ret: 'ptr' },
+  'sdl3::version': { c: 'ruu_std_sdl_version', args: [], ret: 'ptr' },
+  'sdl3::error': { c: 'ruu_std_sdl_error', args: [], ret: 'ptr' },
   'crypto::prove': { c: 'ruu_std_crypto_prove', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr', loc: true },
   'crypto::verify_proof': { c: 'ruu_std_crypto_verify_proof', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
   'crypto::verified_payload': { c: 'ruu_std_crypto_verified_payload', args: ['ptr'], ret: 'ptr' },
@@ -3191,6 +3691,10 @@ const STD_NATIVES = {
   'os::exit': { c: 'ruu_std_os_exit', args: ['i64'], ret: 'void' },
   'os::sleep': { c: 'ruu_std_os_sleep', args: ['i64'], ret: 'void' },
   'os::platform': { c: 'ruu_std_os_platform', args: [], ret: 'ptr' },
+  'os::cwd': { c: 'ruu_std_os_cwd', args: [], ret: 'ptr' },
+  'os::home_dir': { c: 'ruu_std_os_home_dir', args: [], ret: 'ptr' },
+  'os::cpu_count': { c: 'ruu_std_os_cpu_count', args: [], ret: 'i64' },
+  'os::monotonic_ms': { c: 'ruu_std_os_monotonic_ms', args: [], ret: 'i64' },
   'process::run': { c: 'ruu_std_process_run', args: ['ptr'], ret: 'ptr', loc: true },
   'process::spawn': { c: 'ruu_std_process_spawn', args: ['ptr'], ret: 'ptr', loc: true },
   'ffi::open': { c: 'ruu_std_ffi_open', args: ['ptr'], ret: 'ptr' },
@@ -3223,6 +3727,10 @@ const STD_NATIVES = {
   'string::ends_with': { c: 'ruu_std_str_ends_with', args: ['ptr', 'ptr'], ret: 'bool' },
   'string::is_empty': { c: 'ruu_std_str_is_empty', args: ['ptr'], ret: 'bool' },
   'string::char_len': { c: 'ruu_rt_len', args: ['ptr'], ret: 'i64' },
+  // Non-cryptographic content hash: table keys and cheap comparison, never security, and not
+  // stable across releases - the algorithm may change without notice, which is why the name says
+  // what it is for rather than which function it is.
+  'string::hash': { c: 'ruu_std_str_hash', args: ['ptr', 'i64'], ret: 'i64' },
   'string::byte_len': { c: 'ruu_std_str_byte_len', args: ['ptr'], ret: 'i64' },
   'string::count': { c: 'ruu_std_str_count', args: ['ptr', 'ptr'], ret: 'i64' },
   'string::trim': { c: 'ruu_std_str_trim', args: ['ptr'], ret: 'ptr' },
@@ -3340,50 +3848,279 @@ export default {
 // own counter, bumped just before the call, and print the totals from a global destructor. It
 // answers "which allocation site runs four million times" from the IR itself, with no symbol
 // table, no sampler and no change to the runtime ABI - so it needs no android or wasm branch.
-const SITES_RT_C = String.raw`
-// Diagnostic only (RUU_SITE_INSTR): live blocks per emitted allocation site. Nothing allocates
+const SITES_RT_C = String.raw`// Diagnostic only (RUU_SITE_INSTR): live blocks per emitted allocation site. Nothing allocates
 // through here; the instrumented IR calls note() with the block a site just returned and drop()
 // before every free, so the exit dump is the survivor count per site - the number a sampler
 // cannot give, because a sample cannot tell an allocation that is later freed from one that is not.
+//
+// THE TABLE GROWS AND THE LIVE COLUMN IS A SUM OF COUNTERS. Both are fixes to a table that answered
+// confidently and wrongly twice. First it had a fixed capacity and dropped every insert past it: on
+// the device it lost 617,061 blocks and printed a live column that under-counted without saying which
+// site it belonged to. Then live was recomputed by walking the survivor table on every dump, so one
+// dropped insert corrupted the whole column, and a program that asked for the table and then exited
+// printed the sum of two walks. Now:
+//   - open addressing with no fixed probe chain: a lookup walks until it finds the block or an empty
+//     slot, so capacity is the only limit and there is no chain length to fall off;
+//   - the table doubles when it is three quarters full and rehashes into the new one in place, so a
+//     running program cannot fill it;
+//   - live[] is a counter incremented on insert and decremented on drop, so a block the table could
+//     not record costs its own site one count and cannot move any other site's number;
+//   - the table's own memory is not the program's: it is malloc'd here, not through the instrumented
+//     allocator, and its resident cost is printed with the table so a reader can take it back out;
+//   - if it cannot grow, that is a named error and a non-zero exit, because from that moment every
+//     live number is a lower bound with no way to say which site it belongs to.
+#ifdef RUU_ANDROID
+extern int __android_log_write(int prio, const char *tag, const char *text);
+#else
 #include <stdio.h>
 #include <stdlib.h>
-#define RUUS_CAP (1u<<21)
+#endif
+extern void *malloc(unsigned long);
+extern void free(void *);
+extern void _exit(int);
+// The device path writes the table to a file, so this unit needs the C library's file calls. They are declared
+// here rather than included, in the same style as malloc and free above, because the Android translation unit
+// this block lands in has no stdio.h or stdlib.h: the first version of the file write did not compile for
+// aarch64-linux-android - "call to undeclared function 'getenv'" and three more like it - and the whole probe
+// suite went red behind it with no APK built. A host build has both headers and takes its declarations from
+// them, which is why the same code compiled on the host and failed on the device target.
+#ifdef RUU_ANDROID
+extern char *getenv(const char *);
+extern int snprintf(char *, unsigned long, const char *, ...);
+extern void *fopen(const char *, const char *);
+extern unsigned long fwrite(const void *, unsigned long, unsigned long, void *);
+extern int fclose(void *);
+#endif
+
 #define RUUS_SITES 8192
-static struct { void *p; int id; } ruus_tab[RUUS_CAP];
+#define RUUS_INIT_CAP (1u<<16)
+typedef struct { void *p; int id; } ruus_ent;
+static ruus_ent *ruus_tab;
+static unsigned ruus_cap;
+static unsigned ruus_used, ruus_tombs;
 static unsigned long long ruus_cnt[RUUS_SITES], ruus_live[RUUS_SITES];
+static unsigned long long ruus_lost, ruus_grows, ruus_tab_bytes, ruus_drop_missed;
+
 void ruu_site_drop(void *p);
+// The table frees its own old buffer with the real free, not the wrapped one: the wrapped free reports
+// the block to ruu_site_drop, which would count the instrument's own table as a program block the
+// table never recorded. Three doublings read as three missed drops on the first run of the growth
+// test, which is how this was found.
+extern void __real_free(void *);
+
+static char *ruus_puts(char *o, const char *s) { while (*s) *o++ = *s++; return o; }
+static char *ruus_put_u64(char *o, unsigned long long v) {
+  char t[24]; int n = 0;
+  do { t[n++] = (char)('0' + (int)(v % 10u)); v /= 10u; } while (v);
+  while (n) *o++ = t[--n];
+  return o;
+}
+
+// Where the table goes. An Android app has no stderr: the process's fd 2 is not the log, so a line
+// written there on a device is discarded and the run looks like an instrument that printed nothing.
+// RUU_ANDROID builds go through the same call the runtime's own print uses, so the table lands in
+// logcat beside the program's lines.
+#ifdef RUU_ANDROID
+#define RUUS_EMIT(line) __android_log_write(4, "ruu", (line))
+#else
+#define RUUS_EMIT(line) fputs((line), stderr)
+#endif
+
+static unsigned ruus_slot(void *p, unsigned cap) {
+  return (unsigned)(((unsigned long)p >> 4) * 2654435761u) & (cap - 1);
+}
+
+// A named error and a non-zero exit: the survivor table could not be grown, so every live number from
+// here on is a lower bound and no site can be pointed at. Printing a number anyway is the failure this
+// whole instrument exists to stop.
+static void ruus_cannot_grow(unsigned ncap) {
+  char line[160];
+  char *o = ruus_puts(line, "SITEINSTR grow-failed cap=");
+  o = ruus_put_u64(o, (unsigned long long)ncap);
+  o = ruus_puts(o, " entries=");
+  o = ruus_put_u64(o, (unsigned long long)ruus_used);
+  o = ruus_puts(o, ": the survivor table could not be grown, so the live column is a lower bound\n");
+  *o = 0;
+  RUUS_EMIT(line);
+  _exit(3);
+}
+
+static int ruus_grow(void) {
+  unsigned ncap = ruus_cap ? ruus_cap * 2 : RUUS_INIT_CAP;
+  if (ncap < ruus_cap || ncap == 0) ruus_cannot_grow(ncap);
+  ruus_ent *nt = (ruus_ent *)malloc((unsigned long)ncap * sizeof(ruus_ent));
+  if (!nt) ruus_cannot_grow(ncap);
+  for (unsigned i = 0; i < ncap; i++) { nt[i].p = 0; nt[i].id = 0; }
+  for (unsigned i = 0; i < ruus_cap; i++) if (ruus_tab[i].p) {
+    unsigned j = ruus_slot(ruus_tab[i].p, ncap);
+    while (nt[j].p) j = (j + 1) & (ncap - 1);
+    nt[j].p = ruus_tab[i].p;
+    nt[j].id = ruus_tab[i].id;
+  }
+  if (ruus_tab) __real_free(ruus_tab);
+  ruus_tab = nt;
+  ruus_cap = ncap;
+  ruus_tombs = 0;
+  ruus_grows++;
+  ruus_tab_bytes = (unsigned long long)ncap * sizeof(ruus_ent);
+  return 1;
+}
+
 void ruu_site_note(void *p, long long id) {
   if (!p || id < 0 || id >= RUUS_SITES) return;
+  if (!ruus_tab) ruus_grow();
+  // Three quarters full, counting tombstones: above that the probe chains run long and the next
+  // insert is the one that would have to fail. Growing here is what makes "the table was full" a
+  // thing that cannot happen to a running program.
+  if ((ruus_used + ruus_tombs + 1) * 4 > ruus_cap * 3) ruus_grow();
   ruus_cnt[id]++;
-  unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
-  for (unsigned i = 0; i < 4096; i++) {
-    unsigned j = (h + i) & (RUUS_CAP - 1);
-    if (ruus_tab[j].p == p) return;
-    if (!ruus_tab[j].p) { ruus_tab[j].p = p; ruus_tab[j].id = (int)id; return; }
+  unsigned i = ruus_slot(p, ruus_cap), first_tomb = ~0u;
+  for (unsigned n = 0; n < ruus_cap; n++) {
+    ruus_ent *e = &ruus_tab[i];
+    if (!e->p) {
+      if (e->id == -1) {
+        if (first_tomb == ~0u) first_tomb = i;
+      } else {
+        unsigned at = (first_tomb != ~0u) ? first_tomb : i;
+        if (first_tomb != ~0u) ruus_tombs--;
+        ruus_tab[at].p = p;
+        ruus_tab[at].id = (int)id;
+        ruus_used++;
+        ruus_live[id]++;
+        return;
+      }
+    } else if (e->p == p) {
+      // The same block handed back twice without a drop: count the allocation, keep one survivor.
+      ruus_live[id]++;
+      return;
+    }
+    i = (i + 1) & (ruus_cap - 1);
   }
+  ruus_lost++;
 }
-// The runtime frees blocks inside its own C (a Vec that grows frees its old buffer), so the IR
-// alone cannot see every free. free() is defined here to drop the block first: the executable's
-// symbol wins for every object in the link, so the runtime's own frees are counted too.
+
+// The runtime frees blocks inside its own C (a Vec that grows frees its old buffer), so the IR alone
+// cannot see every free. free() is defined here to drop the block first: the executable's symbol wins
+// for every object in the link, so the runtime's own frees are counted too.
 extern void __real_free(void *);
 extern void *__real_realloc(void *, unsigned long);
 void __wrap_free(void *p) { ruu_site_drop(p); __real_free(p); }
 void *__wrap_realloc(void *p, unsigned long n) { ruu_site_drop(p); return __real_realloc(p, n); }
 
 void ruu_site_drop(void *p) {
-  if (!p) return;
-  unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
-  for (unsigned i = 0; i < 4096; i++) {
-    unsigned j = (h + i) & (RUUS_CAP - 1);
-    if (ruus_tab[j].p == p) { ruus_tab[j].p = 0; return; }
-    if (!ruus_tab[j].p) return;
+  if (!p || !ruus_tab) return;
+  unsigned i = ruus_slot(p, ruus_cap);
+  for (unsigned n = 0; n < ruus_cap; n++) {
+    ruus_ent *e = &ruus_tab[i];
+    if (!e->p) {
+      if (e->id == -1) { i = (i + 1) & (ruus_cap - 1); continue; }
+      ruus_drop_missed++;
+      return;
+    }
+    if (e->p == p) {
+      int id = e->id;
+      e->p = 0;
+      e->id = -1;
+      ruus_tombs++;
+      ruus_used--;
+      if (id >= 0 && id < RUUS_SITES && ruus_live[id]) ruus_live[id]--;
+      return;
+    }
+    i = (i + 1) & (ruus_cap - 1);
+  }
+  ruus_drop_missed++;
+}
+
+// The table is a function, not only a destructor. An Android app is a library inside an activity and
+// cannot exit, so on a device the destructor never runs and the table would never print: the run
+// would read as an instrument that found no sites. The runtime calls this when the program asks for
+// it, through a weak symbol that is null in a build without the instrument.
+void ruu_site_dump(void) {
+  char line[192];
+  // A device has to be told where to put a table of a thousand lines. A burst of logcat writes does not
+  // land: on run 48735432439 the dump wrote 328 lines inside 2 ms and the rest never appeared, so the
+  // terminator was never printed and the step could not tell a slow dump from a lost one. So on a device
+  // the table goes to a file in the app's own directory, which the harness reads as root, and the log gets
+  // a summary line naming that file and the terminator. The file is not a second copy: while it is open
+  // the per-line logcat writes are not made at all, so there is no burst to lose.
+  void *fp = 0;
+  char path[512];
+  path[0] = 0;
+  const char *d = getenv("GFX_DIR");
+  if (d) {
+    snprintf(path, sizeof path, "%s/site-table.txt", d);
+    fp = fopen(path, "w");
+    if (!fp) path[0] = 0;
+  }
+  unsigned long long rows = 0;
+  for (int i = 0; i < RUUS_SITES; i++) if (ruus_cnt[i] || ruus_live[i]) {
+    char *o = ruus_puts(line, "SITELIVE ");
+    o = ruus_put_u64(o, (unsigned long long)i);
+    o = ruus_puts(o, " total=");
+    o = ruus_put_u64(o, ruus_cnt[i]);
+    o = ruus_puts(o, " live=");
+    o = ruus_put_u64(o, ruus_live[i]);
+    o = ruus_puts(o, "\n");
+    *o = 0;
+    if (fp) { fwrite(line, 1, (unsigned long)(o - line), fp); } else { RUUS_EMIT(line); }
+    rows++;
+  }
+  // Printed last, and printed whether or not anything was lost, so a reader can tell a clean table
+  // from a truncated one without knowing what the count should have been. cap, used, grows and
+  // tab_bytes describe the table itself: its memory is the instrument's, not the program's, and it is
+  // stated here so a resident-memory reader can take it back out.
+  char *o = ruus_puts(line, "SITEINSTR lost=");
+  o = ruus_put_u64(o, ruus_lost);
+  o = ruus_puts(o, " cap=");
+  o = ruus_put_u64(o, (unsigned long long)ruus_cap);
+  o = ruus_puts(o, " used=");
+  o = ruus_put_u64(o, (unsigned long long)ruus_used);
+  o = ruus_puts(o, " grows=");
+  o = ruus_put_u64(o, ruus_grows);
+  o = ruus_puts(o, " tab_bytes=");
+  o = ruus_put_u64(o, ruus_tab_bytes);
+  o = ruus_puts(o, " drop_missed=");
+  o = ruus_put_u64(o, ruus_drop_missed);
+  o = ruus_puts(o, ruus_lost ? " UNRELIABLE: the survivor table lost inserts, so the live column under-counts" : "");
+  o = ruus_puts(o, "\n");
+  *o = 0;
+  if (fp) { fwrite(line, 1, (unsigned long)(o - line), fp); fclose(fp); }
+  RUUS_EMIT(line);
+  // Where the table went and how many rows it has, so a reader of the log knows both without counting.
+  if (path[0]) {
+    char *q = ruus_puts(line, "SITEINSTR table rows=");
+    q = ruus_put_u64(q, rows);
+    q = ruus_puts(q, " path=");
+    q = ruus_puts(q, path);
+    q = ruus_puts(q, "\n");
+    *q = 0;
+    RUUS_EMIT(line);
   }
 }
-__attribute__((destructor)) static void ruu_site_report(void) {
-  for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p) ruus_live[ruus_tab[i].id]++;
-  for (int i = 0; i < RUUS_SITES; i++)
-    if (ruus_cnt[i] || ruus_live[i]) fprintf(stderr, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
+
+__attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump(); }
+
+// The runtime asks for the dump through this pointer. It is set here, in a constructor, because a
+// weak symbol reference is not reliable across every link this tree produces: it resolved to null on
+// the Android link, and the device run asked for a table that nothing answered.
+extern void (*ruu_site_hook)(void);
+__attribute__((constructor)) static void ruu_site_install(void) {
+  char line[160];
+  ruu_site_hook = ruu_site_dump;
+  if (!ruus_tab) ruus_grow();
+  // Say it is alive before it reports anything. Three device runs in a row produced a clean-looking
+  // empty table - stderr not visible on Android, a destructor a killed app never runs, a weak symbol
+  // that resolved to null - and each took a dispatch to diagnose. One line at startup makes that a
+  // glance.
+  char *o = ruus_puts(line, "SITEINSTR installed cap=");
+  o = ruus_put_u64(o, (unsigned long long)ruus_cap);
+  o = ruus_puts(o, " sites_max=");
+  o = ruus_put_u64(o, (unsigned long long)RUUS_SITES);
+  o = ruus_puts(o, "\n");
+  *o = 0;
+  RUUS_EMIT(line);
 }
+
 `;
 
 function instrumentSites(ll) {
@@ -3445,7 +4182,11 @@ function auditFreestandingRun(zig, rt, dir) {
   // Two configurations, because they see different declarations: a plain Android app, and
   // --android-gfx, whose GLES2 block declares its own entry points on top of the bionic ones.
   let n = 0;
-  for (const defs of [['-DRUU_ANDROID'], ['-DRUU_ANDROID', '-DRUU_GFX']]) {
+  // Three configurations: a plain Android app, --android-gfx, and a program that uses zip::. The
+  // third one is not optional politeness: the zip glue is C the phone compiles, and without it in
+  // the audit a miniz header the phone cannot find would only surface as a build failure on the
+  // device build, which is the exact failure this audit exists to move to the host.
+  for (const defs of [['-DRUU_ANDROID'], ['-DRUU_ANDROID', '-DRUU_GFX'], ['-DRUU_ANDROID', '-DRUU_MINIZ'], ['-DRUU_ANDROID', '-DRUU_PCRE2']]) {
     // A throwaway object, not -fsyntax-only: zig's syntax-only mode still insists on providing a
     // libc for an Android target it has none of, while a plain -c compile with -ffreestanding
     // needs none and is the same translation unit.
@@ -3530,12 +4271,15 @@ function auditFreestanding(zig, rt, dir) {
       };
       run(['cc', ...prof.irFlags, '-c', 'program.ll', '-o', 'program.o']);
       const sqlLibs = sqliteLink(null, ll);
+      const minizLibs = minizLink(null, ll);
+      const pcre2Libs = pcre2Link(null, ll);
+      const sdlLibs = sdl3Link(null, ll);
       // The C glue compiles only when the archive links: ruu_rt.o is one object, so its
       // sqlite3_* references would be undefined in a program that never calls sql::.
-      const rtDir = rtCacheDir(zig, ['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrc, includeRoots(RUNTIME_INCLUDE_ROOTS));
+      const rtDir = rtCacheDir(zig, ['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), ...(minizLibs.length ? ['-DRUU_MINIZ'] : []), ...(pcre2Libs.length ? ['-DRUU_PCRE2'] : []), ...(sdlLibs.length ? ['-DRUU_SDL'] : []), '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrc, includeRoots(RUNTIME_INCLUDE_ROOTS));
       const rtObj = join(rtDir, 'ruu_rt.o');
       const rtTmp = join(rtDir, `ruu_rt.${process.pid}.o`);
-      run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), '-c', join(rtDir, 'ruu_rt.c'), '-o', rtTmp]);
+      run(['cc', prof.optFlag, ...prof.cflags, ...RUNTIME_INCLUDES, ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []), ...(minizLibs.length ? ['-DRUU_MINIZ'] : []), ...(pcre2Libs.length ? ['-DRUU_PCRE2'] : []), ...(sdlLibs.length ? ['-DRUU_SDL'] : []), '-c', join(rtDir, 'ruu_rt.c'), '-o', rtTmp]);
       renameSync(rtTmp, rtObj);
       // The object is in place, so this worker is done with the directory: drop the claim that kept
       // eviction away from it. A worker that dies before this line leaves a claim that the eviction
@@ -3560,7 +4304,7 @@ function auditFreestanding(zig, rt, dir) {
         linkedObjects.push(obj);
         return obj;
       });
-      const linkCmd = [textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', rtObj, ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...linkedInputs, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, '-o', 'program'];
+      const linkCmd = [textLibs.length ? 'c++' : 'cc', ...prof.pie, ...prof.ldflags, 'program.o', rtObj, ...(instrSites ? ['ruu_sites.o', '-Wl,--wrap=free', '-Wl,--wrap=realloc'] : []), ...linkedInputs, ...bearsslLink(opts, null, ll), ...stbLink(null), ...textLibs, ...sqlLibs, ...minizLibs, ...pcre2Libs, ...sdlLibs, '-o', 'program'];
       // Say what the flags became, but only for a build that links something: a plain build's link
       // line is the compiler's own business, and printing it on every build is noise that gets
       // filtered out and then stops being read at the moment it matters.
@@ -3576,6 +4320,12 @@ function auditFreestanding(zig, rt, dir) {
           { path: 'program.ll', contents: ll },
           { path: 'program.o', contents: readFileSync(join(dir, 'program.o')) },
           { path: 'program', contents: readFileSync(join(dir, 'program')), mode: 0o755 },
+          // RUU_KEEP_RT=1 keeps the runtime object this build linked, beside program.o and
+          // program.ll. A test that wants to exercise the runtime the compiler emitted has to link
+          // this object: the same source recompiled with flags of the test's own choosing is not
+          // the artifact, and allocation behaviour is exactly what those flags move. The source is
+          // deliberately not kept - it invites exactly that mistake.
+          ...(process.env.RUU_KEEP_RT ? [{ path: 'ruu_rt.o', contents: readFileSync(rtObj) }] : []),
           // The object built from a linked C source ships with the build, beside program.ll and
           // program.o, so what the flags produced can be read off the artifact instead of guessed
           // from the command line.
@@ -3950,7 +4700,7 @@ function vendorArchive(dir, base, target) {
 }
 const BEARSSL_DIR = new URL('./vendor/bearssl/', import.meta.url);
 const BEARSSL_INC = fileURLToPath(new URL('./inc/', BEARSSL_DIR));
-const BEARSSL_SHIM = fileURLToPath(new URL('./shim/', BEARSSL_DIR));
+const BEARSSL_SHIM = fileURLToPath(new URL('../bionic/include/', BEARSSL_DIR));
 // The targets a BearSSL archive actually exists for on this machine, read from the directory rather
 // than written down. Nothing is committed (git ls-files '*.a' is empty), so a fresh clone has none,
 // and a refusal that names a target as a place to go has to name one of these or none at all.
@@ -4172,10 +4922,30 @@ const SQLITE_INC = fileURLToPath(SQLITE_DIR);
 // compile the C the phone compiles, so if its include path could drift from the build's it would keep
 // passing while the build rejected the same file, which is worse than no audit at all. The shim is
 // Android-only, so it is an addition to this list rather than a second list beside it.
-const RUNTIME_INCLUDE_ROOTS = [BEARSSL_INC, SQLITE_INC];
-const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC];
-const ANDROID_RUNTIME_INCLUDE_ROOTS = [...RUNTIME_INCLUDE_ROOTS, BEARSSL_SHIM];
-const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM];
+// Vendored miniz's headers, on the runtime's include path: the zip:: glue includes miniz.h.
+const MINIZ_DIR = new URL('./vendor/miniz/', import.meta.url);
+const MINIZ_INC = fileURLToPath(MINIZ_DIR);
+// Vendored PCRE2 (rx:: regular expressions): the same shape as miniz - one archive per target,
+// linked only when the program names rx::, built on first use into the per-user cache when a
+// checkout has none. The build is PCRE2's documented no-autotools path, so there is no configure
+// step and no generated header: vendor/pcre2 holds config.h, pcre2.h and the character tables as
+// committed files.
+const PCRE2_DIR = new URL('./vendor/pcre2/', import.meta.url);
+const PCRE2_INC = fileURLToPath(PCRE2_DIR);
+// Vendored SDL3 (sdl:: window and video). Host only: the vendor tree has a Linux configuration and
+// no other (README.md in the vendor says why). The headers go on the runtime's include path only
+// when the archive links, because the glue block is #ifdef RUU_SDL.
+const SDL3_DIR = new URL('./vendor/sdl3/', import.meta.url);
+const SDL3_INC = fileURLToPath(new URL('./include/', SDL3_DIR));
+const RUNTIME_INCLUDE_ROOTS = [BEARSSL_INC, SQLITE_INC, MINIZ_INC, PCRE2_INC, SDL3_INC];
+const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC, '-I', MINIZ_INC, '-I', PCRE2_INC, '-I', SDL3_INC];
+// miniz.h includes <assert.h>, <stdint.h>, <stdlib.h> and <string.h> itself, and an Android build
+// has no libc headers to give it (zig ships no bionic headers). vendor/bionic/include declares them
+// by hand - one set, shared by every archive that needs it.
+const MINIZ_SHIM = fileURLToPath(new URL('../bionic/include/', MINIZ_DIR));
+const PCRE2_SHIM = fileURLToPath(new URL('../bionic/include/', PCRE2_DIR));
+const ANDROID_RUNTIME_INCLUDE_ROOTS = [...RUNTIME_INCLUDE_ROOTS, BEARSSL_SHIM, MINIZ_SHIM, PCRE2_SHIM];
+const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM, '-I', MINIZ_SHIM, '-I', PCRE2_SHIM];
 // The audit compiles the runtime the phone compiles, so a warning in it is an emitter defect: a
 // char*/const char* mismatch that is only a warning here is the same mismatch that reads the wrong
 // bytes on the phone. Fatal in the audit, one list, so the set has one home like the includes.
@@ -4192,6 +4962,196 @@ function sqliteLink(target, ll) {
     throw new UnsupportedByBackend('llvm', null, `this program uses sql:: but the vendored SQLite archive is not built for the ${name} target: run compiler/backend/vendor/sqlite/build.sh${how} first`);
   }
   return [a];
+}
+// Vendored miniz (zip:: compression and zip archives): one amalgamation, one archive per target in
+// compiler/backend/vendor/miniz (build.sh). Linked only when the program names zip::, so a program
+// that never compresses builds on a checkout where the archive was never built - and gets the build
+// instruction instead of a linker error when it does name one.
+//
+// miniz is small and compiles in about a second, so a missing archive is built on first use into
+// the per-user cache, the way stb_image's is: a fresh clone can `ruu run` a program that gunzips
+// without anyone running build.sh first. The cache key hashes the build script and both sources,
+// so an upgraded ruu or a changed source rebuilds instead of linking something stale.
+function minizUses(ll) {
+  // Call sites only: every native build declares all zip natives, so a bare name match would link
+  // the archive into programs that never touch zip::.
+  if (!ll) return true;
+  return /\bcall\b[^\n]*@ruu_std_zip_/.test(ll);
+}
+let minizSources = null;
+function minizSourceHash() {
+  if (minizSources) return minizSources;
+  const root = fileURLToPath(MINIZ_DIR);
+  const h = createHash('sha256');
+  for (const f of ['build.sh', 'miniz.c', 'miniz.h', 'miniz_ruu_config.h']) h.update(relative(root, join(root, f))).update('\0').update(readFileSync(join(root, f)));
+  minizSources = h.digest('hex').slice(0, 16);
+  return minizSources;
+}
+const minizBuildTried = new Map();
+// The triple that builds this target's archive. A host build uses the host's own triple, the same
+// one sqlite's build.sh names; an Android archive is per ABI, so it is the target's own triple.
+function minizTriple(target) {
+  if (!target) return 'x86_64-linux-gnu';
+  return target.triple;
+}
+function minizCachedArchive(target) {
+  const suf = target ? vendorSuffix(target)[0] : 'host';
+  if (minizBuildTried.has(suf)) return minizBuildTried.get(suf);
+  minizBuildTried.set(suf, null);
+  let zig, zigVersion;
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  const name = `libminiz-${suf}.a`;
+  const dirName = `miniz-${zigVersion}-${minizSourceHash()}`;
+  const places = stbCacheDirs().map((d) => join(d, 'vendor', dirName));
+  for (const dir of places) {
+    const f = join(dir, name);
+    if (existsSync(f)) { minizBuildTried.set(suf, f); return f; }
+  }
+  const script = fileURLToPath(new URL('./build.sh', MINIZ_DIR));
+  for (const dir of places) {
+    const tmp = join(dir, `.${name}.${process.pid}.tmp`);
+    try {
+      mkdirSync(dir, { recursive: true });
+      execFileSync('sh', [script, zig, minizTriple(target), tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      renameSync(tmp, join(dir, name));
+      minizBuildTried.set(suf, join(dir, name));
+      return join(dir, name);
+    } catch {
+      try { unlinkSync(tmp); } catch { /* nothing to clean */ }
+    }
+  }
+  return null;
+}
+function minizLink(target, ll) {
+  if (!minizUses(ll)) return [];
+  const a = vendorArchive(MINIZ_DIR, 'libminiz', target) ?? minizCachedArchive(target);
+  return a ? [a] : [];
+}
+// The wasm backend links no vendored archive through vendorArchive (its target is not an llvm
+// target), so its archive has its own name and its own cache key. The C is the same source and the
+// same defines, built for wasm32-wasi, which is what makes the compressed bytes identical across
+// the three backends instead of merely equivalent.
+function minizWasmArchive() {
+  const suf = 'wasm32-wasi';
+  if (minizBuildTried.has(suf)) return minizBuildTried.get(suf);
+  minizBuildTried.set(suf, null);
+  let zig, zigVersion;
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  const name = `libminiz-${suf}.a`;
+  const packaged = join(fileURLToPath(MINIZ_DIR), name);
+  if (existsSync(packaged)) { minizBuildTried.set(suf, packaged); return packaged; }
+  const dirName = `miniz-${zigVersion}-${minizSourceHash()}`;
+  const places = stbCacheDirs().map((d) => join(d, 'vendor', dirName));
+  for (const dir of places) {
+    const f = join(dir, name);
+    if (existsSync(f)) { minizBuildTried.set(suf, f); return f; }
+  }
+  const script = fileURLToPath(new URL('./build.sh', MINIZ_DIR));
+  for (const dir of places) {
+    const tmp = join(dir, `.${name}.${process.pid}.tmp`);
+    try {
+      mkdirSync(dir, { recursive: true });
+      execFileSync('sh', [script, zig, suf, tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      renameSync(tmp, join(dir, name));
+      minizBuildTried.set(suf, join(dir, name));
+      return join(dir, name);
+    } catch {
+      try { unlinkSync(tmp); } catch { /* nothing to clean */ }
+    }
+  }
+  return null;
+}
+const pcre2BuildTried = new Map();
+function pcre2Uses(ll) {
+  if (!ll) return true;
+  return /\bcall\b[^\n]*@ruu_std_rx_/.test(ll);
+}
+function pcre2CachedArchive(target) {
+  const suf = target ? vendorSuffix(target)[0] : 'host';
+  if (pcre2BuildTried.has(suf)) return pcre2BuildTried.get(suf);
+  pcre2BuildTried.set(suf, null);
+  let zig, zigVersion;
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  const name = `libpcre2-${suf}.a`;
+  const dirName = `pcre2-${zigVersion}-${pcre2SourceHash()}`;
+  const places = stbCacheDirs().map((d) => join(d, 'vendor', dirName));
+  for (const dir of places) {
+    const f = join(dir, name);
+    if (existsSync(f)) { pcre2BuildTried.set(suf, f); return f; }
+  }
+  const script = fileURLToPath(new URL('./build.sh', PCRE2_DIR));
+  for (const dir of places) {
+    const tmp = join(dir, `.${name}.${process.pid}.tmp`);
+    try {
+      mkdirSync(dir, { recursive: true });
+      execFileSync('sh', [script, zig, minizTriple(target), tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      renameSync(tmp, join(dir, name));
+      pcre2BuildTried.set(suf, join(dir, name));
+      return join(dir, name);
+    } catch {
+      try { unlinkSync(tmp); } catch { /* nothing to clean */ }
+    }
+  }
+  return null;
+}
+let pcre2Sources = null;
+function pcre2SourceHash() {
+  if (pcre2Sources) return pcre2Sources;
+  const root = fileURLToPath(PCRE2_DIR);
+  const h = createHash('sha256');
+  const names = readdirSync(root).filter((f) => f.endsWith('.c') || f.endsWith('.h') || f === 'build.sh').sort();
+  for (const f of names) h.update(f).update('\0').update(readFileSync(join(root, f)));
+  pcre2Sources = h.digest('hex').slice(0, 16);
+  return pcre2Sources;
+}
+function pcre2Link(target, ll) {
+  if (!pcre2Uses(ll)) return [];
+  const a = vendorArchive(PCRE2_DIR, 'libpcre2', target) ?? pcre2CachedArchive(target);
+  return a ? [a] : [];
+}
+
+// Vendored SDL3 (sdl::). One archive, one target: libSDL3-host.a, and only for a host build. The
+// vendor has no Android or wasm configuration (its README says why), so a cross target returns no
+// archive and requireVendor turns that into a sentence naming the limit rather than a linker error.
+function sdl3Uses(ll) {
+  if (!ll) return true;
+  return /\bcall\b[^\n]*@ruu_std_sdl_/.test(ll);
+}
+function sdl3Link(target, ll) {
+  if (target) return [];
+  if (!sdl3Uses(ll)) return [];
+  const a = vendorArchive(SDL3_DIR, 'libSDL3', null);
+  return a ? [a] : [];
+}
+function pcre2WasmArchive() {
+  const suf = 'wasm32-wasi';
+  if (pcre2BuildTried.has(suf)) return pcre2BuildTried.get(suf);
+  pcre2BuildTried.set(suf, null);
+  let zig, zigVersion;
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  const name = `libpcre2-${suf}.a`;
+  const packaged = join(fileURLToPath(PCRE2_DIR), name);
+  if (existsSync(packaged)) { pcre2BuildTried.set(suf, packaged); return packaged; }
+  const dirName = `pcre2-${zigVersion}-${pcre2SourceHash()}`;
+  const places = stbCacheDirs().map((d) => join(d, 'vendor', dirName));
+  for (const dir of places) {
+    const f = join(dir, name);
+    if (existsSync(f)) { pcre2BuildTried.set(suf, f); return f; }
+  }
+  const script = fileURLToPath(new URL('./build.sh', PCRE2_DIR));
+  for (const dir of places) {
+    const tmp = join(dir, `.${name}.${process.pid}.tmp`);
+    try {
+      mkdirSync(dir, { recursive: true });
+      execFileSync('sh', [script, zig, suf, tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      renameSync(tmp, join(dir, name));
+      pcre2BuildTried.set(suf, join(dir, name));
+      return join(dir, name);
+    } catch {
+      try { unlinkSync(tmp); } catch { /* nothing to clean */ }
+    }
+  }
+  return null;
 }
 function netDefines(opts, ll) {
   const hosts = (opts.netAllow ?? []).filter((h) => /^[a-z0-9.-]+$/.test(h));
@@ -4236,6 +5196,16 @@ function requireVendor(ll, opts, target) {
   // archive got "ld.lld: error: undefined symbol: br_ssl_client_init_full" instead of the sentence
   // that says which script builds the archive. Every need() below was affected, BearSSL included.
   const need = (feature, libs, how) => { throw new UnsupportedByBackend('llvm', null, vendorRefusal(feature, libs, how, target)); };
+  if (usesNative('rx::') && !pcre2Link(target, ll).length) need('regex:: (regular expressions)', 'PCRE2', 'compiler/backend/vendor/pcre2/build.sh');
+  if (usesNative('mz::') && !minizLink(target, ll).length) need('zip:: (gzip, zlib and zip archives)', 'miniz', 'compiler/backend/vendor/miniz/build.sh');
+  if (usesNative('sdl3::') && !sdl3Link(target, ll).length) {
+    // Host only, and the reason is the vendor's, not a missing archive: SDL3's browser target is
+    // Emscripten rather than wasi and its Android build expects the NDK, so this tree has one
+    // configuration and it is Linux. A cross target hears that instead of being told to run a
+    // build.sh that would refuse the triple anyway.
+    if (target) throw new UnsupportedByBackend('llvm', null, `sdl:: is host-only: the vendored SDL3 has no ${target.triple} configuration (SDL3's browser target is Emscripten, not wasi, and its Android build expects the NDK - see compiler/backend/vendor/sdl3/README.md)`);
+    need('window and video (sdl::)', 'SDL3', 'compiler/backend/vendor/sdl3/build.sh');
+  }
   if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh');
   if (usesNative('text::') && !textArchives(target).libs.length) {
     // Name the ones that are actually missing: on a tree where only the arm64 HarfBuzz archive is
@@ -4342,6 +5312,8 @@ function crossEmit(zig, ll, target, opts, prof) {
     // use it. clang's _BitInt(128) is the same 128-bit integer on every target (C23), so
     // the runtime is compiled with __int128 spelled as that.
     const sqlLibs = sqliteLink(target, ll);
+    const minizLibs = minizLink(target, ll);
+    const pcre2Libs = pcre2Link(target, ll);
     const defs = [
       // RUU_NO_FB follows the target, not whether a framebuffer seam is linked: a cross target
       // that links its own seam still compiles the stub branch, and its img:: calls then trap
@@ -4353,6 +5325,8 @@ function crossEmit(zig, ll, target, opts, prof) {
       ...(target.kind === 'android' && opts.androidGfx ? ['-DRUU_GFX'] : []),
       ...(target.int32 ? ['-std=gnu2x', '-D__int128=_BitInt(128)'] : []),
       ...(sqlLibs.length ? ['-DRUU_SQLITE'] : []),
+      ...(minizLibs.length ? ['-DRUU_MINIZ'] : []),
+      ...(pcre2Libs.length ? ['-DRUU_PCRE2'] : []),
     ];
     // Android's loader has no emutls runtime to resolve: a library lowered with emulated TLS carries
     // an undefined __emutls_get_address and dlopen refuses the whole .so on the device, so the app
@@ -4412,7 +5386,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       // names text:: does not carry FreeType and HarfBuzz.
       const textLibs = textLink(target, ll);
       try {
-        run([textLibs.length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibs, ...sqlLibs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
+        run([textLibs.length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibs, ...sqlLibs, ...minizLibs, ...pcre2Libs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
           // with real NDK stubs every reference must resolve at link time; --no-undefined makes
           // an unexported bionic symbol a build error instead of a dlopen failure on the phone
           ...(strictLink ? ['-Wl,--no-undefined'] : []),
@@ -4423,7 +5397,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     } else {
       outName = `program${target.ext ?? ''}`;
       const textLibsX = textLink(target, ll);
-      run([textLibsX.length ? 'c++' : 'cc', '-target', target.triple, ...(target.windows ? [...(prof.strip ? ['-Wl,--strip-all'] : []), ...(prof.lto ? ['-flto'] : []), '-lws2_32', '-lbcrypt'] : [...prof.pie, ...prof.ldflags]), 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibsX, ...sqlLibs, '-o', outName]);
+      run([textLibsX.length ? 'c++' : 'cc', '-target', target.triple, ...(target.windows ? [...(prof.strip ? ['-Wl,--strip-all'] : []), ...(prof.lto ? ['-flto'] : []), '-lws2_32', '-lbcrypt'] : [...prof.pie, ...prof.ldflags]), 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibsX, ...sqlLibs, ...minizLibs, ...pcre2Libs, '-o', outName]);
     }
     files = [
       { path: 'program.ll', contents: ll },
@@ -4487,7 +5461,7 @@ class LLFn {
   }
 }
 
-class Generator {
+export class Generator {
   constructor(env, gopts = {}) {
     this.env = env ?? null;
     this.android = !!gopts.android; // a library inside an app: os::exit would end the host process
@@ -4577,6 +5551,16 @@ class Generator {
         if (!sig.dropStructParams || sig.dropStructParams.size !== dropStruct.size) changed = true;
         sig.dropStructParams = dropStruct;
       }
+      // A string parameter this callee never keeps: the caller owns the block and frees it at the end
+      // of its own body, so nothing here frees it. The set only grows, so the fixed point above
+      // reaches an answer.
+      const borrow = new Set(sig.borrowParams ?? []);
+      f.params.forEach((pm, i) => {
+        const t = sig.params[i]?.ty;
+        if (typeName(t) !== 'string') return;
+        if (stringParamNotKept(this, f, pm.name)) borrow.add(i);
+      });
+      if (!sig.borrowParams || sig.borrowParams.size !== borrow.size) { sig.borrowParams = borrow; changed = true; }
       if (drop.size) sig.dropParams = drop;
     }
     }
@@ -5102,6 +6086,7 @@ class Generator {
       'declare void @ruu_rt_share_local(ptr)',
       'declare void @ruu_rt_local_take(ptr, ptr)',
       'declare i32 @ruu_rt_streq(ptr, ptr)',
+      'declare ptr @ruu_rt_str_dup(ptr)',
       'declare i64 @ruu_rt_len(ptr)',
       'declare i64 @ruu_rt_check_index(i64, i64, ptr, i32, i32)',
       'declare i64 @ruu_rt_intop(i32, i64, i64, ptr, ptr, i32, i32)',
@@ -5132,6 +6117,9 @@ class Generator {
       'declare void @ruu_rt_vec_free_deep(ptr)',
       'declare void @ruu_rt_vec_free_elems(ptr)',
       'declare void @ruu_rt_vec_free_elems_fields(ptr, ptr, i64)',
+      'declare void @ruu_rt_vec_clear_elems_fields(ptr, ptr, i64)',
+      'declare void @ruu_rt_vec_clear_elems(ptr)',
+      'declare void @ruu_rt_vec_clear_deep(ptr)',
       'declare ptr @ruu_rt_vec_snapshot(ptr)',
       'declare ptr @ruu_rt_arr_snapshot(ptr, i64)',
       'declare ptr @ruu_rt_vec_from(ptr, i64)',
@@ -5364,6 +6352,14 @@ class Generator {
           if (syn.ret) this.bindGenerics(subst, syn.ret, res.ret);
         }
         return;
+      // A `dyn Trait` names a trait, not a type parameter, so there is nothing to bind. This is
+      // the one kind that is deliberately answered rather than listed: the other six are the only
+      // syntax types that can carry a generic, and a seventh appearing here with no case would
+      // leave its parameters unbound in silence - the emitted code would then use a concrete type
+      // nobody wrote.
+      case 'DynType': return;
+      default:
+        throw new UnsupportedByBackend('llvm', syn, `generic binding has no case for a '${syn?.type}' type: add one, because a type parameter inside it is bound to nothing`);
     }
   }
 
@@ -6320,6 +7316,7 @@ class FnGen {
   run(f, sigOverride = null) {
     this.file = f.file ?? 'main.ruu';
     this.curFn = f;
+    this.strStored = new Set(); // strings already stored into an aggregate in this body
     this.g._ctx = [f.name];
     this.enterCall(f);
     this.sig = sigOverride ?? this.g.fnTypes.get(f.kind === 'method' ? `${f.owner}::${f.name}` : f.name);
@@ -6385,7 +7382,11 @@ class FnGen {
     // old() snapshots used by the ensures, captured before the body can mutate state.
     this.contractFn = (f.requires ?? []).length || (f.ensures ?? []).length ? f : null;
     this.oldSlots = null;
-    (f.requires ?? []).forEach((r) => this.contractCheck(this.expr(r), r, `precondition failed in '${f.name}'`));
+    // A method's full name is `Type::method`, the same expression this file uses for its other
+    // keys (4651, 4749, 6371): a bare `bump` prints half the name and cannot say which type's
+    // contract failed. A free function's full name is its bare name, which is the fallback.
+    this.contractName = f.kind === 'method' ? `${f.owner}::${f.name}` : f.name;
+    (f.requires ?? []).forEach((r) => this.contractCheck(this.expr(r), r, `precondition failed in '${this.contractName}'`));
     const oldNodes = [];
     walkOldNodes(f.ensures ?? [], oldNodes);
     if (oldNodes.length) {
@@ -6428,7 +7429,13 @@ class FnGen {
       this.retValue(v, block);
       return;
     }
-    this.markFreeLets(block.stmts, block.tail, true); // function level: Vec drops only, strings stay as before
+    // Function level used to pass vecOnly=true here, which left every string local declared in the
+    // function's own block unfreed: `let s = tag(3); print(s);` emitted no ruu_rt_free at all, while
+    // the same declaration in a nested block or a loop body was freed. The reason it was Vec-only is
+    // real - a base-block local can be the function's return value - but onlyPlainReads already
+    // refuses a name that is mentioned by a Return or by the tail, so a local that escapes is still
+    // not freed. Vec drops are unaffected: they never went through freeAtEnd.
+    this.markFreeLets(block.stmts, block.tail);
     for (const s of block.stmts) {
       if (this.terminated) return; // dead code the optimizer left behind
       this.stmt(s);
@@ -6477,7 +7484,7 @@ class FnGen {
       if (asg && asg.op === '=' && asg.target?.type === 'Field' && asg.target.object?.type === 'Path'
         && asg.target.object.segments?.length === 1) {
         const wName = asg.target.object.segments[0];
-        const plan = fieldVecStorePlan(this.g, stmts, fi, wName, asg);
+        const plan = fieldVecStorePlan(this.g, stmts, fi, wName, asg, this.curFn);
         if (plan) asg.fieldVecFree = plan;
       }
     }
@@ -6534,7 +7541,7 @@ class FnGen {
       if (st.type !== 'Let' || st.pattern || !st.init || st.shield || typeof st.name !== 'string') continue;
       (this.letNodes ??= new Map()).set(st.name, st);
       const rest = stmts.slice(i + 1);
-      st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest);
+      st.freeAtEnd = !vecOnly && onlyPlainReads(st.name, tail ? [rest, tail] : rest, (cn, i) => !!this.g.fnTypes?.get(cn)?.borrowParams?.has(i));
       st.ownedVecLet = ((vecOfScalar(st.ty) && isFreshVecInit(st.init)) || this.isScalarVecAliasRead(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest);
       // The header is one allocation with no elements in it, so whether it may be freed has
       // nothing to do with the element type: a fresh Vec::new() that is only used through the
@@ -6572,6 +7579,14 @@ class FnGen {
       }
       // A Vec<S> of scalar-only structs whose every push is a struct literal: each element is a
       // fresh private block, so the elements are freed one by one before the buffer and header.
+      // A Vec<string>: the header and the buffer were always freed, the element strings were not.
+      // The element kind is what was missing, so the proof is about the elements (onlyVecOwnedStringSafe)
+      // and the free it selects is ruu_rt_vec_free_elems, which walks the slots.
+      const stringElem = st.ty && st.ty.type === 'NamedType' && st.ty.name === 'Vec' && Array.isArray(st.ty.args) &&
+        st.ty.args.length === 1 && st.ty.args[0] && st.ty.args[0].name === 'string';
+      if (stringElem && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+        st.freeVecStringElemsAtEnd = onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok;
+      }
       const elemName = vecOfScalarStructName(this.g, st.ty);
       if (elemName && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
         st.freeVecElemsAtEnd = onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemName, true).ok;
@@ -6634,6 +7649,50 @@ class FnGen {
         }
         if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, 'lit:' + (st.init.ty?.name ?? '-'), 'fields=' + JSON.stringify(st.freeStructFields));
       }
+      // A tuple is a block as well: `let p = (a, b)` clones the value into a block of its own, and
+      // when every part is a copy that block is the whole value. Nothing freed it, so a tuple
+      // binding leaked its block every pass - measured at 1 block / 16 B per iteration for a local
+      // and 2 / 32 when the tuple comes back from a call, where the callee's block is the second.
+      {
+            const tt = st.init?.ty?.k === 'tuple' ? st.init.ty : null;
+        const primPart = (e) => !!e && e.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(e) ?? ''));
+        // A string part the tuple OWNS is freed with the record. It owns one when the element is a
+        // string this body built, or a local the store moved into the tuple - a store of a non-copy
+        // value is a move, so the checker has already refused any later read of that local (E0700).
+        // A string literal is a static pointer and never owned; a field or an index is not covered
+        // here and keeps the old behaviour, which is to leak rather than to free somebody's bytes.
+        // A Path is accepted here where assignedOwnedStringField rejects one for a struct field, and
+        // the difference is real rather than an oversight: a store into a tuple literal is a move, so
+        // the checker refuses any later read of the source (E0700), while an assignment into a struct
+        // field can leave the source still owning its string. A parameter that is stored the same way
+        // reaches the same case, and on an early exit its slot is skipped with every other string
+        // field free, because the block may still hold the string it was built with: measured on
+        // tuple_string_param, no double free and no free, so the permissive reading costs a leak and
+        // not the caller's block.
+        const stringPart = (el, ty) => {
+          if (typeName(ty) !== 'string' || !el) return null;
+          // A literal is static bytes: the record is still the binding's to free, the characters are
+          // not, so it counts as an acceptable part with nothing to release.
+          if (el.type === 'StringLit') return 'static';
+          if (el.type === 'Path' && el.segments && el.segments.length === 1) return 'owned';
+          return freshStringValue(this.g, this.curFn, el, 0) ? 'owned' : null;
+        };
+        if (tt && Array.isArray(tt.elems) && tt.elems.length
+            && (onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, null, null)
+              || tupleStoredOnlyIntoNonEscapingLiteral(this.g, st.name, stmts))) {
+          const elems = st.init.elems ?? [];
+          const slots = [];
+          let all = true;
+          tt.elems.forEach((e, i) => {
+            if (primPart(e)) return;
+            const sp = stringPart(elems[i], e);
+            if (sp === 'static') return;
+            if (sp === 'owned') { slots.push({ index: i, kind: 'string' }); return; }
+            all = false;
+          });
+          if (all) { st.freeTupleAtEnd = true; st.freeTupleStringSlots = slots; }
+        }
+      }
       // A `var` whose value is replaced inside the block. markFreeLets refuses a local that is
       // assigned, so nothing ever frees what it held before: the value it replaced is leaked on
       // every pass, whatever the field types are. When every store into it is a value this block
@@ -6656,6 +7715,19 @@ class FnGen {
         st.freeStructAtEnd = true;
         st.freeStructBorrowCleared = true;
         st.freeStructFields = ownedStructFieldFreesFromType(this.g, st.init.ty.name, st.name, tail ? [rest, tail] : rest);
+      }
+      // The same rule one expression shape further out: a block whose tail is a local the block
+      // owns, an if whose branches each yield such a copy, or a call whose callee returns a copy of
+      // a place that outlives the call. The veto is the same reads-only proof; the emitter confirms
+      // with the value's own mark before registering anything, so a shape accepted here that did not
+      // really clone keeps the leak rather than freeing a block somebody else still holds.
+      if (!st.freeStructAtEnd && !this.elemBorrowLets?.has(st) && !movedFieldLocal(this.g, this.curFn, st.name)) {
+        const ownTy = this.ownedCopyTyName(st);
+        const ownScope = tail ? [rest, tail] : rest;
+        if (ownTy && onlyFieldReadsOrDroppedArg(this.g, st.name, ownScope, bcLet, ownTy)) {
+          st.freeOwnedCopy = ownTy;
+          (this.letScopes ??= new Map()).set(st, ownScope);
+        }
       }
       // The narrow Result rule: a local bound directly to Result::Ok(...) or Result::Err(...) owns
       // the 16-byte block the constructor allocated, and frees it at the end of the block when
@@ -6809,6 +7881,22 @@ class FnGen {
     return !!t && t.k === 'named' && t.kind === 'struct' && !isVecTy(t);
   }
 
+  // The struct type a binding's initializer hands it as a copy it owns, when the initializer is a
+  // block, an if, or a call to a callee that returns a copy of a place that outlives the call. Null
+  // when the shape is not one of those; the emitter's own mark decides whether a copy was really
+  // made, so this is only the candidate set.
+  ownedCopyTyName(st) {
+    const init = st.init;
+    if (!init) return null;
+    const t = init.ty;
+    if (t && t.k === 'named' && t.kind === 'struct' && !isVecTy(t)) return t.name;
+    if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
+      const proof = clonedAggReturn(this.g, this.g.fnByName?.get(init.callee.segments.join('::')));
+      return proof ? proof.tyName : null;
+    }
+    return null;
+  }
+
   // The cells (and, for a Vec capture, the copied Vec) a `move` closure's environment owns.
   emitMoveEnvFrees(env, f) {
     (f.moveCaps ?? []).forEach((c, i) => {
@@ -6892,6 +7980,10 @@ class FnGen {
         // today (the predicate matches `name.field`, never `name.inner.field`), so this changes no
         // behaviour - it keeps the rule true by construction rather than by that coincidence.
         if (f.sub && f.sub.length) this.emitStructFieldFrees(p, f.sub, exitPath);
+        this.ins(`  call void @ruu_rt_free(ptr ${p})`);
+      } else if (f.kind === 'tuple') {
+        // A tuple field is one block, allocated where its literal was built, so the plain free is
+        // the whole of it.
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else if (f.kind === 'closure') {
         // The environment is a block with a flags word, so the plain free would leave its header
@@ -7048,7 +8140,7 @@ class FnGen {
     const saved = this.scope;
     this.scope = new Map(saved);
     if (v && v.lty !== 'void') this.bindLocal('result', v);
-    f.ensures.forEach((c) => this.contractCheck(this.expr(c), c, `postcondition failed in '${f.name}'`));
+    f.ensures.forEach((c) => this.contractCheck(this.expr(c), c, `postcondition failed in '${this.contractName}'`));
     this.scope = saved;
   }
 
@@ -7181,12 +8273,31 @@ class FnGen {
             ? s.init.callee.segments.join('::') : null;
           const freshStructCall = !!callName && (
             (s.init.callee.segments.length === 1 && !!freshStructReturn(this.g, this.g.fnByName?.get(callName)))
-            || !!ownedAggReturn(callName, v0.ty, isAggType));
+            || !!ownedAggReturn(callName, v0.ty, isAggType)
+            // A callee that hands back a tuple block it built itself: the binding takes that block,
+            // because cloning it orphans the callee's and that orphan is half of the tuple leak.
+            || (s.init.callee.segments.length === 1 && freshTupleReturn(this.g, this.g.fnByName?.get(callName)))
+            // A call whose result is a tuple hands back a block the caller owns: the return path
+            // clones any aliased aggregate, so every tuple that leaves a callee is fresh. An
+            // indirect call cannot name its callee, and without this the binding clones the block
+            // the callee just built and orphans it - measured at 1 block / 16 B per call through a
+            // function value, and 2 blocks per joint per solver iteration in the physics step.
+            || !!(v0.ty && v0.ty.k === 'tuple'));
           // A field moved out of a local struct this block owns: the binding takes the block. The
           // checker has already decided this is a move (a read of the field afterwards is E0700), and
           // cloning here would leave the struct owning a block nobody frees while the binding owns a
           // copy of it - which is what this line did until the move was implemented.
-          v = (this.movedFieldLets?.has(s) || this.elemBorrowLets?.has(s)) ? v0 : (freshStructCall ? v0 : this.maybeClone(v0));
+          // A callee that returns a read out of a place that outlives the call has already deep-
+          // copied it (clonedAggReturn), so the caller owns that block: taking it costs nothing and
+          // copying it again would leave the callee's block with nobody to free it.
+          const clonedCall = !!callName && !freshStructCall && !!clonedAggReturn(this.g, this.g.fnByName?.get(callName));
+          if (clonedCall) v0.ownsClone = true;
+          // A value a block, a branch or a cloned callee handed over is already this binding's. The
+          // mark is only ever set where the value really owns its blocks (a deep clone, a last-use
+          // read of a local that owns one, an if whose branches both do), so taking it is a move.
+          const takesOwned = !!v0.ownsClone;
+          v = (this.movedFieldLets?.has(s) || this.elemBorrowLets?.has(s)) ? v0
+            : (freshStructCall || clonedCall || takesOwned ? v0 : this.maybeClone(v0));
           if (s.varOwnFields) v.varOwnFields = s.varOwnFields;
           // A plain value stored into an optional binding wraps as some, like a return.
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
@@ -7200,6 +8311,9 @@ class FnGen {
           v = new V(lty, lty === 'i1' ? '0' : lty === 'ptr' ? 'null' : '0', typeName(ty), ty);
         }
         this.bindLocal(s.name, v);
+        // Whether the slot holds a copy the binding owns, for a block or branch that hands it out.
+        const ownSlot = this.scope.get(s.name);
+        if (ownSlot) ownSlot.ownsClone = !!v.ownsClone;
         if (s.init && s.init.type === 'Closure') {
           const cent = this.scope.get(s.name);
           if (cent && this.lastClosureDrop) cent.closureDrop = this.lastClosureDrop;
@@ -7244,7 +8358,25 @@ class FnGen {
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
         if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared });
-        if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
+        // The copy the initializer handed over is this binding's, so it is released where the
+        // binding dies, under the reads-only proof markFreeLets already ran (s.freeOwnedCopy is that
+        // proof's answer). The emitter's own mark is the second gate: no clone, no free.
+        if (s.freeOwnedCopy && v.ownsClone && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) {
+          const ownScope = this.letScopes?.get(s) ?? [];
+          const bco = (cn, i) => borrowClearedAt(this.g, cn, i);
+          this.frees().push({ name: s.name, structFields: ownedStructFieldFreesFromType(this.g, s.freeOwnedCopy, s.name, ownScope, bco), borrowCleared: true });
+        }
+        // A tuple whose parts are all copies owns nothing but its own block, so the block is the
+        // whole free. It is pushed before the string branch because a tuple is never a string.
+        // A tuple whose parts are copies owns only its block; one that holds an owned string owns
+        // that string too, and the field frees run before the block, the same order the struct path
+        // uses, so a skipped free can only ever leak.
+        if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
+        // `bytes` as well as `string`: both are one heap block this binding owns, and the reads-only
+        // proof above is what decides whether anything else can still name it. A bytes local was
+        // never freed at all, so every fs::read_bytes in a loop leaked its payload.
+        if (process.env.RUU_DBG_LET && s.name === 'b') console.error('DBG b freeAtEnd=' + s.freeAtEnd + ' freshLet=' + v.freshLet + ' fresh=' + v.fresh + ' ty=' + typeName(v.ty) + ' init=' + (s.init && s.init.type));
+        if (s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
         // unreachable - 112 bytes an iteration that only leak_zero's vecvec case can see. The
@@ -7252,6 +8384,7 @@ class FnGen {
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
         // The element free also beats the shallow one, for the same reason as the deep one: a
         // Vec<S> that qualifies for the header-only free would leave every element block behind.
+        else if (s.freeVecStringElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
         else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
         else if (s.freeVecElemFieldsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elemFields: s.freeVecElemFieldsAtEnd });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
@@ -7401,6 +8534,14 @@ class FnGen {
       this.ins(`  ${val} = load ${lty}, ptr ${addr}`);
       this.bindLocal(el.name, this.maybeClone(placeRead(new V(lty, val, typeName(elTy), elTy)))); // the tuple may be a live place
     });
+    // The parts are copied out, so the block they came from is dead here. When the source is a
+    // block this statement built - a tuple literal, or a call whose result type is a tuple, which
+    // the return path always hands back fresh - nothing else holds it, and nothing freed it: every
+    // destructuring let leaked one block, which is what made fmath's cos and sin leak 16 B per call
+    // through `let (n, y) = rem_pio2(x)`. A source that is a live place is owned by its binding and
+    // keeps its free there.
+    const built = !!s.init && (s.init.type === 'TupleLit' || s.init.type === 'Call');
+    if (built && v.lty === 'ptr') this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
   }
 
   // `for i in lo..hi` mirrors the interpreter: an unchecked +1 step, so reaching the
@@ -7852,8 +8993,13 @@ class FnGen {
       if (node.fieldVecFree) {
         const old = this.reg();
         this.ins(`  ${old} = load ptr, ptr ${p.addr}`);
-        const offs = this.elemFieldConst(node.fieldVecFree.fields);
-        this.ins(`  call void @ruu_rt_vec_free_elems_fields(ptr ${old}, ptr ${offs}, i64 ${node.fieldVecFree.fields.length})`);
+        if (node.fieldVecFree.scalarElems) {
+          // Scalar elements live inside the buffer, so the buffer and the header are the whole free.
+          this.ins(`  call void @ruu_rt_vec_free(ptr ${old})`);
+        } else {
+          const offs = this.elemFieldConst(node.fieldVecFree.fields);
+          this.ins(`  call void @ruu_rt_vec_free_elems_fields(ptr ${old}, ptr ${offs}, i64 ${node.fieldVecFree.fields.length})`);
+        }
       }
       // A plain value assigned to an optional place wraps as some; a concrete value
       // assigned to a trait-typed place becomes a fat block.
@@ -7992,7 +9138,11 @@ class FnGen {
     if (eFell) incoming.push(`[ ${ev.text}, %${fromE} ]`);
     const r = this.reg();
     this.ins(`  ${r} = phi ${lty} ${incoming.join(', ')}`);
-    return new V(lty, r, typeName(e.ty), e.ty);
+    const res = new V(lty, r, typeName(e.ty), e.ty);
+    // Whichever branch ran, its value is the one the join carries: the result owns its blocks only
+    // when both branches yield a value that owns them.
+    if (lty === 'ptr' && tv.ownsClone && ev.ownsClone) res.ownsClone = true;
+    return res;
   }
 
   branchValue(b) {
@@ -8018,7 +9168,12 @@ class FnGen {
       }
       if (!b.tail) { this.flushFrees(mark); this.frees().length = mark; return new V('void', 'void', null, null); } // a block of statements only: a unit arm
       this.curStmt = b.tail;
-      const out = this.expr(b.tail);
+      let out = this.expr(b.tail);
+      // A tail read from a live place is an alias: the block does not own it and its fields belong
+      // to the place. Copying it here is what makes the branch's value own its blocks, so the
+      // binding on the other side can release them; without the copy the branch's result was a
+      // shallow copy sharing the element's Vec, and freeing it would have corrupted the element.
+      if (out && out.aliased && out.ty && isAggType(out.ty)) out = this.maybeClone(out);
       // A scalar result cannot carry a block out of the branch, so the frees run here, before the
       // jump to the join. A pointer result can: `if c { let v = ...; v[0] }` hands out a pointer
       // into the very block the free would release, so that form keeps its leak until the tail can
@@ -8030,7 +9185,8 @@ class FnGen {
     }
     if (b.type === 'If') return this.ifExpr(b);
     if (b.type === 'Match') return this.matchGen(b, true);
-    return this.expr(b);
+    const bv = this.expr(b);
+    return (bv && bv.aliased && bv.ty && isAggType(bv.ty)) ? this.maybeClone(bv) : bv;
   }
 
   // Match, as a statement (asValue null) or as a value (asValue true: an alloca of the
@@ -8232,7 +9388,13 @@ FnGen.prototype.maybeClone = function (v) {
     // Read from a live place: copy all the way down, Vec fields included, as the interpreter does.
     const r = this.reg();
     this.ins(`  ${r} = call ptr @${this.g.at(this.curStmt, () => this.g.cloneName(v.ty, !!v.aliased))}(ptr ${v.text})`);
-    return new V('ptr', r, v.ruuTy, v.ty);
+    const out = new V('ptr', r, v.ruuTy, v.ty);
+    // A deep clone (the source is a place that stays alive) duplicated every block under the value,
+    // so the consumer owns all of them. A shallow clone shares the source's field blocks and owns
+    // nothing to release. The mark travels with the value: the binding that receives it is what
+    // registers the free.
+    if (v.aliased) out.ownsClone = true;
+    return out;
   }
   return v;
 };
@@ -8273,6 +9435,26 @@ FnGen.prototype.storeSlot = function (ptrText, index, v, node) {
   const addr = this.reg();
   this.ins(`  ${addr} = getelementptr i8, ptr ${ptrText}, i64 ${index * 8}`);
   this.ins(`  store ${v.lty} ${v.text}, ptr ${addr}`);
+};
+
+// A string that goes into an aggregate for the SECOND time is copied, so each aggregate owns its
+// own block instead of two of them sharing one buffer with no owner between them. The first store
+// keeps the binding's own block: the string was built by the binding and moving it into the first
+// aggregate is what the ownership rule already does.
+// todo-01M9DNXXPFP9R7F84NXA54ZZPJ. Scope: tuple and array literals, the two places the emitter
+// stores an element into a fresh block. A string stored into a struct field or pushed into a Vec
+// is not covered here and the commit body says so.
+FnGen.prototype.storeElemCopy = function (el, v) {
+  if (!el || el.type !== 'Path' || !el.segments || el.segments.length !== 1) return v;
+  if (v.lty !== 'ptr' || v.ruuTy !== 'string') return v;
+  const name = el.segments[0];
+  // One name, one binding, per function body: a name reused in a nested block is read as the same
+  // binding, which can only copy earlier than needed (a cost, never a wrong answer).
+  const seen = (this.strStored ??= new Set());
+  if (!seen.has(name)) { seen.add(name); return v; }
+  const r = this.reg();
+  this.ins(`  ${r} = call ptr @ruu_rt_str_dup(ptr ${v.text})`);
+  return new V('ptr', r, 'string', v.ty);
 };
 
 FnGen.prototype.exprInner = function (e) {
@@ -8358,6 +9540,9 @@ FnGen.prototype.exprInner = function (e) {
         const r = this.reg();
         this.ins(`  ${r} = load ${slot.lty}, ptr ${localSlot ? slot.ptr : this.tlsAddr(slot.ptr)}`);
         const pv = new V(slot.lty, r, slot.ruuTy, slot.ty);
+        // A last-use read of a local that owns a deep copy hands that ownership to the consumer (a
+        // block's tail, a branch); every other read leaves the local owning it.
+        if (!liveName && slot.ownsClone && e.$owned) pv.ownsClone = true;
         return liveName ? placeRead(pv) : pv;
       }
       if (this.g.consts.has(name)) return this.g.consts.get(name);
@@ -8378,6 +9563,7 @@ FnGen.prototype.exprInner = function (e) {
         let v = this.expr(el);
         if (ty.elems[i] && ty.elems[i].k === 'opt') v = this.wrapOpt(v, el, ty.elems[i]);
         v = this.maybeClone(v);
+        v = this.storeElemCopy(el, v);
         this.storeSlot(ptr, i, v, el);
       });
       return new V('ptr', ptr, null, ty);
@@ -8394,6 +9580,7 @@ FnGen.prototype.exprInner = function (e) {
         let v = this.expr(el);
         if (ty.elem && ty.elem.k === 'opt') v = this.wrapOpt(v, el, ty.elem);
         v = this.maybeClone(v);
+        v = this.storeElemCopy(el, v);
         this.storeSlot(ptr, i, v, el);
       });
       return new V('ptr', ptr, null, ty);
@@ -8592,9 +9779,15 @@ FnGen.prototype.exprInner = function (e) {
         this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 8`);
         const r = this.reg();
         this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
+        // The wrapper has done its job once the payload is read. It is freed only when it is provably
+        // this call's own block (fresh); a wrapper that came from somewhere else belongs to its owner.
+        if (v.fresh) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
         this.br(joinB);
         this.startBlock(joinB);
-        return new V(lty, r, typeName(pt), pt);
+        const out = new V(lty, r, typeName(pt), pt);
+        // The payload came out of a block this call built, so it is the binding's to free.
+        out.fresh = !!v.fresh;
+        return out;
       }
       if (!v.ty || v.ty.k !== 'opt' || v.lty !== 'ptr') throw new UnsupportedByBackend('llvm', e, '? on this value is not in the llvm backend yet');
       if (!e.trap && (!this.sig.ret.ty || this.sig.ret.ty.k !== 'opt' || this.sig.ret.lty !== 'ptr')) {
@@ -9909,6 +11102,10 @@ FnGen.prototype.call = function (e) {
       let v = this.expr(shared ? a.operand : a);
       // A reference held in a local or a parameter is the address of the slot that holds the Vec, Map,
       // StrMap or StrSet pointer; the native wants the pointer itself, so load it.
+      // A json getter takes `&JsonValue`, so the checker places a borrow for a place argument
+      // and an explicit `&doc` is a reference too. The native wants the boxed value itself, so
+      // read through the reference first, the way a &Vec argument is read through below.
+      if (n.args[i] === 'ptr' && t.fn.startsWith('json::')) while (v.ty?.k === 'ref') v = this.derefV(v, a);
       if (n.args[i] === 'ptr') {
         // &&Vec (a ref to a ref) is checked by auto-deref; peel every level down to the block.
         let core = v.ty; while (core?.k === 'ref') core = core.inner;
@@ -9944,7 +11141,12 @@ FnGen.prototype.call = function (e) {
     // A string the native built belongs to this expression: the consumers that keep no pointer
     // (concatenation, comparison, print, len, a let whose only uses are plain reads) release it.
     // A native the table does not call fresh is handed on unmarked, which leaks rather than frees.
-    return n.ret === 'ptr' && typeName(e.ty) === 'string' && ownedStringReturn(t.fn) ? fresh(rv) : rv;
+    if (n.ret === 'ptr' && typeName(e.ty) === 'string' && ownedStringReturn(t.fn)) return fresh(rv);
+    // A native that builds the Result it returns: the wrapper is this expression's block, and the
+    // payload inside it is what `?` hands on. Without this the wrapper and the payload both leak,
+    // which on wasm is not a leak but a read budget - 2,096 bytes a read out of a fixed region.
+    if (n.ret === 'ptr' && freshResultReturn(t.fn)) return fresh(rv);
+    return rv;
   }
   if (t.native) throw new UnsupportedByBackend('llvm', e, `native '${t.native}' is not in the llvm backend yet`);
   if (t.fn) {
@@ -9979,7 +11181,13 @@ FnGen.prototype.call = function (e) {
         const ownedLocal = !!ent && ent.ownedVec && ent.loopDepth === this.loops.length && !ent.captured &&
           !this.promote?.has(a.segments[0]) && !this.borrowedLocals.has(a.segments[0]) &&
           !e.args.some((o, j) => j !== i && mentionsName(a.segments[0], o));
-        if (!ownedLocal && !isFreshVecInit(a)) {
+        // A CALL whose callee provably builds the Vec it returns is as fresh as a literal: the
+        // callee allocated it for this expression and nothing else can name it. Without this the
+        // call site deep-cloned the result, the callee freed the clone, and the original's header
+        // and buffer leaked - 2.00 blocks / 48.0 B per iteration for `consume(mk(i))` at -O1.
+        const freshCall = !!a && a.type === 'Call' && a.callee?.type === 'Path' && Array.isArray(a.callee.segments)
+          && !!freshVecReturn(this.g, this.g.fnByName?.get(qkey(this.g, a.callee.segments)));
+        if (!ownedLocal && !isFreshVecInit(a) && !freshCall) {
           const c = this.reg();
           this.ins(`  ${c} = call ptr @${this.g.at(a, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
           v = new V('ptr', c, v.ruuTy, v.ty);
@@ -10770,6 +11978,36 @@ FnGen.prototype.fround32 = function (valText) {
 };
 
 
+// clear() drops every element and keeps the buffer and the header, so the walkers it calls stop
+// before the two frees at the end. The free rests on the container rule: a Vec cannot hold a
+// borrow - a reference reaching a container is refused at the hand-off, at any depth - so
+// everything a Vec holds is owned by it, a copy or a moved value, and clearing it cannot release
+// anything the caller still owns. Which walker runs depends on what the elements own; when they own
+// nothing there is nothing to walk and the length store is the whole of clear().
+FnGen.prototype.clearPlan = function (elem) {
+  if (!elem || elem.k !== 'named' || typeof elem.name !== 'string') return null;
+  const name = elem.name;
+  // A Vec of Vecs: each inner block and its buffer.
+  if (/^Vec</.test(name)) return 'call void @ruu_rt_vec_clear_deep(ptr $V)';
+  const fields = ownedFieldsOfType(this.g, name);
+  if (fields && fields.length) {
+    // The same restriction the free walker makes: one level, and every field a block it can free.
+    // A nested struct with owned fields of its own would need a recursive walk, so it stays a leak.
+    for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec') || (f.sub && f.sub.length)) return null;
+    return `call void @ruu_rt_vec_clear_elems_fields(ptr $V, ptr ${this.elemFieldConst(fields)}, i64 ${fields.length})`;
+  }
+  // A struct of scalars: the element blocks are the only thing under the Vec.
+  let info;
+  try { info = this.g.structInfo(name); } catch { return null; }
+  if (!info || !Array.isArray(info.fields) || info.fields.length === 0) return null;
+  for (const f of info.fields) {
+    const t = f.ty;
+    const rendered = String(typeName(t) ?? t?.name ?? '');
+    if (!(t && t.k === 'prim' && !/^bytes$/.test(rendered))) return null;
+  }
+  return 'call void @ruu_rt_vec_clear_elems(ptr $V)';
+};
+
 // Vec method calls. The value is a pointer to its {len, cap, data} block, so &self and
 // &mut self both pass it straight through; the ownership pass has already proven the
 // mutation legal.
@@ -10781,11 +12019,19 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
   if (self.ty && self.ty.k === 'ref') self = this.derefV(self, e.callee.object);
   const elemLty = llvmType(elem);
   const name = t.name;
+  // A Vec this expression BUILT, read only for its header: the block is nobody else's, so it is
+  // released once the read is done. `mk(i).len()` leaked the whole Vec - 2.00 blocks / 48.0 B per
+  // iteration at -O1 - and nothing else could free it, because no binding ever named it.
+  const freshRecv = (VEC_HEADER_READERS.has(name) && e.callee.object.type === 'Call'
+    && e.callee.object.callee?.type === 'Path' && Array.isArray(e.callee.object.callee.segments)
+    && isVecTy(self.ty)
+    && !!freshVecReturn(this.g, this.g.fnByName?.get(qkey(this.g, e.callee.object.callee.segments)))) ? self.text : null;
   if (name === 'len') {
     const addr = this.reg();
     this.ins(`  ${addr} = getelementptr i8, ptr ${self.text}, i64 0`);
     const r = this.reg();
     this.ins(`  ${r} = load i64, ptr ${addr}`);
+    if (freshRecv) this.ins(`  call void @ruu_rt_vec_free(ptr ${freshRecv})`);
     return new V('i64', r, 'uint64', { k: 'prim', name: 'uint64' });
   }
   if (name === 'is_empty') {
@@ -10795,6 +12041,7 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
     this.ins(`  ${n} = load i64, ptr ${addr}`);
     const r = this.reg();
     this.ins(`  ${r} = icmp eq i64 ${n}, 0`);
+    if (freshRecv) this.ins(`  call void @ruu_rt_vec_free(ptr ${freshRecv})`);
     return new V('i1', r, 'bool', { k: 'prim', name: 'bool' });
   }
   if (name === 'push') {
@@ -10892,6 +12139,11 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
     return new V(elemLty, val, typeName(elem), elem);
   }
   if (name === 'clear') {
+    const plan = this.clearPlan(elem);
+    if (plan) {
+      this.ins(`  ${plan.replace('$V', self.text)}`);
+      return new V('void', 'void', null, null);
+    }
     const addr = this.reg();
     this.ins(`  ${addr} = getelementptr i8, ptr ${self.text}, i64 0`);
     this.ins('  store i64 0, ptr ' + addr);
@@ -10917,7 +12169,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef };
+export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
@@ -11006,6 +12258,7 @@ int* __errno_location(void) { return __errno(); }
 #define EROFS 30
 #define ENOTEMPTY 39
 #define EINPROGRESS 115
+#define ELOOP 40 // a symlink chain that never lands: fs_real tells it apart from a dangling link
 char* strerror(int);
 // stdio is only needed to read /dev/urandom, which every Android version has: that keeps
 // the entropy floor below getrandom's API 28.
@@ -11029,6 +12282,7 @@ ssize_t read(int, void*, size_t);
 ssize_t write(int, const void*, size_t);
 int close(int);
 long lseek(int, long, int);
+ssize_t readlink(const char*, char*, size_t); // fs::read_link: the freestanding block has no unistd.h
 // crash reporting (ruu_crash_install below): bionic keeps signal and raise in libc.so and
 // dladdr in libdl.so. Dl_info is the same four fields on every libc. bionic exports no
 // backtrace() at API 24 (the link with -Wl,--no-undefined says so), so the fault address and
@@ -11467,7 +12721,9 @@ void ruu_rt_trap(const char* file, int32_t line, int32_t col, const char* kind, 
   }
 #ifdef RUU_THREADS
   if (ruu_in_lock()) ruu_lock_fail(kind, msg); // same thread: a worker's trap is reported at its join
-  if (ruu_in_worker()) ruu_worker_fail(msg);
+  // The joining thread cannot see this stack, so the place travels with the message or it is
+  // lost: "worker failed" alone does not say which worker or which line inside it.
+  if (ruu_in_worker()) { char wbuf[700]; snprintf(wbuf, sizeof wbuf, "%s (at %s:%d:%d)", msg, file, (int)line, (int)col); ruu_worker_fail(wbuf); }
 #endif
   if (ruu_jb_armed) longjmp(ruu_jb, 1);
   __builtin_trap();
@@ -11534,7 +12790,9 @@ int ruu_run(void) {
 void ruu_rt_trap(const char* file, int32_t line, int32_t col, const char* kind, const char* msg) {
 #ifdef RUU_THREADS
   if (ruu_in_lock()) ruu_lock_fail(kind, msg); // a trap in a mutex_update callback poisons the mutex and re-traps there
-  if (ruu_in_worker()) ruu_worker_fail(msg); // a worker's trap is reported at its join, not printed here
+  // A worker's trap is reported at its join, not printed here, and the join cannot see this
+  // stack: the place goes into the message.
+  if (ruu_in_worker()) { char wbuf[700]; snprintf(wbuf, sizeof wbuf, "%s (at %s:%d:%d)", msg, file, (int)line, (int)col); ruu_worker_fail(wbuf); }
 #endif
   fflush(stdout);
   fprintf(stderr, "%s:%d:%d: runtime error [%s] %s\n", file, (int)line, (int)col, kind, msg);
@@ -12296,6 +13554,17 @@ char* ruu_rt_append_local_take(void* state, const char* before, const char* suff
 
 int32_t ruu_rt_streq(const char* a, const char* b) { return strcmp(a, b) == 0; }
 
+// A string's own block, holding the same bytes and the same NUL, so the copy can be freed
+// independently of the original. The allocation is exactly strlen+1 bytes: a Ruu string has no
+// header in front of its characters, which is why the number a caller measures is len+1 and not
+// len+1 plus a prefix.
+char* ruu_rt_str_dup(const char* s) {
+  size_t n = strlen(s);
+  char* d = (char*)ruu_rt_alloc((int64_t)(n + 1));
+  memcpy(d, s, n + 1);
+  return d;
+}
+
 // len() counts code points, as the interpreter does, not bytes.
 int64_t ruu_rt_len(const char* s) {
   int64_t n = 0;
@@ -12311,7 +13580,25 @@ void ruu_rt_flush(void) {
 #endif
 }
 
+// RUU_SITE_INSTR links its dump beside the runtime and installs it here from a constructor, so a
+// program can ask for the site table with print("site dump"). A function pointer rather than a weak
+// symbol: a weak reference resolved to null on the Android link, so the dump was reachable, asked
+// for, and never called. A pointer the instrument sets cannot fail that way, and in a build without
+// the instrument it stays null.
+void (*ruu_site_hook)(void);
+
+// The comparison is written out rather than strcmp: the runtime is compiled for Android with no
+// libc headers at all, and a call to strcmp there is a declaration the RUU_ANDROID block would have
+// to carry for a diagnostic that is off in every shipped build.
+static int ruus_is_site_dump(const char* s) {
+  static const char k[] = "site dump";
+  int i = 0;
+  while (k[i] != 0) { if (s[i] != k[i]) return 0; i += 1; }
+  return s[i] == 0;
+}
+
 void ruu_rt_print(const char* s) {
+  if (ruu_site_hook && ruus_is_site_dump(s)) { ruu_site_hook(); return; }
 #if defined(RUU_ANDROID)
   __android_log_write(4, "ruu", s); // an app has no stdout; logcat is where print goes
 #else
@@ -12417,6 +13704,49 @@ void ruu_rt_vec_free_elems_fields(char* v, const int64_t* offs, int64_t nf) {
   }
   free(d);
   free(v);
+}
+
+// clear(): every element goes, the buffer and the header stay. Same walk and same order as
+// ruu_rt_vec_free_elems_fields above - fields first, then the element block - and it stops there,
+// because the capacity is the Vec's and is about to be reused. Without this, clear() stored 0 into
+// the length word and nothing else: a program that cleared every round cost exactly what one that
+// never cleared cost, 24.00 blocks / 448.0 B per round on tests/vec_clear_cases/clear_vec.ruu.
+void ruu_rt_vec_clear_elems_fields(char* v, const int64_t* offs, int64_t nf) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) {
+    char* e; memcpy(&e, d + i * 8, sizeof e);
+    if (!e) continue;
+    for (int64_t f = 0; f < nf; f++) {
+      char* p; memcpy(&p, e + offs[2 * f], sizeof p);
+      int64_t k = offs[2 * f + 1];
+      if (!p) continue;
+      if (k == 0) { free(p); continue; }
+      if (k == 1) { free(vec_data(p)); free(p); continue; }
+      break;
+    }
+    free(e);
+  }
+  vec_len_set(v, 0);
+}
+
+// clear() for a Vec<S> of scalar-only structs: the element blocks go, nothing under them does.
+void ruu_rt_vec_clear_elems(char* v) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) { char* e; memcpy(&e, d + i * 8, sizeof e); if (e) free(e); }
+  vec_len_set(v, 0);
+}
+
+// clear() for a Vec<Vec<...>>: each inner block and its buffer go, the outer two do not.
+void ruu_rt_vec_clear_deep(char* v) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) { char* e; memcpy(&e, d + i * 8, sizeof e); if (e) { free(vec_data(e)); free(e); } }
+  vec_len_set(v, 0);
 }
 
 // A private copy of a Vec elements for a for loop that may change the Vec it walks.
@@ -14315,7 +15645,11 @@ char* ruu_std_json_float(double v, const char* file, int32_t line, int32_t col) 
   int64_t w; memcpy(&w, &v, 8);
   return js_new(3, w);
 }
-char* ruu_std_json_str(const char* s) { return js_new(4, (int64_t)(intptr_t)s); }
+// A JsonValue::Str owns its text: the caller's block can die the moment this returns (a temporary
+// passed straight in), so the payload is a copy of it, not the caller's pointer. The interpreter
+// wraps a string VALUE and cannot dangle, which is the contract this matches.
+static char* js_str_dup(const char* s) { size_t n = strlen(s); char* c = (char*)ruu_rt_alloc(n + 1); memcpy(c, s, n + 1); return c; }
+char* ruu_std_json_str(const char* s) { return js_new(4, (int64_t)(intptr_t)js_str_dup(s)); }
 char* ruu_std_json_arr(const char* items) {
   char* st = (char*)ruu_rt_alloc(8);
   char* c = js_vec_copy(items);
@@ -15321,6 +16655,15 @@ char* ruu_std_crypto_to_hex(const char* b) {
 }
 // ---- binary::*. Same block shape as crypto bytes. Messages follow std/binary.js. ----
 static char* bin_new(int64_t n) { return crypto_block(n); }
+// FNV-1a 64 over the string's bytes in place: no copy, no allocation, no codepoint decode. The
+// bytes matter, not the codepoints - two strings that share codepoints and differ in encoding must
+// not share a key. The accumulator wraps on purpose, so the result is a bit pattern and is signed
+// only because the language has one 64-bit integer type.
+int64_t ruu_std_str_hash(const char* s, int64_t seed) {
+  uint64_t h = (uint64_t)seed;
+  for (const unsigned char* p = (const unsigned char*)s; p && *p; ++p) { h ^= (uint64_t)*p; h *= 1099511628211ULL; }
+  return (int64_t)h;
+}
 static char* bin_from(const unsigned char* d, int64_t n) { char* b = crypto_block(n); if (n) memcpy(b + 8, d, (size_t)n); b[8 + n] = 0; return b; }
 int64_t ruu_std_bin_len(const char* b) { return crypto_len(b); }
 char* ruu_std_core_ok_i64(int64_t v) { return std_ok_i64(v); }
@@ -16991,8 +18334,13 @@ static int64_t g_frames_presented = 0;
 // Read by the wrapper through Program.framesPresented(): the one fact that says whether the launch
 // screen has been covered by the program's own frame yet.
 int64_t ruu_gfx_frames_presented(void) { return g_frames_presented; }
+// The last canvas the program asked to show, and the frame it is owed to. Recorded when blit is
+// called, not when it succeeds: a blit that runs before the Surface is attached is a frame the
+// program issued, and the runtime's job is to get it on the screen once there is one. See
+// ruu_gfx_present_pending.
 static int g_blit_last_ok = 0;
 static int64_t g_blit_last_x = 0, g_blit_last_y = 0, g_blit_last_w = 0, g_blit_last_h = 0;
+static void ruu_gfx_present_pending(void);
 static void ruu_gfx_lock(void) { while (__atomic_exchange_n(&g_gfx_lock, 1, __ATOMIC_ACQUIRE)) { } }
 static void ruu_gfx_unlock(void) { __atomic_store_n(&g_gfx_lock, 0, __ATOMIC_RELEASE); }
 void ruu_gfx_set_surface(void* env, void* surf) {
@@ -17016,6 +18364,11 @@ static void ruu_gfx_sync(void) {
   if (g_gfx_surf) { eglMakeCurrent(g_gfx_dpy, 0, 0, 0); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; }
   if (g_gfx_win) { ANativeWindow_release(g_gfx_win); g_gfx_win = 0; }
   g_gfx_win = nw;
+  // The window a held frame was waiting for is here, so present it now: a program that draws once
+  // and then sleeps should not wait for its next sleep to be seen, and one that draws once at
+  // startup used to lose the frame entirely. This runs on the render thread (every caller of sync
+  // is), which is the only thread allowed to touch EGL.
+  if (nw) ruu_gfx_present_pending();
 }
 static int g_gfx_vsync = 1;
 // ruu_gfx_vsync(0) turns vsync pacing off (benchmarks: measures submit cost); 1 is the default.
@@ -17327,12 +18680,64 @@ void ruu_gfx_triangle(int64_t x1, int64_t y1, int64_t x2, int64_t y2, int64_t x3
 #define RUU_GL_UNPACK_ALIGNMENT 0x0CF5
 static unsigned char* g_fb = 0;
 static int64_t g_fb_w = 0, g_fb_h = 0;
+// A CANVAS IS A SURFACE, NOT THE ONE BUFFER, and this table is the twin of the one in fb/shim_env.c:
+// same lifetime rules, deliberately, because a difference between the two seams is something a
+// program trips on. Selecting swaps g_fb/g_fb_w/g_fb_h once per OPERATION, never per pixel, so every
+// function below is unchanged and only selection is new. The table grows - a cap on how many
+// canvases a program may hold is an artefact of the table, and a kit screen that paints a label per
+// widget creates dozens.
+static unsigned char** g_surf_px = 0;
+static int64_t* g_surf_w = 0;
+static int64_t* g_surf_h = 0;
+static int64_t g_surf_cap = 0, g_surf_n = 0, g_surf_cur = 0;
+static void ruu_gfx_surf_select(int64_t id) {
+  if (id < 1 || id > g_surf_n || !g_surf_px[id - 1]) return;
+  g_fb = g_surf_px[id - 1]; g_fb_w = g_surf_w[id - 1]; g_fb_h = g_surf_h[id - 1]; g_surf_cur = id;
+}
+static int ruu_gfx_surf_grow(void) {
+  int64_t cap = g_surf_cap ? g_surf_cap * 2 : 8;
+  unsigned char** px = (unsigned char**)realloc(g_surf_px, (size_t)cap * sizeof(*px));
+  if (!px) return 0;
+  g_surf_px = px;
+  int64_t* pw = (int64_t*)realloc(g_surf_w, (size_t)cap * sizeof(*pw));
+  if (!pw) return 0;
+  g_surf_w = pw;
+  int64_t* ph = (int64_t*)realloc(g_surf_h, (size_t)cap * sizeof(*ph));
+  if (!ph) return 0;
+  g_surf_h = ph;
+  for (int64_t i = g_surf_cap; i < cap; i++) { g_surf_px[i] = 0; g_surf_w[i] = 0; g_surf_h[i] = 0; }
+  g_surf_cap = cap;
+  return 1;
+}
+int64_t ruu_gfx_fb_new_canvas(int64_t w, int64_t h) {
+  if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return 0;
+  int64_t id = 0;
+  for (int64_t i = 0; i < g_surf_n; i++) if (!g_surf_px[i]) { id = i + 1; break; }
+  if (!id) {
+    if (g_surf_n >= g_surf_cap && !ruu_gfx_surf_grow()) return 0;
+    id = ++g_surf_n;
+  }
+  g_surf_px[id - 1] = (unsigned char*)malloc((size_t)w * (size_t)h * 4);
+  if (!g_surf_px[id - 1]) return 0;
+  g_surf_w[id - 1] = w; g_surf_h[id - 1] = h;
+  ruu_gfx_surf_select(id);
+  return id;
+}
+void ruu_gfx_fb_use(int64_t id) { ruu_gfx_surf_select(id); }
+void ruu_gfx_fb_free(int64_t id) {
+  if (id < 1 || id > g_surf_n) return;
+  free(g_surf_px[id - 1]); g_surf_px[id - 1] = 0; g_surf_w[id - 1] = 0; g_surf_h[id - 1] = 0;
+  if (g_surf_cur == id) { g_surf_cur = 0; g_fb = 0; g_fb_w = 0; g_fb_h = 0; }
+}
 int64_t ruu_gfx_fb_init(int64_t w, int64_t h) {
   if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return 0;
-  free(g_fb);
+  if (g_surf_cap < 1 && !ruu_gfx_surf_grow()) return 0;
+  if (g_surf_n < 1) g_surf_n = 1;
+  free(g_surf_px[0]);
   g_fb = (unsigned char*)malloc((size_t)w * (size_t)h * 4);
-  if (!g_fb) { g_fb_w = 0; g_fb_h = 0; return 0; }
+  if (!g_fb) { g_fb_w = 0; g_fb_h = 0; g_surf_px[0] = 0; return 0; }
   g_fb_w = w; g_fb_h = h;
+  g_surf_px[0] = g_fb; g_surf_w[0] = w; g_surf_h[0] = h; g_surf_cur = 1;
   return 1;
 }
 int64_t ruu_gfx_fb_width(void) { return g_fb_w; }
@@ -17351,6 +18756,13 @@ void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) {
   unsigned char* p = g_fb + ((size_t)y * (size_t)g_fb_w + (size_t)x) * 4;
   p[0] = (unsigned char)((v >> 24) & 255); p[1] = (unsigned char)((v >> 16) & 255); p[2] = (unsigned char)((v >> 8) & 255); p[3] = (unsigned char)(v & 255);
 }
+// The one blend rule, declared here because the tables and the mix are spliced in further down this
+// translation unit (fbrow/blend_row.h) and a span is drawn before them. A declaration, not a second
+// copy: the definition stays the single static one in that header.
+static unsigned ruu_mix_channel(unsigned s, unsigned d, unsigned a);
+static unsigned char ruu_span_tab[3][256];
+static unsigned ruu_span_sr, ruu_span_sg, ruu_span_sb, ruu_span_sa;
+static int ruu_span_tab_valid = 0;
 void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
   if (!g_fb || len <= 0 || y < 0 || y >= g_fb_h) return;
   g_fb_dirty = 1;
@@ -17365,10 +18777,20 @@ void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
     for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)sr; p[1] = (unsigned char)sg; p[2] = (unsigned char)sb; p[3] = 255; p += 4; }
     return;
   }
+  if (!ruu_span_tab_valid || ruu_span_sr != sr || ruu_span_sg != sg || ruu_span_sb != sb || ruu_span_sa != sa) {
+    unsigned d = 0;
+    while (d < 256) {
+      ruu_span_tab[0][d] = (unsigned char)ruu_mix_channel(sr, d, sa);
+      ruu_span_tab[1][d] = (unsigned char)ruu_mix_channel(sg, d, sa);
+      ruu_span_tab[2][d] = (unsigned char)ruu_mix_channel(sb, d, sa);
+      d += 1;
+    }
+    ruu_span_sr = sr; ruu_span_sg = sg; ruu_span_sb = sb; ruu_span_sa = sa; ruu_span_tab_valid = 1;
+  }
   for (int64_t i = 0; i < len; i++) {
-    p[0] = (unsigned char)((sr * sa + p[0] * (255 - sa) + 127) / 255);
-    p[1] = (unsigned char)((sg * sa + p[1] * (255 - sa) + 127) / 255);
-    p[2] = (unsigned char)((sb * sa + p[2] * (255 - sa) + 127) / 255);
+    p[0] = ruu_span_tab[0][p[0]];
+    p[1] = ruu_span_tab[1][p[1]];
+    p[2] = ruu_span_tab[2][p[2]];
     p[3] = 255;
     p += 4;
   }
@@ -17444,10 +18866,14 @@ static int blit_prog_up(void) {
 // of glyph edges. ruu_gfx_blit(x, y) is the 1:1 case (dest size = canvas size).
 int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   ruu_gfx_sync();
-  if (!g_gfx_surf && !ruu_gfx_egl_up()) return 0; // same lazy bring-up as swap
-  g_blit_last_ok = 1; g_blit_last_x = x; g_blit_last_y = y; g_blit_last_w = dw; g_blit_last_h = dh;
   if (!g_fb || g_fb_w <= 0 || g_fb_h <= 0) return 0;
   if (dw <= 0 || dh <= 0) return 0;
+  // Recorded before the window is needed, because this call is the program's request to show this
+  // canvas: a blit that finds no Surface yet returns 0 and used to leave nothing behind, so a
+  // program that draws exactly once never got a second chance and showed a blank screen with no
+  // error anywhere. The canvas lives in g_fb, so the frame is still there to present later.
+  g_blit_last_ok = 1; g_blit_last_x = x; g_blit_last_y = y; g_blit_last_w = dw; g_blit_last_h = dh;
+  if (!g_gfx_surf && !ruu_gfx_egl_up()) return 0; // same lazy bring-up as swap
   if (!blit_prog_up()) return 0;
   ruu_gfx_bind_draw();
   if (!g_fb_tex) glGenTextures(1, &g_fb_tex);
@@ -17491,6 +18917,18 @@ int64_t ruu_gfx_blit(int64_t x, int64_t y) { return ruu_gfx_blit_rect(x, y, g_fb
 static int64_t g_repaint_gen = -1;
 static int g_repaint_tries = 0;
 static int g_repaint_gave_up = 0;
+// A hold must not be a silent wait. A program that draws once before the Surface exists is owed its
+// frame for as long as it is running - a surface that arrives late is still presented - but a program
+// whose surface never arrives must not wait forever with nothing in the log, because a blank screen
+// and a quiet log is the defect this whole path removes. So the wait is counted (the time the program
+// asked to sleep while a frame was owed and no window existed) and after this much of it the runtime
+// says so once. Longer than the wrapper's own 20 s "nothing ever drew" alarm so the two lines cannot
+// be mistaken for each other. Overridable so a test can reach the bound without waiting for it.
+#ifndef RUU_GFX_NO_SURFACE_MS
+#define RUU_GFX_NO_SURFACE_MS 30000
+#endif
+static long long g_no_surface_wait_ms = 0;
+static int g_no_surface_said = 0;
 static void ruu_gfx_repaint_give_up(const char* why) {
   if (g_repaint_gave_up) return;
   g_repaint_gave_up = 1;
@@ -17498,30 +18936,57 @@ static void ruu_gfx_repaint_give_up(const char* why) {
   snprintf(b, sizeof b, "gfx repaint: gave up after %d attempts on this window (%s); it stays as it was until the surface changes", RUU_GFX_REPAINT_TRIES, why);
   __android_log_write(4, "ruu", b);
 }
+// The frame the program asked for, presented as soon as the window it belongs to exists. Called
+// from every sleep (the loop of a program that paints on change), and from ruu_gfx_sync the moment
+// a Surface is installed, so a draw issued before surfaceCreated reaches the screen without the
+// program having to draw again.
+//
+// Waiting for a Surface is not a failure and does not spend the retry budget: the wrapper starts the
+// render thread in surfaceCreated and only then hands the Surface over in surfaceChanged, so the
+// first blit of a fast-starting program legitimately finds no window. The budget is for the other
+// case - a window that exists and will not come up - and it still gives up once, loudly, rather than
+// spinning.
+static void ruu_gfx_present_pending(void) {
+  if (!g_blit_last_ok || g_gfx_gen == g_gfx_shown_gen) return;
+  if (!g_gfx_win && !g_gfx_surf) {
+    // No window yet: hold the frame, do not drop it. The wait itself is bounded in what it says,
+    // not in what it holds: one line once the program has waited long enough, and the frame is
+    // still presented if a surface arrives after it.
+    if (!g_no_surface_said && g_no_surface_wait_ms >= RUU_GFX_NO_SURFACE_MS) {
+      g_no_surface_said = 1;
+      char b[192];
+      snprintf(b, sizeof b, "gfx: no Surface after %lld ms of waiting; the frame the program drew is held and will be presented if a surface arrives", g_no_surface_wait_ms);
+      __android_log_write(4, "ruu", b);
+    }
+    return;
+  }
+  g_no_surface_wait_ms = 0; // a window exists: the wait is over
+  if (g_repaint_gen != g_gfx_gen) { g_repaint_gen = g_gfx_gen; g_repaint_tries = 0; g_repaint_gave_up = 0; }
+  if (g_repaint_gave_up) return;
+  g_repaint_tries++;
+  if (!ruu_gfx_egl_up()) {
+    // The EGL code itself is logged by ruu_gfx_egl_fail; this line only says the retries ran out.
+    if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) ruu_gfx_repaint_give_up("the EGL surface would not come up");
+  } else if (ruu_gfx_blit_rect(g_blit_last_x, g_blit_last_y, g_blit_last_w, g_blit_last_h)) {
+    // ruu_gfx_swap sets g_gfx_shown_gen only when the frame was displayed, so a swap that fails
+    // leaves the generation unshown and the next attempt retries it, under the same budget.
+    ruu_gfx_swap();
+    if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES && g_gfx_gen != g_gfx_shown_gen) {
+      ruu_gfx_repaint_give_up("the frame would not present");
+    }
+  } else if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) {
+    ruu_gfx_repaint_give_up("the last canvas would not blit");
+  }
+}
 void ruu_gfx_sleep(int64_t ms) {
   // A program that paints only when something changes would show a blank or stale screen after
   // the app is left and reopened: the new window has no picture. Every program that waits calls
-  // sleep, so repaint the last blitted canvas here once per surface change, on the render thread.
+  // sleep, so the last canvas is presented here once per surface change, on the render thread.
   ruu_gfx_sync();
-  if (g_blit_last_ok && g_gfx_gen != g_gfx_shown_gen && (g_gfx_win || g_gfx_surf)) {
-    if (g_repaint_gen != g_gfx_gen) { g_repaint_gen = g_gfx_gen; g_repaint_tries = 0; g_repaint_gave_up = 0; }
-    if (!g_repaint_gave_up) {
-      g_repaint_tries++;
-      if (!ruu_gfx_egl_up()) {
-        // The EGL code itself is logged by ruu_gfx_egl_fail; this line only says the retries ran out.
-        if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) ruu_gfx_repaint_give_up("the EGL surface would not come up");
-      } else if (ruu_gfx_blit_rect(g_blit_last_x, g_blit_last_y, g_blit_last_w, g_blit_last_h)) {
-        // ruu_gfx_swap sets g_gfx_shown_gen only when the frame was displayed, so a swap that fails
-        // leaves the generation unshown and the next sleep retries it, under the same budget.
-        ruu_gfx_swap();
-        if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES && g_gfx_gen != g_gfx_shown_gen) {
-          ruu_gfx_repaint_give_up("the frame would not present");
-        }
-      } else if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) {
-        ruu_gfx_repaint_give_up("the last canvas would not blit");
-      }
-    }
-  }
+  // A frame is owed and there is no window to show it in: this sleep is time the program spent
+  // waiting for the Surface, and it is what the no-surface line counts.
+  if (ms > 0 && g_blit_last_ok && g_gfx_gen != g_gfx_shown_gen && !g_gfx_win && !g_gfx_surf) g_no_surface_wait_ms += ms;
+  ruu_gfx_present_pending();
   if (ms <= 0) return;
   struct timespec ts; ts.tv_sec = ms / 1000; ts.tv_nsec = (ms % 1000) * 1000000L;
   nanosleep(&ts, 0);
@@ -18331,6 +19796,115 @@ char* ruu_std_os_platform(void) {
   return dup_range("macos", 5);
 #else
   return dup_range("linux", 5);
+#endif
+}
+// ---- what the process is running in: working directory, home, processors, monotonic clock ----
+// Four answers a program needs before it can do anything else and could not get: fs:: resolves a
+// relative path against the working directory but never said what it was, and os::env needs the
+// env capability, so a program could not even find its own config directory without asking for
+// every secret in the environment.
+#if !defined(_WIN32) && !defined(CLOCK_MONOTONIC)
+#define CLOCK_MONOTONIC 1 // the same fallback the gfx frame clock uses, for a libc without the name
+#endif
+#if defined(_WIN32)
+static char* os_cwd_text(char* buf, size_t cap) {
+  // _wgetcwd and then UTF-8, the route fs_abs takes: mingw's narrow getcwd is the ANSI code page,
+  // and a path a program prints should be a path a program can open.
+  wchar_t* w = _wgetcwd(NULL, 0);
+  if (!w) return NULL;
+  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, buf, (int)cap, NULL, NULL);
+  free(w);
+  if (n <= 0) return NULL;
+  for (char* c = buf; *c; c++) if (*c == '\\') *c = '/';
+  return buf;
+}
+#else
+#define os_cwd_text(b, c) getcwd((b), (c))
+#endif
+char* ruu_std_os_cwd(void) {
+#if defined(__wasm__) || defined(__EMSCRIPTEN__) || defined(__wasi__)
+  // A wasm module has no filesystem of its own: the answer is the error, and a program that needs a
+  // directory gets it from its host.
+  return std_err("os::no_cwd", "a wasm build has no working directory: the module has no filesystem of its own");
+#else
+  char buf[4096];
+  if (os_cwd_text(buf, sizeof buf)) return std_ok_ptr(dup_range(buf, strlen(buf)));
+  char msg[256];
+  snprintf(msg, sizeof msg, "cannot read the working directory: %s", strerror(errno));
+  return std_err("os::no_cwd", msg);
+#endif
+}
+char* ruu_std_os_home_dir(void) {
+  const char* h = getenv("HOME");
+  if (h && *h) return std_opt_i64((int64_t)(uintptr_t)dup_range(h, strlen(h)));
+  h = getenv("USERPROFILE");
+  if (h && *h) return std_opt_i64((int64_t)(uintptr_t)dup_range(h, strlen(h)));
+  const char* d = getenv("HOMEDRIVE");
+  const char* p = getenv("HOMEPATH");
+  if (!d || !*d || !p) return NULL;
+  size_t nd = strlen(d), np = strlen(p);
+  char* j = (char*)ruu_rt_alloc(nd + np + 1);
+  memcpy(j, d, nd);
+  memcpy(j + nd, p, np);
+  j[nd + np] = 0;
+  return std_opt_i64((int64_t)(uintptr_t)j);
+}
+#if !defined(_WIN32) && !defined(__wasm__) && !defined(__EMSCRIPTEN__) && !defined(__wasi__)
+static int fs_read_all(const char* a, unsigned char** buf, size_t* n, int* en); // with the fs helpers below
+// The processors the machine reports, from /sys/devices/system/cpu/online ("0-7", "0-3,5-7"): one
+// parser on every Linux and Android target, exercised by the host test. A container's cpu limit is
+// not in that file, so this is the machine's count and not the share this process is allowed.
+static int64_t os_cpu_online(void) {
+  unsigned char* b = NULL;
+  size_t n = 0;
+  int en = 0;
+  if (!fs_read_all("/sys/devices/system/cpu/online", &b, &n, &en) || !b) return 0;
+  int64_t total = 0;
+  size_t i = 0;
+  while (i < n) {
+    int64_t lo = 0, hi = 0;
+    int seen = 0;
+    while (i < n && b[i] >= '0' && b[i] <= '9') { lo = lo * 10 + (b[i] - '0'); i++; seen = 1; }
+    if (!seen) break;
+    hi = lo;
+    if (i < n && b[i] == '-') {
+      int seen2 = 0;
+      i++;
+      hi = 0;
+      while (i < n && b[i] >= '0' && b[i] <= '9') { hi = hi * 10 + (b[i] - '0'); i++; seen2 = 1; }
+      if (!seen2) break;
+    }
+    if (hi >= lo) total += hi - lo + 1;
+    while (i < n && (b[i] == ',' || b[i] == '\n' || b[i] == ' ')) i++;
+  }
+  free(b);
+  return total;
+}
+#endif
+int64_t ruu_std_os_cpu_count(void) {
+#if defined(_WIN32)
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  return si.dwNumberOfProcessors ? (int64_t)si.dwNumberOfProcessors : 1;
+#elif defined(__wasm__) || defined(__EMSCRIPTEN__) || defined(__wasi__)
+  return 1;
+#else
+  int64_t n = os_cpu_online();
+  if (n > 0) return n;
+#if !defined(RUU_ANDROID)
+  long s = sysconf(_SC_NPROCESSORS_ONLN); // no /sys (a macOS host, a chroot): ask the libc
+  if (s > 0) return (int64_t)s;
+#endif
+  return 1;
+#endif
+}
+int64_t ruu_std_os_monotonic_ms(void) {
+#if defined(_WIN32)
+  return (int64_t)GetTickCount64();
+#else
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 #endif
 }
 void ruu_std_io_flush(void) {
@@ -19375,7 +20949,7 @@ static char* net_fetch_raw(const char* method, const char* url, const char* body
 #ifdef RUU_NET_TLS
     use_tls = 1;
 #else
-    return std_err("net::unsupported_scheme", "https is not supported: this build has no TLS (build with --net-allow), and a request is never downgraded to http");
+    return std_err("net::denied", "https needs the net capability: this build has no TLS (rebuild with --net-allow), and a request is never downgraded to http");
 #endif
   } else if (sl > 31 || strcmp(scheme, "http") != 0) {
     return net_err("net::unsupported_scheme", "the scheme '%s' is not supported, only http and https", scheme, 0);
@@ -20063,7 +21637,7 @@ char* ruu_std_net_ws_connect(const char* url) {
     if (!ws_tls_start(fd, host, deadline)) { free(pbuf); net_sock_close(fd); return std_err("net::tls", g_net_msg); }
 #else
     free(pbuf); net_sock_close(fd);
-    return std_err("net::unsupported_scheme", "wss is not supported: this build has no TLS (build with --net-allow), and a request is never downgraded to ws");
+    return std_err("net::denied", "wss needs the net capability: this build has no TLS (rebuild with --net-allow), and a request is never downgraded to ws");
 #endif
   }
   unsigned char key[16]; crypto_entropy(key, 16);
@@ -20564,6 +22138,612 @@ char* ruu_std_sql_libversion(void) {
 }
 #endif
 
+// ---- mz:: compression and zip archives (vendored miniz, public domain) ----
+// One archive per target in vendor/miniz (build.sh), linked when the program names zip::. miniz
+// 3.0.2 is one C file with no dependencies, so unlike the text stack it needs no glue library and
+// unlike SQLite it builds for wasm: the same C serves host, Android and wasm32-wasi.
+//
+// Every entry point here takes bytes and returns bytes. No file I/O and no clock (MINIZ_NO_STDIO,
+// MINIZ_NO_TIME, in vendor/miniz/miniz_ruu_config.h), which is what makes the same call produce
+// the same bytes on every backend and every run - a gzip header carries mtime 0 instead of
+// time(NULL), and a zip entry carries 1979 instead of the wall clock. tests/zip.test.js compares
+// host, wasm and Android output byte for byte on exactly that.
+//
+// GZIP IS OURS, THE REST IS MINIZ'S. miniz's own manual says "no support for gzip headers": its
+// mz_deflate/mz_inflate take window_bits 15 (zlib container) or -15 (raw deflate) and nothing
+// else. So the 10-byte gzip header and the 8-byte CRC32/ISIZE trailer are written and read here,
+// around miniz's raw deflate, with miniz's own mz_crc32 for the checksum. Reading verifies both
+// trailer fields, which is a real integrity check a corrupt download fails; concatenated members
+// (what 'cat a.gz b.gz' makes) are read one after another, as RFC 1952 asks.
+#ifdef RUU_MINIZ
+#include "miniz_ruu_config.h"
+#include "miniz.h"
+#define RUU_ZIP_MAX_OUT (256 * 1024 * 1024) // decompressed ceiling: a 1 KiB stream can name gigabytes
+#define RUU_ZIP_MAX_IN (256 * 1024 * 1024)
+#define RUU_ZIP_READERS 32
+#define RUU_ZIP_WRITERS 8
+#define RUU_ZIP_LEVEL 6  // what gzip and zip use unless a level is passed: zlib's default
+#define RUU_ZIP_TOO_BIG 1001 // our own code, so "too large" is never read as a miniz status
+
+// A growing output buffer. malloc/realloc, not ruu_rt_alloc: this is a working buffer that is
+// freed here, and only the finished bytes are handed to the runtime, which owns them from then on.
+typedef struct { unsigned char* p; size_t len, cap; } zip_buf;
+static int zip_buf_put(zip_buf* b, const void* d, size_t n) {
+  if (n == 0) return 1;
+  if (b->len + n > (size_t)RUU_ZIP_MAX_OUT) return 0;
+  if (b->len + n > b->cap) {
+    size_t cap = b->cap ? b->cap : 8192;
+    while (cap < b->len + n) cap *= 2;
+    if (cap > (size_t)RUU_ZIP_MAX_OUT) cap = (size_t)RUU_ZIP_MAX_OUT;
+    unsigned char* np = (unsigned char*)realloc(b->p, cap);
+    if (!np) return 0;
+    b->p = np;
+    b->cap = cap;
+  }
+  memcpy(b->p + b->len, d, n);
+  b->len += n;
+  return 1;
+}
+// miniz's status codes as the stable zip:: codes a program can match on. The message says what
+// happened; the code is the contract.
+static char* zip_fail(int rc, const char* bad_data, const char* truncated) {
+  if (rc == MZ_MEM_ERROR) return std_err("zip::out_of_memory", "out of memory while compressing or decompressing");
+  if (rc == RUU_ZIP_TOO_BIG) return std_err("zip::too_large", "the decompressed data passed the 256 MiB ceiling (a decompression bomb, or a file too big to hold)");
+  if (rc == MZ_PARAM_ERROR) return std_err("zip::bad_arg", "miniz rejected the arguments (a bad level or window)");
+  if (rc == MZ_BUF_ERROR) return std_err("zip::truncated", truncated);
+  if (rc == MZ_DATA_ERROR) return std_err("zip::bad_data", bad_data);
+  return std_err("zip::failed", bad_data);
+}
+// window_bits: 15 zlib, -15 raw deflate. mem_level 9 is miniz's maximum.
+static char* zip_compress(const char* src, int64_t n, int64_t level, int window_bits) {
+  if (level < 0 || level > 10) return std_err("zip::bad_arg", "the level is 0 to 10 (0 stores, 6 is the default, 9 the best, 10 miniz's ultra)");
+  if (n < 0 || n > RUU_ZIP_MAX_IN) return std_err("zip::too_large", "the input is over the 256 MiB ceiling");
+  mz_stream s;
+  memset(&s, 0, sizeof s);
+  int rc = mz_deflateInit2(&s, (int)level, MZ_DEFLATED, window_bits, 9, MZ_DEFAULT_STRATEGY);
+  if (rc != MZ_OK) return zip_fail(rc, "miniz could not start a compressor", "miniz could not start a compressor");
+  zip_buf out = {NULL, 0, 0};
+  unsigned char chunk[65536];
+  s.next_in = (const unsigned char*)src;
+  s.avail_in = (mz_uint)n;
+  for (;;) {
+    s.next_out = chunk;
+    s.avail_out = sizeof chunk;
+    rc = mz_deflate(&s, MZ_FINISH);
+    size_t have = sizeof chunk - s.avail_out;
+    if (!zip_buf_put(&out, chunk, have)) {
+      mz_deflateEnd(&s);
+      free(out.p);
+      return std_err("zip::too_large", "the compressed output passed the 256 MiB ceiling");
+    }
+    if (rc == MZ_STREAM_END) break;
+    if (rc != MZ_OK) {
+      mz_deflateEnd(&s);
+      free(out.p);
+      return zip_fail(rc, "miniz could not finish compressing", "miniz could not finish compressing");
+    }
+    if (have == 0 && s.avail_out == sizeof chunk) {
+      mz_deflateEnd(&s);
+      free(out.p);
+      return std_err("zip::failed", "miniz stopped making progress while compressing");
+    }
+  }
+  mz_deflateEnd(&s);
+  char* b = bin_from(out.p, (int64_t)out.len);
+  free(out.p);
+  return std_ok_ptr(b);
+}
+// One raw deflate stream from p[0..n), appended to out. On success *consumed is how many input
+// bytes the stream took (miniz puts back the bits it looked ahead, so the gzip trailer starts
+// exactly there). 0, or a status code: RUU_ZIP_TOO_BIG, or an mz_* value.
+static int zip_inflate_raw(const unsigned char* p, size_t n, zip_buf* out, size_t* consumed) {
+  mz_stream s;
+  memset(&s, 0, sizeof s);
+  int rc = mz_inflateInit2(&s, -15);
+  if (rc != MZ_OK) return rc;
+  unsigned char chunk[65536];
+  s.next_in = p;
+  s.avail_in = (mz_uint)n;
+  for (;;) {
+    s.next_out = chunk;
+    s.avail_out = sizeof chunk;
+    mz_uint in_before = s.avail_in;
+    rc = mz_inflate(&s, MZ_NO_FLUSH);
+    size_t have = sizeof chunk - s.avail_out;
+    if (have && !zip_buf_put(out, chunk, have)) {
+      mz_inflateEnd(&s);
+      return RUU_ZIP_TOO_BIG;
+    }
+    if (rc == MZ_STREAM_END) {
+      *consumed = (size_t)s.total_in;
+      mz_inflateEnd(&s);
+      return 0;
+    }
+    if (rc != MZ_OK && rc != MZ_BUF_ERROR) {
+      mz_inflateEnd(&s);
+      return rc;
+    }
+    if (have == 0 && s.avail_in == in_before) { // no progress: the input ran out
+      mz_inflateEnd(&s);
+      return MZ_BUF_ERROR;
+    }
+  }
+}
+static unsigned long zip_le32(const unsigned char* p) {
+  return (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16) | ((unsigned long)p[3] << 24);
+}
+static void zip_put_le32(unsigned char* p, unsigned long v) {
+  p[0] = (unsigned char)(v & 0xFF);
+  p[1] = (unsigned char)((v >> 8) & 0xFF);
+  p[2] = (unsigned char)((v >> 16) & 0xFF);
+  p[3] = (unsigned char)((v >> 24) & 0xFF);
+}
+// The gzip container (RFC 1952) around raw deflate: a 10-byte header, miniz's deflate, then CRC32
+// and ISIZE little-endian. MTIME is 0 on purpose (see the top of this block) and OS is 3 (Unix),
+// which is what GNU gzip writes on this platform.
+static char* zip_gzip(const char* src, int64_t n, int64_t level) {
+  if (level < 0 || level > 10) return std_err("zip::bad_arg", "the level is 0 to 10 (0 stores, 6 is the default, 9 the best, 10 miniz's ultra)");
+  if (n < 0 || n > RUU_ZIP_MAX_IN) return std_err("zip::too_large", "the input is over the 256 MiB ceiling");
+  mz_stream s;
+  memset(&s, 0, sizeof s);
+  int rc = mz_deflateInit2(&s, (int)level, MZ_DEFLATED, -15, 9, MZ_DEFAULT_STRATEGY);
+  if (rc != MZ_OK) return zip_fail(rc, "miniz could not start a compressor", "miniz could not start a compressor");
+  zip_buf out = {NULL, 0, 0};
+  unsigned char head[10] = {0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3};
+  // XFL: 2 = best compression, 4 = fastest, 0 = neither. GNU gzip writes the same three values.
+  head[8] = (unsigned char)(level == 9 ? 2 : level == 1 ? 4 : 0);
+  if (!zip_buf_put(&out, head, sizeof head)) {
+    mz_deflateEnd(&s);
+    return std_err("zip::too_large", "the compressed output passed the 256 MiB ceiling");
+  }
+  unsigned char chunk[65536];
+  s.next_in = (const unsigned char*)src;
+  s.avail_in = (mz_uint)n;
+  for (;;) {
+    s.next_out = chunk;
+    s.avail_out = sizeof chunk;
+    rc = mz_deflate(&s, MZ_FINISH);
+    size_t have = sizeof chunk - s.avail_out;
+    if (!zip_buf_put(&out, chunk, have)) {
+      mz_deflateEnd(&s);
+      free(out.p);
+      return std_err("zip::too_large", "the compressed output passed the 256 MiB ceiling");
+    }
+    if (rc == MZ_STREAM_END) break;
+    if (rc != MZ_OK) {
+      mz_deflateEnd(&s);
+      free(out.p);
+      return zip_fail(rc, "miniz could not finish compressing", "miniz could not finish compressing");
+    }
+    if (have == 0 && s.avail_out == sizeof chunk) {
+      mz_deflateEnd(&s);
+      free(out.p);
+      return std_err("zip::failed", "miniz stopped making progress while compressing");
+    }
+  }
+  mz_deflateEnd(&s);
+  unsigned char trailer[8];
+  zip_put_le32(trailer, (unsigned long)mz_crc32(MZ_CRC32_INIT, (const mz_uint8*)src, (size_t)n));
+  zip_put_le32(trailer + 4, (unsigned long)((uint64_t)n & 0xFFFFFFFFu));
+  if (!zip_buf_put(&out, trailer, sizeof trailer)) {
+    free(out.p);
+    return std_err("zip::too_large", "the compressed output passed the 256 MiB ceiling");
+  }
+  char* b = bin_from(out.p, (int64_t)out.len);
+  free(out.p);
+  return std_ok_ptr(b);
+}
+// A gzip stream, one member or several. Returns 0, or a status code (RUU_ZIP_TOO_BIG, MZ_BUF_ERROR
+// for a stream that ends early, MZ_DATA_ERROR for a bad header or a checksum that does not match).
+static int zip_gunzip_members(const unsigned char* p, size_t n, zip_buf* out) {
+  size_t at = 0;
+  int members = 0;
+  while (at < n) {
+    // Trailing bytes that are not another member are ignored, as gzip does: a .gz with junk after
+    // it still holds a readable stream.
+    if (n - at < 10 || p[at] != 0x1F || p[at + 1] != 0x8B) break;
+    if (p[at + 2] != 8) return MZ_DATA_ERROR; // CM: only deflate exists
+    unsigned char flg = p[at + 3];
+    size_t h = at + 10;
+    if (flg & 4) { // FEXTRA
+      if (h + 2 > n) return MZ_BUF_ERROR;
+      size_t xlen = (size_t)p[h] | ((size_t)p[h + 1] << 8);
+      h += 2 + xlen;
+      if (h > n) return MZ_BUF_ERROR;
+    }
+    if (flg & 8) { // FNAME
+      while (h < n && p[h]) h++;
+      if (h >= n) return MZ_BUF_ERROR;
+      h++;
+    }
+    if (flg & 16) { // FCOMMENT
+      while (h < n && p[h]) h++;
+      if (h >= n) return MZ_BUF_ERROR;
+      h++;
+    }
+    if (flg & 2) h += 2; // FHCRC
+    if (h > n) return MZ_BUF_ERROR;
+    size_t start = out->len, used = 0;
+    int rc = zip_inflate_raw(p + h, n - h, out, &used);
+    if (rc != 0) return rc;
+    h += used;
+    if (h + 8 > n) return MZ_BUF_ERROR; // the trailer is not all there
+    unsigned long want_crc = zip_le32(p + h), want_size = zip_le32(p + h + 4);
+    unsigned long got_crc = (unsigned long)mz_crc32(MZ_CRC32_INIT, out->p + start, out->len - start);
+    if (got_crc != want_crc) return MZ_DATA_ERROR;
+    if ((unsigned long)((out->len - start) & 0xFFFFFFFFu) != want_size) return MZ_DATA_ERROR;
+    at = h + 8;
+    members++;
+  }
+  if (!members) return MZ_DATA_ERROR;
+  return 0;
+}
+static char* zip_decompress(const char* src, int64_t n, int window_bits, int gzip) {
+  if (n <= 0) return std_err("zip::bad_data", "there is no compressed data in an empty value");
+  if (n > RUU_ZIP_MAX_IN) return std_err("zip::too_large", "the input is over the 256 MiB ceiling");
+  zip_buf out = {NULL, 0, 0};
+  int rc;
+  const unsigned char* p = (const unsigned char*)src;
+  // The two-byte magic decides the container, so one call reads an HTTP Content-Encoding: gzip
+  // body and a zlib blob (what PNG carries) without the program knowing which it has.
+  int is_gzip = gzip && n >= 2 && p[0] == 0x1F && p[1] == 0x8B;
+  if (is_gzip) {
+    rc = zip_gunzip_members(p, (size_t)n, &out);
+    if (rc != 0 && out.len == 0) {
+      free(out.p);
+      return zip_fail(rc, "the data is not a valid gzip or zlib stream", "the gzip stream ends before its trailer (truncated)");
+    }
+    if (rc != 0) {
+      free(out.p);
+      return zip_fail(rc, "a gzip member's CRC32 or length does not match its data (corrupt)", "the gzip stream ends before its trailer (truncated)");
+    }
+  } else {
+    mz_stream s;
+    memset(&s, 0, sizeof s);
+    rc = mz_inflateInit2(&s, window_bits);
+    if (rc != MZ_OK) return zip_fail(rc, "miniz could not start a decompressor", "miniz could not start a decompressor");
+    unsigned char chunk[65536];
+    s.next_in = (const unsigned char*)src;
+    s.avail_in = (mz_uint)n;
+    for (;;) {
+      s.next_out = chunk;
+      s.avail_out = sizeof chunk;
+      mz_uint in_before = s.avail_in;
+      rc = mz_inflate(&s, MZ_NO_FLUSH);
+      size_t have = sizeof chunk - s.avail_out;
+      if (!zip_buf_put(&out, chunk, have)) {
+        mz_inflateEnd(&s);
+        free(out.p);
+        return std_err("zip::too_large", "the decompressed data passed the 256 MiB ceiling (a decompression bomb, or a file too big to hold)");
+      }
+      if (rc == MZ_STREAM_END) break;
+      if (rc != MZ_OK && rc != MZ_BUF_ERROR) {
+        mz_inflateEnd(&s);
+        free(out.p);
+        return zip_fail(rc, "the data is not a valid raw deflate stream", "the deflate stream ends before its final block (truncated)");
+      }
+      if (have == 0 && s.avail_in == in_before) {
+        mz_inflateEnd(&s);
+        free(out.p);
+        return std_err("zip::truncated", "the deflate stream ends before its final block (truncated, or not a deflate stream)");
+      }
+    }
+    mz_inflateEnd(&s);
+  }
+  char* b = bin_from(out.p, (int64_t)out.len);
+  free(out.p);
+  return std_ok_ptr(b);
+}
+char* ruu_std_zip_gzip(const char* b, int64_t level) { return zip_gzip((const char*)crypto_data(b), crypto_len(b), level); }
+char* ruu_std_zip_gunzip(const char* b) { return zip_decompress((const char*)crypto_data(b), crypto_len(b), 15, 1); }
+char* ruu_std_zip_zlib(const char* b, int64_t level) { return zip_compress((const char*)crypto_data(b), crypto_len(b), level, 15); }
+char* ruu_std_zip_deflate(const char* b, int64_t level) { return zip_compress((const char*)crypto_data(b), crypto_len(b), level, -15); }
+char* ruu_std_zip_inflate(const char* b) { return zip_decompress((const char*)crypto_data(b), crypto_len(b), -15, 0); }
+
+// ---- zip archives: a reader over bytes, a writer that builds bytes ----
+// A reader owns a private copy of the archive: miniz reads through pointers into it for the whole
+// lifetime of the handle, and the bytes value the program passed belongs to the program.
+typedef struct { mz_zip_archive z; char* data; size_t size; } zip_reader;
+static zip_reader* g_zip_r[RUU_ZIP_READERS];
+typedef struct { mz_zip_archive z; int live; } zip_writer;
+static zip_writer* g_zip_w[RUU_ZIP_WRITERS];
+static zip_reader* zip_get_r(int64_t h) { return (h > 0 && h < RUU_ZIP_READERS) ? g_zip_r[h] : NULL; }
+static zip_writer* zip_get_w(int64_t h) { return (h > 0 && h < RUU_ZIP_WRITERS) ? g_zip_w[h] : NULL; }
+static void zip_reader_free(zip_reader* r) {
+  if (!r) return;
+  mz_zip_reader_end(&r->z);
+  free(r->data);
+  free(r);
+}
+static void zip_writer_free(zip_writer* w) {
+  if (!w) return;
+  if (w->live) { mz_zip_writer_end(&w->z); w->live = 0; }
+  free(w);
+}
+char* ruu_std_zip_open(const char* b) {
+  int64_t n = crypto_len(b);
+  if (n <= 0) return std_err("zip::bad_data", "there is no archive in an empty value");
+  if (n > RUU_ZIP_MAX_IN) return std_err("zip::too_large", "the archive is over the 256 MiB ceiling");
+  char* copy = (char*)malloc((size_t)n);
+  if (!copy) return std_err("zip::out_of_memory", "out of memory copying the archive");
+  memcpy(copy, crypto_data(b), (size_t)n);
+  zip_reader* r = (zip_reader*)calloc(1, sizeof *r);
+  if (!r) {
+    free(copy);
+    return std_err("zip::out_of_memory", "out of memory opening the archive");
+  }
+  r->data = copy;
+  r->size = (size_t)n;
+  if (!mz_zip_reader_init_mem(&r->z, copy, (size_t)n, 0)) {
+    free(copy);
+    free(r);
+    return std_err("zip::bad_data", "the value is not a zip archive (truncated, or not a zip at all)");
+  }
+  for (int i = 1; i < RUU_ZIP_READERS; i++) {
+    if (!g_zip_r[i]) {
+      ruu_handles_arm();
+      g_zip_r[i] = r;
+      return std_ok_i64(i);
+    }
+  }
+  zip_reader_free(r);
+  return std_err("zip::too_many", "too many open archives (32)");
+}
+int64_t ruu_std_zip_count(int64_t h) {
+  zip_reader* r = zip_get_r(h);
+  if (!r) return -1;
+  return (int64_t)mz_zip_reader_get_num_files(&r->z);
+}
+char* ruu_std_zip_name(int64_t h, int64_t i) {
+  zip_reader* r = zip_get_r(h);
+  if (!r || i < 0 || i >= (int64_t)mz_zip_reader_get_num_files(&r->z)) return dup_range("", 0);
+  mz_uint need = mz_zip_reader_get_filename(&r->z, (mz_uint)i, NULL, 0); // the length it needs, terminator included
+  if (need == 0) return dup_range("", 0);
+  char* buf = (char*)malloc((size_t)need);
+  if (!buf) return dup_range("", 0);
+  mz_zip_reader_get_filename(&r->z, (mz_uint)i, buf, need);
+  char* out = dup_range(buf, strlen(buf));
+  free(buf);
+  return out;
+}
+int64_t ruu_std_zip_size(int64_t h, int64_t i) {
+  zip_reader* r = zip_get_r(h);
+  if (!r || i < 0) return -1;
+  mz_zip_archive_file_stat st;
+  if (!mz_zip_reader_file_stat(&r->z, (mz_uint)i, &st)) return -1;
+  return (int64_t)st.m_uncomp_size;
+}
+int64_t ruu_std_zip_find(int64_t h, const char* name) {
+  zip_reader* r = zip_get_r(h);
+  if (!r) return -1;
+  int i = mz_zip_reader_locate_file(&r->z, name, NULL, 0);
+  return (int64_t)i;
+}
+char* ruu_std_zip_read(int64_t h, int64_t i) {
+  zip_reader* r = zip_get_r(h);
+  if (!r) return std_err("zip::bad_handle", "not an open archive handle");
+  if (i < 0 || i >= (int64_t)mz_zip_reader_get_num_files(&r->z)) return std_err("zip::bad_arg", "no entry at that index");
+  mz_zip_archive_file_stat st;
+  if (!mz_zip_reader_file_stat(&r->z, (mz_uint)i, &st)) return std_err("zip::bad_data", "the archive's directory entry for that file is unreadable");
+  // The ceiling is checked on the DECLARED size, before anything is decompressed: a zip bomb is a
+  // small archive whose entry says it is four gigabytes, and a check after extraction is a check
+  // after the memory was already taken.
+  if (st.m_uncomp_size > (mz_uint64)RUU_ZIP_MAX_OUT) return std_err("zip::too_large", "the entry unpacks past the 256 MiB ceiling");
+  size_t size = 0;
+  void* p = mz_zip_reader_extract_to_heap(&r->z, (mz_uint)i, &size, 0);
+  if (!p) return std_err("zip::bad_data", "the entry could not be extracted (encrypted, or a compression method miniz does not read)");
+  char* b = bin_from((const unsigned char*)p, (int64_t)size);
+  mz_free(p);
+  return std_ok_ptr(b);
+}
+int64_t ruu_std_zip_close(int64_t h) {
+  zip_reader* r = zip_get_r(h);
+  if (!r) return 1;
+  g_zip_r[h] = NULL;
+  zip_reader_free(r);
+  return 0;
+}
+char* ruu_std_zip_create(void) {
+  zip_writer* w = (zip_writer*)calloc(1, sizeof *w);
+  if (!w) return std_err("zip::out_of_memory", "out of memory creating an archive");
+  if (!mz_zip_writer_init_heap(&w->z, 0, 4096)) {
+    free(w);
+    return std_err("zip::failed", "miniz could not start an archive");
+  }
+  w->live = 1;
+  for (int i = 1; i < RUU_ZIP_WRITERS; i++) {
+    if (!g_zip_w[i]) {
+      ruu_handles_arm();
+      g_zip_w[i] = w;
+      return std_ok_i64(i);
+    }
+  }
+  zip_writer_free(w);
+  return std_err("zip::too_many", "too many archives being written at once (8)");
+}
+char* ruu_std_zip_add(int64_t h, const char* name, const char* b) {
+  zip_writer* w = zip_get_w(h);
+  if (!w || !w->live) return std_err("zip::bad_handle", "not an archive being written");
+  size_t nl = strlen(name);
+  if (nl == 0) return std_err("zip::bad_arg", "an entry name cannot be empty");
+  if (nl > 4096) return std_err("zip::bad_arg", "an entry name is at most 4096 bytes");
+  int64_t n = crypto_len(b);
+  if (n < 0 || n > RUU_ZIP_MAX_IN) return std_err("zip::too_large", "the entry is over the 256 MiB ceiling");
+  if (!mz_zip_writer_add_mem(&w->z, name, crypto_data(b), (size_t)n, RUU_ZIP_LEVEL)) return std_err("zip::failed", "miniz could not add that entry (a duplicate name, or out of memory)");
+  return std_ok_i64(0);
+}
+static unsigned zip_le16(const unsigned char* p) { return (unsigned)p[0] | ((unsigned)p[1] << 8); }
+// miniz with MINIZ_NO_TIME writes a zero DOS date, and readers show that as 1980-00-00: month 0 and
+// day 0, which is not a date. The archive is still ours and nothing has been handed out yet, so the
+// two fields are set to 1980-01-01 00:00 here - valid, and the same on every run, which is what
+// determinism needs. No checksum covers them (the CRC32 is over the entry's data).
+static void zip_fix_dos_dates(unsigned char* p, size_t n) {
+  if (n < 22) return;
+  size_t e = n - 22;
+  size_t lo = n > 22 + 65535 ? n - 22 - 65535 : 0;
+  int found = 0;
+  for (size_t i = n - 22 + 1; i-- > lo;) {
+    if (p[i] == 0x50 && p[i + 1] == 0x4B && p[i + 2] == 5 && p[i + 3] == 6) { e = i; found = 1; break; }
+  }
+  if (!found) return;
+  unsigned count = zip_le16(p + e + 10);
+  size_t at = (size_t)zip_le32(p + e + 16);
+  for (unsigned k = 0; k < count && at + 46 <= n; k++) {
+    if (!(p[at] == 0x50 && p[at + 1] == 0x4B && p[at + 2] == 1 && p[at + 3] == 2)) return;
+    size_t nlen = zip_le16(p + at + 28), elen = zip_le16(p + at + 30), clen = zip_le16(p + at + 32);
+    size_t lho = (size_t)zip_le32(p + at + 42);
+    p[at + 12] = 0; p[at + 13] = 0;    // DOS time 00:00
+    p[at + 14] = 0x21; p[at + 15] = 0; // DOS date 1980-01-01
+    if (lho + 14 <= n && p[lho] == 0x50 && p[lho + 1] == 0x4B && p[lho + 2] == 3 && p[lho + 3] == 4) {
+      p[lho + 10] = 0; p[lho + 11] = 0;
+      p[lho + 12] = 0x21; p[lho + 13] = 0;
+    }
+    at += 46 + nlen + elen + clen;
+  }
+}
+char* ruu_std_zip_finish(int64_t h) {
+  zip_writer* w = zip_get_w(h);
+  if (!w || !w->live) return std_err("zip::bad_handle", "not an archive being written");
+  void* p = NULL;
+  size_t size = 0;
+  if (!mz_zip_writer_finalize_heap_archive(&w->z, &p, &size)) {
+    g_zip_w[h] = NULL;
+    zip_writer_free(w);
+    return std_err("zip::failed", "miniz could not finish the archive");
+  }
+  zip_fix_dos_dates((unsigned char*)p, size);
+  char* b = bin_from((const unsigned char*)p, (int64_t)size);
+  mz_free(p);
+  g_zip_w[h] = NULL;
+  zip_writer_free(w); // ends the writer after finalize, as miniz requires
+  return std_ok_ptr(b);
+}
+int64_t ruu_std_zip_abort(int64_t h) {
+  zip_writer* w = zip_get_w(h);
+  if (!w) return 1;
+  g_zip_w[h] = NULL;
+  zip_writer_free(w);
+  return 0;
+}
+#endif // RUU_MINIZ
+
+// ---- rx:: regular expressions (vendored PCRE2, 8-bit code units, Unicode on) ----
+// One archive per target in vendor/pcre2 (build.sh), linked when the program names rx::. The
+// build is PCRE2's own "without autotools" path: the distributed config.h/pcre2.h, the distributed
+// character tables, the source list from NON-AUTOTOOLS-BUILD, no CMake and no generated headers.
+//
+// PCRE2_UTF is passed on every compile and PCRE2_UCP is NOT: UTF makes a UTF-8 subject match as
+// characters, and leaving UCP off keeps \w, \d and \b ASCII, which is what the js backend's
+// RegExp does. Without that, \w would match Arabic letters here and not there, and a program would
+// be right on one backend and wrong on another with nothing to say so. \p{...} still works in both
+// (it is the explicit way to ask for a Unicode class).
+//
+// Spans are BYTE offsets into the subject: a pattern over UTF-8 gives byte positions, which is what
+// string slicing in Ruu takes.
+#ifdef RUU_PCRE2
+// The same two defines the archive is built with (vendor/pcre2/build.sh): PCRE2_CODE_UNIT_WIDTH
+// decides which of the three APIs the headers declare, so a translation unit that disagrees with the
+// archive about it calls a symbol that does not exist or calls the 16-bit one with an 8-bit buffer.
+#define PCRE2_CODE_UNIT_WIDTH 8
+#define PCRE2_STATIC 1
+#include "pcre2.h"
+#define RUU_RX_MAX 64
+typedef struct { pcre2_code* code; pcre2_match_data* md; } rx_slot;
+static rx_slot g_rx[RUU_RX_MAX];
+static int rx_ok(int64_t h) { return h > 0 && h < RUU_RX_MAX && g_rx[h].code != NULL; }
+char* ruu_std_rx_compile(const char* pattern, int64_t opts) {
+  uint32_t flags = PCRE2_UTF;
+  if (opts & 1) flags |= PCRE2_CASELESS;
+  if (opts & 2) flags |= PCRE2_MULTILINE;
+  if (opts & 4) flags |= PCRE2_DOTALL;
+  if (opts & 8) flags |= PCRE2_EXTENDED;
+  int err = 0;
+  PCRE2_SIZE off = 0;
+  pcre2_code* code = pcre2_compile((PCRE2_SPTR)pattern, PCRE2_ZERO_TERMINATED, flags, &err, &off, NULL);
+  if (!code) {
+    // The compiler's own message, with the offset: a program's author needs "missing closing
+    // parenthesis" and where, not "compile failed".
+    PCRE2_UCHAR buf[256];
+    pcre2_get_error_message(err, buf, sizeof buf);
+    char msg[320];
+    snprintf(msg, sizeof msg, "%s at byte %lu", (const char*)buf, (unsigned long)off);
+    return std_err("regex::bad_pattern", msg);
+  }
+  pcre2_match_data* md = pcre2_match_data_create_from_pattern(code, NULL);
+  if (!md) { pcre2_code_free(code); return std_err("regex::out_of_memory", "out of memory creating match data"); }
+  for (int i = 1; i < RUU_RX_MAX; i++) {
+    if (!g_rx[i].code) {
+      ruu_handles_arm();
+      g_rx[i].code = code;
+      g_rx[i].md = md;
+      return std_ok_i64(i);
+    }
+  }
+  pcre2_match_data_free(md);
+  pcre2_code_free(code);
+  return std_err("regex::too_many", "too many compiled patterns open at once (64)");
+}
+// Ok(start) of the leftmost match at or after byte 'from', Ok(-1) when there is none, Err on a bad
+// pattern use. The match's spans stay on the handle for the accessors below.
+char* ruu_std_rx_match(int64_t h, const char* subject, int64_t from) {
+  if (!rx_ok(h)) return std_err("regex::bad_handle", "not a compiled pattern");
+  int64_t n = (int64_t)strlen(subject);
+  if (from < 0) from = 0;
+  if (from > n) return std_ok_i64(-1);
+  // PCRE2's default match limit is 10 million backtracking steps; a pathological pattern returns
+  // PCRE2_ERROR_MATCHLIMIT instead of running forever, which is the behaviour a program wants from
+  // a library it did not audit.
+  int rc = pcre2_match(g_rx[h].code, (PCRE2_SPTR)subject, (size_t)n, (PCRE2_SIZE)from, 0, g_rx[h].md, NULL);
+  if (rc == PCRE2_ERROR_NOMATCH) return std_ok_i64(-1);
+  if (rc < 0) {
+    if (rc == PCRE2_ERROR_MATCHLIMIT) return std_err("regex::limit", "the pattern's backtracking passed PCRE2's match limit");
+    if (rc == PCRE2_ERROR_DEPTHLIMIT) return std_err("regex::limit", "the pattern nested deeper than PCRE2's depth limit");
+    return std_err("regex::failed", "the pattern could not be run against this subject (a bad UTF-8 sequence, or an internal PCRE2 error)");
+  }
+  PCRE2_SIZE* ov = pcre2_get_ovector_pointer(g_rx[h].md);
+  return std_ok_i64((int64_t)ov[0]);
+}
+int64_t ruu_std_rx_groups(int64_t h) {
+  if (!rx_ok(h)) return 0;
+  uint32_t n = 0;
+  if (pcre2_pattern_info(g_rx[h].code, PCRE2_INFO_CAPTURECOUNT, &n) != 0) return 0;
+  return (int64_t)n + 1; // group 0 is the whole match
+}
+int64_t ruu_std_rx_start(int64_t h, int64_t i) {
+  if (!rx_ok(h) || i < 0) return -1;
+  uint32_t n = 0;
+  pcre2_pattern_info(g_rx[h].code, PCRE2_INFO_CAPTURECOUNT, &n);
+  if (i > (int64_t)n) return -1;
+  PCRE2_SIZE* ov = pcre2_get_ovector_pointer(g_rx[h].md);
+  PCRE2_SIZE v = ov[i * 2];
+  return v == PCRE2_UNSET ? -1 : (int64_t)v;
+}
+int64_t ruu_std_rx_end(int64_t h, int64_t i) {
+  if (!rx_ok(h) || i < 0) return -1;
+  uint32_t n = 0;
+  pcre2_pattern_info(g_rx[h].code, PCRE2_INFO_CAPTURECOUNT, &n);
+  if (i > (int64_t)n) return -1;
+  PCRE2_SIZE* ov = pcre2_get_ovector_pointer(g_rx[h].md);
+  PCRE2_SIZE v = ov[i * 2 + 1];
+  return v == PCRE2_UNSET ? -1 : (int64_t)v;
+}
+// The number of the group with this name, or -1: the same lookup a program does to read
+// (?<year>...) by name instead of by counting parentheses.
+int64_t ruu_std_rx_name_index(int64_t h, const char* name) {
+  if (!rx_ok(h)) return -1;
+  int rc = pcre2_substring_number_from_name(g_rx[h].code, (PCRE2_SPTR)name);
+  return rc < 0 ? -1 : (int64_t)rc;
+}
+int64_t ruu_std_rx_free(int64_t h) {
+  if (!rx_ok(h)) return 1;
+  pcre2_match_data_free(g_rx[h].md);
+  pcre2_code_free(g_rx[h].code);
+  g_rx[h].md = NULL;
+  g_rx[h].code = NULL;
+  return 0;
+}
+#endif // RUU_PCRE2
+
 // Runs at process exit (atexit, armed on the first opened handle). Frees whatever the program
 // left open, in dependency order: statements before databases, glyph bitmaps before runs, runs
 // before fonts. Silent: a leaked handle is the program's bug, but exit cleanup must never add
@@ -20677,11 +22857,21 @@ extern const char* const ruu_fs_root_default;
 #endif
 static RUU_TLS const char* g_fs_ecode;
 static RUU_TLS char g_fs_emsg[1200];
+// The root the last path was resolved against, for the not-found message: the path in the
+// message is the one the program wrote, so without the root a file sitting next to the source
+// reads as missing and the reader cannot tell which directory the program was confined to.
+static RUU_TLS char g_fs_root_seen[4096];
+static RUU_TLS int g_fs_root_known;
 static char* fs_errv(const char* code, const char* fmt, const char* a) {
   snprintf(g_fs_emsg, sizeof g_fs_emsg, fmt, a);
   return std_err(code, g_fs_emsg);
 }
 static char* fs_errno(int en, const char* shown) {
+  if (en == ENOENT && g_fs_root_known) {
+    char buf[1100];
+    snprintf(buf, sizeof buf, "no such file or directory: %s (fs:: is rooted at %s)", shown, g_fs_root_seen);
+    return std_err("fs::not_found", buf);
+  }
   switch (en) {
     case ENOENT: return fs_errv("fs::not_found", "no such file or directory: %s", shown);
     case EEXIST: return fs_errv("fs::exists", "already exists: %s", shown);
@@ -20774,8 +22964,11 @@ static int fs_real(const char* path, char* res, size_t cap) {
       free(tmp);
       return (w < 0 || (size_t)w >= cap) ? -1 : 0;
     }
+    int en = errno;
     struct stat ls;
-    if (lstat(tmp, &ls) == 0 && S_ISLNK(ls.st_mode)) { free(tmp); return -1; }
+    // -2 is the loop: a link chain that never lands, which every backend reports as fs::io so a
+    // cyclic link reads the same way wherever the program runs.
+    if (lstat(tmp, &ls) == 0 && S_ISLNK(ls.st_mode)) { free(tmp); return en == ELOOP ? -2 : -1; }
     char* sl = strrchr(tmp, '/');
     if (!sl) { free(tmp); return -1; }
     char piece[4096];
@@ -20785,10 +22978,75 @@ static int fs_real(const char* path, char* res, size_t cap) {
   }
 }
 #endif
-#if !defined(__wasi__)
+#if defined(__wasi__)
+// wasi has no realpath, so this is the resolver wasi never had, not a workaround for a missing
+// guard: walk the path component by component from the root, readlink each component that is a
+// link, and hand the caller the resolved path to compare against the root. Bounded by
+// FS_LINK_HOPS (40, the number POSIX allows a symlink chain before it gives up with ELOOP), and
+// the refusal at the cap names itself, so a cyclic link is a refusal and not a hang. This costs a
+// component walk per path; the interpreter, the js backend and the native builds do not pay it,
+// because they have a realpath to ask.
+#define FS_LINK_HOPS 40
+#define FS_WASI_PATH 4096
+static int fs_wasi_resolve(const char* path, char* out, size_t cap) {
+  char work[FS_WASI_PATH];
+  char cur[FS_WASI_PATH];
+  snprintf(work, sizeof work, "%s", path);
+  cur[0] = 0;
+  int hops = 0;
+  size_t at = 0;
+  for (;;) {
+    while (work[at] == '/') at++;
+    if (!work[at]) break;
+    char comp[512];
+    size_t cn = 0;
+    while (work[at] && work[at] != '/' && cn < sizeof comp - 1) comp[cn++] = work[at++];
+    comp[cn] = 0;
+    if (strcmp(comp, ".") == 0) continue;
+    if (strcmp(comp, "..") == 0) {
+      char* sl = strrchr(cur, '/');
+      if (!sl) cur[0] = 0;
+      else if (sl == cur) sl[1] = 0;
+      else *sl = 0;
+      continue;
+    }
+    size_t cl = strlen(cur);
+    if (cl + cn + 2 > cap) return -1;
+    if (cl == 0) snprintf(cur, cap, "/%s", comp);
+    else if (cl == 1 && cur[0] == '/') snprintf(cur + 1, cap - 1, "%s", comp);
+    else snprintf(cur + cl, cap - cl, "/%s", comp);
+    char target[FS_WASI_PATH];
+    ssize_t n = readlink(cur, target, sizeof target - 1);
+    if (n >= 0) {
+      target[n] = 0;
+      if (++hops > FS_LINK_HOPS) return -2;
+      char rest[FS_WASI_PATH];
+      snprintf(rest, sizeof rest, "%s", work + at);
+      if (target[0] == '/') cur[0] = 0; // an absolute target restarts at the root
+      if (snprintf(work, sizeof work, "%s%s%s", target, rest[0] ? "/" : "", rest) >= (int)sizeof work) return -1;
+      at = 0;
+    }
+  }
+  if (cur[0] == 0) snprintf(cur, cap, "/");
+  snprintf(out, cap, "%s", cur);
+  return 0;
+}
+// 1 inside the root, 0 outside, -1 unresolved (too many links, or a path too long to resolve).
+static int fs_real_inside(const char* abs, const char* root) {
+  char a[FS_WASI_PATH], r[FS_WASI_PATH];
+  if (fs_wasi_resolve(abs, a, sizeof a) != 0) return -1;
+  if (fs_wasi_resolve(root, r, sizeof r) != 0) return -1;
+  size_t rn = strlen(r);
+  return (strncmp(a, r, rn) == 0 && (a[rn] == 0 || a[rn] == '/' || (rn == 1 && r[0] == '/'))) ? 1 : 0;
+}
+#else
 static int fs_real_inside(const char* abs, const char* root) {
   char a[8192], r[8192];
-  if (fs_real(abs, a, sizeof a) != 0 || fs_real(root, r, sizeof r) != 0) return 0;
+  int ra = fs_real(abs, a, sizeof a);
+  if (ra == -2) return -1;
+  int rr = fs_real(root, r, sizeof r);
+  if (rr == -2) return -1;
+  if (ra != 0 || rr != 0) return 0;
   size_t rn = strlen(r);
   return strncmp(a, r, rn) == 0 && (a[rn] == 0 || a[rn] == '/' || (rn == 1 && r[0] == '/'));
 }
@@ -20848,6 +23106,8 @@ static char* fs_abs(const char* raw, char** err) {
   char rootbuf[4096];
   if (root) { snprintf(rootbuf, sizeof rootbuf, "%s", root); for (char* c = rootbuf; *c; c++) if (*c == '\\') *c = '/'; root = rootbuf; }
 #endif
+  if (root && root[0]) { snprintf(g_fs_root_seen, sizeof g_fs_root_seen, "%s", root); g_fs_root_known = 1; }
+  else g_fs_root_known = 0;
   size_t jl = strlen(joined);
   char* out = (char*)malloc(jl + 2);
   size_t on = 0;
@@ -20872,9 +23132,16 @@ static char* fs_abs(const char* raw, char** err) {
   if (root) {
     size_t rn = strlen(root);
     int inside = strncmp(out, root, rn) == 0 && (out[rn] == 0 || out[rn] == '/' || (rn == 1 && root[0] == '/'));
-#if !defined(__wasi__)
-    if (inside && !fs_real_inside(out, root)) inside = 0;
+    int ri = fs_real_inside(out, root);
+    if (ri < 0) {
+      free(out);
+      *err = fs_errv("fs::io", "too many links while resolving: %s (a cyclic link, or a chain longer than 40)", raw);
+#if defined(_WIN32)
+      free(rawbuf);
 #endif
+      return NULL;
+    }
+    if (inside && ri == 0) inside = 0;
     if (!inside) { free(out); *err = fs_errv("fs::outside_root", "path escapes the filesystem root: %s", raw);
 #if defined(_WIN32)
       free(rawbuf);
@@ -21086,6 +23353,193 @@ char* ruu_std_fs_list_dir(const char* p) {
   closedir(d);
   return std_ok_ptr(ruu_std_vec_sort_string(v));
 #endif
+}
+// The last component as it sits: the parent is confined through fs_abs, the name itself is not
+// resolved through, so a link is reported as a link even when its target is outside the root. The
+// refusal belongs to the call that follows it.
+static char* fs_final_abs(const char* raw, char** err) {
+  const char* slash = strrchr(raw, '/');
+  const char* name = slash ? slash + 1 : raw;
+  if (!name[0] || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return fs_abs(raw, err);
+  if (slash == raw) return fs_abs(raw, err); // an absolute path keeps the whole-path rule
+  size_t dn = slash ? (size_t)(slash - raw) : 1;
+  char* dir = (char*)ruu_rt_alloc(dn + 2);
+  memcpy(dir, slash ? raw : ".", dn);
+  dir[dn] = 0;
+  char* a = fs_abs(dir, err);
+  free(dir);
+  if (!a) return NULL;
+  size_t an = strlen(a), bn = strlen(name);
+  char* out = (char*)ruu_rt_alloc(an + bn + 2);
+  memcpy(out, a, an);
+  out[an] = '/';
+  memcpy(out + an + 1, name, bn + 1);
+  free(a);
+  return out;
+}
+// S_ISLNK is POSIX. The freestanding block above defines it, and a hosted POSIX libc has it, but
+// mingw's <sys/stat.h> does not, and a macro the compiler has never heard of is an implicit function
+// declaration, which is an error: the x86_64-windows cross-build stopped on this line. On Windows the
+// fallback is 0, so a link is never reported as "link" by this test. That is a no-op and not a hole:
+// the Windows branch of ruu_std_fs_entry_kind below calls fs_stat, which follows a link, so a link
+// there answers as its target's kind, and what keeps a link out of the sandbox on Windows is the
+// resolver in fs_abs (CreateFileW then GetFinalPathNameByHandleW), which resolves the real path
+// before the root check. Where S_ISLNK exists it is used unchanged (tests/fs_link.test.js).
+#ifndef S_ISLNK
+#define S_ISLNK(m) 0
+#endif
+// What a path is, without following a link: one string, so a listing can say "link" and leave the
+// decision to the caller. Windows has no lstat, so a link there answers as its target's kind.
+char* ruu_std_fs_entry_kind(const char* p) {
+  char* err = NULL;
+  char* a = fs_final_abs(p, &err);
+  if (!a) return err;
+  fs_stat_t st;
+#if defined(_WIN32)
+  int r = fs_stat(a, &st);
+#else
+  int r = lstat(a, &st);
+#endif
+  int en = errno;
+  free(a);
+  if (r != 0) return fs_errno(en, p);
+  const char* k = "other";
+  if (S_ISLNK(st.st_mode)) k = "link";
+  else if (S_ISDIR(st.st_mode)) k = "dir";
+  else if (S_ISREG(st.st_mode)) k = "file";
+  return std_ok_ptr(dup_range(k, strlen(k)));
+}
+char* ruu_std_fs_read_link(const char* p) {
+  char* err = NULL;
+  char* a = fs_final_abs(p, &err);
+  if (!a) return err;
+#if defined(_WIN32)
+  free(a);
+  return std_err("fs::io", "reading a link target is not available on this platform");
+#else
+  char buf[4096];
+  ssize_t n = readlink(a, buf, sizeof buf - 1);
+  int en = errno;
+  free(a);
+  if (n < 0) return fs_errno(en, p);
+  return std_ok_ptr(dup_range(buf, (size_t)n));
+#endif
+}
+// The temp directory, inside the root: fs_abs resolves it the same way every other path is
+// resolved, so the confinement covers it and no capability is involved. Created on first use.
+static char* fs_temp_dir_abs(char** err) {
+  char* a = fs_abs(".ruu-tmp", err);
+  if (!a) return NULL;
+  if (fs_mkdir1(a) != 0 && errno != EEXIST) {
+    int en = errno;
+    free(a);
+    *err = fs_errno(en, ".ruu-tmp"); // a root that is not writable is fs::permission, never a panic
+    return NULL;
+  }
+  // A path that exists and is not a directory is fs::not_a_dir: 0170000 is S_IFMT and 0040000 is
+  // S_IFDIR, spelled as numbers because the freestanding block has no sys/stat.h to ask.
+  fs_stat_t st;
+  if (fs_stat(a, &st) != 0) {
+    int en = errno;
+    free(a);
+    *err = fs_errno(en, ".ruu-tmp");
+    return NULL;
+  }
+  if ((st.st_mode & 0170000) != 0040000) {
+    free(a);
+    *err = std_err("fs::not_a_dir", "the temp path exists and is not a directory: .ruu-tmp");
+    return NULL;
+  }
+  return a;
+}
+char* ruu_std_fs_temp_dir(void) {
+  char* err = NULL;
+  char* a = fs_temp_dir_abs(&err);
+  if (!a) return err;
+  char* out = std_ok_ptr(dup_range(a, strlen(a)));
+  free(a);
+  return out;
+}
+#if !defined(O_EXCL) && !defined(_WIN32)
+#define O_EXCL 0200 // the freestanding declaration block has no fcntl.h to ask
+#endif
+// One entry inside the temp directory: unlink it unless it is a directory. 1 if removed.
+static int fs_temp_remove_file(const char* dir, const char* name) {
+  size_t dn = strlen(dir), nn = strlen(name);
+  char* p = (char*)ruu_rt_alloc(dn + nn + 2);
+  memcpy(p, dir, dn);
+  p[dn] = '/';
+  memcpy(p + dn + 1, name, nn + 1);
+  fs_stat_t st;
+  int keep = 0;
+  if (fs_stat(p, &st) == 0 && (st.st_mode & 0170000) == 0040000) keep = 1;
+  int removed = 0;
+  if (!keep && fs_unlink1(p) == 0) removed = 1;
+  free(p);
+  return removed;
+}
+// Empties the temp directory: files and links only, because a directory the program made there
+// is the program's. Answers how many files it removed.
+char* ruu_std_fs_temp_cleanup(void) {
+  char* err = NULL;
+  char* dir = fs_temp_dir_abs(&err);
+  if (!dir) return err;
+  int64_t removed = 0;
+#if defined(_WIN32)
+  wchar_t* wp = win_widen(dir);
+  free(dir);
+  if (!wp) return fs_errv("fs::bad_path", "the temp path is not valid UTF-8: %s", ".ruu-tmp");
+  _WDIR* d = _wopendir(wp);
+  free(wp);
+  if (!d) return fs_errno(errno, ".ruu-tmp");
+  struct _wdirent* e;
+  while ((e = _wreaddir(d)) != NULL) {
+    if (wcscmp(e->d_name, L".") == 0 || wcscmp(e->d_name, L"..") == 0) continue;
+    char nb[1200];
+    if (WideCharToMultiByte(CP_UTF8, 0, e->d_name, -1, nb, sizeof nb, NULL, NULL) <= 0) continue;
+    if (fs_temp_remove_file(dir, nb)) removed++;
+  }
+  _wclosedir(d);
+#else
+  DIR* d = opendir(dir);
+  if (!d) { int en = errno; free(dir); return fs_errno(en, ".ruu-tmp"); }
+  struct dirent* e;
+  while ((e = readdir(d)) != NULL) {
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    if (fs_temp_remove_file(dir, e->d_name)) removed++;
+  }
+  closedir(d);
+#endif
+  free(dir);
+  int64_t z = removed;
+  return std_res(0, &z);
+}
+char* ruu_std_fs_temp_file(const char* prefix) {
+  if (!prefix || !prefix[0]) return std_err("std::bad_arg", "prefix must not be empty");
+  if (strchr(prefix, '/') || strchr(prefix, '\\') || strcmp(prefix, ".") == 0 || strcmp(prefix, "..") == 0) {
+    return std_err("std::bad_arg", "prefix must be a plain file name, with no slash");
+  }
+  char* err = NULL;
+  char* dir = fs_temp_dir_abs(&err);
+  if (!dir) return err;
+  for (int n = 0; n < 1000; n++) {
+    char name[1400];
+    snprintf(name, sizeof name, "%s/%s-%d.tmp", dir, prefix, n);
+    int fd = fs_open_flags(name, O_WRONLY | O_CREAT | O_EXCL | O_BINARY);
+    if (fd >= 0) {
+      close(fd);
+      char* out = std_ok_ptr(dup_range(name, strlen(name)));
+      free(dir);
+      return out;
+    }
+    if (errno != EEXIST) {
+      int en = errno;
+      free(dir);
+      return fs_errno(en, prefix);
+    }
+  }
+  free(dir);
+  return std_err("fs::io", "no free temp name for this prefix");
 }
 char* ruu_std_fs_create_dir(const char* p) {
   char* err = NULL; char* a = fs_abs(p, &err);
@@ -21789,6 +24243,35 @@ __attribute__((export_name("ruu_heap_top"))) uint32_t ruu_heap_top(void) { retur
 __attribute__((export_name("ruu_cbf"))) void ruu_cbf(void* env, double x) { RUU_CB_IN(); ((void (*)(void*, double))(*(void**)env))(env, x); ruu_rt_flush(); RUU_CB_OUT(); }
 __attribute__((export_name("ruu_cb1"))) void ruu_cb1(void* env, const char* s) { RUU_CB_IN(); ((void (*)(void*, const char*))(*(void**)env))(env, s); ruu_rt_flush(); RUU_CB_OUT(); }
 #endif
+// ---- sdl:: window and video (vendored SDL3, host only) ----
+// The block is compiled only when libSDL3-host.a links (RUU_SDL), the same rule sqlite's and
+// miniz's glue follow: the runtime is one object, so an unconditional include would make every
+// program need SDL's headers. Strings handed back are copies - SDL's storage is not ours to keep.
+#ifdef RUU_SDL
+#include <SDL3/SDL.h>
+int64_t ruu_std_sdl_init(void) { return SDL_Init(SDL_INIT_VIDEO) ? 1 : 0; }
+int64_t ruu_std_sdl_quit(void) { SDL_Quit(); return 0; }
+int64_t ruu_std_sdl_driver_count(void) { return (int64_t)SDL_GetNumVideoDrivers(); }
+char* ruu_std_sdl_driver_name(int64_t i) {
+  const char* n = SDL_GetVideoDriver((int)i);
+  return dup_range(n ? n : "", n ? strlen(n) : 0);
+}
+char* ruu_std_sdl_current(void) {
+  const char* n = SDL_GetCurrentVideoDriver();
+  return dup_range(n ? n : "", n ? strlen(n) : 0);
+}
+char* ruu_std_sdl_version(void) {
+  int v = SDL_GetVersion();
+  char buf[32];
+  int n = snprintf(buf, sizeof buf, "%d.%d.%d", SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v));
+  return dup_range(buf, n > 0 ? (size_t)n : 0);
+}
+char* ruu_std_sdl_error(void) {
+  const char* e = SDL_GetError();
+  return dup_range(e ? e : "", e ? strlen(e) : 0);
+}
+#endif
+
 `;
 
 llvmInternals.assertBranchConditionsDefined = assertBranchConditionsDefined;

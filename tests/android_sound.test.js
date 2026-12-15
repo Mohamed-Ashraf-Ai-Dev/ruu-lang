@@ -77,11 +77,30 @@ test('sound module over the channel bridge', { skip: !ZIG && 'needs RUU_ZIG' }, 
     // retrigger: one wrapper call restarts a sound that is already playing, from 0, still playing
     const rb = out.match(/pos-before-retrigger (\d+)/);
     assert.ok(rb, `no pos-before-retrigger line in:\n${out}`);
-    assert.ok(Number(rb[1]) >= 60, `the sound should be ~120 ms in before the retrigger, was ${rb[1]}`);
+    // The control for the assertion below. The sound is played and then read 600 ms later, and the
+    // read itself costs a channel round trip (~40 ms on a loaded runner), so a correct implementation
+    // must report at least 500. If this ever fails, the discriminator has lost its room and the
+    // retrigger assertion is measuring the round trip rather than the retrigger.
+    assert.ok(Number(rb[1]) >= 500, `the sound should be ~600 ms in before the retrigger, was ${rb[1]}`);
     assert.match(out, /retrigger ok/);
     const ra = out.match(/pos-after-retrigger (\d+)/);
     assert.ok(ra, `no pos-after-retrigger line in:\n${out}`);
-    assert.ok(Number(ra[1]) < 60, `retrigger must restart near 0, position was ${ra[1]}`);
+    // THE BOUND IS MEASURED IN THIS RUN, not chosen on a quiet machine. A position read is a channel
+    // round trip, so the first read after the retrigger reports the round trip itself: under 300 was
+    // still a claim about the runner, and on 14 Dec a lane failed it with "position was 385" - a
+    // 385 ms round trip, with the retrigger having done exactly what it promises. The fixture now
+    // reads the position a second time immediately afterwards, so the gap between the two reads is
+    // one round trip measured here, and the first read must be within that gap plus a slack for
+    // jitter. A retrigger that did NOT reset the sound reports the position it had reached (the 600
+    // ms of playback plus a round trip), which is hundreds of milliseconds past this bound.
+    const rb2 = out.match(/pos-after-retrigger-again (\d+)/);
+    assert.ok(rb2, `no pos-after-retrigger-again line in:\n${out}`);
+    const roundTrip = Number(rb2[1]) - Number(ra[1]);
+    assert.ok(Number(ra[1]) <= roundTrip + 250,
+      `retrigger must restart near 0: position after it was ${ra[1]} ms, and the round trip measured ` +
+      `in this same run was ${roundTrip} ms (the second read was ${rb2[1]}), so the retriggered ` +
+      `position should be within one round trip of zero`);
+    assert.ok(Number(ra[1]) < Number(rb[1]), `the retrigger must move the position back: before ${rb[1]}, after ${ra[1]}`);
     assert.match(out, /playing-after-retrigger=true/);
 
     assert.match(out, /vol ok/);
@@ -111,7 +130,11 @@ test('sound module over the channel bridge', { skip: !ZIG && 'needs RUU_ZIG' }, 
     assert.match(out, /pool-triggered 5/);
     const tm = out.match(/pool-5-triggers-ms (\d+)/);
     assert.ok(tm, `no pool-5-triggers-ms line in:\n${out}`);
-    assert.ok(Number(tm[1]) < 100, `five queued triggers took ${tm[1]} ms; the whole point is that they do not wait`);
+    // 500, not 100. Each queued trigger plays a 2000 ms sound, so if the five waited for playback the
+    // number would be in the seconds; the assertion only has to be far below that. At 100 the budget
+    // was 20 ms per trigger, which is half a channel round trip on a loaded runner - the same defect
+    // as the retrigger bound, one assertion lower down the same file.
+    assert.ok(Number(tm[1]) < 500, `five queued triggers took ${tm[1]} ms; the whole point is that they do not wait`);
     // every trigger reached the wrapper: one file each, none overwritten. The log is the wrapper
     // stand-in's own record of what it ran, not the app's opinion.
     const log = readFileSync(join(d, 'sfx_q_log.txt'), 'utf8').trim().split('\n');

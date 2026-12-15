@@ -22,7 +22,11 @@ fn main() -> int32 {
   bad += check("rgba packs 0xRRGGBBAA", gfx::rgba(1, 2, 3, 4) == 16909060);
   bad += check("channels", gfx::red(16909060) == 1 && gfx::green(16909060) == 2 && gfx::blue(16909060) == 3 && gfx::alpha(16909060) == 4);
   bad += check("blend opaque", gfx::blend(white, red, 255) == red);
-  bad += check("blend half", gfx::blend(gfx::rgb(0, 0, 0), gfx::rgb(200, 100, 50), 128) == gfx::rgb(100, 50, 25));
+  // Coverage is a fraction of AREA, and area is light: half coverage of white over #121212 is
+  // 188, not 136. The numbers this check used to hold (rgb(100,50,25)) are what a blend of the
+  // encoded values gives, and they are 40 to 50 levels dark on every AA edge in every app.
+  bad += check("blend half", gfx::blend(gfx::rgb(0, 0, 0), gfx::rgb(200, 100, 50), 128) == gfx::rgb(147, 72, 34));
+  bad += check("blend half in light", gfx::red(gfx::blend(gfx::rgb(18, 18, 18), gfx::rgb(255, 255, 255), 128)) == 188);
   bad += check("blend none", gfx::blend(white, red, 0) == white);
 
   // buffer and fill_rect
@@ -53,6 +57,36 @@ fn main() -> int32 {
   bad += check("horizontal line includes both ends", gfx::px_get(&c, 1, 1) == red && gfx::px_get(&c, 8, 1) == red && gfx::px_get(&c, 9, 1) == white);
   bad += check("vertical line backwards", gfx::px_get(&c, 3, 8) == blue && gfx::px_get(&c, 3, 3) == blue && gfx::px_get(&c, 3, 2) == white);
   bad += check("diagonal", gfx::px_get(&c, 10, 2) == red && gfx::px_get(&c, 12, 4) == red && gfx::px_get(&c, 15, 7) == red);
+
+  // a line is anti-aliased: the pixels beside it are partly covered, and a thick line is one stroke
+  gfx::clear(&mut c, white);
+  gfx::line(&mut c, 2, 2, 17, 8, red);
+  var blends = 0;
+  var yy = 0;
+  while yy < 20 {
+    var xx = 0;
+    while xx < 20 {
+      let v = gfx::px_get(&c, xx, yy);
+      if v != white && v != red && v != 0 { blends += 1; }
+      xx += 1;
+    }
+    yy += 1;
+  }
+  bad += check("a diagonal blends its edge", blends > 0);
+  gfx::clear(&mut c, white);
+  gfx::stroke_line(&mut c, 2, 12, 17, 4, 5, red);
+  blends = 0;
+  yy = 0;
+  while yy < 20 {
+    var xx2 = 0;
+    while xx2 < 20 {
+      let v = gfx::px_get(&c, xx2, yy);
+      if v != white && v != red && v != 0 { blends += 1; }
+      xx2 += 1;
+    }
+    yy += 1;
+  }
+  bad += check("a thick diagonal blends both sides", blends > 0);
 
   // circle: centre in, far corner out, edge pixel partly covered
   var d = gfx::new_canvas(41, 41);

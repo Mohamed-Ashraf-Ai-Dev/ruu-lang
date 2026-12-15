@@ -100,7 +100,7 @@ fn main() {
     size = size + 1;
   }
 
-  let en = iter::from_vec(&v).collect();
+  let _en = iter::from_vec(&v).collect();
   let enumerated = iter::enumerate(iter::from_vec(&v)).collect();
   failures = failures + check(enumerated.len() == n, "enumerate length");
   var enum_ok = true;

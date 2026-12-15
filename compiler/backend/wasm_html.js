@@ -43,6 +43,40 @@ const PAGE_HEAD = `<!doctype html>
 <div id="status"></div>
 <script>
 "use strict";
+// BOOT RECORD. A page whose program never runs used to dump an empty output box, and the test that
+// reads it could only say "no output" - which is the same sentence for a module that failed to
+// compile, one that failed to instantiate, and one that ran and printed nothing. Those are three
+// different defects with three different fixes. So the page records how far it got, keeps the record
+// on the body as data-boot, and writes it into the output box when the box would otherwise be empty.
+const BOOT = [];
+function boot(stage, detail) {
+  BOOT.push(detail === undefined ? stage : stage + ": " + detail);
+  try { document.body.dataset.boot = BOOT.join(" | "); } catch (e) { /* body may not exist yet */ }
+}
+// An uncaught fault is reported where a reader looks first: the output box. data-boot alone is not
+// enough, because the thing that reads the page for a verdict reads the box, and a page that throws
+// before its first write used to hand it an empty string to report on.
+function fail(kind, msg) {
+  boot(kind, msg);
+  try {
+    const o = document.getElementById("out");
+    if (o && !o.textContent) o.textContent = kind + ": " + msg + "\\n" + "boot record: " + BOOT.join(" | ") + "\\n";
+  } catch (e) { /* nothing to write to */ }
+}
+boot("script-start");
+// Not every host that runs this script has a window: the --target=html test runs the page's script
+// in a Node vm context that provides document but not window, and a page script that assumes one
+// fails there with "window is not defined".
+const on = (globalThis && typeof globalThis.addEventListener === "function") ? globalThis : null;
+if (on) {
+  on.addEventListener("error", (e) => {
+    fail("window-error", (e && (e.message || (e.error && e.error.message))) || String(e));
+  });
+  on.addEventListener("unhandledrejection", (e) => {
+    const r = e && e.reason;
+    fail("unhandled-rejection", (r && r.message) || String(r));
+  });
+}
 const WASM_B64 = "`;
 
 const PAGE_TAIL = `";
@@ -319,6 +353,7 @@ let running = false;
 async function runOnce() {
   if (running) return;
   running = true;
+  boot("run-start");
   // A page that is still compiling must not look like a page that is ready: the marker is cleared
   // here and set again only after the program has run.
   delete document.body.dataset.ready;
@@ -328,13 +363,20 @@ async function runOnce() {
   btn.disabled = true;
   const argv = ["program", ...splitArgs($("args").value)];
   const stdinBytes = new TextEncoder().encode($("input").value);
+  let emitted = 0;
   const emit = (fd, text) => {
+    emitted += (text ? text.length : 0);
     if (fd === 2) { const s = document.createElement("span"); s.className = "err"; s.textContent = text; out.appendChild(s); }
     else out.appendChild(document.createTextNode(text));
   };
   let code = 0;
   try {
-    const module = await WebAssembly.compile(wasmBytes());
+    // The bytes were already compiled to decide whether to auto-start. Reuse that module: compiling
+    // the same bytes twice put a second off-thread suspension in the run path, and that is exactly
+    // where the boot record caught a page suspended with nothing written. A fresh instance per run
+    // comes from instantiate(), not from compiling again, so this costs no state isolation.
+    boot(cachedModule ? "module-reused" : "module-recompiled");
+    const module = cachedModule ?? await WebAssembly.compile(wasmBytes());
     let memory = null;
     const real = makeWasi(() => memory, argv, stdinBytes, emit);
     // Any import the shim does not know answers "not implemented" instead of failing to link.
@@ -361,8 +403,10 @@ async function runOnce() {
       imports.ruu = ruuWasmImports(WASM_IMPORTS, host, () => instance.exports);
     }
     instance = await WebAssembly.instantiate(module, imports);
+    boot("instantiated");
     memory = instance.exports.memory;
     if (instance.exports._start) {
+      boot("start");
       try { instance.exports._start(); }
       catch (e) {
         if (e instanceof ProcExit) code = e.code;
@@ -377,6 +421,22 @@ async function runOnce() {
     code = 1;
   }
   status.textContent = "exit code " + code;
+  boot("run-finished", "exit " + code);
+  const bootFinished = code === 0;
+  // An empty box means one of three things, and only two of them are worth writing into it:
+  //   - the program finished cleanly and printed nothing (a canvas app that only draws), which is
+  //     normal and must leave the box empty, because tests that read the box assert on emptiness;
+  //   - the run never finished, which is the case this record exists for;
+  //   - emit() delivered bytes that did not reach the box, which is output lost on the way and is
+  //     a different defect from printing nothing.
+  // The count is what tells the first case from the third: the record alone cannot.
+  if (!out.textContent) {
+    if (emitted > 0) {
+      out.textContent = "output was lost: " + emitted + " chars emitted, box empty; boot record: " + BOOT.join(" | ") + "\\n";
+    } else if (code !== 0 || !bootFinished) {
+      out.textContent = "no program output; boot record: " + BOOT.join(" | ") + "\\n";
+    }
+  }
   btn.disabled = false;
   running = false;
   // Ready means the program has run and the page it built is in the document. A test that drives
@@ -386,9 +446,18 @@ async function runOnce() {
 
 $("run").addEventListener("click", runOnce);
 // A program with exports is an app, not a script: start it as soon as the page opens.
+let cachedModule = null;
+boot("compile-start");
 WebAssembly.compile(wasmBytes()).then((m) => {
+  cachedModule = m;
+  boot("compiled");
   if (WASM_IMPORTS.length) document.body.classList.add("web");
   if (WebAssembly.Module.exports(m).some((e) => e.name === "ruu_main")) { document.body.classList.add("app"); runOnce(); }
+}).catch((e) => {
+  boot("compile-failed", (e && e.message) || String(e));
+  const out = $("out");
+  out.textContent = "the wasm module did not compile: " + ((e && e.message) || String(e)) + "\\n" +
+    "boot record: " + BOOT.join(" | ") + "\\n";
 });
 </script>
 </body>

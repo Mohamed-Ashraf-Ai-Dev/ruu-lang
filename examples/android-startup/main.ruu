@@ -1,0 +1,324 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// android-startup: the cold-start-to-first-frame instrument, written in Ruu and run on a device.
+//
+// The number it prints is the one thing the language has never said about itself: how long from
+// the instant the kernel created this process to the instant the first frame was presented.
+// Everything before main() is inside it - zygote fork, ART start-up, System.loadLibrary("program"),
+// the JNI call, the wrapper's view and surface setup - because the start time comes from
+// /proc/self/stat, not from a clock the program reads when it begins. A clock read at entry would
+// measure the program's own work and call the platform's share nothing, and the platform's share is
+// most of a cold start.
+//
+// THE TWO ENDS, named:
+//   start_ms  field 22 of /proc/self/stat: the process start time in clock ticks since boot,
+//             multiplied by 10 ms. USER_HZ is 100 in the Linux userspace ABI on every Android ABI
+//             this builds for (sysconf(_SC_CLK_TCK) answers 100).
+//   now_ms    os::monotonic_ms(), read immediately after ruu_gfx_swap() returned 1 - after the
+//             buffer holding the first frame was queued for the display. On the native backends
+//             that clock's fixed point is BOOT (std/os.js says so), and it is CLOCK_MONOTONIC, the
+//             same clock the kernel measures a process's starttime with, so the two subtract
+//             directly.
+//   cold_start_ms = now_ms - start_ms.
+//
+// WHY NOT /proc/uptime, which would have been the obvious partner for field 22: it is not readable
+// from an app on the device. The instrument's first emulator run read field 22 without trouble
+// (start_ticks=3150) and got -1 from /proc/uptime on both of its reads, on the same process, with
+// the same fs:: call. Android denies that file to an app; the per-process file is allowed and the
+// system-wide one is not. os::monotonic_ms is a syscall, needs no file, and has no such permission.
+//
+// RESOLUTION, stated so nobody reads more into it than is there: the start is a kernel centisecond
+// field, so the subtraction is quantised to 10 ms even though the end of it is a 1 ms clock. This is
+// not a stopwatch average; it is one process's own two readings, and the driver runs it several
+// times and reports the median and the spread rather than pretending a single run is the number.
+//
+// THE ASSUMPTION, and its two witnesses. The assumption is that starttime is in USER_HZ ticks. A
+// wrong scale would make start_ms too large, and the program can see that without being told: it
+// reads the monotonic clock at entry too, so pre_main_ms = enter_ms - start_ms must be positive and
+// small, and a wrong scale makes it negative. The second witness is the platform's own
+// `am start -W` TotalTime, which the driver records beside this number and refuses a run where the
+// two disagree by more than a stated bound.
+//
+// WHERE THE TIME GOES, in the line itself. In order: pre_main_ms is fork to main(); wait_ms is
+// main() to the first instant the program can draw, which is the surface wait plus the first
+// ruu_gfx_ready() that brings EGL up; draw_ms is the program's own frame work, the canvas allocation
+// and the drawing; blit_ms is the first upload; swap_ms is the first present.
+//
+// lang_ms = pre_main_ms + draw_ms is THE LANGUAGE'S OWN SHARE: everything in the cold start that is
+// this artifact and its engine rather than the emulator's software rasteriser, which is wait, blit
+// and swap. On the run that first produced a number: pre_main 516 + draw 1 = lang 517, inside a
+// total of 1961, so 1444 ms of that total was SwiftShader getting ready to display a frame whose
+// own drawing was at the clock's floor (draw_ms=1 means under a millisecond). The two are judged by
+// two bars for exactly that reason, and the language bar is a runtime-initialisation bar: 516 of its
+// 517 was getting the runtime ready, not drawing.
+//
+// WHAT IS IN THE FIRST FRAME: a clear and four filled bars, drawn into the runtime's software
+// framebuffer, blitted and swapped. No font, no shaping, no layout. This is the floor the language
+// starts from; the text path's cost belongs to the instrument that measures it, and a number from
+// here is the language's cold start, not an app's.
+//
+//   host:   RUU_ZIG=<zig> node bin/ruu.js build examples/android-startup/main.ruu --backend=llvm \
+//             --android-gfx --fs-open --cap=env,args --link=fb/shim_env.c --out=/tmp/startupbuild
+//           SHIM_W=1080 SHIM_H=2400 STARTUP_ONCE=1 /tmp/startupbuild/program
+//   device: built, installed and launched by tools/emu-startup.sh (see docs/STARTUP.md).
+
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+// USER_HZ: 100 ticks per second, so one tick is 10 ms. Written once and used by both the parse and
+// the resolution the line reports, so the two cannot drift apart.
+fn tick_ms() -> int64 { return 10; }
+fn ticks_hz() -> int64 { return 1000 / tick_ms(); }
+
+// A proc file, or "" when it cannot be read. The empty string is the failure value on purpose: the
+// parser turns it into -1, the line says so, and the driver fails on a number that is not a number.
+// A silent 0 would read as a cold start of zero.
+fn read_proc(path: string) -> string {
+  return match fs::read_text(path) {
+    Ok(t) => { t }
+    Err(e) => { "" }
+  };
+}
+
+fn slice_or(s: string, a: int64, b: int64) -> string {
+  if a < 0 { return ""; }
+  if b < a { return ""; }
+  return match string::slice(s, a as uint64, b as uint64) {
+    Ok(v) => { v }
+    Err(e) => { "" }
+  };
+}
+
+fn int_or(s: string) -> int64 {
+  if string::byte_len(s) == 0 { return -1; }
+  return match string::parse_int(s) {
+    Ok(n) => { n }
+    Err(e) => { -1 }
+  };
+}
+
+// Field 22 of /proc/<pid>/stat, the process start time in clock ticks since boot.
+//
+// Field 2 is the command name inside parentheses and may itself contain spaces and parentheses -
+// "(WebViewApp)" or "(foo) bar)" both happen - so a whitespace split would read the wrong field.
+// The count therefore starts after the LAST ')' : field 3 is index 0 there, so field 22 is index 19.
+// tools/device-epoch-selftest.sh pins the same rule for the same reason on the host side.
+fn stat_start_ticks(stat: string) -> int64 {
+  if string::byte_len(stat) == 0 { return -1; }
+  let close = match string::rfind(stat, ")") {
+    some(i) => { i as int64 }
+    none => { return -1; }
+  };
+  let rest = slice_or(stat, close + 1, string::byte_len(stat) as int64);
+  let fields = string::split_whitespace(rest);
+  if fields.len() < 20 { return -1; }
+  return int_or(fields.get(19) ?? "");
+}
+
+// The process's own pid, field 1 of the same file: the token that makes a printed line impossible
+// to confuse with a line from an earlier launch. This is not decoration. A logcat buffer that was
+// cleared but did not clear handed the driver the previous launch's line digit for digit, and two
+// launches cannot share a pid, so the driver refuses a line whose pid is not the process it can see.
+fn stat_pid(stat: string) -> int64 {
+  let n = string::byte_len(stat) as int64;
+  if n == 0 { return -1; }
+  var i: int64 = 0;
+  while i < n {
+    let c = slice_or(stat, i, i + 1);
+    if c == " " || c == "(" { break; }
+    i += 1;
+  }
+  if i == 0 { return -1; }
+  return int_or(slice_or(stat, 0, i));
+}
+
+// The headline number, as one function so it can be tested with known answers: now minus the
+// process start, and -1 rather than arithmetic on a failed read. A failed read that produced a huge
+// number would look like a slow start; -1 is a value the driver's floor check names for what it is.
+fn cold_of(now_ms: int64, start_ticks: int64) -> int64 {
+  if start_ticks < 0 || now_ms <= 0 { return -1; }
+  return now_ms - start_ticks * tick_ms();
+}
+
+// The first frame: a clear and four bars. Nothing here loads a file, shapes text or lays anything
+// out, so the number stays the language's floor.
+fn draw_first_frame(w: int64, h: int64) {
+  unsafe { ruu_gfx_clear(18, 22, 34); }
+  var i: int64 = 0;
+  while i < 4 {
+    let y = h / 8 + i * (h / 12);
+    unsafe { ruu_gfx_fb_rect(w / 10, y, w * 8 / 10, h / 24, 0xE6F0FAFF); }
+    i += 1;
+  }
+}
+
+// ---- steady-state frame cost ---------------------------------------------------------------
+// A DIFFERENT QUESTION FROM THE COLD START, and the two lines must not be confused for each other.
+// cold_start_ms is ONE frame, the first one, measured once and only as precisely as the clock allows.
+// This is the same frame drawn again and again, which is what a program pays per frame once it is
+// running: a rate, not a startup. It runs after the cold-start line has already been printed, so it
+// cannot move that number.
+//
+// The clock is whole milliseconds and one frame is below its resolution, so one frame cannot be
+// timed at all. Timing N frames and dividing turns the floor into a mean: 1000 frames against a
+// 1 ms clock is a microsecond per frame. The count rises until the batch is long enough for the
+// clock to have something to say, and stops, so a fast machine cannot spin here.
+fn steady_state(w: int64, h: int64, pid: int64) {
+  var frames: int64 = 1000;
+  var total: int64 = 0;
+  var done: int64 = 0;
+  while frames <= 64000 {
+    let t0 = os::monotonic_ms();
+    var i: int64 = 0;
+    while i < frames {
+      draw_first_frame(w, h);
+      i += 1;
+    }
+    total = os::monotonic_ms() - t0;
+    done = frames;
+    if total >= 100 { break; }
+    frames = frames * 2;
+  }
+  let us = total * 1000 / done;
+  print("startup steady frames=" + to_string(done)
+    + " total_ms=" + to_string(total)
+    + " us_per_frame=" + to_string(us)
+    + " target_ms=100 max_frames=64000 pid=" + to_string(pid));
+}
+
+// ---- the instrument's own known-answer test ------------------------------------------------
+// A parser is the part of an instrument that fails silently: a wrong field index still returns a
+// number, and a plausible number is the worst kind of wrong. So the exact functions that produce
+// the number are run over lines whose answers are known, on every launch, after the measurement
+// has already been printed. The line it prints is `startup selftest pass=<n> fail=<n>` and the
+// driver fails the run when fail is not 0.
+var st_pass: int64 = 0;
+var st_fail: int64 = 0;
+
+fn st_eq(name: string, want: int64, got: int64) {
+  if want == got {
+    st_pass += 1;
+  } else {
+    st_fail += 1;
+    print("startup selftest FAIL " + name + " want=" + to_string(want) + " got=" + to_string(got));
+  }
+}
+
+fn selftest() {
+  // Field 22 of a plain line: 4242.
+  st_eq("plain_stat", 4242, stat_start_ticks("99 (plain) S 1 99 99 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 4242 1234567 100 0"));
+  // A command name with a space and a closing parenthesis of its own. A whitespace split reads
+  // field 22 as 0 here; counting from the last ')' reads 28222. Same line as the host-side
+  // tools/device-epoch-selftest.sh uses, so the two parsers cannot drift apart.
+  st_eq("comm_with_space_and_paren", 28222, stat_start_ticks("1307 (foo) bar) S 1 1307 1307 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 28222 1234567 100 18446744073709551615"));
+  // Too few fields to hold a starttime is a refusal, not a zero.
+  st_eq("truncated_stat", -1, stat_start_ticks("99 (plain) S 1 99 99 0 -1"));
+  st_eq("empty_stat", -1, stat_start_ticks(""));
+  // The headline arithmetic, including the sentinel: 50 ticks is 500 ms, and a failed read on
+  // either side is -1 rather than a number nobody can tell from a fast start.
+  st_eq("cold_500", 500, cold_of(1000, 50));
+  st_eq("cold_no_start", -1, cold_of(1000, -1));
+  st_eq("cold_no_now", -1, cold_of(-1, 50));
+  // The pid token: field 1 of the same lines the starttime tests use.
+  st_eq("pid_plain", 99, stat_pid("99 (plain) S 1 99 99 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 4242 1234567 100 0"));
+  st_eq("pid_comm_with_space", 1307, stat_pid("1307 (foo) bar) S 1 1307 1307 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 1 0 28222 1234567 100 0"));
+  st_eq("pid_empty", -1, stat_pid(""));
+  // A known answer added here has to be added to the count pinned in tests/android_startup.test.js,
+  // which holds it so a case cannot silently disappear. Two places, and the test says so too.
+  print("startup selftest pass=" + to_string(st_pass) + " fail=" + to_string(st_fail));
+}
+
+fn main() {
+  // The earliest instant this process can observe about itself, read first, before any work.
+  let stat = read_proc("/proc/self/stat");
+  let start_ticks = stat_start_ticks(stat);
+  let pid = stat_pid(stat);
+  let enter = os::monotonic_ms();
+
+  // Wait for the surface, bounded, before drawing. main() runs on the wrapper's render thread,
+  // which it starts once the SurfaceView reports a surface, so this is normally already true; a
+  // spin here costs nothing and keeps the fixture honest if that order ever changes. The wait is
+  // inside the measurement, because a person waiting for a picture waits for it too.
+  var ready: int64 = 0;
+  var spins: int64 = 0;
+  while ready == 0 && spins < 2000 {
+    ready = unsafe { ruu_gfx_ready() };
+    if ready == 0 { unsafe { ruu_gfx_sleep(1); } }
+    spins += 1;
+  }
+  // From here on the time is the program's own work, which is what lang_ms measures.
+  let t_draw0 = os::monotonic_ms();
+  let w = unsafe { ruu_gfx_width() };
+  let h = unsafe { ruu_gfx_height() };
+
+  // The software framebuffer the program draws into and blits. It is allocated here and nowhere
+  // else, and a frame drawn without it is a no-op that the blit then reports as 0 - which is what
+  // the instrument's second emulator run measured before this line existed (blit=0, swap=1).
+  let fb = unsafe { ruu_gfx_fb_init(w, h) };
+
+  draw_first_frame(w, h);
+  let t_draw1 = os::monotonic_ms();
+  let blit = unsafe { ruu_gfx_blit(0, 0) };
+  let t_blit = os::monotonic_ms();
+  let swapped = unsafe { ruu_gfx_swap() };
+  // Read after the swap returned, so the frame this measures is a frame the display was given.
+  let now_ms = os::monotonic_ms();
+
+  let start_ms = start_ticks * tick_ms();
+  let cold = cold_of(now_ms, start_ticks);
+  // The USER_HZ witness: the clock at entry minus the process start is the time this process spent
+  // before main(), which cannot be negative. A wrong ticks-per-second scale makes it negative, and
+  // the driver fails on it rather than reporting a number built on a wrong scale.
+  let pre_main = enter - start_ms;
+  let app_ms = now_ms - enter;
+  // The language's own share: fork to main, plus the program's own frame work. Everything else in
+  // the total is the emulator's graphics bring-up (wait, blit, swap), which is why there are two
+  // bars rather than one.
+  let lang_ms = pre_main + (t_draw1 - t_draw0);
+
+  // One line, `startup <name>=<value> ...`, so the driver can require every field instead of
+  // reading a missing one as a zero.
+  print("startup cold_start_ms=" + to_string(cold)
+    + " start_ms=" + to_string(start_ms)
+    + " now_ms=" + to_string(now_ms)
+    + " enter_ms=" + to_string(enter)
+    + " pre_main_ms=" + to_string(pre_main)
+    + " app_ms=" + to_string(app_ms)
+    + " lang_ms=" + to_string(lang_ms)
+    + " wait_ms=" + to_string(t_draw0 - enter)
+    + " draw_ms=" + to_string(t_draw1 - t_draw0)
+    + " blit_ms=" + to_string(t_blit - t_draw1)
+    + " swap_ms=" + to_string(now_ms - t_blit)
+    + " ticks_hz=" + to_string(ticks_hz())
+    + " resolution_ms=" + to_string(tick_ms())
+    + " start_ticks=" + to_string(start_ticks)
+    + " pid=" + to_string(pid)
+    + " surface=" + to_string(w) + "x" + to_string(h)
+    + " ready=" + to_string(ready)
+    + " fb=" + to_string(fb)
+    + " blit=" + to_string(blit)
+    + " swap=" + to_string(swapped));
+
+  // The parser's known answers, printed after the measurement so the test cannot move the number.
+  selftest();
+
+  // The steady-state rate, which is a different question from the cold start above and runs after it
+  // has been printed for exactly that reason.
+  steady_state(w, h, pid);
+
+  // STARTUP_ONCE=1 makes the program exit after printing, so a host run of this same file in
+  // tests/android_startup.test.js finishes instead of being killed and losing its buffered output.
+  // The device run leaves it unset and holds the process open: a process that exits takes its
+  // window with it, and a screenshot of the launcher proves nothing.
+  let once = os::env("STARTUP_ONCE") ?? "";
+  if once == "1" { return; }
+  while true {
+    unsafe { ruu_gfx_sleep(500); }
+  }
+}

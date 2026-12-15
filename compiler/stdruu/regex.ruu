@@ -1,0 +1,169 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// regex: regular expressions over UTF-8 text, on the vendored PCRE2 (8-bit code units, Unicode on).
+// `import regex;` finds this module automatically.
+//
+//   import regex;
+//   let rx = regex::compile("(?<year>\\d{4})-(?<month>\\d{2})")?;
+//   let m = rx.find(text)?;              // ?Match
+//   let date = regex::text_of(text, m);  // the matched slice
+//   let year = regex::text_of(text, rx.group_named("year"));
+//   rx.free();
+//
+//   print(to_string(regex::is_match("^\\s*$", line)?));       // a convenience: compile + free
+//
+// Spans are BYTE offsets into the subject, which is what string::slice takes, so slicing a match out
+// of a text is one call and never splits a character: PCRE2's spans always land on a character
+// boundary in UTF mode.
+//
+// THE DIALECT, AND WHY IT IS STATED HERE. The engine is PCRE2, so PCRE2 syntax is the language's
+// syntax. On the interpreter and the js backend the engine is node's RegExp (compiled with the u
+// flag), and the two engines agree on the core that almost every pattern uses: literals, classes,
+// quantifiers (greedy and lazy), groups, alternation, anchors, \d \w \s \b, named groups and \k<name>
+// backreferences, lookahead and lookbehind, and \p{...} Unicode classes. They differ outside it:
+// PCRE2 has possessive quantifiers (a++), atomic groups (?>...), \K, recursion (?R), \Q...\E, \A \z,
+// \h, POSIX classes ([[:alpha:]]) and inline flags ((?i)); ECMAScript has none of those, and inline
+// flags are written as the 'i'/'m'/'s' flags here instead. A pattern that uses them COMPILES ON THE
+// NATIVE BACKENDS AND FAILS AT COMPILE TIME ON THE JS BACKEND with regex::unsupported_syntax - it
+// never matches something different, which is the failure that would be worth nothing.
+//
+// \w, \d and \b are ASCII in both engines on purpose (PCRE2_UCP is not enabled): with it, \w would
+// match Arabic letters on the native backends and not on the js backend, and a program would be
+// right on one and wrong on another with nothing to say so. \p{L} is the explicit way to ask for a
+// Unicode class, and it behaves the same in both.
+//
+// Error codes: regex::bad_pattern (the pattern did not compile; the message carries PCRE2's own text
+// and the byte offset), regex::bad_handle (a freed pattern), regex::limit (the match passed PCRE2's
+// backtracking or nesting limit - a pathological pattern answers this instead of running forever),
+// regex::failed, regex::out_of_memory, regex::too_many (64 patterns open at once),
+// regex::unsupported_syntax (on the js backend: the pattern is PCRE2-only).
+
+// The options compile_with takes, as a bitmask.
+pub const CASELESS: int64 = 1;
+pub const MULTILINE: int64 = 2;
+pub const DOTALL: int64 = 4;
+pub const EXTENDED: int64 = 8;
+
+// One span in the subject, in bytes. A group that did not take part has start -1.
+pub struct Match { pub start: int64, pub end: int64 }
+
+pub fn present(m: Match) -> bool { return m.start >= 0; }
+
+// A span as an optional, and back. The conversion lives here because a ?T is written by returning a
+// T from a function declared ?T, and a call argument is not a return.
+fn wrap(m: Match) -> ?Match { return m; }
+
+// The span inside an optional, or an absent one: the shape a caller uses after ?? or a match.
+fn unwrap(m: ?Match) -> Match { return m ?? Match { start: -1, end: -1 }; }
+
+// The text a span covers, or "" when the span did not take part.
+pub fn text_of(text: string, m: Match) -> string {
+  if m.start < 0 || m.end < m.start { return ""; }
+  match string::slice(text, m.start as uint64, m.end as uint64) {
+    Ok(s) => { return s; }
+    Err(e) => { return ""; }
+  }
+}
+
+pub struct Regex { h: int64 }
+
+// compile(pattern) -> a pattern with no options.
+pub fn compile(pattern: string) -> Result<Regex> { return compile_with(pattern, 0); }
+
+// compile_with(pattern, opts): CASELESS | MULTILINE | DOTALL | EXTENDED.
+pub fn compile_with(pattern: string, opts: int64) -> Result<Regex> {
+  let h = rx::compile(pattern, opts)?;
+  return core::ok(Regex { h: h });
+}
+
+impl Regex {
+  // The number of groups the pattern has, counting group 0 (the whole match).
+  pub fn groups(self) -> int64 { return rx::groups(self.h); }
+
+  // The leftmost match at or after byte from, or none.
+  pub fn find_from(self, text: string, from: int64) -> Result<?Match> {
+    let start = rx::match(self.h, text, from)?;
+    if start < 0 { return core::ok(none); }
+    let end = rx::end(self.h, 0);
+    return core::ok(wrap(Match { start: start, end: end }));
+  }
+
+  // The leftmost match in text, or none.
+  pub fn find(self, text: string) -> Result<?Match> { return self.find_from(text, 0); }
+
+  // Whether the pattern matches anywhere in text.
+  pub fn is_match(self, text: string) -> Result<bool> {
+    let start = rx::match(self.h, text, 0)?;
+    return core::ok(start >= 0);
+  }
+
+  // Group i of the LAST match on this pattern: 0 is the whole match, 1..n the parentheses in
+  // order. A group that did not take part answers Match { start: -1, end: -1 }.
+  pub fn group(self, i: int64) -> Match {
+    return Match { start: rx::start(self.h, i), end: rx::end(self.h, i) };
+  }
+
+  // The group called name of the last match, or an absent span when the pattern has no such name.
+  pub fn group_named(self, name: string) -> Match {
+    let i = rx::name_index(self.h, name);
+    if i < 0 { return Match { start: -1, end: -1 }; }
+    return self.group(i);
+  }
+
+  // Frees the compiled pattern. A Regex used afterwards answers regex::bad_handle.
+  pub fn free(self) -> int64 { return rx::free(self.h); }
+}
+
+// is_match(pattern, text): compile, match, free, for the one-off question.
+pub fn is_match(pattern: string, text: string) -> Result<bool> {
+  let rx = compile(pattern)?;
+  let r = rx.is_match(text)?;
+  rx.free();
+  return core::ok(r);
+}
+
+// find(pattern, text): the leftmost match of a one-off pattern.
+pub fn find(pattern: string, text: string) -> Result<?Match> {
+  let rx = compile(pattern)?;
+  let m = rx.find(text)?;
+  rx.free();
+  return core::ok(m);
+}
+
+// Every non-overlapping match, left to right. An empty match advances one byte, so a pattern like
+// "a*" cannot loop forever on the same position.
+pub fn find_all(pattern: string, text: string) -> Result<Vec<Match>> {
+  let rx = compile(pattern)?;
+  var out: Vec<Match> = Vec::new();
+  var from: int64 = 0;
+  loop {
+    let m = rx.find_from(text, from)?;
+    match m {
+      none => { break; }
+      _ => {
+        let span = unwrap(m);
+        out.push(span);
+        from = if span.end > span.start { span.end } else { span.end + 1 };
+      }
+    }
+  }
+  rx.free();
+  return core::ok(out);
+}
+
+// replace_all(pattern, text, with): every match replaced. The replacement is literal text: a $1 or
+// \1 in it is NOT a group reference, because that is a second language inside a string and one this
+// module does not have yet.
+pub fn replace_all(pattern: string, text: string, with: string) -> Result<string> {
+  let spans = find_all(pattern, text)?;
+  var out: string = "";
+  var at: int64 = 0;
+  var i: uint64 = 0;
+  while i < spans.len() {
+    let m = spans[i];
+    out = out + string::slice(text, at as uint64, m.start as uint64)? + with;
+    at = m.end;
+    i = i + 1;
+  }
+  out = out + string::slice(text, at as uint64, string::byte_len(text))?;
+  return core::ok(out);
+}

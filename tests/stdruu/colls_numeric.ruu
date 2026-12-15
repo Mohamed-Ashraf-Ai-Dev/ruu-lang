@@ -61,7 +61,7 @@ fn main() {
   failures = failures + check(q_ok, "mean with NaN is NaN");
 
   // Ordinary data, and agreement with the integer summary.
-  let three = vec2(1.0, 2.0);
+  let _three = vec2(1.0, 2.0);
   var t3: Vec<float64> = Vec::new();
   t3.push(1.0); t3.push(2.0); t3.push(6.0);
   var s_ok = false;

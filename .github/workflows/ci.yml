@@ -3,11 +3,21 @@ name: CI
 on:
   push:
     branches: [main]
+    # A tag push is a push event too, and a workflow with branches and no tags is not triggered by a
+    # tag ref at all. The eight jobs below carry a clause that admits a tag and none of them could
+    # ever run on one: v1.0.0's tag push started only Release and the PhysLab APK workflow, and no CI
+    # run in this repository has ever had a tag ref. tests/ci_tag_trigger.test.js reads this block and
+    # fails if the tag trigger goes missing, which is the half tests/ci_tag_gate.test.js cannot see.
+    tags: ['v*']
   # `edited` is deliberately not in this list. It was implicit, so editing a PR body started a second
   # full run on the same head, and that run cancelled the one already going (47835806421 cancelled by
   # the run behind 47836017601). A body is documentation: it does not change what a run would measure.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  # A merge queue creates a merge_group event and runs the same jobs against the merged result,
+  # so the branch that lands is the branch that was tested without anybody re-cutting by hand. It is
+  # inert until branch protection's merge queue is switched on: an event nothing fires cannot run.
+  merge_group:
   workflow_dispatch:
     inputs:
       bench-bodies:
@@ -29,8 +39,30 @@ on:
   schedule:
     - cron: '0 3 * * *'
 
+# Tag gate: a tag push runs the whole gate; a push to a branch does not.
+#
+# The seven jobs below that carry a `github.event_name` condition were gated on dispatch and schedule
+# because a push to a branch must stay cheap. The std differential used to be the eighth, and it is
+# not any more: see the note above the std-differential job for why a lane the verdict gate reads
+# cannot itself be event-gated. A tag push is a `push` event too, so before this note
+# existed a release tag ran none of them: v1.0.0's own tag-push run (47735244015) skipped test, both
+# conformance lanes, the std differential, the fuzz suite, the site suite and the physics bench, and
+# completed with those jobs skipped. The tree that produced the tag was verified only because a
+# dispatch happened to run on the same commit twenty minutes earlier (47726834909). That is luck, not
+# a gate, and it would have been luck again on the next tag.
+#
+# So the distinction is tag versus branch, not dispatch versus push. Each gated job also runs when the
+# ref is a tag and still does not run on a push to a branch. tests/ci_tag_gate.test.js reads this file
+# and evaluates every one of those conditions for both refs, so deleting a tag clause turns that test
+# red rather than quietly returning the repository to a gate a release event cannot satisfy.
+
 permissions:
   contents: read
+  # Read-only, and only for the identity check below: it lists this pull request's commits
+  # through the API rather than through git, because a pull_request checkout is depth 1 and
+  # carries one commit - the merge commit - so a `git log` over the branch would either need a
+  # full clone or silently check nothing.
+  pull-requests: read
 
 # The group carries the event kind, so an event can only ever reach a run of its own kind on its own
 # ref. One cancellation is right and the rest are not:
@@ -121,6 +153,8 @@ jobs:
             compiler/backend/vendor/text/*.a
             compiler/backend/vendor/sqlite/*.a
             compiler/backend/vendor/stb/*.a
+            compiler/backend/vendor/miniz/*.a
+            compiler/backend/vendor/pcre2/*.a
           key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       - name: Build the vendored C libraries
@@ -135,12 +169,12 @@ jobs:
           export RUU_ZIG="$RUNNER_TEMP/zig/zig"
           cd compiler/backend/vendor
           ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libbearssl-host.a )
-          for d in freetype harfbuzz sheenbidi text sqlite; do
+          for d in freetype harfbuzz sheenbidi text sqlite miniz pcre2; do
             echo "== $d"
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          ls -l */*.a
+          ls -l ./*/*.a
 
       # The font and widget suites link a host shim, fb/shim_env.c, that gives them a surface to
       # paint into and dumps it as PPM. Without RUU_SHIMENV they skipped, and the skip reason named
@@ -173,7 +207,8 @@ jobs:
           set -euo pipefail
           echo "suites: $(wc -l < tests/smoke.txt)"
           set -o pipefail
-          node --test --test-reporter=tap $(sed 's|^|tests/|; s|$|.test.js|' tests/smoke.txt | tr '\n' ' ') \
+          mapfile -t smoke < <(sed 's|^|tests/|; s|$|.test.js|' tests/smoke.txt)
+          node --test --test-reporter=tap "${smoke[@]}" \
             2>&1 | tee "$RUNNER_TEMP/smoke.tap"
 
       # Blocking, not advisory: a push that skips something it should have run is the same lie as a
@@ -188,15 +223,137 @@ jobs:
       - name: No tracked bytecode
         run: node tools/tracked-cache-check.mjs
 
+  # The workflow files are checked by a schema-aware linter, not only by the tests that read their
+  # conditions. On 2026-12-07 a job-level env used ${{ runner.temp }}: Python's yaml parser accepted
+  # it, tests/ci_tag_gate.test.js accepted it, and GitHub's schema rejected the whole file - the push
+  # produced a ci.yml run with zero jobs that failed in the same second. A test that reads conditions
+  # cannot see that class of error, so this job lints every workflow file on every push and pull
+  # request and fails the run on any finding.
+  #
+  # Both tools are pinned by version and by the sha256 of the artifact that is downloaded, not taken
+  # from the runner image. That is not tidiness: most of what this job reports is shellcheck's, so
+  # the image's shellcheck version would decide whether a tree is red, and a runner update would
+  # change the verdict with no commit behind it. actionlint also runs shellcheck only when it finds
+  # one on PATH and reports clean when it does not, so an unpinned shellcheck is a gate that can pass
+  # by absence. Pinned, the answer to "does this tree lint" is the same on every runner.
+  #
+  # The required check depends on this job: test (node ${{ matrix.node }}) lists workflows in its
+  # needs and its Gate step fails when needs.workflows is not success. A lint job that a merge does
+  # not have to pass is decoration.
+  workflows:
+    name: workflow files (actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # 1.7.7 ENCODED AN INPUT LIMIT GITHUB HAD ALREADY RAISED. Its `events` rule reported
+      # "maximum number of inputs for workflow_dispatch is 10" for a 21-input workflow that GitHub
+      # dispatches without complaint; GitHub raised the limit to 25 on 4 December 2025 and 1.7.12
+      # knows it. A linter that reds a file the service accepts teaches the next person to distrust
+      # the linter, which costs more than the finding it was there to make. Measured both ways:
+      # 1.7.7 flags the 21-input workflow once, 1.7.12 does not flag it at all, and 1.7.12 still runs
+      # shellcheck and still reports a finding on a workflow that has one.
+      - name: Install actionlint 1.7.12 and shellcheck 0.10.0, both by sha256
+        run: |
+          set -euo pipefail
+          al_url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+          al_want="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          curl -sSL -o "$RUNNER_TEMP/actionlint.tgz" "$al_url"
+          echo "$al_want  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
+          sc_url="https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.x86_64.tar.xz"
+          sc_want="6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87"
+          curl -sSL -o "$RUNNER_TEMP/shellcheck.tar.xz" "$sc_url"
+          echo "$sc_want  $RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
+          tar xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/shellcheck-v0.10.0/shellcheck" --version
+          "$RUNNER_TEMP/actionlint" -version
+
+      - name: Lint every workflow file
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/shellcheck-v0.10.0:$PATH"
+          # THE INSTRUMENT IS PROVED LIVE BEFORE ITS SILENCE IS TRUSTED. actionlint runs shellcheck only
+          # when it finds it on PATH, and when it does not it reports nothing and exits 0 - a clean lint
+          # that linted nothing, which is the defect this repository keeps finding. So a workflow with a
+          # known shellcheck finding is linted first, and this job fails by name when that finding does
+          # not come back. The probe carries the violation on purpose; a probe with nothing wrong with it
+          # would prove only that actionlint can read a file.
+          probe="$RUNNER_TEMP/lint-probe.yml"
+          printf '%s\n' \
+            'name: lint probe' \
+            'on: workflow_dispatch' \
+            'jobs:' \
+            '  probe:' \
+            '    runs-on: ubuntu-latest' \
+            '    steps:' \
+            '      - run: |' \
+            '          set -euo pipefail' \
+            "          echo \$(date)" > "$probe"
+          "$RUNNER_TEMP/actionlint" -no-color "$probe" > "$RUNNER_TEMP/lint-probe.out" 2>&1 || true
+          if grep -q 'shellcheck reported issue' "$RUNNER_TEMP/lint-probe.out"; then
+            echo "the probe's word-splitting expansion came back reported, so shellcheck is in use"
+          else
+            echo "::error::actionlint did not report the shellcheck finding this job put in its probe, so shellcheck is not being used and the lint below would report nothing while looking clean"
+            cat "$RUNNER_TEMP/lint-probe.out"
+            exit 1
+          fi
+          "$RUNNER_TEMP/actionlint" -no-color .github/workflows/*.yml
+
+      # THE IDENTITY IS CHECKED, NOT REMEMBERED. Every commit this repository lands must read
+      # "Mohamed Ashraf <255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com>" in BOTH the author
+      # and the committer column; his personal address must never appear in either. Until 13 December
+      # 2026 that was a rule people followed, which means it was a rule that could be forgotten - and
+      # a lane's bundle arrived with a placeholder identity more than once.
+      # It reads the commits through the API rather than through git: a pull_request checkout is depth
+      # 1 and holds one commit, the merge commit, whose author is GitHub, so a `git log` here would
+      # either need a full clone or check nothing at all while looking green.
+      - name: Every commit in this pull request carries the noreply identity
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          want='255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com'
+          # The filter is single-quoted on purpose: $want is a jq variable bound by --arg and the shell
+          # must not expand it. shellcheck reads a $ in single quotes as an expression that never
+          # expands, which is true and is the point here, so the rule is disabled by name with the
+          # reason beside it rather than by widening the shellcheck exclusions for the whole job.
+          # shellcheck disable=SC2016
+          # gh api --jq takes ONE argument and has no --arg, so the first version of this line passed
+          # four and died with "accepts 1 arg(s), received 4" on its first real run - the static lint
+          # could not see it, because a wrong argument list is a fact about the tool, not about the text.
+          # The filter is evaluated by jq instead, which does bind --arg.
+          bad=$(gh api "/repos/$GH_REPO/pulls/$PR/commits?per_page=100" \
+            | jq -r --arg want "$want" '.[] | select((.commit.author.email != $want) or (.commit.committer.email != $want)) | "\(.sha[0:8]) author=\(.commit.author.email) committer=\(.commit.committer.email)"')
+          if [ -n "$bad" ]; then
+            echo "::error::these commits do not carry the noreply identity, so they are not landable:"
+            printf '%s\n' "$bad"
+            echo "the rule is Mohamed Ashraf <$want> on BOTH the author and the committer column, and never a personal address"
+            exit 1
+          fi
+          echo "every commit in this pull request carries the noreply identity"
+
   # std_differential runs about 130 s whole, which is longer than a job should pay for one suite.
   # The suite takes RUU_STD_DIFF_SLICE=i/n and splits its names by index over one list, so the
   # slices are disjoint and their union is every generated call. The count comes from the matrix
   # itself (strategy.job-total), so adding a slice is one line here and nothing else changes: a
   # count written in two places is how the next person ends up running half the names and reading
   # it as full coverage.
+  #
+  # This job has no event condition, and that is deliberate. It used to be gated to dispatch, the
+  # nightly and a tag, which meant a push and a pull request never ran it - and until run 49083133149
+  # on 13 December 2026 nothing else ran it either, because the verdict job did not depend on it. The
+  # js backend had been unable to lower sdl3::init, sdl3::quit and sdl3::driver_count for as long as
+  # that gate had existed, and every push and every pull request read green anyway. A differential
+  # nobody runs is not a differential, and a gate that reads a lane the event never starts is the
+  # same hole one level up: the verdict job now depends on this one (see its `needs`), so this job
+  # has to run wherever that gate runs, which is every event.
   std-differential:
     name: std differential ${{ matrix.slice }} of ${{ strategy.job-total }}
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -246,7 +403,8 @@ jobs:
     # successful. test:rest is the only lane that runs tests/shape_split.test.js, tests/arabic_hb.test.js
     # and the rest of the suite at all, so a green PR said nothing about them. The emulator, fuzz,
     # physics, site and conformance-native rows stay dispatch-only; this one does not, because it is
-    # what "the suite passed" means.
+    # what "the suite passed" means. It needs no tag clause either: with no gate it runs on a tag
+    # push like every other event.
     runs-on: ubuntu-latest
     # This job carries one lane of the suite. On v50 the rest lane alone took 52 minutes,
     # and the cap was set to 100 on that number. At e4e554af the job was still inside "Test
@@ -347,15 +505,10 @@ jobs:
       # metrics against HarfBuzz on the CJK collection, and the sysfont chain tests open it. They
       # are distribution files, not repo files, so a runner has to install them or those tests
       # skip - and a test that only runs on a machine with the fonts is a test that runs nowhere.
+      # One home for this: .github/actions/reference-fonts installs the faces AND asserts they are
+      # there, so a lane can never skip the suites that open them and still report green.
       - name: Install the reference fonts
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-dejavu-core fonts-noto-cjk
-          mkdir -p /tmp/realfont
-          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /tmp/realfont/DejaVuSans.ttf
-          cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /tmp/realfont/NotoSansCJK-Regular.ttc
-          ls -l /tmp/realfont
+        uses: ./.github/actions/reference-fonts
 
       # The llvm backend links vendored C archives for net::/TLS, img::, sql::, text:: and the
       # APK toolchain. They are not committed (they are large and target-specific), so a runner
@@ -385,6 +538,8 @@ jobs:
             compiler/backend/vendor/text/*.a
             compiler/backend/vendor/sqlite/*.a
             compiler/backend/vendor/stb/*.a
+            compiler/backend/vendor/miniz/*.a
+            compiler/backend/vendor/pcre2/*.a
           key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       - name: Build the vendored C libraries
@@ -399,12 +554,12 @@ jobs:
           export RUU_ZIG="$RUNNER_TEMP/zig/zig"
           cd compiler/backend/vendor
           ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libbearssl-host.a )
-          for d in freetype harfbuzz sheenbidi text sqlite; do
+          for d in freetype harfbuzz sheenbidi text sqlite miniz pcre2; do
             echo "== $d"
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          ls -l */*.a
+          ls -l ./*/*.a
 
       # sqlite's build.sh builds both archives, and the step above runs it with
       # RUU_VENDOR_HOST_ONLY=1, which skips the device one. tests/sqlite.test.js then skipped its
@@ -422,7 +577,7 @@ jobs:
           else
             RUU_ZIG="$RUNNER_TEMP/zig/zig" sh build.sh
           fi
-          ls -l *.a
+          ls -l ./*.a
           test -f libsqlite-android.a
 
       # The device archives the cross-target tests link. They were the last exemption in
@@ -451,7 +606,15 @@ jobs:
               && sh build.sh "$RUU_ZIG" arm-linux-musleabihf libstb-armv7-linux.a \
               && sh build.sh "$RUU_ZIG" x86_64-macos libstb-x86_64-macos.a \
               && sh build.sh "$RUU_ZIG" aarch64-macos libstb-aarch64-macos.a )
-          ls -l bearssl/*.a stb/*.a
+          # miniz is what zip:: links and pcre2 is what regex:: links. Both have a no-argument build
+          # that writes the host archive, the two Android ABIs (with -ffreestanding -isystem shim) and
+          # the wasm32-wasi archive the host-vs-wasm tests link, so that is the form called here: the
+          # host loop above builds only the host archive, and a device archive needs all four. Their
+          # one-target form is <zig> <triple> <out.a> and picks the freestanding flags from the
+          # triple; it writes the path it is given, which is how the compiler builds one into a cache.
+          ( cd miniz && sh build.sh )
+          ( cd pcre2 && sh build.sh )
+          ls -l bearssl/*.a stb/*.a miniz/*.a pcre2/*.a
 
 
       # The font and widget suites link a host shim, fb/shim_env.c, that gives them a surface to
@@ -486,6 +649,26 @@ jobs:
       # What this lane runs is computed, not written here: every tests/*.test.js with no job of its own,
       # partitioned by measured cost. A lane that quietly ran a different set is caught by `test`, which
       # compares the union of these lists against the tree it checks out.
+      # The copy-primitive probe row runs FIRST, on a runtime cache nothing has populated. Its
+      # verdict used to depend on which build wrote ~/.cache/ruu/rt last: the Android job in this
+      # workflow leaves an Android-flavoured runtime in the cache, and the probe took the newest
+      # entry whatever flavour it was, so this row was red or green by ordering - #130 and #132 were
+      # both red on it for that reason. It links the object its own build emitted now, and this step
+      # is the record that the row passes with nothing in the cache to pick from.
+      - name: The copy-primitive probe row, first, on a cold runtime cache
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -euo pipefail
+          cold="$RUNNER_TEMP/cold-home"
+          rm -rf "$cold"
+          mkdir -p "$cold"
+          # HOME, not a flag: the runtime cache is ~/.cache/ruu/rt and nothing overrides it, so an
+          # empty HOME is the only way to make it empty. zig's own cache goes cold with it, which is
+          # a few seconds for one fixture and the cost of the proof.
+          HOME="$cold" node --test tests/string_second_store.test.js
+          echo "runtime cache entries the row created: $(find "$cold/.cache/ruu/rt" -name ruu_rt.c | wc -l)"
+
       - name: What this lane runs
         id: lane
         run: |
@@ -499,7 +682,10 @@ jobs:
       # a wasm file beside a cheap one instead of leaving one lane with four times the work.
       - name: Test (lane ${{ matrix.lane }} of 2)
         id: tests
-        continue-on-error: true
+        # Not continue-on-error. It was, and a lane whose tests failed reported this step's BADGE as
+        # success while its outcome was failure: two states about one fact in one job, and the badge
+        # is the one a human reads. The lane gate below still reads the outcome and still names the
+        # failing files and assertions, so nothing is lost by letting this step go red as well.
         env:
           # Exported here as well as on the PATH: 52 top-level test files read process.env.RUU_ZIG
           # directly and tests/_fourway.js gates twelve more on it, so a PATH-only zig made those
@@ -507,7 +693,8 @@ jobs:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: |
           set -o pipefail
-          node tests/run-tests.mjs $(cat "$RUNNER_TEMP/lane.files") -- --test-reporter=tap 2>&1 | tee "$RUNNER_TEMP/lane.tap"
+          mapfile -t lane_files < "$RUNNER_TEMP/lane.files"
+          node tests/run-tests.mjs "${lane_files[@]}" -- --test-reporter=tap 2>&1 | tee "$RUNNER_TEMP/lane.tap"
 
       # This lane's own pass and fail counts, read from its own TAP. A lane is never described by a
       # number another lane produced, and the record carries the file list it actually ran.
@@ -523,16 +710,23 @@ jobs:
       # TAP was written.
       - name: Skip gate (this lane)
         id: skips
-        continue-on-error: true
+        # Not continue-on-error, for the reason on the Test step above: at 94f95ccc this step's badge
+        # read success while its outcome was failure, and the lane gate was the only thing that said
+        # so. A gate whose own line reads green is the defect it exists to catch.
         if: always()
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/lane.tap"
 
       # The release's leak floor stays on one lane: it takes 0.1 minutes, and moving it into `test`
-      # would give the gate job a toolchain it otherwise does not need. n stays pinned at 1,000,000 for
-      # the reason the old single-job step gave: at 20,000 the same tool exits 1 on page noise alone.
+      # would give the gate job a toolchain it otherwise does not need. n is a LOAD POINT, not a
+      # coverage claim. 20,000 stays wrong because the same tool exits 1 on page noise alone at that
+      # n, and 1,000,000 became too high: the exact counter's pair then tops out at 2,000,000, where
+      # stringarg - a declared leak with no n of its own, so it runs at the run's n - sits at load
+      # 0.954, one leak-step from saturation, and a saturated read is a refusal rather than a
+      # measurement. 500,000 keeps the pair exact at 500k against 1M with its top at 0.477. Same
+      # reasoning as the nightly leg, and no row's own n is touched.
       - name: Leak shapes (native, exact, n pinned)
         if: matrix.lane == 0
-        run: node tools/leak-check.mjs --backend=llvm --n=1000000
+        run: node tools/leak-check.mjs --backend=llvm --n=500000
 
       - name: Upload this lane's record
         if: always()
@@ -585,6 +779,222 @@ jobs:
           done
           exit $bad
 
+  # tests/kitfont_device.test.js reads an APK: "the APK that ships carries no font bytes either" is a
+  # claim about an artifact, and no host lane has one, so the suite skipped there. The skip gate
+  # failed the lane for it and, worse, a skip reads like a check when it is a decision not to check.
+  # So it has a job of its own, the way bridge_jvm and std_differential do: build physlab's APK (the
+  # app that asks the phone for a face and ships none), hand it over in RUU_APK, and run the suite
+  # against it. tests/kitfont_device.test.js is in tools/test-lanes.mjs's OWN_JOB, so the lanes do
+  # not run it a second time, and this job is in `test`'s needs, so a red here is a red on the
+  # context the landing gate reads.
+  kitfont-device:
+    name: kitfont device artifact (node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The same action the android jobs use, so there is one toolchain: zig on PATH, RUU_ZIG and
+      # RUU_NDK exported, and the vendored archives built for both Android ABIs.
+      - uses: ./.github/actions/android-toolchain
+
+      # physlab is the app that resolves the phone's own face and carries no font bytes, which is
+      # what the APK assertion is about. A build that wrote no APK is a failure here rather than a
+      # suite that then reads nothing.
+      - name: Build the APK this suite reads
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/kitfont-device-apk"
+          mkdir -p "$out"
+          node bin/ruu.js build android examples/physlab/main.ruu --package=com.moashraf.physlab \
+            --name=PhysLab --type=debug-apk --out="$out"
+          apk=$(find "$out" -maxdepth 1 -type f -name '*.apk' | sort | sed -n '1p')
+          if [ -z "$apk" ]; then
+            echo "::error::the build reported success but wrote no APK, so this suite would read nothing"
+            exit 1
+          fi
+          echo "built $apk ($(stat -c %s "$apk") bytes)"
+          echo "RUU_APK=$apk" >> "$GITHUB_ENV"
+
+      # The suite builds the host shim itself from fb/shim_env.c when RUU_SHIMENV is unset, so this
+      # job does not have to hand it one.
+      - name: Test (kitfont device artifact)
+        id: tests
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap tests/kitfont_device.test.js 2>&1 | tee "$RUNNER_TEMP/kitfont-device.tap"
+
+      # Not continue-on-error: a skip here is a failure, not a note, and this step's own badge has to
+      # say so. With RUU_APK handed over above, zero skips is the expected line.
+      - name: Skip gate
+        id: skips
+        if: always()
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/kitfont-device.tap"
+
+      - name: Gate
+        if: always()
+        run: |
+          set -uo pipefail
+          tests='${{ steps.tests.outcome }}'
+          skips='${{ steps.skips.outcome }}'
+          {
+            echo "| kitfont device artifact | outcome |"
+            echo "| --- | --- |"
+            echo "| tests | $tests |"
+            echo "| skip gate | $skips |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "kitfont-device tests=$tests skips=$skips"
+          bad=0
+          if [ "$tests" != success ]; then
+            echo "::error::the kitfont device artifact suite did not pass (outcome: $tests)"; bad=1
+          fi
+          if [ "$skips" != success ]; then
+            echo "::error::the kitfont device artifact skip gate did not pass (outcome: $skips)"; bad=1
+          fi
+          exit $bad
+
+  # The physlab example is the one program in the tree that draws through gfx:: and compiles the
+  # whole std text stack at once (kittext -> kit, ttf, shape, bidi). Nothing on the pull_request
+  # path built it: its own workflow fires only on a push that touches examples/physlab/**, so a
+  # resolution break in the standard library reached main and stayed there for twelve hours with a
+  # workflow nobody reads as its only witness. This job runs the same two commands that workflow
+  # runs, on every pull request, and it is in `test`'s needs.
+  physlab:
+    name: physlab builds and its tests pass (node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "zig $v"
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      # The llvm build of a program that draws through gfx:: links the framebuffer shim, and the
+      # build says so by name when it is missing. Built here rather than taken from a cache so the
+      # job is the whole recipe.
+      - name: Build the framebuffer shim the llvm build links
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/zig/zig" cc -O2 -mcpu=baseline -c fb/shim_env.c -o "$RUNNER_TEMP/shim_env.o"
+          ar rcs "$RUNNER_TEMP/libshimenv.a" "$RUNNER_TEMP/shim_env.o"
+          ls -l "$RUNNER_TEMP/libshimenv.a"
+
+      - name: Build the example for llvm
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -euo pipefail
+          node bin/ruu.js build examples/physlab/main.ruu \
+            --module-root=examples/gfx --module-root=examples/physlab \
+            --backend=llvm --link="$RUNNER_TEMP/libshimenv.a" --out="$RUNNER_TEMP/physlab"
+
+      - name: Run its tests on the interpreter
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -o pipefail
+          node bin/ruu.js test examples/physlab/test_physlab.ruu \
+            --module-root=examples/gfx --module-root=examples/physlab \
+            --test-steps=300000000 --test-timeout-ms=120000 | tee "$RUNNER_TEMP/physlab-test.log"
+
+  # tests/sdl.test.js links the vendored SDL3 archive, and nothing in CI built it, so the suite
+  # skipped on every runner: the lane it landed in went red on the skip gate, not on a test. The
+  # build is 69 seconds on a GitHub ubuntu-latest x86_64 runner (measured 2026-12-12), which is too
+  # much to put in front of every lane, so it is a job of its own: build the archive, run the suite
+  # here, keep the file out of the lanes (tools/test-lanes.mjs OWN_JOB), and put this job in
+  # `test`'s needs so a red here is a red on the context the landing gate reads.
+  #
+  # Its own skip gate, not continue-on-error: if the archive fails to build, the suite must go red
+  # rather than skip, or the hole has moved instead of closed.
+  sdl3:
+    name: sdl3 archive (node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      # The time is printed and it is the number the PR body quotes: it decides whether this stays a
+      # job of its own or becomes something every push pays for.
+      - name: Build the SDL3 archive this suite links
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          RUU_ZIG="$RUNNER_TEMP/zig/zig" sh compiler/backend/vendor/sdl3/build.sh
+          echo "build.sh took $(( $(date +%s) - start ))s on $(uname -m)"
+          test -f compiler/backend/vendor/sdl3/libSDL3-host.a
+          ls -l compiler/backend/vendor/sdl3/libSDL3-host.a
+
+      - name: Test (sdl3 archive)
+        id: tests
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap tests/sdl.test.js 2>&1 | tee "$RUNNER_TEMP/sdl3.tap"
+
+      - name: Skip gate
+        id: skips
+        if: always()
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/sdl3.tap"
+
+      - name: Gate
+        if: always()
+        run: |
+          set -uo pipefail
+          tests='${{ steps.tests.outcome }}'
+          skips='${{ steps.skips.outcome }}'
+          {
+            echo "| sdl3 archive | outcome |"
+            echo "| --- | --- |"
+            echo "| tests | $tests |"
+            echo "| skip gate | $skips |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "sdl3 tests=$tests skips=$skips"
+          bad=0
+          if [ "$tests" != success ]; then
+            echo "::error::the sdl3 suite did not pass (outcome: $tests)"; bad=1
+          fi
+          if [ "$skips" != success ]; then
+            echo "::error::the sdl3 skip gate did not pass (outcome: $skips)"; bad=1
+          fi
+          exit $bad
+
   # The job that decides, and it keeps the name the gate is read by: `test (node 22)`. It runs no
   # tests. It recomputes the partition from the tree, checks that the union of the lanes' own file
   # lists is that set exactly once, and is red unless every lane job succeeded. A cancelled, skipped
@@ -592,7 +1002,7 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: test-lanes
+    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3, std-differential]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -618,7 +1028,8 @@ jobs:
       # between the floor and the baseline warns instead of failing, so churn does not flake the gate.
       - name: Lane union check
         id: union
-        continue-on-error: true
+        # Not continue-on-error, same reason as the lane's Test and Skip gate steps: a step whose badge
+        # says success while its outcome is failure is a green line on a failed check.
         run: |
           set -uo pipefail
           ls -lR "$RUNNER_TEMP/lanes" || true
@@ -629,21 +1040,61 @@ jobs:
         run: |
           set -uo pipefail
           lanes='${{ needs['test-lanes'].result }}'
+          lint='${{ needs['workflows'].result }}'
+          leaks='${{ needs['leak-gate'].result }}'
           union='${{ steps.union.outcome }}'
+          kit='${{ needs['kitfont-device'].result }}'
+          phys='${{ needs['physlab'].result }}'
+          sdl='${{ needs['sdl3'].result }}'
+          stddiff='${{ needs['std-differential'].result }}'
           {
             echo "| what | outcome |"
             echo "| --- | --- |"
             echo "| lane jobs | $lanes |"
+            echo "| workflow lint | $lint |"
+            echo "| leak gate | $leaks |"
             echo "| lane union check | $union |"
+            echo "| kitfont device artifact | $kit |"
+            echo "| physlab example | $phys |"
+            echo "| sdl3 archive | $sdl |"
+            echo "| std differential | $stddiff |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes union=$union"
+          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl stddiff=$stddiff"
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
             bad=1
           fi
+          if [ "$lint" != success ]; then
+            echo "::error::the workflow lint job did not succeed (needs.workflows = $lint), so this is not a pass"
+            bad=1
+          fi
+          if [ "$leaks" != success ]; then
+            echo "::error::the leak gate did not succeed (needs.leak-gate = $leaks), so this is not a pass"
+            bad=1
+          fi
           if [ "$union" != success ]; then
             echo "::error::the lane union check did not pass; the step above names what it found"
+            bad=1
+          fi
+          if [ "$kit" != success ]; then
+            echo "::error::the kitfont device artifact job did not succeed (needs.kitfont-device = $kit), so this is not a pass"
+            bad=1
+          fi
+          if [ "$phys" != success ]; then
+            echo "::error::the physlab example job did not succeed (needs.physlab = $phys), so this is not a pass"
+            bad=1
+          fi
+          if [ "$sdl" != success ]; then
+            echo "::error::the sdl3 archive job did not succeed (needs.sdl3 = $sdl), so this is not a pass"
+            bad=1
+          fi
+          # The std differential is in this gate because nothing read it for as long as it existed.
+          # A skipped slice is red here like a failed one: the lane running on every event is what
+          # makes that rule safe, and a skip then means something cancelled it, not that this event
+          # is exempt.
+          if [ "$stddiff" != success ]; then
+            echo "::error::the std differential did not succeed (needs.std-differential = $stddiff), so this is not a pass"
             bad=1
           fi
           exit $bad
@@ -713,7 +1164,7 @@ jobs:
 
   conformance:
     name: conformance (node 22)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -769,6 +1220,8 @@ jobs:
             compiler/backend/vendor/text/*.a
             compiler/backend/vendor/sqlite/*.a
             compiler/backend/vendor/stb/*.a
+            compiler/backend/vendor/miniz/*.a
+            compiler/backend/vendor/pcre2/*.a
           key: vendor-host-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       - name: Build the vendored C libraries
@@ -780,12 +1233,12 @@ jobs:
           export RUU_ZIG="$RUNNER_TEMP/zig/zig"
           cd compiler/backend/vendor
           ( cd bearssl && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libbearssl-host.a )
-          for d in freetype harfbuzz sheenbidi text sqlite; do
+          for d in freetype harfbuzz sheenbidi text sqlite miniz pcre2; do
             echo "== $d"
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          ls -l */*.a
+          ls -l ./*/*.a
 
       # sqlite's build.sh builds both archives; the vendor step above runs it with
       # RUU_VENDOR_HOST_ONLY=1, which skips the device one. The cross-target sqlite test links
@@ -831,7 +1284,7 @@ jobs:
   # and blocking, because a suite nobody runs is not a suite.
   site:
     name: site (node 22)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -879,7 +1332,7 @@ jobs:
   # time goes in the summary so the cost of keeping it is visible.
   native:
     name: conformance (native lane)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -952,7 +1405,7 @@ jobs:
   # disabled the first time it flakes. It fails the run on any new finding rather than reporting.
   fuzz:
     name: fuzz (grammar + differential)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1077,10 +1530,30 @@ jobs:
   # this file it can be dispatched on the branch it is being tested on.
   #
   # Compile only: nothing is installed or run here, and the APKs go to $RUNNER_TEMP, never into
-  # the checkout. The emulator workflow is where two of these apps actually run. The list is
-  # discovered from examples/*/ruu.json, so a new example is covered the moment it lands and a
-  # deleted one cannot leave a stale entry behind. Every example is attempted even after one
-  # fails, and the job fails at the end with the whole table, so one break cannot hide the others.
+  # the checkout. The emulator workflow is where two of these apps actually run. Every project is
+  # attempted even after one fails, and the job fails at the end with the whole table, so one break
+  # cannot hide the others.
+  #
+  # WHAT THIS LOOP COVERS, and what it does not. The sentence that used to stand here - "the list is
+  # discovered from examples/*/ruu.json, so a new example is covered the moment it lands" - was true
+  # of less than it claimed, and it was read as covering every example. Measured on 96c75e73:
+  #
+  #   - The list is examples/*/ruu.json, so a directory that ships a project is covered and a deleted
+  #     project cannot leave a stale entry behind. 24 of the 40 directories under examples/ ship one.
+  #     The other 16 do not - bench, c_abi, canvas, demo, game, gfx, gl, gpu, iter, js, leak, lib,
+  #     macros, site, ui, web - and their 85 .ruu files are never seen by this loop. examples/game is
+  #     built by game-bench-apk instead and physlab-apk passes --module-root, but nothing enumerates
+  #     the rest, so a new .ruu in one of those directories is covered by no job at all.
+  #   - ONE FILE PER PROJECT: the declared entry, plus whatever that entry imports. The 24 projects
+  #     hold 72 .ruu files and 41 of them are not reachable from their own entry. kit-demo-ar is the
+  #     case that showed it: entry kitdemo.ruu, while arabicpos.ruu and arabictest.ruu are separate
+  #     programs in the same directory that nothing compiled, so changing gsub::find_table's
+  #     signature at 22e2224e broke both of them and this job stayed green.
+  #
+  # So a new example is covered here only if it ships a ruu.json AND puts the code worth compiling in
+  # the declared entry. Anything else needs its own job, or an entry that imports it. Until there is
+  # a per-directory check, read this job as covering the 24 declared entries and nothing more.
+  #
   # The android surface - manifest writers, APK and AAB builders, the package rule, the lifecycle
   # and surface suites - runs on every push here, because the only job that carried it is `test`,
   # which is gated on workflow_dispatch and schedule. That left a regression introduced at 08:00
@@ -1164,7 +1637,7 @@ jobs:
             fi
             echo "== $dir ($entry)"
             if node bin/ruu.js build android "$dir/$entry" --type=debug-apk --out="$out/$count" > "$RUNNER_TEMP/$count.log" 2>&1; then
-              apk=$(ls "$out/$count"/*.apk 2>/dev/null | head -1)
+              apk=$(find "$out/$count" -maxdepth 1 -type f -name "*.apk" 2>/dev/null | sort | sed -n "1p")
               if [ -z "$apk" ]; then
                 echo "FAIL $dir: the build reported success but wrote no APK" | tee -a "$summary"
                 fail=$((fail + 1))
@@ -1233,7 +1706,7 @@ jobs:
           # from a flag typed on a command line. examples/game is a folder of demos with no project
           # file, which is why the example loop never built this.
           node bin/ruu.js build android examples/bench-game/main.ruu --type=debug-apk --out="$out"
-          apk=$(ls "$out"/*.apk | head -1)
+          apk=$(find "$out" -maxdepth 1 -type f -name "*.apk" | sort | sed -n "1p")
           if [ -z "$apk" ]; then
             echo "::error::the build reported success but wrote no APK into $out"
             exit 1
@@ -1242,7 +1715,7 @@ jobs:
           echo "bytes  $(stat -c %s "$apk")"
           echo "sha256 $(sha256sum "$apk" | cut -d" " -f1)"
           echo "head   ${GITHUB_SHA}"
-          echo "project $(node -e 'const c=require("./examples/bench-game/ruu.json"); console.log(`${c.package} versionCode ${c.versionCode} versionName ${c.versionName} entry ${c.entry}`)')"
+          echo "project $(node -e 'const c=require("./examples/bench-game/ruu.json"); console.log(c.package + " versionCode " + c.versionCode + " versionName " + c.versionName + " entry " + c.entry)')"
           echo
           echo "== native libraries in the APK"
           unzip -l "$apk" | grep -E 'lib/.*\.so' || echo "no .so in the APK"
@@ -1274,7 +1747,7 @@ jobs:
     # own. A device verdict that any single example can veto is not a device verdict.
     # The release branch and a manual dispatch, as agreed: a device run pays for an emulator boot,
     # so it does not gate every push or pull request.
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -1491,6 +1964,11 @@ jobs:
       #                                                                      says it measured nothing
       #   RED          measured, and the product failed                     -> the job fails
       #   PRECONDITION our own wiring was wrong, so nothing was measured    -> the job fails
+      #   UNPROVEN     measured, and a row could not be proven while not on
+      #                the expected-unproven ledger                          -> the job fails
+      # The fifth word exists because the counts alone are prose: the gate reads one word, so a run
+      # with unproven rows and no failures used to write GREEN and pass. GREEN now means every
+      # unproven row is on the expected-unproven ledger, and the reason prints that ledger's size.
       # Only GREEN and INVALID may let a release through. They are never summarised together: an
       # INVALID run makes no claim about the product, a RED one does, and the release turns on that
       # difference. One success in 34 attempts on this job is why the bar is written this way: a gate
@@ -1531,6 +2009,7 @@ jobs:
               INVALID) echo "The emulator refused to be measured. This run makes no claim about the product, and it is not a green measurement." ;;
               RED) echo "Measured, and the product failed." ;;
               PRECONDITION) echo "Harness precondition not met: nothing was measured, and this is a defect in our wiring, not a product failure." ;;
+              UNPROVEN) echo "Measured, and at least one row could not be proven - and it is not on the expected-unproven ledger. A hole with no owner fails the run." ;;
               *) echo "Unknown verdict state, so this is treated as a failure." ;;
             esac
           } >> "$GITHUB_STEP_SUMMARY"
@@ -1539,6 +2018,7 @@ jobs:
             INVALID) echo "::warning::INVALID RUN: the emulator refused to be measured, so this run makes no claim about the product and is not a green"; exit 0 ;;
             RED) echo "::error::RED: the product was measured and failed"; exit 1 ;;
             PRECONDITION) echo "::error::PRECONDITION: nothing was measured, and this is a defect in our wiring"; exit 1 ;;
+            UNPROVEN) echo "::error::UNPROVEN: a row could not be proven and it is not on the expected-unproven ledger"; exit 1 ;;
             *) echo "::error::unknown verdict '$state'"; exit 1 ;;
           esac
           # DEVICE GATE END
@@ -1560,7 +2040,7 @@ jobs:
   # runs only when the commit message carries [bench], because it is a measurement, not a gate.
   physics-bench:
     name: physics bench
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || contains(github.event.head_commit.message || '', '[bench]')
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || contains(github.event.head_commit.message || '', '[bench]') || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1850,3 +2330,160 @@ jobs:
             echo "::error::the cursive chain fixture exercised no chain, so it proves nothing about the RightToLeft half of the flag"
             exit 1
           }
+
+  # The leak gate. tools/leak-check.mjs can be seen red four ways - a freed shape that leaks, a leak
+  # shape under its floor, a shape that does not run, and the retention control - and until this job
+  # existed nothing ran it, so every leak number in this project came from a hand run in one lane. A
+  # tool that can fail is not a gate that does.
+  #
+  # TWO JOBS, at the counts the reader is valid at rather than the counts that fit in a second.
+  #   leak gate             every event           --backend=llvm --n=100000      4 s here
+  #   leak gate [nightly]   nightly and dispatch  llvm at n = 500000, so the exact counter's pair is
+  #                                               500k against 1M (the verdict, can go red),
+  #                                               js and wasm at the same n (NOT GATED, information)
+  # They are two jobs and not two steps in one because the job name is what the checks list on a
+  # commit shows: one job named `leak gate` that runs a 100,000 leg on a pull request and a
+  # 1,000,000 leg at night makes the checks list say the same thing whether the verdict ran or not.
+  # The [nightly] name follows the form the five other nightly-only jobs carry.
+  #
+  # The lane's spec first asked for n = 1,000 on a pull request. That leg is RED ON A CLEAN MAIN: at
+  # n = 1,000 five of ten shapes clear the 8 B/iteration bar with no leak present, worst +110.6
+  # B/iter, because the tool divides an absolute 4 KB to 190 KB of allocator page granularity by n.
+  # Same tree, same bar: n = 10,000 exits 1 with +16.0 worst, n = 100,000 exits 0 with +0.9. Measured
+  # on be82014b, and the tool's own header says the threshold is only meaningful at the default n.
+  #
+  # A NON-ZERO EXIT FROM ANY LEG FAILS ITS JOB, and the exit code alone is not the gate:
+  # leak-check.mjs:137 is process.exit(regressions.length ? 1 : 0) where regressions counts only rows
+  # without an error, so a shape that could not build or run prints SKIPPED and the tool exits 0. A
+  # missing zig, a broken llvm build or an absent shape would then be a green that measured nothing.
+  # The reader fails on a SKIPPED row, on a shape or a whole backend that is missing, on a bar that
+  # is not 8, and on a freed row above the bar.
+  leak-gate:
+    name: leak gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # The shapes are built with this zig, so it has to be the version the rest of the run uses.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      # The reader is tools/leak-gate.mjs rather than a heredoc here, because a reader that lives in
+      # the workflow cannot be run or broken locally. Its five refusals were each exercised against a
+      # broken input before this job existed: a SKIPPED row, a missing shape, a shape at 50.0
+      # B/iteration, n=1000, threshold=64, and stub tools exiting 2, exiting 1, and exiting 0 with no
+      # rows. Every one of them is a red here.
+      - name: "Leak check, every event: llvm at n = 100,000"
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: node tools/leak-gate.mjs --backend=llvm --n=100000 --log "$RUNNER_TEMP/leak-pr-llvm.json"
+
+      - name: Keep the leak gate's log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: leak-gate-${{ github.sha }}
+          path: ${{ runner.temp }}/leak-pr-*.json
+          if-no-files-found: warn
+
+  # Nightly and dispatch only, never on a push: the name carries [nightly] so the checks list on a
+  # pushed commit cannot be read as coverage of what landed. A green push says nothing about this
+  # job. See docs/CI.md, "What a green push does not cover".
+  #
+  # THE NIGHTLY VERDICT IS THE LLVM ROW AT n = 1,000,000, and that is the only row in this job that
+  # can fail the bar. The js and wasm rows are peak RSS of node, an upper bound the tool never
+  # passes or fails, so they run at the same n in the same job for the information and are labelled
+  # NOT GATED. A row that cannot go red is not evidence, and the same row printed inside a green gate
+  # would read as proof of something it never tested. A non-zero exit from any of the three still
+  # fails this job, because a tool that crashes is a broken harness rather than an information row.
+  #
+  # THE INTERPRETER IS NOT HERE ON PURPOSE. Its row is peak RSS of node, an upper bound the tool
+  # never passes or fails, so it is a row that cannot go red - and at n = 1,000,000 it did not finish
+  # in 100 s, which made it the most expensive row in the job as well. THE GATE DOES NOT COVER THE
+  # INTERPRETER: RSS cannot separate a leak from a working set, and there is no allocation counter on
+  # that path. That is a stated gap, which is worth more than a green row that means nothing.
+  # Covering it later is a question about what that path can measure, not about what count makes it
+  # finish.
+  #
+  # One invocation per backend, because --backend takes one value: each backend then has its own
+  # table, its own JSON and its own status, so a backend that dies takes its own step down instead
+  # of leaving a hole in a shared table.
+  leak-gate-nightly:
+    name: leak gate [nightly]
+    # The nightly leak run is the heaviest one, and a release tag is the run that should carry it:
+    # before this clause a tag ran only leak-gate, and the tag gate's own suite refused the tree
+    # because a job gated on the event name was neither admitted for a tag nor named as exempt.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          # The shapes are built with this zig, so it has to be the version the rest of the run uses.
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      # THE PAIR MOVED FROM 1M/2M TO 500k/1M FOR HEADROOM, NOT BECAUSE ANYTHING WAS MEASURED WRONG.
+      # The counter's side table is 2^21 = 2,097,152 blocks and it refuses loudly when it fills
+      # (leak-check.mjs turns a saturated or truncated read into "COUNTER SATURATED ... every number
+      # here is void"), so a full table was never a silent green. What was tight is capacity, and the
+      # row that uses it is stringarg: it is a declared leak with no n of its own, so it runs at the
+      # run's n, and its live set is about one block per iteration - 1,000,000 at the bottom of the
+      # pair and 2,000,000 at the top, i.e. load 0.954 at n = 2,000,000, and outright saturation at
+      # n = 4,000,000. Every other leak row is pinned to its own n by leak-check.mjs (rowN =
+      # min(run n, row n): structstring 100k, the five holder rows 200k), and the freed rows hold a
+      # handful of blocks at any n, so stringarg is the one that decides this pair. At 500k against
+      # 1M its top of pair is 0.477 - a factor of two of headroom, the same slope resolution, and a
+      # leak over 500k to 1M is as real as one over 1M to 2M. The peak-RSS leg has no table and stays
+      # where it was, at the n where its page noise is smallest.
+      - name: "Leak check, nightly: llvm at n = 500,000, pair 500k/1M (the verdict)"
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: node tools/leak-gate.mjs --backend=llvm --n=500000 --log "$RUNNER_TEMP/leak-nightly-llvm.json"
+
+      - name: "Leak check, nightly: js at n = 1,000,000 (NOT GATED)"
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: node tools/leak-gate.mjs --backend=js --n=1000000 --informational --log "$RUNNER_TEMP/leak-nightly-js.json"
+
+      - name: "Leak check, nightly: wasm at n = 1,000,000 (NOT GATED)"
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: node tools/leak-gate.mjs --backend=wasm --n=1000000 --informational --log "$RUNNER_TEMP/leak-nightly-wasm.json"
+
+      - name: Keep the leak gate's nightly log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: leak-gate-nightly-${{ github.sha }}
+          path: ${{ runner.temp }}/leak-nightly-*.json
+          if-no-files-found: warn

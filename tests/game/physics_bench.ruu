@@ -36,10 +36,20 @@ fn main() {
   }
 
   var acc: float64 = 0.0;
+  var pair_acc: float64 = 0.0;
+  var pair_max: int64 = 0;
+  var contact_max: int64 = 0;
   i = 0;
   while i < steps {
     physics::step(&mut w, 1.0 / 60.0);
     acc = acc + (physics::contact_points(&w) as float64);
+    // Sampled every step, because an end-of-run counter reads 0 once everything sleeps and
+    // cannot be used to argue about per-step behaviour.
+    let pc = physics::pair_count(&w);
+    let cc = physics::contact_points(&w);
+    pair_acc = pair_acc + (pc as float64);
+    if pc > pair_max { pair_max = pc; }
+    if cc > contact_max { contact_max = cc; }
     i += 1;
   }
 
@@ -49,5 +59,5 @@ fn main() {
     sum = sum + physics::x(&w, i + 1) + physics::y(&w, i + 1);
     i += 1;
   }
-  print("iters " + to_string(vel) + "/" + to_string(pos) + " bodies " + to_string(n) + " steps " + to_string(steps) + " pairs " + to_string(physics::pair_count(&w)) + " contacts " + to_string(physics::contact_points(&w)) + " avg_contacts " + to_string(acc / (steps as float64)) + " checksum " + to_string(sum));
+  print("iters " + to_string(vel) + "/" + to_string(pos) + " bodies " + to_string(n) + " steps " + to_string(steps) + " pairs_end " + to_string(physics::pair_count(&w)) + " pairs_max " + to_string(pair_max) + " pairs_avg " + to_string(pair_acc / (steps as float64)) + " contacts_end " + to_string(physics::contact_points(&w)) + " contacts_max " + to_string(contact_max) + " avg_contacts " + to_string(acc / (steps as float64)) + " checksum " + to_string(sum));
 }

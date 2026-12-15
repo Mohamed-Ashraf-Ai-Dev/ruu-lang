@@ -1,0 +1,7 @@
+fn main() -> Result<()> {
+  var v: Vec<string> = Vec::new();
+  var s = to_string(7);
+  v.push(s);
+  print("kept=" + v[0]);
+  return core::ok(());
+}

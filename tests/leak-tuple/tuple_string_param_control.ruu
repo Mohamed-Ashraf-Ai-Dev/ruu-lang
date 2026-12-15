@@ -1,0 +1,18 @@
+// The control for the fixture beside it: the same parameter, the same loop, but the string is only
+// read and never stored into the tuple. It has to stay flat and keep its answer, so a change that
+// starts freeing a parameter that was never moved shows up here rather than as a crash in the app.
+fn take(s: string, i: int64) -> int64 {
+  let t = (i, i + 1);
+  return (len(s) as int64) + t.0 + t.1;
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 2000 {
+    let s = to_string(i);
+    acc = acc + take(s, i);
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}

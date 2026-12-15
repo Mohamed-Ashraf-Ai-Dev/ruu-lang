@@ -211,6 +211,9 @@ export const SIGNATURES = {
   'string::repeat': { params: ['string', 'uint32'], ret: 'string' },
   'string::slice': { params: ['string', 'uint64', 'uint64'], ret: 'Result<string>' },
   'string::char_len': { params: ['string'], ret: 'uint64' },
+  // Non-cryptographic content hash: table keys and cheap comparison, never security, and the
+  // algorithm may change between releases - the name says what it is for, not which function it is.
+  'string::hash': { params: ['string', 'int64'], ret: 'int64' },
   'string::byte_len': { params: ['string'], ret: 'uint64' },
   'string::chars': { params: ['string'], ret: 'Vec<string>' },
   'string::reverse': { params: ['string'], ret: 'string' },
@@ -300,6 +303,59 @@ export const SIGNATURES = {
   'sql::last_insert_id': { params: ['int64'], ret: 'Result<int64>' },
   'sql::libversion': { params: [], ret: 'string' },
 
+  // ---- zip: gzip, zlib and raw deflate (vendored miniz; host, wasm and android) ----
+  // The mz:: names are the engine calls compiler/stdruu/zip.ruu is written on; a program calls
+  // zip::gzip and friends, which default the level and turn the codes into Results. Level 0-10
+  // (0 stores, 6 is the default, 9 the best). gunzip reads a gzip OR a zlib container, because
+  // miniz sniffs the header: the HTTP Content-Encoding: gzip case and the zlib body PNG carries
+  // both go through one call. Every decompression is capped at 256 MiB of output.
+  'mz::gzip': { params: ['bytes', 'int64'], ret: 'Result<bytes>' },
+  'mz::gunzip': { params: ['bytes'], ret: 'Result<bytes>' },
+  'mz::zlib': { params: ['bytes', 'int64'], ret: 'Result<bytes>' },
+  'mz::deflate': { params: ['bytes', 'int64'], ret: 'Result<bytes>' },
+  'mz::inflate': { params: ['bytes'], ret: 'Result<bytes>' },
+  // A zip archive: a reader handle over an archive held as bytes, and a writer that builds one.
+  // Handles are int64 (> 0). read answers Err(zip::too_large) when the entry's DECLARED size is
+  // over the ceiling, before anything is decompressed.
+  'mz::open': { params: ['bytes'], ret: 'Result<int64>' },
+  'mz::count': { params: ['int64'], ret: 'int64' },
+  'mz::name': { params: ['int64', 'int64'], ret: 'string' },
+  'mz::size': { params: ['int64', 'int64'], ret: 'int64' },
+  'mz::find': { params: ['int64', 'string'], ret: 'int64' },
+  'mz::read': { params: ['int64', 'int64'], ret: 'Result<bytes>' },
+  'mz::close': { params: ['int64'], ret: 'int64' },
+  'mz::create': { params: [], ret: 'Result<int64>' },
+  'mz::add': { params: ['int64', 'string', 'bytes'], ret: 'Result<int64>' },
+  'mz::finish': { params: ['int64'], ret: 'Result<bytes>' },
+  'mz::abort': { params: ['int64'], ret: 'int64' },
+
+  // ---- sdl: window and video (vendored SDL3; host only) ----
+  // The sdl:: names are the engine calls compiler/stdruu/sdl.ruu is written on. A program calls
+  // sdl::init and friends, which turn the codes into Results. The column for this one is the host:
+  // there is no Android or wasm configuration in the vendor, so those targets are refused with a
+  // sentence rather than served a half-built archive.
+  'sdl3::init': { params: [], ret: 'int64' },
+  'sdl3::quit': { params: [], ret: 'int64' },
+  'sdl3::driver_count': { params: [], ret: 'int64' },
+  'sdl3::driver_name': { params: ['int64'], ret: 'string' },
+  'sdl3::current': { params: [], ret: 'string' },
+  'sdl3::version': { params: [], ret: 'string' },
+  'sdl3::error': { params: [], ret: 'string' },
+
+  // ---- regex: PCRE2, 8-bit code units, UTF subjects (host, wasm and android) ----
+  // The engine under compiler/stdruu/regex.ruu. A compiled pattern is a handle; a match stores its
+  // spans on the handle and the accessors read them. opts is a bitmask: 1 case-insensitive,
+  // 2 multiline, 4 dot matches newline, 8 extended. Spans are BYTE offsets into the subject.
+  // \w, \d and \b are ASCII (PCRE2_UCP is off on purpose, so the js backend's RegExp agrees);
+  // \p{...} is how a program asks for a Unicode class.
+  'rx::compile': { params: ['string', 'int64'], ret: 'Result<int64>' },
+  'rx::match': { params: ['int64', 'string', 'int64'], ret: 'Result<int64>' },
+  'rx::groups': { params: ['int64'], ret: 'int64' },
+  'rx::start': { params: ['int64', 'int64'], ret: 'int64' },
+  'rx::end': { params: ['int64', 'int64'], ret: 'int64' },
+  'rx::name_index': { params: ['int64', 'string'], ret: 'int64' },
+  'rx::free': { params: ['int64'], ret: 'int64' },
+
   // ---- image decode (vendored stb_image; PNG + JPEG; llvm backend only) ----
   'img::decode': { params: ['bytes'], ret: 'int64' },
   'img::width': { params: ['int64'], ret: 'int64' },
@@ -345,6 +401,11 @@ export const SIGNATURES = {
   'fs::is_dir': { params: ['string'], ret: 'bool', roles: ['path'] },
   'fs::size': { params: ['string'], ret: 'Result<uint64>', roles: ['path'] },
   'fs::list_dir': { params: ['string'], ret: 'Result<Vec<string>>', roles: ['path'] },
+  'fs::entry_kind': { params: ['string'], ret: 'Result<string>', roles: ['path'] },
+  'fs::read_link': { params: ['string'], ret: 'Result<string>', roles: ['path'] },
+  'fs::temp_dir': { params: [], ret: 'Result<string>' },
+  'fs::temp_file': { params: ['string'], ret: 'Result<string>' },
+  'fs::temp_cleanup': { params: [], ret: 'Result<int64>' },
   'fs::create_dir': { params: ['string'], ret: 'Result<()>', roles: ['path'] },
   'fs::create_dir_all': { params: ['string'], ret: 'Result<()>', roles: ['path'] },
   'fs::remove_file': { params: ['string'], ret: 'Result<()>', roles: ['path'] },
@@ -387,6 +448,10 @@ export const SIGNATURES = {
   'os::exit': { params: ['uint8'], ret: '()' },
   'os::sleep': { params: ['int64'], ret: '()' },
   'os::platform': { params: [], ret: 'string' },
+  'os::cwd': { params: [], ret: 'Result<string>' },
+  'os::home_dir': { params: [], ret: '?string' },
+  'os::cpu_count': { params: [], ret: 'int64' },
+  'os::monotonic_ms': { params: [], ret: 'int64' },
   'time::now_millis': { params: [], ret: 'int64' },
   'time::now_unix': { params: [], ret: 'int64' },
   'time::format_iso': { params: ['int64'], ret: 'string' },
@@ -405,26 +470,26 @@ export const SIGNATURES = {
   'json::parse': { params: ['string'], ret: 'Result<JsonValue>' },
   'json::stringify': { params: ['JsonValue'], ret: 'Result<string>' },
   'json::stringify_pretty': { params: ['JsonValue', 'uint32'], ret: 'Result<string>' },
-  'json::kind': { params: ['JsonValue'], ret: 'string' },
+  'json::kind': { params: ['&JsonValue'], ret: 'string' },
   'json::null': { params: [], ret: 'JsonValue' },
   'json::bool': { params: ['bool'], ret: 'JsonValue' },
   'json::int': { params: ['int64'], ret: 'JsonValue' },
   'json::float': { params: ['float64'], ret: 'JsonValue' },
   'json::decimal': { params: ['decimal'], ret: 'JsonValue' },
-  'json::as_decimal': { params: ['JsonValue'], ret: 'Result<decimal>' },
+  'json::as_decimal': { params: ['&JsonValue'], ret: 'Result<decimal>' },
   'json::str': { params: ['string'], ret: 'JsonValue' },
   'json::arr': { params: ['Vec<JsonValue>'], ret: 'JsonValue' },
   'json::obj': { params: ['Vec<string>', 'Vec<JsonValue>'], ret: 'JsonValue' },
-  'json::as_int': { params: ['JsonValue'], ret: 'Result<int64>' },
-  'json::as_float': { params: ['JsonValue'], ret: 'Result<float64>' },
-  'json::as_string': { params: ['JsonValue'], ret: 'Result<string>' },
-  'json::as_bool': { params: ['JsonValue'], ret: 'Result<bool>' },
-  'json::array_len': { params: ['JsonValue'], ret: 'Result<uint64>' },
-  'json::object_len': { params: ['JsonValue'], ret: 'Result<uint64>' },
-  'json::object_keys': { params: ['JsonValue'], ret: 'Result<Vec<string>>' },
-  'json::get': { params: ['JsonValue', 'string'], ret: '?JsonValue' },
-  'json::at': { params: ['JsonValue', 'uint64'], ret: '?JsonValue' },
-  'json::is_null': { params: ['JsonValue'], ret: 'bool' },
+  'json::as_int': { params: ['&JsonValue'], ret: 'Result<int64>' },
+  'json::as_float': { params: ['&JsonValue'], ret: 'Result<float64>' },
+  'json::as_string': { params: ['&JsonValue'], ret: 'Result<string>' },
+  'json::as_bool': { params: ['&JsonValue'], ret: 'Result<bool>' },
+  'json::array_len': { params: ['&JsonValue'], ret: 'Result<uint64>' },
+  'json::object_len': { params: ['&JsonValue'], ret: 'Result<uint64>' },
+  'json::object_keys': { params: ['&JsonValue'], ret: 'Result<Vec<string>>' },
+  'json::get': { params: ['&JsonValue', 'string'], ret: '?JsonValue' },
+  'json::at': { params: ['&JsonValue', 'uint64'], ret: '?JsonValue' },
+  'json::is_null': { params: ['&JsonValue'], ret: 'bool' },
 
   // ---- binary ----
   'binary::len': { params: ['bytes'], ret: 'uint64' },

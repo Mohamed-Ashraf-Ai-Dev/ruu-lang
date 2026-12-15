@@ -1,0 +1,11 @@
+// A 5px stroke, for tests/gfx_line_aa.test.js to measure. One stroke, not five hairlines.
+import gfx;
+import files;
+
+fn main() {
+  var c = gfx::new_canvas(200, 130);
+  gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+  gfx::stroke_line(&mut c, 10, 30, 190, 90, 5, gfx::rgb(255, 255, 255));
+  files::write_atomic("thick.ppm", gfx::ppm(&c));
+  print("thick");
+}

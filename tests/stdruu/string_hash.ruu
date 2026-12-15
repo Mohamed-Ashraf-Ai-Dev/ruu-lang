@@ -1,0 +1,24 @@
+// Known-answer tests for string::hash, the content hash the width cache keys on.
+//
+// The four values are the published FNV-1a 64 results for the standard offset basis, so the fold is
+// pinned to something outside this tree rather than to itself. The seed is passed as the signed
+// int64 with the same 64-bit pattern as the basis 0xcbf29ce484222325, because the language has one
+// 64-bit integer type and the accumulator wraps on purpose.
+//
+// The Arabic lines are the reason this native exists here at all: it must hash BYTES. A version that
+// hashed codepoints or UTF-16 units would still work for every Arabic label and would only break
+// when two different byte strings shared codepoints, which is a bug nobody would look for. So the
+// fixture prints the hash of the UTF-8 bytes, and the same value folded over UTF-16 units, and the
+// test asserts they differ.
+fn main() {
+  print("empty=" + to_string(string::hash("", -3750763034362895579)));
+  print("a=" + to_string(string::hash("a", -3750763034362895579)));
+  print("abc=" + to_string(string::hash("abc", -3750763034362895579)));
+  print("foobar=" + to_string(string::hash("foobar", -3750763034362895579)));
+  let h1 = string::hash("abc", 1);
+  let h2 = string::hash("abc", 2);
+  if h1 != h2 { print("seeds_differ=1"); } else { print("seeds_differ=0"); }
+  let ar = "مرحبا";
+  print("arabic_utf8=" + to_string(string::hash(ar, -3750763034362895579)));
+  print("arabic_len=" + to_string(string::byte_len(ar) as int64));
+}

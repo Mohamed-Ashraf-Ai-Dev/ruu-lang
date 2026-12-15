@@ -34,6 +34,17 @@ export const OWNED_STRING_RETURNS = new Map([
   ['string::reverse', { kind: 'fresh', verified: 'body-read', why: 'allocates n+1 and fills it' }],
   ['string::join', { kind: 'fresh', verified: 'body-read', why: 'builds the result in a block of its own' }],
   ['string::format_int', { kind: 'fresh', verified: 'body-read', why: 'builds the digits in a block of its own' }],
+  // zip:: name: every path ends in dup_range - the entry's name copied out of the archive's own
+  // buffer, or the empty string when the index is out of range. The archive's bytes belong to the
+  // reader handle, so the copy is the only thing the caller may hold.
+  ['mz::name', { kind: 'fresh', verified: 'body-read', why: 'ruu_std_zip_name returns dup_range of the name, or dup_range("", 0) out of range' }],
+  // sdl3:: is the vendored SDL3 under sdl:: (host only). Every string it hands back is a copy:
+  // SDL's driver names point into SDL's own static table and SDL_GetError points into a thread-local
+  // buffer, so neither outlives a quit and neither belongs to the caller.
+  ['sdl3::driver_name', { kind: 'fresh', verified: 'body-read', why: 'ruu_std_sdl_driver_name returns dup_range of SDL_GetVideoDriver, or dup_range("", 0) out of range' }],
+  ['sdl3::current', { kind: 'fresh', verified: 'body-read', why: 'ruu_std_sdl_current returns dup_range of SDL_GetCurrentVideoDriver, or dup_range("", 0)' }],
+  ['sdl3::version', { kind: 'fresh', verified: 'body-read', why: 'ruu_std_sdl_version formats SDL_GetVersion into a local buffer and returns dup_range of it' }],
+  ['sdl3::error', { kind: 'fresh', verified: 'body-read', why: 'ruu_std_sdl_error returns dup_range of SDL_GetError, or dup_range("", 0)' }],
   ['sql::column_name', { kind: 'fresh', verified: 'body-read', why: 'body returns a block it allocated' }],
   ['sql::column_text', { kind: 'fresh', verified: 'body-read', why: 'body returns a block it allocated' }],
   ['sql::errmsg', { kind: 'fresh', verified: 'body-read', why: 'body returns a block it allocated' }],
@@ -79,6 +90,20 @@ export const OWNED_AGG_RETURNS = new Map([
 // A row enables a free only when it says fresh AND carries its evidence, and only when the result is
 // an owning aggregate: clone of an int64 hands back a scalar and there is no block to own. Anything
 // else refuses, and refusing is the safe direction - it leaks instead of corrupting.
+// Natives that return a Result they BUILT: the wrapper block and the payload inside it are both the
+// callee's own allocations, so the caller owns both - the wrapper can be released as soon as `?` has
+// read the payload, and the payload is the binding's to free. Same evidence discipline as the two
+// tables above: a row needs the emitter fact, and a native that hands back a block it was given (or
+// one it keeps in a static) must not appear here.
+export const FRESH_RESULT_RETURNS = new Map([
+  ['fs::read_bytes', { evidence: 'body-read', why: 'ruu_std_fs_read_bytes allocates the payload with crypto_block(n) and wraps it with std_ok_ptr, which allocates the Result block; neither aliases an argument and the temp read buffer is libc memory freed before the return' }],
+]);
+
+export function freshResultReturn(name, table = FRESH_RESULT_RETURNS) {
+  const row = table.get(name);
+  return !!(row && row.evidence);
+}
+
 export function ownedAggReturn(name, ty, isAggType, table = OWNED_AGG_RETURNS) {
   const row = table.get(name);
   if (!row || row.kind !== 'fresh' || !row.evidence) return null;

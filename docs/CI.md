@@ -91,3 +91,127 @@ merely unverified: there is no archive in the tree, and the compiler's on-demand
 
 Each `build.sh` expects its own directory as the working directory and takes the compiler from
 `RUU_ZIG`.
+
+## The leak gate
+
+`leak gate` is the job that turns a leak into a red without anyone running the tool by hand. Until
+it existed, every leak number in this tree came from one person running `tools/leak-check.mjs` in
+one lane.
+
+There are two jobs, and only the `[nightly]` one is a verdict:
+
+| job | when | invocation | verdict |
+| --- | --- | --- | --- |
+| `leak gate` | every pull request, push, nightly and dispatch | `--backend=llvm --n=100000` | gating |
+| `leak gate [nightly]` | nightly and dispatch | `--backend=llvm --n=1000000` | gating, the verdict |
+| `leak gate [nightly]` | nightly and dispatch | `--backend=js --n=1000000`, `--backend=wasm --n=1000000` | NOT GATED, information only |
+
+They are two jobs rather than two steps in one so that the checks list on a commit says which one
+ran: a single job named `leak gate` that runs 100,000 on a pull request and 1,000,000 at night shows
+the same green whether or not the verdict ever ran. The `[nightly]` suffix is the form the other
+nightly-only jobs carry.
+
+Only the llvm rows are the program's own allocator. The js and wasm rows are node's peak RSS, an
+upper bound the tool never passes or fails, so they are printed under a heading that says they are
+not gated. A row that cannot go red is not evidence, and the same row inside a green gate would read
+as proof of something it never tested.
+
+The loop length is not a speed knob. The tool measures `peak(2n) - peak(n)` over `n`, so the noise
+it subtracts is an absolute amount set by page granularity: at n=1000 that reads as tens of bytes an
+iteration and five of the shapes are over the bar on a clean tree. n=1000 is also slower than
+n=100000, because the time is in building the llvm program rather than in the loop. A larger n only
+shrinks the noise per iteration, which is why the nightly leg uses 1000000 with the same 8
+B/iteration bar.
+
+**The interpreter is deliberately not covered, and that is a gap rather than an absence.** Its row
+is peak RSS of node, which the tool never passes or fails, so it is a row that cannot go red; at
+n=1000000 it also did not finish inside 100 s here. RSS cannot separate a leak from a working set,
+and there is no allocation counter on that path. Covering it is a question about what that path can
+measure, not about what count makes it finish, and the count was not lowered to fit it.
+
+`tools/leak-gate.mjs` is what makes the job a gate rather than a tool that can fail. On main today
+`tools/leak-check.mjs` exits 0 when a shape could not build or run - it prints `SKIPPED` and counts
+only rows with no error - so the exit code alone would call that run a pass. The reader refuses:
+
+- a non-zero exit from the tool, including exit 2, a reader that could not answer;
+- any row printed as `SKIPPED`;
+- a shape list that is not the tool's own table, once each, with the table's expectation for each
+  row, on the backend the run asked for;
+- a row not judged by the exact counter, where the counter could reach it, read from the log rather
+  than inferred from the exit code;
+- a log whose `n` or `threshold` is not the one the run asked for.
+
+### Declared leaks
+
+A row in `tools/leak/shapes.mjs` may say `expect: 'leak'` instead of `expect: 'freed'`. That is a
+leak this tree has today, written down with the number it produces, so the gate can be green on a
+tree that still leaks without pretending the leak is gone. Five rows say it today, and the number on
+each row is measured, not derived.
+
+Three rules keep that from becoming a place to hide:
+
+- **A floor is a measurement, not a budget.** It sits just under what the shape produces so jitter
+  cannot flake it. Widening a floor to make a row green is the same defect as raising the bar, and
+  the review question for any change to a floor is what measurement moved.
+- **A declared leak that stops leaking goes RED, not green.** The row reports `DECLARATION STALE`
+  under its floor, because a leak that disappears is a semantic change in the compiler, not a
+  cleanup. A human moves the declaration, and the reason names the commit that changed the
+  behaviour. The gate never moves it, and nothing about a red here is clearable by editing a number
+  to fit.
+- **A declared leak says which kind it is.** `kind: 'linear'` asserts a per-iteration floor, and
+  that is a claim the growth is linear in iterations: it may be measured at any n above the counter's
+  capacity, because the rate does not depend on n. `kind: 'bounded'` asserts a total bytes cap at a
+  named n, for a shape whose per-iteration rate falls as n grows (a one-time allocation, a structure
+  that reallocates like log n). A row that does not say which kind it is can be asserted at the wrong
+  n forever, and one did: `rebind-push` was measured at 100,000 and asserted at 1,000,000, where the
+  counter could not count it.
+- **A row is measured at an n the counter can count, and its line says which.** A row may carry its
+  own `n`; the tool uses the smaller of it and the run's `--n`, and prints the live block count and
+  the counter's load factor on the row. The counter counts the insertions it dropped and the probe
+  chains it truncated, and a non-zero of either makes the row `NOT A MEASUREMENT` and fails the run:
+  at its capacity the counter reported 0.10 blocks per iteration for a shape that produces 2.00.
+- **The witness is a ratio, not a zero.** A row whose peak RSS grew by more than ten times the bytes
+  the counter counted is printed in the witness line even though the counter's reading is not flat:
+  two instruments disagreeing about the magnitude is the same defect as disagreeing about the
+  direction. The line never fails a run.
+### A rule for staging, learned twice
+
+1. **Stage by path, never by everything.** `git add -A` stages whatever is in the working tree,
+   including files a tool wrote while you were working and files that belong to another branch. Two
+   pull requests here have been contaminated by it ten days apart, in different lanes: the second was
+   9bd829ed, where a workflow file written for its own PR and a `leak-gate-llvm.json` from a local
+   run went into a leak-gate commit with `git add -A`, and that commit started a run named
+   arabic-device against a branch that has nothing to do with Arabic. Both files were removed in the
+   next commit, and the run they started could only confuse the contexts on that pull request.
+   Stage the paths you changed (`git add tools/leak-check.mjs tools/leak/shapes.mjs`), read
+   `git status` before committing, and treat an unexpected `??` line as a question, not as something
+   to sweep up.
+
+- **Every row is judged by one instrument, and the row prints which one.** The exact counter
+  (`tools/leak/mtrack_live.c`, LD_PRELOADed) is the verdict for every llvm row: a freed row must
+  report the same `[blocks, bytes]` at n and 2n, a declared-leak row must be at or above its floor.
+  Peak RSS is printed beside it and judges nothing. It survives as the verdict only for a row the
+  counter cannot reach, which is the node-hosted rows, where it counts node's heap. A row with two
+  verdicts would be a half-picture, and the gate prints the instrument on every line so that cannot
+  happen quietly.
+
+### The C shim in examples/leak/
+
+Before this, the gate linked no C: every fixture was pure Ruu. Two of the declared-leak shapes have
+to call out to C (`ruu_probe_phase`) to keep a holder alive across the push, and an `extern "C"` a
+program declares has to have a definition at link time. `examples/leak/alloc_probe.c` is that
+definition. It allocates nothing and keeps no state, so it cannot move a count, and the numbers the
+fixtures produce are the same with and without it on the link line. The gate builds it with `cc` and
+passes `--link` only for a fixture whose source declares the symbol.
+
+Each of those five has been exercised against a broken input: a `SKIPPED` row, a missing shape, a
+shape at 50.0 B/iteration, a log at n=1000, a log with threshold 64, and stub tools exiting 2,
+exiting 1, and exiting 0 with no rows at all.
+
+The job needs node, zig and python3. It does not need the vendored C archives or the font shim,
+because `examples/leak/leakcheck.ruu` links neither.
+
+Neither job is on the required-status-check list. `leak gate` runs on every pull request, so a leak
+is red on the PR that introduced it, but a red there does not by itself block a merge until that
+list is changed. `leak gate [nightly]` runs only on the schedule and on a dispatch, so a green push
+says nothing about it - the same gap the other `[nightly]` jobs have.

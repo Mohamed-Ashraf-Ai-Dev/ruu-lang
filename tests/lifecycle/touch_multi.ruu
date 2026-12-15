@@ -32,7 +32,7 @@ fn main() {
   let e2 = touch::poll();
   print("after-up-events=" + to_string(e2.len() as int64) + " count=" + to_string(touch::count()) + " pinch=" + to_string(touch::pinch()));
   fs::append_text(dir + "/chan_evt.txt", "5 ptouch up 0 100 200\n");
-  let e3 = touch::poll();
+  let _e3 = touch::poll();
   print("after-both-up count=" + to_string(touch::count()));
 
   // The single-pointer API is unchanged and does not see the pointer events as duplicates.

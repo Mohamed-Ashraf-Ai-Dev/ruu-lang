@@ -2,6 +2,108 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## Unreleased (build 53)
+
+- **`os::` answers the four questions a program could not ask.** `os::cwd()` gives the directory
+  a relative path resolves against (`Err(os::no_cwd)` on wasm, which has no filesystem of its
+  own); `os::home_dir()` gives `?string` from `HOME`, `USERPROFILE` or `HOMEDRIVE` + `HOMEPATH`
+  and needs no capability, so a program can find its own config without `--cap=env`;
+  `os::cpu_count()` gives the machine's processors, at least 1 (1 on wasm, which has no
+  threads); and `os::monotonic_ms()` gives a clock that never goes backwards, for measuring an
+  interval where `time::now_millis` can jump. All four lower on the interpreter, the js backend,
+  the native builds and wasm, and `tests/os_platform.test.js` runs the same program on all four
+  and checks each answer against the process that produced it.
+
+## Unreleased (branch `physics/raycast-rel`)
+
+- **Behaviour fix: the velocity pass stops on a pose test, not on a fixed residual.** An island's
+  adaptive top-up used to stop when its residual velocity fell under `adapt_lin`/`adapt_ang`, two
+  numbers picked rather than derived, and on a loaded stack that left the bodies frozen well short of
+  where they settle: the 6x7 stack of 42 boxes froze 1.16906e-2 units, 0.702 pixels, above its
+  converged pose, outside a half-pixel bar. The stop test is now a pose test. `pose_tolerance` is a
+  world-units field, default 8.33e-3 (half a pixel at an assumed 60 pixels per world unit, stated beside
+  the default), settable with `set_pose_tolerance` and readable with `pose_tolerance`; an island stops
+  when its residual velocity could not move a body further than that over the quiet window, i.e.
+  `(pose_tolerance / sleep_after)` squared against the island's max squared velocity and spin. On the
+  same scene the stack is fully asleep at step 31 and freezes at y 3.0003162655679514 against a converged
+  3.0025099268118676, which is 2.19366e-3 units or 0.132 pixels, inside the bar by 3.8x. The control is
+  the same scene with the tolerance loosened to 0.05: 1.30418e-2 units, 0.78 pixels, out of the bar and
+  never fully asleep, so the assertion can fail. `cap_hits` is now a getter, defined as islands that
+  reached `vel_cap` with the stop rule unsatisfied; it reads 0 on the 6x7 at the default tolerance and
+  42 in 30 steps at a tolerance of 1e-6, both asserted in one run.
+  Cost, same probe back to back: 52.0 ms/step against 67.0 shipped on the 6x7 (sleep off, 300 steps,
+  js), and 15.06 against 15.09 on a 12 body scene with an identical pose. The rule is cheaper because
+  the loose bar left islands hitting the iteration cap (200 cap hits against 0) and more contacts to
+  solve.
+  Recorded so it is not re-derived: a prototype of this rule reported 0.005 pixels, and that number came
+  from an entry test left at a `conv_floor` of 1e-8, which ran one extra block on every island on every
+  step. The rule was validated against the faithful loop, and 0.132 pixels is the number.
+  `tests/game/physics_freeze_pose.ruu` (fp-a) to (fp-d) and `tests/game/physics_cap_counter.ruu` (cc-a)
+  to (cc-b).
+
+- **Behaviour fix: a joint wakes the body it is about to move.** A body asleep on the floor at y 9.0,
+  given a distance joint to a static anchor with rest length 1.0, travelled the whole six units to y 3.0
+  at 1.6 units per step while reporting asleep true and vy 0.0 at the end of every step. The joint was
+  solved; the flag was wrong. `integrate_positions` skips sleeping bodies and the joint position solve
+  did not, so the movement was positional. `add_joint` now wakes both ends, which covers every
+  `add_*_joint` kind, and `joint_apply_pos` wakes a sleeping body before correcting it, gated on the
+  displacement exceeding `SLOP` - measured, a resting joint corrects by 0 and a five-link chain by at
+  most 1.88475e-07, so the gate errs loose to keep joint-held islands asleep.
+  `tests/game/physics_joint_attach.ruu` (ja-a) to (ja-d).
+  Negative result recorded: removing the zeroing pass that 5da9242 added does not isolate anything,
+  because forces are integrated for sleeping bodies and nothing zeroes them, so the sleep timer never
+  accumulates and the body never sleeps at all.
+
+- **Behaviour fix: removing a joint wakes the bodies it was holding.** `remove_joint` cleared the
+  joint's alive flag and nothing else, so a body asleep under that joint stayed asleep and stayed where
+  the joint left it, in mid-air. Measured on the interpreter at 1/60 s steps, a box held at y 6.0 by a
+  distance joint to a static anchor was still asleep at y 6.0 three hundred steps after the joint was
+  removed; with both ends woken it falls to 131.41666666666666, which is 125.41666666666666 of free
+  fall, and that matches the same world with the body woken by hand to the bit. A joint that breaks
+  already woke both ends; this is the same rule for the other way a joint stops existing.
+  `tests/game/physics_joint_remove.ruu` (jr-a) to (jr-d).
+
+- **Behaviour fix: a body woken mid-step no longer misses the forces the step integrated without it.**
+  `integrate_forces` skipped sleeping bodies, so a body woken later in the same step (collect_pairs wakes
+  it before the solve) entered the solve without that step's gravity while still warm-starting the stored
+  support impulse - an impulse that exists only to cancel that gravity. It entered the solve moving up
+  0.1635 units/s instead of ~0. Measured on the (ah) scene, crate final x against a never-sleeping
+  control: 60 units/s -3.552713678800501e-15 (was -0.011341984490542245), 600 units/s 0.0 (unchanged),
+  6000 units/s 0.0 (was -0.02190552150318581), frictionless arm 0.0. Forces are now integrated for
+  sleeping bodies too, and a pass before the sleep verdict zeroes their velocity again, so the only
+  window where a sleeping body carries a nonzero velocity is between integrate_forces and that pass and
+  the sleep timer needs no change. `tests/game/physics_wake.ruu` (wa), (wc), (wd).
+
+- **A character is told which body ran into it and how hard.** `Character` gains `hit_body`,
+  `hit_speed` and `hit_impulse`, set by `step_character` on every step: the fastest body closing on
+  the disc, the relative normal speed at contact, and that speed times the body's mass. A character is
+  not a solver body, so a crate that slides into one passes through it and no contact list mentions
+  it; the number a game needs for damage did not exist. Measured: a crate of mass 1 dropped onto a
+  still character reports 5.886 units/s, equal to its own velocity to the bit and 1.3% under
+  `sqrt(2*g*d)` for the 1.81485 units it fell; a crate at 4 units/s on friction 0.4 reports 1.6456
+  after 1.67406 units of runway against `sqrt(v0^2 - 2*mu*g*d)` = 1.6917; a crate that friction stops
+  short of the character reports nothing on all 180 frames; a character walking at 3.0 into a wall
+  reports 3.0, because the number is relative. `tests/game/physics_impact.ruu`, six cases.
+
+- **Behaviour change: the character controller's default slope threshold moved from -0.75 to -0.643.**
+  The field is the y component of the surface normal at the steepest face the controller treats as
+  ground, compared inclusively, so -0.75 admitted faces up to 41.4 degrees and -0.643 admits up to 50.
+  A 45 degree slope, which a level has, used to read as not grounded on every frame: the character
+  reached the face, sat at the right distance from it, and slid back down it. It now climbs it and
+  keeps contact while climbing (123 grounded frames of 240 on the interpreter at 3 units a second),
+  and a 50 degree face still stops it. A program that relied on the old value stops at 41.4 degrees
+  only if it passes `slope` explicitly; one that used the default now climbs a 45 degree slope.
+
+- **Behaviour change: a one-way platform is now one-way for dynamic bodies too.** Until now the one-way
+  rule lived only in the cast path, so a crate dropped on a one-way platform was stopped from both
+  sides by the solver. `rebuild_pairs` now drops the manifold when the one-way body's normal-y sign
+  says the other body is below it: a crate dropped from above rests on the platform, and a crate
+  thrown up from below passes through. A program that relied on a one-way body acting as a solid wall
+  for dynamic bodies will see those bodies pass through it from below.
+
+- **The save record gained three fields per body (`conv_speed`, `conv_dir_x`, `conv_dir_y`) after `carry_y`.**
+  A save written by an older build of this branch will not load into a newer one: the body record is positional
+  and the format version is still 1.0. Nothing in a program changes unless it saves and reloads across builds.
 ## 1.0.2
 
 A release from the release line that fixes the reason Arabic text was not appearing on Android:

@@ -16,13 +16,19 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { UnsupportedByBackend } from './errors.js';
+import { pipeGone } from './pipe_gone.js';
 import { llvmInternals } from './llvm.js';
 import { sourceDir as sourceDirOf } from './js.js';
 import { wasmHtml } from './wasm_html.js';
 import { ruuWasmImports } from './wasm_host.js';
 
-const { Generator, RUU_RT_C, findZig, fsDefines, fsRootDef, capDefines } = llvmInternals;
+const { Generator, RUU_RT_C, findZig, fsDefines, fsRootDef, capDefines, minizWasmArchive, minizUses, MINIZ_INC, pcre2WasmArchive, pcre2Uses, PCRE2_INC } = llvmInternals;
 
+// The four harnesses below all decide "the reader of this stream is gone" in order to end a run at
+// 141. They are emitted text, so they cannot import the compiler: the predicate's own source
+// (compiler/backend/pipe_gone.js) is written into each of them with pipeGone.toString(), which
+// keeps one definition of which errno means that instead of four that can drift apart.
+//
 // The harness is copied verbatim into the build output, so it must not import anything
 // beyond node builtins. It reads program.wasm from its own directory.
 const HARNESS = `// Runs the wasm32-wasi program built by \`ruu build --backend=wasm\`.
@@ -39,8 +45,9 @@ if (isMainThread) {
  // A closed reader is not always reported as EPIPE: Node surfaces ECONNRESET when the other end
  // goes away mid-write, and ERR_STREAM_DESTROYED when the stream was destroyed under it. All three
  // mean the same thing here - the reader is gone - and treating only EPIPE as that turned a closed
- // pipe into a harness crash with an exit code of 70.
- const pipeGone=e=>e?.code==='EPIPE'||e?.code==='ECONNRESET'||e?.code==='ERR_STREAM_DESTROYED';
+ // pipe into a harness crash with an exit code of 70. Which codes count is decided in one place,
+ // compiler/backend/pipe_gone.js, and the harness cannot import it, so its source is written in.
+ const pipeGone=${pipeGone.toString()};
  const parentPipe=(fd)=>(error)=>{if(pipeGone(error)){if(fd===1)process.exit(141);return;}throw error;};
  process.stdout.on('error',parentPipe(1));process.stderr.on('error',parentPipe(2));
  const nap=new Int32Array(new SharedArrayBuffer(4));
@@ -72,7 +79,7 @@ const bytes = readFileSync(new URL('./program.wasm', import.meta.url));
 let memory;
 const imports={...wasi.wasiImport};
 const sleep=new Int32Array(new SharedArrayBuffer(4));
-const pipeGone=e=>e?.code==='EPIPE'||e?.code==='ECONNRESET'||e?.code==='ERR_STREAM_DESTROYED';
+const pipeGone=${pipeGone.toString()};
 const originalWrite=imports.fd_write;
 imports.fd_write=(fd,iovs,count,written)=>{
  if(fd!==1 && fd!==2)return originalWrite(fd,iovs,count,written);
@@ -168,7 +175,7 @@ const wasi = new WASI({ version: 'preview1', args: [], env: { RUU_CWD: process.c
 const bytes = readFileSync(new URL('./program.wasm', import.meta.url));
 let memory = null;
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
-const pipeGone = (e) => e?.code === 'EPIPE' || e?.code === 'ECONNRESET' || e?.code === 'ERR_STREAM_DESTROYED';
+const pipeGone = ${pipeGone.toString()};
 // A pipe can be full: writeSync then throws EAGAIN or writes only part, and the C library gives up
 // on the first short or failed write, which truncated piped output. Keep going until all is out.
 const fdWrite = (fd, iovs, iovsLen, nwritten) => {
@@ -261,7 +268,7 @@ host.exports = () => instance.exports; // for hosts that measure or poke the mod
 const ruu = ruuWasmImports(manifest, host, () => instance.exports);
 // Both stdio directions are the harness's own: node:wasi's view of the wasm memory goes stale
 // when the program grows the heap inside a call, which crashes or hangs the host.
-const pipeGone = (e) => e?.code === 'EPIPE' || e?.code === 'ECONNRESET' || e?.code === 'ERR_STREAM_DESTROYED';
+const pipeGone = ${pipeGone.toString()};
 const stdio = (memory) => ({
  fd_read: (fd, iovs, iovsLen, nread) => {
   if (fd !== 0) return wasi.wasiImport.fd_read(fd, iovs, iovsLen, nread);
@@ -366,7 +373,22 @@ export default {
       const stackMb = Number(process.env.RUU_WASM_STACK_MB ?? 16) || 16;
       const initialMb = Number(process.env.RUU_WASM_INITIAL_MB ?? 32) || 32;
       const gcDefs = (gcOn ? '#define RUU_WASM_GC 1\n#define RUU_WASM_INITIAL_MEM ' + (initialMb * 1048576) + 'u\n' : '') + (gcOn && process.env.RUU_WASM_GC_TEST === '1' ? '#define RUU_WASM_GC_TEST 1\n' : '');
-      writeFileSync(join(dir, 'ruu_rt.c'), (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + fsRootDef(opts) + capDefines(opts) + RUU_RT_C);
+      // zip:: is the one vendored archive the wasm backend links: miniz is portable C with no OS
+      // dependencies, so the same source that serves the host and the phone is built for wasm32-wasi
+      // and the compressed bytes come out identical on all three (MINIZ_NO_TIME is what makes that
+      // true, see vendor/miniz/build.sh). A program that never names zip:: links nothing.
+      const minizLib = minizUses(ll) ? minizWasmArchive() : null;
+      if (minizUses(ll) && !minizLib) {
+        throw new UnsupportedByBackend('wasm', null, 'this program uses zip:: and the vendored miniz archive for wasm32-wasi could not be built or found: run compiler/backend/vendor/miniz/build.sh (it needs zig), or drop the zip:: calls');
+      }
+      // PCRE2 is the second vendored archive the wasm backend links, and for the same reason: it is
+      // portable C with no OS dependency, so the same sources that serve the host and the phone are
+      // built for wasm32-wasi and a pattern compiles to the same behaviour on all three.
+      const pcre2Lib = pcre2Uses(ll) ? pcre2WasmArchive() : null;
+      if (pcre2Uses(ll) && !pcre2Lib) {
+        throw new UnsupportedByBackend('wasm', null, 'this program uses regex:: and the vendored PCRE2 archive for wasm32-wasi could not be built or found: run compiler/backend/vendor/pcre2/build.sh (it needs zig), or drop the regex:: calls');
+      }
+      writeFileSync(join(dir, 'ruu_rt.c'), (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + fsRootDef(opts) + capDefines(opts) + (minizLib ? '#define RUU_MINIZ 1\n' : '') + (pcre2Lib ? '#define RUU_PCRE2 1\n' : '') + RUU_RT_C);
       // A compiler that dies (a signal, usually the out-of-memory kill on a function with very many
       // locals) or fails must reach the user as a build refusal that names the step, the signal and
       // a memory hint, not as an internal error.
@@ -381,7 +403,7 @@ export default {
       // -Os on both compiles: a game-sized module is 24% smaller than at -O1 (131468 to 99816 bytes) and
       // the wasm conformance column and the four-way game suites are identical at either level.
       cc(['-Os', '-c', 'program.ll', '-o', 'program.o']);
-      cc(['-Os', '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
+      cc(['-Os', ...(minizLib ? ['-I', MINIZ_INC] : []), ...(pcre2Lib ? ['-I', PCRE2_INC] : []), '-c', 'ruu_rt.c', '-o', 'ruu_rt.o']);
       // A program with export fn is a reactor: no _start, the host calls _initialize and then
       // ruu_main once, and the exports stay callable afterwards.
       // 16 MiB of stack inside 32 MiB of initial memory. The stack is the reason the initial memory
@@ -394,7 +416,7 @@ export default {
       const reactor = gen.exportList.length > 0 || gen.externList.length > 0;
       // -s drops the DWARF sections and the name section: they were 92% of a game-sized wasm (1.57 MB of
       // 1.71 MB) and 98% of hello world. `--mode=debug` keeps them. Code and data are the same either way.
-      cc(['program.o', 'ruu_rt.o', `-Wl,-z,stack-size=${stackMb * 1048576}`, `-Wl,--initial-memory=${initialMb * 1048576}`, '-Wl,--max-memory=2147483648', ...(reactor ? ['-mexec-model=reactor', '-Wl,--export=__stack_pointer', '-Wl,--export=ruu_rt_depth_get', '-Wl,--export=ruu_rt_depth_set', '-Wl,--export=ruu_rt_heap_taken'] : []), ...(opts.mode === 'debug' ? [] : ['-s']), '-o', 'program.wasm']);
+      cc(['program.o', 'ruu_rt.o', ...(minizLib ? [minizLib] : []), ...(pcre2Lib ? [pcre2Lib] : []), `-Wl,-z,stack-size=${stackMb * 1048576}`, `-Wl,--initial-memory=${initialMb * 1048576}`, '-Wl,--max-memory=2147483648', ...(reactor ? ['-mexec-model=reactor', '-Wl,--export=__stack_pointer', '-Wl,--export=ruu_rt_depth_get', '-Wl,--export=ruu_rt_depth_set', '-Wl,--export=ruu_rt_heap_taken'] : []), ...(opts.mode === 'debug' ? [] : ['-s']), '-o', 'program.wasm']);
       if (opts.target === 'html') {
         return {
           backend: this.id,

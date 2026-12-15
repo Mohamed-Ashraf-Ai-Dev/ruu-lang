@@ -1,0 +1,19 @@
+// Control: the same outer-block store, but a `let keep = w.pairs` in the enclosing block aliases the
+// list the store would free. The veto must hold - freeing here is a use-after-free that the exit
+// status and the DFREE counter catch - so this fixture keeps its leak: 2.00 blocks / 88.00 B per
+// iteration, exit 0, and its own answer. Reverting the alias check alone makes it a double free.
+struct W { pub pairs: Vec<int64>, pub acc: int64 }
+fn main() {
+  var w = W { pairs: Vec::new(), acc: 0 };
+  let keep = w.pairs;
+  var i: int64 = 0;
+  while i < 2000 {
+    var np: Vec<int64> = Vec::new();
+    var k: int64 = 0;
+    while k < 4 { np.push(i); k += 1; }
+    w.pairs = np;
+    w.acc += w.pairs.len() as int64;
+    i += 1;
+  }
+  print(to_string(keep.len() as int64 * 1000 + w.acc));
+}

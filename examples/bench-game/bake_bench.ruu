@@ -105,7 +105,8 @@ fn main() {
 
   // the real thing: one bake through fontdraw, then the cache hit that every later frame pays
   t0 = time::now_millis();
-  let w1 = fontdraw::draw(&mut t, &mut c, WORD, 1000, 400, px, color);
+  // Timed for its cost; the width it returns is not read.
+  let _ = fontdraw::draw(&mut t, &mut c, WORD, 1000, 400, px, color);
   let ms_draw1 = time::now_millis() - t0;
   t0 = time::now_millis();
   var k: int64 = 0;

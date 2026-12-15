@@ -12,7 +12,7 @@
 // inheriting one of the two.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -20,7 +20,16 @@ import { fileURLToPath } from 'node:url';
 import { llvmInternals } from '../compiler/backend/llvm.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const SHIM = join(root, 'compiler/backend/vendor/sqlite/shim');
+// The headers this archive is compiled against, taken from build.sh rather than written here.
+// The shared-bionic change moved them from vendor/sqlite/shim to vendor/bionic/include and
+// deleted the old directory; a path written here by hand outlived it and turned this test into
+// a pile of compiler errors about a missing <time.h> on a tree where the shim was fine.
+const sqliteVendor = join(root, 'compiler/backend/vendor/sqlite');
+const shimDir = (() => {
+  const m = /-isystem\s+"?\$DIR\/([^"\s]+)"?/.exec(readFileSync(join(sqliteVendor, 'build.sh'), 'utf8'));
+  return m ? join(sqliteVendor, m[1]) : null;
+})();
+const SHIM = shimDir;
 const ZIG = (() => { try { return llvmInternals.findZig(); } catch { return null; } })();
 const skip = ZIG ? {} : { skip: 'needs a zig toolchain' };
 const dir = mkdtempSync(join(tmpdir(), 'ruu-sqliteshim-'));
@@ -64,6 +73,7 @@ _Static_assert(__builtin_offsetof(struct stat, st_nlink) == 20, "the shim has st
 };
 
 function compile(target, layout) {
+  assert.ok(SHIM && existsSync(SHIM), `the include directory build.sh names must exist: ${SHIM}`);
   const src = join(dir, `probe_${target}_${layout}.c`);
   const obj = join(dir, `probe_${target}_${layout}.o`);
   // <time.h> first, exactly as sqlite3.c reaches struct timespec before sys/stat.h.

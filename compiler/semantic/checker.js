@@ -12,6 +12,22 @@ const LITERALS = new Set(['IntLit', 'FloatLit', 'DecimalLit', 'NoneLit']);
 const COMPARE = new Set(['<', '>', '<=', '>=']);
 // Names a reader reaches for when they want the length of a string, none of which is a method.
 const LENGTHISH = new Set(['len', 'length', 'lenght', 'size', 'char_count', 'len_chars', 'count_chars']);
+// The operations `concurrent::` accepts, as plain names, for the unknown-name suggestion only.
+// `concurrentCall` owns the real table; this copy can only ever cost a suggestion, never a
+// check, so a name added there and missing here makes the compiler quieter and never wrong.
+const CONCURRENT_NAMES = [
+  'spawn_int64', 'join_int64', 'spawn_sender_int64', 'spawn_receiver_int64', 'spawn_atomic_int64',
+  'spawn_mutex_int64', 'spawn_string', 'spawn_bytes', 'spawn_sender_string', 'spawn_receiver_string',
+  'spawn_sender_bytes', 'spawn_receiver_bytes', 'spawn_atomic_bool', 'channel_int64', 'send_int64',
+  'recv_int64', 'try_send_int64', 'try_recv_int64', 'close_sender', 'close_receiver', 'clone_sender',
+  'channel_string', 'send_string', 'recv_string', 'try_send_string', 'try_recv_string',
+  'close_sender_string', 'close_receiver_string', 'clone_sender_string', 'channel_bytes',
+  'send_bytes', 'recv_bytes', 'try_send_bytes', 'try_recv_bytes', 'close_sender_bytes',
+  'close_receiver_bytes', 'clone_sender_bytes', 'atomic_int64', 'atomic_bool', 'clone_atomic',
+  'clone_atomic_bool', 'atomic_load', 'atomic_store', 'atomic_add', 'atomic_load_bool',
+  'atomic_store_bool', 'atomic_swap_bool', 'atomic_compare_swap_bool', 'mutex_int64', 'clone_mutex',
+  'mutex_update', 'mutex_try_update', 'start_int64', 'task_result', 'cancel_task', 'sleep_int64',
+];
 const BITWISE = new Set(['&', '|', '^']);
 
 const isLiteralish = (e) =>
@@ -127,13 +143,18 @@ const CHECKER_MENTIONS_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'Opt
 // purpose rather than by falling out of the switch.
 const CHECKER_SIGNATURE_KINDS = new Set(['Const', 'Enum', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
 
-class Checker {
+export class Checker {
   constructor(opts = {}) {
     this.file = opts.file ?? null;
     this.diags = [];
     // Warnings are opt-in: with the flag off, the checker produces exactly what it always has.
     this.warnings = !!opts.warnings;
     this.quiet = [];              // warnings held back until the check ends without errors
+    // Warnings that do not wait for --warn, because the program they describe fails without
+    // saying so. Only E0235 (a dropped Result) is one: the whole point of failures being
+    // values is that a failure cannot disappear, and a statement that throws the value away
+    // is the one place where it does.
+    this.always = [];
     this.structs = new Map(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].map(name=>[name,{node:null,fields:new Map()}]));
     this.enums = new Map();
     this.aliases = new Map();
@@ -168,6 +189,17 @@ class Checker {
   }
   err(code, message, n) { this.report('error', code, message, n); return ERR; }
 
+  // An arity refusal used to say how many were wanted and how many arrived, which is a fact about
+  // the call and not an action. A call has to match the declaration, and for the builtins that take
+  // one value the answer is a format string or a join rather than a second argument, so the message
+  // says which of those it is.
+  arityErr(want, got, n) {
+    const fix = want === 1 && got > 1
+      ? '; this takes one value: join with `+` or use a "{a} {b}" format string'
+      : `; pass exactly ${want} argument(s), or change the declaration to take ${got}`;
+    return this.err('E0216', `expected ${want} argument(s), found ${got}${fix}`, n);
+  }
+
   // Member privacy mirrors the top-level E0404 rule: a struct field or an impl
   // method crosses a module (file) boundary only when it is marked `pub`.
   sameModule(defNode, n) {
@@ -188,13 +220,36 @@ class Checker {
 
   // ---- scopes ----
   push() { this.scopes.push(new Map()); }
+  // `testing::check(c, "m");` and its siblings return Result<()> so they can be used anywhere a
+  // Result is, but their failure IS the trap: there is nothing for the caller to handle, and
+  // warning about them would fire on the language's own assertion idiom in every test function.
+  isAssertionCall(e) {
+    const x = e?.type === 'Paren' ? e.expr : e;
+    return x?.type === 'Call' && x.callee?.type === 'Path' && x.callee.segments?.[0] === 'testing';
+  }
+
   pop() {
     const scope = this.scopes.pop();
-    if (!this.warnings || !scope) return;
+    if (!scope) return;
     for (const [name, b] of scope) {
       if (b.used || !b.node || b.node.type !== 'Let') continue;
       // A leading underscore is the way to say the binding is deliberately unused.
       if (name.startsWith('_')) continue;
+      // A binding that holds `Result<()>` and is never read is the same silent failure as
+      // throwing the call away: `let r = fs::write_text(p, t);` and never looking at `r` leaves
+      // the program unable to tell that the write failed, which is exactly what E0235 is for.
+      // It is reported without --warn, and it takes the place of E0228 for this binding rather
+      // than joining it, because the reader needs one message about one line.
+      const res = b.ty?.k === 'named' ? this.instanceInfo.get(b.ty.name) : null;
+      if (res?.base === 'Result' && res.args[0]?.k === 'unit' && !this.isAssertionCall(b.node.init)) {
+        this.always.push({
+          severity: 'warning', code: 'E0235',
+          message: `'${name}' holds ${ty.show(b.ty)} and is never read, so a failure here would be silent; handle it with '?' or 'match', or discard it on purpose with 'let _ ='`,
+          line: b.node.line ?? 0, col: b.node.col ?? 0, ...((b.node.file ?? this.file) ? { file: b.node.file ?? this.file } : {}),
+        });
+        continue;
+      }
+      if (!this.warnings) continue;
       this.quiet.push({
         severity: 'warning', code: 'E0228',
         message: `'${name}' is declared here and never used; remove it, or name it '_${name}' if that is intended`,
@@ -408,9 +463,16 @@ class Checker {
     // Warnings are about code that is legal but probably wrong, so they are only worth
     // reading when nothing above failed: a half-checked body makes "never used" untrue.
     // Generic instances check the same body more than once, so identical warnings collapse.
-    if (this.warnings && !this.diags.some((d) => d.severity === 'error')) {
+    // `always` holds the ones that do not wait for --warn; they take the same gate.
+    if (!this.diags.some((d) => d.severity === 'error')) {
       const seen = new Set();
-      for (const w of this.quiet) {
+      for (const w of this.warnings ? this.quiet : []) {
+        const key = `${w.code}|${w.file ?? ''}|${w.line}|${w.col}|${w.message}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        this.diags.push(w);
+      }
+      for (const w of this.always) {
         const key = `${w.code}|${w.file ?? ''}|${w.line}|${w.col}|${w.message}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -743,7 +805,7 @@ class Checker {
   // arguments, then the parameters and the result are instantiated for that T.
   genericStdCall(e, sig) {
     if (e.args.length !== sig.params.length) {
-      this.err('E0216', `expected ${sig.params.length} argument(s), found ${e.args.length}`, e);
+      this.arityErr(sig.params.length, e.args.length, e);
       e.args.forEach((a) => this.expr(a, null));
       return ERR;
     }
@@ -933,7 +995,7 @@ class Checker {
     const arity = (n) => {
       if (e.args.length === n) return false;
       e.args.forEach((a) => this.expr(a, null));
-      this.err('E0216', `expected ${n} argument(s), found ${e.args.length}`, e);
+      this.arityErr(n, e.args.length, e);
       return true;
     };
     if (name === 'new') {
@@ -1142,7 +1204,7 @@ class Checker {
     if (!this.explicitArgs(node, c, binds, e)) { e.args.forEach((a) => this.expr(a, null)); return ERR; }
     if (e.args.length !== node.params.length) {
       e.args.forEach((a) => this.expr(a, null));
-      return this.err('E0216', `expected ${node.params.length} argument(s), found ${e.args.length}`, e);
+      return this.arityErr(node.params.length, e.args.length, e);
     }
     const types = this.inferArgs(e.args, node.params.map((p) => p.ty), params, binds, null);
     if (node.ret && exp) this.infer(node.ret, exp, params, binds);
@@ -1197,7 +1259,7 @@ class Checker {
     const arity = (n) => {
       if (e.args.length === n) return false;
       typed();
-      this.err('E0216', `expected ${n} argument(s), found ${e.args.length}`, e);
+      this.arityErr(n, e.args.length, e);
       return true;
     };
     const variant = g.type === 'Enum' ? g.variants.find((v) => v.name === name) : null;
@@ -1645,7 +1707,20 @@ class Checker {
         break;
       }
       case 'ExprStmt': {
-        this.expr(s.expr, null);
+        const it = this.expr(s.expr, null);
+        // `fs::write_text(path, text);` on a line of its own throws away the failure it can
+        // return, so the program carries on as if the write had worked. Failures in Ruu are
+        // values and nothing throws, which makes this the only way a Ruu program fails
+        // silently; say so even when --warn is off, because a beginner never turns it on.
+        const info = it.k === 'named' ? this.instanceInfo.get(it.name) : null;
+        if (info?.base === 'Result' && info.args[0]?.k === 'unit' && !this.isAssertionCall(s.expr)) {
+          this.always.push({
+            severity: 'warning', code: 'E0235',
+            message: `this call returns ${ty.show(it)} and the value is thrown away, so a failure here would be silent; handle it with '?' or 'match', or discard it on purpose with 'let _ ='`,
+            line: (s.expr.callee ?? s.expr).line ?? s.line ?? 0, col: (s.expr.callee ?? s.expr).col ?? s.col ?? 0,
+            ...((s.expr.file ?? this.file) ? { file: s.expr.file ?? this.file } : {}),
+          });
+        }
         if (this.warnings) this.noEffect(s.expr);
         break;
       }
@@ -1908,7 +1983,9 @@ class Checker {
     const ret = this.ctx.ret;
     if (ret.k !== 'opt') {
       if (ret.k !== 'err' && ret.k !== 'never') {
-        this.err('E0501', `'?' needs the enclosing function to return an optional, but it returns ${ty.show(ret)}`, e);
+        // The rule alone does not help: the reader has an optional in hand and needs its value
+        // now. Name what to type, the way the Result case names '-> Result<()>'.
+        this.err('E0501', `'?' needs the enclosing function to return an optional, but it returns ${ty.show(ret)}; to read the optional here, use '?? <fallback>' or a 'match'`, e);
       }
       return t.inner;
     }
@@ -2013,7 +2090,10 @@ class Checker {
         if(f.node?.isAsync&&!e.directExternCall)return this.err('E0800','async functions must be called directly in this gate',e);
         return ty.fnType(f.params.map((p) => p.ty), f.node?.isAsync?ty.named('struct','FutureInt64'):f.ret);
       }
-      return this.err('E0100', `unknown name '${name}'${this.didYouMean(name)}`, e);
+      // A name that is not found and has no near neighbour leaves a fact and no action. Name the
+      // three things a reader can do: define it, import what provides it, or fix the spelling.
+      const near = this.didYouMean(name);
+      return this.err('E0100', `unknown name '${name}'${near || "; define it with `fn " + name + "(...)`, import the module that provides it, or check the spelling"}`, e);
     }
     if (segs.length >= 2) {
       const key = segs.join('::');
@@ -2021,9 +2101,28 @@ class Checker {
       if (sig) return this.stdSignature(key, sig);
       if (segs[0] === 'crypto') return this.err('E0100', `unknown standard library function '${segs.join('::')}'`, e);
       const near = Object.keys(STD).filter((k) => k.startsWith(segs[0] + '::')).map((k) => k.slice(segs[0].length + 2))
-        .filter((n) => n.includes(segs[1]) || segs[1].includes(n) || editDistance(n, segs[1]) <= 2);
+        .filter((n) => nameNear(n, segs[1]))
+        .sort((a, b) => lcsLength(b, segs[1]) - lcsLength(a, segs[1]) || editDistance(a, segs[1]) - editDistance(b, segs[1]) || a.localeCompare(b));
       if (segs.length === 2 && near.length) {
         return this.err('E0100', `unknown name '${key}'; did you mean ${near.slice(0, 3).map((n) => `'${segs[0]}::${n}'`).join(', ')}?`, e);
+      }
+      // Only when the first segment is not a type in scope: `E::C` is a variant of an enum, not
+      // a module, and its own suggestion comes further down. A one-letter member is not a typo
+      // signal either - every short name in every module is one edit away.
+      if (segs.length === 2 && segs[1].length >= 3 && !this.structs.has(this.typeName(segs[0])) && !this.enums.has(this.typeName(segs[0])) && !this.genericTypes.has(this.typeName(segs[0])) && !this.aliases.has(this.typeName(segs[0])) && !this.traits.has(this.typeName(segs[0]))) {
+        // The module may be the mistake rather than the name inside it: a beginner writes
+        // `thread::spawn` and the thread functions live in `concurrent`. Only asked once the
+        // named module has nothing close, so a typo inside a real module still gets that
+        // module's own answer first, and the answer names the whole path.
+        const everywhere = [...Object.keys(STD), ...CONCURRENT_NAMES.map((n) => `concurrent::${n}`)];
+        const elsewhere = everywhere
+          .filter((k) => !k.startsWith(segs[0] + '::'))
+          .map((k) => ({ k, member: k.slice(k.indexOf('::') + 2) }))
+          .filter(({ member }) => nameNear(member, segs[1]))
+          .sort((a, b) => lcsLength(b.member, segs[1]) - lcsLength(a.member, segs[1]) || editDistance(a.member, segs[1]) - editDistance(b.member, segs[1]) || a.k.localeCompare(b.k));
+        if (elsewhere.length) {
+          return this.err('E0100', `unknown name '${key}'; did you mean ${elsewhere.slice(0, 3).map(({ k }) => `'${k}'`).join(', ')}?`, e);
+        }
       }
     }
     if (segs.length === 2) {
@@ -2209,7 +2308,15 @@ class Checker {
 
   binResult(op, lt, rt, n) {
     if (lt.k === 'err' || rt.k === 'err') return COMPARE.has(op) || op === '==' || op === '!=' ? prim('bool') : ERR;
-    const bad = (hint = '') => this.err('E0201', `operator '${op}' cannot be applied to ${ty.show(lt)} and ${ty.show(rt)}${hint}`, n);
+    // string against a number is the first mistake a beginner makes with operators, and the old
+    // sentence named the two types without naming either way out. Both conversions are named.
+    const convert = () => {
+      const l = ty.show(lt), r = ty.show(rt);
+      if (l === 'string' && r !== 'string') return '; convert the number with `to_string(x)` to join text, or parse the text with `string::parse_int(s)` to do arithmetic';
+      if (r === 'string' && l !== 'string') return '; convert the number with `to_string(x)` to join text, or parse the text with `string::parse_int(s)` to do arithmetic';
+      return '';
+    };
+    const bad = (hint = '') => this.err('E0201', `operator '${op}' cannot be applied to ${ty.show(lt)} and ${ty.show(rt)}${hint || convert()}`, n);
 
     if (op === '==' || op === '!=') {
       if (!ty.equal(lt, rt)) return bad(' (convert one side with `as`)'), prim('bool');
@@ -2462,7 +2569,7 @@ class Checker {
     if (c.type === 'Path' && c.segments.join('::') === 'core::clone') {
       if (e.args.length !== 1) {
         e.args.forEach((a) => this.expr(a, null));
-        return this.err('E0216', `expected 1 argument(s), found ${e.args.length}`, e);
+        return this.arityErr(1, e.args.length, e);
       }
       const value = this.expr(e.args[0], null);
       if(this.containsJoin(value))return this.err('E0800','concurrency handles cannot be cloned',e);
@@ -2616,7 +2723,7 @@ class Checker {
     const rest = node.params.filter((p) => p.name !== 'self');
     if (e.args.length !== rest.length) {
       untyped();
-      return this.err('E0216', `expected ${rest.length} argument(s), found ${e.args.length}`, e);
+      return this.arityErr(rest.length, e.args.length, e);
     }
     const params = new Set(node.generics.map((g) => g.name));
     const binds = new Map();
@@ -2718,7 +2825,7 @@ class Checker {
 
   builtin(e, params, ret) {
     if (e.args.length !== params.length) {
-      this.err('E0216', `expected ${params.length} argument(s), found ${e.args.length}`, e);
+      this.arityErr(params.length, e.args.length, e);
       e.args.forEach((a) => this.expr(a, null));
       return ret;
     }
@@ -3011,6 +3118,13 @@ class Checker {
         if (irrefutable) info.variants.add(vname);
         return;
       }
+      // A pattern kind with no case here is not a pattern that matches nothing. `info` is what
+      // decides exhaustiveness and which names an arm binds, and leaving it untouched lets the
+      // arm be judged by answers it never earned - an unknown kind would read as a partial
+      // pattern whose bindings are missing. The pattern kinds are closed in the parser, so
+      // reaching this line means one was added and the checker was not told.
+      default:
+        throw new Error(`the checker has no case for a '${p?.type}' pattern at ${typeof this.file === 'string' ? this.file : (this.file?.path ?? '<unknown file>')}:${p?.line ?? 0}:${p?.col ?? 0}; add one, because an unchecked pattern is judged by the info it left behind`);
     }
   }
 
@@ -3029,6 +3143,40 @@ class Checker {
 
 // Levenshtein with adjacent transposition (optimal string alignment): the commonest typo of
 // all, two letters swapped, costs 1 instead of 2.
+// Is `b` a name a reader could have meant by `a`? Edit distance alone misses the pairs that
+// actually get typed: `read_to_string` is five edits from `read_text`, but it is the same
+// opening word and the same intent, and no suggestion is worse than a wrong one. A shared
+// opening (four letters, or six and the same first word) or a shared `_`-separated word counts.
+function nameNear(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.includes(b) || b.includes(a)) return true;
+  const d = editDistance(a, b);
+  if (d <= 2) return true;
+  if (d <= Math.floor(Math.max(a.length, b.length) / 3)) return true;
+  let p = 0;
+  while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  const words = (s) => s.split('_').filter((w) => w.length > 2);
+  const wa = words(a), wb = words(b);
+  return (p >= 4 && wa.some((w) => wb.includes(w))) || (p >= 6 && wa[0] === wb[0]);
+}
+
+// Longest common subsequence, used only to rank suggestions: the candidate that keeps the most
+// of the name in order is the one the reader most likely meant (`read_text` over `read_link`
+// for `read_to_string`).
+function lcsLength(a, b) {
+  const row = new Array(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = 0;
+    for (let j = 1; j <= b.length; j++) {
+      const keep = row[j];
+      row[j] = a[i - 1] === b[j - 1] ? prev + 1 : Math.max(row[j], row[j - 1]);
+      prev = keep;
+    }
+  }
+  return row[b.length];
+}
+
 function editDistance(a, b) {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
   for (let j = 1; j <= b.length; j++) d[0][j] = j;

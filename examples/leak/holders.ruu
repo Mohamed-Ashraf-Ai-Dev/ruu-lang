@@ -1,0 +1,46 @@
+struct Tag { n: int32, s: string }
+fn main() -> Result<()> {
+  let args = os::args();
+  let mode = args[0];
+  let n = string::parse_int(args[1])?;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    if mode == "source-first" {
+      var right_outer: Vec<Tag> = Vec::new();
+      {
+        var s: string = to_string(12);
+        s = s + "xxxxxxxxxxxxxxxx";
+        var left_inner: Vec<Tag> = Vec::new();
+        left_inner.push(Tag { n: 1, s: s });
+        right_outer.push(Tag { n: 2, s: s });
+        if left_inner[0].s == "12xxxxxxxxxxxxxxxx" { acc += 1; }
+      };
+      if right_outer[0].s == "12xxxxxxxxxxxxxxxx" { acc += 2; }
+    } else if mode == "copy-first" {
+      var left_outer: Vec<Tag> = Vec::new();
+      var s: string = to_string(12);
+      s = s + "xxxxxxxxxxxxxxxx";
+      left_outer.push(Tag { n: 1, s: s });
+      {
+        var right_inner: Vec<Tag> = Vec::new();
+        right_inner.push(Tag { n: 2, s: s });
+        if right_inner[0].s == "12xxxxxxxxxxxxxxxx" { acc += 2; }
+      };
+      if left_outer[0].s == "12xxxxxxxxxxxxxxxx" { acc += 1; }
+      if s == "12xxxxxxxxxxxxxxxx" { acc += 4; }
+    } else if mode == "literal" {
+      var first: Vec<Tag> = Vec::new();
+      first.push(Tag { n: 1, s: "12xxxxxxxxxxxxxxxx" });
+      {
+        var later: Vec<Tag> = Vec::new();
+        later.push(Tag { n: 2, s: "12xxxxxxxxxxxxxxxx" });
+        if later[0].s == "12xxxxxxxxxxxxxxxx" { acc += 2; }
+      };
+      if first[0].s == "12xxxxxxxxxxxxxxxx" { acc += 1; }
+    }
+    i += 1;
+  }
+  print("done {mode} {n} {acc}");
+  return core::ok(());
+}

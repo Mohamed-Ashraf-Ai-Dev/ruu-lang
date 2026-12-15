@@ -1,0 +1,11 @@
+// Control 3: one local, two pushes. Two Vecs would each free the same block, so the shape is refused.
+fn main() -> Result<()> {
+  var a: Vec<string> = Vec::new();
+  var b: Vec<string> = Vec::new();
+  var s = to_string(4);
+  a.push(s);
+  b.push(s);
+  print("a=" + a[0]);
+  print("b=" + b[0]);
+  return core::ok(());
+}

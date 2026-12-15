@@ -4,10 +4,15 @@ import {Worker} from 'node:worker_threads';
 import {AsyncLocalStorage} from 'node:async_hooks';
 const handles = new WeakMap();
 const ERROR_CAPACITY = 65536;
+// The directory of the program being run. bin/ruu.js spells a trap's file relative to it, so a
+// worker's message has to be relativised the same way or the same worker reports two spellings
+// depending on where the program was started from.
+let entryDir = null;
+export function setEntryDir(dir) { entryDir = dir || null; }
 export function spawnInt64(moduleUrl, entry, input, context = null, kind = 'int64') {
   const state = new SharedArrayBuffer(16 + ERROR_CAPACITY);
   if(kind==='string'||kind==='bytes'){if(kind==='bytes')input=new Uint8Array(input);}else if(kind!=='int64')input=transferShared(input,kind);
-  const data = {state, moduleUrl, entry, input, context, kind, runtimeUrl:import.meta.url, ruuConcurrent:true};
+  const data = {state, moduleUrl, entry, input, context, kind, runtimeUrl:import.meta.url, ruuConcurrent:true, entryDir};
   const worker = new Worker(`
     const {workerData:d}=require('node:worker_threads');
     const status=new Int32Array(d.state,0,2);
@@ -30,7 +35,26 @@ export function spawnInt64(moduleUrl, entry, input, context = null, kind = 'int6
         new BigInt64Array(d.state,8,1)[0]=value;
         Atomics.store(status,0,1);
       }catch(e){
-        const bytes=new TextEncoder().encode(String(e?.kind&&String(e.message).startsWith('['+e.kind+'] ')?e.message.slice(e.kind.length+3):e?.message??e));
+        // A trap knows where it happened, and the joining thread cannot see the worker's stack:
+        // the place has to travel with the message or it is lost, leaving "worker failed" and no
+        // way to tell which of three workers, or which line inside it.
+        const raw=String(e?.kind&&String(e.message).startsWith('['+e.kind+'] ')?e.message.slice(e.kind.length+3):e?.message??e);
+        let w='';
+        if(e){
+          if(typeof e.where==='string')w=e.where;
+          else if(e.where&&e.where.line)w=(e.where.file?e.where.file+':':'')+e.where.line+':'+e.where.col;
+          else if(e.line){
+            // The interpreter's trap carries an absolute path; the trap line above this one
+            // spells it relative to the program's directory, so this does the same.
+            let f=e.file||'';
+            const base=d.entryDir;
+            if(base&&f.startsWith(base+'/'))f=f.slice(base.length+1);
+            else if(f.includes('/'))f=f.slice(f.lastIndexOf('/')+1);
+            w=(f?f+':':'')+e.line+':'+e.col;
+          }
+        }
+        const at=w?' (at '+w+')':'';
+        const bytes=new TextEncoder().encode(raw+at);
         const size=Math.min(bytes.length,${ERROR_CAPACITY});
         new Uint8Array(d.state,16,size).set(bytes.subarray(0,size));
         Atomics.store(status,1,size);Atomics.store(status,0,2);

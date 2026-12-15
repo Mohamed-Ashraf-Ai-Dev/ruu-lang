@@ -23,6 +23,7 @@ import { VALUE_ONLY } from './value_only.js';
 import { dirname, resolve, relative } from 'node:path';
 import { UnsupportedByBackend } from './errors.js';
 import { takesValue, movesValue } from '../ir/takes.js';
+import { pipeGone } from './pipe_gone.js';
 
 const CONCURRENCY = readFileSync(new URL('../interpreter/concurrency.js',import.meta.url),'utf8');
 const RUNTIME_SRC = readFileSync(new URL('./runtime.js', import.meta.url), 'utf8');
@@ -32,9 +33,16 @@ const RUNTIME_SRC = readFileSync(new URL('./runtime.js', import.meta.url), 'utf8
 // has one source, and the emitted artifact carries a literal instead of an import. If this ever
 // stops matching, the build fails loudly with a missing ./value_only.js rather than running with
 // an empty set.
+//
+// The closed-pipe predicate is injected the same way and for the same reason: a build output has
+// no compiler beside it, so the artifact gets the function's own source rather than a second
+// spelling of the errno list that decides when a closed reader ends the program at 141.
 const RUNTIME = RUNTIME_SRC.replace(
   "import { VALUE_ONLY } from './value_only.js';",
   `const VALUE_ONLY = new Set(${JSON.stringify([...VALUE_ONLY])});`,
+).replace(
+  "import { pipeGone } from './pipe_gone.js';",
+  `const pipeGone = ${pipeGone.toString()};`,
 );
 
 // The directory of the file the program came from, for the fs:: sandbox.
@@ -1365,6 +1373,10 @@ class Generator {
         const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
         return `R.timeCall(${JSON.stringify(t.native)}, ${args}, ${this.where(e.callee)})`;
       }
+      if (t.native.startsWith('mz::')) {
+        const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
+        return `R.zipCall(${JSON.stringify(t.native)}, ${args}, ${this.where(e.callee)})`;
+      }
       if (t.native.startsWith('testing::')) {
         const args = `[${e.args.map((a) => this.expr(a)).join(', ')}]`;
         return `R.testingCall(${JSON.stringify(t.native)}, ${args}, ${this.where(e.callee)})`;
@@ -1457,7 +1469,15 @@ class Generator {
       if (String(t.fn).startsWith('process::')) return `R.processCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('net::')) return `R.netCall(${JSON.stringify(t.fn)}, [${args}])`;
       if (String(t.fn).startsWith('time::')) return `R.timeCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
-      if (String(t.fn).startsWith('img::') || String(t.fn).startsWith('text::') || String(t.fn).startsWith('sql::') || String(t.fn).startsWith('ffi::')) return `R.nativeCall(${JSON.stringify(t.fn)}, ${this.where(e.callee)})`;
+      // zip:: has a real implementation here (node's zlib for the streams, a stable Err for the
+      // archive calls), so it routes to zipCall and not to the native-only list.
+      if (String(t.fn).startsWith('mz::')) return `R.zipCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
+      // sdl3:: is the vendored SDL3 engine: host-only, so the js backend has no implementation of it
+      // and the registry native behind it (std/sdl.js) answers Err(sdl::unsupported_backend) on both
+      // this backend and the interpreter. Routing it here instead of letting it fall through to the
+      // refusal below is what makes the two sides answer the same thing at the same place; the
+      // differential in tests/std_differential.test.js compares them character for character.
+      if (String(t.fn).startsWith('img::') || String(t.fn).startsWith('text::') || String(t.fn).startsWith('sql::') || String(t.fn).startsWith('ffi::') || String(t.fn).startsWith('rx::') || String(t.fn).startsWith('sdl3::')) return `R.nativeCall(${JSON.stringify(t.fn)}, ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('testing::')) return `R.testingCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('string::')) return `R.strCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('float::')) return `R.floatCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;

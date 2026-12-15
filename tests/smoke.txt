@@ -5,6 +5,7 @@ backend-js-argon2
 backend-js-propagation
 docs_transcripts
 epipe_exit
+forward_write_failure
 fuzz_ownership
 img_native_trap
 interp-fat-frames
@@ -36,6 +37,7 @@ package_compiler_parity
 parser
 parser_depth
 pipe_close
+pipe_gone
 pow_float
 prelude_load_errors
 pub_impl
@@ -66,3 +68,5 @@ stdlib_modules
 crash_handlers
 live_floor
 ifexpr_branch_frees
+warnings_default
+warnings_stripped

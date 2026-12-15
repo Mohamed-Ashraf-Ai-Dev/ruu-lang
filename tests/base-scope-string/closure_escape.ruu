@@ -1,0 +1,5 @@
+fn mk() -> fn() {
+  let s = "a" + to_string(1);
+  return || { print(s); };
+}
+fn main() { let g = mk(); g(); }

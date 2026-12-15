@@ -1,0 +1,10 @@
+trait Show { fn show(&self) -> string; }
+
+impl Show for int32 { fn show(&self) -> string { return "i32 " + to_string(*self); } }
+
+fn describe(v: &Show) -> string { return v.show(); }
+
+fn main() {
+  let n: int32 = 7;
+  print(describe(&n));
+}

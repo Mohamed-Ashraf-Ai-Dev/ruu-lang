@@ -1,7 +1,13 @@
-// The device gate decides whether a device run lets a release through, and it has four answers:
+// The device gate decides whether a device run lets a release through, and it has five answers:
 // GREEN measured and passed, INVALID the emulator refused and we make no claim, RED measured and the
-// product failed, PRECONDITION our own wiring was wrong so nothing was measured. Only the first two
-// may pass, and INVALID must never be reported as if it were a green.
+// product failed, PRECONDITION our own wiring was wrong so nothing was measured, and UNPROVEN
+// measured with at least one row that could not be proven and is not on the expected-unproven
+// ledger. Only the first two may pass, and INVALID must never be reported as if it were a green.
+//
+// UNPROVEN exists because the gate reads ONE WORD: a run with unproven rows and no failures wrote
+// GREEN and passed, so the counts beside the word were readable by a person and invisible to the
+// machine. The word is the row-level word for the same meaning, so a reader does not have to learn
+// that two names mean one thing.
 //
 // Two things are under test, and neither is a copy of the thing it tests:
 //  - the mapping in .github/workflows/ci.yml, run from the exact text between its BEGIN and END
@@ -10,7 +16,7 @@
 //    exit point writes a verdict" is a fact and not a comment.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -63,6 +69,13 @@ test('INVALID passes the gate, and says in words that it measured nothing', () =
   assert.match(r.summary, /Device gate: INVALID/);
   assert.match(r.summary, /makes no claim about the product/);
   assert.match(r.summary, /not a green measurement/);
+});
+
+test('UNPROVEN fails the gate, because a hole with no owner is not a pass', () => {
+  const r = runGate('UNPROVEN 2 device script(s) ran; checks=9 pass=8 fail=0 skip=0 unproven=1 unproven_rows:sound:no-summary-line');
+  assert.equal(r.code, 1, `UNPROVEN must fail the gate; it exited ${r.code}`);
+  assert.match(r.summary, /Device gate: UNPROVEN/);
+  assert.match(r.summary, /not on the expected-unproven ledger/);
 });
 
 test('RED fails the gate', () => {
@@ -192,4 +205,36 @@ test('a clean run writes GREEN and exits 0', () => {
   const r = runFinish({ failed: 0, ran: 2 });
   assert.equal(r.code, 0);
   assert.match(String(r.verdict), /^GREEN 2 device script\(s\) ran/);
+});
+
+// The runner's list of scripts is the only thing that makes a device script run, and it is a
+// hardcoded list in tools/ci-device-run.sh. A script in the tree that is not in it is a suite that
+// exists, passes on a machine where someone runs it by hand, and never runs in CI - while the run
+// that installed its example still reports GREEN. That is what happened when the zip and regex
+// suites landed: both were written, both were dispatched, and neither would have executed.
+//
+// So both directions are asserted: every tools/device-tests-*.sh in the tree is named in the
+// runner's loop, and every name in that loop is a file in the tree. A script that is deliberately
+// not in CI belongs on a list of exceptions with the reason, not on no list at all.
+test('every device script in the tree is one the runner actually runs', () => {
+  const runner = readFileSync(join(root, 'tools/ci-device-run.sh'), 'utf8');
+  const loop = runner.match(/\nfor s in ([^;]+); do/);
+  assert.ok(loop, 'tools/ci-device-run.sh must still have the `for s in ...; do` list this test reads');
+  const listed = loop[1].trim().split(/\s+/);
+  const inTree = readdirSync(join(root, 'tools'))
+    .filter((f) => /^device-tests-.+\.sh$/.test(f))
+    .map((f) => `tools/${f}`)
+    .sort();
+  const missing = inTree.filter((f) => !listed.includes(f));
+  assert.deepEqual(missing, [], `device scripts in the tree that the runner never runs: ${missing.join(', ')}`);
+  const ghosts = listed.filter((f) => !inTree.includes(f));
+  assert.deepEqual(ghosts, [], `scripts the runner names that are not in the tree: ${ghosts.join(', ')}`);
+  // Each one also needs a case entry, or the loop hands it the package the job installed rather than
+  // its own example's - which is how the lifecycle suite once reported "0 passed, 0 failed, 0
+  // unproven (skipped)" and was read as a pass.
+  for (const f of inTree) {
+    const label = f.replace(/^tools\//, '').replace(/\./g, '\\.');
+    assert.match(runner, new RegExp(`\\n\\s+${label}\\) script_example="examples/`),
+      `${f} is in the runner's list but has no case entry naming the example it drives`);
+  }
 });

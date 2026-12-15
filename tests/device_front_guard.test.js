@@ -146,3 +146,110 @@ test('section prints its header and the window in front, and reaches the line af
   assert.match(r.out, /REACHED/);
   assert.equal(r.status, 0, r.out);
 });
+
+// A skip that names an obstruction has to prove it with the picture it cites. Run 48313808611 skipped
+// save_document on "the SAF dialog is in front" while the frame from that moment was the near-blank
+// screen the app shows before any content is drawn, and byte-identical to a frame three minutes later
+// in another stage. The predicate below is what turns that into a red instead of a skip.
+test('obstruction_shown: a picture identical to our own screen proves nothing, a different one does', () => {
+  const d = mkdtempSync(join(dir, 'obs-'));
+  const ref = join(d, 'ref-before.png');
+  const same = join(d, 'same.png');
+  const other = join(d, 'other.png');
+  const missing = join(d, 'never-taken.png');
+  writeFileSync(ref, 'the app screen before the request\n');
+  writeFileSync(same, 'the app screen before the request\n');
+  writeFileSync(other, 'a dialog over it, with pixels of its own\n');
+  const file = join(d, 't.sh');
+  writeFileSync(file, [
+    'set -uo pipefail',
+    extract('obstruction_shown'),
+    `if obstruction_shown ${ref} ${same}; then echo same=shown; else echo same=not-shown; fi`,
+    `if obstruction_shown ${ref} ${other}; then echo other=shown; else echo other=not-shown; fi`,
+    `if obstruction_shown ${missing} ${other}; then echo noref=shown; else echo noref=not-shown; fi`,
+  ].join('\n'));
+  const r = spawnSync('bash', [file], { encoding: 'utf8' });
+  const out = r.stdout || '';
+  assert.equal(r.status, 0, r.stderr);
+  // The frame that was the observed defect: unchanged screen, so the obstruction claim has no evidence.
+  assert.match(out, /^same=not-shown$/m);
+  assert.match(out, /^other=shown$/m);
+  // No reference means the claim cannot be checked, and a claim that cannot be checked is not a skip.
+  assert.match(out, /^noref=not-shown$/m);
+});
+
+// The stage itself, read out of the script: the reference is taken before the request, the skip is
+// gated on the picture, and the red for an unsupported claim goes through fail_no_screen rather than
+// fail - fail() would see a foreign window in front and turn the red straight back into a skip.
+test('save_document cannot skip on a dialog it did not photograph', () => {
+  assert.match(script, /save_ref=\$\(shot_ref save-dialog\)/, 'a reference of our own screen is taken before the request');
+  assert.match(script, /if obstruction_shown "\$save_ref" "\$save_shot"; then\n\s+skip "save_document/,
+    'the dialog skip is gated on the picture showing something new');
+  assert.match(script, /fail_no_screen "save_document: the dump names documentsui, but \$save_shot is byte-identical/,
+    'an obstruction the picture cannot show is a red, and not through the front guard');
+  assert.doesNotMatch(script, /skip "save_document: the SAF dialog is in front but carries no node labelled Save/,
+    'the ungated skip is gone');
+});
+
+// THE WAIT, AND WHY IT HAS TO BE ABLE TO GIVE UP.
+//
+// On run 48813310568 the dump named documentsui and the capture was the pre-content frame, byte
+// identical to the reference taken before the request: the dialog was in front, the system drew it
+// after the stage looked, and the single capture could not tell that from a dialog this stage cannot
+// see. wait_for_obstruction polls until the frame differs, bounded. Both halves are tested here: it
+// stops at the first poll that differs, and it reports the bound when none does - a wait that never
+// gives up would hang the row, and a wait that gave up silently would be the skip this guard exists
+// to prevent.
+function pollHarness({ differAt, polls, seconds }) {
+  const d = mkdtempSync(join(dir, 'p-'));
+  const out = join(d, 'out');
+  mkdirSync(join(out, 'ref'), { recursive: true });
+  const counter = join(d, 'n');
+  const stub = join(d, 'adb');
+  writeFileSync(stub, [
+    '#!/bin/bash',
+    `case "$*" in *"screencap"*)`,
+    `  n=$(cat ${JSON.stringify(counter)} 2>/dev/null || echo 0); n=$((n+1)); printf '%s' "$n" > ${JSON.stringify(counter)}`,
+    `  if [ "$n" -ge ${differAt} ]; then printf 'dialog-%s' "$n"; else printf 'same-frame'; fi ;;`,
+    'esac',
+    'exit 0',
+  ].join('\n'));
+  chmodSync(stub, 0o755);
+  const ref = join(out, 'ref', 'save-dialog-before.png');
+  writeFileSync(ref, 'same-frame');
+  const file = join(d, 't.sh');
+  writeFileSync(file, [
+    'set -uo pipefail',
+    `ADB=${stub}`,
+    `OUT=${out}`,
+    `OBSTRUCTION_POLLS=${polls}`,
+    `OBSTRUCTION_POLL_SECONDS=${seconds}`,
+    extract('obstruction_shown'),
+    extract('wait_for_obstruction'),
+    `wait_for_obstruction ${JSON.stringify(ref)}; echo "RC=$? USED=$OBSTRUCTION_POLLS_USED"`,
+  ].join('\n'));
+  const r = spawnSync('bash', [file], { encoding: 'utf8' });
+  return String(r.stdout) + String(r.stderr);
+}
+
+test('the wait stops at the first poll whose frame differs, and says which poll that was', () => {
+  const out = pollHarness({ differAt: 3, polls: 20, seconds: 0 });
+  assert.match(out, /RC=0 USED=3/, out);
+});
+
+test('the wait gives up at the bound and reports the count instead of waiting forever', () => {
+  const out = pollHarness({ differAt: 999, polls: 4, seconds: 0 });
+  assert.match(out, /RC=1 USED=4/, out);
+});
+
+test('the stage waits before it photographs the dialog, and the verdict carries the poll count', () => {
+  // Read from the script rather than from a copy, so removing the wait or dropping the count from
+  // the verdict is a change to this test.
+  const stage = script.slice(script.indexOf('if want_check save_document; then'));
+  const wait = stage.indexOf('wait_for_obstruction "$save_ref"');
+  const shot = stage.indexOf('shot save-dialog');
+  assert.ok(wait >= 0, 'the save_document stage must wait for the obstruction before photographing it');
+  assert.ok(shot > wait, 'the wait must come before the capture it is waiting for');
+  assert.match(stage, /after \$\{OBSTRUCTION_POLLS_USED\} polls over \$\(\(OBSTRUCTION_POLLS_USED \* OBSTRUCTION_POLL_SECONDS\)\) s/,
+    'the byte-identical verdict must name the polls and the seconds it waited');
+});

@@ -26,6 +26,33 @@ if (files.length === 0) {
 const env = { ...process.env };
 delete env.NODE_TEST_CONTEXT;
 
+// POISON WHAT WE FREE, FOR EVERY FILE, NOT ONLY THE ONES THAT ASKED FOR IT. MALLOC_PERTURB_ makes
+// glibc overwrite a block with a byte pattern when it is freed, so a use-after-free READ returns
+// garbage instead of the value that used to be there. Every fixture in this suite asserts its
+// program's own printed answer beside the leak slope, so with the pattern set a stale read stops
+// being invisible and becomes a wrong number in a test that was already checking.
+//
+// It is weaker than AddressSanitizer and the limits are worth stating: only blocks libc owns (a Ruu
+// block carved from its own arena is invisible), and it catches a read after a FREE, not a read
+// after the block was reused. It needs no compiler and no instrumentation, which is why it runs
+// here and ASAN does not - zig 0.17.1 ships no ASAN runtime and this box has no clang.
+//
+// A file that wants its own value still wins: an explicit MALLOC_PERTURB_ in the environment is
+// left alone, and `RUU_NO_PERTURB=1` turns it off for a bisect.
+if (!env.MALLOC_PERTURB_ && process.env.RUU_NO_PERTURB !== '1') env.MALLOC_PERTURB_ = '165';
+
+// A PER-TEST CEILING, sized from the slowest single file on record rather than from a round number.
+// tools/test-lane-weights.json has tests/conformance-sweep.test.js at 623.0 s, so three times that is
+// 1,869 s: three rather than two because a shared runner's variance on a 623 s file is not small, and
+// a ceiling that fires on a working file is the class of red this project spent a day removing. The
+// point is that a test which hangs now fails by name instead of being killed with the whole job.
+const TEST_TIMEOUT_MS = 1869000;
+if (!nodeFlags.some((f) => f.startsWith('--test-timeout'))) {
+  nodeFlags.push(`--test-timeout=${TEST_TIMEOUT_MS}`);
+}
+console.log(`RUU-RUN: ${files.length} files asked, ceiling ${TEST_TIMEOUT_MS / 1000}s per test`);
+for (const f of files) console.log(`RUU-RUN: start ${f}`);
+
 const child = spawn(process.execPath, ['--test', '--test-concurrency=1', ...nodeFlags, ...files], {
   stdio: ['inherit', 'pipe', 'inherit'],
   env,
@@ -40,13 +67,14 @@ child.on('close', (code, signal) => {
   const fails = tail.match(/^# fail (\d+)$/m);
   const complete = code === 0 && tests !== null && fails !== null && fails[1] === '0';
   if (complete) {
-    process.stdout.write(`RUU-RUN: COMPLETE - ${tests[1]} tests, 0 fail\n`);
+    process.stdout.write(`RUU-RUN: COMPLETE - ${tests[1]} tests, 0 fail, ${files.length} files asked\n`);
     process.exit(0);
   }
   const why = signal ? `killed by ${signal}` : `exit ${code}`;
   process.stdout.write(
     `RUU-RUN: INCOMPLETE - ${why}; ${tests ? `${tests[1]} tests` : 'no summary line'}, ` +
-      `${fails ? `${fails[1]} fail` : 'no fail line'}. Nothing above this line is a pass.\n`,
+      `${fails ? `${fails[1]} fail` : 'no fail line'}, ${files.length} files asked. ` +
+      `Nothing above this line is a pass.\n`,
   );
   process.exit(1);
 });

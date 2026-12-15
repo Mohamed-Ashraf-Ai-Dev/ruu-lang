@@ -1,0 +1,17 @@
+// The compressed bytes themselves, as hex: the proof that miniz produces the same output on every
+// backend (MINIZ_NO_TIME is what makes a gzip header carry no clock). tests/zip.test.js runs this
+// on llvm and wasm and requires the two outputs to be equal, character for character.
+import zip;
+
+fn main() -> Result<()> {
+  let text = binary::from_utf8("the quick brown fox jumps over the lazy dog, 0123456789\n");
+  print("gz6 " + binary::hex_encode(zip::gzip_level(text, 6)?));
+  print("gz9 " + binary::hex_encode(zip::gzip_level(text, 9)?));
+  print("zlib6 " + binary::hex_encode(zip::zlib(text)?));
+  print("raw6 " + binary::hex_encode(zip::deflate(text)?));
+  let w = zip::archive()?;
+  w.add_text("a.txt", "alpha\n")?;
+  w.add("b.bin", binary::from_utf8("beta beta beta\n"))?;
+  print("zip " + binary::hex_encode(w.finish()?));
+  return core::ok(());
+}

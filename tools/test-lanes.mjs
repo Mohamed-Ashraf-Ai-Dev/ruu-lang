@@ -23,10 +23,12 @@ const TEST_DIR = join(ROOT, 'tests');
 const WEIGHTS_FILE = join(ROOT, 'tools', 'test-lane-weights.json');
 
 // Files that have a job of their own, matched on the exact basename: bridge_jvm runs in `bridge
-// harness (jvm)` and std_differential in `std differential 1 of 3`. Matching the exact name rather
+// harness (jvm)`, std_differential in `std differential 1 of 3`, and kitfont_device in `kitfont
+// device artifact (node 22)`, which builds the APK that suite reads and hands it over in RUU_APK,
+// and sdl in `sdl3 archive (node 22)`, which builds the vendored SDL3 archive that suite links. Matching the exact name rather
 // than a substring is deliberate: a new file whose name merely contains one of these would run here
 // instead of being silently excluded from every job.
-const OWN_JOB = new Set(['bridge_jvm.test.js', 'std_differential.test.js']);
+const OWN_JOB = new Set(['bridge_jvm.test.js', 'std_differential.test.js', 'kitfont_device.test.js', 'sdl.test.js']);
 
 function flag(name, fallback = undefined) {
   const i = process.argv.indexOf(`--${name}`);
@@ -35,9 +37,23 @@ function flag(name, fallback = undefined) {
   return v === undefined || v.startsWith('--') ? true : v;
 }
 
-function fail(message) {
-  console.error(`test-lanes: ${message}`);
+function fail(message, annotate = false) {
+  console.error(`${annotate ? '::error::' : ''}test-lanes: ${message}`);
   process.exit(1);
+}
+
+// A records directory that is not there, or that holds no record, is NOT a failing test: the lane
+// step never wrote one, so nothing was measured. A job that concludes the way a failing test does
+// sends the next person to read a log that does not exist and tells the history a test failed when no
+// test ran, so this path says which path is missing and says plainly that nothing ran.
+function failNoRecords(dir, detail) {
+  fail(
+    `no lane records under ${dir}${detail ? ` (${detail})` : ''}, so NO TEST RAN in this job. ` +
+      'This is not a failing test: either the lanes wrote no record, or --records points somewhere ' +
+      'other than where they wrote. Each lane writes <dir>/lane-<n>.json and the union check reads ' +
+      'only that directory.',
+    true,
+  );
 }
 
 function pool() {
@@ -137,6 +153,9 @@ function counts() {
   if (!tap || tap === true) fail('--counts needs a TAP path');
   if (!filesFile || filesFile === true) fail('--files needs the path of the list this lane ran');
   if (!out || out === true) fail('--out needs a path to write the record to');
+  if (!existsSync(filesFile)) {
+    fail(`the list of files this lane ran is not at ${filesFile}, so these counts cannot say what ran. That is not a failing test: the step that lists the lane did not write that file.`, true);
+  }
   const files = readFileSync(filesFile, 'utf8').split('\n').map((s) => s.trim()).filter(Boolean);
   const c = tapCounts(tap);
   const record = { lane, lanes: n, files, tests: c.tests, pass: c.pass, fail: c.fail, skipped: c.skipped, complete: c.complete, why: c.why };
@@ -146,7 +165,13 @@ function counts() {
 }
 
 function recordFiles(dir, acc = []) {
-  for (const entry of readdirSync(dir)) {
+  let entries;
+  try {
+    entries = readdirSync(dir);
+  } catch (e) {
+    failNoRecords(dir, e.code || e.message);
+  }
+  for (const entry of entries) {
     const p = join(dir, entry);
     if (statSync(p).isDirectory()) recordFiles(p, acc);
     else if (entry.endsWith('.json')) acc.push(p);
@@ -158,9 +183,12 @@ function check() {
   const dir = flag('records');
   const n = laneCount();
   if (!dir || dir === true) fail('--check needs --records DIR');
+  if (!existsSync(dir)) failNoRecords(dir, 'the directory does not exist');
   const w = weights();
   const { bins, files } = partition(n, w);
-  const records = recordFiles(dir).map((p) => {
+  const recordPaths = recordFiles(dir);
+  if (recordPaths.length === 0) failNoRecords(dir, 'the directory exists but holds no .json record');
+  const records = recordPaths.map((p) => {
     try {
       return JSON.parse(readFileSync(p, 'utf8'));
     } catch (e) {

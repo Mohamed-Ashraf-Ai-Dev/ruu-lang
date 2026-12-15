@@ -138,7 +138,7 @@ a clean tree at the tip; the bundle's sha256 is recorded wherever the bundle is 
 reading this from a clone, you already have the branch, and `git log --oneline -1` should say
 `5a5b3a1`.
 
-## 5. Two settings a total is wrong without
+## 5. Two settings a total is wrong without, and the artifact it came from
 
 **`MALLOC_PERTURB_=165` on every run.** Without it the allocator's reuse pattern changes which
 blocks a program frees, and the same binary gives different live totals between runs. Every figure
@@ -153,6 +153,14 @@ the `mtrack_live` totals before believing either.
 Two more that the same runs need: symbols in the binary (`RUU_KEEP_SYMS=1`) or the site tracker
 prints addresses with no names, and ASLR off (`setarch $(uname -m) -R`) or one allocation site
 hashes differently between two runs and appears twice.
+
+**The artifact you measured, kept where it was produced.** A figure is a claim about one tree and one
+fixture. If the artifact cannot be produced again - from a ref, a blob id, or a re-sent copy - the
+figure is a quotation of someone else's measurement, not a measurement, and it cannot be re-derived
+when a later change makes it matter. A path handed across a lane boundary names a file in the other
+lane's filesystem, not yours, and a scratch directory such as `/downloads` does not survive a
+restart, so an artifact referred to by path can be gone by the time it is read. Send the file, or name
+the ref and the blob so it can be reconstructed, and say which of the two the figure came from.
 
 ## 6. What these figures do and do not claim
 

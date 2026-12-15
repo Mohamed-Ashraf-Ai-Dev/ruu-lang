@@ -42,6 +42,40 @@ SHOTS=${SHOTS_DIR:-shots}
 mkdir -p "$SHOTS"
 FAILED=0
 
+# WHICH STAGES RUN. Unset means every stage, which is what the emulator workflow wants. A comma
+# list (EMU_ONLY=arabic) runs only those, so one stage can gate a pull request without paying for
+# the other eleven - the arabic stage is 9 seconds of device time, and the job around it is an AVD,
+# a boot and one APK build.
+EMU_ONLY="${EMU_ONLY:-}"
+emu_wants() {                      # emu_wants <stage> -> 0 if this run should run it
+  [ -z "$EMU_ONLY" ] && return 0
+  case ",$EMU_ONLY," in *",$1,"*) return 0 ;; esac
+  return 1
+}
+
+# EVERY STAGE GOES THROUGH HERE, so the run can say at the end which stages ran, which were
+# skipped and which failed, instead of leaving that to be reconstructed from a 900-line log. A
+# stage counts as failed when it returns non-zero OR sets FAILED=1, because both happen in this
+# file and only one of them is visible in an exit status.
+RAN_STAGES=""
+SKIPPED_STAGES=""
+FAILED_STAGES=""
+emu_stage() {                      # emu_stage <name> <command...>
+  local name="$1"; shift
+  if ! emu_wants "$name"; then
+    SKIPPED_STAGES="$SKIPPED_STAGES $name"
+    return 0
+  fi
+  local before="$FAILED"
+  local st=0
+  "$@" || st=$?
+  RAN_STAGES="$RAN_STAGES $name"
+  if [ "$st" -ne 0 ] || [ "$FAILED" != "$before" ]; then
+    FAILED_STAGES="$FAILED_STAGES $name"
+  fi
+  return 0
+}
+
 # WHICH APK A STAGE RUNS. The package is the name the stage installs and launches, so the file is
 # the one the build wrote for that package. Nothing here matches a fragment of a file name: a
 # fragment is a copy of a name, and a copy drifts. ccabdbcb renamed dev.ruu.img0 to dev.ruu.image
@@ -61,12 +95,15 @@ apk_package() {                    # apk_package <file> -> the package its manif
 
 apk_for() {                        # apk_for <package> -> path, or nothing
   local pkg=$1 apk a
-  for apk in "out/$pkg-debug.apk" "out/$pkg.apk" out/"$pkg"-*.apk; do
+  # out/app is where a REQUESTED app is built (the workflow builds it there so it cannot collide
+  # with a demo's APK), so it is searched with the same patterns as out/.
+  for apk in "out/$pkg-debug.apk" "out/$pkg.apk" out/"$pkg"-*.apk \
+             "out/app/$pkg-debug.apk" "out/app/$pkg.apk" out/app/"$pkg"-*.apk; do
     [ -f "$apk" ] && { printf '%s\n' "$apk"; return 0; }
   done
   # The build may name the file something this file cannot predict. Ask the APKs which package
   # they carry instead of trusting their names.
-  for a in out/*.apk; do
+  for a in out/*.apk out/app/*.apk; do
     [ -f "$a" ] || continue
     if [ "$(apk_package "$a")" = "$pkg" ]; then printf '%s\n' "$a"; return 0; fi
   done
@@ -357,8 +394,8 @@ run_app() {
   cp -f "$SHOTS/$pre-3-tapped.png" "$SHOTS/$pre-final.png" 2>/dev/null || true
 }
 
-run_app dev.ruu.kitdemo kit 90
-run_app dev.ruu.gpu2 gpu 90
+emu_stage kit run_app dev.ruu.kitdemo kit 90
+emu_stage gpu run_app dev.ruu.gpu2 gpu 90
 
 # IMAGE AND SOUND, ON THE DEVICE. Both are plain apps: built without --report-gate they open
 # straight into their program, so there is no menu to check and no stage to start with an extra.
@@ -440,8 +477,8 @@ sound_stage() {
   adb shell am force-stop dev.ruu.snd0 >/dev/null 2>&1 || true
 }
 
-image_stage
-sound_stage
+emu_stage image image_stage
+emu_stage sound sound_stage
 
 # SQLite round trip on the device. The Android archive is compiled freestanding against a
 # hand-written bionic ABI shim, and a wrong struct stat layout there once made every fstat()
@@ -479,7 +516,7 @@ sqlite_stage() {
   adb shell am force-stop dev.ruu.sqlite >/dev/null 2>&1 || true
 }
 
-sqlite_stage
+emu_stage sqlite sqlite_stage
 
 # SYSTEM FONT ACCESS, ON THE DEVICE. The CJK fallback plan reads /system/fonts instead of bundling
 # an 18.7 MB collection, which rests on one claim: an app uid may stat and read those files. The
@@ -496,7 +533,7 @@ fontprobe_stage() {
   return "$st"
 }
 
-fontprobe_stage
+emu_stage fontprobe fontprobe_stage
 
 # The wrapper's own log: files/crashlog.txt through run-as, plus logcat tag ruu. Either can carry a line.
 wrapper_log() { # <pkg>
@@ -599,7 +636,7 @@ arabic_stage() {
   return 0
 }
 
-arabic_stage || true
+emu_stage arabic arabic_stage
 
 # THE MENU, ON THE DEVICE. Autorun skips the report gate on purpose, so nothing above proves the
 # three buttons are on screen: the layout once put "Run the program" at bounds [0,0][0,0] - present
@@ -668,8 +705,8 @@ menu_stage() {
   return $ok
 }
 
-menu_stage dev.ruu.kitdemo kit || true
-menu_stage dev.ruu.gpu2 gpu || true
+emu_stage menu-kit menu_stage dev.ruu.kitdemo kit
+emu_stage menu-gpu menu_stage dev.ruu.gpu2 gpu
 
 # A TAP AT A BUTTON'S EXACT CENTRE MUST START ITS STAGE. A device owner reported that every gate button
 # only worked when tapped above it, a constant vertical offset. The dump gives each button's bounds; this
@@ -726,7 +763,7 @@ gate_tap_stage() { # <pkg> <tag>
   gate_centre_tap "$1" "$2-run" "Run the program" "tap: run program" || true
   adb shell am force-stop "$1" >/dev/null 2>&1 || true
 }
-gate_tap_stage dev.ruu.kitdemo kit
+emu_stage gatetap gate_tap_stage dev.ruu.kitdemo kit
 
 # LAST, because it reboots the device: a stage that restarts the emulator must not sit in the
 # middle of stages that assume a clean one. The screenshots above are taken first for that reason.
@@ -743,7 +780,68 @@ alarm_stage() {
   return "$st"
 }
 
-alarm_stage
+emu_stage alarm alarm_stage
+
+# THE REQUESTED APP. Every other stage in this file is about one named demo; this one is about
+# whatever app the workflow was asked for, which is the question "what does this app look like on a
+# device" that comes back every time a screen is called cheap. The package arrives as
+# RUU_APP_PACKAGE and empty means nothing was requested, in which case this stage does not run and
+# the run is the run it always was.
+#
+# IT FAILS LOUDLY AND IN THREE PLACES: no package, an app that is not running when the picture is
+# taken, and a picture that is not a usable PNG. The last one is tools/png_ok.py, which reads the
+# bytes - a zero-byte file and a frame of solid black both mean the app did not draw, and a check
+# that only looks for the path passes on both.
+app_stage() {
+  local pkg="${RUU_APP_PACKAGE:-}"
+  if [ -z "$pkg" ]; then
+    echo "::error::the app stage ran with no RUU_APP_PACKAGE, so there is no package to install"
+    return 1
+  fi
+  local apk
+  apk=$(apk_or_fail app "$pkg") || return 1
+  install_strict "$apk" "$pkg" || return 1
+  launch "$pkg"
+  local pid
+  pid=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')
+  if [ -z "$pid" ]; then
+    echo "::error::$pkg is not running after launch, so a screenshot would show the launcher and not the app" | tee -a "$SHOTS/taps.txt"
+    dump_state "$pkg" app
+    return 1
+  fi
+  # The frame has to be on the screen before the capture: an app that has not drawn yet screenshots
+  # as a blank surface.
+  sleep "${RUU_APP_WAIT:-8}"
+  shoot "$pkg" app.png 0
+  if ! python3 tools/png_ok.py "$SHOTS/app.png"; then
+    echo "::error::no usable screenshot of $pkg (package $pkg, pid $pid): $SHOTS/app.png is missing, empty, unreadable or a solid frame" | tee -a "$SHOTS/taps.txt"
+    dump_state "$pkg" app-fail
+    return 1
+  fi
+  echo "app.png is a usable frame of $pkg (pid $pid)" | tee -a "$SHOTS/taps.txt"
+
+  # DID THE KIT PATH DRAW? A screen with text on it cannot say. Both failures below are failures:
+  # the line ABSENT means the app never built a device chain at all (the state before a migration),
+  # and the line with ok=false means a platform that ships Roboto and Noto Arabic resolved no face.
+  # The line goes into taps.txt with the picture, so the number and the frame are one artefact.
+  if [ "${RUU_REQUIRE_KITFACE:-false}" = "true" ]; then
+    local kitline
+    kitline=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'kitface ok=[^ ]* chain=[^ ]* rtl=[^ ]* face=[^ ]* rtlface=[^ ]* px=[^ ]*' | tail -1)
+    if [ -z "$kitline" ]; then
+      echo "::error::$pkg printed no kitface line: it never built a device font chain, so the kit text path was not exercised" | tee -a "$SHOTS/taps.txt"
+      return 1
+    fi
+    echo "kitface: $kitline" | tee -a "$SHOTS/taps.txt"
+    case "$kitline" in
+      *"ok=true"*) ;;
+      *) echo "::error::$pkg resolved no device face ($kitline): this image ships faces, so a fallback here is a failed run" | tee -a "$SHOTS/taps.txt"
+         return 1 ;;
+    esac
+  fi
+  return 0
+}
+
+if [ -n "${RUU_APP_PACKAGE:-}" ]; then emu_stage app app_stage; fi
 
 cp -f "$SHOTS/kit-3-tapped.png" "$SHOTS/kit.png" 2>/dev/null || true
 cp -f "$SHOTS/gpu-3-tapped.png" "$SHOTS/gpu.png" 2>/dev/null || true
@@ -752,6 +850,7 @@ ls -l "$SHOTS"
 # A missing or tiny screenshot means the app never drew: say so loudly, but do not fail the
 # step, because the artifact is still worth having.
 for p in kit gpu image; do
+  emu_wants "$p" || continue
   sz=$(stat -c %s "$SHOTS/$p.png" 2>/dev/null || echo 0)
   echo "$p.png: $sz bytes"
   if [ "$sz" -lt 10000 ]; then
@@ -759,6 +858,22 @@ for p in kit gpu image; do
     FAILED=1
   fi
 done
+# WHAT THIS RUN DID, in one place, before the exit status is decided. A stage line reading
+# `emu_stage arabic arabic_stage` cannot fail the script by its own status; the failure is recorded
+# here and this script exits 1 on it. That distinction used to live only in a comment beside a
+# `|| true`, and a `|| true` that is load-bearing for later stages reads as "cannot fail".
+code=0
+if [ "$FAILED" != "0" ]; then code=1; fi
+echo ""
+echo "== emu.sh contract"
+echo "   EMU_ONLY: ${EMU_ONLY:-<unset: every stage runs>}"
+echo "   stages run:${RAN_STAGES:- none}"
+echo "   stages skipped:${SKIPPED_STAGES:- none}"
+echo "   stages failed:${FAILED_STAGES:- none}"
+echo "   exit code: $code"
+echo "   a failed stage sets FAILED=1 and this is the status the job sees; no stage is retried here"
+echo "== end emu.sh contract"
+
 if [ "$FAILED" != "0" ]; then
   echo "::error::the emulator run did not show the scene; see $SHOTS/*-dump.txt" | tee -a "$SHOTS/taps.txt"
   exit 1

@@ -118,8 +118,10 @@ fn main() {
       none => { }
     }
 
-    // Pointer events, and the multi-pointer count the gesture helpers see.
-    let evs = touch::poll();
+    // Pointer events, and the multi-pointer count the gesture helpers see. `poll` is called for
+    // its side effect (it advances the touch state the helpers read), so the value is discarded
+    // on purpose rather than bound and never read.
+    let _ = touch::poll();
     let ps = touch::pointers();
     let n = touch::count();
     if n > max_ptrs {

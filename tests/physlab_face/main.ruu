@@ -1,0 +1,62 @@
+// Does physlab's new text path draw at all? On a host there is no /system/fonts, so the app's own
+// build_device resolves no face and physlab::txt falls back to the 5x7 bitmap font - which is
+// exactly why a host frame cannot prove a face was drawn. This probe hands physlab a real face
+// directly (set_face), draws the same scene twice, and prints how many pixels changed: the number
+// that separates "the outline path drew ink" from "the outline path silently drew nothing".
+import gfx;
+import ttf;
+import physlab;
+import font_plex;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn ink(c: &gfx::Canvas, bg: uint32) -> int64 {
+  var n: int64 = 0;
+  var y: int32 = 0;
+  while y < c.h {
+    var x: int32 = 0;
+    while x < c.w {
+      if gfx::px_get(c, x, y) != bg { n += 1; }
+      x += 1;
+    }
+    y += 1;
+  }
+  return n;
+}
+
+fn main() {
+  let face = load(font_plex::font_b64());
+  print("face ok=" + to_string(face.ok));
+  var app = physlab::new_app();
+  let bg = gfx::rgba(10, 10, 14, 255);
+
+  // A: the background alone, nothing drawn
+  var a = gfx::new_canvas(360, 640);
+  gfx::fill_rect(&mut a, 0, 0, 360, 640, bg);
+  let pa = gfx::ppm(&a);
+
+  // B: the scene with the bitmap fallback (no face set)
+  var b = gfx::new_canvas(360, 640);
+  gfx::fill_rect(&mut b, 0, 0, 360, 640, bg);
+  physlab::draw(&app, &mut b);
+  let pb = gfx::ppm(&b);
+
+  // C: the same scene with a real face
+  physlab::set_face(face);
+  var cc = gfx::new_canvas(360, 640);
+  gfx::fill_rect(&mut cc, 0, 0, 360, 640, bg);
+  physlab::draw(&app, &mut cc);
+  let pc = gfx::ppm(&cc);
+
+  print("A==B (did the bitmap scene draw anything)=" + to_string(pa == pb));
+  print("B==C (does the face change the frame)=" + to_string(pb == pc));
+  print("lengths A=" + to_string(len(pa)) + " B=" + to_string(len(pb)) + " C=" + to_string(len(pc)));
+}

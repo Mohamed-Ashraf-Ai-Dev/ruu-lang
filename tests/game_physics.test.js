@@ -12,12 +12,20 @@ import { ROOT, RUU, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
 const dir = tmp();
 test.after(() => clean(dir));
 const P = (n) => join(ROOT, 'tests', 'game', n);
-const PROGS = ['physics_world.ruu', 'physics_joints.ruu', 'physics_timestep.ruu'];
+const PROGS = ['physics_world.ruu', 'physics_joints.ruu', 'physics_timestep.ruu', 'physics_raycast.ruu'];
 // The limit for the long js fixtures below, passed both to the test and to the child that runs it:
 // _fourway.js kills a child at 180 s unless told otherwise, so a test that only declared 240 s
 // would still be killed at 180 s.
 const LONG = 240000;
 const skipNative = (backend) => backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set';
+
+test('physics_save_sleep_ref.ruu: a restored sleeping stack stays asleep (js)', { timeout: LONG }, () => {
+  const got = built(P('physics_save_sleep_ref.ruu'), 'js', dir, LONG);
+  assert.ok(!got.buildFailed, got.err);
+  assert.equal(got.status, 0, got.err);
+  assert.match(got.out, /^FAILS 0$/m, got.out);
+  assert.match(got.out, /^PASS sleeping stack survives save\/load\/resume: before 4 after first step 4 exact sleep references true$/m, got.out);
+});
 
 for (const prog of PROGS) {
   test(`${prog}: every check passes (interpreter)`, () => {
@@ -41,7 +49,9 @@ for (const prog of PROGS) {
 }
 
 // physics_stack.ruu asserts the stacking thresholds measured on this build: six and ten boxes hold
-// at both 10/4 and 16/8, and so does sixteen (it used to topple at 10/4 with the top box 1.57 rad
+// at both 10/4 and 16/8, and sixteen holds at 16/4 and 16/8 but not at 10/4 - at the default budget
+// its top box slides 0.0670 against the 0.05 bar, so that row asks for the velocity budget sixteen
+// boxes need rather than for a wider bar (it used to topple at 10/4 outright, top box 1.57 rad
 // over and 12.84 slid). Twenty and twenty-four used to be thrown out of the world at BOTH counts,
 // 85 to 206 units away; they now stay inside it, 9.97 and 13.95 from the origin, and sleep.
 //
@@ -91,18 +101,16 @@ test('physics_sleep_10x10.ruu: the 100-body 10-tall grid sleeps within 300 steps
 // top-down ids, a fixed LCG shuffle with seed 12345, and that shuffle reversed) must reach sleep at
 // the DEFAULT 10/4. A player does not choose the order they drop boxes in, so an engine whose resting
 // behaviour depends on construction order is wrong whichever order happens to be the good one.
-// With adaptive per-island iterations bottom-up and top-down both sleep and the shuffle and the
-// reversed shuffle still end with 40 bodies awake (linear speed 0.0365 and 0.0071, below the 0.05
-// threshold, so the angular residual is what keeps the island awake and the cap is being hit), so
-// this test pins 2 PASS / 2 FAIL / FAILS 2. When the engine becomes order-insensitive the count
-// becomes 0 and this test goes red until the record is updated.
-test('physics_order.ruu: the same stack sleeps whatever order it was built in (defect recorded)', { timeout: LONG }, () => {
+// The old two-of-four record was the defect: overlap alone kept waking the shuffled stacks.
+// With the relative-motion wake rule, all four orders sleep all 40 boxes. A return to two-of-four
+// must fail this test instead of passing as an expected defect.
+test('physics_order.ruu: the same stack sleeps in all four build orders (js)', { timeout: LONG }, () => {
   const got = built(P('physics_order.ruu'), 'js', dir, LONG);
   assert.ok(!got.buildFailed, got.err);
   assert.equal(got.status, 0, got.err);
-  assert.equal((got.out.match(/^PASS /gm) || []).length, 2, got.out);
-  assert.equal((got.out.match(/^FAIL /gm) || []).length, 2, got.out);
-  assert.match(got.out, /^FAILS 2$/m, got.out);
+  assert.equal((got.out.match(/^PASS .* awake 0 asleep 40$/gm) || []).length, 4, got.out);
+  assert.ok(!/^FAIL /m.test(got.out), got.out);
+  assert.match(got.out, /^FAILS 0$/m, got.out);
 });
 
 // physics_spin_tunnel.ruu records a tunnelling defect with its controls in the same scene: a
@@ -151,6 +159,73 @@ function bench(backend, n, steps) {
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   return { out: r.stdout, err: r.stderr, status: r.status, ms };
 }
+
+// The character controller's ground probe enables the scripted jump. The downward pick at frame
+// 200 must select the named top box and the resulting impulse must change its velocity. Neither
+// behavior depends on the scene's coordinates, numeric body IDs, or exact contact counts.
+// Scope: the interpreter and js only. This file imports gl, so wasm builds but its node host has no
+// gl_canvas and the run dies before main, and llvm refuses the extern JS functions outright - both
+// measured here, and neither is caused by the query. The four-backend claim lives in
+// physics_raycast.ruu, which imports nothing.
+test('physics_play.ruu: the ground probe and the pick ray drive the headless demo (interpreter and js)', { timeout: LONG }, () => {
+  const args = ['--cap=args', '--', '--headless', '300'];
+  const want = spawnSync(process.execPath, [RUU, 'run', join(ROOT, 'examples', 'game', 'physics_play.ruu'), ...args], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(want.status, 0, want.stderr);
+  assert.match(want.stdout, /^jump supported true rose true upward true$/m, want.stdout);
+  assert.match(want.stdout, /^poke stack top true upward face true impulse moved true$/m, want.stdout);
+  assert.match(want.stdout, /^final bodies [0-9]+ dropped 6 peak_contacts [0-9]+ sleeping [0-9]+ nonfinite 0$/m, want.stdout);
+
+  const out = join(dir, 'play-headless');
+  const b = spawnSync(process.execPath, [RUU, 'build', '--backend=js', '--cap=args', `--out=${out}`, join(ROOT, 'examples', 'game', 'physics_play.ruu')], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(b.status, 0, b.stderr);
+  const got = spawnSync(process.execPath, [join(out, 'program.mjs'), '--headless', '300'], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(got.status, 0, got.stderr);
+  assert.equal(got.stdout, want.stdout, 'the js build and the interpreter disagree on the headless demo');
+});
+
+// The top-down room: no gravity, a motorised revolute door, three pickups collected by
+// overlaps_circle and an aim ray by raycast_except. Exact lines, because they are the whole
+// demonstration: three picks at three frames, the door driven to its limit, the aim on the divider,
+// and one contact once the player has nothing left to collect and walks into the wall.
+test('physics_topdown.ruu: pickups by overlap, a motorised door, the aim ray (interpreter and js)', { timeout: LONG }, () => {
+  const args = ['--cap=args', '--', '--headless', '300'];
+  const want = spawnSync(process.execPath, [RUU, 'run', join(ROOT, 'examples', 'game', 'physics_topdown.ruu'), ...args], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(want.status, 0, want.stderr);
+  assert.match(want.stdout, /^picked 1 at frame 12$/m, want.stdout);
+  assert.match(want.stdout, /^picked 3 at frame 75$/m, want.stdout);
+  assert.match(want.stdout, /^frame 120 bodies 8 contacts 1 player 341\.0,307\.2927033921706 collected 3 door 1\.2$/m, want.stdout);
+  assert.match(want.stdout, /^aim body 5 point 355\.0,307\.2927033921706 normal -1\.0,0\.0 fraction 0\.007$/m, want.stdout);
+  assert.match(want.stdout, /^final bodies 8 collected 3 door 1\.2 peak_contacts 1$/m, want.stdout);
+
+  const out = join(dir, 'topdown-headless');
+  const b = spawnSync(process.execPath, [RUU, 'build', '--backend=js', '--cap=args', `--out=${out}`, join(ROOT, 'examples', 'game', 'physics_topdown.ruu')], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(b.status, 0, b.stderr);
+  const got = spawnSync(process.execPath, [join(out, 'program.mjs'), '--headless', '300'], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(got.status, 0, got.stderr);
+  assert.equal(got.stdout, want.stdout, 'the js build and the interpreter disagree on the headless demo');
+});
+
+// The platformer demo draws a ramp, so its own run has to say the character walked up it. The room
+// builds the ramp as a 200 x 20 box at (230,405) rotated -0.35 rad: its surface rises
+// 200 * sin(0.35) = 68.58 units from foot to top. The headless run walks the character right from
+// x 83, and over the 71 frames its centre is inside the ramp's span it is grounded on every one of
+// them and rises 66.68 units, from y 415.82 to y 349.14 - the whole climb, and the difference from
+// 68.58 is the part of the span the centre never occupies. A ramp drawn and never measured is a
+// picture of a ramp.
+test('physics_platform.ruu: the demo walks up the ramp it draws (interpreter and js)', { timeout: LONG }, () => {
+  const args = ['--cap=args', '--', '--headless', '240'];
+  const want = spawnSync(process.execPath, [RUU, 'run', join(ROOT, 'examples', 'game', 'physics_platform.ruu'), ...args], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(want.status, 0, want.stderr);
+  assert.match(want.stdout, /^ramp frames 71 grounded 71 climbed 66\.67653062910097 from y 415\.81835461928983 to y 349\.14182399018887$/m, want.stdout);
+  assert.match(want.stdout, /^final x 487\.9999 y 417\.9999 grounded frames 178 of 240 dash wall 12$/m, want.stdout);
+
+  const out = join(dir, 'platform-headless');
+  const b = spawnSync(process.execPath, [RUU, 'build', '--backend=js', '--cap=args', `--out=${out}`, join(ROOT, 'examples', 'game', 'physics_platform.ruu')], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(b.status, 0, b.stderr);
+  const got = spawnSync(process.execPath, [join(out, 'program.mjs'), '--headless', '240'], { encoding: 'utf8', cwd: ROOT, timeout: LONG });
+  assert.equal(got.status, 0, got.stderr);
+  assert.equal(got.stdout, want.stdout, 'the js build and the interpreter disagree on the headless demo');
+});
 
 test('bench: cost per step on the js backend', () => {
   for (const n of [50, 100]) {

@@ -1,0 +1,19 @@
+struct Box { v: Vec<int64> }
+fn main() {
+  var i: int64 = 0;
+  var last: int64 = 0;
+  while i < 2000 {
+    var b = Box { v: Vec::new() };
+    var a1: Vec<int64> = Vec::new();
+    var k1: int64 = 0;
+    while k1 < 4 { a1.push(i); k1 += 1; }
+    b.v = a1;
+    var a2: Vec<int64> = Vec::new();
+    var k2: int64 = 0;
+    while k2 < 4 { a2.push(i); k2 += 1; }
+    b.v = a2;
+    last = b.v.len() as int64;
+    i += 1;
+  }
+  print(to_string(last));
+}

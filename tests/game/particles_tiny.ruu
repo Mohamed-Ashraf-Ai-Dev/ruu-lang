@@ -20,10 +20,10 @@ fn main() {
     i += 1;
   }
   print("bad " + to_string(bad));
-  let u2 = particles::update(&mut s, 0.5, 0.0, 0.0);
+  let _u2 = particles::update(&mut s, 0.5, 0.0, 0.0);
   print("after update count " + to_string(particles::count(&s)));
   // a life just inside the (tiny, large) range
   let e2 = particles::emit(&mut s, 0.0, 0.0, 0.0, 0.0, 1.0e6, 1.0, 3.0);
-  let u3 = particles::update(&mut s, 1.0, 0.0, 0.0);
+  let _u3 = particles::update(&mut s, 1.0, 0.0, 0.0);
   print("long " + to_string(e2) + " frac " + to_string(particles::life_frac(&s, 0)) + " size " + to_string(particles::size(&s, 0)));
 }
