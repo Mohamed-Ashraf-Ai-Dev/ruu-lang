@@ -8545,7 +8545,6 @@ class FnGen {
         // uses, so a skipped free can only ever leak.
         if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
         if (s.jsonFreeAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, jsonFree: true });
-        if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
         // `bytes` as well as `string`: both are one heap block this binding owns, and the reads-only
         // proof above is what decides whether anything else can still name it. A bytes local was
         // never freed at all, so every fs::read_bytes in a loop leaked its payload.
