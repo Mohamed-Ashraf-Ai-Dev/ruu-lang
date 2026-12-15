@@ -1,0 +1,17 @@
+// The default is on the field the loop does not name, so nothing can fold the struct away: the
+// named field varies with the counter, and the accumulator proves the loop ran.
+struct S { pub s: string = "d", pub n: int32 }
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while (i < n) {
+    let x = S { n: i as int32 };
+    acc = acc + (len(x.s) as int64) + (x.n as int64);
+    i = i + 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}

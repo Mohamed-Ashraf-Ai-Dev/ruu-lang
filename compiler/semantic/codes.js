@@ -73,6 +73,8 @@ export const CODES = {
   E0234: 'impl with type parameters must target a generic struct or enum',
   E0235: 'a Result value is thrown away, so its failure would be silent',
   E0236: 'a condition is fixed by the source, so the body never runs or always runs',
+  E0237: 'struct field default value is not a constant literal',
+  E0238: 'a generic struct cannot have a field default',
 
   E0300: 'cannot mutate or borrow through a shared reference',
   E0301: "values containing 'secret' cannot be compared with '=='",
