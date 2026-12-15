@@ -1,15 +1,20 @@
 // A PAYLOAD-LESS enum local: `enum E { A, B }` with `let e: E = E::A` matched and dropped in a loop.
-// Measured 15 Dec on fix/free-list-union, host x86_64, llvm, mtrack_live built from this tree:
-//   n=2,000: LIVE total=2,007 bytes=20,226, acc 2000
-//   n=4,000: LIVE total=4,007 bytes=36,226, acc 4000
-//   slope 2,000 blocks / 16,000 B over 2,000 iterations = 1.00 block / 8.00 B per iteration LEAKED
-// (this header said 10.00 B per iteration before this commit; that came from a total whose flat base
-// was 6 bytes off and from not differencing the two sizes - the two-size slope is the number.)
-// The payload variant (enum_local_loop.ruu, `let e: E = E::A(i)`) is FLAT at 7 blocks / 4,226 B at
-// both sizes on the same branch. So the rule frees the box for an enum built by a constructor call and
-// not for a unit variant bound directly - a rule whose statement ("the box of ANY enum local") is wider
-// than its condition. The binding does not even reach the guard: instrumented at
-// `const enumTy = st.init?.ty ?? st.ty`, the build prints lines for a, n and i and nothing for e.
+// Measured 15 Dec on fix/free-list-union, host x86_64, llvm, mtrack_live built from this tree,
+// MALLOC_CHECK_=3 MALLOC_PERTURB_=170:
+//   BEFORE the fix below  n=2,000: LIVE total=2,007 bytes=20,226, acc 2000
+//                         n=4,000: LIVE total=4,007 bytes=36,226, acc 4000
+//                         slope 1.00 block / 8.00 B per iteration LEAKED
+//   AFTER  the fix below  7 blocks / 4,226 B FLAT at both sizes, acc 2000 and acc 4000, dfree fires=0
+// THE CAUSE, read from the IR and not from the guard. An earlier version of this header said the
+// binding never reaches the box-free rule. That was wrong, and the wrongness was `head -3` on a
+// five-line instrument: the rule fires on BOTH shapes (at the guard, enumTy is E for both,
+// isResult=false, readsOnly=true for both). What differed was the value the binding was bound to. For
+// `E::A` the emitter allocated an 8-byte box, then called `ruuh_clone_enum$3aE` on it and stored the
+// CLONE in the binding, so the rule freed the clone every iteration and the box the literal had just
+// allocated was stranded - 8 bytes an iteration. `E::A(i)` was never cloned, because a Call
+// construction is marked `$owned` by the takes pass and a unit-variant Path construction was not.
+// The fix is one line in enumConstruct: a construction allocates its box right here and nothing else
+// can reference it, so the value is the consumer's and maybeClone must not copy it.
 // RUN IT RIGHT - and what a run that never ran looks like.
 //   build  node bin/ruu.js build --cap=args tests/enum-box-free/enum_unit_variant_loop.ruu --backend=llvm --out=<dir>
 //          --cap=args IS REQUIRED. The program takes its iteration count from os::args(). Built without
