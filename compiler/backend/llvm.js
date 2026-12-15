@@ -161,6 +161,30 @@ function cloneDupFieldFrees(g, tyName, depth = 0) {
   return out;
 }
 
+// ONE FREE PER FIELD, AND A UNION RATHER THAN A CONCATENATION. Two rules can name the same field of one
+// binding - the block record's own list, the owned-copy list and the clone's list - and a concatenated
+// list frees that field once per entry: measured on this branch, the binding `w` in tests/kit/theme_rtl
+// came out with index 12 and index 13 twice and the program died "free(): double free detected in
+// tcache 2". A free list is a SET, so the merge is a union keyed by field index.
+//
+// IT RECURSES. Two entries at one index can both be a nested struct with their own sub-lists, and
+// keeping either one would drop the other's sub-fields - a double free turned into a leak, which no
+// slope would show. When both sides carry a sub-list the sub-lists merge by the same rule, so the
+// result frees every field exactly once and drops none.
+function mergeFieldFrees(a, b) {
+  const out = a.map((e) => (e.sub && e.sub.length ? { ...e, sub: [...e.sub] } : { ...e }));
+  for (const e of b) {
+    const i = out.findIndex((x) => x.index === e.index);
+    if (i < 0) { out.push(e.sub && e.sub.length ? { ...e, sub: [...e.sub] } : { ...e }); continue; }
+    const cur = out[i];
+    if (e.sub && e.sub.length) cur.sub = mergeFieldFrees(cur.sub ?? [], e.sub);
+    // A richer kind wins: an entry that walks into a block frees more than one that does not, and the
+    // two cannot disagree about the block itself - both name the same field.
+    if ((!cur.kind || cur.kind === 'string') && e.kind && e.kind !== 'string') cur.kind = e.kind;
+  }
+  return out;
+}
+
 // The LLVM type for a Ruu type in the subset, resolved or in syntax form.
 // proof and verified are held as byte blocks and print and compare as bytes do.
 const BYTES_LIKE = new Set(['bytes', 'proof', 'verified']);
@@ -8231,7 +8255,7 @@ class FnGen {
           // into the record that is already there; the block is freed once, by that record.
           const ownFields = ownedStructFieldFreesFromType(this.g, s.freeOwnedCopy, s.name, ownScope, bco);
           const already = this.frees().find((e) => e.name === s.name && Array.isArray(e.structFields));
-          if (already) already.structFields = [...already.structFields, ...ownFields];
+          if (already) already.structFields = mergeFieldFrees(already.structFields, ownFields);
           else this.frees().push({ name: s.name, structFields: ownFields, borrowCleared: true });
         }
         // The strings a shallow clone copied into this value are the binding's, and they are
@@ -8243,7 +8267,7 @@ class FnGen {
         // proof (freeOwnedCopy) has already certified; otherwise the copy leaks, as it did before.
         if (v.ownsClone && Array.isArray(v.cloneFieldFrees) && v.cloneFieldFrees.length && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) {
           const holder = this.frees().find((e) => e.name === s.name && Array.isArray(e.structFields));
-          if (holder) holder.structFields = [...holder.structFields, ...v.cloneFieldFrees];
+          if (holder) holder.structFields = mergeFieldFrees(holder.structFields, v.cloneFieldFrees);
         }
         // A tuple whose parts are all copies owns nothing but its own block, so the block is the
         // whole free. It is pushed before the string branch because a tuple is never a string.
