@@ -253,13 +253,15 @@ fn main() {
 
 It prints `1` and `a`, and exits 0: four bytes in, one byte out, nothing said.
 
-**What to do:** `string` is for text, so do not route binary data through a `string` result. A
-length out-parameter and a `bytes` buffer are both refused in an `extern "C"` declaration (see
-`bytes` does not cross to C above), so the shape that works is a handle: a C function that
-allocates the buffer and returns an `int64`, plus a getter that returns one `int64` per call, and
-the Ruu side assembles the `bytes` from those.
+**What to do:** a `-> string` result is a NUL-terminated read by contract, so keep binary data off that path. At this base there is no length-carrying return to use instead: an extern result is unit, a bool, a fixed-width integer, `float32` or `float64`, a `string`, or a struct with only scalar fields, and a struct of `{p: int64, n: int64}` gives Ruu a pointer it has no way to read. A length out-parameter and a `bytes` buffer are refused in an `extern "C"` declaration too (see "`bytes` does not cross to C" above). So a buffer that may contain a NUL has to be split on the C side into NUL-free pieces, or kept on the C side and fetched one piece at a time - and the shape that works is a handle: a C function that allocates the buffer and returns an `int64`, plus a getter that returns one `int64` per call, with the Ruu side assembling the `bytes` from those.
 
-**Status:** open defect, tracked as `todo-01M9QMJCXYGCQVYBGGGD4P7SQV`.
+**Status:** not a defect in the compiler: it is what a NUL-terminated read means, and the silence is
+the hazard rather than the cut. It was tracked as `todo-01M9QMJCXYGCQVYBGGGD4P7SQV`, and that item
+closed against a length-carrying return, `extern "C" fn f(len: &mut int64) -> owned bytes(len)`. That
+shape is not in this tree: `ruu check` refuses `owned bytes(len)` with `E0400`, and refuses
+`&mut int64` as an extern parameter with `E0901`. `tests/ffi_traps_documented.test.js` holds both
+refusals, so the day the shape lands this page and that test go red together. Until then this
+section describes the language as it is.
 
 ### 3. `binary::to_utf8` traps on one backend and not the other
 
@@ -301,26 +303,40 @@ on the gate, so this is the first of the four to go.
 
 ### 4. The Android toolchain ships no bionic headers
 
-`zig cc -target aarch64-linux-android` has no Android system headers, so a C library that includes
-any of them does not compile for the target:
+`zig cc -target aarch64-linux-android` has no Android system headers, so a C file that includes one
+does not compile for the target, with or without `-ffreestanding`:
 
 ```sh
-$ zig cc -target aarch64-linux-android -c hdr.c -o hdr.o
+$ zig cc -target aarch64-linux-android -ffreestanding -c hdr.c -o hdr.o
 ```
 
 ```text
 hdr.c:1:10: fatal error: 'stdio.h' file not found
 ```
 
-The runtime itself gets around this by declaring the few bionic functions it calls by hand
-(`malloc`, `memcpy`, `strlen`, `snprintf`, `__android_log_write` and the rest, listed in
-`docs/BACKENDS.md`). A library you want on Android has to do the same: declare the functions it uses
-in a header of its own, with no `#include` of a system header, and compile it with
-`-fno-sanitize=undefined` as the cross-compiling section below shows. There is no flag that adds the
-missing headers.
+That is the toolchain, not a flag. `-ffreestanding` changes the language rules and not the header
+search path, and there is no `android` entry under the toolchain's `lib/libc/include/`. Pointing
+`-isystem` at the toolchain's glibc headers does not work either: those headers fail inside
+`bits/types.h`, because they describe a different libc. `docs/C_ABI.md` carries the full measurement.
 
-**Status:** open, tracked as `todo-01M9QNW7N7DQJ8EX3NW513DK15`. The way out recorded there is one
-shared bionic declaration set for every library that wants Android, not a flag per library.
+The headers have to come from a directory, and this repo carries one set for every library that needs
+them: `compiler/backend/vendor/bionic/include`, 20 headers and 544 lines, covering `assert`, `ctype`,
+`dlfcn`, `errno`, `fcntl`, `inttypes`, `math`, `stdio`, `stdlib`, `string`, `sys/file`, `sys/ioctl`,
+`sys/mman`, `sys/param`, `sys/stat`, `sys/time`, `sys/types`, `time`, `unistd` and `utime`. The same
+file compiles against it with `-isystem compiler/backend/vendor/bionic/include` and
+`-fno-sanitize=undefined`; `tests/ffi_traps_documented.test.js` compiles a file that includes
+`stdio.h`, `stdlib.h` and `string.h` that way and asserts the object is written.
+
+Those are declarations, not a libc. Every symbol stays undefined in the object and the device's
+`libc.so` resolves it at load, so nothing is added to the APK. A header the set does not carry, or a
+structure layout bionic does not share (`struct stat` is the usual one), belongs in that set rather
+than in a private copy beside one library, and `compiler/backend/vendor/bionic/README.md` says the
+same. The runtime's own Android build compiles against it too.
+
+**What to do:** build the library with that `-isystem` line and link it as the cross-compiling
+section shows. Nothing here is a defect in Ruu: the toolchain limit holds at zig 0.17.1, and the gap
+it left for a library author was tracked as `todo-01M9QNW7N7DQJ8EX3NW513DK15`, which is closed
+because the shared set is what closes it.
 
 ## A library chosen at run time
 
@@ -341,9 +357,11 @@ fn main() {
 
 Two shapes exist, both up to six arguments (the register-argument count on x86-64 and AArch64):
 `int64` in and out, or `float64` in and out. Nothing checks the symbol's real signature against the
-call: a wrong shape is undefined behaviour, not a located error, which is why the namespace needs the
-`ffi` capability and `unsafe`. Use `extern "C"` with `--link` whenever the signature is known, which
-is nearly always.
+call: a wrong shape is undefined behaviour, not a located error. That is why the call has to sit in
+an `unsafe` block (`E0310`), and why a build that runs under a capability policy has to grant `ffi`:
+`--allow=fs.read` on its own refuses the program with `error[E-C001]: ... uses extern and needs the
+'ffi' capability, which it was not granted`, and a build with no policy at all allows everything.
+Use `extern "C"` with `--link` whenever the signature is known, which is nearly always.
 
 ## Cross-compiling
 
@@ -351,16 +369,19 @@ Build the C library for the target with the same toolchain, then link it into th
 Android:
 
 ```sh
-zig cc -target aarch64-linux-android -fno-sanitize=undefined -c mylib.c -o mylib.o
+zig cc -target aarch64-linux-android -ffreestanding -fno-sanitize=undefined \
+        -isystem compiler/backend/vendor/bionic/include -c mylib.c -o mylib.o
 zig ar rcs libmylib.a mylib.o
 ruu build app.ruu --backend=llvm --target=aarch64-linux-android --link=libmylib.a --out=out
 ```
 
-`-fno-sanitize=undefined` is not optional there: `zig cc` compiles C in Debug mode with UBSan, and
-no UBSan runtime exists for `aarch64-linux-android`, so a library built without it carries
-`__ubsan_handle_*` references the device's linker cannot resolve. The build names the library and the
-flag when that happens instead of printing linker output. Android and Windows artifacts are
-compile- and link-verified only: they were never run here.
+The `-isystem` directory is what makes a library that includes a libc header compile at all, since
+the toolchain ships none for that target (section 4). `-fno-sanitize=undefined` is not optional
+either: `zig cc` compiles C in Debug mode with UBSan, and no UBSan runtime exists for
+`aarch64-linux-android`, so a library built without it carries `__ubsan_handle_*` references the
+device's linker cannot resolve. The build names the library and the flag when that happens instead of
+printing linker output. Android and Windows artifacts are compile- and link-verified only: they were
+never run here.
 
 `docs/C_ABI.md` is the short normative version of this page, `docs/EXTERN_CALLBACKS.md` covers the
 JavaScript callback ABI in detail, and `docs/SPEC.md` §10 states the rules a conforming
