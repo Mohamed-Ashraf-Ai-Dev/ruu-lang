@@ -1,5 +1,6 @@
-// The payload-less shape at 4,000 iterations: LIVE total=4,007 bytes=36,226, acc 4000, against
-// 2,007 / 20,226 at 2,000. The slope is the number: 1.00 block / 8.00 B per iteration leaked.
+// The payload-less shape at 4,000 iterations. BEFORE the fix: LIVE total=4,007 bytes=36,226, acc 4000
+// (against 2,007 / 20,226 at 2,000: 1.00 block / 8.00 B an iteration leaked). AFTER: 7 blocks /
+// 4,226 B flat, acc 4000, dfree fires=0. The cause and the fix are in enum_unit_variant_loop.ruu.
 // RUN IT RIGHT - and what a run that never ran looks like.
 //   build  node bin/ruu.js build --cap=args tests/enum-box-free/enum_unit_variant_loop4.ruu --backend=llvm --out=<dir>
 //          --cap=args IS REQUIRED. The program takes its iteration count from os::args(). Built without
