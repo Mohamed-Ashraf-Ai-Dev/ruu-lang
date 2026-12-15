@@ -321,8 +321,32 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }, "ruu-http").start();
   }
 
+  // "<seq> <done 0|1> <kind>\n<text>". The kind is the third header field so an old program that
+  // reads only head[1] is unaffected, and a new program can tell whether the wrapper it is running
+  // inside knows the type command at all: an old wrapper writes two fields, so the new program sees
+  // no kind and keyboard_type() answers false instead of pretending the field is numeric.
   private void kbWrite(String text, boolean done) {
-    atomicWrite("kbd_text.txt", (++kbSeq) + " " + (done ? 1 : 0) + "\n" + text);
+    atomicWrite("kbd_text.txt", (++kbSeq) + " " + (done ? 1 : 0) + " " + kbTypeName + "\n" + text);
+  }
+
+  private String kbTypeName = "text";
+
+  // The keyboard's kind of field. Suggestions and autocorrect are off for the two kinds where the
+  // text is not prose (email, password): Android turns learning off for a password variation on its
+  // own, and NO_SUGGESTIONS says it for both rather than trusting the platform to keep the promise.
+  private void kbSetType(String kind) {
+    int t = android.text.InputType.TYPE_CLASS_TEXT;
+    String name = kind;
+    if (kind.equals("number")) { t = android.text.InputType.TYPE_CLASS_NUMBER; }
+    else if (kind.equals("decimal")) { t = android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL; }
+    else if (kind.equals("phone")) { t = android.text.InputType.TYPE_CLASS_PHONE; }
+    else if (kind.equals("email")) { t = android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS; }
+    else if (kind.equals("password")) { t = android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS; }
+    else if (kind.equals("multiline")) { t = android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE; }
+    else { name = "text"; }
+    kbTypeName = name;
+    kb.setSingleLine(!name.equals("multiline"));
+    kb.setInputType(t);
   }
 
   // ---- sfx: sound-file playback. One MediaPlayer per handle; every call runs on its own
@@ -432,6 +456,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (p[1].equals("show")) { kb.requestFocus(); imm.showSoftInput(kb, InputMethodManager.SHOW_FORCED); }
         else if (p[1].equals("hide")) imm.hideSoftInputFromWindow(kb.getWindowToken(), 0);
         else if (p[1].equals("clear")) { kb.setText(""); kbWrite("", false); }
+        else if (p[1].equals("type") && p.length >= 3) { kbSetType(p[2]); kbWrite(kb.getText().toString(), false); }
       } catch (Throwable ignored) { }
     });
   }
