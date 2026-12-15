@@ -10544,7 +10544,25 @@ FnGen.prototype.coreAny = function (e, name) {
     if (!a.ty || a.ty.k !== 'named' || a.ty.kind !== 'struct' || a.lty !== 'ptr') refuse('is only in the llvm backend for a value whose static type is a struct');
     const item = this.g.items.structs.get(a.ty.name) ?? this.g.items.structs.get(parseInstanceName(a.ty.name).base);
     if (!item || !item.fields || isVecTy(a.ty)) refuse('is only in the llvm backend for a user struct');
-    const types = item.fields.map((f) => typeName(f.ty) ?? (f.ty && f.ty.name) ?? 'unknown');
+    const render = (t) => {
+      if (!t) return 'unknown';
+      if (t.k === 'prim') return t.name;
+      if (t.k === 'opt') return '?' + render(t.inner);
+      if (t.k === 'ref') return '&' + (t.mut ? 'mut ' : '') + render(t.inner);
+      if (t.k === 'array') return '[' + render(t.elem) + (t.len === null || t.len === undefined ? '' : '; ' + t.len) + ']';
+      if (t.k === 'named') return t.name;
+      if (t.k === 'tuple') return '(' + (t.elems ?? []).map(render).join(', ') + ')';
+      // A field can still carry its type in syntax form; render that the same way, so the compiled
+      // backends and the interpreter report the same string for the same declaration.
+      if (t.type === 'NamedType') return t.args && t.args.length ? `${t.name}<${t.args.map(render).join(', ')}>` : t.name;
+      if (t.type === 'OptionalType') return '?' + render(t.inner);
+      if (t.type === 'RefType') return '&' + (t.mut ? 'mut ' : '') + render(t.inner);
+      if (t.type === 'ArrayType') return '[' + render(t.elem) + (t.len === null || t.len === undefined ? '' : '; ' + t.len) + ']';
+      if (t.type === 'TupleType') return '(' + (t.elems ?? []).map(render).join(', ') + ')';
+      if (t.type === 'DynType') return 'dyn ' + t.name;
+      return t.name ?? 'unknown';
+    };
+    const types = item.fields.map((f) => render(f.ty));
     const r = this.reg();
     if (types.length === 0) this.ins(`  ${r} = call ptr @ruu_std_str_lines(ptr ${this.g.stringGlobal('')})`);
     else this.ins(`  ${r} = call ptr @ruu_std_str_split(ptr ${this.g.stringGlobal(types.join(','))}, ptr ${this.g.stringGlobal(',')})`);
