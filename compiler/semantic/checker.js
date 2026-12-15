@@ -2071,7 +2071,17 @@ export class Checker {
       return this.err('E0200', `integer literal used as ${ty.show(want)}; write ${v}.0`, n);
     }
     const [lo, hi] = ty.intRange(t);
-    if (v < lo || v > hi) this.err('E0210', `literal ${v} does not fit in ${ty.show(t)} (${lo}..${hi})`, n);
+    // THE MESSAGE NAMES THE FIX. Ruu has no literal suffix and no implicit widening - an annotation is
+    // the intended spelling and it already works (`let x: int64 = 1099511628211;`) - so a writer who
+    // reads only "does not fit in int32" goes looking for a bug in their arithmetic instead of at the
+    // missing type. Two cases, because the fix differs: a type that is in view and too small wants a
+    // wider one, and no type in view wants an annotation.
+    if (v < lo || v > hi) {
+      const inView = !!want && ty.isInt(want);
+      this.err('E0210', inView
+        ? `literal ${v} does not fit in ${ty.show(t)} (${lo}..${hi}); the type in view is too small - annotate the binding or the parameter with one that holds it, such as int64`
+        : `literal ${v} does not fit in ${ty.show(t)} (${lo}..${hi}), which is the type a literal gets when nothing supplies one; annotate the binding or the parameter, e.g. let x: int64 = ${v};`, n);
+    }
     return t;
   }
 
@@ -2257,7 +2267,12 @@ export class Checker {
       if (!ty.isSigned(t)) return this.err('E0201', `cannot negate a literal of unsigned type ${ty.show(t)}`, e);
       const [lo, hi] = ty.intRange(t);
       const v = -e.operand.value;
-      if (v < lo || v > hi) this.err('E0210', `literal ${v} does not fit in ${ty.show(t)}`, e);
+      if (v < lo || v > hi) {
+        const inView = !!want && ty.isInt(want);
+        this.err('E0210', inView
+          ? `literal ${v} does not fit in ${ty.show(t)} (${lo}..${hi}); the type in view is too small - annotate the binding or the parameter with one that holds it, such as int64`
+          : `literal ${v} does not fit in ${ty.show(t)} (${lo}..${hi}), which is the type a literal gets when nothing supplies one; annotate the binding or the parameter, e.g. let x: int64 = ${v};`, e);
+      }
       e.operand.ty = t;
       return t;
     }
