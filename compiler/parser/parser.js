@@ -340,7 +340,12 @@ class Parser {
         const fpub = this.eatKw('pub');
         const fname = this.ident().value;
         this.expectOp(':');
-        fields.push({ pub: fpub, name: fname, ty: this.type() });
+        const fty = this.type();
+        // `name: T = literal` declares a default that a struct literal may omit. It is parsed
+        // here and checked in the checker, which keeps the default with the type rather than
+        // with any one literal.
+        const def = this.eatOp('=') ? this.expr() : null;
+        fields.push({ pub: fpub, name: fname, ty: fty, def });
       }
       if (!this.eatOp(',') && !this.eatOp(';')) break;
     }
