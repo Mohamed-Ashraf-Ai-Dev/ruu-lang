@@ -1002,7 +1002,7 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3, std-differential]
+    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3, std-differential, site]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1047,6 +1047,7 @@ jobs:
           phys='${{ needs['physlab'].result }}'
           sdl='${{ needs['sdl3'].result }}'
           stddiff='${{ needs['std-differential'].result }}'
+          site='${{ needs['site'].result }}'
           {
             echo "| what | outcome |"
             echo "| --- | --- |"
@@ -1058,8 +1059,9 @@ jobs:
             echo "| physlab example | $phys |"
             echo "| sdl3 archive | $sdl |"
             echo "| std differential | $stddiff |"
+            echo "| site suite | $site |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl stddiff=$stddiff"
+          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl stddiff=$stddiff site=$site"
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
@@ -1095,6 +1097,15 @@ jobs:
           # is exempt.
           if [ "$stddiff" != success ]; then
             echo "::error::the std differential did not succeed (needs.std-differential = $stddiff), so this is not a pass"
+            bad=1
+          fi
+          # The site suite is in this gate for the same reason the std differential is: nothing ran
+          # it. It was gated to workflow_dispatch, schedule and tags, and it was not in this needs
+          # list, so tests/site/*.test.js - selector, reactive, routing, prerender, wasm boot and the
+          # fake DOM, twelve files - had a gate that never fired on a pull request or a push. The
+          # measured cost is 52 s of suite (34 tests), against lanes that run 55 to 91 minutes.
+          if [ "$site" != success ]; then
+            echo "::error::the site suite did not succeed (needs.site = $site), so this is not a pass"
             bad=1
           fi
           exit $bad
@@ -1281,10 +1292,11 @@ jobs:
   # files, and no script or workflow mentioned tests/site, so a whole subsystem (selector, reactive,
   # routing, prerender, wasm boot, the fake DOM) had no gate and its local passes had never been
   # repeated by CI. Its own job, because it needs neither the vendored archives nor the wasm lane,
-  # and blocking, because a suite nobody runs is not a suite.
+  # and blocking - which it now actually is: it was gated to workflow_dispatch, schedule and tags and
+  # absent from the aggregate needs, so for as long as it existed a pull request never ran it. It is
+  # in the needs list above and the gate step names it, so a skipped or failed site suite is red.
   site:
     name: site (node 22)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
