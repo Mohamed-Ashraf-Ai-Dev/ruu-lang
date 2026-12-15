@@ -1,0 +1,25 @@
+// f1e: the field built by a CALL and then returned.
+//   n=2,000: LIVE total=6,007 bytes=84,226 allocs=6,010
+//   n=4,000: LIVE total=12,007 bytes=164,226 allocs=12,010
+//   slope 6,000 blocks / 80,000 B over 2,000 calls = 3.00 blocks / 40.00 B per call LEAKED
+struct Inner { a: int64, b: int64 }
+struct Outer { inner: Inner }
+fn mkInner(i: int64) -> Inner {
+  return Inner { a: i, b: i };
+}
+fn mk(i: int64) -> Inner {
+  let o = Outer { inner: mkInner(i) };
+  return o.inner;
+}
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    acc = acc + mk(i).a;
+    i = i + 1;
+  }
+  print("done " + to_string(acc));
+  return core::ok(());
+}
