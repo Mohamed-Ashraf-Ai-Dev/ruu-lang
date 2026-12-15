@@ -3,10 +3,10 @@
  "rule": "A suite NOT in this list is exempt by a rule, not by a list: it has no collection to iterate, so it has no zero-iteration pass to report. The census found these 60 from 570 suite files (tests/*.test.js): 98 have a for-of loop inside a test over a runtime-derived collection, and 60 of those have no assertion that the collection was non-empty.",
  "how": "Each status comes from a run, not from reading the source: the suite ran unchanged, then again with the collections it iterates emptied - at the loop when the collection was written inline, at the binding when the loop named a constant - and the two results were compared. A suite is proved_silent only when emptying its collections left it green; proved_unable when emptying turned it red.",
  "statuses": {
-  "no_emptyable_loop_found": 2,
-  "not_finished": 10,
-  "proved_silent": 25,
-  "proved_unable": 23
+  "no_emptyable_loop_found": 3,
+  "not_finished": 7,
+  "proved_silent": 26,
+  "proved_unable": 24
  },
  "total": 60,
  "entries": [
@@ -223,12 +223,12 @@
   {
    "path": "tests/game_collide.test.js",
    "status": "not_finished",
-   "evidence": "ran under an asserted zig 0.17.1 toolchain and did not finish inside a 45 s cap; unknown, not exempt"
+   "evidence": "ran under an asserted zig 0.17.1 toolchain and did not finish inside the cap; unknown, not exempt"
   },
   {
    "path": "tests/gfx-backends.test.js",
-   "status": "not_finished",
-   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+   "status": "no_emptyable_loop_found",
+   "evidence": "no loop collection could be emptied by either mutator (for-of loops over literals or inside expressions only); not proof of safety"
   },
   {
    "path": "tests/gfx_copies.test.js",
@@ -247,8 +247,8 @@
   },
   {
    "path": "tests/gl.test.js",
-   "status": "not_finished",
-   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
   },
   {
    "path": "tests/ir.test.js",
@@ -257,8 +257,8 @@
   },
   {
    "path": "tests/iter_adapters.test.js",
-   "status": "not_finished",
-   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+   "status": "proved_silent",
+   "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
   },
   {
    "path": "tests/kitfont_coverage.test.js",
@@ -397,5 +397,35 @@
   }
  ],
  "requirement": "Every path in this file must report a case count (or a nothingToCount exemption with a reason). A status here is what the census knows about the file, NOT an exemption: not_finished, never_attempted and no_emptyable_loop_found are unknown, and unknown is a reason to finish the run, not to skip the file.",
- "exempt_by_rule": "A suite that is not in this file has no collection to iterate, so it has no zero-iteration pass to report. That is the rule that keeps this list at 60 instead of the tree's 578 files."
+ "exempt_by_rule": "A suite that is not in this file has no collection to iterate, so it has no zero-iteration pass to report. That is the rule that keeps this list at 60 instead of the tree's 578 files.",
+ "environment": "Swept with RUU_ZIG=/tmp/zig-x86_64-linux-0.17.1/zig, zig 0.17.1, node 22.23.5, Linux x86_64. The sweep asserts the toolchain before it runs and refuses without it: a sweep on a box with no compiler reports a distribution of SKIPPED suites, which looks like a clean result and measures nothing.",
+ "two_wrong_answers": {
+  "what": "One instrument defect produced two wrong answers in opposite directions. The first sweep ran these suites WITHOUT the toolchain, so they failed for want of a compiler and were recorded as \"red before mutation\" - eight files called broken that were not broken. The second sweep, with the toolchain asserted, shows six of them are not merely red but SILENT: their collections empty and they still pass. Reading either sweep output could not have caught this; only asserting what the instrument has, and comparing the two runs, does.",
+  "suites": [
+   {
+    "path": "tests/bounds_extra.test.js",
+    "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   },
+   {
+    "path": "tests/colls_iter_bounds.test.js",
+    "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 20, \"pass\": 20, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   },
+   {
+    "path": "tests/colls_iter_more.test.js",
+    "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   },
+   {
+    "path": "tests/colls_numeric.test.js",
+    "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   },
+   {
+    "path": "tests/contract_name_matrix.test.js",
+    "evidence": "emptied 1 collection(s) under an asserted toolchain: baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   },
+   {
+    "path": "tests/fmath_bounds.test.js",
+    "evidence": "emptied 2 collection(s) under an asserted toolchain: baseline {\"tests\": 8, \"pass\": 8, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}"
+   }
+  ]
+ }
 }
