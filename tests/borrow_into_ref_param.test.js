@@ -57,10 +57,26 @@ test('the two destinations that were already refused still are', () => {
   }
 });
 
-test('the hole this rule does not close: the borrow and the destination reach a helper together', () => {
-  // Documented limit, not a licence. The pass does not follow a store through another function's
-  // parameters, so `stash(&p, out)` is accepted and the llvm build reads freed memory. When that is
-  // fixed this assertion fails, which is the point: the limit gets updated with the fix.
+test('the hole this rule did not close, now closed: the borrow and the destination reach a helper together', () => {
+  // This test used to assert status 0 and say so: the pass did not follow a store through another
+  // function's parameters, so `stash(&p, out)` was accepted and the llvm build read freed memory
+  // (140611283842624 where the interpreter printed 7). The fixed point over which reference
+  // parameters a function stores now follows it, and a local bound from a parameter carries that
+  // parameter's provenance, so the refusal happens at the hand-off in the frame that owns the value.
   const r = ruu('check', 'helper_store.ruu');
-  assert.equal(r.status, 0, `helper_store.ruu is now refused - update this test and the limit it records:\n${r.stderr}`);
+  assert.notEqual(r.status, 0, 'helper_store.ruu was accepted: the fixed point is not refusing the helper shape');
+  const out = `${r.stdout}${r.stderr}`;
+  assert.equal((out.match(/error\[E0703\]/g) ?? []).length, 1, `expected exactly one E0703, no cascade:\n${out}`);
+  assert.match(out, /cannot hand a reference to 'p' to 'stash'/);
+});
+
+test('a borrow bound to a local before it is handed on is still a borrow of the frame it came from', () => {
+  // Without provenance in the fixed point this compiled on main and on every branch, and llvm printed
+  // 140702134556176 where the source says 41. `let b = p` makes b the parameter, so the store of b
+  // through put() is a store of the parameter, and the caller can be refused at the hand-off.
+  const r = ruu('check', 'helper_local_binding.ruu');
+  assert.notEqual(r.status, 0, 'helper_local_binding.ruu was accepted: provenance is not reaching the summary');
+  const out = `${r.stdout}${r.stderr}`;
+  assert.equal((out.match(/error\[E0703\]/g) ?? []).length, 1, `expected exactly one E0703, no cascade:\n${out}`);
+  assert.match(out, /cannot hand a reference to 'p' to 'helper'/);
 });

@@ -40,9 +40,13 @@ as usable with a fallback, not as load-bearing.
 
 - **Concurrency.** The interpreter and the `js` backend use real Node worker threads, with
   owned inputs and results, typed bounded channels and a `Mutex`/atomics stage, as described
-  in docs/CONCURRENCY.md. Only the gates that page lists are implemented: general `Send`
-  payloads, `async`/`await`, an executor and cancellation are not. Browser JavaScript and
-  wasm refuse a concurrency operation. Native LLVM runs `concurrent::spawn_int64`/`join_int64` and the int64 channels, atomics and mutexes on POSIX threads on Linux and macOS, on Windows threads, and on Android's bionic pthreads (docs/CONCURRENCY.md); the Windows and Android builds are compile- and link-verified here but were never run, so treat them as build-verified only. The old
+  in docs/CONCURRENCY.md. The gates that page lists, one section each, are what exists: int64
+  workers; bounded int64, string and bytes channels with sender duplication and the try
+  operations; int64 and bool atomics; int64 mutexes with a non-blocking update; the int64
+  `async`/`await` gate with its timer executor; and structured int64 tasks with cooperative
+  cancellation. Not implemented: general `Send` payloads beyond the listed ones, `Future<T>` for
+  another type, async channel and lock wakeups, weaker memory orderings, and timed locks. Browser
+  JavaScript and wasm refuse a concurrency operation. Native LLVM runs `concurrent::spawn_int64`/`join_int64` and the int64 channels, atomics and mutexes on POSIX threads on Linux and macOS, on Windows threads, and on Android's bionic pthreads (docs/CONCURRENCY.md); the Windows and Android builds are compile- and link-verified here but were never run, so treat them as build-verified only. The old
   `atomic { ... }` block is a rollback transaction in one execution context, not a lock.
 - **`--backend=wasm --target=html`.** One self-contained page that embeds the module and a
   WASI shim; no server, no filesystem, no network. The host build of wasm is the tested one;
@@ -97,16 +101,25 @@ as usable with a fallback, not as load-bearing.
   (`google-chrome`/`chromium` on Linux) at a phone-sized viewport. The ui lab page was also run
   once in headless Firefox by the web test agent: 27 of 30 checks passed, and the 3 failures are
   WebGL, which that Firefox does not have. That Firefox run is not part of `npm test`. Safari and
-  other WebKit browsers, any physical phone or tablet, and real GPU rendering were never
-  exercised. Web behaviour outside Chrome is otherwise unknown.
+  other WebKit browsers and real GPU rendering were never exercised by the build tools. The one
+  device result in this project is the project owner's phone running the Android features
+  `docs/ANDROID_PLATFORM.md` lists (networking, text input, the menu, SQLite); nothing else was run
+  on a device, and none of it by the build tools. Web behaviour outside Chrome is otherwise
+  unknown.
 - **No external security review.** Nothing in this tree has been audited by anyone outside
   the project. The capability system is a static allow-list, not a sandbox: nothing is
   re-checked at run time, `extern` and `unsafe` reach code the compiler cannot see, and a
   package granted a capability can lend it through its own public functions. The
   cryptography is not constant-time and makes no side-channel claim (docs/CRYPTO.md).
-- **Network is plain HTTP only.** `net::http_get` and `net::http_post` exist (capability `net.connect`, hosts
-  named with `--net-allow`); `http::`, `tcp::`, `udp::` and `dns::` are reserved. The `llvm` backend lowers `net::http_get`/`http_post` with hosts baked in from
-  `--net-allow`, and the browser page has no sockets.
+- **Plain HTTP works; TLS needs an archive you build yourself.** `net::http_get` and `net::http_post`
+  are the cleartext calls (capability `net.connect`, hosts named with `--net-allow`), and the
+  `llvm` backend lowers them with the hosts baked in from `--net-allow`. `net::https_get`,
+  `net::https_get_ms` and `net::ws_connect` exist in the language, but they need the vendored
+  BearSSL archive, which is not part of the checkout: on a fresh copy the build stops with
+  `E-BACKEND` naming `compiler/backend/vendor/bearssl/build.sh` (run on the tag:
+  `ruu build net.ruu --backend=llvm --net-allow=example.com` refuses with "no BearSSL archive has
+  been built for it"). `http::`, `tcp::`, `udp::` and `dns::` are reserved, and the browser page
+  has no sockets. `docs/STDLIB.md` has the signatures and the per-target rules.
 - **`os::args` and `os::env` are default-deny on every backend.** They need `--cap=args` or
   `--cap=env`, baked in at build time on `llvm` and `wasm` (docs/REFERENCE.md). Without the
   grant they trap with `os::denied`. This is an allow-list for the program's own calls, not a
@@ -214,9 +227,15 @@ Three gates matter, and they are the three the release workflow runs:
 is why a run without zig is not a release check. The browser tests need Chrome and are skipped
 when no `google-chrome`, `chromium` or `chromium-browser` is installed.
 
-On this tree `tests/` holds 340 `*.test.js` files (328 at the top level, 12 under `tests/site/`)
+On this tree `tests/` holds 410 `*.test.js` files (398 at the top level, 12 under `tests/site/`),
+counted with `find tests -name '*.test.js' | wc -l`: files, not test cases, and the four `*.e2e.mjs`
+harnesses under `tests/site/`, the programs in `conformance/programs/` and `examples/`, and
+`tools/` are outside the count
 and `conformance/programs/` holds 224 `.ruu` programs; with the 18 programs in `examples/`,
-`node conformance/run.js` has 242 programs to compare. The `conformance/MATRIX.md` in this tree
+`node conformance/run.js` has 242 programs to compare. The file count is counted from the tree
+(`find tests -name '*.test.js' | wc -l`); the totals below come from the recorded release run,
+which was made before the last of those files were added, so re-run the suite for a current
+total. The `conformance/MATRIX.md` in this tree
 is an earlier recorded run over 231 of them (18 examples and 213 conformance programs), so the 11
 conformance programs added since then are not in it; regenerate it to cover all 242. The js column
 was re-checked here without zig as well: the 18 examples give the same stdout, exit status and
@@ -244,3 +263,22 @@ the two. A doc example that stops compiling, or prints something else, fails the
 What the numbers do not cover is as important as what they do: a run on one Linux x86_64
 machine with node 22.23.5 and zig 0.17.1 says nothing about macOS, Windows, a real phone,
 Firefox or Safari.
+
+Two gates are toolchain-dependent in a way worth stating. `tests/arabic_hb.test.js` throws at load
+when `$RUU_ZIG` is unset ("arabic shaping needs RUU_ZIG (the zig compiler); it is unset") and counts
+as one failed test, while `tests/fontdraw_atlas.test.js` prints `ok ... # SKIP Zig unavailable`. With
+zig 0.17.1 the pair passes, 3 of 3, and arabic_hb reports "positions: 0 of 360 strings differ, 0
+glyph positions outside 0.5 px". A run without zig therefore shows one failure and one skip, not two
+passes, and any shaping claim has to say which run it came from.
+
+The font and Arabic coverage itself does not depend on that toolchain. `tests/font_copies.test.js`
+(3 tests), `tests/arabic_exta.test.js` and `tests/arabic_ayah.test.js` (8 more) compare the shaper
+against committed HarfBuzz references (`tests/arabic_hb/exta_reference.txt`, `ayah_reference.txt`)
+and run with no zig at all: 11 of 11 pass with `RUU_ZIG` unset, measured on this tree. font_copies
+also holds that all nine shipped copies of the Amiri subset are one face - four `amiri_subset.ttf`
+and five `font_data.ruu` - that each decoded `font_data.ruu` equals that TTF, and that the APK's own
+file shapes an Extended-A string. `shape.ruu` uses the glyph count (`AMIRI_GLYPHS`, 5387) as the
+identity of the face its tables were built from: a face with a different count or units/em prints
+one line on stderr saying so and falls back to the font's own cmap instead of substituting glyph ids
+from the wrong font. Arabic Extended-A U+08A0-08FF is covered to the extent Amiri 1.002 carries it,
+38 of the 96 code points; the other 58 are not in the font and stay absent rather than approximated.
