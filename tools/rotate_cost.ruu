@@ -7,6 +7,12 @@
 // whether to filter a sprite rotation, or whether to batch the pixel seam, re-runs it rather than
 // re-derives it.
 //
+// IT IS ALSO WHERE AN EXPERIMENT GOES TO BE RECORDED AS HAVING FAILED, which is half of what a cost
+// tool is for. The surface-selection collapse below was built, measured at 0.2%, and thrown away; the
+// next person to have that idea should find it here in one line instead of spending an afternoon
+// arriving at the same number. A file that lists only the changes that worked teaches the reader to
+// repeat the ones that did not.
+//
 //   zig cc -O2 -c fb/shim_env.c -o /tmp/shim.o
 //   node bin/ruu.js build tools/rotate_cost.ruu --backend=llvm --link=/tmp/shim.o \
 //     --module-root=engine/gpu --cap=args --out=/tmp/rcost
