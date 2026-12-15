@@ -1489,6 +1489,39 @@ function assignedOwnedStringField(g, tyName, name, field, nodes) {
   return !bad && writes === 1;
 }
 
+// True when the block's single assignment into `name.field` runs before any statement that can leave
+// the block, so the field is filled on every path that reaches the exit frees. The string skip on
+// exit paths exists for a field that may still hold the value the struct was BUILT with, and a
+// string literal is static bytes - freeing those is a crash, not a leak. An assignment the block
+// cannot skip removes that case, so the field is freed on the exit path like any other field. This
+// is the difference between a field the block filled and a field it might have filled: measured as
+// 1.00 block / 5.00 B per iteration on a plain local struct whose field was assigned a to_string.
+function fillsFieldBeforeEveryExit(nodes, name, field) {
+  const stmts = Array.isArray(nodes) && Array.isArray(nodes[0]) ? nodes[0] : (Array.isArray(nodes) ? nodes : []);
+  const isP = (n) => n && n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === name;
+  const isF = (n) => n && n.type === 'Field' && isP(n.object) && n.name === field;
+  const leaves = (n, depth) => {
+    if (!n || typeof n !== 'object' || depth > 40) return false;
+    if (Array.isArray(n)) return n.some((x) => leaves(x, depth + 1));
+    if (n.type === 'Return' || n.type === 'Break' || n.type === 'Continue') return true;
+    if (n.type === 'Assign' && isF(n.target)) return false;
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object' && leaves(v, depth + 1)) return true;
+    }
+    return false;
+  };
+  let filled = false;
+  for (const s of stmts) {
+    const asg = s?.type === 'Assign' ? s : (s?.type === 'ExprStmt' && s.expr?.type === 'Assign' ? s.expr : null);
+    if (asg && isF(asg.target)) { filled = true; continue; }
+    // An exit AFTER the assignment is fine - the field is filled on that path too. Only an exit the
+    // block can reach while the field still holds the value it was built with refuses.
+    if (leaves(s, 0)) return filled;
+  }
+  return filled;
+}
+
 // onlyFieldReads, plus one more use that cannot carry the block out: the value passed by value to
 // a callee that owns and frees that parameter. Everything else vetoes exactly as before.
 // Developer diagnostic for the struct field-free pass. Set RUU_DBG_FIELD=1 and a build prints, on
@@ -1967,7 +2000,7 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
     // A string field the block itself filled: one predicate decides both the veto above and this
     // free, so a field can never be freed by a rule that would not have allowed the write.
     if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string'
-      && assignedOwnedStringField(g, tyName, name, field.name, nodes)) out.push({ index, kind: 'string' });
+      && assignedOwnedStringField(g, tyName, name, field.name, nodes)) out.push({ index, kind: 'string', safeOnExit: fillsFieldBeforeEveryExit(nodes, name, field.name) });
   });
   return out;
 }
@@ -2096,7 +2129,7 @@ function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared, pr
     }
     // The same predicate as the literal builder and the veto: a string field this block filled.
     if (rendered === 'string' && assignedOwnedStringField(g, tyName, name, field.name, nodes)) {
-      out.push({ index, kind: 'string' });
+      out.push({ index, kind: 'string', safeOnExit: fillsFieldBeforeEveryExit(nodes, name, field.name) });
     }
   });
   return out;
@@ -8093,7 +8126,7 @@ class FnGen {
       // that reaches the block's end is guaranteed to have run that assignment. An early exit may
       // still see the string the struct was built with, and a literal is static bytes: freeing
       // those is a crash, not a leak, so this field is left alone on every early exit.
-      if (f.kind === 'string' && exitPath) continue;
+      if (f.kind === 'string' && exitPath && !f.safeOnExit) continue;
       const a = this.reg();
       this.ins(`  ${a} = getelementptr i8, ptr ${blockReg}, i64 ${f.index * 8}`);
       const p = this.reg();
