@@ -105,7 +105,7 @@ const CORE = new Set([
   'core::type_name', 'core::clone', 'core::equal', 'core::to_int', 'core::to_float',
   'core::to_bool', 'core::ok', 'core::err', 'core::is_ok', 'core::is_err',
   'core::unwrap_or', 'core::error_code', 'core::error_message', 'core::is_none',
-  'core::or_else', 'reflect::variant_name', 'reflect::field_names',
+  'core::or_else', 'reflect::variant_name', 'reflect::field_names', 'reflect::field_types',
 ]);
 
 function typeName(t) {

@@ -1162,6 +1162,11 @@ export const core = {
     if (!names) throw new BadArg('std::bad_arg', 'reflect::field_names needs a struct value');
     return { $vec: names.slice() };
   },
+  // Same refusal as the interpreter: the js runtime is dynamically typed, so it has no static
+  // field types to report. The compiled backends do.
+  'reflect::field_types': () => {
+    throw new BadArg('std::bad_arg', 'reflect::field_types is not in the js backend yet; the llvm and wasm backends have it');
+  },
   'reflect::variant_name': ([v]) => {
     const x = deref(v);
     if (x && typeof x === 'object' && x.$e && typeof x.tag === 'string') return x.tag;

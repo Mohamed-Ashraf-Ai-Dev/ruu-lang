@@ -250,6 +250,7 @@ export const SIGNATURES = {
   // ---- reflect ----
   'reflect::variant_name': { params: ['any'], ret: 'string' },
   'reflect::field_names': { params: ['any'], ret: 'Vec<string>' },
+  'reflect::field_types': { params: ['any'], ret: 'Vec<string>' },
 
   // ---- network (client only; denied unless --net-allow names the host) ----
   'net::http_get': { params: ['string'], ret: 'Result<string>' },
