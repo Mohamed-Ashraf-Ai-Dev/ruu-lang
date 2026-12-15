@@ -1,0 +1,12 @@
+// A borrow handed to a callee that only reads it stays accepted: this is the shape every Ruu
+// program uses to pass a struct to a function.
+struct P { n: int64, xs: [float64; 8] }
+fn read(p: &P) -> int64 { return p.n; }
+fn keep(p: P, out: &mut Vec<int64>) { out.push(read(&p)); }
+fn main() -> Result<()> {
+  var v: Vec<int64> = Vec::new();
+  let x = P { n: 7, xs: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] };
+  keep(x, &mut v);
+  print("read back {v[0]}");
+  return core::ok(());
+}

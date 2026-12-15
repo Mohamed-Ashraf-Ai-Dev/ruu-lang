@@ -69,7 +69,7 @@ fn main() {
   //    on the floor and stays there, and nothing goes non-finite. 300 * 8 = 2400 steps of
   //    simulation, which is 40 s of game time, plenty to settle.
   var w2 = physics::new(0.0, 10.0);
-  let floor = physics::add_static_box(&mut w2, 0.0, 10.0, 40.0, 1.0);
+  let _floor = physics::add_static_box(&mut w2, 0.0, 10.0, 40.0, 1.0);
   let box = physics::add_box(&mut w2, 0.0, 4.0, 0.5, 0.5, 1.0);
   var total: int64 = 0;
   var bad: int64 = 0;

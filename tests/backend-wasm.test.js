@@ -193,7 +193,11 @@ test('--target=html: output that never reaches the box is reported as lost, not 
 // like ruu run: stdout, stderr (trap message and file:line:col) and exit status.
 function sameAsRun(src, why) {
   const path = tempProgram(src);
-  const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', path], { encoding: 'utf8' });
+  // The interpreter is asked for a quiet run. An unused-binding warning is a fact about the SOURCE,
+  // and the compiled binary never carries it: comparing it here fails on the checker's message
+  // rather than on the program's behaviour, which is the only thing this function is about. The
+  // trap message, its file:line:col and the exit status are still compared byte for byte.
+  const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', '--no-warn', path], { encoding: 'utf8' });
   const { optimized } = compileFileToIr(path);
   const artifact = wasm.emit(optimized);
   const dir = tempDir();

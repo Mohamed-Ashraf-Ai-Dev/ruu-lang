@@ -14,7 +14,7 @@ fn cap_hits_with(tol: float64, use_tol: bool, steps: int64) -> int64 {
   var w = physics::new(0.0, 10.0);
   physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
   physics::set_sleep(&mut w, false, 0.05, 0.05, 0.5);
-  if use_tol { let ok = physics::set_pose_tolerance(&mut w, tol); }
+  if use_tol { let _ok = physics::set_pose_tolerance(&mut w, tol); }
   var i: int64 = 0;
   while i < 42 {
     let col = i % 6;

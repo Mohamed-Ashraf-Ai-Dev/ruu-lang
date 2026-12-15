@@ -6,6 +6,14 @@
 // The block is taken out of compiler/backend/llvm.js and compiled here against stubs, so this runs the
 // code that ships rather than a copy that can drift. The stubs make each step fail on demand and count
 // how often it was called; the assertions are about those counts, not about the shape of the source.
+//
+// WHICH OF THESE TWO ASSERTIONS IS THE ONE THAT BITES: only the second. Measured on 13 Dec by
+// reverting 720d831's compiler/backend/llvm.js change and running this file unchanged - the first
+// test ("retries a bounded number of times") still passes, because the bounded retry already existed
+// before that commit; the second ("a Surface that never arrives is said once, and the frame is still
+// presented if one comes") fails, expecting '1'. So citing this file as proof of the held-frame fix
+// means citing the second test. The first one guards against a retry that never gives up, which is a
+// different defect that was already fixed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

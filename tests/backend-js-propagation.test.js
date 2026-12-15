@@ -13,7 +13,11 @@ function same(source, expected, status = 0) {
   const out = join(dir, `build${serial}`);
   writeFileSync(file, source);
   const run = (...args) => spawnSync(process.execPath, args, { encoding: 'utf8' });
-  const interp = run('bin/ruu.js', 'run', file);
+  // Warnings are compile-time and dev-time: the interpreter prints them on stderr, the compiled
+  // artifact does not. --no-warn keeps this comparison about runtime behaviour on both sides
+  // instead of about which side happens to have a front end attached. The warning is still
+  // asserted where it belongs, in tests/warnings_default.test.js.
+  const interp = run('bin/ruu.js', 'run', '--no-warn', file);
   const built = run('bin/ruu.js', 'build', file, `--out=${out}`);
   assert.equal(built.status, 0, built.stderr);
   const compiled = run(join(out, 'program.mjs'));

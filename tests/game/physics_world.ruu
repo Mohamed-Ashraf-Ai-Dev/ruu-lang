@@ -72,7 +72,7 @@ fn main() {
   fails += check("bounce returns", hit && apex < 2.6 && apex > 1.2, "apex " + to_string(apex));
 
   var w4 = physics::new(0.0, 10.0);
-  let fl4 = physics::add_static_box(&mut w4, 0.0, 10.0, 40.0, 1.0);
+  let _fl4 = physics::add_static_box(&mut w4, 0.0, 10.0, 40.0, 1.0);
   let dead = physics::add_circle(&mut w4, 0.0, 2.0, 0.5, 1.0);
   i = 0;
   var top_after = 9.0;

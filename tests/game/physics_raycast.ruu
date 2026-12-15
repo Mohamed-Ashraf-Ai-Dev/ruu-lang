@@ -121,7 +121,7 @@ fn main() {
   var wa = physics::new(0.0, 9.8);
   var wb = physics::new(0.0, 9.8);
   let ga = physics::add_static_box(&mut wa, 0.0, 10.0, 20.0, 1.0);
-  let gb = physics::add_static_box(&mut wb, 0.0, 10.0, 20.0, 1.0);
+  let _gb = physics::add_static_box(&mut wb, 0.0, 10.0, 20.0, 1.0);
   let ca = physics::add_circle(&mut wa, 0.0, 0.0, 0.5, 1.0);
   let cb = physics::add_circle(&mut wb, 0.0, 0.0, 0.5, 1.0);
   var k: int64 = 0;
