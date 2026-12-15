@@ -1,0 +1,19 @@
+// LEGAL SHAPE: clear() on a Vec of SCALARS. The elements live inline in the buffer, so a walker
+// that read each slot as a pointer would free whatever the number happened to look like. The
+// answer is the assertion: 8 elements, cleared and refilled n times.
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var v: Vec<int32> = Vec::new();
+  var r: int32 = 0;
+  var acc: int32 = 0;
+  while r < n {
+    v.clear();
+    var i: int32 = 0;
+    while i < 8 { v.push(i); i = i + 1; }
+    acc += v.len() as int32;
+    r = r + 1;
+  }
+  print("done scalars {n} {acc}");
+  return core::ok(());
+}

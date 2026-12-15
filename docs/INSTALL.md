@@ -27,9 +27,11 @@ is installed system-wide.
 
 The release workflow attaches one per platform to a GitHub release, as
 `ruu-lang-<version>-<platform>.tar.gz` with a `SHA256SUMS.txt` beside it. Check what a release
-actually carries before you quote a download: the `v1.0.0` tag exists in this repository, and as
-of this page no release assets are attached to it, so the release download is not available yet.
-Until it is, build the same tarball from a checkout:
+actually carries before you quote a download: the
+[v1.0.3 release](https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang/releases/tag/v1.0.3) carries
+`ruu-lang-1.0.3-linux-x64.tar.gz`, `-linux-arm64`, `-darwin-x64`, `-darwin-arm64` and `-win-x64`,
+and the `v1.0.0` tag carries no platform tarball. To build a standalone tarball from a checkout
+instead:
 
 ```sh
 git clone --branch v1.0.0 https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
@@ -136,18 +138,18 @@ what a checkout gives you with one more step:
 ```sh
 cd ruu-lang
 npm pack --pack-destination /tmp/pk
-npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.0.tgz
+npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.3.tgz
 export PATH="/tmp/prefix/bin:$PATH"
 cd /tmp && ruu --version
 ```
 
 ```console illustrative
 $ npm pack --pack-destination /tmp/pk
-ruu-lang-1.0.0.tgz
-$ npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.0.tgz
+ruu-lang-1.0.3.tgz
+$ npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.3.tgz
 added 1 package in 3s
 $ cd /tmp && ruu --version
-ruu 1.0.0 (build 1.0.0-235a777)
+ruu 1.0.3 (build 1.0.0-235a777)
 $ ruu run /tmp/prefix/lib/node_modules/ruu-lang/examples/fib.ruu
 55
 2880067194370816120
@@ -266,7 +268,7 @@ Four commands, four answers. If they all behave, the installation is good:
 
 | Command | What it proves |
 |---|---|
-| `ruu --version` | the launcher, the package and the runtime agree: `ruu 1.0.0 (build 1.0.0-235a777)` |
+| `ruu --version` | the launcher, the package and the runtime agree: `ruu 1.0.3 (build 1.0.0-235a777)` |
 | `ruu run lib/examples/fib.ruu` | the front end, the IR, the optimizer and the interpreter work |
 | `ruu build lib/examples/fib.ruu --out=out && node out/program.mjs` | the js backend works and produces a program that runs on its own |
 | `ruu backends` | which backends this machine can actually run, and why the others cannot |
