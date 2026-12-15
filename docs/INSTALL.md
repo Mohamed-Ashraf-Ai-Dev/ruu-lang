@@ -27,9 +27,11 @@ is installed system-wide.
 
 The release workflow attaches one per platform to a GitHub release, as
 `ruu-lang-<version>-<platform>.tar.gz` with a `SHA256SUMS.txt` beside it. Check what a release
-actually carries before you quote a download: the `v1.0.0` tag exists in this repository, and as
-of this page no release assets are attached to it, so the release download is not available yet.
-Until it is, build the same tarball from a checkout:
+actually carries before you quote a download: the
+[v1.0.3 release](https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang/releases/tag/v1.0.3) carries
+`ruu-lang-1.0.3-linux-x64.tar.gz`, `-linux-arm64`, `-darwin-x64`, `-darwin-arm64` and `-win-x64`,
+and the `v1.0.0` tag carries no platform tarball. To build a standalone tarball from a checkout
+instead:
 
 ```sh
 git clone --branch v1.0.0 https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang

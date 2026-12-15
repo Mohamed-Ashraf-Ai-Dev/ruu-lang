@@ -16,17 +16,18 @@ interpreter and the native build on every step.
 ## Install
 
 Ruu is distributed from this repository, not from the npm registry. The standalone tarball needs
-nothing installed: no Node.js, no npm. It carries its own Node.js runtime. A release attaches one
-per platform, `ruu-lang-1.0.0-<platform>.tar.gz`, with `SHA256SUMS.txt` beside it; the `v1.0.0`
-tag in this repository has no release assets attached yet, so until it does, `node
+nothing installed: no Node.js, no npm. It carries its own Node.js runtime. The
+[v1.0.3 release](https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang/releases/tag/v1.0.3) attaches one
+per platform - `ruu-lang-1.0.3-linux-x64.tar.gz`, `-linux-arm64`, `-darwin-x64`, `-darwin-arm64`
+and `-win-x64` - with `SHA256SUMS.txt` beside them, and `node
 tools/dist.mjs --platforms=linux-x64 --out=dist` builds the same tarball from a checkout. Unpack
 it anywhere and call its `bin/ruu`, or put that `bin/` on your PATH. **[docs/INSTALL.md](docs/INSTALL.md)
 is the installation page**: all three paths, the zig setup that `--backend=llvm` and
 `--backend=wasm` need, and the messages a broken install prints.
 
-    $ tar -xzf ruu-lang-1.0.0-linux-x64.tar.gz
-    $ ruu-lang-1.0.0-linux-x64/bin/ruu --version
-    ruu 1.0.0 (build 1.0.0-<short sha>)
+    $ tar -xzf ruu-lang-1.0.3-linux-x64.tar.gz
+    $ ruu-lang-1.0.3-linux-x64/bin/ruu --version
+    ruu 1.0.3 (build 1.0.0-235a777)
 
 On a machine that already has Node.js 20 or newer, the package tarball works too. Build it with
 `npm pack`, then install it:
