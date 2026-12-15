@@ -1478,6 +1478,39 @@ it, and no string operation changes the characters of an existing string. What a
 observe is the cost, and the cost is one allocation of `len + 1` bytes at each store after the
 first.
 
+A copy owns what it copied. Copying a struct that holds a string gives the copy its own characters,
+so the copy is still usable after the block that owned the original has ended; copying a struct
+whose fields are all plain data copies the data and adds nothing to own. A copy shares only what
+nobody owns, and the only thing nobody owns is a string literal: it is static bytes and it is never
+released.
+
+A copy releases what it owns. When a binding of a copy type goes out of scope it frees the block it
+duplicated, the buffer it duplicated and the nested struct it duplicated, and it also frees a field
+that was assigned into it after it was built, because that assignment gave the field its own copy.
+It releases nothing it neither copied nor was given. The one exception is the literal above: a
+field that still holds the value the aggregate was built with is not released, and freeing it would
+be a crash rather than a leak. So a field the block fills on every path before the exit is
+released, and a field that may still hold a literal on some exit path is not. The pair
+tests/leak-struct-fields/field_string_assigned_runtime.ruu and field_string_assigned_after_exit.ruu
+is that distinction, and the second is pinned at 1.00 block per iteration on purpose: if it ever
+reads zero, the compiler has started freeing read-only data.
+
+A walk over a container may free only what the assignment or the copy gave the element to own. The
+element's block is not the whole of it: an element that holds a string or a `Vec` owns that block
+too, and the walk that frees the outer buffer has to reach into the element for it. What the walk
+frees is decided by the same question the copy asks, which is what the element was given, not what
+its type could hold.
+
+There is one place where the compiler chooses a leak over a risk, and it is deliberate. A reference
+handed to a callee whose body the analysis cannot read is kept alive by the caller and never freed.
+A dynamic-dispatch store and a closure capture each cost 6.00 blocks and 128 bytes per iteration on
+the llvm backend at -O1, 6,007 blocks at n=1,000 and 12,007 at n=2,000, and both programs print the
+right value. The free of a by-value parameter is gated on a reads-only proof, and that proof is
+default-deny, so a callee the pass cannot name cannot produce a stale read. The rule lives in the
+deny, not in the call graph. Widening it to guess at dynamic dispatch would free a parameter for
+exactly the callees it cannot read, which turns a leak into a double free: a leak is a cost, and a
+freed live parameter is a broken promise.
+
 The checker runs after type checking and before anything executes. Its codes are:
 
 | Code | Reported for |
