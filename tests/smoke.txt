@@ -68,5 +68,6 @@ stdlib_modules
 crash_handlers
 live_floor
 ifexpr_branch_frees
+vendor_path_owner
 warnings_default
 warnings_stripped
