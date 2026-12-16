@@ -1060,6 +1060,97 @@ a top-level function, never a closure, and a join handle is move-only and cannot
 so a worker count read at run time is not expressible yet: the example names its handles instead of
 looping over them. `docs/CONCURRENCY.md` has the full contract.
 
+## Bundled Ruu modules: `sortedvec`
+
+O(log n) get, O(n) put. For a map that grows past a few hundred entries, use `Map`.
+
+A sorted associative array from any key type to any value type, in pure Ruu (`import sortedvec;`), the same on all four
+backends. The built-in `Map` is string keys to int64 and `StrMap` is string to string; this is the one
+that holds floats, structs, handles, or a value type of your own.
+
+```ruu
+import sortedvec;
+
+fn main() {
+  var m = sortedvec::new::<string, int64>();
+  sortedvec::put(&mut m, "b", 2, sortedvec::cmp_string);
+  sortedvec::put(&mut m, "a", 1, sortedvec::cmp_string);
+  print(to_string(sortedvec::len(&m)));              // 2
+  print(to_string(sortedvec::get(&m, "a", sortedvec::cmp_string) ?? -1));   // 1
+  print(to_string(sortedvec::keys(&m)));             // [a, b]
+}
+```
+
+`new`, `len`, `is_empty`, `get`, `put`, `has`, `remove`, `clear`, `keys`, `values`. Keys stay sorted,
+so lookup is a binary search. `cmp_int64`, `cmp_string` and `cmp_float64` are supplied so the common
+key types need no comparator of your own; a struct key needs one function, and `cmp_float64` orders NaN
+after every number and equal to itself so a NaN key is a stable entry.
+
+The comparator is a parameter on every call because a trait-bounded `SortedVec<K: OrdKey, V>` does not work
+on more than one backend today: a trait method cannot be called on a type parameter, and dispatching
+through `&dyn OrdKey` runs on the interpreter only, with the js backend failing at run time and llvm
+and wasm refusing at build time. The parameter is also the permanent shape: a default argument may
+arrive later, but the calls people write now keep working.
+
+Counting things is the idiom every map gets used for first, and it has a shape the borrow checker
+refuses. A `match` on `sortedvec::get` holds a shared borrow for the whole match, so putting inside an arm is
+a mutable borrow while a shared one is live:
+
+```ruu-fail
+import sortedvec;
+
+fn main() {
+  var counts = sortedvec::new::<string, int64>();
+  sortedvec::put(&mut counts, "a", 1, sortedvec::cmp_string);
+  let w = "a";
+  match sortedvec::get(&counts, w, sortedvec::cmp_string) {
+    some(n) => { sortedvec::put(&mut counts, w, n + 1, sortedvec::cmp_string); }
+    none => { }
+  }
+}
+```
+
+```text
+8:33: error[E0702]: cannot borrow 'counts' mutably while it is already borrowed shared
+   |
+ 8 |     some(n) => { sortedvec::put(&mut counts, w, n + 1, sortedvec::cmp_string); }
+   |                                 ^
+```
+
+The shape that works: read the count into a local, then put after the borrow ends.
+
+```ruu
+import sortedvec;
+
+fn main() {
+  var counts = sortedvec::new::<string, int64>();
+  let w = "a";
+  var next: int64 = 1;
+  match sortedvec::get(&counts, w, sortedvec::cmp_string) { some(n) => { next = n + 1; } none => { } }
+  sortedvec::put(&mut counts, w, next, sortedvec::cmp_string);
+  print(to_string(sortedvec::len(&counts)));   // 1
+}
+```
+
+Cost, measured on the llvm backend against the built-in `Map` (a persistent tree with structural
+sharing: a `map_set` returns a new map that shares every untouched node, which is O(log n) per insert
+and O(log n) per read), string keys, put and get of every entry once:
+
+| entries | built-in put | `sortedvec` put | built-in get | `sortedvec` get |
+| --- | --- | --- | --- | --- |
+| 1,000 | <1 ms | <1 ms | <1 ms | 1 ms |
+| 10,000 | 4 ms | 3 ms | 3 ms | 2 ms |
+| 100,000 | 55 ms | 133 ms | 35 ms | 25 ms |
+
+So at 100k entries this container inserts about 2.4 times slower and reads about 1.4 times faster. Reach for
+the built-in `Map` when the key is a string and the values are int64 and the table is huge and written
+constantly; reach for `sortedvec::` for any other key or value type, and for reads that outnumber writes. On
+the js backend the generic container is slower on both operations at 100k (843 ms put, 282 ms get against
+520 ms and 35 ms), which is the same table with the same conclusion: measure your size before assuming.
+
+`tests/sortedvec_container.test.js` runs one fixture on all four backends and compares the bytes;
+`examples/sortedvec-wordcount/main.ruu` is a word-frequency count over it.
+
 ## Bundled Ruu modules: `calendar`
 
 Civil dates in pure Ruu (`import calendar;`), the same on all four backends. `time::` answers the
@@ -1507,6 +1598,7 @@ this list is the map, so a module is findable from here.
 - `scene`: a 2D scene graph in plain Ruu. (docs/GAME_SCENE.md)
 - `sound`: real sound-file playback (wav/ogg/mp3 and anything else the platform decodes) for programs built with `ruu ... (docs/GAME_WEBHOST.md)
 - `sqlite`: a small SQL database in one file, or in memory.
+- `sortedvec`: a sorted associative array: O(log n) get, O(n) put, with the cost measured against `Map` at 1k, 10k and 100k entries. (this file)
 - `text`: Small text helpers, written in Ruu on top of the string natives.
 - `touch`: pointer gestures on Android, written in Ruu on top of `channel`.
 - `tween`: easing functions and value tweens in plain Ruu. (docs/GAME_TWEEN.md)
