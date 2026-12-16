@@ -1,0 +1,27 @@
+// Tile 1's question, asked as a magnitude instead of a count: for every pixel the disc's edge passes
+// through, what coverage did the renderer put there, against the area of that pixel actually inside the
+// circle.
+//
+// The tile counts 25 and 45 DISTINCT blends in its edge bands. That number rises with almost any wrong
+// coverage - a renderer putting a quarter of the right coverage in a boundary pixel would still produce a
+// long list of distinct values - so it cannot tell a correct magnitude from a plausible one.
+//
+// THIS PROBE PRINTS PIXELS. The analytic coverage is computed in tests/aa_coverage.test.js by supersampling
+// the circle, so the reference is not the rasteriser's own arithmetic.
+import gfx;
+
+fn main() {
+  var c = gfx::new_canvas(120, 120);
+  gfx::clear(&mut c, gfx::rgb(13, 15, 19));
+  gfx::fill_circle(&mut c, 60, 60, 46, gfx::rgb(240, 200, 90));
+  var y: int32 = 10;
+  while y < 111 {
+    var x: int32 = 10;
+    while x < 111 {
+      let p = gfx::px_get(&c, x, y);
+      print("x=" + to_string(x) + " y=" + to_string(y) + " r=" + to_string(gfx::red(p)) + " g=" + to_string(gfx::green(p)) + " b=" + to_string(gfx::blue(p)));
+      x += 1;
+    }
+    y += 1;
+  }
+}
