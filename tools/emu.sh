@@ -339,6 +339,59 @@ launch() {
   sleep 5
 }
 
+# COLD-START TIMING. `am start -W` prints TotalTime and WaitTime for one launch, on a real Android
+# image, in the job that already installs and launches the app - so startup time stops being the one
+# axis with no number at all. Two rules make the number comparable rather than decorative: it is a
+# COLD start (force-stop before every launch, never a warm page cache), and it names what it measured
+# (the APK, its sha256, and the head). Two launches are recorded, because first-launch-after-install
+# and second-launch-after-force-stop are different quantities and the difference is most of what
+# "cold" means. If the image's am prints no TotalTime, that is recorded as what it printed instead of
+# being dropped - an unusable instrument named is worth more than a missing line.
+startup_record() { # <label> <package> <am start output>
+  local label="$1" pkg="$2" out="$3" total wait status
+  total=$(printf '%s\n' "$out" | tr -d '\r' | awk -F': ' '/^ *TotalTime:/{print $2; exit}')
+  wait=$(printf '%s\n' "$out" | tr -d '\r' | awk -F': ' '/^ *WaitTime:/{print $2; exit}')
+  status=$(printf '%s\n' "$out" | tr -d '\r' | awk -F': ' '/^ *Status:/{print $2; exit}')
+  if [ -z "$total" ]; then
+    printf 'startup %s package=%s am-start-printed-no-total: %s\n' "$label" "$pkg" \
+      "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)" | tee -a "$SHOTS/startup.txt" "$SHOTS/taps.txt"
+    return 0
+  fi
+  printf 'startup %s package=%s TotalTime=%s WaitTime=%s Status=%s\n' \
+    "$label" "$pkg" "$total" "${wait:-?}" "${status:-?}" | tee -a "$SHOTS/startup.txt" "$SHOTS/taps.txt"
+}
+
+launch_timed() { # <package> - two cold launches, app left running, both numbers recorded
+  local pkg="$1" comp out round apk_path apk_sha
+  comp="$pkg/dev.ruu.app0.MainActivity"
+  apk_path=$(find out/nogate -maxdepth 1 -type f -name '*.apk' 2>/dev/null | sort | sed -n '1p')
+  apk_sha=$([ -n "$apk_path" ] && sha256sum "$apk_path" | cut -d' ' -f1 || echo unknown)
+  printf 'startup head=%s apk=%s sha256=%s package=%s component=%s abilist=%s api=%s cold=force-stop-before-each-launch\n' \
+    "${GITHUB_SHA:-unknown}" "${apk_path:-unknown}" "$apk_sha" "$pkg" "$comp" \
+    "$(adb shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')" \
+    "$(adb shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r')" | tee -a "$SHOTS/startup.txt"
+  for round in first-after-install second-after-force-stop; do
+    adb logcat -c >/dev/null 2>&1 || true
+    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+    sleep 1
+    out=$(adb shell am start -W -n "$comp" 2>&1)
+    startup_record "$round" "$pkg" "$out"
+    sleep 1
+  done
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+      echo
+      echo "### Cold start (x86_64 emulator, not the phone)"
+      echo
+      echo '```'
+      cat "$SHOTS/startup.txt"
+      echo '```'
+      echo
+      echo "Force-stopped before each launch, so this is a cold start; the APK and the head are in the block above because a number without them cannot be compared to the next one."
+    } >> "$GITHUB_STEP_SUMMARY"
+  fi
+}
+
 # run_app <package> <prefix> <seconds-to-draw>
 run_app() {
   local pkg=$1
@@ -835,7 +888,7 @@ app_stage() {
   local apk
   apk=$(apk_or_fail app "$pkg") || return 1
   install_strict "$apk" "$pkg" || return 1
-  launch "$pkg"
+  launch_timed "$pkg"
   local pid
   pid=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')
   if [ -z "$pid" ]; then
