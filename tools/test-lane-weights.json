@@ -2,6 +2,15 @@
  "_source": "per-file cost measured from the TAP of one full run; see measured.*",
  "measured": {
   "run_id": 48270267218,
+  "overrides": {
+   "tests/std_llvm.test.js": {
+    "seconds": 280.0,
+    "run_id": 49836582379,
+    "job_id": 153558540949,
+    "head_sha": "9534615145ca3ca6e2262b503cedf224b0f1826a",
+    "why": "the suite walk killed this file at its 300s cap in 5 of the 8 walks before this change (runs 48912400064, 48965459139, 49414016924, 49692144347, 49841569717), while the same runner class ran it to completion in 280.0s in the run named here, 225 tests 0 fail. The 12.6 in seconds came from run 48270267218 on 9 December and is 22x low for the file as it is now: 280s under a 300s cap is a twenty-second margin."
+   }
+  },
   "job_id": 148186031222,
   "head_sha": "fee420a5f4deb2be78610751e3885284764d5bfd",
   "event": "pull_request",
@@ -914,7 +923,7 @@
   "tests/std_binary_u8.test.js": 0.7,
   "tests/std_case_shape.test.js": 1.3,
   "tests/std_error_helpers.test.js": 0.8,
-  "tests/std_llvm.test.js": 12.6,
+  "tests/std_llvm.test.js": 280.0,
   "tests/stdcrypto.test.js": 22.4,
   "tests/stdlib_registry.test.js": 109.2,
   "tests/std_plain_return.test.js": 7.4,
