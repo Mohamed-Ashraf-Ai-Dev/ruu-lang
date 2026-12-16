@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// WHAT A FILL COSTS, per shape, so a change to the fill's resolution arrives with its price.
+//
+// Not a test: a cost is not a correctness bound and a wall-clock assertion in CI is a flake. Run it by
+// hand on the tree you want to price, and quote the lines it prints:
+//
+//   node bin/ruu.js build tests/fillcost/main.ruu --backend=llvm --link=<shim_env.o> \
+//     --module-root=compiler/stdruu --module-root=engine/gpu --cap=env --out=/tmp/fillcost
+//   /tmp/fillcost/program
+//
+// Four shapes, because a price quoted from one of them is not a price for a UI: a polygon (a curve at
+// its worst), a rect and a rounded rect (what a layout actually draws), and a glyph through the text
+// path. Each is drawn into a 200x200 canvas; two repeat counts are timed and their difference divided
+// out, so process startup, the canvas and the path build cancel and only the drawing remains.
+import gfx;
+import paths;
+import font;
+import fmath;
+
+fn poly(cx: float64, cy: float64, r: float64) -> paths::Path {
+  var p = paths::new();
+  var i: int64 = 0;
+  let n: int64 = 24;
+  while i <= n {
+    let a = (i as float64) * 6.283185307179586 / (n as float64);
+    let x = cx + r * fmath::cos(a);
+    let y = cy + r * fmath::sin(a);
+    if i == 0 { paths::move_to(&mut p, x, y); } else { paths::line_to(&mut p, x, y); }
+    i += 1;
+  }
+  paths::close(&mut p);
+  return p;
+}
+
+fn rect(x0: float64, y0: float64, x1: float64, y1: float64) -> paths::Path {
+  var p = paths::new();
+  paths::move_to(&mut p, x0, y0);
+  paths::line_to(&mut p, x1, y0);
+  paths::line_to(&mut p, x1, y1);
+  paths::line_to(&mut p, x0, y1);
+  paths::close(&mut p);
+  return p;
+}
+
+// A card-sized rounded rect: the shape a list row or a button actually is.
+fn round_rect(x0: float64, y0: float64, x1: float64, y1: float64, r: float64) -> paths::Path {
+  var p = paths::new();
+  paths::move_to(&mut p, x0 + r, y0);
+  paths::line_to(&mut p, x1 - r, y0);
+  paths::quad_to(&mut p, x1, y0, x1, y0 + r);
+  paths::line_to(&mut p, x1, y1 - r);
+  paths::quad_to(&mut p, x1, y1, x1 - r, y1);
+  paths::line_to(&mut p, x0 + r, y1);
+  paths::quad_to(&mut p, x0, y1, x0, y1 - r);
+  paths::line_to(&mut p, x0, y0 + r);
+  paths::quad_to(&mut p, x0, y0, x0 + r, y0);
+  paths::close(&mut p);
+  return p;
+}
+
+fn time_fill(c: &mut gfx::Canvas, p: &paths::Path, n: int64) -> int64 {
+  let t0 = os::monotonic_ms();
+  var i: int64 = 0;
+  while i < n {
+    paths::fill_nonzero(c, p, gfx::rgb(10, 20, 30));
+    i += 1;
+  }
+  return os::monotonic_ms() - t0;
+}
+
+fn report(name: string, a: int64, b: int64) {
+  let us = (b - a) * 1000 / 2000;
+  print("fillcost case=" + name + " us_per_call=" + to_string(us) + " n_small=200 n_large=2200");
+}
+
+fn main() {
+  var c = gfx::new_canvas(200, 200);
+  let p = poly(100.0, 100.0, 14.0);
+  let p_a = time_fill(&mut c, &p, 200);
+  let p_b = time_fill(&mut c, &p, 2200);
+  report("poly24_r14", p_a, p_b);
+  let r = rect(40.0, 80.0, 160.0, 120.0);
+  let r_a = time_fill(&mut c, &r, 200);
+  let r_b = time_fill(&mut c, &r, 2200);
+  report("rect_120x40", r_a, r_b);
+  let rr = round_rect(40.0, 70.0, 160.0, 130.0, 8.0);
+  let rr_a = time_fill(&mut c, &rr, 200);
+  let rr_b = time_fill(&mut c, &rr, 2200);
+  report("roundrect_120x60_r8", rr_a, rr_b);
+  let face = os::env("FILLCOST_FACE") ?? "examples/demo/kitweb/amiri_subset.ttf";
+  match font::load(face) {
+    Ok(f) => {
+      let tf = font::face(&f, 0);
+      let t0 = os::monotonic_ms();
+      var i: int64 = 0;
+      while i < 2200 {
+        font::draw_face_fp(&mut c, &tf, "H", 40 * 256, 120 * 256, 48, gfx::rgb(0, 0, 0));
+        i += 1;
+      }
+      let big = os::monotonic_ms() - t0;
+      let t1 = os::monotonic_ms();
+      i = 0;
+      while i < 200 {
+        font::draw_face_fp(&mut c, &tf, "H", 40 * 256, 120 * 256, 48, gfx::rgb(0, 0, 0));
+        i += 1;
+      }
+      report("glyph_H_48px", os::monotonic_ms() - t1, big);
+    }
+    Err(e) => { print("fillcost case=glyph_H_48px skipped=face_load_failed"); }
+  }
+  print("fillcost checksum=" + to_string(gfx::checksum(c)));
+}
