@@ -90,10 +90,13 @@ pub fn glyph_path(f: &ttf::Font, gid: int64, px: int64) -> paths::Path {
 
 // Interpreter state: the operand stack in 16.16, the 32-slot transient array type-2 arithmetic
 // can use, the current point, the stem count a hintmask depends on, and the scale.
+// The CFF interpreter's state. `stk` and `trans` are working stacks reached only from inside a charstring
+// run, so they are private: the struct is already module-private, and this makes the intent legible to the
+// next reader rather than changing what a program can reach. `path` is the result the caller reads.
 struct CffSt {
   pub path: paths::Path,
-  pub stk: Vec<int64>,
-  pub trans: Vec<int64>,
+  stk: Vec<int64>,
+  trans: Vec<int64>,
   pub x: int64,
   pub y: int64,
   pub nstems: int64,
