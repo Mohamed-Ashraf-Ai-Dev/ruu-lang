@@ -108,5 +108,46 @@ fn main() {
     }
     Err(e) => { print("fillcost case=glyph_H_48px skipped=face_load_failed"); }
   }
+  // The same rect through gfx::fill_rect, which takes its own opaque fast path (alpha 255 ->
+  // px_fill_rect, no coverage anywhere), and the same again at alpha 128. These two settle whether the
+  // SUB price belongs to the coverage machinery or to the scan: a solid span needs no coverage.
+  var t2 = os::monotonic_ms();
+  var j: int64 = 0;
+  while j < 200 { gfx::fill_rect(&mut c, 40, 80, 120, 40, gfx::rgb(10, 20, 30)); j += 1; }
+  let fr_a = os::monotonic_ms() - t2;
+  t2 = os::monotonic_ms();
+  j = 0;
+  while j < 2200 { gfx::fill_rect(&mut c, 40, 80, 120, 40, gfx::rgb(10, 20, 30)); j += 1; }
+  report("fillrect_opaque_120x40", fr_a, os::monotonic_ms() - t2);
+  t2 = os::monotonic_ms();
+  j = 0;
+  while j < 200 { gfx::fill_rect(&mut c, 40, 80, 120, 40, gfx::rgba(10, 20, 30, 128)); j += 1; }
+  let fa_a = os::monotonic_ms() - t2;
+  t2 = os::monotonic_ms();
+  j = 0;
+  while j < 2200 { gfx::fill_rect(&mut c, 40, 80, 120, 40, gfx::rgba(10, 20, 30, 128)); j += 1; }
+  report("fillrect_a128_120x40", fa_a, os::monotonic_ms() - t2);
+  // A MOVING label: the pen steps through the phases instead of standing still, so a mask cached per
+  // (glyph, size, phase) is re-baked whenever the phase is new and replayed afterwards.
+  match font::load(face) {
+    Ok(f2) => {
+      let tf2 = font::face(&f2, 0);
+      var t3 = os::monotonic_ms();
+      var k: int64 = 0;
+      while k < 200 {
+        font::draw_face_fp(&mut c, &tf2, "H", 40 * 256 + (k % 16), 120 * 256, 48, gfx::rgb(0, 0, 0));
+        k += 1;
+      }
+      let mv_a = os::monotonic_ms() - t3;
+      t3 = os::monotonic_ms();
+      k = 0;
+      while k < 2200 {
+        font::draw_face_fp(&mut c, &tf2, "H", 40 * 256 + (k % 16), 120 * 256, 48, gfx::rgb(0, 0, 0));
+        k += 1;
+      }
+      report("glyph_H_48px_moving_16phases", mv_a, os::monotonic_ms() - t3);
+    }
+    Err(e) => { print("fillcost case=glyph_moving skipped=face_load_failed"); }
+  }
   print("fillcost checksum=" + to_string(gfx::checksum(c)));
 }
