@@ -83,6 +83,16 @@ fn main() {
   let r_a = time_fill(&mut c, &r, 200);
   let r_b = time_fill(&mut c, &r, 2200);
   report("rect_120x40", r_a, r_b);
+  // The same AREA in three shapes: if the cost tracks rows rather than pixels, the scan is per
+  // subscanline and the resolution's price is the VERTICAL passes, not the coverage arithmetic.
+  let tall = rect(60.0, 20.0, 100.0, 140.0);
+  let t_a = time_fill(&mut c, &tall, 200);
+  let t_b = time_fill(&mut c, &tall, 2200);
+  report("rect_40x120_same_area", t_a, t_b);
+  let flat = rect(10.0, 90.0, 190.0, 100.0);
+  let f_a = time_fill(&mut c, &flat, 200);
+  let f_b = time_fill(&mut c, &flat, 2200);
+  report("rect_180x10_same_area", f_a, f_b);
   let rr = round_rect(40.0, 70.0, 160.0, 130.0, 8.0);
   let rr_a = time_fill(&mut c, &rr, 200);
   let rr_b = time_fill(&mut c, &rr, 2200);
