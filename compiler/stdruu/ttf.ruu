@@ -32,6 +32,7 @@ pub struct Font {
   pub descent: int64,    // hhea descender (negative), font units
   pub line_gap: int64,   // hhea line gap, font units
   pub cap_height: int64, // OS/2 sCapHeight, font units (0 when the table is missing)
+  pub identity: int64,   // face_identity, computed once at parse: a cache key, never a per-call walk
   pub ok: bool,
 }
 
@@ -82,7 +83,7 @@ pub fn empty_font(data: bytes) -> Font {
   return Font { data: data, upe: 0, num_glyphs: 0, num_hm: 0, loca_long: false,
     cmap4: 0, cmap12: 0, face: 0, glyf: 0, loca: 0, cff: 0, hmtx: 0, gpos: 0, gdef: 0, post: 0,
     ascent: 0, descent: 0, line_gap: 0,
-    cap_height: 0, ok: false };
+    cap_height: 0, identity: 0, ok: false };
 }
 
 // A plain font: face 0 of a file that is not a collection.
@@ -102,18 +103,30 @@ pub fn parse_face(data: bytes, index: int64) -> Font {
 
 // The face whose sfnt directory starts at `base`. Every table offset in the directory is absolute
 // from the start of the file, which is why only the directory moves between faces.
-// Identity of one face inside a font file: the file length plus the sfnt checksum in that
-// face's own directory. Two faces of one family share a file and a glyph count, so the
-// checksum at the face's offset is what tells them apart; anything caching per-font data
-// keys on this rather than on its own idea of what a font is.
+// Identity of one face inside a font file: the file length and the whole table directory that face
+// is parsed from - every table's tag and checksum - folded into a polynomial hash modulo 2^31 - 1.
+//
+// It used to be the length plus the first four bytes of the directory, and those four bytes are
+// numTables and searchRange, which two faces of the same shape share: a subset rebuilt from the same
+// source has the same length and the same header. Anything caching per-face data under this identity
+// then answered the second face with the first one's numbers. Measured, two 732-byte faces with
+// identical headers, "PHYSLAB" at 26 px, in one process: the second face measured 23296 fp after the
+// first instead of its own 0, and the answer depended on which ran first.
+//
+// A table's checksum covers that table's contents, which is where a face's identity actually lives,
+// so two faces that differ anywhere inside a table differ here. The fold is modular so it cannot
+// overflow at any file size, and every table record is read: a cap on how many would be the same
+// mistake one level down, and tables grow.
 pub fn face_identity(data: bytes, face: int64) -> int64 {
-  var v: int64 = binary::len(data) as int64;
-  var i: int64 = face + 4;
-  let e = face + 8;
-  while i < e {
-    match binary::get(data, i as uint64) {
-      Ok(x) => { v = v * 256 + (x as int64); }
-      Err(err) => { v = v * 256; }
+  let n = u16(data, face + 4);
+  var v: int64 = (binary::len(data) as int64) % 2147483647;
+  var i: int64 = 0;
+  while i < n {
+    let off = face + 12 + i * 16;
+    var k: int64 = 0;
+    while k < 8 {
+      v = (v * 131 + gb(data, off + k)) % 2147483647;
+      k += 1;
     }
     i += 1;
   }
@@ -179,6 +192,10 @@ pub fn parse_at(data: bytes, base: int64) -> Font {
   // read is not drawable either.
   var cffgood = false;
   if f.cff > 0 { cffgood = cff_parse(&f).ok; }
+  // The identity every per-face cache keys on, computed once here rather than on every lookup: it
+  // reads the whole table directory, and a call per layout made the Arabic corpus three times
+  // slower when it did.
+  f.identity = face_identity(f.data, base);
   f.ok = f.upe > 0 && (f.cmap4 > 0 || f.cmap12 > 0) && f.hmtx > 0 &&
     ((f.glyf > 0 && f.loca > 0) || cffgood);
   return f;

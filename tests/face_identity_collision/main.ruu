@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Two faces, one process, in a chosen order.
+//
+// shape::measure_ltr memoises a width under ttf::face_identity. Two faces that agree on that key
+// are answered with the same width, and the second one measured is the one that gets the wrong
+// answer. The only way to see that is to measure both in ONE process, in both orders, and compare
+// what each face answered in each order: a face that answers differently depending on what was
+// measured before it is the defect.
+//
+//   FIC_ORDER=ab measures A then B;  FIC_ORDER=ba measures B then A. An env var rather than argv
+//   because `ruu run` takes the program's arguments through --cap=env, which the tests already use.
+//
+// Each row prints the identity the memo keys on, so the cause is visible beside the harm:
+//   row tag=<A|B> ok=<b> id=<face_identity> width=<fp>
+import ttf;
+import shape;
+
+fn row(tag: string, path: string, s: string, px: int64) {
+  let b = match fs::read_bytes(path) {
+    Ok(x) => x,
+    Err(e) => { print("row tag=" + tag + " read_failed=1 code=" + e.code); return; }
+  };
+  let f = ttf::parse(b);
+  print("row tag=" + tag + " ok=" + to_string(f.ok)
+    + " id=" + to_string(ttf::face_identity(f.data, f.face))
+    + " width=" + to_string(shape::measure_ltr(&f, s, px)));
+}
+
+fn main() {
+  let order = os::env("FIC_ORDER") ?? "ab";
+  let text = "PHYSLAB";
+  let px: int64 = 26;
+  let pa = "tests/ligature_sentinel/nulcmap_zero_adv.ttf";
+  let pb = "tests/ligature_sentinel/zero_adv.ttf";
+  if order == "ba" {
+    row("B", pb, text, px);
+    row("A", pa, text, px);
+  } else {
+    row("A", pa, text, px);
+    row("B", pb, text, px);
+  }
+}

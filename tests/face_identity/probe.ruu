@@ -1,0 +1,29 @@
+// Two faces measured in one process, in a chosen order, because that is the only way a cache keyed
+// on the wrong thing shows itself: the second face is answered with the first one's width.
+//
+//   FACE_A=... FACE_B=... FACE_ORDER=ab|ba program
+//
+// Each row prints the identity the caches key on and the width it produced for the same string.
+import ttf;
+import shape;
+
+fn width_of(path: string) -> int64 {
+  let b = match fs::read_bytes(path) {
+    Ok(x) => x,
+    Err(e) => { print("read_failed code=" + e.code + " path=" + path); return -1; }
+  };
+  let f = ttf::parse(b);
+  print("face path=" + path + " id=" + to_string(ttf::face_identity(f.data, f.face)) + " upe=" + to_string(f.upe));
+  return shape::measure_ltr(&f, "Hello", 32);
+}
+
+fn main() {
+  let a = os::env("FACE_A") ?? "";
+  let b = os::env("FACE_B") ?? "";
+  let order = os::env("FACE_ORDER") ?? "ab";
+  var wa: int64 = 0;
+  var wb: int64 = 0;
+  if order == "ab" { wa = width_of(a); wb = width_of(b); }
+  else { wb = width_of(b); wa = width_of(a); }
+  print("order " + order + " a=" + to_string(wa) + " b=" + to_string(wb));
+}

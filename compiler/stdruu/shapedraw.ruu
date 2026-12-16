@@ -121,7 +121,7 @@ fn mask_find(bucket: int64, key: int64) -> int64 {
 var face_ids: Vec<int64> = Vec::new();
 
 fn face_id(f: &ttf::Font) -> int64 {
-  let id = ttf::face_identity(f.data, f.face);
+  let id = f.identity;
   var i: uint64 = 0;
   while i < face_ids.len() {
     if face_ids[i] == id { return (i as int64) + 1; }

@@ -181,6 +181,7 @@ pub fn class_of(data: bytes, cd: int64, gid: int64) -> int64 {
 // font, so it is decoded once into a glyph -> class array and every later query is one read.
 // Format 1 fills a contiguous run, format 2 fills each range; a font with no GDEF, no
 // ClassDef, or a table too large to index keeps the walk, which is correct for all three.
+var CC_CUR: int64 = 0;   // the face the current shaping call is for, announced by shape_arabic
 var CC_ID: int64 = 0;
 var CC_GDEF: int64 = 0;
 var CC_GLEN: int64 = 0;
@@ -212,7 +213,12 @@ fn table_len(data: bytes, off: int64) -> int64 {
 }
 
 fn class_cache(data: bytes, gdef: int64) -> bool {
-  let id = ttf::face_identity(data, 0);
+  // The face comes from the shaping call, not from a walk of the directory: this runs per glyph per
+  // lookup, and reading every table record here made the Arabic corpus three times slower. Zero
+  // means no face was announced, and then the cache is not trusted at all rather than trusted
+  // against a guess.
+  let id = CC_CUR;
+  if id == 0 { return false; }
   let glen = table_len(data, gdef);
   if CC_READY && CC_ID == id && CC_GDEF == gdef && CC_GLEN == glen { return true; }
   CC_READY = false;
@@ -883,6 +889,7 @@ pub fn stage(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, tags: &Vec<int6
 // Shape Arabic codepoints to glyph ids. lang from lang_tag(). The proto's stage order:
 // ccmp+locl, then isol/fina/medi/init under their action masks, then rlig, then liga+rtlm+mark.
 pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: Vec<int64>, lang: int64) -> Vec<int64> {
+  CC_CUR = f.identity;
   let cps = reorder_marks(cps0);
   let n = cps.len() as int64;
   var gl: Vec<int64> = Vec::new();
