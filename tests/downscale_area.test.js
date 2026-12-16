@@ -50,7 +50,9 @@ test('a filtered downscale averages the source area: a 2 px line survives at 225
   assert.equal(four[0], 188, `a 4 px line is the area average 188, not ${four[0]}`);
   assert.deepEqual(four.slice(1), [255, 255, 255, 255, 255, 255, 255], 'the white columns stay white');
 
-  // 1:1: at most one level of drift per channel, on a bounded number of pixels.
-  assert.ok(Number(idn[2]) <= 1, `a 1:1 filtered blit drifts at most one level per channel, saw ${idn[2]}`);
-  assert.ok(Number(idn[1]) <= 2, `at most 2 of 64 pixels drift on a 1:1 blit, saw ${idn[1]}`);
+  // 1:1 IS EXACT: the sample lands on a pixel centre and the pixel is copied. Before the copy-out
+  // shortcut it went through the linear-light tables and came back one level off on 2 of 64 pixels,
+  // because lin_of is 16-bit and enc_of indexes >>4.
+  assert.equal(Number(idn[2]), 0, `a 1:1 filtered blit is exact, saw max delta ${idn[2]}`);
+  assert.equal(Number(idn[1]), 0, `a 1:1 filtered blit copies every pixel, saw ${idn[1]} drifting`);
 });
