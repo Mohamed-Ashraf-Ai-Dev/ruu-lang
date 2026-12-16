@@ -67,6 +67,11 @@ const PER_FILE = {
     'fill_rect', 'round_rect_dist', 'fill_round_rect', 'stroke_round_rect',
     'charset', 'font', 'blur_region', 'shadow_round_rect',
     'rr_scan', 'inside_round_rect', 'fill_round_rect_buf', 'blur_buf', 'shadow_build',
+    // A deliberate difference, and named for the same reason as the rest: present_rect and
+    // present_rect_nearest wrap the C seam ruu_gfx_blit_rect_filtered, which exists only on the two
+    // native targets. The other three copies have no such entry point, so the same body there
+    // would be a call to a symbol their target does not provide.
+    'present_rect', 'present_rect_nearest',
   ]),
   'examples/demo/kitweb/gfx.canvas.ruu': new Set(['blur_region', 'shadow_round_rect']),
   'examples/gfx/gfx_fb.ruu': new Set(['draw_ui']),
@@ -74,7 +79,16 @@ const PER_FILE = {
 
 // Functions a copy does not have at all. The fb copy predates the blur.
 const ABSENT = {
-  'examples/gfx/gfx_fb.ruu': new Set(['blur_clamp_fp', 'blur_wt', 'blur_region', 'shadow_round_rect']),
+  'examples/gfx/gfx_fb.ruu': new Set(['blur_clamp_fp', 'blur_wt', 'blur_region', 'shadow_round_rect',
+    'present_rect', 'present_rect_nearest']),
+  // present_rect and present_rect_nearest are wrappers over a C seam call,
+  // ruu_gfx_blit_rect_filtered, which only the two native targets provide (fb/shim_env.c for the
+  // host framebuffer and compiler/backend/llvm.js for the GLES surface). These two copies declare
+  // no ruu_gfx_* externs at all, so they cannot call it: the function is absent here because the
+  // seam behind it is, not because the drawing code differs. If a filtered present is added to the
+  // wasm or canvas target, these entries come off in the same change.
+  'examples/gfx/gfx.ruu': new Set(['present_rect', 'present_rect_nearest']),
+  'examples/demo/kitweb/gfx.canvas.ruu': new Set(['present_rect', 'present_rect_nearest']),
 };
 
 const ROOT = process.cwd();
