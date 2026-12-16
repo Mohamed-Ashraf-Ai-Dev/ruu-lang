@@ -1,0 +1,61 @@
+// ayahdraw: draw ayah markers through the real draw path (bidi pass + gsub.ruu shaping + ttf.ruu
+// outlines) and print the canvas as a P2 PGM, so a rendered image can be inspected and hashed.
+// The point of the picture: the ayah number sits INSIDE its ring (Amiri's GSUB lookup 29 turns the
+// digits into zero-advance forms and its GPOS chain context places them at -493/-786/-1079 units
+// inside the 1279-unit ring).
+import ttf;
+import shapedraw;
+import gfx;
+import font_data;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+const W: int32 = 1000;
+const H: int32 = 520;
+
+fn main() {
+  let f = load(font_data::font_b64());
+  var lines: Vec<string> = Vec::new();
+  lines.push("۝١");
+  lines.push("۝١٢٣");
+  lines.push("إِنَّا أَعْطَيْنَاكَ الْكَوْثَرَ ۝١");
+  lines.push("وَالْعَصْرِ ۝١ إِنَّ الْإِنسَانَ لَفِي خُسْرٍ ۝٢");
+  var c = gfx::new_canvas(W, H);
+  let white = gfx::rgba(255, 255, 255, 255);
+  let black = gfx::rgba(0, 0, 0, 255);
+  gfx::clear(&mut c, white);
+  let px: int64 = 96;
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let base = (110 + (i as int64) * 118) * 256;
+    shapedraw::draw_rtl(&mut c, &f, lines[i], 960 * 256, base, px, black);
+    i += 1;
+  }
+  var ink: int64 = 0;
+  print("P2");
+  print(to_string(W as int64) + " " + to_string(H as int64));
+  print("255");
+  var y: int32 = 0;
+  while y < H {
+    var row = "";
+    var x: int32 = 0;
+    while x < W {
+      let p = gfx::px_get(&c, x, y);
+      let r = (p / 16777216) % 256;
+      if r < 128 { ink += 1; }
+      row = row + to_string(r as int64) + " ";
+      x += 1;
+    }
+    print(row);
+    y += 1;
+  }
+  print("INK=" + to_string(ink));
+}
