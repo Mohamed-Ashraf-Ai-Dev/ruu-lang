@@ -20,7 +20,11 @@
 //   checksums_differ <true|false>
 //   shaped_checksum_again <uint64>
 //   checksum_stable <true|false>
-//   dispatch_equals_draw_rtl <true|false>
+//   draw_rtl_checksum <uint64>
+//   dispatch_equals_font_draw_right <true|false>
+//   dispatch_control_differs <true|false>
+//   dispatch_offset_fp <int>        the sub-pixel difference between the pixel anchor and the fp one
+//   dispatch_anchor_is_floor <true|false>
 //   clock ms granularity, batch 10 draws per sample, 9 samples, warm-up 3
 //   shaped_hms min=<int> median=<int> max=<int>
 //   bitmap_hms min=<int> median=<int> max=<int>
@@ -31,6 +35,7 @@
 // single-draw measurement. The spread across nine samples is what says how much to trust it.
 import gfx;
 import gfxtext;
+import font;
 import ttf;
 import shape;
 import shapedraw;
@@ -110,15 +115,56 @@ fn main() {
   print("shaped_checksum_again " + to_string(shaped_again));
   print("checksum_stable " + to_string(shaped_again == shaped_cs));
 
-  // gfxtext::text must be shapedraw::draw_rtl at the same box, anchor and px - the app's draw path
-  // against the shaper's own call, on a third canvas.
+  // THE DISPATCH IS font::draw_right, AND THE PAIR AROUND IT HAS TEETH.
+  //
+  // This used to assert `gfxtext::text == shapedraw::draw_rtl` at the same box, anchor and px. That
+  // was true when gfxtext called the shaper itself. It is false by design now: gfxtext::text goes
+  // through font::, which measures and draws in PIXELS, and a pixel-space call cannot place a line at
+  // a fractional x. The two anchors differ by the fraction the line's width carries - measured at
+  // 255/256 px for this word at this size - so the pixels differ and the checksums differ.
+  //
+  // gfxtext::text's body can reach three draws, not one, so an equality against font::draw_right is
+  // not automatically a function compared to itself:
+  //   HAVE == false             -> gfx::draw_text, the bitmap font. NOT caught by the equality: with
+  //                                no face loaded both sides fall back to the bitmap and the equality
+  //                                stays true while nothing was shaped. checksums_differ is the line
+  //                                that fires there, and it is why it stays.
+  //   bidi::is_rtl(s) == true   -> font::draw_right at x + w: this word's branch.
+  //   bidi::is_rtl(s) == false  -> font::draw at x, LEFT-anchored. This is the branch the equality
+  //                                can go red on: misclassify this word and the dispatch draws at
+  //                                BOX_X while the reference draws at BOX_X + w, a whole line-width
+  //                                apart, and the checksums differ.
+  // An equality cannot show that it is able to tell those apart, so the control line below draws the
+  // branch the dispatch does NOT take, at the same face, size and box, and requires a different
+  // checksum. Together: the dispatch is draw_right, and it is not draw.
   let px: int64 = (7 * SCALE) as int64;
   let w = shape::measure_rtl(&f, WORD, px);
+  let ff = match font::from_bytes(bytes) { Ok(x) => { x } Err(e) => { font::empty() } };
+  let w_px = font::measure_right(&ff, WORD, px, font::REGULAR);
+  let y_base = (BOX_Y as int64) + font::ascent(&ff, px);
   var cr = gfx::new_canvas(1080, 400);
   shapedraw::draw_rtl(&mut cr, &f, WORD, (BOX_X as int64) * 256 + w,
                       ((BOX_Y as int64) + ttf::ascent_px(&f, px)) * 256, px, ink);
   let draw_cs = gfx::checksum(&cr);
-  print("dispatch_equals_draw_rtl " + to_string(draw_cs == shaped_cs));
+  print("draw_rtl_checksum " + to_string(draw_cs));
+  var cf = gfx::new_canvas(1080, 400);
+  font::draw_right(&mut cf, &ff, WORD, (BOX_X as int64) + w_px, y_base, px, font::REGULAR, ink);
+  let font_cs = gfx::checksum(&cf);
+  print("dispatch_equals_font_draw_right " + to_string(font_cs == shaped_cs));
+  // The control: the left-anchored target of the branch this word does not take.
+  var cc = gfx::new_canvas(1080, 400);
+  font::draw(&mut cc, &ff, WORD, BOX_X as int64, y_base, px, font::REGULAR, ink);
+  let control_cs = gfx::checksum(&cc);
+  print("dispatch_control_differs " + to_string(control_cs != shaped_cs));
+  // THE ROUNDING RULE, WITH A WHOLE PIXEL OF TEETH. w is the shaped width in 1/256 px and w_px the
+  // same width in pixels. "w - w_px * 256 < 256" alone is true by construction once measure floors,
+  // so it can never go red on drift - it would be a line that costs a device run and buys nothing.
+  // Both halves of this bracket can go red: a measure that loses a pixel makes w >= (w_px + 1) * 256,
+  // one that gains a pixel makes w_px * 256 > w, and the resolution is 1/256 px, which is the
+  // resolution of the fixed-point layer this pins.
+  let offset_fp = w - w_px * 256;
+  print("dispatch_offset_fp " + to_string(offset_fp));
+  print("dispatch_anchor_is_floor " + to_string(w_px * 256 <= w && w < (w_px + 1) * 256));
 
   // THE MARKS, on the device, through the same call. Each string gets its own checksum pair - shaped
   // against the bitmap path, and shaped twice - so a device run says these reached the shaped path
@@ -215,16 +261,16 @@ fn main() {
   // A control that passed here would mean the test cannot see the thing it exists to see.
   let num = "١٢٣";
   let wnum = shape::measure_rtl(&f, num, px);
-  var cc = gfx::new_canvas(1080, 400);
-  gfx::clear(&mut cc, gfx::rgb(0, 0, 0));
-  shapedraw::draw_rtl(&mut cc, &f, num, ((ring_x + ring_w) * 256) + wnum, mbase, px, ink);
+  var cctl = gfx::new_canvas(1080, 400);
+  gfx::clear(&mut cctl, gfx::rgb(0, 0, 0));
+  shapedraw::draw_rtl(&mut cctl, &f, num, ((ring_x + ring_w) * 256) + wnum, mbase, px, ink);
   var clo: int32 = 20000;
   var chi: int32 = -1;
   var cy: int32 = band_lo;
   while cy < band_hi {
     var cx: int32 = 0;
     while cx < 1080 {
-      if gfx::px_get(&cc, cx, cy) != bg {
+      if gfx::px_get(&cctl, cx, cy) != bg {
         if cx < clo { clo = cx; }
         if cx > chi { chi = cx; }
       }

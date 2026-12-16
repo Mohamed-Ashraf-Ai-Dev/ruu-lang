@@ -1,0 +1,169 @@
+// The filtered rotate's edge, PREDICTED from the model and then measured, at 30 degrees.
+//
+// The acceptance for a filtered rotate is not "the distinct-value count moved off 2" - a filter that
+// is wrong in a new way also moves the count. It is that the value along the edge is the one the
+// filter predicts, computed here from the four taps and their weights and the sRGB transfer function
+// written out, and NOT read off the render and then described.
+//
+// The model, in doubles, from the definition rather than from the engine's tables:
+//   position  fx = ox*cos + oy*sin + size/2 in pixels, taps at floor(fx), floor(fy) and +1 each,
+//             weights (1-tx)(1-ty), tx(1-ty), (1-tx)ty, tx*ty with tx,ty the 8-bit fractions
+//   mix       linear light: L = sum(w_i * srgb_to_linear(tap_i)) / 65025
+//   encode    linear_to_srgb(L) * 255, rounded
+// and the engine's own rule for the corners of the bounding box, which are painted black rather than
+// sampled: a destination pixel whose sample falls outside the source square is rgb(0,0,0).
+//
+// It also writes two PPMs at 8x nearest magnification, so the before and after can be looked at
+// rather than hashed: before.ppm is the nearest rotate into the same bounding-box destination,
+// after.ppm is the filtered one. Same destination, same angle, same source - the only difference is
+// the filter.
+import gfx;
+
+fn lin(c: uint32) -> float64 {
+  let x = (c as float64) / 255.0;
+  if x <= 0.04045 { return x / 12.92; }
+  return math::pow_float((x + 0.055) / 1.055, 2.4);
+}
+
+fn enc(l: float64) -> int64 {
+  var v = 12.92 * l;
+  if l > 0.0031308 { v = 1.055 * math::pow_float(l, 1.0 / 2.4) - 0.055; }
+  let q = v * 255.0 + 0.5;
+  if q < 0.0 { return 0; }
+  if q > 255.0 { return 255; }
+  return q as int64;
+}
+
+fn adiff(a: int64, b: int64) -> int64 {
+  var d = a - b;
+  if d < 0 { d = -d; }
+  return d;
+}
+
+fn distinct(c: &gfx::Canvas, x0: int32, y0: int32, side: int32) -> int64 {
+  var seen: Vec<uint32> = Vec::new();
+  var n: int32 = 0;
+  while n < side {
+    var m: int32 = 0;
+    while m < side {
+      let p = gfx::px_get(c, x0 + m, y0 + n);
+      var f = false;
+      var i: uint64 = 0;
+      while i < seen.len() {
+        if seen[i] == p { f = true; }
+        i = i + 1;
+      }
+      if !f { seen.push(p); }
+      m = m + 1;
+    }
+    n = n + 1;
+  }
+  return seen.len() as int64;
+}
+
+fn main() {
+  var c = gfx::new_canvas(400, 500);
+  gfx::clear(&mut c, gfx::rgb(13, 15, 19));
+  let size: int32 = 30;
+  let cx: int32 = 75;
+  let cy: int32 = 75;
+  let cosfp: int32 = 56756; // cos 30 in 16.16
+  let sinfp: int32 = 32768; // sin 30
+  let side = gfx::rotate_bbox(size, cosfp, sinfp);
+  // TWO destinations, and the reason is that the magnification at the end covers the top left of the
+  // canvas: a block left there would be overwritten before it was read. Both renders happen first, from
+  // an untouched source square, and only then is each one magnified.
+  let fdx: int32 = 350;
+  let fdy: int32 = 350;
+  let ndx: int32 = 350;
+  let ndy: int32 = 450;
+  let hs = size / 2;
+  let hd = side / 2;
+  var yy: int32 = cy - hs;
+  while yy < cy - hs + size {
+    var xx: int32 = cx - hs;
+    while xx < cx - hs + size { gfx::px_set(&mut c, xx, yy, gfx::rgb(255, 255, 255)); xx = xx + 1; }
+    yy = yy + 1;
+  }
+  print("bbox30=" + to_string(side as int64));
+
+  gfx::rotate_region_into(&mut c, cx, cy, size, cosfp, sinfp, fdx, fdy, side, gfx::FILTER_LINEAR);
+  gfx::rotate_region_into(&mut c, cx, cy, size, cosfp, sinfp, ndx, ndy, side, gfx::FILTER_NEAREST);
+
+  var maxd: int64 = 0;
+  var bad: int64 = 0;
+  var pixels: int64 = 0;
+  var spotd: int64 = 0;
+  var spot_i: int32 = 0;
+  var spot_j: int32 = 0;
+  var spot_pred: uint32 = 0;
+  var spot_meas: uint32 = 0;
+  var spot_near: uint32 = 0;
+  var j: int32 = 0;
+  while j < side {
+    let oy = (j - hd) as int64;
+    var i: int32 = 0;
+    while i < side {
+      let ox = (i - hd) as int64;
+      let fx = ox * (cosfp as int64) + oy * (sinfp as int64) + (hs as int64) * 65536;
+      let fy = -ox * (sinfp as int64) + oy * (cosfp as int64) + (hs as int64) * 65536;
+      let x0 = (fx >> 16) as int32;
+      let y0 = (fy >> 16) as int32;
+      let tx = (fx >> 8) & 255;
+      let ty = (fy >> 8) & 255;
+      let meas = gfx::px_get(&c, fdx + i, fdy + j);
+      var pr: int64 = 0;
+      var pg: int64 = 0;
+      var pb: int64 = 0;
+      var near: uint32 = gfx::rgb(0, 0, 0);
+      if x0 < 0 || y0 < 0 || x0 >= size || y0 >= size {
+        // the engine paints a sample outside the source square black, and so does the model
+      } else {
+        let sx0 = cx - hs + x0;
+        let sy0 = cy - hs + y0;
+        let p00 = gfx::px_get(&c, sx0, sy0);
+        let p10 = gfx::px_get(&c, sx0 + 1, sy0);
+        let p01 = gfx::px_get(&c, sx0, sy0 + 1);
+        let p11 = gfx::px_get(&c, sx0 + 1, sy0 + 1);
+        near = p00;
+        let w00 = ((255 - tx) * (255 - ty)) as float64;
+        let w10 = (tx * (255 - ty)) as float64;
+        let w01 = ((255 - tx) * ty) as float64;
+        let w11 = (tx * ty) as float64;
+        pr = enc((lin(gfx::red(p00)) * w00 + lin(gfx::red(p10)) * w10 + lin(gfx::red(p01)) * w01 + lin(gfx::red(p11)) * w11) / 65025.0);
+        pg = enc((lin(gfx::green(p00)) * w00 + lin(gfx::green(p10)) * w10 + lin(gfx::green(p01)) * w01 + lin(gfx::green(p11)) * w11) / 65025.0);
+        pb = enc((lin(gfx::blue(p00)) * w00 + lin(gfx::blue(p10)) * w10 + lin(gfx::blue(p01)) * w01 + lin(gfx::blue(p11)) * w11) / 65025.0);
+      }
+      let d = adiff(pr, gfx::red(meas) as int64) + adiff(pg, gfx::green(meas) as int64) + adiff(pb, gfx::blue(meas) as int64);
+      pixels = pixels + 1;
+      if d > maxd { maxd = d; }
+      if d > 3 { bad = bad + 1; }
+      let nd = adiff(pr, gfx::red(near) as int64) + adiff(pg, gfx::green(near) as int64) + adiff(pb, gfx::blue(near) as int64);
+      if nd > spotd {
+        spotd = nd;
+        spot_i = i;
+        spot_j = j;
+        spot_pred = gfx::rgb(pr as uint32, pg as uint32, pb as uint32);
+        spot_meas = meas;
+        spot_near = near;
+      }
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+  print("pred pixels=" + to_string(pixels) + " maxdelta=" + to_string(maxd) + " over1perchannel=" + to_string(bad));
+  print("spot i=" + to_string(spot_i as int64) + " j=" + to_string(spot_j as int64) + " pred=" + to_string(gfx::red(spot_pred) as int64) + "," + to_string(gfx::green(spot_pred) as int64) + "," + to_string(gfx::blue(spot_pred) as int64) + " meas=" + to_string(gfx::red(spot_meas) as int64) + "," + to_string(gfx::green(spot_meas) as int64) + "," + to_string(gfx::blue(spot_meas) as int64) + " nearest=" + to_string(gfx::red(spot_near) as int64) + "," + to_string(gfx::green(spot_near) as int64) + "," + to_string(gfx::blue(spot_near) as int64));
+  print("distinct filt=" + to_string(distinct(&c, fdx, fdy, side)) + " near=" + to_string(distinct(&c, ndx, ndy, side)));
+
+  // the pictures, magnified 8x by nearest so the edge can be looked at rather than hashed
+  gfx::blit_scaled(&mut c, fdx, fdy, side, side, 0, 0, side * 8, side * 8);
+  match fs::write_text("after.ppm", gfx::ppm(&c)) {
+    Ok(_) => { print("wrote after.ppm"); }
+    Err(e) => { print("write failed: " + e.code); }
+  }
+  gfx::blit_scaled(&mut c, ndx, ndy, side, side, 0, 0, side * 8, side * 8);
+  match fs::write_text("before.ppm", gfx::ppm(&c)) {
+    Ok(_) => { print("wrote before.ppm"); }
+    Err(e) => { print("write failed: " + e.code); }
+  }
+}
