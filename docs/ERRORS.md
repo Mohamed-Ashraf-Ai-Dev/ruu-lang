@@ -555,6 +555,22 @@ Messages:
 
 **What to do:** A `Result` is being dropped, so a failure would be silent: handle it with `?`, `match`, or say it is deliberate with `let _ = ...`.
 
+#### `E0236` struct field default value is not a constant literal
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `the default for field '...' of '...' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the literal is written`
+
+**What to do:** A field default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`, `-1`), and build anything computed in a function that returns the struct instead.
+
+#### `E0237` a generic struct cannot have a field default
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `field '...' of generic struct '...' cannot have a default value: a default is a value the declaration supplies, and a generic declaration's field types are only known once it is instantiated`
+
+**What to do:** A generic struct cannot carry a default, because its field types are only known once it is instantiated: name the field in the literal, or give the concrete type a non-generic constructor that fills it.
+
 ### E03xx: mutability, secret values, unsafe
 
 #### `E0300` cannot mutate or borrow through a shared reference

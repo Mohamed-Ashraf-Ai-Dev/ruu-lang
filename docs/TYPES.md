@@ -25,6 +25,9 @@ Created by Mohamed Ashraf. https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
   return value; anywhere else `result` is not a name in scope (E0100, not the E0306 an earlier
   version of this file promised). A failed contract traps with `[contract]`. Struct
   `invariant`s are checked when a struct literal is built and after every field assignment.
+- A struct field may declare a default, `pub radius: int32 = 12`, and a literal may omit that
+  field; the default is a constant literal the declaration supplies (E0236 otherwise), and a
+  generic struct cannot declare one (E0237).
 - `shield let` / `shield var` bind a `secret` the checker will not let you copy (E0311,
   E0312, E0313); see docs/STDLIB.md.
 - `import lib.util;` is resolved by the module loader before the checker runs, so a module's

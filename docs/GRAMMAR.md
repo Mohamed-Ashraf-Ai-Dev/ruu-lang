@@ -11,6 +11,7 @@ module     = 'module' path ';'            import = 'import' path ['as' ident] ';
 fn         = ['async'] 'fn' ident [generics] '(' params ')' ['->' type]   (params may start with self, mut self, &self, &mut self inside impl/trait)
              { 'require' expr | 'ensure' expr } ( block | ';' in traits )
 struct     = 'struct' ident [generics] '{' { field | 'invariant' expr } '}'
+field      = ['pub'] ident ':' type ['=' literal]
 enum       = 'enum' ident [generics] '{' variant { ',' variant } '}'
 trait      = 'trait' ident '{' fn-signature* '}'
 impl       = 'impl' [generics] [type 'for'] type '{' fn* '}'

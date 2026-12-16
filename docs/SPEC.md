@@ -252,8 +252,14 @@ nested function declarations.
 an optional `async` (S9.4). Parameters are `name: T`; a parameter may be a reference (`&T`, `&mut
 T`). A function that can reach its end without returning a value is `E0204`.
 
-**S5.3** A struct is `struct Name { field: T, ..., invariant expr }`. The invariant is checked when
-a struct literal is built and after every assignment to one of its fields. A known divergence: when
+**S5.3** A struct is `struct Name { field: T, ..., invariant expr }`. A field may carry a default,
+`field: T = literal`, and a struct literal may then omit it; the omitted field holds the value the
+declaration gives, and a field the literal does name keeps the value it names, including when that
+value equals the default. The default is part of the declaration and not of any literal: it is a
+constant literal, anything else is `E0236`, and a generic struct may not declare one (`E0237`)
+because its field types are not known until it is instantiated. The invariant is checked when
+a struct literal is built and after every assignment to one of its fields, against the value the
+default supplied as against any other. A known divergence: when
 the construction is dead code the optimizer removes the `let` and the check goes with it, so an
 invariant holds at every construction the program actually performs, not at every construction in
 the source (`docs/STABILITY.md`, "An invariant is checked only when the value is used"). A struct
@@ -280,7 +286,7 @@ module are `E0102`. `type A = B;` is an alias, and an alias that refers to itsel
 **S5.8** `extern "C" fn name(...) -> T;` declares a C function and `extern "js" fn name(...) -> T;`
 declares a host function (S10). An extern function cannot be generic (`E0901`).
 
-**S5.9** Refused by this section: a duplicate declaration (`E0102`), a type alias that refers to itself (`E0103`), a struct literal missing a field (`E0215`), an impl that omits a trait method (`E0220`), one whose signature differs (`E0221`), one that adds a method the trait does not declare (`E0222`), a trait-object method taking `self` by value (`E0601`), a generic `extern` (`E0901`), and an impl with type parameters whose target is not generic (`E0234`).
+**S5.9** Refused by this section: a duplicate declaration (`E0102`), a type alias that refers to itself (`E0103`), a struct literal missing a field that has no default (`E0215`), a field default that is not a constant literal (`E0236`), a field default on a generic struct (`E0237`), an impl that omits a trait method (`E0220`), one whose signature differs (`E0221`), one that adds a method the trait does not declare (`E0222`), a trait-object method taking `self` by value (`E0601`), a generic `extern` (`E0901`), and an impl with type parameters whose target is not generic (`E0234`).
 
 ## 6. Ownership, moves and storage duration
 
@@ -623,6 +629,8 @@ stops matching, so a code cannot exist in the compiler and be missing here.
 | `E0233` | too many generic instantiations (a generic type may be instantiating itself) | A generic is instantiating itself without end: break the cycle with a concrete type at one level. |
 | `E0234` | impl with type parameters must target a generic struct or enum | An impl with type parameters has to target a generic struct or enum: drop the parameters, or make the target generic. |
 | `E0235` | a Result value is thrown away, so its failure would be silent | A `Result` is being dropped, so a failure would be silent: handle it with `?`, `match`, or say it is deliberate with `let _ = ...`. |
+| `E0236` | struct field default value is not a constant literal | A field default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`, `-1`), and build anything computed in a function that returns the struct instead. |
+| `E0237` | a generic struct cannot have a field default | A generic struct cannot carry a default, because its field types are only known once it is instantiated: name the field in the literal, or give the concrete type a non-generic constructor that fills it. |
 | `E0300` | cannot mutate or borrow through a shared reference | A `&T` cannot be mutated through: take `&mut T`, or make the binding a mutable place with `var`. |
 | `E0301` | values containing 'secret' cannot be compared with '==' | `secret` values are compared with `crypto::secret_eq`, not `==`, so the comparison takes the same time whatever the values are. |
 | `E0303` | values containing 'secret' cannot be converted to a string | A `secret` cannot become a string: keep it a `secret`, and reveal it only inside `unsafe` with `crypto::reveal` when that is the point. |
