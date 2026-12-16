@@ -1,0 +1,29 @@
+// Alpha over a background, walked densely: every one of the 256 coverage values, on three backgrounds,
+// with the pixel each one produced printed beside it.
+//
+// The scene's tile 3 states four alphas (64, 128, 192, 255) on two backgrounds. Four points cannot see a
+// blend that is right at those four and wrong between them, and between them is where a UI lives: a 0.3
+// shadow, a 0.45 hover, a 0.7 disabled state.
+//
+// THIS PROBE PRINTS PIXELS AND NOTHING ELSE. The rule and the tolerance live in tests/alpha_dense.test.js,
+// so the arithmetic that grades the renderer cannot be the arithmetic the renderer uses.
+import gfx;
+
+fn sweep(c: &mut gfx::Canvas, bg: uint32) {
+  let src = gfx::rgb(200, 120, 40);
+  gfx::fill_rect(c, 0, 0, 280, 40, gfx::rgb(bg, bg, bg));
+  var a: int32 = 0;
+  while a < 256 {
+    gfx::fill_rect(c, a, 0, 1, 40, gfx::with_alpha(src, a as uint32));
+    let p = gfx::px_get(c, a, 20);
+    print("bg=" + to_string(bg) + " a=" + to_string(a) + " r=" + to_string(gfx::red(p)) + " g=" + to_string(gfx::green(p)) + " b=" + to_string(gfx::blue(p)));
+    a += 1;
+  }
+}
+
+fn main() {
+  var c = gfx::new_canvas(280, 40);
+  sweep(&mut c, 0);
+  sweep(&mut c, 96);
+  sweep(&mut c, 255);
+}
