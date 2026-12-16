@@ -177,8 +177,11 @@ jobs:
       - name: Build the requested app
         id: app
         env:
-          APP_ENTRY: ${{ inputs.app_entry }}
-          APP_PACKAGE: ${{ inputs.app_package }}
+          # `inputs` exists only for workflow_dispatch, so on the nightly schedule both values were
+          # empty and the step always exited 1 - the defaults live in the dispatch block, where a
+          # schedule can never see them. The `||` supplies them for the scheduled run.
+          APP_ENTRY: ${{ inputs.app_entry || 'examples/kit-demo/kitdemo.ruu' }}
+          APP_PACKAGE: ${{ inputs.app_package || 'dev.ruu.kitdemo' }}
           APP_NAME: ${{ inputs.app_name }}
         run: |
           set -euo pipefail
