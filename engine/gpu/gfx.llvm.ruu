@@ -234,7 +234,12 @@ pub fn blit_scaled(c: &mut Canvas, sx: int32, sy: int32, sw: int32, sh: int32, d
 // same two tables blend() uses. That is the point of it being here rather than in a caller: a caller
 // that interpolates ENCODED channels gets a different picture, and the difference is largest at the
 // dark end - the same 52-level error the module's blend comment records. A 1:1 blit lands on pixel
-// centres, so every weight falls on one tap and the source comes back unchanged.
+// centres, so every weight falls on one tap - but "one tap" is not "unchanged", and this comment said
+// it was until it was measured. Two things it does that a copy does not: the tap still goes through
+// the linear-light tables, so an OPAQUE source comes back within one level rather than exactly (3 of
+// 64 pixels in a measured 32x2 gradient, max delta 1); and a TRANSLUCENT source is BLENDED with what
+// was underneath, so a 1:1 blit of an alpha ramp changed 34 of 64 pixels with a max delta of 195. A
+// caller that wants a copy of a rectangle wants a different function, not this one at 1:1.
 // SOURCE AND DESTINATION MUST NOT OVERLAP, for the reason blit_scaled gives in its own comment: this
 // reads and writes one buffer, so an overlapping destination consumes its own output and the picture
 // is wrong with no error. A caller with no spare corner needs a second surface.
