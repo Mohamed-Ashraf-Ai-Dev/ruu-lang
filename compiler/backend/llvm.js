@@ -3608,6 +3608,9 @@ const STD_NATIVES = {
   'img::create': { c: 'ruu_std_img_create', args: ['i64', 'i64'], ret: 'i64' },
   'img::set_px': { c: 'ruu_std_img_set_px', args: ['i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::encode_png': { c: 'ruu_std_img_encode_png', args: ['i64'], ret: 'ptr' },
+  'img::scale': { c: 'ruu_std_img_scale', args: ['i64', 'i64', 'i64'], ret: 'i64' },
+  'img::crop': { c: 'ruu_std_img_crop', args: ['i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
+  'img::composite': { c: 'ruu_std_img_composite', args: ['i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit': { c: 'ruu_std_img_blit', args: ['i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit_rect': { c: 'ruu_std_img_blit_rect', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit_rect_scaled': { c: 'ruu_std_img_blit_rect_scaled', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
@@ -21834,6 +21837,71 @@ int64_t ruu_std_img_set_px(int64_t hd, int64_t x, int64_t y, int64_t rgba) {
   p[1] = (unsigned char)((rgba >> 16) & 0xFF);
   p[2] = (unsigned char)((rgba >> 8) & 0xFF);
   p[3] = (unsigned char)(rgba & 0xFF);
+  return 1;
+}
+// img::scale(h, dw, dh): a new handle, nearest neighbour, with the source column rule the framebuffer
+// blit already uses ((c * w) / dw) so an image scaled here and an image blitted scaled look the same.
+// Alpha is copied, not blended: scaling is a resampling of the picture, not a composite of it.
+int64_t ruu_std_img_scale(int64_t hd, int64_t dw, int64_t dh) {
+  if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px) return 0;
+  if (dw <= 0 || dh <= 0 || dw > 16384 || dh > 16384) return 0;
+  int64_t sw = g_img[hd].w, sh = g_img[hd].h;
+  int64_t out = ruu_std_img_create(dw, dh);
+  if (out <= 0) return 0;
+  for (int64_t y = 0; y < dh; y++) {
+    int64_t sy = (y * sh) / dh;
+    if (sy >= sh) sy = sh - 1;
+    for (int64_t x = 0; x < dw; x++) {
+      int64_t sx = (x * sw) / dw;
+      if (sx >= sw) sx = sw - 1;
+      const unsigned char* sp = g_img[hd].px + ((size_t)sy * (size_t)sw + (size_t)sx) * 4;
+      unsigned char* dp = g_img[out].px + ((size_t)y * (size_t)dw + (size_t)x) * 4;
+      dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
+    }
+  }
+  return out;
+}
+// img::crop(h, x, y, w, h2): a new handle holding that rectangle. A rectangle that reaches outside the
+// image is refused rather than clamped: a silent clamp turns a coordinate bug into a picture that is
+// subtly the wrong shape, and the caller cannot tell which.
+int64_t ruu_std_img_crop(int64_t hd, int64_t cx, int64_t cy, int64_t cw, int64_t ch) {
+  if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px) return 0;
+  if (cw <= 0 || ch <= 0) return 0;
+  if (cx < 0 || cy < 0 || cx + cw > g_img[hd].w || cy + ch > g_img[hd].h) return 0;
+  int64_t out = ruu_std_img_create(cw, ch);
+  if (out <= 0) return 0;
+  for (int64_t y = 0; y < ch; y++) {
+    const unsigned char* sp = g_img[hd].px + ((size_t)(cy + y) * (size_t)g_img[hd].w + (size_t)cx) * 4;
+    unsigned char* dp = g_img[out].px + ((size_t)y * (size_t)cw) * 4;
+    memcpy(dp, sp, (size_t)cw * 4);
+  }
+  return out;
+}
+// img::composite(dst, src, x, y): src drawn over dst at (x, y), straight-alpha source-over with integer
+// rounding, clipped to the destination. The pixels that fall outside the destination are dropped rather
+// than refused, because a composite at a negative offset is a normal thing to want. 1 when it ran.
+int64_t ruu_std_img_composite(int64_t dh, int64_t sh, int64_t ox, int64_t oy) {
+  if (dh <= 0 || dh >= RUU_IMG_MAX || !g_img[dh].px) return 0;
+  if (sh <= 0 || sh >= RUU_IMG_MAX || !g_img[sh].px) return 0;
+  int64_t dw = g_img[dh].w, dhgt = g_img[dh].h, sw = g_img[sh].w, shgt = g_img[sh].h;
+  for (int64_t y = 0; y < shgt; y++) {
+    int64_t dy = oy + y;
+    if (dy < 0 || dy >= dhgt) continue;
+    for (int64_t x = 0; x < sw; x++) {
+      int64_t dx = ox + x;
+      if (dx < 0 || dx >= dw) continue;
+      const unsigned char* sp = g_img[sh].px + ((size_t)y * (size_t)sw + (size_t)x) * 4;
+      unsigned char* dp = g_img[dh].px + ((size_t)dy * (size_t)dw + (size_t)dx) * 4;
+      int sa = sp[3];
+      if (sa == 0) continue;
+      if (sa == 255) { dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = 255; continue; }
+      int ia = 255 - sa;
+      for (int c = 0; c < 3; c++) dp[c] = (unsigned char)((sp[c] * sa + dp[c] * ia + 127) / 255);
+      // straight alpha out: the destination's alpha is composited too, so a transparent destination
+      // becomes as opaque as the source claims
+      dp[3] = (unsigned char)(sa + (dp[3] * ia + 127) / 255);
+    }
+  }
   return 1;
 }
 // img::encode_png(h): the handle's pixels as PNG bytes. stb_image_write allocates the output with malloc
