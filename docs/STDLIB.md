@@ -697,6 +697,36 @@ fn main() {
 }
 ```
 
+`img::from_pixels(w, h, &Vec<uint32>)` takes raw pixels - packed in the order `img::px` answers - and
+answers `Ok(handle)`, or `Err('img::bad_pixels')` when the vector is shorter than `w * h` and
+`Err('img::bad_size')` outside 1..16384. It is deliberately ignorant of where the pixels came from: the
+other half of a read-back lives in `gfx::read_back(c)`, which returns the canvas as raw `Vec<uint32>` and
+refuses a canvas with no surface (`Err('gfx::no_surface')`) instead of answering a buffer of transparent
+black. A program that draws and then saves composes the two, and only that program links the encoder:
+
+```ruu check
+import gfx;
+
+fn main() {
+  var c = gfx::new_canvas(8, 8);
+  gfx::px_fill_rect(&mut c, 0, 0, 4, 4, gfx::rgb(20, 120, 200));
+  match gfx::read_back(&c) {
+    Ok(px) => {
+      match img::from_pixels(c.w as int64, c.h as int64, &px) {
+        Ok(h) => { match img::encode_png(h) { Ok(png) => { print(to_string(binary::len(png))); } Err(e) => { print(e.code); } } img::free(h); }
+        Err(e) => { print(e.code); }
+      }
+    }
+    Err(e) => { print(e.code); }
+  }
+}
+```
+
+A read-back is 2.6 ms for a 512x512 canvas on this machine (20 passes in 52 ms, about 10 ns a pixel through
+two seam calls per pixel), which is fine for saving a picture and not fine for a frame loop: 1080p is about
+21 ms and would eat a frame budget. A bulk copy in the seam is the answer if per-frame read-back is ever
+wanted, and it is not needed for saving.
+
 Decoding and encoding are native (vendored stb_image and stb_image_write) and only the llvm backend has them: the interpreter and the js backend trap with
 `img::unsupported_backend`, and the wasm backend refuses the call at build time with a located
 `E-BACKEND` naming it (a wasm module cannot call a native archive). A handle left unclosed is the

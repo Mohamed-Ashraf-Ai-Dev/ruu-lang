@@ -3608,6 +3608,7 @@ const STD_NATIVES = {
   'img::create': { c: 'ruu_std_img_create', args: ['i64', 'i64'], ret: 'i64' },
   'img::set_px': { c: 'ruu_std_img_set_px', args: ['i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::encode_png': { c: 'ruu_std_img_encode_png', args: ['i64'], ret: 'ptr' },
+  'img::from_pixels': { c: 'ruu_std_img_from_pixels', args: ['i64', 'i64', 'ptr'], ret: 'ptr' },
   'img::scale': { c: 'ruu_std_img_scale', args: ['i64', 'i64', 'i64'], ret: 'i64' },
   'img::crop': { c: 'ruu_std_img_crop', args: ['i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::composite': { c: 'ruu_std_img_composite', args: ['i64', 'i64', 'i64', 'i64'], ret: 'i64' },
@@ -21903,6 +21904,27 @@ int64_t ruu_std_img_composite(int64_t dh, int64_t sh, int64_t ox, int64_t oy) {
     }
   }
   return 1;
+}
+// img::from_pixels(w, h, px): a handle holding those pixels, packed the way img::px answers them. The
+// other half of gfx::read_back, and deliberately ignorant of it: this takes a plain Vec<uint32>, so a
+// program that reads a canvas and one that builds pixels some other way use the same door.
+char* ruu_std_img_from_pixels(int64_t w, int64_t h, const char* v) {
+  if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return std_err("img::bad_size", "img::from_pixels needs a positive width and height, up to 16384");
+  if (!v || vec_data(v) == NULL) return std_err("img::bad_pixels", "img::from_pixels needs a Vec<uint32> of w*h pixels");
+  int64_t need = w * h;
+  if ((int64_t)vec_len_of(v) < need) return std_err("img::bad_pixels", "img::from_pixels needs w*h pixels and the Vec is shorter than that");
+  int64_t hd = ruu_std_img_create(w, h);
+  if (hd <= 0) return std_err("img::too_large", "img::from_pixels could not take a handle (the image is over the ceiling or every handle is in use)");
+  const int64_t* src = (const int64_t*)vec_data(v);
+  unsigned char* dst = g_img[hd].px;
+  for (int64_t i = 0; i < need; i++) {
+    uint32_t p = (uint32_t)src[i];
+    dst[i * 4] = (unsigned char)((p >> 24) & 0xFF);
+    dst[i * 4 + 1] = (unsigned char)((p >> 16) & 0xFF);
+    dst[i * 4 + 2] = (unsigned char)((p >> 8) & 0xFF);
+    dst[i * 4 + 3] = (unsigned char)(p & 0xFF);
+  }
+  return std_ok_i64(hd);
 }
 // img::encode_png(h): the handle's pixels as PNG bytes. stb_image_write allocates the output with malloc
 // and hands back its length; the bytes are copied into a Ruu block and the C buffer freed, so nothing
