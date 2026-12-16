@@ -41,6 +41,54 @@ LINES = [
     'سلام دنیا',
 ]
 INK = 128              # the ink test counts a pixel as ink below this red value
+# THE LIMIT BELOW IS A MEASUREMENT WITH A HISTORY, so it is raised only with a number beside it.
+# Worst per-line linear-light centroid delta, ours against PIL + libraqm, same unit, same bands:
+#   2026-12-16  fill at 1/16 px (SUB 16): 1.231 px (line 1)  -> limit 1.5
+# When a font or shaper update pushes a line past the limit and the paint is right, add its worst
+# delta to that list and raise the limit above it in the same change. A limit raised without a number
+# beside it is how a 2 px threshold ended up unable to see a 0.074 px move.
+LIGHT = 1000000        # the scale tests/helpers/ink.ruu returns light in
+
+
+def load_lut(path=None):
+    """The sRGB inverse, as a 256-entry table PRINTED BY tests/helpers/ink.ruu.
+
+    Deliberately not computed here: the curve exists once, in Ruu, and a Python copy is exactly the
+    drift tests/ink_light_parity.test.js exists to prevent. Without --lut this builds and runs
+    tests/helpers/ink_light.ruu through the same toolchain the ink test uses.
+    """
+    if path is None:
+        import os
+        import subprocess
+        import tempfile
+        zig = os.environ.get('RUU_ZIG')
+        if not zig:
+            raise SystemExit('no --lut given and RUU_ZIG is unset, so the ink decode cannot be built; '
+                             'pass --lut <file> with the output of tests/helpers/ink_light.ruu')
+        shim = os.environ.get('RUU_SHIMENV')
+        out = os.path.join(tempfile.mkdtemp(prefix='ruu-lut-'), 'build')
+        cmd = ['node', 'bin/ruu.js', 'build', 'tests/helpers/ink_light.ruu', '--backend=llvm',
+               '--cap=env', '--module-root=compiler/stdruu', '--module-root=engine/gpu',
+               '--module-root=tests/helpers', '--out=' + out]
+        if shim:
+            cmd.insert(4, '--link=' + shim)
+        b = subprocess.run(cmd, capture_output=True, text=True, env=os.environ)
+        if b.returncode != 0:
+            raise SystemExit('building the ink decode failed:\n' + b.stderr)
+        r = subprocess.run([os.path.join(out, 'program')], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise SystemExit('the ink decode program failed:\n' + r.stdout + r.stderr)
+        text = r.stdout
+    else:
+        text = open(path, 'r', encoding='ascii').read()
+    lut = {}
+    for line in text.splitlines():
+        f = dict(kv.split('=', 1) for kv in line.split() if '=' in kv)
+        if 'v' in f and 'lin' in f:
+            lut[int(f['v'])] = int(f['lin'])
+    if len(lut) != 256:
+        raise SystemExit('the ink decode table has %d entries, expected 256' % len(lut))
+    return lut
 
 
 def read_pgm(path):
@@ -54,8 +102,14 @@ def read_pgm(path):
     return w, h, pix
 
 
-def geometry(w, h, pix):
-    """Per-line ink count, bbox and centroid, split by the baseline bands the draw path uses."""
+def geometry(w, h, pix, lut):
+    """Per-line ink count, bbox, and the centroid of the LIGHT it carries.
+
+    The centroid is coverage-weighted in linear light through the shared table: a thresholded count
+    centroid measures the coverage ramp rather than the glyph (on the 2026-12-16 resolution change the
+    thresholded centroid of one line moved 2.03 px while every bbox stayed identical and the light's
+    centroid moved 0.074 px).
+    """
     out = []
     for i in range(len(LINES)):
         # one band per baseline: 45 px above it (ascenders and marks) and 21 below (descenders),
@@ -64,12 +118,19 @@ def geometry(w, h, pix):
         bot = top + LINE_H
         top, bot = max(0, top), min(h, bot)
         n = sx = sy = 0
+        cov = 0
+        mom = 0
         x0 = y0 = 10 ** 9
         x1 = y1 = -1
         for y in range(top, bot):
             row = y * w
             for x in range(w):
-                if pix[row + x] < INK:
+                v = pix[row + x]
+                ink = LIGHT - lut[v]
+                if ink > 0:
+                    cov += ink
+                    mom += ink * x
+                if v < INK:
                     n += 1
                     sx += x
                     sy += y
@@ -77,7 +138,8 @@ def geometry(w, h, pix):
                     if x > x1: x1 = x
                     if y < y0: y0 = y
                     if y > y1: y1 = y
-        out.append({'n': n, 'cx': (sx / n) if n else 0.0, 'cy': (sy / n) if n else 0.0,
+        out.append({'n': n, 'cov': cov, 'cmp': (mom * 1000 // cov) if cov else -1,
+                    'cx': (sx / n) if n else 0.0, 'cy': (sy / n) if n else 0.0,
                     'bbox': (x0, y0, x1, y1) if n else None})
     return out
 
@@ -111,19 +173,25 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--ours', help='P2 PGM printed by the built inktest program')
     ap.add_argument('--font', default='examples/kit-demo-ar/amiri_subset.ttf')
-    ap.add_argument('--limit', type=float, default=2.0,
-                    help='per-line ink centroid tolerance in px (default 2.0, the limit the '
-                         'golden was first verified with)')
+    ap.add_argument('--lut', help='256-line table printed by tests/helpers/ink_light.ruu; built and '
+                                  'run automatically when omitted and RUU_ZIG is set')
+    ap.add_argument('--limit', type=float, default=1.5,
+                    help='per-line linear-light centroid tolerance in px (default 1.5). This is the '
+                         'agreement between two different shapers and rasterisers - PIL + libraqm '
+                         'against ours - measured at 1.232 px worst on 2026-12-16, not a tolerance for '
+                         'our own drift. Drift is gated at 0.15 px by tests/arabic_ink.test.js against a '
+                         'recorded golden of our own paint.')
     ap.add_argument('--selfcheck', action='store_true',
                     help='render the reference, write it as a PGM and compare it with itself')
     a = ap.parse_args()
 
+    lut = load_lut(a.lut)
     rw, rh, rpix = reference_canvas(a.font)
-    ref = geometry(rw, rh, rpix)
+    ref = geometry(rw, rh, rpix, lut)
     print('reference: %s  %dx%d  %d ink pixels' % (a.font, rw, rh, sum(g['n'] for g in ref)))
     for i, g in enumerate(ref):
-        print('  line %d  ink %6d  centroid %7.2f %7.2f  bbox %s'
-              % (i, g['n'], g['cx'], g['cy'], g['bbox']))
+        print('  line %d  ink %6d  light %12d  centroid %9d mpx  bbox %s'
+              % (i, g['n'], g['cov'], g['cmp'], g['bbox']))
 
     if a.selfcheck:
         write_pgm('/tmp/ink_reference_selfcheck.pgm', rw, rh, rpix)
@@ -135,25 +203,27 @@ def main():
         return 0
 
     ow, oh, opix = read_pgm(ours_path)
-    ours = geometry(ow, oh, opix)
+    ours = geometry(ow, oh, opix, lut)
     print('\nours: %s  %dx%d  %d ink pixels' % (ours_path, ow, oh, sum(g['n'] for g in ours)))
     worst = 0.0
     bad = []
     for i, (r, o) in enumerate(zip(ref, ours)):
-        dx, dy = o['cx'] - r['cx'], o['cy'] - r['cy']
-        worst = max(worst, abs(dx), abs(dy))
-        flag = '' if max(abs(dx), abs(dy)) <= a.limit else '   OVER LIMIT'
+        d = (o['cmp'] - r['cmp']) / 1000.0
+        worst = max(worst, abs(d))
+        flag = '' if abs(d) <= a.limit else '   OVER LIMIT'
         if flag:
             bad.append(i)
-        print('  line %d  ink ours %6d ref %6d  centroid delta %6.2f %6.2f%s'
-              % (i, o['n'], r['n'], dx, dy, flag))
-    print('\nworst centroid delta %.2f px (limit %.2f)' % (worst, a.limit))
+        print('  line %d  light ours %12d ref %12d  centroid delta %+7.3f px%s'
+              % (i, o['cov'], r['cov'], d, flag))
+    print('\nworst linear-light centroid delta %.3f px (limit %.3f)' % (worst, a.limit))
     if bad:
         print('VERDICT: lines %s moved more than the limit - the new paint is NOT verified, do not '
               're-record the golden' % bad)
         return 1
-    print('VERDICT: every line within the limit - the new paint matches the reference layout, so a '
-          'new GOLDEN_INK/GOLDEN_FNV64 may be re-recorded with this output in the commit message')
+    print('VERDICT: every line within the limit - the new paint matches the reference layout. The '
+          'drift gate is tests/arabic_ink.test.js (0.15 px against a recorded golden of our own '
+          'paint); this report is the independent check that the paint is right, and both belong in '
+          'the commit message')
     return 0
 
 
