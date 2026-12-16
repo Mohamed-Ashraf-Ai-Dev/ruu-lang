@@ -193,6 +193,65 @@ pub fn blit_scaled_filtered(c: &mut Canvas, sx: int32, sy: int32, sw: int32, sh:
   build_blend_tables();
   let sxend = sx + sw - 1;
   let syend = sy + sh - 1;
+  // DOWNSCALE AVERAGES THE WHOLE SOURCE AREA, because four taps cannot see a source pixel that
+  // falls between them: a 2 px black line downscaled 8x lands entirely between two taps and leaves
+  // the picture - measured, the whole destination row comes back 255 where the area average is 226.
+  // When either axis covers more than one source pixel per destination pixel, every covered pixel
+  // is averaged with its overlap as the weight, in linear light. At 1:1 and when upscaling the
+  // source area is one pixel wide and the four-tap bilinear below runs unchanged, byte for byte.
+  if dw < sw || dh < sh {
+    var aj: int32 = 0;
+    while aj < dh {
+      let av0: int64 = (sy as int64) * 65536 + (aj as int64) * (sh as int64) * 65536 / (dh as int64);
+      let av1: int64 = (sy as int64) * 65536 + ((aj as int64) + 1) * (sh as int64) * 65536 / (dh as int64);
+      var ya: int32 = (av0 >> 16) as int32;
+      var yb: int32 = ((av1 - 1) >> 16) as int32;
+      if ya < sy { ya = sy; }
+      if yb > syend { yb = syend; }
+      var ai: int32 = 0;
+      while ai < dw {
+        let au0: int64 = (sx as int64) * 65536 + (ai as int64) * (sw as int64) * 65536 / (dw as int64);
+        let au1: int64 = (sx as int64) * 65536 + ((ai as int64) + 1) * (sw as int64) * 65536 / (dw as int64);
+        var xa: int32 = (au0 >> 16) as int32;
+        var xb: int32 = ((au1 - 1) >> 16) as int32;
+        if xa < sx { xa = sx; }
+        if xb > sxend { xb = sxend; }
+        var wr: int64 = 0;
+        var wg: int64 = 0;
+        var wb: int64 = 0;
+        var wt: int64 = 0;
+        var yy: int32 = ya;
+        while yy <= yb {
+          var hi: int64 = ((yy as int64) + 1) * 65536;
+          if av1 < hi { hi = av1; }
+          var lo: int64 = (yy as int64) * 65536;
+          if lo < av0 { lo = av0; }
+          let wy: int64 = hi - lo;
+          var xx: int32 = xa;
+          while xx <= xb {
+            var hx: int64 = ((xx as int64) + 1) * 65536;
+            if au1 < hx { hx = au1; }
+            var lx: int64 = (xx as int64) * 65536;
+            if lx < au0 { lx = au0; }
+            let wx: int64 = hx - lx;
+            let w: int64 = wy * wx;
+            let p = px_get(c, xx, yy);
+            wr = wr + w * (lin_of[red(p)] as int64);
+            wg = wg + w * (lin_of[green(p)] as int64);
+            wb = wb + w * (lin_of[blue(p)] as int64);
+            wt = wt + w;
+            xx = xx + 1;
+          }
+          yy = yy + 1;
+        }
+        if wt <= 0 { wt = 1; }
+        px_set(c, dx + ai, dy + aj, rgb(enc_of[(((wr + wt / 2) / wt) >> 4) as uint64], enc_of[(((wg + wt / 2) / wt) >> 4) as uint64], enc_of[(((wb + wt / 2) / wt) >> 4) as uint64]));
+        ai = ai + 1;
+      }
+      aj = aj + 1;
+    }
+    return;
+  }
   var j: int32 = 0;
   while j < dh {
     // source position of the destination pixel's centre, in 16.16 fixed point
