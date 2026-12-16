@@ -4872,7 +4872,12 @@ function stbCachedArchive(target) {
   stbBuildTried.set(suf, null);
   const srcDir = fileURLToPath(STB_DIR);
   const h = createHash('sha256');
-  for (const f of ['build.sh', 'stb_image_impl.c', 'stb_image.h', 'stb_image_write_impl.c', 'stb_image_write.h']) h.update(readFileSync(join(srcDir, f)));
+  // The shim headers are in the key because the FREESTANDING build compiles against them: a change to
+  // shim/math.h (the frexp declaration that made the android archive build at all) changes the archive,
+  // and a key that cannot see it hands back a stale one - the same shape as the guard that could not see
+  // a file missing from a list.
+  for (const f of ['build.sh', 'stb_image_impl.c', 'stb_image.h', 'stb_image_write_impl.c', 'stb_image_write.h',
+    'shim/assert.h', 'shim/math.h', 'shim/setjmp.h', 'shim/stdlib.h', 'shim/string.h']) h.update(readFileSync(join(srcDir, f)));
   const key = h.digest('hex').slice(0, 12);
   const name = `libstb-${suf}.a`;
   const zig = findZig();
