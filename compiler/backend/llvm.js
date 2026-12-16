@@ -4225,7 +4225,13 @@ function auditFreestandingRun(zig, rt, dir) {
   // third one is not optional politeness: the zip glue is C the phone compiles, and without it in
   // the audit a miniz header the phone cannot find would only surface as a build failure on the
   // device build, which is the exact failure this audit exists to move to the host.
-  for (const defs of [['-DRUU_ANDROID'], ['-DRUU_ANDROID', '-DRUU_GFX'], ['-DRUU_ANDROID', '-DRUU_MINIZ'], ['-DRUU_ANDROID', '-DRUU_PCRE2']]) {
+  // The fifth configuration is the img:: ENCODE glue, which is C the phone compiles only when the
+  // program encodes. Without it that glue is never compiled in the freestanding configuration at
+  // all: it sits behind RUU_VENDOR_STB, which this audit does not otherwise define, so a name the
+  // RUU_ANDROID block does not declare would surface as a device build failure instead - the same
+  // failure this audit exists to move to the host, and the one that put stb_image_write.h's stdio
+  // include in a phone build that had no stdio to include.
+  for (const defs of [['-DRUU_ANDROID'], ['-DRUU_ANDROID', '-DRUU_GFX'], ['-DRUU_ANDROID', '-DRUU_MINIZ'], ['-DRUU_ANDROID', '-DRUU_PCRE2'], ['-DRUU_ANDROID', '-DRUU_VENDOR_STB', '-DRUU_IMG_WRITE']]) {
     // A throwaway object, not -fsyntax-only: zig's syntax-only mode still insists on providing a
     // libc for an Android target it has none of, while a plain -c compile with -ffreestanding
     // needs none and is the same translation unit.
@@ -4956,7 +4962,7 @@ function vendorDefines(target, ll, probe = vendorArchive) {
   // in every ruu_rt.o built on a machine that had the archive - so a link with no libstb (the cold-HOME
   // probe) failed for a program that never touched an image. The define is read from a CALL in the
   // program's own IR: the emitted IR declares every std native it knows about, so a mention is not a use.
-  const encodes = /\bcall[^\n]*@ruu_std_img_encode_png\(/.test(ll);
+  const encodes = /\bcall[^\n]*@ruu_std_img_encode_(png|jpg)\(/.test(ll);
   return (stbLink(target).length ? '#define RUU_VENDOR_STB 1\n' : '')
     + (encodes ? '#define RUU_IMG_WRITE 1\n' : '')
     + (textLink(target, ll, probe).length ? '#define RUU_VENDOR_TEXT 1\n' : '');
