@@ -12,7 +12,7 @@
 // build exists, and the test skips with that reason rather than passing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -80,11 +80,28 @@ test('section 1: a C function returning a borrowed string dies at the free', { s
 });
 
 test('section 2: a buffer with NUL bytes comes back truncated to the first one', { skip }, () => {
-  // A failure here means the defect is fixed: delete section 2 of docs/FFI.md and this test.
+  // Section 2 says a `-> string` result is a NUL-terminated read, which is a contract rather than a
+  // defect. A failure here means that changed: update section 2 of docs/FFI.md.
   const lib = buildLib();
   const r = buildAndRun('extern "C" fn with_nul() -> string;\n\nfn main() {\n  unsafe {\n    let s = with_nul();\n    print(to_string(string::byte_len(s)));\n    print(s);\n  }\n}\n', 'nul', lib);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, '1\na\n', 'the page documents four bytes in and one byte out');
+});
+
+test('section 2: the length-carrying return the item closed against is not in this tree', () => {
+  // Section 2 says the shape is refused, with these two codes. A failure here means the shape
+  // landed: rewrite section 2 of docs/FFI.md to use it, and delete this test.
+  const owned = join(dir, 'owned.ruu');
+  writeFileSync(owned, 'extern "C" fn f(len: &mut int64) -> owned bytes(len);\n\nfn main() { }\n');
+  const a = sh(process.execPath, [cli, 'check', owned], { cwd: root });
+  assert.notEqual(a.status, 0, 'owned bytes(len) parsed, so the length-carrying return landed');
+  assert.match(a.stderr, /error\[E0400\]/, a.stderr);
+
+  const mut = join(dir, 'mutparam.ruu');
+  writeFileSync(mut, 'extern "C" fn f(len: &mut int64) -> int64;\n\nfn main() { }\n');
+  const b = sh(process.execPath, [cli, 'check', mut], { cwd: root });
+  assert.notEqual(b.status, 0, '&mut int64 became an extern parameter');
+  assert.match(b.stderr, /error\[E0901\]/, b.stderr);
 });
 
 const TO_UTF8 = 'fn main() {\n  let b = binary::concat(binary::from_utf8("a"), binary::zero(1));\n  match binary::to_utf8(b) {\n    Ok(s) => { print("ok, " + to_string(string::byte_len(s)) + " byte(s)"); }\n    Err(e) => { print("err " + e.code); }\n  }\n}\n';
@@ -110,10 +127,30 @@ test('section 3: binary::to_utf8 traps on a NUL under llvm', { skip }, () => {
 });
 
 test('section 4: the Android cross toolchain has no bionic headers', { skip }, () => {
-  // A failure here means the headers arrived: delete section 4 of docs/FFI.md and this test.
+  // A failure in the first half means the headers arrived in the toolchain: delete section 4 of
+  // docs/FFI.md and this test. A failure in the second half means the shared set moved or stopped
+  // working, which is the half the page tells a reader to use.
   const c = join(dir, 'hdr.c');
   writeFileSync(c, '#include <stdio.h>\nint main(void) { printf("hi\\n"); return 0; }\n');
-  const r = sh(zig, ['cc', '-target', 'aarch64-linux-android', '-c', c, '-o', join(dir, 'hdr.o')]);
+  const r = sh(zig, ['cc', '-target', 'aarch64-linux-android', '-ffreestanding', '-c', c, '-o', join(dir, 'hdr.o')]);
   assert.notEqual(r.status, 0, 'zig cc compiled a file that includes <stdio.h> for Android');
   assert.match(r.stderr, /stdio\.h.*file not found/);
+});
+
+test('section 4: the shared bionic set is what makes that file compile', { skip }, () => {
+  // A failure here means the set moved or a header left it: update section 4 of docs/FFI.md.
+  const set = join(root, 'compiler', 'backend', 'vendor', 'bionic', 'include');
+  const names = readdirSync(set, { recursive: true }).map(String).filter((n) => n.endsWith('.h')).sort();
+  assert.equal(names.length, 20, `the set now carries ${names.length} headers; section 4 says 20`);
+  const lines = names.reduce((n, f) => n + readFileSync(join(set, f), 'utf8').split('\n').length - 1, 0);
+  assert.equal(lines, 544, `the set now holds ${lines} lines; section 4 says 544`);
+  for (const h of ['stdio.h', 'stdlib.h', 'string.h']) {
+    assert.ok(names.includes(h), `section 4 names ${h} and the set no longer carries it`);
+  }
+  const c = join(dir, 'hdr_set.c');
+  writeFileSync(c, '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\nint probe(void) { void *p = malloc(4); memset(p, 0, 4); free(p); return 0; }\n');
+  const o = join(dir, 'hdr_set.o');
+  const r = sh(zig, ['cc', '-target', 'aarch64-linux-android', '-ffreestanding', '-fno-sanitize=undefined', '-isystem', set, '-c', c, '-o', o]);
+  assert.equal(r.status, 0, `the shared set no longer compiles a libc-including file: ${r.stderr}`);
+  assert.ok(existsSync(o), 'the object was not written');
 });
