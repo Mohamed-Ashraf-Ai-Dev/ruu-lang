@@ -21589,6 +21589,16 @@ static int net_ws_send_frame(net_fd_t fd, int op, const unsigned char* d, int64_
   }
   return 0;
 }
+// A frame that stopped part way. One rule for every read inside a frame: a stall (the wait ran out)
+// and a close (the peer left) are different answers, and NEITHER is std::timeout - that one belongs to
+// a wait at a FRAME BOUNDARY, where the next thing to arrive is a whole frame. Returning -1 without
+// setting g_net_msg, which is what these reads used to do, hands the caller whatever the previous
+// operation left in the message.
+static int ws_short(const char* where, int pr) {
+  if (pr == 0) snprintf(g_net_msg, sizeof g_net_msg, "the frame stalled in its %s: the rest of it did not arrive within 10 seconds", where);
+  else snprintf(g_net_msg, sizeof g_net_msg, "the connection closed mid-frame");
+  return -1;
+}
 // Read one whole data message (text or binary), answering pings and skipping pongs. Returns
 // 1 with *out/*outlen, 0 on a clean close, -1 on error (g_net_msg set), -2 on timeout, -3 too large.
 static int net_ws_recv_msg(net_fd_t fd, unsigned char** out, int64_t* outlen) {
@@ -21602,11 +21612,24 @@ static int net_ws_recv_msg(net_fd_t fd, unsigned char** out, int64_t* outlen) {
     int fin = h[0] & 0x80, op = h[0] & 0x0f;
     uint64_t ln = h[1] & 0x7f;
     int masked = h[1] & 0x80;
-    if (ln == 126) { unsigned char e[2]; if (ws_read_n(fd, e, 2, deadline) != 1) { free(buf); return -1; } ln = ((uint64_t)e[0] << 8) | e[1]; }
-    else if (ln == 127) { unsigned char e[8]; if (ws_read_n(fd, e, 8, deadline) != 1) { free(buf); return -1; } ln = 0; for (int i = 0; i < 8; i++) ln = (ln << 8) | e[i]; }
+    if (ln == 126) {
+      unsigned char e[2]; int pr = ws_read_n(fd, e, 2, deadline);
+      if (pr != 1) { free(buf); return ws_short("length", pr); }
+      ln = ((uint64_t)e[0] << 8) | e[1];
+    } else if (ln == 127) {
+      unsigned char e[8]; int pr = ws_read_n(fd, e, 8, deadline);
+      if (pr != 1) { free(buf); return ws_short("length", pr); }
+      ln = 0; for (int i = 0; i < 8; i++) ln = (ln << 8) | e[i];
+    }
     if (ln > (uint64_t)NET_MAX_REPLY || len + ln > (uint64_t)NET_MAX_REPLY) { free(buf); snprintf(g_net_msg, sizeof g_net_msg, "the message is over 16 MiB"); return -3; }
     unsigned char mask[4] = { 0, 0, 0, 0 };
-    if (masked && ws_read_n(fd, mask, 4, deadline) != 1) { free(buf); return -1; }
+    if (masked) {
+      // A server MUST NOT mask (RFC 6455 5.1), so this is only reachable from a peer that breaks the
+      // rule - which is exactly when a caller needs to be told what happened rather than handed a
+      // stale message from an earlier call.
+      int pr = ws_read_n(fd, mask, 4, deadline);
+      if (pr != 1) { free(buf); return ws_short("mask key", pr); }
+    }
     if (op == 8 || op == 9 || op == 10) {
       unsigned char tmp[125];
       if (ln > 125 || (ln && ws_read_n(fd, tmp, (size_t)ln, deadline) != 1)) { free(buf); return -1; }
@@ -21622,15 +21645,7 @@ static int net_ws_recv_msg(net_fd_t fd, unsigned char** out, int64_t* outlen) {
     if (len + ln > cap) { size_t nc = cap ? cap * 2 : 4096; while (nc < len + ln) nc *= 2; unsigned char* nb = (unsigned char*)realloc(buf, nc); if (!nb) { free(buf); return -1; } buf = nb; cap = nc; }
     if (ln) {
       int pr = ws_read_n(fd, buf + len, (size_t)ln, deadline);
-      if (pr != 1) {
-        free(buf);
-        // A peer that goes quiet mid-payload has NOT closed, and reporting a close would hide a stall
-        // behind a disconnection - two different answers for a caller, and the wrong one sends it
-        // looking for a reconnect that is not needed. The code stays -1 (a timeout at a FRAME BOUNDARY
-        // is the one that reports std::timeout); the message says which of the two happened.
-        snprintf(g_net_msg, sizeof g_net_msg, pr == 0 ? "the frame stalled mid-payload: the rest of it did not arrive within 10 seconds" : "the connection closed mid-frame");
-        return -1;
-      }
+      if (pr != 1) { free(buf); return ws_short("payload", pr); }
     }
     if (masked) for (uint64_t i = 0; i < ln; i++) buf[len + i] ^= mask[i % 4];
     len += (size_t)ln;
