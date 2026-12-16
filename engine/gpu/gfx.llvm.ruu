@@ -34,10 +34,12 @@ extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
 //                        stroke_line, fill_round_rect, stroke_round_rect (lines, circles and
 //                        rounded corners are anti-aliased)
 //   4. text              THE FALLBACK: a 5x7 bitmap font for ASCII 32..126 (X11 misc-fixed 5x7,
-//                        public domain), draw_text, text_width, any integer scale. Monospaced, one
-//                        weight, no antialiasing. For real text use font:: (compiler/stdruu/font.ruu):
-//                        a TrueType face, shaped, antialiased, measured and wrapped in pixels, with
-//                        a weight. gfx carries no imports, so it cannot reach the shaper itself.
+//                        public domain), draw_text_bitmap, text_width, any integer scale. Monospaced,
+//                        one weight, no antialiasing. For real text use font:: (compiler/stdruu/
+//                        font.ruu): a TrueType face, shaped, antialiased, measured and wrapped in
+//                        pixels, with a weight. gfx carries no imports, so it cannot reach the shaper
+//                        itself. This function used to be called draw_text, which is why every app
+//                        drew its UI with it; the name now says which font it draws.
 //   5. output            checksum, and ppm for looking at a buffer
 //   6. widgets           Ui with labels and buttons, hit testing, pointer events, draw_ui
 //
@@ -872,12 +874,17 @@ pub fn draw_glyph(c: &mut Canvas, bits: uint64, x: int32, y: int32, scale: int32
   }
 }
 
-// Text with the top left at (x, y). A character outside ASCII 32..126 draws as a hollow box.
+// Bitmap text with the top left at (x, y). A character outside ASCII 32..126 draws as a hollow box.
 //
-// This is the bitmap fallback, not the normal way to draw text: monospaced, one weight, no
-// antialiasing, integer scale only. It is what font:: (compiler/stdruu/font.ruu) falls back to when
-// no face is loaded; an app that wants text it would show a person calls font::draw.
-pub fn draw_text(c: &mut Canvas, s: string, x: int32, y: int32, scale: int32, color: uint32) {
+// THIS IS THE BITMAP FONT: monospaced, one weight, no antialiasing, integer scale only. It is the
+// fallback font:: (compiler/stdruu/font.ruu) uses when no face is loaded, and it is here for the
+// cases that want a bitmap on purpose - a debug overlay, a test that must not depend on a face. An
+// app that shows a person text calls font::draw.
+//
+// It was called draw_text, which is why every app drew its UI with it and the first real one looked
+// like a terminal. The old name is refused by name at compile time (compiler/semantic/checker.js,
+// RENAMED_STD) and the message points at both this and font::draw.
+pub fn draw_text_bitmap(c: &mut Canvas, s: string, x: int32, y: int32, scale: int32, color: uint32) {
   let glyphs = font();
   let set = charset();
   let chars = string::chars(s);
@@ -895,7 +902,7 @@ pub fn draw_text(c: &mut Canvas, s: string, x: int32, y: int32, scale: int32, co
   }
 }
 
-// The width in pixels draw_text uses: 6 per character at scale 1, minus the gap after the last.
+// The width in pixels draw_text_bitmap uses: 6 per character at scale 1, minus the gap after the last.
 pub fn text_width(s: string, scale: int32) -> int32 {
   let n = string::char_len(s) as int32;
   if n == 0 { return 0; }
@@ -909,7 +916,7 @@ pub fn text_height(scale: int32) -> int32 {
 pub fn draw_text_centered(c: &mut Canvas, s: string, x: int32, y: int32, w: int32, h: int32, scale: int32, color: uint32) {
   let tx = x + (w - text_width(s, scale)) / 2;
   let ty = y + (h - text_height(scale)) / 2;
-  draw_text(c, s, tx, ty, scale, color);
+  draw_text_bitmap(c, s, tx, ty, scale, color);
 }
 
 // ---- 5. output ----
@@ -1068,7 +1075,7 @@ pub fn draw_ui(c: &mut Canvas, ui: &Ui) {
   var i: uint64 = 0;
   while i < ui.labels.len() {
     let l = &ui.labels[i];
-    draw_text(c, l.text, l.x, l.y, l.scale, l.color);
+    draw_text_bitmap(c, l.text, l.x, l.y, l.scale, l.color);
     i += 1;
   }
   var j: uint64 = 0;

@@ -37,7 +37,7 @@ fn load_bytes() -> bytes {
 fn main() {
   // 1. the fallback, before any face is loaded
   var a = gfx::new_canvas(320, 120);
-  gfx::draw_text(&mut a, "Hello 123", 8, 8, 2, 0xFFFFFFFF);
+  gfx::draw_text_bitmap(&mut a, "Hello 123", 8, 8, 2, 0xFFFFFFFF);
   let a_cs = gfx::checksum(&a);
   var b = gfx::new_canvas(320, 120);
   gfxtext::text(&mut b, "Hello 123", 8, 8, 2, 0xFFFFFFFF);

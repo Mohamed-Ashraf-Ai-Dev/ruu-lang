@@ -245,7 +245,7 @@ pub fn draw_paragraph_face(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x: int
 pub fn draw(c: &mut gfx::Canvas, f: &Font, s: string, x: int64, y_base: int64, px: int64, weight: int64, color: uint32) {
   if !f.ok {
     let sc = bitmap_scale(px);
-    gfx::draw_text(c, s, x as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
+    gfx::draw_text_bitmap(c, s, x as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
     return;
   }
   if weight == BOLD && f.has_bold {
@@ -259,7 +259,7 @@ pub fn draw(c: &mut gfx::Canvas, f: &Font, s: string, x: int64, y_base: int64, p
 pub fn draw_right(c: &mut gfx::Canvas, f: &Font, s: string, x_right: int64, y_base: int64, px: int64, weight: int64, color: uint32) {
   if !f.ok {
     let sc = bitmap_scale(px);
-    gfx::draw_text(c, s, (x_right - (gfx::text_width(s, sc) as int64)) as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
+    gfx::draw_text_bitmap(c, s, (x_right - (gfx::text_width(s, sc) as int64)) as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
     return;
   }
   if weight == BOLD && f.has_bold {
