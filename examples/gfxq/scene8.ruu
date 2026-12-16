@@ -63,6 +63,13 @@
 //   the probe identified its own subject; the mutation that does bite replaces the header's light mix
 //   with the encoded one, and tests/alpha_dense.test.js runs exactly that and requires the rule to
 //   reject it.
+//   AND THE TWO COPIES OF THIS RULE ARE COMPARED. gfx::mix_channel in the stdlib and ruu_mix_channel in
+//   compiler/backend/fbrow/blend_row.h are hand-written twice, one reached by plot and one by every
+//   translucent span. tests/blend_row_vs_ruu.test.js compares them, but through a sprite that carries
+//   five alphas (0, 1, 127, 254, 255), so a drift between the copies at any other coverage value would
+//   leave it green. tests/alpha_dense/main.ruu draws all 256 coverage values twice - once through
+//   fill_rect and once through plot, same colour, same background - and the test requires the two pixels
+//   to be equal: 768 pairs, 0 differing, worst channel delta 0 on this tree.
 // 4 CLIP AT A FRACTIONAL EDGE - that an edge inside a pixel attenuates the boundary pixel by the
 //   fraction it leaves, ON EVERY PATH THAT DRAWS. The clip's left edge sits at 240.125 (240 + 32/256)
 //   and three shapes are cut by it at the same coordinate: a disc, an opaque rect and a translucent
