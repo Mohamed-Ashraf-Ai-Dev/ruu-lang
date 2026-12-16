@@ -281,8 +281,8 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
     if bidi::bidi_hidden(mc[i as uint64]) { hidg.push(ttf::glyph_id(f, mc[i as uint64])); }
     i += 1;
   }
-  let gs = gsub::find_table(f.data, 1196643650);   // 'GSUB'
-  let gd = gsub::find_table(f.data, 1195656518);   // 'GDEF'
+  let gs = gsub::find_table_at(f.data, f.face, 1196643650);   // 'GSUB'
+  let gd = gsub::find_table_at(f.data, f.face, 1195656518);   // 'GDEF'
   let lang = gsub::lang_tag("ar");
   // runs: maximal segments of one level parity (odd = RTL, even = LTR)
   var runs: Vec<int64> = Vec::new();   // triples: start, end, rtl(1/0)
@@ -497,9 +497,9 @@ fn ltr_glyphs(f: &ttf::Font, cps: &Vec<int64>) -> Vec<int64> {
 // through GSUB. That is how "fi ffi fl office" came out as 10 glyphs on one path and 16 on the
 // other, and the path the kit draws was the wrong one. The walk is kept for a font with no GSUB.
 fn run_glyphs(f: &ttf::Font, cps: Vec<int64>) -> Vec<int64> {
-  let gs = gsub::find_table(f.data, 1196643650);   // 'GSUB'
+  let gs = gsub::find_table_at(f.data, f.face, 1196643650);   // 'GSUB'
   if gs <= 0 { return ltr_glyphs(f, &cps); }
-  let gd = gsub::find_table(f.data, 1195656518);   // 'GDEF'
+  let gd = gsub::find_table_at(f.data, f.face, 1195656518);   // 'GDEF'
   return gsub::shape_arabic(f.data, gs, gd, f, cps, gsub::lang_tag("ar"));
 }
 

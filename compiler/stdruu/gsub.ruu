@@ -14,16 +14,35 @@ fn i16(d: bytes, o: int64) -> int64 { let v = u16(d, o); if v >= 32768 { return 
 pub fn u32(d: bytes, o: int64) -> int64 { return u16(d, o) * 65536 + u16(d, o + 2); }
 fn tag4(d: bytes, o: int64) -> int64 { return gb(d, o) * 16777216 + gb(d, o + 1) * 65536 + gb(d, o + 2) * 256 + gb(d, o + 3); }
 
-// Table directory scan: offset of a table tag, 0 when missing.
-pub fn find_table(data: bytes, tag: int64) -> int64 {
-  let n = u16(data, 4);
+// Table directory scan at `face`: offset of a table tag, 0 when missing.
+//
+// THE DIRECTORY IS NOT ALWAYS AT 0. A plain .ttf starts its sfnt directory at byte 0; a face inside a
+// collection (.ttc) starts its own directory at that face's offset (ttf::ttc_face_offset), after the
+// 'ttcf' header and the offset array. Table offsets inside a collection are absolute from the start of
+// the file, so only the scan moves, not what it returns.
+//
+// Reading the directory at 0 on a collection is not an error - it is a wrong answer: the table count
+// read 'ttcf's major version (1) and the one "record" scanned was the first face offset, so GSUB and
+// GDEF both came back 0 and the shaper carried on with no substitutions and no mark classes. Text
+// drawn, glyphs wrong, nothing printed. tests/ttc_tables.test.js holds that case.
+pub fn find_table_at(data: bytes, face: int64, tag: int64) -> int64 {
+  let n = u16(data, face + 4);
   var i: int64 = 0;
   while i < n {
-    let off = 12 + i * 16;
+    let off = face + 12 + i * 16;
     if tag4(data, off) == tag { return u32(data, off + 8); }
     i += 1;
   }
   return 0;
+}
+
+// Offset of a table tag in the file's FIRST face, or 0 when missing. A collection is not a plain font
+// with a header in front: face 0 of a collection is found through the collection header, which is what
+// ttf::ttc_face_offset does. Callers holding a parsed face pass f.face to find_table_at instead, so a
+// second or later face of one file reads its own directory.
+pub fn find_table(data: bytes, tag: int64) -> int64 {
+  if ttf::ttc_faces(data) > 0 { return find_table_at(data, ttf::ttc_face_offset(data, 0), tag); }
+  return find_table_at(data, 0, tag);
 }
 
 // ---- ScriptList / LangSys / FeatureList / LookupList ----
@@ -193,6 +212,15 @@ const CC_MAX: int64 = 65536;
 // clamped to the file. It separates two re-subset fonts whose GDEF changed length, and unlike a
 // checksum over the table it costs nothing per call and cannot walk out of bounds. 0 when the
 // offset is not a directory entry (a collection, where the directory is not at 0).
+//
+// This scan still starts at 0, and on a collection it therefore finds no record and returns 0. What
+// that costs is measured rather than assumed: the length is only a cache guard, so on a collection the
+// guard is inert (0 == 0) and the cache still invalidates on its other two keys. A wrong class cannot
+// come out of it, because CC_GDEF holds the GDEF table's offset - two faces that share that offset
+// share the table and so the classes, and two faces that do not share it miss the cache and reload.
+// Left alone deliberately: a guard that cannot produce a wrong answer is not worth a signature change
+// through every gdef_class caller, and the class cache's identity uses ttf::face_identity(data, 0) for
+// the same reason.
 fn table_len(data: bytes, off: int64) -> int64 {
   let total = binary::len(data) as int64;
   if off <= 0 || total < 12 { return 0; }
