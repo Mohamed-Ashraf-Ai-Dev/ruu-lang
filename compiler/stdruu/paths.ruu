@@ -13,8 +13,11 @@ import gfx;
 
 // Fixed point: FS units per pixel, FS/SUB per subpixel.
 const FP: int64 = 256;          // units per pixel in stored points
-const SUB: int64 = 4;           // supersample factor per axis
-const SFP: int64 = 64;          // units per subpixel (FP / SUB)
+const SUB: int64 = 16;          // supersample factor per axis (was 4: see tests/text_subpixel.test.js)
+const SFP: int64 = 16;          // units per subpixel (FP / SUB), and the fill's bookkeeping
+                                // assumes SUB == SFP: a build with a separate horizontal
+                                // resolution drew nothing at all at phase 0, so these two move
+                                // together or not at all
 
 pub struct Path {
   pub xs: Vec<int64>,   // flattened vertices, fixed point

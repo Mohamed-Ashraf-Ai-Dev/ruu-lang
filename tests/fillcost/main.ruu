@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// WHAT A FILL COSTS, so a change to the fill's resolution arrives with its price.
+//
+// Not a test: a cost is not a correctness bound and a wall-clock assertion in CI is a flake. Run it
+// by hand on the tree you want to price, and quote the line it prints:
+//
+//   node bin/ruu.js build tests/fillcost/main.ruu --backend=llvm --link=<shim_env.o> \
+//     --module-root=compiler/stdruu --module-root=engine/gpu --cap=env --out=/tmp/fillcost
+//   /tmp/fillcost/program
+//   fill_us_per_call=51 n_small=200 n_large=2200 checksum=3647191207
+//
+// A 24-gon of radius 14 px, about the ink of an "H" at 48 px, filled into a 200x200 canvas. Two
+// repeat counts are timed and their difference divided out, so process startup, the canvas and the
+// path build cancel and only the fills remain.
+import gfx;
+import paths;
+import fmath;
+
+fn build(cx: float64, cy: float64, r: float64) -> paths::Path {
+  var p = paths::new();
+  var i: int64 = 0;
+  let n: int64 = 24;
+  while i <= n {
+    let a = (i as float64) * 6.283185307179586 / (n as float64);
+    let x = cx + r * fmath::cos(a);
+    let y = cy + r * fmath::sin(a);
+    if i == 0 { paths::move_to(&mut p, x, y); } else { paths::line_to(&mut p, x, y); }
+    i += 1;
+  }
+  paths::close(&mut p);
+  return p;
+}
+
+fn run(c: &mut gfx::Canvas, p: &paths::Path, n: int64) -> int64 {
+  let t0 = os::monotonic_ms();
+  var i: int64 = 0;
+  while i < n {
+    paths::fill_nonzero(c, p, gfx::rgb(10, 20, 30));
+    i += 1;
+  }
+  let t1 = os::monotonic_ms();
+  return t1 - t0;
+}
+
+fn main() {
+  var c = gfx::new_canvas(200, 200);
+  let p = build(100.0, 100.0, 14.0);
+  let a = run(&mut c, &p, 200);
+  let b = run(&mut c, &p, 2200);
+  let us = (b - a) * 1000 / 2000;
+  print("fill_us_per_call=" + to_string(us) + " n_small=200 n_large=2200 checksum=" + to_string(gfx::checksum(c)));
+}
