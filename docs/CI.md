@@ -239,3 +239,13 @@ per-function counts taken from it are counts of the measured binary.
 One related trap in this workflow, fixed at the lane collector: `producer | head -20` under
 `pipefail` kills the producer with SIGPIPE (exit 141) once it writes past the pipe buffer, and the
 step then dies instead of printing the list it was collecting. Use `awk 'NR<=20'`, which reads to EOF.
+
+## Two API behaviours that cost a run to learn
+
+`-Wl,-Map=<path>` is refused by `zig cc` ("unsupported linker arg: -Map"), so the linker's map is not
+available from this toolchain at all. What works needs no flag: the emitted `program.o` sits beside the
+binary, keeps its symbols, and is the object the linker consumed.
+
+The `workflow_dispatch` REST endpoint takes a **branch or tag name** as `ref`, not a commit sha: a sha
+returns 422 "No ref found for: <sha>". Dispatch the branch and take the head sha from `ls-remote` in
+the same command, so the sha in a report is one that was read and not one that was passed in.
