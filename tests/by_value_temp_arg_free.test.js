@@ -100,3 +100,30 @@ test('the value the callee read is still correct with a scribbling allocator', (
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), 'acc 39800', 'sum of 2i for i in 0..199');
 });
+
+// A VEC FIELD IS SHARED WITH THE COPY, so the free after the call must not touch it: here the callee
+// returns the copy it was handed, and the caller then pushes into the Vec it gets back. Freeing the
+// temporary's Vec blocks after the call left that returned value pointing at freed memory - measured
+// as a segfault (exit 139) on 3eee8c57 and `len 2 n 40` with the field list corrected.
+test('the free after a call does not touch a Vec field the callee handed back', (t) => {
+  skipNoZig(t);
+  const src = `struct Inner { xs: Vec<int64>, n: int64 }
+fn mk(i: int64) -> Inner { return Inner { xs: Vec::new(), n: i }; }
+fn pass(p: Inner) -> Inner { return p; }
+fn main() -> Result<()> {
+  var r: Inner = pass(mk(40));
+  r.xs.push(1);
+  r.xs.push(2);
+  print("len " + to_string(r.xs.len() as int64) + " n " + to_string(r.n));
+  return core::ok(());
+}`;
+  n += 1;
+  const file = join(dir, `p${n}.ruu`);
+  writeFileSync(file, src);
+  const out = join(dir, `p${n}`);
+  const b = spawnSync(process.execPath, [RUU, 'build', file, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', env: { ...process.env, MALLOC_PERTURB_: '170' } });
+  assert.equal(r.status, 0, `the program must not fault: ${r.signal ?? r.status}`);
+  assert.equal(r.stdout.trim(), 'len 2 n 40');
+});

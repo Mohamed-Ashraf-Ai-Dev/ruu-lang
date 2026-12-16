@@ -119,3 +119,30 @@ fn main() -> Result<()> {
   assert.equal(lines[0], 'Outer { a: 1, name: Mona, inner: Inner { b: 2, s: x }, flag: true }');
   assert.equal(lines[1], 'Inner { b: 2, s: x }', 'the local read after the store must still be its own value');
 });
+
+// A VEC FIELD IS SHARED WITH THE COPY, and freeing the source's Vec blocks frees what the slot now
+// points at. This is the shape that reddened #352 a second time on the CFF path: `Path { xs: Vec::new(),
+// ... }` had its four Vec blocks freed under a clone that kept all four pointers, and the next push
+// segfaulted. The assertion is the program's answer again, not a count.
+test('a field store does not free a Vec field the copy still points at', (t) => {
+  skipNoZig(t);
+  const src = `struct Inner { xs: Vec<int64>, n: int64 }
+struct Outer { a: int64, inner: Inner }
+fn mk(i: int64) -> Inner { return Inner { xs: Vec::new(), n: i }; }
+fn main() -> Result<()> {
+  var o: Outer = Outer { a: 1, inner: mk(7) };
+  o.inner.xs.push(5);
+  o.inner.xs.push(6);
+  print("len " + to_string(o.inner.xs.len() as int64) + " n " + to_string(o.inner.n));
+  return core::ok(());
+}`;
+  n += 1;
+  const file = join(dir, `v${n}.ruu`);
+  writeFileSync(file, src);
+  const out = join(dir, `v${n}`);
+  const b = spawnSync(process.execPath, [RUU, 'build', file, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', env: { ...process.env, MALLOC_PERTURB_: '170' } });
+  assert.equal(r.status, 0, `the program must not fault: ${r.signal ?? r.status}`);
+  assert.equal(r.stdout.trim(), 'len 2 n 7');
+});
