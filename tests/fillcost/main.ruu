@@ -8,12 +8,25 @@
 //     --module-root=compiler/stdruu --module-root=engine/gpu --cap=env --out=/tmp/fillcost
 //   /tmp/fillcost/program
 //
-// WHAT THE SUBPIXEL FIX COSTS, in the number it is: 1.44x. Holding SUB at 4 and changing only SUBX,
-// a 120x40 rect goes 16 us (SUBX=4) to 23 us (SUBX=16), a 40x120 rect 40 to 49 and a rounded rect
-// 30 to 37 - so the horizontal resolution is 7 us of the fill and the vertical supersample is not
-// involved at all. 1.44x is a real improvement on the 3.6x the uniform SUB=16 build cost and it is
-// OUTSIDE the 1.2x target; it is written here as 1.44x rather than as "about 1.5" or as a comparison
-// with 3.6x, because the number that matters is the one against the target.
+// WHAT THE SUBPIXEL FIX COSTS, as per-shape numbers RE-CUT ON main 95346151 (17 Dec 2026): holding SUB at 4
+// and changing only SUBX, with the SUBX=4 variant in tests/fillcost/variants/subx4.patch, medians of three
+// alternating rounds in one session:
+//
+//   shape              SUBX=16   SUBX=4   ratio
+//   rect 120x40          26 us    21 us   1.24x
+//   rect 40x120          67       55      1.22x
+//   roundrect 120x60     47       39      1.21x
+//   poly24 r14           26       20      1.30x
+//
+// So the horizontal resolution is 5 to 12 us of the fill, and the vertical supersample is not involved at all.
+// That is a real improvement on the 3.6x the uniform SUB=16 build cost, and it is outside the 1.2x target on
+// three shapes and at it on the fourth. Written as four figures rather than one, because a single ratio over
+// four shapes describes none of them - the same lesson the cover-row reuse taught (see
+// tests/fillcost/variants/cover-alloc.patch and the table in that commit).
+//
+// AN EARLIER SENTENCE HERE SAID 1.44x, from the pre-rebase tree (16 -> 23 us on the 120x40). The rebased head
+// measures 21 -> 26 on the same shape. Both are true of their own tree; the four above are the tree that
+// exists, and the patch beside them is how to re-run them.
 //
 // AND WHERE IT SITS, because the intuitive fix is the wrong one: the interior of a rect is already ONE
 // full-cover emit per row, so a solid-run fast path saves nothing measurable. The cost is the flush's
