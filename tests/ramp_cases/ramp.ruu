@@ -1,0 +1,54 @@
+// Tile 2's instrument: the 224-row ramp the scene draws, row by row, with the counts the sentence
+// carries printed beside it. tests/ramp_banding.test.js asserts them.
+import gfx;
+
+fn lerp(a: uint32, b: uint32, t: uint32, n: uint32) -> uint32 {
+  let r = (a >> 24) & 255; let g = (a >> 16) & 255; let bl = (a >> 8) & 255;
+  let r2 = (b >> 24) & 255; let g2 = (b >> 16) & 255; let b2 = (b >> 8) & 255;
+  return gfx::rgb(r + ((r2 - r) * t) / n, g + ((g2 - g) * t) / n, bl + ((b2 - bl) * t) / n);
+}
+
+fn main() {
+  var c = gfx::new_canvas(190, 224);
+  let dark = gfx::rgb(18, 26, 52);
+  let light = gfx::rgb(205, 225, 255);
+  var y: int32 = 0;
+  while y < 224 {
+    gfx::fill_rect(&mut c, 0, y, 190, 1, lerp(dark, light, y as uint32, 223));
+    y += 1;
+  }
+  var seen: Vec<uint32> = Vec::new();
+  var j: int32 = 0;
+  while j < 224 {
+    var i: int32 = 0;
+    while i < 190 {
+      let p = gfx::px_get(&c, i, j);
+      var found = false;
+      var k: uint64 = 0;
+      while k < seen.len() { if seen[k] == p { found = true; } k += 1; }
+      if !found { seen.push(p); }
+      i += 1;
+    }
+    j += 1;
+  }
+  print("distinct_colours=" + to_string(seen.len() as int64));
+  var greens: Vec<int64> = Vec::new();
+  var maxstep: int64 = 0;
+  var prev: int64 = 0 - 1;
+  var m: int32 = 0;
+  while m < 224 {
+    let g = ((gfx::px_get(&c, 95, m) >> 16) & 255) as int64;
+    var found = false;
+    var k2: uint64 = 0;
+    while k2 < greens.len() { if greens[k2] == g { found = true; } k2 += 1; }
+    if !found { greens.push(g); }
+    if prev >= 0 {
+      let d = g - prev;
+      let ad = if d < 0 { 0 - d } else { d };
+      if ad > maxstep { maxstep = ad; }
+    }
+    prev = g;
+    m += 1;
+  }
+  print("green_distinct=" + to_string(greens.len() as int64) + " green_max_step=" + to_string(maxstep));
+}
