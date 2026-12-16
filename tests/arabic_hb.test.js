@@ -2,14 +2,16 @@
 // prints our glyph ids, this compares our output with reference output that is committed:
 // tests/arabic_hb/hb_reference_64px.txt, produced by tools/gen_arabic_hb_ref.py (HarfBuzz via
 // uharfbuzz). The claim this test can make is NARROW and it is stated here on purpose:
-//   - 360 strings (examples/kit-demo-ar/corpus_data.ruu), nothing else
+//   - 361 strings (examples/kit-demo-ar/corpus_data.ruu), nothing else. #361 is "من اليمين", the
+//     Arabic line the kit's widget pixel fixture draws, added so that picture's Arabic is held to an
+//     independent renderer and not only to its own pixels
 //   - ONE font (amiri_subset.ttf), ONE size (positions at 64 px), default features
 //   - bidi runs: each string is split by UAX#9 level in an RTL paragraph and each run is shaped in its own
 //     direction, so digits (level 2) form an LTR run; #38-#40 compare a digit run in logical order on both sides
 //   - positions are compared with a 0.5 px tolerance at 64 px
 // Two tests:
-//   1. glyph ids: strict, all 360 strings (the arabictest path: GSUB + bidi post-pass).
-//   2. positions: strict, all 360 strings, no allow-list. The allow-list this file used to carry,
+//   1. glyph ids: strict, all 361 strings (the arabictest path: GSUB + bidi post-pass).
+//   2. positions: strict, all 361 strings, no allow-list. The allow-list this file used to carry,
 //      tests/arabic_hb/known_position_diffs.txt, is gone: the runtime GPOS reader landed and every
 //      group matches the font (tools/arabic_font_gate.py: 1833 positions judged, 0 failures, 0
 //      unverified, 0 disputed). Re-adding an allow-list here is how a divergence stops being a bug.
@@ -124,27 +126,24 @@ function posDetail(P, diff) {
   return shown + rest;
 }
 
-test('arabic vs HarfBuzz: glyph ids, 360 strings, strict', () => {
+test('arabic vs HarfBuzz: glyph ids, every corpus string, strict', () => {
   const { G } = ours();
   const bad = [];
-  for (let i = 0; i < 360; i++) if (JSON.stringify(G.get(i)) !== JSON.stringify(refG.get(i))) bad.push(i);
-  assert.equal(G.size, 360);
-  assert.deepEqual(bad, [], `${bad.length} of 360 strings differ in glyph ids: ${bad.join(',')}`);
+  for (let i = 0; i < refG.size; i++) if (JSON.stringify(G.get(i)) !== JSON.stringify(refG.get(i))) bad.push(i);
+  assert.equal(G.size, refG.size, 'every corpus string must be shaped and reported');
+  assert.deepEqual(bad, [], `${bad.length} of 361 strings differ in glyph ids: ${bad.join(',')}`);
 });
 
-test('arabic vs HarfBuzz: positions, all 360 strings, strict', (t) => {
+test('arabic vs HarfBuzz: positions, all 361 strings, strict', (t) => {
   const { P } = ours();
   const diff = [];
-  for (let i = 0; i < 360; i++) if (posDiff(P, i)) diff.push(i);
+  for (let i = 0; i < refG.size; i++) if (posDiff(P, i)) diff.push(i);
   const events = diff.reduce((n, i) => n + posEvents(P, i), 0);
   // The unit here is a glyph position outside the 0.5 px tolerance, after converting our 26.6
   // fixed-point x and y to the reference's font units. It is not the same unit as "a string that
   // differs", and a note that quotes a number of positions has to say which rule produced it: this
   // line is that rule's count, and the llvm build and the interpreter produce identical positions
   // (checked on e807b57: 0 of 343 strings disagreed between the two backends).
-  t.diagnostic(`positions: ${diff.length} of 360 strings differ, ${events} glyph positions outside 0.5 px`);
-  // The failure path prints the two P lines for the strings that differ, so the next reader sees the
-  // glyph runs rather than a count. The pass path prints only the count above - a test that prints on
-  // success is noise.
-  assert.deepEqual(diff, [], `${diff.length} of 360 strings differ in position: ${diff.map((i) => i + ' (' + posDiff(P, i) + ')').join('; ')}` + posDetail(P, diff));
+  t.diagnostic(`positions: ${diff.length} of 361 strings differ, ${events} glyph positions outside 0.5 px`);
+  assert.deepEqual(diff, [], `${diff.length} of 361 strings differ in position: ${diff.map((i) => i + ' (' + posDiff(P, i) + ')').join('; ')}` + posDetail(P, diff));
 });
