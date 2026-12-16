@@ -7444,7 +7444,21 @@ class FnGen {
     }
     this.blocks.push(`${this.curLabel}:`);
     this.blocks.push(...this.cur);
-    return `define ${this.sig.ret.lty} @${this.sig.name}(${params}) {\n${this.blocks.join('\n')}\n}`;
+    // INTERNAL LINKAGE UNLESS THE HOST CALLS THE NAME, because an interposable symbol is not
+    // inlined: LLVM may not substitute a definition the linker has not chosen yet, so a two
+    // instruction function stays a call however small it is. That is what kept red/green/blue and
+    // px_get out of the rotate's inner loop, and it applies to every Ruu program, not to one loop.
+    //
+    // THE EXCEPTION IS DERIVED, NOT GUESSED: ruu_main is the only Ruu-defined symbol the host names.
+    // Every other C-to-Ruu edge is a pointer - ruu_rt_main_on_big_stack receives @ruu_prog_main as an
+    // argument, a callback is wrapped in ruu_callback_<key> and passed by address, and the C shim
+    // (fb/shim_env.c) mentions no ruuf_ symbol at all. An `export fn` is wrapped by ruu_export_<name>,
+    // which calls the internal function, so the export keeps its name and the body keeps its
+    // inlinability. Measured on the graphics lane's floor instrument, 1,849 destination pixels,
+    // difference method over n=500/5000, min of 9: nearest 54.37 -> 45.29 us (-16.7%), filtered
+    // 112.55 -> 98.88 us (-12.1%), checksums 2947537244 and 2524525094 unchanged.
+    const linkage = this.sig.name === 'ruu_main' ? '' : 'internal ';
+    return `define ${linkage}${this.sig.ret.lty} @${this.sig.name}(${params}) {\n${this.blocks.join('\n')}\n}`;
   }
 
   // A generated helper body (invariant checks) that is not an IR function.
