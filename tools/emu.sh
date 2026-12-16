@@ -565,7 +565,6 @@ arabic_assertions() { # <assert log> - prints one line per assertion the capture
   grep -qE '^bitmap_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed bitmap_checksum - the comparison has no other side"
   grep -qx 'checksums_differ true' "$f" || echo "::error::arabic: the shaped canvas is the bitmap canvas, so the shaped path did not run"
   grep -qx 'checksum_stable true' "$f" || echo "::error::arabic: the shaped checksum moved between two draws of the same word"
-  grep -qx 'dispatch_equals_draw_rtl true' "$f" || echo "::error::arabic: gfxtext::text is not shapedraw::draw_rtl at the same box, anchor and px"
   # The marks: the ayah ring and a U+0600 sign, each through the same call as the word.
   grep -qE '^ayah_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed ayah_checksum - the ayah string was not drawn"
   grep -qx 'ayah_checksums_differ true' "$f" || echo "::error::arabic: the ayah string's shaped canvas is its bitmap canvas, so it did not take the shaped path"
@@ -587,6 +586,10 @@ arabic_assertions() { # <assert log> - prints one line per assertion the capture
   grep -qE '^ayah_scan_span_px [0-9]+' "$f" || echo "::error::arabic: the scan printed no span width, so a broken scan cannot be told from a layout red"
   awk '/^ayah_scan_span_px /{ if ($2 + 0 > 200) { print "::error::arabic: the ayah ink span is " $2 " px wide; a number drawn at x 60..95 cannot cover that, so the scan is reading the background as ink" } }' "$f"
   grep -qx 'case_and_control_differ true' "$f" || echo "::error::arabic: the case and the control report the same ink span, so the measurement cannot tell the ring from the number beside it"
+  # NOT asserted here, on purpose: `dispatch_equals_draw_rtl`. The app stopped printing it when the
+  # dispatch became font::draw_right - gfxtext::text's body can reach three draws, not one, so an
+  # equality against shapedraw::draw_rtl was replaced by dispatch_equals_font_draw_right plus a
+  # control and the floor check below. Asserting a line the app no longer prints fails every run.
   grep -qE '^draw_rtl_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed draw_rtl_checksum - the fixed-point reference draw is missing"
   grep -qx 'dispatch_equals_font_draw_right true' "$f" || echo "::error::arabic: gfxtext::text is not font::draw_right at the same box, anchor and px - the dispatch is on another draw path, or bidi sent this word down the left-anchored branch"
   grep -qx 'dispatch_control_differs true' "$f" || echo "::error::arabic: the left-anchored draw at the same box produced the dispatch's own pixels - the comparison cannot tell draw from draw_right, so the equality above proves nothing"

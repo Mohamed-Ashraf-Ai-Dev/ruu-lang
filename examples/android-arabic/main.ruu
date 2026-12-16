@@ -197,7 +197,7 @@ fn main() {
   // zero-advance forms that the font's GPOS places inside the ring; when that rule does not fire, the
   // number is drawn at the pen BESIDE an empty ring, which is what a person sees. So this one reads
   // pixels: every inked column of the ayah string must lie inside the ring glyph's own advance span.
-  // The layout is the same one the draw uses (dispatch_equals_draw_rtl above says so), anchored the
+  // The layout is the same one the draw uses (dispatch_equals_font_draw_right above says so), anchored the
   // same way, so the glyph x's below are the pixel columns the ring and its number occupy.
   let mw = shape::measure_rtl(&f, AYAH, px);
   let mright = (BOX_X as int64) * 256 + mw;
