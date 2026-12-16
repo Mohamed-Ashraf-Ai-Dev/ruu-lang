@@ -9464,21 +9464,29 @@ FnGen.prototype.maybeClone = function (v) {
   return v;
 };
 
-// The by-value argument shape whose block the caller owns and can free after the call: a call to a
-// callee that provably BUILDS the aggregate it returns (freshStructReturn, the same proof the Let
-// site uses). Nothing else can name the result, so the caller is its owner and the callee only ever
-// sees a copy.
+// THE CONDITION, ONE FUNCTION, BOTH SITES. A value this expression BUILT - a call to a callee that
+// provably returns an aggregate it built (freshStructReturn) - is copied by maybeClone for the consumer
+// that takes it, and the original is then named by nothing, so it is this expression's to free.
 //
-// A struct LITERAL is not here, and not because it is fresh: a literal's field can name a local
-// (`P { xs: arr }`), so the ownership proof for a literal has to be built from the literal's own
-// field nodes (freshFieldValue) the way the Let site does it, and that is a second rule with its own
-// measurement rather than a widening of this one.
-FnGen.prototype.freshAggTempArg = function (node, ty) {
+// Every other shape is refused, and the refusals are the whole safety argument:
+//   moved   ($owned)   the consumer takes the block itself, so nothing was copied and a free here
+//                      would be a second one;
+//   aliased            the value was read out of a live place, so its block is somebody else's;
+//   no clone made      nothing was copied, so there is no orphaned original;
+//   not a Call         a named local, a field, an index read or a literal. A LITERAL is not refused
+//                      for freshness: freshFieldValue's Path case accepts a local bound to a literal,
+//                      which is a NAMED local that later statements still read, so using it here
+//                      freed `let i = Inner {...}` at a field store and #352 segfaulted on the next
+//                      read of i. The only shape whose block nothing else can name is the one whose
+//                      expression is the call that built it.
+FnGen.prototype.freshAggTemp = function (ownText, ownTy, moved, aliased, consumerText, node) {
+  if (moved || aliased || consumerText === ownText) return null;
+  if (!ownTy || ownTy.k !== 'named' || ownTy.kind !== 'struct') return null;
   if (!node || node.type !== 'Call' || node.callee?.type !== 'Path' || !Array.isArray(node.callee.segments)) return null;
   const callee = this.g.fnByName?.get(qkey(this.g, node.callee.segments));
   const proof = freshStructReturn(this.g, callee);
-  if (!proof || proof.tyName !== ty.name) return null;
-  return proof;
+  if (!proof || proof.tyName !== ownTy.name) return null;
+  return { text: ownText, fields: tempAggFieldFrees(this.g, ownTy.name) };
 };
 
 // The optional repr is null for none, a one-slot box for some. Wrapping a plain value
@@ -10567,11 +10575,15 @@ FnGen.prototype.structLit = function (e) {
     // reason it is not reachable there: the literal's field free list is built from the literal's own
     // nodes and does not include a call-result field, so a store that took the block would leave it
     // owned by a struct that never frees it, which is a leak moved, not a leak removed.
-    if (!movedField && !aliasedField && v.text !== ownText && ownTy && ownTy.k === 'named' && ownTy.kind === 'struct'
-      && freshFieldValue(this.g, src, 0)) {
-      const fields = tempAggFieldFrees(this.g, ownTy.name);
-      if (fields.length) this.emitStructFieldFrees(ownText, fields);
-      this.ins(`  call void @ruu_rt_free(ptr ${ownText})`);
+    // THE SAME CONDITION FUNCTION AS THE CALL SITE. It was written again here the first time, with
+    // freshFieldValue standing in for "this expression built the block", and freshFieldValue's Path
+    // case accepts a local bound to a struct literal - so the store freed `let i = Inner {...}` while
+    // a later statement still read i, and #352 segfaulted. A condition that exists twice is a
+    // condition that can differ twice.
+    const t = this.freshAggTemp(ownText, ownTy, movedField, aliasedField, v.text, src);
+    if (t) {
+      if (t.fields.length) this.emitStructFieldFrees(t.text, t.fields);
+      this.ins(`  call void @ruu_rt_free(ptr ${t.text})`);
     }
   });
   if (info.invariants.length) this.invariantCheck(ty.name, ptr, e);
@@ -11288,10 +11300,9 @@ FnGen.prototype.call = function (e) {
       // The clone is the only thing the callee may hold: when one was made (the text changed) and
       // the value was neither moved nor read out of a live place, the original is this expression's
       // own block and this call site is the last place that can free it.
-      if (!movedArg && !aliasedArg && v.text !== ownText && ownTy && ownTy.k === 'named' && ownTy.kind === 'struct'
-        && p.ty && p.ty.k === 'named' && p.ty.kind === 'struct' && p.ty.name === ownTy.name
-        && this.freshAggTempArg(e.args[i], ownTy)) {
-        tempArgFrees.push({ text: ownText, fields: tempAggFieldFrees(this.g, ownTy.name) });
+      if (p.ty && p.ty.k === 'named' && p.ty.kind === 'struct' && p.ty.name === ownTy?.name) {
+        const t = this.freshAggTemp(ownText, ownTy, movedArg, aliasedArg, v.text, e.args[i]);
+        if (t) tempArgFrees.push(t);
       }
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
