@@ -1,0 +1,69 @@
+name: ref census
+
+# The number of remote branches that are carrying nothing main does not already have.
+#
+# Why a number and not a rule. A ref whose work landed by another route - a re-cut, a squash, a
+# cherry-pick - keeps its name forever. Nothing is red, no PR is open, and the only cost is that the
+# branch list stops being readable: thirty refs where four are real work. That cost is paid by every
+# audit, so it is worth one scheduled job to keep the number visible.
+#
+# THE TWO-SIDED RULE, because this measurement is read backwards more often than forwards.
+#
+#   git cherry main <branch>   '-' means main already has that patch-id, '+' means it does not.
+#
+#   zero '+'    LANDED VIA RECUT: every commit ahead of main is already in main. Safe to delete,
+#               after reading the branch's own PR thread for anything that lives only there.
+#   non-zero    UNLANDED, and NOT PROOF the work is missing. A re-cut commit has a NEW patch-id, so the same change
+#               re-committed onto a newer main reads as unlanded forever - fix/empty-file-gate showed
+#               one unlanded commit while its content was on main as 4e0b402e. Non-zero is a request
+#               to look, and the search is by subject and file list, not by counting.
+#
+# The instrument error this file was written after: measuring a stale ref against main instead of
+# against its merge-base with main. Main's own later changes then come back in reverse and one
+# branch looks like it rewrites half the repository.
+#
+# THE NUMBER REPORTED IS THE UNLANDED ONE. A census that says "305 refs not on main" when 263 of them
+# are already in the tree teaches its readers to ignore it, and a number ignored by the second week is
+# worse than no number.
+#
+# It is a reporter, not a gate: deliberately not on the required-checks list, and it comments on no
+# PR. The list goes in the job summary; a non-zero count of landed-via-recut refs fails the job,
+# because a finding that does not show up red is a finding nobody reads.
+on:
+  workflow_dispatch:
+  # Weekly, Monday, at a quiet hour and off the hour so it does not queue behind the 03:00 nightly.
+  schedule:
+    - cron: '41 5 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ref-census
+  cancel-in-progress: false
+
+jobs:
+  census:
+    name: ref census (branches whose work is already on main)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Every commit on every branch, because the measurement is patch-ids, not trees.
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Explicit rather than implied by fetch-depth, so the set of refs this job measures is written
+      # in the step that measures it.
+      - name: Fetch every head
+        run: git fetch --prune --quiet origin '+refs/heads/*:refs/remotes/origin/*'
+
+      # The self-test runs first, in the same job, so every scheduled run proves the judge can call a
+      # branch with real work "look closer" before it tells us how many refs to delete. A rule that
+      # collapses to "everything is outgrown" prints a bigger number and is worth nothing.
+      - name: Judge self-test, then the live census
+        run: node tools/ref-census.mjs
