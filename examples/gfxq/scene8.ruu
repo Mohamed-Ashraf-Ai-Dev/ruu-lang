@@ -1,4 +1,4 @@
-// Seven drawing-quality cases in one picture, drawn by the copy an APK builds against
+// Eight drawing-quality cases in one picture, drawn by the copy an APK builds against
 // (engine/gpu/gfx.llvm.ruu) and read back through the same surface it draws into, so these are the
 // pixels the phone produces rather than a second renderer's idea of them.
 //
@@ -24,6 +24,18 @@
 //   sentence said 217 and 197 over a region it did not state; re-measured inside a stated region the
 //   numbers are 220 and 200, and tests/ramp_cases/ramp.ruu prints them. The 16-band column beside it
 //   is the shortcut this tile exists to reject.
+//   THE RAMP INTERPOLATES IN ENCODED sRGB, and the fractional part of that interpolation is what the
+//   ordered dither compares against its threshold. That is a decision, not an oversight, and it is not
+//   in conflict with the renderer blending in LINEAR LIGHT: a gradient's job is to produce a colour for
+//   each pixel, a blend's job is to combine two colours that already exist, and Canvas 2D and CSS both
+//   interpolate gradients in sRGB, so an encoded ramp is what the browser path produces and what parity
+//   keeps. The two spaces are not interchangeable: a black-to-white ramp's midpoint is 128 encoded and
+//   188 in linear light, 60 levels apart, and this tile's own dark-to-light pair (18,26,52) to
+//   (205,225,255) is 111/125/153 encoded against 151/166/190 in light, 39/41/37 levels apart. So the
+//   space is stated here because a number without its space is the same defect as a number without its
+//   build level. The engine's own fill_linear_gradient - which this tile does not call, since its ramp
+//   is 224 separate row fills - is measured by tests/gradient_band/main.ruu, where the dither's effect
+//   on the longest run of one value lives, per level count, on both axes.
 // 3 ALPHA - that alpha is linear in LIGHT and not in encoded sRGB, stated in the right space: over
 //   #000 the bars at a=64/128/192/255 read 106, 147, 176 and 200 on the red channel and over #606060
 //   they read 132, 159, 181 and 200, which is the linear-light interpolation encode(lin(f)*a +
@@ -77,12 +89,25 @@
 //     rotation moves the boundary by a pixel at a fifth of the rows and nowhere else. No seam, no
 //     shimmer. The 3-of-30 this sentence carried before was measured on cropped 30 px blocks; with the
 //     bounding box the boundary has more rows to move in, and the number moved with the layout.
-// 6 SCALED IMAGE AT 4x - that a 1px line survives 4x magnification by the ENGINE's blit_scaled as a
-//   4px band with no wobble and no row doubled twice, which is the failure a naive integer scale
-//   produces. Counted over the 160x80 block at (990,400): exactly 2 values, the horizontal line
-//   occupying rows 432-435 and the vertical one columns 1070-1073, four rows and four columns with
-//   nothing doubled and nothing half-covered. These numbers did not move when the tile stopped
-//   sampling by hand and started calling the engine, which is what an integer nearest scale should do.
+// 6 SCALED IMAGE AT 4x - that an integer magnification maps EVERY source row onto a block of exactly
+//   4 destination rows, measured over all 80 rows of the block and not at the two lines inside it. A
+//   40x20 source (one white row at sy=8, one white column at sx=20, black elsewhere) blitted by the
+//   ENGINE's blit_scaled into the 160x80 block at (990,400) is three bands, and they account for the
+//   whole block: ink=4 at columns 80..83 (block-local, absolute 1070..1073) over rows 0..31, run 32,
+//   which is 8 source rows carrying the vertical line alone; ink=160 across 0..159 over rows 32..35,
+//   run 4, which is source row 8 and nothing else; ink=4 at columns 80..83 over rows 36..79, run 44,
+//   which is the other 11 source rows. 944 ink pixels in total, 0 pixels that are neither ink nor
+//   background, 0 pixels differing from the mapping computed independently in the probe (destination
+//   row j takes source row (j*20)/80, column i takes (i*40)/160), and 2 rows where the ink count
+//   changes, which are the two edges of the horizontal line. All three runs are divisible by 4, so no
+//   source row got 3 destination rows and none got 5.
+//   WHAT WOULD HAVE TO CHANGE FOR THIS TO BE WRONG: the run list. Mutating blit_scaled's row rule to
+//   sample at the nearest centre, (j*sh + dh/2)/dh, gives four bands (runs 30, 4, 44, 2), only two of
+//   three runs divisible by 4, three row-edge changes, the horizontal line moved to rows 30..33 and 632
+//   pixels off the independent mapping. The sentence this replaces - "the horizontal line occupying
+//   rows 432-435 ... with nothing doubled and nothing half-covered" - was true both before and after
+//   that mutation, because it named two features and claimed an absence over the other 76 rows.
+//   tests/scale4x/main.ruu prints every number above and tests/scale4x.test.js asserts them.
 // 7 SUBPIXEL TEXT - that the pen's fraction reaches the rasteriser and the picture moves by it, asked
 //   ON THE EIGHTH PHASES AND NOT THE QUARTERS. One "H" at 26px drawn at x + 0, 32, 64 ... 256 of 256 has
 //   an x centroid of 48.634, 48.756, 48.892, 49.009, 49.151, 49.270, 49.390, 49.516 and 49.634 px -
