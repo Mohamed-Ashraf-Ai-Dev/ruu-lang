@@ -21,6 +21,16 @@ import { spawnSync } from 'node:child_process';
 //     models apart and would pass a renderer that interpolated the wrong quantity.
 // Measured on this tree: worst 1 level for the light model (2191 of 2304 samples exact, 113 one level
 // off), worst 56 levels for the encoded model at a=49 over black on the blue channel.
+//
+// AND THE TWO IMPLEMENTATIONS OF THIS RULE MUST AGREE. The rule exists twice: gfx::mix_channel in the
+// stdlib, reached by plot and by anything that blends a single pixel, and ruu_mix_channel in
+// compiler/backend/fbrow/blend_row.h, reached by every translucent span through fb/shim_env.c. There IS
+// a comparison already - tests/blend_row_vs_ruu.test.js, which renders a sprite through the Ruu
+// reference, the native row blend and img::blit and asserts the three checksums are equal - but its
+// sprite carries five alphas (0, 1, 127, 254, 255), so a drift between the two implementations at any
+// other coverage value would leave it green. The probe therefore draws every coverage value twice, once
+// through fill_rect (the span path, ruu_mix_channel) and once through plot (gfx::blend, gfx::mix_channel),
+// on the same background, and this file requires the two pixels to be EQUAL for all 768 pairs.
 const ZIG = process.env.RUU_ZIG;
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ruu = join(root, 'bin', 'ruu.js');
@@ -62,9 +72,12 @@ function grade(stdout) {
   let worstEncoded = { e: -1 };
   let samples = 0;
   let exact = 0;
+  let pathDiff = 0;
+  let pathWorst = { d: -1 };
   for (const line of stdout.split('\n')) {
-    const m = /^bg=(\d+) a=(\d+) r=(\d+) g=(\d+) b=(\d+)$/.exec(line.trim());
+    const m = /^bg=(\d+) a=(\d+) r=(\d+) g=(\d+) b=(\d+) pr=(\d+) pg=(\d+) pb=(\d+)$/.exec(line.trim());
     if (!m) continue;
+    const viaPlot = [Number(m[6]), Number(m[7]), Number(m[8])];
     const bg = Number(m[1]);
     const a = Number(m[2]);
     const got = [Number(m[3]), Number(m[4]), Number(m[5])];
@@ -77,9 +90,12 @@ function grade(stdout) {
       const wantEnc = Math.round((SRC[ch] * a + bg * (255 - a)) / 255);
       const eEnc = Math.abs(got[ch] - wantEnc);
       if (eEnc > worstEncoded.e) worstEncoded = { e: eEnc, bg, a, ch, got: got[ch], want: wantEnc };
+      const d = Math.abs(got[ch] - viaPlot[ch]);
+      if (d > 0) pathDiff += 1;
+      if (d > pathWorst.d) pathWorst = { d, bg, a, ch, span: got[ch], plot: viaPlot[ch] };
     }
   }
-  return { worstLight, worstEncoded, samples, exact };
+  return { worstLight, worstEncoded, samples, exact, pathDiff, pathWorst };
 }
 
 function assertLightIsRight(g) {
@@ -97,6 +113,8 @@ test('the dense alpha probe has what it needs to run', () => {
 test('every coverage value blends in linear light to within 2 levels, and the encoded model is 20 or more away', () => {
   const g = grade(buildAndRun(join(root, 'engine/gpu'), 'ad'));
   assertLightIsRight(g);
+  assert.equal(g.pathDiff, 0,
+    `the span path (ruu_mix_channel) and the plot path (gfx::mix_channel) must agree on every coverage value; ${g.pathDiff} channel samples differ, worst ${JSON.stringify(g.pathWorst)}`);
   assert.ok(g.worstEncoded.e >= ENCODED_FLOOR,
     `the encoded model must be at least ${ENCODED_FLOOR} levels away or the series cannot separate them; worst was ${g.worstEncoded.e}`);
 });

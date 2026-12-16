@@ -5,24 +5,36 @@
 // blend that is right at those four and wrong between them, and between them is where a UI lives: a 0.3
 // shadow, a 0.45 hover, a 0.7 disabled state.
 //
+// It also prints, for each coverage value, the pixel the same colour produces through plot - the stdlib
+// blend - beside the one the span path produced, so the two implementations of one rule are compared
+// densely and not at five alphas.
+//
 // THIS PROBE PRINTS PIXELS AND NOTHING ELSE. The rule and the tolerance live in tests/alpha_dense.test.js,
 // so the arithmetic that grades the renderer cannot be the arithmetic the renderer uses.
 import gfx;
 
 fn sweep(c: &mut gfx::Canvas, bg: uint32) {
   let src = gfx::rgb(200, 120, 40);
-  gfx::fill_rect(c, 0, 0, 280, 40, gfx::rgb(bg, bg, bg));
+  gfx::fill_rect(c, 0, 0, 280, 80, gfx::rgb(bg, bg, bg));
   var a: int32 = 0;
   while a < 256 {
+    // TWO IMPLEMENTATIONS OF ONE RULE, one pixel apart on the same row pair. The column is drawn
+    // through fill_rect, which hands a span to the host seam (ruu_gfx_fb_blend_span, whose table comes
+    // from ruu_mix_channel in compiler/backend/fbrow/blend_row.h); the single pixel below it is drawn
+    // through plot, which blends with gfx::blend and therefore gfx::mix_channel in the stdlib. Same
+    // colour, same alpha, same background, so the two pixels must be equal - and the test asserts that
+    // for every one of the 256 coverage values instead of at five of them.
     gfx::fill_rect(c, a, 0, 1, 40, gfx::with_alpha(src, a as uint32));
+    gfx::plot(c, a, 60, gfx::with_alpha(src, a as uint32), 255);
     let p = gfx::px_get(c, a, 20);
-    print("bg=" + to_string(bg) + " a=" + to_string(a) + " r=" + to_string(gfx::red(p)) + " g=" + to_string(gfx::green(p)) + " b=" + to_string(gfx::blue(p)));
+    let q = gfx::px_get(c, a, 60);
+    print("bg=" + to_string(bg) + " a=" + to_string(a) + " r=" + to_string(gfx::red(p)) + " g=" + to_string(gfx::green(p)) + " b=" + to_string(gfx::blue(p)) + " pr=" + to_string(gfx::red(q)) + " pg=" + to_string(gfx::green(q)) + " pb=" + to_string(gfx::blue(q)));
     a += 1;
   }
 }
 
 fn main() {
-  var c = gfx::new_canvas(280, 40);
+  var c = gfx::new_canvas(280, 80);
   sweep(&mut c, 0);
   sweep(&mut c, 96);
   sweep(&mut c, 255);
