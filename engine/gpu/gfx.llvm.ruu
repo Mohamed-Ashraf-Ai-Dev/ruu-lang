@@ -33,8 +33,11 @@ extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
 //   3. shapes            fill_rect, stroke_rect, hline, vline, line, fill_circle, ring,
 //                        stroke_line, fill_round_rect, stroke_round_rect (lines, circles and
 //                        rounded corners are anti-aliased)
-//   4. text              a 5x7 bitmap font for ASCII 32..126 (X11 misc-fixed 5x7, public domain),
-//                        draw_text, text_width, any integer scale
+//   4. text              THE FALLBACK: a 5x7 bitmap font for ASCII 32..126 (X11 misc-fixed 5x7,
+//                        public domain), draw_text, text_width, any integer scale. Monospaced, one
+//                        weight, no antialiasing. For real text use font:: (compiler/stdruu/font.ruu):
+//                        a TrueType face, shaped, antialiased, measured and wrapped in pixels, with
+//                        a weight. gfx carries no imports, so it cannot reach the shaper itself.
 //   5. output            checksum, and ppm for looking at a buffer
 //   6. widgets           Ui with labels and buttons, hit testing, pointer events, draw_ui
 //
@@ -713,6 +716,10 @@ pub fn draw_glyph(c: &mut Canvas, bits: uint64, x: int32, y: int32, scale: int32
 }
 
 // Text with the top left at (x, y). A character outside ASCII 32..126 draws as a hollow box.
+//
+// This is the bitmap fallback, not the normal way to draw text: monospaced, one weight, no
+// antialiasing, integer scale only. It is what font:: (compiler/stdruu/font.ruu) falls back to when
+// no face is loaded; an app that wants text it would show a person calls font::draw.
 pub fn draw_text(c: &mut Canvas, s: string, x: int32, y: int32, scale: int32, color: uint32) {
   let glyphs = font();
   let set = charset();

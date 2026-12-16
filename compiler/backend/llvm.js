@@ -24,7 +24,7 @@
 import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee, freshResultReturn } from '../../tools/leak/owned_returns.mjs';
 import { profile, ModeError } from './modes.js';
 import { writeFileSync, readFileSync, copyFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve as resolvePath, relative, dirname, basename } from 'node:path';
@@ -1148,6 +1148,38 @@ function droppedStructArg(g, callNode, i) {
 
 // The local a Borrow roots at, through parentheses, fields and indices (`&p`, `&p.xs[0]` both
 // root at `p`). Null when the borrow does not root at a single-segment path.
+// Every borrow of `name` in this body is a borrow the callee it is handed to provably keeps nothing
+// of. The emitter asks this to decide whether a borrow vetoes the free of the value it borrows, and
+// the drop analysis already asked the same question with the same predicate (borrowClearedAt) to
+// decide whether the value may be freed at all - so the two can no longer answer differently.
+function paramBorrowsCleared(g, fnDecl, name) {
+  let saw = false;
+  let ok = true;
+  const seen = new Set();
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Call' && Array.isArray(n.args)) {
+      n.args.forEach((a, i) => {
+        if (a && a.type === 'Borrow' && borrowRootName(a) === name) {
+          saw = true;
+          if (!borrowClearedAt(g, n, i)) ok = false;
+        }
+      });
+    }
+    // A borrow that is not a call argument hands the pointer to something that is not a callee with a
+    // body to read - a binding, a store, a return - and none of those can be cleared here.
+    if (n.type === 'Borrow' && borrowRootName(n) === name && !(n.__argOfCall)) { /* judged above when it is an arg */ }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  return saw && ok;
+}
+
 function borrowRootName(n) {
   let x = n && n.type === 'Borrow' ? n.operand : n;
   while (x && ['Paren', 'Field', 'Index'].includes(x.type)) x = x.object ?? x.expr;
@@ -5213,6 +5245,30 @@ export function vendorRefusal(feature, libs, how, target) {
     ? `${feature} is not available for --target=${asked}${triple}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}).${where} Or leave ${feature.split(' ')[0]} out.`
     : `${feature} is not available on this machine: no ${libs} archive has been built for it (build it with ${how}).${where}`;
 }
+// The host framebuffer shim (fb/shim_env.c), compiled once and cached on disk by the hash of its
+// source: a host build of a gfx program links it, and a person building one should not have to know
+// that. Same flags as the CI recipe (-mcpu=baseline, so the object runs on another machine), and the
+// same object the kit suites build through tests/_shim.js.
+let SHIM_OBJ = null;
+function hostShimObject() {
+  if (SHIM_OBJ) return SHIM_OBJ;
+  const src = fileURLToPath(new URL('../../fb/shim_env.c', import.meta.url));
+  if (!existsSync(src)) throw new Error(`${src} is not in this checkout`);
+  const key = createHash('sha256').update(readFileSync(src)).digest('hex').slice(0, 16);
+  const dir = join(tmpdir(), `ruu-hostshim-${key}`);
+  mkdirSync(dir, { recursive: true });
+  const obj = join(dir, 'shim_env.o');
+  if (!existsSync(obj)) {
+    const zig = findZig();
+    const r = spawnSync(zig, ['cc', '-O2', '-mcpu=baseline', '-c', src, '-o', obj], { encoding: 'utf8' });
+    if (r.status !== 0) {
+      const why = String(r.stderr || r.error || '').trim().split('\n').slice(-3).join(' ');
+      throw new Error(`zig cc exited ${r.status}: ${why}`);
+    }
+  }
+  return (SHIM_OBJ = obj);
+}
+
 function requireVendor(ll, opts, target) {
   // Match call sites only: the module emits a `declare` line for every std native it imports,
   // so a bare `@name(` substring also matches programs that never call the native.
@@ -5248,16 +5304,22 @@ function requireVendor(ll, opts, target) {
   // wanting one. --net-allow alone is not the test; usesTls(ll) is, and it is the same test the C
   // is compiled under.
   if ((opts.netAllow ?? []).length && usesTls(ll) && !bearsslLink(opts, target, ll).length) need('net:: with TLS (--net-allow)', 'BearSSL', 'compiler/backend/vendor/bearssl/build.sh');
-  // gfx:: has no vendored archive: its framebuffer lives in fb/shim_env.c, which the kit suites
-  // link with --link. The runtime defines those symbols for android only, so on every other target
-  // a program that touches a canvas used to die in the linker with "undefined symbol:
-  // ruu_gfx_fb_init >>> referenced by program.o:(ruuf_gfx::new_canvas)" - a raw link error that
-  // says nothing about the shim, on the one path a person takes when they build an example from a
-  // fresh checkout. Refuse it here instead, with the command that fixes it.
+  // gfx:: has no vendored archive: its framebuffer lives in fb/shim_env.c, which the runtime defines
+  // for android only. On every other target a program that touches a canvas used to die in the
+  // linker with "undefined symbol: ruu_gfx_fb_init >>> referenced by program.o:(ruuf_gfx::new_canvas)",
+  // and then it refused the build and told the reader to compile the shim themselves - five lines of
+  // shell in front of the one thing a person wants to do with a drawing program, look at the frame.
+  // The compiler knows where the shim is and which zig builds it, so it builds it: cached by the
+  // source's hash, built once per checkout, no flag. --link still wins when it is given, and the
+  // message survives as the thing thrown when the shim itself cannot be built.
   const usesGfxFb = /\bcall\s[^\n]*@ruu_gfx_fb_/.test(ll);
   if (usesGfxFb && !(target && target.kind === 'android') && !(opts.link ?? []).length) {
-    throw new UnsupportedByBackend('llvm', null,
-      'this program draws through gfx::, and the framebuffer it draws into is not part of the runtime for this target: pass --link=<libshimenv.a> built from fb/shim_env.c (zig cc -O2 -mcpu=baseline -c fb/shim_env.c && ar rcs libshimenv.a shim_env.o). A program that does not touch gfx:: needs neither.');
+    try {
+      opts.link = [hostShimObject()];
+    } catch (e) {
+      throw new UnsupportedByBackend('llvm', null,
+        `this program draws through gfx::, and its framebuffer (fb/shim_env.c) could not be built here: ${e.message}. Build it yourself and pass --link=<libshimenv.a> (zig cc -O2 -mcpu=baseline -c fb/shim_env.c && ar rcs libshimenv.a shim_env.o). A program that does not touch gfx:: needs neither.`);
+    }
   }
 }
 // A build that fails must not delete the IR that explains why. The IR lives in a temporary directory that
@@ -7372,10 +7434,14 @@ class FnGen {
       // comes from the struct definition through the same builder the Let rules use, so a field this
       // callee hands out is refused there and stays with the copy rather than being freed twice.
       const pty = this.sig.params[i]?.ty;
+      // A borrow of this parameter that the callee provably keeps nothing of does not veto its free.
+      // The drop analysis reached the same answer to admit the parameter here; without this flag the
+      // emitter asked a second, blunter question (`is it borrowed at all`) and leaked the copy.
+      const borrowCleared = paramBorrowsCleared(this.g, f, f.params[i].name);
       const fields = pty && pty.k === 'named' && pty.kind === 'struct'
-        ? ownedStructFieldFreesFromType(this.g, pty.name, f.params[i].name, [f.body])
+        ? ownedStructFieldFreesFromType(this.g, pty.name, f.params[i].name, [f.body], (cn, j) => borrowClearedAt(this.g, cn, j))
         : [];
-      this.frees().push({ name: f.params[i].name, structFields: fields });
+      this.frees().push({ name: f.params[i].name, structFields: fields, borrowCleared });
     }
     // Contracts, as the interpreter's callFn does them: requires at entry (a failure
     // traps `precondition failed in '<name>'` at the condition's position), then the
@@ -12235,7 +12301,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
+export const llvmInternals = { Generator, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
