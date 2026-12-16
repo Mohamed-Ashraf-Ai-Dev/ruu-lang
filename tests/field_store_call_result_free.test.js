@@ -90,3 +90,32 @@ test('a local stored into a literal field is not freed at the store', (t) => {
 // RETURN (`return o.inner`), which is the return path copying a field read out of a live place. That
 // clone belongs to the return-path question and not to this file, so it is not asserted here and it is
 // not a second field-store site.
+
+// THE SHAPE THAT WAS MISSING, and it is the one that mattered. Every test above asserts the IR, and an
+// IR assertion cannot see a use-after-free: #352 passed a green leak gate and two green files while
+// `let i: Inner = Inner { b: 2, s: "x" }; let o: Outer = Outer { inner: i, ... }; print(to_string(i));`
+// segfaulted, because the field store freed the local that the print then read. So this test asserts
+// THE PROGRAM'S ANSWER and its exit status, under a scribbling allocator, and nothing about counts.
+test('a field store does not free a local the program reads afterwards', (t) => {
+  skipNoZig(t);
+  const src = `struct Inner { b: int64, s: string }
+struct Outer { a: int64, name: string, inner: Inner, flag: bool }
+fn main() -> Result<()> {
+  let i: Inner = Inner { b: 2, s: "x" };
+  let o: Outer = Outer { a: 1, name: "Mona", inner: i, flag: true };
+  print(to_string(o));
+  print(to_string(i));
+  return core::ok(());
+}`;
+  n += 1;
+  const file = join(dir, `r${n}.ruu`);
+  writeFileSync(file, src);
+  const out = join(dir, `r${n}`);
+  const b = spawnSync(process.execPath, [RUU, 'build', file, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', env: { ...process.env, MALLOC_PERTURB_: '170' } });
+  assert.equal(r.status, 0, `the program must not fault: ${r.signal ?? r.status}`);
+  const lines = r.stdout.trim().split('\n');
+  assert.equal(lines[0], 'Outer { a: 1, name: Mona, inner: Inner { b: 2, s: x }, flag: true }');
+  assert.equal(lines[1], 'Inner { b: 2, s: x }', 'the local read after the store must still be its own value');
+});
