@@ -674,6 +674,29 @@ reads back with all four pixels unchanged. The test asserts the round trip and a
 the bytes: stb_image_write's stream is its own business, and pinning it would pin the encoder rather than
 this module's contract.
 
+Three functions work on a picture rather than only reading and writing one, and each answers a new
+handle so they chain: `img::scale(h, dw, dh)` resamples by nearest neighbour with the column rule the
+framebuffer blit already uses (`(c * w) / dw`), so an image scaled here and an image blitted scaled look
+the same; `img::crop(h, x, y, w, h)` takes a rectangle, and refuses one that reaches outside the image
+rather than clamping it, because a silent clamp turns a coordinate bug into a picture that is subtly the
+wrong shape; `img::composite(dst, src, x, y)` draws `src` over `dst` with straight-alpha source-over and
+integer rounding, clipped to the destination (a negative offset is a normal thing to want, so the pixels
+that fall outside are dropped rather than the call refused). Alpha is copied by `scale` and `crop`, not
+blended: resampling a picture is not compositing it.
+
+```ruu check
+fn main() {
+  let src = img::create(2, 2);
+  img::set_px(src, 0, 0, 0xFF0000FF);
+  let big = img::scale(src, 4, 4);
+  let corner = img::crop(src, 0, 0, 1, 1);
+  let canvas = img::create(4, 4);
+  img::composite(canvas, src, 1, 1);
+  print(to_string(img::width(big)) + " " + to_string(img::px(corner, 0, 0)));
+  img::free(src); img::free(big); img::free(corner); img::free(canvas);
+}
+```
+
 Decoding and encoding are native (vendored stb_image and stb_image_write) and only the llvm backend has them: the interpreter and the js backend trap with
 `img::unsupported_backend`, and the wasm backend refuses the call at build time with a located
 `E-BACKEND` naming it (a wasm module cannot call a native archive). A handle left unclosed is the

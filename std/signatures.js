@@ -370,6 +370,11 @@ export const SIGNATURES = {
   'img::create': { params: ['int64', 'int64'], ret: 'int64' },
   'img::set_px': { params: ['int64', 'int64', 'int64', 'int64'], ret: 'int64' },
   'img::encode_png': { params: ['int64'], ret: 'Result<bytes>' },
+  // Working on a picture rather than only reading and writing one: resample, take a rectangle, and draw
+  // one image over another. All three answer a handle (0 on refusal) so they chain.
+  'img::scale': { params: ['int64', 'int64', 'int64'], ret: 'int64' },
+  'img::crop': { params: ['int64', 'int64', 'int64', 'int64', 'int64'], ret: 'int64' },
+  'img::composite': { params: ['int64', 'int64', 'int64', 'int64'], ret: 'int64' },
   'text::font_load': { params: ['bytes'], ret: 'int64' },
   'text::font_free': { params: ['int64'], ret: 'int64' },
   'text::font_glyphs': { params: ['int64'], ret: 'int64' },
