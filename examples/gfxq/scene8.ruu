@@ -69,15 +69,24 @@
 //   occupying rows 432-435 and the vertical one columns 1070-1073, four rows and four columns with
 //   nothing doubled and nothing half-covered. These numbers did not move when the tile stopped
 //   sampling by hand and started calling the engine, which is what an integer nearest scale should do.
-// 7 SUBPIXEL TEXT - that the pen's fraction reaches the rasteriser and the picture moves by it: one
-//   "H" at 26px drawn at x + 0, 64, 128 and 192/256 has an x centroid of 48.9315, 49.2155, 49.4469
-//   and 49.6915 px - 0.760 px over a requested 0.75, monotone - and a coverage mass of 287.43,
-//   287.28, 287.55 and 287.10, constant to 0.16%, so the ink is preserved while it moves. BOTH
-//   numbers are measured in LINEAR light, which is what the plot blends in: summed as raw encoded
-//   bytes the same render reports 5% of the glyph appearing and vanishing and the centroid stepping
-//   backwards at 192/256, and tile 3 is the tile that says why. The text band also holds 17 distinct
-//   colours between the text and the background, so the glyphs are antialiased. The four numbers are
-//   printed by tests/subpixel_cases/phases.ruu - run it and read them, rather than trusting this.
+// 7 SUBPIXEL TEXT - that the pen's fraction reaches the rasteriser and the picture moves by it, asked
+//   ON THE EIGHTH PHASES AND NOT THE QUARTERS. One "H" at 26px drawn at x + 0, 32, 64 ... 256 of 256 has
+//   an x centroid of 48.634, 48.756, 48.892, 49.009, 49.151, 49.270, 49.390, 49.516 and 49.634 px -
+//   steps of 0.122, 0.136, 0.117, 0.142, 0.119, 0.120, 0.126 and 0.118 for 0.125 each, and 1.000 px
+//   across the whole pixel - with a linear-light coverage mass of 290.61, 290.11, 290.49, 290.72,
+//   290.36, 290.44, 290.72, 290.78, 290.61, constant to 0.23 per cent, so the ink is preserved while it
+//   moves. BOTH numbers are measured in LINEAR light, which is what the plot blends in; summed as raw
+//   encoded bytes the same render reports 5% of the glyph appearing and vanishing and the centroid
+//   stepping backwards, and tile 3 is the tile that says why. tests/subpixel_cases/phases.ruu prints
+//   all nine and tests/subpixel_position.test.js asserts each step within 0.05 px - run them and read
+//   them rather than trusting this sentence.
+//   WHY THE PHASE SET IS IN THIS SENTENCE. Until 16 Dec 2026 this tile drew FOUR phases, 0, 64, 128 and
+//   192 of 256, and every one of those lands exactly on a rasteriser that resolves 1/4 px - which is
+//   what the fill did then. So the probe agreed with the thing it measured because it only asked on the
+//   grid, and it certified an axis that was broken: on that tree the eighth phases moved the ink by
+//   -0.3784 px for a +0.125 px pen step, backwards, while the quarters were perfect. A probe of a
+//   quantisation has to sample off its own grid. The fix - 1/16 px horizontally, 1/4 px vertically - is
+//   what makes the numbers above true.
 //
 // TWO CANVASES, now that the seam has a surface per canvas. This scene was written when it did not:
 // the host seam had one buffer, new_canvas reallocated it, and a second canvas took the picture out
