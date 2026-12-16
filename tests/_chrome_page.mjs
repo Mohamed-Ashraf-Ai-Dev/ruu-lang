@@ -117,12 +117,19 @@ export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
     await cdp.send('Page.enable', {}, sessionId);
     await cdp.send('Page.navigate', { url: fileUrl }, sessionId);
+    // The deadline is the PAGE's budget, so it starts when the page does. Measured from before
+    // launchChrome, a cold start spent it before the page had parsed: the ready-and-silent fixture
+    // was reported as "did not signal ready: {ready:false,boot:null,error:null}" after 11 s on a
+    // loaded runner with a 5 s deadline, which is a page that was never given a chance, not a page
+    // that failed. Launching and connecting keep their own bounds (a 15 s endpoint wait and five
+    // connect tries), so nothing here can hang for longer than before.
+    const pageStarted = Date.now();
     const evaluate = async (expression) => {
       const r = await cdp.send('Runtime.evaluate', { expression, returnByValue: true }, sessionId);
       return r?.result?.value;
     };
     // Phase 1: the page's own ready marker, which means the program's entry point returned.
-    while (Date.now() - started < deadlineMs) {
+    while (Date.now() - pageStarted < deadlineMs) {
       const state = await evaluate('({ready: document.body.dataset.ready ?? null, boot: document.body.dataset.boot ?? null})');
       result.boot = state?.boot ?? null;
       if (state?.ready === '1') { result.ready = true; break; }
@@ -151,7 +158,7 @@ export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 
         `(() => { const o = document.getElementById("out"); return { len: (o ? o.textContent.length : -1), pend: (document.body.dataset.pending ?? null), boot: (document.body.dataset.boot ?? "").length }; })()`);
       let last = await snapshot();
       let changedAt = Date.now();
-      while (Date.now() - started < deadlineMs) {
+      while (Date.now() - pageStarted < deadlineMs) {
         await sleep(pollMs);
         const now = await snapshot();
         result.pending = now.pend;
