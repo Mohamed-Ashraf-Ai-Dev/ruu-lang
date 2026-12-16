@@ -193,10 +193,37 @@ pub fn coverage_nonzero(p: &Path, out: &mut Vec<int64>, mw: int64, mh: int64) {
 
 // One cover row for every fill in the process, grown on demand and never shrunk. A fill returns it
 // all-zero because the flush zeroes the columns it touched; nothing else may write it.
+//
+// THAT INVARIANT IS ASSERTED RATHER THAN INFERRED. "Every row flushes, so every touched column is
+// zeroed" is a claim about an exit path, and a pixel test cannot see a residue that is re-zeroed before
+// the next read. With the check on, every fill that returns scans the row it used and counts any column
+// it left non-zero, so removing the flush's zeroing turns a passing suite red instead of leaving it
+// green. Off by default: a gate for tests, not a per-fill cost for programs.
 var COVER: Vec<int64> = Vec::new();
+var COVER_CHECK: bool = false;
+var COVER_LEAKS: int64 = 0;
+
+pub fn set_cover_check(on: bool) { COVER_CHECK = on; }
+
+pub fn cover_leaks() -> int64 { return COVER_LEAKS; }
 
 fn cover_ensure(n: int64) {
   while (COVER.len() as int64) < n { COVER.push(0); }
+}
+
+// Count the columns a fill left dirty, and name the first one. Only called when the check is on.
+fn cover_assert_clean(n: int64) {
+  var i: int64 = 0;
+  var first: int64 = -1;
+  var n_leaks: int64 = 0;
+  while i < n {
+    if COVER[i as uint64] != 0 { n_leaks += 1; if first < 0 { first = i; } }
+    i += 1;
+  }
+  if n_leaks > 0 {
+    COVER_LEAKS += n_leaks;
+    print("cover_leak first=" + to_string(first) + " count=" + to_string(n_leaks) + " value=" + to_string(COVER[first as uint64]));
+  }
 }
 
 fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool) {
@@ -469,6 +496,7 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
     }
     sy += 1;
   }
+  if COVER_CHECK { cover_assert_clean(cw_sub); }
 }
 
 // ---- stroke ----
