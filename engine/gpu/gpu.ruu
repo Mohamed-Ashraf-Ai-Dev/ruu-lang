@@ -95,7 +95,7 @@ pub fn draw_path(p: &paths::Path, color: uint32) -> int64 {
   }
   let ok = unsafe { ruu_gfx_tris_draw(color as int64) };
   if ok != 1 { return 0 - 1; }
-  return (t.idx.len() as int64) / 3;
+  return tess::tri_count(&t);
 }
 
 pub fn tris_clear() { unsafe { ruu_gfx_tris_clear(); } }

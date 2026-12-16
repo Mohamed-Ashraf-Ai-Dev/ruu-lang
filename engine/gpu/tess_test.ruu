@@ -140,15 +140,15 @@ fn fcos(x: float64) -> float64 { return fsin(x + 1.5707963267948966); }
 // Sample the triangle set at the reference's subpixel centers and paint the
 // same cover values paths::fill would, into canvas b (red channel = cover).
 fn render_tris(b: &mut gfx::Canvas, t: &tess::Tess) {
-  let ntri = (t.idx.len() as int64) / 3;
+  let ntri = tess::tri_count(t);
   var ti: int64 = 0;
   while ti < ntri {
-    let i0 = t.idx[(ti * 3) as uint64] * 2;
-    let i1 = t.idx[(ti * 3 + 1) as uint64] * 2;
-    let i2 = t.idx[(ti * 3 + 2) as uint64] * 2;
-    let ax = t.vs[i0 as uint64]; let ay = t.vs[(i0 + 1) as uint64];
-    let bx = t.vs[i1 as uint64]; let by = t.vs[(i1 + 1) as uint64];
-    let cx = t.vs[i2 as uint64]; let cy = t.vs[(i2 + 1) as uint64];
+    let v0 = tess::tri_idx(t, ti * 3);
+    let v1 = tess::tri_idx(t, ti * 3 + 1);
+    let v2 = tess::tri_idx(t, ti * 3 + 2);
+    let ax = tess::vert_x(t, v0); let ay = tess::vert_y(t, v0);
+    let bx = tess::vert_x(t, v1); let by = tess::vert_y(t, v1);
+    let cx = tess::vert_x(t, v2); let cy = tess::vert_y(t, v2);
     // pixel bounds
     let x0 = imin3(ax, bx, cx) / 256; let x1 = imax3(ax, bx, cx) / 256 + 1;
     let y0 = imin3(ay, by, cy) / 256; let y1 = imax3(ay, by, cy) / 256 + 1;
@@ -195,7 +195,7 @@ fn main() {
   while scene <= 9 {
     let p = build_scene(scene);
     var t = tess::tessellate(&p);
-    let ntri = (t.idx.len() as int64) / 3;
+    let ntri = tess::tri_count(&t);
     if scene >= 7 {
       // expected fallbacks
       if t.status == 2 {
