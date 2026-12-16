@@ -15,7 +15,15 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const ZIG = process.env.RUU_ZIG, SHIM = hostShim();
-const WHITE = { 0: 900, 15: 897, 16: 905, 30: 901, 45: 925 };
+// RE-PINNED when the nearest path started ROUNDING instead of truncating (main 95346151 + the rotate
+// fix). The old row was 900, 897, 905, 901, 925 - it was measured through a sampler that took the
+// floor of the fixed-point coordinate, which is a systematic half-pixel shift, not a choice. The
+// largest movement is 45 degrees, 925 -> 882: with truncation that angle over-counted by 25 pixels
+// and with rounding it under-counts by 18 against the 900 the source square holds. That residual is
+// NOT the rounding - it is the centre convention, hs = size/2 = 15 for a 30 px source against
+// hd = dst_side/2 = 21 for a 43 px destination, which puts the two centres half a pixel apart on a
+// 30 px square. It is a separate question with its own row; these are the numbers this tree gives.
+const WHITE = { 0: 900, 15: 900, 16: 896, 30: 901, 45: 882 };
 
 test('rotation: bbox destinations, no crop, 2 values nearest and 6 filtered, 15 vs 16 within 1 px',
   { skip: (!ZIG || !SHIM || !existsSync(SHIM)) && 'needs RUU_ZIG and the host shim' }, () => {
@@ -71,6 +79,9 @@ test('rotation: bbox destinations, no crop, 2 values nearest and 6 filtered, 15 
       diff.push(i);
     }
   }
-  assert.equal(diff.length, 8,
-    `15 and 16 degrees differ in ${diff.length} rows of 38, not 8 - one degree of rotation moves the boundary at a fifth of the rows and nowhere else`);
+  // RE-PINNED with the rounding fix: 8 -> 7 rows. The claim is unchanged in kind - one degree moves the
+  // boundary at a fifth of the rows and nowhere else - and the row count moved by one because the sampler
+  // no longer takes the floor of the coordinate.
+  assert.equal(diff.length, 7,
+    `15 and 16 degrees differ in ${diff.length} rows of 38, not 7 - one degree of rotation moves the boundary at a fifth of the rows and nowhere else`);
 });
