@@ -113,15 +113,40 @@ function tapCounts(path) {
     const m = text.match(re);
     return m ? Number(m[1]) : null;
   };
+  // The wrapper runs ONE FILE PER CHILD now, so the lane's TAP holds a summary block per file and
+  // there is no longer a single aggregate `# tests` line to read. Two numbers are taken instead and
+  // required to agree: the wrapper's own final line, which it tallies as it goes, and the sum of the
+  // per-file summaries the lane printed. Either alone is a number nobody checked - reading only the
+  // first block is how a lane of 3734 tests reported 14, the first file's count, in a shape that
+  // looked like a total.
+  const sum = (re) => {
+    let n = 0;
+    let seen = false;
+    for (const m of text.matchAll(re)) { n += Number(m[1]); seen = true; }
+    return seen ? n : null;
+  };
+  const tally = text.match(/^RUU-RUN: COMPLETE - (\d+) tests, (\d+) fail, (\d+) files asked$/m);
   const complete = /^RUU-RUN: COMPLETE/m.test(text);
   const incomplete = (text.match(/^RUU-RUN: INCOMPLETE.*$/m) || [null])[0];
+  const summed = { tests: sum(/^# tests (\d+)$/gm), pass: sum(/^# pass (\d+)$/gm), fail: sum(/^# fail (\d+)$/gm), skipped: sum(/^# skipped (\d+)$/gm) };
+  // A lane with no COMPLETE line did not finish. Its TAP is partial output, so it is NOT counted by
+  // falling back to the sum - a lane that never reached its own end cannot be counted by reading what
+  // it managed to print, which is the whole reason this wrapper exists.
+  const tests = tally ? Number(tally[1]) : null;
+  const disagree = !tally
+    ? 'no RUU-RUN COMPLETE line, so this lane never reached its own end; its TAP is partial output and is not counted'
+    : summed.tests !== null && summed.tests !== Number(tally[1])
+      ? `the wrapper tallied ${tally[1]} tests and the per-file summaries add to ${summed.tests}; one of the two is wrong and neither is a pass`
+      : null;
   return {
-    tests: num(/^# tests (\d+)$/m),
-    pass: num(/^# pass (\d+)$/m),
-    fail: num(/^# fail (\d+)$/m),
-    skipped: num(/^# skipped (\d+)$/m),
-    complete,
-    why: complete ? null : incomplete || 'no RUU-RUN summary line, so the run never reached its own end',
+    tests,
+    pass: summed.pass,
+    fail: tally ? Number(tally[2]) : summed.fail,
+    skipped: summed.skipped,
+    // A lane whose two counts disagree is not complete, whatever its exit status said: the record is
+    // the lane's own report and its own output telling different stories.
+    complete: complete && !disagree,
+    why: disagree || (complete ? null : incomplete || 'no RUU-RUN summary line, so the run never reached its own end'),
   };
 }
 
