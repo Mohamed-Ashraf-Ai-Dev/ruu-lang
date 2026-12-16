@@ -49,6 +49,20 @@ fail where they assert a build (docs/STABILITY.md); with one, the whole suite pa
   backend refusal, and so on. A new check gets a code, a message and a test.
 - **No dependencies.** `package.json` has no `dependencies` or `devDependencies`, and adding
   one needs a conversation first.
+- **A copy of a struct is the whole struct.** Write `var o = b; o.img = i; return o;`, never
+  `var o = SomeStruct::new(); o.a = b.a; o.c = b.c; return o;`. The first carries every field, including
+  one added later, and cannot go stale; the second silently drops whatever nobody remembered to copy. That
+  is not hypothetical: `glyphatlas::translated_copy` rebuilt a `paths::Path` from four of its seven fields,
+  so a copy of a closed subpath came back looking unfinished and a later `line_to` started a new subpath
+  instead of continuing the one that was there - on every machine, with no error. `tests/stdlib_copy_carries_every_field.test.js`
+  fails when a copy-shaped function does not mention every field of the struct it returns.
+- **A struct whose fields are one value in two halves keeps those fields private.** Parallel arrays, or a
+  list and its index, are an invariant; a `pub` field lets any caller break it and the failure lands in a
+  function that did nothing wrong. Where a field must be readable, add an accessor. Where it must be
+  readable and the type is on the drawing path, add a `consistent` predicate for tests and debug builds
+  only - never call it from the hot path, because a walk over eleven arrays after every push costs more
+  than the bug it catches.
+
 - **`std/` is loaded relative to the package, never the working directory.** Imports in
   `compiler/` and `std/` resolve through `import.meta.url`, so `ruu` works from any
   directory once installed. Do not introduce `process.cwd()` into a module path.
