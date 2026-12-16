@@ -49,7 +49,8 @@ fn filtered(s: string) {
   let f = load(s);
   var g: Vec<int64> = Vec::new(); g.push(2); g.push(3);
   let a = ttf::gpos_apply(&f, &g);
-  print("filter {a.xpl[0]} {a.xpl[1]}");
+  let a0 = ttf::pos_adj_at(&a, 0); let a1 = ttf::pos_adj_at(&a, 1);
+  print("filter {a0.xpl} {a1.xpl}");
 }
 fn main() {
   filtered("${b64(fixture(true))}");
@@ -58,7 +59,8 @@ fn main() {
   var g: Vec<int64> = Vec::new(); g.push(0); g.push(1);
   let a = ttf::gpos_apply(&f, &g);
   let p = ttf::gpos_place(&f, &g, 1000, false);
-  print("absent {f.gpos} {a.ok} {a.xpl[0]} {a.xadv[0]} {p.x[0]} {p.x[1]} {p.w}");
+  let a0 = ttf::pos_adj_at(&a, 0);
+  print("absent {f.gpos} {a.ok} {a0.xpl} {a0.xadv} {p.x[0]} {p.x[1]} {p.w}");
   let real = load("${b64(amiri)}");
   // The ids come from the face: alef U+0627 and the small high maddah U+06E4. A literal id is a
   // position in one build of a face - the shipped subset was rebuilt on 2026-12-08 and they moved
@@ -67,13 +69,15 @@ fn main() {
   var pair: Vec<int64> = Vec::new();
   pair.push(ttf::glyph_id(&real, 0x0627)); pair.push(ttf::glyph_id(&real, 0x06e4));
   let pa = ttf::gpos_apply(&real, &pair);
-  print("pair {pa.xpl[0]} {pa.xadv[0]}");
+  let pa0 = ttf::pos_adj_at(&pa, 0);
+  print("pair {pa0.xpl} {pa0.xadv}");
   // Cursive forms are not code points, so they are named: the post table's names travel with the
   // glyphs when the face is rebuilt, where the ids they sit at do not.
   var c: Vec<int64> = Vec::new(); ${['g2684', 'g3552', 'g1756', 'g1571', 'g3459', 'g3478'].map(n => `c.push(ttf::glyph_by_name(&real, "${n}"));`).join(' ')}
   let ca = ttf::gpos_apply(&real, &c);
   let cp = ttf::gpos_place(&real, &c, 64, true);
-  print("cursive {ca.cur[1]} {ca.cex[1]} {ca.cey[1]} {ca.cenx[1]} {ca.ceny[1]} {cp.y[0]} {cp.y[1]}");
+  let ca1 = ttf::pos_adj_at(&ca, 1);
+  print("cursive {ca1.cur} {ca1.cex} {ca1.cey} {ca1.cenx} {ca1.ceny} {cp.y[0]} {cp.y[1]}");
   print("face num_glyphs {real.num_glyphs} cmap {ttf::cmap_count(&real)}");
 }`;
 let rows;
