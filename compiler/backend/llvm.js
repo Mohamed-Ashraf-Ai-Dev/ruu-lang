@@ -9479,6 +9479,14 @@ FnGen.prototype.maybeClone = function (v) {
 //                      freed `let i = Inner {...}` at a field store and #352 segfaulted on the next
 //                      read of i. The only shape whose block nothing else can name is the one whose
 //                      expression is the call that built it.
+//
+// CALLING THE SAME FUNCTION IS NOT ASKING THE SAME QUESTION. Site 2 first reached freshFieldValue,
+// which does call freshStructReturn - so "both sites call the same function" was true and the store
+// still freed a live local, because freshFieldValue's Path case answers a different question first.
+// A proof by shared callee has to check what the callee answers FOR THIS INPUT, not that it is the
+// same callee. And the property that matters now is not that both sites call this function but that
+// NEITHER SITE CAN RESTATE PART OF IT: a site that re-derives one clause here is how #352 happened,
+// so anything added later calls freshAggTemp rather than the pieces.
 FnGen.prototype.freshAggTemp = function (ownText, ownTy, moved, aliased, consumerText, node) {
   if (moved || aliased || consumerText === ownText) return null;
   if (!ownTy || ownTy.k !== 'named' || ownTy.kind !== 'struct') return null;
