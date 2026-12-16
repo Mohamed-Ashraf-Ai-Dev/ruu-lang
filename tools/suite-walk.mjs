@@ -57,14 +57,23 @@ const recordedSecs = laneWeights.seconds || {};
 const weightsRun = laneWeights.measured && laneWeights.measured.run_id
   ? `run ${laneWeights.measured.run_id}`
   : 'no run recorded';
+// A FILE RE-MEASURED SINCE THE TABLE'S OWN RUN NAMES ITS OWN RUN. measured.overrides carries the
+// file, its seconds and the run and job they came from, because the table's measured.run_id is one
+// run for 497 files and a number replaced from a later run would otherwise be printed against the
+// old one - the same stale attribution this comment block exists to prevent, one field further in.
+const overrideFor = (f) => (laneWeights.measured && laneWeights.measured.overrides && laneWeights.measured.overrides[f]) || null;
 const capFor = (f) => {
   const measured = Number(recordedSecs[f]);
   if (!Number.isFinite(measured) || measured <= 0) {
     return { cap, from: `the ${cap}s floor, no recorded weight` };
   }
+  const o = overrideFor(f);
+  const from = o && o.run_id
+    ? `${measured}s measured x${CAP_FACTOR} (run ${o.run_id} job ${o.job_id})`
+    : `${measured}s measured x${CAP_FACTOR} (${weightsRun})`;
   return {
     cap: Math.max(cap, Math.round(measured * CAP_FACTOR)),
-    from: `${measured}s measured x${CAP_FACTOR} (${weightsRun})`,
+    from,
   };
 };
 
