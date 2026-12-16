@@ -11,13 +11,24 @@
 // Fill rule: even-odd over all subpaths. Stroke: butt caps, bevel joins (v1).
 import gfx;
 
-// Fixed point: FS units per pixel, FS/SUB per subpixel.
+// Fixed point: FS units per pixel, and one subpixel unit per axis.
+//
+// THE TWO AXES ARE SEPARATE, because they are asked for different things. Vertical supersampling is
+// what a fill pays for on every row and nothing has asked for more of it; horizontal resolution is
+// what a glyph origin landing between pixels needs, since the shaper hands the drawer 1/256 px in x.
+// An earlier attempt raised both together (SUB 4 -> 16) and made every path fill about three times
+// dearer: the measured price was entirely the 4x in subscanline count, with the per-subscanline cost
+// identical at both resolutions (69 ns against 65 ns, tests/fillcost/main.ruu). That attempt also
+// split the constants and drew NOTHING at pen phase 0, because the vertical scan position was still
+// computed with the horizontal unit (yf = sy * SFP + SFP / 2 with SFP = 16 while a row holds 4
+// subscanlines of 64 units). Both units are named here so that mistake cannot be made by accident.
 const FP: int64 = 256;          // units per pixel in stored points
-const SUB: int64 = 16;          // supersample factor per axis (was 4: see tests/text_subpixel.test.js)
-const SFP: int64 = 16;          // units per subpixel (FP / SUB), and the fill's bookkeeping
-                                // assumes SUB == SFP: a build with a separate horizontal
-                                // resolution drew nothing at all at phase 0, so these two move
-                                // together or not at all
+const SUB: int64 = 4;           // VERTICAL supersample factor: subscanlines per pixel row
+const SUBX: int64 = 16;         // HORIZONTAL subpixel columns per pixel (tests/text_subpixel.test.js)
+const SFPY: int64 = 64;         // vertical units per subscanline, MUST equal FP / SUB (the
+                                // llvm backend takes literal consts only, so this cannot be written
+                                // as the division: change it with SUB or the scan is misplaced)
+const SFPX: int64 = 16;         // horizontal units per subpixel column, MUST equal FP / SUBX
 
 pub struct Path {
   pub xs: Vec<int64>,   // flattened vertices, fixed point
@@ -204,8 +215,11 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
   let px_lo = imax64(imax64(0, x0 / FP - 1), c.cx0 as int64);
   let px_hi = imin64(imin64(w, x1 / FP + 2), c.cx1 as int64);
   if px_hi <= px_lo { return; }
-  let clo = px_lo * SUB;
-  let cw_sub = (px_hi - px_lo) * SUB;
+  // `cover` counts SUBSCANLINES per subpixel column, so its scale is the VERTICAL factor (SUB);
+  // the per-pixel total across the row is the product SUB * SUBX. Confusing the two is what
+  // made the first split draw a glyph with the wrong coverage.
+  let clo = px_lo * SUBX;
+  let cw_sub = (px_hi - px_lo) * SUBX;
   var cover: Vec<int64> = Vec::new();
   var k: int64 = 0;
   while k < cw_sub { cover.push(0); k += 1; }
@@ -295,7 +309,7 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
   var sy: int64 = py0 * SUB;
   while sy <= py1 * SUB + (SUB - 1) {
     // y at subscanline center, in fixed units
-    let yf = sy * SFP + SFP / 2;
+    let yf = sy * SFPY + SFPY / 2;
     // gather crossings
     if AET_ON {
       // Insert every segment whose lower end is in a row the scan has reached.
@@ -358,8 +372,8 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
     var q: uint64 = 0;
     var wind: int64 = 0;
     while q + 1 < xs.len() {
-      var sa = (xs[q] + SFP / 2) / SFP;      // first covered subpixel column
-      var sb = (xs[q + 1] + SFP / 2) / SFP;  // one past the last
+      var sa = (xs[q] + SFPX / 2) / SFPX;      // first covered subpixel column
+      var sb = (xs[q + 1] + SFPX / 2) / SFPX;  // one past the last
       var inside = true;
       if even_odd {
         q += 2;
@@ -407,7 +421,7 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
       var ti: uint64 = 0;
       while ti < touched.len() {
         let ev = touched[ti];
-        let ev_px = px_lo + ev / SUB;
+        let ev_px = px_lo + ev / SUBX;
         if run == SUB {
           emit_full(c, mask, mw, mh, mx, my, is_mask, px, py as int64, ev_px, color);
         } else {
@@ -419,15 +433,15 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
         px = ev_px;
         var tot: int64 = 0;
         var s2: int64 = 0;
-        while s2 < SUB {
-          let ci = (px - px_lo) * SUB + s2;
+        while s2 < SUBX {
+          let ci = (px - px_lo) * SUBX + s2;
           run += cover[ci as uint64];
           while ti < touched.len() && touched[ti] == ci { ti += 1; }
           tot += run;
           s2 += 1;
         }
-        if tot == SUB * SUB { emit_full(c, mask, mw, mh, mx, my, is_mask, px, py as int64, px + 1, color); }
-        else { if tot > 0 { emit_cov(c, mask, mw, mh, mx, my, is_mask, px, py as int64, color, tot * 255 / (SUB * SUB)); } }
+        if tot == SUBX * SUB { emit_full(c, mask, mw, mh, mx, my, is_mask, px, py as int64, px + 1, color); }
+        else { if tot > 0 { emit_cov(c, mask, mw, mh, mx, my, is_mask, px, py as int64, color, tot * 255 / (SUBX * SUB)); } }
         px += 1;
       }
       if run == SUB {
