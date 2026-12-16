@@ -768,9 +768,21 @@ jobs:
                 # Name the file and the assertion. A red that says only "lane 1" gets re-litigated
                 # every time it happens; the TAP already carries both, so quote it.
                 if [ "$name" = "tests" ] && [ -f "$RUNNER_TEMP/lane.tap" ]; then
-                  while IFS= read -r f; do
-                    [ -n "$f" ] && echo "::error::lane ${{ matrix.lane }}: $f"
-                  done <<< "$(grep -aE '^not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^not ok [0-9]+ - //' | head -20)"
+                  # A red must say what KIND of red it is. `assert.equal(r.status, 0)` prints
+                  # "null !== 0" when the child was killed by a signal, and that reads exactly like a
+                  # genuine mismatch: game_mini reported it after 17 s against a 93 s baseline on the
+                  # same machine and was read as an assertion for a whole round. The TAP block already
+                  # carries the evidence, so classify each failing test by its own error text and say
+                  # which kind it is beside the name. A KILLED line is a claim about the runner's
+                  # resources, not about the code, and it is not to be counted as an assertion.
+                  while IFS=$'\t' read -r tname kind dur; do
+                    [ -n "$tname" ] || continue
+                    if [ "$kind" = KILLED ]; then
+                      echo "::error::lane ${{ matrix.lane }}: $tname - KILLED BY A SIGNAL after ${dur} ms (a null exit status, not an assertion mismatch: compare it with this file's own baseline before believing it)"
+                    else
+                      echo "::error::lane ${{ matrix.lane }}: $tname - assertion failure after ${dur} ms"
+                    fi
+                  done <<< "$(awk '/^not ok [0-9]+ - /{ if (name!="") report(); name=substr($0, index($0," - ")+3); dur=""; killed=0; inblk=1; next } inblk && /^ *duration_ms: /{ dur=$2 } inblk && (/actual: ~/ || /null !== /){ killed=1 } inblk && /^ *(not )?ok [0-9]+ - /{ report() } function report(){ printf "%s\t%s\t%s\n", name, (killed?"KILLED":"ASSERTION"), dur; name=""; inblk=0; killed=0 } END { if (name!="") report() }' "$RUNNER_TEMP/lane.tap" | head -20)"
                   while IFS= read -r a; do
                     [ -n "$a" ] && echo "::error::lane ${{ matrix.lane }} assertion: $a"
                   done <<< "$(grep -aE '^ +not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^ +not ok [0-9]+ - //' | head -20)"
