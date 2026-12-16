@@ -215,3 +215,27 @@ Neither job is on the required-status-check list. `leak gate` runs on every pull
 is red on the PR that introduced it, but a red there does not by itself block a merge until that
 list is changed. `leak gate [nightly]` runs only on the schedule and on a dispatch, so a green push
 says nothing about it - the same gap the other `[nightly]` jobs have.
+
+## Measuring a release binary
+
+The hosted runner has no performance counters. `perf stat -e instructions` on it prints "The cycles
+event is not supported" for every event, and lowering `/proc/sys/kernel/perf_event_paranoid` from 4 to
+1 does not change that: the runner exposes no PMU at all. So a job cannot report instructions retired
+or IPC. What a job can report is wall clock from `run.sh`, and that is what the counters job does.
+
+**Stripping a binary changes its code.** Three default builds of the same program are byte-identical -
+615,992 bytes, `.text` `0x6707a`, 106,635 instructions, `.text` sha256
+`074649453210a602158885fcbb85eab9449cf398c43f73bf5f75a2cfa42b7b45` on all three - so the toolchain is
+deterministic and any difference is real. Building the same head with symbols kept moves `.text` to
+`0x6716a` and 106,694 instructions: +240 bytes, +59 instructions, from the flag alone. A comparison
+between a stripped binary and a debug build was therefore never a comparison of the same code, and a
+number taken from one must not be attributed to the other.
+
+`-Wl,-Map=<path>` does not work here: `zig cc` exits 1 with "error: unsupported linker arg: -Map",
+so the linker's map is not available either. What does work needs no flag: the emitted object
+(`program.o`) sits beside the binary, keeps its symbols, and is the object the linker consumed, so
+per-function counts taken from it are counts of the measured binary.
+
+One related trap in this workflow, fixed at the lane collector: `producer | head -20` under
+`pipefail` kills the producer with SIGPIPE (exit 141) once it writes past the pipe buffer, and the
+step then dies instead of printing the list it was collecting. Use `awk 'NR<=20'`, which reads to EOF.
