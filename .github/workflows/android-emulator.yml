@@ -93,6 +93,14 @@ concurrency:
 env:
   ZIG_VERSION: 0.17.1
   NDK_VERSION: r27c
+  # The dispatch inputs' own defaults, repeated here as literals because a scheduled event cannot see
+  # `inputs` at all. They are literals rather than expressions on purpose: tests/workflow_builds.test.js
+  # resolves a build line's variables from the workflow's declared input defaults or from a literal in
+  # this file, and an expression in an env line makes the workflow unreadable by the test that exists to
+  # read it. The shell applies them below, where a schedule can reach them.
+  APP_ENTRY_DEFAULT: examples/kit-demo/kitdemo.ruu
+  APP_PACKAGE_DEFAULT: dev.ruu.kitdemo
+  APP_NAME_DEFAULT: Ruu Kit
   ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
   NDK_URL: https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
 
@@ -177,14 +185,19 @@ jobs:
       - name: Build the requested app
         id: app
         env:
-          # `inputs` exists only for workflow_dispatch, so on the nightly schedule both values were
-          # empty and the step always exited 1 - the defaults live in the dispatch block, where a
-          # schedule can never see them. The `||` supplies them for the scheduled run.
-          APP_ENTRY: ${{ inputs.app_entry || 'examples/kit-demo/kitdemo.ruu' }}
-          APP_PACKAGE: ${{ inputs.app_package || 'dev.ruu.kitdemo' }}
+          # Plain bindings, so tests/workflow_builds.test.js can resolve them from the declared input
+          # defaults. The schedule gets an empty value from each, and the first three lines of the run
+          # block below fill them from the literals in this file's env.
+          APP_ENTRY: ${{ inputs.app_entry }}
+          APP_PACKAGE: ${{ inputs.app_package }}
           APP_NAME: ${{ inputs.app_name }}
         run: |
           set -euo pipefail
+          # A scheduled event cannot see `inputs`, so all three arrive empty there and the step used to
+          # exit 1 every night. Fill them from the literals before anything reads them.
+          APP_ENTRY="${APP_ENTRY:-$APP_ENTRY_DEFAULT}"
+          APP_PACKAGE="${APP_PACKAGE:-$APP_PACKAGE_DEFAULT}"
+          APP_NAME="${APP_NAME:-$APP_NAME_DEFAULT}"
           if [ "$APP_ENTRY" = "examples/kit-demo/kitdemo.ruu" ] && [ "$APP_PACKAGE" = "dev.ruu.kitdemo" ]; then
             echo "requested app is the demo set's first entry, already built above; nothing to build here"
             echo "requested=" >> "$GITHUB_OUTPUT"
