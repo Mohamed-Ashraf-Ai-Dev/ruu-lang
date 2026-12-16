@@ -103,7 +103,7 @@ fn main() {
 ```
 
 ```text
-2:10: error[E0100]: unknown name 'result'
+2:10: error[E0100]: unknown name 'result'; define it with `fn result(...)`, import the module that provides it, or check the spelling
    |
  2 |   return result;
    |          ^

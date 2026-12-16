@@ -44,7 +44,7 @@ fn main() {
   // carry above is the rotation and not some other drift.
   var wb = physics::new(0.0, 9.81);
   physics::set_fixed_dt(&mut wb, 1.0 / 60.0);
-  let pb = physics::add_kinematic_box(&mut wb, 0.0, 0.0, 8.0, 1.0);
+  let _pb = physics::add_kinematic_box(&mut wb, 0.0, 0.0, 8.0, 1.0);
   var cb = physics::character(2.0, -1.0, 0.4);
   i = 0;
   while i < 45 {

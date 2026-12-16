@@ -125,7 +125,6 @@ pub fn parse_at(data: bytes, base: int64) -> Font {
   f.face = base;
   let n = u16(f.data, base + 4);
   var head: int64 = 0; var hhea: int64 = 0; var maxp: int64 = 0; var cmap: int64 = 0;
-  var glyf: int64 = 0;
   var i: int64 = 0;
   while i < n {
     let off = base + 12 + i * 16;
@@ -1236,7 +1235,6 @@ pub fn gpos_apply(f: &Font, gids: &Vec<int64>) -> PosAdj {
         let nla = u16(d, ila);
         let cla = ila + 2;
         let irec = cla + 2 * nla;
-        let nrec = u16(d, irec);
         var k: int64 = 0;
         while k < n {
           var ok = true;

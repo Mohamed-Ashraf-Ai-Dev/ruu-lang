@@ -1,0 +1,221 @@
+name: masrofy reproducibility canary
+
+# NOT a required check, on purpose. A canary that gates a merge is a canary that gets disabled the
+# first time it is slow.
+#
+# What it is for: the delivered APK's bytes must stay re-derivable from its commit. A rebuild is
+# only re-derivable while the toolchain is the same, so the day a different d8 or a different runner
+# image changes the output, nothing else in this repository goes red - the delivery sha would
+# quietly stop being re-derivable and we would find out the first time we needed it. This job is the
+# only thing that would notice, which is why it prints the runner image and the NDK version beside
+# the sha: without those two, the first toolchain change would read as a reproducibility failure.
+#
+# WHAT IS PINNED, AND WHAT IS NOT. The input is DELIVERY_COMMIT below: it is dispatched as build_ref
+# and masrofy.yml fetches that commit and checks it out explicitly, so the canary cannot drift even if
+# somebody pushes to the branch it dispatches on. The branch (masrofy-app) is NOT an input - it is a
+# cache scope and a workflow source, and it exists for one mechanical reason: the release keystore
+# lives in the Actions cache, caches are scoped by branch, and a build that cannot restore that
+# keystore signs with a different key and produces different bytes. The branch is cut at b0ba4e7e and
+# is never pushed to again; what it builds is DELIVERY_COMMIT, whatever that branch's tip says. That
+# is also why the branch is a branch and not a tag: a tag ref cannot restore a branch-scoped cache.
+#
+# THE BASELINE MAY MOVE EXACTLY ONCE, AND ONLY WHEN THE CACHE SCOPE MOVES. The claim this canary
+# makes is not "this sha is the truth" but "the same source plus the same key gives the same bytes",
+# and that is proved by measuring a baseline once and rebuilding it on different runner instances from
+# then on. A new cache scope would mean a new keystore and therefore a new baseline, once. The
+# baseline below (065230eb) was measured on this branch, in run 49003204078, and it has not moved
+# since; any other move of DELIVERY_SHA256 is the defect this canary exists to find, not a number to
+# update. A canary whose baseline is easy to refresh is not a canary; it is a nightly that says yes.
+#
+# The keystore this depends on exists in exactly one place: the Actions cache entry for
+# ruu-masrofy-keystore-v1 on this branch. Cache entries are deleted after seven days without a read,
+# and a new key can never be derived, so this canary's nightly read is also what keeps the key alive.
+on:
+  schedule:
+    # Daily, 04:17 UTC - after the nightly suite, and at a minute that is not on the hour so it does
+    # not queue behind everything else that starts on the hour.
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: masrofy-canary
+  cancel-in-progress: false
+
+env:
+  DELIVERY_COMMIT: bb19ab0f45b6191b20948e2ed0f02d6659cf9d37
+  DELIVERY_SHA256: 065230ebf9a1d1684927a25a0d0dfd986c7f8b25141d59e9b7a573910152e0b8
+
+jobs:
+  rebuild:
+    name: rebuild the delivery commit and assert its sha256
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      # THE KEY THIS CANARY PROVES THE BYTES OF LIVES IN EXACTLY ONE PLACE: a cache entry scoped to the
+      # branch the delivery is built on. Cache entries are deleted after seven days without a read, and
+      # a new key can never be derived, so an ABSENT entry means the app's signing identity is gone - a
+      # build would generate a fresh key and no installed app could ever be updated again. Failing here,
+      # before the dispatch, names the cause instead of a sha and costs no build.
+      # A growing AGE is a different fact: this canary's own nightly read is what resets the clock, so
+      # an old entry means the canary has stopped running. That warns rather than blocks, because an old
+      # entry is a signal about this job, not a reason to block a landing.
+      - name: The delivery key must still be in the cache, and say how old it is
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          line=$(gh api "/repos/$GH_REPO/actions/caches?key=ruu-masrofy-keystore-v1&per_page=100" \
+            --jq '.actions_caches[] | select(.ref == "refs/heads/masrofy-app") | "\(.created_at) \(.last_accessed_at)"' | head -1)
+          if [ -z "$line" ]; then
+            echo "::error::no cache entry for ruu-masrofy-keystore-v1 on refs/heads/masrofy-app, so the delivery signing key is gone: a build from here would generate a new key, and an APK signed with it could never update an installed app. Nothing was dispatched."
+            exit 1
+          fi
+          # read rather than `set -- $line`: the two fields are named, and an unquoted expansion here
+          # is a word-splitting accident waiting for a value with a space in it.
+          read -r created used <<< "$line"
+          age=$(( ( $(date -u +%s) - $(date -u -d "$used" +%s) ) / 86400 ))
+          echo "delivery keystore: created $created, last read $used, ${age} day(s) since that read"
+          {
+            echo "### delivery keystore"
+            echo ""
+            echo "last read ${age} day(s) ago, at $used (GitHub deletes cache entries after seven days without a read)"
+            if [ "$age" -ge 5 ]; then echo ""; echo "**Action:** run this workflow manually to read the entry and reset the seven days."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$age" -ge 5 ]; then
+            echo "::warning::the delivery keystore was last read ${age} days ago, and GitHub deletes cache entries after seven days without a read. This canary's nightly read is what resets that clock, so an age this high means the canary itself has stopped running. WHAT TO DO NOW: run this workflow manually (Actions -> masrofy reproducibility canary -> Run workflow) - that dispatch reads the entry and resets the seven days, and it is also the way to find out whether the nightly schedule has stopped firing."
+          fi
+
+      - name: Dispatch the delivery rebuild on masrofy-app
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Snapshot the dispatches that already exist, so the run this job reports on is the run this
+          # job started. Taking the newest run instead would pick up a build somebody else dispatched a
+          # moment earlier, and then this canary would assert a sha against the wrong artifact.
+          before=$(gh run list --workflow=masrofy.yml --branch=masrofy-app --event=workflow_dispatch \
+            --limit=20 --json databaseId --jq '[.[].databaseId]')
+          gh workflow run masrofy.yml --ref masrofy-app \
+            -f build_ref="$DELIVERY_COMMIT" \
+            -f expect_sha256="$DELIVERY_SHA256"
+          # The dispatch is asynchronous and gives back no id, so poll for an id that was not there before.
+          run_id=""
+          for i in $(seq 1 30); do
+            sleep 10
+            # shellcheck disable=SC2016  # $before here is a jq variable, not a shell one
+            run_id=$(gh run list --workflow=masrofy.yml --branch=masrofy-app --event=workflow_dispatch \
+              --limit=20 --json databaseId \
+              --jq --argjson before "$before" '[.[].databaseId] - $before | .[0] // empty')
+            if [ -n "$run_id" ]; then break; fi
+            echo "poll $i of 30: the dispatch has produced no run yet"
+          done
+          if [ -z "$run_id" ]; then
+            echo "::error::the dispatch started no run, so this canary measured nothing"
+            exit 1
+          fi
+          echo "dispatched run $run_id"
+          echo "RUN_ID=$run_id" >> "$GITHUB_ENV"
+
+      # THE DISPATCHED WORKFLOW PROVES MORE THAN THIS CANARY NEEDS, AND ITS OTHER PROOFS GO RED.
+      # masrofy.yml runs the frame bench and the emulator screen walk beside the rebuild, and both can
+      # be red for reasons that say nothing about the key or the bytes: run 577 was red on "Bench this
+      # head" and on "Install the APK and drive every screen" while the rebuild, the sha and the
+      # certificate were fine. A canary that adopts that conclusion is red every night for a reason
+      # that will never be the key, and the morning the key IS gone looks exactly like every other
+      # morning. So this step waits and records; it does not judge.
+      - name: Wait for it, without taking its verdict
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh run watch "$RUN_ID" --interval 30 >/dev/null || true
+          conclusion=$(gh run view "$RUN_ID" --json conclusion --jq '.conclusion // "unknown"')
+          echo "dispatched run $RUN_ID finished: $conclusion"
+          echo "DISPATCHED_CONCLUSION=$conclusion" >> "$GITHUB_ENV"
+
+      - name: Judge the key facts, and report the rest as facts beside them
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo "delivery commit $DELIVERY_COMMIT"
+          echo "expected sha256 $DELIVERY_SHA256"
+          gh run view "$RUN_ID" --json jobs \
+            --jq '.jobs[] | "job \(.name) on \(.runnerName // "?") finished \(.conclusion)"'
+          log="$RUNNER_TEMP/canary.log"
+          gh run view "$RUN_ID" --log > "$log" || true
+          # The three facts that make a rebuild re-derivable, on consecutive lines so a reader can
+          # compare this run with the last one without opening two logs.
+          {
+            echo "--- toolchain"
+            grep -hoE 'ndk-version: [A-Za-z0-9.]+' "$log" | sed 's/^ndk-version: /ndk: /' | sort -u || true
+            grep -hoE 'Image: ubuntu-[0-9.]+' "$log" | sed 's/^Image: /runner image: /' | sort -u || true
+            echo "--- bytes"
+            grep -hoE 'APK sha256 [0-9a-f]{64}' "$log" | sort -u || true
+          } | tee canary-facts.txt
+          # Every field this job prints is either non-empty or the job fails. A field that prints empty
+          # reads as "not applicable" when it means "not captured", and the NDK line exists precisely
+          # so that a toolchain change does not get read as a reproducibility failure.
+          for want in '^ndk: .' '^runner image: .' '^APK sha256 '; do
+            if ! grep -qE "$want" canary-facts.txt; then
+              echo "::error::no line in the log matched $want, so the facts this canary reports are incomplete - refusing to report on a blank field"
+              exit 1
+            fi
+          done
+          # THE KEY FACTS, EACH BY NAME. These four decide this canary's verdict and nothing else
+          # does: the keystore came back from the cache entry rather than being generated on the
+          # runner, the release APK was built, the run drove the delivered artifact, and the
+          # certificate is the delivery one. Everything else in the dispatched run is a fact about
+          # masrofy-app and is printed below without touching the verdict.
+          key_failed=0
+          if ! grep -qF 'Cache restored from key: ruu-masrofy-keystore-v1' "$log"; then
+            echo "::error::the rebuild did not restore the delivery keystore from ruu-masrofy-keystore-v1. A keystore generated on the runner signs with a new key, and no installed app could ever be updated again. See run $RUN_ID."
+            key_failed=1
+          fi
+          jobs=$(gh run view "$RUN_ID" --json jobs)
+          for step in 'Build the release APK' 'Assert this run drives the delivered artifact' 'Assert the delivery signing certificate'; do
+            conclusion=$(printf '%s' "$jobs" | jq -r --arg s "$step" \
+              '[.jobs[] | select(.name == "emulator") | .steps[] | select(.name == $s) | .conclusion] | first // "missing"')
+            if [ "$conclusion" != 'success' ]; then
+              echo "::error::the dispatched run did not complete '$step' successfully (it reports '$conclusion'), so this canary measured nothing about the key or the bytes. See run $RUN_ID."
+              key_failed=1
+            fi
+          done
+          got=$(grep -hoE 'APK sha256 [0-9a-f]{64}' "$log" | head -1 | awk '{print $3}')
+          if [ "$got" != "$DELIVERY_SHA256" ]; then
+            echo "::error::the rebuilt APK is $got, not the delivered $DELIVERY_SHA256 - the delivery sha is no longer re-derivable from its commit with this toolchain"
+            key_failed=1
+          fi
+
+          # EVERYTHING ELSE, NAMED AND SEPARATE. Two outcomes are reported side by side and never
+          # averaged: the key and the bytes, which is this canary's verdict, and whatever else the
+          # dispatched run found, which is a fact about masrofy-app that rides beside it.
+          {
+            echo ""
+            echo "### the dispatched run's other jobs"
+            echo ""
+            printf '%s' "$jobs" | jq -r '.jobs[] | "- \(.name): \(.conclusion // "skipped")"'
+          } | tee -a canary-facts.txt
+          printf '%s' "$jobs" | jq -r --arg run "$RUN_ID" \
+            '.jobs[] | .name as $job | .steps[] | select(.conclusion == "failure") | "::warning::\($job) / \(.name) failed in run \($run); that is a fact about masrofy-app, not about the delivery key or its bytes, so it does not change this canary"'
+
+          if [ "$key_failed" -ne 0 ]; then
+            echo "::error::the delivery key or its bytes are not intact. This is the fact this canary exists for."
+            exit 1
+          fi
+          echo "::notice::the delivery key is intact and the delivered bytes still rebuild from $DELIVERY_COMMIT with this toolchain (dispatched run $RUN_ID finished $DISPATCHED_CONCLUSION)"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: masrofy-canary-facts
+          path: canary-facts.txt
+          if-no-files-found: warn

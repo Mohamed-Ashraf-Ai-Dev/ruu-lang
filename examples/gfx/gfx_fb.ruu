@@ -33,6 +33,15 @@ pub struct Canvas {
   pub cy0: int32,
   pub cx1: int32,
   pub cy1: int32,
+  // THE CLIP, in 1/256 of a pixel. cx0..cy1 are the pixel bounds of the clip and stay integers, so a
+  // clip on a pixel boundary behaves exactly as it always has; these carry where the edge actually
+  // falls inside the boundary pixel, and plot() attenuates that pixel by the overlap instead of
+  // cutting it. A clip that lands mid-pixel used to discard the boundary column's coverage, which is
+  // visible as a hard cut through an anti-aliased shape.
+  pub fx0: int32,
+  pub fy0: int32,
+  pub fx1: int32,
+  pub fy1: int32,
 }
 
 fn imin(a: int32, b: int32) -> int32 {
@@ -70,8 +79,40 @@ pub fn with_alpha(c: uint32, a: uint32) -> uint32 {
   return (c & 4294967040) | (a & 255);
 }
 
+// sRGB, both directions, built once on first use. COVERAGE IS A FRACTION OF AREA, AND AREA IS
+// LIGHT: a half-covered pixel is half the light of the full colour, not half the encoded value.
+// Blending the encoded values directly (what this module used to do) puts white at half coverage
+// over #121212 at 136 where the light says 188 - 52 levels dark, on every partly covered pixel of
+// every shape and every glyph. Two tables keep the per-pixel cost at three lookups and no pow.
+var blend_tables_ready: bool = false;
+var lin_of: Vec<uint32> = Vec::new();   // encoded 0..255 -> linear light, 0..65535
+var enc_of: Vec<uint32> = Vec::new();   // linear light >> 4, 0..4095 -> encoded 0..255
+
+fn build_blend_tables() {
+  if blend_tables_ready { return; }
+  var i: uint32 = 0;
+  while i < 256 {
+    let v = (i as float64) / 255.0;
+    var l = v / 12.92;
+    if v > 0.04045 { l = math::pow_float((v + 0.055) / 1.055, 2.4); }
+    lin_of.push((l * 65535.0 + 0.5) as uint32);
+    i += 1;
+  }
+  var k: uint32 = 0;
+  while k < 4096 {
+    let l = (k as float64) / 4095.0;
+    var e = l * 12.92;
+    if l > 0.0031308 { e = 1.055 * math::pow_float(l, 1.0 / 2.4) - 0.055; }
+    enc_of.push((e * 255.0 + 0.5) as uint32);
+    k += 1;
+  }
+  blend_tables_ready = true;
+}
+
+// `a` is coverage 0..255. The two channels are mixed in linear light and the result is encoded.
 fn mix_channel(s: uint32, d: uint32, a: uint32) -> uint32 {
-  return (s * a + d * (255 - a) + 127) / 255;
+  let l = (lin_of[s] * a + lin_of[d] * (255 - a) + 127) / 255;
+  return enc_of[l >> 4];
 }
 
 // `src` over `dst`, with `a` (0..255) as the coverage on top of src's own alpha. The result
@@ -80,6 +121,7 @@ pub fn blend(dst: uint32, src: uint32, cover: uint32) -> uint32 {
   let a = (alpha(src) * cover + 127) / 255;
   if a >= 255 { return src | 255; }
   if a == 0 { return dst; }
+  build_blend_tables();
   return rgb(mix_channel(red(src), red(dst), a), mix_channel(green(src), green(dst), a), mix_channel(blue(src), blue(dst), a));
 }
 
@@ -89,7 +131,15 @@ pub fn new_canvas(w: int32, h: int32) -> Canvas {
   assert(w > 0 && h > 0 && w <= 8192 && h <= 8192);
   wasm::fb_init(w, h);
   wasm::fb_fill(255);
-  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h };
+  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
+}
+
+// A canvas that is geometry only: a full clip and no framebuffer behind it. For code that needs the
+// canvas coordinate system without drawing anything (a hit test, a layout pass, the screen's box).
+// The counterpart of gfx::surface_probe in the engine copy, and the constructor to reach for instead
+// of writing a Canvas literal, which has to name every field and breaks when one is added.
+pub fn surface_probe(w: int32, h: int32) -> Canvas {
+  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
 // The pixel at (x, y); 0 outside the canvas.
@@ -113,6 +163,175 @@ pub fn px_fill_rect(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, 
   if e > a && f > b { wasm::fb_rect(a, b, e - a, f - b, v); }
 }
 
+// ---- transforms ----
+
+// Nearest-neighbour scaled blit: the rectangle [sx, sx+sw) x [sy, sy+sh) of this canvas, drawn
+// into [dx, dx+dw) x [dy, dy+dh). Each destination pixel takes the source pixel its centre falls
+// in - source column (i * sw) / dw, the rule img::blit uses, so the two agree pixel for pixel - so
+// an integer scale is pixel-exact (every source pixel becomes a dw/sw block) and a fractional one
+// repeats or drops source rows and columns instead of blending them. Source and destination must
+// NOT overlap: the blit reads and writes one buffer, so an overlapping destination consumes its
+// own output.
+pub fn blit_scaled(c: &mut Canvas, sx: int32, sy: int32, sw: int32, sh: int32, dx: int32, dy: int32, dw: int32, dh: int32) {
+  if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 { return; }
+  var j: int32 = 0;
+  while j < dh {
+    let syy = sy + (j * sh) / dh;
+    var i: int32 = 0;
+    while i < dw {
+      let sxx = sx + (i * sw) / dw;
+      px_set(c, dx + i, dy + j, px_get(c, sxx, syy));
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+}
+
+
+pub fn blit_scaled_filtered(c: &mut Canvas, sx: int32, sy: int32, sw: int32, sh: int32, dx: int32, dy: int32, dw: int32, dh: int32) {
+  if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 { return; }
+  build_blend_tables();
+  let sxend = sx + sw - 1;
+  let syend = sy + sh - 1;
+  var j: int32 = 0;
+  while j < dh {
+    // source position of the destination pixel's centre, in 16.16 fixed point
+    let fy = sy * 65536 + ((2 * j + 1) * sh * 32768) / dh - 32768;
+    var y0 = fy >> 16;
+    var ty = (fy >> 8) & 255;
+    if y0 < sy { y0 = sy; ty = 0; }
+    if y0 > syend { y0 = syend; ty = 0; }
+    var y1 = y0 + 1;
+    if y1 > syend { y1 = syend; }
+    var i: int32 = 0;
+    while i < dw {
+      let fx = sx * 65536 + ((2 * i + 1) * sw * 32768) / dw - 32768;
+      var x0 = fx >> 16;
+      var tx = (fx >> 8) & 255;
+      if x0 < sx { x0 = sx; tx = 0; }
+      if x0 > sxend { x0 = sxend; tx = 0; }
+      var x1 = x0 + 1;
+      if x1 > sxend { x1 = sxend; }
+      let p00 = px_get(c, x0, y0);
+      let p10 = px_get(c, x1, y0);
+      let p01 = px_get(c, x0, y1);
+      let p11 = px_get(c, x1, y1);
+      let r = bilin_channel(red(p00), red(p10), red(p01), red(p11), tx, ty);
+      let g = bilin_channel(green(p00), green(p10), green(p01), green(p11), tx, ty);
+      let b = bilin_channel(blue(p00), blue(p10), blue(p01), blue(p11), tx, ty);
+      px_set(c, dx + i, dy + j, rgb(r, g, b));
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+}
+
+fn bilin_channel(c00: uint32, c10: uint32, c01: uint32, c11: uint32, tx: int32, ty: int32) -> uint32 {
+  let wx = tx as int64;
+  let wy = ty as int64;
+  let w00 = (255 - wx) * (255 - wy);
+  let w10 = wx * (255 - wy);
+  let w01 = (255 - wx) * wy;
+  let w11 = wx * wy;
+  let l = ((lin_of[c00] as int64) * w00 + (lin_of[c10] as int64) * w10 + (lin_of[c01] as int64) * w01 + (lin_of[c11] as int64) * w11 + 32512) / 65025;
+  return enc_of[(l >> 4) as uint64];
+}
+
+// Rotates the square region of side `size` centred at (cx, cy) by the fixed-point rotation
+// (cosfp, sinfp) - 16.16, so 65536 is 1.0 - into the square of the same side centred at (dx, dy).
+// Each destination pixel maps BACK to the source pixel its centre falls on (nearest), so a straight
+// edge stays straight and one step of the angle moves it by at most one pixel at the rim. cos and
+// sin come from the caller: the rasterizer has no trig and wants none, and the caller is the only
+// one that knows the angle. Source and destination must NOT overlap, for the reason blit_scaled
+// gives.
+pub fn rotate_region(c: &mut Canvas, cx: int32, cy: int32, size: int32, cosfp: int32, sinfp: int32, dx: int32, dy: int32) {
+  if size <= 0 { return; }
+  let h = size / 2;
+  var j: int32 = 0;
+  while j < size {
+    let oy = (j - h) as int64;
+    var i: int32 = 0;
+    while i < size {
+      let ox = (i - h) as int64;
+      let u = (ox * (cosfp as int64) + oy * (sinfp as int64)) >> 16;
+      let v = (-ox * (sinfp as int64) + oy * (cosfp as int64)) >> 16;
+      px_set(c, dx + i, dy + j, px_get(c, cx + (u as int32), cy + (v as int32)));
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+}
+
+
+pub fn rotate_bbox(size: int32, cosfp: int32, sinfp: int32) -> int32 {
+  if size <= 0 { return 0; }
+  var c = cosfp;
+  if c < 0 { c = 0 - c; }
+  var s = sinfp;
+  if s < 0 { s = 0 - s; }
+  let span = (size as int64) * ((c as int64) + (s as int64));
+  return ((span + 65535) / 65536) as int32;
+}
+
+pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cosfp: int32, sinfp: int32, dx: int32, dy: int32, dst_side: int32, filter: int64) {
+  if size <= 0 || dst_side <= 0 { return; }
+  let need = rotate_bbox(size, cosfp, sinfp);
+  assert dst_side >= need, "gfx::rotate_region_into: the destination is " + to_string(dst_side as int64) + " px but a " + to_string(size as int64) + " px square at this angle needs " + to_string(need as int64) + " px - a smaller destination crops the corners, and that crop is not silent here";
+  build_blend_tables();
+  let hs = size / 2;
+  let hd = dst_side / 2;
+  var j: int32 = 0;
+  while j < dst_side {
+    let oy = (j - hd) as int64;
+    var i: int32 = 0;
+    while i < dst_side {
+      let ox = (i - hd) as int64;
+      // ox and cos are both fixed point, so the product is already 16.16 pixels: no shift, and the
+      // fraction survives into tx/ty below. Shifting here was the bug that made this nearest.
+      let u = ox * (cosfp as int64) + oy * (sinfp as int64);
+      let v = -ox * (sinfp as int64) + oy * (cosfp as int64);
+      let fx = u + (hs as int64) * 65536;
+      let fy = v + (hs as int64) * 65536;
+      let x0 = (fx >> 16) as int32;
+      let y0 = (fy >> 16) as int32;
+      if x0 < 0 || y0 < 0 || x0 >= size || y0 >= size {
+        px_set(c, dx + i, dy + j, rgb(0, 0, 0));
+      } else if filter == 0 {
+        px_set(c, dx + i, dy + j, px_get(c, cx - hs + x0, cy - hs + y0));
+      } else {
+        let tx = ((fx >> 8) & 255) as int32;
+        let ty = ((fy >> 8) & 255) as int32;
+        // Taps are read from the CANVAS, not clamped to the source square: a tap just outside the
+        // square is the background, and that is the blend that antialiases the rotated edge. Clamping
+        // to the square was the second bug here - it turned every boundary pixel into an inside pixel
+        // and left the edge hard.
+        var sx0 = cx - hs + x0;
+        var sy0 = cy - hs + y0;
+        var sx1 = cx - hs + x0 + 1;
+        var sy1 = cy - hs + y0 + 1;
+        if sx0 < 0 { sx0 = 0; }
+        if sy0 < 0 { sy0 = 0; }
+        if sx1 < 0 { sx1 = 0; }
+        if sy1 < 0 { sy1 = 0; }
+        if sx0 >= c.w { sx0 = c.w - 1; }
+        if sy0 >= c.h { sy0 = c.h - 1; }
+        if sx1 >= c.w { sx1 = c.w - 1; }
+        if sy1 >= c.h { sy1 = c.h - 1; }
+        let p00 = px_get(c, sx0, sy0);
+        let p10 = px_get(c, sx1, sy0);
+        let p01 = px_get(c, sx0, sy1);
+        let p11 = px_get(c, sx1, sy1);
+        let r = bilin_channel(red(p00), red(p10), red(p01), red(p11), tx, ty);
+        let g = bilin_channel(green(p00), green(p10), green(p01), green(p11), tx, ty);
+        let b = bilin_channel(blue(p00), blue(p10), blue(p01), blue(p11), tx, ty);
+        px_set(c, dx + i, dy + j, rgb(r, g, b));
+      }
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+}
+
 // ---- clipping ----
 
 // Later drawing only changes pixels inside this rectangle (cut to the canvas).
@@ -121,20 +340,76 @@ pub fn set_clip(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32) {
   c.cy0 = imax(y, 0);
   c.cx1 = imin(x + w, c.w);
   c.cy1 = imin(y + h, c.h);
+  c.fx0 = c.cx0 * 256;
+  c.fy0 = c.cy0 * 256;
+  c.fx1 = c.cx1 * 256;
+  c.fy1 = c.cy1 * 256;
 }
+// How much of pixel (x, y) the clip leaves, in 1/256 of the pixel: 256 for a pixel the clip covers
+// whole, less on a boundary pixel the edge falls inside. Only boundary pixels pay for it.
+fn clip_frac(c: &Canvas, x: int32, y: int32) -> int64 {
+  let px0 = (x as int64) * 256;
+  let py0 = (y as int64) * 256;
+  var xa = c.fx0 as int64;
+  if xa < px0 { xa = px0; }
+  var xb = c.fx1 as int64;
+  if xb > px0 + 256 { xb = px0 + 256; }
+  var ya = c.fy0 as int64;
+  if ya < py0 { ya = py0; }
+  var yb = c.fy1 as int64;
+  if yb > py0 + 256 { yb = py0 + 256; }
+  var ox = xb - xa;
+  var oy = yb - ya;
+  if ox < 0 { ox = 0; }
+  if ox > 256 { ox = 256; }
+  if oy < 0 { oy = 0; }
+  if oy > 256 { oy = 256; }
+  return (ox * oy) / 256;
+}
+
+// A clip whose edges land inside pixels, in 1/256 of a pixel. The integer bounds are the pixels it
+// touches; plot() carries the fraction. A program that wants a clip at 24.5 says 24 * 256 + 128.
+pub fn set_clip_fp(c: &mut Canvas, x_fp: int32, y_fp: int32, w_fp: int32, h_fp: int32) {
+  var x0 = x_fp; var y0 = y_fp;
+  var x1 = x_fp + w_fp; var y1 = y_fp + h_fp;
+  if x0 < 0 { x0 = 0; }
+  if y0 < 0 { y0 = 0; }
+  if x1 > c.w * 256 { x1 = c.w * 256; }
+  if y1 > c.h * 256 { y1 = c.h * 256; }
+  if x1 < x0 { x1 = x0; }
+  if y1 < y0 { y1 = y0; }
+  c.fx0 = x0; c.fy0 = y0; c.fx1 = x1; c.fy1 = y1;
+  c.cx0 = x0 / 256;
+  c.cy0 = y0 / 256;
+  c.cx1 = (x1 + 255) / 256;
+  c.cy1 = (y1 + 255) / 256;
+}
+
 
 pub fn clear_clip(c: &mut Canvas) {
   c.cx0 = 0;
   c.cy0 = 0;
   c.cx1 = c.w;
   c.cy1 = c.h;
+  c.fx0 = 0;
+  c.fy0 = 0;
+  c.fx1 = c.w * 256;
+  c.fy1 = c.h * 256;
 }
 
 // One pixel with coverage 0..255 over what is there.
 pub fn plot(c: &mut Canvas, x: int32, y: int32, color: uint32, cover: uint32) {
   if cover == 0 { return; }
   if x < c.cx0 || y < c.cy0 || x >= c.cx1 || y >= c.cy1 { return; }
-  wasm::fb_set(x, y, blend(wasm::fb_get(x, y) as uint32, color, cover));
+  var cv = cover;
+  // A clip edge that falls inside a pixel attenuates that pixel instead of cutting it: the boundary
+  // carries the fraction of the pixel the clip leaves, the same rule the shape's own edges follow.
+  // Interior pixels take the branch and nothing else.
+  if x == c.cx0 || x == c.cx1 - 1 || y == c.cy0 || y == c.cy1 - 1 {
+    cv = (cover * (clip_frac(c, x, y) as uint32) + 128) / 256;
+    if cv == 0 { return; }
+  }
+  wasm::fb_set(x, y, blend(wasm::fb_get(x, y) as uint32, color, cv));
 }
 
 pub fn clear(c: &mut Canvas, color: uint32) {
@@ -151,6 +426,81 @@ pub fn clear(c: &mut Canvas, color: uint32) {
 }
 
 // ---- 3. shapes ----
+
+// A linear gradient between two encoded colours, with an ordered dither so the steps between levels
+// do not line up into visible bands.
+//
+// MEASURED, HOST, a 12-level dark ramp rgb(20,20,20) -> rgb(32,32,32) over 600 px, longest run of one
+// value: encoded lerp 52 px, encoded lerp + this dither 16 px, linear light + dither 79 px. So the
+// ramp bands, the dither breaks the bands 3.25x without changing the level count (13 before and
+// after), and mixing in linear light makes it WORSE because linear light compresses the dark end.
+// That is why this interpolates the encoded values and dithers in the encoded domain, and why the
+// linear-light tables are not in this path at all.
+//
+// The threshold is indexed by the step ALONG the gradient, never by x or y, so the same ramp drawn
+// vertically looks like the same ramp drawn horizontally.
+pub fn fill_linear_gradient(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, c0: uint32, c1: uint32, vertical: bool) {
+  if w <= 0 || h <= 0 { return; }
+  var n = w;
+  if vertical { n = h; }
+  // WHERE THE DITHER IS ON, from the same sweep: longest run of one value on a 600 px ramp, encoded
+  // lerp against this dither, at 12 / 32 / 64 / 128 levels - 52->16, 19->16, 10->9, 5->7. It pays
+  // while the ramp is short and stops paying once the plain lerp is already stepping every few
+  // pixels, so it is on up to a span of 64 levels and off above that. The threshold is 256 when it
+  // is off, which no fractional part can exceed, so the same loop runs either way.
+  let span = grad_span(c0, c1);
+  var i: int32 = 0;
+  while i < n {
+    var t: int64 = 0;
+    if n > 1 { t = ((i as int64) * 256) / ((n - 1) as int64); }
+    var thr: int64 = 256;
+    if span <= 64 { thr = grad_thr(i); }
+    let col = rgba(grad_chan(red(c0), red(c1), t, thr), grad_chan(green(c0), green(c1), t, thr), grad_chan(blue(c0), blue(c1), t, thr), 255);
+    if vertical { fill_rect(c, x, y + i, w, 1, col); } else { fill_rect(c, x + i, y, 1, h, col); }
+    i += 1;
+  }
+}
+
+// Eight ordered thresholds spread across 1/256 of a level, so a level boundary is crossed on eight
+// different steps along the gradient instead of on one.
+// The ramp's widest channel span in encoded levels: the measure that decides whether the dither is
+// worth having on this gradient.
+fn grad_span(c0: uint32, c1: uint32) -> int64 {
+  var m: int64 = 0;
+  let dr = (red(c1) as int64) - (red(c0) as int64);
+  let dg = (green(c1) as int64) - (green(c0) as int64);
+  let db = (blue(c1) as int64) - (blue(c0) as int64);
+  var ar = dr; if ar < 0 { ar = 0 - ar; }
+  var ag = dg; if ag < 0 { ag = 0 - ag; }
+  var ab = db; if ab < 0 { ab = 0 - ab; }
+  if ar > m { m = ar; }
+  if ag > m { m = ag; }
+  if ab > m { m = ab; }
+  return m;
+}
+
+fn grad_thr(i: int32) -> int64 {
+  let k = i & 7;
+  if k == 0 { return 8; }
+  if k == 1 { return 40; }
+  if k == 2 { return 72; }
+  if k == 3 { return 104; }
+  if k == 4 { return 136; }
+  if k == 5 { return 168; }
+  if k == 6 { return 200; }
+  return 232;
+}
+
+// One channel of the gradient: encoded lerp, with the fractional part compared against the ordered
+// threshold so this step rounds up or down. No linear-light table is touched.
+fn grad_chan(a: uint32, b: uint32, t: int64, thr: int64) -> uint32 {
+  let vq = (a as int64) * 256 + ((b as int64) - (a as int64)) * t;
+  var v = vq >> 8;
+  if (vq & 255) > thr { v += 1; }
+  if v < 0 { v = 0; }
+  if v > 255 { v = 255; }
+  return v as uint32;
+}
 
 pub fn fill_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, color: uint32) {
   if w <= 0 || h <= 0 { return; }

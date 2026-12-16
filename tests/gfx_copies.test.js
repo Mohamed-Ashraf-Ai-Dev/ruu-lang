@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { functions } from './_gfx_copies_parser.js';
 
 // The rasterizer exists once per pixel seam: the pixel buffer, the wasm framebuffer, the GLES
 // framebuffer an APK builds against, and the web canvas. They are meant to be the same drawing
@@ -10,8 +11,37 @@ import { join, relative } from 'node:path';
 // all. A test per copy cannot catch that, because three copies pass while the fourth is the one
 // the phone runs. This test compares the copies to each other.
 //
+// WHY THERE ARE FOUR COPIES, in one sentence, for whoever is about to add a fifth: the drawing code
+// writes into four different surfaces - a Ruu pixel buffer, the wasm framebuffer, the GLES surface an
+// APK draws into, and the HTML canvas - so the SEAM has to be written four times, but the drawing
+// code does not. The duplication of the drawing code is NOT the price of the four surfaces; it is the
+// price of not having generated the other three from the first yet. Do not assume it is structural.
 // Three lists, and every function in every copy has to be in one of them, so a new function in a
 // new copy has to be classified by a person instead of drifting in unnoticed.
+//
+// WHY THERE ARE FOUR COPIES, in one sentence, for whoever is about to add a fifth: the drawing code
+// writes into four different surfaces, so four SEAMS are real - but the four copies of everything
+// else are not the price of four surfaces, they are the price of not having generated the other
+// three from the first yet.
+//
+// AND THIS TEST CANNOT SEE ALL OF THEM, which it should say out loud. It discovers Ruu files with a
+// `pub struct Canvas`, so it sees four copies of the DRAWING CODE. The blend itself exists FIVE
+// times: the fifth is compiler/backend/fbrow/blend_row.h, a C header every img::blit goes through,
+// which stayed on the sRGB lerp while the four below moved to light - so a sprite blitted through
+// img:: stopped matching the same sprite drawn through gfx, and an android job noticed before
+// anyone here did. A guard whose subject is "the copies I can parse" has a blind spot, and the
+// fifth copy lived in it.
+//
+// TWO CHECKS COVER IT, and they are different lines rather than duplicates: tests/blend_row_vs_ruu
+// drives blit_check.ruu through the host seam and compares the C row blend against the Ruu
+// reference end to end; tests/fbrow_blend.test.js compiles the header with cc and sweeps every
+// alpha from 0 to 255 against gfx::blend, 512 comparisons in about a second. Run both whenever
+// this file is in your hands.
+//
+// THIS TEST IS THE SECOND LINE OF DEFENCE, NOT THE FIRST. The first line is, for every user-visible
+// output, one check that goes through the shipping path end to end and compares the result against
+// a reference. This guard compares implementations against each other, which is why it could not
+// see a fifth copy written in another language - and did not, on 12 Dec.
 
 // The pixel seam: this is the whole point of having four copies, so they are expected to differ.
 const SEAM = new Set([
@@ -59,24 +89,6 @@ function canvasFiles(dir = ROOT, out = []) {
     if (readFileSync(p, 'utf8').includes('pub struct Canvas')) out.push(relative(ROOT, p));
   }
   return out.sort();
-}
-
-function functions(path) {
-  const out = new Map();
-  let cur = null;
-  let buf = [];
-  for (const line of readFileSync(join(ROOT, path), 'utf8').split('\n')) {
-    const m = /^(?:pub )?fn ([A-Za-z_0-9]+)/.exec(line);
-    if (m) {
-      if (cur) out.set(cur, buf.join('\n').replace(/\s+$/, ''));
-      cur = m[1];
-      buf = [line];
-    } else if (cur) {
-      buf.push(line);
-    }
-  }
-  if (cur) out.set(cur, buf.join('\n').replace(/\s+$/, ''));
-  return out;
 }
 
 const FILES = canvasFiles();

@@ -21,10 +21,10 @@
 // Shapes outside the subset (a Vec or array of int128, trait objects by value, Result of
 // a user enum and the rest of the list in docs/BACKENDS.md) are refused with a located error.
 
-import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee } from '../../tools/leak/owned_returns.mjs';
+import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee, freshResultReturn } from '../../tools/leak/owned_returns.mjs';
 import { profile, ModeError } from './modes.js';
 import { writeFileSync, readFileSync, copyFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve as resolvePath, relative, dirname, basename } from 'node:path';
@@ -63,7 +63,14 @@ function zigMajorMinor(v) {
 }
 const ZIG_REQUIRED = '0.17';
 
+// A DECLARED ABSENCE, so a test can ask what this machine without a toolchain prints and get the
+// same answer on every machine. Without it the answer is a property of where the checkout sits:
+// the candidates below include <repo>/zig/zig and <repo>/../zig/zig, so a worktree that happens to
+// live beside a zig distribution reports the backend as ready while a machine with no zig reports
+// it unavailable, and a test of the documented output goes red for a reason that is about the box.
+// Set only by a test that is proving the no-toolchain path; nothing in the tool sets it.
 function findZig() {
+  if (process.env.RUU_NO_TOOLCHAIN === '1') return null;
   const candidates = [];
   if (process.env.RUU_ZIG) candidates.push(process.env.RUU_ZIG);
   for (const dir of (process.env.PATH ?? '').split(':')) {
@@ -1141,6 +1148,38 @@ function droppedStructArg(g, callNode, i) {
 
 // The local a Borrow roots at, through parentheses, fields and indices (`&p`, `&p.xs[0]` both
 // root at `p`). Null when the borrow does not root at a single-segment path.
+// Every borrow of `name` in this body is a borrow the callee it is handed to provably keeps nothing
+// of. The emitter asks this to decide whether a borrow vetoes the free of the value it borrows, and
+// the drop analysis already asked the same question with the same predicate (borrowClearedAt) to
+// decide whether the value may be freed at all - so the two can no longer answer differently.
+function paramBorrowsCleared(g, fnDecl, name) {
+  let saw = false;
+  let ok = true;
+  const seen = new Set();
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Call' && Array.isArray(n.args)) {
+      n.args.forEach((a, i) => {
+        if (a && a.type === 'Borrow' && borrowRootName(a) === name) {
+          saw = true;
+          if (!borrowClearedAt(g, n, i)) ok = false;
+        }
+      });
+    }
+    // A borrow that is not a call argument hands the pointer to something that is not a callee with a
+    // body to read - a binding, a store, a return - and none of those can be cleared here.
+    if (n.type === 'Borrow' && borrowRootName(n) === name && !(n.__argOfCall)) { /* judged above when it is an arg */ }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  return saw && ok;
+}
+
 function borrowRootName(n) {
   let x = n && n.type === 'Borrow' ? n.operand : n;
   while (x && ['Paren', 'Field', 'Index'].includes(x.type)) x = x.object ?? x.expr;
@@ -2831,7 +2870,20 @@ function freshVecReturn(g, fnDecl, depth = 0) {
     if (r && r.type === 'Path' && r.segments?.length === 1) {
       t = freshVecLocal(g, fnDecl, r.segments[0]);
     } else if (r && r.type === 'Call' && r.callee?.type === 'Path' && Array.isArray(r.callee.segments)) {
-      t = freshVecReturn(g, g.fnByName?.get(r.callee.segments.join('::')), depth + 1);
+      const seg = r.callee.segments;
+      // `Vec::new()` AND `Vec::from([...])` BUILD THE VEC IN THE RETURN EXPRESSION, which is the
+      // freshest case there is and the one this proof did not know. It accepted a local built by
+      // Vec::new() (freshVecLocal) and a call to another proven function, so a helper that returned a
+      // literal-built Vec had no proof at all: the caller bound it, read it, and never freed the header
+      // or the buffer - 2.00 blocks / 48.0 B per iteration on all three caller shapes. The argument is
+      // restricted to an ARRAY LITERAL on purpose: `Vec::from(v)` on an existing Vec may share v's
+      // buffer, and freeing the result would then free a block the caller's argument still owns.
+      if (seg.length === 2 && seg[0] === 'Vec'
+        && (seg[1] === 'new' || (seg[1] === 'from' && r.args?.[0]?.type === 'ArrayLit'))) {
+        t = 'vec';
+      } else {
+        t = freshVecReturn(g, g.fnByName?.get(seg.join('::')), depth + 1);
+      }
     }
     if (!t) return null;
     if (ty === null) ty = t;
@@ -3036,7 +3088,7 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
 // the day the result is a view rather than a copy. The two names here are the ones the same pass
 // already treats as reads at the READ_CALLS site, so the file does not hold two opinions about
 // string::byte_len.
-const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len']);
+const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len', 'binary::len', 'binary::byte_len']);
 
 function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
@@ -3224,15 +3276,12 @@ export function parseShownType(name, isStruct = () => false, isEnum = () => fals
 // source itself (RUU_RT_C below): every `char*` function whose every `return` is `std_res(...)`,
 // `std_ok_*(...)` or `std_err*(...)`. Regenerate with compiler/backend/fresh-result-natives.mjs;
 // a native that is not on this list keeps its leak, which is the safe direction.
+// Every name here is a native a Ruu call can actually name (STD_NATIVES routes to it) AND a function
+// whose every return path builds a new Result block. Both halves are checked by
+// compiler/backend/fresh-result-natives.mjs; the 28 names that failed the first half - helpers and
+// macros like std_err, std_ok_ptr and fs_getcwd, which no native maps to - were removed rather than
+// left in as claims nothing could ever consult.
 const FRESH_RESULT_NATIVES = new Set([
-  'ffi_err2',
-  'fs_errv',
-  'fs_getcwd',
-  'fs_unit',
-  'js_stringify',
-  'js_wrong',
-  'net_err',
-  'process_err2',
   'ruu_std_abs_int',
   'ruu_std_bin_b64_decode',
   'ruu_std_bin_get',
@@ -3243,14 +3292,6 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_bin_u64_from_be',
   'ruu_std_bin_xor',
   'ruu_std_clamp_int',
-  'ruu_std_core_bad_arg',
-  'ruu_std_core_err',
-  'ruu_std_core_ok_f',
-  'ruu_std_core_ok_f_i',
-  'ruu_std_core_ok_f_u',
-  'ruu_std_core_ok_i64',
-  'ruu_std_core_to_int_f',
-  'ruu_std_core_to_int_u',
   'ruu_std_dec_trunc',
   'ruu_std_div_rem',
   'ruu_std_ffi_call_f64',
@@ -3275,21 +3316,28 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_testing_fail',
   'ruu_std_time_add_millis',
   'ruu_std_time_days_in_month',
+  'ruu_std_rand_int_in',
+  'ruu_std_rand_pick',
+  'ruu_std_str_insert',
+  'ruu_std_str_remove',
   'ruu_std_vec_get',
   'ruu_std_vec_slice',
   'ruu_std_vec_sum_int',
-  'std_bad_mode',
-  'std_div_q',
-  'std_div_r',
-  'std_err',
-  'std_err_fmt',
-  'std_ok_i64',
-  'std_ok_pair',
-  'std_ok_ptr',
-  't_bad_format',
-  't_range_err',
-  'tst_fail',
-  'tst_ok',
+]);
+// The same rule for a bytes block: a `char*` native whose EVERY return builds a new bin block
+// (bin_from / bin_new / crypto_block) hands its caller a block nobody else holds, so the caller's
+// binding may free it at scope end. Derived by compiler/backend/fresh-result-natives.mjs, which diffs
+// this table against the runtime source and reports every difference by name. Four entries, not every
+// allocating bytes builtin: a native that builds its block in a local and returns the local is not
+// derived, and that under-approximation is deliberate - an unmarked fresh native leaks, a wrongly
+// marked one is freed twice. The natives outside it are bin_concat, bin_copy, bin_xor, hex_encode,
+// base64_encode and base64_decode: each builds its block in a local and returns the local, which the
+// derivation cannot see. They stay leaks until a helper-return rule exists.
+const FRESH_BYTES_NATIVES = new Set([
+  'ruu_std_bin_from_utf8',
+  'ruu_std_bin_u32_be',
+  'ruu_std_bin_u64_be',
+  'ruu_std_bin_u8',
 ]);
 
 const STD_NATIVES = {
@@ -3832,50 +3880,279 @@ export default {
 // own counter, bumped just before the call, and print the totals from a global destructor. It
 // answers "which allocation site runs four million times" from the IR itself, with no symbol
 // table, no sampler and no change to the runtime ABI - so it needs no android or wasm branch.
-const SITES_RT_C = String.raw`
-// Diagnostic only (RUU_SITE_INSTR): live blocks per emitted allocation site. Nothing allocates
+const SITES_RT_C = String.raw`// Diagnostic only (RUU_SITE_INSTR): live blocks per emitted allocation site. Nothing allocates
 // through here; the instrumented IR calls note() with the block a site just returned and drop()
 // before every free, so the exit dump is the survivor count per site - the number a sampler
 // cannot give, because a sample cannot tell an allocation that is later freed from one that is not.
+//
+// THE TABLE GROWS AND THE LIVE COLUMN IS A SUM OF COUNTERS. Both are fixes to a table that answered
+// confidently and wrongly twice. First it had a fixed capacity and dropped every insert past it: on
+// the device it lost 617,061 blocks and printed a live column that under-counted without saying which
+// site it belonged to. Then live was recomputed by walking the survivor table on every dump, so one
+// dropped insert corrupted the whole column, and a program that asked for the table and then exited
+// printed the sum of two walks. Now:
+//   - open addressing with no fixed probe chain: a lookup walks until it finds the block or an empty
+//     slot, so capacity is the only limit and there is no chain length to fall off;
+//   - the table doubles when it is three quarters full and rehashes into the new one in place, so a
+//     running program cannot fill it;
+//   - live[] is a counter incremented on insert and decremented on drop, so a block the table could
+//     not record costs its own site one count and cannot move any other site's number;
+//   - the table's own memory is not the program's: it is malloc'd here, not through the instrumented
+//     allocator, and its resident cost is printed with the table so a reader can take it back out;
+//   - if it cannot grow, that is a named error and a non-zero exit, because from that moment every
+//     live number is a lower bound with no way to say which site it belongs to.
+#ifdef RUU_ANDROID
+extern int __android_log_write(int prio, const char *tag, const char *text);
+#else
 #include <stdio.h>
 #include <stdlib.h>
-#define RUUS_CAP (1u<<21)
+#endif
+extern void *malloc(unsigned long);
+extern void free(void *);
+extern void _exit(int);
+// The device path writes the table to a file, so this unit needs the C library's file calls. They are declared
+// here rather than included, in the same style as malloc and free above, because the Android translation unit
+// this block lands in has no stdio.h or stdlib.h: the first version of the file write did not compile for
+// aarch64-linux-android - "call to undeclared function 'getenv'" and three more like it - and the whole probe
+// suite went red behind it with no APK built. A host build has both headers and takes its declarations from
+// them, which is why the same code compiled on the host and failed on the device target.
+#ifdef RUU_ANDROID
+extern char *getenv(const char *);
+extern int snprintf(char *, unsigned long, const char *, ...);
+extern void *fopen(const char *, const char *);
+extern unsigned long fwrite(const void *, unsigned long, unsigned long, void *);
+extern int fclose(void *);
+#endif
+
 #define RUUS_SITES 8192
-static struct { void *p; int id; } ruus_tab[RUUS_CAP];
+#define RUUS_INIT_CAP (1u<<16)
+typedef struct { void *p; int id; } ruus_ent;
+static ruus_ent *ruus_tab;
+static unsigned ruus_cap;
+static unsigned ruus_used, ruus_tombs;
 static unsigned long long ruus_cnt[RUUS_SITES], ruus_live[RUUS_SITES];
+static unsigned long long ruus_lost, ruus_grows, ruus_tab_bytes, ruus_drop_missed;
+
 void ruu_site_drop(void *p);
+// The table frees its own old buffer with the real free, not the wrapped one: the wrapped free reports
+// the block to ruu_site_drop, which would count the instrument's own table as a program block the
+// table never recorded. Three doublings read as three missed drops on the first run of the growth
+// test, which is how this was found.
+extern void __real_free(void *);
+
+static char *ruus_puts(char *o, const char *s) { while (*s) *o++ = *s++; return o; }
+static char *ruus_put_u64(char *o, unsigned long long v) {
+  char t[24]; int n = 0;
+  do { t[n++] = (char)('0' + (int)(v % 10u)); v /= 10u; } while (v);
+  while (n) *o++ = t[--n];
+  return o;
+}
+
+// Where the table goes. An Android app has no stderr: the process's fd 2 is not the log, so a line
+// written there on a device is discarded and the run looks like an instrument that printed nothing.
+// RUU_ANDROID builds go through the same call the runtime's own print uses, so the table lands in
+// logcat beside the program's lines.
+#ifdef RUU_ANDROID
+#define RUUS_EMIT(line) __android_log_write(4, "ruu", (line))
+#else
+#define RUUS_EMIT(line) fputs((line), stderr)
+#endif
+
+static unsigned ruus_slot(void *p, unsigned cap) {
+  return (unsigned)(((unsigned long)p >> 4) * 2654435761u) & (cap - 1);
+}
+
+// A named error and a non-zero exit: the survivor table could not be grown, so every live number from
+// here on is a lower bound and no site can be pointed at. Printing a number anyway is the failure this
+// whole instrument exists to stop.
+static void ruus_cannot_grow(unsigned ncap) {
+  char line[160];
+  char *o = ruus_puts(line, "SITEINSTR grow-failed cap=");
+  o = ruus_put_u64(o, (unsigned long long)ncap);
+  o = ruus_puts(o, " entries=");
+  o = ruus_put_u64(o, (unsigned long long)ruus_used);
+  o = ruus_puts(o, ": the survivor table could not be grown, so the live column is a lower bound\n");
+  *o = 0;
+  RUUS_EMIT(line);
+  _exit(3);
+}
+
+static int ruus_grow(void) {
+  unsigned ncap = ruus_cap ? ruus_cap * 2 : RUUS_INIT_CAP;
+  if (ncap < ruus_cap || ncap == 0) ruus_cannot_grow(ncap);
+  ruus_ent *nt = (ruus_ent *)malloc((unsigned long)ncap * sizeof(ruus_ent));
+  if (!nt) ruus_cannot_grow(ncap);
+  for (unsigned i = 0; i < ncap; i++) { nt[i].p = 0; nt[i].id = 0; }
+  for (unsigned i = 0; i < ruus_cap; i++) if (ruus_tab[i].p) {
+    unsigned j = ruus_slot(ruus_tab[i].p, ncap);
+    while (nt[j].p) j = (j + 1) & (ncap - 1);
+    nt[j].p = ruus_tab[i].p;
+    nt[j].id = ruus_tab[i].id;
+  }
+  if (ruus_tab) __real_free(ruus_tab);
+  ruus_tab = nt;
+  ruus_cap = ncap;
+  ruus_tombs = 0;
+  ruus_grows++;
+  ruus_tab_bytes = (unsigned long long)ncap * sizeof(ruus_ent);
+  return 1;
+}
+
 void ruu_site_note(void *p, long long id) {
   if (!p || id < 0 || id >= RUUS_SITES) return;
+  if (!ruus_tab) ruus_grow();
+  // Three quarters full, counting tombstones: above that the probe chains run long and the next
+  // insert is the one that would have to fail. Growing here is what makes "the table was full" a
+  // thing that cannot happen to a running program.
+  if ((ruus_used + ruus_tombs + 1) * 4 > ruus_cap * 3) ruus_grow();
   ruus_cnt[id]++;
-  unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
-  for (unsigned i = 0; i < 4096; i++) {
-    unsigned j = (h + i) & (RUUS_CAP - 1);
-    if (ruus_tab[j].p == p) return;
-    if (!ruus_tab[j].p) { ruus_tab[j].p = p; ruus_tab[j].id = (int)id; return; }
+  unsigned i = ruus_slot(p, ruus_cap), first_tomb = ~0u;
+  for (unsigned n = 0; n < ruus_cap; n++) {
+    ruus_ent *e = &ruus_tab[i];
+    if (!e->p) {
+      if (e->id == -1) {
+        if (first_tomb == ~0u) first_tomb = i;
+      } else {
+        unsigned at = (first_tomb != ~0u) ? first_tomb : i;
+        if (first_tomb != ~0u) ruus_tombs--;
+        ruus_tab[at].p = p;
+        ruus_tab[at].id = (int)id;
+        ruus_used++;
+        ruus_live[id]++;
+        return;
+      }
+    } else if (e->p == p) {
+      // The same block handed back twice without a drop: count the allocation, keep one survivor.
+      ruus_live[id]++;
+      return;
+    }
+    i = (i + 1) & (ruus_cap - 1);
   }
+  ruus_lost++;
 }
-// The runtime frees blocks inside its own C (a Vec that grows frees its old buffer), so the IR
-// alone cannot see every free. free() is defined here to drop the block first: the executable's
-// symbol wins for every object in the link, so the runtime's own frees are counted too.
+
+// The runtime frees blocks inside its own C (a Vec that grows frees its old buffer), so the IR alone
+// cannot see every free. free() is defined here to drop the block first: the executable's symbol wins
+// for every object in the link, so the runtime's own frees are counted too.
 extern void __real_free(void *);
 extern void *__real_realloc(void *, unsigned long);
 void __wrap_free(void *p) { ruu_site_drop(p); __real_free(p); }
 void *__wrap_realloc(void *p, unsigned long n) { ruu_site_drop(p); return __real_realloc(p, n); }
 
 void ruu_site_drop(void *p) {
-  if (!p) return;
-  unsigned h = ((unsigned long)p >> 4) & (RUUS_CAP - 1);
-  for (unsigned i = 0; i < 4096; i++) {
-    unsigned j = (h + i) & (RUUS_CAP - 1);
-    if (ruus_tab[j].p == p) { ruus_tab[j].p = 0; return; }
-    if (!ruus_tab[j].p) return;
+  if (!p || !ruus_tab) return;
+  unsigned i = ruus_slot(p, ruus_cap);
+  for (unsigned n = 0; n < ruus_cap; n++) {
+    ruus_ent *e = &ruus_tab[i];
+    if (!e->p) {
+      if (e->id == -1) { i = (i + 1) & (ruus_cap - 1); continue; }
+      ruus_drop_missed++;
+      return;
+    }
+    if (e->p == p) {
+      int id = e->id;
+      e->p = 0;
+      e->id = -1;
+      ruus_tombs++;
+      ruus_used--;
+      if (id >= 0 && id < RUUS_SITES && ruus_live[id]) ruus_live[id]--;
+      return;
+    }
+    i = (i + 1) & (ruus_cap - 1);
+  }
+  ruus_drop_missed++;
+}
+
+// The table is a function, not only a destructor. An Android app is a library inside an activity and
+// cannot exit, so on a device the destructor never runs and the table would never print: the run
+// would read as an instrument that found no sites. The runtime calls this when the program asks for
+// it, through a weak symbol that is null in a build without the instrument.
+void ruu_site_dump(void) {
+  char line[192];
+  // A device has to be told where to put a table of a thousand lines. A burst of logcat writes does not
+  // land: on run 48735432439 the dump wrote 328 lines inside 2 ms and the rest never appeared, so the
+  // terminator was never printed and the step could not tell a slow dump from a lost one. So on a device
+  // the table goes to a file in the app's own directory, which the harness reads as root, and the log gets
+  // a summary line naming that file and the terminator. The file is not a second copy: while it is open
+  // the per-line logcat writes are not made at all, so there is no burst to lose.
+  void *fp = 0;
+  char path[512];
+  path[0] = 0;
+  const char *d = getenv("GFX_DIR");
+  if (d) {
+    snprintf(path, sizeof path, "%s/site-table.txt", d);
+    fp = fopen(path, "w");
+    if (!fp) path[0] = 0;
+  }
+  unsigned long long rows = 0;
+  for (int i = 0; i < RUUS_SITES; i++) if (ruus_cnt[i] || ruus_live[i]) {
+    char *o = ruus_puts(line, "SITELIVE ");
+    o = ruus_put_u64(o, (unsigned long long)i);
+    o = ruus_puts(o, " total=");
+    o = ruus_put_u64(o, ruus_cnt[i]);
+    o = ruus_puts(o, " live=");
+    o = ruus_put_u64(o, ruus_live[i]);
+    o = ruus_puts(o, "\n");
+    *o = 0;
+    if (fp) { fwrite(line, 1, (unsigned long)(o - line), fp); } else { RUUS_EMIT(line); }
+    rows++;
+  }
+  // Printed last, and printed whether or not anything was lost, so a reader can tell a clean table
+  // from a truncated one without knowing what the count should have been. cap, used, grows and
+  // tab_bytes describe the table itself: its memory is the instrument's, not the program's, and it is
+  // stated here so a resident-memory reader can take it back out.
+  char *o = ruus_puts(line, "SITEINSTR lost=");
+  o = ruus_put_u64(o, ruus_lost);
+  o = ruus_puts(o, " cap=");
+  o = ruus_put_u64(o, (unsigned long long)ruus_cap);
+  o = ruus_puts(o, " used=");
+  o = ruus_put_u64(o, (unsigned long long)ruus_used);
+  o = ruus_puts(o, " grows=");
+  o = ruus_put_u64(o, ruus_grows);
+  o = ruus_puts(o, " tab_bytes=");
+  o = ruus_put_u64(o, ruus_tab_bytes);
+  o = ruus_puts(o, " drop_missed=");
+  o = ruus_put_u64(o, ruus_drop_missed);
+  o = ruus_puts(o, ruus_lost ? " UNRELIABLE: the survivor table lost inserts, so the live column under-counts" : "");
+  o = ruus_puts(o, "\n");
+  *o = 0;
+  if (fp) { fwrite(line, 1, (unsigned long)(o - line), fp); fclose(fp); }
+  RUUS_EMIT(line);
+  // Where the table went and how many rows it has, so a reader of the log knows both without counting.
+  if (path[0]) {
+    char *q = ruus_puts(line, "SITEINSTR table rows=");
+    q = ruus_put_u64(q, rows);
+    q = ruus_puts(q, " path=");
+    q = ruus_puts(q, path);
+    q = ruus_puts(q, "\n");
+    *q = 0;
+    RUUS_EMIT(line);
   }
 }
-__attribute__((destructor)) static void ruu_site_report(void) {
-  for (unsigned i = 0; i < RUUS_CAP; i++) if (ruus_tab[i].p) ruus_live[ruus_tab[i].id]++;
-  for (int i = 0; i < RUUS_SITES; i++)
-    if (ruus_cnt[i] || ruus_live[i]) fprintf(stderr, "SITELIVE %d total=%llu live=%llu\n", i, ruus_cnt[i], ruus_live[i]);
+
+__attribute__((destructor)) static void ruu_site_report(void) { ruu_site_dump(); }
+
+// The runtime asks for the dump through this pointer. It is set here, in a constructor, because a
+// weak symbol reference is not reliable across every link this tree produces: it resolved to null on
+// the Android link, and the device run asked for a table that nothing answered.
+extern void (*ruu_site_hook)(void);
+__attribute__((constructor)) static void ruu_site_install(void) {
+  char line[160];
+  ruu_site_hook = ruu_site_dump;
+  if (!ruus_tab) ruus_grow();
+  // Say it is alive before it reports anything. Three device runs in a row produced a clean-looking
+  // empty table - stderr not visible on Android, a destructor a killed app never runs, a weak symbol
+  // that resolved to null - and each took a dispatch to diagnose. One line at startup makes that a
+  // glance.
+  char *o = ruus_puts(line, "SITEINSTR installed cap=");
+  o = ruus_put_u64(o, (unsigned long long)ruus_cap);
+  o = ruus_puts(o, " sites_max=");
+  o = ruus_put_u64(o, (unsigned long long)RUUS_SITES);
+  o = ruus_puts(o, "\n");
+  *o = 0;
+  RUUS_EMIT(line);
 }
+
 `;
 
 function instrumentSites(ll) {
@@ -4455,7 +4732,7 @@ function vendorArchive(dir, base, target) {
 }
 const BEARSSL_DIR = new URL('./vendor/bearssl/', import.meta.url);
 const BEARSSL_INC = fileURLToPath(new URL('./inc/', BEARSSL_DIR));
-const BEARSSL_SHIM = fileURLToPath(new URL('./shim/', BEARSSL_DIR));
+const BEARSSL_SHIM = fileURLToPath(new URL('../bionic/include/', BEARSSL_DIR));
 // The targets a BearSSL archive actually exists for on this machine, read from the directory rather
 // than written down. Nothing is committed (git ls-files '*.a' is empty), so a fresh clone has none,
 // and a refusal that names a target as a place to go has to name one of these or none at all.
@@ -4695,10 +4972,10 @@ const SDL3_INC = fileURLToPath(new URL('./include/', SDL3_DIR));
 const RUNTIME_INCLUDE_ROOTS = [BEARSSL_INC, SQLITE_INC, MINIZ_INC, PCRE2_INC, SDL3_INC];
 const RUNTIME_INCLUDES = ['-I', BEARSSL_INC, '-I', SQLITE_INC, '-I', MINIZ_INC, '-I', PCRE2_INC, '-I', SDL3_INC];
 // miniz.h includes <assert.h>, <stdint.h>, <stdlib.h> and <string.h> itself, and an Android build
-// has no libc headers to give it (zig ships no bionic headers). shim/ declares the four by hand,
-// the same way vendor/sqlite/shim and vendor/bearssl/shim do for their libraries.
-const MINIZ_SHIM = fileURLToPath(new URL('./shim/', MINIZ_DIR));
-const PCRE2_SHIM = fileURLToPath(new URL('./shim/', PCRE2_DIR));
+// has no libc headers to give it (zig ships no bionic headers). vendor/bionic/include declares them
+// by hand - one set, shared by every archive that needs it.
+const MINIZ_SHIM = fileURLToPath(new URL('../bionic/include/', MINIZ_DIR));
+const PCRE2_SHIM = fileURLToPath(new URL('../bionic/include/', PCRE2_DIR));
 const ANDROID_RUNTIME_INCLUDE_ROOTS = [...RUNTIME_INCLUDE_ROOTS, BEARSSL_SHIM, MINIZ_SHIM, PCRE2_SHIM];
 const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM, '-I', MINIZ_SHIM, '-I', PCRE2_SHIM];
 // The audit compiles the runtime the phone compiles, so a warning in it is an emitter defect: a
@@ -4939,6 +5216,30 @@ export function vendorRefusal(feature, libs, how, target) {
     ? `${feature} is not available for --target=${asked}${triple}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}).${where} Or leave ${feature.split(' ')[0]} out.`
     : `${feature} is not available on this machine: no ${libs} archive has been built for it (build it with ${how}).${where}`;
 }
+// The host framebuffer shim (fb/shim_env.c), compiled once and cached on disk by the hash of its
+// source: a host build of a gfx program links it, and a person building one should not have to know
+// that. Same flags as the CI recipe (-mcpu=baseline, so the object runs on another machine), and the
+// same object the kit suites build through tests/_shim.js.
+let SHIM_OBJ = null;
+function hostShimObject() {
+  if (SHIM_OBJ) return SHIM_OBJ;
+  const src = fileURLToPath(new URL('../../fb/shim_env.c', import.meta.url));
+  if (!existsSync(src)) throw new Error(`${src} is not in this checkout`);
+  const key = createHash('sha256').update(readFileSync(src)).digest('hex').slice(0, 16);
+  const dir = join(tmpdir(), `ruu-hostshim-${key}`);
+  mkdirSync(dir, { recursive: true });
+  const obj = join(dir, 'shim_env.o');
+  if (!existsSync(obj)) {
+    const zig = findZig();
+    const r = spawnSync(zig, ['cc', '-O2', '-mcpu=baseline', '-c', src, '-o', obj], { encoding: 'utf8' });
+    if (r.status !== 0) {
+      const why = String(r.stderr || r.error || '').trim().split('\n').slice(-3).join(' ');
+      throw new Error(`zig cc exited ${r.status}: ${why}`);
+    }
+  }
+  return (SHIM_OBJ = obj);
+}
+
 function requireVendor(ll, opts, target) {
   // Match call sites only: the module emits a `declare` line for every std native it imports,
   // so a bare `@name(` substring also matches programs that never call the native.
@@ -4974,16 +5275,22 @@ function requireVendor(ll, opts, target) {
   // wanting one. --net-allow alone is not the test; usesTls(ll) is, and it is the same test the C
   // is compiled under.
   if ((opts.netAllow ?? []).length && usesTls(ll) && !bearsslLink(opts, target, ll).length) need('net:: with TLS (--net-allow)', 'BearSSL', 'compiler/backend/vendor/bearssl/build.sh');
-  // gfx:: has no vendored archive: its framebuffer lives in fb/shim_env.c, which the kit suites
-  // link with --link. The runtime defines those symbols for android only, so on every other target
-  // a program that touches a canvas used to die in the linker with "undefined symbol:
-  // ruu_gfx_fb_init >>> referenced by program.o:(ruuf_gfx::new_canvas)" - a raw link error that
-  // says nothing about the shim, on the one path a person takes when they build an example from a
-  // fresh checkout. Refuse it here instead, with the command that fixes it.
+  // gfx:: has no vendored archive: its framebuffer lives in fb/shim_env.c, which the runtime defines
+  // for android only. On every other target a program that touches a canvas used to die in the
+  // linker with "undefined symbol: ruu_gfx_fb_init >>> referenced by program.o:(ruuf_gfx::new_canvas)",
+  // and then it refused the build and told the reader to compile the shim themselves - five lines of
+  // shell in front of the one thing a person wants to do with a drawing program, look at the frame.
+  // The compiler knows where the shim is and which zig builds it, so it builds it: cached by the
+  // source's hash, built once per checkout, no flag. --link still wins when it is given, and the
+  // message survives as the thing thrown when the shim itself cannot be built.
   const usesGfxFb = /\bcall\s[^\n]*@ruu_gfx_fb_/.test(ll);
   if (usesGfxFb && !(target && target.kind === 'android') && !(opts.link ?? []).length) {
-    throw new UnsupportedByBackend('llvm', null,
-      'this program draws through gfx::, and the framebuffer it draws into is not part of the runtime for this target: pass --link=<libshimenv.a> built from fb/shim_env.c (zig cc -O2 -mcpu=baseline -c fb/shim_env.c && ar rcs libshimenv.a shim_env.o). A program that does not touch gfx:: needs neither.');
+    try {
+      opts.link = [hostShimObject()];
+    } catch (e) {
+      throw new UnsupportedByBackend('llvm', null,
+        `this program draws through gfx::, and its framebuffer (fb/shim_env.c) could not be built here: ${e.message}. Build it yourself and pass --link=<libshimenv.a> (zig cc -O2 -mcpu=baseline -c fb/shim_env.c && ar rcs libshimenv.a shim_env.o). A program that does not touch gfx:: needs neither.`);
+    }
   }
 }
 // A build that fails must not delete the IR that explains why. The IR lives in a temporary directory that
@@ -5871,6 +6178,9 @@ export class Generator {
       'declare void @ruu_rt_vec_free_deep(ptr)',
       'declare void @ruu_rt_vec_free_elems(ptr)',
       'declare void @ruu_rt_vec_free_elems_fields(ptr, ptr, i64)',
+      'declare void @ruu_rt_vec_clear_elems_fields(ptr, ptr, i64)',
+      'declare void @ruu_rt_vec_clear_elems(ptr)',
+      'declare void @ruu_rt_vec_clear_deep(ptr)',
       'declare ptr @ruu_rt_vec_snapshot(ptr)',
       'declare ptr @ruu_rt_arr_snapshot(ptr, i64)',
       'declare ptr @ruu_rt_vec_from(ptr, i64)',
@@ -7095,10 +7405,14 @@ class FnGen {
       // comes from the struct definition through the same builder the Let rules use, so a field this
       // callee hands out is refused there and stays with the copy rather than being freed twice.
       const pty = this.sig.params[i]?.ty;
+      // A borrow of this parameter that the callee provably keeps nothing of does not veto its free.
+      // The drop analysis reached the same answer to admit the parameter here; without this flag the
+      // emitter asked a second, blunter question (`is it borrowed at all`) and leaked the copy.
+      const borrowCleared = paramBorrowsCleared(this.g, f, f.params[i].name);
       const fields = pty && pty.k === 'named' && pty.kind === 'struct'
-        ? ownedStructFieldFreesFromType(this.g, pty.name, f.params[i].name, [f.body])
+        ? ownedStructFieldFreesFromType(this.g, pty.name, f.params[i].name, [f.body], (cn, j) => borrowClearedAt(this.g, cn, j))
         : [];
-      this.frees().push({ name: f.params[i].name, structFields: fields });
+      this.frees().push({ name: f.params[i].name, structFields: fields, borrowCleared });
     }
     // Contracts, as the interpreter's callFn does them: requires at entry (a failure
     // traps `precondition failed in '<name>'` at the condition's position), then the
@@ -8095,7 +8409,11 @@ class FnGen {
         // that string too, and the field frees run before the block, the same order the struct path
         // uses, so a skipped free can only ever leak.
         if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
-        if (s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield) this.frees().push({ name: s.name });
+        // `bytes` as well as `string`: both are one heap block this binding owns, and the reads-only
+        // proof above is what decides whether anything else can still name it. A bytes local was
+        // never freed at all, so every fs::read_bytes in a loop leaked its payload.
+        if (process.env.RUU_DBG_LET && s.name === 'b') console.error('DBG b freeAtEnd=' + s.freeAtEnd + ' freshLet=' + v.freshLet + ' fresh=' + v.fresh + ' ty=' + typeName(v.ty) + ' init=' + (s.init && s.init.type));
+        if (s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield) this.frees().push({ name: s.name });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
         // unreachable - 112 bytes an iteration that only leak_zero's vecvec case can see. The
@@ -9497,9 +9815,15 @@ FnGen.prototype.exprInner = function (e) {
         this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 8`);
         const r = this.reg();
         this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
+        // The wrapper has done its job once the payload is read. It is freed only when it is provably
+        // this call's own block (fresh); a wrapper that came from somewhere else belongs to its owner.
+        if (v.fresh) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
         this.br(joinB);
         this.startBlock(joinB);
-        return new V(lty, r, typeName(pt), pt);
+        const out = new V(lty, r, typeName(pt), pt);
+        // The payload came out of a block this call built, so it is the binding's to free.
+        out.fresh = !!v.fresh;
+        return out;
       }
       if (!v.ty || v.ty.k !== 'opt' || v.lty !== 'ptr') throw new UnsupportedByBackend('llvm', e, '? on this value is not in the llvm backend yet');
       if (!e.trap && (!this.sig.ret.ty || this.sig.ret.ty.k !== 'opt' || this.sig.ret.lty !== 'ptr')) {
@@ -10853,7 +11177,12 @@ FnGen.prototype.call = function (e) {
     // A string the native built belongs to this expression: the consumers that keep no pointer
     // (concatenation, comparison, print, len, a let whose only uses are plain reads) release it.
     // A native the table does not call fresh is handed on unmarked, which leaks rather than frees.
-    return n.ret === 'ptr' && typeName(e.ty) === 'string' && ownedStringReturn(t.fn) ? fresh(rv) : rv;
+    if (n.ret === 'ptr' && typeName(e.ty) === 'string' && ownedStringReturn(t.fn)) return fresh(rv);
+    // A native that builds the Result it returns: the wrapper is this expression's block, and the
+    // payload inside it is what `?` hands on. Without this the wrapper and the payload both leak,
+    // which on wasm is not a leak but a read budget - 2,096 bytes a read out of a fixed region.
+    if (n.ret === 'ptr' && freshResultReturn(t.fn)) return fresh(rv);
+    return rv;
   }
   if (t.native) throw new UnsupportedByBackend('llvm', e, `native '${t.native}' is not in the llvm backend yet`);
   if (t.fn) {
@@ -10888,7 +11217,13 @@ FnGen.prototype.call = function (e) {
         const ownedLocal = !!ent && ent.ownedVec && ent.loopDepth === this.loops.length && !ent.captured &&
           !this.promote?.has(a.segments[0]) && !this.borrowedLocals.has(a.segments[0]) &&
           !e.args.some((o, j) => j !== i && mentionsName(a.segments[0], o));
-        if (!ownedLocal && !isFreshVecInit(a)) {
+        // A CALL whose callee provably builds the Vec it returns is as fresh as a literal: the
+        // callee allocated it for this expression and nothing else can name it. Without this the
+        // call site deep-cloned the result, the callee freed the clone, and the original's header
+        // and buffer leaked - 2.00 blocks / 48.0 B per iteration for `consume(mk(i))` at -O1.
+        const freshCall = !!a && a.type === 'Call' && a.callee?.type === 'Path' && Array.isArray(a.callee.segments)
+          && !!freshVecReturn(this.g, this.g.fnByName?.get(qkey(this.g, a.callee.segments)));
+        if (!ownedLocal && !isFreshVecInit(a) && !freshCall) {
           const c = this.reg();
           this.ins(`  ${c} = call ptr @${this.g.at(a, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
           v = new V('ptr', c, v.ruuTy, v.ty);
@@ -11679,6 +12014,36 @@ FnGen.prototype.fround32 = function (valText) {
 };
 
 
+// clear() drops every element and keeps the buffer and the header, so the walkers it calls stop
+// before the two frees at the end. The free rests on the container rule: a Vec cannot hold a
+// borrow - a reference reaching a container is refused at the hand-off, at any depth - so
+// everything a Vec holds is owned by it, a copy or a moved value, and clearing it cannot release
+// anything the caller still owns. Which walker runs depends on what the elements own; when they own
+// nothing there is nothing to walk and the length store is the whole of clear().
+FnGen.prototype.clearPlan = function (elem) {
+  if (!elem || elem.k !== 'named' || typeof elem.name !== 'string') return null;
+  const name = elem.name;
+  // A Vec of Vecs: each inner block and its buffer.
+  if (/^Vec</.test(name)) return 'call void @ruu_rt_vec_clear_deep(ptr $V)';
+  const fields = ownedFieldsOfType(this.g, name);
+  if (fields && fields.length) {
+    // The same restriction the free walker makes: one level, and every field a block it can free.
+    // A nested struct with owned fields of its own would need a recursive walk, so it stays a leak.
+    for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec') || (f.sub && f.sub.length)) return null;
+    return `call void @ruu_rt_vec_clear_elems_fields(ptr $V, ptr ${this.elemFieldConst(fields)}, i64 ${fields.length})`;
+  }
+  // A struct of scalars: the element blocks are the only thing under the Vec.
+  let info;
+  try { info = this.g.structInfo(name); } catch { return null; }
+  if (!info || !Array.isArray(info.fields) || info.fields.length === 0) return null;
+  for (const f of info.fields) {
+    const t = f.ty;
+    const rendered = String(typeName(t) ?? t?.name ?? '');
+    if (!(t && t.k === 'prim' && !/^bytes$/.test(rendered))) return null;
+  }
+  return 'call void @ruu_rt_vec_clear_elems(ptr $V)';
+};
+
 // Vec method calls. The value is a pointer to its {len, cap, data} block, so &self and
 // &mut self both pass it straight through; the ownership pass has already proven the
 // mutation legal.
@@ -11690,11 +12055,19 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
   if (self.ty && self.ty.k === 'ref') self = this.derefV(self, e.callee.object);
   const elemLty = llvmType(elem);
   const name = t.name;
+  // A Vec this expression BUILT, read only for its header: the block is nobody else's, so it is
+  // released once the read is done. `mk(i).len()` leaked the whole Vec - 2.00 blocks / 48.0 B per
+  // iteration at -O1 - and nothing else could free it, because no binding ever named it.
+  const freshRecv = (VEC_HEADER_READERS.has(name) && e.callee.object.type === 'Call'
+    && e.callee.object.callee?.type === 'Path' && Array.isArray(e.callee.object.callee.segments)
+    && isVecTy(self.ty)
+    && !!freshVecReturn(this.g, this.g.fnByName?.get(qkey(this.g, e.callee.object.callee.segments)))) ? self.text : null;
   if (name === 'len') {
     const addr = this.reg();
     this.ins(`  ${addr} = getelementptr i8, ptr ${self.text}, i64 0`);
     const r = this.reg();
     this.ins(`  ${r} = load i64, ptr ${addr}`);
+    if (freshRecv) this.ins(`  call void @ruu_rt_vec_free(ptr ${freshRecv})`);
     return new V('i64', r, 'uint64', { k: 'prim', name: 'uint64' });
   }
   if (name === 'is_empty') {
@@ -11704,6 +12077,7 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
     this.ins(`  ${n} = load i64, ptr ${addr}`);
     const r = this.reg();
     this.ins(`  ${r} = icmp eq i64 ${n}, 0`);
+    if (freshRecv) this.ins(`  call void @ruu_rt_vec_free(ptr ${freshRecv})`);
     return new V('i1', r, 'bool', { k: 'prim', name: 'bool' });
   }
   if (name === 'push') {
@@ -11801,6 +12175,11 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
     return new V(elemLty, val, typeName(elem), elem);
   }
   if (name === 'clear') {
+    const plan = this.clearPlan(elem);
+    if (plan) {
+      this.ins(`  ${plan.replace('$V', self.text)}`);
+      return new V('void', 'void', null, null);
+    }
     const addr = this.reg();
     this.ins(`  ${addr} = getelementptr i8, ptr ${self.text}, i64 0`);
     this.ins('  store i64 0, ptr ' + addr);
@@ -11826,7 +12205,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
+export const llvmInternals = { Generator, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
@@ -13237,7 +13616,25 @@ void ruu_rt_flush(void) {
 #endif
 }
 
+// RUU_SITE_INSTR links its dump beside the runtime and installs it here from a constructor, so a
+// program can ask for the site table with print("site dump"). A function pointer rather than a weak
+// symbol: a weak reference resolved to null on the Android link, so the dump was reachable, asked
+// for, and never called. A pointer the instrument sets cannot fail that way, and in a build without
+// the instrument it stays null.
+void (*ruu_site_hook)(void);
+
+// The comparison is written out rather than strcmp: the runtime is compiled for Android with no
+// libc headers at all, and a call to strcmp there is a declaration the RUU_ANDROID block would have
+// to carry for a diagnostic that is off in every shipped build.
+static int ruus_is_site_dump(const char* s) {
+  static const char k[] = "site dump";
+  int i = 0;
+  while (k[i] != 0) { if (s[i] != k[i]) return 0; i += 1; }
+  return s[i] == 0;
+}
+
 void ruu_rt_print(const char* s) {
+  if (ruu_site_hook && ruus_is_site_dump(s)) { ruu_site_hook(); return; }
 #if defined(RUU_ANDROID)
   __android_log_write(4, "ruu", s); // an app has no stdout; logcat is where print goes
 #else
@@ -13343,6 +13740,49 @@ void ruu_rt_vec_free_elems_fields(char* v, const int64_t* offs, int64_t nf) {
   }
   free(d);
   free(v);
+}
+
+// clear(): every element goes, the buffer and the header stay. Same walk and same order as
+// ruu_rt_vec_free_elems_fields above - fields first, then the element block - and it stops there,
+// because the capacity is the Vec's and is about to be reused. Without this, clear() stored 0 into
+// the length word and nothing else: a program that cleared every round cost exactly what one that
+// never cleared cost, 24.00 blocks / 448.0 B per round on tests/vec_clear_cases/clear_vec.ruu.
+void ruu_rt_vec_clear_elems_fields(char* v, const int64_t* offs, int64_t nf) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) {
+    char* e; memcpy(&e, d + i * 8, sizeof e);
+    if (!e) continue;
+    for (int64_t f = 0; f < nf; f++) {
+      char* p; memcpy(&p, e + offs[2 * f], sizeof p);
+      int64_t k = offs[2 * f + 1];
+      if (!p) continue;
+      if (k == 0) { free(p); continue; }
+      if (k == 1) { free(vec_data(p)); free(p); continue; }
+      break;
+    }
+    free(e);
+  }
+  vec_len_set(v, 0);
+}
+
+// clear() for a Vec<S> of scalar-only structs: the element blocks go, nothing under them does.
+void ruu_rt_vec_clear_elems(char* v) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) { char* e; memcpy(&e, d + i * 8, sizeof e); if (e) free(e); }
+  vec_len_set(v, 0);
+}
+
+// clear() for a Vec<Vec<...>>: each inner block and its buffer go, the outer two do not.
+void ruu_rt_vec_clear_deep(char* v) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) { char* e; memcpy(&e, d + i * 8, sizeof e); if (e) { free(vec_data(e)); free(e); } }
+  vec_len_set(v, 0);
 }
 
 // A private copy of a Vec elements for a for loop that may change the Vec it walks.
@@ -15241,7 +15681,11 @@ char* ruu_std_json_float(double v, const char* file, int32_t line, int32_t col) 
   int64_t w; memcpy(&w, &v, 8);
   return js_new(3, w);
 }
-char* ruu_std_json_str(const char* s) { return js_new(4, (int64_t)(intptr_t)s); }
+// A JsonValue::Str owns its text: the caller's block can die the moment this returns (a temporary
+// passed straight in), so the payload is a copy of it, not the caller's pointer. The interpreter
+// wraps a string VALUE and cannot dangle, which is the contract this matches.
+static char* js_str_dup(const char* s) { size_t n = strlen(s); char* c = (char*)ruu_rt_alloc(n + 1); memcpy(c, s, n + 1); return c; }
+char* ruu_std_json_str(const char* s) { return js_new(4, (int64_t)(intptr_t)js_str_dup(s)); }
 char* ruu_std_json_arr(const char* items) {
   char* st = (char*)ruu_rt_alloc(8);
   char* c = js_vec_copy(items);
@@ -17926,8 +18370,13 @@ static int64_t g_frames_presented = 0;
 // Read by the wrapper through Program.framesPresented(): the one fact that says whether the launch
 // screen has been covered by the program's own frame yet.
 int64_t ruu_gfx_frames_presented(void) { return g_frames_presented; }
+// The last canvas the program asked to show, and the frame it is owed to. Recorded when blit is
+// called, not when it succeeds: a blit that runs before the Surface is attached is a frame the
+// program issued, and the runtime's job is to get it on the screen once there is one. See
+// ruu_gfx_present_pending.
 static int g_blit_last_ok = 0;
 static int64_t g_blit_last_x = 0, g_blit_last_y = 0, g_blit_last_w = 0, g_blit_last_h = 0;
+static void ruu_gfx_present_pending(void);
 static void ruu_gfx_lock(void) { while (__atomic_exchange_n(&g_gfx_lock, 1, __ATOMIC_ACQUIRE)) { } }
 static void ruu_gfx_unlock(void) { __atomic_store_n(&g_gfx_lock, 0, __ATOMIC_RELEASE); }
 void ruu_gfx_set_surface(void* env, void* surf) {
@@ -17951,6 +18400,11 @@ static void ruu_gfx_sync(void) {
   if (g_gfx_surf) { eglMakeCurrent(g_gfx_dpy, 0, 0, 0); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; }
   if (g_gfx_win) { ANativeWindow_release(g_gfx_win); g_gfx_win = 0; }
   g_gfx_win = nw;
+  // The window a held frame was waiting for is here, so present it now: a program that draws once
+  // and then sleeps should not wait for its next sleep to be seen, and one that draws once at
+  // startup used to lose the frame entirely. This runs on the render thread (every caller of sync
+  // is), which is the only thread allowed to touch EGL.
+  if (nw) ruu_gfx_present_pending();
 }
 static int g_gfx_vsync = 1;
 // ruu_gfx_vsync(0) turns vsync pacing off (benchmarks: measures submit cost); 1 is the default.
@@ -18262,12 +18716,64 @@ void ruu_gfx_triangle(int64_t x1, int64_t y1, int64_t x2, int64_t y2, int64_t x3
 #define RUU_GL_UNPACK_ALIGNMENT 0x0CF5
 static unsigned char* g_fb = 0;
 static int64_t g_fb_w = 0, g_fb_h = 0;
+// A CANVAS IS A SURFACE, NOT THE ONE BUFFER, and this table is the twin of the one in fb/shim_env.c:
+// same lifetime rules, deliberately, because a difference between the two seams is something a
+// program trips on. Selecting swaps g_fb/g_fb_w/g_fb_h once per OPERATION, never per pixel, so every
+// function below is unchanged and only selection is new. The table grows - a cap on how many
+// canvases a program may hold is an artefact of the table, and a kit screen that paints a label per
+// widget creates dozens.
+static unsigned char** g_surf_px = 0;
+static int64_t* g_surf_w = 0;
+static int64_t* g_surf_h = 0;
+static int64_t g_surf_cap = 0, g_surf_n = 0, g_surf_cur = 0;
+static void ruu_gfx_surf_select(int64_t id) {
+  if (id < 1 || id > g_surf_n || !g_surf_px[id - 1]) return;
+  g_fb = g_surf_px[id - 1]; g_fb_w = g_surf_w[id - 1]; g_fb_h = g_surf_h[id - 1]; g_surf_cur = id;
+}
+static int ruu_gfx_surf_grow(void) {
+  int64_t cap = g_surf_cap ? g_surf_cap * 2 : 8;
+  unsigned char** px = (unsigned char**)realloc(g_surf_px, (size_t)cap * sizeof(*px));
+  if (!px) return 0;
+  g_surf_px = px;
+  int64_t* pw = (int64_t*)realloc(g_surf_w, (size_t)cap * sizeof(*pw));
+  if (!pw) return 0;
+  g_surf_w = pw;
+  int64_t* ph = (int64_t*)realloc(g_surf_h, (size_t)cap * sizeof(*ph));
+  if (!ph) return 0;
+  g_surf_h = ph;
+  for (int64_t i = g_surf_cap; i < cap; i++) { g_surf_px[i] = 0; g_surf_w[i] = 0; g_surf_h[i] = 0; }
+  g_surf_cap = cap;
+  return 1;
+}
+int64_t ruu_gfx_fb_new_canvas(int64_t w, int64_t h) {
+  if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return 0;
+  int64_t id = 0;
+  for (int64_t i = 0; i < g_surf_n; i++) if (!g_surf_px[i]) { id = i + 1; break; }
+  if (!id) {
+    if (g_surf_n >= g_surf_cap && !ruu_gfx_surf_grow()) return 0;
+    id = ++g_surf_n;
+  }
+  g_surf_px[id - 1] = (unsigned char*)malloc((size_t)w * (size_t)h * 4);
+  if (!g_surf_px[id - 1]) return 0;
+  g_surf_w[id - 1] = w; g_surf_h[id - 1] = h;
+  ruu_gfx_surf_select(id);
+  return id;
+}
+void ruu_gfx_fb_use(int64_t id) { ruu_gfx_surf_select(id); }
+void ruu_gfx_fb_free(int64_t id) {
+  if (id < 1 || id > g_surf_n) return;
+  free(g_surf_px[id - 1]); g_surf_px[id - 1] = 0; g_surf_w[id - 1] = 0; g_surf_h[id - 1] = 0;
+  if (g_surf_cur == id) { g_surf_cur = 0; g_fb = 0; g_fb_w = 0; g_fb_h = 0; }
+}
 int64_t ruu_gfx_fb_init(int64_t w, int64_t h) {
   if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return 0;
-  free(g_fb);
+  if (g_surf_cap < 1 && !ruu_gfx_surf_grow()) return 0;
+  if (g_surf_n < 1) g_surf_n = 1;
+  free(g_surf_px[0]);
   g_fb = (unsigned char*)malloc((size_t)w * (size_t)h * 4);
-  if (!g_fb) { g_fb_w = 0; g_fb_h = 0; return 0; }
+  if (!g_fb) { g_fb_w = 0; g_fb_h = 0; g_surf_px[0] = 0; return 0; }
   g_fb_w = w; g_fb_h = h;
+  g_surf_px[0] = g_fb; g_surf_w[0] = w; g_surf_h[0] = h; g_surf_cur = 1;
   return 1;
 }
 int64_t ruu_gfx_fb_width(void) { return g_fb_w; }
@@ -18286,6 +18792,13 @@ void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) {
   unsigned char* p = g_fb + ((size_t)y * (size_t)g_fb_w + (size_t)x) * 4;
   p[0] = (unsigned char)((v >> 24) & 255); p[1] = (unsigned char)((v >> 16) & 255); p[2] = (unsigned char)((v >> 8) & 255); p[3] = (unsigned char)(v & 255);
 }
+// The one blend rule, declared here because the tables and the mix are spliced in further down this
+// translation unit (fbrow/blend_row.h) and a span is drawn before them. A declaration, not a second
+// copy: the definition stays the single static one in that header.
+static unsigned ruu_mix_channel(unsigned s, unsigned d, unsigned a);
+static unsigned char ruu_span_tab[3][256];
+static unsigned ruu_span_sr, ruu_span_sg, ruu_span_sb, ruu_span_sa;
+static int ruu_span_tab_valid = 0;
 void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
   if (!g_fb || len <= 0 || y < 0 || y >= g_fb_h) return;
   g_fb_dirty = 1;
@@ -18300,10 +18813,20 @@ void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
     for (int64_t i = 0; i < len; i++) { p[0] = (unsigned char)sr; p[1] = (unsigned char)sg; p[2] = (unsigned char)sb; p[3] = 255; p += 4; }
     return;
   }
+  if (!ruu_span_tab_valid || ruu_span_sr != sr || ruu_span_sg != sg || ruu_span_sb != sb || ruu_span_sa != sa) {
+    unsigned d = 0;
+    while (d < 256) {
+      ruu_span_tab[0][d] = (unsigned char)ruu_mix_channel(sr, d, sa);
+      ruu_span_tab[1][d] = (unsigned char)ruu_mix_channel(sg, d, sa);
+      ruu_span_tab[2][d] = (unsigned char)ruu_mix_channel(sb, d, sa);
+      d += 1;
+    }
+    ruu_span_sr = sr; ruu_span_sg = sg; ruu_span_sb = sb; ruu_span_sa = sa; ruu_span_tab_valid = 1;
+  }
   for (int64_t i = 0; i < len; i++) {
-    p[0] = (unsigned char)((sr * sa + p[0] * (255 - sa) + 127) / 255);
-    p[1] = (unsigned char)((sg * sa + p[1] * (255 - sa) + 127) / 255);
-    p[2] = (unsigned char)((sb * sa + p[2] * (255 - sa) + 127) / 255);
+    p[0] = ruu_span_tab[0][p[0]];
+    p[1] = ruu_span_tab[1][p[1]];
+    p[2] = ruu_span_tab[2][p[2]];
     p[3] = 255;
     p += 4;
   }
@@ -18379,10 +18902,14 @@ static int blit_prog_up(void) {
 // of glyph edges. ruu_gfx_blit(x, y) is the 1:1 case (dest size = canvas size).
 int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   ruu_gfx_sync();
-  if (!g_gfx_surf && !ruu_gfx_egl_up()) return 0; // same lazy bring-up as swap
-  g_blit_last_ok = 1; g_blit_last_x = x; g_blit_last_y = y; g_blit_last_w = dw; g_blit_last_h = dh;
   if (!g_fb || g_fb_w <= 0 || g_fb_h <= 0) return 0;
   if (dw <= 0 || dh <= 0) return 0;
+  // Recorded before the window is needed, because this call is the program's request to show this
+  // canvas: a blit that finds no Surface yet returns 0 and used to leave nothing behind, so a
+  // program that draws exactly once never got a second chance and showed a blank screen with no
+  // error anywhere. The canvas lives in g_fb, so the frame is still there to present later.
+  g_blit_last_ok = 1; g_blit_last_x = x; g_blit_last_y = y; g_blit_last_w = dw; g_blit_last_h = dh;
+  if (!g_gfx_surf && !ruu_gfx_egl_up()) return 0; // same lazy bring-up as swap
   if (!blit_prog_up()) return 0;
   ruu_gfx_bind_draw();
   if (!g_fb_tex) glGenTextures(1, &g_fb_tex);
@@ -18426,6 +18953,18 @@ int64_t ruu_gfx_blit(int64_t x, int64_t y) { return ruu_gfx_blit_rect(x, y, g_fb
 static int64_t g_repaint_gen = -1;
 static int g_repaint_tries = 0;
 static int g_repaint_gave_up = 0;
+// A hold must not be a silent wait. A program that draws once before the Surface exists is owed its
+// frame for as long as it is running - a surface that arrives late is still presented - but a program
+// whose surface never arrives must not wait forever with nothing in the log, because a blank screen
+// and a quiet log is the defect this whole path removes. So the wait is counted (the time the program
+// asked to sleep while a frame was owed and no window existed) and after this much of it the runtime
+// says so once. Longer than the wrapper's own 20 s "nothing ever drew" alarm so the two lines cannot
+// be mistaken for each other. Overridable so a test can reach the bound without waiting for it.
+#ifndef RUU_GFX_NO_SURFACE_MS
+#define RUU_GFX_NO_SURFACE_MS 30000
+#endif
+static long long g_no_surface_wait_ms = 0;
+static int g_no_surface_said = 0;
 static void ruu_gfx_repaint_give_up(const char* why) {
   if (g_repaint_gave_up) return;
   g_repaint_gave_up = 1;
@@ -18433,30 +18972,57 @@ static void ruu_gfx_repaint_give_up(const char* why) {
   snprintf(b, sizeof b, "gfx repaint: gave up after %d attempts on this window (%s); it stays as it was until the surface changes", RUU_GFX_REPAINT_TRIES, why);
   __android_log_write(4, "ruu", b);
 }
+// The frame the program asked for, presented as soon as the window it belongs to exists. Called
+// from every sleep (the loop of a program that paints on change), and from ruu_gfx_sync the moment
+// a Surface is installed, so a draw issued before surfaceCreated reaches the screen without the
+// program having to draw again.
+//
+// Waiting for a Surface is not a failure and does not spend the retry budget: the wrapper starts the
+// render thread in surfaceCreated and only then hands the Surface over in surfaceChanged, so the
+// first blit of a fast-starting program legitimately finds no window. The budget is for the other
+// case - a window that exists and will not come up - and it still gives up once, loudly, rather than
+// spinning.
+static void ruu_gfx_present_pending(void) {
+  if (!g_blit_last_ok || g_gfx_gen == g_gfx_shown_gen) return;
+  if (!g_gfx_win && !g_gfx_surf) {
+    // No window yet: hold the frame, do not drop it. The wait itself is bounded in what it says,
+    // not in what it holds: one line once the program has waited long enough, and the frame is
+    // still presented if a surface arrives after it.
+    if (!g_no_surface_said && g_no_surface_wait_ms >= RUU_GFX_NO_SURFACE_MS) {
+      g_no_surface_said = 1;
+      char b[192];
+      snprintf(b, sizeof b, "gfx: no Surface after %lld ms of waiting; the frame the program drew is held and will be presented if a surface arrives", g_no_surface_wait_ms);
+      __android_log_write(4, "ruu", b);
+    }
+    return;
+  }
+  g_no_surface_wait_ms = 0; // a window exists: the wait is over
+  if (g_repaint_gen != g_gfx_gen) { g_repaint_gen = g_gfx_gen; g_repaint_tries = 0; g_repaint_gave_up = 0; }
+  if (g_repaint_gave_up) return;
+  g_repaint_tries++;
+  if (!ruu_gfx_egl_up()) {
+    // The EGL code itself is logged by ruu_gfx_egl_fail; this line only says the retries ran out.
+    if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) ruu_gfx_repaint_give_up("the EGL surface would not come up");
+  } else if (ruu_gfx_blit_rect(g_blit_last_x, g_blit_last_y, g_blit_last_w, g_blit_last_h)) {
+    // ruu_gfx_swap sets g_gfx_shown_gen only when the frame was displayed, so a swap that fails
+    // leaves the generation unshown and the next attempt retries it, under the same budget.
+    ruu_gfx_swap();
+    if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES && g_gfx_gen != g_gfx_shown_gen) {
+      ruu_gfx_repaint_give_up("the frame would not present");
+    }
+  } else if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) {
+    ruu_gfx_repaint_give_up("the last canvas would not blit");
+  }
+}
 void ruu_gfx_sleep(int64_t ms) {
   // A program that paints only when something changes would show a blank or stale screen after
   // the app is left and reopened: the new window has no picture. Every program that waits calls
-  // sleep, so repaint the last blitted canvas here once per surface change, on the render thread.
+  // sleep, so the last canvas is presented here once per surface change, on the render thread.
   ruu_gfx_sync();
-  if (g_blit_last_ok && g_gfx_gen != g_gfx_shown_gen && (g_gfx_win || g_gfx_surf)) {
-    if (g_repaint_gen != g_gfx_gen) { g_repaint_gen = g_gfx_gen; g_repaint_tries = 0; g_repaint_gave_up = 0; }
-    if (!g_repaint_gave_up) {
-      g_repaint_tries++;
-      if (!ruu_gfx_egl_up()) {
-        // The EGL code itself is logged by ruu_gfx_egl_fail; this line only says the retries ran out.
-        if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) ruu_gfx_repaint_give_up("the EGL surface would not come up");
-      } else if (ruu_gfx_blit_rect(g_blit_last_x, g_blit_last_y, g_blit_last_w, g_blit_last_h)) {
-        // ruu_gfx_swap sets g_gfx_shown_gen only when the frame was displayed, so a swap that fails
-        // leaves the generation unshown and the next sleep retries it, under the same budget.
-        ruu_gfx_swap();
-        if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES && g_gfx_gen != g_gfx_shown_gen) {
-          ruu_gfx_repaint_give_up("the frame would not present");
-        }
-      } else if (g_repaint_tries >= RUU_GFX_REPAINT_TRIES) {
-        ruu_gfx_repaint_give_up("the last canvas would not blit");
-      }
-    }
-  }
+  // A frame is owed and there is no window to show it in: this sleep is time the program spent
+  // waiting for the Surface, and it is what the no-surface line counts.
+  if (ms > 0 && g_blit_last_ok && g_gfx_gen != g_gfx_shown_gen && !g_gfx_win && !g_gfx_surf) g_no_surface_wait_ms += ms;
+  ruu_gfx_present_pending();
   if (ms <= 0) return;
   struct timespec ts; ts.tv_sec = ms / 1000; ts.tv_nsec = (ms % 1000) * 1000000L;
   nanosleep(&ts, 0);

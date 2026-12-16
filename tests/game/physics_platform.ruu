@@ -1035,7 +1035,9 @@ fn main() {
   }
   print((if near(cy2, 7.0, 1.0e-3) && cx2 < 10.0 { "PASS " } else { "FAIL " }) +
     "the control: with no step up the same disc stops at the kerb x " + to_string(cx2) + " y " + to_string(cy2));
-  if !(near(cy2, 7.0, 1.0e-3) && cx2 < 10.0) { fails += 1; }
+  // cx2 is signed: a one-sided bound would pass a body that ended far to the left instead of far to the
+  // right, which is the same failure. Both sides are the bar here.
+  if !(near(cy2, 7.0, 1.0e-3) && fmath::abs(cx2) < 10.0) { fails += 1; }
 
   // (u) A revolute joint holds a bar to a pivot. A static post 10 x 10 at (0, 0) and a bar 8 x 40 at
   // (0, 30), hinged at the pivot (0, 0) - the bar's top end. After 180 frames the bar still hangs with
@@ -1233,7 +1235,9 @@ fn main() {
   print((if near(gc.y, 439.0, 0.01) && gc.x > 420.0 && gc2.y < 435.0 { "PASS " } else { "FAIL " }) +
     "a character falls back to the floor after a kerb x " + to_string(gc.x) + " y " + to_string(gc.y) +
     " control with the reach set to the radius y " + to_string(gc2.y));
-  if !(near(gc.y, 439.0, 0.01) && gc.x > 420.0 && gc2.y < 435.0) { fails += 1; }
+  // gc2.y is signed for the same reason as cx2 above: a body that fell far below the ground would satisfy a
+  // one-sided upper bound.
+  if !(near(gc.y, 439.0, 0.01) && gc.x > 420.0 && fmath::abs(gc2.y) < 435.0) { fails += 1; }
 
   // (aa) What a step assist is actually for. A disc R 17 walking right at 4 units per frame climbs a
   // lip by the slide alone while the lip's top is below its centre: an 8-unit kerb ends at x 621.92,
@@ -1810,7 +1814,9 @@ fn main() {
   let rise_half = bo_half_ball.contact - bo_half_ball.apex;
   let rise_half_f = bo_half_floor.contact - bo_half_floor.apex;
   let rise1 = bo1.contact - bo1.apex;
-  let as_ok = rise0 < 0.05 && rise_half > 2.0 && rise_half < 2.7 && rise_half == rise_half_f &&
+  // rise0 is contact minus apex, so it is signed: a one-sided `rise0 < 0.05` passes a ball that rose the
+  // wrong way. The other arms of this row are already two-sided.
+  let as_ok = fmath::abs(rise0) < 0.05 && rise_half > 2.0 && rise_half < 2.7 && rise_half == rise_half_f &&
     rise1 > 8.5 && rise1 < 9.6;
   print((if as_ok { "PASS " } else { "FAIL " }) +
     "restitution across its range and the pair taking the larger value: e 0 rises " + to_string(rise0) +
@@ -2055,7 +2061,7 @@ fn main() {
   physics::add_static_box(&mut wstack, 0.0, 0.0, 40.0, 1.0);
   let sk1 = physics::add_box(&mut wstack, 0.0, 4.0, 1.0, 1.0, 1.0);
   let sk2 = physics::add_box(&mut wstack, 0.02, 3.0, 1.0, 1.0, 1.0);
-  let sk3 = physics::add_box(&mut wstack, -0.03, 2.0, 1.0, 1.0, 1.0);
+  let _sk3 = physics::add_box(&mut wstack, -0.03, 2.0, 1.0, 1.0, 1.0);
   let sk4 = physics::add_box(&mut wstack, 0.01, 1.0, 1.0, 1.0, 1.0);
   svk = 0;
   while svk < 80 { physics::step(&mut wstack, 1.0 / 60.0); svk += 1; }
