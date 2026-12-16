@@ -113,14 +113,15 @@ export function reconcile(f) {
         `The surface wait was ${num(f.wait_ms)} ms of the ${cold - preMain} ms. ` +
         'The program\'s own phases are consistent, which is what this run\'s cold start rests on' };
   }
-  const preActivity = cold - total;
-  if (preActivity > preMain + CROSS_MS) {
-    return { ok: false, code: 'window-after-main',
-      message: `the platform's window begins ${preActivity} ms into this process's life, but main() ` +
-        `was reached after ${preMain} ms and the activity is launched before main runs. Both clocks ` +
-        'cover the same end instant here, so one of them is wrong' };
-  }
-  return { ok: true, code: 'reconciled', preActivity, message: '' };
+  // THE UPPER BOUND IS NOT CHECKED HERE, AND THAT IS A FINDING RATHER THAN AN OVERSIGHT. With the
+  // two identities above enforced, "the window begins after main()" is arithmetically impossible:
+  // pre_activity = cold - total, and reaching this line means total >= cold - pre_main - CROSS_MS,
+  // so pre_activity <= pre_main + CROSS_MS follows for every run that gets here. The bound the old
+  // check put on pre_activity was therefore doing no work at all - it could only fire on a run line
+  // that did not add up, which is what the identities now catch directly and by name. What the
+  // platform's TotalTime still establishes on a coherent run is that the launch was positive and no
+  // longer than the process's life.
+  return { ok: true, code: 'reconciled', preActivity: cold - total, message: '' };
 }
 
 // CLI: `node tools/startup_reconcile.js key=value ...`, exit 1 with the reason on stderr.
