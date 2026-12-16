@@ -126,6 +126,7 @@ Emitted from: `compiler/interpreter/interpreter.js`, `compiler/semantic/checker.
 
 Messages:
 
+- `'...' was renamed to '...': ...`
 - `enum '...' has no variant or function '...'...`
 - `type '...' has no associated function '...'...`
 - `type '...' has no variant '...'...`
@@ -691,6 +692,7 @@ Emitted from: `compiler/interpreter/interpreter.js`, `compiler/modules/loader.js
 Messages:
 
 - `... of '...' is not marked 'pub' and is private to its module`
+- `'...::...' was renamed to '...': ...`
 - `'...' is not exported by module '...'`
 - `pub item '...' names '...', which is not marked 'pub'`
 - `type '...' is not exported by module '...'`
