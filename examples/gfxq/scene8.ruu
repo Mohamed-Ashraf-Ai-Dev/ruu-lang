@@ -98,6 +98,16 @@
 //   intermediate, which is what this tile showed while it carried its own sampling loop, and the
 //   difference is the 52-level-dark error the module's blend comment records. The tile calls the
 //   engine now, so it is a statement about the renderer rather than about the test's arithmetic.
+//   A SET OF VALUES IS NOT A FILTER, so the filtered blit is also graded PER PIXEL: tests/scale_filter/main.ruu
+//   blits a 12x12 source with a different value in every cell up to 3x and prints all 1296 destination
+//   pixels, and tests/scale_filter.test.js recomputes each channel from the source by bilinear interpolation
+//   in linear light. On main 95346151 that is 3888 channel samples, 3801 exact, 87 one level off, worst 1
+//   level - against a tolerance of 2, which is what the 8-bit taps and the two blend tables cost. Eight
+//   distinct values in the right places is a much weaker statement than 1296 pixels each within a level of
+//   the bilinear they should be, and a filter with its taps swapped would satisfy the first.
+//   WHAT WOULD HAVE TO CHANGE: the worst-error figure. Mixing the four ENCODED taps instead of their light -
+//   the defect the module's own blend comment records as 52 levels at the dark end - takes it past the bound,
+//   and tests/scale_filter.test.js runs exactly that mutation and requires the rule to reject it.
 // 8 ROTATION - the first sentence rotation has ever had. A 30x30 square rotated by 0, 15, 16, 30 and
 //   45 degrees through rotate_region, counted over each 30x30 destination block at (520,560),
 //   (580,560), (760,560), (640,560) and (700,560):
