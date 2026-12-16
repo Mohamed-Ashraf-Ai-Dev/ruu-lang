@@ -323,12 +323,37 @@ fn cov_index(data: bytes, cov: int64, gid: int64) -> int64 {
 
 // ---- Shaping buffer ----
 
+// The glyph ids and their per-glyph feature masks, parallel BY INDEX: m[i] is the mask of g[i], and
+// every pass in this module walks g and indexes m. The fields are private for exactly that reason - a
+// caller cannot hand us a Buf whose two halves disagree, and buf_new is the only way in. `consistent`
+// is the check, for tests and for a debug build; nothing on the shaping path calls it, because that
+// path is the one a program feels.
 pub struct Buf {
-  pub g: Vec<int64>,   // glyph ids
-  pub m: Vec<int64>,   // per-glyph feature masks
+  g: Vec<int64>,   // glyph ids
+  m: Vec<int64>,   // per-glyph feature masks
 }
 
-pub fn buf_new(gl: Vec<int64>, masks: Vec<int64>) -> Buf { return Buf { g: gl, m: masks }; }
+// The one constructor. A masks list of the wrong length is padded with the global mask or truncated
+// rather than accepted: the two vectors are one value with two halves, not two values that happen to
+// travel together.
+pub fn buf_new(gl: Vec<int64>, masks: Vec<int64>) -> Buf {
+  let n = gl.len();
+  var m: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < n {
+    if i < masks.len() { m.push(masks[i]); } else { m.push(MASK_GLOBAL); }
+    i += 1;
+  }
+  return Buf { g: gl, m: m };
+}
+
+// True when the two halves are the same length. Test-time and debug-time only.
+pub fn consistent(b: &Buf) -> bool { return b.g.len() == b.m.len(); }
+
+// Read access, because the fields are private.
+pub fn buf_len(b: &Buf) -> int64 { return b.g.len() as int64; }
+pub fn buf_gid(b: &Buf, i: int64) -> int64 { return b.g[i as uint64]; }
+pub fn buf_mask(b: &Buf, i: int64) -> int64 { return b.m[i as uint64]; }
 
 fn buf_del(b: &mut Buf, at: int64) {
   var i: int64 = at;
