@@ -74,10 +74,14 @@ fn is_arabic_letter(cp: int64) -> bool { return arabic_data::forms(cp).len() > 0
 
 // Shaped item stream: gids[i] is a glyph id to draw directly, or -1 when cps[i]
 // is a codepoint to resolve through cmap (Latin, digits, marks, lam-alef).
+// gids, cps and mark are parallel BY INDEX: one entry per output item, where mark[i] says whether cps[i]
+// is a combining mark that carries no advance. Private, because every reader in this module walks one list
+// and indexes the other two, so three lists of different lengths is the one state the shaper cannot handle.
+// shape_arabic is the only builder. A whole-struct copy is `var o = s; o.x = i; return o;`.
 pub struct Shaped {
-  pub gids: Vec<int64>,
-  pub cps: Vec<int64>,
-  pub mark: Vec<bool>,
+  gids: Vec<int64>,
+  cps: Vec<int64>,
+  mark: Vec<bool>,
 }
 
 // Shape one Arabic run: cps[a..b] are Arabic letters and marks. Marks stay in the
@@ -142,6 +146,11 @@ fn lig3_gid(f: &ttf::Font, c1: int64, c2: int64, c3: int64) -> int64 {
   if g > 0 { return g; }
   if amiri(f) { return liga_data::lig3(c1, c2, c3); }
   return 0;
+}
+
+// True when the three parallel lists are the same length. Test-time and debug-time only.
+pub fn consistent(s: &Shaped) -> bool {
+  return s.gids.len() == s.cps.len() && s.gids.len() == s.mark.len();
 }
 
 pub fn shape_arabic(cps: &Vec<int64>, a: int64, b: int64) -> Shaped {
