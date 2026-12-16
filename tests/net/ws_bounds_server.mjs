@@ -15,6 +15,10 @@
 //   /payload-eof        a full handshake, a frame header promising 10 bytes, 3 of them, then destroy
 //   /boundary-timeout   a full handshake, then silence on a live socket - timeout at a frame boundary
 //   /midframe-timeout   a frame header promising 10 bytes, 3 of them, then silence on a live socket
+//   /length-stall       the 127 length marker, 3 of its 8 bytes, then silence on a live socket
+//   /mask-stall         a frame with the mask bit set, 1 of its 4 key bytes, then silence - a server
+//                       MUST NOT mask (RFC 6455 5.1), so this route is a non-conforming peer and the
+//                       only way to reach the client's mask-key read at all
 //
 // ON A DEVICE, two routes and they are not interchangeable:
 //   PRIMARY, works on any device or emulator, no bind address to get wrong:
@@ -75,6 +79,16 @@ function onSocket(sock) {
         return;
       }
       if (route === '/boundary-timeout') return;   // silence, socket stays open
+      if (route === '/length-stall') {
+        // 0x81 then 0x7f: the next eight bytes are the length, and only three arrive.
+        sock.write(Buffer.from([0x81, 0x7f, 0x00, 0x00, 0x00]));
+        return;
+      }
+      if (route === '/mask-stall') {
+        // mask bit set with a short length, then one byte of the four-byte key and silence.
+        sock.write(Buffer.from([0x81, 0x80 | 10, 0x11]));
+        return;
+      }
       if (route === '/midframe-timeout') {
         sock.write(Buffer.concat([Buffer.from([0x81, 10]), Buffer.from('abc')]));
         return;                                     // silence with a frame half-delivered

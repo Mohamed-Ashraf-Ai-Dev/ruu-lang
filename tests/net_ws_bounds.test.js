@@ -21,6 +21,8 @@ import { llvmInternals } from '../compiler/backend/llvm.js';
 //   timeout mid-frame            -> net::io with a message that says it stalled, NOT std::timeout.
 //                                   The peer did not close, so telling a caller "closed" or "timeout"
 //                                   would send it looking for the wrong recovery.
+//   the same, in the length or   -> net::io naming the field. Every read inside a frame follows the one
+//   the mask key                    rule: a stall is not a close and neither is a frame-boundary timeout.
 //
 // The server is tests/net/ws_bounds_server.mjs, a real process: it binds port 0, prints the port it
 // got, and each route stops at exactly one byte boundary. Readiness is that printed line, polled -
@@ -52,7 +54,7 @@ test.before(async () => {
 });
 test.after(() => { server?.kill(); });
 
-const CASES = ['echo', 'header-eof', 'payload-eof', 'boundary-timeout', 'midframe-timeout'];
+const CASES = ['echo', 'header-eof', 'payload-eof', 'boundary-timeout', 'midframe-timeout', 'length-stall', 'mask-stall'];
 
 test('plain ws: the four ways a peer stops, each told apart', { skip }, () => {
   const file = join(dir, 'p.ruu');
@@ -72,7 +74,7 @@ test('plain ws: the four ways a peer stops, each told apart', { skip }, () => {
   const b = spawnSync('node', ['bin/ruu.js', 'build', file, '--backend=llvm', '--net-allow=127.0.0.1', `--out=${out}`],
     { encoding: 'utf8', env: process.env });
   assert.equal(b.status, 0, (b.stdout + b.stderr).slice(-1200));
-  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', timeout: 120000 });
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', timeout: 180000 });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   console.log('observed:\n  ' + r.stdout.trim().split('\n').join('\n  '));
   const line = (name) => {
@@ -93,5 +95,14 @@ test('plain ws: the four ways a peer stops, each told apart', { skip }, () => {
   const mid = line('midframe-timeout');
   assert.match(mid, /^case midframe-timeout err net::io /, mid);
   assert.ok(!mid.includes('std::timeout'), 'a mid-frame stall must not report std::timeout: ' + mid);
-  assert.match(mid, /stalled mid-payload/, 'a mid-frame stall says it stalled: ' + mid);
+  assert.match(mid, /stalled in its payload/, 'a mid-frame stall says it stalled: ' + mid);
+  // The same rule for the two reads inside a frame header: a stall names the field it stalled in, and
+  // it is not std::timeout. Both are reachable - /length-stall is any peer that truncates the 127
+  // length, /mask-stall is a peer that breaks RFC 6455 5.1 by masking, which the client still reads.
+  for (const [name, field] of [['length-stall', 'length'], ['mask-stall', 'mask key']]) {
+    const l = line(name);
+    assert.match(l, new RegExp('^case ' + name + ' err net::io '), l);
+    assert.ok(!l.includes('std::timeout'), name + ' must not report std::timeout: ' + l);
+    assert.match(l, new RegExp('stalled in its ' + field), name + ' names the field it stalled in: ' + l);
+  }
 });
