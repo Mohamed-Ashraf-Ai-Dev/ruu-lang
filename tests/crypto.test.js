@@ -14,6 +14,7 @@ import { NonceSequence } from '../crypto/cipher/nonce.js';
 import * as ed from '../crypto/signature/ed25519.js';
 import { seal, open } from '../crypto/verification/seal.js';
 import { randomBytes } from '../crypto/random/random.js';
+import { cases, reportCases } from './helpers/cases.js';
 
 const H = (s) => fromHex(s);
 const rep = (byte, n) => new Uint8Array(n).fill(byte);
@@ -62,7 +63,7 @@ test('HMAC-SHA-256 (RFC 4231 cases 1, 2, 6)', () => {
 });
 
 test('HMAC agrees with an independent implementation for several hashes', () => {
-  for (const [h, name] of [[sha256, 'sha256'], [sha512, 'sha512'], [sha3_256, 'sha3-256']]) {
+  for (const [h, name] of cases('crypto', [[sha256, 'sha256'], [sha512, 'sha512'], [sha3_256, 'sha3-256']])) {
     for (const kl of [0, 5, 64, 136, 200]) {
       const k = rnd(kl), m = rnd(77);
       assert.equal(toHex(hmac(h, k, m)), nodeCrypto.createHmac(name, k).update(m).digest('hex'), `${name} key ${kl}`);
@@ -253,3 +254,4 @@ test('constant-time compare and hex helpers', () => {
   assert.throws(() => fromHex('abc'), CryptoError);
   assert.throws(() => fromHex('zz'), CryptoError);
 });
+test.after(() => reportCases('crypto'));

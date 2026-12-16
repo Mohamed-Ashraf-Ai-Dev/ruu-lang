@@ -23,6 +23,7 @@ import { manifestOf, resMap, readStoredEntry, walk } from './helpers/axml-read.m
 import { readProtoManifest, flatten, attrOf } from './helpers/proto-read.mjs';
 
 import { build, project, aabFiles, axmlPairs, protoPairs, stubBuild } from './helpers/aab_artifacts.js';
+import { cases, reportCases } from './helpers/cases.js';
 
 test('the bundle carries the SDK range, the orientation and the theme the project asked for', async () => {
   const p = project();
@@ -196,7 +197,7 @@ test('the opt-in application attributes reach both outputs', async () => {
   const fromBundle = flatten(readProtoManifest(aabFiles(aab).get('base/manifest/AndroidManifest.xml')))
     .find((e) => e.name === 'application');
   const fromApk = manifestOf(apk.outPath, readFileSync).find((e) => e.name === 'application');
-  for (const [name, want] of [['allowBackup', true], ['largeHeap', true]]) {
+  for (const [name, want] of cases('aab_options', [['allowBackup', true], ['largeHeap', true]])) {
     assert.equal(attrOf(fromBundle, name).bool, want, `the bundle carries ${name}`);
     assert.notEqual(fromApk.attrs[name]?.data, 0, `the APK carries ${name}`);
   }
@@ -299,3 +300,4 @@ test('a soft-input mode Android does not define is refused, not encoded', async 
   assert.equal(androidBuildArgs({ appFile: p.appFile, pkg: 'dev.ruu.aabopts', keystorePath: p.ks, ...stubBuild(p), windowSoftInputMode: 0x20 }).windowSoftInputMode, 0x20,
     'a number is taken as the flags Android reads');
 });
+test.after(() => reportCases('aab_options'));

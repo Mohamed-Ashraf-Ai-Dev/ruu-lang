@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { cases, reportCases } from './helpers/cases.js';
 
 // classes.dex must not depend on the app's package name.
 //
@@ -108,7 +109,7 @@ test('classes.dex is identical for any package name and the activity resolves', 
   const app = join(dir, 'app.ruu');
   writeFileSync(app, `fn main() { print("hi"); }\n`);
   const pkgs = ['dev.ruu.a', 'dev.ruu.kitdemo', 'com.example.verylongpackagename.app'];
-  for (const pkg of pkgs) {
+  for (const pkg of cases('android_dex', pkgs)) {
     const out = join(dir, pkg);
     const b = spawnSync('node', ['bin/ruu.js', 'build', 'android', app, `--package=${pkg}`, '--type=debug-apk', `--out=${out}`], { encoding: 'utf8', env: process.env });
     assert.equal(b.status, 0, `${pkg}: ${b.stderr}`);
@@ -125,3 +126,4 @@ test('classes.dex is identical for any package name and the activity resolves', 
     assert.ok(!so.includes(Buffer.from(`Java_${pkg.replace(/\./g, '_')}_Program_run`, 'latin1')), `${pkg}: .so must not carry a package-specific JNI entry`);
   }
 });
+test.after(() => reportCases('android_dex', { skipped: true }));

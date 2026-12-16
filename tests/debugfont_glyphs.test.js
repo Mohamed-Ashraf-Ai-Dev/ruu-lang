@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { llvmInternals } from '../compiler/backend/llvm.js';
+import { cases, reportCases } from './helpers/cases.js';
 
 // The built-in 5x7 debug font, all 95 glyphs, held to the audited table below.
 //
@@ -70,7 +71,7 @@ test('every glyph in the 5x7 debug font matches the audited table', { skip: !zig
   assert.equal(r.status, 0, r.stderr);
   const lines = r.stdout.trim().split('\n');
   assert.equal(lines.length, EXPECTED.length, `expected ${EXPECTED.length} glyphs, the font reports ${lines.length}`);
-  for (const line of lines) {
+  for (const line of cases('debugfont_glyphs', lines)) {
     const m = line.match(/^glyph (\d+) (\d+) ink (\d+)$/);
     assert.ok(m, `unexpected line: ${line}`);
     const k = Number(m[1]);
@@ -80,3 +81,4 @@ test('every glyph in the 5x7 debug font matches the audited table', { skip: !zig
     if (k !== 0) assert.ok(ink > 0, `glyph ${k} ('${CHARS[k]}') painted nothing`);
   }
 });
+test.after(() => reportCases('debugfont_glyphs', { skipped: true }));

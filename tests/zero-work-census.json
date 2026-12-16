@@ -1,0 +1,402 @@
+{
+ "what": "Candidate suites that can report a pass having executed nothing, with what the census knows about each.",
+ "rule": "A suite NOT in this list is exempt by a rule, not by a list: it has no collection to iterate, so it has no zero-iteration pass to report. The census found these 60 from 570 suite files (tests/*.test.js): 98 have a for-of loop inside a test over a runtime-derived collection, and 60 of those have no assertion that the collection was non-empty.",
+ "how": "Each status comes from a run, not from reading the source: the suite ran unchanged, then again with the collections it iterates emptied - at the loop when the collection was written inline, at the binding when the loop named a constant - and the two results were compared. A suite is proved_silent only when emptying its collections left it green; proved_unable when emptying turned it red.",
+ "statuses": {
+  "never_attempted": 13,
+  "no_emptyable_loop_found": 2,
+  "not_finished": 18,
+  "proved_silent": 19,
+  "proved_unable": 8
+ },
+ "total": 60,
+ "entries": [
+  {
+   "path": "tests/aab_option_matrix.test.js",
+   "status": "proved_silent",
+   "evidence": "proved by hand: 2 tests 2 pass 0 fail 0 skipped with its list emptied",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 7,
+    "note": "1 of 7 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
+  },
+  {
+   "path": "tests/aab_options.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 12, \"pass\": 12, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 12, \"pass\": 12, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 6,
+    "note": "1 of 6 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
+  },
+  {
+   "path": "tests/android_dex.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 3, \"pass\": 2, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 3, \"pass\": 2, \"fail\": 0, \"skipped\": 1}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
+  },
+  {
+   "path": "tests/android_manifest_permissions.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 5,
+    "note": "1 of 5 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
+  },
+  {
+   "path": "tests/android_no_emutls.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 4, \"pass\": 0, \"fail\": 0, \"skipped\": 4} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
+  },
+  {
+   "path": "tests/arabic_hb.test.js",
+   "status": "not_finished",
+   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (2 tests 2 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
+  },
+  {
+   "path": "tests/arabic_ink.test.js",
+   "status": "not_finished",
+   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (1 test 1 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
+  },
+  {
+   "path": "tests/bignum.test.js",
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 6, \"pass\": 4, \"fail\": 0, \"skipped\": 2} -> mutated {\"tests\": 6, \"pass\": 2, \"fail\": 2, \"skipped\": 2} (turns red)"
+  },
+  {
+   "path": "tests/bounds_extra.test.js",
+   "status": "not_finished",
+   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (4 tests 4 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
+  },
+  {
+   "path": "tests/build_modes.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged the file, but no loop collection could be emptied by either mutator; not proof of safety"
+  },
+  {
+   "path": "tests/call_screen_manifest.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}",
+   "adopted": {
+    "collections_wrapped": 0,
+    "for_of_loops_in_file": 1,
+    "note": "0 of 1 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
+  },
+  {
+   "path": "tests/ci_tag_gate.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 2 collection(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 2,
+    "note": "1 of 2 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
+  },
+  {
+   "path": "tests/cli_flags.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 3, \"pass\": 3, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 3, \"pass\": 3, \"fail\": 0, \"skipped\": 0}"
+  },
+  {
+   "path": "tests/cli_run.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 8, \"pass\": 8, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 8, \"pass\": 8, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
+  },
+  {
+   "path": "tests/colls_iter_bounds.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+  },
+  {
+   "path": "tests/colls_iter_more.test.js",
+   "status": "not_finished",
+   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (4 tests 4 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
+  },
+  {
+   "path": "tests/colls_numeric.test.js",
+   "status": "not_finished",
+   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (4 tests 4 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
+  },
+  {
+   "path": "tests/conformance-sweep.test.js",
+   "status": "no_emptyable_loop_found",
+   "evidence": "the static rule flagged the file, but no loop collection could be emptied by either mutator; not proof of safety"
+  },
+  {
+   "path": "tests/contract_name_matrix.test.js",
+   "status": "not_finished",
+   "evidence": "red only in a sweep that ran without RUU_ZIG exported; with the toolchain it is green (6 tests 6 pass 0 fail 0 skipped). Its mutation has not been re-run under the toolchain, so this file is unknown, not red."
+  },
+  {
+   "path": "tests/crypto.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 22, \"pass\": 22, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 22, \"pass\": 22, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 6,
+    "note": "1 of 6 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
+  },
+  {
+   "path": "tests/debugfont_glyphs.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
+  },
+  {
+   "path": "tests/device_front_guard.test.js",
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 12, \"pass\": 12, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 12, \"pass\": 11, \"fail\": 1, \"skipped\": 0} (turns red)"
+  },
+  {
+   "path": "tests/device_gate.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 15, \"pass\": 15, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 15, \"pass\": 15, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 2,
+    "note": "1 of 2 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
+  },
+  {
+   "path": "tests/dispatcher_enumeration.test.js",
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+  },
+  {
+   "path": "tests/extern_callbacks_scalar.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 22, \"pass\": 14, \"fail\": 0, \"skipped\": 8} -> mutated {\"tests\": 22, \"pass\": 14, \"fail\": 0, \"skipped\": 8}"
+  },
+  {
+   "path": "tests/fmath_bounds.test.js",
+   "status": "not_finished",
+   "evidence": "did not finish inside the 22 s cap used to check it, with or without the toolchain; unknown, not exempt"
+  },
+  {
+   "path": "tests/fmt_idempotent.test.js",
+   "status": "proved_silent",
+   "evidence": "proved by hand: 5 tests 5 pass 0 fail 0 skipped with the examples directory read emptied",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
+  },
+  {
+   "path": "tests/fontdraw_atlas.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 0, \"skipped\": 1}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
+  },
+  {
+   "path": "tests/fs_list_meta.test.js",
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 5, \"pass\": 3, \"fail\": 0, \"skipped\": 2} -> mutated {\"tests\": 5, \"pass\": 1, \"fail\": 2, \"skipped\": 2} (turns red)"
+  },
+  {
+   "path": "tests/game_collide.test.js",
+   "status": "not_finished",
+   "evidence": "did not finish inside the 22 s cap used to check it, with or without the toolchain; unknown, not exempt"
+  },
+  {
+   "path": "tests/gfx-backends.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+  },
+  {
+   "path": "tests/gfx_copies.test.js",
+   "status": "proved_unable",
+   "evidence": "emptied 3 collection(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 3, \"fail\": 1, \"skipped\": 0} (turns red)"
+  },
+  {
+   "path": "tests/gfx_wasm_apps.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 3, \"pass\": 0, \"fail\": 0, \"skipped\": 3} -> mutated {\"tests\": 1, \"pass\": 1, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 7,
+    "note": "1 of 7 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
+  },
+  {
+   "path": "tests/gl.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+  },
+  {
+   "path": "tests/ir.test.js",
+   "status": "proved_unable",
+   "evidence": "emptied 2 collection(s): baseline {\"tests\": 15, \"pass\": 15, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+  },
+  {
+   "path": "tests/iter_adapters.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+  },
+  {
+   "path": "tests/kitfont_coverage.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/leak_zero.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 3, \"pass\": 0, \"fail\": 0, \"skipped\": 3} -> mutated {\"tests\": 3, \"pass\": 0, \"fail\": 0, \"skipped\": 3}"
+  },
+  {
+   "path": "tests/no_network_imports.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 2 collection(s): baseline {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 4, \"pass\": 4, \"fail\": 0, \"skipped\": 0}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 2,
+    "note": "1 of 2 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
+  },
+  {
+   "path": "tests/os_args.test.js",
+   "status": "proved_silent",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 8, \"pass\": 6, \"fail\": 0, \"skipped\": 2} -> mutated {\"tests\": 8, \"pass\": 6, \"fail\": 0, \"skipped\": 2}",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 4,
+    "note": "1 of 4 for-of loops wrapped; the rest are unguarded and the count does not cover them"
+   }
+  },
+  {
+   "path": "tests/os_platform.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/package.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep",
+   "adopted": {
+    "collections_wrapped": 1,
+    "for_of_loops_in_file": 1,
+    "note": "every for-of in this file is wrapped"
+   }
+  },
+  {
+   "path": "tests/ports.test.js",
+   "status": "proved_unable",
+   "evidence": "emptied 2 collection(s): baseline {\"tests\": 3, \"pass\": 3, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 3, \"pass\": 2, \"fail\": 1, \"skipped\": 0} (turns red)"
+  },
+  {
+   "path": "tests/result_payload_safety.test.js",
+   "status": "proved_unable",
+   "evidence": "emptied 1 collection(s): baseline {\"tests\": 6, \"pass\": 6, \"fail\": 0, \"skipped\": 0} -> mutated {\"tests\": 1, \"pass\": 0, \"fail\": 1, \"skipped\": 0} (turns red)"
+  },
+  {
+   "path": "tests/runtime_includes.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/shape_corpus.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/shape_split.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+  },
+  {
+   "path": "tests/slot_collision.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+  },
+  {
+   "path": "tests/sqlite_shim_abi.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/stack_slots_native.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/std_llvm.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+  },
+  {
+   "path": "tests/stdruu_ext.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+  },
+  {
+   "path": "tests/string_hash.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/string_passthrough.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/string_return_owner.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+  },
+  {
+   "path": "tests/vec_drop.test.js",
+   "status": "not_finished",
+   "evidence": "a run did not finish inside the caps used; unknown, not exempt"
+  },
+  {
+   "path": "tests/vendor_source_lists.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/wasm_refusals.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/widget_resources.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  },
+  {
+   "path": "tests/width_cache.test.js",
+   "status": "never_attempted",
+   "evidence": "no run completed for this file in the sweep"
+  }
+ ],
+ "requirement": "Every path in this file must report a case count (or a nothingToCount exemption with a reason). A status here is what the census knows about the file, NOT an exemption: not_finished, never_attempted and no_emptyable_loop_found are unknown, and unknown is a reason to finish the run, not to skip the file.",
+ "exempt_by_rule": "A suite that is not in this file has no collection to iterate, so it has no zero-iteration pass to report. That is the rule that keeps this list at 60 instead of the tree's 578 files."
+}

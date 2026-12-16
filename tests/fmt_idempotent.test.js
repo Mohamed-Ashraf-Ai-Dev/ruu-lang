@@ -4,6 +4,7 @@ import { mkdtempSync, copyFileSync, readFileSync, writeFileSync, rmSync, readdir
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { cases, reportCases } from './helpers/cases.js';
 
 // `ruu fmt f && ruu fmt --check f` has to be clean, for every example: a formatter that is
 // not idempotent turns one run into a diff and the next run into another one.
@@ -13,7 +14,10 @@ const ruu = (args) => spawnSync(process.execPath, ['bin/ruu.js', ...args], { enc
 
 test('fmt is idempotent and --check agrees, for every example', () => {
   const exDir = join(process.cwd(), 'examples');
-  for (const name of readdirSync(exDir).filter((f) => f.endsWith('.ruu'))) {
+  // The loop's own length is the count this suite reports: an examples directory that came back empty
+  // used to make this suite pass having formatted nothing.
+  const examples = cases('fmt_idempotent', readdirSync(exDir).filter((f) => f.endsWith('.ruu')));
+  for (const name of examples) {
     const once = join(dir, `once-${name}`);
     copyFileSync(join(exDir, name), once);
     assert.equal(ruu(['fmt', once]).status, 0, `${name}: fmt runs`);
@@ -57,3 +61,4 @@ test('multi-file fmt validates all inputs before writing any of them',()=>{
  const original='fn main() {\nprint("a");\n}\n';writeFileSync(a,original);writeFileSync(b,'fn main() {print("unterminated);');
  const r=ruu(['fmt',a,b]);assert.equal(r.status,1);assert.equal(readFileSync(a,'utf8'),original);assert.ok(r.stderr.includes(b));
 });
+test.after(() => reportCases('fmt_idempotent'));

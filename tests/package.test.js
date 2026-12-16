@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, relative, sep } from 'node:path';
 import { spawnSync, spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
+import { cases, reportCases } from './helpers/cases.js';
 
 const BIN = new URL('../bin/ruu.js', import.meta.url).pathname;
 
@@ -137,7 +138,7 @@ test('an exact requirement that the package does not meet is an error, not a sub
 function treeHash(dir) {
   const parts = [];
   const walk = (d) => {
-    for (const entry of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const entry of cases('package', readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)))) {
       const full = join(d, entry.name);
       if (entry.isDirectory()) walk(full);
       else parts.push(`${relative(dir, full).split(sep).join('/')}:${readFileSync(full, 'base64')}`);
@@ -347,3 +348,4 @@ test('a file in the project tree wins over a package of the same name', () => {
   assert.equal(out.stdout.trim(), '333');
   w.done();
 });
+test.after(() => reportCases('package'));
