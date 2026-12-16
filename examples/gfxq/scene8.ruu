@@ -10,27 +10,74 @@
 // (1440x1000, the host render of this scene at main 720d831) with PIL, each over the region named,
 // so a sentence here is a measurement and not a description of the source above it.
 //
-// 1 AA EDGES + CURVES - that coverage is a fraction and not a threshold: the disc's edge carries 28
-//   distinct blends between its fill and the background and the 2px ring's edges carry 67, so a
-//   curve is drawn at sub-pixel coverage instead of as a staircase.
-// 2 GRADIENT BANDING - that a 224-level span is continuous when every row is its own draw: 217
-//   distinct colours over the ramp box, and down the column at x=800 the green channel takes 197
-//   distinct values across 220 rows with a maximum step of 1. The 16-band column beside it is the
-//   shortcut this tile exists to reject.
-// 3 ALPHA - that alpha is linear in light and not in encoded sRGB: the four bars over #000 and the
-//   four over #606060 have to land on 200*a/255 and 96+(200-96)*a/255, which is the check that
-//   caught the translucent rect blending in sRGB while the disc beside it blended in light.
-// 4 CLIP - that the clip edge is a hard column with no half-covered one: background at x=239, full
-//   fill at x=240, nothing in between, which is also the proof that a fractional clip edge cannot
-//   be expressed yet (that is the fractional-clip patch, not this scene).
-// 5 SCALE 3x - that nearest and linear magnification differ exactly where they should: the 12x12
-//   diagonal stays two-valued under nearest and becomes a coverage gradient under linear at 3x, and
-//   both are written through px_set because gfx has no scaled blit to call.
-// 6 SCALED IMAGE AT 4x - that a 1px line survives 4x magnification as a 4px band with no wobble and
-//   no row doubled twice, which is the failure a naive integer scale produces.
-// 7 SUBPIXEL TEXT - that text position resolves to 1/256 px: the same string at x + 0, 64, 128 and
-//   192/256 keeps its glyph shapes and moves by that fraction at 26px, and the text band holds 17
-//   distinct colours between the text and the background, so the glyphs are antialiased.
+// 1 AA EDGES + CURVES - that coverage is a fraction and not a threshold, counted on shapes that are
+//   alone on their canvas because the diagonals below cross both of them here: the disc's edge band
+//   (r 45.5..46.5) carries 25 distinct blends between its fill and the background and the 2px ring's
+//   two edge bands (r 43.5..46.5) carry 45, counting distinct values other than the shape's own
+//   colour, so a curve is drawn at sub-pixel coverage instead of as a staircase. An earlier sentence
+//   said 28 and 67 over a region it did not state and over shapes it could not separate from the
+//   lines crossing them; tests/edge_cases/edges.ruu draws them alone and prints 25 and 45.
+// 2 GRADIENT BANDING - that a 224-level span is continuous when every row is its own draw, counted
+//   over the box the tile draws (x 710..899, y 60..283, 190x224, distinct colours over every pixel):
+//   220 distinct colours, and down the column at x=800 the green channel takes 200 distinct values
+//   across 224 rows with a maximum step of 1, which is what "no banding" means as a number. An earlier
+//   sentence said 217 and 197 over a region it did not state; re-measured inside a stated region the
+//   numbers are 220 and 200, and tests/ramp_cases/ramp.ruu prints them. The 16-band column beside it
+//   is the shortcut this tile exists to reject.
+// 3 ALPHA - that alpha is linear in LIGHT and not in encoded sRGB, stated in the right space: over
+//   #000 the bars at a=64/128/192/255 read 106, 147, 176 and 200 on the red channel and over #606060
+//   they read 132, 159, 181 and 200, which is the linear-light interpolation encode(lin(f)*a +
+//   lin(bg)*(1-a)) to within 1/255. The encoded interpolation this tile used to name - 200*a/255 and
+//   96+(200-96)*a/255 - is wrong by up to 56/255 and is the model the gate rejects; alpha is measured
+//   in light because that is what gfx::plot blends in, and tests/alpha_cases/bars.ruu prints the eight
+//   pixels so anyone can re-read them.
+// 4 CLIP - that the clip edge is a hard column with no half-covered one, stated as two comparisons
+//   over rows 30..170: with the clip's left edge at x=240, x=239 is the background colour in all 141
+//   rows, and x=240 is identical, value for value, to the unclipped disc's centre column - so the clip
+//   removed a whole column and introduced no partial one, which is also the proof that a fractional
+//   clip edge cannot be expressed yet (that is the fractional-clip patch, not this scene).
+//   tests/clip_cases/clip.ruu prints both columns.
+// 5 SCALE 3x - that the ENGINE's two magnifications differ exactly where they should, counted over the
+//   two 36x36 blocks at (510,390) and (760,390): blit_scaled holds 2 distinct values (0 and 255) with
+//   nothing intermediate, and blit_scaled_filtered holds 8 - 0, 94, 130, 156, 178, 197, 213, 255 - with
+//   220 of the 1296 pixels neither black nor white. Those filtered values are the linear-light ones:
+//   an encoded-space interpolation of the same source gives 0, 28, 57, 85, 113, 142, 170, 255 with 212
+//   intermediate, which is what this tile showed while it carried its own sampling loop, and the
+//   difference is the 52-level-dark error the module's blend comment records. The tile calls the
+//   engine now, so it is a statement about the renderer rather than about the test's arithmetic.
+// 8 ROTATION - the first sentence rotation has ever had. A 30x30 square rotated by 0, 15, 16, 30 and
+//   45 degrees through rotate_region, counted over each 30x30 destination block at (520,560),
+//   (580,560), (760,560), (640,560) and (700,560):
+//     exactly 2 values at every non-zero angle in the NEAREST row - white and background, no blend -
+//     because a nearest rotate is aliased, and 6 values in the filtered block beside it at 45 degrees
+//     (841 white pixels against the nearest block's 925), which is the filter spending the difference on
+//     the edge;
+//     the white area NO LONGER falls - 900, 897, 905, 901, 925 - because every destination is now the
+//     rotated bounding box (30, 38, 38, 41, 43 px) and rotate_region_into refuses anything smaller. The
+//     earlier numbers, 807/805/759/755, measured a crop that is now impossible: they were the defect,
+//     not the renderer. The leading edge still descends by 0 or 1 px per row along one side (0/-1 at
+//     every angle up to 45 degrees, where tan45 = 1 px per row is the limit) and rises again where the
+//     opposite corner enters;
+//     and 15 against 16 degrees - the pair that makes this about rotation rather than about one angle
+//     - the two edge profiles differ in 8 of 38 rows and never by more than 1 px, so one degree of
+//     rotation moves the boundary by a pixel at a fifth of the rows and nowhere else. No seam, no
+//     shimmer. The 3-of-30 this sentence carried before was measured on cropped 30 px blocks; with the
+//     bounding box the boundary has more rows to move in, and the number moved with the layout.
+// 6 SCALED IMAGE AT 4x - that a 1px line survives 4x magnification by the ENGINE's blit_scaled as a
+//   4px band with no wobble and no row doubled twice, which is the failure a naive integer scale
+//   produces. Counted over the 160x80 block at (990,400): exactly 2 values, the horizontal line
+//   occupying rows 432-435 and the vertical one columns 1070-1073, four rows and four columns with
+//   nothing doubled and nothing half-covered. These numbers did not move when the tile stopped
+//   sampling by hand and started calling the engine, which is what an integer nearest scale should do.
+// 7 SUBPIXEL TEXT - that the pen's fraction reaches the rasteriser and the picture moves by it: one
+//   "H" at 26px drawn at x + 0, 64, 128 and 192/256 has an x centroid of 48.9315, 49.2155, 49.4469
+//   and 49.6915 px - 0.760 px over a requested 0.75, monotone - and a coverage mass of 287.43,
+//   287.28, 287.55 and 287.10, constant to 0.16%, so the ink is preserved while it moves. BOTH
+//   numbers are measured in LINEAR light, which is what the plot blends in: summed as raw encoded
+//   bytes the same render reports 5% of the glyph appearing and vanishing and the centroid stepping
+//   backwards at 192/256, and tile 3 is the tile that says why. The text band also holds 17 distinct
+//   colours between the text and the background, so the glyphs are antialiased. The four numbers are
+//   printed by tests/subpixel_cases/phases.ruu - run it and read them, rather than trusting this.
 //
 // TWO CANVASES, now that the seam has a surface per canvas. This scene was written when it did not:
 // the host seam had one buffer, new_canvas reallocated it, and a second canvas took the picture out
@@ -142,54 +189,44 @@ fn main() {
   gfx::line(&mut c, 241, 400, 241, 560, gfx::rgb(255, 90, 90));
   dim(&mut c, "x=240 and x=241: no half step exists", 330, 400);
 
-  // 5 SCALE 3x, nearest against linear
+  // 5 SCALE 3x, nearest against linear - THROUGH THE ENGINE
   frame(&mut c, 490, 340, 450, 300);
   label(&mut c, "5  SCALE 3x NEAREST vs LINEAR", 502, 352);
-  var px: int32 = 0;
-  while px < 12 {
-    var py: int32 = 0;
-    while py < 12 {
-      let v = src12(px, py);
-      var n: int32 = 0;
-      while n < 3 {
-        var m: int32 = 0;
-        while m < 3 {
-          gfx::px_set(&mut c, 510 + px * 3 + n, 390 + py * 3 + m, v);
-          m += 1;
-        }
-        n += 1;
-      }
-      var n2: int32 = 0;
-      while n2 < 3 {
-        var m2: int32 = 0;
-        while m2 < 3 {
-          var fx = (px as float64) + ((m2 as float64) + 0.5) / 3.0 - 0.5;
-          var fy = (py as float64) + ((n2 as float64) + 0.5) / 3.0 - 0.5;
-          if fx < 0.0 { fx = 0.0; } if fy < 0.0 { fy = 0.0; }
-          if fx > 10.0 { fx = 10.0; } if fy > 10.0 { fy = 10.0; }
-          let x0 = fx as int32; let y0 = fy as int32;
-          let tx = fx - (x0 as float64);
-          let ty = fy - (y0 as float64);
-          let p00 = src12(x0, y0); let p10 = src12(x0 + 1, y0);
-          let p01 = src12(x0, y0 + 1); let p11 = src12(x0 + 1, y0 + 1);
-          let rr = chv(p00, 24, tx, ty, p10, p01, p11);
-          let gg = chv(p00, 16, tx, ty, p10, p01, p11);
-          let bb = chv(p00, 8, tx, ty, p10, p01, p11);
-          gfx::px_set(&mut c, 760 + px * 3 + m2, 390 + py * 3 + n2, gfx::rgba(rr, gg, bb, 255));
-          m2 += 1;
-        }
-        n2 += 1;
-      }
-      py += 1;
-    }
-    px += 1;
+  // The 12x12 source, drawn once into the corner of this canvas because blit_scaled reads the canvas
+  // it writes to. The two magnifications are the engine's, not this file's: a sampling loop here
+  // would be measuring the test, which is what this tile did until the transform path landed.
+  var sx0: int32 = 0;
+  while sx0 < 12 {
+    var sy0: int32 = 0;
+    while sy0 < 12 { gfx::px_set(&mut c, 1400 + sx0, 980 + sy0, src12(sx0, sy0)); sy0 += 1; }
+    sx0 += 1;
   }
-  dim(&mut c, "nearest 3x", 510, 428);
-  dim(&mut c, "linear 3x", 760, 428);
-  dim(&mut c, "NO rotate primitive in gfx:", 502, 560);
-  dim(&mut c, "rotation cannot be shown yet", 502, 574);
+  gfx::blit_scaled(&mut c, 1400, 980, 12, 12, 510, 390, 36, 36);
+  gfx::blit_scaled_filtered(&mut c, 1400, 980, 12, 12, 760, 390, 36, 36);
+  dim(&mut c, "nearest 3x: blit_scaled", 510, 428);
+  dim(&mut c, "linear 3x: blit_scaled_filtered", 760, 428);
+  // ROTATION: a 30x30 square rotated by 0/15/16/30/45 degrees through rotate_region_into, cos/sin from
+  // this file because the rasteriser has no trig, source at (1400,880) because source and destination
+  // must not overlap. EVERY DESTINATION IS THE ROTATED BOUNDING BOX - 30, 38, 38, 41, 43 px - because a
+  // smaller one is refused now: the crop this tile used to measure is impossible, so the white area
+  // stays at 900 instead of falling to 755, and that is why these numbers differ from the earlier ones.
+  // The last block is the FILTERED path at 45 degrees beside the nearest one.
+  var ry: int32 = 880;
+  while ry < 910 {
+    var rx: int32 = 1400;
+    while rx < 1430 { gfx::px_set(&mut c, rx, ry, gfx::rgb(255, 255, 255)); rx += 1; }
+    ry += 1;
+  }
+  gfx::rotate_region_into(&mut c, 1415, 895, 30, 65536, 0, 520, 560, 30, gfx::FILTER_NEAREST);
+  gfx::rotate_region_into(&mut c, 1415, 895, 30, 63307, 16962, 556, 560, 38, gfx::FILTER_NEAREST);
+  gfx::rotate_region_into(&mut c, 1415, 895, 30, 62992, 18064, 600, 560, 38, gfx::FILTER_NEAREST);
+  gfx::rotate_region_into(&mut c, 1415, 895, 30, 56756, 32768, 644, 560, 41, gfx::FILTER_NEAREST);
+  gfx::rotate_region_into(&mut c, 1415, 895, 30, 46341, 46341, 692, 560, 43, gfx::FILTER_NEAREST);
+  gfx::rotate_region_into(&mut c, 1415, 895, 30, 46341, 46341, 742, 560, 43, gfx::FILTER_LINEAR);
+  dim(&mut c, "rotate 0/15/16/30/45 nearest, 45 filtered", 502, 610);
+  dim(&mut c, "bbox destinations: no crop, no silent corners", 502, 624);
 
-  // 6 SCALED IMAGE AT 4x
+  // 6 SCALED IMAGE AT 4x - THROUGH THE ENGINE
   frame(&mut c, 960, 340, 460, 300);
   label(&mut c, "6  SCALED IMAGE AT 4x", 972, 352);
   var sx: int32 = 0;
@@ -199,21 +236,14 @@ fn main() {
       var v = gfx::rgb(0, 0, 0);
       if sy == 8 { v = gfx::rgb(255, 255, 255); }
       if sx == 20 { v = gfx::rgb(255, 255, 255); }
-      var n: int32 = 0;
-      while n < 4 {
-        var m: int32 = 0;
-        while m < 4 {
-          gfx::px_set(&mut c, 990 + sx * 4 + m, 400 + sy * 4 + n, v);
-          m += 1;
-        }
-        n += 1;
-      }
+      gfx::px_set(&mut c, 1400 + sx, 940 + sy, v);
       sy += 1;
     }
     sx += 1;
   }
-  dim(&mut c, "1px lines at 4x nearest: square, no wobble", 972, 500);
-  dim(&mut c, "resampled by hand: no scaled-blit in gfx", 972, 514);
+  gfx::blit_scaled(&mut c, 1400, 940, 40, 20, 990, 400, 160, 80);
+  dim(&mut c, "1px lines at 4x, blit_scaled: square, no wobble", 972, 500);
+  dim(&mut c, "the engine scales; nothing is resampled by hand", 972, 514);
 
   // 7 SUBPIXEL TEXT
   frame(&mut c, 20, 660, 1400, 320);

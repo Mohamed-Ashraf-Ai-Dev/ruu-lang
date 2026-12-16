@@ -61,6 +61,26 @@ test('the compiled trap line is the interpreter line, byte for byte', () => {
   }
 });
 
+// The four streams above agree with each other, which would still hold if all four moved together.
+// This pins the text itself: file:line:col, the [bounds] tag, the index, the length, one trailing
+// newline, nothing else. A change to any character of it, in the runtime or in the interpreter, fails here.
+test('the trap text is pinned byte for byte, compiled and interpreted', () => {
+  const cases = [
+    { src: READ_OOB, where: '5:20', index: 5, length: 1 },
+    { src: WRITE_OOB, where: '5:4', index: 5, length: 1 },
+  ];
+  for (const c of cases) {
+    const expected = `p.ruu:${c.where}: runtime error [bounds] index ${c.index} out of bounds for length ${c.length}\n`;
+    const compiled = buildAndRun(c.src);
+    assert.equal(compiled.code, 1, 'compiled exit status');
+    assert.equal(compiled.stdout, '', 'nothing on stdout before the trap');
+    assert.equal(compiled.stderr, expected, 'compiled trap text');
+    const interp = interpreted(c.src);
+    assert.equal(interp.code, 1, 'interpreted exit status');
+    assert.equal(interp.stderr, expected, 'interpreted trap text');
+  }
+});
+
 test('an index inside the bounds reads and writes without a trap', () => {
   const r = buildAndRun('fn main() {\n  var v: Vec<int64> = Vec::new();\n  v.push(1);\n  v[0 as uint64] = 7;\n  print(to_string(v[0 as uint64]));\n}\n');
   assert.equal(r.code, 0, r.stderr);
