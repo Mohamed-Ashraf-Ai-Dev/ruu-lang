@@ -63,6 +63,20 @@
 //     rotation moves the boundary by a pixel at a fifth of the rows and nowhere else. No seam, no
 //     shimmer. The 3-of-30 this sentence carried before was measured on cropped 30 px blocks; with the
 //     bounding box the boundary has more rows to move in, and the number moved with the layout.
+//   AND THE NEAREST ROW IS GRADED PER PIXEL, because "exactly 2 values at every non-zero angle" is true of a
+//   TRUNCATING sampler too - and so are the white areas, since a rotated square shifted half a pixel has the
+//   same area. tests/rotate_nearest/main.ruu rotates a 30x30 source with a distinct value in every cell at 0,
+//   15, 16, 30 and 45 degrees and prints every destination pixel of each block (1849 per angle); the reference
+//   is computed from the geometry alone - destination centre, rotate back, the source cell it lands in - so
+//   the claim is "each destination pixel is the source cell its centre maps back to", which a truncating
+//   sampler cannot satisfy. It did not: until 17 Dec 2026 the nearest path took the FLOOR of the fixed-point
+//   coordinate, and at 15 degrees 703 of 1849 destination pixels took a different source cell than the nearest
+//   neighbour - a systematic half-pixel shift of the whole rotated image, invisible to the value count. It
+//   rounds now: 0 differing at 0, 15 and 16 degrees, 4 and 6 left at 30 and 45 where the coordinate is an
+//   exact tie at the block's extreme corner.
+//   WHAT WOULD HAVE TO CHANGE: that difference count. A sampler that went back to truncating reads 703 at 15
+//   degrees; the rounding fix also moved this scene's checksum from 2975590746 to 3931744512, which is the
+//   other half of the evidence that it reached the picture.
 // 6 SCALED IMAGE AT 4x - that a 1px line survives 4x magnification by the ENGINE's blit_scaled as a
 //   4px band with no wobble and no row doubled twice, which is the failure a naive integer scale
 //   produces. Counted over the 160x80 block at (990,400): exactly 2 values, the horizontal line
