@@ -17,46 +17,20 @@
 // subset, mirror pairs swapped where the level is odd, default ignorables hidden after
 // shaping (zero advance, no ink; joining already happened inside GSUB). Arabic runs
 // shape through the GSUB port (gsub.ruu); Latin runs keep the ligature walk.
+import unicode;
 import ttf;
 import arabic_data;
 import liga_data;
 import gsub;
 import bidi;
 
-fn byte_at(b: bytes, i: int64) -> int64 {
-  match binary::get(b, i as uint64) {
-    Ok(x) => { return x as int64; }
-    Err(e) => { return 0; }
-  }
-}
 
 // Decode a UTF-8 string into codepoints.
+// ONE UTF-8 DECODER IN THE TREE: unicode::code_points is the implementation, and this is a wrapper
+// over it. The same nineteen lines existed in five modules - unicode, kittext, arabic, bidi and this
+// one - which is five decoders that must agree with nothing checking that they do.
 pub fn codepoints(s: string) -> Vec<int64> {
-  let b = binary::from_utf8(s);
-  var out: Vec<int64> = Vec::new();
-  var i: int64 = 0;
-  let n = binary::len(b) as int64;
-  while i < n {
-    let b0 = byte_at(b, i);
-    if b0 < 128 {
-      out.push(b0);
-      i += 1;
-    } else {
-      if b0 < 224 {
-        out.push((b0 - 192) * 64 + byte_at(b, i + 1) - 128);
-        i += 2;
-      } else {
-        if b0 < 240 {
-          out.push((b0 - 224) * 4096 + (byte_at(b, i + 1) - 128) * 64 + byte_at(b, i + 2) - 128);
-          i += 3;
-        } else {
-          out.push((b0 - 240) * 262144 + (byte_at(b, i + 1) - 128) * 4096 + (byte_at(b, i + 2) - 128) * 64 + byte_at(b, i + 3) - 128);
-          i += 4;
-        }
-      }
-    }
-  }
-  return out;
+  return unicode::code_points(s);
 }
 
 pub fn is_mark(cp: int64) -> bool {
