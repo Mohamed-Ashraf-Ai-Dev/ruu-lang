@@ -2079,6 +2079,14 @@ function tempAggFieldFrees(g, tyName, depth = 0) {
   info.fields.forEach((field, index) => {
     const t = field.ty;
     if (!t) return;
+    // A VEC FIELD IS SHARED WITH THE COPY AND MUST NOT BE FREED HERE. isVecTy is
+    // `t.k === 'named' && parseInstanceName(t.name).base === 'Vec'`, so a Vec field reaches the
+    // nested-struct branch below and looks exactly like one - and a shallow clone does NOT copy it
+    // (copies(t) = isAggType(t) && (deep || !isVecTy(t))), so freeing the source's Vec block frees
+    // the block the copy in the slot now points at. That is what #352's second form did to
+    // ttfpath::cff_new_st: `Path { xs: Vec::new(), ... }` had its four Vec blocks freed under a
+    // clone that kept all four pointers, and the program segfaulted on the next push.
+    if (isVecTy(t)) return;
     // An array of scalars is one block of its own, allocated where the value was built.
     if (t.k === 'array' && t.elem && (t.elem.k === 'prim' || t.elem.k === 'enum')) { out.push({ index, kind: 'struct' }); return; }
     // A nested struct is copied recursively by the shallow clone, so the copy has its own blocks
