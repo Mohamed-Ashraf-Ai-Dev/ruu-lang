@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// fontmetrics: the numbers a line of text has, in pixels and in fixed point, over a face.
+//
+// This is the measuring half of font:: split out for the modules that cannot take the drawing half:
+// font:: imports gfx for its Canvas, and a module like kittext has to measure without pulling a
+// framebuffer into a layout-only program. So the measurement lives here, in one place, and both
+// font:: and the kit call these - not two implementations of "how wide is this string", which is the
+// defect class this whole series is about.
+//
+// Both units, with the unit in the name:
+//   *_px    pixels. This is what a caller laying out a screen wants.
+//   *_fp    fixed point, 1/256 px, the layout layer's own unit. A fallback chain or a glyph atlas
+//           needs the remainder; a box does not.
+// The conversion between them is here and nowhere else.
+import ttf;
+import shape;
+
+pub const FP: int64 = 256;
+
+pub fn px_to_fp(px: int64) -> int64 { return px * FP; }
+pub fn fp_to_px(v: int64) -> int64 { return v / FP; }
+
+// Width of an LTR line, in pixels.
+pub fn measure_ltr_px(f: &ttf::Font, s: string, px: int64) -> int64 { return shape::measure_ltr_px(f, s, px); }
+
+// Width of an RTL line, in pixels.
+pub fn measure_rtl_px(f: &ttf::Font, s: string, px: int64) -> int64 { return shape::measure_rtl_px(f, s, px); }
+
+// Width of an LTR line, in fixed point.
+pub fn measure_ltr_fp(f: &ttf::Font, s: string, px: int64) -> int64 { return shape::measure_ltr(f, s, px); }
+
+// Width of an RTL line, in fixed point.
+pub fn measure_rtl_fp(f: &ttf::Font, s: string, px: int64) -> int64 { return shape::measure_rtl(f, s, px); }
+
+pub fn wrap_ltr_px(f: &ttf::Font, s: string, px: int64, max_w: int64) -> Vec<string> { return shape::wrap_ltr_px(f, s, px, max_w); }
+pub fn wrap_ltr_fp(f: &ttf::Font, s: string, px: int64, max_w_fp: int64) -> Vec<string> { return shape::wrap_ltr(f, s, px, max_w_fp); }
+pub fn wrap_rtl_px(f: &ttf::Font, s: string, px: int64, max_w: int64) -> Vec<string> { return shape::wrap_rtl_px(f, s, px, max_w); }
+
+pub fn line_h(f: &ttf::Font, px: int64) -> int64 { return ttf::line_px(f, px); }
+pub fn ascent(f: &ttf::Font, px: int64) -> int64 { return ttf::ascent_px(f, px); }
+pub fn descent(f: &ttf::Font, px: int64) -> int64 { return ttf::descent_px(f, px); }
+pub fn cap(f: &ttf::Font, px: int64) -> int64 { return ttf::cap_px(f, px); }
