@@ -20,7 +20,12 @@ import { spawnSync } from 'node:child_process';
 // with any coverage change, so the lines shift with them. The layout was re-judged against HarfBuzz
 // first, at 12, 16, 24 and 64 px, 0 of 1821 positions differ (tools/arabic_hb_px.py), and the
 // reference was regenerated from HarfBuzz for the new font before the baseline moved.
-const GOLDEN_SHA256 = '091553e6f9b6da650c0af373314c8f993eac27f84562984975e8cb9f4124c111';
+// The pinned output of the whole corpus. It moves only together with corpus_data.ruu and
+// hb_reference_64px.txt, and only after the new string has been checked against HarfBuzz by
+// tests/shape_corpus.test.js on all three backends.
+// 361 strings: the first 360 lines hash to the previous value 091553e6...c111 unchanged, so the
+// 361st string was APPENDED and nothing else moved.
+const GOLDEN_SHA256 = '57b9b4e547cfae635800773f283163d6ddbafb18ea924428f9e76f9508765b88';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');

@@ -33,5 +33,6 @@ test('gfxtext: no face is the bitmap path, a loaded face is the shaper', { skip:
   assert.match(out, /loaded true/, out);
   assert.match(out, /shaped_equal true/, out);          // the shaped line is shapedraw::draw_rtl itself
   assert.match(out, /shaped_differs_from_bitmap true/, out);   // and it really shaped
-  assert.match(out, /ltr_still_bitmap true/, out);      // a loaded face changes the RTL line and nothing else
+  assert.match(out, /ltr_shaped true/, out);            // a loaded face shapes LTR too
+  assert.match(out, /ltr_matches_draw true/, out);      // and it is the same draw font:: does at that box
 });

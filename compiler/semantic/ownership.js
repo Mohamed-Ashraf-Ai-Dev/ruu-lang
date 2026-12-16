@@ -173,6 +173,10 @@ export class Ownership {
     // Bindings that name the referent of a reference parameter: the parameters themselves, and any
     // local that copied one. A method that writes through one of these stores into the caller.
     this.referentAliases = new Set();
+    // Bindings that hold a borrow of THIS frame: a container built here that a borrow was pushed
+    // into. It is legal while the frame lives and illegal the moment it is returned, because the
+    // caller would hold a reference to a parameter that dies with the call.
+    this.frameHolding = new Set();
     this.refValues = new WeakMap();
     // A block expression whose value is a reference to a value the block declared: `{ let b = ...; &b }`.
     this.danglingValues = new WeakMap();
@@ -260,6 +264,23 @@ export class Ownership {
     if (!binding) return null;
     if (binding.isParam && binding.isRef) return root.segments[0];
     return this.referentAliases.has(binding) ? root.segments[0] : null;
+  }
+
+  // The binding object a place names, for a receiver this frame owns: `v` in `v.push(...)`, and the
+  // same binding through a field or an element. Null when the place is not a plain local.
+  paramRoot(e) {
+    let root = e;
+    for (;;) {
+      if (!root) return null;
+      if (root.type === 'Paren') { root = root.expr; continue; }
+      if (root.type === 'Field' || root.type === 'Index') { root = root.object; continue; }
+      if (root.type === 'Unary' && root.op === '*') { root = root.operand; continue; }
+      break;
+    }
+    if (root.type !== 'Path' || root.segments.length !== 1) return null;
+    const binding = this.locals.get(root.segments[0]);
+    if (!binding || binding.isParam || binding.isGlobal) return null;
+    return binding;
   }
 
   // The origin of a reference argument that borrows this frame - a local, a by-value parameter or a
@@ -683,6 +704,10 @@ export class Ownership {
         if (s.value) {
           this.expr(s.value, true);
           this.returnBorrow(s.value);
+          // A container this frame built that holds a borrow of the frame cannot leave it: the caller
+          // would hold a reference to a parameter that dies with the call. Reading it in the same
+          // frame stays legal, which is why the refusal is here and not at the store.
+          this.returnFrameContainer(s.value);
         }
         this.state.borrows = [];
         this.state.diverged = true;
@@ -932,6 +957,33 @@ export class Ownership {
       if (binding) return new Set([{place:e.segments[0], node:at, isParam:binding.isParam}]);
     }
     return new Set([{place:'<temporary>', node:at, temporary:true}]);
+  }
+
+  // `var v: Vec<&P> = Vec::new(); v.push(&p); return v;` - the callee's own container carrying a
+  // borrow of a parameter out of the frame. Accepted until now, and on llvm the caller's read of it
+  // segfaulted (exit 139) while the interpreter printed a value.
+  returnFrameContainer(e) {
+    let root = e;
+    for (;;) {
+      if (!root) return;
+      if (root.type === 'Paren') { root = root.expr; continue; }
+      if (root.type === 'Field' || root.type === 'Index') {
+        // An ELEMENT of the container returned as a reference is the same escape as the container
+        // itself. A projection that yields a value - `return v[0].n` - reads and returns an int64,
+        // which is legal on both backends and is the shape the by-value clone fix exists to make
+        // cheap, so the element walk only runs when the function returns a reference.
+        if (!this.retType || this.retType.k !== 'ref') return;
+        root = root.object;
+        continue;
+      }
+      break;
+    }
+    if (root.type !== 'Path' || root.segments.length !== 1) return;
+    const binding = this.locals.get(root.segments[0]);
+    if (!binding || !this.frameHolding.has(binding)) return;
+    this.report('E0703',
+      `cannot return '${root.segments[0]}': it holds a borrow of a value this call owns, so it would outlive the frame that owns that value`,
+      e);
   }
 
   returnBorrow(value) {
@@ -1273,6 +1325,17 @@ export class Ownership {
         for (const a of e.args) {
           const origin = this.frameBorrow(a);
           if (origin) this.report('E0703', `cannot store a borrow of '${origin.place}' through '${reached}': the borrow belongs to this call and the place it is stored in outlives the call`, a);
+        }
+      }
+      // The same store into a container THIS frame owns. Legal while the frame lives - the container
+      // dies with it - and illegal the moment the container is returned, which is what returnSite()
+      // refuses. Recorded here because this is the only place that knows a borrow went in.
+      if (mode === 'refmut' && !reached) {
+        const holder = this.paramRoot(c.object);
+        if (holder) {
+          for (const a of e.args) {
+            if (this.frameBorrow(a)) { this.frameHolding.add(holder); break; }
+          }
         }
       }
       if (mode === 'value') this.expr(c.object, true);

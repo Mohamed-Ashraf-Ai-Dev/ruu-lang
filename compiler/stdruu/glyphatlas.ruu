@@ -27,6 +27,7 @@
 //
 // Cost reporting is part of the API (stats) because a cache that cannot say what it holds cannot be
 // argued about: glyphs baked, layouts held, bytes, and the last draw split into layout and raster.
+import font;
 import gfx;
 import comp;
 import ttf;
@@ -489,10 +490,10 @@ fn layout_of(a: &mut Atlas, s: string, px: int64, rtl: bool) -> (int64, int64, i
   var width: int64 = 0;
   if rtl {
     triples = shape::layout_rtl(&a.font, s, 0, 0, px);
-    width = shape::measure_rtl(&a.font, s, px);
+    width = font::measure_face_right_fp(&a.font, s, px);
   } else {
     triples = shape::layout_ltr(&a.font, s, 0, 0, px);
-    width = shape::measure_ltr(&a.font, s, px);
+    width = font::measure_face_fp(&a.font, s, px);
   }
   let start = a.lflat.len() as int64;
   var i: uint64 = 0;

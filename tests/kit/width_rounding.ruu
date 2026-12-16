@@ -1,0 +1,57 @@
+// Two width numbers for the same line, and the rule that separates them.
+//
+// kittext::measure is a LAYOUT width and rounds up; font::measure is a DRAWING measurement and
+// rounds to nearest. They differ by one pixel exactly when the shaped width has a half-pixel in it,
+// so this program hunts for a string and size where the fixed-point width is N + 128/256 and prints
+// all three numbers. If no such pair is found it says so, and the test fails rather than passing on
+// an input that never reaches the boundary.
+import font;
+import kittext;
+import ttf;
+import font_plex;
+import font_data;
+
+fn face_bytes(chunks: Vec<string>) -> bytes {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return d; }
+    Err(e) => { return binary::zero(0); }
+  }
+}
+
+fn main() {
+  let plex_bytes = face_bytes(font_plex::font_b64());
+  let f = ttf::parse(plex_bytes);
+  let fr = ttf::parse(face_bytes(font_data::font_b64()));
+  let as_font = match font::from_bytes(plex_bytes) { Ok(x) => { x } Err(e) => { font::empty() } };
+  var samples: Vec<string> = Vec::new();
+  samples.push("ii"); samples.push("Wi"); samples.push("Hello"); samples.push("Revenue");
+  samples.push("abc"); samples.push("mw"); samples.push("1"); samples.push("dictionary");
+  samples.push("the quick brown fox");
+  var found = false;
+  var s = "";
+  var px: int64 = 0;
+  var wfp: int64 = 0;
+  var pi: uint64 = 0;
+  while pi < samples.len() && !found {
+    var sz: int64 = 9;
+    while sz <= 48 && !found {
+      let w = font::measure_face_fp(&f, samples[pi], sz);
+      if w % 256 == 128 {
+        found = true; s = samples[pi]; px = sz; wfp = w;
+      }
+      sz += 1;
+    }
+    pi += 1;
+  }
+  print("found " + to_string(found));
+  if !found { return; }
+  print("sample " + s);
+  print("px " + to_string(px));
+  print("fp " + to_string(wfp));
+  print("draw_px " + to_string(font::measure_face(&f, s, px)));
+  let m = kittext::shaped_metrics(f, fr, px, font::line_h(&as_font, px));
+  print("layout_px " + to_string(kittext::measure(&m, s)));
+}
