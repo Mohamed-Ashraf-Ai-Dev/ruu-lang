@@ -505,3 +505,34 @@ pub fn draw_paragraph_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right
     i += 1;
   }
 }
+
+// ---- pixels: draw calls whose arguments are pixels -------------------------------------
+// The draw functions above take fixed-point (1/256 px) coordinates, because that is what the
+// layout returns and a glyph origin is fractional. These take pixels and convert once, here, so a
+// caller never multiplies by 256 by hand and never forgets to.
+pub fn draw_ltr_px(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
+  draw_ltr(c, f, s, shape::px_to_fp(x_left), shape::px_to_fp(y_base), px, color);
+}
+
+pub fn draw_rtl_px(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
+  draw_rtl(c, f, s, shape::px_to_fp(x_right), shape::px_to_fp(y_base), px, color);
+}
+
+// A wrapped LTR paragraph, with the line budget and the baseline in pixels.
+pub fn draw_paragraph_ltr_px(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, max_w_px: int64, px: int64, line_h: int64, color: uint32) {
+  let lines = shape::wrap_ltr_px(f, s, px, max_w_px);
+  var i: int64 = 0;
+  while i < lines.len() as int64 {
+    draw_ltr_px(c, f, lines[i as uint64], x_left, y_base + i * line_h, px, color);
+    i += 1;
+  }
+}
+
+pub fn draw_paragraph_rtl_px(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, max_w_px: int64, px: int64, line_h: int64, color: uint32) {
+  let lines = shape::wrap_rtl_px(f, s, px, max_w_px);
+  var i: int64 = 0;
+  while i < lines.len() as int64 {
+    draw_rtl_px(c, f, lines[i as uint64], x_right, y_base + i * line_h, px, color);
+    i += 1;
+  }
+}

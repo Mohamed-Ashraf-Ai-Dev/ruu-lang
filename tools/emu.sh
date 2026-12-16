@@ -544,22 +544,31 @@ wrapper_log() { # <pkg>
 # SHAPED ARABIC ON THE DEVICE, THROUGH THE ORDINARY TEXT CALL. The shaped path has been proven on a
 # host and in pixels on the kit's own surface; nothing has proven it reaches a screen on a device
 # through the call an app actually makes. examples/android-arabic draws one word with gfxtext::text
-# (the same call an app that never loads a font makes) and prints eleven lines, frozen in its source
-# as a contract: the shaped and bitmap canvas checksums, whether they differ, the shaped checksum
-# again on a fresh canvas, whether gfxtext::text equals shapedraw::draw_rtl at the same box and
-# anchor, and the per-draw cost of each path as batch averages.
+# (the same call an app that never loads a font makes) and prints its lines, frozen in its source as
+# a contract: the shaped and bitmap canvas checksums, whether they differ, the shaped checksum again
+# on a fresh canvas, whether gfxtext::text equals font::draw_right at the same box and anchor, how far
+# that pixel anchor is from the fixed-point one (it is not zero, and the fraction is the point), and
+# the per-draw cost of each path as batch averages.
 #
-# This pass asserts the four things that would otherwise only be printed: both checksums are there,
-# they differ (or nothing was shaped and the run means nothing), the shaped checksum is stable across
-# two draws, and the dispatch is the shaper's own call. The timings are copied into the log rather
-# than asserted - they are a measurement, and a measurement is not a pass condition.
+# This pass asserts what would otherwise only be printed: both checksums are there, they differ (or
+# nothing was shaped and the run means nothing), the shaped checksum is stable across two draws, the
+# dispatch IS font::draw_right at the same box AND is not the left-anchored draw at that box (a pair,
+# because an equality alone cannot show that it could tell the two apart), and the pixel width is the
+# floor of the fixed-point width, which is a bracket that goes red on 1/256 px of drift in either
+# direction. It no longer asserts that the dispatch equals shapedraw::draw_rtl bit for bit:
+# font:: draws in pixels, so a line whose width carries a fraction lands on a different pixel by
+# design (255/256 px for this word at this size). The timings are copied into the log rather than
+# asserted - they are a measurement, and a measurement is not a pass condition.
 arabic_assertions() { # <assert log> - prints one line per assertion the capture fails
   local f=$1
   grep -qE '^shaped_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed shaped_checksum - nothing was shaped"
   grep -qE '^bitmap_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed bitmap_checksum - the comparison has no other side"
   grep -qx 'checksums_differ true' "$f" || echo "::error::arabic: the shaped canvas is the bitmap canvas, so the shaped path did not run"
   grep -qx 'checksum_stable true' "$f" || echo "::error::arabic: the shaped checksum moved between two draws of the same word"
-  grep -qx 'dispatch_equals_draw_rtl true' "$f" || echo "::error::arabic: gfxtext::text is not shapedraw::draw_rtl at the same box, anchor and px"
+  grep -qE '^draw_rtl_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed draw_rtl_checksum - the fixed-point reference draw is missing"
+  grep -qx 'dispatch_equals_font_draw_right true' "$f" || echo "::error::arabic: gfxtext::text is not font::draw_right at the same box, anchor and px - the dispatch is on another draw path, or bidi sent this word down the left-anchored branch"
+  grep -qx 'dispatch_control_differs true' "$f" || echo "::error::arabic: the left-anchored draw at the same box produced the dispatch's own pixels - the comparison cannot tell draw from draw_right, so the equality above proves nothing"
+  grep -qx 'dispatch_anchor_is_floor true' "$f" || echo "::error::arabic: the pixel width is not the floor of the fixed-point width - the rounding rule moved by at least 1/256 px"
 }
 
 arabic_stage() {
@@ -602,23 +611,48 @@ arabic_stage() {
     bad=1
   fi
   # NEGATIVE CONTROL: the reader must go red on a capture that lacks the line, or a green here would
-  # prove nothing. Two copies of the real assert log, each with one line deleted, through the same
-  # reader the stage just used, and the expected message is required from each.
+  # prove nothing. Five copies of the real assert log with one line deleted each, and two with a line
+  # present and FALSE, go through the same reader the stage just used, and the expected message is
+  # required from each.
+  #
+  # THE OUTPUT IS CAPTURED, NOT PIPED, and that is the fix for the first device run. This used to be
+  # `arabic_assertions file | grep -q message`: grep -q exits at the first match, the reader's next
+  # echo gets SIGPIPE, and with `set -o pipefail` the pipeline reports 141 even though the reader
+  # reported exactly the right thing - so both controls printed CONTROL FAILED while the instrument
+  # was working, and the stage said its own green meant nothing. A control that cannot pass is as
+  # useless as one that cannot fail.
+  control_check() { # <label> <mutated capture> <substring the reader must print>
+    local label=$1 file=$2 want=$3 out
+    out=$(arabic_assertions "$file")
+    case "$out" in
+      *"$want"*) echo "control ok: the reader reported $label" ;;
+      *) echo "CONTROL FAILED: the reader did not notice $label (expected '$want'); the reader said: ${out:-<nothing>}" ;;
+    esac
+  }
   grep -vE '^shaped_checksum [0-9]+' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-shaped.log"
   grep -vx 'checksums_differ true' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-differ.log"
+  grep -vx 'dispatch_equals_font_draw_right true' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-dispatch.log"
+  grep -vx 'dispatch_control_differs true' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-control.log"
+  grep -vx 'dispatch_anchor_is_floor true' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-floor.log"
+  # The value controls: the line present and FALSE. A reader that only checked for the line's existence
+  # would pass these, and that is the shape this whole item exists to remove.
+  sed 's/^dispatch_equals_font_draw_right true$/dispatch_equals_font_draw_right false/' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-dispatch-false.log"
+  sed 's/^dispatch_anchor_is_floor true$/dispatch_anchor_is_floor false/' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-floor-false.log"
   {
     echo "== control 1: the shaped_checksum line deleted from the capture"
-    if arabic_assertions "$SHOTS/arabic-control-no-shaped.log" | grep -q 'never printed shaped_checksum'; then
-      echo "control 1 ok: the reader reported the missing shaped_checksum"
-    else
-      echo "CONTROL FAILED: the reader did not notice a missing shaped_checksum"
-    fi
+    control_check "a missing shaped_checksum" "$SHOTS/arabic-control-no-shaped.log" 'never printed shaped_checksum'
     echo "== control 2: the checksums_differ true line deleted from the capture"
-    if arabic_assertions "$SHOTS/arabic-control-no-differ.log" | grep -q 'the shaped canvas is the bitmap canvas'; then
-      echo "control 2 ok: the reader reported the missing checksums_differ true"
-    else
-      echo "CONTROL FAILED: the reader did not notice a missing checksums_differ true"
-    fi
+    control_check "a missing checksums_differ true" "$SHOTS/arabic-control-no-differ.log" 'the shaped canvas is the bitmap canvas'
+    echo "== control 3: the dispatch_equals_font_draw_right line deleted from the capture"
+    control_check "a missing dispatch_equals_font_draw_right" "$SHOTS/arabic-control-no-dispatch.log" 'is not font::draw_right'
+    echo "== control 4: the dispatch_control_differs line deleted from the capture"
+    control_check "a missing dispatch_control_differs" "$SHOTS/arabic-control-no-control.log" 'cannot tell draw from draw_right'
+    echo "== control 5: the dispatch_anchor_is_floor line deleted from the capture"
+    control_check "a missing dispatch_anchor_is_floor" "$SHOTS/arabic-control-no-floor.log" 'is not the floor of the fixed-point width'
+    echo "== control 6: dispatch_equals_font_draw_right present and FALSE"
+    control_check "a false dispatch_equals_font_draw_right" "$SHOTS/arabic-control-dispatch-false.log" 'is not font::draw_right'
+    echo "== control 7: dispatch_anchor_is_floor present and FALSE"
+    control_check "a false dispatch_anchor_is_floor" "$SHOTS/arabic-control-floor-false.log" 'is not the floor of the fixed-point width'
   } > "$SHOTS/arabic-control.log" 2>&1
   tee -a "$SHOTS/taps.txt" < "$SHOTS/arabic-control.log"
   if grep -q 'CONTROL FAILED' "$SHOTS/arabic-control.log"; then
