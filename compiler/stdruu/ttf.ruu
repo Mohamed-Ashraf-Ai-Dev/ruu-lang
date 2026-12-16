@@ -278,11 +278,36 @@ pub fn rdiv(a: int64, b: int64) -> int64 {
 // One glyph's resolved outline in font units: every contour's points in order, the on-curve
 // flag per point, and the last point index of every contour. Composites are resolved by
 // recursion, so a caller never sees a component list.
+// One glyph's outline: xs, ys and on are parallel BY INDEX, and ends holds the last index of each contour.
+// Private, because the path builder walks the contour ends and indexes the point lists by them, so a caller
+// that could hand over three lists of different lengths would make it read past the end. glyph_points is
+// the only builder; ttfpath reads the points through the accessors below. A whole-struct copy is
+// `var o = p; o.x = i; return o;`.
 pub struct GlyphPts {
-  pub xs: Vec<int64>,
-  pub ys: Vec<int64>,
-  pub on: Vec<int64>,
-  pub ends: Vec<int64>,
+  xs: Vec<int64>,
+  ys: Vec<int64>,
+  on: Vec<int64>,
+  ends: Vec<int64>,
+}
+
+// Read access for the module that turns points into a path.
+pub fn pts_len(p: &GlyphPts) -> int64 { return p.xs.len() as int64; }
+pub fn pts_x(p: &GlyphPts, i: int64) -> int64 { return p.xs[i as uint64]; }
+pub fn pts_y(p: &GlyphPts, i: int64) -> int64 { return p.ys[i as uint64]; }
+pub fn pts_on(p: &GlyphPts, i: int64) -> int64 { return p.on[i as uint64]; }
+pub fn pts_end(p: &GlyphPts, c: int64) -> int64 { return p.ends[c as uint64]; }
+pub fn pts_contours(p: &GlyphPts) -> int64 { return p.ends.len() as int64; }
+
+// True when the point lists agree and every contour end is an index into them. Test-time and debug-time
+// only: the outline path is hot and the private field is the production guarantee.
+pub fn glyph_pts_consistent(p: &GlyphPts) -> bool {
+  if p.xs.len() != p.ys.len() || p.xs.len() != p.on.len() { return false; }
+  var i: uint64 = 0;
+  while i < p.ends.len() {
+    if p.ends[i] < 0 || p.ends[i] >= p.xs.len() as int64 { return false; }
+    i += 1;
+  }
+  return true;
 }
 
 fn empty_pts() -> GlyphPts {
