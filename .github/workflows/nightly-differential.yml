@@ -64,6 +64,18 @@ jobs:
           zig version
           test "$(zig version)" = "$ZIG_VERSION"
 
+      # A harness that is not in the tree cannot run a program, and the step below must not be the
+      # thing that discovers it: before this existed, a missing tools/indep/run.mjs exited 1 and the
+      # mapper below called that "a finding: a divergence, a build failure, a hang" - so a workflow
+      # that never started read as a compiler that produced wrong code. Checked here, named here.
+      - name: The harness is in this tree
+        run: |
+          set -euo pipefail
+          if [ ! -f tools/indep/run.mjs ]; then
+            echo "::error file=.github/workflows/nightly-differential.yml::WORKFLOW ERROR, not a finding: tools/indep/run.mjs is not in this tree, so this job cannot run a single program and nothing about the compiler has been measured. Land the harness or point this step at where it lives."
+            exit 3
+          fi
+
       - name: Differential over a fresh corpus
         id: diff
         run: |
@@ -79,13 +91,12 @@ jobs:
           rc=${PIPESTATUS[0]}
           set -e
           echo "exit=$rc" | tee -a "$GITHUB_STEP_SUMMARY"
-          case "$rc" in
-            0) ;;
-            1) echo "::error::a finding: a divergence, a build failure, a hang, non-determinism or an invalid program. The FINDING lines above name the backend, the seed and both values." ;;
-            2) echo "::error::exit 2 is the harness, not the compiler: a coverage SHORTFALL, a STALE-KNOWN entry, or a unit dropped while generating. Read the SHORTFALL or STALE-KNOWN line." ;;
-            *) echo "::error::the runner did not finish: exit $rc" ;;
-          esac
-          exit "$rc"
+          # The verdict is a script so it can be tested: a harness that will not load is a WORKFLOW
+          # ERROR (exit 3) and never a finding, and only a run whose log carries the harness's own
+          # summary line - "N programs (seeds A..B) x backends ..." - may report a divergence, a build
+          # failure, a hang, non-determinism or an invalid program.
+          bash tools/nightly-verdict.sh indep-nightly.log "$rc" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
 
       - name: Keep the findings
         if: always()
