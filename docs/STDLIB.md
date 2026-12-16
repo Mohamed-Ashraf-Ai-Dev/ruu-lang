@@ -133,6 +133,23 @@ fn main() {
 The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrowed `v` and
 `sort_int` worked on a clone, so `v` is unchanged.
 
+## Before you build a module, check whether it is already here
+
+Two of the three items in the breadth plan - regex and deflate - turned out to be on main already
+when the work started, and the window that found that built the one thing that was actually missing
+(image encode) instead of three things twice. The check is a minute and it is the difference between
+a wave and a duplicate:
+
+    ls compiler/stdruu | grep -i re        # a bundled Ruu module has a file here
+    grep -n "'img::" std/signatures.js     # a native has a signature entry here
+    git log --oneline -3 -- compiler/stdruu/regex.ruu
+
+Measured on `07001bd5`, so the next window starts from facts and not from the plan: `regex`
+(`compiler/stdruu/regex.ruu` over vendored PCRE2, `tests/regex.test.js`), `zip` (`compiler/stdruu/zip.ruu`
+over vendored miniz: gzip, zlib, deflate, inflate and zip archives), and `img::` decode and encode
+(vendored stb_image and stb_image_write, llvm only). What this page does not have a section for is
+what is not here yet.
+
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
@@ -629,8 +646,35 @@ rectangle of a `Vec<uint32>` of `r<<24|g<<16|b<<8|a` pixels (the path `comp::bli
 per sprite instead of one per pixel, through the same row blend, with the clip arithmetic left in Ruu),
 `img::blit_rect_scaled(px, w, h, dw, dh, c0, r0, cols, rows, x, y)` does the same for a
 nearest-neighbour scaled draw (source column `(c * w) / dw`, the rule `img::blit` uses), and
-`img::free(h)` releases the pixels. Decoding is native (vendored
-stb_image) and only the llvm backend has it: the interpreter and the js backend trap with
+`img::free(h)` releases the pixels.
+
+The encode half is the same handle table: `img::create(w, h)` answers a blank handle (transparent
+black, 0 on a bad size), `img::set_px(h, x, y, rgba)` writes one pixel packed in the order `img::px`
+returns it (1, or 0 outside the image), and `img::encode_png(h)` answers `Ok(bytes)` of PNG, or
+`Err('img::bad_handle')` for a handle that is not live. A handle from `create` and a handle from
+`decode` are interchangeable, so an image read from a file can be re-encoded after editing it.
+
+```ruu check
+fn main() {
+  let h = img::create(2, 2);
+  if h <= 0 { return; }
+  img::set_px(h, 0, 0, 0xFF0000FF);
+  img::set_px(h, 1, 1, 0xFFFFFFFF);
+  match img::encode_png(h) {
+    Ok(png) => { print(to_string(binary::len(png))); }
+    Err(e) => { print(e.code); }
+  }
+  img::free(h);
+}
+```
+
+Encoding is native (vendored stb_image_write) on the same terms as decoding, and `tests/img_encode.test.js`
+runs the round trip on llvm: a 2x2 image built pixel by pixel encodes to a 78-byte PNG that `img::decode`
+reads back with all four pixels unchanged. The test asserts the round trip and a floor on the length, not
+the bytes: stb_image_write's stream is its own business, and pinning it would pin the encoder rather than
+this module's contract.
+
+Decoding and encoding are native (vendored stb_image and stb_image_write) and only the llvm backend has them: the interpreter and the js backend trap with
 `img::unsupported_backend`, and the wasm backend refuses the call at build time with a located
 `E-BACKEND` naming it (a wasm module cannot call a native archive). A handle left unclosed is the
 E-A120 audit warning.

@@ -49,6 +49,16 @@ fail where they assert a build (docs/STABILITY.md); with one, the whole suite pa
   backend refusal, and so on. A new check gets a code, a message and a test.
 - **No dependencies.** `package.json` has no `dependencies` or `devDependencies`, and adding
   one needs a conversation first.
+- **A change to the runtime's C side gets an Android cross build before the commit.** The host
+  build is not evidence: `img::create` used `calloc`, the host compiled it happily, and the
+  freestanding phone translation unit refused it ("cast to unsigned char* from smaller integer
+  type int") because that block declares `malloc` and `memset` and not `calloc`. Run
+  `tests/android_crosscompile.test.js` (and a `--target=x86_64-windows-gnu` build) as part of the
+  change, not in a sweep afterwards.
+- **A field-name sweep over a file that holds two parallel-array structs edits the wrong struct.**
+  Renaming `pub xpl` to `xpl` in `ttf.ruu` stripped `pub` from `PosLay` as well as `PosAdj`, because
+  they carry the same field names; `tests/ai_guide.test.js` caught it in a minute through a worked
+  example. Change the struct you mean, by name, and let a build prove the rest.
 - **`std/` is loaded relative to the package, never the working directory.** Imports in
   `compiler/` and `std/` resolve through `import.meta.url`, so `ruu` works from any
   directory once installed. Do not introduce `process.cwd()` into a module path.
