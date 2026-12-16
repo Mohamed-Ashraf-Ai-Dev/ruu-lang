@@ -778,7 +778,23 @@ jobs:
                   while IFS=$'\t' read -r tname kind dur; do
                     [ -n "$tname" ] || continue
                     if [ "$kind" = KILLED ]; then
-                      echo "::error::lane ${{ matrix.lane }}: $tname - KILLED BY A SIGNAL after ${dur} ms (a null exit status, not an assertion mismatch: compare it with this file's own baseline before believing it)"
+                      # A signal death is a CRASH report until the clock says otherwise. The same
+                      # annotation covered two different things tonight: ttf_cff died at 5.6 s
+                      # against a 9 s baseline, at the point it does its work - a real segfault in
+                      # the code. game_mini died at 17.2 s against a 93 s baseline, a fifth of the
+                      # way in - a process killed from outside. Say which, from the baseline, and
+                      # say "unknown" rather than guess when there is no baseline.
+                      base=$(jq -r --arg n "$tname" '.[$n] // empty' tests/lane_baselines.json 2>/dev/null || true)
+                      if [ -n "$base" ] && [ "$base" -gt 0 ] 2>/dev/null; then
+                        pct=$(( ${dur%.*} * 100 / base ))
+                        if [ "$pct" -ge 40 ]; then
+                          echo "::error::lane ${{ matrix.lane }}: $tname - KILLED BY A SIGNAL after ${dur%.*} ms (baseline ${base} ms - died at ${pct}% of normal, at the point it does the work: treat as a CRASH in the code)"
+                        else
+                          echo "::error::lane ${{ matrix.lane }}: $tname - KILLED BY A SIGNAL after ${dur%.*} ms (baseline ${base} ms - died at ${pct}% of normal, before it could reach its own assertions: likely starved or killed from outside, not a crash)"
+                        fi
+                      else
+                        echo "::error::lane ${{ matrix.lane }}: $tname - KILLED BY A SIGNAL after ${dur%.*} ms (baseline unknown - a signal death is a crash report until the clock says otherwise; add this test to tests/lane_baselines.json)"
+                      fi
                     else
                       echo "::error::lane ${{ matrix.lane }}: $tname - assertion failure after ${dur} ms"
                     fi

@@ -1,0 +1,5 @@
+{
+  "_comment": "Per-test wall-clock baselines in milliseconds, measured on main with the same command the lanes use. A signal death is read against these: dying at most of the normal time is a crash in the code, dying early is a process killed from outside. Add an entry when you measure one; a test with no entry reports 'baseline unknown' rather than a guess.",
+  "mini game headless on llvm matches the interpreter byte for byte": 93325,
+  "the llvm backend draws the same charstring": 9050
+}
