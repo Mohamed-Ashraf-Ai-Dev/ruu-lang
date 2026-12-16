@@ -791,13 +791,19 @@ jobs:
                 echo "::error::lane ${{ matrix.lane }} $name did not pass (outcome: $outcome)"; bad=1
                 # Name the file and the assertion. A red that says only "lane 1" gets re-litigated
                 # every time it happens; the TAP already carries both, so quote it.
+                #
+                # `awk 'NR<=20'`, not `head -20`. head exits after twenty lines, grep then gets EPIPE
+                # and dies of SIGPIPE, and under pipefail that 141 becomes the step's exit status: on a
+                # lane with more than about 64 KiB of failures the step dies instead of printing them,
+                # and the list is lost exactly when it is needed. awk reads to EOF and prints twenty, so
+                # the producer never sees a closed pipe and the step keeps its real status.
                 if [ "$name" = "tests" ] && [ -f "$RUNNER_TEMP/lane.tap" ]; then
                   while IFS= read -r f; do
                     [ -n "$f" ] && echo "::error::lane ${{ matrix.lane }}: $f"
-                  done <<< "$(grep -aE '^not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^not ok [0-9]+ - //' | head -20)"
+                  done <<< "$(grep -aE '^not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^not ok [0-9]+ - //' | awk 'NR<=20')"
                   while IFS= read -r a; do
                     [ -n "$a" ] && echo "::error::lane ${{ matrix.lane }} assertion: $a"
-                  done <<< "$(grep -aE '^ +not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^ +not ok [0-9]+ - //' | head -20)"
+                  done <<< "$(grep -aE '^ +not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^ +not ok [0-9]+ - //' | awk 'NR<=20')"
                 fi ;;
             esac
           done
