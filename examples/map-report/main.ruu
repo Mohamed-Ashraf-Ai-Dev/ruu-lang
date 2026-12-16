@@ -25,12 +25,11 @@ fn main() {
   var i: uint64 = 0;
   while i < ws.len() {
     let w = ws[i];
-    // The count is read out into a local BEFORE the put, because the map is borrowed shared by the get
-    // and mutably by the put and the language will not let both stand in one expression. That is the
-    // borrow checker doing its job rather than a wart: the alternative is a get that hands out a
-    // reference into the table a put may rehash underneath it.
-    let prev = map::get(&counts, w) ?? 0;
-    map::put(&mut counts, w, prev + 1);
+    // One call, one borrow. `match get(...) { ... put(...) }` is E0702 - the get borrows the map shared
+    // and the put needs it mutably, and the language refuses both at once because a get that handed out a
+    // reference into a table a put may rehash would be a dangling read. update does the read and the
+    // write in that order, inside one call, which is why it exists.
+    map::update(&mut counts, w, 0, |n: int64| n + 1);
     i += 1;
   }
   print("words " + to_string(ws.len()) + " distinct " + to_string(map::len(&counts)) + " capacity " + to_string(map::capacity(&counts)));

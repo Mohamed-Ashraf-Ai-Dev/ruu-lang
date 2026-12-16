@@ -45,6 +45,15 @@ fn main() {
     k += 1;
   }
   print("int ok " + to_string(ok) + " missing " + to_string(missing) + " cap " + to_string(map::capacity(&n)) + " consistent " + to_string(map::consistent(&n)));
+  // The counter idiom, which is the whole reason update exists: one borrow, no temporary.
+  var c: map::Map<string, int64> = map::new(|a: string, b: string| a == b, map::hash_string);
+  var t: int64 = 0;
+  while t < 30 {
+    map::update(&mut c, "hit", 0, |n: int64| n + 1);
+    map::update(&mut c, "k" + to_string(t % 5), 100, |n: int64| n + 2);
+    t += 1;
+  }
+  print("update hit " + to_string(map::get(&c, "hit") ?? 0 - 1) + " k0 " + to_string(map::get(&c, "k0") ?? 0 - 1) + " len " + to_string(map::len(&c)) + " consistent " + to_string(map::consistent(&c)));
   var b: map::Map<bool, int64> = map::new(|a: bool, c: bool| a == c, map::hash_bool);
   map::put(&mut b, true, 1);
   map::put(&mut b, false, 0);
@@ -62,6 +71,7 @@ const EXPECT_HEAD = [
   'removed 9',
   'after has false len 13 consistent true',
   'int ok 200 missing 0 cap 512 consistent true',
+  'update hit 30 k0 112 len 6 consistent true',
   'bool 2 1',
 ];
 
