@@ -1,6 +1,8 @@
 # Continuous integration
 
-Seven workflows live in `.github/workflows/`.
+Every workflow in `.github/workflows/` is listed here. Adding one means adding a row, because this
+table is the only place a reader learns a job exists and what it is for - and the last count in this
+sentence said seven while fifteen files sat in the directory.
 
 | workflow | runner | what it proves |
 | --- | --- | --- |
@@ -10,6 +12,15 @@ Seven workflows live in `.github/workflows/`.
 | `wrapper-dex.yml` | ubuntu | rebuilds `compiler/backend/apk/wrapper/classes.dex` with `tools/build-wrapper.sh` on the battery's runner image and runs the two wrapper-dex tests against the tree |
 | `physlab-apk.yml` | ubuntu | builds the `examples/physlab` APK on demand and on a push that touches it |
 | `wasm-crash-bisect.yml` | ubuntu | not a gate: a two-minute instrument that builds a short list of minimal programs to wasm and reports which one dies |
+| `android-startup.yml` | ubuntu | every pull request and every push to `main`: cold start to first frame on the emulator, measured by the language itself from `/proc/self/stat` to the frame swap, judged against `$STARTUP_BAR_MS` and floored at `$STARTUP_FLOOR_MS` (docs/STARTUP.md) |
+| `android-perf.yml` | ubuntu | on dispatch: the frame-budget run - cold start, the frame distribution while a list scrolls, and the rebuild after a filter change (docs/FRAME-BUDGET.md) |
+| `arabic-device.yml` | ubuntu | every pull request: one stage of `tools/emu.sh` on the emulator - the Arabic example's shaped text against its bitmap, plus the two control cases that prove the reader can fail |
+| `suite-walk.yml` | ubuntu | on the schedule and on dispatch: the full suite, one file per invocation, one line per file in the log it uploads (`FILE <path> <secs>s rc=<rc> RUU-RUN: COMPLETE`, `INCOMPLETE` or `NO SUMMARY`) |
+| `nightly-differential.yml` | ubuntu | nightly and on dispatch: the coverage-floor command from `tools/indep/COVERAGE.md` on a fresh corpus - 400 programs, three units each, on the interpreter and the three compiled backends - so a divergence, a hang or a shortfall a fast push-time suite cannot see shows up as a red |
+| `masrofy-canary.yml` | ubuntu | nightly and on dispatch, deliberately not a required check: the delivered APK's bytes stay re-derivable from its commit |
+| `signed-app.yml` | ubuntu | on dispatch: the release-signed APK, built from the keystore cache entry, which is scoped to the one branch that wrote it |
+| `pr-watchdog.yml` | ubuntu | daily and on dispatch, a reporter and not a gate: names the open PRs whose head has no check runs or whose base branch is gone, because nothing is red when a PR can never get a run |
+| `ref-census.yml` | ubuntu | weekly and on dispatch, a reporter and not a gate: how many remote branches carry work `main` does not have, beside how many carry nothing it lacks - landed via a re-cut, safe to delete once their PR thread has been read |
 
 `ci.yml` and `release.yml` install zig 0.17.1, because the llvm backend drives the clang inside
 a zig distribution.
