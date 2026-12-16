@@ -161,6 +161,34 @@ pub fn put<K, V>(m: &mut Map<K, V>, k: K, v: V) {
   m.slots[slot] = e as int64;
 }
 
+// update is the counter idiom, in one borrow: the value under k becomes f(value), or f(if_absent) when the
+// key is not there yet. `map::update(&mut m, w, 0, |n| n + 1)` is a word count's whole inner step.
+//
+// IT EXISTS BECAUSE THE OBVIOUS SPELLING DOES NOT COMPILE. `match get(&m, k) { some(v) => put(&mut m, k,
+// v + 1), ... }` is E0702 - get borrows shared, put borrows mutably, and the language refuses both in one
+// expression, correctly: a get that handed out a reference into the table a put may rehash underneath it
+// would be a dangling read. So the read and the write happen inside this function, in that order, and a
+// caller never holds one across the other. A reader who has just hit E0702 is looking for exactly this.
+pub fn update<K, V>(m: &mut Map<K, V>, k: K, if_absent: V, f: fn(V) -> V) {
+  let at = find(m, k);
+  if at >= 0 {
+    let i = at as uint64;
+    let next = f(m.vals[i]);
+    m.vals[i] = next;
+    return;
+  }
+  let fresh = f(if_absent);
+  let e = m.keys.len();
+  if m.slots.len() == 0 { rebuild(m, 8); }
+  else if (m.keys.len() + 1) * 4 > m.slots.len() * 3 { rebuild(m, m.slots.len() * 2); }
+  m.keys.push(k);
+  m.vals.push(fresh);
+  let mask = m.slots.len() - 1;
+  var slot = ((m.hash)(m.keys[e])) & mask;
+  while m.slots[slot] >= 0 { slot = (slot + 1) & mask; }
+  m.slots[slot] = e as int64;
+}
+
 pub fn get<K, V>(m: &Map<K, V>, k: K) -> ?V {
   let at = find(m, k);
   if at < 0 { return none; }

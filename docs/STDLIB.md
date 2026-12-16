@@ -566,6 +566,13 @@ this) can see the table rather than trust the sentence. Lookup is expected O(1).
 entry is swap-removed and the slot table rebuilt, so no tombstones accumulate and no third state leaks; a
 tombstone path is the next stage if a program ever removes in bulk.
 
+`update(&mut m, k, if_absent, f)` is the counter idiom in one borrow - `map::update(&mut counts, w, 0,
+|n: int64| n + 1)` is a word count's whole inner step. It exists because the obvious spelling does not
+compile: `match get(&m, k) { some(v) => put(&mut m, k, v + 1), ... }` is E0702, because `get` borrows the
+map shared and `put` needs it mutably, and the language refuses both at once - correctly, since a `get`
+handing out a reference into a table a `put` may rehash would be a dangling read. `update` does the read
+and the write in that order inside one call, so no caller holds one across the other.
+
 `hash_string` and `hash_int` are 32-bit FNV-1a and a 32-bit mix because the language's integer maths is
 CHECKED - a 64-bit FNV step overflows and traps, and a hash that traps on a long string is worse than a
 weaker one. `hash_float` hashes the value's decimal text, because there is no bit-cast in the language
