@@ -43,6 +43,26 @@
 //   96+(200-96)*a/255 - is wrong by up to 56/255 and is the model the gate rejects; alpha is measured
 //   in light because that is what gfx::plot blends in, and tests/alpha_cases/bars.ruu prints the eight
 //   pixels so anyone can re-read them.
+//   FOUR POINTS ARE NOT THE TEST, they are the headline. tests/alpha_dense/main.ruu walks all 256
+//   coverage values of (200,120,40) over #000, #606060 and #FFFFFF - 768 pixels, 2304 channel samples -
+//   and tests/alpha_dense.test.js grades every one against the exact sRGB inverse: 2191 samples land on
+//   the value the light gives, 113 are one level off, and the worst is 1 level against a tolerance of 2
+//   chosen before the series was run. The same series read against the ENCODED model is off by up to 56
+//   levels, at a=49 over black on the blue channel, where the blend produces 94 and encoded
+//   interpolation says 38 - so the series separates the two models instead of merely agreeing with one.
+//   A blend that was right at 64/128/192/255 and wrong between them passes the bars and fails this, and
+//   between them is where a UI lives: a 0.3 shadow, a 0.45 hover, a 0.7 disabled state.
+//   WHAT WOULD HAVE TO CHANGE: the worst-error figure. It is 1; a blend that used the encoded value where
+//   it needed the light one would move it to tens, and the encoded model's own 56 is that failure
+//   measured - which is why the test asserts both models and not only the one that passes.
+//   WHICH CODE BLENDED THESE PIXELS, because a sentence about a renderer should name it: a translucent
+//   rect does not go through gfx::mix_channel. fill_rect hands the span to the host seam, and
+//   ruu_gfx_fb_blend_span in fb/shim_env.c builds its lookup table from ruu_mix_channel in
+//   compiler/backend/fbrow/blend_row.h, so the light interpolation measured above is the C seam's. A
+//   mutation of gfx::mix_channel to the encoded interpolation moves this series by nothing, which is how
+//   the probe identified its own subject; the mutation that does bite replaces the header's light mix
+//   with the encoded one, and tests/alpha_dense.test.js runs exactly that and requires the rule to
+//   reject it.
 // 4 CLIP AT A FRACTIONAL EDGE - that an edge inside a pixel attenuates the boundary pixel by the
 //   fraction it leaves, ON EVERY PATH THAT DRAWS. The clip's left edge sits at 240.125 (240 + 32/256)
 //   and three shapes are cut by it at the same coordinate: a disc, an opaque rect and a translucent
