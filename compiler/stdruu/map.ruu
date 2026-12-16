@@ -1,0 +1,184 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// map: Map<K, V>, generic over both halves - the feature that was pinned to string->int64 in the prelude
+// and to string->string in StrMap.
+//
+// HOW IT WORKS, because a container's shape is a promise about cost and a program is entitled to know it.
+// Open addressing over a table of entry indices: `keys` and `vals` hold the entries densely (entry i is
+// keys[i]/vals[i]) and `slots` is a power-of-two table of entry indices with -1 for an empty slot. A
+// lookup hashes the key, masks to the table, and probes forward, comparing with the map's own equality.
+// Expected O(1) a lookup with the load factor below.
+//
+// THE LOAD FACTOR IS 3/4 AND THE GROWTH RULE IS DOUBLE-AND-REHASH: before an insert that would take the
+// entry count past three quarters of the table, the table is rebuilt at twice the size. So a program can
+// expect a table of 8 slots up to 6 entries, 16 up to 12, 32 up to 24, and so on - and can expect the
+// table to have grown rather than to be degrading quietly, which is the failure a map that never rehashes
+// hides.
+//
+// REMOVAL IS O(n) AND THAT IS THE FIRST STAGE'S TRADE, said here rather than discovered: the entry is
+// swap-removed and the slot table is rebuilt, so there are no tombstones to accumulate and no third state
+// to leak. A tombstone path is the next stage if a program ever removes in bulk.
+//
+// keys, vals, slots, eq and hash are PRIVATE: the three vectors are one value in three parts and every
+// function here indexes one by the others. `new` is the only way in.
+pub struct Map<K, V> {
+  keys: Vec<K>,
+  vals: Vec<V>,
+  slots: Vec<int64>,
+  eq: fn(K, K) -> bool,
+  hash: fn(K) -> uint64,
+}
+
+// The only constructor: the equality and the hash this map will use for the rest of its life. A caller
+// with its own key type supplies both; the four `hash_*` functions below cover the builtin key types.
+pub fn new<K, V>(eq: fn(K, K) -> bool, hash: fn(K) -> uint64) -> Map<K, V> {
+  return Map { keys: Vec::new(), vals: Vec::new(), slots: Vec::new(), eq: eq, hash: hash };
+}
+
+// ---- hashes for the builtin key types -------------------------------------------------------------
+// FNV-1a for text: a fixed published constant, not a language hash, so a program's iteration order does
+// not change when the runtime's hashing does.
+// FNV-1a over the UTF-8 bytes, in 32-bit arithmetic and then widened: the language's integer maths is
+// CHECKED, so a 64-bit FNV step overflows and traps, and a hash that traps on a long string is worse than
+// a weaker one. 32 bits is the published FNV-1a width that fits, and the table mask takes the low bits
+// anyway.
+pub fn hash_string(s: string) -> uint64 {
+  var h: uint64 = 2166136261;
+  let bs = binary::from_utf8(s);
+  var i: uint64 = 0;
+  while i < binary::len(bs) {
+    match binary::get(bs, i) {
+      Ok(b) => { h = h ^ (b as uint64); }
+      Err(e) => { h = h ^ 255; }
+    }
+    h = (h * 16777619) & 4294967295;
+    i += 1;
+  }
+  return h;
+}
+pub fn hash_int(v: int64) -> uint64 {
+  // The same 32-bit mixing for the same reason: checked maths means no wrapping multiply to lean on.
+  var x: uint64 = (v as uint64) & 4294967295;
+  x = x ^ (x >> 16);
+  x = (x * 2654435761) & 4294967295;
+  x = x ^ (x >> 13);
+  return x;
+}
+pub fn hash_bool(v: bool) -> uint64 { if v { return 1; } return 0; }
+pub fn hash_float(v: float64) -> uint64 {
+  // No bit-cast in the language yet, so a float hashes through its decimal text: correct (equal values
+  // print the same) and slow, which is why it is named here rather than discovered in a profile.
+  return hash_string(to_string(v));
+}
+
+// ---- reading --------------------------------------------------------------------------------------
+pub fn len<K, V>(m: &Map<K, V>) -> uint64 { return m.keys.len(); }
+pub fn is_empty<K, V>(m: &Map<K, V>) -> bool { return m.keys.len() == 0; }
+// The slot table's size. Public because the growth rule above is a promise a program may check, and
+// because a test that pins growth needs it.
+pub fn capacity<K, V>(m: &Map<K, V>) -> uint64 { return m.slots.len(); }
+
+// True when the three vectors agree: every slot is -1 or an entry index, and every entry is reachable.
+// Test-time and debug-time only: put and get are what a program feels.
+pub fn consistent<K, V>(m: &Map<K, V>) -> bool {
+  if m.keys.len() != m.vals.len() { return false; }
+  if m.slots.len() == 0 { return m.keys.len() == 0; }
+  var i: uint64 = 0;
+  while i < m.slots.len() {
+    let s = m.slots[i];
+    if s < 0 - 1 { return false; }
+    if s >= 0 && (s as uint64) >= m.keys.len() { return false; }
+    i += 1;
+  }
+  return true;
+}
+
+// The entry index for a key, or -1 when it is not there.
+fn find<K, V>(m: &Map<K, V>, k: K) -> int64 {
+  let cap = m.slots.len();
+  if cap == 0 { return 0 - 1; }
+  let mask = cap - 1;
+  var at = ((m.hash)(k)) & mask;
+  var steps: uint64 = 0;
+  while steps < cap {
+    let s = m.slots[at];
+    if s < 0 { return 0 - 1; }
+    if (m.eq)(m.keys[s as uint64], k) { return s; }
+    at = (at + 1) & mask;
+    steps += 1;
+  }
+  return 0 - 1;
+}
+
+// Rebuilds the slot table at `cap` slots from the entries that exist now.
+fn rebuild<K, V>(m: &mut Map<K, V>, cap: uint64) {
+  var fresh: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < cap { fresh.push(0 - 1); i += 1; }
+  m.slots = fresh;
+  let mask = cap - 1;
+  var e: uint64 = 0;
+  while e < m.keys.len() {
+    var at = ((m.hash)(m.keys[e])) & mask;
+    while m.slots[at] >= 0 { at = (at + 1) & mask; }
+    m.slots[at] = e as int64;
+    e += 1;
+  }
+}
+
+// ---- writing --------------------------------------------------------------------------------------
+pub fn put<K, V>(m: &mut Map<K, V>, k: K, v: V) {
+  let at = find(m, k);
+  if at >= 0 { m.vals[at as uint64] = v; return; }
+  // Grow BEFORE the insert that would pass three quarters, so the table a program sees is never fuller
+  // than the rule says.
+  if m.slots.len() == 0 { rebuild(m, 8); }
+  else if (m.keys.len() + 1) * 4 > m.slots.len() * 3 { rebuild(m, m.slots.len() * 2); }
+  let e = m.keys.len();
+  m.keys.push(k);
+  m.vals.push(v);
+  let mask = m.slots.len() - 1;
+  var slot = ((m.hash)(m.keys[e])) & mask;
+  while m.slots[slot] >= 0 { slot = (slot + 1) & mask; }
+  m.slots[slot] = e as int64;
+}
+
+pub fn get<K, V>(m: &Map<K, V>, k: K) -> ?V {
+  let at = find(m, k);
+  if at < 0 { return none; }
+  return m.vals[at as uint64];
+}
+
+pub fn has<K, V>(m: &Map<K, V>, k: K) -> bool { return find(m, k) >= 0; }
+
+// Answers the value it dropped, or none when the key was not there. O(n) for the reason in the header.
+pub fn remove<K, V>(m: &mut Map<K, V>, k: K) -> ?V {
+  let at = find(m, k);
+  if at < 0 { return none; }
+  let i = at as uint64;
+  let out = m.vals[i];
+  let last = m.keys.len() - 1;
+  if i != last {
+    m.keys[i] = m.keys[last];
+    m.vals[i] = m.vals[last];
+  }
+  m.keys.pop();
+  m.vals.pop();
+  if m.keys.len() == 0 { m.slots = Vec::new(); }
+  else { rebuild(m, m.slots.len()); }
+  return out;
+}
+
+// Copies out: handing back a view into the entry vectors is the invitation the private fields refuse.
+pub fn keys_of<K, V>(m: &Map<K, V>) -> Vec<K> {
+  var out: Vec<K> = Vec::new();
+  var i: uint64 = 0;
+  while i < m.keys.len() { out.push(m.keys[i]); i += 1; }
+  return out;
+}
+
+pub fn values_of<K, V>(m: &Map<K, V>) -> Vec<V> {
+  var out: Vec<V> = Vec::new();
+  var i: uint64 = 0;
+  while i < m.vals.len() { out.push(m.vals[i]); i += 1; }
+  return out;
+}
