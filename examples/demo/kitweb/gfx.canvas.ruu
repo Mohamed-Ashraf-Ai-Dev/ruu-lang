@@ -194,13 +194,24 @@ pub fn px_fill_rect(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, 
 // own output.
 pub fn blit_scaled(c: &mut Canvas, sx: int32, sy: int32, sw: int32, sh: int32, dx: int32, dy: int32, dw: int32, dh: int32) {
   if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 { return; }
+  // Bind the surface once for the whole blit: ruu_gfx_fb_use swaps fb/fw/fh and every function
+  // below it then works unchanged (fb/shim_env.c:20), so the per-pixel call inside px_get/px_set
+  // re-selected the same surface for every destination pixel. The two accessors' own guards are
+  // inlined below unchanged, so the picture cannot move.
+  if c.fb == 0 { return; }
+  unsafe { ruu_gfx_fb_use(c.fb); }
   var j: int32 = 0;
   while j < dh {
     let syy = sy + (j * sh) / dh;
     var i: int32 = 0;
     while i < dw {
       let sxx = sx + (i * sw) / dw;
-      px_set(c, dx + i, dy + j, px_get(c, sxx, syy));
+      let px = dx + i;
+      let py = dy + j;
+      let in_clip = px >= c.cx0 && py >= c.cy0 && px < c.cx1 && py < c.cy1;
+      var src: uint32 = 0;
+      if sxx >= 0 && syy >= 0 && sxx < c.w && syy < c.h { src = (unsafe { ruu_gfx_fb_get(sxx as int64, syy as int64) }) as uint32; }
+      if in_clip { unsafe { ruu_gfx_fb_set(px as int64, py as int64, src as int64); } }
       i = i + 1;
     }
     j = j + 1;
@@ -211,6 +222,12 @@ pub fn blit_scaled(c: &mut Canvas, sx: int32, sy: int32, sw: int32, sh: int32, d
 pub fn blit_scaled_filtered(c: &mut Canvas, sx: int32, sy: int32, sw: int32, sh: int32, dx: int32, dy: int32, dw: int32, dh: int32) {
   if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 { return; }
   build_blend_tables();
+  // Bind the surface once for the whole blit: ruu_gfx_fb_use swaps fb/fw/fh and every function
+  // below it then works unchanged (fb/shim_env.c:20), so the per-pixel call inside px_get/px_set
+  // re-selected the same surface for every destination pixel. The two accessors' own guards are
+  // inlined below unchanged, so the picture cannot move.
+  if c.fb == 0 { return; }
+  unsafe { ruu_gfx_fb_use(c.fb); }
   let sxend = sx + sw - 1;
   let syend = sy + sh - 1;
   var j: int32 = 0;
@@ -232,14 +249,20 @@ pub fn blit_scaled_filtered(c: &mut Canvas, sx: int32, sy: int32, sw: int32, sh:
       if x0 > sxend { x0 = sxend; tx = 0; }
       var x1 = x0 + 1;
       if x1 > sxend { x1 = sxend; }
-      let p00 = px_get(c, x0, y0);
-      let p10 = px_get(c, x1, y0);
-      let p01 = px_get(c, x0, y1);
-      let p11 = px_get(c, x1, y1);
+      var p00: uint32 = 0;
+      var p10: uint32 = 0;
+      var p01: uint32 = 0;
+      var p11: uint32 = 0;
+      if x0 >= 0 && y0 >= 0 && x0 < c.w && y0 < c.h { p00 = (unsafe { ruu_gfx_fb_get(x0 as int64, y0 as int64) }) as uint32; }
+      if x1 >= 0 && y0 >= 0 && x1 < c.w && y0 < c.h { p10 = (unsafe { ruu_gfx_fb_get(x1 as int64, y0 as int64) }) as uint32; }
+      if x0 >= 0 && y1 >= 0 && x0 < c.w && y1 < c.h { p01 = (unsafe { ruu_gfx_fb_get(x0 as int64, y1 as int64) }) as uint32; }
+      if x1 >= 0 && y1 >= 0 && x1 < c.w && y1 < c.h { p11 = (unsafe { ruu_gfx_fb_get(x1 as int64, y1 as int64) }) as uint32; }
       let r = bilin_channel(red(p00), red(p10), red(p01), red(p11), tx, ty);
       let g = bilin_channel(green(p00), green(p10), green(p01), green(p11), tx, ty);
       let b = bilin_channel(blue(p00), blue(p10), blue(p01), blue(p11), tx, ty);
-      px_set(c, dx + i, dy + j, rgb(r, g, b));
+      let bpx = dx + i;
+      let bpy = dy + j;
+      if bpx >= c.cx0 && bpy >= c.cy0 && bpx < c.cx1 && bpy < c.cy1 { unsafe { ruu_gfx_fb_set(bpx as int64, bpy as int64, rgb(r, g, b) as int64); } }
       i = i + 1;
     }
     j = j + 1;

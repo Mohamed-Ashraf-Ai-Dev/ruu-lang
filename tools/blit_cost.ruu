@@ -1,0 +1,40 @@
+import gfx;
+// tools/blit_cost.ruu - what one blit costs, by the difference method.
+//
+// One patterned 30x30 source blitted into a 43x43 destination on a 96x96 canvas, repeated n times.
+// Source and destination do not overlap, so the result is IDEMPOTENT and the checksum is the same
+// for n=500 and n=5000; the per-blit cost is (t5000 - t500) / 4500 with startup cancelled.
+//
+//   node bin/ruu.js build tools/blit_cost.ruu --backend=llvm --link=<fb shim> \
+//     --module-root=engine/gpu --cap=args --out=/tmp/blit
+//   /tmp/blit/program near        # blit_scaled
+//   /tmp/blit/program filt        # blit_scaled_filtered
+//   /tmp/blit/program near 100    # n=5000, for the difference
+//
+// MEASURED 16 Dec on host x86_64 llvm, best of 9, difference over 4500 blits:
+//   nearest   20.057 -> 11.732 us   -41.5%   checksum 1506957599 both sides
+//   filtered 104.796 -> 84.722 us   -19.2%   checksum 4177902180 both sides
+// The change was the surface being selected once per blit instead of once per destination pixel.
+fn main() {
+  let a = os::args();
+  let mode = if a.len() > 0 { a[0] } else { "filt" };
+  var n: int64 = 500;
+  if a.len() > 1 && a[1] == "100" { n = 5000; }
+  var c = gfx::new_canvas(96, 96);
+  var y: int32 = 0;
+  while y < 30 {
+    var x: int32 = 0;
+    while x < 30 {
+      gfx::px_set(&mut c, x, y, gfx::rgb((x * 8) as uint32, (y * 8) as uint32, ((x + y) * 4) as uint32));
+      x = x + 1;
+    }
+    y = y + 1;
+  }
+  var i: int64 = 0;
+  while i < n {
+    if mode == "near" { gfx::blit_scaled(&mut c, 0, 0, 30, 30, 40, 40, 43, 43); }
+    else { gfx::blit_scaled_filtered(&mut c, 0, 0, 30, 30, 40, 40, 43, 43); }
+    i = i + 1;
+  }
+  print("mode=" + mode + " n=" + to_string(n) + " sum=" + to_string(gfx::checksum(&c) as int64));
+}
