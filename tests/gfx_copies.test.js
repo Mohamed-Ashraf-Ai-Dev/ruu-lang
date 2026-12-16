@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { functions } from './_gfx_copies_parser.js';
+import { SEAM as SEAM_NAMES } from './_gfx_seam.js';
 
 // The rasterizer exists once per pixel seam: the pixel buffer, the wasm framebuffer, the GLES
 // framebuffer an APK builds against, and the web canvas. They are meant to be the same drawing
@@ -44,10 +45,10 @@ import { functions } from './_gfx_copies_parser.js';
 // see a fifth copy written in another language - and did not, on 12 Dec.
 
 // The pixel seam: this is the whole point of having four copies, so they are expected to differ.
-const SEAM = new Set([
-  'new_canvas', 'px_get', 'px_set', 'px_fill_rect', 'plot', 'checksum', 'ppm',
-  'blend_span', 'surface_probe', 'screen_canvas', 'has_surface',
-]);
+// The list itself lives in tests/_gfx_seam.js, because tests/gfx_seam_targets.js has to build a program
+// that calls every name on it - and two lists, one read by a guard and one written by hand, is how
+// read_back stayed in SEAM with nothing calling it on a device build.
+const SEAM = SEAM_NAMES;
 
 // Deliberate per-file differences: an optimised path or an older widget layer. Each one is a
 // decision someone made, so each one is named with the file it belongs to rather than skipped.
