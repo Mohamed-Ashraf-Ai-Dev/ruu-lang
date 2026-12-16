@@ -1,0 +1,30 @@
+// The rotate's per-pixel arithmetic alone, in ONE loop, so the loop is the only backward branch.
+// No Vec, no allocation, no print inside it: ruuf_main is a prologue plus this loop.
+const N: int64 = 20000;
+
+fn main() {
+  let size: int32 = 30;
+  let cosfp: int32 = 46341;
+  let sinfp: int32 = 46341;
+  let side: int32 = 43;
+  let hs: int32 = size / 2;
+  let hd: int32 = side / 2;
+  var acc: uint64 = 0;
+  var k: int64 = 0;
+  while k < N {
+    let ii = (k % 43) as int32;
+    let j = ((k / 43) % 43) as int32;
+    let ox = (ii - hd) as int64;
+    let oy = (j - hd) as int64;
+    let fx = ox * (cosfp as int64) + oy * (sinfp as int64) + (hs as int64) * 65536;
+    let fy = -ox * (sinfp as int64) + oy * (cosfp as int64) + (hs as int64) * 65536;
+    let x0 = (fx >> 16) as int32;
+    let y0 = (fy >> 16) as int32;
+    var val: uint32 = 0xff000000;
+    if x0 < 0 || y0 < 0 || x0 >= size || y0 >= size { val = 0xff000000; }
+    else { val = (x0 * 7 + y0 * 3) as uint32; }
+    acc = acc + (val as uint64);
+    k = k + 1;
+  }
+  print(to_string(acc as int64));
+}
