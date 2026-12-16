@@ -14,10 +14,14 @@ import { spawnSync } from 'node:child_process';
 // fresh process, once after fills that end early (outside the canvas, zero width, zero height, clipped
 // to an empty rect, clipped to a corner, clipped past the shape) - and compares the pixels.
 //
-// WHAT THIS IS AND IS NOT, stated because it matters: it is a NET, not a proof. Removing the flush's
-// zeroing does not make the two runs differ, because every path that touches the row today also zeroes
-// it, so there is no residue on this tree for the test to find. It fails if a FUTURE path touches and
-// returns without zeroing, which is exactly the change that would make the reuse unsafe.
+// TWO QUESTIONS, AND THEY ARE NOT THE SAME ONE:
+//   the INVARIANT - does a fill return the cover row all-zero? Asserted directly: the program turns on
+//     paths::set_cover_check, which scans the row a fill used and counts any column left non-zero.
+//     Removing the flush's zeroing makes this fail, so it is a gate rather than a net;
+//   the PICTURE - does a dirty row change what is drawn? Compared between a fresh process and one where
+//     six fills ended early. That one cannot fail on this tree, because every path that touches the row
+//     also zeroes it - and it is kept because it asks a different question and would catch a leak that
+//     never reaches the invariant's scan.
 const ZIG = process.env.RUU_ZIG, SHIM = hostShim();
 const skip = (!ZIG || !SHIM || !existsSync(SHIM)) && 'needs RUU_ZIG and the host shim';
 
@@ -36,6 +40,10 @@ test('a fill after fills that end early paints the same pixels as a fill in a fr
       assert.equal(r.status, 0, r.stdout + r.stderr);
       const m = /checksum=(\d+)/.exec(r.stdout);
       assert.ok(m, 'the program printed a checksum: ' + r.stdout);
+      const leaks = /cover_leaks=(\d+)/.exec(r.stdout);
+      assert.ok(leaks, 'the program reported the cover-row leak count: ' + r.stdout);
+      assert.equal(Number(leaks[1]), 0,
+        `a fill returned a cover row with ${leaks[1]} non-zero columns: ${r.stdout}`);
       return m[1];
     };
     const clean = run('clean');

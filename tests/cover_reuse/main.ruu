@@ -59,6 +59,8 @@ fn early_exits(c: &mut gfx::Canvas) {
 
 fn main() {
   let mode = os::env("COVER_MODE") ?? "clean";
+  // THE INVARIANT, ASSERTED: every fill that returns must leave the cover row it used all-zero.
+  paths::set_cover_check(true);
   var c = gfx::new_canvas(120, 80);
   gfx::clear(&mut c, gfx::rgb(0, 0, 0));
   if mode == "dirty" { early_exits(&mut c); }
@@ -66,5 +68,6 @@ fn main() {
   // through the cover row.
   gfx::clear(&mut c, gfx::rgb(0, 0, 0));
   picture(&mut c);
-  print("cover_reuse mode=" + mode + " checksum=" + to_string(gfx::checksum(c)));
+  print("cover_reuse mode=" + mode + " checksum=" + to_string(gfx::checksum(c))
+    + " cover_leaks=" + to_string(paths::cover_leaks()));
 }
