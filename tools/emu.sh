@@ -251,9 +251,10 @@ tap_label() {
   local label=$1
   adb shell service check input >/dev/null 2>&1 || wait_for_input
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  # Case-insensitive: the device's dump spells the button upper-case (see menu_button).
   if adb shell cat /sdcard/ui.xml > "$SHOTS/ui.xml" 2>/dev/null &&
-     tr '>' '\n' < "$SHOTS/ui.xml" | grep -Fq "$label"; then
-    local b=$(tr '>' '\n' < "$SHOTS/ui.xml" | grep -F "$label" |
+     tr '>' '\n' < "$SHOTS/ui.xml" | grep -Fiq -- "$label"; then
+    local b=$(tr '>' '\n' < "$SHOTS/ui.xml" | grep -Fi -- "$label" |
         sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' | head -1)
     if [ -n "$b" ]; then
       set -- $b
@@ -678,11 +679,19 @@ emu_stage arabic arabic_stage
 # the only path that reaches the gate (a launch with NO extras), dumps the view hierarchy, and
 # asserts every button by text and by bounds. An empty or wrong-window dump fails too, so a silent
 # dump cannot pass.
+#
+# THE MATCH IS CASE-INSENSITIVE, because the device does not render the label as the source spells
+# it. The dump taken on the ATD image at 203936e5 carries text="1. LOAD THE LIBRARY ONLY",
+# "2. CREATE THE SURFACE ONLY" and "3. RUN THE PROGRAM" at [0,136][1080,268], [0,268][1080,400] and
+# [0,400][1080,532] - all three present and inside the window - while a case-sensitive match of
+# "Load the library only" found nothing and failed the stage for a button that was on screen. What
+# this pass exists to prove is presence and layout, and letter case has nothing to do with either.
+# The bounds half is untouched: a present-but-outside node still fails.
 menu_button() { # <xml> <label> <package>
   local xml=$1 label=$2 pkg=$3 node bounds
   # The button labels carry a number prefix ("3. Run the program"), so match the label as a
   # substring of the node's text rather than as the whole attribute.
-  node=$(tr '>' '\n' < "$xml" | grep -F "text=\"" | grep -F "$label" | head -1)
+  node=$(tr '>' '\n' < "$xml" | grep -F "text=\"" | grep -Fi -- "$label" | head -1)
   if [ -z "$node" ]; then
     echo "::error::menu: no node whose text contains \"$label\" in the dump for $pkg" | tee -a "$SHOTS/taps.txt"
     FAILED=1
@@ -755,7 +764,8 @@ gate_centre_tap() { # <pkg> <tag> <label> <step text>
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
   xml="$SHOTS/$tag-gate-tap.xml"
   adb pull /sdcard/ui.xml "$xml" >/dev/null 2>&1 || true
-  node=$(tr '>' '\n' < "$xml" | grep -F 'text="' | grep -F "$label" | head -1)
+  # Case-insensitive for the reason menu_button gives: the device renders these labels upper-case.
+  node=$(tr '>' '\n' < "$xml" | grep -F 'text="' | grep -Fi -- "$label" | head -1)
   b=$(printf '%s' "$node" | sed -n 's/.*bounds="\[\([0-9-]*\),\([0-9-]*\)\]\[\([0-9-]*\),\([0-9-]*\)\]".*/\1 \2 \3 \4/p')
   if [ -z "$b" ]; then
     echo "::error::gate tap: no bounds for \"$label\" in $pkg" | tee -a "$SHOTS/taps.txt"; FAILED=1; return 1
