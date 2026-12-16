@@ -872,6 +872,25 @@ app_stage() {
          return 1 ;;
     esac
   fi
+
+  # DID THE APP COMPUTE THE THING THIS RUN EXISTS TO CHECK? The three checks above say the app is
+  # running, that the frame has pixels in it and that the kit built a device font chain. None of them
+  # says a label was LAID OUT rather than collapsed: a label whose every glyph lands at one pen
+  # position draws a perfectly usable frame and resolves a face, so the picture looks right and the
+  # job is green. RUU_APP_EXPECT is a regex the app's own log line has to match, and the line must not
+  # say ok=false - the same convention the kitface line uses, because the app knows whether its own
+  # number is right and a host guessing from pixels does not.
+  if [ -n "${RUU_APP_EXPECT:-}" ]; then
+    adb logcat -d -s ruu:I > "$SHOTS/app-logcat.txt" 2>/dev/null || true
+    expect_out=$(python3 tools/app_expect.py "$SHOTS/app-logcat.txt" "$RUU_APP_EXPECT" 2>&1)
+    expect_rc=$?
+    printf '%s\n' "$expect_out" | tee -a "$SHOTS/taps.txt"
+    if [ "$expect_rc" -ne 0 ]; then
+      echo "::error::$pkg did not print a line matching '$RUU_APP_EXPECT' with ok other than false: the checker's own output is in taps.txt, the device log is app-logcat.txt and the frame is app.png" | tee -a "$SHOTS/taps.txt"
+      dump_state "$pkg" app-expect-fail
+      return 1
+    fi
+  fi
   return 0
 }
 
