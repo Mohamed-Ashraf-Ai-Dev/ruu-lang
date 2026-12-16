@@ -320,26 +320,45 @@ while [ "$i" -lt "$RUNS" ]; do
   # fork, and cannot begin after main() was reached (the activity is launched before main runs), so
   # pre_activity_ms has to sit between -CROSS_MS and pre_main_ms + CROSS_MS. A clock scaled wrong by
   # even a factor of 1.5 leaves that window; a real run on this image sits well inside it.
+  # THE RECONCILIATION ITSELF LIVES IN tools/startup_reconcile.js, where a test can feed it numbers.
+  # Two things happen there and the order matters: this program's own phases are checked against each
+  # other first, with no platform clock involved, and only then is the platform's duration judged. A
+  # cold_start_ms that is inflated cannot hide behind "the two clocks disagree", because it fails the
+  # program's own identity before the platform is consulted.
   if [ "$total" = "none" ]; then
     say "startup run=$i force_stop_tries=$RUN_FST cold_start_ms=$cold am_start_total_ms=none pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms"
-    say "startup warning: the platform printed no TotalTime for run $i, so the two clocks could not be reconciled"
   else
     pre_activity=$((cold - total))
     say "startup run=$i force_stop_tries=$RUN_FST cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait pre_activity_ms=$pre_activity pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks pid=$RUN_LINEPID live_pid=$RUN_LIVE resolution_ms=$res"
-    # REPORTED, NOT JUDGED. The two numbers are printed side by side and their difference is kept
-    # because it is worth looking at, but it is not compared against a bound any more. The reason is
-    # measured rather than argued: `pre_activity_ms = cold_start_ms - am_start_total_ms` is only a
-    # window offset if both intervals END at the same instant, and they do not - cold_start_ms ends
-    # after ruu_gfx_swap() returned, TotalTime ends when the platform considers the activity drawn.
-    # A probe (branch probe/startup-total-vs-cold, run 50302131655) inserted a known 400 ms AFTER the
-    # frame was handed over and moved the median pre_activity_ms by +423 ms while TotalTime moved
-    # 206 ms inside its own spread, so the difference carries post-frame work one for one.
-    # AND THE QUANTITY'S OWN NOISE IS LARGER THAN THE TOLERANCE IT USED TO BE JUDGED AGAINST: on one
-    # commit and one image, five healthy unprobed runs (50290104948) read 307, 623, 671, -169, 529 -
-    # an 840 ms spread against CROSS_MS=600, and a sign that is not even stable. A bound inside its
-    # own noise does not detect a wrong clock; it reports which side of the noise a run landed on.
-    # So the difference is reported with its distribution below and asserted on by nothing.
     pres="$pres $pre_activity"
+  fi
+  # WHICH COMPARISON IS JUDGED AND WHICH IS ONLY REPORTED, in one place, because the two used to be
+  # argued in opposite directions six lines apart.
+  # JUDGED: the program's own numbers against each other, with no platform clock involved. app_ms must
+  # equal wait+draw+blit+swap exactly (one process, one clock, one frame), and cold_start_ms must equal
+  # pre_main_ms+app_ms within the 10 ms tick quantisation (12 ms). Those are tolerances derived from a
+  # mechanism, not fitted to a spread, and a cold_start_ms inflated by 40% fails the second one.
+  # REPORTED, NOT JUDGED: the platform's TotalTime against the program's. `pre_activity_ms =
+  # cold_start_ms - am_start_total_ms` is only a window offset if both intervals END at the same
+  # instant, and they do not - cold_start_ms ends after ruu_gfx_swap() returned, TotalTime ends when
+  # the platform considers the activity drawn. A probe (branch probe/startup-total-vs-cold, run
+  # 50302131655) inserted a known 400 ms AFTER the frame was handed over and moved the median
+  # pre_activity_ms by +423 ms while TotalTime moved 206 ms inside its own spread. And the quantity's
+  # own noise is larger than the CROSS_MS=600 tolerance it was once judged against: on one commit and
+  # one image, five healthy unprobed runs (50290104948) read 307, 623, 671, -169, 529 - an 840 ms
+  # spread, with a sign that is not even stable. A tolerance smaller than the spread does not detect a
+  # wrong clock; it reports which side of the noise a run landed on. So the difference is printed with
+  # its distribution below and asserted on by nothing.
+  verdict=$(node "$(dirname "$0")/startup_reconcile.js" \
+    cold_start_ms="$cold" pre_main_ms="$pre_main" app_ms="$app" \
+    wait_ms="$waitms" draw_ms="$draw" blit_ms="$blitms" swap_ms="$swapms" \
+    am_total_ms="$total" 2>&1)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    die "run $i: $verdict"
+  fi
+  if [ -n "$verdict" ]; then
+    say "startup run=$i note: $verdict"
   fi
   if [ "$cold" -lt "$FLOOR_MS" ]; then
     die "run $i: cold_start_ms=$cold is below the $FLOOR_MS ms floor, so the process was not cold or the start was not read"
