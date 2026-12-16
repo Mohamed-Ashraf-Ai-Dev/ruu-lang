@@ -76,7 +76,7 @@ fn main() {
       if gsub::gdef_class(f.data, gd, gid) != 3 {
         adv = ttf::advance_fp(f, gid, PX);
         // what GPOS added to this glyph's advance: pair, cursive and chained-context adjustments
-        if amiri(f) && pa.ok { kn = ttf::scale_fp(f, pa.xadv[k as uint64], PX); }
+        if amiri(f) && pa.ok { kn = ttf::scale_fp(f, ttf::pos_adj_at(&pa, k).xadv, PX); }
       }
       if k > 0 { line = line + " "; }
       line = line + to_string(gid) + " " + to_string(x) + " " + to_string(y) + " " + to_string(adv) + " " + to_string(kn);
