@@ -20,6 +20,10 @@ import { BadArg, safe } from './values.js';
 
 const native = () => { throw new BadArg('img::unsupported_backend', 'img:: needs the llvm backend (stb_image and stb_image_write are native there)'); };
 
+// EVERY img:: NAME IN std/signatures.js IS REGISTERED HERE, and the arity is the signature's. A name
+// that exists in the signatures and not in this table answers a different error on the js backend than
+// the interpreter does - tests/std_differential.test.js caught img::create and img::scale that way - so
+// a new native in that module is a two-file change: the signature and this list.
 export function register(reg) {
   reg.define('img::decode', 1, safe(native));
   reg.define('img::width', 1, safe(native));
@@ -29,4 +33,11 @@ export function register(reg) {
   reg.define('img::blit_rect', 8, safe(native));
   reg.define('img::blit_rect_scaled', 11, safe(native));
   reg.define('img::free', 1, safe(native));
+  reg.define('img::create', 2, safe(native));
+  reg.define('img::set_px', 4, safe(native));
+  reg.define('img::encode_png', 1, safe(native));
+  reg.define('img::from_pixels', 3, safe(native));
+  reg.define('img::scale', 3, safe(native));
+  reg.define('img::crop', 5, safe(native));
+  reg.define('img::composite', 4, safe(native));
 }
