@@ -18,7 +18,7 @@
 //   img::free(h) -> int64         releases the decoded pixels
 import { BadArg, safe } from './values.js';
 
-const native = () => { throw new BadArg('img::unsupported_backend', 'img::decode needs the llvm backend (stb_image is native there)'); };
+const native = () => { throw new BadArg('img::unsupported_backend', 'img:: needs the llvm backend (stb_image and stb_image_write are native there)'); };
 
 export function register(reg) {
   reg.define('img::decode', 1, safe(native));

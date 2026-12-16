@@ -27,13 +27,13 @@ test('img::blit_rect stops the program on the interpreter and on the js backend'
   writeFileSync(file, PROG);
   const run = spawnSync(process.execPath, [ruu, 'run', file], { encoding: 'utf8' });
   assert.equal(run.status, 1, run.stdout + run.stderr);
-  assert.match(run.stderr, /img::blit_rect: img::decode needs the llvm backend/);
+  assert.match(run.stderr, /img::blit_rect: img:: needs the llvm backend/);
   assert.doesNotMatch(run.stdout, /Result::Err/, 'the Err must not be handed back as a value');
   const out = join(dir, 'js');
   const built = spawnSync(process.execPath, [ruu, 'build', file, `--out=${out}`], { encoding: 'utf8' });
   assert.equal(built.status, 0, built.stdout + built.stderr);
   const js = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
   assert.equal(js.status, 1, js.stdout + js.stderr);
-  assert.match(js.stderr, /img::blit_rect: img::decode needs the llvm backend/);
+  assert.match(js.stderr, /img::blit_rect: img:: needs the llvm backend/);
   assert.doesNotMatch(js.stdout, /Result::Err/);
 });
