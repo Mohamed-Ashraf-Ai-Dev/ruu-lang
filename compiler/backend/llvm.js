@@ -2868,6 +2868,58 @@ function freshTupleReturn(g, fnDecl, depth = 0) {
   return rets.every((r) => !!r && r.type === 'TupleLit');
 }
 
+// DOES A CALL HAND THE CALLER A FRESH ENUM BOX? Only when the callee BUILT it, and that is a proof
+// about the callee's returns rather than a claim about the return path. A construction allocates its
+// box in the callee's own frame and `enumConstruct` marks the value owned, so the return path does not
+// clone it: the box that reaches the caller is the one the callee allocated and the caller owns it.
+// Cloning it again at the binding orphans that box, which is the measured row - one 8-byte box a call,
+// with the binding's own free firing on the copy and nothing naming the original.
+//
+// EVERY OTHER SHAPE ANSWERS NO, and the reason is that the alternative is a free of somebody else's
+// block. A callee that returns a parameter, a field of one, or anything this proof cannot name may be
+// handing back a block the CALLER still owns - a passthrough - and taking it would free it while its
+// owner holds it. `passthroughParamReturn` is not enough on its own here: it answers null for
+// `fn pass(e: E) -> E { return e; }`, so "not a passthrough" is not something it can be read as
+// (measured: with the looser predicate the passthrough fixture went from 1.00 block / 8.00 B an
+// iteration to flat, and the free that made it flat was of a block nothing else in that fixture owned
+// - one shape away from a double free).
+//
+// So the rule is: the binding takes the box when every exit of the callee is a construction of THIS
+// enum. A refused take keeps the clone and the leak, which is the direction that cannot crash.
+function isEnumConstruction(n, enumName) {
+  if (!n || typeof n !== 'object' || !enumName) return false;
+  // A unit variant is a Path (E::A); a payload variant is a Call (E::A(x)). Both are two segments and
+  // the first is the enum's own name, which the front end has already resolved.
+  const segs = n.type === 'Path' && Array.isArray(n.segments) && n.segments.length === 2 ? n.segments
+    : (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments) && n.callee.segments.length === 2 ? n.callee.segments : null);
+  return !!segs && segs[0] === enumName;
+}
+
+function returnsOnlyEnumConstruction(g, fnDecl, enumName) {
+  if (!fnDecl || !enumName) return false;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's returns are its own
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  // A block whose tail is its value has no Return node; the tail is the exit.
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
+  if (!rets.length) return false;
+  return rets.every((r) => isEnumConstruction(r, enumName));
+}
+
 function freshStructReturn(g, fnDecl, depth = 0) {
   if (!fnDecl) return null;
   const r = withCtx(g, fnDecl.name, () => freshStructReturn0(g, fnDecl, depth));
@@ -8515,8 +8567,13 @@ class FnGen {
           // mark is only ever set where the value really owns its blocks (a deep clone, a last-use
           // read of a local that owns one, an if whose branches both do), so taking it is a move.
           const takesOwned = !!v0.ownsClone;
+          // A callee whose every exit is a construction of this enum hands over the box it built - see
+          // returnsOnlyEnumConstruction - so the binding takes it instead of copying it. Every other
+          // callee keeps the clone, and the comment there says why that direction is the safe one.
+          const ownedEnumBox = !!callName && !freshStructCall && !clonedCall
+            && returnsOnlyEnumConstruction(this.g, this.g.fnByName?.get(callName), v0.ty?.name);
           v = (this.movedFieldLets?.has(s) || this.elemBorrowLets?.has(s)) ? v0
-            : (freshStructCall || clonedCall || takesOwned ? v0 : this.maybeClone(v0));
+            : (freshStructCall || clonedCall || takesOwned || ownedEnumBox ? v0 : this.maybeClone(v0));
           if (s.varOwnFields) v.varOwnFields = s.varOwnFields;
           // A plain value stored into an optional binding wraps as some, like a return.
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
