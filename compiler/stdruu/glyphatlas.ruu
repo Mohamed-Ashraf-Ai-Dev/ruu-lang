@@ -134,6 +134,23 @@ pub fn from_bytes(data: bytes) -> Result<Atlas> {
 }
 
 // Glyph bitmaps held.
+// The atlas keeps two families of parallel arrays: one entry per baked glyph (keys, imgs, ox, oy) and
+// one per shaped layout (ltext, lkey, lstart, llen, lwidth, lflat). Every push site fills its family in
+// one run with no early return between two pushes, and the fields are private, so a caller cannot
+// break the pairing. This is the check for a test or a debug build; the draw path never calls it.
+pub fn consistent(a: &Atlas) -> bool {
+  let n = a.keys.len();
+  if a.imgs.len() != n || a.ox.len() != n || a.oy.len() != n { return false; }
+  let k = a.ltext.len();
+  if a.lkey.len() != k || a.lstart.len() != k || a.llen.len() != k || a.lwidth.len() != k { return false; }
+  var i: uint64 = 0;
+  while i < k {
+    if a.lstart[i] < 0 || a.lstart[i] + a.llen[i] > a.lflat.len() as int64 { return false; }
+    i += 1;
+  }
+  return true;
+}
+
 pub fn glyphs(a: &Atlas) -> int64 { return a.imgs.len() as int64; }
 
 // Layouts held.
@@ -300,17 +317,12 @@ pub fn stats(a: &Atlas) -> string {
 
 // A copy of a path moved by (dx, dy), so the cached outline is never consumed by a bake.
 fn translated_copy(p: &paths::Path, dx: int64, dy: int64) -> paths::Path {
-  var q = paths::new();
+  // paths::copy keeps every field, so the copy cannot end up with a closed subpath that looks open.
+  var q = paths::copy(p);
   var i: uint64 = 0;
-  while i < p.xs.len() {
-    q.xs.push(p.xs[i] + dx);
-    q.ys.push(p.ys[i] + dy);
-    i += 1;
-  }
-  i = 0;
-  while i < p.start.len() {
-    q.start.push(p.start[i]);
-    q.closed.push(p.closed[i]);
+  while i < q.xs.len() {
+    q.xs[i] = q.xs[i] + dx;
+    q.ys[i] = q.ys[i] + dy;
     i += 1;
   }
   return q;
