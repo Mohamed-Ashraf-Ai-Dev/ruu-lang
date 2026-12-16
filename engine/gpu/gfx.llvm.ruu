@@ -179,21 +179,15 @@ pub fn surface_probe(w: int32, h: int32) -> Canvas {
   return Canvas { w: w, h: h, fb: 0, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
-// The pixel at (x, y); 0 outside the canvas.
 // Read the whole canvas back as raw pixels, row-major, each one packed r<<24|g<<16|b<<8|a - the order
 // px_get answers. This returns PIXELS and knows nothing about any image library: a caller that wants a
 // PNG builds one from these with img::from_pixels, and a program that only draws never links an encoder.
 //
-// A CANVAS WITH NO SURFACE IS REFUSED, NOT READ. px_get answers 0 for fb == 0, so a geometry-only canvas
-// reads back as a full buffer of transparent black - an answer a program cannot tell from a picture. That
-// silent wrong answer is what this function exists to replace with an error.
-//
-// ON A DEVICE THE READBACK IS ONLY WELL-DEFINED WITH THE RESOLVE FBO ON: with it off, a read after
-// present returns whatever the swapchain backbuffer holds, which is not the frame that was drawn.
-// ruu_gfx_set_resolve turns it on and ruu_gfx_resolve_present copies the offscreen frame back; the host
-// shim mirrors that contract, so the same program behaves the same way on both.
+// A CANVAS WITH NO SURFACE IS REFUSED, NOT READ, and has_surface is what makes that one seam question
+// instead of a per-copy branch: px_get answers 0 for a canvas with no surface, so a read-back would
+// hand back a full buffer of transparent black - an answer a program cannot tell from a picture.
 pub fn read_back(c: &Canvas) -> Result<Vec<uint32>> {
-  if c.fb == 0 {
+  if !has_surface(c) {
     return core::err("gfx::no_surface", "read_back needs a canvas with a surface, and this one has none (fb 0): every seam read on it would answer 0, which is indistinguishable from a transparent pixel");
   }
   var out: Vec<uint32> = Vec::new();
@@ -209,6 +203,18 @@ pub fn read_back(c: &Canvas) -> Result<Vec<uint32>> {
   return core::ok(out);
 }
 
+// Whether there is a surface behind this canvas. In this copy a canvas owns a framebuffer id, and
+// surface_probe hands out one with fb 0, so the question is answerable here and nowhere else.
+//
+// ON A DEVICE THE READBACK IS ONLY WELL-DEFINED WITH THE RESOLVE FBO ON: with it off, a read after
+// present returns whatever the swapchain backbuffer holds, which is not the frame that was drawn.
+// ruu_gfx_set_resolve turns it on and ruu_gfx_resolve_present copies the offscreen frame back; the host
+// shim mirrors that contract, so the same program behaves the same way on both.
+fn has_surface(c: &Canvas) -> bool {
+  return c.fb != 0;
+}
+
+// The pixel at (x, y); 0 outside the canvas.
 pub fn px_get(c: &Canvas, x: int32, y: int32) -> uint32 {
   if c.fb == 0 { return 0; }
   if x < 0 || y < 0 || x >= c.w || y >= c.h { return 0; }

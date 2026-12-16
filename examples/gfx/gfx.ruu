@@ -138,6 +138,36 @@ pub fn new_canvas(w: int32, h: int32) -> Canvas {
   return Canvas { w: w, h: h, px: px, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
+// Read the whole canvas back as raw pixels, row-major, each one packed r<<24|g<<16|b<<8|a - the order
+// px_get answers. This returns PIXELS and knows nothing about any image library: a caller that wants a
+// PNG builds one from these with img::from_pixels, and a program that only draws never links an encoder.
+//
+// A CANVAS WITH NO SURFACE IS REFUSED, NOT READ, and has_surface is what makes that one seam question
+// instead of a per-copy branch: px_get answers 0 for a canvas with no surface, so a read-back would
+// hand back a full buffer of transparent black - an answer a program cannot tell from a picture.
+pub fn read_back(c: &Canvas) -> Result<Vec<uint32>> {
+  if !has_surface(c) {
+    return core::err("gfx::no_surface", "read_back needs a canvas with a surface, and this one has none (fb 0): every seam read on it would answer 0, which is indistinguishable from a transparent pixel");
+  }
+  var out: Vec<uint32> = Vec::new();
+  var y: int32 = 0;
+  while y < c.h {
+    var x: int32 = 0;
+    while x < c.w {
+      out.push(px_get(c, x, y));
+      x += 1;
+    }
+    y += 1;
+  }
+  return core::ok(out);
+}
+
+// Whether there is a surface behind this canvas. In this copy the pixels ARE the canvas - a Vec the
+// constructor always fills - so there is no surface-less canvas to answer false for.
+fn has_surface(c: &Canvas) -> bool {
+  return true;
+}
+
 // The pixel at (x, y); 0 outside the canvas.
 pub fn px_get(c: &Canvas, x: int32, y: int32) -> uint32 {
   if x < 0 || y < 0 || x >= c.w || y >= c.h { return 0; }

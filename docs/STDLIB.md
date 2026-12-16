@@ -702,7 +702,11 @@ answers `Ok(handle)`, or `Err('img::bad_pixels')` when the vector is shorter tha
 `Err('img::bad_size')` outside 1..16384. It is deliberately ignorant of where the pixels came from: the
 other half of a read-back lives in `gfx::read_back(c)`, which returns the canvas as raw `Vec<uint32>` and
 refuses a canvas with no surface (`Err('gfx::no_surface')`) instead of answering a buffer of transparent
-black. A program that draws and then saves composes the two, and only that program links the encoder:
+black. `read_back` is on all four copies of the rasterizer - the engine's framebuffer copy, the plain
+`Vec` copy, the wasm-framebuffer copy and the web canvas copy - so the same program text reads a canvas
+back on every surface it draws on; whether a copy can refuse is decided by whether a surface-less canvas
+exists there at all, which is a property of that copy's pixel seam and not of the caller.
+A program that draws and then saves composes the two, and only that program links the encoder:
 
 ```ruu check
 import gfx;
