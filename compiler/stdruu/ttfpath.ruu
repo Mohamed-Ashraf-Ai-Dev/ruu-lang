@@ -16,7 +16,7 @@ pub fn glyph_path(f: &ttf::Font, gid: int64, px: int64) -> paths::Path {
     return cff_glyph_path(f, &c, gid, px);
   }
   let pts = ttf::glyph_points(f, gid, 0);
-  let nc = pts.ends.len() as int64;
+  let nc = ttf::pts_contours(&pts);
   if nc == 0 { return p; }
   // contours -> path, scaling to fixed point and flipping y
   let sn = px * 256;
@@ -24,16 +24,16 @@ pub fn glyph_path(f: &ttf::Font, gid: int64, px: int64) -> paths::Path {
   var pt: int64 = 0;
   var ci: int64 = 0;
   while ci < nc {
-    let last = pts.ends[ci as uint64];
+    let last = ttf::pts_end(&pts, ci);
     // expand implied midpoints: build on/off lists for this contour
     var cx: Vec<int64> = Vec::new();
     var cy: Vec<int64> = Vec::new();
     var con: Vec<int64> = Vec::new();
     var j = pt;
     while j <= last {
-      cx.push(pts.xs[j as uint64]);
-      cy.push(pts.ys[j as uint64]);
-      con.push(pts.on[j as uint64]);
+      cx.push(ttf::pts_x(&pts, j));
+      cy.push(ttf::pts_y(&pts, j));
+      con.push(ttf::pts_on(&pts, j));
       j += 1;
     }
     let cnt = last - pt + 1;
