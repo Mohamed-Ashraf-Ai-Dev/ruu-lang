@@ -8,6 +8,19 @@
 //     --module-root=compiler/stdruu --module-root=engine/gpu --cap=env --out=/tmp/fillcost
 //   /tmp/fillcost/program
 //
+// WHAT THE SUBPIXEL FIX COSTS, in the number it is: 1.44x. Holding SUB at 4 and changing only SUBX,
+// a 120x40 rect goes 16 us (SUBX=4) to 23 us (SUBX=16), a 40x120 rect 40 to 49 and a rounded rect
+// 30 to 37 - so the horizontal resolution is 7 us of the fill and the vertical supersample is not
+// involved at all. 1.44x is a real improvement on the 3.6x the uniform SUB=16 build cost and it is
+// OUTSIDE the 1.2x target; it is written here as 1.44x rather than as "about 1.5" or as a comparison
+// with 3.6x, because the number that matters is the one against the target.
+//
+// AND WHERE IT SITS, because the intuitive fix is the wrong one: the interior of a rect is already ONE
+// full-cover emit per row, so a solid-run fast path saves nothing measurable. The cost is the flush's
+// per-row work around the coverage events - see tests/fillcost/sum_subx.ruu, which lifts the per-column
+// sum out on its own and measures 1.1 ns per inner iteration, about 35 ns of the 175 ns a row costs.
+// The rest is the flush's own bookkeeping, which is a codegen question rather than a fill one.
+//
 // Four shapes, because a price quoted from one of them is not a price for a UI: a polygon (a curve at
 // its worst), a rect and a rounded rect (what a layout actually draws), and a glyph through the text
 // path. Each is drawn into a 200x200 canvas; two repeat counts are timed and their difference divided
