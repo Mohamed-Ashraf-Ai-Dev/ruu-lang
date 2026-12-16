@@ -39,16 +39,45 @@ pub fn style(bg: int64, fg: int64, bg_pressed: int64, fg_pressed: int64, bg_disa
     bg_disabled: bg_disabled, fg_disabled: fg_disabled, radius: radius };
 }
 
+// ids, styles and off are parallel BY INDEX: one entry per registered button, and every lookup in this
+// module walks ids and indexes the other two by the position it found. They are private so a caller cannot
+// register an id without its style, which is the state every handler here would then read past the end of.
+// register / new_state are the only builders; a reader outside the module uses count, id_at, style_at and
+// disabled_at below. The press bookkeeping (pressed, tapped, slop, down_x, down_y, strayed) is state the
+// module sets and stays readable.
 pub struct State {
-  pub ids: Vec<int64>,          // registered button ids
-  pub styles: Vec<Style>,       // parallel to ids
-  pub off: Vec<bool>,           // parallel: disabled
+  ids: Vec<int64>,          // registered button ids
+  styles: Vec<Style>,       // parallel to ids
+  off: Vec<bool>,           // parallel: disabled
   pub pressed: int64,           // id currently pressed, 0 = none
   pub tapped: int64,            // id of the last unconsumed tap, 0 = none
   pub slop: int64,
   pub down_x: int64,
   pub down_y: int64,
   pub strayed: bool,            // the current press moved farther than slop
+}
+
+// Read access for the program outside this module that paints a button from its registered style
+// (examples/apkraf/app.ruu). button_id_at rather than id_at: the module already has a private id_at for the
+// hit test, which takes a point. k out of range answers the same nothing an unregistered id gives.
+pub fn count(st: &State) -> int64 { return st.ids.len() as int64; }
+pub fn button_id_at(st: &State, k: int64) -> int64 {
+  if k < 0 || k >= st.ids.len() as int64 { return 0 - 1; }
+  return st.ids[k as uint64];
+}
+pub fn style_at(st: &State, k: int64) -> Style {
+  if k < 0 || k >= st.styles.len() as int64 { return default_style(); }
+  return st.styles[k as uint64];
+}
+pub fn disabled_at(st: &State, k: int64) -> bool {
+  if k < 0 || k >= st.off.len() as int64 { return false; }
+  return st.off[k as uint64];
+}
+
+// True when the three parallel lists are the same length. Test-time and debug-time only: this sits on the
+// touch path and a walk per event would cost more than the bug.
+pub fn consistent(st: &State) -> bool {
+  return st.ids.len() == st.styles.len() && st.ids.len() == st.off.len();
 }
 
 pub fn new_state(slop: int64) -> State {
