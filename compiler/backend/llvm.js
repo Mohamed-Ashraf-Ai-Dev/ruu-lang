@@ -4951,7 +4951,15 @@ function textStackNote(target, probe = vendorArchive) {
 // vendored archives are linked for this target (requireVendor has already refused a program
 // that needs a feature whose archive the target lacks).
 function vendorDefines(target, ll, probe = vendorArchive) {
-  return (stbLink(target).length ? '#define RUU_VENDOR_STB 1\n' : '') + (textLink(target, ll, probe).length ? '#define RUU_VENDOR_TEXT 1\n' : '');
+  // RUU_VENDOR_STB says the archive is AVAILABLE for this target; RUU_IMG_WRITE says THIS PROGRAM
+  // ENCODES. The two are not the same claim, and conflating them put an undefined stbi_write_png_to_mem
+  // in every ruu_rt.o built on a machine that had the archive - so a link with no libstb (the cold-HOME
+  // probe) failed for a program that never touched an image. The define is read from a CALL in the
+  // program's own IR: the emitted IR declares every std native it knows about, so a mention is not a use.
+  const encodes = /\bcall[^\n]*@ruu_std_img_encode_png\(/.test(ll);
+  return (stbLink(target).length ? '#define RUU_VENDOR_STB 1\n' : '')
+    + (encodes ? '#define RUU_IMG_WRITE 1\n' : '')
+    + (textLink(target, ll, probe).length ? '#define RUU_VENDOR_TEXT 1\n' : '');
 }
 // Vendored SQLite (sql:: database): one amalgamation, one archive per target in
 // compiler/backend/vendor/sqlite (build.sh). Linked only when the program names sql::, and a
@@ -21934,6 +21942,7 @@ char* ruu_std_img_from_pixels(int64_t w, int64_t h, const char* v) {
 // img::encode_png(h): the handle's pixels as PNG bytes. stb_image_write allocates the output with malloc
 // and hands back its length; the bytes are copied into a Ruu block and the C buffer freed, so nothing
 // outlives the call.
+#ifdef RUU_IMG_WRITE
 char* ruu_std_img_encode_png(int64_t hd) {
   if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px) return std_err("img::bad_handle", "img::encode_png needs a live image handle (img::create or img::decode)");
   int len = 0;
@@ -21943,6 +21952,16 @@ char* ruu_std_img_encode_png(int64_t hd) {
   free(png);
   return std_ok_ptr(b);
 }
+#else
+// Compiled only when the program calls img::encode_png (RUU_IMG_WRITE, set from the IR above). Without
+// it this function exists but references nothing from the write half of the stb archive, so a program
+// that never encodes does not force the encoder into ruu_rt.o - which is what the cold-HOME probe
+// caught: ruu_rt.o carried an undefined stbi_write_png_to_mem for a program with no image in it.
+char* ruu_std_img_encode_png(int64_t hd) {
+  (void)hd;
+  return std_err("img::unsupported_backend", "this build has no PNG encoder: img::encode_png needs the vendored stb_image_write archive, and the runtime was compiled without it");
+}
+#endif
 // img::blit(h, dx, dy, dw, dh): draws the decoded image into the software framebuffer at (dx, dy),
 // nearest-neighbour scaled to dw x dh (dw == width, dh == height is 1:1), alpha respected. One call
 // per sprite instead of one per pixel: the loop is C and rows are blended by the framebuffer seam
