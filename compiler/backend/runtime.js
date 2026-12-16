@@ -1582,7 +1582,7 @@ export function nativeCall(name, where) {
   // drifting: it runs the same generated sdl3 call on both sides and compares the trap, so a
   // one-character difference in this string is a failing test rather than two answers nobody read.
   if (ns === 'sdl3') return valueOnly(name, errRes('std::internal', `${name} is Err(sdl::unsupported_backend): it needs the llvm backend, because the vendored SDL3 is host-only (SDL3's browser target is Emscripten, not wasi, and its Android build expects the NDK)`), where);
-  const what = ns === 'img' ? 'img::decode needs the llvm backend (stb_image is native there)'
+  const what = ns === 'img' ? 'img:: needs the llvm backend (stb_image and stb_image_write are native there)'
     : ns === 'text' ? 'text:: needs the llvm backend (FreeType + HarfBuzz + SheenBidi are native there)'
     : ns === 'sql' ? 'sql:: needs the llvm backend (SQLite is a native C library there; the interpreter and the js backend have no engine)'
     : ns === 'mz' ? 'zip:: needs the llvm or wasm backend (miniz is a native C library there; the interpreter and the js backend have no miniz)'

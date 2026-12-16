@@ -3605,6 +3605,9 @@ const STD_NATIVES = {
   'img::height': { c: 'ruu_std_img_height', args: ['i64'], ret: 'i64' },
   'img::px': { c: 'ruu_std_img_px', args: ['i64', 'i64', 'i64'], ret: 'i64' },
   'img::free': { c: 'ruu_std_img_free', args: ['i64'], ret: 'i64' },
+  'img::create': { c: 'ruu_std_img_create', args: ['i64', 'i64'], ret: 'i64' },
+  'img::set_px': { c: 'ruu_std_img_set_px', args: ['i64', 'i64', 'i64', 'i64'], ret: 'i64' },
+  'img::encode_png': { c: 'ruu_std_img_encode_png', args: ['i64'], ret: 'ptr' },
   'img::blit': { c: 'ruu_std_img_blit', args: ['i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit_rect': { c: 'ruu_std_img_blit_rect', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit_rect_scaled': { c: 'ruu_std_img_blit_rect_scaled', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
@@ -4865,7 +4868,7 @@ function stbCachedArchive(target) {
   stbBuildTried.set(suf, null);
   const srcDir = fileURLToPath(STB_DIR);
   const h = createHash('sha256');
-  for (const f of ['build.sh', 'stb_image_impl.c', 'stb_image.h']) h.update(readFileSync(join(srcDir, f)));
+  for (const f of ['build.sh', 'stb_image_impl.c', 'stb_image.h', 'stb_image_write_impl.c', 'stb_image_write.h']) h.update(readFileSync(join(srcDir, f)));
   const key = h.digest('hex').slice(0, 12);
   const name = `libstb-${suf}.a`;
   const zig = findZig();
@@ -21782,6 +21785,8 @@ int64_t ruu_std_net_ws_close(int64_t fdv) {
 #ifdef RUU_VENDOR_STB
 unsigned char* stbi_load_from_memory(const unsigned char*, int, int*, int*, int*, int);
 void stbi_image_free(void*);
+unsigned char* stbi_write_png_to_mem(const unsigned char*, int, int, int, int, int*);
+void stbi_write_png_free(void*);
 #define RUU_IMG_MAX 64
 static struct { int w, h; unsigned char* px; } g_img[RUU_IMG_MAX];
 int64_t ruu_std_img_decode(const char* b) {
@@ -21802,6 +21807,46 @@ int64_t ruu_std_img_px(int64_t hd, int64_t x, int64_t y) {
   if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px || x < 0 || y < 0 || x >= g_img[hd].w || y >= g_img[hd].h) return 0;
   const unsigned char* p = g_img[hd].px + ((size_t)y * (size_t)g_img[hd].w + (size_t)x) * 4;
   return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3];
+}
+// img::create(w, h): a blank RGBA image, the same table and the same handle space as a decoded one, so
+// encode takes a handle from either. Zeroed, which in RGBA is transparent black.
+int64_t ruu_std_img_create(int64_t w, int64_t h) {
+  if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return 0;
+  size_t n = (size_t)w * (size_t)h * 4u;
+  if (n > 256u * 1024u * 1024u) return 0;
+  // malloc + memset rather than calloc: the freestanding Android translation unit declares malloc and
+  // memset and does not declare calloc, and a host header that happens to have it is not a target that does.
+  unsigned char* px = (unsigned char*)malloc(n);
+  if (!px) return 0;
+  memset(px, 0, n);
+  for (int i = 1; i < RUU_IMG_MAX; i++) {
+    if (!g_img[i].px) { ruu_handles_arm(); g_img[i].px = px; g_img[i].w = (int)w; g_img[i].h = (int)h; return i; }
+  }
+  free(px);
+  return 0;
+}
+// img::set_px(h, x, y, rgba): one pixel, in the same packed order img::px returns.
+int64_t ruu_std_img_set_px(int64_t hd, int64_t x, int64_t y, int64_t rgba) {
+  if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px) return 0;
+  if (x < 0 || y < 0 || x >= g_img[hd].w || y >= g_img[hd].h) return 0;
+  unsigned char* p = g_img[hd].px + ((size_t)y * (size_t)g_img[hd].w + (size_t)x) * 4;
+  p[0] = (unsigned char)((rgba >> 24) & 0xFF);
+  p[1] = (unsigned char)((rgba >> 16) & 0xFF);
+  p[2] = (unsigned char)((rgba >> 8) & 0xFF);
+  p[3] = (unsigned char)(rgba & 0xFF);
+  return 1;
+}
+// img::encode_png(h): the handle's pixels as PNG bytes. stb_image_write allocates the output with malloc
+// and hands back its length; the bytes are copied into a Ruu block and the C buffer freed, so nothing
+// outlives the call.
+char* ruu_std_img_encode_png(int64_t hd) {
+  if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px) return std_err("img::bad_handle", "img::encode_png needs a live image handle (img::create or img::decode)");
+  int len = 0;
+  unsigned char* png = stbi_write_png_to_mem(g_img[hd].px, g_img[hd].w * 4, g_img[hd].w, g_img[hd].h, 4, &len);
+  if (!png || len <= 0) return std_err("img::encode_failed", "stb_image_write produced no PNG for this image");
+  char* b = bin_from(png, (int64_t)len);
+  free(png);
+  return std_ok_ptr(b);
 }
 // img::blit(h, dx, dy, dw, dh): draws the decoded image into the software framebuffer at (dx, dy),
 // nearest-neighbour scaled to dw x dh (dw == width, dh == height is 1:1), alpha respected. One call
