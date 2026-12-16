@@ -59,6 +59,18 @@ test('phases that do not add up to app_ms are RED without any platform clock', (
   assert.match(r.message, /gap of -100 ms/);
 });
 
+test('a platform report that ends before the app drew is reported for any such run, not only slow ones', () => {
+  // The same shape as the failing run, at a different scale: cold 2000 with pre_main 7 leaves 1993 ms
+  // from main() to the first frame, and an 800 ms platform launch ends 1193 ms before it. This used to
+  // be the case the check called "the window begins after main()", and it could only fail because the
+  // run line it was fed did not add up; on a coherent line it is the end-instants case like any other.
+  const r = reconcile({ cold_start_ms: 2000, pre_main_ms: 7, app_ms: 1993, wait_ms: 1987,
+    draw_ms: 2, blit_ms: 1, swap_ms: 3, am_total_ms: 800 });
+  assert.equal(r.ok, true, r.message);
+  assert.equal(r.code, 'end-instants-differ');
+  assert.match(r.message, /1193 ms shorter/);
+});
+
 test('a platform launch longer than the process life is RED', () => {
   const r = reconcile({ ...BASELINE, am_total_ms: BASELINE.cold_start_ms + CROSS_MS + 1 });
   assert.equal(r.ok, false);
