@@ -201,14 +201,13 @@ fn mask_bake(f: &ttf::Font, gid: int64, px: int64, phx: int64, phy: int64, key: 
   // wide enough for the glyph plus the margin plus the one pixel the scan reaches either side
   let w = floor256_div(x1 - x0) + 2 * margin + 4;
   let h = floor256_div(y1 - y0) + 2 * margin + 4;
-  var q = paths::new();
-  // copy the outline so the caller's path is untouched
+  // copy the outline so the caller's path is untouched: paths::copy carries `open` and the current
+  // point too, which a hand copy of the four vectors drops
+  var q = paths::copy(p);
   var k: uint64 = 0;
-  while k < p.start.len() { q.start.push(p.start[k]); q.closed.push(p.closed[k]); k += 1; }
-  k = 0;
   while k < n {
-    q.xs.push(p.xs[k] + sx + phx);
-    q.ys.push(p.ys[k] + sy + phy);
+    q.xs[k] = q.xs[k] + sx + phx;
+    q.ys[k] = q.ys[k] + sy + phy;
     k += 1;
   }
   var m = Mask { key: key, sx: sx, sy: sy, w: w, h: h, cov: Vec::new(), next: 0 - 1 };

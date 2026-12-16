@@ -300,17 +300,12 @@ pub fn stats(a: &Atlas) -> string {
 
 // A copy of a path moved by (dx, dy), so the cached outline is never consumed by a bake.
 fn translated_copy(p: &paths::Path, dx: int64, dy: int64) -> paths::Path {
-  var q = paths::new();
+  // paths::copy keeps every field, so the copy cannot end up with a closed subpath that looks open.
+  var q = paths::copy(p);
   var i: uint64 = 0;
-  while i < p.xs.len() {
-    q.xs.push(p.xs[i] + dx);
-    q.ys.push(p.ys[i] + dy);
-    i += 1;
-  }
-  i = 0;
-  while i < p.start.len() {
-    q.start.push(p.start[i]);
-    q.closed.push(p.closed[i]);
+  while i < q.xs.len() {
+    q.xs[i] = q.xs[i] + dx;
+    q.ys[i] = q.ys[i] + dy;
     i += 1;
   }
   return q;
