@@ -10,13 +10,33 @@
 // (1440x1000, the host render of this scene at main 720d831) with PIL, each over the region named,
 // so a sentence here is a measurement and not a description of the source above it.
 //
-// 1 AA EDGES + CURVES - that coverage is a fraction and not a threshold, counted on shapes that are
-//   alone on their canvas because the diagonals below cross both of them here: the disc's edge band
-//   (r 45.5..46.5) carries 25 distinct blends between its fill and the background and the 2px ring's
-//   two edge bands (r 43.5..46.5) carry 45, counting distinct values other than the shape's own
-//   colour, so a curve is drawn at sub-pixel coverage instead of as a staircase. An earlier sentence
-//   said 28 and 67 over a region it did not state and over shapes it could not separate from the
-//   lines crossing them; tests/edge_cases/edges.ruu draws them alone and prints 25 and 45.
+// 1 AA EDGES + CURVES - that coverage is a fraction and not a threshold, AND that the fraction is the right
+//   SIZE and not merely a fractional-looking number. Two measurements, because only the second can fail: the
+//   disc's edge band (r 45.5..46.5) carries 25 distinct blends between its fill and the background and the
+//   2px ring's two edge bands (r 43.5..46.5) carry 45, counted on shapes alone on their canvas because the
+//   diagonals below cross both of them here, and tests/edge_cases/edges.ruu prints 25 and 45. An earlier
+//   sentence said 28 and 67 over a region it did not state and over shapes it could not separate from the
+//   lines crossing them. THE MAGNITUDE is graded against the AREA of each boundary pixel, by supersampling,
+//   over discs of radius 8, 12, 16, 24, 32, 46 and 64 - tests/aa_coverage/sweep.ruu prints the pixels and
+//   tests/aa_coverage.test.js grades them:
+//     exact where the edge is perpendicular to a pixel axis: worst 0.0023 of a pixel at every radius, which
+//       is the byte quantisation and nothing else;
+//     short elsewhere by up to 0.046 of a pixel, measured across those radii (0.0341, 0.0411, 0.0401,
+//       0.0421, 0.0451, 0.0419, 0.0460 - flat in radius), always in the direction of UNDER-covering a
+//       diagonal edge.
+//   WHY, and it is a property of the model rather than a slip in one pixel: gfx::ring takes the coverage as
+//   the signed distance from the pixel centre, unit(outer - d + 0.5), which is the exact area only when the
+//   edge is perpendicular to a pixel axis. For a straight edge with unit normal n the area is 0.5 + w*s with
+//   w = |nx| + |ny| - 1 on the axes, sqrt(2) at 45 degrees - so the model's own worst case is 0.125 of a
+//   pixel, at delta = w*s = 0.5 where the true area is 0.5 + delta - delta*delta/2 against the ramp's
+//   0.5 + delta. The 25 distinct blends cannot see any of this: a renderer putting a quarter of the right
+//   coverage in every boundary pixel would still print a long list of distinct values.
+//   WHAT WOULD HAVE TO CHANGE: the 0.046 or the 0.0023. Dropping the ramp's +0.5 - the half pixel that puts
+//   the pixel centre at the middle of the ramp - moves the boundary half a pixel and takes the worst error
+//   past the 0.06 bound the test asserts; tests/aa_coverage.test.js runs that mutation and requires the rule
+//   to reject it. The FIX (coverage = clamp(0.5 + w*s) with w = (|dx| + |dy|)/d, no second sqrt, exact for a
+//   straight edge at every angle) is a change to the pixel seam on every copy that draws a ring and it moves
+//   this scene's checksum, so it is a row of its own and not part of this sentence.
 // 2 GRADIENT BANDING - that a 224-level span is continuous when every row is its own draw, counted
 //   over the box the tile draws (x 710..899, y 60..283, 190x224, distinct colours over every pixel):
 //   220 distinct colours, and down the column at x=800 the green channel takes 200 distinct values
