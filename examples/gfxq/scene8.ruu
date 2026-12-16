@@ -31,12 +31,26 @@
 //   96+(200-96)*a/255 - is wrong by up to 56/255 and is the model the gate rejects; alpha is measured
 //   in light because that is what gfx::plot blends in, and tests/alpha_cases/bars.ruu prints the eight
 //   pixels so anyone can re-read them.
-// 4 CLIP - that the clip edge is a hard column with no half-covered one, stated as two comparisons
-//   over rows 30..170: with the clip's left edge at x=240, x=239 is the background colour in all 141
-//   rows, and x=240 is identical, value for value, to the unclipped disc's centre column - so the clip
-//   removed a whole column and introduced no partial one, which is also the proof that a fractional
-//   clip edge cannot be expressed yet (that is the fractional-clip patch, not this scene).
-//   tests/clip_cases/clip.ruu prints both columns.
+// 4 CLIP AT A FRACTIONAL EDGE - that an edge inside a pixel attenuates the boundary pixel by the
+//   fraction it leaves, ON EVERY PATH THAT DRAWS. The clip's left edge sits at 240.125 (240 + 32/256)
+//   and three shapes are cut by it at the same coordinate: a disc, an opaque rect and a translucent
+//   rect. Measured in the render's green channel over the background at 15, column 240 against the
+//   interior of the same shape: disc 188 against 200, opaque rect 188 against 200, translucent rect
+//   139 against 147. As a fraction of the light the shape carries, 0.870, 0.870 and 0.883 - the clip's
+//   224/256 = 0.875 within one 8-bit level over a 185-level range. THE THREE PATHS AGREE, which is what
+//   makes this a statement about clipping rather than about one drawing call.
+//   WHAT A BOUNDARY COLUMN'S LIGHT IS, because a reader will otherwise re-derive it the hard way: the
+//   clip's fraction TIMES the shape's own coverage in that column. Here the shapes fill the column, so
+//   the number is the clip alone; on a disc whose edge falls in the boundary column the two multiply,
+//   and a measurement that compares such a column against the clip's fraction alone will read low.
+//   An INTEGRAL clip at 240 leaves column 240 at the interior value with 239 at the background, so
+//   nothing moved where the edge is on the grid. The unit is 1/256 px: a requested 24.3 lands on
+//   24 + 77/256 and the boundary carries 179/256 - the edge the renderer can express, not the one asked
+//   for. tests/fractional_clip/main.ruu prints these numbers on all three paths plus that case.
+//   Until 16 Dec 2026 this tile said a fractional clip edge "cannot be expressed yet", which was wrong -
+//   and wrong in the worse direction, because it was true of the rect paths only: px_fill_rect and
+//   blend_span clamped to the integer clip and never read the fractional one, so a button clipped at a
+//   fractional edge had a hard edge while a circle beside it did not.
 // 5 SCALE 3x - that the ENGINE's two magnifications differ exactly where they should, counted over the
 //   two 36x36 blocks at (510,390) and (760,390): blit_scaled holds 2 distinct values (0 and 255) with
 //   nothing intermediate, and blit_scaled_filtered holds 8 - 0, 94, 130, 156, 178, 197, 213, 255 - with
@@ -185,18 +199,20 @@ fn main() {
   dim(&mut c, "linear in light: 200*a/255", 1192, 70);
   dim(&mut c, "96 + (200-96)*a/255", 1192, 86);
 
-  // 4 CLIP
+  // 4 CLIP AT A FRACTIONAL EDGE
   frame(&mut c, 20, 340, 450, 300);
   label(&mut c, "4  CLIP AT A FRACTIONAL EDGE", 32, 352);
-  gfx::fill_circle(&mut c, 120, 480, 70, gfx::rgb(120, 200, 140));
-  dim(&mut c, "unclipped disc", 70, 570);
-  gfx::set_clip(&mut c, 240, 400, 100, 160);
-  gfx::fill_circle(&mut c, 240, 480, 70, gfx::rgb(120, 200, 140));
+  // One clip edge, three paths: the disc goes through plot, the opaque rect through px_fill_rect, the
+  // translucent one through blend_span. All three must attenuate the boundary column. The marker line
+  // sits at 242, NOT at the edge, so the boundary column can be read from the render.
+  gfx::set_clip_fp(&mut c, 240 * 256 + 32, 400 * 256, 100 * 256, 160 * 256);
+  gfx::fill_circle(&mut c, 300, 440, 70, gfx::rgb(120, 200, 140));
+  gfx::fill_rect(&mut c, 200, 470, 200, 30, gfx::rgb(120, 200, 140));
+  gfx::fill_rect(&mut c, 200, 505, 200, 30, gfx::rgba(120, 200, 140, 128));
   gfx::clear_clip(&mut c);
-  dim(&mut c, "cut by clip x=240 (integer only)", 240, 570);
-  gfx::line(&mut c, 240, 400, 240, 560, gfx::rgb(255, 90, 90));
-  gfx::line(&mut c, 241, 400, 241, 560, gfx::rgb(255, 90, 90));
-  dim(&mut c, "x=240 and x=241: no half step exists", 330, 400);
+  dim(&mut c, "disc, opaque rect, translucent rect - one clip edge", 240, 560);
+  gfx::line(&mut c, 242, 400, 242, 560, gfx::rgb(255, 90, 90));
+  dim(&mut c, "edge at 240.125, marked at 242", 330, 400);
 
   // 5 SCALE 3x, nearest against linear - THROUGH THE ENGINE
   frame(&mut c, 490, 340, 450, 300);
