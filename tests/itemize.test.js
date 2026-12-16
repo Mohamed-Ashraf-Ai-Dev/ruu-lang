@@ -33,7 +33,7 @@ test('itemization puts each character in the font that has it', { skip: !zig ? '
   try {
     copyFileSync(join(repo, 'compiler/stdruu/ttf.ruu'), join(d, 'ttf.ruu'));
     for (const f of ['font_plex.ruu', 'font_data.ruu']) copyFileSync(join(repo, 'examples/kit-demo', f), join(d, f));
-    copyFileSync(join(repo, 'engine/gpu/paths.ruu'), join(d, 'paths.ruu'));
+    copyFileSync(join(repo, 'compiler/stdruu/paths.ruu'), join(d, 'paths.ruu'));
     copyFileSync(join(repo, 'engine/gpu/gfx.llvm.ruu'), join(d, 'gfx.llvm.ruu'));
     copyFileSync(join(repo, 'compiler/stdruu/itemize.ruu'), join(d, 'itemize.ruu'));
     copyFileSync(join(repo, 'tests/itemize/mixed.ruu'), join(d, 'prog.ruu'));
@@ -94,7 +94,8 @@ test('the kit draws Arabic in the fallback face and Latin exactly as before', { 
     for (const f of ['ttf.ruu', 'shape.ruu', 'arabic_data.ruu',
       'liga_data.ruu', 'gsub.ruu', 'joining_data.ruu', 'bidi.ruu', 'shapedraw.ruu', 'ttfpath.ruu']) copyFileSync(join(repo, 'compiler/stdruu', f), join(d, f));
     for (const f of ['font_plex.ruu', 'font_data.ruu']) copyFileSync(join(repo, 'examples/kit-demo', f), join(d, f));
-    for (const f of ['paths.ruu', 'gfx.llvm.ruu']) copyFileSync(join(repo, 'engine/gpu', f), join(d, f));
+    copyFileSync(join(repo, 'compiler/stdruu/paths.ruu'), join(d, 'paths.ruu'));
+    copyFileSync(join(repo, 'engine/gpu/gfx.llvm.ruu'), join(d, 'gfx.llvm.ruu'));
     for (const f of ['kit.ruu', 'kittext.ruu', 'kitfont.ruu', 'itemize.ruu']) copyFileSync(join(repo, 'compiler/stdruu', f), join(d, f));
     copyFileSync(join(repo, 'tests/itemize/chain_draw.ruu'), join(d, 'prog.ruu'));
     writeFileSync(join(d, 'ruu.json'), JSON.stringify({ name: 'chain_draw_fixture', version: '0.1.0', entry: 'prog.ruu' }));
