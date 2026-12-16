@@ -778,22 +778,20 @@ jobs:
                   while IFS=$'\t' read -r tname kind dur; do
                     [ -n "$tname" ] || continue
                     if [ "$kind" = KILLED ]; then
-                      # A signal death is a CRASH report until the clock says otherwise. The same
-                      # annotation covered two different things tonight: ttf_cff died at 5.6 s
-                      # against a 9 s baseline, at the point it does its work - a real segfault in
-                      # the code. game_mini died at 17.2 s against a 93 s baseline, a fifth of the
-                      # way in - a process killed from outside. Say which, from the baseline, and
-                      # say "unknown" rather than guess when there is no baseline.
+                      # A signal death is a fact, not a verdict. The same annotation covered two
+                      # different things tonight: ttf_cff died at 5.6 s against a 9 s baseline (a
+                      # real segfault at the point it does its work) and game_mini at 17.2 s against
+                      # 93 s (a process killed from outside). The ratio is printed and the reader
+                      # judges; no threshold is invented from two data points, because a crash on a
+                      # test's first statement would die at about 1% and a threshold would call it
+                      # starvation. The signal number, when the wrapper can report it, is what turns
+                      # this into a diagnosis: SIGSEGV is our code, SIGKILL is the environment.
                       base=$(jq -r --arg n "$tname" '.[$n] // empty' tests/lane_baselines.json 2>/dev/null || true)
                       if [ -n "$base" ] && [ "$base" -gt 0 ] 2>/dev/null; then
                         pct=$(( ${dur%.*} * 100 / base ))
-                        if [ "$pct" -ge 40 ]; then
-                          echo "::error::lane ${{ matrix.lane }}: $tname - KILLED BY A SIGNAL after ${dur%.*} ms (baseline ${base} ms - died at ${pct}% of normal, at the point it does the work: treat as a CRASH in the code)"
-                        else
-                          echo "::error::lane ${{ matrix.lane }}: $tname - KILLED BY A SIGNAL after ${dur%.*} ms (baseline ${base} ms - died at ${pct}% of normal, before it could reach its own assertions: likely starved or killed from outside, not a crash)"
-                        fi
+                        echo "::error::lane ${{ matrix.lane }}: $tname - KILLED BY A SIGNAL after ${dur%.*} ms (baseline ${base} ms, ${pct}% of normal - either starved or killed from outside, or a crash before it reached the work; the signal number will say which)"
                       else
-                        echo "::error::lane ${{ matrix.lane }}: $tname - KILLED BY A SIGNAL after ${dur%.*} ms (baseline unknown - a signal death is a crash report until the clock says otherwise; add this test to tests/lane_baselines.json)"
+                        echo "::error::lane ${{ matrix.lane }}: $tname - KILLED BY A SIGNAL after ${dur%.*} ms (baseline unknown - a signal death is a crash report until something says otherwise; add this test to tests/lane_baselines.json)"
                       fi
                     else
                       echo "::error::lane ${{ matrix.lane }}: $tname - assertion failure after ${dur} ms"
@@ -805,6 +803,25 @@ jobs:
                 fi ;;
             esac
           done
+              # A checked-in baseline goes stale in one dangerous direction: a test that gets
+              # faster while its entry stays put makes a later genuine crash look like
+              # starvation. So every test that PASSED is compared with its entry on this run,
+              # and a disagreement of more than 2x either way is named. It costs nothing on a
+              # green run and it keeps the file honest without CI ever writing to it.
+              if [ -f tests/lane_baselines.json ]; then
+                jq -r 'to_entries[] | select(.key|startswith("_")|not) | "\(.key)\t\(.value)"' tests/lane_baselines.json > "$RUNNER_TEMP/lane-baselines.tsv" 2>/dev/null || : > "$RUNNER_TEMP/lane-baselines.tsv"
+                awk '/^ *(not )?ok [0-9]+ - /{ if (name!="") report(); name=$0; sub(/^ *(not )?ok [0-9]+ - /,"",name); dur=""; inblk=1; next } inblk && /^ *duration_ms: /{ dur=$2 } function report(){ if (name!="" && dur!="") printf "%s\t%s\n", name, dur; name=""; dur=""; inblk=0 } END { report() }' "$RUNNER_TEMP/lane.tap" > "$RUNNER_TEMP/lane-times.tsv"
+                # A test that FAILED is not evidence about staleness: its own line above says what
+                # happened to it. Only passing tests are compared here.
+                grep -aE '^not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^not ok [0-9]+ - //' > "$RUNNER_TEMP/lane-failed.txt" 2>/dev/null || : > "$RUNNER_TEMP/lane-failed.txt"
+                while IFS=$'\t' read -r tname dur base; do
+                  grep -qxF "$tname" "$RUNNER_TEMP/lane-failed.txt" && continue
+                  pct=$(( dur * 100 / base ))
+                  if [ "$pct" -ge 200 ] || [ "$pct" -le 50 ]; then
+                    echo "::warning::lane ${{ matrix.lane }}: $tname took ${dur} ms against a recorded baseline of ${base} ms (${pct}%): tests/lane_baselines.json needs updating for this test"
+                  fi
+                done <<< "$(awk -F'\t' 'NR==FNR{ base[$1]=$2; next } ($1 in base) && base[$1]+0>0 { printf "%s\t%d\t%d\n", $1, $2, base[$1] }' "$RUNNER_TEMP/lane-baselines.tsv" "$RUNNER_TEMP/lane-times.tsv" | head -50)"
+              fi
           exit $bad
 
   # tests/kitfont_device.test.js reads an APK: "the APK that ships carries no font bytes either" is a
