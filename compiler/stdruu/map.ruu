@@ -34,6 +34,25 @@ pub fn new<K, V>(eq: fn(K, K) -> bool, hash: fn(K) -> uint64) -> Map<K, V> {
   return Map { keys: Vec::new(), vals: Vec::new(), slots: Vec::new(), eq: eq, hash: hash };
 }
 
+// ---- TWO THINGS THE LANGUAGE CANNOT EXPRESS TODAY, found by building this file ---------------------
+//
+// 1. A WRAPPING 64-BIT MULTIPLY. Integer maths in Ruu is checked, so 64-bit FNV-1a - and every standard
+//    PRNG, CRC and checksum that depends on the number rolling over - cannot be written at all. The
+//    failure is a trap, not a wrong answer:
+//        runtime error [overflow] integer overflow: 16158402040730025879980019416458 does not fit in uint64
+//    from `h = h * 1099511628211`. What this file does instead is use the 32-bit widths, where the
+//    multiply fits and the mask keeps it there. What a program should do is the same: a 32-bit hash, or
+//    arithmetic that stays inside the type. Do not route around this with a collection of weaker hashes
+//    and call it solved - the gap is the language's, and hiding it makes it harder to close.
+//
+// 2. NO BIT-CAST FROM A FLOAT. There is no way to read a float64's bits as a uint64, so hash_float hashes
+//    the value's decimal text: correct, and slower than a bit-cast by the cost of formatting. A program
+//    hashing floats in a hot loop should expect that, and a language that grows `to_bits`/`from_bits`
+//    makes this function a one-liner.
+//
+// Both are statements of what the language cannot express rather than plans, so the next person reaching
+// for a 64-bit hash or a float bit-cast finds the reason here instead of in a trap message.
+
 // ---- hashes for the builtin key types -------------------------------------------------------------
 // FNV-1a for text: a fixed published constant, not a language hash, so a program's iteration order does
 // not change when the runtime's hashing does.
