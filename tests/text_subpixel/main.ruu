@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// WHERE A GLYPH ACTUALLY LANDS when its pen is between two pixels.
+//
+// The shaper hands the drawer a pen position in 1/256 px. Whether that fraction reaches the screen is
+// a property of the RASTERISER, and this program measures it from outside: one band per pen phase, the
+// ink's coverage-weighted centroid in each, so a phase that moves the ink by its own amount is
+// positioned and a phase that moves it by something else is not.
+//
+//   text_subpixel glyph=H face=<path> px=<n> phases=<count>
+//   text_subpixel phase=<offset in 1/256 px> cov=<coverage> centroid_mpx=<mean x * 1000> first=<col>
+//
+// The offsets are the nine phases a quarter of the way through a pixel and back: 0, 32 ... 256.
+//
+// THE INK IS MEASURED IN LIGHT, NOT IN ENCODED BYTES: the decode lives in tests/helpers/ink.ruu, so
+// this probe cannot measure in the wrong unit by leaving the conversion out. See that file for why.
+import gfx;
+import font;
+import ink;
+
+fn main() {
+  let face = os::env("SUBPIX_FACE") ?? "examples/demo/kitweb/amiri_subset.ttf";
+  let glyph = os::env("SUBPIX_GLYPH") ?? "H";
+  let px: int64 = 48;
+  var offs: Vec<int64> = Vec::new();
+  var o: int64 = 0;
+  while o <= 256 { offs.push(o); o += 32; }
+  var c = gfx::new_canvas(640, 80 * (offs.len() as int32));
+  gfx::clear(&mut c, gfx::rgb(255, 255, 255));
+  let f = match font::load(face) { Ok(x) => x, Err(e) => { print("text_subpixel load_failed=1"); return; } };
+  let tf = font::face(&f, 0);
+  var i: uint64 = 0;
+  while i < offs.len() {
+    // 40 px left edge, baseline 60 px down each band, plus the phase this band is about.
+    font::draw_face_fp(&mut c, &tf, glyph, 40 * 256 + offs[i], (((i as int32) * 80 + 60) as int64) * 256, px, gfx::rgb(0, 0, 0));
+    i += 1;
+  }
+  print("text_subpixel glyph=" + glyph + " face=" + face + " px=" + to_string(px) + " phases=" + to_string(offs.len() as int64));
+  i = 0;
+  while i < offs.len() {
+    let (cov, mom, first) = ink::region(&c, 0, (i as int32) * 80, 640, 80);
+    let cen = ink::centroid_mpx(cov, mom);
+    print("text_subpixel phase=" + to_string(offs[i]) + " cov=" + to_string(cov)
+      + " centroid_mpx=" + to_string(cen) + " first=" + to_string(first) + " unit=linear_light");
+    i += 1;
+  }
+}
