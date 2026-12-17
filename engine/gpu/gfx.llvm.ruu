@@ -203,6 +203,20 @@ pub fn px_fill_rect(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, 
   let b = imax(y0, c.cy0);
   let e = imin(x1, c.cx1);
   let f = imin(y1, c.cy1);
+  // A CLIP EDGE INSIDE A PIXEL ATTENUATES the boundary column and row instead of cutting them, and the
+  // integer body below cannot express that: it clamps to cx0/cy0/cx1/cy1 and never reads fx0..fy1, so an
+  // opaque fill came out at FULL opacity on the boundary while a disc through plot was attenuated at the
+  // same coordinate. Off the pixel grid the rect goes through plot, which is the one writer that consults
+  // clip_frac; on the grid this costs four comparisons and nothing else.
+  if c.fx0 % 256 != 0 || c.fy0 % 256 != 0 || c.fx1 % 256 != 0 || c.fy1 % 256 != 0 {
+    var fy = b;
+    while fy < f {
+      var fx = a;
+      while fx < e { plot(c, fx, fy, v, 255); fx += 1; }
+      fy += 1;
+    }
+    return;
+  }
   if c.fb == 0 { return; }
   if e > a && f > b { unsafe { ruu_gfx_fb_use(c.fb); } unsafe { ruu_gfx_fb_rect(a as int64, b as int64, (e - a) as int64, (f - b) as int64, v as int64); } }
 }
@@ -437,6 +451,13 @@ pub fn blend_span(c: &mut Canvas, x: int32, y: int32, len: int32, color: uint32)
   if xa < c.cx0 { xa = c.cx0; }
   if xb > c.cx1 { xb = c.cx1; }
   if xb <= xa { return; }
+  // Same rule for a translucent span: the integer clamp above cannot attenuate a boundary column, so an
+  // off-grid clip sends the span through plot, which does.
+  if c.fx0 % 256 != 0 || c.fy0 % 256 != 0 || c.fx1 % 256 != 0 || c.fy1 % 256 != 0 {
+    var sx = xa;
+    while sx < xb { plot(c, sx, y, color, 255); sx += 1; }
+    return;
+  }
   if c.fb == 0 { return; }
   unsafe { ruu_gfx_fb_use(c.fb); }
   unsafe { ruu_gfx_fb_blend_span(xa as int64, y as int64, (xb - xa) as int64, color as int64); }
