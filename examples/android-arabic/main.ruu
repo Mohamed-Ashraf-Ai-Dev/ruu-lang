@@ -96,7 +96,7 @@ fn main() {
   gfxtext::text(&mut cs, WORD, BOX_X, BOX_Y, SCALE, ink);
   let shaped_cs = gfx::checksum(&cs);
   var cb = gfx::new_canvas(1080, 400);
-  gfx::draw_text(&mut cb, WORD, BOX_X, BOX_Y, SCALE, ink);
+  gfx::draw_text_bitmap(&mut cb, WORD, BOX_X, BOX_Y, SCALE, ink);
   let bitmap_cs = gfx::checksum(&cb);
   print("shaped_checksum " + to_string(shaped_cs));
   print("bitmap_checksum " + to_string(bitmap_cs));
@@ -164,7 +164,7 @@ fn main() {
   var warm: int64 = 0;
   while warm < 3 {
     gfxtext::text(&mut cs, WORD, BOX_X, BOX_Y, SCALE, ink);
-    gfx::draw_text(&mut cb, WORD, BOX_X, BOX_Y, SCALE, ink);
+    gfx::draw_text_bitmap(&mut cb, WORD, BOX_X, BOX_Y, SCALE, ink);
     warm += 1;
   }
 
@@ -186,7 +186,7 @@ fn main() {
   while b < SAMPLES {
     let t0 = time::now_millis();
     var k: int64 = 0;
-    while k < BATCH { gfx::draw_text(&mut cb, WORD, BOX_X, BOX_Y, SCALE, ink); k += 1; }
+    while k < BATCH { gfx::draw_text_bitmap(&mut cb, WORD, BOX_X, BOX_Y, SCALE, ink); k += 1; }
     bitmap.push(per_draw_hms(time::now_millis() - t0));
     b += 1;
   }
@@ -209,7 +209,7 @@ fn main() {
   // paint at all. Every checksum has been printed by now, so the size here moves no figure.
   var vs = gfx::new_canvas(1080, 1200);
   gfx::clear(&mut vs, gfx::rgb(16, 18, 26));
-  gfx::draw_text(&mut vs, "shaped through gfxtext::text", 30, 20, 3, gfx::rgb(235, 240, 250));
+  gfx::draw_text_bitmap(&mut vs, "shaped through gfxtext::text", 30, 20, 3, gfx::rgb(235, 240, 250));
   // Every Arabic line is placed from its own measured width - the call the comment on text() tells a
   // caller to make - so the word ends at the right margin instead of running off the canvas. Nothing
   // here is conditional: a frame always shows these four lines.
@@ -222,8 +222,8 @@ fn main() {
   // The same word through draw_rtl, which IS right-anchored, at the same right margin: one frame
   // shows both conventions.
   shapedraw::draw_rtl(&mut vs, &f, WORD, 1040 * 256, (560 + ttf::ascent_px(&f, 63)) * 256, 63, ink);
-  gfx::draw_text(&mut vs, "shaped median " + to_string(smed) + " / bitmap median " + to_string(bmed) + " (1/100 ms per draw)", 30, 760, 2, dim);
-  gfx::draw_text(&mut vs, "20 draws re-shaped and re-rasterized each time, no atlas", 30, 800, 2, dim);
+  gfx::draw_text_bitmap(&mut vs, "shaped median " + to_string(smed) + " / bitmap median " + to_string(bmed) + " (1/100 ms per draw)", 30, 760, 2, dim);
+  gfx::draw_text_bitmap(&mut vs, "20 draws re-shaped and re-rasterized each time, no atlas", 30, 800, 2, dim);
   unsafe {
     ruu_gfx_blit(0, 0);
     ruu_gfx_swap();

@@ -626,7 +626,7 @@ fn pan_draw(pan: &kit::Box, lines: &Vec<string>, scales: &Vec<int64>, cols: &Vec
   var i: uint64 = 0;
   while i < pan.children.len() {
     let r = pan.children[i].rect;
-    gfx::draw_text(c, lines[i], r.x as int32, r.y as int32, scales[i] as int32, cols[i]);
+    gfx::draw_text_bitmap(c, lines[i], r.x as int32, r.y as int32, scales[i] as int32, cols[i]);
     i += 1;
   }
 }

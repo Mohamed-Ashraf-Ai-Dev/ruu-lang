@@ -113,9 +113,9 @@ fn main() -> int32 {
   bad += check("text width", gfx::text_width("abc", 1) == 17 && gfx::text_width("abc", 2) == 34 && gfx::text_width("", 3) == 0);
   var t = gfx::new_canvas(20, 10);
   gfx::clear(&mut t, white);
-  gfx::draw_text(&mut t, " ", 0, 0, 1, red);
+  gfx::draw_text_bitmap(&mut t, " ", 0, 0, 1, red);
   bad += check("space draws nothing", gfx::checksum(&t) == gfx::checksum(&t) && gfx::px_get(&t, 2, 3) == white);
-  gfx::draw_text(&mut t, "I", 0, 0, 1, red);
+  gfx::draw_text_bitmap(&mut t, "I", 0, 0, 1, red);
   var lit: int32 = 0;
   var y: int32 = 0;
   while y < 7 {
@@ -129,10 +129,10 @@ fn main() -> int32 {
   bad += check("glyph I lights some pixels, inside its 5x7 cell", lit >= 9 && lit <= 17 && gfx::px_get(&t, 5, 0) == white && gfx::px_get(&t, 0, 7) == white);
   var u = gfx::new_canvas(20, 16);
   gfx::clear(&mut u, white);
-  gfx::draw_text(&mut u, "I", 0, 0, 2, red);
+  gfx::draw_text_bitmap(&mut u, "I", 0, 0, 2, red);
   bad += check("scale 2 doubles the glyph", gfx::px_get(&u, 0, 0) == gfx::px_get(&u, 1, 1) && gfx::px_get(&u, 9, 13) == white && gfx::px_get(&u, 10, 0) == white);
   gfx::clear(&mut t, white);
-  gfx::draw_text(&mut t, "\u{e9}", 0, 0, 1, red);
+  gfx::draw_text_bitmap(&mut t, "\u{e9}", 0, 0, 1, red);
   bad += check("unknown character draws a box", gfx::px_get(&t, 0, 0) == red && gfx::px_get(&t, 4, 6) == red && gfx::px_get(&t, 2, 3) == white);
 
   // widgets
