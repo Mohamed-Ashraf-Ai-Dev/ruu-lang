@@ -31,6 +31,24 @@ name: android-startup
 
 on:
   pull_request:
+    # A pull request that changes ONLY documentation, tests or the ignore file cannot change what
+    # this job measures: it builds examples/android-startup/main.ruu and nothing under tests/ is compiled into it. paths-ignore
+    # means "skip only if EVERY changed file matches" - a pull request that touches the compiler,
+    # the stdlib or the example still runs this, so nothing is lost where it matters.
+    #
+    # WHAT THIS COSTS IF IT IS WRONG: a red that only appears on a documentation-only pull request.
+    # That red would be about the machine, because nothing it builds has changed.
+    #
+    # AND WHAT IT BUYS: this job is one of three runs every push starts (CI, this, android-startup)
+    # and it is an emulator boot plus five cold runs, roughly 10-12 minutes. A docs-or-test-only pull request now costs one run instead of three.
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'tests/**'
+      - 'LICENSE'
+      - '.gitignore'
+  # A push to main keeps the unfiltered trigger on purpose: that is where the number is recorded,
+  # and a docs-only push skipping it would leave a gap in the record for a commit nobody measured.
   push:
     branches: [main]
   workflow_dispatch:

@@ -29,6 +29,22 @@ name: arabic device stage
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # A pull request that changes ONLY documentation, tests or the ignore file cannot change what
+    # this job measures: it builds examples/android-arabic/main.ruu and nothing under tests/ is compiled into it. paths-ignore
+    # means "skip only if EVERY changed file matches" - a pull request that touches the compiler,
+    # the stdlib or the example still runs this, so nothing is lost where it matters.
+    #
+    # WHAT THIS COSTS IF IT IS WRONG: a red that only appears on a documentation-only pull request.
+    # That red would be about the machine, because nothing it builds has changed.
+    #
+    # AND WHAT IT BUYS: this job is one of three runs every push starts (CI, this, android-startup)
+    # and it is about four minutes of machine for nine seconds of device time. A docs-or-test-only pull request now costs one run instead of three.
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'tests/**'
+      - 'LICENSE'
+      - '.gitignore'
   # A merge queue creates a merge_group event and runs the same jobs against the merged result,
   # so the branch that lands is the branch that was tested without anybody re-cutting by hand. It is
   # inert until branch protection's merge queue is switched on: an event nothing fires cannot run.
