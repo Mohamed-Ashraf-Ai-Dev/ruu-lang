@@ -273,6 +273,45 @@ for (const b of BACKENDS) {
   }
 }
 
+// ---- ROWS WHOSE SUBJECT IS AN ABSENCE ---------------------------------------------------------
+// Every row above measures a SLOPE, and a slope cannot see a free that should not exist. A leak fix
+// adds frees, and a free is only correct if the pointer it frees is provably dead; a use-after-free
+// PASSES an allocation count, so the suite that proves a leak is gone does not prove the free is safe.
+// These rows read the emitted IR and assert a COUNT OF ZERO over one function. They are llvm-only by
+// construction - there is no IR to read on the other backends - and they are checked once, not at two
+// sizes, because a count over emitted text has no n.
+//
+// `bytelist-keep` is the shape the rule was written for: `let s = to_string(n); return
+// string::to_upper(s);` - the local's only reader hands back a STRING, so the block could be what the
+// result points into, and the scope-end free must not be emitted. The mutation that proves this row is
+// a row is to accept `string::to_upper` in STRING_VALUE_READS in compiler/backend/llvm.js: the free
+// appears, and this line goes red naming the function and the count.
+const ABSENT = [
+  {
+    shape: 'bytelist-keep',
+    src: 'tests/base-scope-byte-len/bytelist_keep.ruu',
+    fn: 'ruuf_ku',
+    want: 0,
+    what: 'a local read through a string-returning native must not be freed',
+  },
+];
+if (!only || only === 'llvm') {
+  for (const a of ABSENT) {
+    const out = join(work, `llvm-${a.src.replace(/[^a-z0-9]+/gi, '_')}`);
+    const prog = programFor('llvm', a.src);
+    if (prog.error) { rows.push({ backend: 'llvm', shape: a.shape, expect: 'absent', kind: 'absent', rowN: null, absentFn: a.fn, absentWant: a.want, absentWhat: a.what, error: prog.error }); continue; }
+    let ir = '';
+    try { ir = readFileSync(join(out, 'program.ll'), 'utf8'); } catch (e) { rows.push({ backend: 'llvm', shape: a.shape, expect: 'absent', kind: 'absent', rowN: null, absentFn: a.fn, absentWant: a.want, absentWhat: a.what, error: `could not read the emitted IR: ${e.message}` }); continue; }
+    const at = ir.indexOf(`@${a.fn}(`);
+    if (at < 0) { rows.push({ backend: 'llvm', shape: a.shape, expect: 'absent', kind: 'absent', rowN: null, absentFn: a.fn, absentWant: a.want, absentWhat: a.what, error: `the module has no @${a.fn}: the fixture stopped emitting the function this row is about` }); continue; }
+    const body = ir.slice(ir.lastIndexOf('define', at), ir.indexOf('\n}', at));
+    // The exact instruction, not the word: a call to the runtime's own free is what a wrong free pass
+    // emits. Counting the bare name would count the declaration and any comment that mentions it.
+    const found = (body.match(/call void @ruu_rt_free\(/g) ?? []).length;
+    rows.push({ backend: 'llvm', shape: a.shape, expect: 'absent', kind: 'absent', rowN: null, instrument: 'emitted IR', absentFn: a.fn, absentFrees: found, absentWant: a.want, absentWhat: a.what, ran: true });
+  }
+}
+
 const mb = (b) => (b / 1048576).toFixed(1).padStart(7);
 if (json) {
   console.log(JSON.stringify({ n, threshold, rows }, null, 2));
@@ -282,6 +321,7 @@ if (json) {
   console.log(`     it judges every llvm row; peak RSS ${threshold} B/iteration is printed beside it as a witness and judges nothing;`);
   console.log(`     a shape declared leak or retained must stay above its floor, or this tool exits 1;`);
   console.log(`     node-hosted rows are node's peak RSS, an upper bound, and never pass or fail`);
+  console.log(`     rows marked absent read the emitted IR and assert a COUNT OF ZERO over one function, not a slope`);
   console.log(`shapes (${SHAPES.length}):`);
   for (const s of SHAPES) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
   console.log('');
@@ -289,6 +329,17 @@ if (json) {
   for (const r of rows) {
     if (r.error) {
       console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${''.padStart(9)} ${''.padStart(5)} ${'none'.padEnd(17)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(8)}  ${''.padStart(9)} ${''.padStart(6)}  SKIPPED: ${r.error}`);
+      continue;
+    }
+    if (r.kind === 'absent') {
+      // An absence row has no n, no peak RSS and no slope. It prints the count it measured and the
+      // count it wants, and the function it counted in, because a red that says only "a free
+      // appeared" is a red you cannot tell from a free that was already there.
+      const okAbsent = typeof r.absentFrees === 'number' && r.absentFrees === r.absentWant;
+      const res = okAbsent
+        ? `absent: ${r.absentWant} plain ruu_rt_free in @${r.absentFn}, measured ${r.absentFrees}`
+        : `RED: ${typeof r.absentFrees === 'number' ? r.absentFrees : '?'} plain ruu_rt_free in @${r.absentFn}, want ${r.absentWant} (${r.absentWhat})`;
+      console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${'absent'.padEnd(7)} ${'-'.padStart(8)} ${'-'.padStart(9)} ${'-'.padStart(5)} ${'emitted IR'.padEnd(17)} ${'-'.padStart(7)}  ${'-'.padStart(8)}  ${'-'.padStart(8)}  ${String(typeof r.absentFrees === 'number' ? r.absentFrees : '-').padStart(9)} ${'-'.padStart(6)}  ${res}`);
       continue;
     }
     // Only the native backend measures the program's own allocator; on node the number belongs to
@@ -322,7 +373,9 @@ if (json) {
 const native = rows.filter((r) => !r.error && r.backend === 'llvm');
 // One row belongs to one bucket: a declared-leak row that falls under its floor is counted as
 // vacuous, not as both vacuous and a program red.
-const programRed = native.filter((r) => r.expect === 'freed'
+const programRed = native.filter((r) => r.kind === 'absent'
+  ? (typeof r.absentFrees !== 'number' || r.absentFrees !== r.absentWant)
+  : r.expect === 'freed'
   ? (r.exactErr || r.blocksPer === null || r.blocksPer !== 0 || r.bytesPer !== 0)
   : r.kind === 'bounded' ? (r.boundedBytes === null || r.boundedBytes > r.capBytes) : false);
 // A freed row whose exact pair is zero and whose peak RSS still grew is NOT a second verdict: peak
