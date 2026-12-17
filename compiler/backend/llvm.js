@@ -264,12 +264,26 @@ function elemStructWithArrayFields(g, ty) {
   if (!ty || ty.type !== 'NamedType' || ty.name !== 'Vec' || !Array.isArray(ty.args) || ty.args.length !== 1) return null;
   const e = ty.args[0];
   if (!e || e.type !== 'NamedType' || (e.args && e.args.length)) return null;
-  const fields = ownedFieldsOfType(g, e.name);
-  if (!fields || fields.length === 0) return null;
+  let fields = ownedFieldsOfType(g, e.name);
+  if (!fields || fields.length === 0) {
+    // A struct whose only owned field is a string comes back as an EMPTY LIST from ownedFieldsOfType,
+    // because a string field has no block of its own for a struct LOCAL. For an element the string
+    // block is exactly what the walk must free, so the list is rebuilt here with it in.
+    let info;
+    try { info = g.structInfo(e.name); } catch { return null; }
+    fields = [];
+    for (let i = 0; i < info.fields.length; i++) {
+      const t = info.fields[i].ty;
+      if (String(typeName(t) ?? t?.name ?? '') === 'string') { fields.push({ index: i, kind: 'string' }); continue; }
+      if (t && (t.k === 'prim' || t.k === 'enum')) continue;
+      return null;
+    }
+    if (fields.length === 0) return null;
+  }
   // A field this walker can free: one block of its own, or a Vec of scalars (its buffer and header).
   // A nested struct field with owned fields of its own is still refused, because the walker would
   // have to recurse and the const list describes one level.
-  for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec') || (f.sub && f.sub.length)) return null;
+  for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec' && f.kind !== 'string') || (f.sub && f.sub.length)) return null;
   return { name: e.name, fields };
 }
 // A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
@@ -522,7 +536,7 @@ function onlyVecOwnedStringSafe(g, name, nodes) {
   return { ok: ok && mentions === allowed };
 }
 
-function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null, gen = null) {
+function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null, gen = null, freshStrFields = null) {
   let mentions = 0, allowed = 0, ok = true;
   const pushed = [];
   const seen = new Set();
@@ -568,6 +582,44 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
     }
   }
 
+  // PER-NAME FRESHNESS, the freshLets form one level down. The container being fresh says nothing
+  // about where a string IN a field came from: a literal is static bytes and freeing it is a crash
+  // rather than a leak fixed. So a field that arrives through a local needs that local to be one this
+  // body built: bound to a fresh string, mentioned nowhere except this push and the assignments that
+  // give it a new block, and each of those a grow or a fresh expression. Anything else refuses.
+  const strLetFresh = new Set();
+  const strMentions = new Map();
+  if (freshStrFields && freshStrFields.length) {
+    const seenF = new Set();
+    const scanF = (n, inAssignTo) => {
+      if (!n || typeof n !== 'object' || seenF.has(n)) return;
+      seenF.add(n);
+      if (Array.isArray(n)) { for (const x of n) scanF(x, inAssignTo); return; }
+      if (n.type === 'Let' && !n.pattern && typeof n.name === 'string' && n.init && n.init.type !== 'Path' && freshStringValue(gen, null, n.init, 0)) strLetFresh.add(n.name);
+      if (n.type === 'Assign' && n.target && n.target.type === 'Path' && n.target.segments && n.target.segments.length === 1) {
+        const nm = n.target.segments[0];
+        const e = strMentions.get(nm) ?? { other: 0, assign: 0, assignNotFresh: 0 };
+        const v = n.value;
+        const fresh = (v && v.type === 'Binary' && v.op === '+') || (v && v.type !== 'Path' && freshStringValue(gen, null, v, 0));
+        if (!fresh) e.assignNotFresh++;
+        strMentions.set(nm, e);
+        scanF(v, nm);
+        return;
+      }
+      if (n.type === 'Path' && n.segments && n.segments.length === 1) {
+        const nm = n.segments[0];
+        const e = strMentions.get(nm) ?? { other: 0, assign: 0, assignNotFresh: 0 };
+        if (inAssignTo === nm) e.assign++; else e.other++;
+        strMentions.set(nm, e);
+        return;
+      }
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        scanF(v, inAssignTo);
+      }
+    };
+    scanF(nodes, null);
+  }
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
@@ -583,7 +635,29 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
           // Elements are structs of scalars. The only push that is provably a block nobody else
           // holds is the literal itself; a pushed variable could be a borrow of someone's block.
           // The literal's field expressions are walked so a mention of this Vec inside one still counts.
-          if (a && a.type === 'StructLit' && a.ty?.name === elemStruct) { walk(a); return; }
+          if (a && a.type === 'StructLit' && a.ty?.name === elemStruct) {
+            if (freshStrFields && freshStrFields.length) {
+              const lits = a.fields ?? [];
+              for (const fn of freshStrFields) {
+                const f = lits.find((x) => x && x.name === fn);
+                const v = f && f.value;
+                if (!v) { ok = false; return; }
+                if (v.type === 'Path' && v.segments && v.segments.length === 1) {
+                  const nm = v.segments[0];
+                  const m = strMentions.get(nm) ?? { other: 0, assign: 0, assignNotFresh: 0 };
+                  // THREE NAMED CLAUSES, so a refusal says WHY: the local is not built in this body,
+                  // it is mentioned somewhere other than this push and its own assignments, or one of
+                  // those assignments gives it a value that is neither a grow nor a fresh string.
+                  if (!strLetFresh.has(nm)) { ok = false; return; }
+                  if (m.other !== 1) { ok = false; return; }
+                  if (m.assignNotFresh !== 0) { ok = false; return; }
+                  continue;
+                }
+                if (!freshStringValue(gen, null, v, 0)) { ok = false; return; }
+              }
+            }
+            walk(a); return;
+          }
           ok = false; return;
         }
         if (a && a.type === 'Call' && isFreshVecNewInit(a)) return;
@@ -7884,21 +7958,23 @@ class FnGen {
       // The element's field names, so the proof can tell a scalar read of a bound copy from a read of
       // one of the fields the walk is about to free.
       let elemOwnNames = null;
+      let strFieldNames = null;
       if (elemOwn) {
         try {
           const all = this.g.structInfo(elemOwn.name).fields ?? [];
           elemOwnNames = elemOwn.fields.map((f) => all[f.index]?.name).filter((x) => typeof x === 'string');
+          strFieldNames = elemOwn.fields.filter((f) => f.kind === 'string').map((f) => all[f.index]?.name).filter((x) => typeof x === 'string');
         } catch { elemOwnNames = null; }
       }
       if (elemOwn && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
-        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames, this).ok) {
+        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames, this, strFieldNames).ok) {
         st.freeVecElemFieldsAtEnd = elemOwn.fields;
       }
       // The same element-field free for a Vec COPIED out of a live place: the copy is private, so
       // its elements' fields are the binding's to free, in the same order - fields, elements,
       // buffer, header.
       if (elemOwn && this.isVecAliasRead(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
-        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames, this).ok) {
+        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames, this, strFieldNames).ok) {
         st.freeVecElemFieldsAtEnd = elemOwn.fields;
       }
       // And the plain header+buffer free for a copied Vec whose elements own nothing.
@@ -8737,7 +8813,7 @@ class FnGen {
         // The element free also beats the shallow one, for the same reason as the deep one: a
         // Vec<S> that qualifies for the header-only free would leave every element block behind.
         else if (s.freeVecStringElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
-        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
+        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield && !s.freeVecElemFieldsAtEnd) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
         else if (s.freeVecElemFieldsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elemFields: s.freeVecElemFieldsAtEnd });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
         // An append local's buffer belongs to its cell, and the cell's own record is exact: a read
