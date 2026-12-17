@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Spans are BYTE offsets, so slicing one out is byte-wise. This fixture exists because the first
+// version of regex::text_of sliced with string::slice, which counts CODE POINTS: on ASCII the two
+// agree and every test passed, and on a match after non-ASCII text it answered "" - a capture group
+// that looked like a group that did not take part.
+import regex;
+
+const TEXT: string = "مرحبا 1234 x";
+
+fn main() -> Result<()> {
+  let rx = regex::compile("(?<n>\\d+)")?;
+  let m = rx.find(TEXT)? ?? regex::Match { start: -1, end: -1 };
+  print("span " + to_string(m.start) + ".." + to_string(m.end));
+  print("group=" + regex::text_of(TEXT, rx.group_named("n")));
+  print("whole=" + regex::text_of(TEXT, m));
+  rx.free();
+
+  // Non-ASCII on both sides of the match, so the byte and code-point counts disagree twice.
+  print("masked=" + regex::replace_all("[0-9]", "س1ص2ع3", "#")?);
+
+  // A pattern that can match empty, over multi-byte text: the walk has to move by characters.
+  print("empty-matches " + to_string((regex::find_all("a*", "مرحبا")?).len()));
+
+  // A group that did take part and one that did not, after non-ASCII.
+  let rx2 = regex::compile("(مر)(x)?")?;
+  let m2 = rx2.find(TEXT)? ?? regex::Match { start: -1, end: -1 };
+  print("participated=" + regex::text_of(TEXT, rx2.group(1)) + " absent=" + to_string(regex::present(rx2.group(2))));
+  print("whole2=" + regex::text_of(TEXT, m2));
+  rx2.free();
+
+  // THE CONTROL the fix rests on: PCRE2 in UTF mode answers offsets on character boundaries, so a
+  // span over one code point must round-trip to exactly that character - not to a replacement
+  // character, and not to two halves of a byte sequence.
+  let rx3 = regex::compile(".")?;
+  let m3 = rx3.find(TEXT)? ?? regex::Match { start: -1, end: -1 };
+  print("one char=[" + regex::text_of(TEXT, m3) + "] bytes=" + to_string(m3.end - m3.start) + " len=" + to_string(string::char_len(regex::text_of(TEXT, m3))));
+  rx3.free();
+  return core::ok(());
+}
