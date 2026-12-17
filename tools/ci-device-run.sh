@@ -352,7 +352,7 @@ failed=0
 # row was observed or a third of them were not, which is how "a check that could not run" became a
 # pass in the first place.
 agg_checks=0; agg_fail=0; agg_skip=0; agg_unproven=0; agg_unproven_names=""
-for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh; do
+for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-fs-root.sh; do
   if [ ! -f "$s" ]; then
     echo "SKIP $s (not in this tree)"
     echo "skipped $s: not in this tree" >> "$out/scripts.txt"
@@ -384,6 +384,9 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/devi
     # PCRE2 are exercised on the phone's own linker.
     device-tests-zip.sh) script_example="examples/android-zip" ;;
     device-tests-regex.sh) script_example="examples/android-regex" ;;
+    # Where a program's files land on a phone: the wrapper's directory, not the build machine's.
+    # Several rows waited on "the fs-root device run" before this script existed.
+    device-tests-fs-root.sh) script_example="examples/fs-root-probe" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"
