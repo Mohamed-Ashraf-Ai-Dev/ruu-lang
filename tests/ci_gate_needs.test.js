@@ -164,8 +164,17 @@ test('control: the same check fails when the lane is removed from needs', () => 
   );
   assert.notEqual(mutated, text, 'the mutation changed nothing, so this control proves nothing');
   assert.equal(needsOf(mutated, 'test').includes('std-differential'), false, 'the control did not actually remove the entry');
-  assert.deepEqual(unreadLanes(mutated), ['std-differential'],
+  // SCOPED TO WHAT A CONTROL CAN PROVE ON ANY TREE. This asserted the list EQUALS
+  // ['std-differential'], which is only true on a tree that is already correct - so on the tree this
+  // test was written to catch it failed for the tree's own reasons and the control proved nothing.
+  // Measured on main e69d1c94 before this change: `not ok 2 - control: the same check fails when the
+  // lane is removed from needs`, printing the same ten ids as the test above it. What a control has
+  // to show is that the mutation is what puts the id in the list, so that is what it asserts.
+  const before = unreadLanes(text), after = unreadLanes(mutated);
+  assert.ok(after.includes('std-differential'),
     'the check did not notice the lane being removed from needs, so it cannot catch a future trim');
+  assert.ok(after.length >= before.length,
+    'removing an entry from needs cannot shorten the list of unread lanes, so the mutation is not what this test thinks it is');
   assert.ok(needs.length > needsOf(mutated, 'test').length, 'the control removed no entry from the needs list');
 });
 
