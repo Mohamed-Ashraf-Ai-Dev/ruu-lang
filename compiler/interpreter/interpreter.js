@@ -311,8 +311,8 @@ export class Interp {
     // the else branch rather than printing `undefined::name`.
     const contractName = f.kind === 'method' ? `${f.owner}::${f.name}` : f.name;
     if(f.isAsync){const child=new Interp(this.program,this.env,this.out,{globals:this.globals});child.callDepth=this.callDepth;return lazyInt64(()=>child.callAsyncFn(sig,args));}
-    if (f.extern && f.extern.abi === 'C') throw new Trap('extern', 'extern "C" functions need the native llvm backend; build with --backend=llvm --link=<library>', this.callNode ?? f);
-    if (f.extern) throw new Trap('extern', 'extern JS functions require the JS backend; build with --backend=js', this.callNode ?? f);
+    if (f.extern && f.extern.abi === 'C') throw new Trap('extern', 'extern "C" functions need the native llvm backend; build with --backend=llvm --link=<library>', this.callNode ?? f, this.callNodePrev);
+    if (f.extern) throw new Trap('extern', 'extern JS functions require the JS backend; build with --backend=js', this.callNode ?? f, this.callNodePrev);
     // Plans run under a test budget too, so `ruu test` exercises the same path as `ruu run`.
     // A plan is straight-line code (no loops; calls go through callFn and tick there), so one
     // tick per planned call keeps the step budget and deadline binding.
@@ -950,6 +950,7 @@ export class Interp {
   methodCall(e) {
     const m = e.method;
     const obj = e.callee.object;
+    this.callNodePrev = this.callNode;
     this.callNode = e;
     let recv;
     if (m.mode === 'value') recv = take(obj, this.deref(this.eval(obj)));
@@ -979,6 +980,7 @@ export class Interp {
       recv.val = o;
     }
     if (e.method) return this.methodCall(e);
+    this.callNodePrev = this.callNode;
     this.callNode = e;
     const c = e.callee;
     if(c.type==='Path'&&c.segments[0]==='concurrent'){

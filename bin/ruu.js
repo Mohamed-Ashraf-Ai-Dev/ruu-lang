@@ -312,6 +312,11 @@ function fail(file, e) {
     console.error(renderDiagnostic(file, srcOf(file), { line: e.line, col: e.col, code: e.code, severity: 'error', message: e.message }));
   } else if (e instanceof Trap) {
     console.error(`${e.file ? relative(dirname(resolve(file)), resolve(e.file)).replace(/\\/g, '/') : basename(file)}:${e.line}:${e.col}: runtime error ${e.message}`);
+    // A trap raised inside the standard library is not a place the reader has ever written. Name
+    // their own call site too, so a beginner whose window does not appear sees their line.
+    if (e.via && e.via.line && (!e.file || /(^|\/)stdruu\//.test(e.file) || /(^|\/)stdruu\//.test(e.via.file ?? ''))) {
+      console.error(`  called from ${e.via.file ? relative(dirname(resolve(file)), resolve(e.via.file)).replace(/\\/g, '/') : basename(file)}:${e.via.line}:${e.via.col}`);
+    }
   } else if (e instanceof MissingMain) {
     // The program is fine as a library; it just has nothing to start at. Say so, with the
     // file, instead of reporting a compiler bug.
