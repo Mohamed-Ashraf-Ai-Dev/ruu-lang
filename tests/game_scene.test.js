@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 // std scene graph (compiler/stdruu/scene.ruu). The interpreter is the oracle; js, llvm and
 // wasm builds must print the same bytes. Expected values in BASIC were worked out by hand.
@@ -39,7 +40,7 @@ for (const seed of [20240229, 7, 1234567, 31337]) {
 
 for (const backend of ['js', 'llvm', 'wasm']) {
   for (const prog of ['scene_basic.ruu', 'scene_fuzz.ruu', 'scene_nonfinite.ruu', '../../examples/game/scene_demo.ruu']) {
-    test(`${prog.split('/').pop()} on ${backend} matches the interpreter byte for byte`, { skip: backend !== 'js' && !HAVE_ZIG && 'RUU_ZIG is not set' }, () => {
+    test(`${prog.split('/').pop()} on ${backend} matches the interpreter byte for byte`, { skip: backend !== 'js' && skipWithoutZig() }, () => {
       const file = P(prog);
       const want = interp(file);
       assert.equal(want.status, 0, want.err);

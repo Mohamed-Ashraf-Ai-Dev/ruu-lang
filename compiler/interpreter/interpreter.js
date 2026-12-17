@@ -292,7 +292,14 @@ export class Interp {
     const budget = this.testBudget;
     budget.steps--;
     if (budget.steps <= 0 || (budget.steps % 1024 === 0 && Date.now() > budget.deadline)) {
-      throw new Trap('timeout', 'test execution limit exceeded', node);
+      // Which limit, what it was set to, and the flag that raises it, because "limit exceeded"
+      // alone leaves the reader guessing at all three. The step budget and the deadline fail the
+      // same way and are raised by different flags, so the sentence has to say which one ran out.
+      const ranOutOfSteps = budget.steps <= 0;
+      const message = ranOutOfSteps
+        ? `test execution limit exceeded: this test used its ${budget.cap} step budget; raise it with --test-steps=<n> (default ${TEST_LIMITS.steps})`
+        : `test execution limit exceeded: this test ran past ${budget.timeoutMs} ms; raise it with --test-timeout-ms=<n> (default ${TEST_LIMITS.timeoutMs})`;
+      throw new Trap('timeout', message, node);
     }
   }
 
@@ -482,15 +489,15 @@ export class Interp {
         return;
       }
       case 'While':
-        while (this.eval(s.cond) === true) if (this.iteration(() => this.evalBlock(s.body))) break;
+        while (this.eval(s.cond) === true) if (this.iteration(s, () => this.evalBlock(s.body))) break;
         return;
       case 'Loop':
-        while (!this.iteration(() => this.evalBlock(s.body)));
+        while (!this.iteration(s, () => this.evalBlock(s.body)));
         return;
       case 'For': {
         const it = this.deref(this.eval(s.iter));
         const list = it.$vec ?? (Array.isArray(it) ? it : null);
-        const body = (v) => this.iteration(() => {
+        const body = (v) => this.iteration(s, () => {
           this.scopes.push(new Map());
           try { this.bind(s.name, clone(v), false); this.evalBlock(s.body); } finally { this.scopes.pop(); }
         });
@@ -512,8 +519,14 @@ export class Interp {
   }
 
   // Runs one loop iteration. Returns true when the loop should stop.
-  iteration(fn) {
-    this.tick(this.callNode);
+  //
+  // The tick takes the loop statement, not the call site. A spinning loop is what the reader has
+  // to find, and the call site is the line they wrote, so pointing there spends the report on the
+  // one thing they already know. It also has to carry something: a test is invoked by the runner
+  // with no call site at all, so ticking `this.callNode` made this the one trap in the tree that
+  // could print 0:0, which is indistinguishable from "we do not know".
+  iteration(node, fn) {
+    this.tick(node);
     try { fn(); } catch (e) {
       if (e instanceof BreakSig) return true;
       if (e instanceof ContinueSig) return false;
@@ -1075,13 +1088,17 @@ export function runTests(src, opts = {}) {
 }
 
 // Same-project imports participate; vendored dependency tests are opt-in.
+// The two budgets a test gets, and their defaults, in one place: the CLI reads them for its flags
+// and the trap message quotes them, so a changed default cannot leave a stale number in a sentence.
+export const TEST_LIMITS = { steps: 1000000, timeoutMs: 5000 };
+
 export function runTestsFile(path, opts = {}) {
   const r = loadFile(path, opts);
   if (!r.ok) throw new CheckFailed(r.diagnostics);
   return runTestsIn(r.program, r.env, opts);
 }
 
-function runTestsIn(program, env, { out = () => {}, onResult = () => {}, roots = [], includeDependencies = false, testSteps = 1000000, testTimeoutMs = 5000 } = {}) {
+function runTestsIn(program, env, { out = () => {}, onResult = () => {}, roots = [], includeDependencies = false, testSteps = TEST_LIMITS.steps, testTimeoutMs = TEST_LIMITS.timeoutMs } = {}) {
   const results = [];
   for (const [name, sig] of env.fns) {
     if (!/(^|::)test_/.test(name) || sig.params.length) continue;
@@ -1089,7 +1106,7 @@ function runTestsIn(program, env, { out = () => {}, onResult = () => {}, roots =
     if (!includeDependencies && roots.some(root => file.startsWith(root.dir.replace(/\\/g, '/') + '/'))) continue;
     // Each test owns its interpreter state and budget, including after a failure.
     const interp = new Interp(program, env, out);
-    interp.testBudget = { steps: testSteps, deadline: Date.now() + testTimeoutMs };
+    interp.testBudget = { steps: testSteps, cap: testSteps, deadline: Date.now() + testTimeoutMs, timeoutMs: testTimeoutMs };
     let result;
     try { interp.callFn(sig, []); result = { name, ok: true }; }
     catch (e) {

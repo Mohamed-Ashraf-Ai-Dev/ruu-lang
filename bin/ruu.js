@@ -5,7 +5,7 @@
 
 import { readFileSync, writeSync, writeFileSync, mkdirSync, chmodSync, existsSync, statSync } from 'node:fs';
 import { join, dirname, resolve, basename, relative } from 'node:path';
-import { runTestsFile, loadFile, Trap, CheckFailed, MissingMain, setFsRoot, setNetAllow, setCaps, setProgramArgs, ProgramExit, pipeSink } from '../compiler/interpreter/interpreter.js';
+import { runTestsFile, loadFile, Trap, CheckFailed, MissingMain, setFsRoot, setNetAllow, setCaps, setProgramArgs, ProgramExit, pipeSink, TEST_LIMITS } from '../compiler/interpreter/interpreter.js';
 import { runIrFile, compileFileToIr } from '../compiler/ir/run.js';
 import { printIr } from '../compiler/ir/print.js';
 import { LexError } from '../compiler/lexer/lexer.js';
@@ -575,8 +575,8 @@ try {
       };
       let testSteps, testTimeoutMs;
       try {
-        testSteps = positive('--test-steps', 1000000);
-        testTimeoutMs = positive('--test-timeout-ms', 5000);
+        testSteps = positive('--test-steps', TEST_LIMITS.steps);
+        testTimeoutMs = positive('--test-timeout-ms', TEST_LIMITS.timeoutMs);
       } catch (e) {
         console.error(`ruu test: ${e.message}`);
         process.exit(2);
@@ -589,6 +589,16 @@ try {
         onResult: t => writeSync(1, `${t.ok ? 'ok  ' : 'FAIL'} ${t.name}${t.ok ? '' : `  ${t.message}`}\n`),
       });
       const bad = results.filter((t) => !t.ok).length;
+      // A run that ran nothing is not a pass. "0 passed, 0 failed" over a file with no test
+      // functions reads as green when nothing was tested, which is the same shape as a gate that
+      // goes green because its subject is missing. So the zero is named as a fact about the file,
+      // and the exit is non-zero: 2, the code this file already uses for a run that could not do
+      // what it was asked, distinct from 1, which means a test ran and failed.
+      if (results.length === 0) {
+        console.log(`no test functions found in ${file}`);
+        console.log('0 passed, 0 failed');
+        process.exit(2);
+      }
       console.log(`${results.length - bad} passed, ${bad} failed`);
       process.exit(bad ? 1 : 0);
     }

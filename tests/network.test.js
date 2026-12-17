@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { parseUrl, parseReply, buildRequest } from '../std/network.js';
 import { BadArg } from '../std/values.js';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 // net:: speaks plain http to hosts named with --net-allow, and nothing else. The server runs in a
 // separate process because the client call blocks its own process until the reply arrives.
@@ -125,8 +126,7 @@ test('the js backend gives the interpreter\'s output, and bakes the allow list a
   assert.match(d.stdout.split('\n')[0], /^err net::denied/);
 });
 
-const haveZig = !!process.env.RUU_ZIG;
-test('the native llvm backend gives the interpreter\'s output, except https speaks TLS', { skip: !haveZig && 'RUU_ZIG is not set' }, () => {
+test('the native llvm backend gives the interpreter\'s output, except https speaks TLS', { skip: skipWithoutZig() }, () => {
   writeFileSync(file, program());
   const out = join(dir, 'll');
   const b = ruu(['build', '--backend=llvm', '--net-allow=127.0.0.1', `--out=${out}`, file]);
@@ -137,7 +137,7 @@ test('the native llvm backend gives the interpreter\'s output, except https spea
   assert.equal(r.stdout, expect());
 });
 
-test('the wasm backend refuses net:: by name', { skip: !haveZig && 'RUU_ZIG is not set' }, () => {
+test('the wasm backend refuses net:: by name', { skip: skipWithoutZig() }, () => {
   writeFileSync(file, program());
   const b = ruu(['build', '--backend=wasm', `--out=${join(dir, 'wa')}`, file]);
   assert.notEqual(b.status, 0);
@@ -156,7 +156,7 @@ test('url parsing, request bytes and reply parsing', () => {
   assert.throws(() => parseReply(Buffer.from('nope')), (e) => e.code === 'net::protocol');
 });
 
-test('a chunked reply is refused with net::protocol on every backend, a plain one still works', { skip: !haveZig && 'llvm and wasm need zig' }, () => {
+test('a chunked reply is refused with net::protocol on every backend, a plain one still works', { skip: skipWithoutZig() }, () => {
   const prog = join(dir, 'chunk.ruu');
   writeFileSync(prog, `fn show(r: Result<string>) {
   match r {
@@ -231,7 +231,7 @@ test('the http module keeps the status, the reason and a body that is not text',
   assert.equal(j.stdout, httpExpect());
 });
 
-test('the native http module gives the interpreter\'s lines', { skip: !haveZig && 'RUU_ZIG is not set' }, () => {
+test('the native http module gives the interpreter\'s lines', { skip: skipWithoutZig() }, () => {
   const f = join(dir, 'http-module-native.ruu');
   writeFileSync(f, httpModule());
   const out = join(dir, 'http-llvm');
@@ -244,7 +244,7 @@ test('the native http module gives the interpreter\'s lines', { skip: !haveZig &
 // The split, proved rather than asserted: the parser alone builds and runs on wasm, and the module
 // that carries the transport is still refused there by name. Both in one test, so neither can
 // regress without the other being noticed.
-test('wasm builds the pure parser and refuses the module that carries the transport', { skip: !haveZig && 'RUU_ZIG is not set' }, () => {
+test('wasm builds the pure parser and refuses the module that carries the transport', { skip: skipWithoutZig() }, () => {
   const p = join(dir, 'wasm-parse.ruu');
   writeFileSync(p, `
 import httpmsg;

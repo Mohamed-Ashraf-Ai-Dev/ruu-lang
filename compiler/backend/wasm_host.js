@@ -64,7 +64,25 @@ export function ruuWasmImports(manifest, host, getExports) {
     return mem().slice(p + 8, p + 8 + n);
   };
   const report = (name, e) => host.err(`error: host callback for '${name}': ${e && e.message ? e.message : e}\n`);
-  const fail = (name, why) => { throw new Error(`host import '${name}': ${why}`); };
+  // A missing host function is a ruu trap, not a JavaScript error, and the module passes the call's
+  // own file, line and column through the import for it. It is reported here rather than by
+  // ruu_rt_trap because the trap unwinds wasm frames and cannot cross the JavaScript frame this
+  // import runs in: the attempt reached the trap, printed nothing and left an uncaught exception
+  // behind. So the line is printed in the one format the runtime uses - the module's own format
+  // string - and the process exits with the trap's code. Nothing below runs: the program is dead.
+  const cstringAt = (p) => {
+    const m = new Uint8Array(getExports().memory.buffer);
+    let e = p;
+    while (e < m.length && m[e] !== 0) e++;
+    return dec.decode(m.subarray(p, e));
+  };
+  const fail = (name, why, where) => {
+    if (where && where.file) {
+      process.stderr.write(`${cstringAt(where.file)}:${where.line}:${where.col}: runtime error [host] ${why} '${name}' in globalThis.ruuHost\n`);
+      process.exit(1);
+    }
+    throw new Error(`host import '${name}': ${why}`);
+  };
   // Collector roots. A callback closure owns the env pointer until JS can no longer call it, so the
   // host keeps only a WeakRef to the closure and roots the env while the closure is alive. Interned
   // values are host-owned pointers, so every one still in the cache is a root.
@@ -125,8 +143,11 @@ export function ruuWasmImports(manifest, host, getExports) {
   const out = {};
   for (const ent of manifest) {
     out[ent.name] = (...a) => {
+      // The module appends its call site to every import call: file pointer, line, column.
+      const where = { file: a[a.length - 3], line: a[a.length - 2], col: a[a.length - 1] };
       const fn = Object.hasOwn(host, ent.name) ? host[ent.name] : undefined;
-      if (typeof fn !== 'function') fail(ent.name, 'missing host function');
+      // The wrapper traps as soon as this import returns, so the value it returns is never used.
+      if (typeof fn !== 'function') { fail(ent.name, 'missing host function', where); return 0; }
       const args = ent.params.map((t, i) => {
         const v = a[i];
         if(t.startsWith('callback:')){

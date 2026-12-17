@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { skipWithoutZig } from './helpers/toolchain.js';
 
 // string::is_ascii, is_valid_identifier, is_numeric_text, has_control_chars and max_len_ok:
 // exact answers on the interpreter, and the same on js, llvm and wasm.
@@ -11,7 +12,7 @@ const dir = mkdtempSync(join(tmpdir(), 'ruu-checks-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const RUU = join(process.cwd(), 'bin', 'ruu.js');
 const ruu = (args) => spawnSync(process.execPath, [RUU, ...args], { encoding: 'utf8', env: process.env });
-const haveZig = !!process.env.RUU_ZIG;
+const haveZig = !skipWithoutZig();
 
 const SRC = `fn b(x: bool) -> string { if x { return "T"; } return "F"; }
 fn main() {
@@ -37,7 +38,7 @@ test('interpreter gives the documented answers and traps on a negative limit', (
   assert.equal(t.status, 1); assert.equal(t.stdout, 'before\n'); assert.match(t.stderr, TRAP);
 });
 for (const b of ['js', 'llvm', 'wasm']) {
-  test(`${b} matches the interpreter, including the trap`, { skip: b !== 'js' && !haveZig && 'RUU_ZIG is not set' }, () => {
+  test(`${b} matches the interpreter, including the trap`, { skip: b !== 'js' && skipWithoutZig() }, () => {
     const f = join(dir, `c-${b}.ruu`); writeFileSync(f, SRC);
     const o = join(dir, `o-${b}`);
     assert.equal(ruu(['build', `--backend=${b}`, `--out=${o}`, f]).status, 0);

@@ -10,6 +10,8 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { skipWithoutZig } from './helpers/toolchain.js';
+const NO_ZIG = skipWithoutZig();
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const fixtures = join(root, 'tests/leak-tuple');
@@ -49,7 +51,7 @@ function perIteration(name, so) {
   return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000, out: b.out };
 }
 
-test('a tuple literal stored in a struct field is freed with the struct', { timeout: 900000 }, () => {
+test('a tuple literal stored in a struct field is freed with the struct', { timeout: 900000, skip: NO_ZIG }, () => {
   assert.ok(zigOk, 'zig is missing: this test is the only guard for the field free and must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const so = shim();

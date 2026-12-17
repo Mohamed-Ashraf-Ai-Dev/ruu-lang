@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { llvmInternals } from '../compiler/backend/llvm.js';
+import { NO_ZIG_REASON } from './helpers/toolchain.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUU = path.join(HERE, '..', 'bin', 'ruu.js');
@@ -18,7 +19,7 @@ function zigPath() {
   try { return llvmInternals.findZig(); } catch { return null; }
 }
 const ZIG = zigPath();
-const NO_ZIG = 'RUU_ZIG is not set and no zig was found: set RUU_ZIG to a zig binary to run the llvm lane';
+const NO_ZIG = NO_ZIG_REASON;
 
 function build(src, extraEnv = {}) {
   assert.ok(ZIG, NO_ZIG);

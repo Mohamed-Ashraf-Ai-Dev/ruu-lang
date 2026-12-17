@@ -1,0 +1,299 @@
+{
+  "_": "Every .ruu under tests/ that traps on the interpreter, plus the fixtures whose trap question the 10 s discovery pass could not settle. Each row is one of: trapped (the interpreter traps on it), no-trap (it ran to completion with no trap, measured), bench (declared a bench in tests/game/fixture_kinds.json, so it is not a trap fixture), unknown (neither finished nor trapped inside the cap in the note). tests/trap_positions.test.js compares this list against the tree in both directions on the nightly leg: a fixture that traps and is not listed fails, and a listed fixture that no longer traps fails. The unknown rows are the point of the file: they stop a reader inferring \"no trap\" from a row that does not exist. COVERAGE, IN NUMBERS. 62 rows are trap-or-no-trap: 56 trapped and 6 no-trap. Twenty of the trapped rows are under tests/fixtures and are the push leg's population, each checked on all three backends, so 20 x 3 = 60 tests plus the one comparison of list against tree, 61 in all. The other 36 trapped rows are nightly-only (tests/game 9, tests/contract 6, tests/lifecycle 5, tests/kit 3, tests/bridge_host 2, tests/kitdraw 2, tests/alarm 1, tests/android_platform 1, tests/android_sound 1, tests/android_touch 1, tests/call_screen 1, tests/channel_evt 1, tests/fallback_cases 1, tests/fontprobe 1, tests/sqlite 1), and so are the 6 no-trap rows and the 3 bench and 4 unknown rows, which are recorded and never run as tests. The push leg therefore covers 20 of the 56 trap rows and 0 of the 6 no-trap rows; the nightly covers all 62 plus the discovery pass. That split is deliberate - 62 interpreter runs and 168 backend tests is not a gate anybody waits for - and it is written here so nobody reads \"61 tests\" as the whole tree.",
+  "caps_seconds": {
+    "discovery": 10,
+    "unknown": 100,
+    "unknown_nightly": 300
+  },
+  "rows": [
+    {
+      "file": "tests/alarm/alarmdemo.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/android_platform/platform.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/android_sound/sound_check.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/android_touch/gestures.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/bridge_host/direct.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/bridge_host/events.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/call_screen/main.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/channel_evt/replay.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/contract/name_free_post.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/contract/name_free_pre.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/contract/name_meth_invariant.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/contract/name_meth_post.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/contract/name_meth_pre.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/contract/old_entry_value_control.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fallback_cases/chain_cases.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_audit/tt.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/cap_denied_trap.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/collections_map_filter.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/crypto_ed25519_trap.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/crypto_hkdf_trap.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/crypto_trap.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/decimal_mul_sort.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/int128_aggregates.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/os_args_env_exit.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/string_format_int.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/string_format_int_cap_trap.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/string_pad_cap_trap.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/string_pad_cap_trap2.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/testing_all.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/trap_abs.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/trap_repeat.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/trap_sqrt.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/uint128_unsigned_ops.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/std_llvm/vec_insert_remove.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fixtures/testing_require_trap.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/fontprobe/probe.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/game/alloc_bindleak.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/game/alloc_fieldcopy.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/game/gamepad_leak.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/game/gamepad_test.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/game/physics_bench.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/game/physics_bench_cast.ruu",
+      "status": "bench",
+      "note": "declared a bench in fixture_kinds.json; did not finish within 100 s"
+    },
+    {
+      "file": "tests/game/physics_filter_cost.ruu",
+      "status": "bench",
+      "note": "declared a bench in fixture_kinds.json; did not finish within 35 s"
+    },
+    {
+      "file": "tests/game/physics_fuzz.ruu",
+      "status": "bench",
+      "note": "declared a bench in fixture_kinds.json; did not finish within 35 s"
+    },
+    {
+      "file": "tests/game/physics_order.ruu",
+      "status": "unknown",
+      "note": "did not finish within 100 s at ~98% of one core, printing PASS lines for each case it finishes"
+    },
+    {
+      "file": "tests/game/physics_platform.ruu",
+      "status": "no-trap",
+      "note": "finished in 27.3 s with exit 0 and no trap"
+    },
+    {
+      "file": "tests/game/physics_platform_b.ruu",
+      "status": "no-trap",
+      "note": "finished in 32.2 s with exit 0 and no trap"
+    },
+    {
+      "file": "tests/game/physics_push.ruu",
+      "status": "no-trap",
+      "note": "finished in 20.6 s with exit 0 and no trap"
+    },
+    {
+      "file": "tests/game/physics_sleep.ruu",
+      "status": "unknown",
+      "note": "did not finish within 100 s at ~98% of one core, printing PASS lines for each grid case it finishes"
+    },
+    {
+      "file": "tests/game/physics_sleep_10x10.ruu",
+      "status": "unknown",
+      "note": "did not finish within 100 s at ~98% of one core with ZERO output: either one long computation or a loop that never ends, and this box cannot tell them apart"
+    },
+    {
+      "file": "tests/game/physics_stack.ruu",
+      "status": "unknown",
+      "note": "did not finish within 100 s at ~97% of one core, printing PASS lines for each case it finishes"
+    },
+    {
+      "file": "tests/game/physics_stack_creep.ruu",
+      "status": "no-trap",
+      "note": "finished in 27.0 s with exit 0 and no trap"
+    },
+    {
+      "file": "tests/game/physics_wake.ruu",
+      "status": "no-trap",
+      "note": "finished in 13.5 s with exit 0 and no trap"
+    },
+    {
+      "file": "tests/game/physics_warmstart.ruu",
+      "status": "no-trap",
+      "note": "finished in 22.0 s with exit 0 and no trap"
+    },
+    {
+      "file": "tests/game/wasm_trap.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/game/webaudio_early.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/game/webaudio_leak.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/game/webaudio_test.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/kit/layout_nometrics.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/kit/shadow_silhouette/main.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/kit/widgets_draw/main.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/kitdraw/main.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/kitdraw/pad.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/lifecycle/chan_claim.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/lifecycle/router_stack.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/lifecycle/screen_orientation.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/lifecycle/screen_resize.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/lifecycle/touch_multi.ruu",
+      "status": "trapped"
+    },
+    {
+      "file": "tests/sqlite/roundtrip_abs.ruu",
+      "status": "trapped"
+    }
+  ]
+}
