@@ -6160,6 +6160,12 @@ export class Generator {
       'declare ptr @llvm.frameaddress.p0(i32)',
       'declare double @llvm.fabs.f64(double)',
       'declare double @llvm.sqrt.f64(double)',
+      'declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)',
+      'declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)',
+      'declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)',
+      'declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)',
+      'declare { i64, i1 } @llvm.usub.with.overflow.i64(i64, i64)',
+      'declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)',
       'declare void @ruu_rt_leave_call()',
       'declare ptr @ruu_rt_dec_lit(i128, i64, i64)',
       'declare ptr @ruu_rt_dec_lit_str(ptr, i64, i64)',
@@ -9682,6 +9688,27 @@ FnGen.prototype.exprInner = function (e) {
       if (e.op === '-') {
         const v = this.expr(e.operand);
         if (v.lty === 'i64') {
+          const name = v.ruuTy ?? 'int64';
+          const bits = Number(name.match(/\d+/)[0]);
+          if (bits === 64 && !name.startsWith('u')) {
+            // -x overflows only at int64 min. Emit the negation inline and send just that one input to
+            // the runtime: a call here is a call in the loop, and it is what pushed the accumulator and
+            // every constant out of registers in the rotate loop.
+            const pair = this.reg(), fl = this.reg(), val = this.reg();
+            this.ins(`  ${pair} = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 0, i64 ${v.text})`);
+            this.ins(`  ${val} = extractvalue { i64, i1 } ${pair}, 0`);
+            this.ins(`  ${fl} = extractvalue { i64, i1 } ${pair}, 1`);
+            const slow = this.block('neg.slow'), fast = this.block('neg.fast'), end = this.block('neg.end');
+            this.ins(`  br i1 ${fl}, label %${slow}, label %${fast}`);
+            this.terminated = true; this.startBlock(slow);
+            const checked = this.reg();
+            this.ins(`  ${checked} = call i64 @ruu_rt_neg(i64 ${v.text}, ptr ${this.g.stringGlobal(name)}, ptr ${this.loc(e)})`);
+            this.br(end); this.startBlock(fast);
+            this.br(end); this.startBlock(end);
+            const r = this.reg();
+            this.ins(`  ${r} = phi i64 [ ${checked}, %${slow} ], [ ${val}, %${fast} ]`);
+            return new V('i64', r, v.ruuTy, v.ty);
+          }
           const r = this.reg();
           this.ins(`  ${r} = call i64 @ruu_rt_neg(i64 ${v.text}, ptr ${this.g.stringGlobal(v.ruuTy ?? 'int64')}, ptr ${this.loc(e)})`);
           return new V('i64', r, v.ruuTy, v.ty);
@@ -10073,24 +10100,43 @@ FnGen.prototype.binary = function (e, leftV) {
       return new V('i64',result,l.ruuTy,l.ty);
     }
     if (['+','-','*'].includes(op)) {
-      // Widen first: no overflowing LLVM instruction and no speculative trap.
-      // Only the cold failure edge calls the existing exact-message runtime.
+      // No overflowing LLVM instruction and no speculative trap: only the cold failure edge calls the
+      // existing exact-message runtime.
+      //
+      // A 64-bit operand's own range IS i64/u64, so for those the overflowing intrinsic says exactly
+      // what the widened compare said, and it lowers to add/sub/imul plus jo instead of
+      // sext+sext+i128 op+two i128 compares against i64 bounds re-materialised every iteration.
+      // Narrower and unsigned-narrow types still widen: their bound is the declared type's, not i64's.
       const name=l.ruuTy??'int64', bits=Number(name.match(/\d+/)[0]), unsigned=name.startsWith('u');
-      const a=this.reg(),b=this.reg(),wide=this.reg(),low=this.reg(),high=this.reg(),bad=this.reg();
-      this.ins(`  ${a} = ${unsigned?'zext':'sext'} i64 ${l.text} to i128`);
-      this.ins(`  ${b} = ${unsigned?'zext':'sext'} i64 ${r.text} to i128`);
-      this.ins(`  ${wide} = ${{'+':'add','-':'sub','*':'mul'}[op]} i128 ${a}, ${b}`);
-      const min=unsigned?0n:-(1n<<BigInt(bits-1)),max=(1n<<BigInt(unsigned?bits:bits-1))-1n;
-      this.ins(`  ${low} = icmp ${unsigned && op==='*'?'ult':'slt'} i128 ${wide}, ${min}`);
-      this.ins(`  ${high} = icmp ${unsigned && op==='*'?'ugt':'sgt'} i128 ${wide}, ${max}`);
-      this.ins(`  ${bad} = or i1 ${low}, ${high}`);
+      const bad=this.reg();
+      let wide=null;
+      let fastValue=null;
+      if (bits === 64) {
+        const pair=this.reg(),fl=this.reg(),val=this.reg();
+        this.ins(`  ${pair} = call { i64, i1 } @llvm.${unsigned?'u':'s'}${{'+':'add','-':'sub','*':'mul'}[op]}.with.overflow.i64(i64 ${l.text}, i64 ${r.text})`);
+        this.ins(`  ${val} = extractvalue { i64, i1 } ${pair}, 0`);
+        this.ins(`  ${fl} = extractvalue { i64, i1 } ${pair}, 1`);
+        this.ins(`  ${bad} = or i1 ${fl}, false`);
+        fastValue=val;
+      } else {
+        const a=this.reg(),b=this.reg(),low=this.reg(),high=this.reg();
+        wide=this.reg();
+        this.ins(`  ${a} = ${unsigned?'zext':'sext'} i64 ${l.text} to i128`);
+        this.ins(`  ${b} = ${unsigned?'zext':'sext'} i64 ${r.text} to i128`);
+        this.ins(`  ${wide} = ${{'+':'add','-':'sub','*':'mul'}[op]} i128 ${a}, ${b}`);
+        const min=unsigned?0n:-(1n<<BigInt(bits-1)),max=(1n<<BigInt(unsigned?bits:bits-1))-1n;
+        this.ins(`  ${low} = icmp ${unsigned && op==='*'?'ult':'slt'} i128 ${wide}, ${min}`);
+        this.ins(`  ${high} = icmp ${unsigned && op==='*'?'ugt':'sgt'} i128 ${wide}, ${max}`);
+        this.ins(`  ${bad} = or i1 ${low}, ${high}`);
+      }
       const slow=this.block('int.slow'),fast=this.block('int.fast'),end=this.block('int.end');
       this.ins(`  br i1 ${bad}, label %${slow}, label %${fast}`);
       this.terminated=true;this.startBlock(slow);
       const checked=this.reg();
       this.ins(`  ${checked} = call i64 @ruu_rt_intop(i32 ${OPC[op]}, i64 ${l.text}, i64 ${r.text}, ptr ${this.g.stringGlobal(name)}, ptr ${this.loc(e)})`);
       this.br(end);this.startBlock(fast);
-      const truncated=this.reg();this.ins(`  ${truncated} = trunc i128 ${wide} to i64`);
+      let truncated=fastValue;
+      if (truncated===null) { truncated=this.reg();this.ins(`  ${truncated} = trunc i128 ${wide} to i64`); }
       this.br(end);this.startBlock(end);
       const result=this.reg();this.ins(`  ${result} = phi i64 [ ${checked}, %${slow} ], [ ${truncated}, %${fast} ]`);
       return new V('i64',result,l.ruuTy,l.ty);
