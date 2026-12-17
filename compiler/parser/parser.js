@@ -410,6 +410,13 @@ class Parser {
       const mut = this.eatKw('mut');
       return node('RefType', t, { mut, inner: this.type() });
     }
+    if (this.tok.kind === T.Ident && (this.tok.value === 'owned' || this.tok.value === 'borrowed')) {
+      // An ownership qualifier on a type. Only an extern "C" string return may carry one, where
+      // it says who owns the pointer the C function hands back; the checker refuses it anywhere
+      // else, so it never becomes a value type.
+      const mode = this.next().value;
+      return node('OwnedType', t, { mode, inner: this.type() });
+    }
     if (this.eatOp('[')) {
       const elem = this.type();
       let len = null;
@@ -451,6 +458,14 @@ class Parser {
     if (this.eatOp('<')) {
       do args.push(this.type()); while (this.eatOp(','));
       this.expectGt();
+    }
+    // `bytes(len)`: a C buffer return whose length the library writes through a named
+    // `&mut int64` parameter. Only an extern "C" return may carry it, where the checker refuses
+    // it anywhere else; a bare `bytes` return is refused too, because a char* carries no length.
+    if (name === 'bytes' && this.eatOp('(')) {
+      const len = this.ident().value;
+      this.expectOp(')');
+      return node('CBytesType', t, { len });
     }
     return node('NamedType', t, { name, args });
   }
