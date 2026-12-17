@@ -46,13 +46,13 @@ const zigOk = (() => { try { execFileSync(process.env.RUU_ZIG || 'zig', ['versio
 // nothing.
 const ROWS = {
   unit_plain_local:    { blocks: 0, bytes: 0,  note: 'box freed AND not cloned: flat at both sizes' },
-  unit_field_init:     { blocks: 1, bytes: 8,  note: 'not a binding: the box goes into a struct field; the clone of it is gone' },
+  unit_field_init:     { blocks: 0, bytes: 0,  note: 'the struct field owns the box: the drop frees the payload and then the box' },
   unit_call_arg:       { blocks: 1, bytes: 8,  note: 'not a binding: the box is passed to a callee; the clone of it is gone' },
   unit_vec_push:       { blocks: 1, bytes: 8,  note: 'not a binding: the box is stored in a Vec element, and nothing cloned it' },
   unit_return_let:     { blocks: 1, bytes: 8,  note: 'the box is freed; what is left is the clone of the CALL RESULT, a different freshness question' },
   unit_if_let:         { blocks: 1, bytes: 8,  note: 'the box is freed; what is left is the clone of the CALL RESULT, a different freshness question' },
   payload_plain_local: { blocks: 0, bytes: 0,  note: 'box freed; never cloned' },
-  payload_field_init:  { blocks: 1, bytes: 16, note: 'not a binding: the box goes into a struct field' },
+  payload_field_init:  { blocks: 0, bytes: 0,  note: 'the struct field owns the box: the drop frees the payload and then the box' },
   payload_call_arg:    { blocks: 1, bytes: 16, note: 'not a binding: the box is passed to a callee' },
   payload_vec_push:    { blocks: 1, bytes: 16, note: 'not a binding: the box is stored in a Vec element' },
   payload_return_let:  { blocks: 1, bytes: 16, note: 'the box is freed; what is left is the clone of the CALL RESULT' },
