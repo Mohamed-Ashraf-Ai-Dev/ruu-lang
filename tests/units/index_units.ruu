@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// One asserting example per index-taking function whose answer is only correct under one unit.
+//
+// Every value printed here is different if the unit changes, which is the whole point: a subject with
+// non-ASCII in it, so the byte count and the code-point count disagree, and the expected value is the
+// one the unit makes true. tests/index_units.test.js asserts these lines on each backend.
+import unicode;
+import casefold;
+import binio;
+
+fn main() -> Result<()> {
+  let s = "a🇪🇬b";              // 4 code points, 10 bytes, 3 clusters
+
+  // unicode::boundaries counts CODE POINTS: 0 1 3 4. Byte offsets would be 0 1 9 10.
+  let b = unicode::boundaries(s);
+  var line = "boundaries";
+  var i: uint64 = 0;
+  while i < b.len() { line = line + " " + to_string(b[i]); i = i + 1; }
+  print(line);
+  print("clusters " + to_string(unicode::grapheme_len(s)) + " code_points " + to_string(string::char_len(s)) + " bytes " + to_string(string::byte_len(s)));
+
+  // string::slice counts CODE POINTS: characters 1..3 are the flag, which is 8 bytes.
+  match string::slice(s, 1, 3) {
+    Ok(t) => { print("slice_code_points=[" + t + "] chars " + to_string(string::char_len(t)) + " bytes " + to_string(string::byte_len(t))); }
+    Err(e) => { print("slice " + e.code); }
+  }
+
+  // binary::slice counts BYTES: bytes 1..9 are the same flag, and decoding it gives the same text.
+  let raw = binary::from_utf8(s);
+  match binary::slice(raw, 1, 9) {
+    Ok(part) => { print("slice_bytes=[" + binary::to_utf8(part)? + "] bytes " + to_string(binary::len(part))); }
+    Err(e) => { print("binary slice " + e.code); }
+  }
+
+  // binio's readers take a BYTE offset: the u32 at byte 1 is the first half of the flag.
+  match binio::u32_le_at(raw, 1) {
+    some(v) => { print("u32_le_at_byte_1 " + to_string(v)); }
+    none => { print("u32_le_at none"); }
+  }
+
+  // casefold::find_ignore_case answers a CODE POINT index: 3, where the byte offset would be 4.
+  match casefold::find_ignore_case("ABCé", "é") {
+    some(at) => { print("find_ignore_case " + to_string(at)); }
+    none => { print("find_ignore_case none"); }
+  }
+  return core::ok(());
+}
