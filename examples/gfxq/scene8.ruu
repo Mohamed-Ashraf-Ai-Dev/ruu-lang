@@ -252,12 +252,11 @@ fn main() {
   if face.ok {
     var k: int32 = 0;
     while k < 4 {
-      shapedraw::draw_ltr(&mut c, &face, "PhysLab 0123 - same glyphs, moved by a fraction of a pixel",
-        (60 * 256) + ((k as int64) * 64), ((730 + k * 46) as int64) * 256, 26, gfx::rgb(235, 240, 250));
+      shapedraw::draw_ltr(&mut c, &face, "PhysLab 0123 - same glyphs, moved by a fraction of a pixel",shape::fp_raw((60 * 256) + ((k as int64) * 64)),shape::fp_raw(((730 + k * 46) as int64) * 256), 26, gfx::rgb(235, 240, 250));
       k += 1;
     }
     dim(&mut c, "x + 0/256, 64/256, 128/256, 192/256 at 26px; measured width "
-      + to_string(shape::measure_ltr(&face, "PhysLab 0123", 26) / 256) + " px", 60, 940);
+      + to_string(shape::fp_of(shape::measure_ltr(&face, "PhysLab 0123", 26)) / 256) + " px", 60, 940);
   } else {
     dim(&mut c, "no face", 60, 730);
   }

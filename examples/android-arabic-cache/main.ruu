@@ -72,7 +72,7 @@ fn main() {
   let per = (time::now_millis() - t0) * 100 / 20;
   // The cached draw against the shaped draw straight onto the same cleared canvas.
   gfx::clear(&mut c, gfx::rgb(16, 18, 26));
-  shapedraw::draw_rtl(&mut c, &t.font, WORD, 1040, 400, PX, ink);
+  shapedraw::draw_rtl(&mut c, &t.font, WORD,shape::fp_raw(1040),shape::fp_raw(400), PX, ink);
   let direct = grab(&c, 500, 250, 1080, 520);
   gfx::clear(&mut c, gfx::rgb(16, 18, 26));
   fontdraw::draw(&mut t, &mut c, WORD, 1040, 400, PX, ink);

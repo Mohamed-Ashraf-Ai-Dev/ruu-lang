@@ -1,0 +1,6 @@
+struct Fp { v: int64 }
+fn take(x: Fp) -> int64 { return x.v; }
+fn main() {
+  var px: int64 = 40;
+  print(to_string(take(px)));
+}

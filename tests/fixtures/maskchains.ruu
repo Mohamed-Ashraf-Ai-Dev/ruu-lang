@@ -61,7 +61,7 @@ fn main() {
     var i: int64 = 0;
     while i < 40 {
       let s = l[(i % 20) as uint64];
-      shapedraw::draw_rtl(&mut c, &f, s, 1000 * 256, (60 + i * 55) * 256, 54, white);
+      shapedraw::draw_rtl(&mut c, &f, s,shape::fp_raw(1000 * 256),shape::fp_raw((60 + i * 55) * 256), 54, white);
       i = i + 1;
     }
     pass = pass + 1;

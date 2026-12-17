@@ -1,0 +1,82 @@
+// THE UNITS BOUNDARY, AFTER. shape::measure_ltr returns shape::Fp and shapedraw::draw_ltr takes
+// shape::Fp, so a pixel number cannot reach either one: the checker refuses it at the call site
+// (E0200, "expected shape::Fp, found int64") instead of the renderer silently dividing by 256 and
+// drawing the line a quarter of a pixel from the origin.
+//
+// The picture here must be the one the pixel calls already drew before the change: A and D are the
+// same string at the same place by two routes, and both are compared against the numbers recorded
+// from main 406dd63d, before the type existed (ink 815, bbox 41,33..123,60, checksum 4180305962).
+// The wrong-unit calls that used to live beside them - pixels into draw_ltr, and a fixed-point
+// width into draw_ltr_px - are in wrong_unit.ruu, which must not compile.
+import ttf;
+import shape;
+import shapedraw;
+import gfx;
+import font_data;
+
+fn load() -> ttf::Font {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+const W: int32 = 400;
+const H: int32 = 120;
+const BG: uint32 = 0xFF000000;
+
+fn report(tag: string, c: &gfx::Canvas) {
+  let bg = gfx::px_get(c, W - 1, H - 1);
+  var n: int64 = 0;
+  var x0: int64 = 99999;
+  var y0: int64 = 99999;
+  var x1: int64 = -1;
+  var y1: int64 = -1;
+  var x: int32 = 0;
+  while x < W {
+    var y: int32 = 0;
+    while y < H {
+      if gfx::px_get(c, x, y) != bg {
+        n += 1;
+        if (x as int64) < x0 { x0 = x as int64; }
+        if (x as int64) > x1 { x1 = x as int64; }
+        if (y as int64) < y0 { y0 = y as int64; }
+        if (y as int64) > y1 { y1 = y as int64; }
+      }
+      y += 1;
+    }
+    x += 1;
+  }
+  print(tag + " ink=" + to_string(n) + " bbox=" + to_string(x0) + "," + to_string(y0) + ".." + to_string(x1) + "," + to_string(y1) + " checksum=" + to_string(gfx::checksum(c)));
+}
+
+fn main() {
+  let f = load();
+  if !f.ok { print("FONT FAILED"); return; }
+
+  // The measured width is a shape::Fp: it cannot be printed, added to a pixel, or passed where a
+  // pixel is expected without saying so.
+  let w: shape::Fp = shape::measure_ltr(&f, "Hello", 40);
+  print("measure_ltr_fp=" + to_string(shape::fp_of(w)) + " px=" + to_string(shape::fp_px_of(w)) + " px_call=" + to_string(shape::measure_ltr_px(&f, "Hello", 40)));
+
+  var a = gfx::new_canvas(W, H);
+  gfx::clear(&mut a, BG);
+  shapedraw::draw_ltr_px(&mut a, &f, "Hello", 40, 60, 40, 0xFFFFFFFF);
+  report("A_px_into_px_call", &a);
+
+  var d = gfx::new_canvas(W, H);
+  gfx::clear(&mut d, BG);
+  shapedraw::draw_ltr(&mut d, &f, "Hello", shape::fp_px(40), shape::fp_px(60), 40, 0xFFFFFFFF);
+  report("D_fp_into_fp_call", &d);
+
+  // A run placed from the measured width: the advance is the layout unit and it stays one.
+  var e = gfx::new_canvas(W, H);
+  gfx::clear(&mut e, BG);
+  shapedraw::draw_ltr_px(&mut e, &f, "Hello", 40, 60, 40, 0xFFFFFFFF);
+  shapedraw::draw_ltr(&mut e, &f, "Hello", shape::fp_raw(shape::fp_px(40).v + w.v), shape::fp_px(60), 40, 0xFFFFFFFF);
+  report("E_run_placed_by_measured_width", &e);
+}

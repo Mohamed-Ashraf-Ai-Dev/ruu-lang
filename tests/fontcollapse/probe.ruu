@@ -85,8 +85,8 @@ fn run(path: string, f: &ttf::Font) -> int32 {
   unsafe { ruu_gfx_fb_init(400, 160); }
   var c = gfx::new_canvas(400, 160);
   gfx::clear(&mut c, gfx::rgb(0, 0, 0));
-  shapedraw::draw_ltr(&mut c, f, latin, 10, 50, 32, gfx::rgb(255, 255, 255));
-  shapedraw::draw_rtl(&mut c, f, arabic, 390, 120, 32, gfx::rgb(255, 255, 255));
+  shapedraw::draw_ltr(&mut c, f, latin,shape::fp_raw(10),shape::fp_raw(50), 32, gfx::rgb(255, 255, 255));
+  shapedraw::draw_rtl(&mut c, f, arabic,shape::fp_raw(390),shape::fp_raw(120), 32, gfx::rgb(255, 255, 255));
   print("checksum " + to_string(gfx::checksum(&c)));
   unsafe { ruu_gfx_blit_rect(0, 0, 400, 160); }
   return 0;

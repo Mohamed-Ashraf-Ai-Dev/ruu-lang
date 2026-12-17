@@ -47,7 +47,7 @@ fn main() {
   var i: uint64 = 0;
   while i < cs.len() {
     gfx::clear(&mut c, white);
-    shapedraw::draw_ltr(&mut c, &fk.f, cs[i], 10 * 256, base, px, black);
+    shapedraw::draw_ltr(&mut c, &fk.f, cs[i],shape::fp_raw(10 * 256),shape::fp_raw(base), px, black);
     let cp = 32 + (i as int64);
     let w = (ttf::advance_fp(&fk.f, ttf::glyph_id(&fk.f, cp), px) + 255) / 256 + 4;
     if cs[i] != " " {
@@ -62,22 +62,22 @@ fn main() {
   i = 0;
   while i < ligs.len() {
     gfx::clear(&mut c, white);
-    shapedraw::draw_ltr(&mut c, &fk.f, ligs[i], 10 * 256, base, px, black);
-    let w = (shape::measure_ltr(&fk.f, ligs[i], px) + 255) / 256 + 4;
+    shapedraw::draw_ltr(&mut c, &fk.f, ligs[i],shape::fp_raw(10 * 256),shape::fp_raw(base), px, black);
+    let w = (shape::fp_of(shape::measure_ltr(&fk.f, ligs[i], px)) + 255) / 256 + 4;
     if ink_in(&c, 10, 30, 10 + w, 100) == 0 { print("INK-FAIL lig " + ligs[i]); fails += 1; }
     i += 1;
   }
   gfx::clear(&mut c, white);
-  let wfi = shape::measure_ltr(&fk.f, "finds", px);
-  let wnd = shape::measure_ltr(&fk.f, "nds", px);
+  let wfi = shape::fp_of(shape::measure_ltr(&fk.f, "finds", px));
+  let wnd = shape::fp_of(shape::measure_ltr(&fk.f, "nds", px));
   if wfi <= wnd { print("INK-FAIL lig width finds<=nds"); fails += 1; }
   // accented Latin (outside the subset): must draw .notdef ink, not nothing
   gfx::clear(&mut c, white);
-  shapedraw::draw_ltr(&mut c, &fk.f, "ÀéîõÇ", 10 * 256, base, px, black);
+  shapedraw::draw_ltr(&mut c, &fk.f, "ÀéîõÇ",shape::fp_raw(10 * 256),shape::fp_raw(base), px, black);
   if ink_in(&c, 10, 30, 200, 100) == 0 { print("INK-FAIL accented notdef"); fails += 1; }
   // Arabic via the RTL font
   gfx::clear(&mut c, white);
-  shapedraw::draw_rtl(&mut c, &fk.fr, "العربية", 300 * 256, base, px, black);
+  shapedraw::draw_rtl(&mut c, &fk.fr, "العربية",shape::fp_raw(300 * 256),shape::fp_raw(base), px, black);
   if ink_in(&c, 10, 30, 310, 100) == 0 { print("INK-FAIL arabic"); fails += 1; }
   if fails == 0 { print("INK-OK"); } else { print("INK-FAILS=" + to_string(fails)); }
 }

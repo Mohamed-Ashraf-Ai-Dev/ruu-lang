@@ -178,7 +178,7 @@ fn main() {
   let pl0 = time::now_millis();
   var pn: int64 = 0;
   while pn < 20 {
-    shapedraw::draw_rtl(&mut c, &a.font, WORD, 1040 * 256, 1800 * 256, 160, inkc);
+    shapedraw::draw_rtl(&mut c, &a.font, WORD,shape::fp_raw(1040 * 256),shape::fp_raw(1800 * 256), 160, inkc);
     pn += 1;
   }
   let plain_hundredths = (time::now_millis() - pl0) * 100 / 20;

@@ -160,13 +160,13 @@ fn main() {
   // References: each face alone with the cache off, so no mask exists that a later draw could hit.
   shapedraw::set_mask_cap(0);
   gfx::clear(&mut c, black);
-  shapedraw::draw_ltr(&mut c, &fa, p1a, pen_x, pen_y, px, white);
+  shapedraw::draw_ltr(&mut c, &fa, p1a,shape::fp_raw(pen_x),shape::fp_raw(pen_y), px, white);
   let refA = grab(&c);
   gfx::clear(&mut c, black);
-  shapedraw::draw_ltr(&mut c, &fb, p1b, pen_x, pen_y, px, white);
+  shapedraw::draw_ltr(&mut c, &fb, p1b,shape::fp_raw(pen_x),shape::fp_raw(pen_y), px, white);
   let refB = grab(&c);
   gfx::clear(&mut c, black);
-  shapedraw::draw_ltr(&mut c, &fa, p2a, pen_x, pen_y, px, white);
+  shapedraw::draw_ltr(&mut c, &fa, p2a,shape::fp_raw(pen_x),shape::fp_raw(pen_y), px, white);
   let refA2 = grab(&c);
   if diffs(&refA, &refB) == 0 {
     print("MASKFACE-SAME-OUTLINE gid=" + to_string(g1) + " the two faces draw the same outline here, so a swap could not be seen");
@@ -178,24 +178,24 @@ fn main() {
 
   // Control: one face, twice, through the cache. Exact, one bake, one hit.
   gfx::clear(&mut c, black);
-  shapedraw::draw_ltr(&mut c, &fa, p1a, pen_x, pen_y, px, white);
+  shapedraw::draw_ltr(&mut c, &fa, p1a,shape::fp_raw(pen_x),shape::fp_raw(pen_y), px, white);
   gfx::clear(&mut c, black);
-  shapedraw::draw_ltr(&mut c, &fa, p1a, pen_x, pen_y, px, white);
+  shapedraw::draw_ltr(&mut c, &fa, p1a,shape::fp_raw(pen_x),shape::fp_raw(pen_y), px, white);
   let same = grab(&c);
   print("MASKFACE-CONTROL same_face_diffs=" + to_string(diffs(&refA, &same)) + " " + shapedraw::mask_stats());
 
   // Order A then B: face A bakes the mask for this id, face B draws its own glyph of the same id.
   gfx::clear(&mut c, black);
-  shapedraw::draw_ltr(&mut c, &fa, p1a, pen_x, pen_y, px, white);
+  shapedraw::draw_ltr(&mut c, &fa, p1a,shape::fp_raw(pen_x),shape::fp_raw(pen_y), px, white);
   gfx::clear(&mut c, black);
-  shapedraw::draw_ltr(&mut c, &fb, p1b, pen_x, pen_y, px, white);
+  shapedraw::draw_ltr(&mut c, &fb, p1b,shape::fp_raw(pen_x),shape::fp_raw(pen_y), px, white);
   let b_after_a = grab(&c);
 
   // Order B then A, on the other shared id: the leak belongs to whichever face draws second.
   gfx::clear(&mut c, black);
-  shapedraw::draw_ltr(&mut c, &fb, p2b, pen_x, pen_y, px, white);
+  shapedraw::draw_ltr(&mut c, &fb, p2b,shape::fp_raw(pen_x),shape::fp_raw(pen_y), px, white);
   gfx::clear(&mut c, black);
-  shapedraw::draw_ltr(&mut c, &fa, p2a, pen_x, pen_y, px, white);
+  shapedraw::draw_ltr(&mut c, &fa, p2a,shape::fp_raw(pen_x),shape::fp_raw(pen_y), px, white);
   let a_after_b = grab(&c);
 
   print("MASKFACE-CROSS ab_diffs=" + to_string(diffs(&refB, &b_after_a)) + " ba_diffs=" + to_string(diffs(&refA2, &a_after_b)) + " ink_ab=" + to_string(ink_n(&b_after_a)) + " ink_ba=" + to_string(ink_n(&a_after_b)) + " " + shapedraw::mask_stats());
