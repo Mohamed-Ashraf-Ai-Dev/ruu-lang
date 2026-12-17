@@ -356,7 +356,7 @@ export const SIGNATURES = {
   'rx::name_index': { params: ['int64', 'string'], ret: 'int64' },
   'rx::free': { params: ['int64'], ret: 'int64' },
 
-  // ---- image decode (vendored stb_image; PNG + JPEG; llvm backend only) ----
+  // ---- image decode and encode (vendored stb_image and stb_image_write; llvm backend only) ----
   'img::decode': { params: ['bytes'], ret: 'int64' },
   'img::width': { params: ['int64'], ret: 'int64' },
   'img::height': { params: ['int64'], ret: 'int64' },
@@ -365,6 +365,19 @@ export const SIGNATURES = {
   'img::blit_rect': { params: ['&Vec<uint32>', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64'], ret: 'int64' },
   'img::blit_rect_scaled': { params: ['&Vec<uint32>', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64'], ret: 'int64' },
   'img::free': { params: ['int64'], ret: 'int64' },
+  // The encode half: a blank image from img::create (or a decoded one), pixels set in the same packed
+  // order img::px returns, and PNG bytes out.
+  'img::create': { params: ['int64', 'int64'], ret: 'int64' },
+  'img::set_px': { params: ['int64', 'int64', 'int64', 'int64'], ret: 'int64' },
+  'img::encode_png': { params: ['int64'], ret: 'Result<bytes>' },
+  // The other half of gfx::read_back: raw pixels in, a handle out. Takes a plain Vec<uint32> so nothing
+  // here knows what a canvas is.
+  'img::from_pixels': { params: ['int64', 'int64', '&Vec<uint32>'], ret: 'Result<int64>' },
+  // Working on a picture rather than only reading and writing one: resample, take a rectangle, and draw
+  // one image over another. All three answer a handle (0 on refusal) so they chain.
+  'img::scale': { params: ['int64', 'int64', 'int64'], ret: 'int64' },
+  'img::crop': { params: ['int64', 'int64', 'int64', 'int64', 'int64'], ret: 'int64' },
+  'img::composite': { params: ['int64', 'int64', 'int64', 'int64'], ret: 'int64' },
   'text::font_load': { params: ['bytes'], ret: 'int64' },
   'text::font_free': { params: ['int64'], ret: 'int64' },
   'text::font_glyphs': { params: ['int64'], ret: 'int64' },

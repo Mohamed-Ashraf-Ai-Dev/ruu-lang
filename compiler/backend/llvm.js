@@ -3605,6 +3605,13 @@ const STD_NATIVES = {
   'img::height': { c: 'ruu_std_img_height', args: ['i64'], ret: 'i64' },
   'img::px': { c: 'ruu_std_img_px', args: ['i64', 'i64', 'i64'], ret: 'i64' },
   'img::free': { c: 'ruu_std_img_free', args: ['i64'], ret: 'i64' },
+  'img::create': { c: 'ruu_std_img_create', args: ['i64', 'i64'], ret: 'i64' },
+  'img::set_px': { c: 'ruu_std_img_set_px', args: ['i64', 'i64', 'i64', 'i64'], ret: 'i64' },
+  'img::encode_png': { c: 'ruu_std_img_encode_png', args: ['i64'], ret: 'ptr' },
+  'img::from_pixels': { c: 'ruu_std_img_from_pixels', args: ['i64', 'i64', 'ptr'], ret: 'ptr' },
+  'img::scale': { c: 'ruu_std_img_scale', args: ['i64', 'i64', 'i64'], ret: 'i64' },
+  'img::crop': { c: 'ruu_std_img_crop', args: ['i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
+  'img::composite': { c: 'ruu_std_img_composite', args: ['i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit': { c: 'ruu_std_img_blit', args: ['i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit_rect': { c: 'ruu_std_img_blit_rect', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit_rect_scaled': { c: 'ruu_std_img_blit_rect_scaled', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
@@ -4218,7 +4225,13 @@ function auditFreestandingRun(zig, rt, dir) {
   // third one is not optional politeness: the zip glue is C the phone compiles, and without it in
   // the audit a miniz header the phone cannot find would only surface as a build failure on the
   // device build, which is the exact failure this audit exists to move to the host.
-  for (const defs of [['-DRUU_ANDROID'], ['-DRUU_ANDROID', '-DRUU_GFX'], ['-DRUU_ANDROID', '-DRUU_MINIZ'], ['-DRUU_ANDROID', '-DRUU_PCRE2']]) {
+  // The fifth configuration is the img:: ENCODE glue, which is C the phone compiles only when the
+  // program encodes. Without it that glue is never compiled in the freestanding configuration at
+  // all: it sits behind RUU_VENDOR_STB, which this audit does not otherwise define, so a name the
+  // RUU_ANDROID block does not declare would surface as a device build failure instead - the same
+  // failure this audit exists to move to the host, and the one that put stb_image_write.h's stdio
+  // include in a phone build that had no stdio to include.
+  for (const defs of [['-DRUU_ANDROID'], ['-DRUU_ANDROID', '-DRUU_GFX'], ['-DRUU_ANDROID', '-DRUU_MINIZ'], ['-DRUU_ANDROID', '-DRUU_PCRE2'], ['-DRUU_ANDROID', '-DRUU_VENDOR_STB', '-DRUU_IMG_WRITE']]) {
     // A throwaway object, not -fsyntax-only: zig's syntax-only mode still insists on providing a
     // libc for an Android target it has none of, while a plain -c compile with -ffreestanding
     // needs none and is the same translation unit.
@@ -4865,7 +4878,12 @@ function stbCachedArchive(target) {
   stbBuildTried.set(suf, null);
   const srcDir = fileURLToPath(STB_DIR);
   const h = createHash('sha256');
-  for (const f of ['build.sh', 'stb_image_impl.c', 'stb_image.h']) h.update(readFileSync(join(srcDir, f)));
+  // The shim headers are in the key because the FREESTANDING build compiles against them: a change to
+  // shim/math.h (the frexp declaration that made the android archive build at all) changes the archive,
+  // and a key that cannot see it hands back a stale one - the same shape as the guard that could not see
+  // a file missing from a list.
+  for (const f of ['build.sh', 'stb_image_impl.c', 'stb_image.h', 'stb_image_write_impl.c', 'stb_image_write.h',
+    'shim/assert.h', 'shim/math.h', 'shim/setjmp.h', 'shim/stdlib.h', 'shim/string.h']) h.update(readFileSync(join(srcDir, f)));
   const key = h.digest('hex').slice(0, 12);
   const name = `libstb-${suf}.a`;
   const zig = findZig();
@@ -4939,7 +4957,15 @@ function textStackNote(target, probe = vendorArchive) {
 // vendored archives are linked for this target (requireVendor has already refused a program
 // that needs a feature whose archive the target lacks).
 function vendorDefines(target, ll, probe = vendorArchive) {
-  return (stbLink(target).length ? '#define RUU_VENDOR_STB 1\n' : '') + (textLink(target, ll, probe).length ? '#define RUU_VENDOR_TEXT 1\n' : '');
+  // RUU_VENDOR_STB says the archive is AVAILABLE for this target; RUU_IMG_WRITE says THIS PROGRAM
+  // ENCODES. The two are not the same claim, and conflating them put an undefined stbi_write_png_to_mem
+  // in every ruu_rt.o built on a machine that had the archive - so a link with no libstb (the cold-HOME
+  // probe) failed for a program that never touched an image. The define is read from a CALL in the
+  // program's own IR: the emitted IR declares every std native it knows about, so a mention is not a use.
+  const encodes = /\bcall[^\n]*@ruu_std_img_encode_(png|jpg)\(/.test(ll);
+  return (stbLink(target).length ? '#define RUU_VENDOR_STB 1\n' : '')
+    + (encodes ? '#define RUU_IMG_WRITE 1\n' : '')
+    + (textLink(target, ll, probe).length ? '#define RUU_VENDOR_TEXT 1\n' : '');
 }
 // Vendored SQLite (sql:: database): one amalgamation, one archive per target in
 // compiler/backend/vendor/sqlite (build.sh). Linked only when the program names sql::, and a
@@ -21828,6 +21854,8 @@ int64_t ruu_std_net_ws_close(int64_t fdv) {
 #ifdef RUU_VENDOR_STB
 unsigned char* stbi_load_from_memory(const unsigned char*, int, int*, int*, int*, int);
 void stbi_image_free(void*);
+unsigned char* stbi_write_png_to_mem(const unsigned char*, int, int, int, int, int*);
+void stbi_write_png_free(void*);
 #define RUU_IMG_MAX 64
 static struct { int w, h; unsigned char* px; } g_img[RUU_IMG_MAX];
 int64_t ruu_std_img_decode(const char* b) {
@@ -21849,6 +21877,143 @@ int64_t ruu_std_img_px(int64_t hd, int64_t x, int64_t y) {
   const unsigned char* p = g_img[hd].px + ((size_t)y * (size_t)g_img[hd].w + (size_t)x) * 4;
   return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3];
 }
+// img::create(w, h): a blank RGBA image, the same table and the same handle space as a decoded one, so
+// encode takes a handle from either. Zeroed, which in RGBA is transparent black.
+int64_t ruu_std_img_create(int64_t w, int64_t h) {
+  if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return 0;
+  size_t n = (size_t)w * (size_t)h * 4u;
+  if (n > 256u * 1024u * 1024u) return 0;
+  // malloc + memset rather than calloc: the freestanding Android translation unit declares malloc and
+  // memset and does not declare calloc, and a host header that happens to have it is not a target that does.
+  unsigned char* px = (unsigned char*)malloc(n);
+  if (!px) return 0;
+  memset(px, 0, n);
+  for (int i = 1; i < RUU_IMG_MAX; i++) {
+    if (!g_img[i].px) { ruu_handles_arm(); g_img[i].px = px; g_img[i].w = (int)w; g_img[i].h = (int)h; return i; }
+  }
+  free(px);
+  return 0;
+}
+// img::set_px(h, x, y, rgba): one pixel, in the same packed order img::px returns.
+int64_t ruu_std_img_set_px(int64_t hd, int64_t x, int64_t y, int64_t rgba) {
+  if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px) return 0;
+  if (x < 0 || y < 0 || x >= g_img[hd].w || y >= g_img[hd].h) return 0;
+  unsigned char* p = g_img[hd].px + ((size_t)y * (size_t)g_img[hd].w + (size_t)x) * 4;
+  p[0] = (unsigned char)((rgba >> 24) & 0xFF);
+  p[1] = (unsigned char)((rgba >> 16) & 0xFF);
+  p[2] = (unsigned char)((rgba >> 8) & 0xFF);
+  p[3] = (unsigned char)(rgba & 0xFF);
+  return 1;
+}
+// img::scale(h, dw, dh): a new handle, nearest neighbour, with the source column rule the framebuffer
+// blit already uses ((c * w) / dw) so an image scaled here and an image blitted scaled look the same.
+// Alpha is copied, not blended: scaling is a resampling of the picture, not a composite of it.
+int64_t ruu_std_img_scale(int64_t hd, int64_t dw, int64_t dh) {
+  if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px) return 0;
+  if (dw <= 0 || dh <= 0 || dw > 16384 || dh > 16384) return 0;
+  int64_t sw = g_img[hd].w, sh = g_img[hd].h;
+  int64_t out = ruu_std_img_create(dw, dh);
+  if (out <= 0) return 0;
+  for (int64_t y = 0; y < dh; y++) {
+    int64_t sy = (y * sh) / dh;
+    if (sy >= sh) sy = sh - 1;
+    for (int64_t x = 0; x < dw; x++) {
+      int64_t sx = (x * sw) / dw;
+      if (sx >= sw) sx = sw - 1;
+      const unsigned char* sp = g_img[hd].px + ((size_t)sy * (size_t)sw + (size_t)sx) * 4;
+      unsigned char* dp = g_img[out].px + ((size_t)y * (size_t)dw + (size_t)x) * 4;
+      dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
+    }
+  }
+  return out;
+}
+// img::crop(h, x, y, w, h2): a new handle holding that rectangle. A rectangle that reaches outside the
+// image is refused rather than clamped: a silent clamp turns a coordinate bug into a picture that is
+// subtly the wrong shape, and the caller cannot tell which.
+int64_t ruu_std_img_crop(int64_t hd, int64_t cx, int64_t cy, int64_t cw, int64_t ch) {
+  if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px) return 0;
+  if (cw <= 0 || ch <= 0) return 0;
+  if (cx < 0 || cy < 0 || cx + cw > g_img[hd].w || cy + ch > g_img[hd].h) return 0;
+  int64_t out = ruu_std_img_create(cw, ch);
+  if (out <= 0) return 0;
+  for (int64_t y = 0; y < ch; y++) {
+    const unsigned char* sp = g_img[hd].px + ((size_t)(cy + y) * (size_t)g_img[hd].w + (size_t)cx) * 4;
+    unsigned char* dp = g_img[out].px + ((size_t)y * (size_t)cw) * 4;
+    memcpy(dp, sp, (size_t)cw * 4);
+  }
+  return out;
+}
+// img::composite(dst, src, x, y): src drawn over dst at (x, y), straight-alpha source-over with integer
+// rounding, clipped to the destination. The pixels that fall outside the destination are dropped rather
+// than refused, because a composite at a negative offset is a normal thing to want. 1 when it ran.
+int64_t ruu_std_img_composite(int64_t dh, int64_t sh, int64_t ox, int64_t oy) {
+  if (dh <= 0 || dh >= RUU_IMG_MAX || !g_img[dh].px) return 0;
+  if (sh <= 0 || sh >= RUU_IMG_MAX || !g_img[sh].px) return 0;
+  int64_t dw = g_img[dh].w, dhgt = g_img[dh].h, sw = g_img[sh].w, shgt = g_img[sh].h;
+  for (int64_t y = 0; y < shgt; y++) {
+    int64_t dy = oy + y;
+    if (dy < 0 || dy >= dhgt) continue;
+    for (int64_t x = 0; x < sw; x++) {
+      int64_t dx = ox + x;
+      if (dx < 0 || dx >= dw) continue;
+      const unsigned char* sp = g_img[sh].px + ((size_t)y * (size_t)sw + (size_t)x) * 4;
+      unsigned char* dp = g_img[dh].px + ((size_t)dy * (size_t)dw + (size_t)dx) * 4;
+      int sa = sp[3];
+      if (sa == 0) continue;
+      if (sa == 255) { dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = 255; continue; }
+      int ia = 255 - sa;
+      for (int c = 0; c < 3; c++) dp[c] = (unsigned char)((sp[c] * sa + dp[c] * ia + 127) / 255);
+      // straight alpha out: the destination's alpha is composited too, so a transparent destination
+      // becomes as opaque as the source claims
+      dp[3] = (unsigned char)(sa + (dp[3] * ia + 127) / 255);
+    }
+  }
+  return 1;
+}
+// img::from_pixels(w, h, px): a handle holding those pixels, packed the way img::px answers them. The
+// other half of gfx::read_back, and deliberately ignorant of it: this takes a plain Vec<uint32>, so a
+// program that reads a canvas and one that builds pixels some other way use the same door.
+char* ruu_std_img_from_pixels(int64_t w, int64_t h, const char* v) {
+  if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return std_err("img::bad_size", "img::from_pixels needs a positive width and height, up to 16384");
+  if (!v || vec_data(v) == NULL) return std_err("img::bad_pixels", "img::from_pixels needs a Vec<uint32> of w*h pixels");
+  int64_t need = w * h;
+  if ((int64_t)vec_len_of(v) < need) return std_err("img::bad_pixels", "img::from_pixels needs w*h pixels and the Vec is shorter than that");
+  int64_t hd = ruu_std_img_create(w, h);
+  if (hd <= 0) return std_err("img::too_large", "img::from_pixels could not take a handle (the image is over the ceiling or every handle is in use)");
+  const int64_t* src = (const int64_t*)vec_data(v);
+  unsigned char* dst = g_img[hd].px;
+  for (int64_t i = 0; i < need; i++) {
+    uint32_t p = (uint32_t)src[i];
+    dst[i * 4] = (unsigned char)((p >> 24) & 0xFF);
+    dst[i * 4 + 1] = (unsigned char)((p >> 16) & 0xFF);
+    dst[i * 4 + 2] = (unsigned char)((p >> 8) & 0xFF);
+    dst[i * 4 + 3] = (unsigned char)(p & 0xFF);
+  }
+  return std_ok_i64(hd);
+}
+// img::encode_png(h): the handle's pixels as PNG bytes. stb_image_write allocates the output with malloc
+// and hands back its length; the bytes are copied into a Ruu block and the C buffer freed, so nothing
+// outlives the call.
+#ifdef RUU_IMG_WRITE
+char* ruu_std_img_encode_png(int64_t hd) {
+  if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px) return std_err("img::bad_handle", "img::encode_png needs a live image handle (img::create or img::decode)");
+  int len = 0;
+  unsigned char* png = stbi_write_png_to_mem(g_img[hd].px, g_img[hd].w * 4, g_img[hd].w, g_img[hd].h, 4, &len);
+  if (!png || len <= 0) return std_err("img::encode_failed", "stb_image_write produced no PNG for this image");
+  char* b = bin_from(png, (int64_t)len);
+  free(png);
+  return std_ok_ptr(b);
+}
+#else
+// Compiled only when the program calls img::encode_png (RUU_IMG_WRITE, set from the IR above). Without
+// it this function exists but references nothing from the write half of the stb archive, so a program
+// that never encodes does not force the encoder into ruu_rt.o - which is what the cold-HOME probe
+// caught: ruu_rt.o carried an undefined stbi_write_png_to_mem for a program with no image in it.
+char* ruu_std_img_encode_png(int64_t hd) {
+  (void)hd;
+  return std_err("img::unsupported_backend", "this build has no PNG encoder: img::encode_png needs the vendored stb_image_write archive, and the runtime was compiled without it");
+}
+#endif
 // img::blit(h, dx, dy, dw, dh): draws the decoded image into the software framebuffer at (dx, dy),
 // nearest-neighbour scaled to dw x dh (dw == width, dh == height is 1:1), alpha respected. One call
 // per sprite instead of one per pixel: the loop is C and rows are blended by the framebuffer seam

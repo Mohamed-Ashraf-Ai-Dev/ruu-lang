@@ -29,6 +29,11 @@
 pub struct Canvas {
   pub w: int32,
   pub h: int32,
+  // Whether there is a framebuffer behind this canvas. The wasm framebuffer is process-global, so a
+  // canvas is a window onto it: new_canvas allocates and clears it, screen_canvas takes the one that
+  // is already there, and surface_probe has none. Without this field px_get read the live framebuffer
+  // through a geometry-only canvas and answered pixels from something the program never drew.
+  pub live: bool,
   pub cx0: int32,
   pub cy0: int32,
   pub cx1: int32,
@@ -131,25 +136,71 @@ pub fn new_canvas(w: int32, h: int32) -> Canvas {
   assert(w > 0 && h > 0 && w <= 8192 && h <= 8192);
   wasm::fb_init(w, h);
   wasm::fb_fill(255);
-  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
+  return Canvas { w: w, h: h, live: true, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
-// A canvas that is geometry only: a full clip and no framebuffer behind it. For code that needs the
-// canvas coordinate system without drawing anything (a hit test, a layout pass, the screen's box).
-// The counterpart of gfx::surface_probe in the engine copy, and the constructor to reach for instead
-// of writing a Canvas literal, which has to name every field and breaks when one is added.
+// A canvas that is geometry only: a full clip and NO framebuffer behind it, so px_get answers 0, the
+// writers do nothing, and read_back refuses it. For code that needs the canvas coordinate system
+// without drawing anything (a hit test, a layout pass). The counterpart of gfx::surface_probe in the
+// engine copy, and the constructor to reach for instead of writing a Canvas literal, which has to name
+// every field and breaks when one is added.
+//
+// This used to hand back a canvas that read the live framebuffer anyway, because the wasm framebuffer
+// is process-global and px_get went straight to it: a canvas with nothing behind it answered plausible
+// pixels from something the program never drew. For the live framebuffer use screen_canvas.
 pub fn surface_probe(w: int32, h: int32) -> Canvas {
-  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
+  return Canvas { w: w, h: h, live: false, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
+}
+
+// A canvas over the framebuffer that is already there, WITHOUT clearing it. new_canvas allocates the
+// framebuffer and fills it, which is wrong for a program that owns the screen and must not wipe it
+// between strokes: examples/gfx/pad_live.ruu draws every dab through one of these. This is what
+// surface_probe used to do here, split out so surface_probe can mean the same thing in every copy.
+pub fn screen_canvas(w: int32, h: int32) -> Canvas {
+  return Canvas { w: w, h: h, live: true, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
+}
+
+// Read the whole canvas back as raw pixels, row-major, each one packed r<<24|g<<16|b<<8|a - the order
+// px_get answers. This returns PIXELS and knows nothing about any image library: a caller that wants a
+// PNG builds one from these with img::from_pixels, and a program that only draws never links an encoder.
+//
+// A CANVAS WITH NO SURFACE IS REFUSED, NOT READ, and has_surface is what makes that one seam question
+// instead of a per-copy branch: px_get answers 0 for a canvas with no surface, so a read-back would
+// hand back a full buffer of transparent black - an answer a program cannot tell from a picture.
+pub fn read_back(c: &Canvas) -> Result<Vec<uint32>> {
+  if !has_surface(c) {
+    return core::err("gfx::no_surface", "read_back needs a canvas with a surface, and this one has none (fb 0): every seam read on it would answer 0, which is indistinguishable from a transparent pixel");
+  }
+  var out: Vec<uint32> = Vec::new();
+  var y: int32 = 0;
+  while y < c.h {
+    var x: int32 = 0;
+    while x < c.w {
+      out.push(px_get(c, x, y));
+      x += 1;
+    }
+    y += 1;
+  }
+  return core::ok(out);
+}
+
+// Whether there is a surface behind this canvas: the field the pixel seam reads, set by the three
+// constructors. A surface-less canvas exists in this copy - surface_probe answers one - so read_back
+// can refuse it exactly as the engine copy refuses an fb 0 canvas.
+fn has_surface(c: &Canvas) -> bool {
+  return c.live;
 }
 
 // The pixel at (x, y); 0 outside the canvas.
 pub fn px_get(c: &Canvas, x: int32, y: int32) -> uint32 {
+  if !c.live { return 0; }
   if x < 0 || y < 0 || x >= c.w || y >= c.h { return 0; }
   return wasm::fb_get(x, y) as uint32;
 }
 
 // Sets one pixel, inside the clip rectangle only.
 pub fn px_set(c: &mut Canvas, x: int32, y: int32, v: uint32) {
+  if !c.live { return; }
   if x < c.cx0 || y < c.cy0 || x >= c.cx1 || y >= c.cy1 { return; }
   wasm::fb_set(x, y, v);
 }
@@ -160,6 +211,7 @@ pub fn px_fill_rect(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, 
   let b = imax(y0, c.cy0);
   let e = imin(x1, c.cx1);
   let f = imin(y1, c.cy1);
+  if !c.live { return; }
   if e > a && f > b { wasm::fb_rect(a, b, e - a, f - b, v); }
 }
 

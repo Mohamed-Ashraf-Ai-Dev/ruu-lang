@@ -133,6 +133,23 @@ fn main() {
 The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrowed `v` and
 `sort_int` worked on a clone, so `v` is unchanged.
 
+## Before you build a module, check whether it is already here
+
+Two of the three items in the breadth plan - regex and deflate - turned out to be on main already
+when the work started, and the window that found that built the one thing that was actually missing
+(image encode) instead of three things twice. The check is a minute and it is the difference between
+a wave and a duplicate:
+
+    ls compiler/stdruu | grep -i re        # a bundled Ruu module has a file here
+    grep -n "'img::" std/signatures.js     # a native has a signature entry here
+    git log --oneline -3 -- compiler/stdruu/regex.ruu
+
+Measured on `07001bd5`, so the next window starts from facts and not from the plan: `regex`
+(`compiler/stdruu/regex.ruu` over vendored PCRE2, `tests/regex.test.js`), `zip` (`compiler/stdruu/zip.ruu`
+over vendored miniz: gzip, zlib, deflate, inflate and zip archives), and `img::` decode and encode
+(vendored stb_image and stb_image_write, llvm only). What this page does not have a section for is
+what is not here yet.
+
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
@@ -629,8 +646,92 @@ rectangle of a `Vec<uint32>` of `r<<24|g<<16|b<<8|a` pixels (the path `comp::bli
 per sprite instead of one per pixel, through the same row blend, with the clip arithmetic left in Ruu),
 `img::blit_rect_scaled(px, w, h, dw, dh, c0, r0, cols, rows, x, y)` does the same for a
 nearest-neighbour scaled draw (source column `(c * w) / dw`, the rule `img::blit` uses), and
-`img::free(h)` releases the pixels. Decoding is native (vendored
-stb_image) and only the llvm backend has it: the interpreter and the js backend trap with
+`img::free(h)` releases the pixels.
+
+The encode half is the same handle table: `img::create(w, h)` answers a blank handle (transparent
+black, 0 on a bad size), `img::set_px(h, x, y, rgba)` writes one pixel packed in the order `img::px`
+returns it (1, or 0 outside the image), and `img::encode_png(h)` answers `Ok(bytes)` of PNG, or
+`Err('img::bad_handle')` for a handle that is not live. A handle from `create` and a handle from
+`decode` are interchangeable, so an image read from a file can be re-encoded after editing it.
+
+```ruu check
+fn main() {
+  let h = img::create(2, 2);
+  if h <= 0 { return; }
+  img::set_px(h, 0, 0, 0xFF0000FF);
+  img::set_px(h, 1, 1, 0xFFFFFFFF);
+  match img::encode_png(h) {
+    Ok(png) => { print(to_string(binary::len(png))); }
+    Err(e) => { print(e.code); }
+  }
+  img::free(h);
+}
+```
+
+Encoding is native (vendored stb_image_write) on the same terms as decoding, and `tests/img_encode.test.js`
+runs the round trip on llvm: a 2x2 image built pixel by pixel encodes to a 78-byte PNG that `img::decode`
+reads back with all four pixels unchanged. The test asserts the round trip and a floor on the length, not
+the bytes: stb_image_write's stream is its own business, and pinning it would pin the encoder rather than
+this module's contract.
+
+Three functions work on a picture rather than only reading and writing one, and each answers a new
+handle so they chain: `img::scale(h, dw, dh)` resamples by nearest neighbour with the column rule the
+framebuffer blit already uses (`(c * w) / dw`), so an image scaled here and an image blitted scaled look
+the same; `img::crop(h, x, y, w, h)` takes a rectangle, and refuses one that reaches outside the image
+rather than clamping it, because a silent clamp turns a coordinate bug into a picture that is subtly the
+wrong shape; `img::composite(dst, src, x, y)` draws `src` over `dst` with straight-alpha source-over and
+integer rounding, clipped to the destination (a negative offset is a normal thing to want, so the pixels
+that fall outside are dropped rather than the call refused). Alpha is copied by `scale` and `crop`, not
+blended: resampling a picture is not compositing it.
+
+```ruu check
+fn main() {
+  let src = img::create(2, 2);
+  img::set_px(src, 0, 0, 0xFF0000FF);
+  let big = img::scale(src, 4, 4);
+  let corner = img::crop(src, 0, 0, 1, 1);
+  let canvas = img::create(4, 4);
+  img::composite(canvas, src, 1, 1);
+  print(to_string(img::width(big)) + " " + to_string(img::px(corner, 0, 0)));
+  img::free(src); img::free(big); img::free(corner); img::free(canvas);
+}
+```
+
+`img::from_pixels(w, h, &Vec<uint32>)` takes raw pixels - packed in the order `img::px` answers - and
+answers `Ok(handle)`, or `Err('img::bad_pixels')` when the vector is shorter than `w * h` and
+`Err('img::bad_size')` outside 1..16384. It is deliberately ignorant of where the pixels came from: the
+other half of a read-back lives in `gfx::read_back(c)`, which returns the canvas as raw `Vec<uint32>` and
+refuses a canvas with no surface (`Err('gfx::no_surface')`) instead of answering a buffer of transparent
+black. `read_back` is on all four copies of the rasterizer - the engine's framebuffer copy, the plain
+`Vec` copy, the wasm-framebuffer copy and the web canvas copy - so the same program text reads a canvas
+back on every surface it draws on; whether a copy can refuse is decided by whether a surface-less canvas
+exists there at all, which is a property of that copy's pixel seam and not of the caller.
+A program that draws and then saves composes the two, and only that program links the encoder:
+
+```ruu check
+import gfx;
+
+fn main() {
+  var c = gfx::new_canvas(8, 8);
+  gfx::px_fill_rect(&mut c, 0, 0, 4, 4, gfx::rgb(20, 120, 200));
+  match gfx::read_back(&c) {
+    Ok(px) => {
+      match img::from_pixels(c.w as int64, c.h as int64, &px) {
+        Ok(h) => { match img::encode_png(h) { Ok(png) => { print(to_string(binary::len(png))); } Err(e) => { print(e.code); } } img::free(h); }
+        Err(e) => { print(e.code); }
+      }
+    }
+    Err(e) => { print(e.code); }
+  }
+}
+```
+
+A read-back is 2.6 ms for a 512x512 canvas on this machine (20 passes in 52 ms, about 10 ns a pixel through
+two seam calls per pixel), which is fine for saving a picture and not fine for a frame loop: 1080p is about
+21 ms and would eat a frame budget. A bulk copy in the seam is the answer if per-frame read-back is ever
+wanted, and it is not needed for saving.
+
+Decoding and encoding are native (vendored stb_image and stb_image_write) and only the llvm backend has them: the interpreter and the js backend trap with
 `img::unsupported_backend`, and the wasm backend refuses the call at build time with a located
 `E-BACKEND` naming it (a wasm module cannot call a native archive). A handle left unclosed is the
 E-A120 audit warning.
