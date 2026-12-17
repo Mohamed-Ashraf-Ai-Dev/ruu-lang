@@ -313,6 +313,7 @@ if (json) {
       : r.kind === 'bounded' && r.boundedBytes === null ? 'COULD NOT MEASURE EXACTLY'
       : r.expect === 'freed' && pairIsZero && rssGrew ? 'zero (RSS grew - witness only, see the note below)'
       : judge(r);
+    r.result = result;
     const ex = (v) => (v === null || v === undefined ? '       n/a' : v.toFixed(2).padStart(10));
     const live = typeof r.exactLive === 'number' ? String(r.exactLive) : '-';
     const load = typeof r.exactLoad === 'number' ? r.exactLoad.toFixed(3) : '-';
@@ -355,11 +356,21 @@ const skipped = rows.filter((r) => r.error && r.backend === 'llvm');
 // nothing, and it must fail. Without this bucket a saturated row on a declared-leak row fell through
 // every other filter and the tool exited 0 on a number it had already called void.
 const refused = rows.filter((r) => r.backend === 'llvm' && !r.error && r.exactErr);
+// A CEILING IS A VERDICT OR IT IS DECORATION. verdict.mjs has returned "CEILING BREACHED" since the
+// ceilings were added, and nothing counted it: a leak row above its ceiling was not in programRed
+// (which is false for every leak row that is not kind 'bounded'), not in vacuous (below-floor only),
+// and so not in the exit expression either. The gate printed the breach and exited 0. Measured
+// tonight by mutation: ceilBlocks 3.3 -> 2.5 printed CEILING BREACHED and the run still exited 0.
+const ceilingBreach = native.filter((r) => typeof r.result === 'string' && r.result.startsWith('CEILING BREACHED'));
+for (const r of ceilingBreach) {
+  const note = `${r.shape}: ${r.result} - counted, and the run fails`;
+  if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
+}
 for (const r of rssWitness) {
   const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped`;
+const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped, ${ceilingBreach.length} ceiling breach(es)`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
-process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skipped.length ? 1 : 0);
+process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skipped.length || ceilingBreach.length ? 1 : 0);
