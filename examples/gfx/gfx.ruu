@@ -743,7 +743,7 @@ pub fn draw_glyph(c: &mut Canvas, bits: uint64, x: int32, y: int32, scale: int32
 }
 
 // Text with the top left at (x, y). A character outside ASCII 32..126 draws as a hollow box.
-pub fn draw_text(c: &mut Canvas, s: string, x: int32, y: int32, scale: int32, color: uint32) {
+pub fn draw_text_bitmap(c: &mut Canvas, s: string, x: int32, y: int32, scale: int32, color: uint32) {
   let glyphs = font();
   let set = charset();
   let chars = string::chars(s);
@@ -775,7 +775,7 @@ pub fn text_height(scale: int32) -> int32 {
 pub fn draw_text_centered(c: &mut Canvas, s: string, x: int32, y: int32, w: int32, h: int32, scale: int32, color: uint32) {
   let tx = x + (w - text_width(s, scale)) / 2;
   let ty = y + (h - text_height(scale)) / 2;
-  draw_text(c, s, tx, ty, scale, color);
+  draw_text_bitmap(c, s, tx, ty, scale, color);
 }
 
 // ---- 5. output ----
@@ -927,7 +927,7 @@ pub fn draw_ui(c: &mut Canvas, ui: &Ui) {
   var i: uint64 = 0;
   while i < ui.labels.len() {
     let l = &ui.labels[i];
-    draw_text(c, l.text, l.x, l.y, l.scale, l.color);
+    draw_text_bitmap(c, l.text, l.x, l.y, l.scale, l.color);
     i += 1;
   }
   var j: uint64 = 0;

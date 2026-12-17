@@ -14,7 +14,7 @@ fn paint(w: int32, h: int32) {
   let u = w / 20;
   gfx_fb::fill_circle(&mut c, w / 2, h / 3, u * 3, gfx_fb::rgb(60, 100, 220));
   gfx_fb::ring(&mut c, w / 2, h / 3, u * 4, u / 2 + 1, gfx_fb::rgb(220, 60, 60));
-  gfx_fb::draw_text(&mut c, "native {w}x{h}", u, h - u * 3, 2, gfx_fb::rgb(20, 20, 40));
+  gfx_fb::draw_text_bitmap(&mut c, "native {w}x{h}", u, h - u * 3, 2, gfx_fb::rgb(20, 20, 40));
 }
 
 fn main() {

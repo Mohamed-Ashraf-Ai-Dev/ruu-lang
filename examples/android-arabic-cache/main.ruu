@@ -98,13 +98,13 @@ fn main() {
   let total = direct.len() as int64;
   print("word width fp=" + to_string(w) + "; bake ms=" + to_string(bake_ms) + "; cached per-frame hundredths=" + to_string(per) + "; differing pixels=" + to_string(differing) + "/" + to_string(total) + "; max channel delta=" + to_string(maxd) + "; cached runs=" + to_string(fontdraw::cached(&t)));
   gfx::clear(&mut c, gfx::rgb(16, 18, 26));
-  gfx::draw_text(&mut c, "shaped arabic, rasterized once, drawn from a cache", 30, 60, 3, gfx::rgb(235, 240, 250));
+  gfx::draw_text_bitmap(&mut c, "shaped arabic, rasterized once, drawn from a cache", 30, 60, 3, gfx::rgb(235, 240, 250));
   fontdraw::draw(&mut t, &mut c, WORD, 1040, 300, 96, ink);
   fontdraw::draw(&mut t, &mut c, WORD, 1040, 520, 64, ink);
   fontdraw::draw(&mut t, &mut c, WORD, 1040, 700, 160, ink);
-  gfx::draw_text(&mut c, to_string(per) + " hundredths of ms per cached draw at 96 px", 30, 800, 2, dim);
-  gfx::draw_text(&mut c, "bake " + to_string(bake_ms) + " ms, then " + to_string(fontdraw::cached(&t)) + " runs cached", 30, 860, 2, dim);
-  gfx::draw_text(&mut c, "max channel delta vs shapedraw::draw_rtl: " + to_string(maxd), 30, 920, 2, dim);
+  gfx::draw_text_bitmap(&mut c, to_string(per) + " hundredths of ms per cached draw at 96 px", 30, 800, 2, dim);
+  gfx::draw_text_bitmap(&mut c, "bake " + to_string(bake_ms) + " ms, then " + to_string(fontdraw::cached(&t)) + " runs cached", 30, 860, 2, dim);
+  gfx::draw_text_bitmap(&mut c, "max channel delta vs shapedraw::draw_rtl: " + to_string(maxd), 30, 920, 2, dim);
   unsafe {
     ruu_gfx_blit(0, 0);
     ruu_gfx_swap();
