@@ -1369,6 +1369,21 @@ function passthroughArg(g, callNode, i) {
   return !!pt && pt.index === i;
 }
 
+// WHAT THIS PREDICATE ESTABLISHES, AND WHAT IT DOES NOT - because bb710ce0's message claims more than
+// this file can earn. That commit says the clear() free "rests on a proved rule". IT DOES NOT REST ON
+// THIS ONE. This is the EMITTER's own walk: every case keys on the argument being a bare Path, it has no
+// provenance map, so a borrow that reaches the call through a local, a field, or a callee's return is
+// invisible here. The rule the free actually rests on is a CHECKER refusal in
+// compiler/semantic/ownership.js: computeStoringRefParams computes, to a fixed point, which reference
+// parameters a callee stores in a container, and E0703 refuses the hand-off at the call site
+// (b836c3c9, "a call that returns a parameter is that parameter", on main via #400).
+// SO THE FREE IS SAFE TODAY BECAUSE NO ACCEPTED PROGRAM REACHES THE SHAPE THIS WALK CANNOT SEE, NOT
+// because this walk covers it. Those are different states, and only the first survives the next change
+// to the checker. Making the second true is its own item: this walk should read the front end's answer
+// instead of keeping a second one - and note that the front end's summary answers a NARROWER question
+// today (container stores), so it is not a substitution that can be made without widening the summary
+// first. The depth cap of 4 below and the "a call cycle assumes itself" rule exist only because the
+// walk is duplicated, and they go when the duplication does.
 function borrowClearedAt(g, callNode, i) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
