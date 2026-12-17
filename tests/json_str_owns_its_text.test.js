@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const root = resolve('.');
-const fixture = join(root, 'tests/json-str-owns-text/str_from_temp.ruu');
+const fixture = join(root, 'tests/json-str-alias/alias.ruu');
 const dir = mkdtempSync(join(tmpdir(), 'jsonstr-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 

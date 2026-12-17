@@ -1,0 +1,14 @@
+// json::str wraps its argument. On the interpreter a JsonValue holds a string VALUE; in the llvm backend
+// ruu_std_json_str stores the caller's POINTER. This program builds the JsonValue from a temporary and
+// reads it afterwards, which is where the two backends can disagree.
+fn main() {
+  var i: int64 = 0;
+  while i < 3 {
+    let v = json::str(to_string(i));
+    match json::stringify(v) {
+      Ok(t) => { print(t); }
+      Err(e) => { print("err"); }
+    }
+    i += 1;
+  }
+}

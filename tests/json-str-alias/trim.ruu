@@ -1,0 +1,9 @@
+// string::trim is a row in STRING_PARAM_READS, so the block it returns is freed right after the call.
+// A JsonValue built from it therefore holds a block that is dead before the value is read.
+fn main() {
+  let v = json::str(string::trim("  hi  "));
+  match json::stringify(v) {
+    Ok(t) => { print(t); }
+    Err(e) => { print("err"); }
+  }
+}
