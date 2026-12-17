@@ -27,7 +27,7 @@
 import kit;
 import kittext;
 import bidi;
-import shapedraw;
+import font;
 import ttf;
 import shape;
 import gfx;
@@ -62,9 +62,9 @@ pub fn draw_runs_cpu(c: &mut gfx::Canvas, f: &ttf::Font, runs: &Vec<kittext::Run
   while i < runs.len() {
     let base = (runs[i].y + (runs[i].h - px) / 2 + px * 4 / 5) * 256;
     if runs[i].rtl {
-      shapedraw::draw_rtl(c, f, runs[i].text, (runs[i].x + runs[i].w) * 256, base, px, pack(runs[i].fg));
+      font::draw_face_right(c, f, runs[i].text, runs[i].x + runs[i].w, base / 256, px, pack(runs[i].fg));
     } else {
-      shapedraw::draw_ltr(c, f, runs[i].text, runs[i].x * 256, base, px, pack(runs[i].fg));
+      font::draw_face(c, f, runs[i].text, runs[i].x, base / 256, px, pack(runs[i].fg));
     }
     i += 1;
   }
