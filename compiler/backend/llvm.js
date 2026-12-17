@@ -9549,6 +9549,12 @@ class FnGen {
     // binary::get(b, i)` per glyph byte, ~394k per frame, none of them freed before this.
     const freeScrut = isFreshResultCall(this.g, m.scrutinee);
     let scrut = this.expr(m.scrutinee);
+    // A SCRUTINEE THIS BLOCK BUILT AND NOBODY ELSE HOLDS IS OWNED, so an arm that binds its payload
+    // TAKES it instead of copying it. Every bind site already reads this flag (`if (scrut.owned)
+    // pv.owned = true`), so the mark is the design's own rule at the one site that did not set it.
+    // Without it the payload was copied and nothing released the copy: str-insert and str-remove each
+    // carried one extra block a call. The box itself is still freed at the join by the tmp entry above.
+    if (freeScrut && scrut) scrut.owned = true;
     // A Result block nobody else holds: park it in a slot and register it for the block's frees, so
     // a return from inside an arm releases it (emitExitFrees) and a fall-through releases it at the
     // join. Without the slot the free would only ever exist in an unreachable join block.
