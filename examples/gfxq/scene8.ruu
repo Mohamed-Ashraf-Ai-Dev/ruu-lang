@@ -383,7 +383,16 @@ fn main() {
     dim(&mut c, "no face", 60, 730);
   }
 
-  match fs::write_text("scene8.ppm", gfx::ppm(&c)) { Ok(_) => { print("wrote scene8.ppm"); }, Err(e) => { print("write failed"); } }
+  // A PICTURE THAT WAS NOT WRITTEN MUST NOT LOOK LIKE ONE THAT WAS. This used to report a refused
+  // write with a bare "write failed" and then exit 0, so a caller that read the file afterwards got
+  // whatever an earlier run had left there - or nothing at all, with a zero status saying it went
+  // fine. The code, the message and the name go out, and the exit status carries the failure.
+  // The name stays bare on purpose: fs:: is rooted at the working directory, so a bare name is the
+  // portable form, and the tests run the program in a scratch directory of their own.
+  match fs::write_text("scene8.ppm", gfx::ppm(&c)) {
+    Ok(_) => { print("wrote scene8.ppm"); },
+    Err(e) => { print("write failed: " + e.code + ": " + e.message + " (scene8.ppm, in the working directory)"); os::exit(1); }
+  }
   print("checksum " + to_string(gfx::checksum(&c)));
 }
 
