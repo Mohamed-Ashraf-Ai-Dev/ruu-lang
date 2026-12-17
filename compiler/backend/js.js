@@ -250,6 +250,23 @@ function collectOld(n, out) {
 
 // True when a subtree contains a `?`, skipping closures (they have their own return path).
 // Whether a node tree still contains a read of the single-segment name `name`.
+// Does this closure body WRITE the name? A `move` closure copies what it captures, and a copy the body
+// assigns to cannot be a JavaScript `const`: emitting one produced a raw "Assignment to constant
+// variable." reaching the user from the js backend - a host error with no Ruu framing, and nothing
+// printed - for a program the interpreter, llvm and wasm all run and print 11 then 12.
+// The declaration is chosen per capture rather than always `let`, so a read-only move capture keeps the
+// guarantee that nothing assigns it.
+function writesName(n, name) {
+  if (!n || typeof n !== 'object') return false;
+  if (Array.isArray(n)) return n.some((x) => writesName(x, name));
+  if (n.type === 'Assign' && n.target?.type === 'Path' && n.target.segments?.length === 1 && n.target.segments[0] === name) return true;
+  for (const [k, v] of Object.entries(n)) {
+    if (k === 'ty' || k === 'captures' || k === 'method' || k === 'target') continue;
+    if (v && typeof v === 'object' && writesName(v, name)) return true;
+  }
+  return false;
+}
+
 function readsName(n, name) {
   if (!n || typeof n !== 'object') return false;
   if (Array.isArray(n)) return n.some((x) => readsName(x, name));
@@ -778,7 +795,7 @@ class Generator {
       if (!hit) throw new UnsupportedByBackend('js', e, `the closure captures '${c.name}', which this backend cannot reach here`);
       if (e.isMove) {
         const id = inner.names.get('v_', `cap_${c.name}_${inner.scope.size}`);
-        setup.push(`const ${id} = R.clone(${hit.id});`);
+        setup.push(`${writesName(e.body, c.name) ? 'let' : 'const'} ${id} = R.clone(${hit.id});`);
         inner.scope.set(c.name, { id, ref: false, type: hit.type ?? null });
       } else {
         inner.scope.set(c.name, { id: hit.id, ref: false, type: hit.type ?? null });
