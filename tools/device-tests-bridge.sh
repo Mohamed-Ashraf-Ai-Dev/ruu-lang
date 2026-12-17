@@ -340,26 +340,57 @@ shot_when_present() { # shot_when_present <name> <what> <predicate...>
 # the screen does change, that is a finding and it fails here. No picture is written, because a
 # picture nobody can tell apart from its predecessor is the thing being fixed.
 no_shot() { # no_shot <name> <why this stage cannot change the screen>
-  local name=$1 why=$2 prev probe
+  local name=$1 why=$2 prev probe last i=0 settled=no first_diff=""
   if [ "${CHECKS:-0}" -le "${SECTION_CHECKS:-0}" ]; then
     fail "shot $name: this stage has not recorded a verdict yet, so a screenshot now would be the previous stage's screen"
     return 0
   fi
   prev=$(ls "$OUT"/*.png 2>/dev/null | tail -1)
   probe="$OUT/.probe.png"
+  last="$OUT/.probe-last.png"
   "$ADB" exec-out screencap -p > "$probe" 2>/dev/null || true
   if [ ! -s "$probe" ]; then
     fail "shot $name: the screen could not be read, so whether this stage changed it is unknown"
-    rm -f "$probe"
+    rm -f "$probe" "$last"
     return 0
   fi
+  # One comparison of one frame against a frame taken up to a minute earlier was the whole check,
+  # and it gave two answers on two similar trees: run 48251688482 failed this line on `camera` where
+  # dispatch 48246577310 passed it, and the failing frame was thrown away, so nothing could say what
+  # had changed. A frame taken mid-transition is not the screen. So: if the frame differs from the
+  # previous stage's picture, poll until two consecutive frames are byte-identical (the screen has
+  # settled; bounded to 10 s) and judge the settled frame. A stage that really drew leaves a settled
+  # frame that differs, and that still fails. A screen that never settles fails too, naming that.
+  # What this does not cover: a stage that draws something and undraws it inside the settle window is
+  # not detected, because the settled frame is the previous picture again.
   if [ -n "$prev" ] && [ -s "$prev" ] && ! cmp -s "$probe" "$prev"; then
-    fail "shot $name: the screen changed during a stage that does not draw ($why), so this stage is putting something on the display that the check did not expect"
-    rm -f "$probe"
-    return 0
+    first_diff=yes
+    while [ "$i" -lt 20 ]; do
+      sleep 0.5; i=$((i+1))
+      mv -f "$probe" "$last"
+      "$ADB" exec-out screencap -p > "$probe" 2>/dev/null || true
+      if [ -s "$probe" ] && cmp -s "$probe" "$last"; then settled=yes; break; fi
+    done
+    if [ "$settled" != yes ] || ! cmp -s "$probe" "$prev"; then
+      # Both frames are kept: a screen-change failure with no images cannot be checked by anyone.
+      mkdir -p "$OUT/no-shot-failures"
+      cp -f "$prev" "$OUT/no-shot-failures/$name-before.png" 2>/dev/null || true
+      cp -f "$probe" "$OUT/no-shot-failures/$name-after.png" 2>/dev/null || true
+      if [ "$settled" != yes ]; then
+        fail "shot $name: the screen was still changing after $((i/2)) s during a stage that does not draw ($why), so it never settled; the previous stage's picture and the last frame are in no-shot-failures/"
+      else
+        fail "shot $name: the screen changed during a stage that does not draw ($why), and it settled on a picture that is not the previous stage's after $((i*500)) ms; both pictures are in no-shot-failures/"
+      fi
+      rm -f "$probe" "$last"
+      return 0
+    fi
   fi
-  rm -f "$probe"
-  pass "shot $name: no screenshot, because $why - the screen is unchanged, and the answers above are this stage's evidence"
+  rm -f "$probe" "$last"
+  if [ -n "$first_diff" ]; then
+    pass "shot $name: no screenshot, because $why - the screen differed for a moment ($((i*500)) ms) and settled back to the previous stage's picture, and the answers above are this stage's evidence"
+  else
+    pass "shot $name: no screenshot, because $why - the screen is unchanged, and the answers above are this stage's evidence"
+  fi
 }
 
 want_check() { # want_check <name>: run this check at all?
