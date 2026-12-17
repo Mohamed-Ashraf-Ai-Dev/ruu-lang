@@ -1,0 +1,27 @@
+// REPRO, NOT A PASSING TEST. Shape D of the returned-Vec family, the shape compiler/stdruu/ttf.ruu:1263
+// dict_operands has: a Vec local declared fresh, handed a Vec this body built, the source re-pointed, and
+// the local returned. The caller owns the returned header only if the callee's return is proved fresh, and
+// that proof refuses a local that is assigned - so the caller never frees it.
+// RED on main 4f6e0a24: 4.00 blocks / 136.00 B per iteration, answers correct. Row:
+// todo-01M9J0E753N5RQG21E44D5J8ZW. The test file stays on its branch until the behaviour is fixed.
+fn pick(n: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var ops: Vec<int64> = Vec::new();
+  ops.push(n);
+  out = ops;
+  ops = Vec::new();
+  return out;
+}
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    let g = pick(i);
+    acc = acc + g[0];
+    i += 1;
+  }
+  print("done vec_return_local_shape_d " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}
