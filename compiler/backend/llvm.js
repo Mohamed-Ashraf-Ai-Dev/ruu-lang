@@ -2034,6 +2034,13 @@ function ownedFieldsOfType(g, tyName, depth = 0) {
       out.push({ index: i, kind: 'struct', sub });
       continue;
     }
+    // EMPTY AND NULL ARE NOT THE SAME ANSWER. A string field HAS a block; this walker declines to
+    // list it because for a struct LOCAL only the path that filled the field may free it. Returning
+    // [] said "there are no owned fields here", which is false, and elemStructWithArrayFields read
+    // the empty list as "nothing to free" and stopped looking - which is why the element-fields
+    // grant printed true in one build and false in another. null says what is true: I cannot
+    // enumerate these fields.
+    if (String(typeName(t) ?? t?.name ?? '') === 'string') return null;
     if (t && (t.k === 'prim' || t.k === 'enum')) continue; // no block of its own
     return null;
   }
