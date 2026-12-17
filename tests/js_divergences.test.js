@@ -31,33 +31,25 @@ const MOVE = join(import.meta.dirname, 'jsdiv/move_capture.ruu');
 const firstLine = (r) => (r.err ?? '').trim().split('\n')[0];
 const jsTrap = (stderr) => /runtime error \[[a-z]+\]/.test(stderr);
 
-test('a trait object from a primitive: the interpreter runs it, llvm and wasm refuse it, js dies at run', () => {
+test('a trait object from a primitive reference: all four backends print the interpreter answer', () => {
+  // THIS PIN MOVED WITH THE FIX. It used to record the measured state of 2026-12-11: the interpreter
+  // printed `i32 7`, llvm and wasm refused at build with E-BACKEND located at the `&n`, and js built
+  // and then died at run with "no implementation of 'show' for 'this value'" because tagOf found no
+  // tag on a primitive. That was the shape where the checker's E0602 tells the author to take a
+  // reference and the reference was the one form no backend agreed on.
+  // FIXED 2026-12-17: llvm builds the fat block for a primitive pointee and its vtable's payload clone
+  // is a clone of the payload's own type; wasm inherits that IR; js passes the primitive's type name
+  // as the tag R.ref already accepted. All four now print `i32 7`, and this assertion moved rather
+  // than being deleted, so the day one of them refuses again it goes red.
   const i = interp(TRAIT);
   assert.equal(i.status, 0, `interpreter: ${firstLine(i)}`);
   assert.equal(i.out, 'i32 7\n', 'the interpreter runs the program');
-
-  // The refusal is located at the `&n` that builds the trait object, and the position is read out of
-  // the fixture: a comment added above it would otherwise report a position mismatch when the
-  // position is right.
-  const lines = readFileSync(TRAIT, 'utf8').split('\n');
-  const line = lines.findIndex((l) => l.includes('describe(&n)')) + 1;
-  const column = lines[line - 1].indexOf('&n)') + 1;
-  for (const backend of ['llvm', 'wasm']) {
+  for (const backend of ['llvm', 'wasm', 'js']) {
     const b = built(TRAIT, backend, dir);
-    assert.ok(b.buildFailed, `${backend} must refuse this program at build`);
-    assert.match(firstLine(b), new RegExp(`${line}:${column}: error\\[E-BACKEND\\]`),
-      `${backend} refuses it at the trait object, located: ${firstLine(b)}`);
+    assert.ok(!b.buildFailed, `${backend} build: ${firstLine(b)}`);
+    assert.equal(b.status, 0, `${backend} exited ${b.status}: ${firstLine(b)}`);
+    assert.equal(b.out, 'i32 7\n', `${backend} prints the interpreter answer`);
   }
-
-  const js = built(TRAIT, 'js', dir);
-  if (js.buildFailed) {
-    // The fix: js refuses at build like the other two. Then the property above is what remains.
-    assert.match(firstLine(js), /E-BACKEND/, `js refused at build: ${firstLine(js)}`);
-    return;
-  }
-  assert.equal(js.status, 1, 'js dies at run rather than printing an answer');
-  assert.equal(js.out, '', 'js prints nothing before it dies');
-  assert.match(firstLine(js), /\[internal\] no implementation of 'show'/, `js: ${firstLine(js)}`);
 });
 
 test('a move closure that mutates its capture: js never prints an answer the interpreter did not', () => {
