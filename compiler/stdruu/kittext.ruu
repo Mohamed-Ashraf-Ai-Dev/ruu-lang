@@ -263,7 +263,12 @@ pub fn measure(m: &Metrics, t: string) -> int64 {
 // right-anchored line placed from a cached width and one placed from a direct measure move no pixel.
 pub fn measure_fp(m: &Metrics, t: string) -> int64 {
   if string::char_len(t) == 0 { return 0; }
-  if m.bitmap { return (string::char_len(t) as int64) * 8; }
+  // The bitmap font has no shaper, so its width is exact by construction - but it is still returned in
+  // 1/256 px like every other return from this function, because measure() rounds what it gets. It
+  // used to return whole pixels here, and measure() turned 40 px into (40 + 255) / 256 = 1: every
+  // string measured one pixel wide through the default metrics, which is what tests/kitwidgets.test.js
+  // caught as bitmap_measure=1 1 1.
+  if m.bitmap { return (string::char_len(t) as int64) * 8 * 256; }
   let px = px_of(m, t);
   let rtl = bidi::is_rtl(t) && m.rtl_ok;
   var id: int64 = 0;
