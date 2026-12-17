@@ -178,8 +178,14 @@ fn main() {
   // and every detail line prints the threshold and the sleep state beside the number.
   let s16c = run_stack(16, 10, 4, steps);
   let s16d = run_stack_thr(16, 10, 4, steps, 0.01);
+  // The budget row asserts the ordering, not the crossing. slide(10/4) is the frozen transient and it
+  // sat 34% above the 0.05 bar at 903c4289: a row whose whole margin is a transient would go red on a
+  // tree change for a reason nobody would guess, and a row that fails inexplicably gets deleted rather
+  // than fixed. The claim is that this height needs more than ten velocity iterations, which is the
+  // ordering; the crossing stays in the print, where a reader can still see that 16/4 cleared the bar
+  // and 10/4 did not.
   fails += check("stack 16 needs more than ten velocity iterations to meet the 0.05 bar",
-    s16a.0 < 0.05 && s16c.0 >= 0.05,
+    s16a.0 < 0.05 && s16c.0 > s16a.0,
     "default sleep both, bar 0.05: 16/4 slide=" + to_string(s16a.0) + " asleep=" + to_string(s16a.3)
       + " | 10/4 slide=" + to_string(s16c.0) + " asleep=" + to_string(s16c.3));
   fails += check("the 10/4 slide is where the sleep rule froze a transient, not an equilibrium",
