@@ -8,8 +8,11 @@
 //    compile error the author sees before shipping, the run-time death is a crash after it.
 //
 // 2. A `move` closure that assigns to its capture. The interpreter, llvm and wasm print `11` then
-//    `12`; js builds the program and then dies with the raw JavaScript error `Assignment to constant
-//    variable.` - no `runtime error [code]`, no position, no Ruu framing at all.
+//    `12`. js USED TO build the program and then die with the raw JavaScript error `Assignment to
+//    constant variable.` - no `runtime error [code]`, no position, no Ruu framing at all - because it
+//    declared the capture with `const`. FIXED 2026-12-17: the declaration is `let` when the closure
+//    body writes the name, so js prints `11` then `12` like the other three. The pin below moved with
+//    the fix rather than being deleted.
 //
 // Each divergence is pinned twice: a PROPERTY that stays true after the fix (a backend may not print
 // an answer the interpreter did not print, and may not print a prefix of one and then fail), and the
@@ -75,18 +78,20 @@ test('a move closure that mutates its capture: js never prints an answer the int
   assert.notEqual(js.out, '11\n', 'js may not print a partial answer and then fail');
 });
 
-test('the raw JavaScript error js gives today is pinned, so a fix turns this over', () => {
-  // Measured 2026-12-11: js builds this program, prints nothing, exits 1, and its whole diagnostic is
-  // the raw JavaScript message below - no `runtime error [code]`, no position. When js is fixed this
-  // assertion fails on purpose and is updated with the fix.
+test('the raw JavaScript error js gave is gone, and js prints the interpreter answer', () => {
+  // THIS PIN MOVED WITH THE FIX, and it moved rather than being deleted so the day the `const` comes
+  // back it goes red. It used to record the measured state of 2026-12-11: js built this program,
+  // printed nothing, exited 1, and its whole diagnostic was the raw JavaScript message
+  // "Assignment to constant variable." with no `runtime error [code]` and no position.
+  // MEASURED 2026-12-17 with the `let` declaration for a written move capture: js prints `11` then
+  // `12` and exits 0, the same as the interpreter, llvm and wasm.
   const js = built(MOVE, 'js', dir);
   if (js.buildFailed) {
     assert.match(firstLine(js), /E-BACKEND/);
     return;
   }
-  assert.equal(js.status, 1);
-  assert.equal(js.out, '');
-  assert.equal(firstLine(js), 'Assignment to constant variable.',
-    'the measured diagnostic; it carries no Ruu framing at all');
-  assert.equal(jsTrap(js.err), false, 'and it is not a Ruu trap');
+  assert.equal(js.status, 0, `js exited ${js.status}: ${firstLine(js)}`);
+  assert.equal(js.out, '11\n12\n', "js prints the interpreter's answer");
+  assert.equal(/Assignment to constant variable/.test(`${js.err ?? ''}${js.out ?? ''}`), false,
+    'the raw JavaScript error is gone: a written move capture is declared with let, not const');
 });
