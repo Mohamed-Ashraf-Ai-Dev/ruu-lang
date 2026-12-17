@@ -24,6 +24,10 @@
 //
 // Exit 0 only for a complete, fully passing run.
 import { spawn } from 'node:child_process';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { groupAlive } from './browser_group.mjs';
 
 const argv = process.argv.slice(2);
 const split = argv.indexOf('--');
@@ -74,13 +78,52 @@ let totalTests = 0;
 let totalFails = 0;
 const timedOut = [];
 const incomplete = [];
+const leftover = [];
+
+// Kill every group this file created and wait, bounded, for them to be empty. The file's own group
+// was created here (the child is spawned detached), so -pgid is a group this runner owns; the browser
+// groups were created by tests/browser_group.mjs and recorded in the ledger for exactly this case.
+async function reapFile(file, pgid, ledger) {
+  const groups = [];
+  try {
+    for (const line of readFileSync(ledger, 'utf8').split('\n')) {
+      const n = Number(line.trim());
+      if (Number.isInteger(n) && n > 1 && !groups.includes(n)) groups.push(n);
+    }
+  } catch { /* no ledger means the file started no browser, or never wrote one */ }
+  // Same test as the harness uses: a zombie is not a survivor, or a container's slow reaping would
+  // report a teardown that worked as a leak.
+  const alive = groupAlive;
+  const kill = (g) => { try { process.kill(-g, 'SIGKILL'); } catch { /* ESRCH: already gone */ } };
+  if (pgid) kill(pgid);
+  for (const g of groups) kill(g);
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const survivors = groups.filter(alive);
+    if (pgid && alive(pgid)) survivors.push(pgid);
+    if (survivors.length === 0) {
+      try { unlinkSync(ledger); } catch { /* nothing to clean */ }
+      return [];
+    }
+    if (Date.now() >= deadline) return survivors;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
 
 function runOne(file) {
   return new Promise((resolve) => {
     const started = Date.now();
+    // A LEDGER OF THE BROWSER GROUPS THIS FILE CREATED. tests/browser_group.mjs spawns each Chrome
+    // detached, which is what lets a test kill the browser's whole tree before it removes the
+    // profile - and which also means a browser is NOT in the group this runner kills. So a file that
+    // dies without reaching its own finally hook used to leave its browsers running: the group kill
+    // below was aimed at the file's group, and the browser was never in it. The file writes each
+    // browser pgid here and this runner reaps them by name after the child exits, however it exits.
+    const ledger = join(tmpdir(), `ruu-browsers-${process.pid}-${files.indexOf(file)}.txt`);
+    try { writeFileSync(ledger, ''); } catch { /* a missing ledger only costs the reap */ }
     const child = spawn(process.execPath, ['--test', '--test-concurrency=1', ...nodeFlags, file], {
       stdio: ['inherit', 'pipe', 'inherit'],
-      env,
+      env: { ...env, RUU_BROWSER_GROUPS: ledger },
       // Own process group, so the kill below reaches everything this file started rather than only
       // the node process that is holding the runner's output hostage.
       detached: true,
@@ -99,9 +142,21 @@ function runOne(file) {
       process.stdout.write(chunk);
       tail = (tail + chunk.toString()).slice(-16384);
     });
-    child.on('close', (code, signal) => {
+    child.on('close', async (code, signal) => {
       clearTimeout(timer);
       const secs = ((Date.now() - started) / 1000).toFixed(1);
+      // Reap what this file started, on EVERY exit path and not only on the ceiling. The file's own
+      // group goes first, then the browser groups it recorded: a browser is a group of its own, so
+      // the file's group kill cannot reach it, and a browser left running holds the next file's box.
+      const survivors = await reapFile(file, child.pid, ledger);
+      if (survivors.length > 0) {
+        leftover.push(file);
+        process.stdout.write(
+          `RUU-RUN: LEFTOVER ${file} - ${survivors.length} browser group(s) still alive after the file ` +
+            `exited (${survivors.join(', ')}). Each one loads the next file's runner, so this is a ` +
+            `failure and not a warning.\n`,
+        );
+      }
       if (killedForTime) {
         timedOut.push(file);
         process.stdout.write(
@@ -140,14 +195,15 @@ for (const f of files) {
   await runOne(f);
 }
 
-if (timedOut.length === 0 && incomplete.length === 0) {
+if (timedOut.length === 0 && incomplete.length === 0 && leftover.length === 0) {
   process.stdout.write(`RUU-RUN: COMPLETE - ${totalTests} tests, 0 fail, ${files.length} files asked\n`);
   process.exit(0);
 }
 process.stdout.write(
   `RUU-RUN: INCOMPLETE - ${totalTests} tests, ${totalFails} fail, ${files.length} files asked; ` +
     `${timedOut.length} timed out${timedOut.length ? ` (${timedOut.join(', ')})` : ''}, ` +
-    `${incomplete.length} did not complete${incomplete.length ? ` (${incomplete.join(', ')})` : ''}. ` +
+    `${incomplete.length} did not complete${incomplete.length ? ` (${incomplete.join(', ')})` : ''}, ` +
+    `${leftover.length} left a browser group alive${leftover.length ? ` (${leftover.join(', ')})` : ''}. ` +
     `Nothing above this line is a pass.\n`,
 );
 process.exit(1);
