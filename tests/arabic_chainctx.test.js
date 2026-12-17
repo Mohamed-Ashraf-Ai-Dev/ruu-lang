@@ -56,7 +56,7 @@ function run() {
   const d = mkdtempSync(join(tmpdir(), 'ruu-chainctx-'));
   try {
     for (const [src, dst] of [['compiler/stdruu/ttf.ruu', 'ttf.ruu'],
-      ['engine/gpu/paths.ruu', 'paths.ruu'], ['engine/gpu/gfx.llvm.ruu', 'gfx.llvm.ruu'],
+      ['compiler/stdruu/paths.ruu', 'paths.ruu'], ['engine/gpu/gfx.llvm.ruu', 'gfx.llvm.ruu'],
       ['tests/arabic_hb/chainctx_fmt1.ttf', 'chainctx_fmt1.ttf'],
       ['tests/arabic_hb/chainctx_fmt2.ttf', 'chainctx_fmt2.ttf']])
       copyFileSync(join(root, src), join(d, dst));

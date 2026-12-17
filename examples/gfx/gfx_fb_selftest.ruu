@@ -83,9 +83,9 @@ fn main() -> int32 {
   bad += check("text width", gfx_fb::text_width("abc", 1) == 17 && gfx_fb::text_width("abc", 2) == 34 && gfx_fb::text_width("", 3) == 0);
   var t = gfx_fb::new_canvas(20, 10);
   gfx_fb::clear(&mut t, white);
-  gfx_fb::draw_text(&mut t, " ", 0, 0, 1, red);
+  gfx_fb::draw_text_bitmap(&mut t, " ", 0, 0, 1, red);
   bad += check("space draws nothing", gfx_fb::checksum(&t) == gfx_fb::checksum(&t) && gfx_fb::px_get(&t, 2, 3) == white);
-  gfx_fb::draw_text(&mut t, "I", 0, 0, 1, red);
+  gfx_fb::draw_text_bitmap(&mut t, "I", 0, 0, 1, red);
   var lit: int32 = 0;
   var y: int32 = 0;
   while y < 7 {
@@ -99,10 +99,10 @@ fn main() -> int32 {
   bad += check("glyph I lights some pixels, inside its 5x7 cell", lit >= 9 && lit <= 17 && gfx_fb::px_get(&t, 5, 0) == white && gfx_fb::px_get(&t, 0, 7) == white);
   var u = gfx_fb::new_canvas(20, 16);
   gfx_fb::clear(&mut u, white);
-  gfx_fb::draw_text(&mut u, "I", 0, 0, 2, red);
+  gfx_fb::draw_text_bitmap(&mut u, "I", 0, 0, 2, red);
   bad += check("scale 2 doubles the glyph", gfx_fb::px_get(&u, 0, 0) == gfx_fb::px_get(&u, 1, 1) && gfx_fb::px_get(&u, 9, 13) == white && gfx_fb::px_get(&u, 10, 0) == white);
   gfx_fb::clear(&mut t, white);
-  gfx_fb::draw_text(&mut t, "\u{e9}", 0, 0, 1, red);
+  gfx_fb::draw_text_bitmap(&mut t, "\u{e9}", 0, 0, 1, red);
   bad += check("unknown character draws a box", gfx_fb::px_get(&t, 0, 0) == red && gfx_fb::px_get(&t, 4, 6) == red && gfx_fb::px_get(&t, 2, 3) == white);
 
   // widgets

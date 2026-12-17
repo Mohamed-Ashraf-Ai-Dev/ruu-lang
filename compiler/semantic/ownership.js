@@ -173,6 +173,10 @@ export class Ownership {
     // Bindings that name the referent of a reference parameter: the parameters themselves, and any
     // local that copied one. A method that writes through one of these stores into the caller.
     this.referentAliases = new Set();
+    // Bindings that hold a borrow of THIS frame: a container built here that a borrow was pushed
+    // into. It is legal while the frame lives and illegal the moment it is returned, because the
+    // caller would hold a reference to a parameter that dies with the call.
+    this.frameHolding = new Set();
     this.refValues = new WeakMap();
     // A block expression whose value is a reference to a value the block declared: `{ let b = ...; &b }`.
     this.danglingValues = new WeakMap();
@@ -260,6 +264,23 @@ export class Ownership {
     if (!binding) return null;
     if (binding.isParam && binding.isRef) return root.segments[0];
     return this.referentAliases.has(binding) ? root.segments[0] : null;
+  }
+
+  // The binding object a place names, for a receiver this frame owns: `v` in `v.push(...)`, and the
+  // same binding through a field or an element. Null when the place is not a plain local.
+  paramRoot(e) {
+    let root = e;
+    for (;;) {
+      if (!root) return null;
+      if (root.type === 'Paren') { root = root.expr; continue; }
+      if (root.type === 'Field' || root.type === 'Index') { root = root.object; continue; }
+      if (root.type === 'Unary' && root.op === '*') { root = root.operand; continue; }
+      break;
+    }
+    if (root.type !== 'Path' || root.segments.length !== 1) return null;
+    const binding = this.locals.get(root.segments[0]);
+    if (!binding || binding.isParam || binding.isGlobal) return null;
+    return binding;
   }
 
   // The origin of a reference argument that borrows this frame - a local, a by-value parameter or a
@@ -683,6 +704,10 @@ export class Ownership {
         if (s.value) {
           this.expr(s.value, true);
           this.returnBorrow(s.value);
+          // A container this frame built that holds a borrow of the frame cannot leave it: the caller
+          // would hold a reference to a parameter that dies with the call. Reading it in the same
+          // frame stays legal, which is why the refusal is here and not at the store.
+          this.returnFrameContainer(s.value);
         }
         this.state.borrows = [];
         this.state.diverged = true;
@@ -932,6 +957,33 @@ export class Ownership {
       if (binding) return new Set([{place:e.segments[0], node:at, isParam:binding.isParam}]);
     }
     return new Set([{place:'<temporary>', node:at, temporary:true}]);
+  }
+
+  // `var v: Vec<&P> = Vec::new(); v.push(&p); return v;` - the callee's own container carrying a
+  // borrow of a parameter out of the frame. Accepted until now, and on llvm the caller's read of it
+  // segfaulted (exit 139) while the interpreter printed a value.
+  returnFrameContainer(e) {
+    let root = e;
+    for (;;) {
+      if (!root) return;
+      if (root.type === 'Paren') { root = root.expr; continue; }
+      if (root.type === 'Field' || root.type === 'Index') {
+        // An ELEMENT of the container returned as a reference is the same escape as the container
+        // itself. A projection that yields a value - `return v[0].n` - reads and returns an int64,
+        // which is legal on both backends and is the shape the by-value clone fix exists to make
+        // cheap, so the element walk only runs when the function returns a reference.
+        if (!this.retType || this.retType.k !== 'ref') return;
+        root = root.object;
+        continue;
+      }
+      break;
+    }
+    if (root.type !== 'Path' || root.segments.length !== 1) return;
+    const binding = this.locals.get(root.segments[0]);
+    if (!binding || !this.frameHolding.has(binding)) return;
+    this.report('E0703',
+      `cannot return '${root.segments[0]}': it holds a borrow of a value this call owns, so it would outlive the frame that owns that value`,
+      e);
   }
 
   returnBorrow(value) {
@@ -1275,6 +1327,17 @@ export class Ownership {
           if (origin) this.report('E0703', `cannot store a borrow of '${origin.place}' through '${reached}': the borrow belongs to this call and the place it is stored in outlives the call`, a);
         }
       }
+      // The same store into a container THIS frame owns. Legal while the frame lives - the container
+      // dies with it - and illegal the moment the container is returned, which is what returnSite()
+      // refuses. Recorded here because this is the only place that knows a borrow went in.
+      if (mode === 'refmut' && !reached) {
+        const holder = this.paramRoot(c.object);
+        if (holder) {
+          for (const a of e.args) {
+            if (this.frameBorrow(a)) { this.frameHolding.add(holder); break; }
+          }
+        }
+      }
       if (mode === 'value') this.expr(c.object, true);
       else {
         this.expr(c.object, false);
@@ -1348,6 +1411,13 @@ function computeStoringRefParams(program) {
     }
   }
   const stores = new Map([...fns.keys()].map((k) => [k, new Set()]));
+  // WHICH PARAMETERS A FUNCTION RETURNS, the same way `stores` records which ones it stores. A callee
+  // that hands a parameter back through a local - `fn g(p: &P) -> &P { let b: &P = p; return b; }` - is
+  // a passthrough of that parameter, and a caller that stores `g(p)` in a container is storing `p`.
+  // Without this the shape is invisible to BOTH analyses: the front end saw a Call it could not read,
+  // and the emitter's walk only follows a bare parameter name. Measured 16 Dec on f5672ba4: that
+  // program printed 139726168249872 where the source says 41, exit 0.
+  const returns = new Map([...fns.keys()].map((k) => [k, new Set()]));
   for (let changed = true; changed;) {
     changed = false;
     for (const [key, f] of fns) {
@@ -1363,6 +1433,19 @@ function computeStoringRefParams(program) {
         if (n.type === 'Path' && Array.isArray(n.segments) && n.segments.length === 1) {
           const k = prov.get(n.segments[0]);
           return k === undefined ? -1 : k;
+        }
+        // A CALL THAT RETURNS A PARAMETER IS THAT PARAMETER. `g(p)` where `g` returns its parameter 0
+        // carries p's provenance, which is how a borrow that goes out through a return comes back in.
+        // Only a callee whose returned set is exactly one index is read: a function returning one of
+        // two parameters does not say which, and guessing would be the permissive direction.
+        if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.args)) {
+          const cs = n.callee.resolvedSegs ?? n.callee.segments;
+          const rk = returns.get(Array.isArray(cs) ? cs.join('::') : cs)
+            ?? (Array.isArray(cs) && cs.length === 1 ? returns.get(cs[0]) : null);
+          if (rk && rk.size === 1) {
+            const [j] = [...rk];
+            if (n.args[j]) return provOf(n.args[j]);
+          }
         }
         return -1;
       };
@@ -1383,6 +1466,30 @@ function computeStoringRefParams(program) {
           }
         };
         scan(f.body);
+      }
+      // Which parameters this body RETURNS, read after the local-provenance map has stopped growing so
+      // that `return b` resolves to the parameter `b` came from.
+      {
+        const rset = returns.get(key);
+        const rets = [];
+        const seenR = new Set();
+        const walkR = (n) => {
+          if (!n || typeof n !== 'object' || seenR.has(n)) return;
+          seenR.add(n);
+          if (Array.isArray(n)) { for (const x of n) walkR(x); return; }
+          if (n.type === 'Closure' || n.type === 'Fn') return;
+          if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+          for (const [rk2, v2] of Object.entries(n)) {
+            if (rk2 === 'ty' || rk2 === 'resolved' || rk2 === 'loc' || rk2 === 'line' || rk2 === 'col') continue;
+            if (v2 && typeof v2 === 'object') walkR(v2);
+          }
+        };
+        walkR(f.body);
+        if (f.body.tail) rets.push(f.body.tail);
+        for (const r of rets) {
+          const k = provOf(r);
+          if (k >= 0 && !rset.has(k)) { rset.add(k); changed = true; }
+        }
       }
       const seen = new Set();
       const visit = (n) => {

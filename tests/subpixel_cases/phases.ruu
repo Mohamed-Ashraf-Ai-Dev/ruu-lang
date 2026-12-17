@@ -1,0 +1,31 @@
+// The subpixel-position instrument: one glyph at four pen phases, on one canvas, with the mask key
+// each draw actually used printed beside it. The test reads the PPM back in LINEAR light; see the
+// header of tests/subpixel_position.test.js for why the unit is the whole point.
+import gfx;
+import ttf;
+import shapedraw;
+import shape;
+import font_plex;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) { Ok(d) => { return ttf::parse(d); }, Err(e) => { return ttf::parse(binary::zero(0)); } }
+}
+
+fn main() {
+  var c = gfx::new_canvas(200, 240);
+  let face = load(font_plex::font_b64());
+  if face.ok {
+    var k: int32 = 0;
+    while k < 4 {
+      shapedraw::draw_ltr(&mut c, &face, "H", (40 * 256) + ((k as int64) * 64), ((30 + k * 50) as int64) * 256, 26, gfx::rgb(255, 255, 255));
+      print("phase " + to_string((k as int64) * 64) + " " + shapedraw::mask_dump(k as int64));
+      k += 1;
+    }
+  } else {
+    print("no face");
+  }
+  match fs::write_text("subpixel.ppm", gfx::ppm(&c)) { Ok(_) => { print("wrote subpixel.ppm"); }, Err(e) => { print("write failed"); } }
+}

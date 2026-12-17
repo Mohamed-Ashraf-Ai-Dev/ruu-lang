@@ -20,7 +20,10 @@ fn load(chunks: Vec<string>) -> ttf::Font {
 
 // The corpus size is pinned: a corpus that grows or shrinks changes what a capture sha means,
 // so the count is printed and a mismatch is loud rather than silent.
-const CORPUS_EXPECTED: int64 = 360;
+// The size the parity reference was generated for. tests/shape_corpus.test.js holds this file's
+// count, corpus_data.ruu and hb_reference_64px.txt to one number, so this constant cannot be
+// moved on its own again.
+const CORPUS_EXPECTED: int64 = 361;
 
 fn main() {
   let f = load(font_data::font_b64());

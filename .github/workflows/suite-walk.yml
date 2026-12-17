@@ -23,15 +23,35 @@ name: suite walk
 # exactly the duplication that drifts.
 on:
   schedule:
-    # Nightly, 05:23 UTC - after ci.yml's own nightly at 03:00 and the canary at 04:17, at a minute
-    # that is not on the hour so it does not queue behind everything else that starts then. This
-    # replaced a push trigger on 13 December 2026: that one was skipped when a push's diff missed the
-    # two paths, but a force-push has no computable before/after diff so GitHub ran it anyway, which
+    # Nightly, 00:10 UTC. The minute is off the hour so it does not queue behind everything that
+    # starts on the hour, and the hour is now BEFORE this repository's other nightly crons instead of
+    # after them. Those are six crons inside two hours and fifty-three minutes - 02:30 emulator,
+    # 03:00 ci, 03:20 differential, 04:17 canary, 04:47 watchdog - and the walk is the last and
+    # heaviest of them, which is why it used to sit at 05:23 UTC.
+    #
+    # "After the canary" was a claim the scheduler never honoured. Measured, the three fires the
+    # 05:23 UTC cron produced arrived 17h33m, 19h59m and 10h43m late:
+    #
+    #   created 2026-12-14T22:56:13Z   (17h33m after 05:23 UTC)
+    #   created 2026-12-16T01:22:24Z   (19h59m after 05:23 UTC)
+    #   created 2026-12-16T16:06:42Z   (10h43m after 05:23 UTC)
+    #
+    # so in practice the walk started in the middle of the next day, wherever the rest of that day's
+    # queue happened to put it, and the ordering the minute was chosen for did not exist. A cron
+    # earlier than the pack enters an empty queue; a cron after it enters the backlog.
+    #
+    # PREDICTION, to be checked against the first fire after this lands: that fire arrives by 04:10
+    # UTC, i.e. within four hours of 00:10 UTC, and therefore ahead of the 02:30-04:47 pack rather
+    # than behind it. This is a prediction, not a measurement; the measured numbers above are the
+    # 05:23 UTC cron's.
+    #
+    # This replaced a push trigger on 13 December 2026: that one was skipped when a push's diff
+    # missed the two paths, but a force-push has no computable before/after diff so GitHub ran it anyway, which
     # put four lanes and about 115 runner minutes on every re-cut - the operation this repository does
     # most. Deleting it outright was the other option and it is worse: a workflow whose only trigger is
     # a manual dispatch is a check that never runs, which is the defect this file exists to avoid one
     # layer out. Once a day keeps the property exercised without paying for it on every push.
-    - cron: '23 5 * * *'
+    - cron: '10 0 * * *'
   workflow_dispatch:
 
 concurrency:

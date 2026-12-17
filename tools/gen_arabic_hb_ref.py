@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Regenerates tests/arabic_hb/hb_reference_64px.txt: the HarfBuzz reference for the 360-string
-Arabic corpus (examples/kit-demo-ar/corpus_data.ruu).
+"""Regenerates tests/arabic_hb/hb_reference_64px.txt: the HarfBuzz reference for the Arabic corpus
+(examples/kit-demo-ar/corpus_data.ruu - 361 strings; #361 is the phrase the kit's widget pixel
+fixture draws, so that line is compared against HarfBuzz and not only pinned by pixels).
 
   pip install uharfbuzz
   python3 tools/gen_arabic_hb_ref.py > tests/arabic_hb/hb_reference_64px.txt
 
-Scope, stated so nobody reads more into it than it holds: 360 strings, ONE font
+Scope, stated so nobody reads more into it than it holds: the corpus, ONE font
 (examples/kit-demo-ar/amiri_subset.ttf), default features, script Arab / language ar / direction
 rtl for every string except corpus #41 and #42 (Latin, shaped ltr, script Latn).
 Bidi: a string with digits is split into runs the way UAX#9 requires in an RTL paragraph (the paragraph
@@ -28,7 +29,7 @@ root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 kd = os.path.join(root, 'examples', 'kit-demo-ar')
 src = open(os.path.join(kd, 'corpus_data.ruu'), encoding='utf8').read()
 corpus = re.findall(r'v\.push\("(.*)"\);', src)
-assert len(corpus) == 360, len(corpus)
+assert len(corpus) >= 360, len(corpus)
 face = hb.Face(hb.Blob.from_file_path(os.path.join(kd, 'amiri_subset.ttf')))
 font = hb.Font(face)
 LTR = (41, 42)
@@ -90,7 +91,7 @@ for i, s in enumerate(corpus):
     emit('P %d %s' % (i, ' '.join(f'{g}:{hx}:{y}' for g, hx, y, cp in vis if cp not in IGN)))
 
 print('# HarfBuzz', hb.version_string(), 'uharfbuzz', hb.__version__, '| font amiri_subset.ttf | upem', face.upem, '| 64 px reference, default features')
-print('# corpus: 360 strings, one font, default features, bidi runs per UAX#9 in an RTL paragraph (see tools/gen_arabic_hb_ref.py)')
+print('# corpus: %d strings, one font, default features, bidi runs per UAX#9 in an RTL paragraph (see tools/gen_arabic_hb_ref.py)' % len(corpus))
 print('# format: G <idx> <gid...>   |   P <idx> <gid:x:y ...>   (logical order, font units)')
 print('# font-sha256', font_sha)
 print('# corpus-sha256', corpus_sha)

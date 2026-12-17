@@ -1,0 +1,50 @@
+// Checks compiler/stdruu/asset.ruu against a stand-in for the wrapper: the whole file, a byte
+// range, the last byte, a missing name, a bad name, and exists(). Run by tests/android_asset.test.js
+// with GFX_DIR pointing at a directory that holds chan_req.txt and assets/.
+import asset;
+
+fn line(tag: string, s: string) { print(tag + " " + s); }
+
+fn main() {
+  match asset::read("hello.txt") {
+    Ok(b) => { line("whole", match binary::to_utf8(b) { Ok(t) => { t } Err(e) => { "ERR " + e.code } }); }
+    Err(e) => { line("whole", "ERR " + e.code + " " + e.message); }
+  }
+  match asset::read_range("hello.txt", 7, 5) {
+    Ok(b) => { line("range", match binary::to_utf8(b) { Ok(t) => { t } Err(e) => { "ERR " + e.code } }); }
+    Err(e) => { line("range", "ERR " + e.code + " " + e.message); }
+  }
+  match asset::read_range("hello.txt", 0, 0 - 1) {
+    Ok(b) => { line("toend", match binary::to_utf8(binary::copy(b)) { Ok(t) => { t } Err(e) => { "ERR " + e.code } } + " (" + to_string(binary::len(b)) + " bytes)"); }
+    Err(e) => { line("toend", "ERR " + e.code + " " + e.message); }
+  }
+  match asset::read_range("hello.txt", 12, 4) {
+    Ok(b) => { line("past-end", match binary::to_utf8(binary::copy(b)) { Ok(t) => { t } Err(e) => { "ERR " + e.code } } + " (" + to_string(binary::len(b)) + " bytes)"); }
+    Err(e) => { line("past-end", "ERR " + e.code + " " + e.message); }
+  }
+  match asset::read("missing.txt") {
+    Ok(b) => { line("missing", "unexpectedly read " + to_string(binary::len(b)) + " bytes"); }
+    Err(e) => { line("missing", "ERR " + e.code + " " + e.message); }
+  }
+  match asset::read("../etc/passwd") {
+    Ok(b) => { line("badname", "unexpectedly read " + to_string(binary::len(b)) + " bytes"); }
+    Err(e) => { line("badname", "ERR " + e.code + " " + e.message); }
+  }
+  line("exists-yes", to_string(asset::exists("hello.txt")));
+  line("exists-no", to_string(asset::exists("missing.txt")));
+  match asset::size("hello.txt") {
+    Ok(n) => { line("size", to_string(n)); }
+    Err(e) => { line("size", "ERR " + e.code + " " + e.message); }
+  }
+  // a name in a subdirectory: the app's fonts live in assets/fonts/, and the whole chain - the
+  // build's walk, the wrapper's getAssets().open(name) and this side - has to carry the path
+  match asset::read("fonts/face.bin") {
+    Ok(b) => { line("nested", match binary::to_utf8(b) { Ok(t) => { t } Err(e) => { "ERR " + e.code } }); }
+    Err(e) => { line("nested", "ERR " + e.code + " " + e.message); }
+  }
+  // a range that starts inside a UTF-8 sequence must not be silently mangled
+  match asset::read_range("utf8.txt", 1, 2) {
+    Ok(b) => { line("utf8-mid", to_string(binary::len(b)) + " bytes"); }
+    Err(e) => { line("utf8-mid", "ERR " + e.code + " " + e.message); }
+  }
+}

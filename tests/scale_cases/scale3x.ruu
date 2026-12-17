@@ -1,0 +1,90 @@
+// Tiles 5 and 6 THROUGH THE ENGINE: blit_scaled and blit_scaled_filtered, the operations the scene
+// now calls. This file used to carry its own sampling loops, which meant the tiles were measuring the
+// test's arithmetic and px_set's coverage rather than a renderer.
+//
+// The filtered values are the interesting ones: an encoded-space interpolation of black and white
+// gives 0, 28, 57, 85, 113, 142, 170, 255; the engine gives 0, 94, 130, 156, 178, 197, 213, 255
+// because it mixes in LINEAR LIGHT like every other blend in the module.
+import gfx;
+
+fn src12(x: int32, y: int32) -> uint32 {
+  if x == y { return gfx::rgb(255, 255, 255); }
+  return gfx::rgb(0, 0, 0);
+}
+fn distinct_count(c: &gfx::Canvas, x0: int32, y0: int32, ww: int32, hh: int32) -> int64 {
+  var seen: Vec<uint32> = Vec::new();
+  var n: int32 = 0;
+  while n < hh {
+    var m: int32 = 0;
+    while m < ww {
+      let p = gfx::px_get(c, x0 + m, y0 + n);
+      var found = false;
+      var i: uint64 = 0;
+      while i < seen.len() { if seen[i] == p { found = true; } i += 1; }
+      if !found { seen.push(p); }
+      m += 1;
+    }
+    n += 1;
+  }
+  return seen.len() as int64;
+}
+fn stats(c: &gfx::Canvas, x0: int32, y0: int32, side: int32) -> string {
+  var seen: Vec<uint32> = Vec::new();
+  var mid: int64 = 0;
+  var n: int32 = 0;
+  while n < side {
+    var m: int32 = 0;
+    while m < side {
+      let p = gfx::px_get(c, x0 + m, y0 + n);
+      let r = (p >> 24) as int64;
+      if r > 0 && r < 255 { mid = mid + 1; }
+      var found = false;
+      var i: uint64 = 0;
+      while i < seen.len() { if seen[i] == p { found = true; } i += 1; }
+      if !found { seen.push(p); }
+      m += 1;
+    }
+    n += 1;
+  }
+  var s = "count=" + to_string(seen.len() as int64) + " mid=" + to_string(mid) + " values=";
+  var k: uint64 = 0;
+  while k < seen.len() { s = s + to_string((seen[k] >> 24) as int64) + ","; k += 1; }
+  return s;
+}
+fn main() {
+  var c = gfx::new_canvas(600, 240);
+  gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+  var x: int32 = 0;
+  while x < 12 { var y: int32 = 0; while y < 12 { gfx::px_set(&mut c, 10 + x, 10 + y, src12(x, y)); y += 1; } x += 1; }
+  gfx::blit_scaled(&mut c, 10, 10, 12, 12, 100, 10, 36, 36);
+  gfx::blit_scaled_filtered(&mut c, 10, 10, 12, 12, 200, 10, 36, 36);
+  print("nearest " + stats(&c, 100, 10, 36));
+  print("filtered " + stats(&c, 200, 10, 36));
+
+  var sx: int32 = 0;
+  while sx < 40 {
+    var sy: int32 = 0;
+    while sy < 20 {
+      var v = gfx::rgb(0, 0, 0);
+      if sy == 8 { v = gfx::rgb(255, 255, 255); }
+      if sx == 20 { v = gfx::rgb(255, 255, 255); }
+      gfx::px_set(&mut c, 10 + sx, 100 + sy, v);
+      sy += 1;
+    }
+    sx += 1;
+  }
+  gfx::blit_scaled(&mut c, 10, 100, 40, 20, 100, 100, 160, 80);
+  var rs = "rows=";
+  var j: int32 = 0;
+  while j < 80 {
+    if gfx::px_get(&c, 110, 100 + j) == gfx::rgb(255, 255, 255) { rs = rs + to_string(j as int64) + ","; }
+    j += 1;
+  }
+  var cs = "cols=";
+  var i2: int32 = 0;
+  while i2 < 160 {
+    if gfx::px_get(&c, 100 + i2, 105) == gfx::rgb(255, 255, 255) { cs = cs + to_string(i2 as int64) + ","; }
+    i2 += 1;
+  }
+  print("x4 " + rs + " " + cs + " distinct=" + to_string(distinct_count(&c, 100, 100, 160, 80)));
+}

@@ -230,7 +230,7 @@ fn txt(c: &mut gfx::Canvas, s: string, x: int32, y: int32, scale: int32, color: 
     kitfont::draw_line(c, &f, s, x as int64, y as int64, face_px(scale), color);
     return;
   }
-  gfx::draw_text(c, s, x, y, scale, color);
+  gfx::draw_text_bitmap(c, s, x, y, scale, color);
 }
 
 fn draw_button(c: &mut gfx::Canvas, label: string, y: int32, on: bool) {

@@ -7,12 +7,51 @@ closures or function values, so it compiles with the interpreter, js and the llv
 - Shapes: `fill_rect`, `hline`, `vline`, `stroke_rect`, `line`, `fill_circle`, `ring`,
   `fill_round_rect`, `stroke_round_rect` (circles and rounded rects are anti-aliased).
 - Clipping: `set_clip`, `clear_clip`. Everything goes through the clip rectangle and the canvas bounds.
-- Text: a 5x7 bitmap font for ASCII 32..126 (X11 misc-fixed 5x7, public domain), packed as 95
-  uint64 values. `draw_text`, `draw_text_centered`, `text_width`, `text_height`, integer scale.
+- Text: `draw_text` is the FALLBACK, not the normal text call. It is a 5x7 bitmap font for ASCII
+  32..126 (X11 misc-fixed 5x7, public domain) packed as 95 uint64 values: monospaced, one weight, no
+  antialiasing, integer scale. For text a person reads, use `font` (compiler/stdruu/font.ruu):
+  `font::from_bytes` for a TrueType face, then `font::draw`, `font::measure`, `font::wrap`,
+  `font::line_h` - shaped, antialiased, in pixels, with `font::REGULAR` and `font::BOLD`. gfx cannot
+  reach the shaper itself (it carries no imports by design), so the two live side by side, and
+  `font::` falls back to this bitmap font when no face is loaded.
 - Widgets are plain data: `Ui` holds `Label`s and `Button`s. `pointer_down`, `pointer_move` and
   `pointer_up` do hit testing (topmost button wins); `pointer_up` returns the clicked id or -1.
   `draw_ui` paints it.
 - Output for tests: `checksum` and `ppm` (P3 text).
+
+## Text: font::, and the subpixel layer under it
+
+Draw text with `font` (compiler/stdruu/font.ruu). It is the one implementation of "draw a line of
+text": `font::from_bytes` / `from_bytes_pair` for a face, then `draw`, `measure`, `wrap`, `line_h`,
+in pixels, with `font::REGULAR` and `font::BOLD`. Every draw and every measurement in the standard
+library goes through it, and tests/one_text_path.test.js fails on a new module that reaches the
+shaper directly instead.
+
+`gfx::draw_text` is the 5x7 bitmap fallback behind it, and `font::` uses it when no face is loaded.
+
+Underneath there is a fixed-point layer, on purpose. `shape::layout_ltr` / `layout_rtl` place glyphs
+in 1/256 px because a glyph origin is fractional, and the GPU atlas bakes each glyph at the
+quarter-pixel phase the pen position implies (`text_gpu::phase_of`). Rounding the pen to whole
+pixels before the atlas sees it would lose that phase: glyphs land up to half a pixel off and the
+CPU and GPU renders stop being the same picture. So the boundary is:
+
+  the subpixel layer (fixed point, 1/256 px)   shape::layout_*, shape::*_fp, shapedraw::draw_*_fp,
+                                               glyphatlas, text_gpu::atlas_build, kittext's layout
+                                               widths (which round up by rule)
+  everything else (pixels)                     font::, shapedraw::*_px, kittext::measure's callers,
+                                               every app
+
+The names carry the unit. A change that moves a module across that line has to show
+tests/widget_pixels.test.js (the kit's frame, pinned by checksum) and tests/glyphatlas_gate.test.js
+(the atlas) green before it starts and after.
+
+## Building a program that draws, on the host
+
+`ruu build <prog> --backend=llvm --module-root=engine/gpu` is the whole command. gfx's framebuffer
+on a host is `fb/shim_env.c`, and the build compiles and links it for you (cached under
+`$TMPDIR/ruu-hostshim-<hash>/`, `-mcpu=baseline` so the object runs on another machine); `--link`
+still overrides it when you want your own. Then run the program it wrote. On Android the wrapper
+provides the framebuffer instead and there is nothing to link.
 
 ## The pixel seam
 

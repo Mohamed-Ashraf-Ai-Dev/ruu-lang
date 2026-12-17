@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// asset: the files packaged with the app.
+//
+//   import asset;
+//   let data = asset::read("dictionary.json")?;              // the whole file
+//   let part = asset::read_range("definitions.ndjson", off, len)?;
+//   if asset::exists("licence.txt") { ... }
+//
+// An app's own files live in the APK's assets/, written by the build from the `assets/` directory
+// beside the entry program (compiler/backend/apk/build_android.js, projectAssets). Android gives
+// those bytes to Java and nobody else, so this module is a call on the wrapper's file bridge:
+// the wrapper writes the bytes it read into the app directory as a temp file, answers with that
+// file's name and the byte count, and this module reads it, deletes it and hands back the bytes.
+//
+// Rules:
+// - `read_range` seeks in the asset itself, so a 20 MB data file can be read 200 bytes at a time
+//   and never held in memory whole. The wrapper does the seek; nothing is extracted to disk.
+// - A missing asset is `asset::not_found` with the name in the message, never an empty value.
+//   `exists` is a real read of one byte, so a name that exists but cannot be opened (a directory
+//   in assets/, a corrupt zip entry) is not reported as present.
+// - Outside the wrapper - the interpreter, js, wasm, a host llvm build - every call answers
+//   `asset::no_wrapper` at once. A program that must run in both places should fall back to fs
+//   on that code, which is what apps/dictionary/store.ruu does.
+// - The temp file is deleted after it is read. A read that fails halfway leaves nothing behind.
+// - `read` and `read_range` are bounded by what the app may allocate: the wrapper caps a single
+//   reply at 64 MiB and answers `asset::too_large` beyond it, so a program cannot ask for a range
+//   that would take the process down.
+import channel;
+
+fn dir_of() -> Result<string> {
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { return core::err("asset::no_wrapper", "GFX_DIR is not set: this build is not running inside the Android wrapper"); }
+  return core::ok(d);
+}
+
+// The reply is "<file> <len>". Both halves are needed: the name is the wrapper's, not a guess.
+fn split_reply(reply: string) -> Result<(string, int64)> {
+  let parts = string::split_whitespace(reply);
+  if parts.len() < 2 { return core::err("asset::bad_reply", "the wrapper's asset reply was '" + reply + "', which is not '<file> <len>'"); }
+  let n = match string::parse_int(parts[1]) {
+    Ok(v) => { v }
+    Err(e) => { return core::err("asset::bad_reply", "the wrapper's byte count was '" + parts[1] + "'"); }
+  };
+  return core::ok((parts[0], n));
+}
+
+fn map_err(e: StdError, name: string) -> StdError {
+  if e.code == "channel::no_wrapper" { return StdError { code: "asset::no_wrapper", message: "not running inside the Android wrapper, so there are no packaged assets" }; }
+  if e.code == "channel::asset" {
+    if string::starts_with(e.message, "not_found") { return StdError { code: "asset::not_found", message: "no asset named '" + name + "' in this build" }; }
+    if string::starts_with(e.message, "too_large") { return StdError { code: "asset::too_large", message: "asset '" + name + "' is larger than the 64 MiB a single read may return; use read_range" }; }
+    if string::starts_with(e.message, "short") { return StdError { code: "asset::short", message: "the asset ended before the range did: " + e.message }; }
+    if string::starts_with(e.message, "bad_name") { return StdError { code: "asset::bad_name", message: "'" + name + "' is not an asset name: no leading slash and no '..'" }; }
+    return StdError { code: "asset::io", message: e.message };
+  }
+  return e;
+}
+
+// The whole asset. For anything above a few megabytes prefer read_range.
+pub fn read(name: string) -> Result<bytes> {
+  return read_range(name, 0, 0 - 1);
+}
+
+// `length` below zero means "to the end of the asset".
+pub fn read_range(name: string, offset: int64, length: int64) -> Result<bytes> {
+  if offset < 0 { return core::err("asset::bad_range", "offset " + to_string(offset) + " is negative"); }
+  if length == 0 { return core::ok(binary::zero(0)); }
+  let dir = dir_of()?;
+  var payload = name;
+  if length < 0 {
+    if offset > 0 { payload = name + " " + to_string(offset) + " " + to_string(0 - 1); }
+  } else {
+    payload = name + " " + to_string(offset) + " " + to_string(length);
+  }
+  let reply = match channel::call("asset", payload, 30000) {
+    Ok(r) => { r }
+    Err(e) => { return core::err(map_err(e, name).code, map_err(e, name).message); }
+  };
+  let pair = split_reply(reply)?;
+  let path = dir + "/" + pair.0;
+  let data = match fs::read_bytes(path) {
+    Ok(b) => { b }
+    Err(e) => {
+      match fs::remove_file(path) { Ok(_) => { } Err(x) => { } }
+      return core::err("asset::io", "the wrapper wrote '" + pair.0 + "' but it could not be read back");
+    }
+  };
+  match fs::remove_file(path) { Ok(_) => { } Err(x) => { } }
+  if (binary::len(data) as int64) != pair.1 {
+    return core::err("asset::short", "asked for " + to_string(pair.1) + " bytes of '" + name + "' and got " + to_string(binary::len(data)));
+  }
+  return core::ok(data);
+}
+
+// A real read of one byte: present and readable, not merely listed.
+pub fn exists(name: string) -> bool {
+  match read_range(name, 0, 1) {
+    Ok(b) => { return true; }
+    Err(e) => { return false; }
+  }
+}
+
+// The size in bytes, by reading the reply of a zero-length range at offset 0... which returns
+// nothing. So this reads the last byte's position instead: a one-byte range at a large offset
+// reports the short count, and the wrapper's `short` reply carries how far it got, which is the
+// size. Kept simple: a program that needs the size asks for a range it can afford.
+pub fn size(name: string) -> Result<int64> {
+  let data = read(name)?;
+  return core::ok(binary::len(data) as int64);
+}
