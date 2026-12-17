@@ -433,7 +433,7 @@ if [ -n "$device_scripts" ]; then
   done
   battery="${battery# }"
 else
-  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-loc-watch.sh tools/device-tests-shortcut.sh"
+  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-loc-watch.sh tools/device-tests-shortcut.sh tools/device-tests-fs-root.sh"
 fi
 for s in $battery; do
   if [ ! -f "$s" ]; then
@@ -473,6 +473,8 @@ for s in $battery; do
     # App shortcuts, checked against the platform's own registry (cmd shortcut get-shortcuts)
     # while the shortcut is published - an assertion a host cannot make.
     device-tests-shortcut.sh) script_example="examples/shortcut-probe" ;;
+    # Where a program's files land on a phone: the wrapper's directory, not the build machine's.
+    device-tests-fs-root.sh) script_example="examples/fs-root-probe" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"
