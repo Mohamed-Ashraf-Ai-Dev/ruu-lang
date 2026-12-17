@@ -3081,14 +3081,7 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
   return ok && seen > 0;
 }
 
-// Natives that read a string and hand back a NUMBER: the block they read cannot leave the frame
-// through them, so a local read only through one of these may still be freed at scope end. This is a
-// list and not a wildcard on purpose - string::trim, string::to_upper, string::slice and their
-// relatives return a string, and freeing the source under one of them is a use-after-free waiting for
-// the day the result is a view rather than a copy. The two names here are the ones the same pass
-// already treats as reads at the READ_CALLS site, so the file does not hold two opinions about
-// string::byte_len.
-const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len', 'binary::len', 'binary::byte_len']);
+// (STRING_VALUE_READS is derived below, after STD_NATIVES, because it reads that table.)
 
 function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
@@ -3106,8 +3099,11 @@ function onlyPlainReads(name, nodes, argOk = null) {
       // still owns the block, so the mention is a plain read and the scope-end free stays.
       n.args.forEach((a, i) => { if (isS(a) && argOk(n.callee.segments[0], i)) allowed++; });
     }
+    // A NATIVE THAT READS AND KEEPS NOTHING MAY TAKE THE STRING AT ANY ARGUMENT POSITION. The single-arg
+    // form was all the four hand-written names needed; `string::contains(s, "1")` is a two-argument read
+    // and was refused for that reason alone, which is why its caller's block was stranded.
     else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
-      && STRING_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+      && STRING_VALUE_READS.has(n.callee.segments.join('::')) && Array.isArray(n.args) && n.args.some((a) => isS(a))) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
     else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
@@ -3577,14 +3573,14 @@ const STD_NATIVES = {
   'net::ws_recv': { c: 'ruu_std_net_ws_recv', args: ['i64'], ret: 'ptr' },
   'net::ws_recv_text': { c: 'ruu_std_net_ws_recv_text', args: ['i64'], ret: 'ptr' },
   'net::ws_close': { c: 'ruu_std_net_ws_close', args: ['i64'], ret: 'i64' },
-  'img::decode': { c: 'ruu_std_img_decode', args: ['ptr'], ret: 'i64' },
-  'text::font_load': { c: 'ruu_std_text_font_load', args: ['ptr'], ret: 'i64' },
+  'img::decode': { c: 'ruu_std_img_decode', args: ['ptr'], ret: 'i64', retains: true },
+  'text::font_load': { c: 'ruu_std_text_font_load', args: ['ptr'], ret: 'i64', retains: true },
   'text::font_free': { c: 'ruu_std_text_font_free', args: ['i64'], ret: 'i64' },
   'text::font_glyphs': { c: 'rt_font_glyphs', args: ['i64'], ret: 'i64' },
   'text::font_ascent': { c: 'rt_font_ascent', args: ['i64', 'i64'], ret: 'i64' },
   'text::font_descent': { c: 'rt_font_descent', args: ['i64', 'i64'], ret: 'i64' },
   'text::font_height': { c: 'rt_font_height', args: ['i64', 'i64'], ret: 'i64' },
-  'text::shape': { c: 'ruu_std_text_shape', args: ['i64', 'i64', 'ptr'], ret: 'i64' },
+  'text::shape': { c: 'ruu_std_text_shape', args: ['i64', 'i64', 'ptr'], ret: 'i64', retains: true },
   'text::run_free': { c: 'ruu_std_text_run_free', args: ['i64'], ret: 'i64' },
   'text::run_len': { c: 'rt_run_len', args: ['i64'], ret: 'i64' },
   'text::run_width': { c: 'rt_run_width', args: ['i64'], ret: 'i64' },
@@ -3606,17 +3602,17 @@ const STD_NATIVES = {
   'img::px': { c: 'ruu_std_img_px', args: ['i64', 'i64', 'i64'], ret: 'i64' },
   'img::free': { c: 'ruu_std_img_free', args: ['i64'], ret: 'i64' },
   'img::blit': { c: 'ruu_std_img_blit', args: ['i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
-  'img::blit_rect': { c: 'ruu_std_img_blit_rect', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
-  'img::blit_rect_scaled': { c: 'ruu_std_img_blit_rect_scaled', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
+  'img::blit_rect': { c: 'ruu_std_img_blit_rect', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64', retains: true },
+  'img::blit_rect_scaled': { c: 'ruu_std_img_blit_rect_scaled', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64', retains: true },
   'sql::open': { c: 'ruu_std_sql_open', args: ['ptr'], ret: 'ptr' },
   'sql::close': { c: 'ruu_std_sql_close', args: ['i64'], ret: 'i64' },
   'sql::exec': { c: 'ruu_std_sql_exec', args: ['i64', 'ptr'], ret: 'ptr' },
   'sql::prepare': { c: 'ruu_std_sql_prepare', args: ['i64', 'ptr'], ret: 'ptr' },
-  'sql::bind_text': { c: 'ruu_std_sql_bind_text', args: ['i64', 'i64', 'ptr'], ret: 'i64' },
+  'sql::bind_text': { c: 'ruu_std_sql_bind_text', args: ['i64', 'i64', 'ptr'], ret: 'i64', retains: true },
   'sql::bind_int': { c: 'ruu_std_sql_bind_int', args: ['i64', 'i64', 'i64'], ret: 'i64' },
   'sql::bind_float': { c: 'ruu_std_sql_bind_float', args: ['i64', 'i64', 'double'], ret: 'i64' },
   'sql::bind_null': { c: 'ruu_std_sql_bind_null', args: ['i64', 'i64'], ret: 'i64' },
-  'sql::bind_bytes': { c: 'ruu_std_sql_bind_bytes', args: ['i64', 'i64', 'ptr'], ret: 'i64' },
+  'sql::bind_bytes': { c: 'ruu_std_sql_bind_bytes', args: ['i64', 'i64', 'ptr'], ret: 'i64', retains: true },
   'sql::step': { c: 'ruu_std_sql_step', args: ['i64'], ret: 'i64' },
   'sql::reset': { c: 'ruu_std_sql_reset', args: ['i64'], ret: 'i64' },
   'sql::clear_bindings': { c: 'ruu_std_sql_clear_bindings', args: ['i64'], ret: 'i64' },
@@ -3811,6 +3807,28 @@ const STD_NATIVES = {
   'rand::bool': { c: 'ruu_std_rand_bool', args: [], ret: 'bool' },
   'rand::shuffle_int': { c: 'ruu_std_rand_shuffle_int', args: ['ptr'], ret: 'ptr' },
 };
+
+// Natives that read a string and hand back a VALUE - a number, a bool, or nothing at all - so the block
+// they read cannot leave the frame through them, and a local read only through one of them may still be
+// freed at scope end.
+//
+// THIS SET IS DERIVED, NOT LISTED. It was four hand-written names (string::byte_len, string::char_len,
+// binary::len, binary::byte_len) and that list was a symptom: a native missing from it stranded its
+// caller's block, and `string::contains` was missing, at 1.00 block / 5.00 B an iteration. A list that
+// must cover a tree and is maintained by hand is the vendor-guard defect one level down, so the fact it
+// was really trying to record now lives in the table: `retains: true` on a native that KEEPS a pointer
+// argument past the call, and this set is every native with a ptr argument that returns a value type
+// and is not marked.
+//
+// THE ASYMMETRY IS THE SAFETY RULE, AND IT POINTS ONE WAY. Marking a non-retainer as a retainer LEAKS -
+// a number on this board. Marking a retainer as a non-retainer FREES A LIVE POINTER - a shipped crash.
+// So WHEN A NATIVE'S C BODY IS NOT CLEAR, THE ANSWER IS `retains: true`. sql::bind_text and
+// sql::bind_bytes are the worked example: they store the pointer in a prepared statement, so a free at
+// the caller's scope end would leave the statement pointing at released memory.
+const STRING_VALUE_READS = new Set(Object.entries(STD_NATIVES)
+  .filter(([, v]) => !v.retains && Array.isArray(v.args) && v.args.includes('ptr')
+    && (v.ret === 'i64' || v.ret === 'bool' || v.ret === 'void'))
+  .map(([name]) => name));
 const stdNativeDecl = (n) => `declare ${n.ret === 'bool' ? 'i32' : n.ret} @${n.c}(${[...n.args.map((a) => (a === 'bool' ? 'i32' : a)), ...(n.loc ? ['ptr', 'i32', 'i32'] : [])].join(', ')})`;
 
 const isVecTy = (t) => !!t && t.k === 'named' && parseInstanceName(t.name).base === 'Vec';
