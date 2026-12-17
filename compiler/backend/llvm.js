@@ -1933,8 +1933,17 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
     }
     // A string field the block itself filled: one predicate decides both the veto above and this
     // free, so a field can never be freed by a rule that would not have allowed the write.
-    if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string'
-      && assignedOwnedStringField(g, tyName, name, field.name, nodes)) out.push({ index, kind: 'string' });
+    if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string') {
+      if (assignedOwnedStringField(g, tyName, name, field.name, nodes)) { out.push({ index, kind: 'string' }); return; }
+      // The literal filled the field from a call that BUILDS the block. freshStructReturn has already
+      // required exactly this freshness for the return to be taken, so the free is the other half of
+      // the same proof, not a new rule. Only the call shape is taken: a StringLit is a pointer into
+      // the program's own data and a Path may be a block somebody else owns.
+      if (src && src.type === 'Call' && src.callee?.type === 'Path' && Array.isArray(src.callee.segments)) {
+        const k = qkey(g, src.callee.segments);
+        if (ownedStringReturn(k) || freshStringReturn(g, g.fnByName?.get(k), 0)) out.push({ index, kind: 'string' });
+      }
+    }
   });
   return out;
 }
@@ -2933,7 +2942,16 @@ function freshFieldValue(g, v, depth) {
     }
     case 'Call': {
       if (v.callee?.type !== 'Path' || !Array.isArray(v.callee.segments)) return false;
-      return !!freshStructReturn(g, g.fnByName?.get(qkey(g, v.callee.segments)), depth + 1);
+      const key = qkey(g, v.callee.segments);
+      if (freshStructReturn(g, g.fnByName?.get(key), depth + 1)) return true;
+      // A call that BUILDS a string block and hands it over: the field takes that block and nothing
+      // else can reach it. Without this a struct literal whose string field came from a call -
+      // `Holder { name: to_string(i) }` - refused the whole return proof, so the caller never freed
+      // the struct and the callee's blocks were dropped by nobody. Measured: 5.00 blocks / 125.0 B
+      // an iteration on tests/ret/ret_struct_owned.ruu.
+      const rt = String(typeName(v.ty) ?? v.ty?.name ?? '');
+      if (rt === 'string') return ownedStringReturn(key) || freshStringReturn(g, g.fnByName?.get(key), depth + 1);
+      return false;
     }
     case 'Path': {
       // A local Vec of scalars bound once to Vec::new() in this same body: the field gets either the
@@ -2962,12 +2980,23 @@ function freshFieldValue(g, v, depth) {
       }
       const vm = /^Vec<(.+)>$/.exec(rendered);
       if (!vm || !VEC_ELEM_SCALARS.has(vm[1].trim())) return false;
+      // A local bound once to a call that RETURNS a fresh Vec block (freshVecReturn): the local owns
+      // that block, so the field takes it exactly as it takes a Vec::new(). Without this,
+      // `let v = zeros(n); return T { data: v }` refused the whole return proof and every call
+      // retained the buffer: 4 blocks / 131,112 B a call on tests/tensor/vec_in_callee.ruu, which is
+      // the shape the tensor library has.
+      let callFresh = false;
+      if (decl && decl.init && decl.init.type === 'Call' && decl.init.callee?.type === 'Path'
+        && Array.isArray(decl.init.callee.segments)
+        && !decl.freeVecAtEnd && !decl.freeVecDeepAtEnd && !decl.freeStructAtEnd) {
+        callFresh = !!freshVecReturn(g, g.fnByName?.get(qkey(g, decl.init.callee.segments)), depth + 1);
+      }
       let binds = 0, fresh = false;
       const scan = (n) => {
         if (!n || typeof n !== 'object') return;
         if (Array.isArray(n)) { for (const x of n) scan(x); return; }
         if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(v.segments[0], n)) binds += 99; return; }
-        if ((n.type === 'Let' && n.name === v.segments[0])) { binds++; fresh = isFreshVecNewInit(n.init); }
+        if ((n.type === 'Let' && n.name === v.segments[0])) { binds++; fresh = isFreshVecNewInit(n.init) || callFresh; }
         for (const [k, x] of Object.entries(n)) {
           if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
           if (x && typeof x === 'object') scan(x);
@@ -3001,10 +3030,7 @@ function freshFieldValue(g, v, depth) {
   }
 }
 
-// A Result value is a 16-byte block that the C helper `std_res` allocates on every construction
-// (`Result::Ok`/`Result::Err` lower to it), and nothing in the language frees one: measured on the
-// Arabic redraw page, 18,140,811 allocated and 0 freed in a single run. These two predicates are
-// the narrow rule that starts closing that: a local bound directly to a constructor owns the block.
+
 function isResultCtorCall(n) {
   return !!n && n.type === 'Call' && n.callee && n.callee.type === 'Path'
     && Array.isArray(n.callee.segments) && n.callee.segments.length === 2
@@ -3053,8 +3079,14 @@ function isFreshResultCall(g, n, depth = 0) {
   if (!isResultTyName(n.ty)) return false;
   const cp = n.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
-  if (cp.segments.length === 2 && cp.segments[0] === 'Result'
-      && (cp.segments[1] === 'Ok' || cp.segments[1] === 'Err')) return true;
+  // The constructor has two spellings and the proof only knew one of them: `Result::Ok` in source,
+  // and `core::ok` / `core::err`, which is what a body writes and what the checker lowers to. Every
+  // callee that returned a Result built with core::ok was therefore "not fresh", so its box had no
+  // owner at the binding and no clone was ever taken - 1.00 block / 16.00 B a call for the simplest
+  // Result<int64> in the language.
+  if (cp.segments.length === 2
+      && ((cp.segments[0] === 'Result' && (cp.segments[1] === 'Ok' || cp.segments[1] === 'Err'))
+        || (cp.segments[0] === 'core' && (cp.segments[1] === 'ok' || cp.segments[1] === 'err')))) return true;
   const key = cp.segments.join('::');
   const nat = STD_NATIVES[key];
   if (nat) return FRESH_RESULT_NATIVES.has(nat.c);
@@ -7779,6 +7811,19 @@ class FnGen {
         st.freeStructAtEnd = true;
         st.freeStructFields = [];
       }
+      // The same narrow Result rule reached through a CALLEE: a function whose every return is
+      // core::ok/core::err hands back a fresh box, and when the payload is a scalar the box is the
+      // whole value. Without this the binding fell between the two rules - isResultCtorCall does not
+      // fire for a call, and freshStructReturn refuses a Result-returning callee - and nothing owned
+      // the box at all: zero frees in the IR, 1.00 block / 16.00 B a call.
+      if (!st.freeStructAtEnd && st.init.type === 'Call' && st.init.callee?.type === 'Path' && Array.isArray(st.init.callee.segments)) {
+        const fr = freshResultShape(this.g, this.g.fnByName?.get(st.init.callee.segments.join('::')));
+        if (process.env.RUU_DBG_FIELD === '1') console.error('[result]', st.name, 'fr=' + JSON.stringify(fr), 'reads=' + onlyResultReads(st.name, tail ? [rest, tail] : rest), 'callee=' + st.init.callee.segments.join('::'));
+        if (fr && fr.scalar && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
+          st.freeStructAtEnd = true;
+          st.freeStructFields = [];
+        }
+      }
       // Site 2: the same free when the value arrives as a call result, behind the callee proof.
       // The fields come from the callee's literal, because that is where the blocks are allocated.
       if (st.init.type === 'Call' && st.init.callee?.type === 'Path' && Array.isArray(st.init.callee.segments)) {
@@ -8325,7 +8370,12 @@ class FnGen {
             // indirect call cannot name its callee, and without this the binding clones the block
             // the callee just built and orphans it - measured at 1 block / 16 B per call through a
             // function value, and 2 blocks per joint per solver iteration in the physics step.
-            || !!(v0.ty && v0.ty.k === 'tuple'));
+            || !!(v0.ty && v0.ty.k === 'tuple')
+            // A callee that hands back a fresh Result box: the binding takes the box instead of
+            // cloning it, which is what the match site already assumed when it frees a fresh Result
+            // temporary. Without this the binding cloned the box (the enum clone) and freed only the
+            // clone, so the callee's box was orphaned - 1.00 block / 16.00 B a call.
+            || (isResultTyName(v0.ty) && isFreshResultCall(this.g, { ...s.init, ty: v0.ty })));
           // A field moved out of a local struct this block owns: the binding takes the block. The
           // checker has already decided this is a move (a read of the field afterwards is E0700), and
           // cloning here would leave the struct owning a block nobody frees while the binding owns a
@@ -8400,6 +8450,7 @@ class FnGen {
           const mv = isMoveInit && this.lastClosureEnv ? this.lastClosureEnv.map((n) => { const c = s.closureFree.caps.find((x) => x.name === n); return { vec: !!(c && c.vec) }; }) : null;
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
+        if (process.env.RUU_DBG_FIELD === '1' && s.freeStructAtEnd) console.error('[emitfree]', s.name, 'init=' + (s.init && s.init.type), 'lty=' + v.lty, 'shield=' + !!s.shield, 'promote=' + !!(this.promote && this.promote.has(s.name)));
         if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared });
         // The copy the initializer handed over is this binding's, so it is released where the
         // binding dies, under the reads-only proof markFreeLets already ran (s.freeOwnedCopy is that
@@ -9830,9 +9881,16 @@ FnGen.prototype.exprInner = function (e) {
         // postconditions, shield wipes and exit frees - a bare `ret` skipped all three.
         this.retValue(v, e);
         this.startBlock(okB);
+        // The box is consumed here: on the Ok edge its payload has been read out and nothing else
+        // holds the 16-byte block, so it is released at this point - after the payload load, because
+        // a scalar payload lives INSIDE the box and reading it after the free would read freed memory.
+        // Only a FRESH call's box: `let res = f(); res?` is a binding's box, freed where the binding
+        // dies, and freeing it here as well would be a double free.
+        const freeBox = isFreshResultCall(this.g, { ...e.operand, ty: v.ty });
         const pt = enumI.variants[okIdx].types[0];
         if (pt && pt.k === 'unit') {
           // Result<()>: Ok carries nothing to read.
+          if (freeBox) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
           this.br(joinB);
           this.startBlock(joinB);
           return new V('void', 'void', 'unit', pt);
@@ -9842,9 +9900,11 @@ FnGen.prototype.exprInner = function (e) {
         this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 8`);
         const r = this.reg();
         this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
-        // The wrapper has done its job once the payload is read. It is freed only when it is provably
-        // this call's own block (fresh); a wrapper that came from somewhere else belongs to its owner.
-        if (v.fresh) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
+        // The wrapper has done its job once the payload is read, and it is freed on either proof:
+        // the value is marked fresh, or the callee is one the Result proof names as handing back a
+        // block it built (isFreshResultCall, which knows the body-walking spelling too). A wrapper
+        // that came from somewhere else belongs to its owner and is freed where that owner dies.
+        if (freeBox || v.fresh) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
         this.br(joinB);
         this.startBlock(joinB);
         const out = new V(lty, r, typeName(pt), pt);
@@ -12059,6 +12119,60 @@ FnGen.prototype.fround32 = function (valText) {
   return r;
 };
 
+
+// A Result value is a 16-byte block that the C helper `std_res` allocates on every construction
+// (`Result::Ok`/`Result::Err` lower to it), and nothing in the language frees one: measured on the
+// Arabic redraw page, 18,140,811 allocated and 0 freed in a single run. These two predicates are
+// the narrow rule that starts closing that: a local bound directly to a constructor owns the block.
+// A callee whose every return is `core::ok(<value>)` or `core::err(<value>)` hands the caller a fresh
+// 16-byte box, exactly as a direct constructor does. When the payload is a SCALAR it lives INSIDE the
+// box, so the box is the whole value and the binding owns it - the rule isResultCtorCall already
+// applies, reached through the callee instead of through the constructor. Measured before this:
+// Result<int64> returned from a function and matched cost 1.00 block / 16.00 B a call with zero frees
+// in the IR, and the direct constructor was already flat.
+//
+// A POINTER-SHAPED payload is a second allocation with its own lifetime (the box holds a pointer to a
+// block the caller must free separately, after the payload is moved out). That is NOT covered here:
+// freeing the box while the payload is still owned, or freeing the payload twice, is a double free
+// rather than a leak, and it needs its own proof and its own control.
+function freshResultShape(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return null;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return null;
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
+  if (!rets.length) return null;
+  let scalar = true;
+  for (const r of rets) {
+    if (!r || r.type !== 'Call' || !r.callee || r.callee.type !== 'Path' || !Array.isArray(r.callee.segments)) return null;
+    const seg = r.callee.segments;
+    const ctor = (seg.length === 2 && seg[0] === 'core' && (seg[1] === 'ok' || seg[1] === 'err'))
+      || (seg.length === 2 && seg[0] === 'Result' && (seg[1] === 'Ok' || seg[1] === 'Err'));
+    if (!ctor) return null;
+    const a = (r.args ?? [])[0];
+    if (!a) return null;
+    const at = a.ty;
+    const rendered = String(typeName(at) ?? at?.name ?? '');
+    // A scalar payload is the box's own second word. Anything else - a string, a Vec, a struct, a
+    // tuple, an array - is a separate block and is refused.
+    if (!at || at.k !== 'prim' || /^(string|bytes|proof|verified|secret|secure_id)$/.test(rendered) || /^decimal|^money/.test(rendered)) scalar = false;
+  }
+  return { scalar };
+}
 
 // clear() drops every element and keeps the buffer and the header, so the walkers it calls stop
 // before the two frees at the end. The free rests on the container rule: a Vec cannot hold a

@@ -19,6 +19,9 @@
 // Counts are asserted by tools/leak/owned_returns_check.mjs, which also fails if a native with a
 // string return is in no class at all.
 export const OWNED_STRING_RETURNS = new Map([
+  // ruu_rt_i64_to_string ends in dup_range(buf, strlen(buf)): the block is built here and handed to
+  // the caller, so a struct field built from it owns a block nobody else holds.
+  ['to_string', { kind: 'fresh', verified: 'body-read', why: 'ruu_rt_i64_to_string returns dup_range of its buffer' }],
   ['string::trim', { kind: 'fresh', verified: 'body-read', why: 'std_trim ends in dup_range, so every path copies' }],
   ['string::trim_start', { kind: 'fresh', verified: 'body-read', why: 'std_trim ends in dup_range' }],
   ['string::trim_end', { kind: 'fresh', verified: 'body-read', why: 'std_trim ends in dup_range' }],
