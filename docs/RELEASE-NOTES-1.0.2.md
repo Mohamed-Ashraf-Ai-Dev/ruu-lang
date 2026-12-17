@@ -137,7 +137,10 @@ Two more were measured in this tree the same way, each as one element built and 
 - A `Vec` of structs whose element has a nested owned field: **4.00 blocks / 112.00 B per element**, the
   element owning a `Vec` with a two-element buffer. The block count is the same four per element the
   audit line measured; the bytes are smaller because that element's buffer was larger. Not zero, so it
-  stays on this list.
+  stays on this list. CLOSED after this release: 04d74385 took the element walk's field descriptor to
+  three words, the shape now reads 0.00 / 0.00 per element, and the row in
+  `tests/leak_struct_fields.test.js` is pinned at zero. `tests/leak-struct-fields/README.md` carries the
+  before beside the after.
 - A string field on a Vec element whose value is built at runtime: **1.00 block / 32.00 B per element**,
   which is the element's string buffer: the element walk frees the header and not the buffer.
 

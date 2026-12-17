@@ -395,23 +395,33 @@ applied, and it is here as a record of the shape, not as a passing test. The fix
 the shape is reproducible; it is not yet wired into `tests/leak_struct_fields.test.js`.
 
 
-## The element walk, pinned at the head
+## The element walk: one shape now zero, one still open
 
-Two shapes the release notes state as open are pinned here so the number cannot decay into a claim.
-Both are one element built and pushed into a fresh `Vec`, dropped with the `Vec`, measured with the
-same counter and the same 2,000-against-4,000 command as every other number in this file:
+Two shapes the release notes stated as open are pinned here so the number cannot decay into a claim.
+The first WAS open and is now zero, and it is pinned at zero so it cannot come back; the second is
+still open. Both are one element built and pushed into a fresh `Vec`, dropped with the `Vec`, measured
+with the same counter and the same 2,000-against-4,000 command as every other number in this file. The
+figure after the dash is what the row in `tests/leak_struct_fields.test.js` asserts and the figure in
+brackets is the one it replaced, kept so the transition is visible:
 
 | fixture | 2000 | 4000 | per iteration | what it is |
 | --- | --- | --- | --- | --- |
-| vec_nested_owned.ruu | 8,001 blocks / 228,096 B | 16,001 / 452,096 | 4.00 blocks / 112.00 B | a `Vec` of structs whose element owns an inner `Vec` holding two entries |
+| vec_nested_owned.ruu | 1 block / 4,096 B [was 8,001 / 228,096] | 1 / 4,096 [was 16,001 / 452,096] | 0.00 blocks / 0.00 B - WAS open at 4.00 / 112.00, now zero and pinned there | a `Vec` of structs whose element owns an inner `Vec` holding two entries |
 | vec_string_field.ruu | 2,001 / 68,096 | 4,001 / 132,096 | 1.00 block / 32.00 B | the same shape with a string field built at runtime |
+
+The numbers in this table are a copy of the rows in `tests/leak_struct_fields.test.js`; the row is the
+source. 04d74385 is the commit that took `vec_nested_owned` from 4.00 / 112.00 to zero, and it is the
+commit named in the row's own comment. The 1 block / 4,096 B that remains is the static residue every
+program carries, not the element.
 
 The block count is the assertion that matters and the byte figure sits beside it: blocks do not depend
 on the machine, bytes follow the allocator. If a runner reads different bytes at the same block count,
 that is a fact about the allocator, and the row is adjusted once with the machine named rather than
 widened until it fits.
 
-The first row is also the control for the second: with the inner `Vec` left empty it reads 3.00 blocks /
-48.00 B, so the count follows the element's own buffer rather than being a constant per call. Both rows
-assert equality in both directions, so a fix that makes either read 0.00 turns the pin red and the row
-has to be replaced with the reason for the fix.
+The first row was also the control for the second: with the inner `Vec` left empty it read 3.00 blocks /
+48.00 B before the fix, so the count followed the element's own buffer rather than being a constant per
+call. The second row still asserts equality in both directions, so a fix that makes it read 0.00 turns
+the pin red and the row has to be replaced with the reason for the fix. The first row is pinned at zero
+for the opposite reason: a change that stops walking into the nested `Vec` turns it red, and the row
+stays rather than being deleted.

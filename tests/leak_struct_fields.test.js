@@ -125,8 +125,10 @@ test('a struct field built by the callee costs what the record says per iteratio
     // it read 4.00 blocks / 112.00 B per element with the element's inner Vec holding two entries
     // (3.00 / 48.00 with it empty), because the element walk freed the outer Vec's block and not
     // what the element owned. The const that describes the walk was two words - offset and kind -
-    // and could not say "a Vec inside the block"; the commit that took it to three words, with kind
-    // 3 for exactly that case, is the one that moved this row to zero. It is kept at zero rather
+    // and could not say "a Vec inside the block"; 04d74385 took it to three words, with kind 3 for
+    // exactly that case, and is the commit that moved this row to zero. (60fb9085 is the same commit
+    // before the rebase - same subject, same author date, different object - which is why grepping
+    // that sha finds nothing in this tree.) It is kept at zero rather
     // than deleted so the shape stays measured: if a later change stops walking into the nested
     // Vec, this row goes red instead of quietly disappearing.
     vec_nested_owned: { blocks: 0, bytes: 0 },
