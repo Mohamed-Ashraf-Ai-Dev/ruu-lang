@@ -46,13 +46,72 @@ export function register(reg) {
     return i;
   };
   const put = (o, r, g, b, a) => { fb[o] = r; fb[o + 1] = g; fb[o + 2] = b; fb[o + 3] = a; };
+  // The framebuffer is a TABLE of surfaces, exactly as the C runtime has it: id 0 is the geometry
+  // surface fb_init has always meant, fb_new adds one, fb_use makes one current, fb_present names
+  // the one the page shows. fb/w/h above are the CURRENT surface's, so nothing that draws changed.
+  const surfaces = [{ data: null, w: 0, h: 0, live: false }];
+  let cur = 0;
+  let show = 0;
+  const saveCur = () => { surfaces[cur].data = fb; surfaces[cur].w = w; surfaces[cur].h = h; };
+  const loadCur = (id) => { fb = surfaces[id].data; w = surfaces[id].w; h = surfaces[id].h; };
+  const live = (id) => id >= 0 && id < surfaces.length && surfaces[id].live;
+  const gone = (id, what) => { throw new Trap('wasm', `wasm::${what}: surface ${id} is not live - it was freed, or it was never made`); };
 
   reg.define('wasm::fb_init', 2, (wv, hv) => {
     const nw = n(wv, 'width'), nh = n(hv, 'height');
     if (nw < 1 || nh < 1 || nw * nh > MAX_PIXELS) throw new Trap('wasm', 'the framebuffer must be 1..16777216 pixels');
+    saveCur();
+    cur = 0;
     w = nw; h = nh; fb = new Uint8Array(nw * nh * 4);
+    surfaces[0] = { data: fb, w: nw, h: nh, live: true };
+    show = 0;
     return null;
   });
+  // A new surface from a free slot when there is one, from a grown table otherwise. A freed slot
+  // keeps its buffer, so a later fb_new of the same size does not allocate a second one.
+  reg.define('wasm::fb_new', 2, (wv, hv) => {
+    const nw = n(wv, 'width'), nh = n(hv, 'height');
+    if (nw < 1 || nh < 1 || nw * nh > MAX_PIXELS) throw new Trap('wasm', 'a surface must be 1..16777216 pixels');
+    let id = -1;
+    for (let i = 1; i < surfaces.length; i++) if (!surfaces[i].live) { id = i; break; }
+    if (id < 0) { id = surfaces.length < 2 ? 1 : surfaces.length; surfaces.push({ data: null, w: 0, h: 0, live: false }); }
+    const s = surfaces[id];
+    if (!s.data || nw * nh * 4 > s.data.length) s.data = new Uint8Array(nw * nh * 4);
+    s.data.fill(0);
+    s.w = nw; s.h = nh; s.live = true;
+    return BigInt(id);
+  });
+  reg.define('wasm::fb_use', 1, (idv) => {
+    const id = n(idv, 'surface');
+    saveCur();
+    if (id !== 0 && !live(id)) gone(id, 'fb_use');
+    cur = id;
+    loadCur(id);
+    return null;
+  });
+  reg.define('wasm::fb_free', 1, (idv) => {
+    const id = n(idv, 'surface');
+    if (id === 0) throw new Trap('wasm', 'wasm::fb_free: surface 0 is the geometry surface wasm::fb_init means, and it cannot be freed');
+    if (!live(id)) gone(id, 'fb_free');
+    if (id === cur) throw new Trap('wasm', 'wasm::fb_free: that surface is the one the fb_* calls draw into; wasm::fb_use another surface first');
+    if (id === show) throw new Trap('wasm', 'wasm::fb_free: that surface is the one being presented; present another surface first');
+    surfaces[id].live = false;
+    return null;
+  });
+  // Presenting a surface that is not live is a located trap, not a fallback: a quiet fallback would
+  // show a surface the program did not ask for and report success.
+  reg.define('wasm::fb_present', 1, (idv) => {
+    const id = n(idv, 'surface');
+    if (!live(id)) gone(id, 'fb_present');
+    show = id;
+    return null;
+  });
+  reg.define('wasm::fb_count', 0, () => BigInt(surfaces.filter((s) => s.live).length));
+  // The interpreter has no linear memory, so every pointer is 0 here - the same as wasm::fb_ptr.
+  reg.define('wasm::fb_presented_ptr', 0, () => 0n);
+  reg.define('wasm::fb_presented_width', 0, () => BigInt(live(show) ? surfaces[show].w : 0));
+  reg.define('wasm::fb_presented_height', 0, () => BigInt(live(show) ? surfaces[show].h : 0));
+  reg.define('wasm::fb_bytes', 0, () => BigInt(surfaces.reduce((t, s) => t + (s.live && s.data ? s.data.length : 0), 0)));
   reg.define('wasm::fb_width', 0, () => BigInt(w));
   reg.define('wasm::fb_height', 0, () => BigInt(h));
   // The address in linear memory. The interpreter has no linear memory, so it is 0.
