@@ -7701,9 +7701,10 @@ class FnGen {
     // real - a base-block local can be the function's return value - but onlyPlainReads already
     // refuses a name that is mentioned by a Return or by the tail, so a local that escapes is still
     // not freed. Vec drops are unaffected: they never went through freeAtEnd.
+    const mark = this.frees().length;
     this.markFreeLets(block.stmts, block.tail);
     for (const s of block.stmts) {
-      if (this.terminated) return; // dead code the optimizer left behind
+      if (this.terminated) { this.flushFrees(mark); return; } // dead code the optimizer left behind
       this.stmt(s);
     }
     if (block.tail && !this.terminated) {
@@ -7720,6 +7721,11 @@ class FnGen {
         if (!this.terminated) this.retValue(v, block.tail);
       }
     }
+    // THE FUNCTION BODY IS A BLOCK AND ITS LOCALS ARE FREED LIKE ANY OTHER BLOCK'S: without this the
+    // entries a body-level Let registers were never flushed, so every string local declared at a
+    // function's top level leaked the block its record held. The flush emits before the terminator when
+    // the body already returned.
+    this.flushFrees(mark);
   }
 
   // A loop body's trailing if/match is a statement, never the function's return value.
@@ -8354,13 +8360,20 @@ class FnGen {
   // Frees, in reverse order, the marked lets this block bound; a path that left early
   // (terminated) never gets here and simply leaks, as before.
   flushFrees(mark) {
-    if (this.terminated) { this.frees().length = mark; return; }
+    const dbg = !!process.env.RUU_FLUSH_DBG;
+    let popped = 0, emitted = 0, dropped = [], namesPopped = [];
+    if (this.terminated) {
+      if (dbg) console.error(`FLUSH terminated mark=${mark} have=${this.frees().length} -> entries DROPPED: ${this.frees().slice(mark).map((f) => f.name).join(',') || '(none)'}`);
+      this.frees().length = mark; return;
+    }
     while (this.frees().length > mark) {
       const f = this.frees().pop();
+      popped++; namesPopped.push(`${f.name}${f.appendCell ? '[append]' : ''}${f.vec ? '[vec]' : ''}`);
       const name = f.name;
       const slot = this.scope.get(name);
       if (f.appendCell) {
-        if (slot && slot.append) this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
+        if (slot && slot.append) { this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`); emitted++; }
+        else dropped.push(name);
         continue;
       }
       if (f.closureHelper) {
@@ -8401,6 +8414,9 @@ class FnGen {
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
     }
+    // THE COUNTER: what a flush popped against what it emitted. A difference is a dropped free, and it
+    // is printed on every run so the difference cannot be silent.
+    if (dbg || dropped.length) console.error(`FLUSH mark=${mark} popped=${popped} emitted=${emitted} names=${namesPopped.join(',') || '(none)'} dropped=${dropped.length ? dropped.join(',') : '0'}`);
   }
 
   retValue(v, node) {
@@ -9341,6 +9357,9 @@ class FnGen {
       this.ins(`  call void @ruu_rt_vec_free(ptr ${old})`);
     }
     this.ins(`  store ${p.lty} ${v.text}, ptr ${p.addr}`);
+    if (op === '=' && slot && localTarget && slot.append && v.ownedCopy) {
+      this.ins(`  call void @ruu_rt_local_take(ptr ${slot.append}, ptr ${v.text})`);
+    }
     if (op === '=' && slot && localTarget && isVecTy(slot.ty)) slot.vecFresh = !!value && isFreshVecInit(value);
     if (p.struct) {
       const info = this.g.structInfo(p.struct.name);
@@ -9685,8 +9704,18 @@ FnGen.prototype.expr = function (e) {
 
 // A Vec read from a place that stays alive (an element, a field, a dereference) is marked, so the
 // consumers that copy values (maybeClone, return) copy it instead of sharing the block.
+// A string or a Vec is not an aggregate by isAggType, and both OWN a block, so a read of one from a
+// place that stays alive is the same hazard as a struct read: the source keeps its block. Marking them
+// here is what makes maybeClone copy them; leaving them out handed back the source's own pointer.
+function isBlockOwnerTy(t) {
+  if (!t) return false;
+  if (isVecTy(t)) return true;
+  const n = String(typeName(t) ?? t.name ?? '');
+  return n === 'string' || n === 'bytes';
+}
+
 function placeRead(v) {
-  if (!v.ty || !isAggType(v.ty)) return v;
+  if (!v.ty || (!isAggType(v.ty) && !isBlockOwnerTy(v.ty))) return v;
   const c = new V(v.lty, v.text, v.ruuTy, v.ty);
   c.aliased = true;
   return c;
@@ -9708,6 +9737,16 @@ FnGen.prototype.maybeClone = function (v) {
     const r = this.reg();
     this.ins(`  ${r} = call ptr @${this.g.at(this.curStmt, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
     return new V('ptr', r, v.ruuTy, v.ty);
+  }
+  if (isBlockOwnerTy(v.ty) && !isVecTy(v.ty)) {
+    // A string read out of a place that stays alive: the source keeps its block, so the consumer gets
+    // its own. Without this the consumer held the source's characters and neither end freed them.
+    if (!v.aliased) return v;
+    const r = this.reg();
+    this.ins(`  ${r} = call ptr @ruu_rt_str_dup(ptr ${v.text})`);
+    const out = new V('ptr', r, v.ruuTy, v.ty);
+    out.ownedCopy = true;
+    return out;
   }
   if (v.ty && v.ty.k === 'dyn') return this.dynClone(v); // a trait object copies its payload through the vtable
   if (v.ty && isAggType(v.ty)) {
