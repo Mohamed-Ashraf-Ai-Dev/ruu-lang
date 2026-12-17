@@ -57,6 +57,15 @@ test('asset::read, read_range and the error codes over the channel bridge', asyn
   // 2 bytes from the middle of "héllo" is not valid UTF-8; the module must say so rather than
   // hand back a mangled string (the byte range is still exact, which is what a JSON reader needs)
   assert.match(out, /utf8-mid (2 bytes|ERR )/, out);
+  // A call that fails after the wrapper wrote a file: the sweep removes it and the error says so.
+  // This is the shape that used to leave a survivor behind an early return.
+  assert.match(out, /orphan ERR asset::not_found no asset named 'orphan\.txt' in this build; 1 temp file\(s\) the wrapper had already written were removed/, out);
+  // A reply that does not name the file: swept too, because a reply that names nothing does not
+  // mean the wrapper wrote nothing.
+  assert.match(out, /badreply ERR asset::bad_reply .*1 temp file\(s\) the wrapper had already written were removed/, out);
+  // A delete that cannot succeed is REPORTED, not swallowed: the fixture puts the bytes in a
+  // directory with no write permission, so the unlink must fail and the program must hear it.
+  assert.match(out, /locked ERR asset::left_behind .*could not be deleted/, out);
 });
 
 test('the temp file the wrapper wrote is deleted after the read', async () => {
@@ -65,6 +74,11 @@ test('the temp file the wrapper wrote is deleted after the read', async () => {
   assert.match(out, /whole hello, world/, out);
   const leftovers = readdirSync(d).filter((f) => f.startsWith('asset_'));
   assert.deepEqual(leftovers, [], `files left behind: ${leftovers.join(', ')}`);
+  // And the one the module SAID it could not delete is still there, in the read-only fixture
+  // directory. Both halves matter: a test that only saw an empty list could pass on a module that
+  // deleted nothing and reported nothing.
+  assert.deepEqual(readdirSync(join(d, 'ro')), ['asset_locked.bin'],
+    'the file the module reported as left behind is the file that is left behind');
 });
 
 test('outside the wrapper every call answers asset::no_wrapper and says why', () => {
