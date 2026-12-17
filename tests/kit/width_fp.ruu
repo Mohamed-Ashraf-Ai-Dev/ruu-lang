@@ -41,8 +41,9 @@ fn main() {
   var off: int64 = 0;
   var bad: int64 = 0;
   var shift: int64 = 0;
-  // every 8th corpus string: real text, and 45 of them keeps the interpreter run short enough to
-  // sit in a test. The stride is in the printed n, so the assertion knows what it got.
+  // every 8th corpus string: real text, and sampling rather than all of them keeps the interpreter run
+  // short enough to sit in a test. The count is printed as n and derived from the corpus, never written
+  // down in the test, because a corpus that grows is exactly what made this file assert 45 of 46.
   var i: uint64 = 0;
   while i < c.len() {
     let fp = kittext::measure_fp(&m, c[i]);
