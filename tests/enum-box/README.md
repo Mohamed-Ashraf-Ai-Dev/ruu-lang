@@ -44,6 +44,14 @@ and a Vec push put the box somewhere a local does not own, and they need their o
 pinned at their before numbers so whoever writes those rules sees these rows move. A row moves in the
 commit that moves it, and that commit says which row moved, from what to what, and on which fixture.
 
+## The field that holds the box
+
+A struct field whose literal value is a construction owns that box: the construction allocated it in this
+block, nothing else can reference it, and the checker refuses any later read of a moved value. So the
+struct's drop frees the variant's payload from the tag table and then the box. That moved both field rows
+again - `unit_field_init` and `payload_field_init` are 0.00 / 0.00, flat at 7 blocks / 4,226 B at both
+sizes - and the two rows in the table above show the reading before the field owner, not after it.
+
 ## The payload a variant owns
 
 A box is not the whole value: a variant whose payload is a block owns that block, so the drop frees the

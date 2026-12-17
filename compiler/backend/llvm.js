@@ -1935,6 +1935,12 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
     // free, so a field can never be freed by a rule that would not have allowed the write.
     if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string'
       && assignedOwnedStringField(g, tyName, name, field.name, nodes)) out.push({ index, kind: 'string' });
+    // A FIELD WHOSE TYPE IS AN ENUM AND WHOSE LITERAL VALUE IS A CONSTRUCTION owns that box: the
+    // construction allocated it right here, nothing else can reference it, and the checker refuses any
+    // later read of a moved value. The field is a pointer slot, so the drop frees the variant's payload
+    // (from the tag table) and then the box.
+    if (t && t.k === 'named' && t.kind === 'enum' && !/^Result</.test(String(t.name ?? ''))
+        && src && (src.type === 'Call' || src.type === 'Path')) out.push({ index, kind: 'enum', enumName: t.name });
   });
   return out;
 }
@@ -7800,14 +7806,7 @@ class FnGen {
         // at 8*(1+j) - one slot per payload position, shared between variants that have one there.
         // Only variants whose payload is a POINTER get an entry; anything else is a value in the slot
         // and freeing it would be a free of something that was never allocated.
-        const tags = [];
-        try {
-          this.g.enumInfo(enumTy.name).variants.forEach((v, i) => {
-            (v.types ?? []).forEach((pt, j) => {
-              if (pt && pt.k === 'prim' && llvmType(pt) === 'ptr') tags.push(i, 8 * (1 + j));
-            });
-          });
-        } catch { tags.length = 0; }
+        const tags = this.enumPayloadTagsFor(enumTy.name);
         if (tags.length) st.enumPayloadTags = tags;
       }
       // Site 2: the same free when the value arrives as a call result, behind the callee proof.
@@ -8018,6 +8017,20 @@ class FnGen {
     return `call void @ruu_rt_free(ptr ${v0})`;
   }
 
+  // The (tag, byte-offset) pairs for the variants of one enum whose payload is a POINTER. A tag with
+  // no entry is left alone by the runtime helper, so a missing entry is a leak and never a wrong free.
+  enumPayloadTagsFor(enumName) {
+    const tags = [];
+    try {
+      this.g.enumInfo(enumName).variants.forEach((v, i) => {
+        (v.types ?? []).forEach((pt, j) => {
+          if (pt && pt.k === 'prim' && llvmType(pt) === 'ptr') tags.push(i, 8 * (1 + j));
+        });
+      });
+    } catch { tags.length = 0; }
+    return tags;
+  }
+
   // The (tag, payload-offset) table for one enum's block payloads, emitted once per module.
   enumPayloadConst(tags) {
     const g = this.g;
@@ -8078,6 +8091,15 @@ class FnGen {
         // kind table yet, so the cells it captured are still leaked and stay an open item.
         this.ins(`  call void @ruu_rt_closure_free(ptr ${p})`);
       } else if (f.kind === 'string') {
+        this.ins(`  call void @ruu_rt_free(ptr ${p})`);
+      } else if (f.kind === 'enum') {
+        // A box is not the whole value: the variant's payload goes first, then the box. Only a field the
+        // literal was built with reaches here, and that construction allocated the box in this block.
+        const tags = this.enumPayloadTagsFor(f.enumName);
+        if (tags.length) {
+          const name = this.enumPayloadConst(tags);
+          this.ins(`  call void @ruu_rt_enum_free_payload(ptr ${p}, ptr ${name}, i64 ${tags.length / 2})`);
+        }
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else if (f.kind === 'elemfields') {
         // Elements' own fields first, then the elements, the buffer and the header - the same order
