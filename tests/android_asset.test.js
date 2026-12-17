@@ -7,7 +7,7 @@
 // reply parsing, the temp file, the error mapping and the deletion.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -34,8 +34,12 @@ function run(d) {
       const p = spawn('node', [ruu, 'run', src, '--cap=env', '--fs-open'], { env: { ...process.env, GFX_DIR: d } });
       p.stdout.on('data', (x) => { out += x; });
       p.stderr.on('data', (x) => { out += x; });
-      p.on('close', () => { fw.kill(); res(out); });
-      setTimeout(() => { p.kill(); fw.kill(); res(out); }, 60000);
+      // The guard is cleared when the program closes, because a timer that outlives the test holds
+      // the whole process open: this file's four tests each armed one, so every invocation of it cost
+      // 60 s of wall clock for about 1.4 s of test.
+      let guard = null;
+      p.on('close', () => { if (guard) clearTimeout(guard); fw.kill(); res(out); });
+      guard = setTimeout(() => { p.kill(); fw.kill(); res(out); }, 60000);
     }, 400);
   });
 }
@@ -64,7 +68,37 @@ test('the temp file the wrapper wrote is deleted after the read', async () => {
   const out = await run(d);
   assert.match(out, /whole hello, world/, out);
   const leftovers = readdirSync(d).filter((f) => f.startsWith('asset_'));
-  assert.deepEqual(leftovers, [], `files left behind: ${leftovers.join(', ')}`);
+  // The assertion is the property and it stays as it is. What a red carries is the evidence to act
+  // on: which files the wrapper wrote and which reads produced no file, beside what the program
+  // printed. Without that, a red says "something survived" and the reader starts from nothing.
+  let writes = [];
+  try {
+    writes = readFileSync(join(d, '_wrapper_writes.log'), 'utf8').trim().split('\n').filter(Boolean);
+  } catch { writes = ['(the wrapper wrote no log)']; }
+  const wrote = writes.filter((w) => w.startsWith('WROTE'));
+  // One call at a time, so the wrapper's log and the program's printed lines are in the same order
+  // and the k-th of each is the same call. That pairing is what turns "a file survived" into "this
+  // read returned and its delete did not run" - derived from the two records, not assumed.
+  const printed = out.trim().split('\n').filter(Boolean);
+  const paired = writes.length === printed.length;
+  const survived = leftovers.map((f) => {
+    const idx = writes.findIndex((w) => w.includes(' ' + f + ' '));
+    if (idx < 0) return `${f} (no write in the wrapper's log names this file)`;
+    const call = `call ${idx + 1}`;
+    const line = paired ? `, and the program printed "${printed[idx].trim()}", so the read returned and the delete did not run` : '';
+    return `${f} (the wrapper wrote it at ${call}: ${writes[idx].split(' <- ')[0]}${line})`;
+  });
+  assert.deepEqual(
+    leftovers,
+    [],
+    [
+      `files left behind: ${leftovers.join(', ')}`,
+      `survived: ${survived.join('; ') || '(none)'}`,
+      `the wrapper wrote ${wrote.length} file(s) and answered ${writes.length - wrote.length} request(s) without writing one`,
+      `wrapper log: ${writes.join(' | ')}`,
+      `program output: ${out.trim().replace(/\n/g, ' | ')}`,
+    ].join('\n'),
+  );
 });
 
 test('outside the wrapper every call answers asset::no_wrapper and says why', () => {
