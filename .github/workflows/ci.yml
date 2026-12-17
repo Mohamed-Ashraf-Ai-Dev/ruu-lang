@@ -397,7 +397,7 @@ jobs:
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/stddiff.tap"
 
   test-lanes:
-    name: test lane ${{ matrix.lane }} of 4 (node ${{ matrix.node }})
+    name: test lane ${{ matrix.lane }} of 2 (node ${{ matrix.node }})
     # No event gate. This job was workflow_dispatch-and-schedule only, so a pull_request run skipped
     # it and reported green: on 47988704530 the job is completed/skipped while the PR read as
     # successful. test:rest is the only lane that runs tests/shape_split.test.js, tests/arabic_hb.test.js
@@ -425,20 +425,10 @@ jobs:
         # node 20 does not; node 20 is end-of-life, and six tests that cannot run there are
         # worse than an honest single-version matrix. The local battery runs node 22 too.
         node: [22]
-        # FOUR LANES, one per runner, and the number is arithmetic rather than taste. The split is
-        # computed from measured per-file cost, never written here: tools/test-lanes.mjs partitions the
-        # pool and `test` below checks the union. Measured on run 49729740064 (job 153192748123 and
-        # 153192748206 at 36568a0e): 149.8 min of test time in the pool, 74.9 min per lane at two
-        # lanes, and a fixed per-lane cost of 4.4 min (checkout, zig, the vendor archives at 3.4 min,
-        # the shim, the cold-cache row) that does not shrink when the work is divided. So the wall
-        # clock is 4.4 + 149.8/N: 79.3 min at N=2, 41.9 at N=4, 29.4 at N=6, 23.1 at N=8.
-        # Four is where the plan is still honest. 139 of the 622 files have no measured weight and are
-        # charged a 20 s guess, which is 46 min of the total; at four lanes that guess can skew a lane
-        # by about 11 min on a 42 min lane, and at six it is 15 min on a 29 min lane. Measure the 139
-        # and the next honest step is six. The hard floor is the largest single file,
-        # tests/conformance-sweep.test.js at 623 s (10.4 min), which no sharding can divide.
-        # Wider is this list plus the same number in every --lanes call below and in the union --check.
-        lane: [0, 1, 2, 3]
+        # Two lanes, one per runner. The split is computed from measured per-file cost, never written
+        # here: tools/test-lanes.mjs partitions the pool and `test` below checks the union. Sharding
+        # wider is this list plus the same number in the two --lanes calls in the steps below.
+        lane: [0, 1]
     steps:
       - uses: actions/checkout@v4
 
@@ -515,10 +505,15 @@ jobs:
       # metrics against HarfBuzz on the CJK collection, and the sysfont chain tests open it. They
       # are distribution files, not repo files, so a runner has to install them or those tests
       # skip - and a test that only runs on a machine with the fonts is a test that runs nowhere.
-      # One home for this: .github/actions/reference-fonts installs the faces AND asserts they are
-      # there, so a lane can never skip the suites that open them and still report green.
       - name: Install the reference fonts
-        uses: ./.github/actions/reference-fonts
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-dejavu-core fonts-noto-cjk
+          mkdir -p /tmp/realfont
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /tmp/realfont/DejaVuSans.ttf
+          cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /tmp/realfont/NotoSansCJK-Regular.ttc
+          ls -l /tmp/realfont
 
       # The llvm backend links vendored C archives for net::/TLS, img::, sql::, text:: and the
       # APK toolchain. They are not committed (they are large and target-specific), so a runner
@@ -683,14 +678,14 @@ jobs:
         id: lane
         run: |
           set -euo pipefail
-          node tools/test-lanes.mjs --lanes 4 --lane ${{ matrix.lane }} --list > "$RUNNER_TEMP/lane.files"
-          node tools/test-lanes.mjs --lanes 4 --summary
+          node tools/test-lanes.mjs --lanes 2 --lane ${{ matrix.lane }} --list > "$RUNNER_TEMP/lane.files"
+          node tools/test-lanes.mjs --lanes 2 --summary
           echo "lane ${{ matrix.lane }}: $(wc -l < "$RUNNER_TEMP/lane.files") files"
 
       # The lanes run at the same time on separate runners, and this is the step whose wall clock the
       # run costs. The wasm files are in the pool, not in a lane of their own, so the partition can put
       # a wasm file beside a cheap one instead of leaving one lane with four times the work.
-      - name: Test (lane ${{ matrix.lane }} of 4)
+      - name: Test (lane ${{ matrix.lane }} of 2)
         id: tests
         # Not continue-on-error. It was, and a lane whose tests failed reported this step's BADGE as
         # success while its outcome was failure: two states about one fact in one job, and the badge
@@ -704,28 +699,14 @@ jobs:
         run: |
           set -o pipefail
           mapfile -t lane_files < "$RUNNER_TEMP/lane.files"
-          t0=$(date +%s)
-          # The status is carried out of the pipeline and re-raised at the end: the prints below would
-          # otherwise become this step's status, and a lane whose tests failed would then report its
-          # badge as success - the defect this file already carries two notes about.
-          rc=0
-          node tests/run-tests.mjs "${lane_files[@]}" -- --test-reporter=tap 2>&1 | tee "$RUNNER_TEMP/lane.tap" || rc=$?
-          t1=$(date +%s)
-          # PREDICTED AGAINST ACTUAL, every run. The plan is arithmetic over measured per-file seconds
-          # plus a 20 s guess for every file the weights table has not measured, so a lane that comes
-          # in well over its prediction is the PLAN drifting rather than the machine: on 49729740064
-          # lane 0 was predicted 74.9 min and took 88. Printing both puts that in the log instead of in
-          # an investigation.
-          pred=$(node tools/test-lanes.mjs --lanes 4 --summary | awk -v l='${{ matrix.lane }}' -F'|' '{gsub(/ /,"",$2); if ($2==l) {v=$4; gsub(/[^0-9.]/,"",v); if (v!="") print v}}' | head -1)
-          echo "lane ${{ matrix.lane }}: predicted ${pred:-unknown} min, actual $(( (t1 - t0) / 60 )) min ($(( t1 - t0 )) s)"
-          exit $rc
+          node tests/run-tests.mjs "${lane_files[@]}" -- --test-reporter=tap 2>&1 | tee "$RUNNER_TEMP/lane.tap"
 
       # This lane's own pass and fail counts, read from its own TAP. A lane is never described by a
       # number another lane produced, and the record carries the file list it actually ran.
       - name: This lane's counts
         if: always()
         run: |
-          node tools/test-lanes.mjs --lanes 4 --lane ${{ matrix.lane }} \
+          node tools/test-lanes.mjs --lanes 2 --lane ${{ matrix.lane }} \
             --counts "$RUNNER_TEMP/lane.tap" --files "$RUNNER_TEMP/lane.files" \
             --out "$RUNNER_TEMP/lane.json"
 
@@ -741,16 +722,11 @@ jobs:
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/lane.tap"
 
       # The release's leak floor stays on one lane: it takes 0.1 minutes, and moving it into `test`
-      # would give the gate job a toolchain it otherwise does not need. n is a LOAD POINT, not a
-      # coverage claim. 20,000 stays wrong because the same tool exits 1 on page noise alone at that
-      # n, and 1,000,000 became too high: the exact counter's pair then tops out at 2,000,000, where
-      # stringarg - a declared leak with no n of its own, so it runs at the run's n - sits at load
-      # 0.954, one leak-step from saturation, and a saturated read is a refusal rather than a
-      # measurement. 500,000 keeps the pair exact at 500k against 1M with its top at 0.477. Same
-      # reasoning as the nightly leg, and no row's own n is touched.
+      # would give the gate job a toolchain it otherwise does not need. n stays pinned at 1,000,000 for
+      # the reason the old single-job step gave: at 20,000 the same tool exits 1 on page noise alone.
       - name: Leak shapes (native, exact, n pinned)
         if: matrix.lane == 0
-        run: node tools/leak-check.mjs --backend=llvm --n=500000
+        run: node tools/leak-check.mjs --backend=llvm --n=1000000
 
       - name: Upload this lane's record
         if: always()
@@ -791,19 +767,13 @@ jobs:
                 echo "::error::lane ${{ matrix.lane }} $name did not pass (outcome: $outcome)"; bad=1
                 # Name the file and the assertion. A red that says only "lane 1" gets re-litigated
                 # every time it happens; the TAP already carries both, so quote it.
-                #
-                # `awk 'NR<=20'`, not `head -20`. head exits after twenty lines, grep then gets EPIPE
-                # and dies of SIGPIPE, and under pipefail that 141 becomes the step's exit status: on a
-                # lane with more than about 64 KiB of failures the step dies instead of printing them,
-                # and the list is lost exactly when it is needed. awk reads to EOF and prints twenty, so
-                # the producer never sees a closed pipe and the step keeps its real status.
                 if [ "$name" = "tests" ] && [ -f "$RUNNER_TEMP/lane.tap" ]; then
                   while IFS= read -r f; do
                     [ -n "$f" ] && echo "::error::lane ${{ matrix.lane }}: $f"
-                  done <<< "$(grep -aE '^not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^not ok [0-9]+ - //' | awk 'NR<=20')"
+                  done <<< "$(grep -aE '^not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^not ok [0-9]+ - //' | head -20)"
                   while IFS= read -r a; do
                     [ -n "$a" ] && echo "::error::lane ${{ matrix.lane }} assertion: $a"
-                  done <<< "$(grep -aE '^ +not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^ +not ok [0-9]+ - //' | awk 'NR<=20')"
+                  done <<< "$(grep -aE '^ +not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^ +not ok [0-9]+ - //' | head -20)"
                 fi ;;
             esac
           done
@@ -1032,7 +1002,7 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3, std-differential, site]
+    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3, std-differential, conformance, smoke, bridge, package, android-tests, android-examples, game-bench-apk, docs-suite, arabic-gate, site]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1063,79 +1033,60 @@ jobs:
         run: |
           set -uo pipefail
           ls -lR "$RUNNER_TEMP/lanes" || true
-          node tools/test-lanes.mjs --lanes 4 --check --records "$RUNNER_TEMP/lanes"
+          node tools/test-lanes.mjs --lanes 2 --check --records "$RUNNER_TEMP/lanes"
 
       - name: Gate
         if: always()
         run: |
           set -uo pipefail
-          lanes='${{ needs['test-lanes'].result }}'
-          lint='${{ needs['workflows'].result }}'
-          leaks='${{ needs['leak-gate'].result }}'
           union='${{ steps.union.outcome }}'
-          kit='${{ needs['kitfont-device'].result }}'
-          phys='${{ needs['physlab'].result }}'
-          sdl='${{ needs['sdl3'].result }}'
-          stddiff='${{ needs['std-differential'].result }}'
-          site='${{ needs['site'].result }}'
+          # ONE ROW PER JOB THIS GATE READS, and the loop below is the whole rule: a row whose result
+          # is not `success` is a red line that names the job. Adding a job is a row here and an entry
+          # in `needs`; tests/ci_gate_needs.test.js fails if a job that runs on a pull_request is in
+          # neither this table nor its EXEMPT list, so a lane cannot be added to the PR path and left
+          # unread the way std-differential and conformance were.
+          rows="
+            test-lanes|test lane jobs|${{ needs['test-lanes'].result }}
+            workflows|workflow lint|${{ needs['workflows'].result }}
+            leak-gate|leak gate|${{ needs['leak-gate'].result }}
+            kitfont-device|kitfont device artifact|${{ needs['kitfont-device'].result }}
+            physlab|physlab example|${{ needs['physlab'].result }}
+            sdl3|sdl3 archive|${{ needs['sdl3'].result }}
+            std-differential|std differential|${{ needs['std-differential'].result }}
+            conformance|conformance|${{ needs['conformance'].result }}
+            smoke|smoke|${{ needs['smoke'].result }}
+            bridge|bridge harness|${{ needs['bridge'].result }}
+            package|pack and install from the tarball|${{ needs['package'].result }}
+            android-tests|android surface|${{ needs['android-tests'].result }}
+            android-examples|every example compiles for android|${{ needs['android-examples'].result }}
+            game-bench-apk|game bench debug APK|${{ needs['game-bench-apk'].result }}
+            docs-suite|docs examples and reference|${{ needs['docs-suite'].result }}
+            arabic-gate|arabic positioning against the font|${{ needs['arabic-gate'].result }}
+            site|site build and links|${{ needs['site'].result }}
+          "
           {
             echo "| what | outcome |"
             echo "| --- | --- |"
-            echo "| lane jobs | $lanes |"
-            echo "| workflow lint | $lint |"
-            echo "| leak gate | $leaks |"
+            while IFS='|' read -r id label result; do
+              id="${id// /}"
+              [ -z "$id" ] && continue
+              echo "| $label | $result |"
+            done <<< "$rows"
             echo "| lane union check | $union |"
-            echo "| kitfont device artifact | $kit |"
-            echo "| physlab example | $phys |"
-            echo "| sdl3 archive | $sdl |"
-            echo "| std differential | $stddiff |"
-            echo "| site suite | $site |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl stddiff=$stddiff site=$site"
           bad=0
-          if [ "$lanes" != success ]; then
-            echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
-            bad=1
-          fi
-          if [ "$lint" != success ]; then
-            echo "::error::the workflow lint job did not succeed (needs.workflows = $lint), so this is not a pass"
-            bad=1
-          fi
-          if [ "$leaks" != success ]; then
-            echo "::error::the leak gate did not succeed (needs.leak-gate = $leaks), so this is not a pass"
-            bad=1
-          fi
+          while IFS='|' read -r id label result; do
+            id="${id// /}"
+            [ -z "$id" ] && continue
+            echo "$id=$result"
+            if [ "$result" != success ]; then
+              echo "::error::the $label job did not succeed (needs.$id = $result), so this is not a pass"
+              bad=1
+            fi
+          done <<< "$rows"
+          # The union check is a step outcome, not a job result, so it is not in the table.
           if [ "$union" != success ]; then
             echo "::error::the lane union check did not pass; the step above names what it found"
-            bad=1
-          fi
-          if [ "$kit" != success ]; then
-            echo "::error::the kitfont device artifact job did not succeed (needs.kitfont-device = $kit), so this is not a pass"
-            bad=1
-          fi
-          if [ "$phys" != success ]; then
-            echo "::error::the physlab example job did not succeed (needs.physlab = $phys), so this is not a pass"
-            bad=1
-          fi
-          if [ "$sdl" != success ]; then
-            echo "::error::the sdl3 archive job did not succeed (needs.sdl3 = $sdl), so this is not a pass"
-            bad=1
-          fi
-          # The std differential is in this gate because nothing read it for as long as it existed.
-          # A skipped slice is red here like a failed one: the lane running on every event is what
-          # makes that rule safe, and a skip then means something cancelled it, not that this event
-          # is exempt.
-          if [ "$stddiff" != success ]; then
-            echo "::error::the std differential did not succeed (needs.std-differential = $stddiff), so this is not a pass"
-            bad=1
-          fi
-          # The site suite is in this gate for the same reason the std differential is: nothing ran
-          # it. It was gated to workflow_dispatch, schedule and tags, and it was not in this needs
-          # list, so tests/site/*.test.js - selector, reactive, routing, prerender, wasm boot and the
-          # fake DOM, twelve files - had a gate that never fired on a pull request or a push. The
-          # measured cost is 52 s of suite (34 tests), against lanes that run 55 to 91 minutes.
-          if [ "$site" != success ]; then
-            echo "::error::the site suite did not succeed (needs.site = $site), so this is not a pass"
             bad=1
           fi
           exit $bad
@@ -1205,7 +1156,11 @@ jobs:
 
   conformance:
     name: conformance (node 22)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
+    # NO EVENT GATE, for the same reason the std differential has none: a job the verdict gate reads
+    # has to run wherever that gate runs. It was dispatch, schedule and tag only, so 693 conformance
+    # cases were measured on main or by hand and a pull_request could go green over a tree they would
+    # have failed. It costs about 16 minutes against the test lanes' hour, so it does not lengthen a
+    # PR - measured on run 49112358792, not estimated.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -2380,8 +2335,7 @@ jobs:
   #
   # TWO JOBS, at the counts the reader is valid at rather than the counts that fit in a second.
   #   leak gate             every event           --backend=llvm --n=100000      4 s here
-  #   leak gate [nightly]   nightly and dispatch  llvm at n = 500000, so the exact counter's pair is
-  #                                               500k against 1M (the verdict, can go red),
+  #   leak gate [nightly]   nightly and dispatch  llvm at n = 1000000 (the verdict, can go red),
   #                                               js and wasm at the same n (NOT GATED, information)
   # They are two jobs and not two steps in one because the job name is what the checks list on a
   # commit shows: one job named `leak gate` that runs a 100,000 leg on a pull request and a
@@ -2494,23 +2448,10 @@ jobs:
           fi
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
-      # THE PAIR MOVED FROM 1M/2M TO 500k/1M FOR HEADROOM, NOT BECAUSE ANYTHING WAS MEASURED WRONG.
-      # The counter's side table is 2^21 = 2,097,152 blocks and it refuses loudly when it fills
-      # (leak-check.mjs turns a saturated or truncated read into "COUNTER SATURATED ... every number
-      # here is void"), so a full table was never a silent green. What was tight is capacity, and the
-      # row that uses it is stringarg: it is a declared leak with no n of its own, so it runs at the
-      # run's n, and its live set is about one block per iteration - 1,000,000 at the bottom of the
-      # pair and 2,000,000 at the top, i.e. load 0.954 at n = 2,000,000, and outright saturation at
-      # n = 4,000,000. Every other leak row is pinned to its own n by leak-check.mjs (rowN =
-      # min(run n, row n): structstring 100k, the five holder rows 200k), and the freed rows hold a
-      # handful of blocks at any n, so stringarg is the one that decides this pair. At 500k against
-      # 1M its top of pair is 0.477 - a factor of two of headroom, the same slope resolution, and a
-      # leak over 500k to 1M is as real as one over 1M to 2M. The peak-RSS leg has no table and stays
-      # where it was, at the n where its page noise is smallest.
-      - name: "Leak check, nightly: llvm at n = 500,000, pair 500k/1M (the verdict)"
+      - name: "Leak check, nightly: llvm at n = 1,000,000 (the verdict)"
         env:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
-        run: node tools/leak-gate.mjs --backend=llvm --n=500000 --log "$RUNNER_TEMP/leak-nightly-llvm.json"
+        run: node tools/leak-gate.mjs --backend=llvm --n=1000000 --log "$RUNNER_TEMP/leak-nightly-llvm.json"
 
       - name: "Leak check, nightly: js at n = 1,000,000 (NOT GATED)"
         env:

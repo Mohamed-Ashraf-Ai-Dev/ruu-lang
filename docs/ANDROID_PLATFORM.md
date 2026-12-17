@@ -1202,6 +1202,27 @@ correctly in a dump and is ignored on the device.
 | `android:largeHeap` | not written unless asked | `--large-heap`, or `"largeHeap": true`. |
 | `android:windowSoftInputMode` | not written unless asked | `--soft-input=<mode>` takes the platform's numeric value (`0x10` is `adjustResize`), or `"windowSoftInputMode": 16` in `ruu.json`. |
 
+### Two limits of the APK format itself, with their numbers
+
+**Nothing in the APK is compressed.** Every one of the 13 entries in the dictionary APK
+(26,790,048 bytes) is `method 0`. Measured at `-9`, the same entries would be about 10.1 MB:
+`definitions.ndjson` 21,253,652 -> 7,827,768 (2.72x), `dictionary.json` 2,070,710 -> 648,212
+(3.19x), the two `libprogram.so` 2.38x and 2.21x, `classes.dex` 2.20x, the two DejaVu faces 1.80x
+and 1.76x. This is a default nobody revisited, not a decision, and it is recorded in
+`compiler/backend/apk/zip.js`'s own header with the same numbers. It is not a one-line change: a
+deflated entry cannot be seeked, so any data file an app reads in byte ranges has to stay stored,
+and the writer cannot tell which those are - the app has to say. Until then the format's cost is
+understood and not paid.
+
+**There is no per-ABI APK.** `ruu build android` takes no `--abi` flag - the usage line in
+`bin/ruu.js` lists every flag it takes - so both `lib/arm64-v8a/libprogram.so` and
+`lib/x86_64/libprogram.so` ship in every APK: 2,463,632 bytes of the 26,790,048, the same program
+built twice. A missing library for one ABI is tolerated with a log line rather than failing the
+build, which is how an arm64-only APK still comes out of a tree with a broken x86_64 toolchain. The
+route to per-device delivery that already exists is the AAB: bundletool splits by ABI when it turns
+the bundle into APKs. A one-ABI APK would be a new flag plus its own signing pass for about 1.2 MB,
+and it is not work anyone has asked for.
+
 The build adds `android.permission.INTERNET` by itself when the program reaches the network by
 name (`net::...`, `android::http_get`/`http_post`), so `--permission=android.permission.INTERNET`
 is only needed when the network is enabled without a call the scan can see.
