@@ -9669,8 +9669,18 @@ FnGen.prototype.expr = function (e) {
 
 // A Vec read from a place that stays alive (an element, a field, a dereference) is marked, so the
 // consumers that copy values (maybeClone, return) copy it instead of sharing the block.
+// A string or a Vec is not an aggregate by isAggType, and both OWN a block, so a read of one from a
+// place that stays alive is the same hazard as a struct read: the source keeps its block. Marking them
+// here is what makes maybeClone copy them; leaving them out handed back the source's own pointer.
+function isBlockOwnerTy(t) {
+  if (!t) return false;
+  if (isVecTy(t)) return true;
+  const n = String(typeName(t) ?? t.name ?? '');
+  return n === 'string' || n === 'bytes';
+}
+
 function placeRead(v) {
-  if (!v.ty || !isAggType(v.ty)) return v;
+  if (!v.ty || (!isAggType(v.ty) && !isBlockOwnerTy(v.ty))) return v;
   const c = new V(v.lty, v.text, v.ruuTy, v.ty);
   c.aliased = true;
   return c;
@@ -9691,6 +9701,14 @@ FnGen.prototype.maybeClone = function (v) {
     if (!v.aliased) return v;
     const r = this.reg();
     this.ins(`  ${r} = call ptr @${this.g.at(this.curStmt, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
+    return new V('ptr', r, v.ruuTy, v.ty);
+  }
+  if (isBlockOwnerTy(v.ty) && !isVecTy(v.ty)) {
+    // A string read out of a place that stays alive: the source keeps its block, so the consumer gets
+    // its own. Without this the consumer held the source's characters and neither end freed them.
+    if (!v.aliased) return v;
+    const r = this.reg();
+    this.ins(`  ${r} = call ptr @ruu_rt_str_dup(ptr ${v.text})`);
     return new V('ptr', r, v.ruuTy, v.ty);
   }
   if (v.ty && v.ty.k === 'dyn') return this.dynClone(v); // a trait object copies its payload through the vtable
