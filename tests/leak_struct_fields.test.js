@@ -121,14 +121,28 @@ test('a struct field built by the callee costs what the record says per iteratio
     // The same call with a string field: no rule frees a string field, so this stays at the
     // documented 2.00 / 48.00. It is here so a change to the string rule has a row that moves.
     keep_return_str: { blocks: 2, bytes: 48 },
-    // A Vec of structs whose element has a nested owned field. The element walk frees the outer Vec's
-    // block and not what the element owns, so the row is 4.00 blocks / 112.00 B per element with the
-    // element's inner Vec holding two entries, and 3.00 / 48.00 with it empty: the block count
-    // follows the element's own buffer, which is how we know the counter sees the element's storage
-    // and not a constant. The assertion is equality in both directions on purpose - if this ever
-    // reads 0.00 the leak was fixed, and the row has to be replaced with the reason rather than
-    // quietly deleted.
-    vec_nested_owned: { blocks: 4, bytes: 112 },
+    // A Vec of structs whose element has a nested owned field. THIS ROW WAS A LEAK AND IS NOW ZERO:
+    // it read 4.00 blocks / 112.00 B per element with the element's inner Vec holding two entries
+    // (3.00 / 48.00 with it empty), because the element walk freed the outer Vec's block and not
+    // what the element owned. The const that describes the walk was two words - offset and kind -
+    // and could not say "a Vec inside the block"; the commit that took it to three words, with kind
+    // 3 for exactly that case, is the one that moved this row to zero. It is kept at zero rather
+    // than deleted so the shape stays measured: if a later change stops walking into the nested
+    // Vec, this row goes red instead of quietly disappearing.
+    vec_nested_owned: { blocks: 0, bytes: 0 },
+    // A string field a LOCAL STRUCT filled after it was built, with a value the body built
+    // (`l.text = to_string(i)`). THIS ROW WAS A LEAK AND IS NOW ZERO: it read 1.00 block / 5.00 B per
+    // iteration on this chain and on main 698d0217, because the field free list comes from the value
+    // the struct was BUILT with - a literal, which owns nothing - and the copy the assignment takes
+    // was then orphaned. The assignment proof already said the block fills that field; what it could
+    // not say was whether the fill runs before every exit, so the string free was skipped on every
+    // exit path. It says it now (fillsFieldBeforeEveryExit), and the row is zero. The control below
+    // keeps it honest.
+    field_string_assigned_runtime: { blocks: 0, bytes: 0 },
+    // THE CONTROL for the row above: the same shape with a return the block can reach BEFORE the
+    // assignment. Freeing here would free the literal's static bytes, so this row must stay at
+    // 1.00 / 5.00 and a change that makes it zero is a crash waiting for a program to hit that path.
+    field_string_assigned_after_exit: { blocks: 1, bytes: 5 },
     // The same shape with a string field built at runtime: the element's string buffer, which the
     // element walk does not free. Whether the element or the local owns that buffer is the ownership
     // question share.ruu keeps open, so this is a pin and not a target.

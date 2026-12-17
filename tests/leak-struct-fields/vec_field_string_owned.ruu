@@ -1,0 +1,23 @@
+struct P { name: string, n: int64, }
+struct W { v: Vec<P>, }
+fn main() {
+  let args = os::args();
+  match string::parse_int(args[0]) {
+    Ok(kk) => {
+      var w = W { v: Vec::new() };
+      var sink: int64 = 0;
+      var r: int64 = 0;
+      let rounds = kk as int64;
+      while r < rounds {
+        var nv: Vec<P> = Vec::new();
+        var k: int64 = 0;
+        while k < 50 { nv.push(P { name: to_string(r) + "-" + to_string(k), n: k }); k += 1; }
+        w.v = nv;
+        sink = sink + w.v.len() as int64;
+        r += 1;
+      }
+      print("overwrote a Vec of owning structs " + to_string(rounds) + " times, len " + to_string(sink));
+    }
+    Err(_) => { print("bad n"); }
+  }
+}

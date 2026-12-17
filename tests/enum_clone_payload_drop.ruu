@@ -1,0 +1,17 @@
+// Both sides of a clone, each dropped: x is cloned into y and never read again, y is read once.
+// The clone copies the payload, so two blocks exist and both must be freed.
+enum V { A(string), B(int32) }
+fn main() -> Result<()> {
+  let a = os::args(); let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0; var acc: int32 = 0;
+  while i < n {
+    {
+      let x = V::A(to_string(i) + "-text");
+      let y = x;
+      match y { V::A(s) => { acc += len(s) as int32; }, V::B(k) => { acc += k; } }
+    }
+    i = i + 1;
+  }
+  print("done enumclone2 {n} {acc}");
+  return core::ok(());
+}

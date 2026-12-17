@@ -1,0 +1,19 @@
+// A string field a LOCAL STRUCT fills after it was built, with a value this body built. The field
+// owns that block (the assignment takes its own copy), so the aggregate's drop must free it: the
+// free list is computed from the value the struct was BUILT with, and "a" is a literal, so before
+// this row the copy was made and then orphaned - 1.00 block / 5.00 B per iteration.
+struct L { text: string, n: int64 }
+fn one(i: int64) -> int64 {
+  var l: L = L { text: "a", n: 0 };
+  l.text = to_string(i);
+  let got = len(l.text) as int64;
+  if got == 0 { print("never"); }
+  return got;
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 2000 { acc = acc + one(i); i = i + 1; }
+  print("acc " + to_string(acc));
+  return core::ok(());
+}
