@@ -44,6 +44,15 @@ and a Vec push put the box somewhere a local does not own, and they need their o
 pinned at their before numbers so whoever writes those rules sees these rows move. A row moves in the
 commit that moves it, and that commit says which row moved, from what to what, and on which fixture.
 
+## The payload a variant owns
+
+A box is not the whole value: a variant whose payload is a block owns that block, so the drop frees the
+payload and then the box. `payload_string.ruu` is that shape - `let e: E = E::A(to_string(i))` in a loop -
+and it read 1.00 block / 5.00 B per iteration with the box already freed; the 5 bytes are the string's
+characters, which is how the payload is told apart from the box. With the payload drop it is flat at 7
+blocks / 4,226 B at both sizes, and the row asserts the program's own answer (`acc 6890` at n=2000,
+`acc 14890` at n=4000) because a free that reads best can be the one that corrupts.
+
 ## The two sites
 
 **The construction.** `%t57 = call ptr @ruu_rt_alloc(i64 16)`, then the tag store and the payload
