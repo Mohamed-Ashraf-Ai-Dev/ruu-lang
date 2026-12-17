@@ -1,6 +1,6 @@
 name: arabic device stage
 
-# One stage of tools/emu.sh, on a real emulator, on every pull request: the Arabic example's shaped
+# One stage of tools/emu.sh, on a real emulator, after CI on the same head: the Arabic example's shaped
 # text against its bitmap, and the two control cases that prove the reader can fail.
 #
 # Why this is its own job rather than part of android-emulator.yml: the whole emulator run costs
@@ -26,19 +26,47 @@ name: arabic device stage
 # is the tree. A job that reports both as "failed" teaches everyone that its red is weather, so the
 # boot step and the stage step print different sentences and only the boot is retried (once).
 
+# THE LANES GET THE RUNNER POOL FIRST, AND THIS IS THE FILE THAT USED TO TAKE IT FROM THEM.
+# A push used to create three runs at once - CI, this, and android-startup - and the four test lanes
+# then queued behind two emulator boots. Measured on main's push run 50044472738 at 4f6e0a24, from
+# each lane job's own timestamps: the lanes started at 12:03, 12:17, 12:26 and 12:54, a 52-minute
+# stagger, and the run took 88 minutes (12:03:04 -> 13:31:14) for about 44 minutes of work. The
+# comparison that proves the cause is run 50085951647, where this workflow and android-startup had
+# already completed before the lanes were allocated: the same four lanes started at 15:15:46,
+# 15:15:46, 15:15:46 and 15:15:50 - within four seconds of each other.
+#
+# So this stage now starts when CI COMPLETES rather than when the push arrives. NOTHING WAITS ON IT:
+# "arabic device stage" is not in main's required-status-check list (the nine required contexts are
+# smoke (node 22), bridge harness (jvm), pack and install from the tarball, android surface (push),
+# every example compiles for android, game bench debug APK from this head, docs examples and
+# reference, arabic positioning against the font, and test (node 22)). A device result therefore
+# arrives later than it used to, and the only thing that arrives later is a result nobody blocked on.
+#
+# WHY workflow_run AND NOT A SHARED CONCURRENCY GROUP: a concurrency group does serialise two
+# workflows with the same group name, but it orders them by QUEUE TIME, not by priority. All three
+# runs are created within seconds of a push, so whichever reaches the group first takes the slot -
+# and that can be an emulator, leaving the lanes behind it. That turns a guarantee into a coin flip.
+# WHY NOT AS JOBS INSIDE ci.yml: that would keep the check on the pull request head, which this does
+# not, but it means moving two workflows' steps, permissions and caches into one file, and the risk
+# of that edit is larger than the value of the check association for a job that is not required.
+#
+# THE COST, NAMED RATHER THAN DISCOVERED LATER: a workflow_run run is associated with the default
+# branch, not with the pull request head, so this stage's result no longer appears in the pull
+# request's check list. It is visible in the Actions tab against the head sha it measured, and the
+# job prints that sha in its summary so the two can be tied together by eye.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-  # A merge queue creates a merge_group event and runs the same jobs against the merged result,
-  # so the branch that lands is the branch that was tested without anybody re-cutting by hand. It is
-  # inert until branch protection's merge queue is switched on: an event nothing fires cannot run.
-  merge_group:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: arabic-device-${{ github.event_name }}-${{ github.ref }}
+  # Keyed on the head this run measures, not on the event: a workflow_run for a newer head is a
+  # different group and must not cancel the run for the head it is measuring.
+  group: arabic-device-${{ github.event.workflow_run.head_sha || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -52,12 +80,19 @@ jobs:
   # display name - which is what a required status check matches - keeps the spaces.
   arabic-device-stage:
     name: arabic device stage
+    # A red CI run means the head is broken. Booting an emulator to measure a broken head spends a
+    # runner to tell nobody anything, so the stage waits for a green CI run - and a dispatch always
+    # runs, because a person asking for it is the reason it exists.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     # A hung emulator fails in minutes instead of burning the default. If a run needs more than
     # this, that is a finding about the stage, not a reason to raise the number.
     timeout-minutes: 8
     steps:
+      # The head CI just measured, not the default branch this workflow file lives on.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
 
       - uses: actions/setup-node@v4
         with:
