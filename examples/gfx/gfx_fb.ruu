@@ -29,6 +29,9 @@
 pub struct Canvas {
   pub w: int32,
   pub h: int32,
+  // The surface this canvas draws into, from the wasm framebuffer's table. 0 means geometry only:
+  // a canvas with a clip and no pixels behind it (surface_probe).
+  pub fb: int32,
   pub cx0: int32,
   pub cy0: int32,
   pub cx1: int32,
@@ -129,9 +132,15 @@ pub fn blend(dst: uint32, src: uint32, cover: uint32) -> uint32 {
 
 pub fn new_canvas(w: int32, h: int32) -> Canvas {
   assert(w > 0 && h > 0 && w <= 8192 && h <= 8192);
-  wasm::fb_init(w, h);
+  // A canvas owns its surface. This call used to call wasm::fb_init, which re-made the ONE
+  // framebuffer in place: creating a canvas discarded the pixels of the canvas before it, and every
+  // later draw landed in the new one, so two canvases could not be live at once. It now asks the
+  // surface table for a new one and keeps its id, and every pixel call below selects that id first -
+  // the shape engine/gpu/gfx.llvm.ruu has had since the seam grew a surface table.
+  let id = wasm::fb_new(w, h);
+  wasm::fb_use(id);
   wasm::fb_fill(255);
-  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
+  return Canvas { w: w, h: h, fb: id, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
 // A canvas that is geometry only: a full clip and no framebuffer behind it. For code that needs the
@@ -139,18 +148,22 @@ pub fn new_canvas(w: int32, h: int32) -> Canvas {
 // The counterpart of gfx::surface_probe in the engine copy, and the constructor to reach for instead
 // of writing a Canvas literal, which has to name every field and breaks when one is added.
 pub fn surface_probe(w: int32, h: int32) -> Canvas {
-  return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
+  return Canvas { w: w, h: h, fb: 0, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
 // The pixel at (x, y); 0 outside the canvas.
 pub fn px_get(c: &Canvas, x: int32, y: int32) -> uint32 {
+  if c.fb == 0 { return 0; }
   if x < 0 || y < 0 || x >= c.w || y >= c.h { return 0; }
+  wasm::fb_use(c.fb);
   return wasm::fb_get(x, y) as uint32;
 }
 
 // Sets one pixel, inside the clip rectangle only.
 pub fn px_set(c: &mut Canvas, x: int32, y: int32, v: uint32) {
+  if c.fb == 0 { return; }
   if x < c.cx0 || y < c.cy0 || x >= c.cx1 || y >= c.cy1 { return; }
+  wasm::fb_use(c.fb);
   wasm::fb_set(x, y, v);
 }
 
@@ -160,7 +173,8 @@ pub fn px_fill_rect(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, 
   let b = imax(y0, c.cy0);
   let e = imin(x1, c.cx1);
   let f = imin(y1, c.cy1);
-  if e > a && f > b { wasm::fb_rect(a, b, e - a, f - b, v); }
+  if c.fb == 0 { return; }
+  if e > a && f > b { wasm::fb_use(c.fb); wasm::fb_rect(a, b, e - a, f - b, v); }
 }
 
 // ---- transforms ----
@@ -409,6 +423,8 @@ pub fn plot(c: &mut Canvas, x: int32, y: int32, color: uint32, cover: uint32) {
     cv = (cover * (clip_frac(c, x, y) as uint32) + 128) / 256;
     if cv == 0 { return; }
   }
+  if c.fb == 0 { return; }
+  wasm::fb_use(c.fb);
   wasm::fb_set(x, y, blend(wasm::fb_get(x, y) as uint32, color, cv));
 }
 
@@ -776,6 +792,8 @@ pub fn draw_text_centered(c: &mut Canvas, s: string, x: int32, y: int32, w: int3
 
 // A checksum of the whole buffer (position-sensitive, no overflow), for tests.
 pub fn checksum(c: &Canvas) -> uint64 {
+  if c.fb == 0 { return 1; }
+  wasm::fb_use(c.fb);
   var h: uint64 = 1;
   var y: int32 = 0;
   while y < c.h {
@@ -792,6 +810,7 @@ pub fn checksum(c: &Canvas) -> uint64 {
 // The buffer as an ASCII PPM (P3): look at it by converting to PNG.
 pub fn ppm(c: &Canvas) -> string {
   var rows: Vec<string> = Vec::new();
+  if c.fb != 0 { wasm::fb_use(c.fb); }
   rows.push("P3");
   rows.push("{c.w} {c.h}");
   rows.push("255");
