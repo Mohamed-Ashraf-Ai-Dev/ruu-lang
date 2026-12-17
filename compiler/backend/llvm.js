@@ -3605,6 +3605,13 @@ const STD_NATIVES = {
   'img::height': { c: 'ruu_std_img_height', args: ['i64'], ret: 'i64' },
   'img::px': { c: 'ruu_std_img_px', args: ['i64', 'i64', 'i64'], ret: 'i64' },
   'img::free': { c: 'ruu_std_img_free', args: ['i64'], ret: 'i64' },
+  // Writing an image back out: a decoded image becomes PNG or JPEG bytes, through
+  // stbi_write_*_to_func and a growing buffer, so the result is bytes (like zip::gzip) and no stdio
+  // is involved on any backend. The round trip - encode, decode with stb_image, compare the pixels -
+  // is what the test asserts, because an encoder that produces a file nothing can read is a pass
+  // that means nothing.
+  'img::encode_png': { c: 'ruu_std_img_encode_png', args: ['i64'], ret: 'ptr' },
+  'img::encode_jpg': { c: 'ruu_std_img_encode_jpg', args: ['i64', 'i64'], ret: 'ptr' },
   'img::blit': { c: 'ruu_std_img_blit', args: ['i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit_rect': { c: 'ruu_std_img_blit_rect', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit_rect_scaled': { c: 'ruu_std_img_blit_rect_scaled', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
@@ -4944,7 +4951,7 @@ function vendorDefines(target, ll, probe = vendorArchive) {
 // Vendored SQLite (sql:: database): one amalgamation, one archive per target in
 // compiler/backend/vendor/sqlite (build.sh). Linked only when the program names sql::, and a
 // target without its archive gets the build instruction here instead of a linker error. The
-// android archive is built freestanding against vendor/sqlite/shim (bionic declared by hand),
+// android archive is built freestanding against vendor/bionic/include (bionic declared by hand),
 // like the RUU_ANDROID block in the runtime below.
 const SQLITE_DIR = new URL('./vendor/sqlite/', import.meta.url);
 const SQLITE_INC = fileURLToPath(SQLITE_DIR);
@@ -5687,8 +5694,8 @@ export class Generator {
         this.cExterns.push(f);
         const prim = (n) => ({ k: 'prim', name: n });
         for (const n of [...f.extern.params, f.extern.ret]) if (typeof n === 'string' && n.startsWith('struct:')) this.cStructType(n.slice(7));
-        const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : prim(n) }));
-        this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : f.extern.ret === 'string' ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
+        const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n === 'bytes' || n === 'zstr' || n === 'out:i64' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n === 'zstr' ? { k: 'prim', name: 'string' } : n === 'out:i64' ? { k: 'ref', mut: true, inner: prim('int64') } : n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : prim(n) }));
+        this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : (f.extern.ret === 'string' || f.extern.ret === 'cstr' || f.extern.ret.startsWith('bytes:')) ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : f.extern.ret === 'cstr' ? { k: 'prim', name: 'string' } : f.extern.ret.startsWith('bytes:') ? { k: 'prim', name: 'bytes' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
         continue;
       }
       if (f.extern && !this.wasmExports) throw new UnsupportedByBackend('llvm', f, 'extern JS functions need a host: build with --backend=wasm (host imports) or --backend=js; the native llvm backend has none');
@@ -6084,6 +6091,8 @@ export class Generator {
       'declare i64 @ruu_rt_c_strlen(ptr)',
       'declare i1 @ruu_rt_c_bool(i64, ptr, i32, i32)',
       'declare ptr @ruu_rt_c_str(ptr, ptr, i32, i32)',
+      'declare ptr @ruu_rt_c_str_copy(ptr, ptr, i32, i32)',
+      'declare ptr @ruu_rt_c_bytes(ptr, i64, i32, ptr, i32, i32)',
       'declare ptr @ruu_rt_c_strn(ptr, i64, ptr, i32, i32)',
       'declare i1 @ruu_rt_c_bool_arg(i64, ptr, i32, i32)',
       'declare i1 @ruu_rt_c_bool_field(i64, ptr, i32, i32)',
@@ -7155,6 +7164,7 @@ class FnGen {
   // narrow ones) and widened again on return. A string goes as (pointer, byte length) with
   // no NUL needed; a bool is one byte and must come back 0 or 1.
   cCall(sig, e) {
+    this.outParams = [];
     const cw = (n) => (n === 'bool' ? 8 : /^u?int(\d+)$/.exec(n)?.[1] ? Number(/^u?int(\d+)$/.exec(n)[1]) : 0);
     const parts = [];
     sig.cabi.params.forEach((pn, i) => {
@@ -7207,7 +7217,56 @@ class FnGen {
         parts.push({ t: `%struct.ruu.${st.replace(/[^A-Za-z0-9_]/g, '_')}`, v: cur.replace(/^%struct.ruu.\S+ /, '') });
         return;
       }
+      if (pn === 'out:i64') {
+        // An out parameter: the C side writes through a pointer to the caller's own slot, so the
+        // argument must be a mutable local and the local must live in memory. There is no copy
+        // back to make - the local IS that slot - and the write is unconditional on the normal
+        // return path: a C function that does not write leaves the local as it was, and one that
+        // writes on an error path has already written.
+        const a = e.args[i];
+        const inner = a && a.type === 'Borrow' ? a.operand : a;
+        if (!inner || inner.type !== 'Path' || (inner.segments ?? []).length !== 1) {
+          // Name the shape, not a generic refusal: the first binding author to write
+          // `f(&mut s.field)` deserves to be told why that is not an out parameter yet.
+          const what = !inner ? 'that argument'
+            : inner.type === 'Field' ? 'a struct field'
+            : inner.type === 'Index' ? 'a Vec element'
+            : inner.type === 'Path' ? 'that path'
+            : 'that expression';
+          throw new UnsupportedByBackend('llvm', a ?? e, `an &int64 out parameter must be a mutable local, and ${what} is not one yet: only a local is wired to the C boundary in this commit, because a field or element lives inside a block the call itself can move, grow or free, and that aliasing question is a separate decision`);
+        }
+        const nm = inner.segments[0];
+        if (!this.scope.get(nm)) throw new UnsupportedByBackend('llvm', inner, `'${nm}' is not a local here, so C has nothing to write into`);
+        // The same local twice in one call is refused by name: two pointers into one slot mean the
+        // value that survives depends on the order C happens to write in, and Ruu does not define
+        // that order.
+        if (this.outParams.some((o) => o.name === nm)) throw new UnsupportedByBackend('llvm', inner, `the local '${nm}' is passed as an &int64 out parameter twice in one call: which value survives would depend on the order the C side writes in`);
+        const addr = this.place(inner).addr;
+        parts.push({ t: 'ptr', v: addr });
+        this.outParams.push({ i, name: nm, addr });
+        return;
+      }
       const v = this.expr(e.args[i]);
+      if (pn === 'zstr') {
+        // One NUL-terminated pointer and nothing else: the C side's own string shape. A Ruu string
+        // is already NUL-terminated and NUL-free, so the pointer it holds is the pointer C gets -
+        // no copy, no scan, and no second argument for a length the callee would not read.
+        parts.push({ t: 'ptr', v: v.text });
+        return;
+      }
+      if (pn === 'bytes') {
+        // A bytes parameter crosses exactly like a string one - pointer and byte length - but the
+        // length is the block's own, not a strlen: a payload with NUL bytes arrives whole. The
+        // block is [int64 length][bytes], so the pointer C sees is the data, not the header.
+        const dp = this.reg();
+        this.ins(`  ${dp} = getelementptr i8, ptr ${v.text}, i64 8`);
+        const blen = this.reg();
+        this.ins(`  ${blen} = load i64, ptr ${v.text}`);
+        let bl = 'i64', blv = blen;
+        if (this.g.ptr32) { blv = this.reg(); this.ins(`  ${blv} = trunc i64 ${blen} to i32`); bl = 'i32'; }
+        parts.push({ t: 'ptr', v: dp }, { t: bl, v: blv });
+        return;
+      }
       if (pn === 'string') {
         const len = this.reg();
         this.ins(`  ${len} = call i64 @ruu_rt_c_strlen(ptr ${v.text})`);
@@ -7259,6 +7318,31 @@ class FnGen {
       const t = this.reg();
       this.ins(`  ${t} = call ptr @ruu_rt_c_str(ptr ${r}, ptr ${this.loc(e.callee)})`);
       return fresh(new V('ptr', t, 'string', e.ty));
+    }
+    if (rn === 'cstr') {
+      // A borrowed string: the library owns the pointer, so Ruu copies the bytes into a string of
+      // its own and leaves the C pointer alone. Adopting it would free memory the library owns,
+      // which is what turned a one-line `-> string` declaration of sqlite3_libversion into
+      // "munmap_chunk(): invalid pointer" and exit 134.
+      this.ins(`  ${r} = call ptr @${this.g.cSym(sig.name)}(${args})`);
+      const t = this.reg();
+      this.ins(`  ${t} = call ptr @ruu_rt_c_str_copy(ptr ${r}, ptr ${this.loc(e.callee)})`);
+      return fresh(new V('ptr', t, 'string', e.ty));
+    }
+    if (rn.startsWith('bytes:')) {
+      // A buffer return with its length: the pointer comes back from C and the byte count comes
+      // from the out parameter the library wrote. The copy takes exactly that length, never
+      // strlen, so a payload full of NUL bytes crosses whole. A negative length, or a null
+      // pointer with a non-zero length, is a located trap before any block is built.
+      const [, lenIdx, own] = rn.split(':');
+      const op = (this.outParams ?? []).find((o) => o.i === Number(lenIdx));
+      if (!op) throw new UnsupportedByBackend('llvm', e, 'extern "C" return bytes(...) needs its length parameter to be an &int64 argument at this call');
+      this.ins(`  ${r} = call ptr @${this.g.cSym(sig.name)}(${args})`);
+      const len = this.reg();
+      this.ins(`  ${len} = load i64, ptr ${op.addr}`);
+      const t = this.reg();
+      this.ins(`  ${t} = call ptr @ruu_rt_c_bytes(ptr ${r}, i64 ${len}, i32 ${own === 'owned' ? 1 : 0}, ptr ${this.loc(e.callee)})`);
+      return fresh(new V('ptr', t, 'bytes', e.ty));
     }
     if (rn.startsWith('struct:')) {
       // A record result arrives in C layout: by value in the register class, through an sret
@@ -14206,6 +14290,25 @@ char* ruu_rt_c_str(char* p, const char* file, int32_t line, int32_t col) {
   }
   return p;
 }
+// A borrowed string return: the pointer belongs to the library (a static buffer, an interned
+// constant, a field of one of its records), so Ruu copies the bytes into a block of its own and
+// never frees the C pointer. Same bounded terminator search and the same traps as the owned path:
+// a null pointer and a buffer with no NUL inside the cap are located errors, not reads.
+char* ruu_rt_c_str_copy(const char* p, const char* file, int32_t line, int32_t col) {
+  if (!p) ruu_rt_trap(file, line, col, "extern", "a C function returned a null string pointer");
+  int64_t cap = ruu_c_str_cap();
+  int64_t i = 0;
+  while (i < cap && p[i]) i++;
+  if (i == cap) {
+    static RUU_TLS char mbuf[160];
+    snprintf(mbuf, sizeof mbuf, "a C function returned a string with no NUL terminator within the cap (%lld bytes; set RUU_C_STRLEN_CAP to raise it)", (long long)cap);
+    ruu_rt_trap(file, line, col, "extern", mbuf);
+  }
+  char* d = (char*)ruu_rt_alloc(i + 1);
+  memcpy(d, p, (size_t)i);
+  d[i] = 0;
+  return d;
+}
 RUU_TLS int ruu_call_depth = 0;
 void ruu_rt_enter_call(const char* file, int32_t line, int32_t col) {
   if (ruu_call_depth >= 10000 || (ruu_stack_limit && (uintptr_t)__builtin_frame_address(0) < ruu_stack_limit))
@@ -16747,6 +16850,23 @@ int64_t ruu_std_str_hash(const char* s, int64_t seed) {
   return (int64_t)h;
 }
 static char* bin_from(const unsigned char* d, int64_t n) { char* b = crypto_block(n); if (n) memcpy(b + 8, d, (size_t)n); b[8 + n] = 0; return b; }
+// A C buffer return with its length: the pointer and the count the library wrote through the out
+// parameter become a Ruu bytes block. The copy is exactly n bytes, never strlen, so a payload full
+// of NULs crosses whole. A negative length is a defined trap naming the call rather than a cast to
+// a huge size, and a null pointer with a non-zero length is a library bug Ruu names instead of
+// reading address zero. A null with length 0 is a legitimate empty result, and an owned one is
+// still freed (free of null is fine).
+char* ruu_rt_c_bytes(char* p, int64_t n, int32_t owned, const char* file, int32_t line, int32_t col) {
+  if (n < 0) {
+    static RUU_TLS char mbuf[160];
+    snprintf(mbuf, sizeof mbuf, "a C function returned a negative length (%lld)", (long long)n);
+    ruu_rt_trap(file, line, col, "extern", mbuf);
+  }
+  if (!p && n > 0) ruu_rt_trap(file, line, col, "extern", "a C function returned a null pointer with a non-zero length");
+  char* b = p ? bin_from((const unsigned char*)p, n) : bin_from((const unsigned char*)"", 0);
+  if (owned && p) free(p);
+  return b;
+}
 int64_t ruu_std_bin_len(const char* b) { return crypto_len(b); }
 char* ruu_std_core_ok_i64(int64_t v) { return std_ok_i64(v); }
 char* ruu_std_core_ok_f(double v) { return std_res(0, &v); }
@@ -21974,6 +22094,43 @@ int64_t ruu_std_img_blit_rect_scaled(const char* v, int64_t w, int64_t h, int64_
   return 1;
 }
 #endif // RUU_NO_FB
+// ---- img:: encode (vendored stb_image_write; PNG and JPEG from a decoded image) ----
+// stb_image_write's stdio entry points are never called: the _to_func form appends to this buffer,
+// so the encoder needs no FILE* on any backend, and the Android freestanding target needs no shim
+// for one either.
+// The last parameter is ptrdiff_t, not int. It is the SEVENTH argument, so it travels on the stack,
+// where a 4-byte store leaves the upper 4 bytes of the slot untouched and the callee reads a garbage
+// stride - which is how a 72x72 encode ended up reading pixel rows at an address the caller never
+// meant. Register arguments hide this class; stack arguments do not.
+int stbi_write_png_to_func(void (*)(void*, void*, int), void*, int, int, int, const void*, int64_t);
+int stbi_write_jpg_to_func(void (*)(void*, void*, int), void*, int, int, int, const void*, int);
+typedef struct { unsigned char* p; size_t len, cap; } ruu_wbuf;
+static void ruu_wput(void* ctx, void* data, int size) {
+  ruu_wbuf* b = (ruu_wbuf*)ctx;
+  if (size <= 0) return;
+  if (b->len + (size_t)size > b->cap) {
+    size_t want = (b->len + (size_t)size) * 2;
+    unsigned char* np = (unsigned char*)realloc(b->p, want);
+    if (!np) return;
+    b->p = np;
+    b->cap = want;
+  }
+  memcpy(b->p + b->len, data, (size_t)size);
+  b->len += (size_t)size;
+}
+static char* img_encode(int64_t hd, int jpeg, int64_t quality) {
+  if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px) return std_err("img::bad_handle", "there is no decoded image at that handle");
+  ruu_wbuf b = {0};
+  int ok = jpeg
+    ? stbi_write_jpg_to_func(ruu_wput, &b, g_img[hd].w, g_img[hd].h, 4, g_img[hd].px, (int)(quality < 1 ? 1 : (quality > 100 ? 100 : quality)))
+    : stbi_write_png_to_func(ruu_wput, &b, g_img[hd].w, g_img[hd].h, 4, g_img[hd].px, g_img[hd].w * 4);
+  if (!ok || b.len == 0) { free(b.p); return std_err("img::encode_failed", "the encoder refused the image"); }
+  char* out = bin_from((const char*)b.p, (int64_t)b.len);
+  free(b.p);
+  return std_ok_ptr(out);
+}
+char* ruu_std_img_encode_png(int64_t hd) { return img_encode(hd, 0, 0); }
+char* ruu_std_img_encode_jpg(int64_t hd, int64_t quality) { return img_encode(hd, 1, quality); }
 int64_t ruu_std_img_free(int64_t hd) {
   if (hd > 0 && hd < RUU_IMG_MAX && g_img[hd].px) { stbi_image_free(g_img[hd].px); g_img[hd].px = NULL; g_img[hd].w = g_img[hd].h = 0; }
   return 0;
