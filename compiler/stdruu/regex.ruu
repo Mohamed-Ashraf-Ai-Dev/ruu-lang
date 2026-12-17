@@ -11,9 +11,11 @@
 //
 //   print(to_string(regex::is_match("^\\s*$", line)?));       // a convenience: compile + free
 //
-// Spans are BYTE offsets into the subject, which is what string::slice takes, so slicing a match out
-// of a text is one call and never splits a character: PCRE2's spans always land on a character
-// boundary in UTF mode.
+// Spans are BYTE offsets into the subject. They are NOT string::slice indices: string::slice counts
+// code points, so slicing a span with it is right only while the text before the match is ASCII. The
+// byte-wise slice is binary::slice over binary::from_utf8(text), which never splits a character
+// because PCRE2's spans always land on a character boundary in UTF mode. text_of and replace_all do
+// that, and every caller that slices a span by hand has to do the same.
 //
 // THE DIALECT, AND WHY IT IS STATED HERE. The engine is PCRE2, so PCRE2 syntax is the language's
 // syntax. On the interpreter and the js backend the engine is node's RegExp (compiled with the u
@@ -56,12 +58,37 @@ fn wrap(m: Match) -> ?Match { return m; }
 fn unwrap(m: ?Match) -> Match { return m ?? Match { start: -1, end: -1 }; }
 
 // The text a span covers, or "" when the span did not take part.
+//
+// BYTES, not code points: the span is a byte range, so it is sliced out of the UTF-8 bytes and decoded
+// back. Slicing the string itself counted code points and answered "" for any match that sat after
+// non-ASCII text - a capture group that looked like one that did not participate.
 pub fn text_of(text: string, m: Match) -> string {
   if m.start < 0 || m.end < m.start { return ""; }
-  match string::slice(text, m.start as uint64, m.end as uint64) {
-    Ok(s) => { return s; }
+  let bytes = binary::from_utf8(text);
+  match binary::slice(bytes, m.start as uint64, m.end as uint64) {
+    Ok(part) => {
+      match binary::to_utf8(part) {
+        Ok(s) => { return s; }
+        Err(e) => { return ""; }
+      }
+    }
     Err(e) => { return ""; }
   }
+}
+
+// The byte offset just past the character at `at`, so a walk over a text moves by characters and never
+// lands inside one. UTF-8 continuation bytes are 0x80..0xBF.
+fn next_char(bytes: bytes, at: int64) -> Result<int64> {
+  var i = at + 1;
+  let n = binary::len(bytes);
+  while (i as uint64) < n {
+    match binary::get(bytes, i as uint64) {
+      Ok(b) => { if b < 128 || b >= 192 { break; } }
+      Err(e) => { break; }
+    }
+    i = i + 1;
+  }
+  return core::ok(i);
 }
 
 pub struct Regex { h: int64 }
@@ -142,7 +169,10 @@ pub fn find_all(pattern: string, text: string) -> Result<Vec<Match>> {
       _ => {
         let span = unwrap(m);
         out.push(span);
-        from = if span.end > span.start { span.end } else { span.end + 1 };
+        // An empty match advances one CHARACTER, not one byte: a byte step lands inside a multi-byte
+        // character and PCRE2 refuses the offset, so a pattern like "a*" over Arabic text would have
+        // answered an error where the byte-clean answer is a walk over the text.
+        from = if span.end > span.start { span.end } else { next_char(binary::from_utf8(text), span.end)? };
       }
     }
   }
@@ -155,15 +185,16 @@ pub fn find_all(pattern: string, text: string) -> Result<Vec<Match>> {
 // module does not have yet.
 pub fn replace_all(pattern: string, text: string, with: string) -> Result<string> {
   let spans = find_all(pattern, text)?;
+  let bytes = binary::from_utf8(text);
   var out: string = "";
   var at: int64 = 0;
   var i: uint64 = 0;
   while i < spans.len() {
     let m = spans[i];
-    out = out + string::slice(text, at as uint64, m.start as uint64)? + with;
+    out = out + binary::to_utf8(binary::slice(bytes, at as uint64, m.start as uint64)?)? + with;
     at = m.end;
     i = i + 1;
   }
-  out = out + string::slice(text, at as uint64, string::byte_len(text))?;
+  out = out + binary::to_utf8(binary::slice(bytes, at as uint64, binary::len(bytes) as uint64)?)?;
   return core::ok(out);
 }
