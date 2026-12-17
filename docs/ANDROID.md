@@ -125,7 +125,7 @@ extern "C" fn ruu_gfx_sleep(ms: int64);
 fn main() {
   var c = gfx::new_canvas(1080, 2400);
   gfx::clear(c, gfx::rgb(20, 24, 32));
-  gfx::draw_text(c, "hello", 40, 80, 6, gfx::rgb(240, 240, 240));
+  gfx::draw_text_bitmap(c, "hello", 40, 80, 6, gfx::rgb(240, 240, 240));
   unsafe {
     ruu_gfx_blit(0, 0);
     ruu_gfx_swap();

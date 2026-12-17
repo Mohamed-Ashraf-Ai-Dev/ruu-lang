@@ -1,0 +1,286 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// font: the ordinary text call, drawing a real face.
+//
+// gfx::draw_text is a 5x7 bitmap font: one weight, no antialiasing, integer scaling only. It is
+// still there, and it is what this module falls back to when no face is loaded, but it is not what
+// an app should draw with. An app that says font:: gets shaped, antialiased glyphs from a TrueType
+// face, measured in pixels, wrapped in pixels, at a weight.
+//
+// Everything here is in PIXELS. The layout layer under it (shape::) works in fixed point, 1/256 of
+// a pixel, because a glyph origin is fractional; shapedraw:: converts once at that boundary, so a
+// caller of this module never sees 1/256 of anything. Sizes are the em size in pixels, and line_h()
+// is the face's own line height at that size, which is what a caller should space lines with.
+//
+//   let face = match font::from_bytes(data) { Ok(f) => { f } Err(e) => { return; } };
+//   font::draw(&mut c, &face, "Hello", 24, 100, 32, font::REGULAR, ink);
+//   let w = font::measure(&face, "Hello", 32, font::REGULAR);
+//
+// The fallback is named, not hidden: loaded() is false when no face parsed, and draw() then calls
+// gfx::draw_text at the scale nearest the requested size, so a program that cannot read its face
+// still draws words instead of nothing.
+import asset;
+import fontmetrics;
+import gfx;
+import ttf;
+import shape;
+import shapedraw;
+
+// The two weights. BOLD draws with the bold face when one was loaded and the regular face when it
+// was not - has_bold() says which, so a caller that cares can check instead of guessing.
+pub const REGULAR: int64 = 0;
+pub const BOLD: int64 = 1;
+
+pub struct Font {
+  pub reg: ttf::Font,
+  pub bold: ttf::Font,
+  pub has_bold: bool,
+  pub ok: bool,
+}
+
+// A face that draws nothing: no bytes, so every call falls back to the bitmap font.
+pub fn empty() -> Font {
+  return Font { reg: ttf::empty_font(binary::zero(0)), bold: ttf::empty_font(binary::zero(0)), has_bold: false, ok: false };
+}
+
+// A face with one weight.
+pub fn from_bytes(data: bytes) -> Result<Font> {
+  let f = ttf::parse(data);
+  if !f.ok { return core::err("font::parse", "these bytes are not a TrueType face"); }
+  return core::ok(Font { reg: f, bold: ttf::empty_font(binary::zero(0)), has_bold: false, ok: true });
+}
+
+// A face with both weights.
+pub fn from_bytes_pair(reg: bytes, bold: bytes) -> Result<Font> {
+  let r = ttf::parse(reg);
+  if !r.ok { return core::err("font::parse", "the regular face's bytes are not a TrueType face"); }
+  let b = ttf::parse(bold);
+  if !b.ok { return core::err("font::parse", "the bold face's bytes are not a TrueType face"); }
+  return core::ok(Font { reg: r, bold: b, has_bold: true, ok: true });
+}
+
+// A face that ships in the app's own assets: the APK's assets/ on a device, and on a host whatever
+// the wrapper's asset service serves. This is the call an app wants for a font it carries - the
+// dictionary app wrote the read-by-hand dance (asset::read, then a temp file, then parse) before
+// this existed.
+//
+// It does NOT fall back to the filesystem. A function that tries the asset service and then the
+// filesystem has a failure mode that depends on where it runs, which is the shape of the defect this
+// whole series is about; the caller knows which one it wants, so there are two functions and no
+// guessing. On a host with no wrapper this fails with asset::no_wrapper and that is the error the
+// caller sees.
+pub fn from_asset(name: string) -> Result<Font> {
+  match asset::read(name) {
+    Ok(b) => { return from_bytes(b); }
+    Err(e) => { return core::err(e.code, "cannot read asset " + name + ": " + e.message); }
+  }
+}
+
+// The same, with both weights.
+pub fn from_asset_pair(reg: string, bold: string) -> Result<Font> {
+  match asset::read(reg) {
+    Ok(a) => {
+      match asset::read(bold) {
+        Ok(b) => { return from_bytes_pair(a, b); }
+        Err(e) => { return core::err(e.code, "cannot read asset " + bold + ": " + e.message); }
+      }
+    }
+    Err(e) => { return core::err(e.code, "cannot read asset " + reg + ": " + e.message); }
+  }
+}
+
+// A face from a path, for a program that ships the font beside itself instead of in its assets.
+pub fn load(path: string) -> Result<Font> {
+  match fs::read_bytes(path) {
+    Ok(b) => { return from_bytes(b); }
+    Err(e) => { return core::err("font::io", "cannot read " + path); }
+  }
+}
+
+pub fn loaded(f: &Font) -> bool { return f.ok; }
+pub fn has_bold(f: &Font) -> bool { return f.has_bold; }
+
+// The face a weight draws with. A copy, not a reference: the struct owns its bytes handle and its
+// table offsets, so copying it copies neither the font nor its buffers.
+pub fn face(f: &Font, weight: int64) -> ttf::Font {
+  if weight == BOLD && f.has_bold { return f.bold; }
+  return f.reg;
+}
+
+// The bitmap scale gfx::draw_text uses for this pixel size: 7 px per em, and never 0.
+fn bitmap_scale(px: int64) -> int32 {
+  var s = px / 7;
+  if s < 1 { s = 1; }
+  return s as int32;
+}
+
+// The face's line height at this size, in pixels: ascent - descent + line gap.
+pub fn line_h(f: &Font, px: int64) -> int64 {
+  if !f.ok { return 7 * (bitmap_scale(px) as int64); }
+  return ttf::line_px(&face(f, REGULAR), px);
+}
+
+pub fn ascent(f: &Font, px: int64) -> int64 {
+  if !f.ok { return 7 * (bitmap_scale(px) as int64); }
+  return ttf::ascent_px(&face(f, REGULAR), px);
+}
+
+pub fn descent(f: &Font, px: int64) -> int64 {
+  if !f.ok { return 0; }
+  return ttf::descent_px(&face(f, REGULAR), px);
+}
+
+// Cap height: the height of "H", which is what a caller aligns a row of chrome text to.
+pub fn cap(f: &Font, px: int64) -> int64 {
+  if !f.ok { return 5 * (bitmap_scale(px) as int64); }
+  return ttf::cap_px(&face(f, REGULAR), px);
+}
+
+// The width of `s` in pixels, the same layout draw() places.
+//
+// THIS IS A DRAWING MEASUREMENT: it rounds to nearest, so it agrees with the ink and with the
+// position draw() puts the next thing at. A LAYOUT width rounds UP instead, so a box measured with
+// it can never be narrower than its text - that is kittext::measure, and the two differ by one pixel
+// whenever the shaped width has a half-pixel in it. Measure ink with this; measure a box with that.
+// tests/width_rounding.test.js holds both to it at the boundary.
+pub fn measure(f: &Font, s: string, px: int64, weight: int64) -> int64 {
+  if !f.ok { return gfx::text_width(s, bitmap_scale(px)) as int64; }
+  if weight == BOLD && f.has_bold { return measure_face(&f.bold, s, px); }
+  return measure_face(&f.reg, s, px);
+}
+
+// The width of a right-to-left line in pixels: the width draw_right places, which is not the same
+// number as measure() whenever the line is not symmetric.
+pub fn measure_right(f: &Font, s: string, px: int64, weight: int64) -> int64 {
+  if !f.ok { return gfx::text_width(s, bitmap_scale(px)) as int64; }
+  if weight == BOLD && f.has_bold { return measure_face_right(&f.bold, s, px); }
+  return measure_face_right(&f.reg, s, px);
+}
+
+// `s` broken into lines that each measure at most max_w pixels, splitting on spaces.
+pub fn wrap(f: &Font, s: string, px: int64, max_w: int64, weight: int64) -> Vec<string> {
+  if !f.ok { return wrap_bitmap(s, px, max_w); }
+  if weight == BOLD && f.has_bold { return wrap_face(&f.bold, s, px, max_w); }
+  return wrap_face(&f.reg, s, px, max_w);
+}
+
+// Right-to-left wrapping, for a caller that draws with draw_right.
+pub fn wrap_right(f: &Font, s: string, px: int64, max_w: int64) -> Vec<string> {
+  if !f.ok { return wrap_bitmap(s, px, max_w); }
+  return shape::wrap_rtl_px(&f.reg, s, px, max_w);
+}
+
+// The bitmap path's wrapping: split on spaces, greedily, measured with text_width.
+fn wrap_bitmap(s: string, px: int64, max_w: int64) -> Vec<string> {
+  let sc = bitmap_scale(px);
+  let words = string::split(s, " ");
+  var lines: Vec<string> = Vec::new();
+  var cur: string = "";
+  var i: uint64 = 0;
+  while i < words.len() {
+    var cand = words[i];
+    if len(cur) > 0 { cand = cur + " " + words[i]; }
+    if len(cur) > 0 && (gfx::text_width(cand, sc) as int64) > max_w {
+      lines.push(cur);
+      cur = words[i];
+    } else {
+      cur = cand;
+    }
+    i += 1;
+  }
+  if len(cur) > 0 { lines.push(cur); }
+  return lines;
+}
+
+// ---- the face-level calls: one conversion point for the whole language -------------------
+// Everything above holds a font::Font, which is a regular face and optionally a bold one. The kit,
+// the atlas and the cached-run module each carry their own faces - a chain for fallback, one face
+// per atlas - and they need the same drawing without the wrapper. These are those calls, in pixels,
+// and they are the ONLY place in the language where a pixel becomes fixed point for text: every
+// module that draws a glyph goes through one of these, so "which units does this coordinate use" has
+// one answer and one implementation. tests/one_text_path.test.js holds that.
+
+pub fn measure_face(f: &ttf::Font, s: string, px: int64) -> int64 {
+  return fontmetrics::measure_ltr_px(f, s, px);
+}
+
+pub fn measure_face_right(f: &ttf::Font, s: string, px: int64) -> int64 {
+  return fontmetrics::measure_rtl_px(f, s, px);
+}
+
+pub fn wrap_face(f: &ttf::Font, s: string, px: int64, max_w: int64) -> Vec<string> {
+  return fontmetrics::wrap_ltr_px(f, s, px, max_w);
+}
+
+// Left edge at x, baseline at y_base.
+pub fn draw_face(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x: int64, y_base: int64, px: int64, color: uint32) {
+  shapedraw::draw_ltr_px(c, f, s, x, y_base, px, color);
+}
+
+// Right edge at x_right, baseline at y_base: a right-to-left line.
+pub fn draw_face_right(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
+  shapedraw::draw_rtl_px(c, f, s, x_right, y_base, px, color);
+}
+
+// ---- the fixed-point calls: for a caller that lays out glyph runs itself -----------------
+// A fallback chain splits a line into stretches and draws each one where the previous ended. In
+// pixels that loses the remainder at every stretch, so the chain works in 1/256 px on purpose. These
+// take and return that unit, and their names say so - the same rule as the pixel calls, with the
+// other unit. A caller that is not laying out runs itself has no reason to reach for them.
+pub fn measure_face_fp(f: &ttf::Font, s: string, px: int64) -> int64 { return fontmetrics::measure_ltr_fp(f, s, px); }
+pub fn measure_face_right_fp(f: &ttf::Font, s: string, px: int64) -> int64 { return fontmetrics::measure_rtl_fp(f, s, px); }
+pub fn wrap_face_fp(f: &ttf::Font, s: string, px: int64, max_w_fp: int64) -> Vec<string> { return fontmetrics::wrap_ltr_fp(f, s, px, max_w_fp); }
+pub fn draw_face_fp(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
+  shapedraw::draw_ltr(c, f, s, x_fp, y_base_fp, px, color);
+}
+pub fn draw_face_right_fp(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
+  shapedraw::draw_rtl(c, f, s, x_right_fp, y_base_fp, px, color);
+}
+
+// A wrapped paragraph over a bare face, first baseline at y_base, each line line_h later.
+pub fn draw_paragraph_face(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
+  shapedraw::draw_paragraph_ltr_px(c, f, s, x, y_base, max_w, px, line_h, color);
+}
+
+// Draw `s` with its left edge at x and its baseline at y_base.
+pub fn draw(c: &mut gfx::Canvas, f: &Font, s: string, x: int64, y_base: int64, px: int64, weight: int64, color: uint32) {
+  if !f.ok {
+    let sc = bitmap_scale(px);
+    gfx::draw_text_bitmap(c, s, x as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
+    return;
+  }
+  if weight == BOLD && f.has_bold {
+    draw_face(c, &f.bold, s, x, y_base, px, color);
+    return;
+  }
+  draw_face(c, &f.reg, s, x, y_base, px, color);
+}
+
+// Draw with the RIGHT edge at x_right, which is what a right-to-left line is anchored to.
+pub fn draw_right(c: &mut gfx::Canvas, f: &Font, s: string, x_right: int64, y_base: int64, px: int64, weight: int64, color: uint32) {
+  if !f.ok {
+    let sc = bitmap_scale(px);
+    gfx::draw_text_bitmap(c, s, (x_right - (gfx::text_width(s, sc) as int64)) as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
+    return;
+  }
+  if weight == BOLD && f.has_bold {
+    draw_face_right(c, &f.bold, s, x_right, y_base, px, color);
+    return;
+  }
+  draw_face_right(c, &f.reg, s, x_right, y_base, px, color);
+}
+
+// Draw `s` centred on cx.
+pub fn draw_center(c: &mut gfx::Canvas, f: &Font, s: string, cx: int64, y_base: int64, px: int64, weight: int64, color: uint32) {
+  draw(c, f, s, cx - measure(f, s, px, weight) / 2, y_base, px, weight, color);
+}
+
+// Draw a wrapped paragraph: the first baseline at y_base, each line line_h later, each at most
+// max_w pixels wide. Wrapping and drawing use the same measurement, so a line never overflows.
+pub fn draw_paragraph(c: &mut gfx::Canvas, f: &Font, s: string, x: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, weight: int64, color: uint32) {
+  let lines = wrap(f, s, px, max_w, weight);
+  var i: int64 = 0;
+  while i < lines.len() as int64 {
+    draw(c, f, lines[i as uint64], x, y_base + i * line_h, px, weight, color);
+    i += 1;
+  }
+}

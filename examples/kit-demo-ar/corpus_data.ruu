@@ -362,5 +362,8 @@ pub fn corpus() -> Vec<string> {
   v.push("فيؐ سبيل");
   v.push("محمدؐ رسول الله");
   v.push("عليهؑ السلام");
+  // #361: the phrase the kit's widget pixel fixture draws. Added so the line in that picture is
+  // compared against HarfBuzz like the rest of the corpus rather than only pinned by pixels.
+  v.push("من اليمين");
   return v;
 }
