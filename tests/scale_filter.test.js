@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { srgbToLinear01 } from './helpers/ink.js';
 
 // THE FILTERED MAGNIFICATION, GRADED PER PIXEL AGAINST A BILINEAR REFERENCE, NOT BY COUNTING VALUES.
 //
@@ -32,10 +33,11 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 const SW = 12, SH = 12, DW = 36, DH = 36;
 const TOLERANCE = 2;
 
-const lin = (c) => {
-  const f = c / 255;
-  return f <= 0.04045 ? f / 12.92 : ((f + 0.055) / 1.055) ** 2.4;
-};
+// The sRGB inverse lives in one place, tests/helpers/ink.js, and tests/ink_light_parity.test.js holds
+// that copy against the Ruu one. This file carried a third copy of the curve, and
+// tests/srgb_decode_sites.test.js correctly counted it as a decoder of sRGB: a measurement that
+// re-implements the curve is a decoder whether or not it means to be.
+const lin = srgbToLinear01;
 const enc = (v) => {
   const x = Math.max(0, Math.min(1, v));
   return (x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055) * 255;
