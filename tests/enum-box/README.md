@@ -21,24 +21,28 @@ blocks and the payload rows add 16-byte blocks, which is the box and nothing els
 
 ## The twelve rows on `de424013`
 
-| fixture | n=2000 blocks / B | n=4000 blocks / B | per iteration | `ruuh_clone_enum` calls |
-| --- | --- | --- | --- | --- |
-| `unit_plain_local.ruu` | 4,007 / 36,226 | 8,007 / 68,226 | 2.00 blocks / 16.00 B | 1 |
-| `unit_field_init.ruu` | 4,007 / 36,226 | 8,007 / 68,226 | 2.00 / 16.00 | 1 |
-| `unit_call_arg.ruu` | 4,007 / 36,226 | 8,007 / 68,226 | 2.00 / 16.00 | 1 |
-| `unit_vec_push.ruu` | 2,007 / 20,226 | 4,007 / 36,226 | 1.00 / 8.00 | 0 |
-| `unit_return_let.ruu` | 4,007 / 36,226 | 8,007 / 68,226 | 2.00 / 16.00 | 1 |
-| `unit_if_let.ruu` | 4,007 / 36,226 | 8,007 / 68,226 | 2.00 / 16.00 | 1 |
-| `payload_plain_local.ruu` | 2,007 / 36,226 | 4,007 / 68,226 | 1.00 / 16.00 | 0 |
-| `payload_field_init.ruu` | 2,007 / 36,226 | 4,007 / 68,226 | 1.00 / 16.00 | 0 |
-| `payload_call_arg.ruu` | 2,007 / 36,226 | 4,007 / 68,226 | 1.00 / 16.00 | 0 |
-| `payload_vec_push.ruu` | 2,007 / 36,226 | 4,007 / 68,226 | 1.00 / 16.00 | 0 |
-| `payload_return_let.ruu` | 4,007 / 68,226 | 8,007 / 132,226 | 2.00 / 32.00 | 1 |
-| `payload_if_let.ruu` | 4,007 / 68,226 | 8,007 / 132,226 | 2.00 / 32.00 | 1 |
+| fixture | n=2000 blocks / B | n=4000 blocks / B | before the box free | after it | `ruuh_clone_enum` calls |
+| --- | --- | --- | --- | --- | --- |
+| `unit_plain_local.ruu` | 4,007 / 36,226 | 8,007 / 68,226 | 2.00 blocks / 16.00 B | 1.00 / 8.00 | 1 |
+| `unit_field_init.ruu` | 4,007 / 36,226 | 8,007 / 68,226 | 2.00 / 16.00 | 2.00 / 16.00 | 1 |
+| `unit_call_arg.ruu` | 4,007 / 36,226 | 8,007 / 68,226 | 2.00 / 16.00 | 2.00 / 16.00 | 1 |
+| `unit_vec_push.ruu` | 2,007 / 20,226 | 4,007 / 36,226 | 1.00 / 8.00 | 1.00 / 8.00 | 0 |
+| `unit_return_let.ruu` | 4,007 / 36,226 | 8,007 / 68,226 | 2.00 / 16.00 | 1.00 / 8.00 | 1 |
+| `unit_if_let.ruu` | 4,007 / 36,226 | 8,007 / 68,226 | 2.00 / 16.00 | 1.00 / 8.00 | 1 |
+| `payload_plain_local.ruu` | 2,007 / 36,226 | 4,007 / 68,226 | 1.00 / 16.00 | 0.00 / 0.00 | 0 |
+| `payload_field_init.ruu` | 2,007 / 36,226 | 4,007 / 68,226 | 1.00 / 16.00 | 1.00 / 16.00 | 0 |
+| `payload_call_arg.ruu` | 2,007 / 36,226 | 4,007 / 68,226 | 1.00 / 16.00 | 1.00 / 16.00 | 0 |
+| `payload_vec_push.ruu` | 2,007 / 36,226 | 4,007 / 68,226 | 1.00 / 16.00 | 1.00 / 16.00 | 0 |
+| `payload_return_let.ruu` | 4,007 / 68,226 | 8,007 / 132,226 | 2.00 / 32.00 | 1.00 / 16.00 | 1 |
+| `payload_if_let.ruu` | 4,007 / 68,226 | 8,007 / 132,226 | 2.00 / 32.00 | 1.00 / 16.00 | 1 |
 
-These are the readings BEFORE either fix. They are the fixtures' first record, not a standard: the row
-for a shape moves in the commit that moves it, and that commit says which row moved, from what to what,
-and on which fixture.
+The "after it" column is the box-free commit's reading: an enum local's box is freed at the end of its
+block for any enum, not only a Result built by its constructor, and it moves the three binding rows and
+both controls - `payload_plain_local` to 0.00 / 0.00, which is the line that says what the rule does.
+The three rows that do not move are the ones that are not bindings: a field initialiser, a call argument
+and a Vec push put the box somewhere a local does not own, and they need their own owners. They are
+pinned at their before numbers so whoever writes those rules sees these rows move. A row moves in the
+commit that moves it, and that commit says which row moved, from what to what, and on which fixture.
 
 ## The two sites
 
