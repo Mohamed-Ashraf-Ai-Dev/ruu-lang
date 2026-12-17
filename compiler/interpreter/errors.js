@@ -3,12 +3,16 @@
 // importing the interpreter itself.
 
 export class Trap extends Error {
-  constructor(kind, message, node) {
+  constructor(kind, message, node, via = null) {
     super(`[${kind}] ${message}`);
     this.kind = kind;
     this.file = node?.file ?? null;
     this.line = node?.line ?? 0;
     this.col = node?.col ?? 0;
+    // The call site one frame out. A trap raised inside the standard library points at library
+    // code, which the person running the program has never seen; `via` is where their own program
+    // reached it, so the report can name both.
+    this.via = via && (via.file || via.line) ? { file: via.file ?? null, line: via.line ?? 0, col: via.col ?? 0 } : null;
   }
 }
 
