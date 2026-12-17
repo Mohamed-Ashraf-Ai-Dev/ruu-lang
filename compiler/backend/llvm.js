@@ -2387,6 +2387,14 @@ function freshStringReturn(g, fnDecl, depth = 0) {
     }
   };
   walk(fnDecl.body);
+  // A function whose last statement is its value has no Return node: the block's tail IS the exit, and
+  // the tuple, struct and closure proofs each already say so. Without this line `fn tail(n: int64) ->
+  // string { to_string(n) }` was refused while the same body with `return to_string(n);` was cleared, so
+  // the caller never owned what the callee handed it and stranded one block per call - measured as
+  // block_tail_return's 1.00 block / 7.00 B per iteration, with the `return` spelling in the same
+  // program reading 0.00. The tail is proved by the SAME predicate as a Return value, so a tail that is
+  // a path (`fn ident(s: string) -> string { s }`) is still refused: the caller must not free it.
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
   let ok = rets.length > 0;
   for (const r of rets) { if (!freshStringValue(g, fnDecl, r, depth)) { ok = false; break; } }
   g._fsrBusy.delete(fnDecl);
