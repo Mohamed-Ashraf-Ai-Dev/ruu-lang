@@ -250,7 +250,18 @@ pub fn width_cache_clear() {
 // It reads the shaper's own 1/256 px here on purpose: the ceiling is the whole point, and it is why
 // this module is named in tests/one_text_path.test.js. tests/width_rounding.test.js holds both
 // functions to the rule at the boundary.
+// The rounded width, which is what measure() has always returned: a caller that wants a whole number
+// of pixels gets one, and the rounding happens here and only here.
 pub fn measure(m: &Metrics, t: string) -> int64 {
+  let w = measure_fp(m, t);
+  if w == 0 { return 0; }
+  return (w + 255) / 256;
+}
+
+// The exact width in 1/256 px, cached and uncached identical. This is the function the cache lives
+// in, so the value it returns is the shaper's own fixed-point width with no rounding in between: a
+// right-anchored line placed from a cached width and one placed from a direct measure move no pixel.
+pub fn measure_fp(m: &Metrics, t: string) -> int64 {
   if string::char_len(t) == 0 { return 0; }
   if m.bitmap { return (string::char_len(t) as int64) * 8; }
   let px = px_of(m, t);
@@ -276,7 +287,7 @@ pub fn measure(m: &Metrics, t: string) -> int64 {
   var w: int64 = 0;
   if rtl { w = fontmetrics::measure_rtl_fp(&m.fr, t, px); }
   else { w = fontmetrics::measure_ltr_fp(&m.f, t, px); }
-  let cw = (w + 255) / 256;
+  let cw = w;   // the cache stores the exact 1/256 px width, not the rounded one
   wc_misses += 1;
   wc_face[s] = id;
   wc_px[s] = px;
