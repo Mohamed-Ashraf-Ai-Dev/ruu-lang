@@ -62,6 +62,15 @@ payload() {
   { "$ADB" logcat -d -s ruu:I 2>/dev/null | grep -a 'img-roundtrip\|decoded=\|bytes=\|mismatches=\|control_mismatches='; } || true
 }
 
+# field <key> <payload>: the text after "key=" on the last line carrying it, WHATEVER PREFIX the log
+# put in front. `adb logcat -s ruu:I` prefixes each line with "MM-DD hh:mm:ss.mmm  pid  tid I ruu :",
+# so an anchored ^key= match reads nothing on a device - the shape that made the keyboard suite
+# report six empty values in run 50045588227 while the lines were in the log. The boundary in the
+# grep keeps "mismatches=" from also matching inside "control_mismatches=".
+field() {
+  printf '%s\n' "$2" | grep -aE "(^|[^A-Za-z0-9_])$1=" | tail -1 | sed -E "s/.*[^A-Za-z0-9_]$1=//; s/^$1=//"
+}
+
 wait_for() {
   local want="$1" limit="$2" waited=0
   while [ "$waited" -lt "$limit" ]; do
@@ -110,10 +119,10 @@ fi
 
 p="$(payload)"
 printf '%s\n' "$p" | tee -a "$LOG"
-decoded=$(printf '%s\n' "$p" | grep -a '^decoded=' | tail -1 | sed -E 's/^decoded=//')
-bytes=$(printf '%s\n' "$p" | grep -a '^bytes=' | tail -1 | sed -E 's/^bytes=//')
-mismatches=$(printf '%s\n' "$p" | grep -a '^mismatches=' | tail -1 | sed -E 's/^mismatches=//')
-control=$(printf '%s\n' "$p" | grep -a '^control_mismatches=' | tail -1 | sed -E 's/^control_mismatches=//')
+decoded=$(field decoded "$p")
+bytes=$(field bytes "$p")
+mismatches=$(field mismatches "$p")
+control=$(field control_mismatches "$p")
 
 say "== what the program printed: decoded=$decoded bytes=$bytes mismatches=$mismatches control_mismatches=$control"
 

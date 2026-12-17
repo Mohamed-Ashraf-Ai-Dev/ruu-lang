@@ -20,6 +20,10 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
+// The device prefixes every logcat line: "MM-DD hh:mm:ss.mmm  pid  tid I ruu :". The script parses
+// the real shape, so the stand-in speaks it - an unprefixed fixture is what let the keyboard suite
+// anchor its matches on ^key= and read nothing on a device (run 50045588227).
+const PREFIX = '12-17 16:02:11.123  1234  1234 I ruu     : ';
 const GOOD = [
   'decoded=72x72',
   'bytes=2983',
@@ -38,10 +42,10 @@ case "$*" in
   "logcat -c") : ;;
   "logcat -d -s ruu:I")
     case "$mode" in
-      good) printf '%s\\n' '${GOOD.replace(/\n/g, "' '")}' ;;
-      mismatch) printf '%s\\n' 'decoded=72x72' 'bytes=2983' 'mismatches=3' 'control_mismatches=3625' 'img-roundtrip FAIL mismatches=3' ;;
-      zero-control) printf '%s\\n' 'decoded=72x72' 'bytes=2983' 'mismatches=0' 'control_mismatches=0' 'img-roundtrip PASS' ;;
-      no-bytes) printf '%s\\n' 'decoded=72x72' 'bytes=0' 'mismatches=0' 'control_mismatches=3625' 'img-roundtrip FAIL bytes=0' ;;
+      good) printf '%s\\n' '${GOOD.split('\n').map((l) => PREFIX + l).join("' '")}' ;;
+      mismatch) printf '%s\\n' '${['decoded=72x72','bytes=2983','mismatches=3','control_mismatches=3625','img-roundtrip FAIL mismatches=3'].map((l) => PREFIX + l).join("' '")}' ;;
+      zero-control) printf '%s\\n' '${['decoded=72x72','bytes=2983','mismatches=0','control_mismatches=0','img-roundtrip PASS'].map((l) => PREFIX + l).join("' '")}' ;;
+      no-bytes) printf '%s\\n' '${['decoded=72x72','bytes=0','mismatches=0','control_mismatches=3625','img-roundtrip FAIL bytes=0'].map((l) => PREFIX + l).join("' '")}' ;;
       silent) : ;;
     esac ;;
   *) : ;;
