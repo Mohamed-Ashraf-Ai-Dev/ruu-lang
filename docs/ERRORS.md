@@ -559,12 +559,9 @@ Messages:
 
 Emitted from: `compiler/semantic/checker.js`
 
-Messages:
+Message: `this ... condition is always false, so the body never runs; if that is deliberate, say why in a comment or delete the branch`
 
-- `this if condition is always false, so the body never runs; if that is deliberate, say why in a comment or delete the branch`
-- the same with `while` in place of `if`
-
-**What to do:** The condition cannot change, so one of the two branches is dead. Delete it, or say in a comment why it is there. Only a condition that is always FALSE warns, because the dead body is the defect: a constant-true condition is how a loop with its exit inside it is written (`while true { ... break; }`), and this repository has 52 of them. Three shapes are recognised and nothing wider: a bool literal, a bare name bound by an immutable `let` to a bool literal, and a comparison of two literals of the same type. A value that came back from a call, a parameter, a mutable binding, a module-level `const` switch and a comparison against a name are all left alone on purpose - a warning that fires on working code costs more than the silence it replaces.
+**What to do:** The condition cannot change, so one arm is dead: delete the branch, or say in a comment why it is there; a value that came back from a call, a parameter and a mutable binding never reach this check.
 
 ### E03xx: mutability, secret values, unsafe
 
