@@ -2402,6 +2402,108 @@ function freshStringReturn(g, fnDecl, depth = 0) {
   return ok;
 }
 
+// A tuple a callee hands back, where every element the CALLER would free is one the callee built.
+//
+// THIS IS NOT freshTupleReturn AND MUST NOT BE REPLACED BY IT. That one answers "is every return a tuple
+// LITERAL" and never looks at the elements, so a callee whose return is `(a, b)` from its own two
+// PARAMETERS passes it - and a caller that then freed those elements would free strings it does not own,
+// turning a leak into a use-after-free. A proof is reused only when what it proves is what the new caller
+// needs, and the way to know is to read the predicate rather than its name.
+//
+// What this proves, element by element: every return of the callee is a TupleLit, and every element is
+// either a value that owns no block (a prim that is not a string or bytes) or a string fresh by
+// freshStringValue - a construction, a concat, or a call this same proof clears - which is the same
+// predicate the binding's own literal case uses. Anything else refuses the whole function.
+function freshStringTupleReturn(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return false;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+  g._fstrBusy ??= new Set();
+  g._fstrCache ??= new Map();
+  if (g._fstrBusy.has(fnDecl)) return false; // a call cycle: not cleared, and not assumed either
+  if (g._fstrCache.has(fnDecl)) return g._fstrCache.get(fnDecl);
+  g._fstrBusy.add(fnDecl);
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's returns are its own
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  // The block tail is the exit too, for the same reason freshStringReturn says so.
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
+  let ok = rets.length > 0;
+  for (const r of rets) {
+    if (!ok) break;
+    if (!r || r.type !== 'TupleLit' || !Array.isArray(r.elems)) { ok = false; break; }
+    for (const el of r.elems) {
+      const tn = String(typeName(el?.ty) ?? '');
+      const isStr = tn === 'string' || tn === 'bytes';
+      if (!isStr) {
+        // A part that owns no block is fine; anything this proof cannot name refuses the function.
+        if (!el || el.ty?.k !== 'prim') { ok = false; break; }
+        continue;
+      }
+      if (!freshStringValue(g, fnDecl, el, depth)) {
+        // A PATH element is the ordinary shape here - `let a = to_string(n); let b = a + ":"; return
+        // (a, b)` - and freshStringValue refuses it only because the mention's parent is the tuple
+        // literal rather than a Return node. The local is still the callee's to prove: it must be
+        // declared here with an init this same predicate clears, and every other mention must be
+        // inside a tuple this function RETURNS (a store into a tuple literal is a move, which the
+        // checker already enforces with E0700) or inside a concatenation, which copies.
+        if (!(el && el.type === 'Path' && el.segments?.length === 1)) { ok = false; break; }
+        const nm = el.segments[0];
+        const decl = (fnDecl.body.stmts ?? []).find((x) => x.type === 'Let' && x.name === nm && !x.pattern);
+        if (!decl || !decl.init || !freshStringValue(g, fnDecl, decl.init, depth)) { ok = false; break; }
+        const returnedTuples = new Set();
+        const collect = (x) => {
+          if (!x || typeof x !== 'object') return;
+          if (Array.isArray(x)) { for (const y of x) collect(y); return; }
+          if (x.type === 'Closure' || x.type === 'Fn') return;
+          if (x.type === 'Return' && x.value?.type === 'TupleLit') returnedTuples.add(x.value);
+          for (const [k, v] of Object.entries(x)) {
+            if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+            if (v && typeof v === 'object') collect(v);
+          }
+        };
+        collect(fnDecl.body);
+        if (fnDecl.body.tail?.type === 'TupleLit') returnedTuples.add(fnDecl.body.tail);
+        let moved = true;
+        const scan = (x, parent) => {
+          if (!x || typeof x !== 'object' || !moved) return;
+          // An array is a container, not a parent: a Path inside `elems` must see the TupleLit.
+          if (Array.isArray(x)) { for (const y of x) scan(y, parent); return; }
+          if (x.type === 'Closure' || x.type === 'Fn') return;
+          if (x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === nm) {
+            const p = parent;
+            const okHere = (p && p.type === 'TupleLit' && returnedTuples.has(p))
+              || (p && p.type === 'Binary' && p.op === '+');
+            if (!okHere) { moved = false; return; }
+          }
+          for (const [k, v] of Object.entries(x)) {
+            if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+            if (v && typeof v === 'object') scan(v, x);
+          }
+        };
+        scan(fnDecl.body, null);
+        if (!moved) { ok = false; break; }
+        continue;
+      }
+    }
+  }
+  g._fstrBusy.delete(fnDecl);
+  g._fstrCache.set(fnDecl, ok);
+  return ok;
+}
+
 // One return value: does this expression hand the caller a block built here?
 function freshStringValue(g, fnDecl, n, depth) {
   if (!n) return false;
@@ -7741,10 +7843,22 @@ class FnGen {
             && (onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, null, null)
               || tupleStoredOnlyIntoNonEscapingLiteral(this.g, st.name, stmts))) {
           const elems = st.init.elems ?? [];
+          // A tuple that comes from a CALL has no literal to read its elements from, so the record is
+          // built from the TYPE - but only when the callee proved every string element of every return
+          // is one it built. Without that proof the whole record is dropped, which is the conservative
+          // direction: a partial record would free somebody else's bytes.
+          const calleeDecl = st.init?.type === 'Call' && Array.isArray(st.init.callee?.segments)
+            ? this.g.fnByName?.get(qkey(this.g, st.init.callee.segments)) : null;
+          const callFresh = !!calleeDecl && freshStringTupleReturn(this.g, calleeDecl);
           const slots = [];
           let all = true;
           tt.elems.forEach((e, i) => {
             if (primPart(e)) return;
+            if (callFresh) {
+              if (String(typeName(e) ?? '') === 'string') { slots.push({ index: i, kind: 'string' }); return; }
+              all = false;
+              return;
+            }
             const sp = stringPart(elems[i], e);
             if (sp === 'static') return;
             if (sp === 'owned') { slots.push({ index: i, kind: 'string' }); return; }
