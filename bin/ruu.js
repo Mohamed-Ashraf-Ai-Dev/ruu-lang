@@ -594,7 +594,12 @@ try {
     }
     if (flags.has('--emit-ir') || flags.has('--emit-ir=raw')) {
       const { unit, optimized } = compileFileToIr(file, { raw: flags.has('--emit-ir=raw'), ...ctx });
-      console.log(printIr(flags.has('--emit-ir=raw') ? unit.program : optimized.program));
+      // Synchronously, and therefore before the program's own output: the program writes with
+      // writeSync(1, ...) below, and a `console.log` here is a queued write on a pipe, so a small
+      // program's output overtook the IR and the page's order (IR, then the program's lines) came
+      // out reversed in about one run in ten. Same reason the program's output is written
+      // synchronously; nothing had asked what order the two paths run in.
+      forward(1, `${printIr(flags.has('--emit-ir=raw') ? unit.program : optimized.program)}\n`);
       if (flags.has('--emit-ir=raw')) await exitAfterDrain(0);
     }
     // The IR pipeline is what runs: lower, optimize, then interpret the result.

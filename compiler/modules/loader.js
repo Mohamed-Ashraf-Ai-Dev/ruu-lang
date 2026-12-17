@@ -28,6 +28,7 @@ import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { dirname, resolve, relative, join, sep, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse, editDistance } from '../parser/parser.js';
+import { RENAMED_STD } from '../semantic/renamed.js';
 
 // Modules written in Ruu that ship with the compiler. `import iter;` finds this file when no
 // module of that name sits next to the program or in a package, so a program's own `iter.ruu`
@@ -344,6 +345,15 @@ class Loader {
       if (!imp) return segs;
       const head = segs[1];
       if (!imp.rec.exports.has(head)) {
+        // A name that was RENAMED says where it went and why, before the typo suggestion runs: an
+        // alias would keep the trap, and "did you mean" does not carry the reason. The table is in
+        // compiler/semantic/checker.js (RENAMED_STD) because that is where the rest of the standard
+        // library's names are resolved; this is the other place a module member is looked up.
+        const renamed = RENAMED_STD[`${segs[0]}::${head}`];
+        if (renamed) {
+          this.report('E0404', `'${segs[0]}::${head}' was renamed to '${renamed.to}': ${renamed.why}`, node, rec.file);
+          return segs;
+        }
         this.report('E0404', `'${head}' is not exported by module '${segs[0]}'` +
           (imp.rec.localNames.has(head) ? " (it exists but is not marked 'pub')" : didYouMeanExport(head, imp.rec.exports)), node, rec.file);
         return segs;
