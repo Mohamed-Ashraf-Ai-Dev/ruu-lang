@@ -299,10 +299,22 @@ pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cos
       let fy = v + (hs as int64) * 65536;
       let x0 = (fx >> 16) as int32;
       let y0 = (fy >> 16) as int32;
-      if x0 < 0 || y0 < 0 || x0 >= size || y0 >= size {
+      // THE NEAREST PATH ROUNDS; the filtered one does not, and must not: it needs the FLOOR of the
+      // coordinate as its top-left tap and the fraction between the taps, so rounding there would move
+      // the sample and lose the interpolation. Truncating the nearest path was what fell out of the
+      // fixed-point shift rather than a choice - at 15 degrees it takes a different source cell than
+      // the nearest neighbour for 703 of 1849 destination pixels, a systematic half-pixel shift of the
+      // whole rotated image (tests/rotate_nearest/main.ruu).
+      let xnr = ((fx + 32768) >> 16) as int32;
+      let ynr = ((fy + 32768) >> 16) as int32;
+      if filter == 0 {
+        if xnr < 0 || ynr < 0 || xnr >= size || ynr >= size {
+          px_set(c, dx + i, dy + j, rgb(0, 0, 0));
+        } else {
+          px_set(c, dx + i, dy + j, px_get(c, cx - hs + xnr, cy - hs + ynr));
+        }
+      } else if x0 < 0 || y0 < 0 || x0 >= size || y0 >= size {
         px_set(c, dx + i, dy + j, rgb(0, 0, 0));
-      } else if filter == 0 {
-        px_set(c, dx + i, dy + j, px_get(c, cx - hs + x0, cy - hs + y0));
       } else {
         let tx = ((fx >> 8) & 255) as int32;
         let ty = ((fy >> 8) & 255) as int32;
