@@ -1,0 +1,19 @@
+struct S { n: int64 }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    let s = {
+      var v: Vec<uint32> = Vec::new();
+      var k: int64 = 0;
+      while k < 64 { v.push(1 as uint32); k += 1; }
+      S { n: v.len() as int64 }
+    };
+    acc = acc + s.n;
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+  return core::ok(());
+}
