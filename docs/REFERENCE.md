@@ -1501,6 +1501,19 @@ too, and the walk that frees the outer buffer has to reach into the element for 
 frees is decided by the same question the copy asks, which is what the element was given, not what
 its type could hold.
 
+The same rule, in the same shape, for a field: what a field is released for is what the FIELD was
+given, not the site that filled it. Stated as a test - a field the block fills on every path before
+the exit is released, a field that may still hold a literal on some exit path is not - the rule
+answers a case it enumerates; stated as a principle it answers the ones it does not, and the two
+differ in a case worth naming. A block stores into a field on one path and leaves before the store on
+another. A rule phrased about the SITE frees the stored block at the store and leaves the field
+holding it, so the next read of that field is a use-after-free and the block's exit frees it a second
+time. A rule phrased about the FIELD asks the exit what the field holds, finds that one path never
+filled it, and releases nothing on any path: a leak rather than a crash. That is
+tests/leak-struct-fields/field_string_assigned_after_exit.ruu, pinned at 1.00 block / 5.00 B per
+iteration for exactly this reason, and it goes red if a later change pays the price in the other
+direction.
+
 There is one place where the compiler chooses a leak over a risk, and it is deliberate. A reference
 handed to a callee whose body the analysis cannot read is kept alive by the caller and never freed.
 A dynamic-dispatch store and a closure capture each cost 6.00 blocks and 128 bytes per iteration on
