@@ -216,9 +216,15 @@ if (doc) {
     const ceilBreach = nativeRows.filter((r) => String(verdictOf(r)).startsWith('CEILING BREACHED'));
     if (!ceilBreach.length) ok('no ceiling breached', 'every row that declares a ceiling is at or under it');
     else fail('no ceiling breached', `over the ceiling they declare, so a construct measured clean has started leaking: ${ceilBreach.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against ceiling ${(ROW_OF.get(r.shape) || {}).ceilBlocks} blocks / ${(ROW_OF.get(r.shape) || {}).ceil} B`).join(', ')} - this is not a stale declaration: nothing about it is expected to move`);
+    // THE OTHER DIRECTION OF UNJUDGED: a row whose expectation word the judge does not know is a row
+    // nothing measured, and the gate passed it (measured: expect 'weird' printed "unknown expectation"
+    // and the gate said LEAK GATE PASSED, exit 0). An unjudged row is not a green here either.
+    const unknownVerdict = nativeRows.filter((r) => String(verdictOf(r)) === 'unknown expectation');
+    if (!unknownVerdict.length) ok('every row has an expectation this gate can judge', 'no row came back unjudged');
+    else fail('every row has an expectation this gate can judge', `unjudged because the expectation word is not one the judge knows: ${unknownVerdict.map((r) => `${r.shape} (expect ${JSON.stringify(r.expect)})`).join(', ')} - a row nothing can judge is not a green`);
     if (!staleDecl.length) ok('no stale declaration', 'every declared-leak row is at or above its floor');
     else fail('no stale declaration', `under its floor, so the leak it declares is gone: ${staleDecl.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against floor ${(ROW_OF.get(r.shape) || {}).floor} B`).join(', ')} - move the row in tools/leak/shapes.mjs with a reason that names the commit`);
-    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
+    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached, ${unjudged.length} not judged, ${unknownVerdict.length} unjudged by expectation (of ${nativeRows.length} llvm rows)`);
     // NOT A VERDICT, AND NOT NOTHING. Peak RSS growing by more than the row's own bytes, over the same
     // window, while the exact counter read flat is the one thing the counter cannot report about
     // itself: either it stopped seeing something real or it stopped interposing. It must not red - it

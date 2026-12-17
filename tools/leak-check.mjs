@@ -362,6 +362,12 @@ const refused = rows.filter((r) => r.backend === 'llvm' && !r.error && r.exactEr
 // and so not in the exit expression either. The gate printed the breach and exited 0. Measured
 // tonight by mutation: ceilBlocks 3.3 -> 2.5 printed CEILING BREACHED and the run still exited 0.
 const ceilingBreach = native.filter((r) => typeof r.result === 'string' && r.result.startsWith('CEILING BREACHED'));
+// THE SAME CLASS ONE CATEGORY FURTHER OUT: a row whose `expect` is a word the judge does not know comes
+// back "unknown expectation" - a verdict word with no consequence, exactly like the ceiling was. An
+// unjudged row is not a green: the row was asked a question this gate cannot answer, and passing it
+// means the table can drift into a shape nothing measures. Measured before this commit: one row's
+// expect set to 'weird' printed "unknown expectation", the summary counted nothing, EXIT 0.
+const unknownVerdict = native.filter((r) => r.result === 'unknown expectation');
 for (const r of ceilingBreach) {
   const note = `${r.shape}: ${r.result} - counted, and the run fails`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
@@ -370,7 +376,7 @@ for (const r of rssWitness) {
   const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped, ${ceilingBreach.length} ceiling breach(es)`;
+const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped, ${ceilingBreach.length} ceiling breach(es), ${unknownVerdict.length} unjudged (expectation this gate does not know)`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
-process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skipped.length || ceilingBreach.length ? 1 : 0);
+process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skipped.length || ceilingBreach.length || unknownVerdict.length ? 1 : 0);
