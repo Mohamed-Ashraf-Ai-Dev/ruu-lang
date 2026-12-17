@@ -57,7 +57,7 @@ function run() {
   const d = mkdtempSync(join(tmpdir(), 'ruu-marklig-'));
   try {
     for (const [src, dst] of [['compiler/stdruu/ttf.ruu', 'ttf.ruu'],
-      ['engine/gpu/paths.ruu', 'paths.ruu'], ['engine/gpu/gfx.llvm.ruu', 'gfx.llvm.ruu'],
+      ['compiler/stdruu/paths.ruu', 'paths.ruu'], ['engine/gpu/gfx.llvm.ruu', 'gfx.llvm.ruu'],
       ['tests/arabic_hb/marklig.ttf', 'marklig.ttf']])
       copyFileSync(join(root, src), join(d, dst));
     writeFileSync(join(d, 'ruu.json'), JSON.stringify({ name: 'marklig', version: '0.1.0', entry: 'prog.ruu' }));

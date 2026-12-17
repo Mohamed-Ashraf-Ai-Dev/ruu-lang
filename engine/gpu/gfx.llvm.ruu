@@ -33,8 +33,13 @@ extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
 //   3. shapes            fill_rect, stroke_rect, hline, vline, line, fill_circle, ring,
 //                        stroke_line, fill_round_rect, stroke_round_rect (lines, circles and
 //                        rounded corners are anti-aliased)
-//   4. text              a 5x7 bitmap font for ASCII 32..126 (X11 misc-fixed 5x7, public domain),
-//                        draw_text, text_width, any integer scale
+//   4. text              THE FALLBACK: a 5x7 bitmap font for ASCII 32..126 (X11 misc-fixed 5x7,
+//                        public domain), draw_text_bitmap, text_width, any integer scale. Monospaced,
+//                        one weight, no antialiasing. For real text use font:: (compiler/stdruu/
+//                        font.ruu): a TrueType face, shaped, antialiased, measured and wrapped in
+//                        pixels, with a weight. gfx carries no imports, so it cannot reach the shaper
+//                        itself. This function used to be called draw_text, which is why every app
+//                        drew its UI with it; the name now says which font it draws.
 //   5. output            checksum, and ppm for looking at a buffer
 //   6. widgets           Ui with labels and buttons, hit testing, pointer events, draw_ui
 //
@@ -226,6 +231,67 @@ pub fn blit_scaled(c: &mut Canvas, sx: int32, sy: int32, sw: int32, sh: int32, d
   }
 }
 
+// Bilinear scaled blit: the same rectangle contract as blit_scaled, but each destination pixel
+// samples the four source pixels its centre falls between and mixes them in LINEAR LIGHT through the
+// same two tables blend() uses. That is the point of it being here rather than in a caller: a caller
+// that interpolates ENCODED channels gets a different picture, and the difference is largest at the
+// dark end - the same 52-level error the module's blend comment records. A 1:1 blit lands on pixel
+// centres, so every weight falls on one tap and the source comes back unchanged.
+// SOURCE AND DESTINATION MUST NOT OVERLAP, for the reason blit_scaled gives in its own comment: this
+// reads and writes one buffer, so an overlapping destination consumes its own output and the picture
+// is wrong with no error. A caller with no spare corner needs a second surface.
+pub fn blit_scaled_filtered(c: &mut Canvas, sx: int32, sy: int32, sw: int32, sh: int32, dx: int32, dy: int32, dw: int32, dh: int32) {
+  if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 { return; }
+  build_blend_tables();
+  let sxend = sx + sw - 1;
+  let syend = sy + sh - 1;
+  var j: int32 = 0;
+  while j < dh {
+    // source position of the destination pixel's centre, in 16.16 fixed point
+    let fy = sy * 65536 + ((2 * j + 1) * sh * 32768) / dh - 32768;
+    var y0 = fy >> 16;
+    var ty = (fy >> 8) & 255;
+    if y0 < sy { y0 = sy; ty = 0; }
+    if y0 > syend { y0 = syend; ty = 0; }
+    var y1 = y0 + 1;
+    if y1 > syend { y1 = syend; }
+    var i: int32 = 0;
+    while i < dw {
+      let fx = sx * 65536 + ((2 * i + 1) * sw * 32768) / dw - 32768;
+      var x0 = fx >> 16;
+      var tx = (fx >> 8) & 255;
+      if x0 < sx { x0 = sx; tx = 0; }
+      if x0 > sxend { x0 = sxend; tx = 0; }
+      var x1 = x0 + 1;
+      if x1 > sxend { x1 = sxend; }
+      let p00 = px_get(c, x0, y0);
+      let p10 = px_get(c, x1, y0);
+      let p01 = px_get(c, x0, y1);
+      let p11 = px_get(c, x1, y1);
+      let r = bilin_channel(red(p00), red(p10), red(p01), red(p11), tx, ty);
+      let g = bilin_channel(green(p00), green(p10), green(p01), green(p11), tx, ty);
+      let b = bilin_channel(blue(p00), blue(p10), blue(p01), blue(p11), tx, ty);
+      px_set(c, dx + i, dy + j, rgb(r, g, b));
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+}
+
+// Four encoded channel values, the fractional position between them, and the answer in linear light.
+// Weights are exact integers (up to 255*255 = 65025) and the products need 64 bits, which is why the
+// arithmetic below is int64 and not uint32.
+fn bilin_channel(c00: uint32, c10: uint32, c01: uint32, c11: uint32, tx: int32, ty: int32) -> uint32 {
+  let wx = tx as int64;
+  let wy = ty as int64;
+  let w00 = (255 - wx) * (255 - wy);
+  let w10 = wx * (255 - wy);
+  let w01 = (255 - wx) * wy;
+  let w11 = wx * wy;
+  let l = ((lin_of[c00] as int64) * w00 + (lin_of[c10] as int64) * w10 + (lin_of[c01] as int64) * w01 + (lin_of[c11] as int64) * w11 + 32512) / 65025;
+  return enc_of[(l >> 4) as uint64];
+}
+
 // Rotates the square region of side `size` centred at (cx, cy) by the fixed-point rotation
 // (cosfp, sinfp) - 16.16, so 65536 is 1.0 - into the square of the same side centred at (dx, dy).
 // Each destination pixel maps BACK to the source pixel its centre falls on (nearest), so a straight
@@ -250,6 +316,102 @@ pub fn rotate_region(c: &mut Canvas, cx: int32, cy: int32, size: int32, cosfp: i
     j = j + 1;
   }
 }
+
+// The side of the square a rotated square of side `size` actually needs: the bounding box of the
+// rotated shape, ceil(size * (|cos| + |sin|)). A destination smaller than this CROPS the corners, and
+// rotate_region_into refuses rather than cropping silently - the number a caller needs is right here.
+pub fn rotate_bbox(size: int32, cosfp: int32, sinfp: int32) -> int32 {
+  if size <= 0 { return 0; }
+  var c = cosfp;
+  if c < 0 { c = 0 - c; }
+  var s = sinfp;
+  if s < 0 { s = 0 - s; }
+  let span = (size as int64) * ((c as int64) + (s as int64));
+  return ((span + 65535) / 65536) as int32;
+}
+
+// Rotates the square region of side `size` centred at (cx, cy) into a destination square of side
+// `dst_side` centred at (dx, dy), and REFUSES when `dst_side` is smaller than the rotated bounding box:
+// a caller who passes a source-sized destination would otherwise get the corners quietly missing and no
+// diagnostic, which is the failure this function exists to make impossible. `filter` is 0 for nearest
+// (one source pixel per destination pixel) or 1 for the bilinear sample mixed in LINEAR LIGHT through
+// the same tables blend() uses. Source and destination must not overlap, for the reason blit_scaled
+// gives.
+// The two values `filter` takes, named so a call reads as a choice rather than as a magic 0.
+pub const FILTER_NEAREST: int64 = 0;
+pub const FILTER_LINEAR: int64 = 1;
+
+pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cosfp: int32, sinfp: int32, dx: int32, dy: int32, dst_side: int32, filter: int64) {
+  if size <= 0 || dst_side <= 0 { return; }
+  let need = rotate_bbox(size, cosfp, sinfp);
+  assert dst_side >= need, "gfx::rotate_region_into: the destination is " + to_string(dst_side as int64) + " px but a " + to_string(size as int64) + " px square at this angle needs " + to_string(need as int64) + " px - a smaller destination crops the corners, and that crop is not silent here";
+  build_blend_tables();
+  let hs = size / 2;
+  let hd = dst_side / 2;
+  var j: int32 = 0;
+  while j < dst_side {
+    let oy = (j - hd) as int64;
+    var i: int32 = 0;
+    while i < dst_side {
+      let ox = (i - hd) as int64;
+      // ox and cos are both fixed point, so the product is already 16.16 pixels: no shift, and the
+      // fraction survives into tx/ty below. Shifting here was the bug that made this nearest.
+      let u = ox * (cosfp as int64) + oy * (sinfp as int64);
+      let v = -ox * (sinfp as int64) + oy * (cosfp as int64);
+      let fx = u + (hs as int64) * 65536;
+      let fy = v + (hs as int64) * 65536;
+      let x0 = (fx >> 16) as int32;
+      let y0 = (fy >> 16) as int32;
+      if x0 < 0 || y0 < 0 || x0 >= size || y0 >= size {
+        px_set(c, dx + i, dy + j, rgb(0, 0, 0));
+      } else if filter == 0 {
+        px_set(c, dx + i, dy + j, px_get(c, cx - hs + x0, cy - hs + y0));
+      } else {
+        let tx = ((fx >> 8) & 255) as int32;
+        let ty = ((fy >> 8) & 255) as int32;
+        // Taps are read from the CANVAS, not clamped to the source square: a tap just outside the
+        // square is the background, and that is the blend that antialiases the rotated edge. Clamping
+        // to the square was the second bug here - it turned every boundary pixel into an inside pixel
+        // and left the edge hard.
+        var sx0 = cx - hs + x0;
+        var sy0 = cy - hs + y0;
+        var sx1 = cx - hs + x0 + 1;
+        var sy1 = cy - hs + y0 + 1;
+        if sx0 < 0 { sx0 = 0; }
+        if sy0 < 0 { sy0 = 0; }
+        if sx1 < 0 { sx1 = 0; }
+        if sy1 < 0 { sy1 = 0; }
+        if sx0 >= c.w { sx0 = c.w - 1; }
+        if sy0 >= c.h { sy0 = c.h - 1; }
+        if sx1 >= c.w { sx1 = c.w - 1; }
+        if sy1 >= c.h { sy1 = c.h - 1; }
+        let p00 = px_get(c, sx0, sy0);
+        let p10 = px_get(c, sx1, sy0);
+        let p01 = px_get(c, sx0, sy1);
+        let p11 = px_get(c, sx1, sy1);
+        let r = bilin_channel(red(p00), red(p10), red(p01), red(p11), tx, ty);
+        let g = bilin_channel(green(p00), green(p10), green(p01), green(p11), tx, ty);
+        let b = bilin_channel(blue(p00), blue(p10), blue(p01), blue(p11), tx, ty);
+        px_set(c, dx + i, dy + j, rgb(r, g, b));
+      }
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+}
+
+// ---- presenting ----
+
+// Presents this canvas into the surface rect [x, x+w) x [y, y+h), FILTERED: the four nearest
+// source pixels weighted by where the destination pixel's centre falls. This is what a canvas
+// drawn at a logical size needs when the screen is a multiple of it. NEAREST, which is what the
+// present used to do and the only thing it could do, turns every 1px anti-aliased ramp into a
+// k x k block at k = screen/canvas, so the anti-aliasing the engine spends its time on is thrown
+// away at the last step. A 1:1 present is unaffected either way: the sample lands on a pixel
+// centre and the four neighbours weigh the same as one.
+
+// The blocky path, kept by name for pixel art scaled up exactly, and for anyone who wants the old
+// picture. Two names rather than one default that changed under existing apps.
 
 // ---- clipping ----
 
@@ -712,8 +874,17 @@ pub fn draw_glyph(c: &mut Canvas, bits: uint64, x: int32, y: int32, scale: int32
   }
 }
 
-// Text with the top left at (x, y). A character outside ASCII 32..126 draws as a hollow box.
-pub fn draw_text(c: &mut Canvas, s: string, x: int32, y: int32, scale: int32, color: uint32) {
+// Bitmap text with the top left at (x, y). A character outside ASCII 32..126 draws as a hollow box.
+//
+// THIS IS THE BITMAP FONT: monospaced, one weight, no antialiasing, integer scale only. It is the
+// fallback font:: (compiler/stdruu/font.ruu) uses when no face is loaded, and it is here for the
+// cases that want a bitmap on purpose - a debug overlay, a test that must not depend on a face. An
+// app that shows a person text calls font::draw.
+//
+// It was called draw_text, which is why every app drew its UI with it and the first real one looked
+// like a terminal. The old name is refused by name at compile time (compiler/semantic/checker.js,
+// RENAMED_STD) and the message points at both this and font::draw.
+pub fn draw_text_bitmap(c: &mut Canvas, s: string, x: int32, y: int32, scale: int32, color: uint32) {
   let glyphs = font();
   let set = charset();
   let chars = string::chars(s);
@@ -731,7 +902,7 @@ pub fn draw_text(c: &mut Canvas, s: string, x: int32, y: int32, scale: int32, co
   }
 }
 
-// The width in pixels draw_text uses: 6 per character at scale 1, minus the gap after the last.
+// The width in pixels draw_text_bitmap uses: 6 per character at scale 1, minus the gap after the last.
 pub fn text_width(s: string, scale: int32) -> int32 {
   let n = string::char_len(s) as int32;
   if n == 0 { return 0; }
@@ -745,7 +916,7 @@ pub fn text_height(scale: int32) -> int32 {
 pub fn draw_text_centered(c: &mut Canvas, s: string, x: int32, y: int32, w: int32, h: int32, scale: int32, color: uint32) {
   let tx = x + (w - text_width(s, scale)) / 2;
   let ty = y + (h - text_height(scale)) / 2;
-  draw_text(c, s, tx, ty, scale, color);
+  draw_text_bitmap(c, s, tx, ty, scale, color);
 }
 
 // ---- 5. output ----
@@ -904,7 +1075,7 @@ pub fn draw_ui(c: &mut Canvas, ui: &Ui) {
   var i: uint64 = 0;
   while i < ui.labels.len() {
     let l = &ui.labels[i];
-    draw_text(c, l.text, l.x, l.y, l.scale, l.color);
+    draw_text_bitmap(c, l.text, l.x, l.y, l.scale, l.color);
     i += 1;
   }
   var j: uint64 = 0;

@@ -606,3 +606,30 @@ pub fn wrap_rtl(f: &ttf::Font, s: string, px: int64, max_w: int64) -> Vec<string
   if len(cur) > 0 { lines.push(cur); }
   return lines;
 }
+
+// ---- pixels: the boundary between the layout unit and a screen ---------------------------
+// Glyph positions are fractional, so the layout layer works in fixed point: 1/256 of a pixel,
+// which is what layout_ltr/layout_rtl return and what shapedraw::draw_ltr takes. A caller that
+// draws on a screen thinks in pixels, and the two are not interchangeable - passing pixels where
+// fixed point is expected puts the line a quarter of a pixel from the origin and looks like
+// nothing was drawn. These are the calls for that caller, and their names carry the unit. The
+// fixed-point functions above stay as they are: they are the layout layer's own unit, and
+// renaming them would have moved the trap rather than closed it.
+pub const FP: int64 = 256;
+pub fn px_to_fp(px: int64) -> int64 { return px * FP; }
+pub fn fp_to_px(v: int64) -> int64 { return v / FP; }
+
+// Width of an LTR line in pixels.
+pub fn measure_ltr_px(f: &ttf::Font, s: string, px: int64) -> int64 { return measure_ltr(f, s, px) / FP; }
+
+// Width of an RTL line in pixels.
+pub fn measure_rtl_px(f: &ttf::Font, s: string, px: int64) -> int64 { return measure_rtl(f, s, px) / FP; }
+
+// Word wrap with a pixel budget for the line.
+pub fn wrap_ltr_px(f: &ttf::Font, s: string, px: int64, max_w_px: int64) -> Vec<string> {
+  return wrap_ltr(f, s, px, px_to_fp(max_w_px));
+}
+
+pub fn wrap_rtl_px(f: &ttf::Font, s: string, px: int64, max_w_px: int64) -> Vec<string> {
+  return wrap_rtl(f, s, px, px_to_fp(max_w_px));
+}
