@@ -42,7 +42,7 @@ fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
     let l = b.pad.l as int32; let t = b.pad.t as int32;
     var ih = h - t - (b.pad.b as int32);
     if ih < 0 { ih = 0; }
-    gfx::draw_text(c, b.text, x + l, y + t + (ih - gfx::text_height(2)) / 2, 2, pack(b.fg, 255));
+    gfx::draw_text_bitmap(c, b.text, x + l, y + t + (ih - gfx::text_height(2)) / 2, 2, pack(b.fg, 255));
   }
   }
   var i: uint64 = 0;

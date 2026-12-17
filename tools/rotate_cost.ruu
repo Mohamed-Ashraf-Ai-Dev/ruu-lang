@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// What a rotate costs, and WHERE the cost is: the reads, the writes, the transform arithmetic, the
+// working set, and what a batched pixel call is worth against a per-pixel one.
+//
+// NOT A TEST. It asserts nothing and has no bound, so in CI it would be a flaky test that the second
+// person who sees it red on a busy runner deletes. It lives in tools/ so that the next person deciding
+// whether to filter a sprite rotation, or whether to batch the pixel seam, re-runs it rather than
+// re-derives it.
+//
+// IT IS ALSO WHERE AN EXPERIMENT GOES TO BE RECORDED AS HAVING FAILED, which is half of what a cost
+// tool is for. The surface-selection collapse below was built, measured at 0.2%, and thrown away; the
+// next person to have that idea should find it here in one line instead of spending an afternoon
+// arriving at the same number. A file that lists only the changes that worked teaches the reader to
+// repeat the ones that did not.
+//
+//   zig cc -O2 -c fb/shim_env.c -o /tmp/shim.o
+//   node bin/ruu.js build tools/rotate_cost.ruu --backend=llvm --link=/tmp/shim.o \
+//     --module-root=engine/gpu --cap=args --out=/tmp/rcost
+//   for m in nearest500 nearest5000 filtered500 filtered5000; do /tmp/rcost/program $m; done
+//
+// --cap=args IS NOT OPTIONAL and this header said it was until 15 Dec: without it the program stops
+// with "os::args needs the capability" and the command above produced no number at all. A provenance
+// line that does not run is worse than none, because it reads as though it had been run.
+//
+// Time each mode three times, keep the minimum, and take (t_big - t_small) / (n_big - n_small) so the
+// process startup cancels. Both rotate modes turn the same 30 px square by the same 45 degrees into
+// the same 43 px bounding box, and their checksums DIFFER on purpose: the filtered path blends the
+// edge, so comparing them would mean the filter had done nothing.
+//
+// MEASURED 15 Dec, host x86_64, llvm backend, zig 0.17.1, shim at -O2, best of five, 43x43 = 1849
+// destination pixels:
+//
+//   nearest    43.8 us per rotate   23.7 ns per destination pixel   checksum 2947537244
+//   filtered   88.6 us per rotate   47.9 ns per destination pixel   checksum 2524525094
+//   ratio 2.02x.
+//
+// WHAT THE COST IS NOT, both measured rather than argued:
+//
+//   Not the surface selection. The seam called ruu_gfx_fb_use twice per destination pixel - once in
+//   px_get, once in px_set - and a build that remembered the selected surface and skipped the call
+//   (7 call sites to 1) came out at 43.4 us against 43.8: 0.2%, inside the noise, with both checksums
+//   unchanged. The branch that skips the call costs about what the call costs. That change was
+//   measured, found worthless, and dropped rather than shipped with a comment claiming a saving.
+//
+//   Not the working set. The same 1849 destination pixels on a canvas 16 times smaller (100x100, a
+//   40 KB framebuffer that stays in cache) cost 43.5 us against 43.8 nearest and 88.5 against 88.6
+//   filtered. So this is not memory-bound, and a faster memory path would not help it.
+//
+// WHERE IT DOES GO, priced apart by the modes below:
+//
+//   px_get alone (read500)          6.2 ns per pixel
+//   px_set alone (write500)         8.4 ns per pixel
+//   the C getter with no wrapper    3.1 ns per pixel   (sum500: a whole canvas read that calls
+//                                                       ruu_gfx_fb_get directly, one modulo per
+//                                                       pixel included, so this is an upper bound)
+//   nearest rotate                 23.7 ns per pixel = 6.2 read + 8.4 write + 9.1 transform
+//   filtered rotate                47.9 ns per pixel = 4 reads + 1 write + ~15.5 of blending
+//
+//   So per-pixel pixel access is 15 of the 23.7 ns, and the px_get/px_set wrappers are about half of
+//   the read: a Ruu function call, two bounds comparisons and a cast, all paid 1849 times.
+//
+// WHAT A BATCHED CALL IS WORTH, measured with the one batched pixel call the seam already has: the
+// same 43x43 block written by 1849 px_set calls costs 15,553 ns; written by one px_fill_rect it costs
+// 124 ns. 125x, on the write side alone. A span API would leave only the transform arithmetic, so a
+// nearest rotate would fall to about 9 ns per pixel (17 us) and a filtered one to about 16 ns (30 us)
+// - roughly 2.5x and 3x, which is the size of the prize.
+//
+// WHY THERE IS NO SPAN HERE YET, measured on this tree rather than assumed: an extern "C" parameter
+// may be a fixed-width integer, float, bool, string, callback or a scalar struct, and both buffer
+// shapes are refused with E0901 - `&Vec<uint32>` and `bytes` each fail to compile with "extern C
+// parameter must be a fixed-width integer ... or a struct with only scalar fields". `string` is the
+// one pointer-and-length shape that is accepted, and it cannot carry pixel bytes: a native string
+// cannot hold a NUL (docs/FFI.md trap 3) and a returned string is cut at the first one (trap 2), which
+// is every fourth byte of an RGBA word. docs/FFI.md tells the reader to pass such bytes "by pointer
+// and length", which is exactly what E0901 refuses. The one shape that does carry a Vec<uint32> into C
+// today is a signature-table builtin (std/signatures.js, 'img::blit_rect': &Vec<uint32>), implemented
+// per backend - a four-backend change, not a seam change. That is the route to a span, and it is why
+// this tool measures the prize before anyone pays for it.
+import gfx;
+
+fn main() {
+  let a = os::args();
+  let mode = if a.len() > 0 { a[0] } else { "nearest500" };
+  var n: int64 = 0;
+  var filter: int64 = 0;
+  // THE CANVAS SIZE IS AN INPUT, because the question "is this call-bound or memory-bound" is
+  // answered by changing only the working set: the same 1849 destination pixels, the same 30 px
+  // square, the same 45 degrees, on a canvas 16 times smaller. If the cost per pixel falls with the
+  // canvas, the seam call was never the cost and no amount of batching it will help.
+  var side: int32 = 400;
+  var sq: int32 = 60;
+  var d0: int32 = 200;
+  // WHAT THE MODE DOES, so the three parts of a rotate can be priced apart: the reads, the writes,
+  // and the two together through the transform.
+  var kind: int64 = 0; // 0 = rotate, 1 = the same reads alone, 2 = the same writes alone
+  if mode == "nearest500" { n = 500; filter = gfx::FILTER_NEAREST; }
+  else if mode == "nearest5000" { n = 5000; filter = gfx::FILTER_NEAREST; }
+  else if mode == "filtered500" { n = 500; filter = gfx::FILTER_LINEAR; }
+  else if mode == "filtered5000" { n = 5000; filter = gfx::FILTER_LINEAR; }
+  else if mode == "nearest500s" { n = 500; filter = gfx::FILTER_NEAREST; side = 100; sq = 35; d0 = 28; }
+  else if mode == "nearest5000s" { n = 5000; filter = gfx::FILTER_NEAREST; side = 100; sq = 35; d0 = 28; }
+  else if mode == "filtered500s" { n = 500; filter = gfx::FILTER_LINEAR; side = 100; sq = 35; d0 = 28; }
+  else if mode == "filtered5000s" { n = 5000; filter = gfx::FILTER_LINEAR; side = 100; sq = 35; d0 = 28; }
+  else if mode == "read500" { n = 500; kind = 1; }
+  else if mode == "read5000" { n = 5000; kind = 1; }
+  else if mode == "write500" { n = 500; kind = 2; }
+  else if mode == "write5000" { n = 5000; kind = 2; }
+  // The same 43x43 block written by ONE call instead of 1849, through a batched seam call that
+  // already exists (px_fill_rect). This is what a span is worth on the write side, measured rather
+  // than predicted, and it is the only batched pixel call in the seam today.
+  else if mode == "fill500" { n = 500; kind = 3; }
+  else if mode == "fill5000" { n = 5000; kind = 3; }
+  // A whole-canvas read that calls the C getter directly, with no px_get wrapper and no bounds
+  // check, so the two can be subtracted to price the wrapper on its own.
+  else if mode == "sum500" { n = 500; kind = 4; }
+  else if mode == "sum5000" { n = 5000; kind = 4; }
+  else { print("unknown mode " + mode); return; }
+
+  var c = gfx::new_canvas(side, side);
+  gfx::clear(&mut c, gfx::rgb(13, 15, 19));
+  var y: int32 = sq;
+  while y < sq + 30 { var x: int32 = sq; while x < sq + 30 { gfx::px_set(&mut c, x, y, gfx::rgb(255, 255, 255)); x += 1; } y += 1; }
+  var k: int64 = 0;
+  var acc: int64 = 0;
+  if kind == 0 {
+    while k < n {
+      gfx::rotate_region_into(&mut c, sq + 15, sq + 15, 30, 46341, 46341, d0, d0, 43, filter);
+      k = k + 1;
+    }
+  } else if kind == 1 {
+    // The reads a nearest rotate makes: one per destination pixel, the same 43x43 block, summed so
+    // the work cannot be dropped. No writes at all.
+    while k < n {
+      var j: int32 = 0;
+      while j < 43 { var i: int32 = 0; while i < 43 { acc = acc + (gfx::px_get(&c, d0 + i, d0 + j) as int64); i += 1; } j += 1; }
+      k = k + 1;
+    }
+  } else if kind == 3 {
+    while k < n {
+      gfx::px_fill_rect(&mut c, d0, d0, d0 + 43, d0 + 43, gfx::rgb(200, 120, 40));
+      k = k + 1;
+    }
+  } else if kind == 4 {
+    while k < n { acc = acc + (gfx::checksum(&c) as int64); k = k + 1; }
+  } else {
+    // The writes a nearest rotate makes: one per destination pixel, same block, values that depend on
+    // the position so nothing folds them into one call.
+    while k < n {
+      var j: int32 = 0;
+      while j < 43 { var i: int32 = 0; while i < 43 { gfx::px_set(&mut c, d0 + i, d0 + j, gfx::rgb((i * 7) as uint32, (j * 5) as uint32, 200)); i += 1; } j += 1; }
+      k = k + 1;
+    }
+  }
+  print("mode " + mode + " n=" + to_string(n) + " side=" + to_string(side as int64) + " sum=" + to_string((gfx::checksum(&c) as int64) + acc));
+}
