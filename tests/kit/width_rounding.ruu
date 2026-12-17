@@ -10,6 +10,7 @@ import kittext;
 import ttf;
 import font_plex;
 import font_data;
+import shape;
 
 fn face_bytes(chunks: Vec<string>) -> bytes {
   var s = "";
