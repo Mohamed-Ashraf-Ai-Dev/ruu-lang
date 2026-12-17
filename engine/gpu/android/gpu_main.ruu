@@ -769,8 +769,8 @@ fn main() {
   let lasc = ttf::ascent_px(&fnt, tpx);
   let ldesc = ttf::descent_px(&fnt, tpx);
   // measure_ltr had no reader: the LTR line below is snapped from measure_rtl's numbers.
-  let _ladv1 = shape::measure_ltr(&fnt, "Ruu GPU", tpx);
-  let ladv2 = shape::measure_rtl(&fnt, "العربية", tpx);
+  let _ladv1 = shape::fp_of(shape::measure_ltr(&fnt, "Ruu GPU", tpx));
+  let ladv2 = shape::fp_of(shape::measure_rtl(&fnt, "العربية", tpx));
   // LTR line snapped to whole device px: subpixel phase 0, so the GPU atlas
   // draw must match the CPU reference texel-for-texel (the Arabic line below
   // keeps its natural fractional position to exercise the phase cache).
@@ -844,8 +844,8 @@ fn main() {
   gfx::clear_clip(&mut c);
   // the outline-text element: LTR on the left of its cell, RTL on the right, both from the atlas
   // in the GPU pass
-  shapedraw::draw_ltr(&mut c, &fnt, "Ruu GPU", tx1, ty1, tpx, tcol);
-  shapedraw::draw_rtl(&mut c, &fnt, "العربية", tx2, ty2, tpx, tcol);
+  shapedraw::draw_ltr(&mut c, &fnt, "Ruu GPU",shape::fp_raw(tx1),shape::fp_raw(ty1), tpx, tcol);
+  shapedraw::draw_rtl(&mut c, &fnt, "العربية",shape::fp_raw(tx2),shape::fp_raw(ty2), tpx, tcol);
   // every element is named, in the cell it belongs to
   draw_all_labels(&mut c, &fnt, &sgrid, tcol, lpx);
   // ---- kit widget scene (the post-gpu4 UI path): flexbox layout, a themed card with a

@@ -226,13 +226,13 @@ pub fn draw_face_right(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: i
 // pixels that loses the remainder at every stretch, so the chain works in 1/256 px on purpose. These
 // take and return that unit, and their names say so - the same rule as the pixel calls, with the
 // other unit. A caller that is not laying out runs itself has no reason to reach for them.
-pub fn measure_face_fp(f: &ttf::Font, s: string, px: int64) -> int64 { return fontmetrics::measure_ltr_fp(f, s, px); }
-pub fn measure_face_right_fp(f: &ttf::Font, s: string, px: int64) -> int64 { return fontmetrics::measure_rtl_fp(f, s, px); }
-pub fn wrap_face_fp(f: &ttf::Font, s: string, px: int64, max_w_fp: int64) -> Vec<string> { return fontmetrics::wrap_ltr_fp(f, s, px, max_w_fp); }
-pub fn draw_face_fp(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
+pub fn measure_face_fp(f: &ttf::Font, s: string, px: int64) -> shape::Fp { return fontmetrics::measure_ltr_fp(f, s, px); }
+pub fn measure_face_right_fp(f: &ttf::Font, s: string, px: int64) -> shape::Fp { return fontmetrics::measure_rtl_fp(f, s, px); }
+pub fn wrap_face_fp(f: &ttf::Font, s: string, px: int64, max_w_fp: shape::Fp) -> Vec<string> { return fontmetrics::wrap_ltr_fp(f, s, px, max_w_fp); }
+pub fn draw_face_fp(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_fp: shape::Fp, y_base_fp: shape::Fp, px: int64, color: uint32) {
   shapedraw::draw_ltr(c, f, s, x_fp, y_base_fp, px, color);
 }
-pub fn draw_face_right_fp(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
+pub fn draw_face_right_fp(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right_fp: shape::Fp, y_base_fp: shape::Fp, px: int64, color: uint32) {
   shapedraw::draw_rtl(c, f, s, x_right_fp, y_base_fp, px, color);
 }
 

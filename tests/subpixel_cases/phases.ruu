@@ -20,7 +20,7 @@ fn main() {
   if face.ok {
     var k: int32 = 0;
     while k < 4 {
-      shapedraw::draw_ltr(&mut c, &face, "H", (40 * 256) + ((k as int64) * 64), ((30 + k * 50) as int64) * 256, 26, gfx::rgb(255, 255, 255));
+      shapedraw::draw_ltr(&mut c, &face, "H",shape::fp_raw((40 * 256) + ((k as int64) * 64)),shape::fp_raw(((30 + k * 50) as int64) * 256), 26, gfx::rgb(255, 255, 255));
       print("phase " + to_string((k as int64) * 64) + " " + shapedraw::mask_dump(k as int64));
       k += 1;
     }

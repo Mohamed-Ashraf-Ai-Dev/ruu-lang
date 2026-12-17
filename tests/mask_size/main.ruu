@@ -42,20 +42,20 @@ fn main() {
   }
   var c = gfx::new_canvas(240, 120);
   if MODE == 1 {
-    shapedraw::draw_ltr(&mut c, &f, "A", 8 * 256, 40 * 256, 4096, 0xFFFFFFFF);
+    shapedraw::draw_ltr(&mut c, &f, "A",shape::fp_raw(8 * 256),shape::fp_raw(40 * 256), 4096, 0xFFFFFFFF);
     print("drew 4096");
     return;
   }
   if MODE == 3 {
-    shapedraw::draw_ltr(&mut c, &f, " ", 8 * 256, 40 * 256, 65535, 0xFFFFFFFF);
+    shapedraw::draw_ltr(&mut c, &f, " ",shape::fp_raw(8 * 256),shape::fp_raw(40 * 256), 65535, 0xFFFFFFFF);
     print("drew 65535");
     return;
   }
   if MODE == 4 {
-    shapedraw::draw_ltr(&mut c, &f, "A", 8 * 256, 40 * 256, 0, 0xFFFFFFFF);
+    shapedraw::draw_ltr(&mut c, &f, "A",shape::fp_raw(8 * 256),shape::fp_raw(40 * 256), 0, 0xFFFFFFFF);
     print("drew 0");
     return;
   }
-  shapedraw::draw_ltr(&mut c, &f, "A", 8 * 256, 40 * 256, 65536, 0xFFFFFFFF);
+  shapedraw::draw_ltr(&mut c, &f, "A",shape::fp_raw(8 * 256),shape::fp_raw(40 * 256), 65536, 0xFFFFFFFF);
   print("drew 65536");
 }

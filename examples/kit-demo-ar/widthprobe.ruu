@@ -37,8 +37,8 @@ fn main() {
   var i: uint64 = 0;
   while i < pxs.len() {
     let px = pxs[i];
-    let w1 = shape::measure_rtl(&fk.fr, two, px);
-    let w2 = shape::measure_rtl(&fk.fr, two2, px);
+    let w1 = shape::fp_of(shape::measure_rtl(&fk.fr, two, px));
+    let w2 = shape::fp_of(shape::measure_rtl(&fk.fr, two2, px));
     print("px=" + to_string(px) + " extract_fp=" + to_string(w1) + " order_fp=" + to_string(w2) + " extract_px=" + to_string((w1 + 255) / 256) + " order_px=" + to_string((w2 + 255) / 256));
     i += 1;
   }

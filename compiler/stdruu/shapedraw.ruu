@@ -458,14 +458,14 @@ pub fn set_lay_cap(n: int64) { lay_cap = n; }
 pub fn lay_clear() { lays = Vec::new(); }
 
 // Draw a right-anchored RTL line: the cached layout plus the CPU glyph draw.
-pub fn draw_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
+pub fn draw_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: shape::Fp, y_base: shape::Fp, px: int64, color: uint32) {
   let fid = face_id(f);
   let idx = lay_find(fid, px, true, s);
-  if idx >= 0 { draw_lay(c, f, idx, x_right, y_base, px, color); return; }
+  if idx >= 0 { draw_lay(c, f, idx, x_right.v, y_base.v, px, color); return; }
   let lay = shape::layout_rtl(f, s, 0, 0, px);
   var i: uint64 = 0;
   while i < lay.len() {
-    draw_gid_at(c, f, lay[i], x_right + lay[i + 1], y_base + lay[i + 2], px, color);
+    draw_gid_at(c, f, lay[i], x_right.v + lay[i + 1], y_base.v + lay[i + 2], px, color);
     i += 3;
   }
   lay_put(fid, px, true, s, &lay);
@@ -473,35 +473,35 @@ pub fn draw_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y
 
 // Draw a left-anchored LTR line: layout_ltr + the CPU glyph draw.
 // Draw a left-anchored LTR line: the cached layout plus the CPU glyph draw.
-pub fn draw_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
+pub fn draw_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: shape::Fp, y_base: shape::Fp, px: int64, color: uint32) {
   let fid = face_id(f);
   let idx = lay_find(fid, px, false, s);
-  if idx >= 0 { draw_lay(c, f, idx, x_left, y_base, px, color); return; }
+  if idx >= 0 { draw_lay(c, f, idx, x_left.v, y_base.v, px, color); return; }
   let lay = shape::layout_ltr(f, s, 0, 0, px);
   var i: uint64 = 0;
   while i < lay.len() {
-    draw_gid_at(c, f, lay[i], x_left + lay[i + 1], y_base + lay[i + 2], px, color);
+    draw_gid_at(c, f, lay[i], x_left.v + lay[i + 1], y_base.v + lay[i + 2], px, color);
     i += 3;
   }
   lay_put(fid, px, false, s, &lay);
 }
 
 // Draw a word-wrapped LTR paragraph, left-anchored; y_base is the first baseline.
-pub fn draw_paragraph_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
+pub fn draw_paragraph_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: shape::Fp, y_base: shape::Fp, max_w: shape::Fp, px: int64, line_h: int64, color: uint32) {
   let lines = shape::wrap_ltr(f, s, px, max_w);
   var i: int64 = 0;
   while i < lines.len() as int64 {
-    draw_ltr(c, f, lines[i as uint64], x_left, y_base + i * line_h, px, color);
+    draw_ltr(c, f, lines[i as uint64], x_left, shape::fp_raw(y_base.v + i * line_h), px, color);
     i += 1;
   }
 }
 
 // Draw a word-wrapped RTL paragraph, right-anchored; y_base is the first baseline.
-pub fn draw_paragraph_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
+pub fn draw_paragraph_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: shape::Fp, y_base: shape::Fp, max_w: shape::Fp, px: int64, line_h: int64, color: uint32) {
   let lines = shape::wrap_rtl(f, s, px, max_w);
   var i: int64 = 0;
   while i < lines.len() as int64 {
-    draw_rtl(c, f, lines[i as uint64], x_right, y_base + i * line_h, px, color);
+    draw_rtl(c, f, lines[i as uint64], x_right, shape::fp_raw(y_base.v + i * line_h), px, color);
     i += 1;
   }
 }
@@ -511,11 +511,11 @@ pub fn draw_paragraph_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right
 // layout returns and a glyph origin is fractional. These take pixels and convert once, here, so a
 // caller never multiplies by 256 by hand and never forgets to.
 pub fn draw_ltr_px(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
-  draw_ltr(c, f, s, shape::px_to_fp(x_left), shape::px_to_fp(y_base), px, color);
+  draw_ltr(c, f, s, shape::fp_px(x_left), shape::fp_px(y_base), px, color);
 }
 
 pub fn draw_rtl_px(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
-  draw_rtl(c, f, s, shape::px_to_fp(x_right), shape::px_to_fp(y_base), px, color);
+  draw_rtl(c, f, s, shape::fp_px(x_right), shape::fp_px(y_base), px, color);
 }
 
 // A wrapped LTR paragraph, with the line budget and the baseline in pixels.

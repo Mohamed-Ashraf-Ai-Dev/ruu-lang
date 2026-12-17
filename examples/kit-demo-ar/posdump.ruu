@@ -56,7 +56,7 @@ fn main() {
     var lay: Vec<int64> = Vec::new();
     if i == 41 || i == 42 { lay = shape::layout_ltr(&f, c[i], 0, 0, PX); }
     else { lay = shape::layout_rtl(&f, c[i], 0, 0, PX); }
-    let _width = shape::measure_rtl(&f, c[i], PX);
+    let _width = shape::fp_of(shape::measure_rtl(&f, c[i], PX));
     let ng = (lay.len() / 3) as int64;
     // the whole line in one GPOS pass, the way the shaper does it, so pair and chained-context
     // adjustments land on the same glyphs here as they do in shape::layout_rtl

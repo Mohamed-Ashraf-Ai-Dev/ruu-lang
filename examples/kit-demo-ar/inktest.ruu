@@ -10,6 +10,7 @@ import ttf;
 import shapedraw;
 import gfx;
 import font_data;
+import shape;
 
 fn load(chunks: Vec<string>) -> ttf::Font {
   var s = "";
@@ -41,7 +42,7 @@ fn main() {
   var i: uint64 = 0;
   while i < lines.len() {
     let base = (70 + (i as int64) * 66) * 256;
-    shapedraw::draw_rtl(&mut c, &f, lines[i], 970 * 256, base, px, black);
+    shapedraw::draw_rtl(&mut c, &f, lines[i],shape::fp_raw(970 * 256),shape::fp_raw(base), px, black);
     i += 1;
   }
   // dump P2 PGM to stdout; the test hashes the pixels.

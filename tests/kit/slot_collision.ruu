@@ -34,7 +34,7 @@ fn load(chunks: Vec<string>) -> ttf::Font {
 fn ceil_px(w: int64) -> int64 { return (w + 255) / 256; }
 
 fn oracle_ltr(f: &ttf::Font, t: string, px: int64) -> int64 {
-  return ceil_px(shape::measure_ltr(f, t, px));
+  return ceil_px(shape::fp_of(shape::measure_ltr(f, t, px)));
 }
 
 fn main() {

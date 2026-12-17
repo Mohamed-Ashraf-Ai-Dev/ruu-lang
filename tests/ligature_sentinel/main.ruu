@@ -31,7 +31,7 @@ fn row(tag: string, path: string, s: string, px: int64) {
   let one = ttf::advance_fp(&f, ttf::glyph_id(&f, 80), px);
   print("face " + tag + " ok=" + to_string(f.ok) + " chars=" + to_string(string::char_len(s)) +
     " glyphs=" + to_string((lay.len() / 3) as int64) +
-    " width_fp=" + to_string(shape::measure_ltr(&f, s, px)) +
+    " width_fp=" + to_string(shape::fp_of(shape::measure_ltr(&f, s, px))) +
     " one_fp=" + to_string(one) +
     " u0000=" + to_string(ttf::glyph_id(&f, 0)));
 }

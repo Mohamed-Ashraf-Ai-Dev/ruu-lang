@@ -1918,8 +1918,8 @@ fn print_label_lines(a: &App, root: &kit::Box, tag: string) {
     let px = label_px(a, t);
     let km = kittext::measure(&a.fk.m, t);
     var fm: int64 = 0;
-    if runs[i].rtl { fm = (shape::measure_rtl(&a.fk.fr, t, px) + 255) / 256; }
-    else { fm = (shape::measure_ltr(&a.fk.f, t, px) + 255) / 256; }
+    if runs[i].rtl { fm = (shape::fp_of(shape::measure_rtl(&a.fk.fr, t, px)) + 255) / 256; }
+    else { fm = (shape::fp_of(shape::measure_ltr(&a.fk.f, t, px)) + 255) / 256; }
     let ink = ink_extent(a, t, runs[i].x, runs[i].w, runs[i].align, runs[i].y, px, runs[i].rtl);
     print("LABEL " + tag + " y=" + to_string(runs[i].y) + " x=" + to_string(runs[i].x) + " w=" + to_string(runs[i].w) + " px=" + to_string(px) + " align=[" + runs[i].align + "] rtl=" + to_string(runs[i].rtl) + " kit=" + to_string(km) + " font=" + to_string(fm) + " ink=" + ink + " [" + t + "]");
     i += 1;
@@ -1930,8 +1930,8 @@ fn print_label_lines(a: &App, root: &kit::Box, tag: string) {
 // arithmetic as kitfont::draw_one, so ink and rect are directly comparable.
 fn ink_extent(a: &App, s: string, x: int64, w: int64, align: string, y: int64, px: int64, rtl: bool) -> string {
   var adv: int64 = 0;
-  if rtl { adv = (shape::measure_rtl(&a.fk.fr, s, px) + 255) / 256; }
-  else { adv = (shape::measure_ltr(&a.fk.f, s, px) + 255) / 256; }
+  if rtl { adv = (shape::fp_of(shape::measure_rtl(&a.fk.fr, s, px)) + 255) / 256; }
+  else { adv = (shape::fp_of(shape::measure_ltr(&a.fk.f, s, px)) + 255) / 256; }
   var x0 = x;
   if align == "center" {
     let slack = w - adv;
