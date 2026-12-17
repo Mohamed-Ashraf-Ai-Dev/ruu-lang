@@ -29,20 +29,25 @@ name: arabic device stage
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    # A pull request that changes ONLY documentation, tests or the ignore file cannot change what
-    # this job measures: it builds examples/android-arabic/main.ruu and nothing under tests/ is compiled into it. paths-ignore
-    # means "skip only if EVERY changed file matches" - a pull request that touches the compiler,
-    # the stdlib or the example still runs this, so nothing is lost where it matters.
+    # A pull request that changes ONLY documentation, LICENSE or .gitignore cannot change what this
+    # job measures. paths-ignore means "skip only if EVERY changed file matches" - a pull request
+    # that touches the compiler, the stdlib, the example or ANY test still runs this, so nothing is
+    # lost where it matters.
+    #
+    # tests/ IS DELIBERATELY NOT IN THIS LIST, and it is the entry that looks obvious and is wrong:
+    # a pull request that changes only the fixtures this stage exists to exercise would match a
+    # 'tests/**' pattern and skip the one job that would catch the regression. A paths filter is a
+    # claim that no file it skips can affect the job it skips, and that claim cannot be made about
+    # tests for a job whose purpose is running them.
     #
     # WHAT THIS COSTS IF IT IS WRONG: a red that only appears on a documentation-only pull request.
     # That red would be about the machine, because nothing it builds has changed.
     #
     # AND WHAT IT BUYS: this job is one of three runs every push starts (CI, this, android-startup)
-    # and it is about four minutes of machine for nine seconds of device time. A docs-or-test-only pull request now costs one run instead of three.
+    # and it is about four minutes of machine for nine seconds of device time. A docs-only pull request now costs one run instead of three.
     paths-ignore:
       - '**.md'
       - 'docs/**'
-      - 'tests/**'
       - 'LICENSE'
       - '.gitignore'
   # A merge queue creates a merge_group event and runs the same jobs against the merged result,
