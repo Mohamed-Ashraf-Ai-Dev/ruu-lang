@@ -3,7 +3,7 @@
 // Walk every file in a list, one `tests/run-tests.mjs` invocation per file, and append exactly one
 // line per file to a log:
 //
-//   FILE <path> <secs>s rc=<rc> RUU-RUN: COMPLETE|INCOMPLETE|NO SUMMARY [skipped=N reason="..."]
+//   FILE <path> <secs>s rc=<rc> RUU-RUN: COMPLETE|INCOMPLETE|NOT JUDGED|NO SUMMARY [skipped=N reason="..."]
 //
 // Why one file per invocation. A batch shares one timeout across files, so a heavy neighbour can
 // kill a light one and a killed batch cannot say which file it was in: node --test prints no
@@ -63,22 +63,33 @@ const weightsRun = laneWeights.measured && laneWeights.measured.run_id
 // old one - the same stale attribution this comment block exists to prevent, one field further in.
 const overrideFor = (f) => (laneWeights.measured && laneWeights.measured.overrides && laneWeights.measured.overrides[f]) || null;
 const capFor = (f) => {
-  const measured = Number(recordedSecs[f]);
-  if (!Number.isFinite(measured) || measured <= 0) {
-    return { cap, from: `the ${cap}s floor, no recorded weight` };
-  }
   const o = overrideFor(f);
+  // THE OVERRIDE'S SECONDS SET THE CAP, NOT ONLY THE PROVENANCE. Until this line read the override,
+  // measured.overrides carried a re-measurement that nothing used: the cap came from seconds[f] and
+  // the printed provenance came from the override, so a file re-measured at 280 s kept a cap built
+  // from its old 12.6 s and its kill line named the NEW run beside the OLD number. That is the stale
+  // attribution the override block exists to prevent, one field further in, and it is why the walk
+  // kept killing tests/std_llvm.test.js after a55e1f0c "fixed" its weight.
+  const overrideSecs = o ? Number(o.seconds) : NaN;
+  const tableSecs = Number(recordedSecs[f]);
+  const measured = Number.isFinite(overrideSecs) && overrideSecs > 0 ? overrideSecs : tableSecs;
+  if (!Number.isFinite(measured) || measured <= 0) {
+    return { cap, from: `the ${cap}s floor, no recorded weight`, measured: null };
+  }
   // An override either names the CI run it came from or says what it is instead. A local measurement
   // has no run to name, and printing the table's global run beside it would attribute the number to a
   // run that never measured it - the same stale attribution measured.overrides exists to prevent.
-  const from = o && o.run_id
+  // When the override carries no usable seconds the number is the table's, so the table's run is the
+  // one that gets named, whatever else the override says.
+  const from = measured === overrideSecs && o.run_id
     ? `${measured}s measured x${CAP_FACTOR} (run ${o.run_id} job ${o.job_id})`
-    : o && o.source
+    : measured === overrideSecs && o.source
       ? `${measured}s measured x${CAP_FACTOR} (${o.source})`
       : `${measured}s measured x${CAP_FACTOR} (${weightsRun})`;
   return {
     cap: Math.max(cap, Math.round(measured * CAP_FACTOR)),
     from,
+    measured,
   };
 };
 
@@ -159,7 +170,7 @@ for (const f of files) {
   if (done.has(f)) { skipped += 1; continue; }
   const name = f.replace(/^tests\//, '').replace(/\.test\.js$/, '');
   const start = Date.now();
-  const { cap: fileCap, from: capFrom } = capFor(f);
+  const { cap: fileCap, from: capFrom, measured: fileWeight } = capFor(f);
   const r = spawnSync(process.execPath, [join(root, 'tests/run-tests.mjs'), f], {
     cwd: root, encoding: 'utf8', timeout: fileCap * 1000, maxBuffer: 64 * 1024 * 1024,
   });
@@ -179,7 +190,20 @@ for (const f of files) {
   // wrapper's problem and is fixed there, not papered over in the reader.
   const verdicts = [...out.matchAll(/^RUU-RUN: (?:COMPLETE|INCOMPLETE) - .*$/gm)];
   let verdict = verdicts.length ? verdicts[verdicts.length - 1][0].trim() : '';
-  if (!verdict) verdict = `RUU-RUN: NO SUMMARY (exit ${r.status}${killed ? ', killed at the ' + fileCap + 's cap (' + capFrom + ')' : ''}) - killed before its own verdict`;
+  // A KILL AT THE CAP IS NOT A FAILING TEST, and the line has to say so or every reader treats it as
+  // one. The file was never judged: the harness stopped it. The old text - "NO SUMMARY (exit null,
+  // killed at the 300s cap) - killed before its own verdict" - named the cap and then left the reader
+  // to work out what that meant, which is how a weight defect sat in the walk's history for five days
+  // looking like a broken test. So the line names the recorded weight, the multiplier and the cap it
+  // produced, and says in words that the file was not judged.
+  if (!verdict) {
+    const weight = typeof fileWeight === 'number' && Number.isFinite(fileWeight)
+      ? `${fileWeight}s x${CAP_FACTOR} = ${fileCap}s`
+      : `no recorded weight, so the ${fileCap}s floor`;
+    verdict = killed
+      ? `RUU-RUN: NOT JUDGED - the harness killed this file at its ${fileCap}s cap after ${secs}s (cap from ${weight}, ${capFrom}). The file produced no verdict, so this is a WEIGHT DEFECT in tools/test-lane-weights.json, not a failing test: re-measure the file and record the number with its run.`
+      : `RUU-RUN: NO SUMMARY (exit ${r.status}) - the file exited without a verdict and was not killed at its ${fileCap}s cap (cap from ${weight}, ${capFrom})`;
+  }
   // A skip is not always a line of its own: node prints `ok 3 - name # SKIP reason` inline, and a
   // run whose only skip is inline still summarises as `# skipped 0` and `# fail 0`. Counting only
   // lines that begin with "# SKIP" misses every one of those, which is how four skipped kit files
