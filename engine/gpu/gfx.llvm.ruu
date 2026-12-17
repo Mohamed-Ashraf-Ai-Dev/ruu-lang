@@ -8,6 +8,7 @@ extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
 extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
+extern "C" fn ruu_gfx_blit_rect_filtered(x: int64, y: int64, w: int64, h: int64, linear: int64) -> int64;
 
 // A canvas owns a surface: new_canvas asks the seam for a new one and keeps its id, and every seam
 // call below selects that id first. So two canvases hold their own pixels, which they did not until
@@ -402,6 +403,13 @@ pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cos
 
 // ---- presenting ----
 
+// The two values this path's filter takes, named for the PRESENT rather than shared with the rotate
+// path's FILTER_* above. They are the same two values today, but they are two different decisions -
+// a sampler for a rotated square, and the sampler the screen is presented through - and giving the
+// present its own names keeps a third present mode from changing the rotate path's vocabulary.
+pub const PRESENT_NEAREST: int64 = 0;
+pub const PRESENT_LINEAR: int64 = 1;
+
 // Presents this canvas into the surface rect [x, x+w) x [y, y+h), FILTERED: the four nearest
 // source pixels weighted by where the destination pixel's centre falls. This is what a canvas
 // drawn at a logical size needs when the screen is a multiple of it. NEAREST, which is what the
@@ -409,9 +417,15 @@ pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cos
 // k x k block at k = screen/canvas, so the anti-aliasing the engine spends its time on is thrown
 // away at the last step. A 1:1 present is unaffected either way: the sample lands on a pixel
 // centre and the four neighbours weigh the same as one.
+pub fn present_rect(x: int64, y: int64, w: int64, h: int64) -> int64 {
+  return (unsafe { ruu_gfx_blit_rect_filtered(x, y, w, h, PRESENT_LINEAR) });
+}
 
 // The blocky path, kept by name for pixel art scaled up exactly, and for anyone who wants the old
 // picture. Two names rather than one default that changed under existing apps.
+pub fn present_rect_nearest(x: int64, y: int64, w: int64, h: int64) -> int64 {
+  return (unsafe { ruu_gfx_blit_rect_filtered(x, y, w, h, PRESENT_NEAREST) });
+}
 
 // ---- clipping ----
 

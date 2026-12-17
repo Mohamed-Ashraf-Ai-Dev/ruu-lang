@@ -18573,6 +18573,7 @@ static int g_fb_dirty = 0;
 void ruu_gfx_auto_present(void);
 int64_t ruu_gfx_blit(int64_t x, int64_t y);
 int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh);
+int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear);
 // First-frame diagnostics. A black screen has two very different causes -- no EGL surface at
 // all, or a frame that reached the buffer and never reached the display -- and the device log
 // has to tell them apart without another rebuild. One line per process, on the render thread.
@@ -18758,6 +18759,9 @@ void ruu_gfx_triangle(int64_t x1, int64_t y1, int64_t x2, int64_t y2, int64_t x3
 #define RUU_GL_TEXTURE_WRAP_S 0x2802
 #define RUU_GL_TEXTURE_WRAP_T 0x2803
 #define RUU_GL_NEAREST 0x2600
+// Beside NEAREST because the present chooses between them; it used to be defined a hundred
+// lines below the first call that needed it, which is how a filter nobody could set went unnoticed.
+#define RUU_GL_LINEAR 0x2601
 #define RUU_GL_CLAMP_TO_EDGE 0x812F
 #define RUU_GL_UNPACK_ALIGNMENT 0x0CF5
 static unsigned char* g_fb = 0;
@@ -18943,10 +18947,14 @@ static int blit_prog_up(void) {
 }
 // ruu_gfx_blit_rect draws the CPU canvas into an arbitrary destination rect on the surface,
 // so a program with a fixed logical canvas (360x640 in kit-demo) fills a 1080x2400 phone
-// screen instead of covering a corner of it. The texture filter is NEAREST, so an integer
-// upscale is pixel-exact: every source pixel becomes an SxS block, no blurring, no resampling
-// of glyph edges. ruu_gfx_blit(x, y) is the 1:1 case (dest size = canvas size).
-int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
+// screen instead of covering a corner of it. ruu_gfx_blit(x, y) is the 1:1 case.
+//
+// THE FILTER IS AN ARGUMENT. It used to be NEAREST with no way to ask for anything else, and that
+// is wrong for the case this function exists for: at k=3 - a 360-unit canvas on a 1080 phone -
+// every 1px anti-aliased ramp the engine drew becomes a 3x3 block, so the anti-aliasing is thrown
+// away at the last step. NEAREST is still what ruu_gfx_blit_rect means, because that is what it
+// always meant and every 1:1 present relies on it; ruu_gfx_blit_rect_filtered takes the choice.
+int64_t ruu_gfx_blit_rect_impl(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear) {
   ruu_gfx_sync();
   if (!g_fb || g_fb_w <= 0 || g_fb_h <= 0) return 0;
   if (dw <= 0 || dh <= 0) return 0;
@@ -18971,8 +18979,9 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
     g_fb_tex_h = g_fb_h;
   }
   glTexSubImage2D(RUU_GL_TEXTURE_2D, 0, 0, 0, (int)g_fb_w, (int)g_fb_h, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, g_fb);
-  glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MIN_FILTER, RUU_GL_NEAREST);
-  glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MAG_FILTER, RUU_GL_NEAREST);
+  const unsigned int filter = linear ? (unsigned int)RUU_GL_LINEAR : (unsigned int)RUU_GL_NEAREST;
+  glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MIN_FILTER, filter);
+  glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MAG_FILTER, filter);
   glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_WRAP_S, RUU_GL_CLAMP_TO_EDGE);
   glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_WRAP_T, RUU_GL_CLAMP_TO_EDGE);
   glUseProgram(g_blit_prog);
@@ -18987,6 +18996,12 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   glBindTexture(RUU_GL_TEXTURE_2D, 0);
   return 1;
 }
+// The two names a program sees. NEAREST is what this call always did, so the old spelling keeps
+// its meaning and every 1:1 present is byte-for-byte what it was; the filtered one is what a
+// logical-size canvas scaled up needs, and it is opt-in by name rather than by changing the old
+// one, so no existing app changes how it looks without asking.
+int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) { return ruu_gfx_blit_rect_impl(x, y, dw, dh, 0); }
+int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear) { return ruu_gfx_blit_rect_impl(x, y, dw, dh, linear); }
 int64_t ruu_gfx_blit(int64_t x, int64_t y) { return ruu_gfx_blit_rect(x, y, g_fb_w, g_fb_h); }
 // A repaint that fails must not mark the window as shown. The window is still blank, and a
 // generation marked shown there is never repainted again: the app sits on a blank window until
@@ -19090,7 +19105,6 @@ void ruu_gfx_sleep(int64_t ms) {
 #define RUU_GL_FRAMEBUFFER 0x8D40
 #define RUU_GL_COLOR_ATTACHMENT0 0x8CE0
 #define RUU_GL_FRAMEBUFFER_COMPLETE 0x8CD5
-#define RUU_GL_LINEAR 0x2601
 void glBlendFunc(unsigned int, unsigned int);
 void glGenFramebuffers(int, unsigned int*);
 void glBindFramebuffer(unsigned int, unsigned int);
