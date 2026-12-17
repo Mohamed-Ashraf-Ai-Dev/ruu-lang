@@ -7,7 +7,7 @@
 //
 // <app-dir> plays the app's files directory: GFX_DIR for the program, chan_req.txt in, chan_resp.txt
 // out, and assets/ holding the packaged files this stand-in serves.
-import { readFileSync, writeFileSync, existsSync, renameSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, renameSync, statSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const dir = process.argv[2];
@@ -18,6 +18,13 @@ if (!dir) {
 const reqPath = join(dir, 'chan_req.txt');
 const respPath = join(dir, 'chan_resp.txt');
 let last = '';
+
+// What this stand-in wrote, and what it answered without writing, in the order it did it. The app
+// directory is the only place the test can see the wrapper's side of the exchange, and a red that
+// says only "files left behind" makes the next reader repeat the whole investigation.
+function note(line) {
+  try { appendFileSync(join(dir, '_wrapper_writes.log'), line + '\n'); } catch { }
+}
 
 function atomic(name, text) {
   const tmp = join(dir, `.${name}.tmp`);
@@ -61,5 +68,10 @@ setInterval(() => {
   try { req = readFileSync(reqPath, 'utf8').trim(); } catch { return; }
   if (!req || req === last) return;
   last = req;
-  try { atomic('chan_resp.txt', answer(req)); } catch (e) { atomic('chan_resp.txt', `${req.split(' ')[0]} error ${String(e.message)}`); }
+  try {
+    const reply = answer(req);
+    const ok = /^\S+ ok (\S+) (\d+)$/.exec(reply);
+    note(ok ? `WROTE ${ok[1]} ${ok[2]}B <- ${req}` : `NOFILE <- ${req} :: ${reply}`);
+    atomic('chan_resp.txt', reply);
+  } catch (e) { atomic('chan_resp.txt', `${req.split(' ')[0]} error ${String(e.message)}`); }
 }, 3);
