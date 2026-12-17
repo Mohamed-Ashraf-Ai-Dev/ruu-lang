@@ -51,7 +51,7 @@ fn main() {
     // The oracle: the shaper's own width, called directly so no cache can answer for it. Without this
     // a cache that stored a rounded value still prints a number, and fp % 256 != 0 is true for it by
     // accident, because a pixel count is not usually a multiple of 256 either.
-    let o = shape::measure_rtl(&amiri, c[i], px);
+    let o = shape::fp_of(shape::measure_rtl(&amiri, c[i], px));
     if fp != o { bad += 1; }
     if fp % 256 != 0 { off += 1; }
     if fp / 256 != w { shift += 1; }

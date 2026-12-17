@@ -28,7 +28,7 @@ fn main() {
   }
   let px: int64 = 64;
   let color = gfx::rgb(240, 235, 225);
-  let w_fp = shape::measure_rtl(&t.font, WORD, px);
+  let w_fp = shape::fp_of(shape::measure_rtl(&t.font, WORD, px));
   let w = (w_fp + 255) / 256 + 2;
   let base = ttf::ascent_px(&t.font, px);
   let h = base + ttf::descent_px(&t.font, px) + 2;
@@ -49,7 +49,7 @@ fn main() {
   gfx::px_fill_rect(&mut c, 0, sy, w as int32, sy + h as int32, gfx::rgb(0, 0, 0));
   let ms_fill1 = time::now_millis() - t0;
   t0 = time::now_millis();
-  shapedraw::draw_rtl(&mut c, &t.font, WORD, (w - 1) * 256, (sy as int64 + base) * 256, px, solid);
+  shapedraw::draw_rtl(&mut c, &t.font, WORD,shape::fp_raw((w - 1) * 256),shape::fp_raw((sy as int64 + base) * 256), px, solid);
   let ms_pass1 = time::now_millis() - t0;
 
   // 3. read the black pass back
@@ -64,7 +64,7 @@ fn main() {
   gfx::px_fill_rect(&mut c, 0, sy, w as int32, sy + h as int32, gfx::rgb(255, 255, 255));
   let ms_fill2 = time::now_millis() - t0;
   t0 = time::now_millis();
-  shapedraw::draw_rtl(&mut c, &t.font, WORD, (w - 1) * 256, (sy as int64 + base) * 256, px, solid);
+  shapedraw::draw_rtl(&mut c, &t.font, WORD,shape::fp_raw((w - 1) * 256),shape::fp_raw((sy as int64 + base) * 256), px, solid);
   let ms_pass2 = time::now_millis() - t0;
 
   // 5. read the white pass back

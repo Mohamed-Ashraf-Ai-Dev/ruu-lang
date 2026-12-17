@@ -1,0 +1,14 @@
+// Does a one-field nominal type actually stop a raw number at a parameter? This is the language-level
+// question behind the units decision, asked as a probe rather than assumed.
+struct Fp { v: int64 }
+
+fn fp_raw(n: int64) -> Fp { return Fp { v: n }; }
+fn px_of(x: Fp) -> int64 { return x.v / 256; }
+fn take(label: string, x: Fp) -> int64 { return x.v; }
+
+fn main() {
+  let a = 40 * 256;
+  print(label_none() + to_string(take("a", a)) + " px=" + to_string(px_of(a)));
+}
+
+fn label_none() -> string { return "ok "; }

@@ -19,8 +19,8 @@ fn report(tag: string, path: string, text: string) {
   print(tag + "_font_ok=" + to_string(f.ok));
   print(tag + "_chars=" + to_string(string::char_len(text)));
   print(tag + "_glyphs=" + to_string((lay.len() / 3) as int64));
-  print(tag + "_width_fp=" + to_string(shape::measure_ltr(&f, text, 26)));
-  print(tag + "_one_glyph_fp=" + to_string(shape::measure_ltr(&f, "P", 26)));
+  print(tag + "_width_fp=" + to_string(shape::fp_of(shape::measure_ltr(&f, text, 26))));
+  print(tag + "_one_glyph_fp=" + to_string(shape::fp_of(shape::measure_ltr(&f, "P", 26))));
 }
 
 fn main() {

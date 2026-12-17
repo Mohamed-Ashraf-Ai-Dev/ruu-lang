@@ -38,7 +38,7 @@ fn main() {
   while pi < samples.len() && !found {
     var sz: int64 = 9;
     while sz <= 48 && !found {
-      let w = font::measure_face_fp(&f, samples[pi], sz);
+      let w = shape::fp_of(font::measure_face_fp(&f, samples[pi], sz));
       if w % 256 == 128 {
         found = true; s = samples[pi]; px = sz; wfp = w;
       }

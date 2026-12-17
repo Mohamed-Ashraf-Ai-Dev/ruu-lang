@@ -36,10 +36,10 @@ fn main() {
   var acc: int64 = 0;
   var i: int64 = 0;
   while i < ITERS {
-    let w1 = shape::measure_ltr(&f, "1,450.75", 30);
-    let w2 = shape::measure_rtl(&f, "مصروفي ٤٣٠", 30);
-    shapedraw::draw_ltr(&mut c, &f, "1,450.75", 8 * 256, 40 * 256, 30, 0x80808080);
-    shapedraw::draw_rtl(&mut c, &f, "مصروفي ٤٣٠", 232 * 256, 90 * 256, 30, 0xC0FFFFFF);
+    let w1 = shape::fp_of(shape::measure_ltr(&f, "1,450.75", 30));
+    let w2 = shape::fp_of(shape::measure_rtl(&f, "مصروفي ٤٣٠", 30));
+    shapedraw::draw_ltr(&mut c, &f, "1,450.75",shape::fp_raw(8 * 256),shape::fp_raw(40 * 256), 30, 0x80808080);
+    shapedraw::draw_rtl(&mut c, &f, "مصروفي ٤٣٠",shape::fp_raw(232 * 256),shape::fp_raw(90 * 256), 30, 0xC0FFFFFF);
     let s = fmath::sin(1.2345);
     acc = acc + w1 + w2 + (s as int64);
     i += 1;

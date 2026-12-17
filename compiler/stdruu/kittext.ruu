@@ -290,8 +290,8 @@ pub fn measure_fp(m: &Metrics, t: string) -> int64 {
     return wc_w[s];
   }
   var w: int64 = 0;
-  if rtl { w = fontmetrics::measure_rtl_fp(&m.fr, t, px); }
-  else { w = fontmetrics::measure_ltr_fp(&m.f, t, px); }
+  if rtl { w = shape::fp_of(fontmetrics::measure_rtl_fp(&m.fr, t, px)); }
+  else { w = shape::fp_of(fontmetrics::measure_ltr_fp(&m.f, t, px)); }
   let cw = w;   // the cache stores the exact 1/256 px width, not the rounded one
   wc_misses += 1;
   wc_face[s] = id;

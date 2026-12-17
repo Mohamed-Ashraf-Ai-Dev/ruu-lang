@@ -1,0 +1,31 @@
+// THIS FILE MUST NOT COMPILE. Each call below passes a raw number where the layout unit is asked
+// for, and the checker has to refuse it by name rather than let the renderer divide it by 256.
+// tests/units_boundary.test.js builds this file and requires a non-zero status with E0200 naming
+// shape::Fp; if it ever builds, the units boundary has been reopened.
+import ttf;
+import shape;
+import shapedraw;
+import gfx;
+import font_data;
+
+fn load() -> ttf::Font {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let f = load();
+  var c = gfx::new_canvas(240, 120);
+  // WRONG 1: pixels into the fixed-point call. On main 406dd63d this drew 49 ink pixels in a single
+  // row at the top edge - the "nothing was drawn" symptom.
+  shapedraw::draw_ltr(&mut c, &f, "Hello", 40, 60, 40, 0xFFFFFFFF);
+  // WRONG 2: a fixed-point width into the pixel call. On main 406dd63d this drew nothing at all.
+  let w = shape::measure_ltr(&f, "Hello", 40);
+  shapedraw::draw_ltr_px(&mut c, &f, "Hello", w, 60, 40, 0xFFFFFFFF);
+}

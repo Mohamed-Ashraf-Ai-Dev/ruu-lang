@@ -79,7 +79,7 @@ fn itemized_rtl(f: ttf::Font, fr: ttf::Font, text: string) -> string {
   var c = canvas();
   let xr: int64 = 196 * 256;
   let base: int64 = 40 * 256;
-  kitfont::draw_rtl_chain(&k, &mut c, text, xr, base, 24, 16777215);
+  kitfont::draw_rtl_chain(&k, &mut c, text, shape::fp_raw(xr), shape::fp_raw(base), 24, 16777215);
   return fb_hash(&c);
 }
 
@@ -90,12 +90,12 @@ fn hand_rtl(f: ttf::Font, fr: ttf::Font, first: string, second: string) -> strin
   let base: int64 = 40 * 256;
   var at: int64 = xr;
   if len(first) > 0 {
-    shapedraw::draw_rtl(&mut c, &fr, first, at, base, 24, 16777215);
-    at = at - shape::measure_rtl(&fr, first, 24);
+    shapedraw::draw_rtl(&mut c, &fr, first,shape::fp_raw(at),shape::fp_raw(base), 24, 16777215);
+    at = at - shape::fp_of(shape::measure_rtl(&fr, first, 24));
   }
   if len(second) > 0 {
-    let w2: int64 = shape::measure_ltr(&f, second, 24);
-    shapedraw::draw_ltr(&mut c, &f, second, at - w2, base, 24, 16777215);
+    let w2: int64 = shape::fp_of(shape::measure_ltr(&f, second, 24));
+    shapedraw::draw_ltr(&mut c, &f, second,shape::fp_raw(at - w2),shape::fp_raw(base), 24, 16777215);
   }
   return fb_hash(&c);
 }
