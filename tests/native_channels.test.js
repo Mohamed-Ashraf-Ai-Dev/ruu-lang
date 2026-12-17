@@ -36,6 +36,22 @@ function same(r) {
   // come out of both sides; tests/warnings_stripped.test.js is the control for that drop.
   assert.equal(stripWarnings(r.got.stderr), stripWarnings(r.want.stderr));
 }
+// The producer below traps at whichever send_int64 call site it had reached when main closed the
+// receiver: the first, p.ruu:1:61, if the close won the race, or the second, p.ruu:1:92, if the
+// producer got its first send in before it. Measured with the same program and the schedule as the
+// only variable: unperturbed the producer never wins and every run of both backends on both trees
+// reads 1:61; with a spin between spawn and close so the producer runs first, both trees read 1:92.
+// The column is therefore a function of who won the race, not of the tree, and pinning one of the
+// two pins a scheduling accident. These two sites are the only ones possible for this program, so a
+// column outside the set is a real change and must fail here rather than pass as "some column".
+const TRAP_SITES = ['(at p.ruu:1:61)', '(at p.ruu:1:92)'];
+// Replaces the one column the race decides with a fixed token. It fails when the stderr names
+// neither site or both, so this cannot widen into accepting an unlisted column.
+function normaliseTrapSite(stderr) {
+  const hit = TRAP_SITES.filter((site) => stderr.includes(site));
+  assert.equal(hit.length, 1, `expected exactly one of ${TRAP_SITES.join(' ')} in:\n${stderr}`);
+  return stderr.replace(hit[0], '(at p.ruu:1:<SITE>)');
+}
 
 test("llvm: bounded FIFO with backpressure between a producer worker and main", opts, () => {
   const r = both("fn produce(s: SenderInt64) -> int64 {\n  var i: int64 = 0;\n  while i < 100 { concurrent::send_int64(s, i); i += 1; }\n  return i;\n}\nfn main() {\n  let (s, r) = concurrent::channel_int64(1);\n  let h = concurrent::spawn_sender_int64(produce, s);\n  var i: int64 = 0;\n  var sum: int64 = 0;\n  while i < 100 { let n = concurrent::recv_int64(&r); assert(n == i); sum += n; i += 1; }\n  concurrent::close_receiver(r);\n  print(to_string(sum));\n  print(to_string(concurrent::join_int64(h)));\n}\n");
@@ -54,8 +70,13 @@ test("llvm: a worker trap closes its sender so a blocked recv traps", opts, () =
 });
 test("llvm: closing the receiver wakes a blocked producer, which traps at join", opts, () => {
   const r = both("fn produce(s: SenderInt64) -> int64 { concurrent::send_int64(&s, 1); concurrent::send_int64(&s, 2); return 0; }\nfn main() {\n  let (s, r) = concurrent::channel_int64(1);\n  let h = concurrent::spawn_sender_int64(produce, s);\n  concurrent::close_receiver(r);\n  concurrent::join_int64(h);\n}\n");
-  same(r);
-  assert.equal(r.got.status, r.want.status);
+  // same()'s equality on the whole stderr would pin the one column the race decides, so compare
+  // the status, the stdout and the full message with that column normalised: the assertion is that
+  // both backends fail the same way, not which of the two sends got there first.
+  assert.equal(r.built.status, 0, r.built.stderr + r.built.stdout);
+  assert.equal(r.got.status, r.want.status, r.got.stderr);
+  assert.equal(r.got.stdout, r.want.stdout);
+  assert.equal(normaliseTrapSite(stripWarnings(r.got.stderr)), normaliseTrapSite(stripWarnings(r.want.stderr)));
 });
 test("llvm: channel capacity 0 traps", opts, () => {
   const r = both("fn main() { let (s, r) = concurrent::channel_int64(0); }\n");
