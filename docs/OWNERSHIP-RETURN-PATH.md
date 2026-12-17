@@ -4,7 +4,9 @@
 three items keep arriving at from three directions: the reassigned local that is returned, the returned
 struct whose fields nobody drops, and the value that leaves a container it was moved out of. It is not an
 implementation and not a survey of the compiler; it names what the rule has to decide, what the code does
-today at each decision, and what would prove a change.
+today at each decision, and what would prove a change. Since 16 Dec it also carries the exits a value
+can leave by, what each one costs a program author, and the fact that closing them takes two rules
+rather than one.
 
 ## The question
 
@@ -165,14 +167,72 @@ handed to the caller".
 **What proves it.** A read-back under a scribbling allocator, not a block count. The count proves a block
 was freed; it says nothing about whether the caller can still read it.
 
-## What it would close
+## The exits, and what each one costs
 
-- The reassigned local that is returned (`dict_operands`): decision 5, plus the exit-free question in 6.
-- The returned struct whose fields nobody drops (`f1c`, `f1d`, `f1e`, branch `tests/callee-return-field`):
-  decisions 2 and 3. Measured there at two sizes and not re-measured for this page: f1c 2.00 blocks /
-  32.00 B a call, f1d 1.00 / 16.00, f1e 3.00 / 40.00, and with a string payload 3.00 / 37.00,
-  2.00 / 21.00, 4.00 / 53.00.
-- The value that leaves a container: decision 4, which is the one decision with no code today at all.
+Every exit converges on one function, `retValue` (`compiler/backend/llvm.js`), from three call sites:
+`return e`, a block tail, and the `Err` arm of `?`. A match arm, an if-expression and a struct literal
+tail are not edges: they are the SHAPE of the expression handed to one of those three. So a rule here
+has to be shape-shaped for the free list and edge-blind for the edge.
+
+The table is the page in one view. "Rule today" is what the backend does with the leaving value's
+owner; the last column is what the missing rule costs somebody writing a program, in the words they
+would use.
+
+| shape leaving | rule today | owner knowable there, without a proof spanning callee and caller | what it costs a program author |
+| --- | --- | --- | --- |
+| a local bound once | `proveReturnedLocal` | yes - a local proof | nothing |
+| a field of such a local | `proveReturnedField` | yes - field-granular, local | nothing |
+| a struct literal | none - `emitExitFrees` frees the FRAME's blocks, not this value's | yes - it was built here | every call to a function that returns a struct costs one allocation |
+| a call result | none at the exit; the CALLER clones at the binding | not at the exit, but yes with one bit from the callee | every call to a function that returns an enum costs one allocation: 8 bytes for a unit variant, 16 with a payload |
+| a match arm or an if-expression | none - the box free is a LET rule keyed on the initialiser's syntax | yes - it is about the initialiser's freshness, not the callee | an enum built in an if-expression and dropped at the end of its block costs one allocation an iteration |
+| a call argument | Vec only (`dropParams`); nothing for a struct or an enum | no - it needs the callee's answer about whether it stores the argument | every call that passes a freshly built struct or enum by value costs one allocation |
+| a struct field initialiser | the struct's block-end free frees the struct, not the field's box | yes - it was built here | every struct literal holding a freshly built enum costs one allocation |
+
+Four of those rows were measured on 16 Dec at two sizes, each 1.00 block an iteration: a returned enum
+bound at a `let` (8 bytes for a unit variant, 16 with a payload), and the same construction in a struct
+field initialiser, a call argument, a `Vec` push and an if-expression. The controls in the same runs
+were flat - `struct S { x: int64 }` with the same literal and field read, and the plain local form - so
+the block is the enum's box and not the struct.
+
+**When the rule cannot decide.** Freeing conservatively is not available at this exit: the exit frees
+run after the leaving value is in a register, so any free that reaches the leaving value's own block
+hands the caller a freed block (decision 6, and it is a wall rather than a preference). Refusing buys
+nothing, because "do not free" is what the backend already does and it does it silently. So the rule
+leaks and NAMES THE LINE: the exit's file and line, the shape, the size of the block, and the proof that
+was missing - one line per site and not a count, because an aggregate count cannot name the place that
+dies.
+
+## What each rule would close, and what it would not
+
+Two rules, not one, and the difference decides which is worth building first.
+
+**The binding rule: a call result is owned by whoever binds it.** A return value is a fresh block from
+the caller's point of view - the callee either built it or cloned it on the way out - so the binding
+takes it instead of copying it. The one shape that comes back aliased is a callee that passes a
+parameter straight through, and the proof has to answer that from the callee's own exits rather than
+infer it from a proof that answers a narrower question: `passthroughParamReturn` answers null for
+`fn pass(e: E) -> E { return e; }`, so "not a passthrough" cannot be read out of it. Measured on a
+branch on 16 Dec (commit 8951502e, not yet on main): a returned enum bound at a `let` went from 1.00
+block an iteration to flat at both sizes, while the passthrough control stayed at 1.00 with its copy
+still emitted. It closes:
+- the returned enum,
+- the returned value COPIED AT A LET - the clone is at the caller's binding, upstream of `retValue`,
+- the returned field block that `f1e` hands the caller and the caller does not free.
+
+**The return-path rule: what the leaving value does not carry.** It closes the local shapes:
+- the reassigned local that is returned (`dict_operands`, `ttf.ruu:1263`): decision 5, plus the exit
+  free in 6.
+- the returned struct whose fields nobody drops (`f1c`, `f1d`, `f1e`, branch
+  `tests/callee-return-field`): decisions 2 and 3, and only the CONTAINER's block, which is 8 bytes on
+  `f1e`. The field's block leaves with the caller, which is the correction decision 4 records. Measured
+  there at two sizes and not re-measured for this page: f1c 2.00 blocks / 32.00 B a call, f1d 1.00 /
+  16.00, f1e 3.00 / 40.00, and with a string payload 3.00 / 37.00, 2.00 / 21.00, 4.00 / 53.00.
+- the value that leaves a container: decision 4, the one decision with no code today at all.
+
+**What it would NOT close, and this page said otherwise until 16 Dec.** A returned value COPIED AT A LET
+is not a return-path item. The clone happens at the caller's binding, upstream of `retValue`, and the
+exit free is working correctly on the copy, so a return-path rule built for it would be built against
+the wrong site and would leave the clone in place. That row belongs to the binding rule above.
 
 ## What is settled now, and what it leaves open
 

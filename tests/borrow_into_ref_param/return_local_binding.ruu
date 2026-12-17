@@ -1,0 +1,21 @@
+// THE THIRD PATH INTO A CONTAINER: the borrow is bound to a local AND returned from a callee before it
+// is handed on. The fixed point carried a local's parameter provenance (`let b = p`), so the two-local
+// shape was refused - but a CALL that returns a parameter read as an unreadable Call, so `put(o, g(p))`
+// stored a borrow nothing named and BOTH analyses were blind to it: the front end saw a Call, and the
+// emitter's nonRetainingBorrowParam only follows a bare parameter name.
+// MEASURED 16 Dec on f5672ba4, before the fix: `check` exited 0, llvm built, and the binary printed
+// 139726168249872 where the source says 41, exit 0 - a read of a dead stack frame through a container.
+// Four of five shapes written that day were already refused, so the coverage looked complete from any
+// single test; the hole was only visible by writing the shape that was not covered.
+struct P { n: int32 }
+fn put(o: &mut Vec<&P>, r: &P) { o.push(r); }
+fn g(p: &P) -> &P { let b: &P = p; return b; }
+fn helper(o: &mut Vec<&P>, p: &P) { put(o, g(p)); }
+fn outer(p: P, o: &mut Vec<&P>) { helper(o, &p); }
+fn main() {
+  var v: Vec<&P> = Vec::new();
+  let q = P { n: 41 };
+  outer(q, &mut v);
+  print(to_string(v.len()));
+  print(to_string(v[0].n));
+}
