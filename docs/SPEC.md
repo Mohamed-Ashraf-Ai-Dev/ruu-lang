@@ -473,8 +473,11 @@ neither can call a C library.
 
 **S10.5** `ffi::open`, `ffi::sym`, `ffi::call_i64` and `ffi::call_f64` reach a library chosen at run
 time, with up to six arguments in the two integer or two float shapes. Nothing checks the symbol's
-real signature: a wrong shape is undefined behaviour, which is why the namespace needs the `ffi`
-capability and `unsafe`.
+real signature: a wrong shape is undefined behaviour. The call MUST sit in an `unsafe` block
+(`E0310`), and a build that runs under a capability policy MUST be granted `ffi` (`E-C001` names the
+missing grant); a build with no policy at all is not gated by a grant. `extern "C"` is gated by the
+same capability, and the interpreter cannot load a library at all: `ffi::open` answers
+`Err(ffi::unsupported_backend)` there.
 
 **S10.6** The host boundary (`extern "js"`, and the wasm host) is a second ABI with its own rules:
 `bool`/`int32`/`uint32` are `i32`, `int64` is `i64`, `float64` is `f64`, a `string` is a pointer to
