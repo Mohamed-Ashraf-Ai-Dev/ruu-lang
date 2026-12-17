@@ -85,7 +85,12 @@ test('the temp file the wrapper wrote is deleted after the read', async () => {
     const idx = writes.findIndex((w) => w.includes(' ' + f + ' '));
     if (idx < 0) return `${f} (no write in the wrapper's log names this file)`;
     const call = `call ${idx + 1}`;
-    const line = paired ? `, and the program printed "${printed[idx].trim()}", so the read returned and the delete did not run` : '';
+    // The pairing is an ordering argument, not a proof: the module makes one channel::call per
+    // read and channel::call blocks, so the wrapper's log and the program's output are in the same
+    // order - but equal lengths do not prove the k-th of each is the same call, since a program
+    // could print two lines for one call and none for another. So the message reports the two
+    // records side by side and leaves the conclusion to the reader.
+    const line = paired ? `, and the program's line at the same position reads "${printed[idx].trim()}"` : '';
     return `${f} (the wrapper wrote it at ${call}: ${writes[idx].split(' <- ')[0]}${line})`;
   });
   assert.deepEqual(
