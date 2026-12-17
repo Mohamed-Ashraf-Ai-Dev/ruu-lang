@@ -3067,6 +3067,26 @@ function isFreshVecBlockInit(init) {
 // returned name replaces its claim: a fresh init keeps it, a move out of another fresh name keeps it and
 // retires the source, anything else refuses. A moved-out source has to be RE-POINTED before the return
 // or both names would free the same block, which is a double free rather than a leak.
+// The FINAL value of an assigned local is freeable at the block's end when the last assignment hands it
+// a block this frame built and nothing after that statement mentions the name. Mentions BEFORE it do not
+// matter: a move earlier in the body hands the OLD block away, and the slot is loaded at exit, so the
+// free sees the value the last assignment stored.
+function vecFinalValueFreeable(name, rest) {
+  const unwrap = (st) => (st && st.type === 'ExprStmt' && st.expr) ? st.expr : st;
+  let last = -1;
+  for (let k = 0; k < rest.length; k++) {
+    const core = unwrap(rest[k]);
+    if (!core || core.type !== 'Assign') continue;
+    let t = core.target;
+    while (t && ['Index', 'Field', 'Paren'].includes(t.type)) t = t.object ?? t.expr;
+    if (t && t.type === 'Path' && t.segments && t.segments.length === 1 && t.segments[0] === name) last = k;
+  }
+  if (last < 0) return false;
+  if (!isFreshVecBlockInit(unwrap(rest[last]).value)) return false;
+  for (let k = last + 1; k < rest.length; k++) if (mentionsName(name, rest[k])) return false;
+  return true;
+}
+
 function freshVecAssigned(g, fnDecl, name, rest, stmts, idx) {
   const fresh = new Set([name]);
   const moved = new Set();
@@ -7794,6 +7814,13 @@ class FnGen {
       // whitelist owns its block whatever it would have held. What the element type decides is
       // whether the elements' own memory must be walked as well (freeVecDeepAtEnd below).
       if (isFreshVecInit(st.init) || this.isScalarVecAliasRead(st.init)) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
+      // PART (iii) OF SHAPE D: a local that IS assigned can still free its FINAL value at the block's
+      // end. The slot holds that value when the block ends, so the free registered for the declared init
+      // is the same free - what changes is the condition, from "never assigned" to "the last thing it was
+      // handed was built here and nothing has read it since". Without this, `ops = Vec::new(); return out;`
+      // strands the header ops was re-pointed to: 1.00 block / 24.00 B an iteration, measured.
+      if (!st.freeVecAtEnd && vecOfScalar(st.ty) && isFreshVecInit(st.init)
+        && vecFinalValueFreeable(st.name, tail ? [rest, tail] : rest)) st.freeVecAtEnd = true;
       // A let bound to a call whose callee hands back a Vec it built: the caller owns that buffer,
       // so it is freed at the block's end under the same reads-only rule as a fresh local.
       if (st.init?.type === 'Call' && st.init.callee?.type === 'Path' && Array.isArray(st.init.callee.segments)) {
