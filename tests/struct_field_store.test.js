@@ -124,8 +124,16 @@ test('a field the block filled is freed at the block end, and the undecidable sh
     twice: { blocks: 3, bytes: 80, out: 'acc 6000\n' },
     // read out through a let: the block cannot free what another binding holds.
     read_out: { blocks: 2, bytes: 48, out: 'acc 6000\n' },
-    // a borrowed value is not this block's buffer: 16 B struct + the 2 B to_string(7) local.
-    borrowed: { blocks: 2, bytes: 18, out: 'acc 2000\n' },
+    // a borrowed value is not this block's buffer: 16 B struct + the 2 B to_string(7) local, plus
+    // the copy the field store now takes and nothing frees. THIS ROW MOVED WITH ITS REASON: it read
+    // 2.00 blocks / 18.00 B per iteration until 2fd78760 made a string field assignment take its own
+    // copy. On this shape the field's free is still vetoed, because a borrowed value is not this
+    // block's buffer, so the copy is the block that leaks - 3.00 blocks / 20.00 B, the 2 B being the
+    // duplicated to_string(7). The number belongs to todo-01M9D6FXNF6FTT5FE4B4JW6R7G (a struct
+    // local's assigned string field is never freed); when that lands this row goes back to
+    // 2.00 / 18.00 and the commit that does it is named here. Measured on 5b97e019 (2.00 / 18.00)
+    // and 2fd78760 (3.00 / 20.00), host x86_64, llvm, mtrack_live, n=2000 against n=4000.
+    borrowed: { blocks: 3, bytes: 20, out: 'acc 2000\n' },
     // The field-store free. The pointer it frees is loaded from the field itself one instruction
     // before the store overwrites that field, so it is the value the store replaced by construction,
     // not one a heuristic picked: the literal's 24 B Vec header goes, the 8 B struct block does not.
